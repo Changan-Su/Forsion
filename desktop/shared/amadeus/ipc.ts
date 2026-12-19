@@ -31,6 +31,11 @@ export const IPC = {
   saveVaultBytes: 'vault:save-bytes',
   readVaultBytes: 'vault:read-bytes',
   statPath: 'vault:stat',
+  docCommit: 'doc:commit',
+  docRead: 'doc:read',
+  docId: 'doc:id',
+  docVersions: 'doc:versions',
+  docReadVersion: 'doc:read-version',
   readExternalPdf: 'pdf:external-read',
   readExternalOffice: 'office:external-read',
   openExternalWithSystem: 'file:external-open-system',
@@ -1086,6 +1091,43 @@ export interface PageHistoryEntry {
 }
 
 /** 回收站条目:name = .trash 内扁平文件名;original = 删除前的 vault 相对路径。 */
+/** Conditional document write (`ctx.app.commitBytes`). `expected` = sha256 hex of the bytes you last read, or null when you
+ *  expect no file there (create). `root` = the vault root you read from (optional; a different open vault is refused). */
+export interface DocCommitOptions {
+  expected: string | null
+  root?: string
+  /** The `docId` readVersioned gave you. When present, the file must still be that document, not merely the same bytes. */
+  docId?: string
+}
+
+/** Why a conditional write was refused. Nothing was written, except `verify-failed` (`written: true`):
+ *  - `version-mismatch`: the file is not the version you read (`current` = its sha256, null = gone);
+ *  - `not-same-document`: same bytes but a different document (another vault, a copy put in its place);
+ *  - `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file);
+ *  - `vault-changed`: a different vault is open now;
+ *  - `verify-failed`: your bytes were written, but right after the write the file already read differently (another writer
+ *    got in); `current` = what is there now. The host does not write the old bytes back; the replaced version is in the backups. */
+export type DocCommitResult =
+  | { ok: true; version: string; docId?: string; unchanged?: true; created?: true }
+  | { ok: false; reason: 'version-mismatch' | 'not-same-document' | 'vault-changed'; current: string | null }
+  | { ok: false; reason: 'open-elsewhere'; current: string | null; lockFile: string }
+  | { ok: false; reason: 'verify-failed'; current: string | null; written: true }
+
+/** Bytes plus their version (and the document's id). Missing and unreadable are different answers; neither is an empty file. */
+export type DocReadResult =
+  | { ok: true; bytes: Uint8Array; version: string; docId?: string }
+  | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
+
+/** A backup the host took before overwriting a document. */
+export interface DocVersionEntry {
+  id: string
+  /** sha256 hex of the stored bytes. */
+  version: string
+  size: number
+  at: number
+  path: string
+}
+
 /** `statPath` result: `size` is 0 for folders; times are ms since epoch. */
 export interface VaultStat {
   kind: 'file' | 'folder'
@@ -1295,6 +1337,13 @@ export interface AmadeusApi {
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
   statPath?(path: string): Promise<VaultStat | null>
+  /** Desktop only (2026-12-19+): conditional document write, versioned read, document id and pre-write backups.
+   *  Absent on hosts that can't hold the per-path lock (web, mobile, Unit RPC) — never emulated with a blind write. */
+  docCommit?(path: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult>
+  docRead?(path: string): Promise<DocReadResult>
+  docId?(path: string): Promise<string | null>
+  docVersions?(path: string): Promise<DocVersionEntry[]>
+  docReadVersion?(path: string, versionId: string): Promise<Uint8Array | null>
   /** Desktop file-view access; external PDFs are read-only, only their annotation sidecar is writable. */
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>

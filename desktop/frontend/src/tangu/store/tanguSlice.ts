@@ -61,6 +61,7 @@ import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
 import type { WebSource } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { agentName, agentNames } from '../../agentName'
+import { pinsDefaultAgent, sessionAgentSlug } from '../../../../../tangu-agent/src/contracts/sessionAgent'
 
 
 // 本文件自带的词条片段(命名空间 `appstore.*`,与其它文件不重叠)。
@@ -491,7 +492,7 @@ function agentStamp(s: Pick<AppState, 'engines' | 'agentDefs' | 'defaultAgentSlu
     const eng = s.engines.find((e) => e.id === config.engineId)
     return { agentName: eng?.name || config.engineId }
   }
-  const slug = config?.agentSlug || s.defaultAgentSlug
+  const slug = sessionAgentSlug(config, s.defaultAgentSlug)
   if (!config?.groupChat && slug) {
     const a = s.agentDefs.find((x) => x.slug === slug)
     if (a) return { agentId: a.slug, agentName: agentName(a) }
@@ -3068,7 +3069,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const agentConfig: AgentConfig = { ...(ref.kind === 'unit' ? stored : withAmadeusWorkspace(stored, activeAmadeusRoot())) }
     delete (agentConfig as Record<string, unknown>).groupMaxRounds
     delete (agentConfig as Record<string, unknown>).groupIntensity
-    if (!agentConfig.agentSlug && get().defaultAgentSlug) agentConfig.agentSlug = get().defaultAgentSlug
+    // 只读不固化:通话的人设和它代跑的 run 要是同一个 Agent。插件任务会话给引擎那边的内置默认(实时通话侧没带 slug 会回落用户缺省)。
+    if (!agentConfig.agentSlug) { const slug = sessionAgentSlug(agentConfig, get().defaultAgentSlug); if (slug) agentConfig.agentSlug = slug }
     const modelId = get().sessions.find((x) => x.id === sessionId)?.model_id || defaultModelOf(get(), ref) || get().modelsResp?.defaultModelId || ''
     return { modelId, agentConfig }
   },
@@ -3890,7 +3892,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set((st) => ({ configBySession: { ...st.configBySession, [sessionId]: scopedAgentConfig } }))
       void saveSessionConfig(sessionId, { extraRoots: scopedAgentConfig.extraRoots }).catch(() => {})
     }
-    if (!agentConfig.agentSlug && get().defaultAgentSlug) {
+    if (pinsDefaultAgent(agentConfig) && get().defaultAgentSlug) {
+      // 插件任务会话不钉(见 sessionAgent.ts):插件每轮重定 agentSlug,钉了这一轮就换成缺省 Agent 来答。
       // 会话没有显式选 agent → 用全局默认兜底,并**固化进会话配置**(本地 + 后端)。
       // defaultAgentSlug 是易变全局(启动异步刷新/用户改默认),不固化的话同一会话前后两轮
       // 可能解析出不同 agent(实例:turn1 qinche → turn2 xyra「换人」)。

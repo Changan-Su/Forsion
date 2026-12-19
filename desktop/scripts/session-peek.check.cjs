@@ -9,6 +9,8 @@
  *  S6 小窗里再点 P 的子会话行 → 小窗就地换成那个子会话(不挂到没开面板的 P 下)
  *  S5 「进入完整会话」→ 小窗收起,主区整页换成小窗里那个会话
  *  S7 再整页进 P → 没有残留小窗
+ *  S8 动态小窗(铃铛)里点会话条目 → 动态收起,右边迷你小窗打开那个会话,主区仍是 P(随用随走第 6 项)
+ *  S9 动态小窗里 ⌘ / Ctrl 点会话条目 → 照旧整页打开
  * 量的是 out/ 产物:改了源码先 `npx electron-vite build`。
  *   node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="会话链接小窗台架" --eta=2 -- npm run check:sessionpeek
  *   SHOT_DIR=… 指定截图目录;LANG_EN=1 拍英文
@@ -19,6 +21,7 @@ const { launch, boot, enterSpace, makeReporter, shotDir, sleep } = require('./li
 const P = '5e5510a0-7c1d-4b3e-9a11-0000000000a1'
 const K = '5e5510a0-7c1d-4b3e-9a11-0000000000c1'
 const C = '5e5510a0-7c1d-4b3e-9a11-0000000000c2'
+const D = '5e5510a0-7c1d-4b3e-9a11-0000000000d1'
 const T = Date.now() - 30 * 60_000
 
 function sessions(dir) {
@@ -29,6 +32,8 @@ function sessions(dir) {
     row(P, '三家笔记软件的离线同步怎么做', 2),
     row(K, '查 Obsidian Sync 的冲突处理', 1, { parent_session_id: P }),
     row(C, '查 Notion 离线模式', 3, { parent_session_id: P }),
+    // 单聊 Agent 的会话:进动态的「对话」(S8)
+    row(D, '和 Scout 的单聊', 4, { agent_config: { soloAgentSlug: 'scout' } }),
   ]
 }
 const pMsgs = [
@@ -41,6 +46,10 @@ const pMsgs = [
 const cMsgs = [
   { id: 'cu1', role: 'user', timestamp: T + 100_000, content: '查 Notion 离线模式。' },
   { id: 'ca1', role: 'model', timestamp: T + 110_000, content: 'Notion 子会话的回答:离线时只读缓存过的页面。' },
+]
+const dMsgs = [
+  { id: 'du1', role: 'user', timestamp: T + 200_000, content: '明天提醒我看同步方案。' },
+  { id: 'da1', role: 'model', timestamp: T + 210_000, content: '单聊里的回答:好的,明早九点提醒你。' },
 ]
 const kMsgs = [
   { id: 'ku1', role: 'user', timestamp: T + 120_000, content: '查 Obsidian Sync 遇到同一段两边都改时怎么处理。' },
@@ -57,7 +66,7 @@ async function main() {
     stubOverride: ({ path: p, method }) => {
       if (p === '/agent/sessions' && method === 'GET') return { sessions: sessions(projectDir) }
       let m = /^\/agent\/sessions\/([^/]+)\/messages$/.exec(p)
-      if (m && method === 'GET') return { messages: m[1] === P ? pMsgs : m[1] === K ? kMsgs : m[1] === C ? cMsgs : [] }
+      if (m && method === 'GET') return { messages: m[1] === P ? pMsgs : m[1] === K ? kMsgs : m[1] === C ? cMsgs : m[1] === D ? dMsgs : [] }
       m = /^\/agent\/sessions\/([^/]+)\/detail$/.exec(p)
       if (m) { const s = sessions(projectDir).find((x) => x.id === m[1]); if (s) return { session: { ...s, kind: 'user' } } }
       return undefined
@@ -157,6 +166,33 @@ async function main() {
     const s7 = await state()
     const anyPanel = await win.locator('.child-chat-panel').count()
     r.check('S7 整页进 P 没有残留小窗', s7.mainP && anyPanel === 0, JSON.stringify({ ...s7, anyPanel }))
+
+    // ── S8 动态小窗里的会话条目 → 迷你小窗(不切 Space、不整页换)──
+    const bell = win.locator('button[data-activity]').first()
+    const actRow = win.locator(`.act-pop .act-item[data-sel-id="session:${D}"]`).first()
+    await bell.click()
+    await actRow.waitFor({ timeout: 10_000 })
+    await actRow.click()
+    await win.locator(`[data-peek-session="${D}"]`).waitFor({ timeout: 10_000 }).catch(() => {})
+    await win.locator('.child-chat-panel #tocmsg-da1').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await sleep(400)
+    const s8 = await state()
+    const s8x = await win.evaluate(() => ({ pop: !!document.querySelector('.act-pop'), panelD: !!document.querySelector('.child-chat-panel #tocmsg-da1'), panels: document.querySelectorAll('.child-chat-panel').length,
+      mainD: [...document.querySelectorAll('#tocmsg-da1')].some((el) => !el.closest('.child-chat-panel')) }))
+    r.check('S8 动态里点会话条目 → 动态收起,迷你小窗显示它,主区仍是 P', s8.panel === D && s8x.panelD && s8x.panels === 1 && !s8x.pop && s8.mainP && !s8x.mainD, JSON.stringify({ ...s8, ...s8x }))
+    await win.screenshot({ path: path.join(dir, `activity-peek${process.env.LANG_EN ? '-en' : ''}.png`) })
+
+    // ── S9 ⌘ / Ctrl 点 → 照旧整页 ──
+    await win.locator(`[data-peek-session="${D}"] .agent-desk-head .icon-btn`).last().click()
+    await win.locator('[data-peek-session]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+    await bell.click()
+    await actRow.waitFor({ timeout: 10_000 })
+    await actRow.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
+    await win.locator('#tocmsg-da1').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await sleep(500)
+    const s9 = await state()
+    const mainD = await win.evaluate(() => [...document.querySelectorAll('#tocmsg-da1')].some((el) => !el.closest('.child-chat-panel')))
+    r.check('S9 动态里 ⌘ 点会话条目 → 照旧整页打开它,没有小窗', mainD && !s9.panel && !s9.mainP, JSON.stringify({ ...s9, mainD }))
     console.log(`截图:${dir}`)
   } finally {
     await ctx.close()

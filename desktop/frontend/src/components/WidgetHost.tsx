@@ -24,6 +24,7 @@ import { PluginWidgetFace, usePluginWidgetTitle } from './PluginWidgetFace'
 import type { WidgetSurface } from '../amadeus/plugins/types'
 import type { WidgetSize } from '../amadeus/plugins/widgetFaces'
 import './WidgetHost.css'
+import { sessionAgentSlug } from '../../../../tangu-agent/src/contracts/sessionAgent'
 
 registerMessages({
   'widget.kind': { zh: '小组件', en: 'Widget' },
@@ -284,12 +285,12 @@ export function useWidgetTitle(id: string): { title: string; owner: string; widg
   return { title: widget ? widget.title || widget.name : '', owner, widget }
 }
 
-/** 会话的 Agent:会话配置里的,缺了是缺省 Agent。 */
+/** 会话的 Agent:会话配置里的,缺了是缺省 Agent(插件任务会话缺了是内置默认,见 sessionAgentSlug)。 */
 export function useSessionAgentSlug(sessionId: string | null | undefined): string | undefined {
   return useApp((s) => {
     if (!sessionId) return undefined
     const cfg = s.configBySession[sessionId] || [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.agent_config
-    return cfg?.agentSlug || s.defaultAgentSlug || undefined
+    return sessionAgentSlug(cfg, s.defaultAgentSlug) || undefined
   })
 }
 

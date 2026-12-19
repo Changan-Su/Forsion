@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { boardPath, homeSourceProblem } from './widgetPlaces'
+import { describe, expect, it, vi } from 'vitest'
+
+const reads = vi.hoisted(() => ({ pending: [] as Array<(v: string | null) => void> }))
+vi.mock('../amadeus/api', () => ({ amadeus: { readTextFile: () => new Promise<string | null>((r) => reads.pending.push(r)) } }))
+
+import { boardPath, boardStateForTest, homeSourceProblem, refreshBoardForTest } from './widgetPlaces'
+import { usePageStore } from '../amadeus/store/pageStore'
 
 // 板名的词条在一张表里(不是字面量 t('…')),i18nCoverage 扫不到;漏了词条会落成 `Dashboards/amadeus.default.cardsBoard.dashboard.md`
 describe('widget board files', () => {
@@ -23,3 +28,25 @@ describe('home dashboard source check', () => {
     expect(homeSourceProblem(ok)).toBeNull()
   })
 })
+
+// 换库时还在路上的那次读:读到的是旧库的板,不能记成新库的(系统桌面选单会把旧库的实例带进新库)
+const drain = async (): Promise<void> => {
+  for (let i = 0; i < 10; i++) { while (reads.pending.length) reads.pending.shift()!(null); await new Promise((r) => setTimeout(r, 0)) }
+}
+describe('board read across a library switch', () => {
+  it('drops a read that finishes after the library changed', async () => {
+    usePageStore.setState({ vaultRoot: '/v/a' })
+    const p = refreshBoardForTest('rail')
+    await Promise.resolve()
+    usePageStore.setState({ vaultRoot: '/v/b' })
+    await drain()
+    await p
+    expect(boardStateForTest('rail').status).toBe('loading')
+    // 新库读到的照记,带上是哪个库
+    const q = refreshBoardForTest('rail')
+    await drain()
+    await q
+    expect(boardStateForTest('rail')).toMatchObject({ status: 'ok', root: '/v/b' })
+  })
+})
+

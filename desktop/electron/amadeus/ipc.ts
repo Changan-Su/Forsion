@@ -21,6 +21,8 @@ import { VaultManager } from './fs/vaultManager'
 import { trashSeedCalendar } from './fs/seedCalendar'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
+import { createDocStore, sha256File } from './fs/docStore'
+import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
@@ -325,8 +327,33 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     (filePath) => {
       // 外部改其余文件(插件片段库 .js 之类)→ 渲染端 ctx.app.watchFile 按路径分发。
       notifyAll(IPC.fileChange, filePath)
+      if (pluginTakeoverSuffix(filePath)) void docEntryChanged(filePath, 'change')
     },
+    undefined,
+    (filePath, kind) => { void docEntryChanged(filePath, kind) },
   )
+  // 文档身份(2026-12-19,fs/docStore):库外的 id 表跟着库内挪动 / 外部改名走;改名后的旧路径 / 新路径都会进这里。
+  const docStore = createDocStore({
+    root: () => path.join(tanguDataDir(), 'doc-store'),
+    // Only ENOENT counts as gone: a permission or I/O error on the original must not let a copy take its id.
+    exists: (root, rel) => fs.lstat(path.join(root, rel)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR'),
+  })
+  vault.addMoveListener((root, from, to) => { void docStore.moved(root, from, to).catch((e) => console.warn('[amadeus] doc id move failed', e)) })
+  const docEntryChanged = async (filePath: string, kind: 'add' | 'unlink' | 'change'): Promise<void> => {
+    const root = vault.getRoot()
+    if (!root) return
+    try {
+      if (kind === 'unlink') return await docStore.removed(root, filePath)
+      // Hash only when it can matter: a change to a document with an id (keeps its content hash fresh for later rename
+      // matching), or an add while other ids exist (could be one of them renamed). Streamed, off the main thread's heap.
+      const status = await docStore.status(root, filePath)
+      if (kind === 'change' ? status !== 'live' : status !== 'other') return
+      const sha = await sha256File(vault.absPath(filePath))
+      if (vault.getRoot() !== root) return
+      if (kind === 'change') await docStore.noteContent(root, filePath, sha)
+      else await docStore.added(root, filePath, sha)
+    } catch (e) { console.warn('[amadeus] doc id update failed', filePath, e) }
+  }
 
   // registerVaultHandlers 统一捕获并记录 lastPage 写失败;已提交的笔记操作仍然成功。
   const rememberPage = (pagePath: string): Promise<void> => writeConfig({ lastPage: vaultRel(pagePath) })
@@ -547,7 +574,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     payload = relPayload(channel, payload)
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents !== sender) w.webContents.send(channel, payload)
   }
-  registerVaultHandlers({ vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }) }) // 版本历史存库外(C-20)
+  registerVaultHandlers({ vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, docStore, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }) }) // 版本历史存库外(C-20)
 
   handle(IPC.openAttachment, async (_e, pagePath: string, ref: string) => {
     const abs = await vault.resolveAttachment(pagePath, ref)

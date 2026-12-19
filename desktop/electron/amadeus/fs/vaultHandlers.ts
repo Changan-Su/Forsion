@@ -25,8 +25,11 @@ import { withTextWriteLock } from './textWriteLock'
 export { withTextWriteLock } from './textWriteLock'
 import { writeVaultText } from './pageWrite'
 import { registerPageHistoryHandlers, type PageHistory } from './pageHistory'
+import { registerDocHandlers } from './docCommit'
+import type { DocStore } from './docStore'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { vaultRel } from './vaultRel'
+import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { migrateWorkFolder } from './workFolderMigration'
 import type { WorkFolderMigration } from '@amadeus-shared/ipc'
 
@@ -65,6 +68,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.writeTextFile]: (a, isPagePath) => [typeof a[0] === 'string' && isPagePath(a[0]) ? IPC.externalChange : IPC.fileChange, a[0]],
   [IPC.drawingWrite]: (a) => [IPC.externalChange, a[0]],
   [IPC.saveVaultBytes]: (a) => [IPC.fileChange, a[0]],
+  [IPC.docCommit]: (a) => [IPC.fileChange, a[0]],
   [IPC.dbWrite]: (a) => [IPC.dbChange, a[0]],
   [IPC.dbWriteCas]: (a) => [IPC.dbChange, a[0]],
   [IPC.newPage]: () => [IPC.structureChange],
@@ -92,7 +96,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
  *  VAULT_WRITE_EVENTS 映射的回灌事件 —— 发了就是叫别的编辑器 / 设备去重读一份没变过的盘面(收口 N-9)。
  *  三个派发口共用这一份判据:ipc.ts 的 handle 与 vaultFace.call、unit/localVault 的 call。 */
 export function casRejected(channel: string, result: unknown): boolean {
-  return (channel === IPC.drawingWrite || channel === IPC.dbWriteCas || channel === IPC.writeTextFile || channel === IPC.restorePageHistory) && (result as { ok?: unknown } | null | undefined)?.ok === false
+  return (channel === IPC.drawingWrite || channel === IPC.dbWriteCas || channel === IPC.writeTextFile || channel === IPC.restorePageHistory || channel === IPC.docCommit) && (result as { ok?: unknown } | null | undefined)?.ok === false
 }
 
 export interface VaultHandlerDependencies {
@@ -111,6 +115,8 @@ export interface VaultHandlerDependencies {
   notifyPeers?: (origin: unknown, channel: string, payload?: unknown) => void
   /** 页面版本历史(评审 C-20,fs/pageHistory)。缺省 = 不留快照、不注册历史通道(Unit 独立宿主 / 测试)。 */
   pageHistory?: PageHistory
+  /** Document ids and pre-write backups (fs/docStore). Absent = the conditional document write channels are not registered. */
+  docStore?: DocStore
 }
 
 export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
@@ -149,6 +155,18 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     let key: string
     try { key = vault.absPath(rel) } catch { return fn() }
     return withTextWriteLock(key, fn)
+  }
+  /** 写原文件只走一条通道(2026-12-19,文档插件第 2 期规矩 1):一份 .docx / .xlsx / .pptx 一旦有了文档身份(有插件经
+   *  readVersioned / commitBytes / documentId 认领过它),盲写通道(writeBytes / writeFile)就不许再覆盖它 —— 不然旧插件或
+   *  陈旧的保存能把刚经条件提交写进去的那版无声盖掉。没被认领过的文件照旧(旧插件导出、覆盖自己的产物不受影响)。
+   *  身份表读不出来 = 不知道,按拒绝处理。 */
+  const refuseBlindDocWrite = async (rel: string): Promise<void> => {
+    const store = deps.docStore, root = vault.getRoot()
+    if (!store || !root || !pluginTakeoverSuffix(rel)) return
+    let rootRel: string
+    try { rootRel = vaultRel(path.relative(root, vault.absPath(rel))) } catch { return } // escaping paths fail later as before
+    if (!(await vault.pathExists(rootRel).catch(() => true))) return
+    if ((await store.status(root, rootRel)) === 'live') throw new Error('This document is written through commitBytes only')
   }
   /** 同时持几条路径的写锁(Codex 复核返修 P0-3:改名 / 移动 / 删除要与同篇的 CAS 保存互斥)。按键排序后逐层嵌套取锁 ——
    *  所有多锁调用方都按同一顺序取,不会互等成死锁;单锁的保存只拿一把,也成不了环。不可重入:fn 里别再拿这几把。 */
@@ -309,6 +327,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const root = vault.getRoot()
     await withPathLock(filePath, async () => {
       if (vault.getRoot() !== root) throw new Error('Vault changed before byte write')
+      await refuseBlindDocWrite(filePath)
       await vault.writeVaultBytes(filePath, bytes)
     })
     logActivity('file.save', { f: filePath })
@@ -503,6 +522,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       const expectedRoot = typeof opts?.expectedRoot === 'string' ? opts.expectedRoot : null
       const checkRoot = (): void => { if (expectedRoot !== null && vault.getRoot() !== expectedRoot) throw new Error('Vault changed before text save') }
       checkRoot()
+      await refuseBlindDocWrite(filePath)
       if (opts?.strictExisting) checkStrictTextWrite(opts, vault.getRoot())
       if (opts?.create === true) {
         // 仅新建(Codex 复核返修 P1-1,优先于 base):`wx` 独占创建,已存在 → 不写,交回现文(调用方据此打开它 / 换下一个名字);
@@ -597,6 +617,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       if (e != null && vault.isPagePath(pagePath)) deps.notifyPeers?.(e, IPC.externalChange, pagePath)
     }))
 
+  if (deps.docStore) registerDocHandlers({ vault, store: deps.docStore, handle, withPathLock })
   if (deps.pageHistory) registerPageHistoryHandlers({ vault, index, handle, withPathLock, notifyPeers: deps.notifyPeers, history: deps.pageHistory })
 
   handle(IPC.renamePageFile, async (_e, oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string> => {
