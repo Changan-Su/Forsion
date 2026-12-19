@@ -119,6 +119,7 @@ import {
 import { setActivityViewCommand, ACTIVITY_VIEW_KEY } from '../activityViewCommand'
 import { setActiveWindowCommand } from '../activeWindowCommand'
 import { requestDevCommandsSync } from '../devCommands'
+import { achievementsVisible, setAchievementsEntry, ACHIEVEMENTS_VISIBLE_KEY } from '../achievementsEntry'
 import { setWikiFilesEnabled } from '@amadeus/lib/wikiFiles'
 import { setNotesSpellcheckEnabled, useNotesSpellcheck } from '@amadeus/blocks/markdown/spellcheck'
 import { setBracketAutoPairEnabled, setMarkdownAutoPairEnabled, useBracketAutoPair, useMarkdownAutoPair } from '@amadeus/blocks/markdown/autoPairPrefs'
@@ -560,6 +561,8 @@ export const SettingsModal: React.FC<{
   const [activityViewCmd, setActivityViewCmd] = useState<boolean>(() => {
     try { return localStorage.getItem(ACTIVITY_VIEW_KEY) === '1' } catch { return false }
   })
+  // 开发者「显示成就」开关:成就入口(Ribbon / ⌘K / 解锁 toast)缺省隐藏,见 achievementsEntry.ts。
+  const [achievementsOn, setAchievementsOn] = useState<boolean>(achievementsVisible)
   const [draft, setDraft] = useState(p.cfg)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState('')
@@ -3430,6 +3433,14 @@ export const SettingsModal: React.FC<{
                       }} />} />
                     </div>
                     <div className="field">
+                      <SettingsRow fit="inline" label={t('settings.developer.achievements')} description={t('settings.developer.achievementsHint')} control={<SettingsSwitch checked={achievementsOn} label={t('settings.developer.achievements')} onChange={(on) => {
+                            setAchievementsOn(on)
+                            try { localStorage.setItem(ACHIEVEMENTS_VISIBLE_KEY, on ? '1' : '0') } catch { /* ignore */ }
+                            // 本窗立即生效;别的窗口(主窗、分离窗)由 storage 事件按写好的值重算
+                            setAchievementsEntry(on)
+                      }} />} />
+                    </div>
+                    <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activeWindow')} description={t('settings.developer.activeWindowHint')} control={<SettingsSwitch checked={!!stored?.activeWindowEnabled} label={t('settings.developer.activeWindow')} onChange={(on) => {
                             // 真源在主进程配置(默认拒的实现点就在那儿);⌘K 入口同步增删,免 reload。
                             // 主窗那份由**主进程**在 config:set 落盘后推(见 main.ts):这里 .then 里通知的话,
@@ -3454,6 +3465,10 @@ export const SettingsModal: React.FC<{
                           try { localStorage.removeItem(ACTIVITY_VIEW_KEY) } catch { /* ignore */ }
                           setActivityViewCmd(false)
                           setActivityViewCommand(false)
+                          // 成就入口跟着收起:开关只在这一页,关了开发者模式就没地方再关它。
+                          try { localStorage.removeItem(ACHIEVEMENTS_VISIBLE_KEY) } catch { /* ignore */ }
+                          setAchievementsOn(false)
+                          setAchievementsEntry(false) // 别的窗口由 storage 事件收起
                           // 前台窗口采样必须跟着关:它是主进程配置,唯一能关掉它的 UI 就是这个 tab,
                           // 留着开 = 用户看不见的地方一直在采样,默认拒的信任故事当场破。
                           void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
