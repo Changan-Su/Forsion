@@ -58,7 +58,7 @@ registerMessages({
   'market.addons.tag.feature': { zh: '功能拓展', en: 'Feature add-on' },
   'market.addons.tag.adapter': { zh: '适配拓展', en: 'Adapter add-on' },
   'market.addons.tag.other': { zh: '拓展', en: 'Add-on' },
-  'market.addons.baseOf': { zh: '「{names}」的拓展', en: 'Add-on for {names}' },
+  'market.addons.baseOf': { zh: '挂在「{names}」上', en: 'For {names}' },
   'market.addons.baseFact': { zh: '原插件', en: 'Base plugin' },
   'market.addons.sortLabel': { zh: '排序', en: 'Sort' },
   'market.addons.sort.default': { zh: '推荐', en: 'Recommended' },

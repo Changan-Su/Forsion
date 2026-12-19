@@ -354,6 +354,7 @@ async function runOn(tmp, store, shots) {
     const dlg = fl.locator('[data-uninstall-dialog] .un-dlg')
     await dlg.waitFor({ timeout: 10000 })
     const dlgText = await dlg.innerText().catch(() => '')
+    await fl.waitForTimeout(600) // 框淡入完再拍
     await fl.screenshot({ path: path.join(shots, 'm5-uninstall-dialog.png') }).catch(() => {})
     check('M5b 卸载确认框列出它带的引擎插件和技能', /引擎插件/.test(dlgText) && dlgText.includes(ENGINE_PLUGIN) && /技能/.test(dlgText), dlgText.slice(0, 300).replace(/\n/g, ' / '))
     await dlg.locator('.dialog-btn[data-danger]').click()
