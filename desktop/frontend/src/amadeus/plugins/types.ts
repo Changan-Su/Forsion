@@ -1543,10 +1543,84 @@ export interface WidgetContribution {
   /** List the widget in the dashboard and Home libraries, placed with these params. Leave it out for widgets that only
    *  make sense for one object (they are pinned from chat instead). */
   library?: { params?: Record<string, unknown> }
-  /** Draw the face into the host element (themed, framed by the host) and return a cleanup. Throwing in chat keeps the
-   *  generic record; elsewhere the host shows a placeholder. */
-  mount(el: HTMLElement, ctx: WidgetMountContext): (() => void) | void
+  /** The drawn face: draw into the host element (themed, framed by the host) and return a cleanup. Throwing in chat keeps
+   *  the generic record; elsewhere the host shows a placeholder. Optional since 2026-12-19: give `mount`, `data` or both.
+   *  Hosts before 2026-12-19 only know `mount` — to support them, give `mount` too or set `minAppVersion`. */
+  mount?(el: HTMLElement, ctx: WidgetMountContext): (() => void) | void
+  /** The data face (2026-12-19+): return plain JSON in one of the host's layouts (`WidgetData`) and the host draws it —
+   *  no DOM. Used where a drawn face does not fit: small dashboard cards and the phone app prefer it, chat and larger
+   *  cards fall back to it when there is no `mount`, and system desktop widgets use only this. May return a Promise.
+   *  Called when the card is mounted, on `ctx.widgets.invalidate(id)`, and when the window comes back after 30 s or more;
+   *  one call in flight per instance, size and place. Throwing, an invalid value or no answer within 10 s shows
+   *  "Can't read it right now" and keeps the last good value — it never counts as empty. Return `{ deleted: true }` only
+   *  when your own read answered "this is gone" (same as `markDeleted()`). */
+  data?(p: WidgetDataParams, opts: { signal: AbortSignal }): unknown
+  /** System desktop widgets show only the title and "N items" for this widget (default false). In the app it shows as
+   *  usual. */
+  private?: boolean
 }
+
+/** What WidgetContribution.data gets (2026-12-19+). */
+export interface WidgetDataParams {
+  /** The same frozen copy `mount` gets. Validate before use. */
+  params: Readonly<Record<string, unknown>>
+  /** Small / medium / large. Dashboard `sm` = s, `md` / `wide` = m, `lg` / `full` = l; chat and the card rail ask for m. */
+  size: 's' | 'm' | 'l'
+  /** Where it will be drawn; `system` = a system desktop widget (macOS first). */
+  surface: WidgetSurface | 'system'
+}
+
+/** Fields every data-face layout may carry. All text is plain (never parsed as Markdown). */
+export interface WidgetDataCommon {
+  /** Bump only when a later host documents a new version of this layout; hosts draw "Update Forsion to show this" for
+   *  versions they do not know. Default 1. */
+  layoutVersion?: number
+  /** Where a click goes. Only `forsion://` links; anything else is dropped. Without one, a click does nothing (a
+   *  manifest card opens its `space`). */
+  url?: string
+}
+/** `list`: the same rows as a manifest list card (`ctx.widgets.provide`), cut to the size the same way. */
+export interface WidgetDataList extends WidgetDataCommon {
+  layout: 'list'
+  rows: Array<{ id?: string; title: string; time?: string; meta?: string; tone?: 'accent' | 'warn' | 'muted'; done?: boolean; now?: boolean; group?: string; url?: string }>
+  footer?: string
+  empty?: string
+}
+/** `stat`: one big number and a line. `value` is a string — format it yourself (`'1,204'`, `'3.5'`). */
+export interface WidgetDataStat extends WidgetDataCommon {
+  layout: 'stat'
+  value: string
+  unit?: string
+  label: string
+  /** A short change line (`'+3 vs last week'`), drawn in the signal color; `tone: 'warn'` draws it in the warning red
+   *  (same as list rows). */
+  delta?: string
+  tone?: 'accent' | 'warn' | 'muted'
+}
+/** `progress`: a bar (a ring on the small size). */
+export interface WidgetDataProgress extends WidgetDataCommon {
+  layout: 'progress'
+  done: number
+  total: number
+  label: string
+  /** One more line on the large size. */
+  meta?: string
+}
+/** `item`: the summary of one thing (a post, a note, a file). */
+export interface WidgetDataItem extends WidgetDataCommon {
+  layout: 'item'
+  title: string
+  text?: string
+  source?: string
+  time?: string
+  /** A picture under your package's `assets/` (full relative path such as `assets/cover.png`, as for `ctx.assets.url`)
+   *  or a `data:image/png|jpeg|webp` URL of at most 64 KB. No
+   *  external links (they would track the user). Not drawn on the small size or on system desktop widgets. */
+  thumb?: string
+}
+/** The object behind this widget is gone (same as WidgetMountContext.markDeleted). */
+export interface WidgetDataDeleted { deleted: true }
+export type WidgetData = WidgetDataList | WidgetDataStat | WidgetDataProgress | WidgetDataItem | WidgetDataDeleted
 
 /** One call handed to ToolLabelContribution.describe (2026-11-13+). */
 export interface ToolLabelCall {
@@ -3261,7 +3335,9 @@ export interface PluginContext {
    *  manifest 里可写 `sizes`(这张卡支持哪几档,缺省三档)和 `defaultSize`(新放上去的档,缺省 m)。**写了 `sizes`** = 你按
    *  size 自己出行,宿主原样画;**没写** = 宿主按档截:小 = 第一行放大 + 「还有 N 条」、中 = 前 4 行不画分组、大 = 最多 12 行 + 分组 + 底栏。
    *  同一张卡不同档 / 位置各调一次 fn、各存一份。仪表盘上列表卡优先:别给 `ctx.registerWidget` 的组件用和列表卡相同的 id。
-   *  卡不在主页、也不在打开着的仪表盘上,宿主就不来要。 */
+   *  卡不在主页、也不在打开着的仪表盘上,宿主就不来要。
+   *  **版式(2026-12-19+)**:manifest `layout` 还可写 `stat` / `progress` / `item`;这时 fn 返回那种版式的对象
+   *  (`{ layout: 'stat', value, label, … }`,字段见 `WidgetData`),写的是哪种就返回哪种,对不上画「读不到」。`list` 照旧返回行。 */
   widgets?: {
     provide(id: string, fn: (params: PluginWidgetListParams, opts: { signal: AbortSignal }) => unknown): { dispose(): void }
     invalidate(id?: string): void
@@ -3950,6 +4026,7 @@ export interface PluginAutomationRule {
 }
 
 /** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。
+ *  fn 返回什么跟着 manifest 的 `layout`:`list` 返回行的数组或 `{ rows, … }`,`stat` / `progress` / `item` 返回带同名 `layout` 的对象(`WidgetData`)。
  *  `surface` 只有 `home`(经典主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
 export interface PluginWidgetListParams {
   size?: 's' | 'm' | 'l'

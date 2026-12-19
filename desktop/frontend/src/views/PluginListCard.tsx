@@ -10,6 +10,7 @@ import { pluginWanted, usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { tierList, usePluginWidgetData, type WidgetListRow } from '../amadeus/plugins/pluginWidgets'
 import type { WidgetTier } from '@amadeus-shared/ipc'
+import { ManifestDataFace, openWidgetUrl } from '../components/WidgetDataFace'
 import './homeList.css'
 
 registerMessages({
@@ -70,6 +71,17 @@ export function HomeList({ rows, footer, empty, hero, groups = true }: { rows: H
 
 /** 插件 manifest 列表卡的卡身。tier 不给 = 经典主页:按中档取数,不截、不放大(照 12-19 之前的样子)。 */
 export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId: string; widgetId: string; tier?: WidgetTier; surface: 'home' | 'dashboard' }): React.JSX.Element {
+  const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
+  const wanted = usePluginStore((s) => (plugin ? pluginWanted(plugin, s.disabledIds) : false))
+  const spec = plugin?.widgets?.find((w) => w.id === widgetId)
+  // 版式不是 list(2026-12-19+):同一份 provide,按数据脸画(ListBody 只管列表)
+  if (spec && spec.layout !== 'list' && plugin && !plugin.blocked && wanted) {
+    return <ManifestDataFace pluginId={pluginId} widgetId={widgetId} layout={spec.layout} tier={tier ?? 'm'} surface={surface} onOpen={spec.space ? () => launchSpace(spec.space!) : undefined} />
+  }
+  return <ListBody pluginId={pluginId} widgetId={widgetId} tier={tier} surface={surface} />
+}
+
+function ListBody({ pluginId, widgetId, tier, surface }: { pluginId: string; widgetId: string; tier?: WidgetTier; surface: 'home' | 'dashboard' }): React.JSX.Element {
   const { t, locale } = useI18n()
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
   const wanted = usePluginStore((s) => (plugin ? pluginWanted(plugin, s.disabledIds) : false))
@@ -92,7 +104,8 @@ export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId
   const list = data.status === 'none' ? { rows: [] } : data.list ?? { rows: [] }
   const go = spec.space ? () => launchSpace(spec.space!) : undefined
   const empty = list.empty ?? t('home.w.empty')
-  const rowsOf = (rows: WidgetListRow[]): HomeListRow[] => rows.map((r) => ({ ...r, key: r.id, onClick: go }))
+  // 行带 forsion:// 的 url(2026-12-19+)就点行去那里,打不开再走卡的 Space
+  const rowsOf = (rows: WidgetListRow[]): HomeListRow[] => rows.map((r) => ({ ...r, key: r.id, onClick: r.url ? () => { void openWidgetUrl(r.url!).then((ok) => { if (!ok) go?.() }) } : go }))
   if (!tier) return <HomeList rows={rowsOf(list.rows)} footer={list.footer} empty={empty} />
   const shaped = tierList(list, tier, !!spec.sizes?.length)
   const footer = shaped.footer ?? (shaped.more > 0 ? t('home.w.more', { n: shaped.more }) : undefined)

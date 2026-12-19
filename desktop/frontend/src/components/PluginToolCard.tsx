@@ -7,7 +7,7 @@
  * 挂载(先跑插件的清理)、在新位置重新 mount,视图状态经 call.state 交还。没有 Desk 的地方(手机、Desk 关着、
  * 画布 / 子会话占着侧边)一律卡片。
  */
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, LayoutGrid, MessageSquare, PanelRight, Puzzle } from 'lucide-react'
 import type { ToolEvent } from '../types'
 import { useApp, type DeskItem } from '../stores/appStore'
@@ -23,7 +23,7 @@ export { useToolCardOf, type ToolCardClaim } from '../amadeus/plugins/toolResult
 import { quoteInMainChat } from '../views/chat2/btwStore'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { UI_MODE } from '@lcl/engine'
-import { planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
+import { LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
 import { PlaceActions } from './WidgetHost'
 import './PluginToolCard.css'
 
@@ -164,9 +164,12 @@ export function CardMount({ event, claim, surface, onQuote, fallback }: {
   quoteRef.current = onQuote
   const { item } = claim
   const failed = failedItem === item
+  // 组件只有数据脸(2026-12-19+):聊天 / Desk 里画中档数据脸;两张都没有 = 通用记录。有自绘脸照旧自绘
+  const w = claim.widget
+  const face = w ? pickWidgetFace({ hasMount: typeof w.item.mount === 'function', hasData: typeof w.item.data === 'function', surface: surface === 'desk' ? 'desk' : 'chat' }) : 'mount'
   useEffect(() => {
     const el = host.current
-    if (!el) return
+    if (!el || face !== 'mount') return
     el.textContent = ''
     let cleanup: (() => void) | void
     try {
@@ -188,7 +191,18 @@ export function CardMount({ event, claim, surface, onQuote, fallback }: {
       try { cleanup?.() } catch (e) { console.warn(`[plugin:${claim.pluginId}] 工具结果卡片清理失败`, e) }
       el.textContent = ''
     }
-  }, [item, failed, event.id, event.name, event.arguments, event.result, surface]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [item, failed, event.id, event.name, event.arguments, event.result, surface, face]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (face === 'none') return <>{fallback}</>
+  if (face === 'data' && w) {
+    // data 抛错 / 不合格 / 超时且手里没有上一份 = 通用记录(同 mount 抛错)
+    return (
+      <div className={`plugin-tool-card-body ${surface}`} data-plugin-tool-card-body={surface}>
+        <Suspense fallback={null}>
+          <LazyWidgetDataFace pluginId={w.pluginId} widgetId={w.item.id} params={w.params} tier="m" surface={surface === 'desk' ? 'desk' : 'chat'} widgetKey={w.key} item={w.item} failedFallback={fallback} />
+        </Suspense>
+      </div>
+    )
+  }
   return failed ? <>{fallback}</> : <div ref={host} className={`plugin-tool-card-body ${surface}`} data-plugin-tool-card-body={surface} />
 }
 
