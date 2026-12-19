@@ -84,9 +84,9 @@ describe('runs.start with a voice call grant', () => {
     await expect(sdk().status(R1, 'u1')).resolves.toMatchObject({ sessionId: CALL });
   });
 
-  it('without a model of its own, the session model is used; without the request nothing is pre-authorized', async () => {
+  it("without a model of its own, Forsion's default model is used; without the request nothing is pre-authorized", async () => {
     await start({ voiceGrant: grant() });
-    expect(m.runs.get(R1).model_id).toBe('session/model');
+    expect(m.runs.get(R1).model_id).toBe('test/model');
     expect(inputOf(R1).pluginPreauth).toBeUndefined();
     expect(runPreauth(R1)).toBeUndefined();
   });

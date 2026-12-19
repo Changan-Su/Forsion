@@ -34,7 +34,7 @@ export interface PluginRunStart {
    *  The run is created in that call's chat session (its approval cards show there), with the call's message as this
    *  turn's user message; your `prompt` reaches the model as an extra instruction for this run only. `sessionId` must
    *  be the call's session or omitted; `agentSlug`, `engineId`, `planMode`, `readOnly`, `resumeSessionId` and
-   *  `parentSessionId` are refused. The session's settings are not changed. */
+   *  `parentSessionId` are refused. Without `modelId`, Forsion's default model. The session's settings are not changed. */
   voiceGrant?: string;
 }
 /** Consent state for task pre-authorization. 'granted-all' = the 'all' level (includes the standard one).
@@ -117,7 +117,8 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
         return { sessionId, runId };
       }
       if ((await deps().state.getSessionOwner(sessionId)) !== p.userId) throw new Error('Session not found');
-      const modelId = p.modelId || grant.modelId;
+      // Without a model of its own: Forsion's default model, as for the plugin's other tasks (not the call's chat model).
+      const modelId = p.modelId || deps().profile.defaultModelId || grant.modelId;
       if (!modelId) throw new Error('Select a model');
       const agentConfig = { ...grant.agentConfig, pluginToolNames: p.toolNames || [] };
       const preauth = p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all';
