@@ -134,7 +134,7 @@ function refresh(choices: PersonalChoice[], moved: Record<string,string[]>, resu
     return next
   }
   // The default agent stays on the refreshed built-in; so does a new-chat draft that points at it.
-  const draft = (cfg: AgentConfig | null | undefined, def: string) =>
+  const draft = (cfg: AgentConfig | undefined, def: string) =>
     cfg?.agentSlug && cfg.agentSlug === def ? { ...fix(cfg), agentSlug: def } : fix(cfg)
   useApp.setState(s => ({
     agentAvatars: {},
