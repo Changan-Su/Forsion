@@ -53,6 +53,10 @@ describe('主循环接线', () => {
     expect(i).toBeGreaterThan(0);
     expect(i).toBeLessThan(loop.indexOf('if (!modeBound) delete agentConfig.mode;'));
   });
+  it('不对着项目的插件模式会话给自己的空目录当 cwd', () => {
+    expect(loop).toContain("if (modeSpec && execMode === 'host' && !cwd) {");
+    expect(loop).toContain("'mode-work'");
+  });
   it('收尾后的建议快照 / 窗口外检查点不给插件模式', () => {
     expect(loop).toMatch(/!safetyStopped && !modeSpec\) stashSuggestionSeed/);
     expect(loop).toMatch(/if \(!modeSpec\) \{ \/\/ 插件模式:收尾后另起的这次压缩/);

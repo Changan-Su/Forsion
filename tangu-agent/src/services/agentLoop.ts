@@ -2370,6 +2370,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     } catch { /* Keep remote notes available even on a read-only disk. */ }
   }
+  // 不对着项目的插件模式会话(host、没有 cwd):给一个这条会话自己的空目录,别让相对路径落到引擎进程的工作目录上
+  if (modeSpec && execMode === 'host' && !cwd) {
+    try {
+      const dir = path.join(realpathSync.native(tanguHome()), 'mode-work', createHash('sha256').update(sessionId).digest('hex').slice(0, 32));
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      cwd = realpathSync.native(dir);
+    } catch { throw new Error('Cannot prepare a working folder for this mode.'); }
+  }
   setRunCwd(cwd); // 项目级技能 <cwd>/.forsion/skills 扫描据此(host 才有 cwd)
   // 手聊 Muse(私聊,或普通会话里切到 Muse;周期 run 不算):系统提示里要补一段聊天口径,见下面 2'')。
   // 它的 Space 目录不用另加可写根 —— fsPolicy.writableRoots 本来就把 agents/<自己>/ 整个算进去。
