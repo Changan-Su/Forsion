@@ -38,10 +38,10 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
+import { ADDON_ENGINE_ALLOWED_DIRS, declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { recordedPackageId } from './pluginInstallRecord'
-import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
+import { checkHealthStoreDirectory, detectMarketType, engineHalfDirsIn, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
 import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
   type MarketPluginUpdates, type PluginRollbackResult, type StagedPluginInfo,
@@ -115,6 +115,11 @@ export function createMarketPluginUpdater(o: {
   /** Is the "Plugin add-ons" switch on for this launch? Off (or unreadable) → recorded add-on holds are ignored at init
    *  (nothing on the add-on side runs, and the settings page that offers "Update anyway" is hidden). Absent = on. */
   addonsOn?: () => boolean | Promise<boolean>
+  /** Is "Add-on tools and skills" on for this launch (read once in init, with `addonsOn`)? On → an add-on package that carries
+   *  `tangu-plugins/` or `skills/` passes the loader's gate the way the loader judges it with the switch on (`addonEngine`), so it can be
+   *  staged and swapped in (the swap replaces the whole folder, before the engine starts). Off, unreadable or absent → such a package is
+   *  refused as before; one already staged waits for a launch with the switch on. */
+  addonEngineOn?: () => boolean | Promise<boolean>
   /** The manual install's kind gate (main.ts: marketContentIpc.ts `assertNotContentAddon`): throws when the Store marks the item
    *  as content, or its kind can't be read. Called for Forsion plugin packages only while the switch is on (as a manual install).
    *  Absent = no kind gate (and init does not ask for `kindChecked`). */
@@ -204,7 +209,7 @@ export function createMarketPluginUpdater(o: {
     const on = recovering || (addonsRead && addonsOn)
     if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, on ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
     if (type === 'amadeus-plugin' && on && declaresExtends(m as { extends?: unknown })
-      && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering })).blocked) throw new Error('install: incompatible plugin')
+      && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering, ...(recovering || engineOn ? { addonEngine: true } : {}) })).blocked) throw new Error('install: incompatible plugin')
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
   // The package this folder was installed as: the host's install record (pluginInstallRecord.ts) when there is one, else the
@@ -235,7 +240,10 @@ export function createMarketPluginUpdater(o: {
       try { raw = JSON.parse(text) } catch { return 'no' }
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !declaresExtends(raw as { extends?: unknown })) return 'no'
       const m = raw as Record<string, unknown>
-      return (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: typeof m.id === 'string' ? m.id : undefined })).blocked ? 'no' : 'wait'
+      // "Plugin add-ons" on, only "Add-on tools and skills" off: only a package that carries tools or skills waits (it is the only kind
+      // the switch decides); a folder that can't be read is not known to carry them → as before
+      if (addonsOn && !(await engineHalfDirsIn(dir))?.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))) return 'no'
+      return (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: typeof m.id === 'string' ? m.id : undefined, addonEngine: true })).blocked ? 'no' : 'wait'
     } catch { return 'no' }
   }
   /** A Forsion plugin add-on package that has no code at all (manifest `extends`, no `main`, no main.js): the only kind of copy that
@@ -347,6 +355,8 @@ export function createMarketPluginUpdater(o: {
   const active = (id: string) => { const x = items.find((it) => it.id === id); return !!x && effective(x) }
   /** The staged version stays staged at this launch: the switch is on, the hold names exactly this version, not waived. */
   let addonsOn = true
+  /** "Add-on tools and skills" for this launch (`addonEngineOn`); read in init with `addonsOn`, off until then. */
+  let engineOn = false
   /** init has read the switch (before that, add-on packages are checked as with the switch off). */
   let addonsRead = false
   const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
@@ -567,6 +577,7 @@ export function createMarketPluginUpdater(o: {
     await recoverSwaps()
     // Read the desktop startup value once. An unavailable value leaves add-on holds inactive.
     try { addonsOn = o.addonsOn ? (await o.addonsOn()) === true : true } catch { addonsOn = false }
+    try { engineOn = addonsOn && !!o.addonEngineOn && (await o.addonEngineOn()) === true } catch { engineOn = false }
     addonsRead = true
     // Activation happens before engine/renderer discovery. Keep a recoverable old directory until commit.
     for (const x of items) {
@@ -594,6 +605,9 @@ export function createMarketPluginUpdater(o: {
             probeFailed = probe.unknown
           }
         }
+        // "Plugin add-ons" on, "Add-on tools and skills" off: a staged add-on that carries tools or skills waits the same way (only a clear
+        // 'wait'; a read error here goes on to the read below, exactly as before the switch existed)
+        else if (x.pendingVersion && !engineOn && (await addonWaitsForSwitch(x)) === 'wait') { x.phase = 'staged'; continue }
         const old = await manifest(x.type, target)
         x.installedVersion = old.version
         // A hold / waiver only ever applies to the version that is staged now (a newer download voided it).

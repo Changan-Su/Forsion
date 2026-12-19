@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { assertAddonInstallTarget, checkMarketPackage, gateInstalledPlugin } from './marketInstall'
+import { assertAddonInstallTarget, assertStagedAddon, checkMarketPackage, gateInstalledPlugin, writeStorePlugin } from './marketInstall'
 import { effectivePluginId } from '../shared/products'
 import { assertMarketplaceRequirements, compareAppVersions } from '../shared/marketplace'
 
@@ -60,6 +60,57 @@ describe('marketplace package requirements and identity', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+  it('replaces an installed add-on that carries tools or skills as a whole folder, gated, and keeps the installed version first', async () => {
+    const zip = (manifest: object, extra: Record<string, string> = {}) => {
+      const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x')
+      for (const [name, text] of Object.entries(extra)) z.file(`repo/${name}`, text)
+      return z.generateAsync({ type: 'nodebuffer' })
+    }
+    const v1 = { id: 'kit', version: '1.0.0', apiVersion: 2, extends: { id: 'base' }, minAppVersion: '2.15.3' }
+    const root = await mkdtemp(join(tmpdir(), 'addon-engine-swap-'))
+    try {
+      const dest = join(root, 'plugins', 'market-kit')
+      await mkdir(join(dest, 'tangu-plugins', 'a'), { recursive: true })
+      await mkdir(join(dest, 'tangu-plugins', 'b'), { recursive: true })
+      await writeFile(join(dest, 'manifest.json'), JSON.stringify(v1))
+      await writeFile(join(dest, 'tangu-plugins', 'a', 'index.mjs'), 'v1')
+      await writeFile(join(dest, 'tangu-plugins', 'b', 'index.mjs'), 'v1')
+      const kept: Array<[boolean, string | undefined]> = []
+      const checked: string[] = []
+      const engineSwap = async (staging: string) => {
+        checked.push(staging)
+        await assertStagedAddon(staging, { appVersion: '2.15.3', selfId: 'kit', addons: true })
+      }
+      const base = { dest, slug: 'market-kit', isBuiltin: () => false, keepBefore: async (r: boolean, v?: string) => { kept.push([r, v]); return { kept: true as const } }, engineSwap }
+      // v2 drops tool b and changes a: the folder is replaced, b is gone (an in-place unpack would have left it)
+      await writeStorePlugin({ ...base, buf: await zip({ ...v1, version: '2.0.0' }, { 'tangu-plugins/a/index.mjs': 'v2', 'tangu-plugins/a/tangu-plugin.json': '{}' }) })
+      expect(await readFile(join(dest, 'tangu-plugins', 'a', 'index.mjs'), 'utf8')).toBe('v2')
+      expect(await readdir(join(dest, 'tangu-plugins'))).toEqual(['a'])
+      expect(kept).toEqual([[false, undefined]])
+      expect(checked).toHaveLength(1)
+      expect((await readdir(join(root, 'plugins'))).sort()).toEqual(['market-kit']) // no staging or backup left
+      // a staged package that fails the loader's gate (agents/) is never swapped in: the installed copy stays as it was
+      await expect(writeStorePlugin({ ...base, buf: await zip({ ...v1, version: '3.0.0' }, { 'tangu-plugins/a/index.mjs': 'v3', 'agents/x/config.toml': '' }) }))
+        .rejects.toThrow('add-ons cannot carry agents/')
+      expect(await readFile(join(dest, 'tangu-plugins', 'a', 'index.mjs'), 'utf8')).toBe('v2')
+      expect(JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')).version).toBe('2.0.0')
+      // minAppVersion below the gate: refused, untouched
+      await expect(writeStorePlugin({ ...base, buf: await zip({ ...v1, version: '3.0.0', minAppVersion: '2.15.2' }, { 'skills/s/SKILL.md': '---' }) })).rejects.toThrow()
+      expect(JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')).version).toBe('2.0.0')
+      // keeping the installed version failed (read error): nothing is replaced
+      await expect(writeStorePlugin({ ...base, keepBefore: async () => ({ kept: false as const, why: 'unreadable' as const }), buf: await zip({ ...v1, version: '4.0.0' }, { 'skills/s/SKILL.md': '---' }) }))
+        .rejects.toThrow('the installed version could not be kept')
+      expect(JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')).version).toBe('2.0.0')
+      // without engineSwap (switch off) the unpack stays in place, as before
+      const plainDest = join(root, 'plugins', 'market-plain')
+      await mkdir(plainDest, { recursive: true })
+      await writeFile(join(plainDest, 'old.txt'), 'left')
+      await writeStorePlugin({ ...base, dest: plainDest, slug: 'market-plain', engineSwap: null, buf: await zip({ ...v1, version: '2.0.0' }) })
+      expect(await readFile(join(plainDest, 'old.txt'), 'utf8')).toBe('left')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('with the add-on engine switch on: lets tangu-plugins/ and skills/ through, still refuses agents/, and requires minAppVersion', async () => {
     const zip = (manifest: object, extra: Record<string, string> = {}) => {
       const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x')
@@ -86,13 +137,13 @@ describe('marketplace package requirements and identity', () => {
       const bytes = await zip(addon, skill)
       await expect(assertAddonInstallTarget(bytes, wasAddon, on)).resolves.toBeUndefined() // 装着的是内容拓展:照常更新
       await mkdir(join(wasAddon, 'skills'))
-      // 装着的已经带技能:不原地覆盖(旧文件会留下),先卸再装
-      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
+      // 装着的已经带技能、来的也是拓展:放行,由 writeStorePlugin 整目录替换(见下一条)
+      await expect(assertAddonInstallTarget(bytes, wasAddon, on)).resolves.toBeUndefined()
       await expect(assertAddonInstallTarget(bytes, wasAddon)).rejects.toThrow('install: add-ons cannot carry engine content')
       // 新版不再是拓展(去掉了 extends):装着的那份带技能,原地解包会把旧的 skills/ 留给引擎当普通捆绑包装上 —— 同样先卸再装,开关开关都一样
       const plainNext = await zip({ id: 'anki', version: '0.2.0', apiVersion: 1 })
-      await expect(assertAddonInstallTarget(plainNext, wasAddon, on)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
-      await expect(assertAddonInstallTarget(plainNext, wasAddon)).rejects.toThrow('cannot be updated in place yet; uninstall it first')
+      await expect(assertAddonInstallTarget(plainNext, wasAddon, on)).rejects.toThrow('cannot be updated in place by a release that is no longer an add-on; uninstall it first')
+      await expect(assertAddonInstallTarget(plainNext, wasAddon)).rejects.toThrow('cannot be updated in place by a release that is no longer an add-on; uninstall it first')
       // 装着的是普通插件、带自己的引擎那一半:普通插件更新照旧
       const plainHere = join(root, 'plain-bundle')
       await mkdir(join(plainHere, 'tangu-plugins'), { recursive: true })

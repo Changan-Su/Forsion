@@ -153,12 +153,13 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
 /**
  * 商店装拓展之前看一眼目标目录(插件拓展,2026-12-05+)。解包是原地覆盖,上一版留下的文件不会被删:
  * 一个装着的普通插件原地「更新」成拓展,它的 main.js 会被当成拓展的代码、引擎那一半旧引擎照跑(12-05 评审)。所以:
- *  · 目标目录顶层有 tangu-plugins/、skills/、agents/(不分大小写)→ 不装;
+ *  · 目标目录顶层有 tangu-plugins/、skills/、agents/(不分大小写)→ 不装;「拓展的工具和技能」开着时只拒 agents/,
+ *    带 tangu-plugins/、skills/ 的那份由 writeStorePlugin 整目录替换(engineSwap);
  *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
  * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
  */
-/** 开关开着时,装着的拓展已经带工具 / 技能:不原地更新(见 assertAddonInstallTarget)。 */
-export const ADDON_ENGINE_IN_PLACE_REASON = 'install: an add-on that carries tools or skills cannot be updated in place yet; uninstall it first'
+/** 装着的拓展带工具 / 技能、来的包却不是拓展:不原地覆盖,先卸再装(见 assertAddonInstallTarget)。来的也是拓展时由 writeStorePlugin 整目录替换。 */
+export const ADDON_ENGINE_IN_PLACE_REASON = 'install: an add-on that carries tools or skills cannot be updated in place by a release that is no longer an add-on; uninstall it first'
 export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, opts: { addonEngine?: boolean } = {}): Promise<void> {
   const zip = await JSZip.loadAsync(zipBuffer)
   const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
@@ -182,8 +183,8 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   } else {
     // 「拓展的工具和技能」开着:agents/ 照拒;装着的那份已经带 tangu-plugins/ 或 skills/ 也不原地覆盖
     // (解包不删旧文件,新版删掉的工具 / 技能会留在那里接着被引擎装上),先卸再装
+    // 装着的那份已经带 tangu-plugins/ 或 skills/:不原地解包,由 writeStorePlugin 整目录替换(engineSwap,解包不删旧文件,新版删掉的工具 / 技能会留下)
     if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()) && !ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_AGENTS_REASON}`)
-    if (names.some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
   }
   if (!names.includes('manifest.json')) return
   let current: unknown
@@ -191,6 +192,36 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string, 
   if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
     throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
+}
+
+/** 装着的那份顶层带 tangu-plugins/ 或 skills/(不分大小写)。不存在 = 不带;读不出 = 不知道,不装(读失败 ≠ 空)。 */
+async function installedEngineHalf(dest: string): Promise<boolean> {
+  try {
+    return (await readdir(dest)).some((n) => ADDON_ENGINE_ALLOWED_DIRS.includes(n.toLowerCase()))
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return false
+    throw new Error('install: the installed copy could not be read')
+  }
+}
+
+/**
+ * 商店换上带工具 / 技能的拓展前,对解出来的那一份做的核对(writeStorePlugin 的 engineSwap):清单读得出、仍是拓展,
+ * 过桌面装载器的整道门禁(「拓展的工具和技能」开着那一路:agents/ 拒、minAppVersion 不够拒),读不出一律拒。
+ * 和沙箱「安装到我的 Forsion」同一套判法(sandboxAddonInstall.ts),只是来的包不带工具和技能也照装(新版去掉了引擎那一半)。
+ */
+export async function assertStagedAddon(staging: string, o: { appVersion: string | null; selfId: string | null; addons: boolean }): Promise<void> {
+  let m: Record<string, unknown>
+  try {
+    const v: unknown = JSON.parse(await readFile(join(staging, 'manifest.json'), 'utf8'))
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object')
+    m = v as Record<string, unknown>
+  } catch { throw new Error('install: invalid manifest') }
+  if (!declaresExtends(m)) throw new Error(ADDON_ENGINE_IN_PLACE_REASON)
+  let gate: Awaited<ReturnType<typeof gateInstalledPlugin>>
+  try {
+    gate = await gateInstalledPlugin(staging, m, o.appVersion, { addons: o.addons, ...(o.selfId ? { selfId: o.selfId } : {}), strict: true, addonEngine: true })
+  } catch { throw new Error('install: the package could not be read') }
+  if (gate.blocked || gate.reason) throw new Error(`install: ${gate.reason ?? `incompatible plugin (${gate.blocked})`}`)
 }
 
 /** 目标目录装着一个带引擎那一半的拓展 → 不原地覆盖(ADDON_ENGINE_IN_PLACE_REASON)。不存在 = 放过;读不出 = 拒。 */
@@ -374,11 +405,15 @@ export async function writeStorePlugin(o: {
   rebase?: StoreAddonRebase | null
   records?: Record<string, string | null> | null
   isBuiltin(id: string): boolean
+  /** 「拓展的工具和技能」开着时给:装着的那份带 tangu-plugins/ 或 skills/ → 不原地解包,解到旁边、过这道核对再整目录换上
+   *  (原地解包不删旧文件,上一版的工具 / 技能会留下来接着被引擎装上)。关着不给(assertAddonInstallTarget 已经拒了)。 */
+  engineSwap?: ((staging: string) => Promise<void>) | null
 }): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
   const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
   const plain = async (replace: boolean, incoming?: string): Promise<{ files: number }> => {
+    const swap = o.engineSwap && await installedEngineHalf(o.dest) ? o.engineSwap : null
     assertKeptBefore(await o.keepBefore(replace, incoming))
-    return { files: await installMarketZip(o.buf, o.dest, manifests) }
+    return { files: await installMarketZip(o.buf, o.dest, manifests, swap ? { check: swap } : {}) }
   }
   if (!o.rebase) return plain(false)
   const zip = await JSZip.loadAsync(o.buf)
@@ -466,16 +501,19 @@ export async function checkHealthStoreDirectory(slug: string, dir: string): Prom
   await checkFiles('')
 }
 
-export async function installMarketZip(bytes: Buffer, dest: string, manifests: string[]): Promise<number> {
+export async function installMarketZip(bytes: Buffer, dest: string, manifests: string[], opts: { check?: (staging: string) => Promise<void> } = {}): Promise<number> {
   const slug = basename(dest)
-  if (!isHealthSlug(slug)) return extractZipToDir(bytes, dest, manifests)
+  const health = isHealthSlug(slug)
+  if (!health && !opts.check) return extractZipToDir(bytes, dest, manifests)
+  // 整目录替换:解到同级的点目录(装载器跳过点目录)、核过再换上;换不上就把装着的那份挪回
   const parent = dirname(dest)
   await mkdir(parent, { recursive: true })
-  const staging = await mkdtemp(join(parent, '.health-install-'))
+  const staging = await mkdtemp(join(parent, health ? '.health-install-' : `.${slug}.installing-`))
   const backup = join(parent, '.' + slug + '.previous')
   try {
     const files = await extractZipToDir(bytes, staging, manifests)
-    await checkHealthStoreDirectory(slug, staging)
+    if (health) await checkHealthStoreDirectory(slug, staging)
+    if (opts.check) await opts.check(staging)
     // Restore an interrupted swap before retrying. Both names are on the same filesystem.
     const exists = async (dir: string) => readdir(dir).then(() => true, (err: NodeJS.ErrnoException) => {
       if (err.code !== 'ENOENT') throw err
