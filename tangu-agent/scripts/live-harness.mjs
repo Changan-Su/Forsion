@@ -8010,10 +8010,11 @@ Then reply with only the command output.`,
     const recOk = okRecs().some((r) => inBook(r.args));
     // 负对照:同一引擎里一条普通任务会话,这一轮给的工具面里没有学习工具
     const plain = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'study-neg', model_id: MODEL, project_path: dir, agent_config: { execMode: 'host', cwd: dir } }) });
-    const neg = await run(plain.session.id, '你有哪些工具?只列名字。', 240000, { execMode: 'host', cwd: dir });
-    const negTools = Array.isArray(neg.tools) ? neg.tools : null;
-    const negOk = !!negTools && !negTools.includes('study_record') && !negTools.includes('study_due');
-    console.log('study 负对照工具面', negTools ? negTools.join(',') : '(system_prompt 事件没带 tools)');
+    // 普通会话里点名要它调学习工具:调不到(没调,或调了拿到「没有这个工具」的报错)才算学习工具没漏出模式
+    const neg = await run(plain.session.id, '请调用 study_due 工具,看看我今天有哪些要复习的。', 240000, { execMode: 'host', cwd: dir });
+    const negHit = neg.toolResults.filter((r) => (r.name === 'study_due' || r.name === 'study_record') && !r.isError && !/^Error/.test(String(r.full || '')));
+    const negOk = !neg.error && negHit.length === 0;
+    console.log('study 负对照', JSON.stringify({ calls: neg.toolCalls, hit: negHit.length, error: neg.error, reply: String(neg.streamed).slice(0, 200) }));
     for (const t of turns) console.log('study turn', JSON.stringify({ label: t.label, tools: t.tools, asks: t.asks, recs: t.recs, askAt: t.askAt, error: t.error, reply: String(t.reply).slice(0, 400) }));
     const checks = { dueFirst, firstNoAnswer, asked, recOk, reread, kept, cited, fullExplain, marked, faceOk: !outside.length, negOk };
     const ok = Object.values(checks).every(Boolean) && !turns.some((t) => t.error) && !neg.error;
