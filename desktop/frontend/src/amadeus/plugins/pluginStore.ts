@@ -98,7 +98,7 @@ import { openPanel, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAv
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, rescanPlugins, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -4197,6 +4197,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
     // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
     call: (t, addons) => pluginAddonsCall(t, addons),
+    rescan: (t) => rescanPlugins(t).then(() => true, () => false),
     changed: () => announcePluginRuntimeChanged(),
     plugins: () => get().plugins,
     wanted: (p) => pluginWanted(p, get().disabledIds),
