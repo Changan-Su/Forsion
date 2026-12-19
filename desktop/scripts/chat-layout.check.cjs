@@ -118,6 +118,8 @@ async function main() {
     const picks = () => pop.locator('.chat-pick-row[aria-selected="true"]').evaluateAll((els) => els
       .map((el) => ({ id: el.dataset.pickId, at: Number(el.querySelector('.chat-pick-index')?.textContent || 0) }))
       .sort((x, y) => x.at - y.at).map((x) => x.id.replace(/^engine:/, '')))
+    // 11-27 起(33bb10f17)胶囊收起有一段收回动画(芯片带 is-retracting),浮层要动画走完才卸:等它卸掉,不按固定毫秒数看
+    const popGone = () => pop.waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false)
     const openPop = async () => { if (!(await pop.count())) await chip.click(); await pop.waitFor() }
 
     await resize(800, 820)
@@ -183,16 +185,17 @@ async function main() {
     check('设为默认写进名册、标随之挪过去', meta.defaultSlug === 'agent-5' && (await row('agent:agent-5').textContent()).includes('默认') && !(await row('agent:xyra').textContent()).includes('默认'), meta)
     await win.keyboard.press('Escape')
     await win.waitForTimeout(150)
-    check('Esc 收起浮层', (await pop.count()) === 0)
+    check('Esc 收起浮层', await popGone())
     await openPop()
     await row('engine:codex').click()
     await win.waitForTimeout(150)
-    check('选引擎后浮层收起', (await pop.count()) === 0)
+    check('选引擎后浮层收起', await popGone())
     await openPop()
     // 「外部引擎与 Agent 互斥」的老意图:选中集只剩引擎那一枚。
     const enginePicked = await picks()
     check('选外部引擎即清空 Agent(单选互斥)', enginePicked.length === 1 && enginePicked[0] === 'codex', enginePicked.join(','))
     await win.keyboard.press('Escape')
+    await popGone()
     await view.locator('.agent-select-strip .compact-chat-picker:not([aria-busy])').waitFor({ timeout: 30000 })
     await openPop()
     await row('agent:xyra').click()
@@ -201,11 +204,12 @@ async function main() {
     check('再选 Agent 即退掉外部引擎', agentPicked.length === 1 && agentPicked[0] === 'agent:xyra', agentPicked.join(','))
     await row('').click()
     await win.waitForTimeout(150)
-    check('默认 Agent = 清空并收起', (await pop.count()) === 0)
+    check('默认 Agent = 清空并收起', await popGone())
     await openPop()
     const cleared = await picks()
     check('清空后什么都没勾,只有「默认 Agent」行打勾', cleared.length === 1 && cleared[0] === '', cleared)
     await win.keyboard.press('Escape')
+    await popGone()
     // ⌘⇧A / 命令面板「换 Agent」
     await view.locator('.t2c-ta').focus()
     await win.keyboard.press('Meta+Shift+A')
@@ -213,7 +217,7 @@ async function main() {
     check('⌘⇧A 打开浮层且搜索框聚焦', await search.evaluate((el) => document.activeElement === el))
     await win.keyboard.press('Meta+Shift+A')
     await win.waitForTimeout(150)
-    check('再按 ⌘⇧A 收起', (await pop.count()) === 0)
+    check('再按 ⌘⇧A 收起', await popGone())
     await win.keyboard.press('Meta+k')
     await win.locator('.cmd-input').fill('换 Agent')
     await win.locator('.cmd-item', { hasText: '换 Agent' }).click()

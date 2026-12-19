@@ -44,7 +44,9 @@ const MESSAGES = [
 // 关着时的数 = 2026-10-05 改动前在这份夹具上量到的(--baseline)。关掉任何一个开关都必须逐项回到这里。
 const OFF = {
   note: { lh: 1.6, pGap: 4.5, hTop: 30.38, hBottom: 7.09, liGap: 4.5, width: 824 },
-  chat: { lh: 1.72, pGap: 9.8, hBottom: 7, listAfter: 0, liGap: 0 },
+  // 对话列表的 liGap / listAfter:10-26 (3c4988720,列表照笔记编辑器画)把 chat2.css 里 li 的缺省间隔从 0 改成 .15em(14px ≈ 2.1),
+  // 最后一项的下边距透出列表,listAfter 同值 —— 基础样式的改动,不是开关漏关;这两项按改后的缺省对
+  chat: { lh: 1.72, pGap: 9.8, hBottom: 7, listAfter: 2.1, liGap: 2.1 },
   enter: '0.22s', reveal: '0.15s',
 }
 const ON = {
@@ -77,7 +79,8 @@ const NOTE_SEL = '.wb-view--main .milkdown .ProseMirror', CHAT_SEL = '.wb-view--
 // 外围:Ribbon 上非当前 / 当前 Space 的图标、左栏里未选中的图标页签、左栏未选中 / 选中行的字色透明度、对话右侧车道
 const DIM = `(() => { ${HELPERS}
   const q = (s) => document.querySelector(s), op = (e) => e ? r2(cs(e).opacity) : null
-  const row = q('.dv-groupview:has(.wb-tab--left) .t2s-srow:not(.active)'), cur = q('.dv-groupview:has(.wb-tab--left) .t2s-srow.active')
+  // 左栏视图常驻渲染在 Dockview 的 .dv-render-overlay 里,不在 .dv-groupview 的子树下:行按 .wb-view--left 取
+  const row = q('.wb-view--left .t2s-srow:not(.active)'), cur = q('.wb-view--left .t2s-srow.active')
   return { ribbon: op(q('.rb .rb-space:not(.on) > svg')), ribbonOn: op(q('.rb .rb-space.on > svg')),
     tab: op(q('.dv-groupview:has(.wb-tab--left) .dv-tab:not(.dv-active-tab) .wb-tab')), tabOn: op(q('.dv-tab.dv-active-tab .wb-tab')),
     side: row ? alpha(cs(textEl(row)).color) : null, sideOn: cur ? alpha(cs(textEl(cur)).color) : null, rail: op(q('.t2-rail')),
@@ -170,6 +173,9 @@ async function main() {
     await hover('.rb')
     const hb = await win.evaluate(DIM)
     check('B2 指针进 Ribbon → 图标恢复;左栏仍退后(各区各管各的)', hb.ribbon === 1 && near(hb.side, ON.side, 0.021), JSON.stringify(hb))
+    // 指针停在 Ribbon 正中会落在某个 Space 图标上,悬停预览(lcl SpacePeek,.rb-peek)盖到左栏上方;直接挪进左栏进的是预览窗。
+    // 先回正文等预览收掉,再进左栏
+    await park(); await win.locator('.rb-peek').waitFor({ state: 'detached', timeout: 3_000 }).catch(() => {})
     await hover('.dv-groupview:has(.wb-tab--left) .dv-content-container')
     const hs = await win.evaluate(DIM)
     check('B3 指针进左栏 → 文字恢复;Ribbon 退回去', hs.side === 1 && near(hs.ribbon, ON.ribbon, 0.011), JSON.stringify(hs))

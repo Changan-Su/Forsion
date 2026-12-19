@@ -159,6 +159,14 @@ async function main() {
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     await enterSpace(win, 'tangu')
+    // 12-18 起(#1443)新装右栏展开、停在「概览」:1440 宽时画布舞台只剩 ~846,低于 ChatCanvas 的 NARROW(900),
+    // 阅读栏按设计直接盖在画布上不让位。本台架量的是宽舞台上的让位,先把右栏收起(命令面板「切换右侧栏」,同 ⌥⌘B)
+    if (await win.locator('.t2-summary-host').waitFor({ timeout: 5_000 }).then(() => true, () => false)) {
+      await win.keyboard.press('Meta+k')
+      await win.locator('.cmd-input').fill('切换右侧栏')
+      await win.locator('.cmd-item', { hasText: '切换右侧栏' }).first().click()
+      await win.locator('.t2-summary-host').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {})
+    }
     const row = (id) => win.locator(`.t2s-srow[data-sel-id="${id}"]`).first()
     await row(R).waitFor({ timeout: 20_000 })
     await row(R).click()
@@ -251,20 +259,32 @@ async function main() {
       return c && { sel: t.dataset.cvNode, top: Math.round(c.top - s.top), bottom: Math.round(c.bottom - s.top), h: Math.round(s.height) }
     })
     r.check('L1 一打开镜头落在这一支最后一张卡上:整张在视野里、贴着输入框上方(上面露出前几轮,不落进空白)', !!land && land.sel === `${R}:u3` && land.top > 200 && land.bottom <= land.h - 100, JSON.stringify(land))
-    // ── 划线修:卡里拖选 = 划线菜单(引用 / 顺便问);挪镜头就收;顺便问挂到那张卡那一支(不是主区正开着的那一支) ──
+    // ── 划线修:卡里拖选 = 划线菜单(引用 / 顺便问);挪镜头跟着字走;顺便问挂到那张卡那一支(不是主区正开着的那一支) ──
     await show(B2, 'd1')
     const btwBtn = win.locator('[data-testid="selection-btw"]')
     await dragSelect(`.t2cv-turn[data-cv-node="${B2}:d1"] .t2cv-acard .t2-content p`)
     const barUp = await btwBtn.waitFor({ timeout: 3_000 }).then(() => true, () => false)
     const quoteUp = (await win.locator('[data-testid="selection-quote"]').count()) === 1
     const sm = await win.evaluate(() => { const s = document.querySelector('.t2cv-stage').getBoundingClientRect(); return { x: s.left + 60, y: s.top + s.height * 0.7 } }) // 别落在划线菜单上(它就在选区上面、舞台中间)
+    // 11-08 起(edae149ce)划线条锚在那段字上:挪镜头不再收,跟着字走(lcl/engine/textAnchor.ts 听的就是画布派的 selbar:viewport-moved)
+    const anchorAt = () => win.evaluate(() => {
+      const bar = document.querySelector('[data-testid="selection-btw"]')?.closest('.selbar')?.getBoundingClientRect()
+      const sel = window.getSelection()
+      const txt = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null
+      return bar && txt ? { bar: { x: Math.round(bar.left + bar.width / 2), y: Math.round(bar.top + bar.height / 2) }, txt: { x: Math.round(txt.left), y: Math.round(txt.top) } } : null
+    })
+    await win.waitForTimeout(400) // 条的入场动画走完再量
     const wb0 = await worldXY()
+    const at0 = await anchorAt()
     await win.evaluate(() => { window.__vpm = 0; document.addEventListener('selbar:viewport-moved', () => { window.__vpm++ }, true) })
     await win.mouse.move(sm.x, sm.y)
     await win.mouse.wheel(0, 60)
-    const barGone = await btwBtn.waitFor({ state: 'detached', timeout: 2_000 }).then(() => true, () => false)
+    await win.waitForTimeout(400)
     const wb1 = await worldXY(), vpm = await win.evaluate(() => window.__vpm)
-    r.check('SB1 卡里划线出划线菜单(引用 / 顺便问),一挪镜头就收', barUp && quoteUp && barGone, JSON.stringify({ barUp, quoteUp, barGone, wb0, wb1, vpm, btw: await btwBtn.count() }))
+    const at1 = await anchorAt()
+    const moved = !!at0 && !!at1 && (at1.txt.y !== at0.txt.y || at1.txt.x !== at0.txt.x)
+    const follows = moved && Math.abs((at1.bar.y - at0.bar.y) - (at1.txt.y - at0.txt.y)) <= 3 && Math.abs((at1.bar.x - at0.bar.x) - (at1.txt.x - at0.txt.x)) <= 3
+    r.check('SB1 卡里划线出划线菜单(引用 / 顺便问),一挪镜头条跟着那段字走(不收)', barUp && quoteUp && vpm > 0 && follows, JSON.stringify({ barUp, quoteUp, vpm, wb0, wb1, at0, at1 }))
     await win.evaluate(() => window.getSelection().removeAllRanges()) // 在选区里按下去是拖走那段字,不是重新选
     await show(B2, 'd1')
     await dragSelect(`.t2cv-turn[data-cv-node="${B2}:d1"] .t2cv-acard .t2-content p`)
@@ -275,7 +295,7 @@ async function main() {
     const btwSid = await btwPanel.getAttribute('data-btw-session')
     const activeNow = await win.evaluate(() => document.querySelector('.t2-chat-view')?.dataset.sessionId)
     r.check('SB2 卡里划线「顺便问」:挂在那张卡那一支上(主区还是主线)', btwSid === B2 && activeNow === R, JSON.stringify({ btwSid, activeNow }))
-    await win.locator('.agent-desk-head:has(+ .btw-panel) .icon-btn').click()
+    await win.locator('.btw-panel > .btw-head .icon-btn:not([data-testid])').click() // 11-23 起头在 .btw-panel 里面;带 data-testid 的是「新开」
     await btwPanel.waitFor({ state: 'detached', timeout: 3_000 })
     await win.waitForTimeout(400) // 面板收起后舞台变宽、卡重新露出那一下
 
@@ -387,6 +407,8 @@ async function main() {
       const p = document.querySelector('[data-testid="cv-read"]'), pr = p.getBoundingClientRect()
       const c = document.querySelector(`.t2cv-turn[data-cv-node="${k}"]`).getBoundingClientRect(), s = document.querySelector('.t2cv-stage').getBoundingClientRect()
       return { key: p.dataset.cvRead, text: p.textContent.slice(0, 200), canvas: !!document.querySelector('.t2cv'), cardL: Math.round(c.left - s.left), cardR: Math.round(c.right), paneL: Math.round(pr.left),
+        stageW: Math.round(s.width), // 窄于 NARROW(900)阅读栏按设计不让位:先看这个数
+
         hudR: Math.round(document.querySelector('.t2cv .amx-stage-hud').getBoundingClientRect().right), noSel: window.getSelection().isCollapsed }
     }, `${B2}:d1`)
     r.check('D1 双击 = 右边阅读栏读那一轮,画布还在,卡让到阅读栏左边,缩放胶囊也让开,没顺手选中字', rd.key === `${B2}:d1` && rd.text.includes('砍到三处') && rd.canvas && rd.cardR <= rd.paneL - 8 && rd.cardL >= 0 && rd.hudR <= rd.paneL && rd.noSel, JSON.stringify(rd))
