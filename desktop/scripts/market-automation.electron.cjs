@@ -12,7 +12,10 @@
  *   M2 添加 → 记一次下载、主窗开出草稿(「来自商店 · 每日晨报」),存之前规则文件一字不变、保存挡着(还有一项要填);
  *   M3 填完存下 → 恰好一条 origin.kind = market 的 w- 规则(条目 id / 版本 / rev 对得上),提示词是填过的;商店里这条变成「已添加」;
  *   M4 插件详情:事实栏「包含 · 2 条自动化」、概览下「包含的自动化」两行;
- *   M5 自动化详情「来源：商店 · 每日晨报」;「更多操作 › 发布到商店」→ 存出的 zip 里 automation.json 没有运行态、没有库(vault),存完已开着的商店换到投稿页。
+ *   M5 自动化详情「来源：商店 · 每日晨报」;「更多操作 › 发布到商店」→ 系统保存框先取消(弹窗留着、不去投稿页)再存成,
+ *      zip 里 automation.json 没有运行态、没有库(vault),存完已开着的商店换到投稿页;
+ *      M5d 一条绑了库、带本机路径和假密钥的规则:导出的完整内容里一个私密值都没有,每一处都列成参数位。
+ * 每次请求的查询参数逐个核(列表 include=storefront + kinds=automation、筛选再带 type=automation;记下载带 identity / kinds / appVersion / platform)。
  * 截图(商店自动化详情 浅 / 深、插件详情、构建器草稿)写到 SHOTS 目录(缺省 = 临时目录下 shots/)。结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
 const fs = require('fs')
@@ -26,6 +29,9 @@ const ROOT = path.resolve(__dirname, '..')
 const ENGINE = path.resolve(ROOT, '../tangu-agent/dist/standalone/main.js')
 const PLUGIN = 'demo-shop'
 const AUTO_ID = 'auto-0001'
+const SECRET_RULE = 'w-secret01'
+const SECRET = 'sk-test-SENTINEL-0000'
+const SENSITIVE_PATHS = ['cond.path', 'cond.equals', 'cond.where[0].value', 'actions[0].args.auth.apiKey', 'actions[0].args.file', 'actions[1].agentSlug', 'actions[2].path', 'actions[2].cells.note']
 const PLUGIN_ID = 'plugin-0001'
 const KEEP = process.env.KEEP === '1'
 const T = '2026-12-01T08:00:00.000Z'
@@ -56,7 +62,7 @@ const TEMPLATE = {
   requiresPlugins: [{ id: PLUGIN, name: { zh: '示例商店', en: 'Demo shop' } }],
   rule: { cond_type: 'daily_at', time: '{{param.at}}', actions: [{ type: 'agent_run', agentSlug: 'xyra', prompt: PROMPT }] },
 }
-const REV = 'abcdef012345'
+let REV = '' // 真模板的内容指纹(引擎同一个算法),main 里算
 const card = (over) => ({ source: 'zip', summary: '', author: 'Demo', downloads: 3, latestTag: null, iconUrl: null, tags: [], createdAt: T, updatedAt: T, ...over })
 const AUTO_CARD = card({ id: AUTO_ID, type: 'automation', name: '每日晨报', summary: '每天早上整理一份晨报', installSlug: 'daily-briefing', latestVersion: '1.0.0', requiresPlugins: TEMPLATE.requiresPlugins })
 const PLUGIN_CARD = card({ id: PLUGIN_ID, type: 'amadeus-plugin', name: '示例商店', summary: '一个只带自动化模板的示例插件', installSlug: PLUGIN, latestVersion: '1.0.0' })
@@ -86,7 +92,10 @@ function startStore(log) {
       body = { items: type ? all.filter((c) => c.type === type) : all }
     } else if (p === `/api/market/items/${AUTO_ID}`) body = AUTO_DETAIL
     else if (p === `/api/market/items/${PLUGIN_ID}`) body = PLUGIN_DETAIL
-    else if (p === `/api/market/items/${AUTO_ID}/install`) body = { ok: true }
+    else if (p === `/api/market/items/${AUTO_ID}/install`) { // 同服务端:没声明认识自动化的老客户端要升级
+      if (kinds.includes('automation')) body = { ok: true }
+      else { code = 400; body = { detail: 'Update Forsion to add this automation', error: 'market_client_outdated' } }
+    }
     else if (/\/(comments|versions)$/.test(p)) body = { items: [], comments: [], versions: [], total: 0 }
     else { code = 401; body = { detail: 'signed out' } }
     res.writeHead(code, { 'Content-Type': 'application/json' })
@@ -107,6 +116,17 @@ function writeFixture(tmp, cloudUrl) {
   fs.mkdirSync(pdir, { recursive: true })
   fs.writeFileSync(path.join(pdir, 'manifest.json'), JSON.stringify({ id: PLUGIN, name: 'Demo shop', version: '1.0.0', apiVersion: 1, main: 'main.js', description: 'Test fixture.' }))
   fs.writeFileSync(path.join(pdir, 'main.js'), '// demo-shop: no code\n')
+  // 一条停着的、绑了库的本机规则:工具参数里有假密钥和本机路径,条件和表数据里有人名 / 邮箱(M5d 看导出有没有漏)
+  fs.mkdirSync(path.dirname(rulesFile(home)), { recursive: true })
+  fs.writeFileSync(rulesFile(home), JSON.stringify([{
+    id: SECRET_RULE, desc: 'Order follow-up', enabled: false, createdAt: T,
+    cond: { type: 'db_changed', path: 'Orders/Orders.db', vault, event: 'cell_changed', columnId: 'status', equals: 'Paid by Alice', where: [{ column: 'owner', op: 'eq', value: 'alice@example.com' }] },
+    actions: [
+      { type: 'tool_call', tool: 'demo_restock', args: { auth: { apiKey: SECRET }, file: '/Users/someone/private/notes.md', qty: 3 } },
+      { type: 'send_message', agentSlug: 'xyra', delivery: 'inbox', source: 'fixed', body: 'A paid order needs a follow-up.' },
+      { type: 'db_row_add', path: 'Orders/Log.db', cells: { note: 'VIP customer Alice Zhang' } },
+    ],
+  }], null, 2))
   for (const d of [userdata, `${userdata}-dev`]) {
     fs.writeFileSync(path.join(d, 'tangu-desktop-config.json'), JSON.stringify({
       mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: ws, cloudUrl,
@@ -188,6 +208,11 @@ function keysDeep(v, out = new Set()) {
 async function main() {
   assertFreshBuild()
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'market-automation-'))
+  // 期望的指纹 = 引擎对这份真模板算出来的(服务端同一个算法):条目详情回这个,存下的规则也该记这个
+  process.env.TANGU_HOME = path.join(tmp, 'rev-probe')
+  const { templateRev } = await import(require('url').pathToFileURL(path.resolve(ROOT, '../tangu-agent/dist/plugins/automationTemplates.js')).href)
+  REV = templateRev(TEMPLATE)
+  AUTO_DETAIL.automation.rev = REV
   const storeLog = []
   const store = await startStore(storeLog)
   const fx = writeFixture(tmp, `http://127.0.0.1:${store.address().port}`)
@@ -212,15 +237,18 @@ async function main() {
     let mk = await openStore(app, win)
     await mk.locator('[data-market-nav="automation"]').click()
     await mk.waitForSelector(`[data-list-id="${AUTO_ID}"]`, { timeout: 20000 })
+    // 每一次列表请求的查询参数逐个核:都带 include=storefront 和 kinds=automation;筛自动化那次 type=automation
+    const listQs = storeLog.filter((l) => l.startsWith('GET /api/market/items?')).map((l) => new URLSearchParams(l.slice(l.indexOf('?') + 1)))
+    const badList = listQs.filter((q) => q.get('include') !== 'storefront' || q.get('kinds') !== 'automation').map((q) => q.toString())
     const m0 = {
       auto: await mk.locator(`[data-list-id="${AUTO_ID}"]`).count(),
       plugin: await mk.locator(`[data-list-id="${PLUGIN_ID}"]`).count(),
       btn: (await mk.locator(`[data-list-id="${AUTO_ID}"] [data-market-install]`).textContent().catch(() => '')).trim(),
-      kinds: storeLog.some((l) => /^GET \/api\/market\/items\?.*kinds=automation/.test(l)),
-      typed: storeLog.some((l) => /^GET \/api\/market\/items\?type=automation&/.test(l)),
+      lists: listQs.length, badList,
+      typed: listQs.some((q) => q.get('type') === 'automation'),
     }
-    check('M0 左栏「自动化」只列自动化那条,行尾「添加」;列表请求带 kinds=automation、筛选带 type=automation',
-      m0.auto === 1 && m0.plugin === 0 && m0.btn === '添加' && m0.kinds && m0.typed, JSON.stringify(m0))
+    check('M0 左栏「自动化」只列自动化那条,行尾「添加」;每次列表请求都带 include=storefront + kinds=automation,筛选那次 type=automation',
+      m0.auto === 1 && m0.plugin === 0 && m0.btn === '添加' && m0.lists > 0 && badList.length === 0 && m0.typed, JSON.stringify(m0))
 
     // M1 详情:流程、提示词全文、事实
     await openDetail(mk, AUTO_ID)
@@ -229,12 +257,12 @@ async function main() {
       kind: (await mk.locator('.mk-detail-kind').textContent()).trim(),
       main: (await mk.locator('.mk-detail-actions [data-market-install]').first().textContent()).trim(),
       tags: await mk.locator('[data-market-flow] .mk-auto-tag').allTextContents(),
-      prompt: await mk.locator('[data-market-flow-prompt]').first().textContent(),
+      prompt: await mk.locator('[data-market-flow-part="prompt"]').first().textContent(),
       facts: await mk.locator('[data-market-auto-fact]').allTextContents(),
     }
     const fullPrompt = PROMPT.replace('{{param.topic}}', '‹关注什么›')
-    check('M1 详情:hero「自动化」、主按钮「添加到自动化」、流程当 / 就 / 然后、提示词全文、事实栏会做 / 需要 / 添加时要填',
-      m1.kind === '自动化' && m1.main === '添加到自动化' && m1.tags.join(',') === '当,就,然后' && m1.prompt === fullPrompt
+    check('M1 详情:hero「自动化」、主按钮「添加到自动化」、流程照实画(当 / 就,唯一一步是 Agent 运行、不画「发到收件箱」)、提示词全文、事实栏会做 / 需要 / 添加时要填',
+      m1.kind === '自动化' && m1.main === '添加到自动化' && m1.tags.join(',') === '当,就' && m1.prompt === fullPrompt
         && m1.facts.length === 3 && /会做/.test(m1.facts[0]) && /示例商店/.test(m1.facts[1]) && /1 项 · 关注什么/.test(m1.facts[2]), JSON.stringify(m1))
     await shootStore(app, SHOTS, 'store-detail-light')
 
@@ -249,24 +277,27 @@ async function main() {
       head, unchanged: rulesRaw(fx.home, true) === before,
       counted: storeLog.filter((l) => l.startsWith(`GET /api/market/items/${AUTO_ID}/install`)).length - installsBefore,
       blocked: await save.isDisabled(),
+      slots: await win.locator('[data-market-slot]').evaluateAll((els) => els.map((e) => e.getAttribute('data-market-slot'))),
     }
-    check('M2 添加 → 记一次下载、主窗开出草稿(「来自商店 · 每日晨报」),存之前规则文件一字不变,还有一项没填时保存挡着',
-      /来自商店 · 每日晨报/.test(head || '') && m2.unchanged && m2.counted === 1 && m2.blocked, JSON.stringify(m2))
+    const inst = storeLog.filter((l) => l.startsWith(`GET /api/market/items/${AUTO_ID}/install`)).map((l) => new URLSearchParams(l.slice(l.indexOf('?') + 1)))
+    m2.installQs = inst.map((q) => q.toString())
+    const instOk = inst.length === 1 && inst[0].get('identity') === 'uuid-v1' && inst[0].get('kinds') === 'automation' && !!inst[0].get('appVersion') && !!inst[0].get('platform')
+    check('M2 添加 → 记一次下载(identity / kinds=automation / appVersion / platform 都带)、主窗开出草稿(「来自商店 · 每日晨报」),存之前规则文件一字不变,还有一项没填时保存挡着、「添加时要填」列出 topic',
+      /来自商店 · 每日晨报/.test(head || '') && m2.unchanged && m2.counted === 1 && instOk && m2.blocked && m2.slots.join(',') === 'topic', JSON.stringify(m2))
     await shoot(win, SHOTS, 'builder-draft-light')
 
     // M3 填完存下
-    await win.locator('[data-flow-node]:not([data-flow-node="trigger"])').first().click() // 点开第一步,提示词框才显示
-    let area = null // 受控 textarea 的文字不一定在 textContent 里,按 value 找
-    for (const t of await win.locator('textarea').all()) if ((await t.inputValue().catch(() => '')).includes('{{param.topic}}')) { area = t; break }
+    // 「添加时要填」一处填,填进去 = 代入草稿里 topic 的每一处后原地重开
+    await win.locator('[data-market-slot="topic"] input').fill('the team')
+    await win.locator('[data-market-slots-apply]').click()
+    await waitFor(async () => (await win.locator('[data-market-slots]').count()) === 0, 5000)
     const filled = PROMPT.replace('{{param.topic}}', 'the team')
-    if (!area) throw new Error('M3 草稿里找不到留着 {{param.topic}} 的提示词框')
-    await area.fill(filled)
-    await waitFor(async () => await save.isEnabled(), 5000)
-    await save.click()
+    await waitFor(async () => await win.locator('[data-auto-builder-save]').isEnabled(), 5000)
+    await win.locator('[data-auto-builder-save]').click()
     const ok = await waitFor(() => marketRules(fx.home).length === 1, 20000)
     const r = ok ? marketRules(fx.home)[0] : null
-    check('M3 填完存下 → 恰好一条 origin.kind=market 的 w- 规则,条目 / 版本 / rev 对得上,提示词是填过的',
-      ok && /^w-/.test(r?.id || '') && r.origin.itemId === AUTO_ID && r.origin.version === '1.0.0' && typeof r.origin.rev === 'string' && r.origin.rev.length === 12
+    check('M3 在「添加时要填」里填完存下 → 恰好一条 origin.kind=market 的 w- 规则,条目 / 版本对得上、rev = 真模板的指纹,提示词是填过的',
+      ok && /^w-/.test(r?.id || '') && r.origin.itemId === AUTO_ID && r.origin.version === '1.0.0' && r.origin.rev === REV && r.origin.params?.topic === 'the team'
         && r.origin.params?.at === '08:00' && r.cond?.type === 'daily_at' && r.cond.time === '08:00' && r.actions?.[0]?.prompt === filled, brief(r))
     mk = await openStore(app, win)
     await mk.locator('[data-market-nav="automation"]').click()
@@ -293,17 +324,19 @@ async function main() {
     await waitFor(async () => /每日晨报/.test(await win.locator('[data-rule-origin="market"]').textContent()), 10000)
     const origin2 = await win.locator('[data-rule-origin="market"]').textContent().catch(() => origin)
     check('M5a 自动化详情写「来源：商店 · 每日晨报」', /来源/.test(origin2) && /商店 · 每日晨报/.test(origin2), origin2)
-    await win.evaluate(() => {
-      window.__zip = null
-      const orig = URL.createObjectURL.bind(URL)
-      URL.createObjectURL = (b) => { window.__zipBlob = b; return orig(b) }
-      HTMLAnchorElement.prototype.click = function () { window.__zipName = this.download } // 不弹系统存盘框
-    })
+    // 系统保存框换成桩:先「取消」,再存到临时目录(主进程 dialog 模块上换,渲染层照常走 IPC)
+    const zipOut = path.join(tmp, 'out', 'export.automation.zip')
+    fs.mkdirSync(path.dirname(zipOut), { recursive: true })
+    const stubSave = (canceled) => app.evaluate(({ dialog }, a) => {
+      globalThis.__saveCalls = globalThis.__saveCalls || []
+      dialog.showSaveDialog = async (...args) => { const o = args[args.length - 1]; globalThis.__saveCalls.push(o?.defaultPath || ''); return a.canceled ? { canceled: true } : { canceled: false, filePath: a.file } }
+    }, { canceled, file: zipOut })
+    await stubSave(true)
     await win.locator('.auto-card-head [aria-haspopup="menu"]').first().click()
     await win.locator('.capability-menu [role="menuitem"]', { hasText: '发布到商店' }).click()
     await win.waitForSelector('[data-publish-dialog] [data-publish-field="name"]', { timeout: 20000 })
     await waitFor(async () => (await win.locator('[data-publish-dialog] [data-publish-param]').count()) > 0, 10000) // 导出结果回来、参数表画出
-    const pubInputs = await win.locator('[data-publish-dialog] [data-publish-field="name"] input, [data-publish-dialog] [data-publish-param] input').all()
+    const pubInputs = await win.locator('[data-publish-dialog] [data-publish-field="name"] input, [data-publish-dialog] [data-publish-field="description"] input, [data-publish-dialog] [data-publish-param] input:not([type="radio"])').all()
     for (const input of pubInputs) if (!(await input.inputValue()).trim()) await input.fill('Morning brief')
     await waitFor(async () => await win.locator('[data-publish-save]').isEnabled(), 5000)
     const pubState = await win.evaluate(() => ({ // 失败时说清卡在哪:弹窗里写了什么、保存可不可点、输入框数
@@ -314,14 +347,15 @@ async function main() {
     await win.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished))).catch(() => {}) // 等弹窗淡入完再拍
     await shoot(win, SHOTS, 'publish-dialog-light')
     await win.locator('[data-publish-save]').click()
-    await waitFor(() => win.evaluate(() => !!window.__zipBlob && !!window.__zipName), 10000)
-    const zipB64 = await win.evaluate(async () => {
-      const buf = new Uint8Array(await window.__zipBlob.arrayBuffer())
-      let s = ''
-      for (const b of buf) s += String.fromCharCode(b)
-      return btoa(s)
-    }).catch(() => '')
-    const zipName = await win.evaluate(() => window.__zipName).catch(() => '')
+    await waitFor(() => app.evaluate(() => (globalThis.__saveCalls || []).length > 0), 10000)
+    await new Promise((res) => setTimeout(res, 600))
+    const afterCancel = { open: await win.locator('[data-publish-dialog]').count(), file: fs.existsSync(zipOut), calls: await app.evaluate(() => globalThis.__saveCalls || []) }
+    check('M5e 系统保存框点了取消:弹窗留着、没写文件、没去投稿页', afterCancel.open === 1 && !afterCancel.file, JSON.stringify(afterCancel))
+    await stubSave(false)
+    await win.locator('[data-publish-save]').click()
+    await waitFor(() => fs.existsSync(zipOut), 10000)
+    const zipName = (await app.evaluate(() => globalThis.__saveCalls || [])).pop() || ''
+    const zipB64 = fs.existsSync(zipOut) ? fs.readFileSync(zipOut).toString('base64') : ''
     let tpl = null, files = []
     if (zipB64) {
       const JSZip = require('jszip')
@@ -342,6 +376,27 @@ async function main() {
       return submitOn
     }, 15000)
     check('M5c 存完商店(已开着)换到投稿页', submitOn, String(submitOn))
+
+    // M5d 绑了库、带本机路径和假密钥的规则:导出的完整内容里没有私密值,每一处都列成参数位
+    const mkNow = app.windows().find((p) => p.url().includes('id=market'))
+    await (mkNow || win).evaluate((id) => window.tangu.requestMainAction('open-automation-rule', id), SECRET_RULE)
+    await win.waitForSelector(`[data-rule-id="${SECRET_RULE}"], .auto-card-head`, { state: 'attached', timeout: 20000 }).catch(() => {})
+    await waitFor(async () => /Order follow-up/.test(await win.locator('.auto-card-head').first().textContent().catch(() => '')), 15000)
+    await win.locator('.auto-card-head [aria-haspopup="menu"]').first().click()
+    await win.locator('.capability-menu [role="menuitem"]', { hasText: '发布到商店' }).click()
+    await win.waitForSelector('[data-publish-dialog] [data-publish-json]', { timeout: 20000 })
+    const pub = await win.evaluate(() => ({
+      json: document.querySelector('[data-publish-json]')?.textContent || '',
+      was: [...document.querySelectorAll('[data-publish-was]')].map((e) => e.getAttribute('data-publish-was')),
+      error: document.querySelector('[data-publish-error]')?.textContent || '',
+    }))
+    const leaks = [SECRET, fx.vault, 'Orders/', '/Users/someone', 'Paid by Alice', 'alice@example.com', 'Alice Zhang', '"xyra"'].filter((x) => pub.json.includes(x))
+    const missingSlots = SENSITIVE_PATHS.filter((p) => !pub.was.includes(p))
+    await win.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished))).catch(() => {})
+    await shoot(win, SHOTS, 'publish-dialog-sensitive-light')
+    check('M5d 绑库、带本机路径和假密钥的规则:导出完整内容里没有私密值,每一处敏感路径都列成参数位(看得到原值)',
+      !pub.error && pub.json.length > 0 && leaks.length === 0 && missingSlots.length === 0, JSON.stringify({ leaks, missingSlots, was: pub.was, error: pub.error }))
+    await win.locator('[data-publish-dialog] .dialog-actions .dialog-btn', { hasText: '取消' }).click().catch(() => {})
 
     // 深色:商店自动化详情
     await setTheme(app, win, 'dark')

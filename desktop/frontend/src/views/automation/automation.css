@@ -263,3 +263,10 @@
 .auto-publish-section { font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text); margin-top: 4px; }
 .auto-publish-was { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); padding-left: calc(22% + 8px); margin-top: 2px; overflow-wrap: anywhere; }
 .auto-publish-readme { min-height: 72px; resize: vertical; font-family: inherit; }
+.auto-publish-text { display: flex; flex-direction: column; gap: 4px; }
+.auto-publish-param { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: var(--border-width) solid var(--border); }
+.auto-publish-modes { display: flex; gap: 16px; font-size: var(--ui-font-meta, 12px); color: var(--text); }
+.auto-publish-modes label { display: inline-flex; align-items: center; gap: 4px; }
+.auto-publish-row .auto-publish-wide { grid-column: 2 / 4; }
+.auto-publish-problem { font-size: var(--ui-font-caption, 11px); color: var(--danger); margin-top: 2px; }
+.auto-publish-json { margin: 0; max-height: 220px; overflow: auto; padding: 8px; border-radius: var(--radius-sm, 8px); background: var(--overlay-subtle); font-size: var(--ui-font-caption, 11px); color: var(--text-light); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -17,7 +17,7 @@ const token = `${b64({ alg: 'HS256' })}.${b64({ userId: 'fixture-user', username
 const autoTpl = {
   formatVersion: 1, name: { zh: '每日摘要', en: 'Daily digest' },
   params: [{ key: 'table', type: 'db', name: { zh: '收件表', en: 'Inbox table' }, default: 'Inbox.db' }],
-  rule: { cond_type: 'schedule', actions: [{ type: 'agent_run', agentSlug: 'tangu', prompt: 'Summarize new rows in {{param.table}}' }] },
+  rule: { cond_type: 'daily_at', time: '08:30', actions: [{ type: 'agent_run', agentSlug: 'tangu', prompt: 'Summarize new rows in {{param.table}}' }] }, // 真能添加的写法(cond_type 不能是 schedule)
 }
 function autoZip(tpl) {
   const name = Buffer.from('automation.json'), body = Buffer.from(JSON.stringify(tpl)), crc = crc32(body)

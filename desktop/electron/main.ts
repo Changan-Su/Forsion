@@ -4874,6 +4874,24 @@ app.whenReady().then(async () => {
     return { ok: true, path: r.filePath }
   })
 
+  // 「发布到商店」:把打好的 .automation.zip 存到用户选的位置,回真实结果。取消 / 写失败调用方留在弹窗里,只有存成了才去投稿页。
+  ipcMain.handle('dialog:saveAutomationZip', async (e, defaultName: unknown, bytes: unknown) => {
+    if (!isTrustedSender(e)) return { ok: false, error: 'forbidden' }
+    if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 512 * 1024) return { ok: false, error: 'bad-file' }
+    const name = typeof defaultName === 'string' && /^[^\\/:*?"<>|]{1,80}\.automation\.zip$/.test(defaultName) ? defaultName : 'automation.automation.zip'
+    const win = BrowserWindow.fromWebContents(e.sender) ?? mainWindow
+    const opts = { title: mt('main.dialog.export'), defaultPath: name, filters: [{ name: 'Zip', extensions: ['zip'] }] }
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true }
+    try {
+      await writeFile(r.filePath, bytes)
+      return { ok: true, path: r.filePath }
+    } catch (err) {
+      console.warn('[automation] save export zip failed', err)
+      return { ok: false, error: 'write-failed' }
+    }
+  })
+
   // ── 本机工作区文件浏览(host 模式右栏:直接读 cwd 真实目录)──
   ipcMain.handle('fs:listDir', (_e, dirPath: string) => listDirImpl(dirPath))
   /** 单条目 stat(侧栏悬停提示用;悬停 1s 才调 = 天然节流,不进 listDir 热路径)。

@@ -326,7 +326,7 @@ export interface AutomationExportResult {
     requiresPlugins?: Array<{ id: string; name: { zh: string; en: string } }>
     rule: Record<string, unknown>
   }
-  replaced: Array<{ path: string; key: string; value: string }>
+  replaced: Array<{ path: string; key: string; value: string; type?: string }>
 }
 /** enable / reset 的回包:needs-review 也是 200(ok:false + draft,upsert 形状);别的失败走 HTTP 错误。 */
 export type PluginTemplateOpResult =
@@ -957,6 +957,7 @@ declare global {
       pickNewFile?(name: string): Promise<string | null>
       /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
       saveTextFile?(defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }>
+      saveAutomationZip?(defaultName: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>
       /** 用户活动日志埋点(fire-and-forget;拼行/消毒在 main 侧 activityLog.ts)。 */
       act?(event: string, detail?: Record<string, unknown>): void
       /** 导出近 days 天活动日志拼接文本。 */
