@@ -22,8 +22,18 @@ const rows: MarketDetail[] = [
   { id: 'daily-review', type: 'skill', source: 'zip', publisher: 'official', name: 'Daily Review', summary: '回顾当天的会话、任务和笔记，生成一份可继续编辑的日总结。', author: 'Yue Zhou', installSlug: 'daily-review', downloads: 184, latestVersion: '1.1.0', tags: ['复盘', '效率'], createdAt: new Date(now - 4 * day).toISOString(), updatedAt: new Date(now - 4 * day).toISOString(), readme: '# Daily Review\n\n每天结束时运行，整理当天的工作。' },
 ]
 
+// 安装卡说明插件权限 / 商店审核标(?review):LaTeX Suite 是没装的首方插件,Calendar Tools 标未审核;?mobile = 手机端文案。
+// 缺省下 Mindmap 是不带代码的包:列表卡上直接装;Calendar Tools 带代码,第一次装走确认,失败后的「重试」直接装
+// (并发安装那条检查要两张卡同一拍点下去)。window.__marketInstallCalls 记下发出的安装。
+const harnessQuery = new URLSearchParams(location.search)
+const reviewFixture = harnessQuery.has('review')
+for (const row of rows) {
+  if (row.id === 'mindmap' && !reviewFixture) row.hasCode = false
+  if (row.id === 'calendar-tools' && reviewFixture) row.reviewed = false
+}
+
 const installed: Record<string, Array<{ slug: string; version: string | null }>> = {
-  'amadeus-plugin': [{ slug: 'latex-suite', version: '1.3.0' }],
+  'amadeus-plugin': reviewFixture ? [] : [{ slug: 'latex-suite', version: '1.3.0' }],
   skill: [{ slug: 'daily-review', version: '1.1.0' }],
 }
 
@@ -166,6 +176,7 @@ const bridge = {
   },
   marketInstalled: async () => installed,
   marketInstall: async (id: string, _version?: string, expect?: { type?: string; ack?: { scripts: number; audit: boolean } }) => {
+    ;((window as unknown as { __marketInstallCalls?: string[] }).__marketInstallCalls ??= []).push(id)
     const fromSource = findSourceItem(id)
     if (fromSource) {
       emit({ id, phase: 'resolve' }); await tick(200)
@@ -209,6 +220,6 @@ const bridge = {
   openAccountCenter: async () => ({ ok: true }),
 }
 
-;(window as unknown as { tangu: typeof bridge }).tangu = bridge
+;(window as unknown as { tangu: typeof bridge }).tangu = harnessQuery.has('mobile') ? { ...bridge, mobile: true } as typeof bridge : bridge
 document.documentElement.dataset.platform = 'mac'
 

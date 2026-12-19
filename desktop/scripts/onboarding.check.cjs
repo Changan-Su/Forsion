@@ -356,6 +356,9 @@ async function main() {
     await win.locator('.ob-goals button').nth(1).click()
     await win.locator('.ob-suggestion').first().click()
     assert.deepEqual(await app.evaluate(() => globalThis.__installs), [])
+    // a picked plugin with code: the permission line sits in the footer, right above Install
+    assert.equal(await win.locator('.ob3-foot [data-market-permission-note]').count(), 1, 'permission line above Install')
+    await win.screenshot({ path: path.join(OUT, 'en-plugins-permission-note.png') })
     await win.evaluate(() => document.activeElement?.blur?.())
     await win.keyboard.press('Enter')
     assert.equal(await stepNow(), 'plugins')

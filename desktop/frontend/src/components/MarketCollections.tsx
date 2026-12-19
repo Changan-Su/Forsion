@@ -34,6 +34,8 @@ import { CollectionContentNote, contentFailText, useContentState } from './Marke
 import { canPlaceContent, contentHere, placeContentFiles, revealInTree } from '../services/marketContent'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
+import { PluginPermissionNote } from './MarketLabels'
+import { pluginRunsCode } from '../services/marketCollected'
 import './MarketCollections.css'
 
 registerMessages({
@@ -624,6 +626,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, acc
           })}
           {!results && switchOn && <AddonDataRows rows={dataParents} value={dataValue} onChange={setReadData} disabled={busy} />}
         </div>
+        {!results && (plan.bases.length > 0 || plan.entries.some((e) => e.action === 'install' && !!e.card && pluginRunsCode(e.card))) && <PluginPermissionNote id={`collection-${c.id}`} />}
         {!results && ready && placing.length > 0 && <CollectionContentNote vault={cstate?.vault ?? null} bytes={placingBytes} />}
         {!results && !switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}
           <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => { onClose(); store.openSettings(ADDONS_SETTING) }}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}

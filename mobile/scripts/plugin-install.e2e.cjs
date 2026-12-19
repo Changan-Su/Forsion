@@ -444,12 +444,19 @@ async function main() {
 
     // 2. 安装 → 不刷新即启用 → 命令 / 视图 / saveData
     await tap(page.locator(`[data-market-install="${PLUGIN_ID}"]`), '安装 E2E Hello')
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = page.locator(`[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await codeConfirm.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    await tap(codeConfirm, '确认安装 E2E Hello')
     await page.locator(`[data-market-notice]`).waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
     const notice1 = await page.locator('[data-market-notice]').getAttribute('data-market-notice').catch(() => null)
     check(notice1 === 'ok', '安装成功提示', `${notice1}: ${(await page.locator('[data-market-notice]').innerText().catch(() => '')).trim()}`)
     await shot('market-installed')
     const s1 = await hostState()
     check(s1.listed === 1 && s1.installed.includes(PLUGIN_ID), '插件已落盘并被宿主列出', JSON.stringify(s1))
+    // the confirmation left the detail open: back to the list before closing the market
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })))
+    await page.waitForTimeout(300)
     await tap(page.locator('[data-mobile-market] .settings-back').first(), '关闭市场')
     await page.waitForTimeout(600)
     const ran1 = await runCommand()
