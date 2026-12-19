@@ -42,16 +42,17 @@ describe('collectAgentHealth', () => {
     writeFileSync(join(agents, '.meta.json'), JSON.stringify({ order: ['my-secret-friend'], defaultSlug: 'xyra-personal' }));
     writeFileSync(join(agents, '.persona-v2'), JSON.stringify({ version: 2, items: [{ slug: 'xyra', id: 'xyra-personal' }, { slug: 'aria', id: 'aria' }, { slug: 'recita', id: 'my-recita' }] }));
     agent('my-recita', 'name = "Mine"\n');
+    agent('aria-personal-42', 'name = "Aria Personal 42"\n'); // a custom agent whose name happens to look like a copy
 
     const r = await collectAgentHealth(new Date('2026-12-19T00:00:00Z'));
     expect(r).toMatchObject({
       v: 1, dir: 'ok', meta: 'ok',
-      defaultAgent: { slug: 'xyra-personal', role: 'personal-copy', target: 'exists', explicit: true },
+      defaultAgent: { slug: 'xyra-personal', role: 'personal-copy', target: 'exists', explicit: true, config: 'ok', portrait: 'custom' },
       migration: {
         marker: 'done', journal: 'none', backups: 1,
         choices: [{ slug: 'xyra', mode: 'personal', id: 'xyra-personal' }, { slug: 'aria', mode: 'direct', id: 'aria' }, { slug: 'recita', mode: 'personal', id: null }],
       },
-      custom: { total: 2, configBad: 1, portraitBad: 0 },
+      custom: { total: 3, configBad: 1, portraitBad: 0, unknown: 0 },
     });
     expect(r.agents).toEqual([
       { slug: null, role: 'personal-copy', config: 'ok', portrait: 'none' }, // my-recita: user-named copy, name stays home
@@ -63,6 +64,7 @@ describe('collectAgentHealth', () => {
     expect(text).not.toContain('my-recita');
     expect(text).not.toContain('broken');
     expect(text).not.toContain('historian');
+    expect(text).not.toContain('aria-personal-42');
   });
 
   it('classifies portraits the way the UI shows them', async () => {
@@ -71,6 +73,7 @@ describe('collectAgentHealth', () => {
     agent('recita-personal', 'avatar = "avatar.jpg"\n'); // copy pointing at a stock name without the file
     agent('muse', 'created_by = "system"\n');
     agent('coding', 'name = "Coding"\n', { '.avatar-removed': 'x' });
+    writeFileSync(join(agents, '.persona-v2'), JSON.stringify({ version: 2, items: [{ slug: 'aria', id: 'aria-personal' }, { slug: 'recita', id: 'recita-personal' }] }));
     const r = await collectAgentHealth();
     const by = Object.fromEntries(r.agents.map((a) => [a.slug, a.portrait]));
     expect(by).toEqual({ aria: 'builtin-new', 'aria-personal': 'builtin-new', 'recita-personal': 'file-missing', muse: 'builtin-new', coding: 'removed' });
@@ -79,7 +82,17 @@ describe('collectAgentHealth', () => {
   it('reports a default that points nowhere, without falling back like the registry does', async () => {
     writeFileSync(join(agents, '.meta.json'), JSON.stringify({ defaultSlug: 'gone-agent' }));
     let r = await collectAgentHealth();
-    expect(r.defaultAgent).toEqual({ slug: null, role: 'custom', target: 'dir-missing', explicit: true });
+    expect(r.defaultAgent).toEqual({ slug: null, role: 'custom', target: 'dir-missing', explicit: true, config: 'unknown', portrait: 'unknown' });
+
+    // a user-named default with a broken config is visible without its name
+    agent('my-friend', 'name = = nope');
+    writeFileSync(join(agents, '.meta.json'), JSON.stringify({ defaultSlug: 'my-friend' }));
+    r = await collectAgentHealth();
+    expect(r.defaultAgent).toEqual({ slug: null, role: 'custom', target: 'exists', explicit: true, config: 'unparsable', portrait: 'unknown' });
+
+    writeFileSync(join(agents, '.meta.json'), JSON.stringify({ defaultSlug: null }));
+    r = await collectAgentHealth();
+    expect(r.defaultAgent).toMatchObject({ explicit: true, target: 'invalid' });
 
     writeFileSync(join(agents, '.meta.json'), JSON.stringify({ defaultSlug: 'writing-polish' }));
     r = await collectAgentHealth();
@@ -99,7 +112,7 @@ describe('collectAgentHealth', () => {
     agent('xyra', 'name = "Arioso"\n');
     const r = await collectAgentHealth();
     expect(r.meta).toBe('absent');
-    expect(r.defaultAgent).toEqual({ slug: 'xyra', role: 'builtin', target: 'exists', explicit: false });
+    expect(r.defaultAgent).toEqual({ slug: 'xyra', role: 'builtin', target: 'exists', explicit: false, config: 'ok', portrait: 'none' });
     expect(r.migration.marker).toBe('absent');
   });
 
@@ -143,6 +156,30 @@ describe('collectAgentHealth', () => {
     symlinkSync(join(outside, 'x.toml'), join(agents, 'aria', 'config.toml'));
     const r = await collectAgentHealth();
     expect(r.agents).toEqual([{ slug: 'aria', role: 'builtin', config: 'unknown', portrait: 'unknown' }]);
+  });
+
+  it('does not read through a linked Library folder, and a file at the agents path is unreadable', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'tangu-health-out-'));
+    writeFileSync(join(outside, 'avatar.png'), 'x');
+    agent('aria', 'avatar = "avatar.png"\n');
+    rmSync(join(agents, 'aria', 'Library'), { recursive: true });
+    symlinkSync(outside, join(agents, 'aria', 'Library'));
+    let r = await collectAgentHealth();
+    expect(r.agents).toEqual([{ slug: 'aria', role: 'builtin', config: 'ok', portrait: 'unreadable' }]);
+
+    rmSync(agents, { recursive: true });
+    writeFileSync(agents, 'not a folder');
+    r = await collectAgentHealth();
+    expect(r).toMatchObject({ dir: 'unreadable', dirError: 'ENOTDIR' });
+    rmSync(agents);
+    mkdirSync(agents);
+  });
+
+  it('does not call a malformed marker a finished migration', async () => {
+    for (const bad of [{ items: [] }, { version: 2, items: [{ slug: 'xyra' }] }, { version: 2, items: [{ slug: 'xyra', id: 'a' }, { slug: 'xyra', id: 'b' }] }]) {
+      writeFileSync(join(agents, '.persona-v2'), JSON.stringify(bad));
+      expect((await collectAgentHealth()).migration.marker).toBe('unparsable');
+    }
   });
 
   it('only lets fixed-shape slugs out', () => {

@@ -16,7 +16,7 @@ export const BUILTIN_AGENT_SLUGS = ['xyra', 'aria', 'recita', 'muse', 'coding', 
 export const PERSONA_SLUGS = ['xyra', 'aria', 'recita', 'muse'] as const;
 /** 可以原样出去的 slug:内置名,或内置迁移生成的固定形状副本名。 */
 export const PUBLIC_AGENT_SLUG_RE = /^(?:xyra|aria|recita|muse|coding|dsh|general-assistant|code-reviewer|writing-polish)(?:-personal(?:-[0-9]{1,3})?)?$/;
-export const PERSONAL_COPY_SHAPE_RE = /^(?:xyra|aria|recita|muse)-personal(?:-[0-9]{1,3})?$/;
+/** 只认 .persona-v2 里记下的迁移去向才是副本:自建 Agent 起名「Aria Personal 42」得到的 slug 形状一样,但它是用户写的字。 */
 
 export type AgentHealthRole = 'builtin' | 'personal-copy' | 'custom';
 export type AgentConfigState = 'ok' | 'missing' | 'unparsable' | 'unknown';
@@ -51,6 +51,9 @@ export interface AgentHealthReport {
     target: DefaultAgentTarget;
     /** false = 没写过默认 Agent(用出厂缺省)。 */
     explicit: boolean;
+    /** 默认 Agent 自己的配置与头像(按目录读,不靠 slug 对行:用户起名的副本 slug 出不去)。目录不在 / 没判出来 = unknown。 */
+    config: AgentConfigState;
+    portrait: AgentPortraitState;
   };
   migration: {
     /** .persona-v2:new = 新装不需要迁移;done = 做过。 */
@@ -64,8 +67,8 @@ export interface AgentHealthReport {
   };
   /** 内置 Agent 与个人副本逐个一行。 */
   agents: AgentHealthAgent[];
-  /** 自建 Agent 只计数。 */
-  custom: { total: number; configBad: number; portraitBad: number };
+  /** 自建 Agent 只计数;unknown = 读不了、判不出来的项数。 */
+  custom: { total: number; configBad: number; portraitBad: number; unknown: number };
   /** 目录太多、只看了前一部分。 */
   truncated?: true;
 }
