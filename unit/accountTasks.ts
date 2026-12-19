@@ -1,5 +1,6 @@
 import { accountScheduler } from './accountScheduler'
 import { scheduleGrant, validateRemoteAccount } from './remoteAccount'
+import { taskPath, validTaskRequest } from '../tangu-agent/src/contracts/accountRoutes'
 
 export function callAccountEngine(root: string, token: string, user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, verb?: string) {
   const inbox = /^\/agent\/inbox\/[\w-]{1,100}\/(patch|remove)$/.exec(path)
@@ -10,36 +11,8 @@ export function callAccountEngine(root: string, token: string, user: string, pat
   })
 }
 
-export const taskPath = (route: string) => /^\/agent\/(?:inbox|special)(?:\/|$)/i.test(route)
-
-export function validTaskRequest(path: string, body?: unknown): boolean {
-  if (path.length > 8192 || path.split('?').length > 2) return false
-  const [route, query] = path.split('?')
-  const write = body !== undefined
-  const inbox = route === '/agent/inbox' || route.startsWith('/agent/inbox/')
-  const automation = route.startsWith('/agent/special/')
-  if (inbox) {
-    if (write) {
-      if (!/^\/agent\/inbox\/(?:read-all|[\w-]{1,100}\/(?:patch|remove))$/.test(path) ||
-          !body || typeof body !== 'object' || Array.isArray(body)) return false
-    } else {
-      if (route !== '/agent/inbox' && route !== '/agent/inbox/unread-count') return false
-      for (const key of new URLSearchParams(query).keys())
-        if (!['filter', 'limit', 'offset', 'projection', 'include'].includes(key)) return false
-    }
-  } else if (automation) {
-    for (const [key, value] of new URLSearchParams(query)) {
-      if (!(key === 'limit' && /^\d{1,3}$/.test(value)) && !(key === 'triggerId' && /^[\w-]{1,100}$/.test(value))) return false
-    }
-    if (write) {
-      if (!/^\/agent\/special\/(?:muse\/triggers(?:\/[\w-]{1,100}\/remove)?|automation\/(?:triggers\/[\w-]{1,100}\/fire))$/.test(path) ||
-          !body || typeof body !== 'object' || Array.isArray(body)) return false
-    } else if (/^\/agent\/special\/automation\/executions\/[\w-]{1,100}\/runs\/[\w-]{1,100}$/.test(route)) {
-      return /^triggerId=[\w-]{1,100}$/.test(query || '')
-    } else if (route !== '/agent/special/muse/triggers' && route !== '/agent/special/automation/executions') return false
-  } else return false
-  return true
-}
+// Pure route rules live with the account route contract, so the browser shell can apply the same ones.
+export { taskPath, validTaskRequest }
 
 const savePath = '/agent/special/muse/triggers'
 function hasModelAction(body: unknown): boolean {

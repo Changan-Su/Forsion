@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRightLeft, AudioLines, ChevronRight, Eye, Image as ImageIcon, Info, Languages, MessageCircle, Mic, Phone, RefreshCw, RotateCcw, Sparkles, TextCursorInput, Volume2 } from 'lucide-react'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { ModelSelect } from './ModelSelect'
+import { useModelLockText } from './ModelOptionList'
+import { catalogStatusOf } from './modelDisplayName'
 import { chosenEngineKey, findTranslationEngine, listTranslationEngines, notifyTranslationChoice, setChosenEngine, subscribeTranslationChoice } from '../amadeus/plugins/translationEngines'
 import { catalogByKind, originOf, type CatalogItem, type ModelKind, type ModelOrigin } from './modelKinds'
 import { realtimeCandidates, saveRealtimeModel } from './RealtimeVoiceSettings'
@@ -103,6 +105,8 @@ type Snapshot = { tts?: string; call?: string; chat: string; image: string; back
 export function DefaultModelsPage(p: {
   models: ModelsResponse | null
   loading: boolean
+  /** 上一次拉目录失败了(models 为 null 时区分「还没到」和「没读到」;读失败 ≠ 空)。 */
+  failed?: boolean
   onRefresh: () => void
   chatModelId: string
   imageModelId: string
@@ -139,13 +143,20 @@ export function DefaultModelsPage(p: {
   const tag = (list: CatalogItem[], id: string | null | undefined) => <OriginTag origin={originOf(find(list, id), p.subscriptionIds)} mt={list === cat.mt} />
   const save = (patch: Partial<StoredDesktopConfig>) => window.tangu!.setConfig(patch).then(p.onStored)
   const manage = (kind: ModelKind) => ({ label: t('dm.manage'), onClick: () => p.onOpen('m-display', kind) })
+  const catalogStatus = !models && p.loading ? 'loading' : catalogStatusOf(models, p.failed)
+  const lock = useModelLockText()
+  // 某槽的「跟随默认」能不能选:默认模型被会员档位锁住就不能(菜单那一行、逐槽「恢复跟随」、「全部恢复默认」同一个判定;查完整目录,槽位候选可能把它筛掉了)
+  const followLocked = (defaultId: string | null | undefined, list?: ModelInfo[]): boolean =>
+    !!defaultId && lock.isLocked(list?.find((m) => m.id === defaultId) ?? models?.models.find((m) => m.id === defaultId))
 
   // 一行 = 选择器 + 自选时的「恢复跟随」
   const slot = (o: { value: string; onChange: (id: string) => void; models: ModelInfo[]; icon: ReactNode; label: string; cloudDefaultId?: string | null; defaultLabel?: string; chip?: ReactNode; disabled?: boolean; kind: ModelKind; off?: { active: boolean; label: string; select: () => void }; resettable?: boolean; tagFor?: (id: string) => ReactNode; extra?: { title: string; items: Array<{ id: string; name: string }> } }) => (
     <div className="model-slot">
       <ModelSelect models={o.models} value={o.value} onChange={o.onChange} icon={o.icon} ariaLabel={o.label} cloudDefaultId={o.cloudDefaultId}
-        off={o.off} defaultLabel={o.defaultLabel ?? (o.cloudDefaultId ? undefined : t('dm.noDefault'))} chip={o.chip} disabled={o.disabled || p.loading} footer={manage(o.kind)} tagFor={o.tagFor} extra={o.extra} />
-      {o.resettable !== false && o.value && <button className="btn ghost sm model-slot-reset" title={t('dm.reset')} aria-label={`${t('dm.reset')} · ${o.label}`} onClick={() => o.onChange('')}><RotateCcw size={13} /></button>}
+        off={o.off} defaultLabel={o.defaultLabel ?? (o.cloudDefaultId ? undefined : t('dm.noDefault'))} chip={o.chip} disabled={o.disabled || p.loading} footer={manage(o.kind)} tagFor={o.tagFor} extra={o.extra}
+        catalogStatus={catalogStatus} namingCatalog={o.kind === 'llm' || o.kind === 'mt' ? models?.models : undefined} />
+      {/* 恢复跟随 = 选回「跟随默认」;默认模型被会员档位锁住时那一项不能选,这个键也不给(否则绕过锁) */}
+      {o.resettable !== false && o.value && !followLocked(o.cloudDefaultId, o.models) && <button className="btn ghost sm model-slot-reset" title={t('dm.reset')} aria-label={`${t('dm.reset')} · ${o.label}`} onClick={() => o.onChange('')}><RotateCcw size={13} /></button>}
     </div>
   )
 
@@ -174,7 +185,9 @@ export function DefaultModelsPage(p: {
       backgroundModelId: s.background, visionModelId: s.vision, translateModelId: s.translate, fimModelId: s.fim, asrBackend: s.asrBackend, asrModelId: s.asrModelId })
   }
   const resetAll = () => {
-    restore({ chat: '', image: '', background: '', vision: '', translate: '', fim: '', asrBackend: 'cloud', asrModelId: '', engine: null })
+    // 默认被锁的槽不清(清了 = 跟随一个用不了的模型,等于绕过锁),原样留着
+    const keep = (value: string, defaultId: string | null | undefined): string => followLocked(defaultId) ? value : ''
+    restore({ chat: keep(snap.chat, chatDefault), image: keep(snap.image, models?.imageModelId), background: keep(snap.background, models?.backgroundModelId), vision: keep(snap.vision, models?.visionModelId), translate: '', fim: '', asrBackend: 'cloud', asrModelId: '', engine: null })
     setUndo({ snap, count: custom })
     if (undoTimer.current) clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => setUndo(null), 8000)
@@ -186,7 +199,8 @@ export function DefaultModelsPage(p: {
   const ttsActive = stored?.ttsModelUnset ? ttsDefault : ttsValue
   const callChoice = stored?.realtimeModelId?.trim() || ''
   const setCall = (id: string | undefined) => void saveRealtimeModel(id, stored!, models?.realtimeModel).then(p.onStored)
-  const ttsList = ttsValue && !find(cat.tts, ttsValue) ? [...cat.tts, { id: ttsValue, name: ttsValue, provider: ttsValue.split('/')[0], source: 'direct' as const }] : cat.tts
+  // 选过的朗读模型不在目录里了:不再补一条假候选(补了就永远「找得到」,下架状态出不来,pr- 哈希还会原样当名字),交给 ModelSelect 判下架 / 未知
+  const ttsList = cat.tts
   const callValue = stored ? effectiveRealtimeModel(stored, { model: models?.realtimeModel, signedIn: p.realtimeSignedIn, providers: p.providers }) : ''
   const callList = stored ? realtimeCandidates(stored, p.providers, models?.realtimeModel, p.realtimeSignedIn) : []
   const autoMt = cat.mt[0]?.id
@@ -200,9 +214,10 @@ export function DefaultModelsPage(p: {
     void save({ translateModelId: id }).then(() => notifyTranslationChoice())
   }
   const translators = [...llms, ...cat.mt.map(asInfo)]
-  // 补全槽只列能做 FIM 的(目录 fimModels);不选 = 第一个(tanguProbe.fimModelChoice 同一条规则)。选过的下架了,行里照样显示它,探针会自动跳过。
+  // 补全槽只列能做 FIM 的(目录 fimModels);不选 = 第一个(tanguProbe.fimModelChoice 同一条规则)。选过的下架了,按钮照样显示「已下架的模型」
+  // (ModelSelect 判,不补假候选),探针会自动跳过;目录里一个都没有但选过的,控件不禁用,好让人清掉
   const autoFim = cat.fim[0]?.id
-  const fimList = snap.fim && !find(cat.fim, snap.fim) ? [...cat.fim, { id: snap.fim, name: snap.fim, provider: 'forsion', source: 'forsion' as const }] : cat.fim
+  const fimList = cat.fim
   const followOrValue = (v: string, def?: string | null) => v || def || ''
 
   return <>
@@ -295,7 +310,7 @@ export function DefaultModelsPage(p: {
     {stored && <SettingsPanel className="model-defaults-panel" icon={<TextCursorInput size={14} />} title={t('dm.panel.fim')}>
       <SettingsRow label={t('dm.fim')} description={t(fimList.length ? 'dm.fimHint' : 'dm.fimEmptyHint')} control={slot({
         value: snap.fim, onChange: (id) => void save({ fimModelId: id }), models: fimList.map(asInfo), icon: <TextCursorInput size={13} />, label: t('dm.fim'), kind: 'fim',
-        cloudDefaultId: autoFim, defaultLabel: t(autoFim ? 'dm.auto' : 'dm.fimNone'), disabled: !fimList.length,
+        cloudDefaultId: autoFim, defaultLabel: t(autoFim ? 'dm.auto' : 'dm.fimNone'), disabled: !fimList.length && !snap.fim,
         chip: tag(fimList, followOrValue(snap.fim, autoFim)),
       })} />
     </SettingsPanel>}
