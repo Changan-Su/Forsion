@@ -532,6 +532,13 @@ async function cloudRead(res: any, read: () => Promise<unknown | null>): Promise
 
 /** 记忆快照都带上本机的设备上下文:读和写回的那份一样,界面换了快照标签不会掉回只认系统名(11-06 截图发现写完后 [设备名] 变回原文)。 */
 const withDeviceTags = <T extends object>(snapshot: T): T & { deviceTags: DeviceTagContext } => ({ ...snapshot, deviceTags: deviceTagContext() });
+/** 本机记忆的回包:快照 + 设备标签 + pluginSources(插件模式记下的条目按来源在常驻、详情、归档里各几条,面板据此给「按插件清」)。
+ *  读、写、恢复、按插件清都回这一份,面板拿回包整体替换快照时计数不丢;数不出来就不带。 */
+function localMemoryReply<T extends object>(baseDir: string, snapshot: T): T & { deviceTags: DeviceTagContext; pluginSources?: Record<string, number> } {
+  let pluginSources: Record<string, number> | undefined;
+  try { pluginSources = pluginSourceCounts(baseDir); } catch { pluginSources = undefined; }
+  return { ...withDeviceTags(snapshot), ...(pluginSources ? { pluginSources } : {}) };
+}
 router.get('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest, res) => {
   if (cloudAgentsEnabled()) return cloudRead(res, () => cloudReadMemory(req.user!.userId, req.params.slug));
   if (!ensureLocal(res)) return;
@@ -539,10 +546,7 @@ router.get('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest
     const store = await storeForAgent(req.params.slug);
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
     // deviceTags:界面给每条记一个适用范围的小标签、给「记一条」的菜单写本机名(contracts/deviceTags.ts,11-06)
-    // pluginSources:插件模式记下的条目按来源在常驻、详情、归档里各几条(面板据此给「按插件清」);数不出来就不带
-    let pluginSources: Record<string, number> | undefined;
-    try { pluginSources = pluginSourceCounts(store.baseDir); } catch { pluginSources = undefined; }
-    res.json({ ...withDeviceTags(createMemoryRepository(store.baseDir).snapshot()), ...(pluginSources ? { pluginSources } : {}) });
+    res.json(localMemoryReply(store.baseDir, createMemoryRepository(store.baseDir).snapshot()));
     // 后台同步一次(不阻塞响应):云端 worker 侧写的新记忆 / 日志迟一拍到位,重开视图即最新。
     // 带的是归属(显示)agent 的 slug,不是上面解析出的记忆桶;不带 slug 是空操作。没开云同步的 agent 不发任何请求,
     // 开了的在什么都没变时是 2 个请求(清单 + 墓碑;没变的日志按清单哈希跳过)。
@@ -568,7 +572,7 @@ router.put('/agent/agents/:slug/memory', authMiddleware, async (req: AuthRequest
     const before = repo.snapshot();
     const after = repo.commit({ expectedVersion: req.body.expectedVersion, content: req.body.content, source: { kind: 'manual' } });
     noteUserDocumentEdit(req.params.slug, before, after);
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) {
     res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message || 'write memory failed', code: e?.code });
   }
@@ -594,7 +598,7 @@ router.post('/agent/agents/:slug/memory/restore', authMiddleware, async (req: Au
     const before = repo.snapshot(), revisions = repo.revisions();
     const after = repo.restore(version, req.body.expectedVersion);
     noteUserRestore(req.params.slug, revisions, version, before, after);
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 
@@ -619,7 +623,7 @@ router.post('/agent/agents/:slug/memory/entries', authMiddleware, async (req: Au
     const prior = action === 'add' ? undefined : repo.snapshot().entries.find((e) => e.id === id);
     const after = repo.mutate({ action, id, fact, expectedVersion, source: { kind: 'manual' } });
     noteUserEntryEdit(req.params.slug, action, prior, action === 'forget' ? req.body?.reason : undefined); // 遗忘理由只是枚举,过表才计数
-    res.json(withDeviceTags(after));
+    res.json(localMemoryReply(store.baseDir, after));
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 
@@ -642,7 +646,7 @@ router.post('/agent/agents/:slug/memory/forget-source', authMiddleware, async (r
     if (!store) return res.status(404).json({ detail: 'Agent not found' });
     const { removed, failed } = forgetPluginSourceEntries(store.baseDir, source);
     const candidates = await dropPluginCandidates(req.user!.userId, def.slug, source).catch(() => 0);
-    res.json({ removed, failed, candidates, pluginSources: pluginSourceCounts(store.baseDir), ...withDeviceTags(createMemoryRepository(store.baseDir).snapshot()) });
+    res.json({ removed, failed, candidates, ...localMemoryReply(store.baseDir, createMemoryRepository(store.baseDir).snapshot()) });
   } catch (e: any) { res.status(e?.code === 'MEMORY_VERSION_CONFLICT' ? 409 : 400).json({ detail: e?.message, code: e?.code }); }
 });
 /** 待整理候选里来自这个插件的模式会话的那几条丢掉(按会话 agent_config.mode 判;会话找不到 / 读不懂的不动)。 */

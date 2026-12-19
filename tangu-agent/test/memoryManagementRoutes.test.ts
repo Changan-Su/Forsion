@@ -17,6 +17,7 @@ import { memoryLogProvider } from '../src/tools/builtin/memoryLog.js';
 import agentsRouter from '../src/routes/agents.js';
 import memoryRouter from '../src/routes/memory.js';
 import { scheduleAgentFilesSync } from '../src/services/agentFileSync.js';
+import { DEFAULT_AGENT_SLUG } from '../src/core/tanguHome.js';
 let home: string;
 let server: Server;
 let base: string;
@@ -227,8 +228,9 @@ describe('插件模式与 Agent 记忆', () => {
   const face = { plugin: 'forsion-study', host: new Set<string>(), own: new Set<string>() };
   const tool = () => memoryLogProvider.tools().find(t => t.name === 'remember')!;
   it('共用默认记忆的 Agent:插件模式写入拒;按插件清回 409 SHARED_MEMORY', async () => {
-    const ctx = { userId: 'fixture-user', sessionId: 'plug-shared', runId: 'r', appId: 'tangu', agentSlug: 'shared', modeFace: face };
-    const out = await runWithAgentSlug('shared', () => tool().execute({ fact: 'Studies at night.' }, ctx as any)) as string;
+    // 和真实 run 一样:记忆域是默认 Agent,显示身份是 shared(agentLoop enterRunContext 的两个 slug)
+    const ctx = { userId: 'fixture-user', sessionId: 'plug-shared', runId: 'r', appId: 'tangu', modeFace: face };
+    const out = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => tool().execute({ fact: 'Studies at night.' }, ctx as any), 'shared') as string;
     expect(out).toContain("shares the default agent's memory");
     const r = await api('/agent/agents/shared/memory/forget-source', 'POST', { source: 'p.0123456789ab' });
     expect(r).toMatchObject({ status: 409, body: { code: 'SHARED_MEMORY' } });
@@ -252,8 +254,19 @@ describe('插件模式与 Agent 记忆', () => {
     const snap = await api('/agent/agents/plugmem/memory');
     const src = Object.keys(snap.body.pluginSources)[0];
     expect(snap.body.pluginSources[src]).toBe(1);
+    // 待整理候选:来自这个插件模式会话的一并丢掉,普通会话的留着
+    const { query } = await import('../src/core/db.js');
+    const { STANDALONE_SCHEMA } = await import('../src/db/schemaStandalone.js');
+    const { toSqliteDDL } = await import('../src/core/dialectDDL.js');
+    (database as any).exec(toSqliteDDL(STANDALONE_SCHEMA));
+    const { appendCandidates, readCandidates } = await import('../src/services/memoryCandidates.js');
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES (?, 'fixture-user', 'tangu', 't', 'm1', 'user', ?)`, ['plug-mode-s', JSON.stringify({ agentSlug: 'plugmem', mode: 'plugin:forsion-study/tutor' })]);
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES (?, 'fixture-user', 'tangu', 't', 'm1', 'user', ?)`, ['plug-plain-s', JSON.stringify({ agentSlug: 'plugmem' })]);
+    appendCandidates('plugmem', 'plug-mode-s', ['From the plugin session']);
+    appendCandidates('plugmem', 'plug-plain-s', ['From a plain session']);
     const cleared = await api('/agent/agents/plugmem/memory/forget-source', 'POST', { source: src });
-    expect(cleared).toMatchObject({ status: 200, body: { removed: 1, failed: 0, pluginSources: {} } });
+    expect(cleared).toMatchObject({ status: 200, body: { removed: 1, failed: 0, candidates: 1, pluginSources: {} } });
+    expect(readCandidates('plugmem').map((c) => c.text)).toEqual(['From a plain session']);
     expect(cleared.body.entries.map((e: any) => e.content)).toEqual(['Uses vim.']);
   });
 });

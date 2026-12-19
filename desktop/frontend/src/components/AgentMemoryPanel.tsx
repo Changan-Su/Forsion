@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { pluginSourceTag } from './memoryProvenance'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
 import { useApp } from '../stores/appStore'
 import { Eraser, Loader2, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import {
@@ -103,19 +105,23 @@ const validDream = (d: AgentMemoryDream | null | undefined): AgentMemoryDream | 
 
 export const AgentMemoryPanel: React.FC<Props> = (props) => <AgentMemoryPanelBody key={JSON.stringify([connectionKey(props.cfg), props.slug, props.shareDefaultMemory])} {...props} />
 
+const NO_MODES: never[] = []
 const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, organized = false }) => {
   const { t, locale } = useI18n()
   const [query, setQuery] = useState('')
   // 插件模式记下的条目:来源值(p.<哈希>)认回插件(同一插件的几个模式共用一个来源),认不出就显示来源值
-  const pluginModes = useApp((st) => st.pluginModes) ?? []
+  // 标题用插件的显示名(插件 store 里有就用,没有就用插件 id),不用某个模式的名字
+  const pluginModes = useApp((st) => st.pluginModes) ?? NO_MODES
+  const installed = usePluginStore((st) => st.plugins)
   const [sourceNames, setSourceNames] = useState<Record<string, string>>({})
   useEffect(() => { void useApp.getState().refreshPluginModes?.() }, [])
   useEffect(() => {
     let live = true
-    void Promise.all([...new Set(pluginModes.map((m) => m.plugin))].map(async (plugin) => [await pluginSourceTag(plugin), plugin] as const))
+    const nameOf = (id: string): string => { const p = installed?.find((x) => x.id === id); return p ? pluginDisplayName(p, locale) : id }
+    void Promise.all([...new Set(pluginModes.map((m) => m.plugin))].map(async (plugin) => [await pluginSourceTag(plugin), nameOf(plugin)] as const))
       .then((pairs) => { if (live) setSourceNames(Object.fromEntries(pairs)) }).catch(() => {})
     return () => { live = false }
-  }, [pluginModes])
+  }, [pluginModes, installed, locale])
   const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null)
   const [dream, setDream] = useState<AgentMemoryDream | null>(null)
   const [configDraft, setConfigDraft] = useState<AgentMemoryDreamConfig | null>(null)

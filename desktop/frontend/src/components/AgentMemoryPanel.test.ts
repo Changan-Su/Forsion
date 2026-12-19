@@ -7,16 +7,21 @@ import * as api from '../services/backendService'
 import type { AgentMemorySnapshot } from '../services/backendService'
 import { homeTarget, installEngineHost } from '../services/engine/targets'
 
-vi.mock('../i18n', () => ({ registerMessages: () => {}, useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('../i18n', () => ({ registerMessages: () => {}, useI18n: () => ({ t: (key: string, p?: { name?: string }) => (key === 'agentMemory.pluginSource' ? `${key}:${p?.name}` : key) }) }))
 vi.mock('../services/backendService', () => ({
   getAgentMemorySnapshot: vi.fn(), putAgentMemory: vi.fn(), mutateAgentMemoryEntry: vi.fn(), listAgentMemoryRevisions: vi.fn(), restoreAgentMemory: vi.fn(),
   getAgentMemoryDream: vi.fn(), configureAgentMemoryDream: vi.fn(), startAgentMemoryDream: vi.fn(), cancelAgentMemoryDream: vi.fn(),
   forgetAgentMemorySource: vi.fn(),
 }))
 // 遗忘理由行(FeedbackReasons)只在勾「附上原文」/ 发原文时读 store;真 store 会把 syncSetup → pluginStore 整条链拉进来,这里只给它要的两样
+// 插件 store 只给显示名:真 store 会拉进整条插件依赖链
+vi.mock('../amadeus/plugins/pluginStore', () => {
+  const state = { plugins: [{ id: 'forsion-study', name: '学习', nameEn: 'Study' }] }
+  return { usePluginStore: (pick: (s: typeof state) => unknown) => pick(state) }
+})
 // useApp 既当 hook 用(面板读 pluginModes 给插件来源认名字),也用 getState
 vi.mock('../stores/appStore', () => {
-  const state = { authInfo: null, toast: () => {}, pluginModes: [], refreshPluginModes: async () => {} }
+  const state = { authInfo: null, toast: () => {}, pluginModes: [{ id: 'plugin:forsion-study/tutor', plugin: 'forsion-study', mode: 'tutor', name: { zh: '导师', en: 'Tutor' } }], refreshPluginModes: async () => {} }
   return { useApp: Object.assign((pick: (s: typeof state) => unknown) => pick(state), { getState: () => state }) }
 })
 function deferred<T>() {
@@ -105,6 +110,18 @@ describe('Agent memory management', () => {
     vi.mocked(api.getAgentMemorySnapshot).mockResolvedValueOnce({ ...snapshot('y', 'v3'), cloud: true, pluginSources: { 'p.0123456789ab': 1 } })
     await render('gamma')
     expect(host.querySelector('[data-plugin-source]')).toBeNull()
+  })
+  it('plugin sources: the title is the plugin display name, and the clear row survives an edit reply', async () => {
+    const { createHash } = await import('node:crypto')
+    const study = 'p.' + createHash('sha256').update('forsion-study').digest('hex').slice(0, 12)
+    vi.mocked(api.getAgentMemorySnapshot).mockResolvedValueOnce({ ...snapshot(), pluginSources: { [study]: 2 } })
+    vi.mocked(api.mutateAgentMemoryEntry).mockResolvedValueOnce({ ...snapshot('', 'v2'), entries: [], pluginSources: { [study]: 2 } })
+    await render()
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(host.querySelector(`[data-plugin-source="${study}"] span`)?.textContent).toBe('agentMemory.pluginSource:学习')
+    await click('agentMemory.forget')
+    await click('reason.memorySkip')
+    expect(host.querySelector(`[data-plugin-source="${study}"]`)).toBeTruthy()
   })
   it('cloud (web / phone) edits the synced memory; no Dream error, no version history', async () => {
     vi.mocked(api.getAgentMemorySnapshot).mockResolvedValueOnce({ ...snapshot('Likes tea', '3:h3'), cloud: true })

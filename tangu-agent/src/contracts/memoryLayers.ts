@@ -11,7 +11,7 @@
  * 所以没有基线的第一次同步按并集合,挪进详情的那条在常驻里的旧副本不算数(整理 / 合并时顺手清掉),不会被复活回常驻。
  * 不复用遗忘墓碑:墓碑会连证据一起滤掉,画像的墓碑还只在本机。
  */
-import { ARCHIVE_TOPIC, memoryIdentityKey, splitMark, stripMark, stripMarks, TOPIC_KEY, withMark, type EntryAuthor, type EntryMeta } from './entryMark.js';
+import { ARCHIVE_TOPIC, memoryIdentityKey, PLUGIN_SOURCE, splitMark, stripMark, stripMarks, TOPIC_KEY, withMark, type EntryAuthor, type EntryMeta } from './entryMark.js';
 import { mergeText3With } from './contentMerge.js';
 import { unionLines } from './dbRowMerge.js';
 import { clipWholeLines } from './promptClip.js';
@@ -63,7 +63,7 @@ export const entryOfLine = (line: string): { prefix: string; content: string } |
   return m ? { prefix: m[1], content: m[2] } : null;
 };
 /** 一行条目的身份:列表符号(含「1.」这种编号)和行尾记号都去掉 —— 「- x」和「1. x」是同一条(Codex 评审 11-09)。 */
-export const lineIdentity = (line: string): string => { const e = entryOfLine(line); return memoryIdentityKey(e ? e.content : line); };
+export const lineIdentity = (line: string): string => { const e = entryOfLine(line); return memoryIdentityKey(e ? e.content : line); }; // entryOfLine 的 content 留着行尾记号,来源跟着进身份
 /** 标题行:级别、去掉记号的标题、记号里的主题键。 */
 export function headingOf(line: string): { level: number; title: string; topic: string | null } | null {
   const h = line.match(HEADING);
@@ -187,7 +187,9 @@ export const entryFromRaw = (raw: string): LayerEntry => {
   const first = raw.split('\n')[0];
   const { body, meta } = splitMark(first);
   const e = entryOfLine(body);
-  return { raw, id: memoryIdentityKey(e ? e.content : body), text: (e ? e.content : body).trim(), meta };
+  // 身份带插件来源:正文已去掉记号,把来源接回去再求(普通条目逐字节不变)
+  const text = e ? e.content : body;
+  return { raw, id: memoryIdentityKey(meta.from && PLUGIN_SOURCE.test(meta.from) ? withMark(text, { from: meta.from }) : text), text: text.trim(), meta };
 };
 /** 一节(或一个文件)标题下面的正文:第一段不是条目的文字 = 索引说明;条目一行一条(缩进续行跟着上一条);其余文字原样留在 notes。 */
 function parseTopicBody(lines: string[]): { about: string; notes: string[]; entries: LayerEntry[] } {

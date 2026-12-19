@@ -7,7 +7,7 @@ import { markPluginFact, pluginSourceOf, pluginSourceTag } from '../src/contract
 import { splitMark, withMark, normalizeMemoryFact, memoryIdentityKey, stripAllMarks, pluginSourceOfLine } from '../src/contracts/entryMark.js';
 import { withoutPluginLines } from '../src/contracts/modeProvenance.js';
 import { createMemoryRepository, memoryFactFingerprint } from '../src/services/memoryRepository.js';
-import { forgetPluginSourceEntries, pluginSourceCounts } from '../src/services/agentMemoryLayers.js';
+import { applyAgentOrganize, forgetPluginSourceEntries, pluginSourceCounts, readAgentLayers } from '../src/services/agentMemoryLayers.js';
 import { labelPluginLines, pluginMaterialLabel } from '../src/services/memoryRecall.js';
 import { validateDreamProposal } from '../src/services/memoryDream.js';
 import { notPluginModeSql } from '../src/services/sessionSearchSql.js';
@@ -122,6 +122,29 @@ describe('身份带来源:记忆仓库', () => {
     let s = repo.mutate({ action: 'add', fact: withMark('Chapter 3.', { pin: true, by: 'agent', from: pluginSourceTag('forsion-study') }) });
     s = repo.mutate({ action: 'update', id: s.entries[0].id, fact: plug('Chapter 4.'), expectedVersion: s.version });
     expect(splitMark(s.entries[0].content).meta).toMatchObject({ pin: true, from: pluginSourceTag('forsion-study') });
+  });
+});
+
+describe('身份带来源:分层视图与整理', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'mm-layers-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  it('详情里的插件 A 不盖住常驻里的普通 A', () => {
+    createMemoryRepository(dir).mutate({ action: 'add', fact: 'Likes tea.' });
+    mkdirSync(path.join(dir, 'Library/memory'), { recursive: true });
+    writeFileSync(path.join(dir, 'Library/memory/food.md'), `# Food\n\n- ${markPluginFact('Likes tea.', 'forsion-study')}\n`);
+    const layers = readAgentLayers(dir);
+    expect(layers.resident.find((r) => stripAllMarks(r.entry.content) === 'Likes tea.')!.shadowed).toBe(false);
+    expect(layers.topics[0].entries[0].id).not.toBe(memoryIdentityKey('Likes tea.'));
+  });
+  it('整理挪走普通 A,常驻里的插件 A 还在', () => {
+    const repo = createMemoryRepository(dir);
+    let s = repo.mutate({ action: 'add', fact: 'Likes tea.' });
+    s = repo.mutate({ action: 'add', fact: markPluginFact('Likes tea.', 'forsion-study'), expectedVersion: s.version });
+    applyAgentOrganize(dir, { expectedVersion: s.version, moves: [{ identity: memoryIdentityKey('Likes tea.'), raw: 'Likes tea.', to: 'food', by: 'agent' }], topics: [{ key: 'food', title: 'Food', about: 'Food' }], before: { count: 2, chars: 0 } });
+    const after = createMemoryRepository(dir).snapshot().entries;
+    expect(after).toHaveLength(1);
+    expect(pluginSourceOf(after[0].content)).toBe(pluginSourceTag('forsion-study'));
   });
 });
 
