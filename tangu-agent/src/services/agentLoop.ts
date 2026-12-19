@@ -104,7 +104,7 @@ import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseT
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_UNAVAILABLE_DETAIL, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec } from './pluginModes.js';
+import { MODE_UNAVAILABLE_DETAIL, UNREADABLE, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -792,9 +792,17 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       if (phoneHumanSyncEnabled()) await syncPhoneHumanWithinBudget(run.user_id, ac.signal, true);
       // 存值为准:私聊外部引擎会话恒走该引擎;私聊 Agent / 独立团队会话恒不走外部引擎(run 带 engineId 也不算)。
       const facts = await storedSessionFacts(run.session_id);
-      // 插件模式:先于外部引擎分流判。插件不在 / 停用 / 闸关着 = 不起跑,也绝不交给外部引擎。
-      if (facts.mode && !pluginModeRunnable(facts.mode)) {
-        const error = 'mode_unavailable';
+      // 插件模式统一准入:先于外部引擎分流判。插件不在 / 停用 / 闸关着、存值读不出、或这一轮不是用户在本机输入框发的,一律不起跑,
+      // 也绝不交给外部引擎。先把用户这一句落库(同下面 refuse 的口径),重开对话时不丢自己打的字。
+      const modeDenied = modeEntryDenied(await deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE),
+        isForegroundTurn(input, runCategory(input, runId)) ? 'turn' : 'background');
+      if (modeDenied) {
+        const error = modeDenied;
+        const said = String(input?.message || '');
+        const atts = Array.isArray(input?.attachments) ? input.attachments : [];
+        if (typeof input?.userMessageId === 'string' && input.userMessageId && (said || atts.length)) {
+          await deps().state.insertUserMessage({ id: input.userMessageId, sessionId: run.session_id, content: said, modelId: run.model_id || '', attachments: atts.length ? atts : null }).catch(() => {});
+        }
         await publish(runId, 'error', { error, detail: MODE_UNAVAILABLE_DETAIL }).catch(() => {});
         await drain(runId).catch(() => {});
         await updateRunStatus(runId, 'failed', { error }).catch(() => {});

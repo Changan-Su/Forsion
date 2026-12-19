@@ -212,3 +212,38 @@ export function pluginModeContractSection(spec: PluginModeSpec): string {
     '--- mode rules end ---',
   ].join('\n');
 }
+
+/** 进到一条会话的入口。只有用户在这台电脑上发的一句(turn)能进插件模式的会话;其余第一版一律不许。 */
+export type ModeEntry = 'turn' | 'background' | 'remote' | 'voice' | 'aside' | 'compact' | 'child' | 'steer-remote';
+
+/**
+ * 统一准入:插件模式的会话,这个入口能不能进。返回拒绝原因(英文,给客户端和日志),能进返回 null。
+ * 存值读不出(raw 是解析失败的标记)时:闸开着按拒(读失败 ≠ 不是插件模式);闸关着不可能有能跑的插件模式会话,照旧放行。
+ * 内置模式的会话一律放行,行为不变。
+ */
+export function modeEntryDenied(stored: unknown, entry: ModeEntry): string | null {
+  if (stored === UNREADABLE) return pluginModesEnabled() ? 'session_unreadable' : null;
+  const cfg = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, unknown> : null;
+  const mode = cfg && parsePluginMode(cfg.mode) ? cfg.mode as string : undefined;
+  if (!mode) return null;
+  if (!pluginModeRunnable(mode)) return 'mode_unavailable';
+  if (entry !== 'turn') return 'mode_entry_denied';
+  return null;
+}
+/** 存值读 / 解析失败时传给 modeEntryDenied 的标记。 */
+export const UNREADABLE = Symbol('unreadable-session-config');
+
+/** 把会话行上的 agent_config(串或对象或空)解析成 modeEntryDenied 吃的样子。 */
+export function storedConfigForAdmission(raw: unknown): unknown {
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'string') return raw;
+  try { return JSON.parse(raw); } catch { return UNREADABLE; }
+}
+
+/** 一条 run 输入是不是「用户在这台电脑的输入框里发的一句」。语音代跑、插件代发、子会话回报、后台续报、通道、自动化、Muse、远程都不算。 */
+export function isForegroundTurn(input: any, category: 'local' | 'remote' | 'channel' | 'unattended'): boolean {
+  if (category !== 'local' || !input || typeof input !== 'object') return false;
+  if (input.origin !== 'client') return false;
+  return !input.pluginOwner && !input.pluginNotification && !input.voiceDelegate && !input.background && !input.backgroundUpdate
+    && !input.childReport && !input.fromSession && !input.fromParent && !input.handoff && !input.bgFollowSession;
+}

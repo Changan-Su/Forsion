@@ -6,6 +6,7 @@ import { validZone } from '../contracts/requestZone.js';
  *   GET  /agent/runs?session_id=     列出该 session 的在飞/最近 run（刷新恢复用）
  *   POST /agent/runs/:id/abort       中止
  */
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
@@ -602,6 +603,11 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const userMessageId = uuidv4();
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入框的话:远端插话不进
+    if (remote) {
+      const steerDenied = modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'steer-remote');
+      if (steerDenied) return res.status(409).json({ detail: 'Not available in this mode', code: steerDenied });
+    }
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,

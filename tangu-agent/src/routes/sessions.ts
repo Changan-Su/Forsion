@@ -62,7 +62,7 @@ import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
-import { pluginModeRunnable } from '../services/pluginModes.js';
+import { UNREADABLE, modeEntryDenied, pluginModeRunnable, storedConfigForAdmission } from '../services/pluginModes.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -88,7 +88,7 @@ export function validSessionFacts(cfg: Record<string, any> | null | undefined): 
   if (!validPreset(cfg.preset)) return 'invalid preset';
   if (!validModeKey(cfg.mode)) return 'invalid mode';
   // 插件模式第一版不许多人、不许私聊线 / 外部引擎(模式体系方案「边界」):建会话时就拒,不留一条跑不了的会话。
-  if (parsePluginMode(cfg.mode) && (cfg.soloAgentSlug != null || cfg.soloEngineId != null || cfg.teamSlug != null || cfg.groupChat === true || cfg.engineId != null)) {
+  if (parsePluginMode(cfg.mode) && (cfg.soloAgentSlug != null || cfg.soloEngineId != null || cfg.teamSlug != null || !!cfg.groupChat || cfg.engineId != null)) {
     return 'plugin modes cannot be combined with direct chats, teams or external engines';
   }
   for (const k of ['soloAgentSlug', 'teamSlug'] as const) {
@@ -464,6 +464,8 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const childDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'child');
+    if (childDenied) return res.status(409).json({ detail: 'Not available in this mode', code: childDenied });
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message || message.length > 20_000) return res.status(400).json({ detail: 'message required (max 20000 chars)' });
     const title = typeof req.body?.title === 'string' ? req.body.title : '';
@@ -954,6 +956,8 @@ router.post('/agent/sessions/:id/compact', authMiddleware, async (req: AuthReque
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
+    const compactDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'compact');
+    if (compactDenied) return res.status(409).json({ detail: 'Not available in this mode', code: compactDenied });
     const modelId = (typeof req.body?.model_id === 'string' && req.body.model_id) || s.model_id || '';
     if (!modelId) return res.status(400).json({ detail: '需要 model_id 才能压缩（会话未设模型）' });
     // 在途 run 正往 chat_messages 落段、也可能正落自己的检查点:手动压缩不与它并发(TUI 同款拒绝)。
@@ -994,6 +998,8 @@ router.post('/agent/sessions/:id/aside', authMiddleware, async (req: AuthRequest
   const userId = req.user!.userId;
   const s = await getOwnSession(req.params.id, userId).catch(() => null);
   if (!s) return res.status(404).json({ detail: 'Session not found' });
+  const asideDenied = modeEntryDenied(storedConfigForAdmission(s.agent_config), 'aside');
+  if (asideDenied) return res.status(409).json({ detail: 'Not available in this mode', code: asideDenied });
   // 附件合计过大:回 400 带 code(客户端译成人话),不悄悄丢掉一部分 —— 用户会以为模型看到了
   if (asideAttachmentsTooLarge(req.body)) return res.status(400).json({ detail: 'Attachments too large', code: 'aside_attachments_too_large' });
   const input = normalizeAsideInput(req.body);
