@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile, setAgentCardHost, showAgentCard } from './agentProfileNav'
 
 const nav = vi.hoisted(() => ({
   space: vi.fn(), beside: vi.fn(() => false), openView: vi.fn(), activateLeaf: vi.fn(), blank: vi.fn(),
@@ -121,4 +121,54 @@ describe('Agents navigation', () => {
     await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(3))
   })
 
+})
+
+describe('Agent name entry card', () => {
+  const click = (extra: { metaKey?: boolean; ctrlKey?: boolean } = {}) => ({ currentTarget: document.createElement('button'), ...extra })
+  const fullPage = () => nav.openView.mock.calls.some((call) => call[0] === 'agent-profile' && call[1]?.agentSlug === 'writer')
+  const hostOf = (accept: boolean) => ({ open: vi.fn(() => accept), close: vi.fn() })
+
+  it('hands the click to the card host and stays put when it takes it', () => {
+    const host = hostOf(true)
+    const off = setAgentCardHost(host)
+    const e = click()
+    showAgentCard('writer', e)
+    off()
+    expect(host.open).toHaveBeenCalledWith({ slug: 'writer', anchor: e.currentTarget })
+    expect(nav.space).not.toHaveBeenCalled()
+    expect(fullPage()).toBe(false)
+  })
+
+  it.each([
+    ['no host is mounted', null],
+    ['the host declines (no way out on the card)', false],
+  ] as const)('opens the full profile when %s', (_, accept) => {
+    const host = accept === null ? null : hostOf(accept)
+    const off = host ? setAgentCardHost(host) : () => {}
+    showAgentCard('writer', click())
+    off()
+    expect(fullPage()).toBe(true)
+  })
+
+  it.each([{ metaKey: true }, { ctrlKey: true }])('a modified click (%o) closes any open card and goes to the full profile', (mods) => {
+    const host = hostOf(true)
+    const off = setAgentCardHost(host)
+    showAgentCard('writer', click(mods))
+    off()
+    expect(host.open).not.toHaveBeenCalled()
+    expect(host.close).toHaveBeenCalled()
+    expect(fullPage()).toBe(true)
+  })
+
+  it.each([['older first', 0], ['newer first', 1]] as const)('keeps the live host whichever unmounts first (%s)', (_, firstOff) => {
+    const a = hostOf(true), b = hostOf(true)
+    const offs = [setAgentCardHost(a), setAgentCardHost(b)]
+    offs[firstOff]()
+    showAgentCard('writer', click())
+    expect((firstOff === 0 ? b : a).open).toHaveBeenCalledTimes(1)
+    offs[1 - firstOff]()
+    showAgentCard('writer', click())
+    expect(a.open.mock.calls.length + b.open.mock.calls.length).toBe(1)
+    expect(fullPage()).toBe(true)
+  })
 })

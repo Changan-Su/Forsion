@@ -662,3 +662,5 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
   .agent-profile.is-draft .agent-character-hero { flex-wrap: wrap; row-gap: 10px; }
   .agent-profile.is-draft .agent-start-menu { flex-basis: 100%; padding-left: 60px; }
 }
+/* 创建页保存栏旁「来自导入 · N 项」(12-18 I2):点开改回审阅单 */
+.agent-profile-save .agent-import-from { justify-self: start; min-height: 0; gap: 5px; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }

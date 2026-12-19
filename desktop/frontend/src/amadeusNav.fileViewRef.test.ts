@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
 // 插件文件类型:思维导图认领 .mindmap.md;「默认打开方式」把 PDF 交给了插件时 .pdf 也算被认领(override)。
-const claimed = { pdf: false }
-vi.mock('@amadeus/plugins/pluginStore', async (orig) => ({
-  ...(await orig<typeof import('@amadeus/plugins/pluginStore')>()),
-  matchFileType: (p: string) => (/\.mindmap\.md$/i.test(p) || (claimed.pdf && /\.pdf$/i.test(p)) ? { extensions: [] } : undefined),
-}))
+// Office 三种走真的 findFileType(带「默认打开方式」偏好),认领表是 claimed.office。
+type Owned = Parameters<typeof import('@amadeus/plugins/pluginStore').findFileType>[0]
+const claimed = { pdf: false, office: [] as Owned }
+vi.mock('@amadeus/plugins/pluginStore', async (orig) => {
+  const actual = await orig<typeof import('@amadeus/plugins/pluginStore')>()
+  return {
+    ...actual,
+    matchFileType: (p: string) => (/\.mindmap\.md$/i.test(p) || (claimed.pdf && /\.pdf$/i.test(p)) ? { extensions: [] } : actual.findFileType(claimed.office, p)),
+  }
+})
 
 const { fileViewRef } = await import('./amadeusNav')
 const { attachmentPath, linkView } = await import('./linkNavigation')
@@ -64,5 +69,22 @@ describe('fileViewRef', () => {
     try {
       expect(fileViewRef('papers/白皮书.pdf')).toEqual({ type: 'amadeus-plugin-file', params: { filePath: 'papers/白皮书.pdf' } })
     } finally { claimed.pdf = false }
+  })
+})
+
+describe('Office files follow the default opener', () => {
+  it('claimed → plugin view; "No plugin" → null (openFile hands it to the system app); outside the vault needs external + bridge', async () => {
+    const { setFileOpener, BUILTIN_OPENER } = await import('@amadeus/plugins/pluginStore')
+    claimed.office = [{ pluginId: 'docx', item: { id: 'docx', extensions: ['.docx'], mount: () => {} } }]
+    try {
+      expect(fileViewRef('Docs/Report.docx')).toEqual({ type: 'amadeus-plugin-file', params: { filePath: 'Docs/Report.docx' } })
+      expect(fileViewRef('/tmp/Report.docx')).toBeNull() // not external-aware
+      setFileOpener('.docx', BUILTIN_OPENER)
+      expect(fileViewRef('Docs/Report.docx')).toBeNull()
+    } finally {
+      setFileOpener('.docx', '')
+      claimed.office = []
+    }
+    expect(fileViewRef('Docs/Report.docx')).toBeNull() // no plugin claims it
   })
 })

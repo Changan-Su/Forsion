@@ -344,7 +344,7 @@ function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string;
   return (
     <SummaryCard id={`widget:${id}`} open={open} onToggle={onToggle} bodyCap={bodyCap} squeezed={squeezed} bodyClassName="wgt-rail-body"
       head={<><LayoutGrid size={13} /><span>{title || t('widget.kind')}</span>{owner && <span className="t2-card-hint">{owner}</span>}</>}>
-      <WidgetHost id={id} onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
+      <WidgetHost id={id} surface="cards" onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
     </SummaryCard>
   )
 }
@@ -776,8 +776,9 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
           { label: t('tsum.card.reset'), icon: <RotateCcw size={13} />, separatorBefore: true, disabled: !useSummaryPrefs.getState().order,
             run: () => setCardOrder(undefined) },
           ...(id.startsWith('widget:') ? [
-            { label: t('widget.railAll'), icon: <LayoutGrid size={13} />, separatorBefore: true, checked: railScopeRef.current[id] === 'all',
-              run: () => void setRailScope(id.slice(7), railScopeRef.current[id] === 'all' ? undefined : 'all').catch(() => {}) },
+            // 插件组件(pw:…)本来就到处显示,没有「所有会话都显示」这一项
+            ...(id.startsWith('widget:pw:') ? [] : [{ label: t('widget.railAll'), icon: <LayoutGrid size={13} />, separatorBefore: true, checked: railScopeRef.current[id] === 'all',
+              run: () => void setRailScope(id.slice(7), railScopeRef.current[id] === 'all' ? undefined : 'all').catch(() => {}) }]),
             { label: t('widget.removeHere'), icon: <MinusCircle size={13} />, run: () => void removeFromBoard('rail', id.slice(7)).catch(() => {}) },
           ] : []),
         ] })

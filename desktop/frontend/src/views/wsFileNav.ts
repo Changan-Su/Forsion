@@ -7,6 +7,8 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 import { b64ToBytes } from '../services/fileKinds'
 import { openLocalHtml } from '../builtins'
 import { pendingWrites } from './openMdEditors'
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
 
 interface PanelLike { id: string; params?: Record<string, unknown> }
 
@@ -48,9 +50,9 @@ export function getTransientTarget(key: string): PreviewTarget | undefined {
 export function openWsFile(target: PreviewTarget, opts?: { link?: boolean; newTab?: boolean; line?: number; endLine?: number; t?: number; tTo?: number }): void {
   const path = target.path
   if (path) {
-    // 本机的 .pdf 听「默认打开方式」:插件(声明了 external)认领库外 PDF 就进它的视图,没认领照旧 wsfile 预览。
-    // 懒加载两个模块:pluginStore / amadeusNav 静态引进来会和 tanguSlice 绕出环;非 PDF 一个微任务都不多等。
-    if (/\.pdf$/i.test(path)) {
+    // 本机的 .pdf / .docx / .xlsx / .pptx 听「默认打开方式」:插件(声明了 external)认领就进它的视图,没认领照旧 wsfile 预览。
+    // 懒加载两个模块:pluginStore / amadeusNav 静态引进来会和 tanguSlice 绕出环;别的后缀一个微任务都不多等。
+    if (isExternalBridgeType(path)) {
       void Promise.all([import('../amadeus/plugins/pluginStore'), import('../amadeusNav'), import('../openFileInstall')]).then(async ([ps, nav, ofi]) => {
         // 库里的那份按库内路径开:按绝对路径会另开一份库外视图,两份写同一个批注文件,后写的盖掉先写的
         const file = ofi.vaultRelOf(path) ?? path

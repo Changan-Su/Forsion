@@ -1158,21 +1158,25 @@ export const pinAgentMemoryEntry = (t: EngineTarget, slug: string, body: { id: s
 
 // ── 从其他 AI 导入(11-03,引擎 services/externalImport;只许本机)──
 export type ImportTool = 'claude-code' | 'codex' | 'gemini-cli' | 'hermes' | 'cursor' | 'windsurf' | 'pasted'
-export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number>; undoneAt?: number; kept?: string[] }
+/** agent / counts.instructions / persona / writes:导入到这个 Agent(12-18 I2)时才有;writes 里 kind = skill 的 name 是实际落地的技能文件夹名。 */
+export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number> & { instructions?: number; persona?: number }; undoneAt?: number; kept?: string[]; agent?: string; writes?: Array<{ kind: string; name?: string }> }
 export interface ImportScan { tools: Array<{ id: ImportTool; about: number; rules: number; project: number; notes: number; skills: number }>; fresh: number; freshTools: ImportTool[]; last: ImportLedger | null }
-export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
+export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked' | 'instructions' | 'persona'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
 export interface ImportPlanSkill { key: string; tool: ImportTool; name: string; target: string; description: string; scripts: number; files: number; flags: Array<'renamed' | 'mentions-other' | 'too-big'>; checked: boolean; locked: boolean }
 export interface ImportNotice { tool: ImportTool; kind: 'too-many' | 'persona' | 'truncated'; path: string; count?: number; project?: string }
 /** 画像的账(11-09):现在多少字、上限、还能放多少(引擎已扣掉新开那一节的标题);旧引擎没有这一项。 */
 export interface ImportPortraitBudget { chars: number; limit: number; room: number }
-export interface ImportPlan { id: string; createdAt: number; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
-export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null }
+export interface ImportPlan { id: string; createdAt: number; target?: 'agent'; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
+export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null; target?: 'agent' }
 export const scanImport = (t: EngineTarget) => request<ImportScan>(t, '/agent/import/scan')
 export const getImportPlan = (t: EngineTarget) => request<ImportPlanView>(t, '/agent/import/plan')
-export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en' }) =>
+export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en'; target?: 'agent' }) =>
   request<ImportPlanView>(t, '/agent/import/plan', { method: 'POST', body: JSON.stringify(body) })
-export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[] }) =>
+export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[]; agent?: string; memory?: boolean }) =>
   request<{ ledger: ImportLedger; skipped: number }>(t, '/agent/import/apply', { method: 'POST', body: JSON.stringify(body) })
+/** 导入到这个 Agent:「填进这一页」时持有那份单(只在引擎内存里),放弃草稿时释放。 */
+export const holdImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/hold', { method: 'POST', body: JSON.stringify({ planId }) })
+export const releaseImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/release', { method: 'POST', body: JSON.stringify({ planId }) })
 export const undoImport = (t: EngineTarget, id: string) => request<ImportLedger>(t, '/agent/import/undo', { method: 'POST', body: JSON.stringify({ id }) })
 export const ignoreImport = (t: EngineTarget) => request<{ ok: true }>(t, '/agent/import/ignore', { method: 'POST' })
 export const listAgentMemoryRevisions = (t: EngineTarget, slug: string) =>

@@ -10,9 +10,11 @@ import { parsePageSource } from './compiler/page'
 import { bumpNextId, generateColumnId, generatePageId, generateRowId, nextBlockId } from './compiler/names'
 import { COMPILER_VERSION, PAGE_SCHEMA, type BlockId, type PageManifest } from './compiler/types'
 import { readDash2Layout } from './dashboard'
+import { componentKey, isComponentKey, parseComponentKey, paramsJson } from './componentRef'
 import { moveCard, readDash3Layout, readDashMode, reconcileGrid, setDash3InFm, orderedIds, clampCell, grid3IsStale, type Dash3Layout } from './dashboard3'
 
 export interface WidgetRef {
+  /** Agent 小组件的 `w_…`;插件组件是它的引用键 `pw:…`(componentRef.ts),围栏里写成 component + params 两行。 */
   id: string
   /** 卡片区的显示范围:缺省 = 只在归属者(这个 Agent / 这个项目)的会话里;`all` = 所有会话。 */
   scope?: 'all'
@@ -27,19 +29,37 @@ const REF_RE = /^```widget[ \t]*\r?\n([\s\S]*?)\r?\n?```$/
 export const WIDGET_CELL = { w: 6, h: 5 } as const
 
 export function parseWidgetRef(content: string): WidgetRef | null {
+  return readRef(content).ref
+}
+
+/** ref = 认得的小组件;broken = 看着是插件组件围栏(写了 component:)却读不懂 —— 这种板一律不写,免得在它旁边再摆一张。 */
+function readRef(content: string): { ref: WidgetRef | null; broken: boolean } {
+  const no = { ref: null, broken: false }
   const m = REF_RE.exec(content.trim())
-  if (!m) return null
+  // 一块里只能有这一道围栏:中间还有 ``` 就是几道围栏连在一起(正则从第一道开头吞到最后一道结尾)
+  if (!m || m[1].includes('```')) return no
   const opts: Record<string, string> = {}
   for (const line of m[1].split('\n')) {
     const kv = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line)
     if (kv) opts[kv[1]] = kv[2].trim()
   }
-  if (!ID_RE.test(opts.id ?? '')) return null
-  return opts.scope === 'all' ? { id: opts.id, scope: 'all' } : { id: opts.id }
+  const scope = opts.scope === 'all' ? { scope: 'all' as const } : {}
+  // 老围栏照旧:写了合法的 id: w_… 就是 Agent 小组件,别的字段不看(老版本也是这么读的)
+  if (ID_RE.test(opts.id ?? '')) return { ref: { id: opts.id, ...scope }, broken: false }
+  // 插件组件:`component: <插件 id>/<组件 id>` + `params: <一行 JSON>`(没有 params 行 = {});身份是规范化后的引用键
+  if (opts.component === undefined) return no
+  const cm = /^([a-z0-9][a-z0-9-]{0,63})\/([a-z0-9][a-z0-9-]{0,47})$/.exec(opts.component)
+  let params: unknown = {}
+  if ('params' in opts) { try { params = JSON.parse(opts.params) } catch { params = null } }
+  const key = cm && params ? componentKey(cm[1], cm[2], params) : null
+  return key ? { ref: { id: key, ...scope }, broken: false } : { ref: null, broken: true }
 }
 
 export function widgetRefSource(ref: WidgetRef): string {
-  return ['```widget', `id: ${ref.id}`, ...(ref.scope === 'all' ? ['scope: all'] : []), '```'].join('\n')
+  const scope = ref.scope === 'all' ? ['scope: all'] : []
+  const c = parseComponentKey(ref.id)
+  if (c) return ['```widget', `component: ${c.pluginId}/${c.widgetId}`, `params: ${paramsJson(c.params)}`, ...scope, '```'].join('\n')
+  return ['```widget', `id: ${ref.id}`, ...scope, '```'].join('\n')
 }
 
 /** canvas = 这块板按画布打开(显式 dashLayout,或只排过 dashboard2):不碰 dashboard3,写了路由就会把它切成网格。 */
@@ -58,6 +78,10 @@ function load(raw: string, path: string, now: string): { ok: true; board: Board 
   for (const [id, b] of Object.entries(page.blocks)) contents[id] = b.content
   return { ok: true, board: { manifest: page.manifest, contents, layout: lay.layout, canvas } }
 }
+
+const hasBroken = (b: Board): boolean => Object.keys(b.manifest.blocks).some((id) => readRef(b.contents[id] ?? '').broken)
+/** 能写进围栏的 id:Agent 小组件的 w_… 或规范形的插件组件键。 */
+const placeable = (id: string): boolean => ID_RE.test(id) || isComponentKey(id)
 
 function widgetsOf(b: Board): BoardWidget[] {
   const ids = Object.keys(b.manifest.blocks)
@@ -98,6 +122,8 @@ function editBoard(raw: string | null, path: string, title: string, edit: (b: Bo
     board = l.board
     // 布局键和块对不上(块 id 整体换过):仪表盘那边冻结不动,这里也不能拿缺省几何整篇写回
     if (!board.canvas && grid3IsStale(board.layout, Object.keys(board.manifest.blocks))) return { ok: false, error: 'board layout does not match its blocks' }
+    // 板上有读不懂的插件组件围栏(更新的格式 / 手改坏了):不知道它是不是要摆的这张,不写
+    if (hasBroken(board)) return { ok: false, error: 'board has a widget this version cannot read' }
   }
   if (!edit(board)) return { ok: true, text: raw ?? '', changed: false }
   const fmExtra = board.canvas ? board.manifest.fmExtra ?? '' : setDash3InFm(board.manifest.fmExtra ?? '', board.layout)
@@ -110,6 +136,7 @@ function editBoard(raw: string | null, path: string, title: string, edit: (b: Bo
 }
 
 export function addWidgetToBoard(raw: string | null, path: string, title: string, ref: WidgetRef): BoardEdit {
+  if (!placeable(ref.id)) return { ok: false, error: 'not a widget id' }
   return editBoard(raw, path, title, (b) => {
     if (widgetsOf(b).some((w) => w.ref.id === ref.id)) return false
     const m = b.manifest

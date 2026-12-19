@@ -14,8 +14,15 @@ import { useApp } from '../stores/appStore'
 import { projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
+import { useHomePlace } from '../views/homeDestination'
+import { useHomeAccount } from '../views/homeAccount'
+import { setOnHomeFile, useHomeFileWidgets } from '../services/homePlaces'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
+import { PluginWidgetFace, usePluginWidgetTitle } from './PluginWidgetFace'
+import type { WidgetSurface } from '../amadeus/plugins/types'
+import type { WidgetSize } from '../amadeus/plugins/widgetFaces'
 import './WidgetHost.css'
 
 registerMessages({
@@ -33,7 +40,23 @@ registerMessages({
   'widget.railAll': { zh: '卡片区：所有会话都显示', en: 'Cards: show in every chat' },
   'widget.htmlChatOnly': { zh: '网页型小组件这一版只能在对话里用', en: 'Web widgets stay in chat for now' },
   'widget.homeFull': { zh: '下排和两栏都满了', en: 'The row and both side columns are full' },
+  'widget.homeReadonly': { zh: '现在的主页是 Agent 的，放不进去；先换回自己的主页', en: "The current Home belongs to an agent and can't take widgets. Switch to your own Home first" },
+  'widget.homePending': { zh: '主页还在准备，稍后再放', en: 'Home is still loading, try again shortly' },
   'widget.placeFailed': { zh: '没放成：{msg}', en: "Couldn't place it: {msg}" },
+  'widget.err.vault': { zh: '智库没打开', en: 'No vault is open' },
+  'widget.err.busy': { zh: '仪表盘一直在变，稍后再试', en: 'The dashboard keeps changing, try again later' },
+  'widget.err.broken': { zh: '仪表盘里有这个版本读不懂的组件，先在仪表盘里处理它', en: 'The dashboard has a widget this version cannot read; fix it on the dashboard first' },
+  'widget.err.newer': { zh: '仪表盘是更新的版本写的', en: 'The dashboard was written by a newer version' },
+  'widget.err.layout': { zh: '仪表盘的布局和内容对不上，先打开它', en: "The dashboard layout doesn't match its cards; open it first" },
+  'widget.err.yaml': { zh: '仪表盘开头的属性格式不对', en: 'The dashboard properties are not valid' },
+  'widget.err.home': { zh: '读不到现在的主页，没有改动它', en: "Couldn't read the current Home. It was left unchanged" },
+  'widget.err.account': { zh: '账号刚换过，没有写进主页', en: 'The account just changed. Home was left unchanged' },
+  'widget.err.identity': { zh: '还在确认登录的账号，没有写进主页，稍后再试', en: 'Still confirming your account. Home was left unchanged, try again shortly' },
+  'widget.err.moved': { zh: '主页刚换过（换了智库、引擎，或主页被重建），没有改动它', en: 'Home just changed (another vault or engine, or it was rebuilt). It was left unchanged' },
+  'widget.err.unreadable': { zh: '主页文件的内容读不懂，没有改动它', en: "Couldn't understand the Home file. It was left unchanged" },
+  'widget.err.otherVault': { zh: '这个主页属于另一个智库，没有改动它', en: 'This Home belongs to another vault. It was left unchanged' },
+  'widget.err.gone': { zh: '主页文件已被删除，没有改动', en: 'The Home file was deleted. Nothing was changed' },
+  'widget.err.save': { zh: '没能写进主页，请再试一次', en: "Couldn't save to Home. Try again" },
   'widget.owner.user': { zh: '所有 Agent', en: 'All agents' },
   'widget.owner.project': { zh: '这个项目', en: 'This project' },
   'widget.deleted.title': { zh: '这张卡已删除', en: 'This widget was deleted' },
@@ -80,54 +103,91 @@ function MetaButton({ on, icon, off, onLabel, disabled, onClick }: { on: boolean
 export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: SavedWidget; html: boolean; deleted: boolean; sessionSlug?: string }): React.JSX.Element {
   const { t } = useI18n()
   const owner = useWidgetOwner(saved, sessionSlug)
+  return (
+    <div className="wgt-meta">
+      <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
+      {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
+      {html && <span className="wgt-note">{t('widget.htmlChatOnly')}</span>}
+      <PlaceActions id={saved.id} disabled={html || deleted} railScope />
+    </div>
+  )
+}
+
+/** 摆放失败的已知原因(widgetBoard / widgetPlaces 抛的英文)→ 词条;别的原样显示。 */
+const PLACE_ERRORS: Record<string, string> = {
+  'vault is not open': 'widget.err.vault',
+  'board changed too often, try again': 'widget.err.busy',
+  'board has a widget this version cannot read': 'widget.err.broken',
+  'board written by a newer format': 'widget.err.newer',
+  'board layout does not match its blocks': 'widget.err.layout',
+  'frontmatter is not valid YAML': 'widget.err.yaml',
+  'home is not readable': 'widget.err.home',
+  'account changed': 'widget.err.account',
+  'home identity pending': 'widget.err.identity',
+  'home changed': 'widget.err.moved',
+  'home is not understood': 'widget.err.unreadable',
+  'home belongs to another vault': 'widget.err.otherVault',
+  'home is gone': 'widget.err.gone',
+  'home save failed': 'widget.err.save',
+}
+
+/** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);
+ *  按 id 比「在不在」,所以同一组件不同参数是两张。railScope = 菜单里给「卡片区：所有会话都显示」(插件组件没有归属,本来就到处显示)。 */
+export function PlaceActions({ id, disabled, railScope }: { id: string; disabled?: boolean; railScope?: boolean }): React.JSX.Element {
+  const { t } = useI18n()
   const rail = useBoardWidgets('rail')
   const today = useBoardWidgets('today')
   const home = useHomeLayout()
+  const place = useHomePlace()
+  const homeFile = useHomeFileWidgets(place)
+  const homeAccount = useHomeAccount().account
   const pages = usePageStore((s) => s.pages)
   const [menu, setMenu] = useState<CtxMenu>(null)
-  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === saved.id) : undefined
-  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === saved.id)
-  const onHome = isOnHome(home, saved.id)
-  const off = html || deleted
-  const fail = (e: unknown): void => panelToast(t('widget.placeFailed', { msg: e instanceof Error ? e.message : String(e) }), true)
+  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
+  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
+  // 主页是哪份就看哪份:内置主页看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
+  const onHome = place.kind === 'layout' ? isOnHome(home, id) : homeFile.status === 'ok' && homeFile.ids.includes(id)
+  const off = !!disabled
+  const fail = (e: unknown): void => {
+    const raw = e instanceof Error ? e.message : String(e)
+    const key = PLACE_ERRORS[raw]
+    panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
+  }
   const toggleHome = (): void => {
+    if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
+    if (place.kind !== 'layout') { void setOnHomeFile(place, id, !onHome, homeAccount).catch(fail); return }
     const cur = readHomeLayout()
-    if (isOnHome(cur, saved.id)) { saveHomeLayout(removeFromHome(cur, saved.id)); return }
-    const next = placeOnHome(cur, saved.id)
+    if (isOnHome(cur, id)) { saveHomeLayout(removeFromHome(cur, id)); return }
+    const next = placeOnHome(cur, id)
     if (!next) { panelToast(t('widget.homeFull'), true); return }
     saveHomeLayout(next)
   }
   const boardPaths = new Set([rail, today].flatMap((s) => (s.status === 'ok' ? [s.path] : [])))
   const others = pages.filter((p) => isDashboardPath(p) && !boardPaths.has(p)).slice(0, 8)
   return (
-    <div className="wgt-meta">
-      <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
-      {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
-      {html && <span className="wgt-note">{t('widget.htmlChatOnly')}</span>}
-      <span className="wgt-acts">
-        <MetaButton on={!!railItem} disabled={off} icon={<PanelRight size={13} />} off={t('widget.toRail')} onLabel={t('widget.onRail')}
-          onClick={() => void (railItem ? removeFromBoard('rail', saved.id) : placeOnBoard('rail', { id: saved.id })).catch(fail)} />
-        <MetaButton on={onDash} disabled={off} icon={<LayoutDashboard size={13} />} off={t('widget.toDash')} onLabel={t('widget.onDash')}
-          onClick={() => void (onDash ? removeFromBoard('today', saved.id) : placeOnBoard('today', { id: saved.id })).catch(fail)} />
-        <MetaButton on={onHome} disabled={off} icon={<House size={13} />} off={t('widget.toHome')} onLabel={t('widget.onHome')} onClick={toggleHome} />
-        <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
-          onClick={(e) => {
-            if (off) return
-            const r = e.currentTarget.getBoundingClientRect()
-            setMenu({
-              x: r.right, y: r.bottom + 4, anchorTop: r.top,
-              items: [
-                ...(others.length
-                  ? others.map((p) => ({ label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id: saved.id }).catch(fail) }))
-                  : [{ label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
-                { label: t('widget.railAll'), icon: <PanelRight size={14} />, separatorBefore: true, disabled: !railItem, checked: railItem?.ref.scope === 'all',
-                  run: () => void setRailScope(saved.id, railItem?.ref.scope === 'all' ? undefined : 'all').catch(fail) },
-              ],
-            })
-          }}><Ellipsis size={14} /></button>
-      </span>
+    <span className="wgt-acts" data-widget-place={id}>
+      <MetaButton on={!!railItem} disabled={off} icon={<PanelRight size={13} />} off={t('widget.toRail')} onLabel={t('widget.onRail')}
+        onClick={() => void (railItem ? removeFromBoard('rail', id) : placeOnBoard('rail', { id })).catch(fail)} />
+      <MetaButton on={onDash} disabled={off} icon={<LayoutDashboard size={13} />} off={t('widget.toDash')} onLabel={t('widget.onDash')}
+        onClick={() => void (onDash ? removeFromBoard('today', id) : placeOnBoard('today', { id })).catch(fail)} />
+      <MetaButton on={onHome} disabled={off} icon={<House size={13} />} off={t('widget.toHome')} onLabel={t('widget.onHome')} onClick={toggleHome} />
+      <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
+        onClick={(e) => {
+          if (off) return
+          const r = e.currentTarget.getBoundingClientRect()
+          setMenu({
+            x: r.right, y: r.bottom + 4, anchorTop: r.top,
+            items: [
+              ...(others.length
+                ? others.map((p) => ({ label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id }).catch(fail) }))
+                : [{ label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
+              ...(railScope ? [{ label: t('widget.railAll'), icon: <PanelRight size={14} />, separatorBefore: true, disabled: !railItem, checked: railItem?.ref.scope === 'all',
+                run: () => void setRailScope(id, railItem?.ref.scope === 'all' ? undefined : 'all').catch(fail) }] : []),
+            ],
+          })
+        }}><Ellipsis size={14} /></button>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
-    </div>
+    </span>
   )
 }
 
@@ -188,8 +248,14 @@ export function WidgetPlaceholder({ kind, id, onRemove }: { kind: 'deleted' | 'u
   )
 }
 
-/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。 */
-export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () => void; titled?: boolean }): React.JSX.Element {
+/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。
+ *  id 是插件组件的引用键(pw:…)时交给插件自己画(PluginWidgetFace);surface / size 只对它有用。 */
+export function WidgetHost({ id, onRemove, titled, surface = 'dashboard', size }: { id: string; onRemove?: () => void; titled?: boolean; surface?: WidgetSurface; size?: WidgetSize | 'auto' }): React.JSX.Element {
+  if (looksLikeComponentKey(id)) return <PluginWidgetFace id={id} surface={surface} size={size} onRemove={onRemove} />
+  return <AgentWidgetHost id={id} onRemove={onRemove} titled={titled} />
+}
+
+function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () => void; titled?: boolean }): React.JSX.Element {
   const { t } = useI18n()
   const st = useWidget(id)
   if (st.status === 'loading') return <div className="wgt-host wgt-loading" aria-busy="true" />
@@ -210,9 +276,11 @@ export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: ()
 
 /** 各处卡头用的标题与归属(读同一份缓存)。 */
 export function useWidgetTitle(id: string): { title: string; owner: string; widget: WidgetOriginal | null } {
-  const st = useWidget(id)
+  const st = useWidget(id) // 插件组件键不问引擎(widgetClient.ensure 跳过)
   const widget = st.status === 'ok' ? st.widget : null
   const owner = useWidgetOwner(widget)
+  const plugin = usePluginWidgetTitle(id)
+  if (looksLikeComponentKey(id)) return { ...plugin, widget: null }
   return { title: widget ? widget.title || widget.name : '', owner, widget }
 }
 
@@ -227,7 +295,9 @@ export function useSessionAgentSlug(sessionId: string | null | undefined): strin
 
 /** 卡片区显示范围:缺省只在归属者的会话(这个 Agent / 这个项目;用户级 = 所有 Agent 都算);`scope: all` 到处显示。
  *  还没读到的先不画;读不到的只在「所有会话」那几张上画占位(不知道是谁的,不往每个会话里塞)。 */
-export function railShows(ref: { scope?: 'all' }, st: WidgetState, sessionSlug: string | undefined, projectPath: string | null | undefined): boolean {
+export function railShows(ref: { id?: string; scope?: 'all' }, st: WidgetState, sessionSlug: string | undefined, projectPath: string | null | undefined): boolean {
+  // 插件自绘组件没有归属(不是哪个 Agent / 项目的):所有会话都显示
+  if (looksLikeComponentKey(ref.id)) return true
   if (st.status === 'loading') return false
   if (st.status !== 'ok') return ref.scope === 'all'
   if (ref.scope === 'all' || st.widget.scope === 'user') return true

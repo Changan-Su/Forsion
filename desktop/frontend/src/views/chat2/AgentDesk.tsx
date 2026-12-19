@@ -32,6 +32,9 @@ import { CardAction, SummaryCard } from './TaskSummary'
 import { bumpOpen, openOf, setUserOpen, touchDesk, useSummaryOpen } from './summaryOpen'
 import { DeskSqueezeContext } from './TaskSummary'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
+const pluginTakeoverSuffix = (p: string): boolean => /\.(docx|xlsx|pptx)$/i.test(p)
 
 registerMessages({
   'desk.writing': { zh: '正在编辑 {name}', en: 'Editing {name}' },
@@ -222,8 +225,8 @@ export function DeskFilePane({ item, allowNative }: { item: DeskItem; allowNativ
   const fileTypes = usePluginStore((s) => s.fileTypes)
   const rel = vaultRelOf(item.path, vaultRoot)
   if (!rel) {
-    // 库外本机 .pdf 听「默认打开方式」:声明了 external 的插件认领了就进它的视图(findFileType 自己看本机路径 + external)
-    if (/\.pdf$/i.test(item.path) && findFileType(fileTypes, item.path)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: item.path }} k={`desk-ft:${item.path}`} />
+    // 库外本机 .pdf / Office 三种听「默认打开方式」:声明了 external 的插件认领了就进它的视图(findFileType 自己看本机路径 + external + 桥)
+    if (isExternalBridgeType(item.path) && findFileType(fileTypes, item.path)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: item.path }} k={`desk-ft:${item.path}`} />
     return <DeskPane item={item} />
   }
   const kind = claimKind(rel, fileTypes)
@@ -389,6 +392,8 @@ export function openDeskItemInMain(it: DeskItem, vaultRoot: string | null): void
   }
   const ws = useWorkspace.getState()
   if (it.view) ws.openView(it.view.type, it.view.params ?? {}, 'main', { newTab: true })
+  // 库外 Office 三种与 Desk 格子同口径:插件(声明了 external)认领了就进它的视图,否则 wsfile。PDF 这条暂不动(仍是 wsfile)。
+  else if (it.path && pluginTakeoverSuffix(it.path) && findFileType(usePluginStore.getState().fileTypes, it.path)) openFile(it.path, { newTab: true })
   else if (it.path) ws.openView('wsfile', { path: it.path, name: it.name }, 'main', { newTab: true })
 }
 

@@ -96,6 +96,30 @@ export function peekAgentProfile(slug: string, name?: string): void {
   }).then((r) => { if (!r.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
 }
 
+// ── 头像以外的 Agent 名字入口:先就地弹资料卡(随用随走) ──
+/** 卡本体(views/chat2/ProfileCard.tsx)是 Tangu 的,宿主入口(主页的 Super 进度…)不能直引:宿主在这里递请求,
+ *  Tangu 的 AgentCardHost(经外壳的旁聊挂点一起挂)接。 */
+export interface AgentCardRequest { slug: string; anchor: HTMLElement }
+export interface AgentCardHost {
+  /** 接了(开卡,或再点同一个入口 = 收卡)返回 true;这张卡没有出口时先收掉手上的卡再返回 false,入口去整页。 */
+  open(r: AgentCardRequest): boolean
+  close(): void
+}
+// 同一渲染器里短暂挂两份时(重挂交接),谁先卸载都不把还活着的那份挤掉:按挂载顺序叠,用最后挂上的
+const agentCardHosts: AgentCardHost[] = []
+export function setAgentCardHost(host: AgentCardHost): () => void {
+  agentCardHosts.push(host)
+  return () => { const i = agentCardHosts.lastIndexOf(host); if (i >= 0) agentCardHosts.splice(i, 1) }
+}
+/** 点 Agent 名字:贴着它弹资料卡,卡上「资料」再开浮动面板。⌘ / Ctrl 点(先收掉开着的卡)、没人接(Tangu 没激活、台架页)、
+ *  接的一方说这张卡没有出口(名册里没有、焦点在别的 Unit)→ 照旧整页 openAgentProfile,不让入口变成死路。 */
+export function showAgentCard(slug: string, e: { currentTarget: EventTarget | null; metaKey?: boolean; ctrlKey?: boolean }): void {
+  const host = agentCardHosts[agentCardHosts.length - 1]
+  const anchor = e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+  if (e.metaKey || e.ctrlKey || !anchor) { host?.close(); openAgentProfile(slug); return }
+  if (!host?.open({ slug, anchor })) openAgentProfile(slug)
+}
+
 /** 「我」资料页(human/ 文件夹):和 Agent 详情同一个视图,参数 me 切过去。human = 一次性跳转令牌(对话里共识那份的更新卡点「查看 / 修改」)。 */
 export function openHumanProfile(human?: HumanJump): void {
   openProfile({ me: true, creating: false, ...(human ? { human } : {}) })

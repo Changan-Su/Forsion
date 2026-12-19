@@ -11,7 +11,7 @@ export const hostMembers = {
   ],
   ui: [
     'registerNoteRenderer', 'registerTheme', 'registerAppearance', 'registerFont', 'registerPanel', 'registerStatusItem',
-    'registerView', 'registerFileType', 'registerEmbedRenderer', 'registerToolResultRenderer', 'registerToolLabel',
+    'registerView', 'registerFileType', 'registerEmbedRenderer', 'registerToolResultRenderer', 'registerWidget', 'registerToolLabel',
     'openView', 'viewLocations', 'closeView', 'replaceView', 'openFloatingPanel', 'openMiniPanel', 'workspace',
     'registerListSource', 'registerDatabaseSource', 'listCapabilities', 'notify', 'i18n', 'addStyle', 'registerSetting', 'registerSettingsView',
     'registerSettingsPage', 'registerStoreView', 'registerReadiness', 'registerEngineHarness', 'registerEditorExtension',

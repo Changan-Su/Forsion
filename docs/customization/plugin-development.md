@@ -1528,6 +1528,33 @@ const video = await rec.stop()                      // { bytes, mime, width, hei
 
 卡片默认在对话里,右上角可以「在 Desk 打开」。插件也可以声明一出来就放进 Agent Desk(白板、看板这类要大地方的),这时对话里留一张占位卡,写着「正在 Desk 中显示」,点「收回到对话」挪回来;Desk 顶上的 ⋯ 里也有「放回对话」。来回挪的时候插件会记住缩放、滚动这类状态。手机上、关掉了 Agent Desk、或者窗口窄到放不下 Desk 时,一律显示在对话里。卡片里可以把一段内容「引用」到输入框上方,和在回答里划线引用一样,发不发由你决定;卡片不能写文件,也不能替你发消息。接口细节见插件开发技能「Tool result cards」一节。
 
+## 插件自绘组件
+
+结果卡片只活在那一条回答里。2026-12-19 起插件可以用 `ctx.registerWidget?.(…)` 注册一个**组件**:注册一次,多处用。它的某个工具调用成功后,组件挂在那段工具记录末尾(位置、外框和结果卡片一样,也能「在 Desk 打开」);卡头下面多一行「组件 · 放进卡片区 / 存到仪表盘 / 放到主页 / ⋯」,点了就固定到那里。声明了 `library` 的组件还会出现在仪表盘和主页的组件库里。
+
+注册时写清名字(中英两份)、允许的仪表盘尺寸、画法 `mount(el, { params, surface, size, call, state, markDeleted })`,以及哪些工具调用对应这个组件:
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['md', 'wide', 'lg', 'full'],
+  tools: [{ tool: 'local_feed', match: (call) => call.args?.action === 'post', params: (call) => ({ id: JSON.parse(call.result).id }) }],
+  mount(el, w) { /* 按 w.params.id 读帖子再画;读到「没了」才调 w.markDeleted() */ },
+})
+```
+
+几条规矩:
+
+- **固定存的是引用**:插件 id + 组件 id + 参数,不是卡面快照。各处每次都重新挂、插件重新读,原对象改了跟着变。所以参数只放 id 这类定位信息(朴素 JSON,1 KB 以内),别放正文。同一组参数就是同一张:同一条回答里只留最后一次调用的那张,前面的退回一行工具记录;一条回答超过 5 张时,从第 6 张起收成「还有 N 张」。
+- **认领规则同结果卡片**:只认插件自己引擎半身注册的工具,名单没拉到时一律不认。同一个工具只注册组件或结果卡片其中一种;已有的 `registerToolResultRenderer` 照旧可用,视作「只去聊天、不能固定」的组件。
+- **删了和读不到分开**:只有插件自己读到「原对象没了」才调 `markDeleted()`,这时聊天卡头标「已删除」、去处按钮灰掉,固定处换成「原内容已删除」和「从这里拿掉」。读失败、没同步完、离线都不算删除。
+- **插件没在运行**:停用、重新加载、没装时,聊天里退回一行工具记录;固定处保留位置,显示「这张组件的插件没在运行」,启用后自己回来,摆放不会丢。
+- **参数要复核**:固定处的参数可能来自别的设备同步过来的看板文件,`mount` 里先校验(id 格式等)再用。只有聊天和 Desk 里有 `call`(这次工具调用),固定处没有。
+- **手机**:手机没有卡片区和主页组件,固定入口只在桌面端有;聊天里能画就画,画不了退回一行工具记录。
+
+**带目标打开 Space**:`ctx.app.openSpace?.(id, { target })` 可以带一段 512 字以内的字符串,交给最终显示那个 Space 的窗口(包括 Space 锁在自己窗口里的情况)。在 `ctx.app.onOpenTarget?.((e) => …)` 里收(只收自己发的,15 秒后作废),定位放在那里做,不要等 `openSpace` 返回后再定位。旧版本没有 `onOpenTarget`,照旧先打开再自己定位。接口细节见插件开发技能「Widgets you draw」一节。
+
 ## 过程行的句子
 
 Tangu 把一条回答里的工具调用收成一行「过程行」,展开后每次调用一行。插件工具默认写成「插件名 · 工具名 + 第一个参数」。带引擎半身的插件可以用 `ctx.registerToolLabel?.(…)` 给自己的工具写一句人话,比如「正在 Chatter 中点击「发送」」「已在 Chatter 中输入「明天见」」,还可以带上被操作的应用的图标。认领规则和工具结果卡片一样:只有插件自己引擎半身注册的工具才认得上。
@@ -1632,7 +1659,7 @@ registerSettingsView({ category: 'forsion', ... })
 
 2026-10-17 起，宿主给插件多了几条接缝（随 Forsion Extend 的「使用指南」Space 一起加的）：
 
-- `ctx.app.openSpace?(id)`：切到某个 Space，布局建好后 resolve；不认识的 id 返回 `false`。2.13.8 起和 Ribbon 上点它同一个口径：本窗口是锁在某个 Space 上的 Space 窗口时，改为把那个 Space 开到它自己的窗口，本窗口不切走；锁着又开不了新窗口时返回 `false`。
+- `ctx.app.openSpace?(id)`：切到某个 Space，布局建好后 resolve；不认识的 id 返回 `false`。2.13.8 起和 Ribbon 上点它同一个口径：本窗口是锁在某个 Space 上的 Space 窗口时，改为把那个 Space 开到它自己的窗口，本窗口不切走；锁着又开不了新窗口时返回 `false`。2026-12-19 起可传 `{ target }`,由 `ctx.app.onOpenTarget?.(cb)` 在显示那个 Space 的窗口里收到,见「插件自绘组件」一节末尾。
 - `ctx.app.openLink?(url)`：在应用内打开 `forsion://` 链接，只导航不执行。插件页、收件箱信和笔记正文里的 `forsion://` 链接，宿主本来就在应用内处理，不经过系统。
 - `ctx.app.runCommand?(id)`：执行命令面板里已有的命令。**只对首方内置包生效**，其他插件调用一律返回 `false`。
 - `ctx.app.spotlight?`（2026-10-19 起，**只对首方内置包生效**）：在真界面上圈住宿主标好的一处（锚点名：`ribbon-spaces`、`chat-composer`、`note-new`、`note-body`、`note-canvas`、`agent-new`），旁边一张小卡写「第几步 / 做什么」。不压暗、不拦点击，同一时刻只有一处；目标在收着的侧栏里会先展开那一栏。返回的 Promise 给出结果：`ok`（知道了 / Esc）、`mute`（不再提示，插件自己记下别再圈）、`gone`（目标消失）、`missing`（不认识的锚点、等 2 秒仍不在屏幕上，或不是首方包）、`replaced`（被下一次顶掉）；传 `null` 收起，得到 `closed`。旧宿主没有这个方法，用 `?.` 并照老做法。
@@ -1766,6 +1793,27 @@ ctx.app.writeFileScoped?.(path, text, expectedRoot, {create:true})
 `mount(el, file)` 的 `file.io` 仅在库外 PDF 上提供：`readBytes(path)` 读取当前 PDF 或同目录的 `.<文件名>.annot.json`，`writeBytes(path, bytes)` 只写该批注文件或 `.broken-<时间戳>` 恢复副本；源 PDF 只读。`saveCopy(name, bytes)` 打开原生另存为，返回保存名称，取消返回 `null`，拒绝覆盖原 PDF。`ctx.app` 的文件接口仍只接受库内路径；不要把绝对路径交给它们。原目录没有写权限时显示保存错误，不把失败当成已保存。
 
 文件类型的清理函数可以返回 `Promise<void>`：普通关标签时宿主等最后一次保存完成再吊销 `file.io`；插件停用时仍立即吊销。多个标签读同一 PDF 时，不要永久保留已关闭标签的句柄。库外文件不导入库，不通过笔记写盘管线。
+
+### Word / Excel / PowerPoint 文件（2026-12-19 起，桌面）
+
+`.docx`、`.xlsx`、`.pptx` 不是内置类型，直接认领即可，不写 `override`：
+
+```js
+ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount })
+```
+
+认领后，智库里的这类文件点开进你的视图；没有插件认领时照旧交系统程序打开，文件树右键始终有「用系统程序打开」。设置 → 插件 → 已安装 →「默认打开方式」会列出这三种后缀（自动 / 不用插件 / 指定插件）：选「不用插件」时，智库里的文件交系统程序，库外的文件进内置预览。树上、标签页上的名字带着后缀（`报告.docx`），不随插件启停变化。
+
+写 `external: true` 才接库外的这三种文件（系统「用 Forsion 打开」、聊天里的文件引用、Agent 工作台里的本机文件）。库外挂载时 `file.io` 只读：`readBytes(path)` 只读当前这个文件，超过宿主的体积上限（128 MB）会报错；`writeBytes` 一律拒绝，也没有 `saveCopy`。宿主不往 Office 原文件写任何东西，也不在旁边生成文件。
+
+文件打不开（损坏、带宏、加密）时，给用户一个「用系统程序打开」按钮，调用 `mount(el, file)` 里的 `file.openWithSystem?.()`。它只打开当前这个文件，不接受路径参数；库内库外都只认 `.pdf` / `.docx` / `.xlsx` / `.pptx`（宿主按真实目标核对，认领别的后缀也打不开），智库里的文件还要求真实位置仍在智库内。系统接受了打开请求才返回 `true`，打不开或视图已关闭返回 `false`。只有桌面本机智库提供这个方法；网页、手机、桌面在线智库和旧宿主上没有，这时隐藏按钮：
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
+库外闸门对所有后缀生效：库外只有 `.pdf` 和这三种能进插件视图，其他后缀（包括宏格式 `.docm` / `.xlsm` / `.pptm`、`.csv`）哪怕声明了 `external` 也进内置预览。没有这个接口的旧宿主上，库外 Office 文件始终进内置预览。
 
 ### 个人日历（Desktop 2.13.6+）
 

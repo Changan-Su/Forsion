@@ -135,7 +135,7 @@ export function HomeWidgetBody({ id, wide, onRemove }: { id: string; wide?: bool
   if (id === 'builtin:museTracking') return <MuseTrackingBody />
   const plug = parsePluginWidgetId(id)
   if (plug) return <PluginBody pluginId={plug.pluginId} widgetId={plug.widgetId} />
-  return <WidgetHost id={id} onRemove={onRemove} />
+  return <WidgetHost id={id} surface="home" onRemove={onRemove} />
 }
 
 /** 列表卡的一行(内置卡与插件卡同一套样子:方案 A 的「今天 / 待办 / 最近笔记」)。 */

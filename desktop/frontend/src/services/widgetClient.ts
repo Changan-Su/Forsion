@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { engineFetch, homeTarget } from './engine/targets'
 import { currentPlatform } from './platform'
+import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
 
 export interface WidgetRecordRow { id: string; cells: Record<string, unknown> }
 export interface WidgetOriginal {
@@ -70,6 +71,8 @@ async function load(id: string): Promise<void> {
 
 const stale = new Set<string>()
 function ensure(id: string, force = false): void {
+  // 插件组件的引用键不是引擎里的原件:不问引擎(各处在画之前按键分流,见 components/PluginWidgetFace.tsx)
+  if (looksLikeComponentKey(id)) return
   if (!force && cache.has(id)) return
   // 读的半路原件又变了:这次读回来的可能是旧的,读完再读一遍
   if (inflight.has(id)) { if (force) stale.add(id); return }

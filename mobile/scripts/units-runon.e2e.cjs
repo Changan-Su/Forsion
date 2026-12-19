@@ -16,6 +16,7 @@
  *
  * 跑法:npm run build && npm run e2e:runon。SHOT_DIR 指定截图目录(缺省系统临时目录)。
  * 机制照抄 units-entry.e2e.cjs(假 token 过登录闸,/api/** 缺省 abort,名册由 page.route 供给)。
+ * 名册经 stubRoster 供给:新接口 /api/units/directory 按 server 真实回包形状(directoryOf);英文场景让它 404,走老名册回退。
  * ⚠️ 浏览器台架钉语言必须用 newContext({ locale })(chromium 的 --lang 无效,CLAUDE.md)。
  */
 const os = require('os')
@@ -44,6 +45,41 @@ const ROSTER = {
     { id: OLD, name: 'Legacy laptop', platform: 'linux', icon: null, online: true }, // 老名册:没有 kind / caps
     { id: PHONE, name: 'Pixel 9', platform: 'android', icon: null, online: false, kind: 'phone' },
   ],
+}
+
+/**
+ * 同一份 ROSTER 按 server 的 GET /api/units/directory(v1)回包形状给出(unit-hub/services/unitDirectory.ts 的设备行):
+ * 顶层 v / home / accountOrigin / sources,每台登记在本账号名下的设备一行 kind 'device'、role owner、enter [device]、
+ * device 对象(server 的 deviceProjection 给没 kind 的老行补 'desktop')。组织 / 公共这次都没有(ok + 空)。
+ * 手机面板先读它;只有 404 / 没有桥才退回老名册(读失败 ≠ 空:网络错时不退回,见 shared/unitDirectory.ts)。
+ */
+function directoryOf(roster) {
+  return {
+    v: 1,
+    home: { url: null },
+    accountOrigin: null,
+    sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' },
+    rows: roster.units.map((u) => ({
+      id: u.id, kind: 'device', name: u.name, icon: u.icon, platform: u.platform, group: null,
+      role: 'owner', roleLabel: { zh: '所有者', en: 'Owner' }, access: 'write', status: u.online ? 'online' : 'offline',
+      enter: [{ via: 'device' }],
+      device: {
+        kind: u.kind || 'desktop', caps: u.caps ?? null, capsAt: u.capsAt ?? null, capsLive: !!u.capsLive,
+        lanUrl: u.lanUrl ?? null, alias: null, registeredName: u.name, lastSeenAt: null,
+      },
+    })),
+  }
+}
+
+/**
+ * 名册桩。via = 'directory'(缺省):新接口按 server 真实形状答;'legacy':新接口 404(老服务端),走老名册回退,
+ * 钉住「没 kind 的老桌面照样按电脑出现」。两条路径都答老名册,供回退用。
+ */
+async function stubRoster(page, via = 'directory', roster = ROSTER) {
+  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(roster) }))
+  await page.route(/\/api\/units\/directory$/, (r) => (via === 'legacy'
+    ? r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' })
+    : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(directoryOf(roster)) })))
 }
 
 function findChromium() {
@@ -77,7 +113,7 @@ const pass = (name, extra) => console.log(`PASS  ${name}${extra ? `  | ${extra}`
 const fail = (name, extra) => { fails.push(name); console.log(`FAIL  ${name}${extra ? `  | ${extra}` : ''}`) }
 const expect = (cond, name, extra) => (cond ? pass(name) : fail(name, extra))
 
-async function scenario(browser, { lang, mode, shot, full }) {
+async function scenario(browser, { lang, mode, shot, full, via = 'directory' }) {
   const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, locale: lang === 'zh' ? 'zh-CN' : 'en-US', colorScheme: mode })
   await ctx.addInitScript(({ lang, mode }) => {
     try {
@@ -91,10 +127,12 @@ async function scenario(browser, { lang, mode, shot, full }) {
   const proxyHits = []
   const proxyHeaders = []
   page.on('request', (r) => { if (/\/units\/[^/]+\/proxy\//.test(r.url())) { proxyHits.push(r.url()); proxyHeaders.push(r.headers()) } })
+  const rosterReads = { directory: 0, legacy: 0 }
+  page.on('request', (r) => { const p = new globalThis.URL(r.url()).pathname; if (p.endsWith('/api/units/directory')) rosterReads.directory++; else if (p.endsWith('/api/units')) rosterReads.legacy++ })
   page.on('pageerror', (e) => fail(`[${lang}/${mode}] 未捕获异常`, e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  await stubRoster(page, via)
   const cdp = await ctx.newCDPSession(page)
   const tapBox = async (b) => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] })
@@ -140,13 +178,16 @@ async function scenario(browser, { lang, mode, shot, full }) {
       offlineFold: root.querySelector('[data-run-on] [data-offline-fold]')?.textContent?.trim() || null,
     }
   })
-  const tag = `[${lang}/${mode}]`
+  const tag = `[${lang}/${mode}${via === 'legacy' ? '/老名册' : ''}]`
   if (!sheet) { fail(`${tag} 弹层打开`); await ctx.close(); return }
   pass(`${tag} 弹层打开`)
 
   if (full) {
     const ids = sheet.rows.map((r) => r.id)
-    expect(JSON.stringify(ids) === JSON.stringify(['home', READY, STOPPED, OLD]), `${tag} 在哪运行:云端 + 3 台在线电脑;手机不出现、没 kind 的老桌面出现、离线的折起`, JSON.stringify(ids))
+    // 走的真是这条路:目录回包形状不对会静默退回老名册,这里钉住
+    expect(rosterReads.directory > 0 && (via === 'legacy' ? rosterReads.legacy > 0 : rosterReads.legacy === 0),
+      `${tag} 名册经${via === 'legacy' ? '新接口 404 → 老名册' : '新接口(没退回老名册)'}`, JSON.stringify(rosterReads))
+    expect(JSON.stringify(ids) === JSON.stringify(['home', READY, STOPPED, OLD]), `${tag} 在哪运行:云端 + 3 台在线电脑;手机不出现、${via === 'legacy' ? '没 kind 的' : ''}老桌面出现、离线的折起`, JSON.stringify(ids))
     // 10-14 用户定:离线的电脑缺省折起,开关带台数;点开才出现
     expect(/(离线设备|Offline devices) · 1/.test(sheet.offlineFold || ''), `${tag} 离线折叠开关显 1 台`, sheet.offlineFold)
     await tap(page.locator('[data-run-on] [data-offline-fold]'))
@@ -223,7 +264,10 @@ async function simScenario(browser, starting = false) {
   page.on('pageerror', (e) => fail('[sim] 未捕获异常', e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  // starting 各例:READY 那台自报引擎启动中(retry = 名册已说 ready,同一份启动报告);名册经目录接口给
+  const roster = !starting ? ROSTER : { units: ROSTER.units.map((u) => (u.id === READY
+    ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: starting === 'retry' ? 'ready' : 'starting' } } : u)) }
+  await stubRoster(page, 'directory', roster)
   const cdp = await ctx.newCDPSession(page)
   const tap = async (locator) => {
     await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {}) // 弹层会滚:折叠线以下的行,坐标触摸打不到
@@ -259,14 +303,12 @@ async function simScenario(browser, starting = false) {
       return json({ detail: 'not found' }, 404)
     }
   })
-  if (starting) await page.evaluate(({ roster, ready, cold, remoteOff }) => {
+  if (starting) await page.evaluate(({ cold, remoteOff }) => {
     window.__sim.cold = cold
     window.__sim.remoteOff = remoteOff
     window.__sim.reg = remoteOff
     window.__sim.access = ['trusted']
-    window.tangu.unitsList = async () => ({ status: 200, json: { units: roster.units.map(u => u.id === ready
-      ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: cold ? 'ready' : 'starting' } } : u) } })
-  }, { roster: ROSTER, ready: READY, cold: starting === 'retry', remoteOff: starting === 'blocked' })
+  }, { cold: starting === 'retry', remoteOff: starting === 'blocked' })
   await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
   await page.waitForTimeout(600)
   for (const label of UNIT_LABELS) {
@@ -430,7 +472,7 @@ async function refusalMatrix(browser, lang) {
   page.on('pageerror', (e) => fail(`${tag} 未捕获异常`, e.message))
   await page.route('**/api/**', (r) => r.abort())
   await page.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"u1","username":"e2e"}' }))
-  await page.route(/\/api\/units(?:\?shared=1)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROSTER) }))
+  await stubRoster(page)
   const cdp = await ctx.newCDPSession(page)
   const tap = async (locator) => {
     await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {}) // 弹层会滚:折叠线以下的行,坐标触摸打不到
@@ -536,7 +578,7 @@ async function main() {
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
     await scenario(browser, { lang: 'zh', mode: 'light', shot: 'units-runon-zh-light.png', full: true })
     await scenario(browser, { lang: 'zh', mode: 'dark', shot: 'units-runon-zh-dark.png', full: false })
-    await scenario(browser, { lang: 'en', mode: 'light', shot: 'units-runon-en-light.png', full: true })
+    await scenario(browser, { lang: 'en', mode: 'light', shot: 'units-runon-en-light.png', full: true, via: 'legacy' })
     await simScenario(browser)
     await simScenario(browser, true)
     await simScenario(browser, 'retry')
