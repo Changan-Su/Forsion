@@ -120,8 +120,9 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
       check();
       // Taken inside the session lock (atomic): one run per grant, and an expired or revoked one (hang-up) never creates a run.
       if (!takeLiveGrant(p.voiceGrant, owner, p.userId)) throw new Error('Call task grant is invalid or expired');
-      // Without a model of its own: Forsion's default model, as for the plugin's other tasks (not the call's chat model).
-      const modelId = p.modelId || deps().profile.defaultModelId || grant.modelId;
+      // Without a model of its own: the call's chat model (what the person uses in this chat), then Forsion's default.
+      // 12-19 用户定:通话里交出去的事用这段对话的主模型干,不是插件的快模型。
+      const modelId = p.modelId || grant.modelId || deps().profile.defaultModelId;
       if (!modelId) throw new Error('Select a model');
       const agentConfig = { ...grant.agentConfig, pluginToolNames: p.toolNames || [] };
       const preauth = p.preauthorizeOwnTools === true || p.preauthorizeOwnTools === 'all';
