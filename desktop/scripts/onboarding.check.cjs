@@ -1,6 +1,6 @@
 /**
  * check:first-run —— 首启引导六屏(欢迎 / 开始 / 外观 / 关于你 / 插件 / 团队)在真 Electron 里走一遍。
- * 外观屏的「毛玻璃质感」:初值按平台缺省、没点不写存储、点了写 forsion_glass。
+ * 外观屏的「毛玻璃质感」:空存储时初值等于平台缺省;走完 / 跳过引导而没碰它时 forsion_glass 仍为空;点另一档会写进存储并马上生效。
  * 跳过引导 → 主页输入框下面「电脑历史还没开」那一行(出现、同意说明、✕ 不再提醒;动过电脑历史的不出)也在这里。
  * 隔离 home + 桩引擎(模型、卜算子配置、human/MEMORY.md、Agent 名单都由桩回,写入全记下来核对)。不登录、不授任何权限。
  * - 电脑历史连的是真主进程:macOS 指向不存在的 socket,Windows 指向不存在的助手可执行文件,绝不拉起这台机器上真的
@@ -217,6 +217,8 @@ async function main() {
     const historyOffered = await win.locator('[data-ob-history]').count() > 0
     await win.locator('.ob-skip').click(); await win.waitForSelector('.ob-flow', { state: 'detached' })
     assert.equal(await win.evaluate(() => localStorage.getItem('forsion_ch_ask')), 'pending', 'skipping the guide marks computer history as not asked')
+    // 上面六轮「继续」走完外观屏、这一轮跳过,都没碰毛玻璃:不许落下平台缺省
+    assert.equal(await win.evaluate(() => localStorage.getItem('forsion_glass')), null, 'continuing or skipping without touching glass stores nothing')
     if (historyOffered) {
       const ask = win.locator('[data-ch-ask]')
       await ask.waitFor({ timeout: 20000 })
@@ -257,9 +259,9 @@ async function main() {
     await geometry('zh-start-keyform', { mustFit: true })
     await win.locator('[data-ob-keyform] button', { hasText: '返回' }).click(); await win.waitForSelector('[data-ob-keyform]', { state: 'detached' })
     await next(); await ready.theme()
-    // 外观屏的「毛玻璃质感」:初值按平台缺省(Windows 关、其余开),没点不写存储;点了写 forsion_glass(和设置 › 外观那个开关同一份)
     {
       const platform = await win.evaluate(() => window.tangu?.platform)
+      assert(['win32', 'darwin', 'linux'].includes(platform), `preload reports the platform: ${platform}`)
       const winDefault = platform === 'win32'
       const stored = () => win.evaluate(() => localStorage.getItem('forsion_glass'))
       const picked = () => win.locator('[data-ob-glass] [role="radio"][aria-checked="true"]').innerText()
@@ -272,7 +274,7 @@ async function main() {
       assert.equal((await picked()).trim(), winDefault ? '开' : '关')
       await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '关' : '开' }).click()
       await win.evaluate(() => localStorage.removeItem('forsion_glass'))
-      console.log(`PASS onboarding glass: starts ${winDefault ? 'off' : 'on'} on ${platform}, untouched = nothing stored, a pick is stored and applied`)
+      console.log(`PASS onboarding glass: empty storage starts ${winDefault ? 'off' : 'on'} on ${platform}; a pick is stored and applied`)
     }
     await next(); await ready.you()
     // 关于你(方案 A):新装机的英文模板当空 —— 三问都是空的、占位看得见、自由框折叠着

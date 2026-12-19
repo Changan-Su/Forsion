@@ -1,10 +1,9 @@
 /**
- * ② 外观:风格 / 明暗 / 主题色 / 背景色,右边实时预览(ThemePreview,和设置 › 外观同一个)。即选即生效,后面几屏就是这个样子。
+ * ② 外观:风格 / 明暗 / 毛玻璃 / 主题色 / 背景色,右边实时预览(ThemePreview,和设置 › 外观同一个)。即选即生效,后面几屏就是这个样子。
  * 两根颜色轴独立(主题色只换 accent 家族,背景色只换底 / 文字 / 边线族;别退回 2026-08-29 前的耦合写法)。字体留在设置里。
  * 明暗三选一用 LCL 的看法胶囊(ViewModeSwitch spec,滑块会动、跟动效主题走;11-08 换掉手写的 .ob3-seg)。
- * 毛玻璃质感(12-19,方案页 docs/ToBeImproved/首启引导毛玻璃方案_2026-12-19):明暗下面一行关 / 开两档,和设置 › 外观里那个开关是同一份(useTheme.glass)。
- * 初值就是 store 里的 glass(theme/glassDefault.ts 的规则:存过的照用户的,没存过 Windows 关、其余开);只有用户点了才 setGlass 写存储,
- * 不点、跳过引导都不写,平台缺省照旧生效。手机引导不出这一行。
+ * 毛玻璃关 / 开和设置 › 外观的开关共用 useTheme.glass:初值按 theme/glassDefault.ts(存过的照用户的;没存过或读不到按平台缺省,
+ * Windows 关、其余开)。只有用户主动选了一档才 setGlass 落盘;不碰它、继续或跳过引导都不写,平台缺省照旧生效。
  * variant 'phone'(手机引导,11-13):没有风格那一栏和右边的预览 —— 窄屏上它们会把明暗 / 颜色挤到下面去;改了马上就能在整个 App 上看到,
  * 不需要另画一个小预览。窄栏一列。设置 › 外观不用这个组件,不受影响。
  */
@@ -21,7 +20,7 @@ export interface ThemeProps {
   themeLang: string; themeSkin: string; themeMode: 'light' | 'dark'; themeModePref: 'light' | 'dark' | 'system'; themeSeed: string
   onThemeChange: (lang: string, skin: string, pref: 'light' | 'dark' | 'system') => void
   onSeedChange: (hex: string) => void
-  /** 手机引导用的那版:不出风格、不出预览,窄栏。 */
+  /** 手机引导用的那版:不出风格、毛玻璃和预览,窄栏。 */
   variant?: 'phone'
 }
 

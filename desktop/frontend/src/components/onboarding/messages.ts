@@ -63,7 +63,7 @@ registerMessages({
   'ob3.theme.style': { zh: '风格', en: 'Style' },
   'ob3.theme.glassOff': { zh: '关', en: 'Off' },
   'ob3.theme.glassOn': { zh: '开', en: 'On' },
-  'ob3.theme.glassHint': { zh: '面板半透明、带模糊。关掉更省电。', en: 'Translucent blur on panels. Off uses less power.' },
+  'ob3.theme.glassHint': { zh: '开着时面板半透明，后面的内容会模糊。关掉更省电。', en: 'When on, panels are translucent and blur what is behind them. Off saves power.' },
   'ob3.theme.fontHint': { zh: '字体在 设置 › 外观 里', en: 'Fonts are in Settings › Appearance' },
 
   // ③ 关于你
