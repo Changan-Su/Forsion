@@ -782,7 +782,6 @@ interface WorkspaceState {
   /** 可自由拖宽 + 持久化的侧栏。**2026-08-14 起默认两侧全开**(用户要求「拖过就常驻」);
    *  SpaceDefinition.resizableSides 从「开哪侧」变成「关哪侧」(显式 false 才钉黄金分割)。 */
   sideFree: Record<'left' | 'right', boolean>
-  elasticSides: boolean
   /** 记住的侧栏宽度(仅 sideFree 侧生效;null=用「黄金分割 × sideScale」默认宽)。按当前 Space 从 localStorage 载。
    *  bottom 存的是**高**(恒生效,底部无 free 开关)。 */
   sideWidths: Record<DockSide, number | null>
@@ -806,7 +805,7 @@ interface WorkspaceState {
   setSidebarDefaults(defaults: SidebarDefaults): void
   /** 设置「可自由拖宽」侧栏画像(切 Space 时调):载入该 Space 记住的宽度。
    *  free 缺省 = true(两侧都记宽);只有显式传 false 的那侧才回到「钉黄金分割」。 */
-  setSideProfile(key: string, free: { left?: boolean; right?: boolean; elastic?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
+  setSideProfile(key: string, free: { left?: boolean; right?: boolean }, scale?: { left?: number; right?: number }, bottomSpan?: BottomSpan): void
   initializeSidebar(side: DockSide, visible: boolean): void
   setFocusedLeaf(panel: IDockviewPanel | null | undefined): void
   registerChatSurface(leafId: string, el: HTMLDivElement | null): void
@@ -900,7 +899,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   stashActive: { left: null, right: null, bottom: null },
   sidebarDefaults: { left: [], right: [], bottom: [] },
   defaultBuilder: null,
-  elasticSides: false,
   sideFree: { left: false, right: false },
   sideWidths: { left: null, right: null, bottom: null },
   sideScale: { left: 1, right: 1 },
@@ -936,7 +934,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     restoredOwner = undefined // 画像重设 = 屏上的布局从此归这个 Space(调用方紧接着还原 / 重建 / 认领它)
     set({
       sideProfileKey: key,
-      elasticSides: !!free.elastic,
       sideFree: { left: free.left !== false, right: free.right !== false },
       sideWidths: widths,
       sideScale: { left: scale?.left ?? 1, right: scale?.right ?? 1 },
@@ -2147,7 +2144,7 @@ export function attachLayoutCoordinator(api: DockviewApi, viewport: HTMLElement,
     },
     elastic: side => {
       const st = useWorkspace.getState()
-      return side !== 'bottom' && st.elasticSides && st.sideFree[side] && !IS_VIEW_WINDOW
+      return side !== 'bottom' && st.sideFree[side] && !IS_VIEW_WINDOW
     },
     toggle: side => useWorkspace.getState().toggleSidebar(side),
     didResize: (side, width) => { if (side) captureSideWidths(api, true, side, width) },

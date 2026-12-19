@@ -33,6 +33,15 @@ describe('normalizeWidget', () => {
     expect(w.library).toBeUndefined()
     expect(normalizeWidget({ id: 'p', title: 'x', mount })!.sizes).toEqual(['md', 'wide', 'lg', 'full'])
   })
+  it('数据脸(12-19):mount 和 data 至少一个;只有 data 也收,private 只认 true', () => {
+    const data = () => ({ layout: 'stat', value: '1', label: 'x' })
+    const d = normalizeWidget({ id: 'stat', title: 'x', data, private: true })!
+    expect(d.mount).toBeUndefined()
+    expect(d.data).toBe(data)
+    expect(d.private).toBe(true)
+    expect(normalizeWidget({ id: 'stat', title: 'x', data, private: 'yes' })!.private).toBeUndefined()
+    expect(normalizeWidget({ id: 'stat', title: 'x', data: 'nope' })).toBeNull()
+  })
 })
 
 describe('认领', () => {

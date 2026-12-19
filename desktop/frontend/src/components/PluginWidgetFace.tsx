@@ -6,6 +6,7 @@
  *  - 插件没在运行(没装、停用、重载中、还没激活):留着位置,启用后自己回来 —— 绝不因此清掉摆放;
  *  - 原内容已删除:只有插件自己读到「没了」(ctx.markDeleted)才算,给「从这里拿掉」;
  *  - 没画出来:mount 抛错。
+ * 两张脸(2026-12-19+):自绘(mount)和数据(data),按 pickWidgetFace 选 —— 仪表盘 / 主页的 sm 和手机上先用数据脸,别处先用自绘脸。
  */
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { parseComponentKey } from '@amadeus-shared/componentRef'
@@ -13,7 +14,9 @@ import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
-import { clampTier, findListWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
+import { clampTier, findListWidget, invalidatePluginWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
+import { isPhoneHost, pickWidgetFace } from '../amadeus/plugins/widgetData'
+import { WidgetDataFace } from './WidgetDataFace'
 import { widgetTiers } from '@amadeus-shared/ipc'
 import type { WidgetSurface } from '../amadeus/plugins/types'
 
@@ -71,6 +74,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const item = reg && !blocked && !list ? reg.item : undefined
   // 「已删除」只认这一份注册报的:插件重载(换了注册)后重新读、重新判
   const deleted = useWidgetDeleted((s) => !!item && s.keys[id] === item)
+  const face = item ? pickWidgetFace({ hasMount: typeof item.mount === 'function', hasData: typeof item.data === 'function', surface, size, phone: isPhoneHost() }) : 'none'
   const host = useRef<HTMLDivElement>(null)
   // 记的是「哪一份注册、哪组参数、多大挂失败了」:换了注册 / 键 / 尺寸就再试
   const attempt = `${id}\u0000${surface}\u0000${size}`
@@ -78,7 +82,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const failed = !!item && failedAt?.item === item && failedAt.attempt === attempt
   useEffect(() => {
     const el = host.current
-    if (!el || !item || !ref || deleted) return
+    if (!el || !item || !ref || deleted || face !== 'mount' || !item.mount) return
     el.textContent = ''
     let cleanup: (() => void) | void
     const mc = mountContext({ key: id, item, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) })
@@ -94,7 +98,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
       try { cleanup?.() } catch (e) { console.warn(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 清理失败`, e) }
       el.textContent = ''
     }
-  }, [item, id, surface, size, deleted, failed]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [item, id, surface, size, deleted, failed, face]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!ref) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
   if (list) {
     const tier = clampTier(tierOfSize(size), widgetTiers(list))
@@ -106,7 +110,14 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   }
   if (!item) return <Placeholder title={t('widget.plugin.offTitle')} body={t('widget.plugin.offBody', { name: owner })} onRemove={onRemove} />
   // 「已删除」是插件读到的;读失败被误报、或原件从回收站回来了 → 再读一次(清掉标记重挂,插件重读再报)
-  if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} onReread={() => clearWidgetDeleted(id)} />
-  if (failed) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
+  if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} onReread={() => { invalidatePluginWidget(ref.pluginId, ref.widgetId); clearWidgetDeleted(id) }} />
+  if (face === 'data') {
+    return (
+      <div className="wgt-host wgt-plugin" data-widget-id={id} data-widget-surface={surface}>
+        <WidgetDataFace pluginId={ref.pluginId} widgetId={ref.widgetId} params={ref.params} tier={tierOfSize(size)} surface={surface} widgetKey={id} item={item} />
+      </div>
+    )
+  }
+  if (failed || face === 'none') return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
   return <div ref={host} className="wgt-host wgt-plugin" data-widget-id={id} data-widget-surface={surface} />
 }

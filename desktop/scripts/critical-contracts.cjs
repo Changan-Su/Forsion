@@ -29,6 +29,8 @@ const suites = {
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
+    // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
+    'src/services/dmTurnGates.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
@@ -84,7 +86,7 @@ const suites = {
     'frontend/src/stores/summaryBackfill.test.ts',
     'frontend/src/components/PluginToolCard.test.ts', 'frontend/src/views/chat2/chatReadingPosition.test.ts',
     // 插件自绘组件:组件引用键、认领 / 一条回复里的排法、带目标打开 Space
-    'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
+    'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
@@ -143,6 +145,8 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',
+    // Plugin install identity: a Store folder whose manifest id no longer matches the host's install record never hands out code.
+    'electron/amadeus/ipc.installIdentity.test.ts',
     'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',

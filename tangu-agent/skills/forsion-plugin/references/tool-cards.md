@@ -114,6 +114,37 @@ if (typeof ctx.registerWidget === 'function') {
   `ctx.app.onOpenTarget((e) => …)` (`e.space`, `e.target`; only your own targets, dropped after 15 s), and do the
   positioning there, not after `openSpace` resolves. Older hosts have no `onOpenTarget`: open, then position yourself.
 
+#### Two faces: `mount` and `data` (2026-12-19+)
+
+`mount` is now optional; give `mount`, `data` or both. `data` returns plain JSON and the host draws it (no DOM):
+
+```js
+data({ params, size, surface }, { signal }) {   // size 's'|'m'|'l'; surface as above plus 'system'
+  return { layout: 'item', title, text, source, time, thumb, url }   // may be a Promise
+}
+// layouts: list   { rows[], footer?, empty? }            (rows as ctx.widgets.provide)
+//          stat   { value: string, unit?, label, delta?, tone?: 'accent'|'warn'|'muted' }
+//          progress { done, total, label, meta? }       (ring on s, bar on m, + meta on l)
+//          item   { title, text?, source?, time?, thumb? } (s: title + source; m: 56 px thumb + 2 lines; l: picture above text)
+// every layout: url? (forsion:// only), layoutVersion? (default 1)
+// gone: return { deleted: true }   (= markDeleted(); a failed read throws instead)
+private: true   // system desktop widgets show only the title and a count; the app is unaffected
+```
+
+- Text is plain, never Markdown. No `url` = not clickable (manifest cards open their `space`). `thumb` = a full
+  relative path under your package's `assets/` (`assets/cover.png`, as for `ctx.assets.url`; png / jpg / webp) or a
+  `data:image/png|jpeg|webp` URL ≤ 64 KB; external URLs are dropped. Strings are capped (title 200, text 600,
+  value 24, label 80).
+- Fetching is the list-card machinery: on mount, `ctx.widgets.invalidate(widgetId)`, focus after ≥ 30 s; one call in
+  flight per instance, size and place; 10 s timeout. Throw / invalid / timeout = "Couldn't load right now" over the last
+  good value, never empty. Unknown layout or newer `layoutVersion` = "Update Forsion to show this".
+- Which face where (no user switch): chat, Desk, card rail and dashboard / Home md+ → `mount` first, else `data`
+  (medium in chat); dashboard / Home `sm` and the phone app's dashboards → `data` first, else `mount`; system desktop
+  widgets → `data` only.
+- Only `data` when the card is numbers / progress / a summary with no interaction (works on phone and system desktop);
+  both when a large card needs interaction. Hosts before 2026-12-19 reject a widget without `mount`: also give `mount`,
+  or set `minAppVersion`.
+
 ### Process-row sentences: ctx.registerToolLabel (2026-11-13+)
 
 The chat folds a reply's tool calls into one process row; expanded, every call is one line. By default a plugin

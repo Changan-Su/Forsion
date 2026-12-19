@@ -205,3 +205,18 @@ it('待处理卡片重新露出就收起提示，草稿伸缩和滚动都按当�
   await act(async () => root.render(null))
   expect(observed.size).toBe(0)
 })
+
+it('④ 私聊里子会话的审批:标出是哪个话题在等,批准按子会话兑现(12-19 用户选 B)', async () => {
+  vi.useFakeTimers()
+  const onDecide = vi.fn(() => Promise.resolve(true))
+  const onDecideIn = vi.fn(() => Promise.resolve(true))
+  const item = { kind: 'child-approval' as const, id: 'apv-k', messageId: 'km1', childId: 'kid-1', childTitle: '整理报销',
+    req: { approvalId: 'apv-k', runId: 'kr', name: 'run_bash', preview: '$ ls', status: 'pending' as const } }
+  await act(async () => root.render(React.createElement(ApprovalTray, { items: [item], onAnswer: vi.fn(), onDecide, onDecideIn, sessionId: 'dm-1' })))
+  expect(host.querySelector('[data-child-approval="kid-1"]')?.textContent).toBe('「整理报销」要你批准')
+  expect(host.querySelector('.t2c-apv-title')?.textContent).toBe('等你批准 · 1')
+  await act(async () => { vi.advanceTimersByTime(400) }) // 换卡冷却
+  await act(async () => { host.querySelector<HTMLButtonElement>('.approval-actions .btn.primary')!.click() })
+  expect(onDecideIn).toHaveBeenCalledWith('kid-1', 'km1', 'apv-k', 'approve', undefined)
+  expect(onDecide).not.toHaveBeenCalled()
+})

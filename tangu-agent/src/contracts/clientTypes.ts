@@ -1109,6 +1109,16 @@ export interface ApprovalRequest {
   /** 动作落在用户自己的浏览器标签上(12-07 按网站放行;引擎 approvals.BrowserApprovalInfo 镜像,reducer 白名单清洗):
    *  卡上写网站、不给「总允许」;siteGrant 时给「允许 <网站>」(兑现 approve_site)。旧引擎没有。 */
   browser?: ApprovalBrowser
+  /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
+   *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
+  addon?: ApprovalAddon
+}
+
+/** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */
+export interface ApprovalAddon {
+  package: string
+  id?: string
+  extends: string[]
 }
 
 /** approval_request.browser:site = 动作此刻落在的网站(origin,说不准就没有);siteGrant = 卡上给不给「允许这个网站」。 */

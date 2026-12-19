@@ -1564,6 +1564,55 @@ A few rules:
 - **Check params**: pinned params may come from a dashboard file synced from another device, so validate them in `mount` (id format and so on). Only chat and the Desk pass `call` (the tool call); pinned copies don't.
 - **Phone**: the phone has no card rail and no Home widgets, so the pin row is desktop only; in chat the widget draws where it can, otherwise the call stays a tool record.
 
+### Two faces: drawn and data (2026-12-19+)
+
+A widget can have two faces; give at least one:
+
+- **Drawn face** `mount(el, w)`: the one above, where the plugin draws into `el` itself. Use it for interactive or unusual cards.
+- **Data face** `data({ params, size, surface }, { signal })`: the plugin returns plain JSON that names a layout, and the host draws it the same way it draws Home cards. It may return a Promise.
+
+The host knows four layouts (all text is plain; the host never parses Markdown):
+
+| `layout` | Fields | Look |
+|---|---|---|
+| `list` | `rows[]`, `footer?`, `empty?` (rows as in Home list cards) | Same as a list card, cut to the size |
+| `stat` | `value` (a string you format), `unit?`, `label`, `delta?`, `tone?` | A big number and a line; `delta` in the signal color, `tone: 'warn'` in the warning red (as list rows) |
+| `progress` | `done`, `total`, `label`, `meta?` | A ring and a percentage on the small size, a bar and "6 / 10" on medium, plus `meta` on large |
+| `item` | `title`, `text?`, `source?`, `time?`, `thumb?` | The summary of one thing; small shows the title and source, medium a 56 px thumbnail and two lines, large the picture above the text |
+
+Each can carry `url` (only `forsion://`; a click opens it; without one the card isn't clickable, and a manifest card opens its `space` as before). `thumb` must be a picture under your package's `assets/` (full relative path such as `assets/cover.png`, as for `ctx.assets.url`; png / jpg / webp, drawn on desktop only) or a `data:image/png|jpeg|webp` URL of at most 64 KB; external links are never drawn. Return `{ deleted: true }` when the object is gone, which is the same as calling `markDeleted()` in a drawn face; when a read fails, throw as before, and never return an empty value.
+
+When the host asks and what happens when a read fails work as for Home list cards: on mount, on `ctx.widgets?.invalidate(widget id)`, and when the window comes back after 30 s or more; one call at a time per card, size and place. No answer in 10 s, an error or an invalid value shows "Couldn't load right now" and keeps the last good value; it never counts as empty. A layout the host doesn't know (or a newer `layoutVersion`) shows "Update Forsion to show this". `private: true` only affects system desktop widgets (they show the title and a count); the app shows the widget as usual.
+
+The host picks the face; people can't switch it in this version:
+
+- Chat, the Agent Desk, the card rail, and md / wide / lg / full on dashboards and Home: the drawn face first, the data face when there is none (medium size in chat).
+- Small `sm` cards on dashboards and Home, and dashboards in the phone app: the data face first, the drawn face when there is none.
+- System desktop widgets (a later version): the data face only; widgets without one aren't offered.
+
+**Write only `data`** when the card is a few numbers, a progress or a summary with nothing to interact with. It is the least work and also works on the phone and system desktop. **Write both** when a large card needs interaction (expand, tick, page) and you also want a clean summary on small cards and the phone. A widget with only `data` can't register on versions before 2026-12-19 (`mount` was required then): to support them, give a `mount` too, or set `minAppVersion` in the manifest.
+
+```js
+ctx.registerWidget?.({
+  id: 'post',
+  title: { zh: '帖子', en: 'Post' },
+  sizes: ['sm', 'md', 'wide', 'lg'],
+  library: { params: {} },
+  async data({ params, size }, { signal }) {
+    const id = typeof params.id === 'string' && /^[a-z0-9-]{1,40}$/.test(params.id) ? params.id : null
+    const post = id ? await readPost(id, { signal }) : await readLatestPost({ signal })
+    if (post === 'gone') return { deleted: true }
+    return {
+      layout: 'item', title: post.title, text: post.excerpt, source: 'Sample posts', time: post.ago,
+      ...(size !== 's' && post.cover ? { thumb: 'assets/cover.png' } : {}),
+      url: `forsion://open?view=demo-post&id=${post.id}`,
+    }
+  },
+})
+```
+
+Home cards declared in the manifest (`widgets`) can use `"layout": "stat" | "progress" | "item"` too; `ctx.widgets.provide` then returns an object with that same `layout`. Return the layout you declared; a mismatch shows "Couldn't load right now".
+
 **Opening a Space at a target**: `ctx.app.openSpace?.(id, { target })` can carry a string of up to 512 characters to the window that ends up showing the Space, including a Space locked to a window of its own. Receive it in `ctx.app.onOpenTarget?.((e) => …)` (only your own targets, dropped after 15 seconds) and do the positioning there, not after `openSpace` resolves. Older versions have no `onOpenTarget`: open, then position yourself as before. For the API, see the "Widgets you draw" section of the plugin development skill.
 
 ## Process-row sentences

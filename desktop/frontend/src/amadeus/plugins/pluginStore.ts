@@ -124,7 +124,8 @@ import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQ
 import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
 import './hostTips' // 宿主自己的上手提示(通话键首次提示等),三端都经 pluginStore 登记
-import { invalidatePluginWidget, providePluginWidget, revokePluginWidgets } from './pluginWidgets'
+import { invalidatePluginWidget, providePluginWidget, provideWidgetDataFn, revokePluginWidgets } from './pluginWidgets'
+import { installWidgetScope } from './widgetScope'
 import { watchAccountName } from '../../services/accountName'
 import { fetchBingWallpapers } from '../../views/homepageWallpaper'
 import { getAggDb } from '../store/dbAggregateStore'
@@ -1313,7 +1314,7 @@ function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
 /** 匿名遥测 plugin_lifecycle 的 blocked:门禁挡下(接口版本 / 最低版本 / 清单坏 / 开发源声明文件扩展名)或用户想开但前置没齐的插件,
  *  同一插件同一原因这个窗口只报一次(主进程再去重)。 */
 const blockedReported = new Set<string>()
-const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other' }
+const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other', identity: 'other' }
 function reportBlocked(s: Pick<PluginState, 'plugins' | 'activeIds' | 'disabledIds'>): void {
   try {
     for (const p of s.plugins) {
@@ -2621,12 +2622,19 @@ export const usePluginStore = create<PluginState>((set, get) => {
     registerWidget: (def) => {
       if (!ctxAlive()) return
       const item = normalizeWidget(def)
-      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title 和 mount`); return }
+      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title,和 mount / data 至少一个`); return }
       if (get().widgetFaces.some((w) => w.pluginId === pluginId && w.item.id === item.id)) {
         console.warn(`[plugin:${pluginId}] registerWidget 被拒:组件 id ${item.id} 已经注册过`)
         return
       }
       set((s) => ({ widgetFaces: [...s.widgetFaces, { pluginId, item }] }))
+      // 数据脸(2026-12-19+)登记进列表卡那套取数(同一份缓存 / 超时 / invalidate);停用 / 重载随 'widgets' 账一起撤
+      if (item.data) {
+        const dataFn = item.data.bind(item)
+        installWidgetScope()
+        provideWidgetDataFn(pluginId, item.id, (p, opts) => dataFn(p, opts))
+        scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
+      }
     },
     // 过程行句子(2026-11-13+):同上,只收形状;认领在画的时候按引擎名下工具现判(toolResultCards.claimToolLabel)。
     registerToolLabel: (def) => {
@@ -3337,6 +3345,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           console.warn(`[amadeus] 插件 ${pluginId} 的 manifest widgets 里没有 "${wid}",ctx.widgets.provide 被忽略`)
           return { dispose: () => {} }
         }
+        installWidgetScope()
         const off = providePluginWidget(pluginId, wid, fn)
         scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
         return { dispose: () => { if (ctxAlive()) off() } }

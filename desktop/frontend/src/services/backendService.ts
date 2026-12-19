@@ -1303,8 +1303,33 @@ export type PluginAddonPackageReport = {
   tools?: string[]
   skills?: string[]
   mcpServers?: string[]
-  skipped?: Array<{ kind: string; name: string; conflictsWith?: unknown }>
+  skipped?: Array<{ kind: string; name: string; conflictsWith?: PluginAddonConflict }>
   needsRestart?: boolean
+}
+/** 拓展的工具 / 技能 / MCP 服务没装上时撞上了谁(引擎回报 skipped[].conflictsWith,按白名单解;认不出的丢掉 = 不知道)。
+ *  core = Tangu 自带的工具;reserved = 留给 Tangu 的名字;plugin = 某个插件(引擎插件 id,可能没有);addon = 另一个拓展(目录名);
+ *  skill = 某处已有的技能(source:builtin / bundle / user / agent / project);user = 你自己加的 MCP 服务;
+ *  disabled = 这个名字的技能被停用了;unknown = 引擎也拿不准(读不出来)。 */
+export type PluginAddonConflict =
+  | { kind: 'core' } | { kind: 'reserved' } | { kind: 'user' } | { kind: 'disabled' } | { kind: 'unknown' }
+  | { kind: 'plugin'; plugin?: string }
+  | { kind: 'addon'; package: string }
+  | { kind: 'skill'; source: string }
+const SAFE_NAME = /^[^\u0000-\u001f\u007f]{1,200}$/
+export function addonConflictOf(v: unknown): PluginAddonConflict | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const c = v as Record<string, unknown>
+  switch (c.kind) {
+    case 'core': case 'reserved': case 'user': case 'disabled': case 'unknown': return { kind: c.kind }
+    // 引擎的 MCP 撞名写 plugin 键,插件撞名(kind:'plugin' 那一类 skipped)写 name 键
+    case 'plugin': {
+      const id = typeof c.plugin === 'string' ? c.plugin : typeof c.name === 'string' ? c.name : undefined
+      return id && SAFE_NAME.test(id) ? { kind: 'plugin', plugin: id } : { kind: 'plugin' }
+    }
+    case 'addon': return typeof c.package === 'string' && SAFE_NAME.test(c.package) ? { kind: 'addon', package: c.package } : undefined
+    case 'skill': return typeof c.source === 'string' && SAFE_NAME.test(c.source) ? { kind: 'skill', source: c.source } : undefined
+    default: return undefined
+  }
 }
 export type PluginAddonsReport = {
   nominated: string[]
@@ -1355,7 +1380,12 @@ export function addonPackageOf(p: any): PluginAddonPackageReport | null {
       .map((e: any) => ({ id: e.id, state: e.state, ...(e.needsRestart === true ? { needsRestart: true } : {}), ...(typeof e.heldBy === 'string' ? { heldBy: e.heldBy } : {}) }))
     : undefined
   const skipped = Array.isArray(p.skipped)
-    ? p.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string') : undefined
+    ? p.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string')
+      .map((x: any) => {
+        const conflictsWith = addonConflictOf(x.conflictsWith)
+        return { kind: x.kind as string, name: x.name as string, ...(conflictsWith ? { conflictsWith } : {}) }
+      })
+    : undefined
   return {
     folder: p.folder,
     ...(typeof p.id === 'string' ? { id: p.id } : {}),

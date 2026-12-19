@@ -488,6 +488,8 @@ const badge: React.CSSProperties = {
   fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--overlay-medium, rgba(127,127,127,.12))',
   borderRadius: 'var(--radius-xs)', padding: '0 4px', whiteSpace: 'nowrap',
 }
+/** 加载失败徽章:原因和恢复办法是长句,要能折行(不折会溢出卡片,恢复办法看不到;12-19 真窗口截图)。 */
+const blockedBadge: React.CSSProperties = { ...badge, color: 'var(--warning)', borderColor: 'var(--warning)', whiteSpace: 'normal', overflowWrap: 'anywhere', minWidth: 0 }
 
 /** 插件声明的设置项(registerSetting)表单行:值存 localStorage `plugin.<id>.<key>`(全存字符串,
  *  number=String(n)/boolean='true'|'false'),插件在使用处自行读取——轮询型插件下一轮生效。
@@ -615,7 +617,10 @@ const blockedLabel = (t: (k: string, v?: Record<string, string>) => string, p: A
           ? t('settings.amadeusPlugins.blockedDesktopOnly')
           : p.blocked === 'signature'
             ? t('settings.amadeusPlugins.blockedSignature', { reason: p.blockedReason || '' })
-            : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
+            : p.blocked === 'identity'
+              // 商店装的(market-<UUID>):卸载后从商店重装;其余(随包目录):删掉这个插件文件夹后重启,随包那份会种回来
+              ? t(p.id.startsWith('market-') ? 'settings.amadeusPlugins.blockedIdentityStore' : 'settings.amadeusPlugins.blockedIdentity', { reason: p.blockedReason || '' })
+              : t('settings.amadeusPlugins.blockedMinApp', { v: p.minAppVersion || '?' })
 
 /** 内部接口徽章(2026-11-16+):声明了 internals 才有;要了第二级的颜色更重。卡片与详情页同款。
  *  第二级要和第一级一起声明才生效,只声明了 internals-raw 的照「没声明」处理(宿主不注入)。 */
@@ -1041,7 +1046,7 @@ const PluginDetail: React.FC<{
             {p.dev && <DevBadge t={t} />}
             <InternalsBadge t={t} p={p} />
             {p.blocked && (
-              <span style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{blockedLabel(t, p)}</span>
+              <span style={blockedBadge}>{blockedLabel(t, p)}</span>
             )}
             {needsOnboarding(p) && (
               <span data-onboarding-badge style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{t('plugin.onboarding.badge')}</span>
@@ -1266,7 +1271,7 @@ export const AmadeusPluginsTab: React.FC<{
               {p.dev && <DevBadge t={t} />}
               <InternalsBadge t={t} p={p} />
               {p.blocked && (
-                <span style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{blockedLabel(t, p)}</span>
+                <span style={blockedBadge}>{blockedLabel(t, p)}</span>
               )}
               {needsOnboarding(p) && (
                 <span data-onboarding-badge style={{ ...badge, color: 'var(--warning)', borderColor: 'var(--warning)' }}>{t('plugin.onboarding.badge')}</span>

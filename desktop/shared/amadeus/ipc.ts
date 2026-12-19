@@ -360,7 +360,11 @@ export interface PluginWidgetSpec {
   titleEn?: string
   summary?: string
   summaryEn?: string
-  layout: 'list'
+  /** 版式:`list` 行;2026-12-19+ 还有 `stat`(大数字)/ `progress`(进度)/ `item`(图文条目),provide 返回同名 `layout` 的对象。
+   *  不认识的值整张卡丢掉(老宿主同样丢:要兼容老版本的插件只写 list,或写 minAppVersion)。 */
+  layout: PluginWidgetLayout
+  /** 系统桌面小组件上只显示标题和「N 条」(2026-12-19+,缺省 false);App 里照常显示。 */
+  private?: boolean
   /** 卡头 / 收起成条时的图标:插件图标词表里的名字(同 `registerView` 的 icon,如 `date` / `todo`);缺省用插件的 icon.png。 */
   icon?: string
   /** 点卡头 / 点行打开的 Space id(缺省 = 不跳)。 */
@@ -371,6 +375,9 @@ export interface PluginWidgetSpec {
   /** 新放上去时的档。不写 / 写的不在 sizes 里 = m;m 也不在 sizes 里 = sizes 的第一档。 */
   defaultSize?: WidgetTier
 }
+/** manifest 小组件的版式(2026-12-19+ 加了 stat / progress / item)。 */
+export type PluginWidgetLayout = 'list' | 'stat' | 'progress' | 'item'
+export const PLUGIN_WIDGET_LAYOUTS: readonly PluginWidgetLayout[] = ['list', 'stat', 'progress', 'item']
 /** 小组件的三档:小 / 中 / 大。仪表盘上 s = sm、m = md / wide、l = lg / full(见 widgetTierOf)。 */
 export type WidgetTier = 's' | 'm' | 'l'
 export const WIDGET_TIERS: readonly WidgetTier[] = ['s', 'm', 'l']
@@ -402,7 +409,7 @@ export function pluginWidgetDirs(raw: unknown): string[] {
 /** 一张小组件目录里的 manifest.json → 宿主认的那份;不合格回 null(只丢这一张,插件别的照常)。 */
 export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null {
   const m = manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? (manifest as Record<string, unknown>) : null
-  if (!m || typeof m.id !== 'string' || !PLUGIN_WIDGET_ID.test(m.id) || m.layout !== 'list') return null
+  if (!m || typeof m.id !== 'string' || !PLUGIN_WIDGET_ID.test(m.id) || !PLUGIN_WIDGET_LAYOUTS.includes(m.layout as PluginWidgetLayout)) return null
   const title = str(m.title, 60)
   if (!title) return null
   const space = typeof m.space === 'string' && REQ_ID.test(m.space) ? m.space : undefined
@@ -417,7 +424,8 @@ export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null
     titleEn: str(m.titleEn, 60),
     summary: str(m.summary, 200),
     summaryEn: str(m.summaryEn, 200),
-    layout: 'list',
+    layout: m.layout as PluginWidgetLayout,
+    ...(m.private === true ? { private: true } : {}),
     ...(icon ? { icon } : {}),
     ...(space ? { space } : {}),
     ...(sizes.length ? { sizes } : {}),
@@ -785,8 +793,10 @@ export interface ExternalPluginSource {
    *  installed plugins dir, so a dev copy must never mint files the compiler would later rewrite),
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android),
    *  'signature' = a bundle whose signing key is declared in builtinBundles.json, but the installed copy's manifest / entry bytes
-   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out). */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature'
+   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out),
+   *  'identity' = the folder's manifest id does not match the package the host recorded when it installed this folder, or a Store
+   *  folder has no usable install record (2026-12-19, electron/pluginInstallRecord.ts; reason in `blockedReason`, code is not handed out). */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature' | 'identity'
   blockedReason?: string
   /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
    *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */

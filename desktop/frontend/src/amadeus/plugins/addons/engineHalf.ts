@@ -15,7 +15,6 @@
  *   看得见且不该跑的去掉(含被开发副本遮住的安装版),看不见的原样留着(读失败 ≠ 空)。
  */
 import { create } from 'zustand'
-import { translate } from '../../../i18n'
 import type { PluginAddonPackageReport, PluginAddonsOutcome } from '../../../services/backendService'
 import type { EngineTarget } from '../../../services/engine/targets'
 import type { AmadeusPlugin } from '../types'
@@ -185,15 +184,6 @@ export function addonEngineRecords(plan: AddonEnginePlan, outcome: PluginAddonsO
     out[id] = { folder, outcome: 'missing', miss: 'engine-failed', ...(detail ? { detail } : {}), report }
   }
   return out
-}
-
-/** 设置页那一行下面的小字:没装上 / 要重启才生效;装上了、或这个拓展不该点名 = undefined。 */
-export function addonEngineNote(id: string, byId: Record<string, AddonEngineRecord> = useAddonEngine.getState().byId): { text: string; title?: string } | undefined {
-  const r = Object.hasOwn(byId, id) ? byId[id] : undefined
-  if (!r) return undefined
-  if (r.outcome === 'installed') return r.report?.needsRestart ? { text: translate('settings.amadeusPlugins.addons.engine.restart') } : undefined
-  const reason = translate(`settings.amadeusPlugins.addons.engine.why.${r.miss ?? 'unknown'}`)
-  return { text: translate('settings.amadeusPlugins.addons.engine.missing', { reason }), ...(r.detail ? { title: r.detail } : {}) }
 }
 
 // ── 主窗口里的点名循环 ────────────────────────────────────────────────
