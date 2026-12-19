@@ -144,9 +144,10 @@ export function installAmadeusPlugins(): void {
 type ExtensionKind = 'plugin-runtime' | 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
-export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[]): void {
+/** `opts.addonEngine`:换的是带工具 / 技能的拓展(或换上 / 换回让它带上 / 去掉了引擎那一半):主窗口让引擎重扫再点名(第 5 期第 6 步)。 */
+export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[], opts?: { addonEngine?: boolean }): void {
   if (type === 'plugin-runtime') return announcePluginRuntimeChanged()
-  const payload = JSON.stringify({ type, ids, restoreHolds })
+  const payload = JSON.stringify({ type, ids, restoreHolds, ...(opts?.addonEngine ? { addonEngine: true } : {}) })
   mobileExtensionUpdates?.postMessage(payload)
   window.tangu?.requestMainAction?.('extensions-changed', payload)
 }
@@ -193,7 +194,7 @@ function applyExtensionsChanged(payload?: string): void {
       if (current) receiveRestoreHolds(current, change.restoreHolds)
     }
     await Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e))))
-    // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
+    // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起),或「让 Tangu 适配」换上 / 换回了这种拓展(第 6 步):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
     if (change.addonEngine === true) void import('./amadeus/plugins/addons/engineHalf').then((m) => m.addonEngineReinstalled())
   })
     // 捆绑包内嵌 Space 要等插件视图注册完才过得了闸;space 类型没有 id,直接重扫。

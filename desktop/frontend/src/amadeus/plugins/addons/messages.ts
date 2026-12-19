@@ -260,6 +260,12 @@ registerMessages({
     zh: '这一版已经有类似的功能（{names}），你那份改过，照常在用。',
     en: ' This version already has features similar to {names}; your changed copies keep running.',
   },
+  // 第 5 期第 6 步:拓展声明用到的原插件工具这一版没了(只报,不停;engineTools.ts)
+  'pluginhost.addonSummary.toolsMissing': {
+    zh: '「{name}」用到的工具 {tools} 这一版里没有了，可能要更新这个拓展。',
+    en: ' “{name}” uses tools this version no longer has: {tools}. The add-on may need an update.',
+  },
+  'pluginhost.addonSummary.tool': { zh: '{tool}', en: '{tool}' },
   'settings.amadeusPlugins.addons.badge.merged': { zh: '已并入原版', en: 'Built into the original' },
   'settings.amadeusPlugins.addons.touch.merged': {
     zh: '「{name}」已做进「{base}」{version}，已停用，可以移除。',

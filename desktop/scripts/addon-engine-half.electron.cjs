@@ -35,6 +35,12 @@
  *   E7 改 tag.js(换标记)、同一个目录同一个版本再装一次 → 引擎里的描述换成新标记(或者引擎回报要重启、界面如实说重启后生效);
  *   E8 关掉 pluginAddonEngineEnabled 重启应用 → 同一个项目的沙箱状态说不能装,主进程 install 直接回 code 'addon' 和原因、
  *      不弹确认框、plugins/ 里那一份一个字节都没动。
+ * (第 6 步,12-19)升级体检补上引擎那一半:另一对 tools-base(带一件引擎工具 tools_base_ping)+ tools-user(只有界面那一半,
+ * 清单 extends.uses.tools = [tools_base_ping]),夹具一起放好:
+ *   G1 起来后主窗记下了原插件这一版的工具名和技能名(拓展面快照)、拓展的上次体检;
+ *   G2 原插件换一版、工具改名成 tools_base_ping2,重启应用 → 收件箱的汇总信点名「Tools user」和缺的 tools_base_ping;拓展照常跑;
+ *   G3 换上适配副本走的广播(extensions-changed + addonEngine,rebase.ts reloadAddon 发的就是这一条):改装着的 engine-kit-sbx 代码后
+ *      只发这条广播 → 引擎重扫换上新代码,或回报要重启、设置页写重启后生效。
  * 结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
 const { execFileSync } = require('child_process')
@@ -57,6 +63,8 @@ const HOLD_PREFIX = 'forsion.pluginAddons.hold.'
 const KEEP = process.env.KEEP === '1'
 const DEV = 'engine-kit-sbx'
 const DEV_TOOL = 'engine_kit_sbx_lookup'
+const TB = 'tools-base'
+const TU = 'tools-user'
 const MIN = /ADDON_ENGINE_MIN_APP_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(ROOT, 'shared/amadeus/ipc.ts'), 'utf8'))?.[1]
 
 const checks = []
@@ -91,6 +99,10 @@ function writeFixture(tmp) {
   fs.copyFileSync(path.join(FIXTURE, 'addon', 'main.js'), path.join(broken, 'main.js'))
   fs.writeFileSync(path.join(broken, 'tangu-plugins', 'engine-kit-broken-tools', 'tangu-plugin.json'),
     JSON.stringify({ id: 'engine-kit-broken-tools', name: 'Engine kit broken tools', version: '1.0.0', apiVersion: 1, entry: 'missing.js' }))
+  writeToolsBase(plugins, '1.0.0', 'tools_base_ping')
+  fs.mkdirSync(path.join(plugins, TU), { recursive: true })
+  fs.writeFileSync(path.join(plugins, TU, 'manifest.json'), JSON.stringify({ id: TU, name: 'Tools user', version: '1.0.0', apiVersion: 2, main: 'main.js', extends: { id: TB, uses: { tools: ['tools_base_ping'] } }, description: 'Test fixture: an add-on that relies on a tool of its base.' }))
+  fs.writeFileSync(path.join(plugins, TU, 'main.js'), "ctx.base.commands.after('tools-base-open', () => {})\n")
   const marker = `K${Math.random().toString(36).slice(2, 8).toUpperCase()}`
   fs.writeFileSync(path.join(plugins, ADDON, 'marker.txt'), `${marker}\n`)
   for (const d of [userdata, `${userdata}-dev`]) {
@@ -101,6 +113,34 @@ function writeFixture(tmp) {
     fs.writeFileSync(path.join(d, 'amadeus-config.dev.json'), JSON.stringify({ localVault: vault, lastVault: vault }))
   }
   return { home, plugins, ws, userdata, marker }
+}
+
+/** G 的原插件:一个命令 + 一个引擎插件(名下一件工具 `tool`)+ 一个技能。换版时整目录重写。 */
+function writeToolsBase(plugins, version, tool) {
+  const dir = path.join(plugins, TB)
+  fs.rmSync(dir, { recursive: true, force: true })
+  const eng = path.join(dir, 'tangu-plugins', 'tools-base-engine')
+  fs.mkdirSync(eng, { recursive: true })
+  fs.mkdirSync(path.join(dir, 'skills', 'tools-base-guide'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: TB, name: 'Tools base', version, apiVersion: 1, main: 'main.js', description: 'Test fixture: a plugin whose engine plugin registers one tool.' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), "ctx.registerCommand({ id: 'tools-base-open', title: 'Tools base open', run() {} })\n")
+  fs.writeFileSync(path.join(dir, 'skills', 'tools-base-guide', 'SKILL.md'), '---\nname: tools-base-guide\ndescription: Test fixture skill.\n---\nTest fixture.\n')
+  fs.writeFileSync(path.join(eng, 'tangu-plugin.json'), JSON.stringify({ id: 'tools-base-engine', name: 'Tools base engine', version, apiVersion: 1, entry: 'index.js' }))
+  fs.writeFileSync(path.join(eng, 'package.json'), '{"type":"module"}')
+  fs.writeFileSync(path.join(eng, 'index.js'), `export default {
+  activate(ctx) {
+    ctx.registerPlugin({
+      id: 'tools-base-engine', name: 'Tools base engine', description: 'Test fixture tools.', defaultEnabled: true,
+      toolProvider: { id: 'plugin:tools-base-engine', tools: () => [{
+        name: '${tool}',
+        definition: { type: 'function', function: { name: '${tool}', description: 'Test fixture tool.', parameters: { type: 'object', properties: {} } } },
+        execute: () => 'pong',
+      }] },
+    })
+  },
+  deactivate() {},
+}
+`)
 }
 
 /** 这次起的引擎子进程(按 TANGU_HOME 认;重启过渡期取进程号最大的那个):进程号、端口、本机令牌。 */
@@ -450,6 +490,67 @@ async function main() {
       check('E7b 引擎跑的是新代码(描述换成新标记);要么引擎说要重启、界面如实写重启后生效 —— 不悄悄跑旧的',
         in2 && (d.tag === tag2 || (d.needsRestart && !!restartNote && /重启|restart/i.test(restartNote))), JSON.stringify({ ...d, want: tag2, restartNote }))
       await sandboxExec(win, 'stop').catch(() => {})
+
+      // ── 第 6 步(G1–G3):升级体检认得拓展的工具 ──
+      {
+        const ls = (prefix) => win.evaluate((p) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith(p)).map((k) => [k, JSON.parse(localStorage.getItem(k))])), prefix)
+        const surfaceOf = async () => (await ls(`forsion.pluginAddons.surface.v1.${TB}`))[`forsion.pluginAddons.surface.v1.${TB}`] || null
+        const snap = (rec, v) => rec?.versions?.find((x) => x.version === v) || null
+        let rec = null
+        const g1 = await waitFor(async () => {
+          rec = await surfaceOf()
+          const checked = (await ls(`forsion.pluginAddons.checked.v1.${TU}`))[`forsion.pluginAddons.checked.v1.${TU}`]
+          return (snap(rec, '1.0.0')?.tools || []).includes('tools_base_ping') && checked?.baseVersion === '1.0.0'
+        }, 90000, 1000)
+        check('G1 主窗记下了原插件这一版的工具名和技能名、拓展的上次体检', g1 && (snap(rec, '1.0.0')?.skills || []).includes('tools-base-guide'), JSON.stringify(snap(rec, '1.0.0')))
+        // G2 原插件换一版、工具改名;重启应用(换版在启动时生效,汇总信每次启动一封)
+        await app.close().catch(() => {})
+        app = null
+        writeToolsBase(fx.plugins, '1.1.0', 'tools_base_ping2')
+        ;({ app, win } = await launchApp(fx, errors))
+        let letter = null
+        const g2 = await waitFor(async () => {
+          const r = await engine(fx.home, '/agent/inbox?limit=50')
+          letter = (r.body?.messages || []).find((m) => /Tools base/.test(`${m.title} ${m.body}`) && /1\.1\.0/.test(`${m.title} ${m.body}`)) || null
+          return !!letter
+        }, 120000, 1000)
+        const body = String(letter?.body || '')
+        const state = await win.evaluate(async (id) => { const p = (await window.amadeus.listPlugins()).find((x) => x.id === id); return p ? p.blocked === true : null }, TU)
+        check('G2 原插件换版把工具改了名 → 收件箱的汇总信点名受影响的拓展和缺的工具;拓展照常(没被停)',
+          g2 && /「Tools user」用到的工具 tools_base_ping 这一版里没有了/.test(body) && state === false, JSON.stringify({ title: letter?.title, body, blocked: state }))
+        // 截图(不判):SHOTS=<目录> 时,铃铛里点开这封信拍一张
+        if (process.env.SHOTS && letter) {
+          try {
+            fs.mkdirSync(process.env.SHOTS, { recursive: true })
+            await win.locator('button[data-activity]:visible').first().click({ timeout: 10000 })
+            const row = win.locator('.act-pop:visible button.act-item:visible', { hasText: 'Tools base' }).first()
+            await row.click({ timeout: 10000 })
+            const expand = win.locator('.act-pop .act-peek [data-peek-expand]')
+            if (await waitFor(() => expand.isVisible(), 3000)) await expand.click({ timeout: 5000 })
+            await new Promise((r) => setTimeout(r, 1500))
+            await win.screenshot({ path: path.join(process.env.SHOTS, 'G2-summary-letter.png') })
+          } catch (e) { console.log('NOTE G2 截图没拍成', String(e).slice(0, 200)) }
+        }
+        rec = await surfaceOf()
+        check('G2b 新版快照记的是改名后的工具', (snap(rec, '1.1.0')?.tools || []).includes('tools_base_ping2'), JSON.stringify(snap(rec, '1.1.0')))
+        // G3 换上适配副本那条广播:改装着的 engine-kit-sbx 引擎代码,只发 extensions-changed + addonEngine。
+        // 从设置浮窗发(在别的窗口点「换上」的那条路;主进程不回发给发起的窗口,主窗自己点「换上」时 reloadAddon 直接排重扫,单测 swap.test ⑦ 钉着)
+        const tag3 = newTag('G')
+        const tagFile = path.join(fx.plugins, DEV, 'tangu-plugins', `${DEV}-tools`, 'tag.js')
+        fs.writeFileSync(tagFile, `export const TAG = '${tag3}'\n`)
+        const flG = await openSettings(app, win)
+        await flG.evaluate((id) => window.tangu.requestMainAction('extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [id], addonEngine: true })), DEV)
+        let d3
+        const g3 = await waitFor(async () => { d3 = await devSeen(fx.home); return d3.answered && d3.tool && (d3.tag === tag3 || d3.needsRestart) }, 90000, 500)
+        let note3 = null
+        if (g3 && d3.tag !== tag3) {
+          await openDetail(flG, BASE)
+          note3 = await flG.waitForSelector(`[data-addon-engine-note="${DEV}"]`, { timeout: 15000 }).then((h) => h.textContent(), () => null)
+        }
+        check('G3 换上适配副本的广播 → 引擎热扫换上新代码,或回报要重启、设置页写重启后生效', g3 && (d3.tag === tag3 || (!!note3 && /重启|restart/i.test(note3))), JSON.stringify({ ...d3, want: tag3, note3 }))
+        // 装着的那份换回 E7 的代码:E8c 要「文件和装着的一样」
+        fs.writeFileSync(tagFile, `export const TAG = '${tag2}'\n`)
+      }
 
       // E8 开关关着:重启应用,同一个项目起沙箱 → 不给装,主进程直接拒,plugins/ 不动
       await app.close().catch(() => {})

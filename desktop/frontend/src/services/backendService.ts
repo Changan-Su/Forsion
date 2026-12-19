@@ -1285,6 +1285,15 @@ export type PluginInfo = {
 export type PluginRescanResult = { addedIds: string[]; reloadedIds?: string[]; removedIds?: string[]; needsRestart: boolean; plugins: PluginInfo[] }
 export const listPlugins = (t: EngineTarget) =>
   request<{ plugins?: PluginInfo[] }>(t, '/agent/plugins').then((r) => r.plugins ?? []).catch(() => [] as PluginInfo[])
+/** 同 listPlugins,但读失败 / 回的不是插件列表 = null(不知道),不当成空列表(插件拓展升级体检用:读失败 ≠ 工具没了)。 */
+export const listPluginsOrNull = (t: EngineTarget): Promise<PluginInfo[] | null> =>
+  request<{ plugins?: unknown }>(t, '/agent/plugins', undefined, { timeoutMs: 15_000 })
+    .then((r) => (Array.isArray(r?.plugins) ? r.plugins as PluginInfo[] : null), () => null)
+/** 引擎此刻能用的全部工具名(`GET /agent/tools` 的 builtins:内置 + 插件,含商店别名);读失败 / 形状不对 = null(不知道)。 */
+export const listToolNamesOrNull = (t: EngineTarget): Promise<string[] | null> =>
+  request<{ builtins?: unknown }>(t, '/agent/tools', undefined, { timeoutMs: 15_000 })
+    .then((r) => (Array.isArray(r?.builtins) && r.builtins.every((x) => !!x && typeof (x as { name?: unknown }).name === 'string')
+      ? (r.builtins as { name: string }[]).map((x) => x.name) : null), () => null)
 /** 运行期重扫:市场装新插件后即生效(无需重启)。addedIds=新激活的;needsRestart=贡献路由的插件需重启。 */
 export const rescanPlugins = (t: EngineTarget) =>
   request<{ ok: boolean } & PluginRescanResult>(t, '/agent/plugins/rescan', { method: 'POST' })

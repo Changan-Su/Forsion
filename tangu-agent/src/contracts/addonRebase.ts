@@ -48,7 +48,9 @@ export interface AddonRebaseChanges {
   /** 清单里和权限 / 读数据 / 依赖有关的声明多出来或变了的(按键:`capabilities +net`、`network +api.example.com`…)。 */
   declarations: string[]
   /** 样例改了几条(改了 / 删了 / 新加的用例都算;samples 指向的文件换了或读不出来 = 全部算改了)。 */
-  samplesChanged: number
+  samplesChanged: number  /** 副本比装着的那份多带的技能(skills/ 下的目录名)和引擎插件(tangu-plugins/ 下的引擎插件 id)。只在「拓展的工具和技能」开着、
+   *  两边的包都读得出来时由宿主补上(插件二次拓展第 5 期第 6 步);没有 = 没多 / 不知道。工具是引擎插件跑起来才登记的,换上前查不出名字。 */
+  engine?: { skills: string[]; enginePlugins: string[] }
 }
 
 const KEY = (h: AddonRebaseHook): string => `${h.target}\u0000${h.selector ?? ''}`

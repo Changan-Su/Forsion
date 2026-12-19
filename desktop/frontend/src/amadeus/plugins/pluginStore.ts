@@ -1232,8 +1232,14 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && !!p.shadowsInstalled === !!src.shadowsInstalled
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
-    && JSON.stringify(p.extends ?? null) === JSON.stringify(src.extends ?? null) // 叠在谁上面决定了 setup 那一刻的 ctx.base
+    // 叠在谁上面决定了 setup 那一刻的 ctx.base;extends[].uses 只给升级体检读(第 5 期第 6 步),改了不用重起
+    && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
     && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
+}
+
+/** extends 比较用:去掉只给升级体检读的 `uses`。 */
+function extendsKey(x: AmadeusPlugin['extends'] | null | undefined): unknown {
+  return x ? x.map(({ uses: _uses, ...rest }) => rest) : null
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */

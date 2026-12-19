@@ -24,6 +24,7 @@
  * 第 5 期第 3 步(拓展带自己的工具和技能,engineHalf.ts)加两个:
  *   pluginStore 创建时交出点名要用的那一面         attachAddonEngine(只存引用)
  *   对齐之后 / 引擎就绪边沿                        addonEngineSync(开关关着:最多发一次空名单清掉上次留下的)
+ * 第 6 步(升级体检补上引擎那一半,engineTools.ts)不加入口:attachAddonEngine 顺带交出问原插件工具名的那一面。
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
@@ -34,6 +35,7 @@ import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
 import { addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
 import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineCandidate, type AddonEngineHost } from './engineHalf'
+import { attachAddonBaseToolsDeps } from './engineTools'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -127,6 +129,14 @@ export function attachAddonEngine(h: Omit<AddonEngineHost, 'candidates' | 'subsc
   wanted(p: AmadeusPlugin): boolean
   subscribe(listener: () => void): () => void
 }): void {
+  // 升级体检补上引擎那一半(第 6 步):原插件的工具名问同一个本机引擎;开关关着 / 不是主窗 / 外接引擎:不问
+  attachAddonBaseToolsDeps({
+    // 外接引擎的插件目录不是这一份:当开关关着(不问、汇总信不等)
+    on: () => h.enabled() && h.isMain() && h.local(),
+    target: async () => (h.local() ? h.target() : null),
+    list: (t) => import('../../../services/backendService').then((m) => m.listPluginsOrNull(t)),
+    tools: (t) => import('../../../services/backendService').then((m) => m.listToolNamesOrNull(t)),
+  })
   attachAddonEngineHost({
     ...h,
     candidates: () => addonEngineCandidates(h.plugins(), h.wanted),

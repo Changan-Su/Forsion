@@ -96,6 +96,7 @@ import { setActivityProbe } from './signals'
 import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
 import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, getRaw, noteAddonCheckup, noteAddonSurface, removeRaw, resetAddonSurfaceForTest, setRaw } from './surface'
 import { addonSummaryBucket, composeAddonSummary, type AddonSummaryAddon, type AddonSummaryBase } from './summary'
+import { addonBaseToolsFor, addonBaseToolsOn, addonBaseToolsPending, addonToolUses, probeAddonBaseTools, type AddonBaseToolsWant } from './engineTools'
 import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, startAddonPreswap } from './preswap'
 import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
@@ -1147,6 +1148,8 @@ export function runAddonCheckup(): void {
   const settledBases = snap.plugins.filter((p) => snap.activeIds.includes(p.id) && host!.settled(p.id)).map((p) => p.id)
   const seen = noteDeclaredEvents(snap.plugins.filter((p) => addonHooks.byBase(p.id).length))
   // 记录这一步出什么错(插件登记了坏条目之类)都不能拦下后面第 1 期的核对和发信
+  // 第 5 期第 6 步:「拓展的工具和技能」开着时问原插件这一版的引擎工具名(问完再体检一次);关着什么都不问
+  if (host.isMain()) { try { probeAddonBaseTools(baseToolWants(snap, settledBases), scheduleCheckup) } catch (e) { console.warn('[amadeus] add-on base tools check skipped', e) } }
   if (host.isMain()) { try { noteSurfaces(snap, settledBases, seen) } catch (e) { console.warn('[amadeus] add-on surface snapshot skipped', e) } }
   const perBase: [AmadeusPlugin, Map<string, AddonHookRecord[]>][] = []
   // 第 4 步:样例没过被扣着的拓展没起来、没有挂接 —— 它的原插件照样要走一遍发信(第 1 期那封按原插件的信)
@@ -1230,6 +1233,26 @@ const surfaceSig = new Map<string, string>()
 /** 主窗最近一次记下的上次体检(拓展 → 签名)。 */
 const checkedSig = new Map<string, string>()
 
+/** 第 5 期第 6 步:要问引擎工具名的原插件(装着拓展、在跑、落定了、不是开发副本),带上面拓展声明用到的工具名。
+ *  开关关着 = 空(什么都不问)。 */
+function baseToolWants(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[], only?: ReadonlySet<string>): AddonBaseToolsWant[] {
+  if (!addonBaseToolsOn()) return []
+  const out: AddonBaseToolsWant[] = []
+  for (const base of snap.plugins) {
+    if (only && !only.has(base.id)) continue
+    if (base.extends?.length || base.dev || !base.version || !settledBases.includes(base.id)) continue
+    const addons = addonsOf(base.id, snap.plugins)
+    if (!addons.length) continue
+    out.push(baseToolWant(base, addons, snap.plugins))
+  }
+  return out
+}
+function baseToolWant(base: AmadeusPlugin, addons: readonly AmadeusPlugin[], plugins: readonly AmadeusPlugin[]): AddonBaseToolsWant {
+  const declared = [...new Set(addons.flatMap((a) => addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools ?? []))].sort()
+  const enginePlugins = base.bundle ? [...base.bundle.enginePlugins].sort() : undefined
+  return { baseId: base.id, sig: JSON.stringify([base.version, enginePlugins ?? null, declared]), enginePlugins, declared }
+}
+
 /** 这个插件登记的命令 / 视图的 id(去重、排序);没有字符串 id 的坏条目跳过(没名字可记,也不该拦下体检)。 */
 function idsOf(list: readonly { pluginId: string; item: unknown }[], pluginId: string): string[] {
   const out = new Set<string>()
@@ -1258,13 +1281,25 @@ function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
       events: [...new Set(declared)].sort(),
       logged: loggedThisVersion(base, seen).filter((n) => !declared.includes(n)).sort(),
       loggedUnknown,
+      ...engineSurfaceOf(base, snap.plugins),
     }
-    const sig = JSON.stringify([obs.packageId, obs.version, obs.commands, obs.views, obs.events, obs.logged, loggedUnknown])
+    const sig = JSON.stringify([obs.packageId, obs.version, obs.commands, obs.views, obs.events, obs.logged, loggedUnknown, obs.tools ?? null, obs.skills ?? null])
     const transition = surfaceVersion.get(base.id) !== base.version
     if (!transition && surfaceSig.get(base.id) === sig) continue
     const r = noteAddonSurface(obs, { transition })
     if (r === 'wrote' || r === 'same') { surfaceVersion.set(base.id, base.version); surfaceSig.set(base.id, sig) }
     else surfaceSig.delete(base.id) // 读不出来 / 写不进去:下次体检再试(读不出来的那份不覆盖,只报一次)
+  }
+}
+
+/** 第 5 期第 6 步:原插件这一版的引擎工具名(引擎答了、全的才给)和技能名(包清单里的 skills/,读得出来才给)。
+ *  开关关着:都不给(快照和今天一样)。 */
+function engineSurfaceOf(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): { tools?: string[]; skills?: string[] } {
+  if (!addonBaseToolsOn()) return {}
+  const got = addonBaseToolsFor(base.id, baseToolWant(base, addonsOf(base.id, plugins), plugins).sig)
+  return {
+    ...(got?.read.kind === 'ok' ? { tools: got.read.tools } : {}),
+    ...(base.bundle ? { skills: [...base.bundle.skills].sort() } : {}),
   }
 }
 
@@ -1781,6 +1816,8 @@ function sendSummary(): void {
       && addonsOf(base.id, snap.plugins).every((a) => !snap.activeIds.includes(a.id) || host!.settled(a.id)))
     && !snap.plugins.some((a) => upgradePending(a, snap)) // 别的原插件上还有没落定 / 没记成的换版:这一轮还没完
     && !samplesPending(snap) // 样例还没跑完(第 4 步)
+    // 第 5 期第 6 步:换了版的原插件的引擎工具名还没问出结论(开关关着 = 不等);到上限还不知道就照「不知道」写(不说受影响)
+    && !addonBaseToolsPending([...byBase.values()].filter(({ base }) => toolsDeclaredOn(base, snap.plugins)).map(({ base }) => baseToolWant(base, addonsOf(base.id, snap.plugins), snap.plugins)))
   if (!settled && !waited) { armSummary(Math.max(0, summaryArmedAt + summaryCap() - Date.now())); return }
   const locale = currentLocale()
   const groups: AddonSummaryBase[] = []
@@ -1816,10 +1853,15 @@ function sendSummary(): void {
           ...(ADDON_RUNNING_STATES.has(st.state) && st.absorbed?.kind === 'similar' && st.absorbed.base.id === base.id ? { similar: true } : {}),
           // 样例核对不了(选择读不出来,F2 返修第二轮):算「没在跑」,不写「还在核对」
           ...(st.state === 'sample-checking' && st.sample?.kind === 'checking' && st.sample.stalled ? { sampleStalled: true } : {}),
+          // 第 5 期第 6 步:声明用到的原插件工具这一版没了(只报,不停;不知道 / 没声明 / 开关关着 = 不写)
+          ...toolsMissingOn(a, base, snap.plugins),
         }
         const bucket = addonSummaryBucket(row)
         if (bucket || row.notShown) visibleFrom.set(base.id, from)
-        if (bucket || row.notShown || row.similar) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar]))
+        // 「用到的工具没了」只在这一类有字的拓展上说;进补发的签名(新结论不被旧回包核销,同一结论补发不另起一封)
+        const toldTools = (bucket || st.state === 'not-shown') && row.toolsMissing?.length ? [[...row.toolsMissing].sort()] : []
+        if (bucket || row.notShown || row.similar || toldTools.length) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar, ...toldTools]))
+        if (toldTools.length) visibleFrom.set(base.id, from)
         return [row]
       }),
     })
@@ -1892,6 +1934,22 @@ function sendSummary(): void {
     for (const [a, b] of told) markAddonAbsorbedTold(a, b)
     scheduleCheckup()
   }, failed)
+}
+
+/** 第 5 期第 6 步:有拓展声明了用到这个原插件的哪几个工具(开关关着 = 没有)。 */
+function toolsDeclaredOn(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
+  // 用户关着的拓展汇总信不写,也不为它等
+  return addonBaseToolsOn() && addonsOf(base.id, plugins).some((a) => host!.wanted(a) && !!addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools.length)
+}
+
+/** 第 5 期第 6 步:这个拓展声明用到的原插件工具,这一版没了的那几个(作者写的原名)。不知道 / 没声明 / 开关关着 = 不给。 */
+function toolsMissingOn(a: AmadeusPlugin, base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): { toolsMissing?: string[] } {
+  if (!addonBaseToolsOn()) return {}
+  const declared = addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools
+  if (!declared?.length) return {}
+  const got = addonBaseToolsFor(base.id, baseToolWant(base, addonsOf(base.id, plugins), plugins).sig)
+  const r = addonToolUses(declared, got?.read, got?.candidates)
+  return r.kind === 'missing' ? { toolsMissing: r.tools } : {}
 }
 
 /** 出现次数最多的那个(一样多取先出现的)。 */
