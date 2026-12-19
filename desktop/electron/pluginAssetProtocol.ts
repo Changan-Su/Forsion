@@ -4,7 +4,7 @@
  * 外置插件今天只有 main.js 在启动时被读进来。文档引擎这类几 MB 的东西要「用到才取」:插件经 ctx.assets.url(rel)
  * 拿到这里的地址,自己 import() / fetch() / FontFace。四条口径(别改回):
  *   1. 分块签名 —— 只开给包根 SIGNATURE 能用钉死的公钥验过的插件。钉公钥的来源两张表取并集:builtinBundles.json 里同 id 的
- *      desktop.signingKey,以及 pinnedPluginKeys.json(2026-12-19:插件 id → 官方公钥;这张表只决定资产协议信不信这个签名,
+ *      desktop.signingKey 或 signingKey(只验签),以及 pinnedPluginKeys.json(2026-12-19:插件 id → 官方公钥;这张表只决定资产协议信不信这个签名,
  *      不播种、不装、不改默认打开方式,除本文件外谁都不许读它);
  *      只给 SIGNATURE 列出、且在 assets/ 之下的文件。每次送出前对「这次读到的字节」算 sha256 对清单,不符 404 并记日志;
  *      SIGNATURE 的验签结果按它的字节 sha256 缓存(不按 mtime / size)。没有官方签名的插件一律 404。
@@ -62,13 +62,14 @@ export const mimeOf = (rel: string): string => {
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 export { normalizeAssetPath }
 
-interface BundleEntry { id: string; desktop?: { signingKey?: string } }
+interface BundleEntry { id: string; desktop?: { signingKey?: string }; signingKey?: string }
 interface PinnedKey { id: string; signingKey: string }
 
-/** 该 id 信任的公钥:随包清单里钉死的同 id signingKey ∪ 钉公钥表(pinnedPluginKeys.json)里同 id 的公钥,去重。 */
+/** 该 id 信任的公钥:随包清单里钉死的同 id signingKey(desktop.signingKey / 只验签的 signingKey)∪ 钉公钥表(pinnedPluginKeys.json)里同 id 的公钥,去重。 */
 export function trustedKeysFor(id: string, bundles: readonly BundleEntry[] = bundlesJson as BundleEntry[],
   pinned: readonly PinnedKey[] = pinnedKeysJson as PinnedKey[]): string[] {
-  const keys = [bundles.find((b) => b.id === id)?.desktop?.signingKey, ...pinned.filter((p) => p.id === id).map((p) => p.signingKey)]
+  const b = bundles.find((x) => x.id === id)
+  const keys = [b?.desktop?.signingKey, b?.signingKey, ...pinned.filter((p) => p.id === id).map((p) => p.signingKey)]
   return [...new Set(keys.filter((k): k is string => typeof k === 'string' && !!k))]
 }
 

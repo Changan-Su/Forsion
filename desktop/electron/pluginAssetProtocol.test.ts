@@ -192,6 +192,9 @@ describe('trustedKeysFor:只认随包清单 / 钉公钥表里钉死的公钥', (
     expect(trustedKeysFor('forsion-extend')).toHaveLength(1)
     expect(trustedKeysFor('tangu-computer-use')).toEqual([])
     expect(trustedKeysFor('x', [{ id: 'x', desktop: { signingKey: 'K' } }])).toEqual(['K'])
+    // 只验签的随包项(顶层 signingKey)单独也算数
+    expect(trustedKeysFor('x', [{ id: 'x', signingKey: 'S' }], [])).toEqual(['S'])
+    expect(trustedKeysFor('x', [{ id: 'x', signingKey: 'S' }], [{ id: 'x', signingKey: 'S' }])).toEqual(['S'])
   })
   it('钉公钥表(pinnedPluginKeys.json)与随包清单取并集、去重;三个文档插件用的是随包官方包那一把', () => {
     const official = trustedKeysFor('forsion-extend')[0]
