@@ -20,7 +20,7 @@ func loadLegacy(_ cur: ScopeState) -> Snap? {
 }
 func loadSnaps(_ cur: ScopeState) -> Snaps? {
   loadNewest(LenientSnaps.self, file: snapshotsFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt },
-             accept: { ($0.v ?? 2) == 2 && scopeAccepts($0.scope, cur) })?.snaps
+             accept: { ($0.v ?? 2) == 2 && scopeMatches($0.scope, cur) })?.snaps
 }
 
 struct L10n {

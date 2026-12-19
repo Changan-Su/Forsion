@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { beforeEach } from 'vitest'
-import { clearDesktopWidgetSnapshot, CLEAR_MARK_FILE, MAX_ITEMS, runHelperProcess, scopeTag, stripPrivate, mergeItems, parseAppexInfo, publishDesktopWidgets, readPlacedWidgets, resetDesktopWidgetMemory, sanitizeCatalog, sanitizeItem, sanitizeSnapshot, widgetBundlePaths, writeDesktopWidgetSnapshot, writeFileAtomic, type DesktopWidgetDeps } from './desktopWidget'
+import { clearDesktopWidgetSnapshot, clearLeftovers, CLEAR_MARK_FILE, MAX_ITEMS, runHelperProcess, scopeTag, stripPrivate, mergeItems, parseAppexInfo, publishDesktopWidgets, readPlacedWidgets, resetDesktopWidgetMemory, sanitizeCatalog, sanitizeItem, sanitizeSnapshot, widgetBundlePaths, writeDesktopWidgetSnapshot, writeFileAtomic, type DesktopWidgetDeps } from './desktopWidget'
 
 const EXEC = '/Applications/Forsion.app/Contents/MacOS/Forsion'
 const PLIST = '/Applications/Forsion.app/Contents/PlugIns/ForsionWidget.appex/Contents/Info.plist'
@@ -369,8 +369,30 @@ describe('账号 + 库标记 / 清空 / 读失败(#1518 评审)', () => {
     expect(r.cleared).toBe(true)
     expect(lastStdin(f.calls, 'write').lines).toEqual([])
   })
-  it('#2 没有小组件的包 / 机器:清空算完成(桌面上本就没有)', async () => {
-    expect((await clearDesktopWidgetSnapshot(fakeDeps({ plist: null }).deps)).ok).toBe(true)
+  it('#2 没有小组件的包 / 机器:清空算完成(桌面上本就没有),不留标记、什么都不写', async () => {
+    for (const over of [{ plist: null }, { platform: 'win32' as const }]) {
+      const f = fakeDeps(over)
+      const r = await clearDesktopWidgetSnapshot(f.deps)
+      expect(r.ok).toBe(true)
+      expect(clearLeftovers(r)).toBe(false)
+      await publishDesktopWidgets({ scope: SCOPE, reset: true, items: {} }, f.deps)
+      expect(f.files[MARK]).toBeUndefined()
+      expect(f.writes).toEqual([])
+    }
+  })
+  it('#2 助手写不进 + 扩展容器还没有(小组件从没放上过):清空没成但不算「没清干净」,标记留着', async () => {
+    const f = fakeDeps({ helperWrite: false, containerExists: false })
+    const r = await clearDesktopWidgetSnapshot(f.deps)
+    expect(r.ok).toBe(false)
+    expect(r.current).toEqual({ ok: false, reason: 'container-missing' })
+    expect(clearLeftovers(r)).toBe(false)
+    expect(f.files[MARK]).toBeDefined()
+    // 别的失败照列
+    expect(clearLeftovers({ ok: false, current: { ok: true, via: 'group' }, cleared: false })).toBe(true)
+    expect(clearLeftovers(null)).toBe(true)
+  })
+  it('#10 列表条数不出负数(扩展按 Int 解,负的超大值整份解不开)', () => {
+    expect(sanitizeItem({ layout: 'list', title: 'L', rows: [], count: -1e300 })!.count).toBe(0)
   })
   it('#3 清空把当前标记换成一次性值,和任何账号的 scope 都对不上;清单不动', async () => {
     const f = fakeDeps({ containerExists: false })

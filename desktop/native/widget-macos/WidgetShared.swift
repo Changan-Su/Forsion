@@ -72,10 +72,10 @@ struct LenientSnaps: Decodable {
 /// forsion:// 链接只收可打印 ASCII(宿主 forsionUrl 同口径)。
 func urlOk(_ s: String?) -> Bool {
   guard let s else { return true }
-  return s.count <= 512 && s.lowercased().hasPrefix("forsion://") && s.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7e } && URL(string: s) != nil
+  return s.count <= 512 && s.lowercased().hasPrefix("forsion://") && s.unicodeScalars.allSatisfy { $0.value >= 0x21 && $0.value <= 0x7e }
 }
 func itemOk(_ it: Item) -> Bool {
-  urlOk(it.url) && (it.rows ?? []).allSatisfy { urlOk($0.url) }
+  (it.count ?? 0) >= 0 && urlOk(it.url) && (it.rows ?? []).allSatisfy { urlOk($0.url) }
     && [it.done, it.total].allSatisfy { $0 == nil || ($0!.isFinite && $0! >= 0 && $0! <= 1e9) }
 }
 func scopeOk(_ s: String?) -> Bool { s.map { matches($0, scopePattern) } ?? false }
@@ -136,7 +136,12 @@ func currentScope(group: String?, own: URL?) -> ScopeState {
   guard let newest = found.max(by: { (parseDate($0.updatedAt) ?? .distantPast) < (parseDate($1.updatedAt) ?? .distantPast) }) else { return .absent }
   return .tag(newest.scope)
 }
-/// 一份数据认不认:和当前标记一致才认;升级前只认不带标记的;不知道 → 一律不认。
+/// 各组件快照 / 清单:只认和当前标记一致的(没有当前标记 = 不认,升级前的豁免只给旧快照)。
+func scopeMatches(_ scope: String?, _ cur: ScopeState) -> Bool {
+  if case .tag(let t) = cur { return scope == t }
+  return false
+}
+/// 旧快照认不认:和当前标记一致才认;哪儿都没有当前标记(升级前)只认不带标记的;不知道 → 不认。
 func scopeAccepts(_ scope: String?, _ cur: ScopeState) -> Bool {
   switch cur {
   case .unknown: return false
@@ -154,7 +159,7 @@ func ownDir() -> URL? {
 }
 func loadCatalog() -> Catalog? {
   let cur = currentScope(group: extensionGroup(), own: ownDir())
-  return loadNewest(Catalog.self, file: catalogFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt }, accept: { scopeAccepts($0.scope, cur) })
+  return loadNewest(Catalog.self, file: catalogFile, group: extensionGroup(), own: ownDir(), stamp: { $0.updatedAt }, accept: { scopeMatches($0.scope, cur) })
 }
 
 /// 界面语言:清单里写的优先(跟 Forsion 的界面语言),没有清单跟系统。

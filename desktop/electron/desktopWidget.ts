@@ -224,7 +224,7 @@ export function sanitizeItem(raw: unknown, now: Date = new Date()): WidgetItemV2
         return [row]
       }).slice(0, MAX_ROWS)
       // 镜像里读回来的已截到 8 行,count 以存下的为准
-      out.count = Math.min(9999, Math.floor(fnum(r.count) ?? (rows ? rows.length : 0)))
+      out.count = Math.min(9999, Math.max(0, Math.floor(fnum(r.count) ?? (rows ? rows.length : 0))))
       put(out, 'footer', str(r.footer, MAX_TITLE))
       put(out, 'empty', str(r.empty, MAX_TITLE))
       break
@@ -552,7 +552,7 @@ export function writeDesktopWidgetSnapshot(snap: unknown, deps?: DesktopWidgetDe
 /** v2 发布:当前标记、旧快照(今日待办)、各组件快照、选单清单依次写,最后刷新一次。不抛错。 */
 export function publishDesktopWidgets(pub: unknown, deps?: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
   const d = depsOr(deps)
-  if (pub && typeof pub === 'object' && (pub as DesktopWidgetPublish).reset === true) markClear(d)
+  if (pub && typeof pub === 'object' && (pub as DesktopWidgetPublish).reset === true && hasWidget(d)) markClear(d)
   return enqueue((dd) => publishOnce(pub, dd), d, { ok: false, reason: 'superseded' }, { ok: false, reason: 'write-failed' })
 }
 
@@ -562,6 +562,9 @@ export function publishDesktopWidgets(pub: unknown, deps?: DesktopWidgetDeps): P
  */
 export async function clearDesktopWidgetSnapshot(deps?: DesktopWidgetDeps): Promise<DesktopWidgetPublishResult> {
   const d = depsOr(deps)
+  // 没有小组件的机器 / 包(非 mac、dev、没打进扩展):桌面上本就没有可清的,也不留标记
+  const t = resolveTarget(d)
+  if ('fail' in t) return { ok: true, cleared: true, reason: t.fail.ok ? undefined : t.fail.reason }
   markClear(d)
   lastPlaced = null
   clearOutcome = null
@@ -569,6 +572,15 @@ export async function clearDesktopWidgetSnapshot(deps?: DesktopWidgetDeps): Prom
   const o = clearOutcome as DesktopWidgetPublishResult | null
   if (!o) return { ok: false, reason: 'write-failed' }
   return { ...o, ok: o.cleared === true }
+}
+
+/**
+ * 清数据时要不要列进「没清干净」:没清成就列,唯独「助手写不进 + 扩展容器还不存在」(ad-hoc 包、小组件从没放上过桌面)
+ * 不列 —— 我们从没写成过任何一份;「待清空」标记照样留着,下一次能写时先清。
+ */
+export function clearLeftovers(r: DesktopWidgetPublishResult | null): boolean {
+  if (r?.ok) return false
+  return r?.current?.ok === false && r.current.reason === 'container-missing' ? false : true
 }
 
 async function drain(): Promise<void> {
@@ -587,6 +599,8 @@ async function drain(): Promise<void> {
 
 interface Target { helper: string; dir: string }
 type TargetResult = { target: Target } | { fail: DesktopWidgetWriteResult }
+
+const hasWidget = (d: DesktopWidgetDeps): boolean => !('fail' in resolveTarget(d))
 
 function resolveTarget(deps: DesktopWidgetDeps): TargetResult {
   if (deps.platform !== 'darwin') return { fail: { ok: false, reason: 'platform' } }
@@ -659,16 +673,16 @@ function baseFor(scope: string, t: Target, deps: DesktopWidgetDeps, mirror: Mirr
 async function publishOnce(raw: unknown, deps: DesktopWidgetDeps, forceClear = false): Promise<DesktopWidgetPublishResult> {
   const r: DesktopWidgetPublish = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as DesktopWidgetPublish : {}
   const gen = clearGen
+  const t = resolveTarget(deps)
+  if ('fail' in t) {
+    // 没有小组件的机器 / 包:桌面上本就没有可清的(也不读 / 不留「待清空」标记)
+    const res: DesktopWidgetPublishResult = { ok: false, reason: t.fail.ok ? undefined : t.fail.reason }
+    if (forceClear || r.reset === true) clearOutcome = { ...res, cleared: true }
+    return res
+  }
   const pendingClear = forceClear || r.reset === true || clearIsPending(deps)
   const tag = forceClear ? null : scopeTag(r.scope)
   if (!tag && !pendingClear) return { ok: false, reason: 'no-scope' } // 不知道是哪个账号 / 库:不发布
-  const t = resolveTarget(deps)
-  if ('fail' in t) {
-    const res: DesktopWidgetPublishResult = { ok: false, reason: t.fail.ok ? undefined : t.fail.reason }
-    // 没有小组件的机器 / 包:桌面上本就没有可清的
-    if (pendingClear) clearOutcome = { ...res, cleared: res.reason === 'platform' || res.reason === 'not-bundled' }
-    return res
-  }
   const target = t.target
   const pure = !tag // 只清空(清数据 / 换账号后还不知道新的是谁)
   const scope = tag ?? `x${randomBytes(16).toString('hex')}`

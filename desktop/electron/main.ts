@@ -217,7 +217,7 @@ import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropS
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
-import { clearDesktopWidgetSnapshot, configureDesktopWidget, publishDesktopWidgets, readPlacedWidgets, writeDesktopWidgetSnapshot } from './desktopWidget'
+import { clearDesktopWidgetSnapshot, clearLeftovers, configureDesktopWidget, publishDesktopWidgets, readPlacedWidgets, writeDesktopWidgetSnapshot } from './desktopWidget'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
 setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
@@ -5949,7 +5949,8 @@ app.whenReady().then(async () => {
       // 写成才算清完:没写成照实列进「没清干净」(待清空标记留着,下次启动先清再写)
       if (MACHINE_OWNER) {
         const w = await clearDesktopWidgetSnapshot().catch(() => null)
-        if (!w?.ok) { console.warn('[clear-data] desktop widget not cleared:', w?.reason); skipped.push('macOS desktop widget') }
+        if (!w?.ok) console.warn('[clear-data] desktop widget not cleared:', w?.reason ?? w?.current?.reason)
+        if (clearLeftovers(w)) skipped.push('macOS desktop widget')
       }
     })
     if (skipped.length) { // 清理不完整:照实告诉用户(引擎已停,之后照常重启)
