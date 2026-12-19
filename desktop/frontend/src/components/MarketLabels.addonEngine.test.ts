@@ -9,6 +9,6 @@ describe('addonEngineOf', () => {
   })
   it('nothing said, nothing brought, or a bad shape = no line', () => {
     for (const card of [null, undefined, {}, { touches: null }, { touches: { code: true } }, { touches: { code: true, engine: { tools: false, skills: false } } },
-      { touches: { engine: 'yes' } }, { touches: { engine: { tools: 'true', skills: 1 } } }]) expect(addonEngineOf(card)).toBeNull()
+      { touches: { engine: 'yes' } }, { touches: { engine: { tools: 'true', skills: 1 } } }, { touches: { engine: { tools: true, skills: 'x' } } }, { touches: { engine: { tools: true } } }]) expect(addonEngineOf(card)).toBeNull()
   })
 })

@@ -165,8 +165,10 @@ async function launchApp(fx, errors, version) {
     cwd: ROOT,
     env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1' },
   })
+  // 每个窗口(主窗、商店浮窗、设置浮窗)的页面报错都记下;有一条整轮就算红
+  app.on('window', (w) => w.on('pageerror', (e) => errors.push(`pageerror (${w.url().split('?')[1] || 'main'}): ${e.message}`)))
   const win = await app.firstWindow({ timeout: 60000 })
-  win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  win.on('pageerror', (e) => errors.push(`pageerror (main): ${e.message}`))
   await win.waitForSelector('#root', { timeout: 60000 })
   await app.evaluate(({ app }, v) => app.setVersion(v), version)
   await win.reload()
@@ -231,7 +233,7 @@ async function runOn(tmp, store, shots) {
     const settle = async (want, timeout = 30000) => { let s; const ok = await waitFor(async () => { s = await seen(fx.home); return want(s) }, timeout, 500); return { ok, s: s || await seen(fx.home) } }
     let r = await settle(present, 60000)
     await sp.screenshot({ path: path.join(shots, 'm2-installed.png') }).catch(() => {})
-    check('M2 商店装上 → 点了名,工具和技能都在引擎里,回报归到这个拓展', installed && r.ok, `installed=${installed} ${show(r.s)}`)
+    check('M2 商店装上 → 点了名,工具和技能登记进引擎(/agent/tools、/agent/skills),回报归到这个拓展', installed && r.ok, `installed=${installed} ${show(r.s)}`)
 
     // M4 设置里关掉 / 打开
     const fl = await openSettings(app, win)
@@ -303,6 +305,7 @@ async function main() {
   } finally {
     store.close()
   }
+  check('页面没有报错(所有窗口)', !errors.length, errors.slice(0, 5).join(' | '))
   const failed = checks.filter((c) => !c.ok)
   fs.writeFileSync(path.join(tmp, 'result.json'), JSON.stringify({ checks, errors, storeHits: store.hits }, null, 2))
   console.log(`\n${checks.length - failed.length}/${checks.length} 通过${errors.length ? `;页面报错 ${errors.length} 条` : ''}  结果:${path.join(tmp, 'result.json')}`)

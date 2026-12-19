@@ -2,7 +2,8 @@
  * `npm run check:addons` —— 插件拓展的总检查(插件二次拓展第 5 期第 7 步收口):一条命令依次跑
  *   1. addon-smoke.electron.cjs     界面那一半(第 1–3 期,假引擎)
  *   2. addon-engine-half.electron.cjs 引擎那一半(工具和技能跟着拓展状态起停,真引擎;也可单跑 `npm run check:addon-engine`)
- *   3. addon-engine-store.electron.cjs 从商店装带工具的拓展(假商店 + 真引擎):装上能调、关掉停、卸载没了、开关关着拒
+ *   3. addon-engine-store.electron.cjs 从商店装带工具的拓展(假商店 + 真引擎):装上后工具和技能登记进引擎、关掉撤下、卸载没了、开关关着拒
+ *      (只查登记,不真调工具;Tangu 真调一次在电脑操作走查里做。也不验证「先重扫再点名」的先后)
  * 先构建两边:`(cd ../tangu-agent && npm run build) && npm run build`。2、3 读引擎子进程用 `ps -E`,只在 macOS 上跑;别的系统跳过并说一声。
  * 带了只给第 1 段的参数(--only / --nc / --baseline / --root / --keep)时只跑第 1 段,和以前的用法一样。
  * 任何一段红了,整条命令就红(后面的段照样跑完,好一次看全)。

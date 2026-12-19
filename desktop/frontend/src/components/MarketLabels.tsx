@@ -15,6 +15,8 @@ import { AUDIT_PROVIDERS, type AdaptView, type AuditRisk, type CollectedInfo } f
 import { compactCount, type InstallStep, type PublisherLabel } from '../services/marketCollected'
 import type { MarketCard } from '../types'
 import { currentPlatform } from '../services/platform'
+import { addonEngineOf } from '../services/addonEngineFacts'
+export { addonEngineOf }
 
 registerMessages({
   'market.permission.desktop': {
@@ -147,15 +149,6 @@ export function AddonEngineNote({ card, id }: { card: unknown; id?: string }) {
   if (!engine || currentPlatform() === 'mobile') return null
   return <p className="mk-permission-note" data-market-addon-engine-note={id ?? ''} data-engine={engine.tools ? 'tools' : 'skills'}>{t(engine.tools ? 'market.addonEngine.tools' : 'market.addonEngine.skills')}</p>
 }
-/** `touches.engine` on a Store card (an add-on): what its package brings to Tangu; null = not said / nothing. */
-export function addonEngineOf(card: unknown): { tools: boolean; skills: boolean } | null {
-  const touches = card && typeof card === 'object' ? (card as { touches?: unknown }).touches : null
-  const e = touches && typeof touches === 'object' ? (touches as { engine?: unknown }).engine : null
-  if (!e || typeof e !== 'object') return null
-  const tools = (e as { tools?: unknown }).tools === true, skills = (e as { skills?: unknown }).skills === true
-  return tools || skills ? { tools, skills } : null
-}
-
 /** The Store review mark beside the author: reviewed, or not (only when the Store says so). */
 export function ReviewChip({ unreviewed, id }: { unreviewed: boolean; id?: string }) {
   const { t } = useI18n()

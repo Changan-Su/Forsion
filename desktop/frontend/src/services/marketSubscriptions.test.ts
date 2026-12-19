@@ -59,6 +59,7 @@ describe('server calls', () => {
         if (req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [
           { itemId: 'a1', available: true, reason: null, item: { id: 'a1', name: 'A1' }, install: { id: 'a1', installSlug: 'market-a1', type: 'amadeus-plugin', version: '1.0.0', minAppVersion: '2.0.0', platforms: ['desktop', 3] }, absorbedBy: [{ parentId: 'p', version: '2.1.0', match: 'same' }, 'junk'] },
           { itemId: 'gone', available: false, reason: 'deleted', item: null, install: null },
+          { itemId: 'k1', available: true, reason: null, item: { id: 'k1', name: 'K1' }, touches: { code: true, engine: { tools: true, skills: false } }, install: null },
           'junk', { itemId: '' },
         ] } }
         if (req.method === 'PUT') return { status: 400, json: { detail: '这个不能订阅', detailEn: 'Cannot subscribe', error: 'market_subscription_parent_closed' } }
@@ -66,7 +67,9 @@ describe('server calls', () => {
       },
     }
     const list = await listSubscriptions()
-    expect(list.items.map((x) => x.itemId)).toEqual(['a1', 'gone'])
+    expect(list.items.map((x) => x.itemId)).toEqual(['a1', 'gone', 'k1'])
+    expect((list.items[2].item as { touches?: unknown }).touches).toEqual({ code: true, engine: { tools: true, skills: false } }) // the package facts ride on the card
+    expect('touches' in list.items[0].item!).toBe(false)
     expect(list.items[0].install).toMatchObject({ installSlug: 'market-a1', minAppVersion: '2.0.0', platforms: ['desktop'] })
     expect(list.items[0].absorbed).toEqual([{ parentId: 'p', version: '2.1.0' }])
     expect(list.items[1]).toMatchObject({ available: false, reason: 'deleted', item: null, install: null })
@@ -132,6 +135,15 @@ describe('restore on this device', () => {
     const out = await restoreSubscriptions(e)
     expect(e.installs).toEqual(['f1'])
     expect(out!.skipped).toEqual({ c1: 'content' })
+    expect(deviceRecord('acc-1').failed).toEqual({})
+  })
+
+  it('an add-on that brings Tangu tools or skills is never installed in the background (Install here shows its card first); not a failure', async () => {
+    const withEngine = (id: string, engine: unknown) => ({ ...sub(id).item!, touches: { code: true, engine } }) as Subscription['item']
+    const e = env({ items: [sub('tools', { item: withEngine('tools', { tools: true, skills: false }) }), sub('skills', { item: withEngine('skills', { tools: false, skills: true }) }), sub('plain', { item: withEngine('plain', { tools: false, skills: false }) })] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['plain'])
+    expect(out!.skipped).toEqual({ tools: 'engine', skills: 'engine' })
     expect(deviceRecord('acc-1').failed).toEqual({})
   })
 
