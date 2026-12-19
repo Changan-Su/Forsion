@@ -3,13 +3,13 @@
  *
  * 行本身 = 切回普通模式(`data-normal-work`,语义不变);右侧「当前 Agent ›」悬停 / 聚焦 / 点击展开 `.cm-sub`,
  * 选中 = 对话中切换 Agent(拍板 ⑪,只换人,不动计划 / 团队 / 审批档)。触屏没有悬停,右侧那枚是它唯一的入口。
- * 二级面板落位与 ModelPill 同一套:横向 右 → 左 → 叠在菜单上方,纵向贴触发行、越界向上夹。
+ * 落位、离开收起、键盘进出与「审批 ›」(ApprovalModeItem)共用 useModeSubPanel;
  * 面板挂在行容器里、行容器**不定位** —— 包含块仍是 `.composer-menu--mode`。
  */
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React from 'react'
 import { Bot, Check, ChevronRight, ChevronLeft } from 'lucide-react'
-import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, useEdgeNudge, zoomOf, type NestedPanelPlacement, type SheetMenuItem } from '@lcl/engine'
-import { composerMenuHasFocus } from '../../components/ComposerMenuSurface'
+import type { SheetMenuItem } from '@lcl/engine'
+import { useModeSubPanel } from './useModeSubPanel'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { AgentAvatar } from '../../components/AgentAvatar'
@@ -51,77 +51,12 @@ export function normalModeItems(p: NormalModeProps, t: ReturnType<typeof useI18n
 export function NormalModeItem(props: NormalModeProps): React.ReactElement {
   const { currentAgentSlug, agents, inline } = props
   const { t } = useI18n()
-  const [open, setOpen] = useState(false)
-  const [placement, setPlacement] = useState<NestedPanelPlacement>('right')
-  const [subTop, setSubTop] = useState(0)
-  const rowRef = useRef<HTMLDivElement>(null)
-  const subRef = useRef<HTMLDivElement>(null)
-  const subFix = useEdgeNudge(open && !inline ? placement : '', { boundary: '.t2-chat-view' })
+  const { open, setOpen, placement, subTop, rowRef, subRef, subFix, onTriggerKeyDown, back, openOnFocus } = useModeSubPanel({ inline, triggerSelector: '[data-agent-switch]' })
   const items = normalModeItems(props, t)
   const openSub = items.agentSwitch ? () => setOpen(true) : undefined
   const current = agents.find((a) => a.slug === currentAgentSlug)
   const avatars = useApp((s) => s.agentAvatars)
   const names = agents.map((a) => agentName(a))
-
-  useLayoutEffect(() => {
-    const row = rowRef.current
-    const sub = subRef.current
-    const menu = row?.closest<HTMLElement>('.composer-menu')
-    if (inline || !open || !row || !sub || !menu) return
-    const update = (): void => {
-      const menuRect = menu.getBoundingClientRect()
-      const boundaryRect = (menu.closest('.t2c-card') || menu.closest('.t2-chat-view'))?.getBoundingClientRect()
-      const viewRect = menu.closest('.t2-chat-view')?.getBoundingClientRect()
-      const zoom = zoomOf(sub)
-      const next = boundaryRect
-        ? nestedPanelPlacement(menuRect.left, menuRect.right, sub.offsetWidth, boundaryRect.left, boundaryRect.right, zoom)
-        : 'right'
-      setPlacement((prev) => prev === next ? prev : next)
-      const nextTop = nestedPanelTop(row.getBoundingClientRect().top, sub.offsetHeight, menuRect.top, menuRect.bottom, viewRect?.top ?? 0, viewRect?.bottom ?? window.innerHeight, zoom)
-      setSubTop((prev) => Math.abs(prev - nextTop) < 0.5 ? prev : nextTop)
-    }
-    update()
-    window.addEventListener('resize', update)
-    window.addEventListener(UI_ZOOM_EVENT, update)
-    const ro = new ResizeObserver(update)
-    ro.observe(menu)
-    ro.observe(sub)
-    const boundary = menu.closest('.t2c-card') || menu.closest('.t2-chat-view')
-    if (boundary) ro.observe(boundary)
-    return () => {
-      window.removeEventListener('resize', update)
-      window.removeEventListener(UI_ZOOM_EVENT, update)
-      ro.disconnect()
-    }
-  }, [open, inline])
-
-  // 指针移到 / Tab 到菜单里别的行就收起:审批行的说明浮层也从右侧出,两层不能叠。行与面板之间的空隙不是「行」,不算离开。
-  useEffect(() => {
-    const menu = rowRef.current?.closest('.composer-menu')
-    if (!open || !menu) return
-    const leave = (e: Event): void => {
-      const item = (e.target as Element | null)?.closest?.('.menu-item')
-      if (item && !rowRef.current?.contains(item)) setOpen(false)
-    }
-    menu.addEventListener('pointerover', leave)
-    menu.addEventListener('focusin', leave)
-    return () => {
-      menu.removeEventListener('pointerover', leave)
-      menu.removeEventListener('focusin', leave)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !inline) return
-    const back = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (!composerMenuHasFocus(subRef.current, rowRef.current)) return
-      e.preventDefault(); e.stopImmediatePropagation(); setOpen(false)
-      rowRef.current?.querySelector<HTMLElement>('[data-agent-switch]')?.focus()
-    }
-    document.addEventListener('keydown', back, true)
-    return () => document.removeEventListener('keydown', back, true)
-  }, [open, inline])
 
   return (
     <div ref={rowRef} className="mode-normal-row" data-inline={inline || undefined} onPointerEnter={inline ? undefined : openSub}>
@@ -131,7 +66,7 @@ export function NormalModeItem(props: NormalModeProps): React.ReactElement {
       </button>
       {openSub && (
         <button className="menu-item mode-agent-trigger" data-agent-switch aria-haspopup="menu" aria-expanded={open}
-          title={t('input.agentSwitch.section')} onFocus={inline ? undefined : openSub} onClick={openSub}>
+          title={t('input.agentSwitch.section')} onFocus={inline ? undefined : openOnFocus} onClick={openSub} onKeyDown={onTriggerKeyDown}>
           {current && <span className="mode-agent-name">{agentName(current)}</span>}
           <ChevronRight size={13} />
         </button>
@@ -144,7 +79,7 @@ export function NormalModeItem(props: NormalModeProps): React.ReactElement {
           role="menu"
           style={{ ...subFix.style, '--cm-sub-top': `${subTop}px` } as React.CSSProperties}
         >
-          {inline && <button type="button" className="menu-item" onClick={() => { setOpen(false); rowRef.current?.querySelector<HTMLElement>('[data-agent-switch]')?.focus() }}><ChevronLeft size={13} />{t('common.back')}</button>}
+          {inline && <button type="button" className="menu-item" onClick={back}><ChevronLeft size={13} />{t('common.back')}</button>}
           <div className="menu-section">{t('input.agentSwitch.section')}</div>
           {items.agents.map((it) => {
             const slug = it.id.slice('agent:'.length)

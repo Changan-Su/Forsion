@@ -85,3 +85,50 @@ export function accountJsonRoute(method: string, path: string): boolean {
       segment.startsWith(':') ? /^[\w-]{1,100}$/.test(parts[index]!) : segment === parts[index]);
   });
 }
+
+/** Inbox and automation routes go through the host's per-account task scheduler instead of the JSON allowlist. */
+export const taskPath = (route: string) => /^\/agent\/(?:inbox|special)(?:\/|$)/i.test(route)
+
+export function validTaskRequest(path: string, body?: unknown): boolean {
+  if (path.length > 8192 || path.split('?').length > 2) return false
+  const [route, query] = path.split('?')
+  const write = body !== undefined
+  const inbox = route === '/agent/inbox' || route.startsWith('/agent/inbox/')
+  const automation = route.startsWith('/agent/special/')
+  if (inbox) {
+    if (write) {
+      if (!/^\/agent\/inbox\/(?:read-all|[\w-]{1,100}\/(?:patch|remove))$/.test(path) ||
+          !body || typeof body !== 'object' || Array.isArray(body)) return false
+    } else {
+      if (route !== '/agent/inbox' && route !== '/agent/inbox/unread-count') return false
+      for (const key of new URLSearchParams(query).keys())
+        if (!['filter', 'limit', 'offset', 'projection', 'include'].includes(key)) return false
+    }
+  } else if (automation) {
+    for (const [key, value] of new URLSearchParams(query)) {
+      if (!(key === 'limit' && /^\d{1,3}$/.test(value)) && !(key === 'triggerId' && /^[\w-]{1,100}$/.test(value))) return false
+    }
+    if (write) {
+      if (!/^\/agent\/special\/(?:muse\/triggers(?:\/[\w-]{1,100}\/remove)?|automation\/(?:triggers\/[\w-]{1,100}\/fire))$/.test(path) ||
+          !body || typeof body !== 'object' || Array.isArray(body)) return false
+    } else if (/^\/agent\/special\/automation\/executions\/[\w-]{1,100}\/runs\/[\w-]{1,100}$/.test(route)) {
+      return /^triggerId=[\w-]{1,100}$/.test(query || '')
+    } else if (route !== '/agent/special/muse/triggers' && route !== '/agent/special/automation/executions') return false
+  } else return false
+  return true
+}
+
+const TASK_READ_KEYS = ['filter', 'limit', 'offset', 'projection', 'include', 'triggerId']
+
+/** Would a multi-account engine answer this GET for an account (`path` may carry a query)? The engine and the host
+ *  stay the gate; a browser shell asks first so it does not send requests that are refused by design. */
+export function accountReadAllowed(path: string): boolean {
+  const [route, query] = path.split('?')
+  if (taskPath(route)) {
+    // The relay in front of the host drops query keys it does not forward; judge what would arrive.
+    const kept = new URLSearchParams()
+    for (const [key, value] of new URLSearchParams(query)) if (TASK_READ_KEYS.includes(key)) kept.append(key, value)
+    return validTaskRequest(route + (kept.size ? '?' + kept : ''))
+  }
+  return accountJsonRoute('GET', route) || accountWorkspaceRoute('GET', route)
+}

@@ -2119,7 +2119,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .composer-menu .menu-item .grow { flex: 1; }
 .composer-menu .menu-item .menu-meta { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
 
-/* 模式菜单与模型菜单同宽、贴同一条右缘。说明不占菜单布局,hover / focus 时在右侧单独浮出。 */
+/* 模式菜单与模型菜单同宽、贴同一条右缘。审批四档在「审批 ›」二级面板里,说明直接写在名字下面(ApprovalModeItem)。 */
 .composer-menu--mode {
   right: 0;
   width: var(--menu-select-width);
@@ -2129,67 +2129,9 @@ button.tool-chip:hover { background: var(--overlay-medium); }
   overflow: visible;
 }
 .composer-menu--mode .menu-item { font-size: var(--t2c-font-control, 12px); }
-.composer-menu .menu-item.approval-item { position: relative; align-items: center; }
-.composer-menu .menu-item.approval-item .grow { min-width: 0; }
+/* .approval-title 也是审批卡(ApprovalCard / ApprovalTray / MuseView)的标题类,这条保留 */
 .approval-ic, .approval-ck { flex: none; color: var(--text-muted); }
-.menu-item.approval-item.active .approval-ic, .menu-item.approval-item.active .approval-ck { color: inherit; }
 .approval-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
-.approval-hover-desc {
-  position: absolute;
-  z-index: 1;
-  left: calc(100% + 11px);
-  top: 50%;
-  width: min(260px, calc(100cqw - 16px));
-  max-width: calc(100cqw - 16px);
-  padding: 9px 11px;
-  border: var(--border-width) solid var(--surface-edge, var(--border));
-  border-radius: var(--radius-md);
-  background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow-front, var(--card-shadow));
-  color: var(--text-light);
-  font-size: var(--t2c-font-control, 12px);
-  font-weight: 400;
-  line-height: 1.45;
-  white-space: normal;
-  text-align: left;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate(5px, -50%);
-  transition: opacity 0.14s ease, transform 0.18s var(--ease-spring), visibility 0s linear 0.18s;
-}
-.approval-item:hover .approval-hover-desc,
-.approval-item:focus-visible .approval-hover-desc {
-  opacity: 1;
-  visibility: visible;
-  transform: translate(0, -50%);
-  transition-delay: 0s;
-}
-/* 模式说明虽是 tooltip 而非可点击菜单，也属于第二层浮面：窄 View 不能继续硬塞在右侧。
-   520px 以下当前模式胶囊会排他占行，说明改从对应行上方展开，并继续受 Chatbox 容器宽约束。 */
-@container (max-width: 520px) {
-  .composer-menu--mode .approval-hover-desc {
-    top: auto;
-    bottom: calc(100% + 6px);
-    left: 0;
-    right: auto;
-    transform: translateY(5px);
-  }
-  .composer-menu--mode .approval-item:hover .approval-hover-desc,
-  .composer-menu--mode .approval-item:focus-visible .approval-hover-desc {
-    transform: none;
-  }
-}
-/* 完全放行:整行染 danger —— 交出整台电脑的那一档,不该和其余三档长得一样(截图里的橙色行)。 */
-.composer-menu .menu-item.approval-item.danger,
-.composer-menu .menu-item.approval-item.danger .approval-ic { color: var(--danger); }
-.composer-menu .menu-item.approval-item.danger .approval-hover-desc { color: var(--text-light); }
-@media (pointer: coarse) {
-  .approval-hover-desc { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .approval-hover-desc { transition: none; }
-}
 
 /* ModelPill:长名跑马灯 + 勾号 + 只读态 */
 .composer-chip--readonly { opacity: 0.7; cursor: default; }
@@ -6135,14 +6077,6 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
 .composer-menu-header > span { min-width: 0; }
 .composer-menu-header button { display: inline-flex; align-items: center; gap: 4px; padding: 3px; color: inherit; border: 0; background: none; cursor: pointer; }
 .composer-menu-header > button:last-child { flex: none; margin-left: auto; }
-.composer-menu--compact .approval-item { flex-wrap: wrap; }
-.composer-menu--compact .approval-hover-desc {
-  display: none; position: static; width: 100%; max-width: none; padding: 5px 0 0 22px;
-  border: 0; box-shadow: none; background: none; transform: none; transition: none;
-  opacity: 1; visibility: visible;
-}
-.composer-menu--compact .approval-item:hover .approval-hover-desc,
-.composer-menu--compact .approval-item:focus-visible .approval-hover-desc { display: block; transform: none; }
 .mode-normal-row[data-inline] { flex-wrap: wrap; }
 .mode-normal-row[data-inline] > .cm-sub--inline { flex-basis: 100%; }
 

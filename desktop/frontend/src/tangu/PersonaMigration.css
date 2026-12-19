@@ -127,5 +127,33 @@
 .persona-replace { margin-top: 12px; color: var(--text-sec); }
 .persona-replace strong { color: var(--danger); }
 
+.persona-bulk {
+  margin-block: 16px;
+  color: var(--text);
+}
+.persona-bulk > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.persona-bulk button {
+  flex: 1 1 180px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--menu-hover);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.persona-bulk button:hover { background: var(--overlay-light); }
+.persona-bulk button[aria-pressed="true"] {
+  background: var(--accent-wash);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  font-weight: 600;
+}
+.persona-move .persona-fold { margin-top: 8px; }
+
 /* The same confirmation can be opened from the full-screen upgrade guide. */
 html[data-ob-open] .am-app .dialog-overlay.persona-move { z-index: calc(var(--z-palette) + 1); }
