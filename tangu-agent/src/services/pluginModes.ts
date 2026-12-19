@@ -1,14 +1,178 @@
 /**
- * 插件模式的运行时登记处(引擎这半)。插件清单里的 `modes` 段装载时并进来、卸载时撤掉。
+ * 插件模式的运行时登记处(引擎这半)。插件清单 `tangu-plugin.json` 的 `modes` 段在插件激活时校验、并进来,停用 / 卸载时撤掉。
  *
- * 一条会话存的模式是插件模式时,只有这里说「能跑」才起跑;插件不在、停用、闸关着、声明读不出,一律不跑:
- * 会话能看不能发,绝不悄悄按任务模式接着跑(那样一条插件模式的对话会突然拿到全部工具)。
+ * 规矩都在代码里卡,不靠提示词(模式体系方案「边界」与「第三方模式能做 / 不能做」):
+ * - 声明是纯数据,不认识的键、不在宿主可点名清单里的工具、包外的契约文件一律拒收,整个模式不登记。
+ * - 工具面只能收窄:见 toolRegistry 的 modeFace 闸(宿主工具只认核心 provider、本插件工具只认 ownerPlugin 是自己的)。
+ * - 第一版不许计划、Ultra、多人、外部引擎、后台入口;审批档只能往下压,「完全放行」不进插件模式。
+ * - 一条会话存的是插件模式时,只有这里说「能跑」才起跑;插件不在、停用、闸关着,一律不跑:会话能看不能发,
+ *   绝不悄悄按任务模式接着跑(那样一条插件模式的对话会突然拿到全部工具)。
+ *
+ * 闸:`TANGU_PLUGIN_MODES=1` 才生效。闸关着时清单里的 `modes` 被忽略,登记处永远是空的。
  */
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { parsePluginMode } from '../core/modeTable.js';
-
-/** 这条插件模式现在能不能接着跑。登记处还没接上插件装载,一律不能。 */
-export function pluginModeRunnable(modeId: string): boolean {
-  return parsePluginMode(modeId) !== null && false;
-}
+import type { CapMode } from './remoteOrigin.js';
 
 export const MODE_UNAVAILABLE_DETAIL = 'This chat uses a mode added by a plugin that is not available here. Reinstall or enable the plugin to continue, or quote the parts you need into a new task.';
+
+/** 插件模式的闸。缺省关:合进主线但不生效,开不开由发版前决定。 */
+export function pluginModesEnabled(): boolean {
+  return process.env.TANGU_PLUGIN_MODES === '1';
+}
+
+/** 宿主允许插件模式点名的核心工具。只读、问用户、记忆、时间计算这几类;写文件、命令行、电脑操作、对外发消息第一版都不给。 */
+export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
+  'read_file', 'list_files', 'search_files', 'glob_files', 'read_tool_output', 'display_file',
+  'web_search', 'web_fetch', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
+  'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',
+]);
+/** 写记忆的两件:模式声明 `memory.write: 'none'` 时即使点名了也拿掉。 */
+export const MODE_MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set(['remember', 'log_event']);
+/** 契约段能关掉的宿主段;身份、安全、审批说明、记忆规矩这几段关不了。 */
+export const MODE_OFFABLE_SECTIONS = ['delivery', 'skills', 'workspace'] as const;
+export type ModeOffableSection = typeof MODE_OFFABLE_SECTIONS[number];
+
+const CONTRACT_MAX_BYTES = 8 * 1024;
+const MAX_MODES_PER_PLUGIN = 4;
+const MODE_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
+const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const RESERVED_NAMES = new Set(['任务', '私聊', '团队', 'task', 'direct', 'team', 'direct chat']);
+const CEILINGS: readonly CapMode[] = ['readonly', 'ask', 'auto-edit'] as CapMode[];
+const RUN_KEYS = new Set(['contract', 'off', 'tools', 'memory', 'switches', 'approvalCeiling', 'entry', 'facing', 'kind']);
+const MODE_KEYS = new Set(['id', 'name', 'run']);
+
+export interface PluginModeSpec {
+  /** 全名 plugin:<插件>/<模式>。 */
+  id: string;
+  plugin: string;
+  mode: string;
+  name: { zh: string; en: string };
+  /** 契约全文(英文),由宿主放进系统提示的固定位置。 */
+  contract: string;
+  off: ReadonlySet<ModeOffableSection>;
+  hostTools: ReadonlySet<string>;
+  ownTools: ReadonlySet<string>;
+  memory: { persona: 'agent' | 'none'; readAgent: boolean; write: 'agent' | 'none' };
+  approvalCeiling: CapMode;
+  facing: ReadonlySet<'project' | 'none'>;
+  kind: 'fact' | 'fiction';
+  /** 声明指纹:规范化声明 + 契约全文的 sha256。会话记下它,插件升级后声明变了就要用户重新点头。 */
+  fingerprint: string;
+}
+
+const MODES = new Map<string, PluginModeSpec>();
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const strList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v as string[] : null);
+
+/** 校验一个插件的 `modes` 段。坏的那一个模式整条拒收并给出原因;别的模式照常。 */
+export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: unknown): { modes: PluginModeSpec[]; errors: string[] } {
+  const modes: PluginModeSpec[] = [];
+  const errors: string[] = [];
+  if (raw == null) return { modes, errors };
+  if (!Array.isArray(raw)) return { modes, errors: ['modes must be an array'] };
+  if (raw.length > MAX_MODES_PER_PLUGIN) return { modes, errors: [`at most ${MAX_MODES_PER_PLUGIN} modes per plugin`] };
+  const seen = new Set<string>();
+  for (const [i, m] of raw.entries()) {
+    const err = (why: string): void => { errors.push(`modes[${i}]: ${why}`); };
+    if (!isObj(m)) { err('not an object'); continue; }
+    const unknownTop = Object.keys(m).filter((k) => !MODE_KEYS.has(k));
+    if (unknownTop.length) { err(`unknown keys ${unknownTop.join(', ')}`); continue; }
+    const id = `plugin:${pluginId}/${String(m.id)}`;
+    if (typeof m.id !== 'string' || !MODE_ID_RE.test(m.id) || !parsePluginMode(id)) { err('invalid id'); continue; }
+    if (seen.has(m.id)) { err('duplicate id'); continue; }
+    const name = m.name;
+    if (!isObj(name) || typeof name.zh !== 'string' || typeof name.en !== 'string' || !name.zh.trim() || !name.en.trim()
+      || name.zh.length > 24 || name.en.length > 32 || Object.keys(name).some((k) => k !== 'zh' && k !== 'en')) { err('name needs zh and en (short)'); continue; }
+    if (RESERVED_NAMES.has(name.zh.trim().toLowerCase()) || RESERVED_NAMES.has(name.en.trim().toLowerCase())) { err('name is reserved by a built-in mode'); continue; }
+    const run = m.run;
+    if (!isObj(run)) { err('run missing'); continue; }
+    const unknownRun = Object.keys(run).filter((k) => !RUN_KEYS.has(k));
+    if (unknownRun.length) { err(`unknown run keys ${unknownRun.join(', ')}`); continue; }
+    // 契约:包内相对路径,解析后仍在包里(不跟随出包的链接),有大小上限。
+    if (typeof run.contract !== 'string' || !run.contract || path.isAbsolute(run.contract)) { err('contract must be a relative path'); continue; }
+    let contract: string;
+    try {
+      const root = realpathSync(pluginDir);
+      const file = realpathSync(path.resolve(root, run.contract));
+      if (file !== root && !file.startsWith(root + path.sep)) { err('contract must stay inside the plugin'); continue; }
+      if (statSync(file).size > CONTRACT_MAX_BYTES) { err('contract is larger than 8 KB'); continue; }
+      contract = readFileSync(file, 'utf8').trim();
+    } catch { err('contract file unreadable'); continue; }
+    if (!contract) { err('contract is empty'); continue; }
+    const off = run.off == null ? [] : strList(run.off);
+    if (!off || off.some((s) => !(MODE_OFFABLE_SECTIONS as readonly string[]).includes(s))) { err('off may only list delivery, skills, workspace'); continue; }
+    const tools = run.tools;
+    if (!isObj(tools) || Object.keys(tools).some((k) => k !== 'host' && k !== 'own')) { err('tools needs host / own lists'); continue; }
+    const host = tools.host == null ? [] : strList(tools.host);
+    const own = tools.own == null ? [] : strList(tools.own);
+    if (!host || !own) { err('tools.host / tools.own must be string lists'); continue; }
+    const badHost = host.filter((t) => !MODE_NAMEABLE_HOST_TOOLS.has(t));
+    if (badHost.length) { err(`host tools not available to plugin modes: ${badHost.join(', ')}`); continue; }
+    if (own.some((t) => !TOOL_NAME_RE.test(t))) { err('invalid own tool name'); continue; }
+    if (own.some((t) => host.includes(t) || MODE_NAMEABLE_HOST_TOOLS.has(t))) { err('own tools cannot reuse host tool names'); continue; }
+    const mem = run.memory == null ? {} : run.memory;
+    if (!isObj(mem) || Object.keys(mem).some((k) => k !== 'persona' && k !== 'read' && k !== 'write')) { err('invalid memory'); continue; }
+    const persona = mem.persona ?? 'agent';
+    const read = mem.read == null ? ['agent'] : strList(mem.read);
+    const write = mem.write ?? 'none';
+    if ((persona !== 'agent' && persona !== 'none') || !read || read.some((r) => r !== 'agent') || (write !== 'agent' && write !== 'none')) { err('memory.persona agent|none, memory.read [agent], memory.write agent|none'); continue; }
+    const sw = run.switches == null ? {} : run.switches;
+    if (!isObj(sw) || Object.entries(sw).some(([k, v]) => (k !== 'plan' && k !== 'ultra') || v !== false)) { err('switches: plan and ultra can only be false in this version'); continue; }
+    const ceiling = (run.approvalCeiling ?? 'ask') as CapMode;
+    if (!CEILINGS.includes(ceiling)) { err('approvalCeiling must be readonly, ask or auto-edit'); continue; }
+    const entry = run.entry == null ? ['local'] : strList(run.entry);
+    if (!entry || entry.length !== 1 || entry[0] !== 'local') { err('entry can only be ["local"] in this version'); continue; }
+    const facing = run.facing == null ? ['project', 'none'] : strList(run.facing);
+    if (!facing || !facing.length || facing.some((f) => f !== 'project' && f !== 'none')) { err('facing may list project, none'); continue; }
+    const kind = run.kind ?? 'fact';
+    if (kind !== 'fact' && kind !== 'fiction') { err('kind must be fact or fiction'); continue; }
+    const normalized = { id: m.id, name: { zh: name.zh, en: name.en }, run: { off: [...off].sort(), host: [...host].sort(), own: [...own].sort(), persona, read, write, ceiling, entry, facing: [...facing].sort(), kind } };
+    const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).update('\n').update(contract).digest('hex');
+    seen.add(m.id);
+    modes.push({
+      id, plugin: pluginId, mode: m.id, name: { zh: name.zh.trim(), en: name.en.trim() }, contract,
+      off: new Set(off as ModeOffableSection[]), hostTools: new Set(host), ownTools: new Set(own),
+      memory: { persona: persona as 'agent' | 'none', readAgent: read.includes('agent'), write: write as 'agent' | 'none' },
+      approvalCeiling: ceiling, facing: new Set(facing as Array<'project' | 'none'>), kind: kind as 'fact' | 'fiction', fingerprint,
+    });
+  }
+  return { modes, errors };
+}
+
+/** 插件激活时登记它的模式;返回撤销函数(停用 / 卸载 / 换代时调)。闸关着什么都不登记。 */
+export function attachPluginModes(pluginId: string, pluginDir: string, raw: unknown): (() => void) | undefined {
+  if (!pluginModesEnabled() || raw == null) return undefined;
+  const { modes, errors } = parseModeDeclarations(pluginId, pluginDir, raw);
+  for (const e of errors) console.warn(`[plugin-modes] ${pluginId}: ${e}`);
+  const names = new Set([...MODES.values()].filter((s) => s.plugin !== pluginId).flatMap((s) => [s.name.zh.toLowerCase(), s.name.en.toLowerCase()]));
+  const added: string[] = [];
+  for (const s of modes) {
+    // 不能和别的插件已登记的模式重名(菜单里分不清)
+    if (names.has(s.name.zh.toLowerCase()) || names.has(s.name.en.toLowerCase())) { console.warn(`[plugin-modes] ${pluginId}: mode ${s.mode} name clashes with an installed mode`); continue; }
+    MODES.set(s.id, s);
+    added.push(s.id);
+  }
+  return added.length ? () => { for (const id of added) MODES.delete(id); } : undefined;
+}
+
+/** 这条插件模式现在的声明(闸开着、插件在跑)。 */
+export function pluginModeSpec(modeId: string): PluginModeSpec | undefined {
+  if (!pluginModesEnabled() || !parsePluginMode(modeId)) return undefined;
+  return MODES.get(modeId);
+}
+
+/** 这条插件模式现在能不能接着跑。 */
+export function pluginModeRunnable(modeId: string): boolean {
+  return !!pluginModeSpec(modeId);
+}
+
+export function listPluginModes(): PluginModeSpec[] {
+  return pluginModesEnabled() ? [...MODES.values()] : [];
+}
+
+/** 测试用:清空登记处。 */
+export function _resetPluginModesForTest(): void { MODES.clear(); }
