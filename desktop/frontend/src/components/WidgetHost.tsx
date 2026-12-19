@@ -16,6 +16,10 @@ import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoard
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isComponentKey } from '@amadeus-shared/componentRef'
+import { PluginWidgetFace, usePluginWidgetTitle } from './PluginWidgetFace'
+import type { WidgetSurface } from '../amadeus/plugins/types'
+import type { WidgetSize } from '../amadeus/plugins/widgetFaces'
 import './WidgetHost.css'
 
 registerMessages({
@@ -80,54 +84,63 @@ function MetaButton({ on, icon, off, onLabel, disabled, onClick }: { on: boolean
 export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: SavedWidget; html: boolean; deleted: boolean; sessionSlug?: string }): React.JSX.Element {
   const { t } = useI18n()
   const owner = useWidgetOwner(saved, sessionSlug)
+  return (
+    <div className="wgt-meta">
+      <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
+      {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
+      {html && <span className="wgt-note">{t('widget.htmlChatOnly')}</span>}
+      <PlaceActions id={saved.id} disabled={html || deleted} railScope />
+    </div>
+  )
+}
+
+/** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);
+ *  按 id 比「在不在」,所以同一组件不同参数是两张。railScope = 菜单里给「卡片区：所有会话都显示」(插件组件没有归属,本来就到处显示)。 */
+export function PlaceActions({ id, disabled, railScope }: { id: string; disabled?: boolean; railScope?: boolean }): React.JSX.Element {
+  const { t } = useI18n()
   const rail = useBoardWidgets('rail')
   const today = useBoardWidgets('today')
   const home = useHomeLayout()
   const pages = usePageStore((s) => s.pages)
   const [menu, setMenu] = useState<CtxMenu>(null)
-  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === saved.id) : undefined
-  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === saved.id)
-  const onHome = isOnHome(home, saved.id)
-  const off = html || deleted
+  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
+  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
+  const onHome = isOnHome(home, id)
+  const off = !!disabled
   const fail = (e: unknown): void => panelToast(t('widget.placeFailed', { msg: e instanceof Error ? e.message : String(e) }), true)
   const toggleHome = (): void => {
     const cur = readHomeLayout()
-    if (isOnHome(cur, saved.id)) { saveHomeLayout(removeFromHome(cur, saved.id)); return }
-    const next = placeOnHome(cur, saved.id)
+    if (isOnHome(cur, id)) { saveHomeLayout(removeFromHome(cur, id)); return }
+    const next = placeOnHome(cur, id)
     if (!next) { panelToast(t('widget.homeFull'), true); return }
     saveHomeLayout(next)
   }
   const boardPaths = new Set([rail, today].flatMap((s) => (s.status === 'ok' ? [s.path] : [])))
   const others = pages.filter((p) => isDashboardPath(p) && !boardPaths.has(p)).slice(0, 8)
   return (
-    <div className="wgt-meta">
-      <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
-      {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
-      {html && <span className="wgt-note">{t('widget.htmlChatOnly')}</span>}
-      <span className="wgt-acts">
-        <MetaButton on={!!railItem} disabled={off} icon={<PanelRight size={13} />} off={t('widget.toRail')} onLabel={t('widget.onRail')}
-          onClick={() => void (railItem ? removeFromBoard('rail', saved.id) : placeOnBoard('rail', { id: saved.id })).catch(fail)} />
-        <MetaButton on={onDash} disabled={off} icon={<LayoutDashboard size={13} />} off={t('widget.toDash')} onLabel={t('widget.onDash')}
-          onClick={() => void (onDash ? removeFromBoard('today', saved.id) : placeOnBoard('today', { id: saved.id })).catch(fail)} />
-        <MetaButton on={onHome} disabled={off} icon={<House size={13} />} off={t('widget.toHome')} onLabel={t('widget.onHome')} onClick={toggleHome} />
-        <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
-          onClick={(e) => {
-            if (off) return
-            const r = e.currentTarget.getBoundingClientRect()
-            setMenu({
-              x: r.right, y: r.bottom + 4, anchorTop: r.top,
-              items: [
-                ...(others.length
-                  ? others.map((p) => ({ label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id: saved.id }).catch(fail) }))
-                  : [{ label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
-                { label: t('widget.railAll'), icon: <PanelRight size={14} />, separatorBefore: true, disabled: !railItem, checked: railItem?.ref.scope === 'all',
-                  run: () => void setRailScope(saved.id, railItem?.ref.scope === 'all' ? undefined : 'all').catch(fail) },
-              ],
-            })
-          }}><Ellipsis size={14} /></button>
-      </span>
+    <span className="wgt-acts" data-widget-place={id}>
+      <MetaButton on={!!railItem} disabled={off} icon={<PanelRight size={13} />} off={t('widget.toRail')} onLabel={t('widget.onRail')}
+        onClick={() => void (railItem ? removeFromBoard('rail', id) : placeOnBoard('rail', { id })).catch(fail)} />
+      <MetaButton on={onDash} disabled={off} icon={<LayoutDashboard size={13} />} off={t('widget.toDash')} onLabel={t('widget.onDash')}
+        onClick={() => void (onDash ? removeFromBoard('today', id) : placeOnBoard('today', { id })).catch(fail)} />
+      <MetaButton on={onHome} disabled={off} icon={<House size={13} />} off={t('widget.toHome')} onLabel={t('widget.onHome')} onClick={toggleHome} />
+      <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
+        onClick={(e) => {
+          if (off) return
+          const r = e.currentTarget.getBoundingClientRect()
+          setMenu({
+            x: r.right, y: r.bottom + 4, anchorTop: r.top,
+            items: [
+              ...(others.length
+                ? others.map((p) => ({ label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id }).catch(fail) }))
+                : [{ label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
+              ...(railScope ? [{ label: t('widget.railAll'), icon: <PanelRight size={14} />, separatorBefore: true, disabled: !railItem, checked: railItem?.ref.scope === 'all',
+                run: () => void setRailScope(id, railItem?.ref.scope === 'all' ? undefined : 'all').catch(fail) }] : []),
+            ],
+          })
+        }}><Ellipsis size={14} /></button>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
-    </div>
+    </span>
   )
 }
 
@@ -188,8 +201,14 @@ export function WidgetPlaceholder({ kind, id, onRemove }: { kind: 'deleted' | 'u
   )
 }
 
-/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。 */
-export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () => void; titled?: boolean }): React.JSX.Element {
+/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。
+ *  id 是插件组件的引用键(pw:…)时交给插件自己画(PluginWidgetFace);surface / size 只对它有用。 */
+export function WidgetHost({ id, onRemove, titled, surface = 'dashboard', size }: { id: string; onRemove?: () => void; titled?: boolean; surface?: WidgetSurface; size?: WidgetSize | 'auto' }): React.JSX.Element {
+  if (isComponentKey(id)) return <PluginWidgetFace id={id} surface={surface} size={size} onRemove={onRemove} />
+  return <AgentWidgetHost id={id} onRemove={onRemove} titled={titled} />
+}
+
+function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () => void; titled?: boolean }): React.JSX.Element {
   const { t } = useI18n()
   const st = useWidget(id)
   if (st.status === 'loading') return <div className="wgt-host wgt-loading" aria-busy="true" />
@@ -210,9 +229,11 @@ export function WidgetHost({ id, onRemove, titled }: { id: string; onRemove?: ()
 
 /** 各处卡头用的标题与归属(读同一份缓存)。 */
 export function useWidgetTitle(id: string): { title: string; owner: string; widget: WidgetOriginal | null } {
-  const st = useWidget(id)
+  const st = useWidget(id) // 插件组件键不问引擎(widgetClient.ensure 跳过)
   const widget = st.status === 'ok' ? st.widget : null
   const owner = useWidgetOwner(widget)
+  const plugin = usePluginWidgetTitle(id)
+  if (isComponentKey(id)) return { ...plugin, widget: null }
   return { title: widget ? widget.title || widget.name : '', owner, widget }
 }
 

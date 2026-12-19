@@ -18,9 +18,11 @@ import type { AmadeusPlugin, ToolLabel, ToolLabelCall, ToolResultRendererContrib
 import type { ToolEvent } from '../../types'
 import { listPlugins } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
+import { claimWidget, widgetAsRenderer, type OwnedWidget, type WidgetClaim } from './widgetFaces'
 
 interface OwnedRenderer { pluginId: string; item: ToolResultRendererContribution }
-export interface ToolCardClaim { pluginId: string; item: ToolResultRendererContribution }
+/** widget = 这张是插件自绘组件(ctx.registerWidget)认领的:item 是包成结果卡片的那一层,widget 带引用键与参数(固定入口用)。 */
+export interface ToolCardClaim { pluginId: string; item: ToolResultRendererContribution; widget?: WidgetClaim }
 
 /** 官方插件(桌面插件 id)→ 它可以画的核心工具。名单只在这里,插件加不了。 */
 export const CORE_TOOL_CARDS: Readonly<Record<string, readonly string[]>> = {
@@ -107,9 +109,9 @@ function wire(): void {
   wired = true
   let timer: ReturnType<typeof setTimeout> | undefined
   // 过程行句子(toolLabels)同一套名单、同一个刷新时机
-  const wants = (s: { toolResultRenderers: readonly unknown[]; toolLabels: readonly unknown[] }): boolean => s.toolResultRenderers.length > 0 || s.toolLabels.length > 0
+  const wants = (s: { toolResultRenderers: readonly unknown[]; widgetFaces: readonly unknown[]; toolLabels: readonly unknown[] }): boolean => s.toolResultRenderers.length > 0 || s.widgetFaces.length > 0 || s.toolLabels.length > 0
   usePluginStore.subscribe((s, prev) => {
-    if ((s.toolResultRenderers === prev.toolResultRenderers && s.toolLabels === prev.toolLabels) || !wants(s)) return
+    if ((s.toolResultRenderers === prev.toolResultRenderers && s.widgetFaces === prev.widgetFaces && s.toolLabels === prev.toolLabels) || !wants(s)) return
     clearTimeout(timer)
     timer = setTimeout(() => void refreshEngineTools(), 300)
   })
@@ -117,10 +119,14 @@ function wire(): void {
   if (wants(usePluginStore.getState())) void refreshEngineTools()
 }
 
-function cardOf(renderers: readonly OwnedRenderer[], plugins: readonly AmadeusPlugin[], byEngine: Record<string, string[]>, official: readonly string[], ev: ToolEvent): ToolCardClaim | undefined {
+function cardOf(renderers: readonly OwnedRenderer[], widgets: readonly OwnedWidget[], plugins: readonly AmadeusPlugin[], byEngine: Record<string, string[]>, official: readonly string[], ev: ToolEvent): ToolCardClaim | undefined {
   if (!cardEligible(ev)) return undefined
-  const hit = claimToolCard(renderers, plugins, byEngine, ev.name, { official, args: parseToolArgs(ev.arguments) })
-  if (!hit && renderers.some((r) => r.item.tool === ev.name)) kickStale()
+  const args = parseToolArgs(ev.arguments)
+  // 组件先认(只认本插件引擎半身名下的工具,没有核心工具的例外);认不上再走旧的结果卡片
+  const w = widgets.length ? claimWidget(widgets, (pid, tool) => pluginOwnsTool(plugins, byEngine, pid, tool), { tool: ev.name, args, result: ev.result ?? '' }) : undefined
+  if (w) return { pluginId: w.pluginId, item: widgetAsRenderer(w, ev.name), widget: w }
+  const hit = claimToolCard(renderers, plugins, byEngine, ev.name, { official, args })
+  if (!hit && (renderers.some((r) => r.item.tool === ev.name) || widgets.some((x) => x.item.tools?.some((b) => b.tool === ev.name)))) kickStale()
   return hit
 }
 
@@ -134,13 +140,14 @@ function kickStale(): void {
 /** 渲染期用:返回「这次调用画哪张插件卡片」的判定函数;渲染器、插件表、名单任一变了就换一个(调用方据此重渲)。 */
 export function useToolCardOf(): (ev: ToolEvent) => ToolCardClaim | undefined {
   const renderers = usePluginStore((s) => s.toolResultRenderers)
+  const widgets = usePluginStore((s) => s.widgetFaces)
   const plugins = usePluginStore((s) => s.plugins)
   const byEngine = useEngineTools((s) => s.byEngine)
   const official = useEngineTools((s) => s.official)
   useEffect(wire, [])
   return useMemo(
-    () => (renderers.length ? (ev: ToolEvent) => cardOf(renderers, plugins, byEngine, official, ev) : () => undefined),
-    [renderers, plugins, byEngine, official],
+    () => (renderers.length || widgets.length ? (ev: ToolEvent) => cardOf(renderers, widgets, plugins, byEngine, official, ev) : () => undefined),
+    [renderers, widgets, plugins, byEngine, official],
   )
 }
 
@@ -294,7 +301,7 @@ export function kickToolOwners(): void {
 export function toolCardOf(ev: ToolEvent): ToolCardClaim | undefined {
   const s = usePluginStore.getState()
   const e = useEngineTools.getState()
-  return s.toolResultRenderers.length ? cardOf(s.toolResultRenderers, s.plugins, e.byEngine, e.official, ev) : undefined
+  return s.toolResultRenderers.length || s.widgetFaces.length ? cardOf(s.toolResultRenderers, s.widgetFaces, s.plugins, e.byEngine, e.official, ev) : undefined
 }
 
 // 挪位置(对话 ↔ Desk)= 新位置重新 mount、旧位置先清理;视图状态按调用 id 存在这里交还。

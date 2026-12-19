@@ -55,6 +55,65 @@ ctx.registerToolResultRenderer?.({
 - **Not this**: pages from external MCP servers (`ui://` in a sandboxed iframe) are a later, separate step; an
   Intelligent UI HTML card is drawn by the model's own built-in tool, not something you register.
 
+### Widgets you draw: ctx.registerWidget (2026-12-19+)
+
+A result card lives in one reply. A **widget** is registered once and can show in several places: under a reply
+(when one of its tools succeeds), in the Agent Desk, and, pinned by the person, on the chat's card rail, a dashboard
+and Home. Prefer it over `registerToolResultRenderer` when the card is about an object the person may want to keep an
+eye on (a post, an order, a build). Register one or the other for a tool, not both:
+
+```js
+if (typeof ctx.registerWidget === 'function') {
+  ctx.registerWidget({
+    id: 'post',                                  // [a-z0-9-], unique in your plugin; changing it orphans pins
+    title: { zh: '帖子', en: 'Post' },           // or a string, or () => string
+    sizes: ['md', 'wide', 'lg', 'full'],         // dashboard sizes you allow (default md / wide / lg / full)
+    tools: [{
+      tool: 'local_feed',                        // your own engine tool, same ownership rule as result cards
+      match: (call) => call.args?.action === 'post',
+      params: (call) => {                        // ids only: plain JSON, 4 levels, 1 KB
+        const r = JSON.parse(call.result)        // throw / return null = the generic record
+        if (!/^[a-f0-9-]{36}$/.test(r.id)) throw Error('not a card')
+        return { id: r.id }
+      },
+    }],
+    // library: { params: {} },                  // list it in the dashboard / Home libraries with these params
+    mount(el, w) {
+      // w: { params, surface: 'chat'|'desk'|'cards'|'dashboard'|'home', size, call?, state, markDeleted() }
+      if (!/^[a-f0-9-]{36}$/.test(w.params.id)) throw Error('bad params')   // params may come from a synced file
+      const view = drawPost(el, w.params.id, { preview: w.call?.args })
+      view.onMissing(() => w.markDeleted())      // only when your read says "gone", never on a failed read
+      return () => view.destroy()
+    },
+  })
+} else {
+  ctx.registerToolResultRenderer?.({ tool: 'local_feed', /* same face, chat only */ mount })
+}
+```
+
+- **Pins are references**: a pin stores plugin id + widget id + params, never what the card showed. Every place
+  mounts your face again and you read the object again. So `params` hold ids, not content (content in params is a
+  snapshot, and untrusted text would end up in the person's dashboard file). The same params are one widget: pinning
+  twice does nothing, and in one reply only the last call with those params shows a card (earlier ones fall back to
+  the generic record). More than 5 widgets in one reply fold into "N more".
+- **`call` is chat-only**: on `chat` and `desk` you get the tool call (useful to paint before your read returns);
+  pinned mounts have none. Validate `params` on every mount: they may come from a file synced from another device.
+- **Deleted vs unreadable**: call `w.markDeleted()` only when your own read answered "this object is gone". The host
+  then marks the chat card "Deleted" (and turns off its pin buttons) and replaces pinned copies with "The original was
+  deleted" plus "Remove from here". A failed, slow or offline read is not deletion: keep the card as it is.
+- **Plugin off**: while your plugin is disabled, reloading or not installed, the chat shows the generic record and
+  pinned copies keep their place with "This widget's plugin isn't running". They come back when it runs again. The
+  registration is removed with your plugin; you do not unregister.
+- **Header and frame**: in chat the host draws `title · plugin name`, the Desk button, and a second row
+  "Widget · Add to cards / Save to dashboard / Put on Home / ⋯". Elsewhere the place draws its own header. Draw only
+  the content, with theme tokens; size with container queries, the card can be 260 px wide on Home.
+- **Phone**: the phone chat has no pin row targets (no card rail, no Home widgets); the face draws in chat where the
+  plugin's desktop half runs, otherwise the call stays a generic record.
+- **Opening your Space at a target**: `ctx.app.openSpace(id, { target })` carries a short string (≤ 512 characters)
+  to the window that ends up showing the Space, including a Space window of its own. Receive it with
+  `ctx.app.onOpenTarget((e) => …)` (`e.space`, `e.target`; only your own targets, dropped after 15 s), and do the
+  positioning there, not after `openSpace` resolves. Older hosts have no `onOpenTarget`: open, then position yourself.
+
 ### Process-row sentences: ctx.registerToolLabel (2026-11-13+)
 
 The chat folds a reply's tool calls into one process row; expanded, every call is one line. By default a plugin

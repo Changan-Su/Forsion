@@ -41,7 +41,11 @@ import { PageScopeCtx, setActivePageScope, usePageStore, useScopedPageStore } fr
 import { BlockHost } from '@amadeus/components/BlockHost'
 import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
-import { parseWidgetRef } from '@amadeus-shared/widgetBoard'
+import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
+import { componentKey, isComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
+import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
 import { WidgetHost } from '../components/WidgetHost'
 import { HomeWidgetPicker } from './HomeWidgetPicker'
 import { useWidgets, invalidateWidgets } from '../services/widgetClient'
@@ -255,7 +259,14 @@ const minOf = (profile: CardProfile): { w: number; h: number } => profile.min ??
 const WIDGET_REF_PROFILE: CardProfile = { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', min: { w: 3, h: 3 } }
 
 function profileOf(content: string): CardProfile {
-  if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
+  const ref = parseWidgetRef(content)
+  if (ref) {
+    // 插件组件:尺寸按它注册时声明的(没在运行 = 照小组件的缺省,摆放不变)
+    const c = isComponentKey(ref.id) ? parseComponentKey(ref.id) : null
+    const sizes = c ? findWidget(usePluginStore.getState().widgetFaces, c.pluginId, c.widgetId)?.item.sizes : undefined
+    if (sizes?.length) return { sizes: sizes as DashboardCardSize[], defaultSize: sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1], surface: 'summary' }
+    return WIDGET_REF_PROFILE
+  }
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
     if (widget.opts.type === 'home-agent-note' || widget.opts.type === 'home-widget-file') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
@@ -321,6 +332,8 @@ export function DashboardGridView(props: ViewProps & { footer?: ReactNode }) {
 
 function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const { t, locale } = useI18n()
+  const widgetFaces = usePluginStore((s) => s.widgetFaces)
+  const pluginsList = usePluginStore((s) => s.plugins)
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
   const isObject = dashPath.startsWith('plugin:')
@@ -379,7 +392,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const read3 = useMemo(() => readDash3Layout(fmExtra), [fmExtra])
   const layout: Dash3Layout = read3.ok ? read3.layout : {}
   // 板上的小组件:卡头标题读原件(同一份缓存,原件改了跟着变)
-  const refIds = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? [])
+  // 插件组件的引用键不进这张表(它们不是引擎里的原件,名字和卡身按注册现取)
+  const refIds = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? []).filter((id) => !isComponentKey(id))
   const refStates = useWidgets(refIds)
   // 「自由摆位 → 自动排版」的迁移横幅住在**画布版**里(路由把带 dashboard2: 的老文件送去那边),
   // 这里不会遇到待迁移的文件。
@@ -921,6 +935,18 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
       items.push({ id: 'directory', title: t('dashgrid.dbViews').replace(/…$/, ''), group: 'data', Icon: LayoutGrid,
         next: 'choose', apply: () => setDirectory(true) })
     }
+    // 插件自绘组件里声明了 library 的(带固定参数就能摆;只对某个对象有意义的组件从聊天里固定,不在这里)
+    for (const { pluginId, item } of widgetFaces) {
+      if (!item.library) continue
+      const key = componentKey(pluginId, item.id, item.library.params ?? {})
+      if (!key) continue
+      const plugin = pluginsList.find((p) => p.id === pluginId)
+      const sizes = (item.sizes?.length ? item.sizes : ['md', 'wide', 'lg', 'full']) as DashboardCardSize[]
+      const size = sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1]
+      items.push({ id: `plugin-widget:${pluginId}/${item.id}`, title: pluginWidgetTitle(item, locale), Icon: LayoutGrid, group: 'content',
+        alias: plugin ? pluginDisplayName(plugin, locale) : pluginId, sizes, initial: size,
+        apply: (picked) => insertCard(widgetRefSource({ id: key }), cellForSize(picked && sizes.includes(picked) ? picked : size)) })
+    }
     for (const { key, labelKey, icon } of ADD_MENU) {
       items.push({ id: key, title: t(labelKey).replace(/…$/, ''), Icon: icon,
         group: key === 'stat' || key === 'chart' ? 'data' : 'content',
@@ -993,6 +1019,11 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
 
   const cardOf = (id: string): { widget: ReturnType<typeof parseWidget>; title: string | null; Icon: typeof LayoutGrid | null; openable: null | (() => void) } => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
+    if (ref && isComponentKey(ref.id)) {
+      const c = parseComponentKey(ref.id)
+      const reg = c ? findWidget(widgetFaces, c.pluginId, c.widgetId) : undefined
+      return { widget: null, title: reg ? pluginWidgetTitle(reg.item, locale) : t('widget.kind'), Icon: LayoutGrid, openable: null }
+    }
     if (ref) {
       const st = refStates[refIds.indexOf(ref.id)]
       return { widget: null, title: st?.status === 'ok' ? st.widget.title || st.widget.name : t('widget.kind'), Icon: LayoutGrid, openable: null }
@@ -1025,6 +1056,9 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
 
   const renderBody = (id: string, size: DashboardCardSize, width: number, height: number, open: (() => void) | null): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
+    if (ref && isComponentKey(ref.id)) {
+      return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} surface="dashboard" size={size as WidgetSize} onRemove={() => removeCard(id)} /></div>
+    }
     if (ref) {
       const state = refStates[refIds.indexOf(ref.id)]
       const raw = blocks[id]?.content || ''

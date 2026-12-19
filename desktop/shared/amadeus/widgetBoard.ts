@@ -10,9 +10,11 @@ import { parsePageSource } from './compiler/page'
 import { bumpNextId, generateColumnId, generatePageId, generateRowId, nextBlockId } from './compiler/names'
 import { COMPILER_VERSION, PAGE_SCHEMA, type BlockId, type PageManifest } from './compiler/types'
 import { readDash2Layout } from './dashboard'
+import { componentKey, parseComponentKey, paramsJson } from './componentRef'
 import { moveCard, readDash3Layout, readDashMode, reconcileGrid, setDash3InFm, orderedIds, clampCell, grid3IsStale, type Dash3Layout } from './dashboard3'
 
 export interface WidgetRef {
+  /** Agent 小组件的 `w_…`;插件组件是它的引用键 `pw:…`(componentRef.ts),围栏里写成 component + params 两行。 */
   id: string
   /** 卡片区的显示范围:缺省 = 只在归属者(这个 Agent / 这个项目)的会话里;`all` = 所有会话。 */
   scope?: 'all'
@@ -34,12 +36,25 @@ export function parseWidgetRef(content: string): WidgetRef | null {
     const kv = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line)
     if (kv) opts[kv[1]] = kv[2].trim()
   }
+  const scope = opts.scope === 'all' ? { scope: 'all' as const } : {}
+  // 插件组件:`component: <插件 id>/<组件 id>` + `params: <一行 JSON>`;身份是规范化后的引用键
+  if (opts.component !== undefined) {
+    const m = /^([a-z0-9][a-z0-9-]{0,63})\/([a-z0-9][a-z0-9-]{0,47})$/.exec(opts.component)
+    if (!m) return null
+    let params: unknown = {}
+    if (opts.params) { try { params = JSON.parse(opts.params) } catch { return null } }
+    const key = componentKey(m[1], m[2], params)
+    return key ? { id: key, ...scope } : null
+  }
   if (!ID_RE.test(opts.id ?? '')) return null
-  return opts.scope === 'all' ? { id: opts.id, scope: 'all' } : { id: opts.id }
+  return { id: opts.id, ...scope }
 }
 
 export function widgetRefSource(ref: WidgetRef): string {
-  return ['```widget', `id: ${ref.id}`, ...(ref.scope === 'all' ? ['scope: all'] : []), '```'].join('\n')
+  const scope = ref.scope === 'all' ? ['scope: all'] : []
+  const c = parseComponentKey(ref.id)
+  if (c) return ['```widget', `component: ${c.pluginId}/${c.widgetId}`, `params: ${paramsJson(c.params)}`, ...scope, '```'].join('\n')
+  return ['```widget', `id: ${ref.id}`, ...scope, '```'].join('\n')
 }
 
 /** canvas = 这块板按画布打开(显式 dashLayout,或只排过 dashboard2):不碰 dashboard3,写了路由就会把它切成网格。 */

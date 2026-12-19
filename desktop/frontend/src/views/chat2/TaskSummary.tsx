@@ -34,6 +34,7 @@ import { flipSiblings, watchStackMotion } from './summaryMotion'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
+import { isComponentKey } from '@amadeus-shared/componentRef'
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
 import { currentPlatform } from '../../services/platform'
@@ -344,7 +345,7 @@ function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string;
   return (
     <SummaryCard id={`widget:${id}`} open={open} onToggle={onToggle} bodyCap={bodyCap} squeezed={squeezed} bodyClassName="wgt-rail-body"
       head={<><LayoutGrid size={13} /><span>{title || t('widget.kind')}</span>{owner && <span className="t2-card-hint">{owner}</span>}</>}>
-      <WidgetHost id={id} onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
+      <WidgetHost id={id} surface="cards" onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
     </SummaryCard>
   )
 }
@@ -416,7 +417,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   const railRefs = railBoard.status === 'ok' && currentPlatform() === 'desktop' ? railBoard.items.map((w) => w.ref) : []
   const railStates = useWidgets(railRefs.map((r) => r.id))
   const sessionSlug = useSessionAgentSlug(sessionId)
-  const railWidgets = railRefs.flatMap((r, i) => (railShows(r, railStates[i], sessionSlug, cwd) ? [{ ref: r, st: railStates[i] }] : [])).slice(0, RAIL_WIDGETS_MAX)
+  // 插件组件没有归属(不是哪个 Agent / 项目的):卡片区里到处显示
+  const railWidgets = railRefs.flatMap((r, i) => (isComponentKey(r.id) || railShows(r, railStates[i], sessionSlug, cwd) ? [{ ref: r, st: railStates[i] }] : [])).slice(0, RAIL_WIDGETS_MAX)
 
   const elapsed = running && f.startedAt ? now - f.startedAt : 0
   const done = f.todos.filter((x) => x.status === 'completed').length

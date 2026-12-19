@@ -582,7 +582,7 @@ function CanvasInner({ leaf }: ViewProps) {
 
   const renderBody = (id: string): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
-    if (ref) return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} titled onRemove={() => removeCard(id)} /></div>
+    if (ref) return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} titled surface="dashboard" onRemove={() => removeCard(id)} /></div>
     const widget = parseWidget(blocks[id]?.content ?? '')
     if (widget?.kind === 'view') {
       const vt = widget.opts.type ?? ''

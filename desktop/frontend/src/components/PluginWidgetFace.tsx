@@ -1,0 +1,81 @@
+/**
+ * 插件自绘组件在固定处(卡片区 / 仪表盘 / 主页)的卡身(ctx.registerWidget;小组件进聊天方案 C 第一步)。
+ * 摆放存的是引用键(组件 id + 参数,shared/amadeus/componentRef.ts),这里按键找此刻的注册、交给插件画。
+ *
+ * 三种占位分开(读不到 ≠ 删了):
+ *  - 插件没在运行(没装、停用、重载中、还没激活):留着位置,启用后自己回来 —— 绝不因此清掉摆放;
+ *  - 原内容已删除:只有插件自己读到「没了」(ctx.markDeleted)才算,给「从这里拿掉」;
+ *  - 没画出来:mount 抛错。
+ */
+import React, { useEffect, useRef, useState } from 'react'
+import { parseComponentKey } from '@amadeus-shared/componentRef'
+import { registerMessages, useI18n } from '../i18n'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
+import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import type { WidgetSurface } from '../amadeus/plugins/types'
+
+registerMessages({
+  'widget.plugin.offTitle': { zh: '这张组件的插件没在运行', en: "This widget's plugin isn't running" },
+  'widget.plugin.offBody': { zh: '启用「{name}」后会重新显示，这里的摆放不会丢。', en: 'Turn on {name} and it shows again. It keeps its place.' },
+  'widget.plugin.goneTitle': { zh: '原内容已删除', en: 'The original was deleted' },
+  'widget.plugin.goneBody': { zh: '这张卡指向的内容已经不在了。', en: 'What this card points to is gone.' },
+  'widget.plugin.failed': { zh: '这张组件没画出来', en: "This widget couldn't be drawn" },
+  'widget.plugin.deleted': { zh: '已删除', en: 'Deleted' },
+  'widget.plugin.removeHere': { zh: '从这里拿掉', en: 'Remove from here' },
+})
+
+function Placeholder({ title, body, onRemove }: { title: string; body?: string; onRemove?: () => void }): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <div className="wgt-ph" data-widget-placeholder="">
+      <b>{title}</b>{body && <span>{body}</span>}
+      {onRemove && <span className="wgt-ph-acts"><button type="button" className="wgt-btn wgt-solid" onClick={onRemove}>{t('widget.plugin.removeHere')}</button></span>}
+    </div>
+  )
+}
+
+/** 组件键 → 名字与插件名(卡头用);插件没在运行时名字是空串,owner 是插件名(没装就是插件 id)。 */
+export function usePluginWidgetTitle(id: string): { title: string; owner: string } {
+  const { locale } = useI18n()
+  const ref = parseComponentKey(id)
+  const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
+  const plugin = usePluginStore((s) => (ref ? s.plugins.find((p) => p.id === ref.pluginId) : undefined))
+  if (!ref) return { title: '', owner: '' }
+  return { title: reg ? widgetTitle(reg.item, locale) : '', owner: plugin ? pluginDisplayName(plugin, locale) : ref.pluginId }
+}
+
+export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id: string; surface: WidgetSurface; size?: WidgetSize | 'auto'; onRemove?: () => void }): React.JSX.Element {
+  const { t } = useI18n()
+  const ref = parseComponentKey(id)
+  const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
+  const blocked = usePluginStore((s) => !!(ref && s.plugins.find((p) => p.id === ref.pluginId)?.blocked))
+  const { owner } = usePluginWidgetTitle(id)
+  const deleted = useWidgetDeleted((s) => !!s.keys[id])
+  const host = useRef<HTMLDivElement>(null)
+  // 记的是「哪一份注册挂失败了」:插件重载换了新注册就再试
+  const [failedItem, setFailedItem] = useState<unknown>(null)
+  const item = reg && !blocked ? reg.item : undefined
+  const failed = !!item && failedItem === item
+  useEffect(() => {
+    const el = host.current
+    if (!el || !item || !ref || deleted) return
+    el.textContent = ''
+    let cleanup: (() => void) | void
+    try {
+      cleanup = item.mount(el, mountContext({ key: id, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) }))
+    } catch (e) {
+      console.error(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 挂载失败(${surface})`, e)
+      setFailedItem(item)
+    }
+    return () => {
+      try { cleanup?.() } catch (e) { console.warn(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 清理失败`, e) }
+      el.textContent = ''
+    }
+  }, [item, id, surface, size, deleted, failed]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ref) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
+  if (!item) return <Placeholder title={t('widget.plugin.offTitle')} body={t('widget.plugin.offBody', { name: owner })} onRemove={onRemove} />
+  if (deleted) return <Placeholder title={t('widget.plugin.goneTitle')} body={t('widget.plugin.goneBody')} onRemove={onRemove} />
+  if (failed) return <Placeholder title={t('widget.plugin.failed')} onRemove={onRemove} />
+  return <div ref={host} className="wgt-host wgt-plugin" data-widget-id={id} data-widget-surface={surface} />
+}
