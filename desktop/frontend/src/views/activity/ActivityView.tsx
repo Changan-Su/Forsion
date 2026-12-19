@@ -542,7 +542,14 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
       <Bell size={18}/><span className="rb-label">{name}</span>
       {!!n ? <span className="rb-badge">{n}</span> : dot && <span className="rb-badge rb-dot"/>}
     </button>
-    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }}>
+    {anchor && createPortal(<div className="ui-popover-backdrop" onPointerDown={e => {
+      if (e.target !== e.currentTarget) return
+      // 铃铛压在 backdrop 底下:收回途中点在铃铛上 = 从这一帧掉头、停在打开(DESIGN「液滴展开」;点空白在收的途中照旧不理)
+      const b = ref.current?.getBoundingClientRect()
+      const onBell = !!b && e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom
+      if (onBell && dropClosing.current && drop.current?.reopen?.()) { dropClosing.current = false; return }
+      dismiss()
+    }}>
       <OverlayAt innerRef={el => { popRef.current = el }} className="ui-popover act-pop" x={anchor.right + 8} y={anchor.bottom} anchorTop={anchor.bottom} prefer="above">
         {mini?.kind === 'chat' ? <ActivityChat key={mini.id} id={mini.id} back={() => setMini(null)} expand={() => {
           const state = useActivity.getState()
