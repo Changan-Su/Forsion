@@ -837,6 +837,34 @@ export async function migrateAgentNamesOnce(): Promise<void> {
   cacheSlot().v = null;
 }
 
+/** 内置人格迁移的旧版本会把默认 Agent 带到「个人副本」(xyra → xyra-personal),新版形象就不再是默认。
+ *  已迁完的安装一次性改回:只改「默认正好是那批迁移的副本」的,用户自己选的别的 Agent 不动。
+ *  读不到 / 解析不了迁移标记或 .meta.json 一律当「不知道」:不改、不写标记,下次启动再看。 */
+export async function restoreBuiltinDefaultOnce(): Promise<void> {
+  const root = agentsDir();
+  const done = path.join(root, '.persona-default-v1');
+  if (existsSync(done)) return;
+  let record: unknown;
+  try { record = JSON.parse(await fs.readFile(path.join(root, '.persona-v2'), 'utf-8')); } catch { return; }
+  const items = (record as { version?: unknown; items?: unknown })?.items;
+  if ((record as { version?: unknown })?.version !== 2 || !Array.isArray(items)) return;
+  let raw: unknown;
+  try { raw = JSON.parse(await fs.readFile(agentsMetaFile(), 'utf-8')); } catch (e: any) {
+    if (e?.code !== 'ENOENT') return;
+    raw = {}; // No preferences file: the default is already the built-in.
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const current = (raw as { defaultSlug?: unknown }).defaultSlug;
+  const hit = items.find((i: any) => typeof i?.slug === 'string' && protectedPersona(i.slug) && typeof i?.id === 'string' && i.id !== i.slug && i.id === current);
+  if (hit) {
+    let cfg: Record<string, unknown>;
+    try { cfg = parseToml(await fs.readFile(path.join(root, hit.slug, 'config.toml'), 'utf-8')) as Record<string, unknown>; } catch { return; }
+    // A built-in the user switched off is not made the default; their copy stays.
+    if (cfg.disabled !== true) await writeAgentsMeta({ defaultSlug: hit.slug });
+  }
+  await fs.writeFile(done, new Date().toISOString(), 'utf-8');
+}
+
 /** Aria/Recita/Muse 独立播种标记让已有安装也能获得新名册,
  *  此后尊重用户删除。Muse 的身份可见不代表开启后台功能。 */
 async function seedDefaultAgentsOnce(): Promise<void> {
@@ -874,6 +902,7 @@ async function seedDefaultAgentsOnce(): Promise<void> {
   for (const slug of [DEFAULT_AGENT_SLUG, 'aria', 'recita']) await refreshBuiltinTexts(slug);
   await migrateDefaultEffortOnce();
   await migrateAgentNamesOnce();
+  await restoreBuiltinDefaultOnce();
   const oldMarker = path.join(agentsDir(), '.seeded');
   if (!existsSync(oldMarker)) await fs.writeFile(oldMarker, new Date().toISOString(), 'utf-8');
 }

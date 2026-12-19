@@ -12,7 +12,7 @@ import { toSqliteDDL } from '../src/core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
-import { readAgentAvatar, saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
+import { restoreBuiltinDefaultOnce, readAgentAvatar, saveAgent, libDirOf, listAgents, builtinAgentDef, serializeAgentConfig, readAgentsMeta, writeAgentsMeta, getAgent, invalidateAgentCache } from '../src/agents/agentRegistry.js';
 import soloRouter from '../src/routes/solo.js';
 import agentsRouter from '../src/routes/agents.js';
 import { saveTeam, getTeam } from '../src/agents/teamRegistry.js';
@@ -186,6 +186,7 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect(read('aria','MEMORY.md')).toBe('keep this');
     expect(read('aria','Library/book.md')).toBe('book');
     expect(readAgentsMeta()).toMatchObject({defaultSlug:'aria',order:['boat','recita']});
+    expect(existsSync(join(home,'agents','.persona-default-v1'))).toBe(true);
     expect((await getTeam('duo'))?.lead).toBe('boat');
     expect(JSON.parse((await row(chat)).agent_config)).toMatchObject({agentSlug:'boat',soloAgentSlug:'boat',cwd:libDirOf('boat')});
     expect(await personaPlan()).toBeNull();
@@ -511,5 +512,35 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     await expect(confirmPersonas(plan.token,plan.items)).rejects.toThrow();
     expect((await getAgent('muse'))?.systemPrompt).toBe('mine');
     expect(await getAgent(plan.items.find(c=>c.slug==='muse')!.id)).toBeNull();
+  });
+  it('moves a default left on the personal copy by an older engine back to the built-in once, never overriding later choices', async () => {
+    const agents = join(home,'agents');
+    const done = join(agents,'.persona-default-v1');
+    await saveAgent({slug:'aria-old-copy',name:'Old copy',systemPrompt:'mine'});
+    writeFileSync(join(agents,'.persona-v2'),JSON.stringify({version:2,items:[{slug:'aria',id:'aria-old-copy'}]}));
+    // Unknown preferences: no change and no marker.
+    rmSync(done,{force:true});
+    writeFileSync(join(agents,'.meta.json'),'{broken');
+    await restoreBuiltinDefaultOnce();
+    expect(existsSync(done)).toBe(false);
+    // Someone else chosen as default stays.
+    await writeAgentsMeta({defaultSlug:'recita',order:['aria-old-copy']});
+    await restoreBuiltinDefaultOnce();
+    expect(readAgentsMeta()).toMatchObject({defaultSlug:'recita',order:['aria-old-copy']});
+    // A built-in the user switched off is not made the default.
+    rmSync(done);
+    await send('PATCH','agents/aria',{disabled:true});
+    await writeAgentsMeta({defaultSlug:'aria-old-copy'});
+    await restoreBuiltinDefaultOnce();
+    expect(readAgentsMeta().defaultSlug).toBe('aria-old-copy');
+    await send('PATCH','agents/aria',{disabled:false});
+    // The migrated copy as default returns to the refreshed built-in, also via the preferences request.
+    rmSync(done);
+    await writeAgentsMeta({defaultSlug:'aria-old-copy'});
+    expect((await send('GET','agents-meta')).data).toMatchObject({defaultSlug:'aria',order:['aria-old-copy']});
+    // Only once: picking the copy again later is respected.
+    await writeAgentsMeta({defaultSlug:'aria-old-copy'});
+    await restoreBuiltinDefaultOnce();
+    expect(readAgentsMeta().defaultSlug).toBe('aria-old-copy');
   });
 });
