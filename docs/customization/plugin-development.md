@@ -1326,6 +1326,39 @@ off?.()
 
 只能登记自己命名空间下的:`id` 只写 key,宿主拼成 `plugin:<插件 id>:<key>`。名字中英都要有。插件停用或卸载时触发源随之注销,相关规则不删,暂停并写明原因,装回来自动恢复。事件不落盘,引擎重启会丢掉还没被规则看到的。引擎插件用 `ctx.sdk.automation` 上的同名方法。写法见插件开发技能的 `references/tangu-host-apis.md`。
 
+## 随包自动化模板
+
+插件可以在包里带几份写好的自动化规则,让用户自己挑着开。放在插件目录(UI 插件是包根)下的 `automations/`,一个文件一条,文件名就是 key(小写字母、数字、连字符),每个插件至多 16 份有效模板、单个文件不超过 32 KB。UI 插件和引擎插件都认;拓展包(manifest 写了 `extends` 的)里的模板不认,放进主插件包。文件里只能是纯 JSON,不能带注释。
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "新订单", "body": "{{row.客户}}:{{row.数量}} 件" }]
+  }
+}
+```
+
+- **格式**:`name` 中英都要有,一行不超过 60 字;`description` 可省,不超过 200 字;`rule` 写自动化规则的字段,不写描述、开关和观察模式。
+- **参数位**:至多 8 个,`type` 取 `db`(库里的 `.db` 表)、`file`、`folder`、`number`、`text`、`agent`,可给 `default`。`{{param.<key>}}` 只在字符串里替换,整串只有一个数字参数时换成数字;`{{row.X}}` 这类留给引擎。用了没声明的参数,这份模板算无效;触发类型、指定的 agent 和动作类型不能用参数。填进参数后哪个字段超长就开不了,不会截断。
+- **缺省关**:装上插件不会多出任何规则,用户开启时填参数,才建出 id 为 `plugin:<插件 id>:<key>` 的规则,一份模板只有一条。规则记住开启时的库,换库不改绑。开关放在插件设置里,桌面端入口随后续版本上线。
+- **动作边界**:`tool_call` 只能调本插件自己声明了 `automationSafe` 的工具,运行时发现工具不归这个插件就不调并关掉规则。带 `agent_run`、`send_message` 或指定 agent 的模板,开启时只给用户一份草稿,用户看过后存成一条普通规则;模板来源只作记录,不多给权限。
+- **用户改过不盖**:插件升级改了模板,用户没改过的规则会自动换成新版;用户改过的一项不动,只提示有新版,由用户自己恢复。新版加了参数、参数换了类型、变无效或模板删了,已经开着的规则不删、不改、不关,只提示有新版并写明原因。坏文件照样列出来并写明原因,不影响别的模板。
+- **模板开出来的规则归用户**:插件代码的 `ctx.automation.ensure` / `save` / `remove` 都改不了、删不了它。插件停用时这些规则跟着关,再启用时只打开用户没手动关掉的。
+- 同一条规则 id 被插件代码用 `ctx.automation.ensure` 占着时,同名模板开不了,key 别撞。用户在自动化面板改过内容的 `ensure` 规则,之后插件重载也不再把内容写回去。
+
+写法细节见插件开发技能的 `references/tangu-host-apis.md`。
+
 ## 通知（`ctx.notify`）
 
 `ctx.notify(message, { level, title, action, key, undo, urgent })` 在桌面上是右上角的一张卡，在手机上（窗口窄于 640）是状态栏下面的一条横幅：盖住顶上胶囊那一条，不压页面内容，一次只出一条，其余排队；来源和正文各一行，放不下在句尾省略，按钮和 × 在同一行靠右。手机上点正文等于点按钮，往上滑或点 × 收起。

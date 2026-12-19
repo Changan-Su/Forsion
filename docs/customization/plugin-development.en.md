@@ -1337,6 +1337,39 @@ A plugin can add its own "when" to automations: register it with `ctx.automation
 
 You can only register inside your own namespace: `id` is a key, and the host builds `plugin:<plugin id>:<key>`. Names need both zh and en. When the plugin is disabled or uninstalled the trigger is unregistered; its rules are kept, paused with a stated reason, and resume once it is back. Events are not saved to disk, so an engine restart loses any a rule has not seen yet. Engine plugins use the same methods on `ctx.sdk.automation`. See `references/tangu-host-apis.md` in the plugin development skill for the code.
 
+## Bundled automation templates
+
+A plugin can ship ready-made automation rules that users choose to turn on. Put them in `automations/` inside the plugin folder (the package root for UI plugins), one rule per file; the file name is the key (lowercase letters, digits and hyphens). Each plugin can ship at most 16 valid templates, each file at most 32 KB. Both UI and engine plugins are supported; templates inside add-on packages (a manifest with `extends`) are ignored, so put them in the main plugin package. Files must be plain JSON without comments.
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "New order", "body": "{{row.Customer}}: {{row.Quantity}}" }]
+  }
+}
+```
+
+- **Format**: `name` needs both zh and en, one line of at most 60 characters; `description` is optional, at most 200 characters; `rule` holds the automation rule fields, without the description, the on/off switch or observe mode.
+- **Parameters**: at most 8. `type` is `db` (a `.db` table in the library), `file`, `folder`, `number`, `text` or `agent`, with an optional `default`. `{{param.<key>}}` is replaced only inside strings; a string that is exactly one number parameter becomes a number. Placeholders such as `{{row.X}}` are left for the engine. Using a parameter you did not declare makes the template invalid. The trigger type, the named agent and action types cannot use parameters. If a field gets too long after filling in the parameters, the template can't be turned on; nothing is cut short.
+- **Off by default**: installing the plugin adds no rules. A rule with the id `plugin:<plugin id>:<key>` is created only when the user turns the template on and fills in its parameters, and each template has at most one. The rule remembers the library it was created in and stays on it when the user switches libraries. The switch lives in the plugin settings; the desktop entry ships in a later version.
+- **Action limits**: `tool_call` can only call tools of this plugin that declare `automationSafe`; if the tool found at run time does not belong to the plugin, it is not called and the rule is turned off. Templates with `agent_run`, `send_message` or a named agent only give the user a draft; once the user has looked it over, it is saved as an ordinary rule. The template it came from is only recorded and grants no extra permissions.
+- **User edits are kept**: when a plugin update changes a template, rules the user has not edited switch to the new version automatically. Rules the user edited are left alone and only show that an update is available; the user restores the template themselves. If the new version adds a parameter, changes a parameter's type, becomes invalid or is removed, rules already on are not deleted, changed or turned off; they only show that an update is available and why. Broken files are still listed with the reason and do not affect other templates.
+- **Rules created from templates belong to the user**: your code's `ctx.automation.ensure`, `save` and `remove` can't change or delete them. When the plugin is disabled these rules are turned off; when it is enabled again, only the ones the user did not turn off are turned back on.
+- If your code already uses the same rule id through `ctx.automation.ensure`, the template with that key cannot be turned on, so keep keys distinct. Once the user edits the content of an `ensure` rule in the automation panel, reloading the plugin no longer writes the content back.
+
+See `references/tangu-host-apis.md` in the plugin development skill for details.
+
 ## Notifications (`ctx.notify`)
 
 `ctx.notify(message, { level, title, action, key, undo, urgent })` shows a card in the top-right corner on desktop. On a phone (a window narrower than 640) it is a banner under the status bar: it covers the row of capsules at the top, never the page's content, and shows one card at a time while the rest wait. The source and the message take one line each and are cut at the end when they do not fit; the button and × sit on the same line at the right. On a phone, tapping the message does what the button does, and swiping up or tapping × dismisses it.
