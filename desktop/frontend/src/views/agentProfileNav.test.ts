@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile } from './agentProfileNav'
+import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile, setAgentCardHost, showAgentCard } from './agentProfileNav'
 
 const nav = vi.hoisted(() => ({
   space: vi.fn(), beside: vi.fn(() => false), openView: vi.fn(), activateLeaf: vi.fn(), blank: vi.fn(),
@@ -121,4 +121,48 @@ describe('Agents navigation', () => {
     await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(3))
   })
 
+})
+
+describe('Agent name entry card', () => {
+  const click = (extra: { metaKey?: boolean; ctrlKey?: boolean } = {}) => ({ currentTarget: document.createElement('button'), ...extra })
+  const fullPage = () => nav.openView.mock.calls.some((call) => call[0] === 'agent-profile' && call[1]?.agentSlug === 'writer')
+
+  it('hands the click to the card host and stays put when it takes it', () => {
+    const host = vi.fn(() => true)
+    const off = setAgentCardHost(host)
+    const e = click()
+    const owner = document.createElement('div')
+    showAgentCard('writer', e, owner)
+    off()
+    expect(host).toHaveBeenCalledWith({ slug: 'writer', anchor: e.currentTarget, owner })
+    expect(nav.space).not.toHaveBeenCalled()
+    expect(fullPage()).toBe(false)
+  })
+
+  it.each([
+    ['no host is mounted', null, {}],
+    ['the host declines (no way out on the card)', () => false, {}],
+    ['the click is ⌘-click', () => true, { metaKey: true }],
+    ['the click is Ctrl-click', () => true, { ctrlKey: true }],
+  ] as const)('opens the full profile when %s', (_, host, mods) => {
+    const spy = host ? vi.fn(host) : null
+    const off = spy ? setAgentCardHost(spy) : () => {}
+    showAgentCard('writer', click(mods))
+    off()
+    if (mods.metaKey || mods.ctrlKey) expect(spy).not.toHaveBeenCalled()
+    expect(fullPage()).toBe(true)
+  })
+
+  it('an unmounted host does not swallow later clicks, and a stale unmount leaves the new host in place', () => {
+    const first = vi.fn(() => true), second = vi.fn(() => true)
+    const offFirst = setAgentCardHost(first)
+    const offSecond = setAgentCardHost(second)
+    offFirst()
+    showAgentCard('writer', click())
+    expect(second).toHaveBeenCalledTimes(1)
+    offSecond()
+    showAgentCard('writer', click())
+    expect(first).not.toHaveBeenCalled()
+    expect(fullPage()).toBe(true)
+  })
 })

@@ -5,7 +5,7 @@ import { superSettings } from '../services/backendService'
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDayTime } from '../format/time'
-import { openAgentProfile } from './agentProfileNav'
+import { showAgentCard } from './agentProfileNav'
 import { homeActivity } from './homeActivity'
 
 registerMessages({
@@ -64,7 +64,8 @@ export default function SuperProgress({ slug }: { slug: string }) {
           <small>{formatDayTime(e.at)}</small> {e.text}
         </p>
       ))}
-      <button className="btn" onClick={() => openAgentProfile(slug)}>
+      {/* 随用随走:先贴着按钮弹资料卡(卡上「资料」开浮动面板),⌘ 点照旧整页 */}
+      <button className="btn" data-agent-card={slug} onClick={(e) => showAgentCard(slug, e, e.currentTarget.closest<HTMLElement>('.home-grid') || undefined)}>
         {t('homeActivity.profile')}
       </button>
     </details>

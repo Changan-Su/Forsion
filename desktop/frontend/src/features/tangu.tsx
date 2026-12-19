@@ -11,6 +11,7 @@ import { setDraftField, useComposerDrafts } from '../views/chat2/composerDrafts'
 import { ProcessLogView } from '../views/chat2/BackgroundProcs'
 import { ChangesView } from '../views/chat2/ChangesView'
 import { BtwHost, BtwPanel, BtwSideView } from '../views/chat2/BtwPanel'
+import { AgentCardHost } from '../views/chat2/AgentCardHost'
 import { btwSeedOf, btwWebVisible, openBtw, quoteInMainChat, useBtw } from '../views/chat2/btwStore'
 import { PersonaMigration } from '../tangu/PersonaMigration'
 import { GithubSkillImport } from '../views/chat2/GithubSkillImport'
@@ -128,6 +129,7 @@ export function activateTangu(host: TanguHost): void {
     subscribeBtw: (cb) => useBtw.subscribe(cb),
     FilesPanel, bumpDir, openSpecial, GithubSkillImport, PersonaMigration,
     openProjectMemory: (path) => showDetails({ kind: 'project', path, records: { at: Date.now(), texts: [] } }),
+    AgentCardHost,
   })
   registerTanguViews()
   if (tanguProbeAvailable()) {
