@@ -6,7 +6,7 @@ export const hostMembers = {
   commands: ['registerCommand', 'registerTranslationEngine', 'registerTemplateProcessor', 'registerNoteBirth'],
   signals: ['getLocale', 'subscribeLocale', 'achievements', 'activity', 'automation'],
   data: [
-    'registerAgentSettings', 'account', 'net', 'secrets', 'translation', 'app', 'loadData', 'saveData', 'storage',
+    'registerAgentSettings', 'account', 'net', 'secrets', 'assets', 'translation', 'app', 'loadData', 'saveData', 'storage',
     'tangu', 'agent', 'system', 'calendar', 'databases', 'noteTasks', 'wallpaper', 'inbox',
   ],
   ui: [

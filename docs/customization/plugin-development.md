@@ -617,6 +617,28 @@ const off = ctx.registerTranslationEngine({
 
 各家接口照厂商官方文档自己写，接口主机写进 manifest 的 `network`、用 `ctx.net.request` 调。
 
+## 按需加载包里的文件：`ctx.assets`（2026-12-18 起）
+
+`main.js` 每次启动都会被读进来。几 MB 的代码分块、wasm、字体别塞进 `main.js`，放在包的 `assets/` 目录下，用到时再取。`main.js` 不是模块、没有顶层 `await`，要在异步函数里取，并接住失败：
+
+```js
+async function loadEngine() {
+  const url = ctx.assets?.url('assets/engine.js')
+  if (!url) return null // 旧宿主 / 不支持的端 / 没签名：降级
+  try { return await import(url) } catch { return null } // 拿到地址不等于一定能加载成功
+}
+async function loadCore() {
+  const wasm = ctx.assets?.url('assets/core.wasm')
+  return wasm ? (await WebAssembly.instantiateStreaming(fetch(wasm))).instance : null
+}
+```
+
+- `ctx.assets.url(相对路径)` 传包里的完整相对路径，带 `assets/` 前缀。它按宿主最近一次核验过的清单返回地址或 `null`，不会抛错。拿到 `null` 的情况：旧版宿主（没有 `ctx.assets`）、不是本机桌面 App（手机和设备页暂不支持）、包没有官方签名、文件不在 `SIGNATURE` 清单里或不在 `assets/` 下、插件已停用。拿到地址后加载仍可能失败（比如包在磁盘上被改过、刚更新过），调用方要接住。
+- 目前只开给包根带 `SIGNATURE`、且能用 App 里钉死的公钥验过的包（官方包）。只给 `SIGNATURE` 列出、且在 `assets/` 下的文件，每次都核对 sha256；`manifest.json`、`SIGNATURE`、入口 `main.js` 都不给。
+- 地址里带当前安装的版本。插件更新后旧地址取不到，重新调用 `url()`。
+- Worker 必须和页面同源：先 `fetch` 脚本，再用 `blob:` 地址启动。Worker 里的相对 `import` / `fetch` 不会按包地址解析，要用 `ctx.assets.url()` 拿绝对地址传进去。
+- 资产不保密：同一窗口里的其他插件也能读到。凭据不要放进包里。
+
 ## 内部接口 `ctx.internals`（2026-11-16 起）
 
 正式接口缺东西、又不想等 Forsion 发版时，可以用内部接口直接读 Forsion 自己的状态，或者拿到它的内部模块。**它不稳定**：里面的东西跟着 Forsion 内部走，任何一版都可能改名、改形状或消失，不算破坏性变更，也不会提前通知。只在桌面版有；网页版、手机版和旧宿主上 `ctx.internals` 是 `undefined`，一定先判断再用。
@@ -673,7 +695,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 | --- | --- | --- |
 | `ctx.host.commands` | `registerCommand`、`runCommand`、模板与新笔记处理器 | `ctx.base.commands` |
 | `ctx.host.signals` | `subscribeLocale`、`onVaultEvent`、`subscribePage`、`subscribeMotion` | `ctx.base.on` |
-| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
+| `ctx.host.data` | `loadData`、`saveData`、`storage`、`app`、网络、密钥、包内资产（`assets`）与账号 | `ctx.base.data.read()`、`ctx.base.storage` |
 | `ctx.host.ui` | `registerView`、`mountChatBox`、`widgets` | `ctx.base.view(id)`、`ctx.base.style` |
 | `ctx.host.menu` | `contextMenu`、`spaceContextMenu`、`registerFileCreator` | `ctx.base.menu(match).add` |
 
