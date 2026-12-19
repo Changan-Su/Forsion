@@ -27,6 +27,7 @@ import { formatRowTime } from '../../format/time'
 import { motion } from '../../theme/motionTokens'
 import { confirmDeleteSessions } from './sessionDelete'
 import { isHomeSession, sessionWorkspaceKey, type SessionRecord, type WorkspaceDescriptor } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import '../../tangu/messages' // sidebar.* 文案片段
 import './archivedView.css'
 import './composer2.css' // .t2c-pill(项目下拉胶囊,与输入框里的胶囊同一种)
 
@@ -165,7 +166,7 @@ async function shrinkToRect(el: HTMLElement, to: DOMRect): Promise<void> {
 /** 浮层会落在哪:Space 浮层层(没有就整窗)正中的 560 × 600(放不下时收在层内)。 */
 function floatTargetRect(): DOMRect {
   const layer = document.querySelector<HTMLElement>('.lcl-float-layer[data-scope="space"]') ?? document.querySelector<HTMLElement>('.shell-work')
-  const r = layer?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  const r = layer?.getBoundingClientRect() ?? document.documentElement.getBoundingClientRect()
   const z = layer ? (r.width / (layer.offsetWidth || r.width)) || 1 : 1
   const w = Math.min(FLOAT_W * z, r.width - 24 * z), h = Math.min(FLOAT_H * z, r.height - 24 * z)
   return new DOMRect(r.left + (r.width - w) / 2, r.top + (r.height - h) / 2, w, h)
