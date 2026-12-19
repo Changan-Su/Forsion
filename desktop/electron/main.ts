@@ -124,6 +124,7 @@ import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundl
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
+import { assertStoreInstallIdentity, removePluginInstallRecord, writePluginInstallRecord } from './pluginInstallRecord'
 import { ADAPT_FILE, auditWarns, BUILTIN_SKILLS_SH, isSourceCardId } from '../shared/storeSources'
 import { prepareSkillPackage, skillTreeHash } from './skillPackage'
 import { createSourceSkillUpdater, isSkillStageOf } from './sourceSkillUpdates'
@@ -6118,6 +6119,9 @@ app.whenReady().then(async () => {
     // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
     if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest, { addonEngine: pluginAddonEngineEnabled() }) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
+    // 安装记录(pluginInstallRecord.ts):包 id 取下载包里的 manifest(不取解压后重读的磁盘);这个目录记着别的包 → 不覆盖
+    const incomingPackageId = effType === 'amadeus-plugin' ? await packageManifestId(buf, effType) : null
+    if (effType === 'amadeus-plugin') await assertStoreInstallIdentity(tanguHomeDir(), info.installSlug, incomingPackageId, dest)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
     if (effType === 'skill') {
       // 技能文件夹本身是链接 / 联接点:删说明、解包都会落到别处,先拒(用户自己的文件夹不该被商店安装改写)
@@ -6160,6 +6164,8 @@ app.whenReady().then(async () => {
       await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
+    // 记下这个目录装的是哪个包(列插件时按它核身份,商店目录没有记录就拒载)。写不成就报错:文件已落盘,用户重装即可补上记录
+    if (effType === 'amadeus-plugin') await writePluginInstallRecord(tanguHomeDir(), { dir: info.installSlug, id: incomingPackageId, source: 'store' })
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。
     if (isSourceCardId(id) && origin) {
       const named = await storeSources!.lookup(id).catch(() => null)
@@ -6296,6 +6302,8 @@ app.whenReady().then(async () => {
     if (type === 'skill') for (const n of await readdir(dirname(dir)).catch(() => [] as string[])) if (isSkillStageOf(n, slug)) await rm(join(dirname(dir), n), { recursive: true, force: true }).catch(() => {})
     await marketPluginUpdater.forget(type, slug)
     await storeSources?.forget(type, slug).catch(() => {})
+    // 安装记录随目录一起清(之后重装可能是另一个包);清不掉也无妨:重装时记录对不上会报「换了包」,再卸一次即可
+    if (type === 'amadeus-plugin') await removePluginInstallRecord(tanguHomeDir(), slug).catch(() => {})
     return { ok: true, path: dir, type, ...(typeof spaceId === 'string' && spaceId ? { id: spaceId } : {}) }
   }))
 

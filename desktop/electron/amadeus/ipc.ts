@@ -52,6 +52,7 @@ import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
 import { engineHalfDirsIn, engineHalfIn, gateInstalledPlugin, pluginEntryOptional, readPluginBundle } from '../marketInstall'
 import { sandboxSelf } from '../sandboxChild'
+import { backfillStoreRecords, identityVerdict, readPluginInstallRecord } from '../pluginInstallRecord'
 import { appendAssetTrace, PLUGIN_MAIN_OUTSIDE, pluginAssetInfo, resolvePluginMain, setPluginAssetRoots, verifyDeclaredEntry, type AssetRoot } from '../pluginAssetProtocol'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
@@ -963,6 +964,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         return undefined // 判得出取代就说明读得到 id;这里再读失败只是不给注记
       }
     }
+    // 旧安装(没有安装记录的商店目录)补记一次,之后按记录核身份(pluginInstallRecord.ts);补不成的这一轮下次再补
+    await backfillStoreRecords(forsionHomeDir(), (line) => console.warn(line)).catch((err) => console.warn('[plugin-installs] backfill failed:', err))
     for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith('.') || replaced.has(e.name)) continue
       const pdir = path.join(globalPluginsDir(), e.name)
@@ -977,6 +980,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         if (!id) {
           inventoryIncomplete = true
           console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 与目录名均非法(须 kebab-case),拒载`)
+          continue
+        }
+        // 普通目录的 manifest id 写成 market-<UUID>:会顶上那个商店安装的运行 id(启用状态、数据身份),还会在下面的去重里
+        // 把真正的商店目录挤掉 —— 赶在去重之前拒(安装记录口径,pluginInstallRecord.ts)
+        if (!MARKET_INSTALL_DIR.test(e.name) && MARKET_INSTALL_DIR.test(id)) {
+          inventoryIncomplete = true
+          console.warn(`[amadeus] 插件目录 "${e.name}" 的 manifest id 用了商店安装 id "${id}",不是商店目录,拒载`)
           continue
         }
         // 开发副本正顶着这个 id:告诉渲染层「你遮住了一份安装版」(Studio 要显示,卸载也要据此拒绝),
@@ -1030,6 +1040,18 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             console.warn(`[amadeus] 插件 "${e.name}"(${trust.id})入口验签不过,不交给渲染层,按加载失败列出:${trust.reason}`)
             blocked = 'signature'
             blockedReason = trust.reason
+            code = ''
+            entryBytes = null
+          }
+        }
+        if (!blocked) {
+          // 安装身份(2026-12-19):目录里 manifest 的 id 要和宿主装它时记下的包 id 一致。商店目录没有可用记录 = 不知道,拒载;
+          // 随包目录有记录就核,手动目录不核(口径见 pluginInstallRecord.ts)。拒了同样不交代码、不给资产根。
+          const verdict = identityVerdict(e.name, await readPluginInstallRecord(forsionHomeDir(), e.name), m.id)
+          if (!verdict.ok) {
+            console.warn(`[amadeus] 插件 "${e.name}" 安装身份对不上,不交给渲染层,按加载失败列出:${verdict.reason}`)
+            blocked = 'identity'
+            blockedReason = verdict.reason
             code = ''
             entryBytes = null
           }

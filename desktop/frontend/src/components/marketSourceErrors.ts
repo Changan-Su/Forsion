@@ -75,6 +75,8 @@ registerMessages({
   'market.sources.err.collected-adapt-mismatch': { zh: '适配说明和要装的提交对不上，这次没有安装，稍后再试。', en: 'The adaptation notes don\'t match the commit being installed, so it wasn\'t installed. Try again later.' },
   'market.sources.err.collected-detail-unavailable': { zh: '暂时读不到 Forsion 服务器上的收录详情，稍后再试。', en: 'Couldn\'t read the collected details from the Forsion server. Try again later.' },
   'market.sources.err.skill-invalid': { zh: '这个技能的 SKILL.md 缺少名称或说明，没有安装。', en: 'This skill\'s SKILL.md has no name or description, so it wasn\'t installed.' },
+  // 插件安装记录(2026-12-19,electron/pluginInstallRecord.ts):这个安装目录记着的包 id 和商店这一版的不一样
+  'market.sources.err.plugin-identity-changed': { zh: '商店这一项现在给的是另一个插件，和这里装着的不是同一个包，没有覆盖。先卸载再安装。', en: 'This Store item now ships a different plugin from the one installed here, so it wasn\'t installed over it. Uninstall it first, then install again.' },
   'market.sources.err.destination-link': { zh: '这个技能的安装文件夹是指向别处的链接，为免改到别的文件夹，没有安装。', en: 'This skill\'s install folder is a link to somewhere else, so it wasn\'t installed to avoid changing that folder.' },
 })
 
@@ -85,6 +87,7 @@ const ERROR_CODES: Array<[RegExp, string]> = [
   [/install: skill-invalid/, 'skill-invalid'],
   [/install: destination is a link/, 'destination-link'],
   [/install: plugin id taken/, 'plugin-id-taken'],
+  [/install: plugin identity changed/, 'plugin-identity-changed'],
   [/install: internals-raw-unapproved/, 'internals-raw-unapproved'],
   [/install: stage-unapproved/, 'stage-unapproved'],
   [/install: package checksum mismatch/, 'checksum'],
