@@ -71,7 +71,7 @@ registerMessages({
   'personaMove.continue': { zh: '继续更新', en: 'Resume update' },
   'personaMove.intro': { zh: '你改过以下 Agent。请逐位选择如何更新。', en: 'Choose what to do with each agent you customized.' },
   'personaMove.copy': { zh: '个人副本 · 可编辑', en: 'Personal · Editable' },
-  'personaMove.old': { zh: '保留原设定、对话、记忆、资料、技能和插件设置。默认选择、团队和自动化跟随副本。', en: 'Keeps your customizations, chats, memories, files, skills and plugin settings. Defaults, teams and automations follow the copy.' },
+  'personaMove.old': { zh: '保留原设定、对话、记忆、资料、技能和插件设置。团队和自动化跟随副本，默认 Agent 不会换成副本。', en: 'Keeps your customizations, chats, memories, files, skills and plugin settings. Teams and automations follow the copy; your default agent will not switch to it.' },
   'personaMove.id': { zh: '副本 ID', en: 'Copy ID' },
   'personaMove.hint': { zh: '旧对话：{from} → {to}。确认前可改副本 ID。', en: 'Chats: {from} → {to}. Edit the copy ID before confirming.' },
   'personaMove.invalid': { zh: '请用 1 到 64 位小写字母、数字或连字符，首位不能是连字符。', en: 'Use 1–64 lowercase letters, digits or hyphens. Start with a letter or digit.' },
@@ -133,9 +133,12 @@ function refresh(choices: PersonalChoice[], moved: Record<string,string[]>, resu
     if (cfg.groupAgents) next.groupAgents = cfg.groupAgents.map(id => move(id,session))
     return next
   }
+  // The default agent stays on the refreshed built-in; so does a new-chat draft that points at it.
+  const draft = (cfg: AgentConfig | undefined, def: string) =>
+    cfg?.agentSlug && cfg.agentSlug === def ? { ...fix(cfg), agentSlug: def } : fix(cfg)
   useApp.setState(s => ({
-    agentAvatars: {}, defaultAgentSlug: move(s.defaultAgentSlug),
-    newChatCfg: fix(s.newChatCfg),
+    agentAvatars: {},
+    newChatCfg: draft(s.newChatCfg, s.defaultAgentSlug),
     configBySession: Object.fromEntries(Object.entries(s.configBySession).map(([k,v]) => [k,fix(v,k)])),
     sessions: s.sessions.map(x => ({ ...x, agent_config: fix(x.agent_config,x.id) })),
     archivedSessions: s.archivedSessions.map(x => ({ ...x, agent_config: fix(x.agent_config,x.id) })),
