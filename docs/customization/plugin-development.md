@@ -1777,6 +1777,13 @@ ctx.registerFileType({ id: 'docx', extensions: ['.docx'], external: true, mount 
 
 写 `external: true` 才接库外的这三种文件（系统「用 Forsion 打开」、聊天里的文件引用、Agent 工作台里的本机文件）。库外挂载时 `file.io` 只读：`readBytes(path)` 只读当前这个文件，超过宿主的体积上限（128 MB）会报错；`writeBytes` 一律拒绝，也没有 `saveCopy`。宿主不往 Office 原文件写任何东西，也不在旁边生成文件。
 
+文件打不开（损坏、带宏、加密）时，给用户一个「用系统程序打开」按钮，调用 `mount(el, file)` 里的 `file.openWithSystem?.()`。它只打开当前这个文件，不接受路径参数；智库里的文件按文件树右键「用系统程序打开」的方式打开，库外只认 `.pdf` / `.docx` / `.xlsx` / `.pptx`。宿主打不开时返回 `false`。网页、手机和旧宿主上没有这个方法，这时隐藏按钮：
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
 库外闸门对所有后缀生效：库外只有 `.pdf` 和这三种能进插件视图，其他后缀（包括宏格式 `.docm` / `.xlsm` / `.pptm`、`.csv`）哪怕声明了 `external` 也进内置预览。没有这个接口的旧宿主上，库外 Office 文件始终进内置预览。
 
 ### 个人日历（Desktop 2.13.6+）

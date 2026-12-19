@@ -1808,6 +1808,13 @@ Once claimed, these files in the vault open in your view. Without a claiming plu
 
 Set `external: true` to also take these files from outside the vault (the operating system's Open With action, file references in chat, local files on the Agent desk). Outside the vault `file.io` is read-only: `readBytes(path)` reads only this file and rejects files over the host's size cap (128 MB); `writeBytes` always rejects and there is no `saveCopy`. The host never writes to the Office original or creates files next to it.
 
+When your view cannot show a file (damaged, macro-enabled, encrypted), offer an "Open with the system app" button that calls `file.openWithSystem?.()` from `mount(el, file)`. It opens only this file and takes no path. Vault files open the same way as the tree's "Open with the system app"; outside the vault only `.pdf` / `.docx` / `.xlsx` / `.pptx` are accepted. It resolves `false` when the host could not open the file. Web, mobile and older hosts don't have it, so hide the button there:
+
+```js
+if (file.openWithSystem) button.onclick = () => file.openWithSystem().then((ok) => { if (!ok) showError() })
+else button.hidden = true
+```
+
 The external gate applies to every suffix: outside the vault only `.pdf` and these three reach a plugin view. Any other suffix (including the macro formats `.docm` / `.xlsm` / `.pptm` and `.csv`) opens in the built-in preview even when the plugin declares `external`. Older hosts without this API always use the built-in preview for external Office files.
 
 ## Coordinated View layout
