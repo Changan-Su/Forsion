@@ -4,14 +4,21 @@ import { BookError, bookCsv, createBook } from './book.mjs';
 
 const id = 'study';
 const publicError = (e) => (e instanceof BookError ? e.message : 'unavailable');
-const ERROR_TEXT = {
+const RECORD_ERROR = {
   damaged: 'The study book file cannot be read. Nothing was recorded. Tell the user the study book needs attention; do not retry.',
-  invalid: 'chapter and topic are required.',
-  identity: 'No local user.',
-  disabled: 'The study plugin is turned off.',
+  invalid: 'chapter and topic are required strings.',
+  name: 'This chapter or topic name is not allowed (empty, or a reserved word such as __proto__ or constructor). Use another name.',
+  identity: 'No local user. Nothing was recorded.',
+  disabled: 'The study plugin is turned off. Nothing was recorded.',
   unavailable: 'The study book is unavailable right now. Nothing was recorded.',
 };
-const toolError = (e) => `Error: ${ERROR_TEXT[publicError(e)] || ERROR_TEXT.unavailable}`;
+const DUE_ERROR = {
+  damaged: 'The study book file cannot be read. Tell the user the study book needs attention; do not retry.',
+  identity: 'No local user.',
+  disabled: 'The study plugin is turned off.',
+  unavailable: 'The study book is unavailable right now.',
+};
+const toolError = (table, e) => `Error: ${table[publicError(e)] || table.unavailable}`;
 
 // 工具在模式之外不出现;'__list__' 是工具清单接口的占位会话(设置里列权限用)。
 const inStudyMode = (c) => c?.modeFace?.plugin === id;
@@ -28,7 +35,7 @@ export default {
     const record = {
       name: 'study_record',
       mode: 'both',
-      // 只改本插件自己的学习本、不带路径:不进审批档(学习模式的上限是只读档,声明 edit 会每题都弹批准)
+      // 只写本账号学习本,参数不带文件路径
       capabilities: { sideEffect: 'write', parallel: false },
       isEnabledFor,
       definition: {
@@ -54,10 +61,10 @@ export default {
       },
       async execute(args, context) {
         try {
-          if (!enabled()) return toolError(new BookError('disabled'));
+          if (!enabled()) return toolError(RECORD_ERROR, new BookError('disabled'));
           return JSON.stringify(await book.record(context.userId, context.sessionId, args || {}));
         } catch (e) {
-          return toolError(e);
+          return toolError(RECORD_ERROR, e);
         }
       },
     };
@@ -82,10 +89,10 @@ export default {
       },
       async execute(args, context) {
         try {
-          if (!enabled()) return toolError(new BookError('disabled'));
+          if (!enabled()) return toolError(DUE_ERROR, new BookError('disabled'));
           return JSON.stringify(book.due(context.userId, args || {}));
         } catch (e) {
-          return toolError(e);
+          return toolError(DUE_ERROR, e);
         }
       },
     };
@@ -114,10 +121,11 @@ export default {
       };
       router.get('/book', guard((req) => book.read(req.user.userId)));
       router.get('/session/:sessionId', guard((req) => ({ subject: book.chapterOfSession(req.user.userId, req.params.sessionId) })));
-      router.get('/missed', guard((req) => ({ items: book.missed(req.user.userId, { chapter: typeof req.query.chapter === 'string' ? req.query.chapter : undefined }) })));
+      router.post('/missed', guard((req) => ({ items: book.missed(req.user.userId, { chapter: typeof req.body?.chapter === 'string' ? req.body.chapter : undefined }) })));
       router.get('/export', guard((req) => ({ csv: bookCsv(book.read(req.user.userId)) })));
-      router.post('/rename', guard((req) => book.rename(req.user.userId, req.body || {})));
-      router.post('/remove', guard((req) => book.remove(req.user.userId, req.body || {})));
+      // body: { scope: 'chapter' | 'topic', chapter, topic?, to? };scope 缺了或类型不对 → invalid
+      router.post('/rename', guard((req) => book.rename(req.user.userId, req.body)));
+      router.post('/remove', guard((req) => book.remove(req.user.userId, req.body)));
     });
   },
 };
