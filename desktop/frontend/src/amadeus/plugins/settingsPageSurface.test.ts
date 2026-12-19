@@ -207,8 +207,9 @@ describe('settings page description', () => {
     const pending: Array<(e?: Error) => void> = []
     const onChange = vi.fn((v: string) => v === 'b' ? new Promise((_, r) => { pending.push(r) }) : undefined)
     await act(async () => { page = mountPluginSettingsItem(el, { type: 'segmented', id: 's', title: 'S', value: 'a', options: ['a', 'b', 'c'].map((v) => ({ value: v, label: v })), onChange }) })
-    const pick = (v: string) => click([...el.querySelectorAll('[role="radio"]')].find((b) => b.textContent === v))
-    const checked = () => el.querySelector('[role="radio"][aria-checked="true"]')?.textContent
+    // 分段 = 看法胶囊(ViewModeSwitch,12-19):格子是 role=tab、选中看 aria-selected
+    const pick = (v: string) => click([...el.querySelectorAll('[role="tab"]')].find((b) => b.textContent === v))
+    const checked = () => el.querySelector('[role="tab"][aria-selected="true"]')?.textContent
     await pick('b'); await pick('c')
     expect(checked()).toBe('c')
     vi.spyOn(console, 'error').mockImplementation(() => {})

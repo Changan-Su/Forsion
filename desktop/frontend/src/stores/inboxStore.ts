@@ -162,10 +162,11 @@ export const useInbox = create<InboxState>((set, get) => ({
           const m = latestChanged && r.count > had ? msgs.find((x) => x.id === r.latestId) : undefined
           // 收件箱新消息 → 统一通知入口(应用内卡片 + 系统通知由 notifyApp 一并发,受通知设置门控;
           // 不再单发 notifyInbox,避免与统一系统通知重复)。
-          // 10-18 Muse 私聊方案 B:收件箱是「慢慢看」的,新信只亮角标;只有等你拍板的审批信与你自己定的自动化提醒还弹。
-          if (m && !m.read_at && inboxLetterPops(m)) {
+          // 10-18 Muse 私聊方案 B:收件箱是「慢慢看」的 —— 等你拍板的审批信与你自己定的自动化提醒走 inbox.message(缺省提醒),
+          // 其余来信走 inbox.letter(缺省不提醒,只亮角标;12-19 起用户可在 设置 → 通知 里自己打开)。
+          if (m && !m.read_at) {
             notifyApp({
-              event: 'inbox.message', level: 'info',
+              event: inboxLetterPops(m) ? 'inbox.message' : 'inbox.letter', level: 'info',
               title: senderOf(m), text: m.title,
               action: { label: useApp.getState().tr('ntf.view'), run: () => {
                 void import('../views/activity/activity').then(async ({ openActivity }) => {

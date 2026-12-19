@@ -8,7 +8,7 @@ import { useMemo, useState } from 'react'
 import { GripVertical, MonitorUp, PanelBottom } from 'lucide-react'
 import { useStatusStore } from '@lcl/engine'
 import { translate, useI18n } from '../i18n'
-import { NOTIFY_EVENTS, eventDefaultOn, notifyApp, useNotifications } from '../stores/notificationStore'
+import { NOTIFY_EVENTS, eventLevel, notifyApp, useNotifications, type EventLevel } from '../stores/notificationStore'
 import { readQuotaPrefs, writeQuotaPrefs, type QuotaAlertPrefs, type QuotaThreshold } from '../stores/quotaAlerts'
 import { BUILTIN_STATUS_ITEMS } from '../statusbar/items'
 import { useSbPrefs } from '../statusbar/prefs'
@@ -35,14 +35,14 @@ export function sendTestNotification(): void {
 }
 
 /** 第一页换成设置零件的整页描述(2026-10-17):和插件的 ctx.ui.mountSettingsPage 同一份画法,手机上开关留在右边。 */
-export function NotificationsTab({ onOpenInbox }: { onOpenInbox?: () => void } = {}) {
+export function NotificationsTab() {
   const { t } = useI18n()
   const prefs = useNotifications((s) => s.prefs)
   // 手机窄屏上提示是状态栏下的一条横幅(NotificationHost 打开 banner 模式),说明照实说;Pad / 横屏 / 桌面是右上角的卡
   const phoneBanner = useNotifications((s) => s.banner)
   const setEnabled = useNotifications((s) => s.setEnabled)
   const setOsEnabled = useNotifications((s) => s.setOsEnabled)
-  const setEventOn = useNotifications((s) => s.setEventOn)
+  const setEventLevel = useNotifications((s) => s.setEventLevel)
   const plugins = usePluginStore((s) => s.plugins)
   const activeIds = usePluginStore((s) => s.activeIds)
   const activePlugins = plugins.filter((p) => activeIds.includes(p.id))
@@ -51,8 +51,21 @@ export function NotificationsTab({ onOpenInbox }: { onOpenInbox?: () => void } =
   const [guideOn, setGuideOn] = useState(guideEnabled)
   const [guideReset, setGuideReset] = useState(false)
   const patchQuota = (p: Partial<QuotaAlertPrefs>): void => { const next = { ...quota, ...p }; setQuota(next); writeQuotaPrefs(next) }
-  const eventSwitch = (id: string, title: string, on: boolean): PluginSettingsItem =>
-    ({ type: 'switch', id, title, value: on, disabled: off, onChange: (next: boolean) => setEventOn(id, next) })
+  // 每类事件三格胶囊(12-19 方案 B):关 / 应用内 / 系统通知。「系统通知」总开关关着时第三格置灰,停在第三格的显示成「应用内」
+  // (实际也只到应用内;存的档不改写,总开关打开后回到原样)。
+  const eventLevelItem = (id: string, title: string): PluginSettingsItem => {
+    const level = eventLevel(prefs, id)
+    return {
+      type: 'segmented', id, title, disabled: off,
+      value: level === 'os' && !prefs.osEnabled ? 'app' : level,
+      options: [
+        { value: 'off', label: t('ntf.level.off') },
+        { value: 'app', label: t('ntf.level.app') },
+        { value: 'os', label: t('ntf.level.os'), disabled: !prefs.osEnabled },
+      ],
+      onChange: (next: string) => setEventLevel(id, next as EventLevel),
+    }
+  }
 
   const groups: PluginSettingsGroup[] = [
     {
@@ -61,8 +74,6 @@ export function NotificationsTab({ onOpenInbox }: { onOpenInbox?: () => void } =
       items: [
         { type: 'switch', id: 'enabled', title: t('ntf.enable'), value: prefs.enabled, onChange: setEnabled },
         { type: 'switch', id: 'os', title: t('ntf.osEnable'), desc: t('ntf.osEnableHint'), value: prefs.osEnabled, disabled: off, onChange: setOsEnabled },
-        // 收件箱另有一个开关(走查续五 W-76):指过去,点得动
-        ...(onOpenInbox ? [{ type: 'button' as const, id: 'inbox-xref', title: t('ntf.inboxXref'), buttons: [{ label: `${t('settings.tab.general')} › ${t('settings.inbox.title')}`, onClick: onOpenInbox }] }] : []),
       ],
     },
     {
@@ -88,13 +99,13 @@ export function NotificationsTab({ onOpenInbox }: { onOpenInbox?: () => void } =
     },
     {
       id: 'events', icon: 'list-checks', title: t('ntf.events'), desc: t('ntf.eventsHint'),
-      items: NOTIFY_EVENTS.map((ev) => eventSwitch(ev.id, t(ev.labelKey), prefs.events[ev.id] ?? ev.defaultOn)),
+      items: NOTIFY_EVENTS.map((ev) => eventLevelItem(ev.id, t(ev.labelKey))),
     },
   ]
   if (activePlugins.length > 0) {
     groups.push({
       id: 'plugins', icon: 'plug', title: t('ntf.pluginEvents'), desc: t('ntf.pluginEventsHint'),
-      items: activePlugins.map((p) => eventSwitch(`plugin:${p.id}`, p.name, prefs.events[`plugin:${p.id}`] ?? eventDefaultOn(`plugin:${p.id}`))),
+      items: activePlugins.map((p) => eventLevelItem(`plugin:${p.id}`, p.name)),
     })
   }
   return <SettingsPage schema={{ groups }} />

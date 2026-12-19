@@ -13,7 +13,7 @@ import { MobileSheet } from './MobileSheet'
 import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Copy, Inbox, Loader2, Minus, Plus } from 'lucide-react'
-import { runNativeSheetMenu, presentNativeConfirm, UI_MODE } from '@lcl/engine'
+import { runNativeSheetMenu, presentNativeConfirm, UI_MODE, ViewModeSwitch } from '@lcl/engine'
 import { PLUGIN_ICONS } from '../amadeus/components/icons'
 import { registerMessages, useI18n } from '../i18n'
 import { SettingsPanel, SettingsRow, SettingsState, SettingsSwitch } from './SettingsPrimitives'
@@ -158,15 +158,16 @@ function useChoose(item: { value: string; onChange(v: string): unknown }): [stri
   }]
 }
 
+/** 分段 = 看法胶囊那一颗(LCL ViewModeSwitch:浅底槽 + 凸起滑块、两条边拉伸过去),和侧栏 / 视图头 / 插件工具栏同一种选中态
+ *  (10-25 用户定;12-19 通知三档时把设置页这颗原来带框带竖线的 `.seg` 换掉)。整行禁用 = inert + 半透明,单格禁用走 option.disabled。 */
 function SegmentedControl({ item }: { item: Extract<PluginSettingsItem, { type: 'segmented' }> }) {
   const [v, choose] = useChoose(item)
-  return (
-    <div className="seg" role="radiogroup" aria-label={item.title}>
-      {arr(item.options).map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={v === o.value} className={v === o.value ? 'active' : undefined} disabled={item.disabled} onClick={() => choose(o.value)}>{o.label}</button>
-      ))}
-    </div>
-  )
+  const spec = {
+    modes: arr(item.options).map((o) => ({ value: o.value, label: o.label, disabled: !!o.disabled })),
+    value: v, onChange: choose, ariaLabel: item.title,
+  }
+  if (item.disabled) return <span inert className="settings-seg-off"><ViewModeSwitch spec={{ ...spec, onChange: () => {} }} /></span>
+  return <ViewModeSwitch spec={spec} />
 }
 
 function SelectControl({ item }: { item: Extract<PluginSettingsItem, { type: 'select' }> }) {

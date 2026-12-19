@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { markUserGesture } from '@lcl/engine/userGesture'
 import { holdNativeSheetUp } from '@lcl/engine/nativeSheet'
-import { PHONE, notifyApp, resetNotificationThrottle, useNotifications } from './notificationStore'
+import { PHONE, eventLevel, notifyApp, resetNotificationThrottle, useNotifications } from './notificationStore'
 
 const reset = (): void => {
   useNotifications.getState().setBanner(false)
@@ -80,6 +80,36 @@ describe('notificationStore', () => {
     expect(notifyApp({ text: 'done', event: 'sync.done' })).toBeNull()
     useNotifications.getState().setEventOn('sync.done', true)
     expect(notifyApp({ text: 'done', event: 'sync.done' })).not.toBeNull()
+  })
+
+  it('三档:关 = 不弹;应用内 = 只弹卡片不跟发系统通知;系统通知 = 窗口在后台时跟发', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    vi.stubGlobal('document', { hasFocus: () => false, visibilityState: 'visible' })
+    try {
+      const { setEventLevel } = useNotifications.getState()
+      setEventLevel('sync.done', 'off')
+      expect(notifyApp({ text: 'a', event: 'sync.done' })).toBeNull()
+      setEventLevel('sync.done', 'app')
+      expect(notifyApp({ text: 'b', event: 'sync.done' })).not.toBeNull()
+      expect(os).not.toHaveBeenCalled()
+      setEventLevel('sync.done', 'os')
+      notifyApp({ text: 'c', event: 'sync.done' })
+      expect(os).toHaveBeenCalledTimes(1)
+      // 旧开关同步写:老版本读回来 off = false、其余 true
+      expect(useNotifications.getState().prefs.events['sync.done']).toBe(true)
+      setEventLevel('sync.done', 'off')
+      expect(useNotifications.getState().prefs.events['sync.done']).toBe(false)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('读档位:选过的优先;只拨过旧开关的按 true → 系统通知、false → 关;都没设回落缺省(其他来信缺省关)', () => {
+    expect(eventLevel({ events: { x: false }, levels: { x: 'app' } }, 'x')).toBe('app')
+    expect(eventLevel({ events: { 'sync.done': true } }, 'sync.done')).toBe('os')
+    expect(eventLevel({ events: { 'agent.done': false } }, 'agent.done')).toBe('off')
+    expect(eventLevel({ events: {} }, 'agent.done')).toBe('os')
+    expect(eventLevel({ events: {} }, 'inbox.letter')).toBe('off')
+    expect(eventLevel({ events: {} }, 'plugin:any')).toBe('os')
   })
 
   it('插件事件默认开,可按插件关闭', () => {

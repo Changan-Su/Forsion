@@ -37,6 +37,8 @@ export interface ViewModeOption {
   hotkey?: string
   /** 使用指南现场圈注的锚点名(宿主 guideSpotlight.ts 的 GUIDE_ANCHORS 登记过的),挂到这一格的按钮上。 */
   guideAnchor?: string
+  /** 这一格点不了(置灰,点了没反应;下拉里同样置灰)。选中的那格被禁用时滑块照旧停在它上面,调用方自己决定要不要换值。 */
+  disabled?: boolean
 }
 export interface ViewModesSpec {
   modes: ViewModeOption[]
@@ -244,7 +246,7 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
         {spec.modes.map((m, k) => {
           const Icon = m.icon
           return (
-            <button key={m.value} type="button" role="tab" aria-selected={k === i} aria-label={m.label} title={tip(k)} className={k === i ? 'on' : ''} data-guide-anchor={m.guideAnchor}
+            <button key={m.value} type="button" role="tab" aria-selected={k === i} aria-label={m.label} title={tip(k)} className={k === i ? 'on' : ''} data-guide-anchor={m.guideAnchor} disabled={m.disabled || undefined}
               onMouseDown={(e) => e.preventDefault()} onClick={() => pick(m.value)}>
               {Icon ? <Icon size={14} className="lcl-vmode-ic" /> : null}
               <span className="lcl-vmode-tx">{m.label}</span>
@@ -263,7 +265,7 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
           {spec.modes.map((m, k) => {
             const Icon = m.icon
             return (
-              <button key={m.value} type="button" role="menuitemradio" aria-checked={k === i} onClick={() => { setMenu(null); dropRef.current?.focus(); pick(m.value) }}>
+              <button key={m.value} type="button" role="menuitemradio" aria-checked={k === i} disabled={m.disabled || undefined} onClick={() => { setMenu(null); dropRef.current?.focus(); pick(m.value) }}>
                 {Icon ? <Icon size={13} /> : null}
                 <span>{m.label}</span>
                 {k === i ? <Check size={13} className="lcl-vmode-check" /> : null}

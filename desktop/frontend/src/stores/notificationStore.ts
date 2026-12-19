@@ -108,7 +108,12 @@ export interface AppNotification {
 /** 卡怎么离开的:到点 / 用户点 × 或上滑 / 用户点了卡上的动作。程序自己撤(调用方 dismiss(id))不带。 */
 export type DismissReason = 'timeout' | 'user' | 'action'
 
-/** 内置事件注册表(设置页开关列表的数据源;插件事件 plugin:<id> 动态出现,默认开)。 */
+/** 每类事件的提醒档位(设置 → 通知 → 通知事件的三格胶囊,12-19 用户选方案 B):
+ *  off = 不提醒;app = 只弹应用内卡片;os = 卡片 + 窗口在后台时跟发系统通知(仍受「系统通知」总开关管)。 */
+export type EventLevel = 'off' | 'app' | 'os'
+
+/** 内置事件注册表(设置页开关列表的数据源;插件事件 plugin:<id> 动态出现,默认开)。
+ *  defaultOn = 缺省档:true → os、false → off。 */
 export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boolean }> = [
   { id: 'system.generic', labelKey: 'ntf.event.system', defaultOn: true },
   { id: 'sync.error', labelKey: 'ntf.event.syncError', defaultOn: true },
@@ -118,6 +123,9 @@ export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boo
   { id: 'sync.doneOnline', labelKey: 'ntf.event.syncDoneOnline', defaultOn: false },
   { id: 'agent.done', labelKey: 'ntf.event.agentDone', defaultOn: true },
   { id: 'inbox.message', labelKey: 'ntf.event.inbox', defaultOn: true },
+  // 收件箱里不等你拍板的来信(Agent 来信、官方公告、反馈回复…):10-18 定「慢慢看、只亮角标」,所以缺省不提醒;
+  // 用户实报「收件箱没有系统通知」后单列一行让用户自己开(12-19)。判据见 inboxStore.inboxLetterPops。
+  { id: 'inbox.letter', labelKey: 'ntf.event.inboxLetter', defaultOn: false },
   { id: 'dm.message', labelKey: 'ntf.event.dmMessage', defaultOn: true },
   // 私聊里有人等你(Muse 问了一句 / 它后台有待批,10-18 方案 B):主动消息另外走 dm.message。
   { id: 'dm.waiting', labelKey: 'ntf.event.dmWaiting', defaultOn: true },
@@ -134,6 +142,16 @@ export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boo
 export function eventDefaultOn(event: string): boolean {
   const def = NOTIFY_EVENTS.find((e) => e.id === event)
   return def ? def.defaultOn : true // 未注册(含 plugin:*)默认开
+}
+
+/** 这一类事件当前的档位。用户在三格胶囊上选过的(levels)优先;只拨过旧开关的(events,三档之前的偏好)按
+ *  true → os、false → off 读 —— 和改版前的行为一致(开 = 卡片 + 系统通知),不改写用户设过的值;都没设过回落缺省档。 */
+export function eventLevel(prefs: Pick<NtfPrefs, 'events' | 'levels'>, event: string): EventLevel {
+  const set = prefs.levels?.[event]
+  if (set === 'off' || set === 'app' || set === 'os') return set
+  const old = prefs.events?.[event]
+  if (typeof old === 'boolean') return old ? 'os' : 'off'
+  return eventDefaultOn(event) ? 'os' : 'off'
 }
 
 const MAX_VISIBLE = 4
@@ -219,12 +237,14 @@ export function replayQueue(queue: readonly AppNotification[], osOn = true): { q
 }
 
 const PREFS_KEY = 'forsion.ntf.prefs'
-interface NtfPrefs {
+export interface NtfPrefs {
   enabled: boolean
   /** 系统(OS)通知:与应用内通知同步发,窗口在后台时弹。默认开。 */
   osEnabled: boolean
-  /** 事件 id → 开关;缺省回落 eventDefaultOn。 */
+  /** 事件 id → 开关(三档之前的旧偏好,改版后仍同步写:off = false,其余 true,老版本读回来不变样)。读档位一律走 eventLevel。 */
   events: Record<string, boolean>
+  /** 事件 id → 档位(12-19 起)。没有的回落 events / 缺省,见 eventLevel。 */
+  levels?: Record<string, EventLevel>
 }
 function readPrefs(): NtfPrefs {
   try {
@@ -254,6 +274,7 @@ interface NtfState {
   setEnabled(on: boolean): void
   setOsEnabled(on: boolean): void
   setEventOn(event: string, on: boolean): void
+  setEventLevel(event: string, level: EventLevel): void
   setBanner(on: boolean): void
   /** 手机横幅:页面可见性变了(NotificationHost 监听 visibilitychange)。退到后台:排着的卡补发欠着的系统通知;
    *  回到前台:排着的按 replayQueue 收拾后照队列出,后台来了卡屏上的常驻卡才让位。 */
@@ -489,7 +510,12 @@ export const useNotifications = create<NtfState>((set, get) => {
       const st = get()
       if (!input.force && !input.receipt) {
         if (!st.prefs.enabled) return null
-        if (!input.ignoreEventPref && !(st.prefs.events[event] ?? eventDefaultOn(event))) return null
+        if (!input.ignoreEventPref) {
+          const pref = eventLevel(st.prefs, event)
+          if (pref === 'off') return null
+          // 「应用内」档:这一类只弹卡片 —— 和调用方自己声明 inAppOnly 同一条路(sendOs / 欠账 / 重放都认它)
+          if (pref === 'app' && !input.inAppOnly) input = { ...input, inAppOnly: true }
+        }
       }
       const sticky = input.sticky ?? level === 'error'
       const durationMs = customDuration(input.durationMs)
@@ -679,8 +705,11 @@ export const useNotifications = create<NtfState>((set, get) => {
       writePrefs(prefs)
     },
 
-    setEventOn: (event, on) => {
-      const prefs = { ...get().prefs, events: { ...get().prefs.events, [event]: on } }
+    setEventOn: (event, on) => get().setEventLevel(event, on ? 'os' : 'off'),
+
+    setEventLevel: (event, level) => {
+      const p = get().prefs
+      const prefs = { ...p, levels: { ...p.levels, [event]: level }, events: { ...p.events, [event]: level !== 'off' } }
       set({ prefs })
       writePrefs(prefs)
     },
