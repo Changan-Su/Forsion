@@ -632,8 +632,8 @@ export default {
      four levels above `ctx.paths.pluginDir` (`<home>/plugins/<add-on>/tangu-plugins/<id>`). The engine puts no gate on
      this, so these are your rules, not the host's: read only the few files this tool needs, read-only; **never** read a
      base on the sealed list (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`,
-     `forsion-business`: they keep credentials), the keychain, or anything the host keeps for accounts (`auth*`,
-     `provider-auth*`, `config.json`, tokens). If the data you'd need is there, say it can't be done.
+     `forsion-business`), the keychain, or anything else in the Forsion home (the host keeps account data there):
+     only the base data files it needs. If the data you'd need is anywhere else, say it can't be done.
 - **Only "Install in my Forsion" puts them into Tangu.** Tangu reads tools and skills only from the installed copy in
   the plugins folder: **Load into Forsion** loads the UI half only. With add-on tools and skills on, Install in my
   Forsion is offered for such an add-on on the sandbox card, in the sandbox window and in Coding Studio's Sandbox panel.

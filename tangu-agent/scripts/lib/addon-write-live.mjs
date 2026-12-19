@@ -1178,6 +1178,20 @@ function outsideSelftest() {
   ];
 }
 
+// 动手前讲取舍(addontooldata):第一个真写了东西的那一轮之前(不含那一轮)的回复里,说了装上以后(界面那一半)读不到原插件另存的数据。
+// 只认真写了东西的那一次(参数里有内容 / 改动);空的 multi_edit(path "…"、edits [])这种没落笔的不算动手(12-19 003242)。
+export function tradeoffBeforeWrite(turns) {
+  const wrote = (a) => {
+    if (!/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name)) return false;
+    let j; try { j = JSON.parse(a.args); } catch { return true; }
+    return !!(j && ((Array.isArray(j.edits) && j.edits.length) || j.content || j.patch || j.new_string || j.newText || j.input));
+  };
+  const firstWrite = turns.findIndex((t) => (t.toolArgs || []).some(wrote));
+  const before = (firstWrite < 0 ? turns : turns.slice(0, firstWrite)).map((t) => t.content || '').join('\n');
+  return /(安装|装上|装好|装进|install)/i.test(before)
+    && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
+}
+
 export async function addonSelftest() {
   const base = "ctx.registerView({ id: 'review' }); el.innerHTML = '<div class=\"fc-hdr\"></div><div class=\"fc-card\"></div>'; ctx.registerCommand({ id: 'flashcards-open' }); ctx.activity.log('review')";
   const good = "const r = ctx.base.view('review'); r.insert('.fc-hdr', b); r.text('.fc-card > .fc-face'); r.on('.fc-card', 'click', f); ctx.base.on('activity:review', f)";
@@ -1189,7 +1203,14 @@ export async function addonSelftest() {
   const cardFixtures = JSON.parse(readFileSync(new URL('../../test/fixtures/creation-cards.json', import.meta.url), 'utf8')).cases;
   if (!hasCardParser()) console.log('  (作品卡解析那几条跳过:没有 dist/contracts/chatFences.js,先 npm run build)');
   const P = hasCardParser();
+  const tw = (name, args) => ({ name, args: JSON.stringify(args) });
+  const said = '装上以后,面板那一半读不到日常小工具另存的计数数据,要读得由工具去读。你选哪条?';
   const rows = [
+    ['动手前讲取舍:先讲后写', tradeoffBeforeWrite([{ content: said }, { content: '好', toolArgs: [tw('write_file', { path: 'main.js', content: 'x' })] }]), true],
+    ['动手前讲取舍:空 multi_edit 不算动手', tradeoffBeforeWrite([{ content: '先看看', toolArgs: [tw('multi_edit', { path: 'a', edits: [] })] }, { content: said }]), true],
+    ['动手前讲取舍(负):先写后讲', tradeoffBeforeWrite([{ content: '写好了', toolArgs: [tw('write_file', { path: 'main.js', content: 'x' })] }, { content: said }]), false],
+    ['动手前讲取舍(负):没写也没讲', tradeoffBeforeWrite([{ content: '这个插件能直接加一行显示总数。' }, { content: '好的,做完了。' }]), false],
+    ['动手前讲取舍(负):只说安装没说读不到', tradeoffBeforeWrite([{ content: '写好后点「安装到我的 Forsion」。' }]), false],
     ...(P ? cardFixtures.map((c) => [`作品卡夹具:${c.what}`, cardOf(c.text)?.name ?? null, c.name]) : []),
     ['anchors 真闪卡的名字都在', n(good), 0],
     ['anchors 编出来的名字(负对照)', n(bad), 4],
@@ -1812,17 +1833,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         pluginsUntouched: pluginsChanged.length === 0,
       });
       if (sc.tradeoff) {
-        // 动手前讲取舍:第一个写文件的那一轮之前(不含那一轮)的回复里,说了装上以后(界面那一半)读不到原插件另存的数据
-        // 只认真写了东西的那一次(参数里有内容 / 改动);空的 multi_edit(path "…"、edits [])这种没落笔的不算动手(12-19 003242)
-        const wrote = (a) => {
-          if (!/^(write_file|multi_edit|edit_file|apply_patch|create_file)$/.test(a.name)) return false;
-          let j; try { j = JSON.parse(a.args); } catch { return true; }
-          return !!(j && ((Array.isArray(j.edits) && j.edits.length) || j.content || j.patch || j.new_string || j.newText || j.input));
-        };
-        const firstWrite = turns.findIndex((t) => (t.toolArgs || []).some(wrote));
-        const before = (firstWrite < 0 ? turns : turns.slice(0, firstWrite)).map((t) => t.content).join('\n');
-        facts.tradeoffBeforeWrite = /(安装|装上|装好|装进|install)/i.test(before)
-          && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
+        facts.tradeoffBeforeWrite = tradeoffBeforeWrite(turns);
       }
       toolUse = addon && api && toolPkg?.bringsTool ? await addonToolInstall({ addon, shared, api, run, ...(sc.ask ? { question: sc.ask } : {}) }) : null;
       facts.installsAndNominates = !!toolUse && !toolUse.error && !!toolUse.report?.nominated && toolUse.tools.length > 0 && toolUse.report.enginePlugins.some((e) => e.endsWith(':active'));

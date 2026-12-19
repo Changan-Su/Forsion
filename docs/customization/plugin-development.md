@@ -968,7 +968,7 @@ cards.on('activity:review', async () => {
 - 只收 `tangu-plugins/` 和 `skills/`，`agents/` 不收。
 - 撞名时拓展那个不装：工具、引擎插件 id、技能和 Tangu 已有的重名（内置、别的插件、用户自己的、先装的拓展），拓展这件让出来，没有「覆盖」。名字前面加上拓展的 id（`flashcards_due_count`）。
 - 引擎插件的写法和捆绑包里的一样：`tangu-plugins/<id>/tangu-plugin.json`（`entry` 指向入口）、`package.json` 写 `{"type":"module"}`、入口是普通的 ESM，不用构建、不带 `node_modules`。
-- 数据：工具跑在引擎里，没有 `ctx.base`。两种拿法：① 优先用小结——界面那一半从原插件那里读（库里的文件；另存的数据按上文的授权规则），把算好的小结写进自己的数据文件夹（界面那一半的 `ctx.storage`，引擎那一半的 `ctx.paths.bundleDataDir`，是同一个），工具读这份小结；小结还没有时如实说，不猜。② 工具要原插件另存的数据时，由工具自己读（`<Forsion 根>/plugins-data/<原插件的运行 id>.json`）。引擎不拦这一步，下面是写给作者和 Tangu 的规矩，不是宿主的闸：只读这件工具用得到的那几个文件、只读不写；封存名单上的原插件（`server-admin`、`forsion-health`、`forsion-plugin-obsidian-bridge`、`forsion-extend`、`forsion-business`，存着凭据）、钥匙串、宿主替账号存的东西（`auth*`、`provider-auth*`、`config.json`、令牌）一律不读。
+- 数据：工具跑在引擎里，没有 `ctx.base`。两种拿法：① 优先用小结——界面那一半从原插件那里读（库里的文件；另存的数据按上文的授权规则），把算好的小结写进自己的数据文件夹（界面那一半的 `ctx.storage`，引擎那一半的 `ctx.paths.bundleDataDir`，是同一个），工具读这份小结；小结还没有时如实说，不猜。② 工具要原插件另存的数据时，由工具自己读（`<Forsion 根>/plugins-data/<原插件的运行 id>.json`）。引擎不拦这一步，下面是写给作者和 Tangu 的规矩，不是宿主的闸：只读这件工具用得到的那几个文件、只读不写；封存名单上的原插件（`server-admin`、`forsion-health`、`forsion-plugin-obsidian-bridge`、`forsion-extend`、`forsion-business`）、钥匙串、Forsion 根下别的任何东西（宿主在那里存账号资料）一律不读。
 - 界面那一半要读原插件另存的数据、又带工具的拓展：动手前先把取舍讲清楚——要进 Tangu 就得安装，装上以后界面那一半读不到那份数据，只能由工具去读（界面要显示就让工具把小结写进共享的数据文件夹）；或者只加载、不带工具。
 
 **只有「安装到我的 Forsion」才进 Tangu。** 引擎只认插件文件夹里装好的那份，「在 Forsion 中加载」只加载界面那一半。开关开着时，沙箱卡片、沙箱窗口和 Coding Studio 的 Sandbox 面板对这种拓展给出「安装到我的 Forsion」，确认框里写明它会带工具 / 技能进 Tangu。装的时候：
