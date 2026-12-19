@@ -11,6 +11,7 @@
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages } from '../i18n'
 import { agentEngineLabel, isKnownAgentEngine, parseAgentEngineError, AGENT_ENGINE_IDS } from '../../../../tangu-agent/src/contracts/agentEngine'
+import { sessionAgentSlug } from './sessionAgent'
 
 export { agentEngineLabel, AGENT_ENGINE_IDS }
 
@@ -52,12 +53,12 @@ export function agentEngineOf(def: { engine?: string } | null | undefined): stri
 /** 这场对话由哪个外部引擎跑:'' = Tangu。cfg = 会话配置(新对话 = newChatCfg)。口径同 ChatView 的输入框:显式选了引擎的按引擎;
  *  否则看跑这一轮的 Agent(私聊身份 / 选的人 / 缺省 Agent;团队、群聊、显式引擎的会话不算)定义里的 engine。 */
 export function chatEngineOf(
-  cfg: Pick<AgentConfig, 'engineId' | 'soloEngineId' | 'soloAgentSlug' | 'agentSlug' | 'groupChat' | 'teamSlug' | 'teamMember'> | null | undefined,
+  cfg: Pick<AgentConfig, 'engineId' | 'soloEngineId' | 'soloAgentSlug' | 'agentSlug' | 'pluginOwner' | 'groupChat' | 'teamSlug' | 'teamMember'> | null | undefined,
   agentDefs: ReadonlyArray<{ slug: string; engine?: string }> | null | undefined,
   defaultAgentSlug: string,
 ): string {
   const c = cfg ?? {}
-  const runAgentSlug = c.soloAgentSlug || c.agentSlug || (c.engineId || c.soloEngineId || c.groupChat || c.teamSlug || c.teamMember ? '' : defaultAgentSlug)
+  const runAgentSlug = c.soloAgentSlug || (c.engineId || c.soloEngineId || c.groupChat || c.teamSlug || c.teamMember ? c.agentSlug || '' : sessionAgentSlug(c, defaultAgentSlug))
   const runAgentDef = runAgentSlug && !c.engineId && !c.soloEngineId && !c.groupChat && !c.teamMember ? agentDefs?.find((a) => a.slug === runAgentSlug) : undefined
   return c.engineId || agentEngineOf(runAgentDef)
 }

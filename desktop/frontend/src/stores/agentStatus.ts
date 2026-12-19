@@ -24,6 +24,7 @@ import type { UiMessage } from '../types'
 import { inRunWindow } from './runStats'
 import { idleAgentStatus, type TanguAgentStatus, type TanguSessionTarget } from '../amadeus/plugins/tanguSeam'
 import { agentName } from '../agentName'
+import { sessionAgentSlug } from '../tangu/sessionAgent'
 
 /** 成功结束后保持 done 的时长,之后回落 idle。 */
 export const DONE_HOLD_MS = 4000
@@ -56,7 +57,7 @@ function lastStreamingAssistant(msgs: UiMessage[]): UiMessage | undefined {
  * 口径与 appStore 的 `agentStamp`(助手气泡的身份盖章)对齐 —— 同一个会话在气泡上是 A、在伴随形象上是 B
  * 才是真正会被用户当 bug 报的那种错:
  *  - **外部引擎会话(engineId)根本没有 Tangu agent** → 整条不报(别拿 agentSlug 冒充,插件据此退回通用形象);
- *  - 会话没显式选 → 用户默认 agent(会话真跑起来时 appStore 也是这么把 slug 钉进 config 的);
+ *  - 会话没显式选 → 用户默认 agent(会话真跑起来时 appStore 也是这么把 slug 钉进 config 的);插件任务会话除外,见 sessionAgentSlug;
  *  - 草稿(sid = null)看新对话配置,与用户在「选择 Agent」条上看到的一致。
  * 与 agentStamp 有意分岔的一处:**团队会话照报会话配置的 agent,不跟当前发言的成员** —— 状态流里跟不出稳定的
  * 说话人(成员占位气泡不带 slug),跟着跳只会让插件的形象忽闪。
@@ -65,7 +66,7 @@ function lastStreamingAssistant(msgs: UiMessage[]): UiMessage | undefined {
 function agentOf(s: AgentStatusSlice, sid: string | null): { agentSlug?: string; agentName?: string } {
   const cfg = sid ? s.configBySession[sid] : s.newChatCfg
   if (cfg?.engineId) return {}
-  const slug = cfg?.agentSlug || s.defaultAgentSlug
+  const slug = sessionAgentSlug(cfg, s.defaultAgentSlug)
   if (!slug) return {}
   const name = agentName(s.agentDefs.find((a) => a.slug === slug))
   return name ? { agentSlug: slug, agentName: name } : { agentSlug: slug }
