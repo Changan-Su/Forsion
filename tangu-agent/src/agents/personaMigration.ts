@@ -275,7 +275,9 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
       const scopes:Record<string,ReferenceScope> = pending?.scopes ?? {};
       for (const item of items) {
         if (item.inPlace) continue;
-        const scope = scopes[item.slug] ??= await captureReferences(item.slug,item.id);
+        // The default agent stays on the refreshed built-in; only chats, teams and
+        // automations follow the personal copy. Users can pick the copy again later.
+        const scope = scopes[item.slug] ??= {...await captureReferences(item.slug,item.id), defaultAgent:false};
         moved[item.slug] = scope.sessions;
         moves.push(await prepareReferenceMove(item.slug,item.id,scope));
       }

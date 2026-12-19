@@ -164,7 +164,8 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     expect((await getAgent('aria-personal'))?.systemPrompt).toBe('original');
     expect(await getAgent('aria-personal-2')).toBeNull();
   });
-  it('moves old chats, the default and teams once, preserves independent memories and settings', async () => {
+  it('moves old chats and teams once, keeps the default on the refreshed built-in, preserves independent memories and settings', async () => {
+    await writeAgentsMeta({defaultSlug:'aria',order:['aria','recita']});
     writeFileSync(file('aria','MEMORY.md'),'keep this');
     writeFileSync(file('aria','Library/book.md'),'book');
     writeFileSync(file('aria','Library/avatar.webp'),'unrelated');
@@ -184,7 +185,7 @@ describe('Tangu upgrade with isolated local files and SQLite', () => {
     writeFileSync(file('boat','MEMORY.md'),'boat only');
     expect(read('aria','MEMORY.md')).toBe('keep this');
     expect(read('aria','Library/book.md')).toBe('book');
-    expect(readAgentsMeta().defaultSlug).toBe('boat');
+    expect(readAgentsMeta()).toMatchObject({defaultSlug:'aria',order:['boat','recita']});
     expect((await getTeam('duo'))?.lead).toBe('boat');
     expect(JSON.parse((await row(chat)).agent_config)).toMatchObject({agentSlug:'boat',soloAgentSlug:'boat',cwd:libDirOf('boat')});
     expect(await personaPlan()).toBeNull();
