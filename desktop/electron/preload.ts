@@ -384,6 +384,8 @@ const api = {
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),
+  saveAutomationZip: (defaultName: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('dialog:saveAutomationZip', defaultName, bytes),
   /** 用户活动日志埋点(fire-and-forget;结构化 {event,detail},拼行/消毒在 main 侧 activityLog.ts)。 */
   act: (event: string, detail?: Record<string, unknown>): void => ipcRenderer.send('activity:append', { event, detail }),
   /** 导出近 days 天活动日志拼接文本(开发者调试/报 bug 用)。 */
@@ -622,6 +624,7 @@ const api = {
   marketList: (type?: string): Promise<{ items: any[] }> => ipcRenderer.invoke('market:list', type),
   marketRead: (id: string, resource: string, offset?: number): Promise<any> => ipcRenderer.invoke('market:read', id, resource, offset),
   marketDetail: (id: string): Promise<any> => ipcRenderer.invoke('market:detail', id),
+  marketCountAutomation: (id: string): Promise<{ ok: boolean; code?: string; network?: boolean }> => ipcRenderer.invoke('market:countAutomation', id),
   marketUpdateStatus: () => ipcRenderer.invoke('market:updateStatus'),
   marketSetAutoUpdate: (id: string, on: boolean) => ipcRenderer.invoke('market:setAutoUpdate', id, on),
   marketCheckUpdates: (): Promise<void> => ipcRenderer.invoke('market:checkUpdates'),
@@ -1094,7 +1097,7 @@ const AGENT_KEYS = [
   'remoteSafety', // 急停 / 远程锁定管的是本机引擎上的远程 / 通道 / 无人值守 run
 ] as const
 if (!PRODUCT.agentBackend) for (const k of AGENT_KEYS) delete (api as Record<string, unknown>)[k]
-if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'marketContentState', 'marketContentInstall', 'marketContentRemovePlan', 'marketContentRemove', 'marketContentDismiss', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesSkillsShSummaries', 'marketSourcesPreviewSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
+if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketCountAutomation', 'marketInstall', 'marketContentState', 'marketContentInstall', 'marketContentRemovePlan', 'marketContentRemove', 'marketContentDismiss', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesSkillsShSummaries', 'marketSourcesPreviewSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
 // 云端账号面(个人中心 / 会员页 / 额度与重置卡 / 反馈 / cloud:fetch)由内置包 Forsion Extend 的主进程半身提供
 // (electron/cloudHost.ts);没装载(验签失败 / 单品变体 / 没捆)就删键 —— 调了会 reject "No handler registered",
 // 删掉键渲染层按同一套 window.tangu?.X 门控自动隐藏。主进程在开窗前就答好 cloud:present(Extend 实际注册的通道名),

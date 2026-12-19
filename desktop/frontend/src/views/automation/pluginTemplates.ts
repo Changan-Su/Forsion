@@ -100,7 +100,8 @@ export function parseDraftRequest(payload: string): TemplateDraftRequest | null 
 
 /** 引擎错误 → 结构化代码(界面状态只存代码,渲染时再翻;原文进日志)。 */
 const KNOWN_CODES = new Set(['key-taken', 'rule-cap', 'needs-review', 'invalid-template', 'invalid-rule', 'bad-params', 'rule-gone', 'not-found',
-  'template-changed', 'rule-changed', 'instance-exists', 'vault-mismatch', 'update-blocked'])
+  'template-changed', 'rule-changed', 'instance-exists', 'vault-mismatch', 'update-blocked',
+  'status-unknown', 'observe-incompatible', 'market-vault', 'forbidden', 'bad-request', 'legacy-rule', 'not-exportable', 'engine-unavailable'])
 export function templateErrorCode(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code
   if (typeof code === 'string' && KNOWN_CODES.has(code)) return code
@@ -122,6 +123,15 @@ const CODE_TEXT: Record<string, string> = {
   'vault-mismatch': 'automation.template.err.vault',
   'plugin-paused': 'automation.template.err.pluginPaused',
   'no-response': 'automation.template.err.noResponse',
+  'status-unknown': 'automation.market.err.statusUnknown',
+  'observe-incompatible': 'automation.market.err.observe',
+  // 换新版时规则绑在另一个库(客户端先核);引擎锁内核出的 vault-mismatch 在构建器里另给同一句
+  'market-vault': 'automation.market.err.vaultMismatch',
+  'forbidden': 'automation.market.err.forbidden',
+  'bad-request': 'automation.market.err.badRequest',
+  'legacy-rule': 'automation.market.err.legacy',
+  'not-exportable': 'automation.market.err.notExportable',
+  'engine-unavailable': 'automation.market.err.engine',
 }
 /** 代码 → 当前语言的一句话(cancelled 不出字)。 */
 export const templateErrorText = (code: string): string => (code === 'cancelled' ? '' : t(CODE_TEXT[code] ?? 'automation.template.err.failed'))
@@ -188,4 +198,4 @@ export function handleTemplateMainAction(action: string, payload: string | undef
 }
 
 /** 列表行的搜索文本:带来源的规则多一个插件名(列表不加组头、不加图标)。 */
-export const ruleSourceSearchText = (tr: Pick<MuseTriggerInfo, 'origin'>): string => tr.origin?.plugin ? ` ${templatePluginName(tr.origin.plugin)}` : ''
+export const ruleSourceSearchText = (tr: Pick<MuseTriggerInfo, 'origin'>): string => tr.origin?.kind === 'plugin-template' && tr.origin.plugin ? ` ${templatePluginName(tr.origin.plugin)}` : ''
