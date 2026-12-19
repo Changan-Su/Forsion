@@ -83,6 +83,16 @@ describe('不回填 / 不跟主动消息 / 读不到当不知道', () => {
     h.db.prepare(`UPDATE global_settings SET value = '4' WHERE "key" = 'dm_topics_since'`).run();
     expect((await dmTopicInput('s'))!.ids).toEqual(['u2']);
   });
+  it('开始时刻以前的消息(连同它的回答)一条都不写,哪怕判官给了编号', async () => {
+    h.db.prepare(`UPDATE global_settings SET value = '2' WHERE "key" = 'dm_topics_since'`).run();
+    expect(await applyDmTopics('s', ['u1'], [{ n: 1, topic: '报销' }])).toBe(0);
+    expect(await listDmTopics('s')).toEqual([]);
+  });
+  it('挪段不改别的会话留下的行', async () => {
+    h.db.prepare(`INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES ('u2', 'other', '别人的', 1, 1)`).run();
+    expect(await moveDmMessages('s', ['u2'], '组会')).toBe(0);
+    expect(h.db.prepare(`SELECT topic FROM dm_message_topics WHERE message_id = 'u2'`).get().topic).toBe('别人的');
+  });
   it('读不到开始时刻 = 这次不分', async () => {
     h.db.exec('DELETE FROM global_settings');
     expect(await dmTopicInput('s')).toBeNull();

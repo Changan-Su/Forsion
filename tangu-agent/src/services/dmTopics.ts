@@ -118,9 +118,12 @@ export async function applyDmTopics(sessionId: string, ids: string[], answer: un
       byUser.set(ids[n - 1], topic);
     }
     if (!byUser.size) return 0;
+    // 开始时刻以前(含没有时间)的消息一律不碰:不回填
+    const since = await topicsSince();
+    if (since == null) return 0;
     const msgs = await query<any[]>(
-      `SELECT id, role, origin FROM chat_messages WHERE session_id = ? ORDER BY ${messageTimeOrder('ASC')}`,
-      [sessionId],
+      `SELECT id, role, origin FROM chat_messages WHERE session_id = ? AND timestamp IS NOT NULL AND timestamp >= ? ORDER BY ${messageTimeOrder('ASC')}`,
+      [sessionId, since],
     );
     let current: string | null = null;
     const writes: Array<[string, any[]]> = [];
@@ -165,7 +168,8 @@ export async function moveDmMessages(sessionId: string, messageIds: unknown, to:
   );
   return writeAll(own.map((r) => [
     `INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, ?, ?, TRUE, ?)
-       ON CONFLICT (message_id) DO UPDATE SET topic = excluded.topic, manual = TRUE, updated_at = excluded.updated_at RETURNING message_id`,
+       ON CONFLICT (message_id) DO UPDATE SET topic = excluded.topic, manual = TRUE, updated_at = excluded.updated_at
+         WHERE dm_message_topics.session_id = excluded.session_id RETURNING message_id`,
     [String(r.id), sessionId, topic, now],
   ]));
 }
