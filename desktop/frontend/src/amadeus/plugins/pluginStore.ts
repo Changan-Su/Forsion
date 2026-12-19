@@ -48,6 +48,11 @@ const hostTangu = (): typeof window.tangu => (typeof window !== 'undefined' ? wi
  *  闸看宿主的**静态声明**(executionCapabilities.host === false),不看 hostExecution():后者在桌面要等配置
  *  读回来才准,插件 setup 时往往还没到。桌面主进程不声明这一项 = 照旧注入。 */
 export const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+/** 本机引擎(经 tanguSeam 的 waitBackend 现取主进程配置;设备页投射时 homeTarget() 是别的机器)。等不到 = null。插件随包模板的界面用。 */
+export async function localEngineTarget(timeoutMs: number): Promise<EngineTarget | null> {
+  const cfg = (await readTangu()?.waitBackend?.(timeoutMs)) ?? null
+  return cfg ? connectionTarget(cfg) : null
+}
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
 import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
@@ -181,7 +186,7 @@ import { provideInboxChannel } from '../../services/inboxChannel'
 import { compileDashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { openWebFloatingPanel } from '../../pluginPanelSeam'
 import { announcePluginRuntimeChanged } from '../../pluginRuntimeCheck'
-import { connectionTarget, homeTarget } from '../../services/engine/targets'
+import { connectionTarget, homeTarget, type EngineTarget } from '../../services/engine/targets'
 import { sendTelemetry } from '../../telemetrySend'
 import { telemetryPluginRef } from '../../telemetryPluginId'
 import { unitAuthHeader } from '../../services/unitToken'

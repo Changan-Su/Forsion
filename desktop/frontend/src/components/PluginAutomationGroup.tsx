@@ -60,7 +60,7 @@ export function PluginAutomationGroup({ pluginId, pluginName }: { pluginId: stri
   if (failed) {
     return (
       <SettingsPanel className="plugin-automation-group" icon={<Workflow size={16} />} title={t('automation.template.group')} description={t('automation.template.groupDesc')}>
-        <SettingsRow fit="inline" className="plugin-automation-error" label={t('automation.template.loadFailed')}
+        <SettingsRow fit="inline" className="plugin-automation-error" anchor="automation-templates" label={t('automation.template.loadFailed')}
           control={<button type="button" className="btn ghost sm" onClick={() => { setFailed(false); void load() }}>{t('automation.template.retry')}</button>} />
       </SettingsPanel>
     )
@@ -125,7 +125,7 @@ export function PluginAutomationGroup({ pluginId, pluginName }: { pluginId: stri
       {data.templates.map((tpl) => {
         const name = templateName(tpl)
         if (tpl.invalid) {
-          return <SettingsRow key={tpl.key} fit="inline" className="plugin-automation-row is-invalid" label={name}
+          return <SettingsRow key={tpl.key} fit="inline" className="plugin-automation-row is-invalid" anchor={`automation-template:${tpl.key}`} label={name}
             description={t('automation.template.invalid', { reason: tpl.invalid })} />
         }
         const inst = tpl.instance

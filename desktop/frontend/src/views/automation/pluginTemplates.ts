@@ -5,11 +5,10 @@
  * 设置页常在独立浮窗:开构建器 / 开规则详情要交给主窗做(requestMainAction),主窗重新向引擎要一次草稿 ——
  * 要过目的模板 enable / reset 只回草稿、不写盘,再要一次没有副作用。
  */
-import { readTangu } from '../../amadeus/plugins/tanguSeam'
-import { automationHost, usePluginStore } from '../../amadeus/plugins/pluginStore'
+import { automationHost, localEngineTarget, usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../../amadeus/plugins/display'
 import { enablePluginTemplate, listPlugins, resetPluginTemplate } from '../../services/backendService'
-import { connectionTarget, homeTarget, type EngineTarget } from '../../services/engine/targets'
+import { homeTarget, type EngineTarget } from '../../services/engine/targets'
 import { currentLocale, translate as t } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { useAutomation } from '../../stores/automationStore'
@@ -23,9 +22,9 @@ export const templatesAvailable = (): boolean => automationHost()
 
 /** 本机引擎的目标(等后端就绪,最多 timeoutMs)。等不到 → 抛错(调用方当「读失败」,不当「没有」)。 */
 export async function localEngine(timeoutMs = 8000): Promise<EngineTarget> {
-  const cfg = (await readTangu()?.waitBackend?.(timeoutMs)) ?? null
-  if (!cfg) throw new Error(t('automation.template.noEngine'))
-  return connectionTarget(cfg)
+  const target = await localEngineTarget(timeoutMs)
+  if (!target) throw new Error(t('automation.template.noEngine'))
+  return target
 }
 
 const loc = (): 'zh' | 'en' => (currentLocale() === 'zh' ? 'zh' : 'en')
