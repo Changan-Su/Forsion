@@ -221,7 +221,12 @@ async function main() {
       let e9b = null
       for (let i = 0; i < 40; i++) {
         e9b = await win.evaluate(() => {
-          const sel = [...document.querySelectorAll('.amx-cal [data-key].selected')].map((e) => ({ key: e.getAttribute('data-key'), text: e.textContent, vis: e.getBoundingClientRect().height > 0 }))
+          // 看得见 = 落在日历视口里(横向 / 纵向滚到别处的不算)
+          const box = document.querySelector('.amx-cal')?.getBoundingClientRect()
+          const sel = [...document.querySelectorAll('.amx-cal [data-key].selected')].map((e) => {
+            const r = e.getBoundingClientRect()
+            return { key: e.getAttribute('data-key'), text: e.textContent, vis: !!box && r.height > 0 && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top < box.bottom && r.bottom > box.top }
+          })
           return { sel }
         })
         if (e9b.sel.length) break

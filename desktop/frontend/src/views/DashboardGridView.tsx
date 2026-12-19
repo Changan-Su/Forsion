@@ -449,10 +449,10 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     writeFm(setDash3InFm(store.getState().manifest?.fmExtra ?? '', next), expect)
   /** 用户亲手改尺寸(菜单选档 / 拖把手):布局和「定过尺寸」一次落笔。选的恰好是缺省档也算定过 ——
    *  否则和「没动过」分不出来,自动排版会把它换掉(列表卡选「中」被缩回小档)。标记键读不懂就只写布局。 */
-  const applySize = (id: string, cur: Dash3Layout, w: number, h: number, expect?: unknown): boolean => {
+  const applySize = (id: string, cur: Dash3Layout, w: number, h: number, expect?: unknown, mark = true): boolean => {
     let fm = setDash3InFm(store.getState().manifest?.fmExtra ?? '', { ...cur, [id]: { ...cur[id], w, h } })
     const marks = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
-    if (fm !== null && marks.ok && !marks.ids.includes(id)) fm = setDash3SizedInFm(fm, [...marks.ids, id]) ?? fm
+    if (mark && fm !== null && marks.ok && !marks.ids.includes(id)) fm = setDash3SizedInFm(fm, [...marks.ids, id]) ?? fm
     return writeFm(fm, expect)
   }
   /** 布局现读:落笔要对**当下**磁盘那份判,不能用渲染闭包里的旧值(画布版同源纪律)。 */
@@ -469,7 +469,9 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (frozen || !read3.ok || stale) return
     const nextLayout = reconcileGrid(layout, ids)
     const nextPins = readPins.ok ? reconcilePins(pins, ids) : null
-    const nextSized = readSized.ok ? reconcileSized(readSized.ids, ids) : null
+    // 标记按落笔这一刻的 frontmatter 现算(渲染快照可能已旧:同步回灌 / 刚选的档会被旧列表盖掉)
+    const liveSized = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
+    const nextSized = liveSized.ok ? reconcileSized(liveSized.ids, ids) : null
     if (!nextLayout && !nextPins && !nextSized) return
     let fm = store.getState().manifest?.fmExtra ?? ''
     if (nextLayout) fm = setDash3InFm(fm, nextLayout) ?? fm
@@ -551,7 +553,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (live.w === s.w && live.h === s.h) return
     const cur = freshLayout()
     if (!cur || !cur[s.id]) return // 手势期间这张卡没了 → 别把它写回来
-    applySize(s.id, cur, live.w, live.h, s.nonce)
+    // 被系统取消的手势(pointercancel)照旧落几何,但不算用户定过档
+    applySize(s.id, cur, live.w, live.h, s.nonce, e?.type !== 'pointercancel')
   }
 
   /** 手工行的回头路(pin 否则是单行道):把这一行整行交回自动编排器。 */

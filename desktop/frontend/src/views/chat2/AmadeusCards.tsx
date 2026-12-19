@@ -100,7 +100,7 @@ function EventRowView({ row, color, canOpen, onOpen }: { row: EventRowSpec; colo
     : <div className="amc-row" data-event-row={row.id} data-event-cal={row.calendar} data-event-last={row.last} data-event-color={color} data-event-deleted={row.deleted || undefined}>{body}</div>
 }
 
-function EventCard({ spec, foldKey }: { spec: EventCardSpec; foldKey: string }) {
+function EventCard({ spec, foldKey, sessionId }: { spec: EventCardSpec; foldKey: string; sessionId?: string }) {
   const { t } = useI18n()
   const host = useHost()
   const [lookup, setLookup] = useState<CalLookup | null>(null)
@@ -116,7 +116,18 @@ function EventCard({ spec, foldKey }: { spec: EventCardSpec; foldKey: string }) 
   const canOpen = !!host?.calendarOpenable()
   const shown = unfold || rows.length <= FOLD_AT ? rows : rows.slice(0, FOLD_AT)
   const first = rows.find((r) => !r.deleted)
-  const open = (r: EventRowSpec): void => { host?.openCalendarAt(rowDay(r), r.id, lookup?.path(r.calendar) ?? lookup?.path(r.calName)) }
+  // Point the calendar at the row only when this session wrote into the vault open now (else the same path / id could
+  // be another vault's row) and the calendar index has that row; then the day is the calendar's current one, not this
+  // message's. Otherwise only the day the message names.
+  const open = (r: EventRowSpec): void => {
+    if (!host) return
+    const viaCal = lookup?.row(r.calendar, r.id)
+    const viaName = !viaCal && r.calName !== r.calendar ? lookup?.row(r.calName, r.id) : undefined
+    const live = viaCal ?? viaName
+    const db = live && host.noteOpenable(sessionId) ? lookup?.path(viaCal ? r.calendar : r.calName) : undefined
+    if (!db || !live) { host.openCalendarAt(rowDay(r)); return }
+    host.openCalendarAt(live.start ? rowDay({ start: live.start }) : null, r.id, db)
+  }
   return (
     <div className="sketch-card plugin-tool-card amc-card" data-event-card={rows.length} data-card-key={foldKey}>
       <div className="sketch-card-head">
@@ -178,5 +189,5 @@ function NoteCard({ spec, foldKey, sessionId }: { spec: NoteCardSpec; foldKey: s
 /** `messageId` + the card's identity key its fold state; `sessionId` decides whether a note may be opened here. */
 export function AmadeusCard({ spec, messageId, sessionId }: { spec: AmadeusCardSpec; messageId: string; sessionId?: string }) {
   const foldKey = `${messageId}:${spec.ident}`
-  return spec.kind === 'events' ? <EventCard spec={spec.spec} foldKey={foldKey} /> : <NoteCard spec={spec.spec} foldKey={foldKey} sessionId={sessionId} />
+  return spec.kind === 'events' ? <EventCard spec={spec.spec} foldKey={foldKey} sessionId={sessionId} /> : <NoteCard spec={spec.spec} foldKey={foldKey} sessionId={sessionId} />
 }
