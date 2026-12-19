@@ -52,6 +52,9 @@ export interface MarketAddon {
   content: AddonContentFacts | null
   /** The card as the server sent it: opening its own detail page goes through the store's usual path. */
   card: MarketCard
+  /** Store review mark and whether the package has runnable code; absent when the server didn't say. */
+  reviewed?: boolean
+  hasCode?: boolean
 }
 export interface MarketAddonsPage {
   closed: boolean
@@ -115,6 +118,8 @@ export function addonOfCard(raw: unknown, parentId: string): MarketAddon | null 
     touches: kind === 'content' ? null : touchesOf(r.touches),
     content: kind === 'content' ? contentFactsOf(r.content) : null,
     card: raw as MarketCard,
+    ...(typeof r.reviewed === 'boolean' ? { reviewed: r.reviewed } : {}),
+    ...(typeof r.hasCode === 'boolean' ? { hasCode: r.hasCode } : {}),
   }
 }
 

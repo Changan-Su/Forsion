@@ -33,6 +33,7 @@ import { PluginViewHost } from '../pluginViews'
 import { lazyRetry } from '../lazyRetry'
 import { registerMessages } from '../i18n'
 import { useApp } from '../stores/appStore'
+import { useHomeAccount } from '../views/homeAccount'
 import { PRODUCT } from '../product'
 import { SpaceButton } from '../components/SpaceButton'
 
@@ -110,12 +111,14 @@ const HomeWorkspace = lazyRetry(() => import('../views/HomeWorkspace').then(m =>
 const HomePanel = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.HomePanel })))
 function HomepageSlot(props: ViewProps) {
   const account = useApp(s => s.authInfo?.accountId ?? '')
+  // 本机主页按「上次的账号」先挂:登录用户冷启动、账号还没报上来时也能找到默认项和缓存(只读画面)
+  const home = useHomeAccount().account
   const content = <HomepageContent {...props} />
   const claimed = useHomepageClaimed()
   if (!window.tangu?.backendStatus || !window.tangu.platform) return claimed ? content :
     <Suspense fallback={<Skeleton variant="document" />}><PortableHome account={account}>{content}</PortableHome></Suspense>
   return <Suspense fallback={<Skeleton variant="document" />}>
-    <HomeWorkspace key={account} account={account}>{content}</HomeWorkspace>
+    <HomeWorkspace key={home} account={home}>{content}</HomeWorkspace>
   </Suspense>
 }
 function HomepageContent(props: ViewProps) {
