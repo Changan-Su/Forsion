@@ -994,7 +994,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const waitingKey = waitingKids.map((x) => x.id).join(',')
   // 连上 / 重连后再接一次(断线时那次读失败了)
   const connOk = useApp((st) => st.connState === 'ok')
-  useEffect(() => { if (connOk) for (const id of waitingKey ? waitingKey.split(',') : []) void s.attachSessionRuns(id) }, [waitingKey, connOk]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (connOk) for (const id of waitingKey ? waitingKey.split(',') : []) void useApp.getState().attachSessionRuns(id) }, [waitingKey, connOk]) // eslint-disable-line react-hooks/exhaustive-deps
   // 只订阅等着的那几个子会话的消息(别的会话流式时不重画这一页)
   const kidMessages = useApp(useShallow((st) => (waitingKey ? waitingKey.split(',').map((id) => st.messagesBySession[id]) : NO_KID_MESSAGES)))
   const childApprovals = useMemo(() => waitingKids.flatMap((k, i) => pendingPromptsOf(kidMessages[i])
