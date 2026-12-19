@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowDown, BookOpen, ChevronRight, Undo2 } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
@@ -28,6 +28,7 @@ registerMessages({
   'human.ask.inDeckAnon': { zh: '想请你配合 {n} 件事 · 在对话最下面', en: 'Requests for you: {n} · at the end of the chat' },
   'human.ask.hide': { zh: '收起说明', en: 'Hide handbook' },
   'human.ask.current': { zh: '现在的协作说明', en: 'Current handbook' },
+  'human.ask.readFailed': { zh: '暂时读不到协作说明，收起后再点一次「查看说明」重试。', en: 'Could not load the handbook. Close this and select View handbook again to retry.' },
 })
 
 /** 处理记录一变就重渲(卡片堆据此把处理过的卡拿走;流里那行跟着变)。 */
@@ -103,9 +104,17 @@ function HumanUpdate({ change, engine, cfg, sessionId }: { change: HumanChange; 
   const target = targetOf(change, sessionId)
   const validScope = (d: HumanDocument) => d.scope.kind === scope.kind && (d.scope.kind === 'agent' && scope.kind === 'agent' ? d.scope.slug === scope.slug
     : d.scope.kind === 'human' && scope.kind === 'human' ? d.scope.file === scope.file : d.scope.kind === 'project' && scope.kind === 'project' && d.scope.cwd === scope.cwd)
+  // 读失败要让就地展开的那块说得出来(不然一直「正在读取」),再点一次「查看说明」重读;读的先后按序号认,旧的晚到不盖新的
+  const [readFailed, setReadFailed] = useState(false)
+  const reread = useRef<() => void>(() => {})
   useEffect(() => {
-    let alive = true
-    const refresh = () => { void getHumanDocument(engine, target).then(d => { if (alive && validScope(d)) setDoc(d) }).catch(() => {}) }
+    let alive = true, seq = 0
+    const refresh = () => {
+      const mine = ++seq
+      void getHumanDocument(engine, target).then(d => { if (alive && mine === seq && validScope(d)) { setDoc(d); setReadFailed(false) } })
+        .catch(() => { if (alive && mine === seq) setReadFailed(true) })
+    }
+    reread.current = refresh
     refresh(); window.addEventListener(HUMAN_CHANGED_EVENT, refresh)
     return () => { alive = false; window.removeEventListener(HUMAN_CHANGED_EVENT, refresh) }
   }, [engine.key, engine.base, cfg.token, change.id, sessionId])
@@ -129,12 +138,12 @@ function HumanUpdate({ change, engine, cfg, sessionId }: { change: HumanChange; 
     <p className="human-say">{change.summary}</p>
     {change.evidence && <p className="human-why">{t('human.ask.why', { text: change.evidence })}</p>}
     <div className="human-actions"><button type="button" className="profile-text-action" aria-expanded={scope.kind === 'human' ? peek : undefined} data-human-view
-      onClick={(e) => { if (scope.kind === 'human' && !e.metaKey && !e.ctrlKey) setPeek(v => !v); else open() }}>{t(peek ? 'human.ask.hide' : 'human.view')}</button><button type="button" className="profile-text-action" onClick={() => open(true)}>{t('human.revise')}</button>
+      onClick={(e) => { if (scope.kind === 'human' && !e.metaKey && !e.ctrlKey) { if (!peek && (!doc || readFailed)) reread.current(); setPeek(v => !v) } else open() }}>{t(peek ? 'human.ask.hide' : 'human.view')}</button><button type="button" className="profile-text-action" onClick={() => open(true)}>{t('human.revise')}</button>
       {!undone && <button type="button" className="profile-text-action" disabled={busy || !canUndo} title={!canUndo && doc ? t('human.undoConflict') : undefined} onClick={() => void undo()}><Undo2 size={12} />{t('human.undo')}</button>}
     </div>
     {peek && <div className="human-peek" data-human-peek>
       <small>{t('human.ask.current')}</small>
-      {!doc ? <p className="human-empty">{t('human.loading')}</p>
+      {!doc ? <p className="human-empty" role={readFailed ? 'alert' : undefined}>{t(readFailed ? 'human.ask.readFailed' : 'human.loading')}</p>
         : doc.content.trim() ? <div className="md-body"><Markdown content={doc.content} allowRun={false} /></div>
         : <p className="human-empty">{t('human.empty')}</p>}
     </div>}

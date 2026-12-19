@@ -587,11 +587,12 @@ async function hoverPreview(browser) {
   // HP8~HP10 编辑器以外的笔记入口(随用随走清单第 9 项):反链条目、数据库关联 chip 钉 data-hover-wiki;
   // v4 阅读态里的 md 笔记链接 `[文字](笔记.md)` 按阅读面钉的 data-amx-src 就近解析;外链不弹。
   await p.evaluate(() => {
+    window.__pageStore.setState({ pages: ['a/Note.md', 'b/Note.md', 'b/Src.md', 'Root.md', 'a/Root.md', 'Guide.v2.md'], files: [] })
     const box = document.createElement('div')
     box.id = 'hp-extra'
     box.style.cssText = 'position:fixed;left:40px;bottom:40px;display:flex;gap:40px;z-index:5;background:#fff;padding:8px'
-    box.innerHTML = '<button data-hover-wiki="a/Note.md" id="hp-backlink">反链 a/Note</button>'
-      + '<button class="amx-db-wikilink" data-hover-wiki="Note" id="hp-chip">关联 Note</button>'
+    box.innerHTML = '<button data-hover-wiki="/Root.md" id="hp-backlink">反链 根目录 Root</button>'
+      + '<button class="amx-db-wikilink" data-hover-wiki="Guide.v2.md" id="hp-chip">关联 Guide.v2</button>'
       + '<div class="amx-reading-surface" data-amx-src="b/Src.md"><a href="Note.md" id="hp-mdlink">读我</a> <a href="https://example.com/x" id="hp-ext">外链</a></div>'
     document.body.appendChild(box)
   })
@@ -605,9 +606,9 @@ async function hoverPreview(browser) {
     return p.evaluate(() => ({ req: window.__readReq, card: !!document.querySelector('.amx-hoverprev'), body: document.querySelector('.amx-hoverprev-body')?.textContent ?? null }))
   }
   const bl = await hoverOn('hp-backlink')
-  check('HP8 反链条目(data-hover-wiki = 库内路径)悬停出卡,读的就是那篇', JSON.stringify(bl.req) === '["a/Note.md"]' && bl.card && /PREVIEW OF a\/Note\.md/.test(bl.body || ''), JSON.stringify(bl))
+  check('HP8 根目录反链(data-hover-wiki = /库内路径)悬停读的就是根目录那篇,不被子目录同名笔记顶替', JSON.stringify(bl.req) === '["Root.md"]' && bl.card && /PREVIEW OF Root\.md/.test(bl.body || ''), JSON.stringify(bl))
   const chip = await hoverOn('hp-chip')
-  check('HP9 数据库关联 chip(data-hover-wiki = 链接名)悬停出卡', chip.req.length === 1 && chip.card, JSON.stringify(chip))
+  check('HP9 数据库关联 chip(名字里带点的 Guide.v2.md)悬停出卡,读的就是那篇', JSON.stringify(chip.req) === '["Guide.v2.md"]' && chip.card, JSON.stringify(chip))
   const md = await hoverOn('hp-mdlink')
   const ext = await hoverOn('hp-ext')
   check('HP10 阅读态 md 笔记链接按阅读面的源笔记就近解析(b/Note.md);外链不弹', JSON.stringify(md.req) === '["b/Note.md"]' && md.card && !ext.card && ext.req.length === 0, JSON.stringify({ md, ext }))

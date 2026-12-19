@@ -490,7 +490,9 @@ async function main() {
     check('C5 普通点帖子 A 的「查看」→ 预览卡里读到帖子 A 正文和讨论,没有切走 Space', !!peekA && peekA.full && (await activeSpace(win)) === spaceBefore && !!(await win.locator(`${surface} ${chatCard(callId(0))}`).count()), `space=${await activeSpace(win)} ${JSON.stringify(peekA)}`)
     await shot(win, 'peek-post')
     await win.locator('.lcl-preview .luoshu.ls-peek [data-action="open-full"]').click()
-    check('C5 预览卡里点「在小洛书中打开」→ 小洛书打开并停在帖子 A', !!(await landOnA()), `space=${await activeSpace(win)}`)
+    const landedA = await landOnA()
+    const peekGone = await until(async () => !(await peek()), 4000, 200)
+    check('C5 预览卡里点「在小洛书中打开」→ 小洛书打开并停在帖子 A,预览收起', !!landedA && !!peekGone, `space=${await activeSpace(win)} peek=${JSON.stringify(await peek())}`)
     await shot(win, 'open-in-luoshu')
 
     // C5b 回复卡普通点 → 预览里是原帖 A,这条回复标出来

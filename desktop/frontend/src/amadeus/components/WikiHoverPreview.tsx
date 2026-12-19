@@ -90,7 +90,7 @@ export function WikiHoverPreview() {
       el.addEventListener('mouseleave', cancel)
     }
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setShow(null)
+      if (e.key === 'Escape') { clearTimer(); setShow(null) }
     }
     // ⚠️ 卡片不能只靠链接的 mouseleave 收:链接的跳转挂在 mousedown 上(wikilink.ts),旧页面一换,链接节点跟着
     // 摘掉 —— 摘掉的节点浏览器不再派 mouseleave,卡片就留在新页面上没人关;还没弹出的那张也会在跳完之后补弹。

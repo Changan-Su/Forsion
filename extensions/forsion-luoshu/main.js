@@ -3681,18 +3681,19 @@ const peekMarkdown = (source) =>
     .replace(/!\[[^\]\n]*\]\(\s*<?media\/[^)\n]*\)|!\[\[(?:web|media)\/[^\]\n]*\]\]/g, '')
     .replace(/!\[/g, '\\!\\[')
     .replace(/<(?=img|video|audio|source|iframe)/gi, '&lt;');
-function postPeek(host, params) {
+function postPeek(host, params, view) {
   const kind = params?.kind,
     id = params?.id;
   const abort = new AbortController();
   const { signal } = abort;
-  const marks = [],
-    blobs = [];
+  const marks = [];
   const box = el(host, 'article', 'luoshu ls-peek');
   let post = null,
     target = '',
     people = [],
-    failed = '';
+    failed = '',
+    cover = null, // { url } once read, { failed } when it cannot be shown; read once per mount
+    placed = false;
   const release = () => {
     while (marks.length) {
       try {
@@ -3711,24 +3712,38 @@ function postPeek(host, params) {
     const by = row(parent, 'ls-peek-by');
     const key = people.find((p) => p.uid === uid)?.key || '';
     portrait(by, key);
-    el(by, 'b', '', nameFor(key));
+    el(by, 'b', '', key ? nameFor(key) : '');
     if (at) el(by, 'small', '', ago(at));
     return by;
+  };
+  const openFull = async () => {
+    await openFromChat(kind, id, post && post.id !== id ? post.id : '');
+    // The full page opened behind this preview when it stayed in the same Space: put the preview away.
+    try {
+      view?.close?.();
+    } catch (e) {
+      console.warn('[luoshu] peek close', e);
+    }
   };
   const draw = () => {
     release();
     box.replaceChildren();
     const head = row(box, 'ls-peek-head');
     gap(head);
-    if (typeof ctx.app?.openSpace === 'function' && cardKinds.includes(kind)) {
+    if (typeof ctx.app?.openSpace === 'function' && cardKinds.includes(kind) && failed !== 'missing') {
       const full = el(head, 'button', 'ls-btn ls-soft', tr('在小洛书中打开', 'Open in Luoshu'));
       full.type = 'button';
       full.dataset.action = 'open-full';
-      full.onclick = () => void openFromChat(kind, id, post?.id !== id ? post?.id || '' : '').catch(() => {});
+      full.onclick = () => void openFull().catch(() => {});
     }
     if (!post) {
       const note = el(box, 'p', 'ls-peek-note');
-      note.textContent = failed === 'missing' ? tr('这条帖子已删除', 'This post was deleted') : failed ? tr('暂时读不到', 'Not available right now') : tr('正在读取…', 'Loading…');
+      note.textContent =
+        failed === 'missing'
+          ? tr('这条帖子已删除', 'This post was deleted')
+          : failed
+            ? tr('暂时读不到', 'Not available right now')
+            : tr('正在读取…', 'Loading…');
       if (failed && failed !== 'missing') {
         const again = el(box, 'button', 'ls-btn ls-soft', tr('再读一次', 'Try again'));
         again.type = 'button';
@@ -3739,9 +3754,23 @@ function postPeek(host, params) {
     }
     const top = el(box, 'section', 'ls-peek-post');
     who(top, post.author, post.published);
-    const cover = el(top, 'div', 'ls-peek-cover');
-    cover.hidden = true;
+    if (cover?.url) {
+      const img = el(el(top, 'div', 'ls-peek-cover'), 'img', 'ls-cover');
+      img.alt = cardText(post.body).title || tr('图片', 'Image');
+      img.onerror = () => img.parentElement?.remove();
+      img.src = cover.url;
+    }
     md(top, post.body);
+    // Audio, video and web attachments play on the full page; say they are there.
+    const files = (Array.isArray(post.files) ? post.files : []).filter((f) => !f.type?.startsWith('image/'));
+    if (files.length) {
+      const list = row(top, 'ls-peek-files');
+      for (const f of files) {
+        const item = el(list, 'span', 'ls-row ls-kind');
+        icon(item, mediaLabel(f)[0], 14);
+        el(item, 'span', '', mediaCaption(post, f));
+      }
+    }
     const replies = Array.isArray(post.replies) ? post.replies : [];
     el(box, 'strong', 'ls-peek-count', tr('讨论', 'Discussion') + ' · ' + replies.length);
     if (!replies.length) el(box, 'small', 'ls-peek-note', tr('暂无评论', 'No comments yet'));
@@ -3752,24 +3781,26 @@ function postPeek(host, params) {
       who(item, r.author, r.published);
       md(item, r.body);
     }
-    const files = Array.isArray(post.files) ? post.files : [];
-    const path = post.cover || files.find((f) => f.type?.startsWith('image/'))?.path;
-    if (path) {
-      cover.hidden = false;
-      const img = el(cover, 'img', 'ls-cover');
-      img.alt = cardText(post.body).title || tr('图片', 'Image');
-      cardCover(post, path, signal)
-        .then((blob) => {
-          if (!blob || signal.aborted) return;
-          const url = URL.createObjectURL(blob);
-          blobs.push(url);
-          img.src = url;
-        })
-        .catch(() => {
-          if (!signal.aborted) cover.hidden = true;
-        });
+    // Only the first time: a language switch redraws without pulling the reader back.
+    if (!placed && target) {
+      placed = true;
+      requestAnimationFrame(() => box.querySelector('.ls-reply.ls-arrival')?.scrollIntoView({ block: 'center' }));
     }
-    box.querySelector('.ls-reply.ls-arrival')?.scrollIntoView({ block: 'center' });
+  };
+  const loadCover = () => {
+    const images = (Array.isArray(post?.files) ? post.files : []).filter((f) => f.type?.startsWith('image/'));
+    const path = post?.cover || images[0]?.path;
+    if (!path || cover) return;
+    cover = { pending: true };
+    cardCover(post, path, signal)
+      .then((blob) => {
+        if (!blob || signal.aborted) return;
+        cover = { url: URL.createObjectURL(blob) };
+        draw();
+      })
+      .catch(() => {
+        if (!signal.aborted) cover = { failed: true };
+      });
   };
   const fill = async () => {
     failed = '';
@@ -3780,7 +3811,6 @@ function postPeek(host, params) {
       if (got?.kind === 'draft') throw Error('unavailable');
       // A reply opens in its thread, marked.
       const thread = got.root && got.root !== got.id ? await cardApi('detail', { target: got.root }, signal) : got;
-      people = await cardPeople();
       if (signal.aborted) return;
       target = thread === got ? '' : got.id;
       post = thread;
@@ -3790,6 +3820,13 @@ function postPeek(host, params) {
     }
     draw();
     box.dataset.settled = '1';
+    if (!post) return;
+    loadCover();
+    // Names come from a shared lookup: show the post first, names when they arrive.
+    const found = await cardPeople();
+    if (signal.aborted || !found.length) return;
+    people = found;
+    draw();
   };
   void fill();
   const unsubscribe = ctx.subscribeLocale?.(() => {
@@ -3803,7 +3840,7 @@ function postPeek(host, params) {
       console.warn('[luoshu] peek cleanup', e);
     }
     release();
-    blobs.splice(0).forEach((url) => URL.revokeObjectURL(url));
+    if (cover?.url) URL.revokeObjectURL(cover.url);
     box.remove();
   };
 }
@@ -3811,7 +3848,7 @@ ctx.registerView({
   id: 'post',
   title: () => tr('帖子', 'Post'),
   icon: 'book-open',
-  mount: (host, view) => postPeek(host, view?.getParams?.() || {}),
+  mount: (host, view) => postPeek(host, view?.getParams?.() || {}, view),
 });
 // Quick look first. ⌘ / Ctrl-click, drafts (reviewed in the editor) and hosts
 // that cannot preview here (Mini, older hosts) go to the Luoshu Space as before.
@@ -3880,6 +3917,8 @@ ctx.addStyle(`
 .luoshu.ls-peek .ls-peek-cover .ls-cover{max-height:320px;width:auto;max-width:100%}
 .luoshu.ls-peek .ls-peek-count{padding-top:12px;border-top:1px solid var(--border)}
 .luoshu.ls-peek .ls-peek-note{color:var(--text-muted)}
+.luoshu.ls-peek .ls-peek-files{gap:12px;flex-wrap:wrap;font-size:var(--ui-font-meta);color:var(--text-muted)}
+.luoshu.ls-peek .ls-peek-files .ls-kind{gap:5px}
 .luoshu.ls-peek .ls-reply{display:grid;gap:6px}
 .luoshu .ls-prefs{display:grid;gap:12px}
 .luoshu .ls-prefs .ls-line{margin:0;padding:8px 0;border:0}

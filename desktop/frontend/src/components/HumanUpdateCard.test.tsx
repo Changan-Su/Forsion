@@ -11,6 +11,7 @@ const s = vi.hoisted(() => ({
   details: vi.fn(),
   writes: vi.fn(),
   content: '# 协作说明\n\n回复先给结论。',
+  fail: false,
 }))
 vi.mock('../views/agentProfileNav', () => ({ openHumanProfile: s.openHuman }))
 vi.mock('../stores/detailsSubject', () => ({ showDetails: s.details }))
@@ -24,11 +25,11 @@ vi.mock('../services/humanCollaboration', async (orig) => {
   const real = await orig<typeof import('../services/humanCollaboration')>()
   return {
     ...real,
-    getHumanDocument: async (_e: unknown, target: { kind: string }) => ({
+    getHumanDocument: async (_e: unknown, target: { kind: string }) => { if (s.fail) throw new Error('offline'); return {
       scope: target.kind === 'human' ? { kind: 'human', file: 'HUMAN.md' } : { kind: 'agent', slug: 'xyra' },
       path: '/x/HUMAN.md', content: s.content, version: 'v2', exists: true, updatedAt: null, maxLength: 4000,
       history: [{ id: 'c1', canUndo: true }],
-    }),
+    } },
     undoHumanChange: s.writes,
     saveHumanDocument: s.writes,
   }
@@ -40,7 +41,7 @@ const change = (scope: unknown) => ({
   actor: 'agent' as const, beforeVersion: 'a'.repeat(64), afterVersion: 'b'.repeat(64),
 }) as never
 let root: Root, host: HTMLElement
-beforeEach(() => { host = document.createElement('div'); document.body.append(host); root = createRoot(host); vi.clearAllMocks() })
+beforeEach(() => { s.fail = false; host = document.createElement('div'); document.body.append(host); root = createRoot(host); vi.clearAllMocks() })
 afterEach(() => { act(() => root.unmount()); host.remove() })
 const render = async (scope: unknown) => {
   await act(async () => { root.render(<HumanUpdateCard changes={[change(scope)]} cfg={{ token: 't' } as never} sessionId="s1" agentName="Xyra" />) })
@@ -72,6 +73,18 @@ describe('HumanUpdateCard 就地查看', () => {
     const revise = [...host.querySelectorAll('button')].find(b => b.textContent === '修改')!
     await click(revise)
     expect(s.openHuman).toHaveBeenLastCalledWith(expect.objectContaining({ edit: true }))
+  })
+  it('读不到说明:展开处说读不到,不一直转圈;恢复后收起再点一次重读', async () => {
+    s.fail = true
+    await render({ kind: 'human', file: 'HUMAN.md' })
+    await click(viewButton())
+    await act(async () => { await Promise.resolve() })
+    expect(host.querySelector('[data-human-peek] [role="alert"]')?.textContent).toContain('暂时读不到')
+    s.fail = false
+    await click(viewButton())
+    await click(viewButton())
+    await act(async () => { await Promise.resolve() })
+    expect(host.querySelector('[data-human-peek]')?.textContent).toContain('回复先给结论。')
   })
   it('Agent 那份照旧开右栏详情,不就地展开', async () => {
     await render({ kind: 'agent', slug: 'xyra' })
