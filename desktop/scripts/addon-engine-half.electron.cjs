@@ -326,6 +326,11 @@ async function main() {
     // F 清单不完整:商店版被同 id 的开发副本遮住
     const settleM = async (want, timeout = 30000) => { let s; const ok = await waitFor(async () => { s = await seen(fx.home, MARKET); return want(s) }, timeout, 500); return { ok, s: s || await seen(fx.home, MARKET) } }
     fs.cpSync(path.join(FIXTURE, 'addon'), path.join(fx.plugins, MARKET), { recursive: true })
+    // 真商店安装会在 Forsion 主目录(plugins/ 的上一级)的 .plugin-installs/ 记下这个目录装的包 id(插件安装记录);
+    // 台架直接放目录,要照样补一份,否则按「没有记录的商店目录」拒载
+    const installs = path.join(path.dirname(fx.plugins), '.plugin-installs')
+    fs.mkdirSync(installs, { recursive: true })
+    fs.writeFileSync(path.join(installs, `${MARKET}.json`), JSON.stringify({ dir: MARKET, id: ADDON, source: 'store', at: Date.now() }))
     await win.reload()
     await win.waitForSelector('#root', { timeout: 60000 })
     r = await settleM(present, 90000)
