@@ -217,6 +217,7 @@ import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropS
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
+import { clearDesktopWidgetSnapshot, writeDesktopWidgetSnapshot } from './desktopWidget'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
 setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
@@ -4445,6 +4446,13 @@ app.whenReady().then(async () => {
       }
     },
   })
+  // macOS 系统桌面小组件快照({widgetId?, title?, lines, updatedAt?});非 mac / 包里没有扩展时返回 ok:false,不抛错。
+  // 桌面只有一份(按包的 App Group / 扩展容器):只有这台电脑的主人写,文件夹 Unit / 插件沙箱跑同一个包也不许覆盖它。
+  ipcMain.handle('desktopWidget:write', (e, snap: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    if (!MACHINE_OWNER) return { ok: false, reason: 'not-owner' }
+    return writeDesktopWidgetSnapshot(snap)
+  })
   ipcMain.handle('app:relaunch', (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
     return guardedRestart()
@@ -5924,6 +5932,8 @@ app.whenReady().then(async () => {
       // 就在配置队列里做:删完同一拍退出的约束不破。
       if (opts?.tangu) await chWipe?.afterWipe()
       if (opts?.desktop) await deviceSecrets.wipe().catch(() => {}) // P1-K5:device-secrets.json(配对 / external token)
+      // 系统桌面小组件上的几行(待办标题)在应用数据之外:换成空快照,桌面回到「打开 Forsion 后更新」
+      if (MACHINE_OWNER) await clearDesktopWidgetSnapshot().catch(() => {})
     })
     if (skipped.length) { // 清理不完整:照实告诉用户(引擎已停,之后照常重启)
       console.warn('[clear-data] incomplete:', skipped.join(', '))
