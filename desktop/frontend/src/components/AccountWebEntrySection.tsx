@@ -20,7 +20,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Check, Globe, Home, Users } from 'lucide-react'
 import type { SheetMenuSection } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../i18n'
-import { blockedText } from './unitDirectoryText'
+import { directoryRowState } from './unitDirectoryText'
 import {
   clearWebEntries, currentWebDirectory, primeWebEntries, useWebEntries, webDirectoryInfo, webEntriesAvailable, webEntriesCacheId,
   webEntriesShown, webEntryBlocked, webEntryRows, webRowFresh, webRowUrl, workspaceBase, type WebEntryRow,
@@ -28,9 +28,6 @@ import {
 import type { CachedDirectory } from '../../../shared/unitDirectory'
 
 registerMessages({
-  'unit.entries.onlineBare': { zh: '在线', en: 'Online' },
-  'unit.entries.asleep': { zh: '休眠中', en: 'Asleep' },
-  'unit.entries.offline': { zh: '连不上', en: 'Unreachable' },
   'unit.entries.opening': { zh: '正在打开…', en: 'Opening…' },
   'unit.entries.newTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'unit.entries.noteOffline': { zh: '{name}暂时连不上，稍后再试', en: "Can't reach {name} right now. Try again later." },
@@ -107,13 +104,8 @@ const rowName = (r: WebEntryRow): string => r.kind === 'home' ? translate('unit.
 
 const stateText = (r: WebEntryRow): string | null => {
   if (r.kind === 'home') return translate('unit.directory.personal')
-  const why = blockedText(r.hint)
-  const status = r.status === 'asleep' ? translate('unit.entries.asleep')
-    : r.status === 'offline' ? translate('unit.entries.offline')
-    : r.status === 'online' && r.kind === 'public' ? translate('unit.entries.onlineBare')
-    : null
   // public: 「状态 · 地点」 for every status; organization: role first, then the reason and the status
-  return (r.kind === 'public' ? [status, r.place, why] : [r.place, why, status]).filter(Boolean).join(' · ') || null
+  return directoryRowState({ public: r.kind === 'public', status: r.status, label: r.place, hint: r.hint })
 }
 
 /** Rows split into the panel's groups: home first (no title), each organization, then the public Units. */
