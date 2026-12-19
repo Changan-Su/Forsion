@@ -519,10 +519,10 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   // 外部按 id 停在某封信的速览页(Muse 卡的收件箱条目)。铃铛看不见(Mini 窗口、侧栏收起)或小窗正在收起时不接,调用方退回整页。
   useEffect(() => registerLetterPeek(({ id, title }) => {
     const bell = ref.current
-    // checkVisibility 连 display:none 祖先 / visibility:hidden 一起算;被容器完全裁掉的再看一眼矩形
+    // checkVisibility 连 display:none 祖先 / visibility:hidden 一起算;零尺寸(被收起)也不接
     const rect = bell?.getBoundingClientRect()
     if (!activityEnabled() || !bell || !rect || !bell.checkVisibility({ visibilityProperty: true }) || !rect.width || !rect.height
-      || rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth || rect.top >= innerHeight || dropClosing.current) return false
+      || dropClosing.current) return false
     setMini({ kind: 'mail', id, uid: null, title })
     if (!anchor) setAnchor(rect)
     return true
