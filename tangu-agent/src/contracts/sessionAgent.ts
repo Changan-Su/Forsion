@@ -1,4 +1,4 @@
-import type { AgentConfig } from './clientTypes'
+import type { AgentConfig } from './clientTypes.js'
 
 /** 引擎没指定 Agent 时用的内置默认(= tangu-agent core/tanguHome.ts 的 DEFAULT_AGENT_SLUG;那边带 node 依赖,契约里不引)。 */
 const ENGINE_DEFAULT_AGENT_SLUG = 'xyra'
