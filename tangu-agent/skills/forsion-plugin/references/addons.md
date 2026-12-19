@@ -39,9 +39,8 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views;
-- **give you (Tangu) a tool or a skill for it** ("let you look up / do X in that plugin"): the add-on brings a tool in
-  `tangu-plugins/` that reads a summary its UI half keeps (or the base's saved data itself). See "Tools and skills for Tangu" below (a separate switch,
-  off by default; you still write it when you can't check the switch);
+- **give you (Tangu) a lasting tool or a skill for it** ("做个拓展让你以后能查…"): the add-on brings a tool in
+  `tangu-plugins/` or a skill. See "Tools and skills for Tangu" below (only where this Forsion accepts them);
 - **join two installed plugins** ("when the timer finishes, show my water count", "after a review round, put it on the
   calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
   "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
@@ -570,22 +569,20 @@ read and edit with the file tools.
 An add-on can also bring Tangu a **tool** (an engine plugin in `tangu-plugins/<id>/`) or a **skill**
 (`skills/<name>/SKILL.md`). Sort the request:
 
-- **Tangu should be able to do something new with the plugin** ("让你能看我日历插件里明天的安排", "let Tangu log a
-  habit for me"): write a tool. That is the request even when it is phrased as a question about today's data: build the
-  add-on, don't just try to answer once.
+- **A one-off question about the plugin's data** ("我闪卡今天到期几张?"): answer it now (read the base's vault files or
+  data yourself; if you can't, say so). Then you may ask whether they want a tool so you can always look it up. Build
+  nothing unless they say yes.
+- **A lasting ability** ("以后都能让你查…", "做个拓展让你能记一笔习惯"): write a tool.
 - **Tangu should know how to use the plugin** (which command does what, what its data means, when to suggest it): write
   a skill.
 - **The base's own Tangu tools should behave differently**: an add-on can't do that, in any version. It never changes,
   wraps or replaces another plugin's tools. Say so plainly; offer a new tool under a new name instead.
 
-**Is it on here?** It is a separate switch, off by default (an experimental option, not in Settings yet). Check before
-you plan: in `plugin_sandbox` the status of an add-on that brings tools or skills says "the user's Forsion accepts them";
-when the sandbox instead blocks it with "add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet",
-this Forsion doesn't have it on (or predates it). Then tell the user so in plain words: this Forsion can't put an
-add-on's tools or skills into Tangu yet. Offer the add-on without them (its UI half and commands still work) and write
-nothing for the engine until they choose. No `plugin_sandbox` here (you can't check): **not being able to check is no reason to stop**. Write it, and tell the
-user that it needs add-on tools and skills turned on in their Forsion, which is off by default; while it is off,
-Forsion refuses the whole add-on, so offer the version without them too.
+**Does this Forsion accept them?** Before you write any `tangu-plugins/` or `skills/` file, call `plugin_sandbox_inspect`
+with action `addon_engine` (no sandbox needed) and follow its answer. No: say plainly that this Forsion can't give you an
+add-on's tools or skills yet, offer the add-on without them, write nothing for the engine. Yes: don't bring up any
+setting with the user. No `plugin_sandbox` here (not the desktop): it can't be installed from here; say it needs the
+Forsion desktop with add-on tools and skills turned on, and write the files only if the user still wants them.
 
 **Say the trade-off before you write.** When the UI half needs the base's saved data (not just vault files) and the
 add-on also brings a tool, put this in your plan, before any file: to reach Tangu it must be installed, and once
@@ -593,11 +590,9 @@ installed its UI half can't read that data any more, so the tool has to read it 
 show it, write a summary into the shared folder the UI half reads with `ctx.storage`; or the add-on stays loaded-only,
 without the tool. Let the user pick; don't find out after installing.
 
-**Rules** (the host refuses the package otherwise, with the reason in the status):
+**Rules** (the `addon_engine` answer and the sandbox status repeat what applies; the host refuses the package otherwise):
 
-- Manifest `"minAppVersion": "2.15.3"` or later (older Forsion versions would otherwise load the engine code as an
-  ordinary plugin's).
-- Only `tangu-plugins/` and `skills/`. Never `agents/`.
+- Manifest `minAppVersion` as the `addon_engine` answer says. Only `tangu-plugins/` and `skills/`, never `agents/`.
 - Names: a tool, engine plugin id or skill that has the same name as one Tangu already has (built in, another plugin,
   the user's own, an add-on installed earlier) is **not installed**: the add-on's one gives way, there is no override.
   Start every name with the add-on id (add-on `calendar-plus`: tool `calendar_plus_tomorrow`, skill `calendar-plus-guide`).
@@ -634,23 +629,16 @@ export default {
      base on the sealed list (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`,
      `forsion-business`), the keychain, or anything else in the Forsion home (the host keeps account data there):
      only the base data files it needs. If the data you'd need is anywhere else, say it can't be done.
-- **Only "Install in my Forsion" puts them into Tangu.** Tangu reads tools and skills only from the installed copy in
-  the plugins folder: **Load into Forsion** loads the UI half only. With add-on tools and skills on, Install in my
-  Forsion is offered for such an add-on on the sandbox card, in the sandbox window and in Coding Studio's Sandbox panel.
-  Installing takes down the add-on's development copy (the installed one takes over), and an installed add-on does not
-  count as made on this device: its UI half can no longer read the base's saved JSON or data folder (vault files still
-  work); reading that data is left to the tool (way 2 above). Each code change needs **Install in my Forsion** again
-  (the button then reads Update); when the engine can't swap the code in place, Settings › Plugins says it takes effect
-  after restarting Forsion.
+- **Only "Install in my Forsion" puts them into Tangu.** **Load into Forsion** loads the UI half only. Installing takes
+  down the add-on's development copy, and an installed add-on does not count as made on this device: its UI half can no
+  longer read the base's saved JSON or data folder (vault files still work); reading that data is left to the tool
+  (way 2 above). Each code change needs **Install in my Forsion** again (the button then reads Update).
 
 **What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
 (**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;
-first the cost (installing takes down the development copy, and its UI half then can't read the base's saved data;
-reading that is left to the tool), then that it reaches Tangu only after **Install in my Forsion** (Chinese UI:
-**安装到我的 Forsion**), not Load; and that after installing, they (or you, in a
-new chat) call the tool once to check (a skills-only add-on: ask for its skill). Installed files alone don't prove
-Tangu has it. When you check it yourself, call it once in a new chat and report what it returned; if it isn't there, Settings › Plugins › <the base> › Add-ons says why (not installed, a name already taken,
-restart needed).
+first the cost (its UI half then can't read the base's saved data; reading that is left to the tool), then that it
+reaches Tangu only after **Install in my Forsion** (Chinese UI: **安装到我的 Forsion**), not Load. The sandbox status
+says the rest (installing, checking in a new chat); follow it.
 
 ## Testing an add-on in the plugin sandbox
 

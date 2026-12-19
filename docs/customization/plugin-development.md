@@ -960,7 +960,7 @@ cards.on('activity:review', async () => {
 - **教 Tangu 怎么用这个插件**（哪个命令做什么、数据是什么意思、什么时候该提）：写技能。
 - **改原插件自己给 Tangu 的工具**：做不到，哪一期都不放开。拓展不能改写、包住或换掉别的插件的工具；可以另起一个名字的新工具。
 
-**这台开没开。** 这是单独的一个开关，缺省关（测试性，设置页里还没有）。没开时，带 `tangu-plugins/` 或 `skills/` 的拓展在桌面和插件沙箱里都被拦下，原因是 `add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet`。Tangu 写这种拓展之前先看沙箱的状态，没开就如实告诉用户「这台 Forsion 还不能把拓展的工具和技能放进 Tangu」，问要不要先做不带它们的拓展。
+**这台开没开。** 这是单独的一个开关，缺省关（测试性，设置页里还没有）。没开时，带 `tangu-plugins/` 或 `skills/` 的拓展在桌面和插件沙箱里都被拦下，原因是 `add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet`。开着时桌面会告诉 Tangu（插件沙箱的 `addon_engine` 查询，不用先起沙箱）：Tangu 写这种拓展之前先问一句，没开就如实告诉用户「这台 Forsion 还不能把拓展的工具和技能放进 Tangu」，给不带它们的版本。
 
 **规矩**（不合就拒装，状态里写明原因）：
 

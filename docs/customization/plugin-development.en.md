@@ -971,7 +971,7 @@ An add-on can also bring Tangu a tool (an engine plugin in `tangu-plugins/<id>/`
 - **Tangu should know how to use the plugin** (which command does what, what its data means, when to suggest it): write a skill.
 - **The base plugin's own Tangu tools should behave differently**: that can't be done, in any version. An add-on never changes, wraps or replaces another plugin's tools; it can add a new tool under another name.
 
-**Is it on here?** It is a separate switch, off by default (experimental, not in Settings yet). While it is off, an add-on with `tangu-plugins/` or `skills/` is blocked on the desktop and in the plugin sandbox with `add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet`. Before writing one, Tangu checks the sandbox status; when it is off, it tells the user plainly that this Forsion can't put an add-on's tools and skills into Tangu yet, and asks whether to make the add-on without them.
+**Is it on here?** It is a separate switch, off by default (experimental, not in Settings yet). While it is off, an add-on with `tangu-plugins/` or `skills/` is blocked on the desktop and in the plugin sandbox with `add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet`. While it is on, the desktop tells Tangu so (the plugin sandbox's `addon_engine` query, no sandbox needed): Tangu asks before writing one, and when it is off it tells the user plainly that this Forsion can't put an add-on's tools and skills into Tangu yet, and offers the add-on without them.
 
 **Rules** (otherwise the add-on is refused, with the reason in its status):
 
