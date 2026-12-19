@@ -159,15 +159,17 @@ function useChoose(item: { value: string; onChange(v: string): unknown }): [stri
 }
 
 /** 分段 = 看法胶囊那一颗(LCL ViewModeSwitch:浅底槽 + 凸起滑块、两条边拉伸过去),和侧栏 / 视图头 / 插件工具栏同一种选中态
- *  (10-25 用户定;12-19 通知三档时把设置页这颗原来带框带竖线的 `.seg` 换掉)。整行禁用 = inert + 半透明,单格禁用走 option.disabled。 */
+ *  (10-25 用户定;12-19 通知三档时把设置页这颗原来带框带竖线的 `.seg` 换掉)。用单选模式(radio):读屏是单选组、一个 Tab 停靠点、
+ *  左右键换格;值对不上任何一格时谁也不选。单格禁用走 option.disabled。 */
 function SegmentedControl({ item }: { item: Extract<PluginSettingsItem, { type: 'segmented' }> }) {
   const [v, choose] = useChoose(item)
+  // 整行禁用:每格都禁用(读屏照样读得到当前值和禁用态,不用 inert 把整组藏掉),外层只管半透明
+  const off = !!item.disabled
   const spec = {
-    modes: arr(item.options).map((o) => ({ value: o.value, label: o.label, disabled: !!o.disabled })),
-    value: v, onChange: choose, ariaLabel: item.title,
+    modes: arr(item.options).map((o) => ({ value: o.value, label: o.label, disabled: off || !!o.disabled })),
+    value: v, onChange: choose, ariaLabel: item.title, radio: true,
   }
-  if (item.disabled) return <span inert className="settings-seg-off"><ViewModeSwitch spec={{ ...spec, onChange: () => {} }} /></span>
-  return <ViewModeSwitch spec={spec} />
+  return <span className={`settings-seg${off ? ' is-off' : ''}`}><ViewModeSwitch spec={spec} /></span>
 }
 
 function SelectControl({ item }: { item: Extract<PluginSettingsItem, { type: 'select' }> }) {

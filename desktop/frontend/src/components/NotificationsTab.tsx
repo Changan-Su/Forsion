@@ -51,13 +51,14 @@ export function NotificationsTab() {
   const [guideOn, setGuideOn] = useState(guideEnabled)
   const [guideReset, setGuideReset] = useState(false)
   const patchQuota = (p: Partial<QuotaAlertPrefs>): void => { const next = { ...quota, ...p }; setQuota(next); writeQuotaPrefs(next) }
-  // 每类事件三格胶囊(12-19 方案 B):关 / 应用内 / 系统通知。「系统通知」总开关关着时第三格置灰,停在第三格的显示成「应用内」
-  // (实际也只到应用内;存的档不改写,总开关打开后回到原样)。
+  // 每类事件三格胶囊(12-19 方案 B):关 / 应用内 / 系统通知。「系统通知」总开关关着时第三格置灰、选不了;已经选在第三格的照实显示
+  // (滑块停在置灰的格上,实际只到应用内 —— 总开关的说明写着),不画成「应用内」:画成应用内的话用户点「应用内」是同值、存不进去
+  // (Codex 12-19 第 10 条)。
   const eventLevelItem = (id: string, title: string): PluginSettingsItem => {
     const level = eventLevel(prefs, id)
     return {
       type: 'segmented', id, title, disabled: off,
-      value: level === 'os' && !prefs.osEnabled ? 'app' : level,
+      value: level,
       options: [
         { value: 'off', label: t('ntf.level.off') },
         { value: 'app', label: t('ntf.level.app') },

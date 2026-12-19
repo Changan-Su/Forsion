@@ -103,8 +103,48 @@ describe('notificationStore', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('改档对排着的卡也立刻生效:系统档排队的卡改成应用内后,退到后台不再补发系统通知', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    const doc = { focus: true }
+    vi.stubGlobal('document', { hasFocus: () => doc.focus, visibilityState: 'visible' })
+    try {
+      useNotifications.getState().setBanner(true)
+      notifyApp({ text: 'first', event: 'sync.done' })
+      notifyApp({ text: 'queued', event: 'sync.done' }) // 手机横幅一次一条,这张排着、欠着系统通知
+      useNotifications.getState().setEventLevel('sync.done', 'app')
+      doc.focus = false
+      useNotifications.getState().visibilityChanged()
+      vi.advanceTimersByTime(20_000)
+      expect(os).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('同 key 的回执换上去时,旧卡欠的系统通知作废(不会把回执内容补发出去)', () => {
+    const os = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify: os } })
+    const doc = { focus: true }
+    vi.stubGlobal('document', { hasFocus: () => doc.focus, visibilityState: 'visible' })
+    try {
+      useNotifications.getState().setBanner(true)
+      notifyApp({ text: 'first', event: 'sync.done' })
+      notifyApp({ text: 'queued', event: 'sync.done', dedupeKey: 'k' })
+      notifyApp({ text: 'receipt', event: 'sync.done', dedupeKey: 'k', receipt: true })
+      doc.focus = false
+      useNotifications.getState().visibilityChanged()
+      vi.advanceTimersByTime(20_000)
+      expect(os.mock.calls.map((c) => c[1])).not.toContain('receipt')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('退回老版本后在老版本里拨过开关:两份对不上时照老开关读', () => {
+    expect(eventLevel({ events: { x: false }, levels: { x: 'app' } }, 'x')).toBe('off')
+    expect(eventLevel({ events: { x: true }, levels: { x: 'off' } }, 'x')).toBe('os')
+    expect(eventLevel({ events: { x: true }, levels: { x: 'app' } }, 'x')).toBe('app')
+  })
+
   it('读档位:选过的优先;只拨过旧开关的按 true → 系统通知、false → 关;都没设回落缺省(其他来信缺省关)', () => {
-    expect(eventLevel({ events: { x: false }, levels: { x: 'app' } }, 'x')).toBe('app')
+    expect(eventLevel({ events: { x: true }, levels: { x: 'app' } }, 'x')).toBe('app')
     expect(eventLevel({ events: { 'sync.done': true } }, 'sync.done')).toBe('os')
     expect(eventLevel({ events: { 'agent.done': false } }, 'agent.done')).toBe('off')
     expect(eventLevel({ events: {} }, 'agent.done')).toBe('os')
