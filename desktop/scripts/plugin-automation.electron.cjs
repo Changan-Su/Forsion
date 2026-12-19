@@ -281,9 +281,9 @@ async function main() {
 
     // P5 用户改过 → 模板升版不盖
     const id = `plugin:${PLUGIN}:${DIRECT}`
-    const edit = await engine(fx.home, '/agent/special/muse/triggers', { id, actor: 'user', cond_type: 'every', interval: '1h', actions: [{ type: 'notify', title: 'Check stock (mine)' }], enabled: true })
+    const edit = await engine(fx.home, '/agent/special/muse/triggers', { id, actor: 'user', desc: 'Check stock (mine)', cond_type: 'every', interval: '1h', actions: [{ type: 'notify', title: 'Check stock (mine)' }], enabled: true })
     r = ruleOf(fx.home, DIRECT)
-    check('P5a 在自动化里改了内容 → 标成改过', edit.status === 200 && r?.edited === true, `status=${edit.status} ${brief(r)}`)
+    check('P5a 在自动化里改了内容 → 标成改过', edit.status === 200 && r?.edited === true, `status=${edit.status} ${edit.status === 200 ? '' : JSON.stringify(edit.body)} ${brief(r)}`)
     fs.writeFileSync(path.join(fx.pdir, 'automations', `${DIRECT}.json`), JSON.stringify(DIRECT_V2, null, 2))
     const list = await listTemplates(fx.home)
     const inst = list?.find((x) => x.key === DIRECT)?.instance
