@@ -22,7 +22,7 @@ import { registerAppearance, clearPluginAppearance, useAppearance } from '../../
 
 import { create } from 'zustand'
 import { normalizeWidget } from './widgetFaces'
-import { onOpenTarget, prepareOpenTarget } from './openTargets'
+import { onOpenTarget, openSpaceWithTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
@@ -94,7 +94,7 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openPanel, openObject, spaceOpensElsewhere, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
@@ -851,13 +851,8 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
       if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
-      const after = opts && typeof opts === 'object' && 'target' in opts ? prepareOpenTarget(pluginId, id, opts.target, spaceOpensElsewhere(id)) : null
-      let opened = false
-      try { opened = (await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok } finally { if (!opened) after?.failed() }
-      if (!opened) return false
-      await new Promise((r) => requestAnimationFrame(() => r(null)))
-      if (alive) after?.opened(); else after?.failed()
-      return true
+      const target = opts && typeof opts === 'object' && 'target' in opts ? { value: opts.target } : null
+      return openSpaceWithTarget(pluginId, id, target, { kind: 'plugin', container: pluginId }, () => alive)
     },
     onOpenTarget: (cb) => {
       if (!alive || typeof cb !== 'function') return () => {}

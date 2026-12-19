@@ -41,7 +41,7 @@ import { PageScopeCtx, setActivePageScope, usePageStore, useScopedPageStore } fr
 import { BlockHost } from '@amadeus/components/BlockHost'
 import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
-import { parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
+import { homeIdOfBlock, parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
 import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
 import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
@@ -56,7 +56,7 @@ import {
   DASH3_COLS, DASH3_DEFAULT, DASH3_DEFAULT_MINI, DASH3_DEFAULT_TEXT, DASH3_GAP_PX,
   DASH3_MAX_ROWS, DASH3_ROW_PX, DASH3_SIZES, colsForWidth, dash3BucketOf, dash3MinCell, dash3Size,
   dropIntoRow, grid3IsStale, layoutDash3Rows, moveBeside, nextPinRow, orderedIds, readDash3Layout, readDash3Pins,
-  reconcileGrid, reconcilePins, renumber, setDash3InFm, setDash3PinsInFm, setDashModeInFm, spanFor,
+  reconcileGrid, reconcilePins, renumber, setDash3InFm, setDash3PinsInFm, readDash3Sized, reconcileSized, setDash3SizedInFm, setDashModeInFm, spanFor,
   type Cell, type Dash3Layout, type Dash3Pins, type Dash3SizeKey,
 } from '@amadeus-shared/dashboard3'
 import { DashFiltersCtx, DashFieldsCtx, useDashSources } from '@amadeus/dashboard/dashFiltersCtx'
@@ -417,6 +417,9 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   /** 手工行位。读不懂只**停掉 pin 的写入**、整页按自动排版渲染 —— 卡一张不少,不像布局键那样必须冻结。 */
   const readPins = useMemo(() => readDash3Pins(fmExtra), [fmExtra])
   const pins: Dash3Pins = readPins.ok ? readPins.pins : NO_PINS
+  /** 用户亲手定过尺寸的卡(选档 / 拖把手):自动排版不再给它换档。读不懂 = 不知道:按旧规则排、不写这个键。 */
+  const readSized = useMemo(() => readDash3Sized(fmExtra), [fmExtra])
+  const sized = useMemo(() => new Set(readSized.ok ? readSized.ids : []), [readSized])
   /** 页面级筛选:一处改、全页跟随。读不懂就当没有筛选 —— 它只影响取数,不像布局那样丢了就回不来。 */
   const fields = useDashSources()
   const readFilters = useMemo(() => readDashFilters(fmExtra), [fmExtra])
@@ -444,6 +447,14 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   }
   const applyLayout = (next: Dash3Layout, expect?: unknown): boolean =>
     writeFm(setDash3InFm(store.getState().manifest?.fmExtra ?? '', next), expect)
+  /** 用户亲手改尺寸(菜单选档 / 拖把手):布局和「定过尺寸」一次落笔。选的恰好是缺省档也算定过 ——
+   *  否则和「没动过」分不出来,自动排版会把它换掉(列表卡选「中」被缩回小档)。标记键读不懂就只写布局。 */
+  const applySize = (id: string, cur: Dash3Layout, w: number, h: number, expect?: unknown, mark = true): boolean => {
+    let fm = setDash3InFm(store.getState().manifest?.fmExtra ?? '', { ...cur, [id]: { ...cur[id], w, h } })
+    const marks = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
+    if (mark && fm !== null && marks.ok && !marks.ids.includes(id)) fm = setDash3SizedInFm(fm, [...marks.ids, id]) ?? fm
+    return writeFm(fm, expect)
+  }
   /** 布局现读:落笔要对**当下**磁盘那份判,不能用渲染闭包里的旧值(画布版同源纪律)。 */
   const freshLayout = (): Dash3Layout | null => {
     const r = readDash3Layout(store.getState().manifest?.fmExtra ?? '')
@@ -458,12 +469,16 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (frozen || !read3.ok || stale) return
     const nextLayout = reconcileGrid(layout, ids)
     const nextPins = readPins.ok ? reconcilePins(pins, ids) : null
-    if (!nextLayout && !nextPins) return
+    // 标记按落笔这一刻的 frontmatter 现算(渲染快照可能已旧:同步回灌 / 刚选的档会被旧列表盖掉)
+    const liveSized = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
+    const nextSized = liveSized.ok ? reconcileSized(liveSized.ids, ids) : null
+    if (!nextLayout && !nextPins && !nextSized) return
     let fm = store.getState().manifest?.fmExtra ?? ''
     if (nextLayout) fm = setDash3InFm(fm, nextLayout) ?? fm
     if (nextPins) fm = setDash3PinsInFm(fm, nextPins) ?? fm
+    if (nextSized) fm = setDash3SizedInFm(fm, nextSized) ?? fm
     writeFm(fm)
-  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale, frozen]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ids, layout, pins, readSized, manifest, activePage, dashPath, read3.ok, readPins.ok, stale, frozen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 响应式列数:唯一的「几何计算」。窗口宽度 → 12 的偶因数里放得下的最大那档。
   const hostRef = useRef<HTMLDivElement>(null)
@@ -538,7 +553,8 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     if (live.w === s.w && live.h === s.h) return
     const cur = freshLayout()
     if (!cur || !cur[s.id]) return // 手势期间这张卡没了 → 别把它写回来
-    applyLayout({ ...cur, [s.id]: { ...cur[s.id], w: live.w, h: live.h } }, s.nonce)
+    // 被系统取消的手势(pointercancel)照旧落几何,但不算用户定过档
+    applySize(s.id, cur, live.w, live.h, s.nonce, e?.type !== 'pointercancel')
   }
 
   /** 手工行的回头路(pin 否则是单行道):把这一行整行交回自动编排器。 */
@@ -554,7 +570,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const setCardSize = (id: string, w: number, h: number): void => {
     const cur = freshLayout()
     if (!cur || !cur[id]) return
-    applyLayout({ ...cur, [id]: { ...cur[id], w, h } })
+    applySize(id, cur, w, h)
   }
 
   // ── 拖拽重排:拖动中按指针实时改**预览序**,编排重跑、其它卡由弹簧真实让位(RGL/Home Assistant
@@ -1161,9 +1177,10 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     // choices 只剩它自己 —— DP 只排版,绝不把手调宽高换成「更合群」的档(此前空列代价 2.25/列
     // vs 距离 2/格,拼行几乎恒赢 → 松手弹回,resize 形同虚设 = 用户实报)。
     // 还在默认档的卡(从没动过/模板刚落)保留具名档备选,自动拼行照旧(拍板保留的 DP 观感)。
+    // 选的恰好就是默认档也算表过态:dashboard3s: 里记着(applySize),不然「中」会被换成小档。
     // 摆过位置(有 pin)同样蕴含「尺寸是铁的」:DP 换档会当场把手工行的列位算错。
     const def = dash3Size(profile.defaultSize)
-    const untouched = !rowPins[id] && (!layout[id] || (layout[id].w === def.w && layout[id].h === def.h))
+    const untouched = !rowPins[id] && !sized.has(id) && (!layout[id] || (layout[id].w === def.w && layout[id].h === def.h))
     const choices = sizing?.id === id || !untouched
       ? [custom]
       : [custom, ...profile.sizes.map((key) => dash3Size(key)).filter((s) => s.w !== custom.w || s.h !== custom.h)]
@@ -1382,6 +1399,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
                         locked={locked}
                         chrome={isChrome(meta.widget?.kind)}
                         kind={parseWidgetRef(blocks[id]?.content ?? '') ? 'widget' : meta.widget?.kind ?? 'text'}
+                        homeId={homeIdOfBlock(blocks[id]?.content ?? '')}
                         surface={profileOf(blocks[id]?.content ?? '').surface}
                         size={size}
                         dragging={dragId === id}
@@ -1582,10 +1600,12 @@ function useCellSpring(ref: RefObject<HTMLElement | null>, cell: string, box: re
 /** 统一外壳。**卡片长什么样只由这里决定** —— 圆角、描边、内边距、标题条、把手全在这一层,
  *  卡里装的是日历还是笔记都一个样。这是「统一」的唯一来源。 */
 function GridCard({
-  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
+  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, homeId, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
   onOpen, onInteract, onDelete, onMenu, onGripDown,
 }: {
   id: string
+  /** 这张卡在主页上的卡 id(widgetBoard.homeIdOfBlock):系统桌面小组件深链按它在仪表盘主页上找卡。 */
+  homeId?: string | null
   rowStart: number
   rowSpan: number
   colStart: number
@@ -1634,6 +1654,7 @@ function GridCard({
         ref={cardRef}
         className={`dash3-card${chrome ? ' dash3-card--chrome' : ''}`}
         data-key={id}
+        data-dash-home-id={homeId || undefined}
         data-kind={kind}
         data-surface={surface}
         data-size={size}

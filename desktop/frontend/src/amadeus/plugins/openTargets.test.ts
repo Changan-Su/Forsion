@@ -4,10 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const store = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v) }, removeItem: (k: string) => { store.delete(k) } })
 let windowSpace = ''
-vi.mock('@lcl/engine', () => ({ get WINDOW_SPACE_ID() { return windowSpace } }))
-const { onOpenTarget, prepareOpenTarget, __resetOpenTargets, OPEN_TARGET_KEY, OPEN_TARGET_TTL_MS } = await import('./openTargets')
+let elsewhere = false
+let openOk = true
+const opened: Array<{ id: string; place: unknown }> = []
+vi.mock('@lcl/engine', () => ({
+  get WINDOW_SPACE_ID() { return windowSpace },
+  spaceOpensElsewhere: () => elsewhere,
+  openObject: async (ref: { id: string }, _how: string, place: unknown) => { opened.push({ id: ref.id, place }); return { ok: openOk } },
+}))
+vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0))
+const { onOpenTarget, prepareOpenTarget, openSpaceWithTarget, __resetOpenTargets, OPEN_TARGET_KEY, OPEN_TARGET_TTL_MS } = await import('./openTargets')
 
-beforeEach(() => { __resetOpenTargets(); store.clear(); windowSpace = '' })
+beforeEach(() => { __resetOpenTargets(); store.clear(); windowSpace = ''; elsewhere = false; openOk = true; opened.length = 0 })
 
 describe('openTargets', () => {
   it('就地打开:打开后交给本窗口同一插件,别的插件收不到;太长的目标不带', () => {
@@ -65,5 +73,29 @@ describe('openTargets', () => {
       onOpenTarget('luoshu', (e) => got.push(e.target))
       expect(got).toEqual([])
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('openSpaceWithTarget(插件 openSpace 与宿主入口共用)', () => {
+  it('就地打开:按给的来源开,一帧后交给同名插件;不带 target 就不交', async () => {
+    const got: string[] = []
+    onOpenTarget('forsion-calendar', (e) => got.push(`${e.space}:${e.target}`))
+    expect(await openSpaceWithTarget('forsion-calendar', 'calendar', { value: 'day:2026-12-19' }, { kind: 'chat-card' })).toBe(true)
+    expect(opened).toEqual([{ id: 'calendar', place: { kind: 'chat-card' } }])
+    expect(got).toEqual(['calendar:day:2026-12-19'])
+    expect(await openSpaceWithTarget('forsion-calendar', 'calendar', null, { kind: 'chat-card' })).toBe(true)
+    expect(got).toHaveLength(1)
+  })
+  it('打开失败 → false,别处留的待领收回;中途插件停了 → 不交', async () => {
+    elsewhere = true
+    openOk = false
+    expect(await openSpaceWithTarget('forsion-calendar', 'calendar', { value: 't1' }, { kind: 'api' })).toBe(false)
+    expect(store.has(OPEN_TARGET_KEY)).toBe(false)
+    elsewhere = false
+    openOk = true
+    const got: string[] = []
+    onOpenTarget('forsion-calendar', (e) => got.push(e.target))
+    expect(await openSpaceWithTarget('forsion-calendar', 'calendar', { value: 't2' }, { kind: 'api' }, () => false)).toBe(true)
+    expect(got).toEqual([])
   })
 })

@@ -16,6 +16,7 @@ import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
 import { registerMessages, translate } from './i18n'
 import { resolveSpaceLanding } from './spaceLanding'
+import { findHomeCard } from './homeCardFind'
 
 registerMessages({
   'deeplink.unrecognized': { zh: '无法识别的 Forsion 链接', en: 'Unrecognized Forsion link' },
@@ -81,18 +82,15 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
 }
 
 /** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
- *  逐帧找最多约 2 秒;窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。找不到(已删 / 主页换成了仪表盘)就停在主页,不报错。 */
+ *  逐帧找最多约 4 秒(仪表盘主页要先读文件);窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
+ *  data-dash-home-id 找(homeCardFind.ts)。找不到(已删 / 没摆上主页)就停在主页,不报错。 */
 function focusHomeWidget(id: string): void {
-  const deadline = Date.now() + 2000
-  const key = CSS.escape(id)
+  const deadline = Date.now() + 4000
   const tick = (): void => {
-    let el = document.querySelector<HTMLElement>(`[data-home-id="${key}"]`)
-    const strip = el ? null : document.querySelector<HTMLElement>(`[data-home-strip-id="${key}"]`)
-    if (strip) {
-      if (strip.getAttribute('aria-expanded') !== 'true') strip.click()
-      el = strip
-    }
-    if (!el) { if (Date.now() < deadline) requestAnimationFrame(tick); return }
+    const hit = findHomeCard(document, id)
+    if (!hit) { if (Date.now() < deadline) requestAnimationFrame(tick); return }
+    const el = hit.el
+    if (hit.strip && el.getAttribute('aria-expanded') !== 'true') el.click()
     el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     el.classList.add('amx-block-flash')
     setTimeout(() => el.classList.remove('amx-block-flash'), 1300)
