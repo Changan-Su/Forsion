@@ -4,14 +4,16 @@
  *
  * 真 Electron(out/)× 本机托管的真引擎(mode managed,跑 ../tangu-agent/dist)× 临时 TANGU_HOME / user-data-dir / 工作区
  * (不改 HOME,带 --use-mock-keychain;不碰 ~/.forsion 和 ~/.forsion-dev;沙箱、浏览器、Unit 都关着)。
- * 夹具 = 界面插件 demo-shop(没有别的设置),automations/ 里三份模板:
- *   restock-reminder 直接能开 / low-stock 要填参数(安全线,没有缺省)/ order-review 要过目(agent_run)。
+ * 夹具 = 界面插件 demo-shop(没有别的设置),automations/ 里四份模板:
+ *   restock-reminder 直接能开 / low-stock 要填参数(安全线,没有缺省)/ order-review 要过目(agent_run)/ nightly-check 直接能开。
+ * 规则文件除 P0 外一律严格读:读不到、解析不了就算失败(不当空)。
  * 依次:
- *   P0 设置左栏列出 demo-shop,设置页「自动化」组三行都关着,规则文件里没有它的规则;
- *   P1 开第一行 → 规则文件多一条带 origin 的 plugin:demo-shop:restock-reminder;关掉再开 → 同一条、没被标成改过;
+ *   P0 设置左栏列出 demo-shop,设置页「自动化」组都关着,过目行没有开关,规则文件里没有它的规则;
+ *   P1 开第一行 → 规则文件恰好一条 plugin:demo-shop:restock-reminder,内容 = 模板;关掉再开 → 同一条(id / 建立时间 / 内容不变)、没被标成改过;
  *   P2 参数行:不填「打开」不可点,填了能开,origin 记下参数;
- *   P3 要过目的:主窗开出草稿(标题「来自 Demo shop · …」),存之前规则文件一字不变;存下 → 一条带 origin 的 w- 规则、没标改过;
- *   P4 停用插件 → 三条都关;启用 → 原来开着的回来,都没标改过;
+ *   P3 要过目的:主窗开出草稿(标题「来自 Demo shop · …」),存之前规则文件一字不变;存下 → 恰好一条带 origin 的 w- 规则、内容 = 模板、没标改过;
+ *   P4 先摆出四种实例(开着的 / 用户先在设置里关掉的 / 停用期间存成暂停的 / 引擎停掉的),停用插件 → 只有开着的被标成「插件停的」;
+ *      启用 → 只开回第一种,其余三种照旧关着,都没标改过;
  *   P5 用户在自动化里改了内容(经规则接口)→ 模板升版不盖,列表报有新版;详情有「来源」和「插件有新版」,「查看差异」原地展开;
  *      「换成新版」→ 规则换成新版、不再算改过。
  * 截图(设置页、详情,浅 / 深)写到 SHOTS 目录(缺省 = 临时目录下 shots/)。结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
@@ -30,6 +32,7 @@ const PLUGIN = 'demo-shop'
 const DIRECT = 'restock-reminder'
 const PARAM = 'low-stock'
 const REVIEW = 'order-review'
+const LOOP = 'nightly-check'
 const KEEP = process.env.KEEP === '1'
 
 const checks = []
@@ -65,6 +68,12 @@ const TEMPLATES = {
     name: { zh: '整理今天的订单', en: 'Summarize today\'s orders' },
     description: { zh: '每小时让助手整理一次订单', en: 'Ask the assistant to summarize orders every hour' },
     rule: { cond_type: 'every', interval: '1h', actions: [{ type: 'agent_run', agentSlug: 'xyra', prompt: 'Summarize today\'s orders.' }] },
+  },
+  [LOOP]: {
+    formatVersion: 1,
+    name: { zh: '夜间对账', en: 'Nightly check' },
+    description: { zh: '每天提醒对一次账', en: 'Remind me to reconcile every day' },
+    rule: { cond_type: 'every', interval: '1d', actions: [{ type: 'notify', title: 'Reconcile' }] },
   },
 }
 /** 升版后的直接模板:间隔和说明都变了。 */
@@ -146,17 +155,37 @@ async function engine(home, p, body) {
 }
 const listTemplates = async (home) => (await engine(home, `/agent/special/automation/plugin-templates?plugin=${PLUGIN}`)).body?.templates || null
 
-/** 规则文件原文(没有 = 空串)和里面 demo-shop 的规则。 */
-function rulesRaw(home) { try { return fs.readFileSync(path.join(home, 'agents', 'muse', 'triggers.json'), 'utf8') } catch { return '' } }
-function ownRules(home) {
-  const raw = rulesRaw(home)
-  if (!raw) return []
-  const j = JSON.parse(raw)
-  const list = Array.isArray(j) ? j : (j.triggers || j.rules || [])
-  return list.filter((r) => r.origin?.plugin === PLUGIN || String(r.id).startsWith(`plugin:${PLUGIN}:`))
+/** 规则文件原文和里面 demo-shop 的规则。只有 P0(还没建过规则)传 lenient:文件不存在 = 空;
+ *  其余一律严格:读不到、解析不了、形状不对都抛错(不当空;waitFor 里抛错 = 没等到)。 */
+const rulesFile = (home) => path.join(home, 'agents', 'muse', 'triggers.json')
+function rulesRaw(home, lenient = false) {
+  try { return fs.readFileSync(rulesFile(home), 'utf8') } catch (e) { if (lenient && e?.code === 'ENOENT') return ''; throw e }
 }
+function rulesList(raw) {
+  const j = JSON.parse(raw)
+  const list = Array.isArray(j) ? j : j?.triggers
+  if (!Array.isArray(list)) throw new Error('triggers.json: unexpected shape')
+  return { j, list }
+}
+function ownRules(home, lenient = false) {
+  const raw = rulesRaw(home, lenient)
+  if (!raw && lenient) return []
+  return rulesList(raw).list.filter((r) => r.origin?.plugin === PLUGIN || String(r.id).startsWith(`plugin:${PLUGIN}:`))
+}
+/** 模拟引擎自己停掉一条规则(循环保护):直接改规则文件,原子换名。 */
+function engineDisable(home, id) {
+  const { j, list } = rulesList(rulesRaw(home))
+  const r = list.find((x) => x.id === id)
+  if (!r) throw new Error(`rule ${id} missing`)
+  Object.assign(r, { enabled: false, disabledBy: 'engine', disabledReason: 'Loop guard (fixture)' })
+  delete r.pausedByPlugin
+  fs.writeFileSync(`${rulesFile(home)}.tmp`, JSON.stringify(j, null, 2))
+  fs.renameSync(`${rulesFile(home)}.tmp`, rulesFile(home))
+}
+const pausesOf = (home) => JSON.parse(fs.readFileSync(path.join(home, 'agents', 'muse', 'plugin-pauses.json'), 'utf8'))
+const notifyTitles = (r) => (r?.actions || []).map((a) => `${a.type}:${a.title ?? a.prompt ?? ''}`).join('|')
 const ruleOf = (home, key) => ownRules(home).find((r) => r.id === `plugin:${PLUGIN}:${key}`)
-const brief = (r) => r ? JSON.stringify({ id: r.id, on: r.enabled, edited: r.edited, origin: r.origin && { key: r.origin.key, params: r.origin.params }, interval: r.cond?.interval, actions: r.actions }) : 'none'
+const brief = (r) => r ? JSON.stringify({ id: r.id, on: r.enabled, edited: r.edited, by: r.disabledBy, pp: r.pausedByPlugin, origin: r.origin && { key: r.origin.key, params: r.origin.params }, interval: r.cond?.interval, actions: r.actions }) : 'none'
 
 async function openSettings(app, win) {
   for (const p of app.windows()) if (p.url().includes('window=floating')) await p.close().catch(() => {})
@@ -218,27 +247,34 @@ async function main() {
     const p0 = {
       nav: navListed,
       direct: await checked(switchOf(fl, DIRECT)),
+      loop: (await switchOf(fl, LOOP).count()) === 1 && !(await checked(switchOf(fl, LOOP))),
       paramSwitch: await switchOf(fl, PARAM).count(),
       paramSetup: await fl.locator(`[data-template-setup="${PARAM}"]`).count(),
+      reviewSwitch: await switchOf(fl, REVIEW).count(),
       reviewSetup: await fl.locator(`[data-template-setup="${REVIEW}"]`).count(),
-      rules: ownRules(fx.home).length,
+      rules: ownRules(fx.home, true).length,
     }
-    check('P0 设置左栏列出插件;「自动化」组三行都关着(参数行 / 过目行只给「设置…」),规则文件里没有它的规则',
-      p0.nav > 0 && !p0.direct && p0.paramSwitch === 0 && p0.paramSetup === 1 && p0.reviewSetup === 1 && p0.rules === 0, JSON.stringify(p0))
+    check('P0 设置左栏列出插件;「自动化」组都关着(参数行 / 过目行没有开关、只给「设置…」),规则文件里没有它的规则',
+      p0.nav > 0 && !p0.direct && p0.loop && p0.paramSwitch === 0 && p0.paramSetup === 1 && p0.reviewSwitch === 0 && p0.reviewSetup === 1 && p0.rules === 0, JSON.stringify(p0))
 
     // P1 开第一行;关掉再开 = 同一条、不算改过
     await switchOf(fl, DIRECT).click()
     let ok = await waitFor(() => ruleOf(fx.home, DIRECT)?.enabled === true, 15000)
     let r = ruleOf(fx.home, DIRECT)
+    const first = r
+    const directContent = (x) => JSON.stringify({ cond: x?.cond, actions: x?.actions })
     const viewLink = await fl.waitForSelector(`[data-setting-anchor="automation-template:${DIRECT}"] .plugin-automation-link`, { timeout: 10000 }).then(() => true, () => false)
-    check('P1a 开第一行 → 规则文件多一条带 origin 的实例,行下出「在自动化里查看」', ok && r?.origin?.kind === 'plugin-template' && r.origin.key === DIRECT && viewLink, `${brief(r)} link=${viewLink}`)
+    check('P1a 开第一行 → 规则文件恰好一条带 origin 的实例,内容 = 模板,行下出「在自动化里查看」',
+      ok && ownRules(fx.home).length === 1 && r?.id === `plugin:${PLUGIN}:${DIRECT}` && r.origin?.kind === 'plugin-template' && r.origin.key === DIRECT && typeof r.origin.rev === 'string'
+        && r.cond?.type === 'every' && r.cond.interval === '1h' && notifyTitles(r) === 'notify:Check stock' && viewLink, `${brief(r)} link=${viewLink}`)
     await switchOf(fl, DIRECT).click()
     ok = await waitFor(() => ruleOf(fx.home, DIRECT)?.enabled === false, 15000)
     await waitFor(async () => !(await checked(switchOf(fl, DIRECT))) && await switchOf(fl, DIRECT).isEnabled(), 10000)
     await switchOf(fl, DIRECT).click()
     ok = ok && await waitFor(() => ruleOf(fx.home, DIRECT)?.enabled === true, 15000)
     r = ruleOf(fx.home, DIRECT)
-    check('P1b 关掉再开 → 同一条规则、没被标成改过', ok && ownRules(fx.home).length === 1 && !r?.edited, brief(r))
+    check('P1b 关掉再开 → 同一条规则(id / 建立时间 / 内容不变)、没被标成改过',
+      ok && ownRules(fx.home).length === 1 && r?.id === first?.id && r.createdAt === first?.createdAt && directContent(r) === directContent(first) && !r.edited, brief(r))
 
     // P2 参数行
     await fl.locator(`[data-template-setup="${PARAM}"]`).click()
@@ -264,20 +300,55 @@ async function main() {
     check('P3a 要过目的 → 主窗开出草稿(标题「来自 Demo shop · …」),存之前规则文件一字不变', !!head && /Demo shop/.test(head) && /订单|orders/i.test(head) && unchanged, JSON.stringify({ head, unchanged }))
     await win.locator('[data-auto-builder-save]').click()
     ok = await waitFor(() => ownRules(fx.home).some((x) => x.origin?.key === REVIEW), 20000)
-    const saved = ownRules(fx.home).find((x) => x.origin?.key === REVIEW)
-    check('P3b 存下 → 一条带 origin 的 w- 规则,没标改过', ok && /^w-/.test(saved?.id || '') && !saved?.edited && saved?.enabled === true, brief(saved))
+    const reviews = ownRules(fx.home).filter((x) => x.origin?.key === REVIEW)
+    const saved = reviews[0]
+    const act = saved?.actions?.[0]
+    check('P3b 存下 → 恰好一条带 origin 的 w- 规则(插件共三条),内容 = 模板,没标改过',
+      ok && reviews.length === 1 && ownRules(fx.home).length === 3 && /^w-/.test(saved?.id || '') && !saved.edited && saved.enabled === true
+        && saved.cond?.type === 'every' && saved.cond.interval === '1h' && saved.actions?.length === 1 && act?.type === 'agent_run' && act.prompt === 'Summarize today\'s orders.',
+      brief(saved))
 
-    // P4 停用 / 启用插件
+    // P4 四种实例:开着的(DIRECT)/ 用户先在设置里关掉的(PARAM)/ 停用期间存成暂停的(REVIEW)/ 引擎停掉的(LOOP)
     fl = await openSettings(app, win)
+    await fl.waitForSelector(`[data-template-switch="${PARAM}"]`, { timeout: 20000 })
+    await switchOf(fl, PARAM).click()
+    ok = await waitFor(() => ruleOf(fx.home, PARAM)?.enabled === false, 15000)
+    await waitFor(async () => await switchOf(fl, LOOP).isEnabled(), 10000)
+    await switchOf(fl, LOOP).click()
+    ok = ok && await waitFor(() => ruleOf(fx.home, LOOP)?.enabled === true, 15000)
+    engineDisable(fx.home, `plugin:${PLUGIN}:${LOOP}`)
+    const prep = [ruleOf(fx.home, DIRECT), ruleOf(fx.home, PARAM), ruleOf(fx.home, LOOP)]
+    check('P4 摆好:开着的 / 用户关掉的 / 引擎停掉的',
+      ok && prep[0]?.enabled === true && prep[1]?.enabled === false && prep[1].disabledBy === 'user' && prep[2]?.enabled === false && prep[2].disabledBy === 'engine',
+      prep.map(brief).join(' | '))
     const pluginSwitch = fl.locator(`[data-plugin-settings="${PLUGIN}"] [data-plugin-switch]`).first()
     await pluginSwitch.click()
     await skipDisableReason(fl)
-    ok = await waitFor(() => { const rs = ownRules(fx.home); return rs.length === 3 && rs.every((x) => x.enabled === false) }, 30000, 500)
-    check('P4a 停用插件 → 三条都关', ok, ownRules(fx.home).map(brief).join(' | '))
+    const reviewId = saved?.id
+    const byPlugin = () => ownRules(fx.home).filter((x) => x.pausedByPlugin).map((x) => x.id).sort().join(',')
+    ok = await waitFor(() => { const rs = ownRules(fx.home); return rs.length === 4 && rs.every((x) => x.enabled === false) && byPlugin() === [`plugin:${PLUGIN}:${DIRECT}`, reviewId].sort().join(',') }, 30000, 500)
+    const ledger = (() => { try { return pausesOf(fx.home).find((x) => x.plugin === PLUGIN) } catch (e) { return { error: String(e) } } })()
+    check('P4a 停用插件 → 四条都关,只有原来开着的两条标成「插件停的」,暂停账记下带序号的一笔',
+      ok && ledger?.paused === true && Number.isFinite(ledger.seq), `${ownRules(fx.home).map(brief).join(' | ')} ledger=${JSON.stringify(ledger)}`)
+    // 停用期间用户把要过目那条原样存成暂停(构建器保存的同一接口):用户接管,不再算插件停的
+    const rv = ownRules(fx.home).find((x) => x.id === reviewId)
+    const keep = await engine(fx.home, '/agent/special/muse/triggers', {
+      id: reviewId, actor: 'user', desc: rv.desc, cond_type: rv.cond.type, interval: rv.cond.interval, actions: rv.actions, enabled: false,
+    })
+    const rv2 = ownRules(fx.home).find((x) => x.id === reviewId)
+    check('P4 停用期间存成暂停 → 仍关着、不再标插件停的、没标改过', keep.status === 200 && rv2?.enabled === false && !rv2.pausedByPlugin && !rv2.edited,
+      `status=${keep.status} ${keep.status === 200 ? '' : JSON.stringify(keep.body)} ${brief(rv2)}`)
     const enableBtn = fl.locator(`[data-plugin-settings="${PLUGIN}"] [data-plugin-switch], [data-plugin-settings="${PLUGIN}"] .btn.primary`).first()
     await enableBtn.click()
-    ok = await waitFor(() => { const rs = ownRules(fx.home); return rs.length === 3 && rs.every((x) => x.enabled === true) }, 30000, 500)
-    check('P4b 启用插件 → 原来开着的都回来,都没标改过', ok && ownRules(fx.home).every((x) => !x.edited), ownRules(fx.home).map(brief).join(' | '))
+    ok = await waitFor(() => ruleOf(fx.home, DIRECT)?.enabled === true, 30000, 500)
+    await new Promise((res) => setTimeout(res, 800)) // 再等一拍,确认没有顺手把别的也开回来
+    const after = { direct: ruleOf(fx.home, DIRECT), param: ruleOf(fx.home, PARAM), review: ownRules(fx.home).find((x) => x.id === reviewId), loop: ruleOf(fx.home, LOOP) }
+    check('P4b 启用插件 → 只开回插件停的那条;用户关的 / 存成暂停的 / 引擎停的照旧关着;都没标改过、没有残留标记',
+      ok && ownRules(fx.home).length === 4 && after.direct?.enabled === true
+        && after.param?.enabled === false && after.param.disabledBy === 'user'
+        && after.review?.enabled === false && after.loop?.enabled === false && after.loop.disabledBy === 'engine'
+        && ownRules(fx.home).every((x) => !x.edited && !x.pausedByPlugin),
+      Object.values(after).map(brief).join(' | '))
 
     // P5 用户改过 → 模板升版不盖
     const id = `plugin:${PLUGIN}:${DIRECT}`
