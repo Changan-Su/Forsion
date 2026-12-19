@@ -225,11 +225,12 @@ async function main() {
           const box = document.querySelector('.amx-cal')?.getBoundingClientRect()
           const sel = [...document.querySelectorAll('.amx-cal [data-key].selected')].map((e) => {
             const r = e.getBoundingClientRect()
-            return { key: e.getAttribute('data-key'), text: e.textContent, vis: !!box && r.height > 0 && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top < box.bottom && r.bottom > box.top }
+            const rect = (b) => b && [b.left, b.top, b.right, b.bottom].map(Math.round)
+            return { key: e.getAttribute('data-key'), text: e.textContent, vis: !!box && r.height > 0 && r.left >= box.left - 1 && r.right <= box.right + 1 && r.top < box.bottom && r.bottom > box.top, at: rect(r), box: rect(box) }
           })
           return { sel }
         })
-        if (e9b.sel.length) break
+        if (e9b.sel.length && e9b.sel[0].vis) break // 横向跳日子是平滑滚动:等它落定
         await sleep(250)
       }
       r.check('E9b 定位:跳到那天、选中 Design review(Tasks.db::ev1),在视图里看得见', e9b.sel.length === 1 && /(^|\/)Tasks\.db::ev1$/.test(e9b.sel[0].key) && e9b.sel[0].text.includes('Design review') && e9b.sel[0].vis, JSON.stringify(e9b))
