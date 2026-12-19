@@ -58,6 +58,21 @@ export function sourceOf(kind: DirectoryKind): DirectorySourceName {
 /** The member page path of a Unit (the only `workspace` path accepted for that row). */
 export const workspacePathFor = (id: string): string => '/units/' + id + '/open?member=1'
 
+/** `accountHint`: the opaque account value the service sends (22 URL-safe characters); anything else = none. */
+export function parseAccountHint(raw: unknown): string | null {
+  return typeof raw === 'string' && /^[A-Za-z0-9_-]{22}$/.test(raw) ? raw : null
+}
+
+/**
+ * The address of a `workspace` way in: the central API base plus the path, carrying the account the list was read as
+ * (`as=`). The account site then does not continue with another account it may keep in this browser; without a hint
+ * (an older service) the link is as before.
+ */
+export function workspaceHref(apiBase: string, path: string, hint: string | null | undefined): string {
+  const h = parseAccountHint(hint)
+  return apiBase.replace(/\/+$/, '') + path + (h ? '&as=' + h : '')
+}
+
 function parseEnter(raw: unknown, id: string): DirectoryEnter | null {
   const e = obj(raw)
   if (!e) return null
@@ -214,7 +229,7 @@ export function parseUnitDirectory(json: unknown): UnitDirectory | null {
     seen.add(row.id)
     rows.push(row)
   }
-  return { home: parseHome(j.home), accountOrigin: parseAccountOrigin(j.accountOrigin), sources, rows, ...(Object.keys(incomplete).length ? { incomplete } : {}) }
+  return { home: parseHome(j.home), accountOrigin: parseAccountOrigin(j.accountOrigin), accountHint: parseAccountHint(j.accountHint), sources, rows, ...(Object.keys(incomplete).length ? { incomplete } : {}) }
 }
 
 // ── fallback: the older replies ─────────────────────────────────────────────────────────────
@@ -308,7 +323,7 @@ export function directoryFromLegacy(input: { unitsJson?: unknown; webEntriesJson
       if (!list.length || rows.length > before) sources.public = 'ok'
     }
   }
-  return { home: null, accountOrigin: null, sources, rows }
+  return { home: null, accountOrigin: null, accountHint: null, sources, rows }
 }
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -411,6 +426,7 @@ export function mergeDirectory(prev: CachedDirectory | UnitDirectory | null, nex
   return {
     home: opts.keepHome ? prev?.home ?? null : next.home,
     accountOrigin: opts.keepHome ? prev?.accountOrigin ?? null : next.accountOrigin ?? null,
+    accountHint: opts.keepHome ? prev?.accountHint ?? null : next.accountHint ?? null,
     sources: { ...next.sources }, rows, stale,
   }
 }
@@ -439,7 +455,7 @@ export function readDirectoryCache(store: KV | null, accountId: string | null | 
 
 export function writeDirectoryCache(store: KV | null, accountId: string | null | undefined, dir: CachedDirectory): void {
   if (!store || !accountId) return
-  try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, accountOrigin: dir.accountOrigin ?? null, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
+  try { store.setItem(directoryCacheKey(accountId), JSON.stringify({ v: 1, home: dir.home, accountOrigin: dir.accountOrigin ?? null, accountHint: dir.accountHint ?? null, sources: dir.sources, rows: dir.rows, stale: dir.stale })) } catch { /* memory only */ }
 }
 
 /**
@@ -453,6 +469,7 @@ export function publicOnlyDirectory(dir: CachedDirectory): CachedDirectory {
   return {
     home: null,
     accountOrigin: null,
+    accountHint: null,
     sources: { devices: 'unavailable', orgs: 'unavailable', public: dir.sources.public, personal: 'unavailable' },
     rows: dir.rows.filter((r) => r.kind === 'public-island'),
     stale: dir.stale.public ? { public: true } : {},

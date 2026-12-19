@@ -17,7 +17,7 @@ import { suggestAgentName } from '../contracts/agentNames.js';
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
-import { listAgents, getAgent, saveAgent, patchAgent, AgentNotFoundError, AgentExistsError, type AgentPatch, saveAgentAvatar, readAgentAvatar, deleteAgentAvatar, readAgentsMeta, writeAgentsMeta, resolveMemorySlug, listLibraryFiles, readLibraryFile, writeLibraryFile, deleteLibraryFile, MUSE_AGENT_SLUG, slugFromNames, isValidSlug, AGENT_MAX_ITERATIONS_MIN, agentUndeletableReason, listStandIns, getBuiltinUpdate, resolveBuiltinUpdate, BuiltinUpdateStaleError } from '../agents/agentRegistry.js';
+import { listAgents, getAgent, saveAgent, patchAgent, AgentNotFoundError, AgentExistsError, type AgentPatch, saveAgentAvatar, readAgentAvatar, deleteAgentAvatar, readAgentsMeta, writeAgentsMeta, restoreBuiltinDefaultOnce, resolveMemorySlug, listLibraryFiles, readLibraryFile, writeLibraryFile, deleteLibraryFile, MUSE_AGENT_SLUG, slugFromNames, isValidSlug, AGENT_MAX_ITERATIONS_MIN, agentUndeletableReason, listStandIns, getBuiltinUpdate, resolveBuiltinUpdate, BuiltinUpdateStaleError } from '../agents/agentRegistry.js';
 import {
   cloudAgentsEnabled, cloudListAgents, cloudGetAgent, cloudSaveAgent, cloudPatchAgent, cloudDeleteAgent,
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar, cloudReadAgentsMeta, cloudWriteAgentsMeta,
@@ -475,6 +475,8 @@ router.get('/agent/agents-meta', authMiddleware, async (req: AuthRequest, res) =
   const cloud = cloudAgentsEnabled();
   if (!cloud && !ensureLocal(res)) return;
   try {
+    // Settle the one-time default repair before answering: desktop caches this response.
+    if (!cloud) await restoreBuiltinDefaultOnce().catch(() => {});
     res.json(cloud ? await cloudReadAgentsMeta(req.user!.userId) : readAgentsMeta());
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'read meta failed' });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  clearDirectoryCaches, deviceUnitInfo, rowHint, validHomeUrl, parseAccountOrigin, publicOnlyDirectory, PUBLIC_CACHE_ID, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
+  clearDirectoryCaches, deviceUnitInfo, rowHint, validHomeUrl, parseAccountOrigin, parseAccountHint, workspaceHref, publicOnlyDirectory, PUBLIC_CACHE_ID, directoryCacheKey, lanProbeTargets, directoryFromLegacy, mergeDirectory, orgSharedUnit, parseUnitDirectory,
   readDirectoryCache, readUnitDirectory, writeDirectoryCache, type UnitDirectory,
 } from './unitDirectory'
 
@@ -391,6 +391,30 @@ describe('accountOrigin (1.7 #11)', () => {
     const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v) }, removeItem: (k: string) => { m.delete(k) } }
     writeDirectoryCache(s, 'acct-1', prev)
     expect(readDirectoryCache(s, 'acct-1')!.accountOrigin).toBe('https://account.example.com')
+  })
+})
+
+describe('accountHint: the account a member page link continues with (as=)', () => {
+  const HINT = 'Ab-_0123456789abcdefgh'
+  it('22 URL-safe characters or nothing; links carry it, the path itself unchanged', () => {
+    expect(parseAccountHint(HINT)).toBe(HINT)
+    for (const bad of ['', 'short', HINT + 'x', 'Ab-_0123456789abcdefg=', 'x"><script>alert(1)</scr', null, 42, undefined]) expect(parseAccountHint(bad)).toBeNull()
+    expect(parseUnitDirectory(v1([], { accountHint: HINT }))!.accountHint).toBe(HINT)
+    expect(parseUnitDirectory(v1([]))!.accountHint).toBeNull()
+    expect(workspaceHref('https://a.example/api/', '/units/u1/open?member=1', HINT)).toBe(`https://a.example/api/units/u1/open?member=1&as=${HINT}`)
+    expect(workspaceHref('https://a.example/api', '/units/u1/open?member=1', null)).toBe('https://a.example/api/units/u1/open?member=1')
+    expect(workspaceHref('https://a.example/api', '/units/u1/open?member=1', '&evil=1')).toBe('https://a.example/api/units/u1/open?member=1')
+  })
+  it('merge and cache like accountOrigin: a v1 read takes its own, a fallback keeps the last; kept per account', () => {
+    const prev = mergeDirectory(null, parseUnitDirectory(v1([], { accountHint: HINT }))!)
+    expect(prev.accountHint).toBe(HINT)
+    expect(mergeDirectory(prev, directoryFromLegacy({ unitsJson: { units: [] } }), { keepHome: true }).accountHint).toBe(HINT)
+    expect(mergeDirectory(prev, parseUnitDirectory(v1([]))!).accountHint).toBeNull()
+    const m = new Map<string, string>()
+    const s = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v) }, removeItem: (k: string) => { m.delete(k) } }
+    writeDirectoryCache(s, 'acct-1', prev)
+    expect(readDirectoryCache(s, 'acct-1')!.accountHint).toBe(HINT)
+    expect(publicOnlyDirectory(prev).accountHint).toBeNull()
   })
 })
 

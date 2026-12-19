@@ -275,7 +275,10 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
       const scopes:Record<string,ReferenceScope> = pending?.scopes ?? {};
       for (const item of items) {
         if (item.inPlace) continue;
-        const scope = scopes[item.slug] ??= await captureReferences(item.slug,item.id);
+        // The default agent stays on the refreshed built-in; only chats, teams and
+        // automations follow the personal copy. Users can pick the copy again later.
+        // Journals from older engines saved defaultAgent:true; ignore it on resume too.
+        const scope = scopes[item.slug] = {...(scopes[item.slug] ?? await captureReferences(item.slug,item.id)), defaultAgent:false};
         moved[item.slug] = scope.sessions;
         moves.push(await prepareReferenceMove(item.slug,item.id,scope));
       }
@@ -306,6 +309,9 @@ export async function confirmPersonas(token: string, choices: PersonalChoice[]) 
         invalidateAgentPluginSettings(keys);
         for (const move of moves) if ((await move()).length) throw new Error('Reference migration incomplete');
       }
+      // This engine never moves the default, so later choices of the copy are the user's own.
+      // Written before the completion record so a crash never makes this batch look legacy.
+      await atomicWriteText(path.join(root,'.persona-default-v1'),new Date().toISOString());
       await atomicWriteText(marker(),JSON.stringify({version:2,items:items.map(({slug,id}) => ({slug,id}))}));
       if (items.length) await fs.unlink(journalFile);
     };

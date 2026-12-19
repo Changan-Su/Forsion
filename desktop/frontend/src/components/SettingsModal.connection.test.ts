@@ -210,3 +210,32 @@ it('公开 Unit 入口:连接键恒为本页值,不给外部连接表单(表单�
   await render('connection')
   expect(externalPanel()).not.toBeNull()
 })
+
+/** 12-19 生产联调:成员页「设置 → 常规」连接卡写「账号：未登录」,页面其实登着。网页没有 backendStatus(isDesktop 为假),
+ *  以前只有桌面才问登录态,网页上一直是空 = 画成未登录。 */
+it('web page: the status line asks the page\'s own account, signed in shows signed in', async () => {
+  const strip = async (loggedIn: boolean | 'never') => {
+    window.tangu = { getConfig, setConfig, forsionLogin: vi.fn(), forsionLogout: vi.fn(),
+      authStatus: loggedIn === 'never' ? vi.fn(() => new Promise(() => {})) : vi.fn().mockResolvedValue({ loggedIn, tokenValid: loggedIn ? true : null }) } as unknown as Window['tangu']
+    await render()
+    const text = host.querySelector('.settings-status-strip')?.textContent ?? ''
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    return text
+  }
+  const signedIn = translate('settingsmodal.status.account', { state: translate('settings.overview.signedIn') })
+  const signedOut = translate('settingsmodal.status.account', { state: translate('settings.overview.signedOut') })
+  expect(await strip(true)).toContain(signedIn)
+  expect(await strip(false)).toContain(signedOut)
+  // signed in but the page could not verify it (network / 5xx): no line, not "signed in"
+  window.tangu = { getConfig, setConfig, forsionLogin: vi.fn(), forsionLogout: vi.fn(),
+    authStatus: vi.fn().mockResolvedValue({ loggedIn: true, tokenValid: null }) } as unknown as Window['tangu']
+  await render()
+  expect(host.querySelector('.settings-status-strip')?.textContent ?? '').not.toContain(signedIn)
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  const unknown = await strip('never')
+  expect(unknown, 'not answered yet: no account line rather than a wrong one').not.toContain(signedOut)
+  expect(unknown).not.toContain(signedIn)
+  expect(getConfig, 'the web never reads the desktop config here').not.toHaveBeenCalled()
+})
