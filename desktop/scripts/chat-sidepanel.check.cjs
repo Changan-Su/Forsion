@@ -464,19 +464,23 @@ async function main() {
       return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
     }
     const sideColor = getComputedStyle(card).backgroundColor
-    const paneColor = getComputedStyle(group).backgroundColor
+    // 12-19 方案 B:右栏内容区是主区那张纸(覆盖层的 react-part 铺 --bg),看得见的底是它,不再是组底色。
+    const paper = view.closest('.dv-render-overlay[data-lcl-loc="right"] > .dv-react-part')
+    const paneColor = getComputedStyle(paper || group).backgroundColor
     const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]))
     return {
       mainChatboxColor: mainColors.chatbox, mainPaperColor: mainColors.paper, sideColor, paneColor,
       sideVsMainChatbox: distance(rgb(mainColors.chatbox), rgb(sideColor)),
       sideVsMainPaper: distance(rgb(mainColors.paper), rgb(sideColor)),
       sideVsPane: distance(rgb(sideColor), rgb(paneColor)),
+      paneVsMainPaper: distance(rgb(paneColor), rgb(mainColors.paper)),
     }
   })(${JSON.stringify(mainSurfaceColors)})`)
+  // 12-19 方案 B 起右栏并进主区的纸:右栏 Chatbox 和主区输入卡同色、底就是主区纸面色(反向借纸面色只剩左栏)。
   check(
-    '31 非玻璃主题:侧栏 Chatbox 反向取主区纸面色,与侧栏底和主区输入卡都清楚分层',
-    !!sideCardTone && sideCardTone.sideVsMainPaper <= 1
-      && sideCardTone.sideVsMainChatbox >= 8 && sideCardTone.sideVsPane >= 8,
+    '31 非玻璃主题:右栏在纸上,Chatbox 取主区输入卡的卡面,底是主区纸面色',
+    !!sideCardTone && sideCardTone.sideVsMainChatbox <= 1
+      && sideCardTone.paneVsMainPaper <= 1,
     JSON.stringify(sideCardTone),
   )
   await win.screenshot({ path: sideShot })
@@ -519,22 +523,24 @@ async function main() {
         return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
       }
       const distance = (a, b) => +Math.hypot(...a.map((v, i) => v - b[i])).toFixed(2)
-      const side = rgb(getComputedStyle(card).backgroundColor), pane = rgb(getComputedStyle(group).backgroundColor)
+      const paper = view.closest('.dv-render-overlay[data-lcl-loc="right"] > .dv-react-part')
+      const side = rgb(getComputedStyle(card).backgroundColor), pane = rgb(getComputedStyle(paper || group).backgroundColor)
       return {
         bg, side: side.join(','), pane: pane.join(','),
         sideVsPane: distance(side, pane),
         sideVsPaper: distance(side, rgb(root.getPropertyValue('--bg').trim())),
         sideVsCard: distance(side, rgb(root.getPropertyValue('--bg-card').trim())),
+        paneVsPaper: distance(pane, rgb(root.getPropertyValue('--bg').trim())),
       }
     })(${JSON.stringify(bg)})`))
   }
   await win.evaluate((id) => { document.documentElement.dataset.bg = id }, bgIds.original)
   await win.waitForTimeout(300)
   check(
-    '31b 暗色:每套背景色下侧栏 Chatbox 都与侧栏底拉得开,取的是纸面色或卡片色',
+    '31b 暗色:每套背景色下右栏 Chatbox 都取卡片色(同主区输入卡),底是纸面色',
     // 现有六套背景色;数不够 = 没枚举到(选择器写法变了),不许空过。
     darkSideTones.length >= 6
-      && darkSideTones.every((t) => !t.missing && t.sideVsPane >= 10 && Math.min(t.sideVsPaper, t.sideVsCard) <= 1),
+      && darkSideTones.every((t) => !t.missing && t.sideVsCard <= 1 && t.paneVsPaper <= 1),
     JSON.stringify(darkSideTones),
   )
   await win.screenshot({ path: sideDarkShot })

@@ -25,14 +25,14 @@ import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension, type ExtendViewController } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
 import { allViews, getView, subscribeViews } from './viewRegistry'
-import { useWorkspace, tryRestoreLayout, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, markSelfTitled, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
+import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, markSelfTitled, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
 import { useEdgeAccessory } from './edgeAccessory'
 import { useCommandStore, commandHotkeyText } from './commandRegistry'
 import { useEngineI18n } from './i18nSeam'
 import { useShortcuts, formatHotkey, isMacPlatform } from './shortcutStore'
-import { getActiveSpace, landOnMainPage } from './spaceRegistry'
+import { getActiveSpace, landOnMainPage, runRestoredHook } from './spaceRegistry'
 import { computeDropTarget, locOf, type DropTarget } from './dropModel'
 import { getDetachApi, type ViewRef } from './detachSeam'
 import { OverlayAt, zoomOf } from './menuAnchor'
@@ -874,6 +874,7 @@ export const WorkspaceHost: React.FC<{
       buildDefault?.()
     }
     if (IS_VIEW_WINDOW && keepMainOnly(e.api)) ws.syncPanelState() // 独立视图窗:老存档里带着的左右栏清掉(这种窗只装主区)
+    if (restored && !IS_VIEW_WINDOW) runRestoredHook(liveLayoutOwner()) // 还原的是哪个 Space 的布局,就调它的 restored 钩子
     landOnMainPage() // 冷启动进的是有默认主页的 Space(主页):先看到那一页,不是上次退出时的前台
     // 布局变更:只同步侧栏可见态 + 存盘。跨组变形已由 dropView 显式写 __loc(不再位置反查 reconcile)。
     const syncLayout = (): void => {

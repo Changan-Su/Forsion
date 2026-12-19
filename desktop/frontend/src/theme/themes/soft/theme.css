@@ -50,3 +50,10 @@
   border-radius: 0;
   background: transparent;
 }
+/* Soft 里每个组本身就是一张卡(组间留缝),不做「右栏并进主区的纸」(engine.css 12-19 方案 B):右栏照旧是自己那张侧栏卡。 */
+[data-theme='soft'] .dockview-theme-lcl .dv-render-overlay[data-lcl-loc="right"] { padding: 0; }
+[data-theme='soft'] .dockview-theme-lcl .dv-render-overlay[data-lcl-loc="right"] > .dv-react-part {
+  border-radius: 0;
+  border-left: 0;
+  background: transparent;
+}

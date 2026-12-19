@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { UI_MODE, layoutCoordinator, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { UI_MODE, getView, layoutCoordinator, useSpaceStore, useWorkspace } from '@lcl/engine'
 
 /** 右栏「概览」视图(原对话右侧的卡片栈,2026-12-18 搬进原生右栏)。
  *  视图本身只画一个宿主节点登记在这里;主区前台那一格 ChatView 把 TaskSummary 用 portal 画进来
@@ -70,42 +70,70 @@ export function consumeSummaryScroll(host: HTMLElement): boolean {
 }
 
 /** 「概览搬到右栏了」一次性提示:本版第一次启动、布局落盘之前判一次有没有存过布局,结论记在这个键里。
- *  fresh = 新装(不提示,Tangu Space 右栏缺省展开停在概览);pending = 升级(提示一次);done = 点过 / 关掉 / 已经在看概览;
+ *  fresh = 新装(不提示,Tangu Space 右栏缺省展开停在概览);pending = 升级(提示一次);done = 点过 / 关掉 / 已经在看概览 / 已替他展开过;
  *  unknown = 有布局键但一个都解析不了(读失败 ≠ 新装:不提示、不改开合)。 */
 const SUMMARY_MOVED_KEY = 'forsion.summaryMoved.v1'
+/** 升级用户补展开一次(12-19 用户点头的「默认值不覆盖用户设过的值」例外):本版第一次判,有能解析的存档布局 = pending,
+ *  第一次把 Tangu 的已存布局还原上来时消费掉(右栏收着就展开停在概览;开着就不动),之后记 done、用户再收就记住。
+ *  没存过布局 = done(新建布局本来就展开,不能等用户收了再替他展开);存档解析不了 = unknown;localStorage 读写不了 = 什么都不做。 */
+const SUMMARY_OPENED_KEY = 'forsion.summaryOpened.v1'
 type Verdict = 'fresh' | 'pending' | 'done' | 'unknown'
+type OpenedVerdict = 'pending' | 'done' | 'unknown'
 
 export function readSummaryMoved(): Verdict | null {
   try { return (localStorage.getItem(SUMMARY_MOVED_KEY) as Verdict | null) } catch { return null }
+}
+export function readSummaryOpened(): OpenedVerdict | null {
+  try { return (localStorage.getItem(SUMMARY_OPENED_KEY) as OpenedVerdict | null) } catch { return null }
+}
+
+const detachedWindow = (): boolean => { try { return !!new URLSearchParams(location.search).get('window') } catch { return true } }
+
+/** 存过布局没有:none = 一个布局键都没有;parsed = 至少一份能解析;broken = 有键但都解析不了。读不了 localStorage 就抛。 */
+function savedLayouts(): 'none' | 'parsed' | 'broken' {
+  const keys: string[] = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i)
+    if (k && (k.startsWith('tangu2_layout') || k.startsWith('tangu2_named_layouts'))) keys.push(k) // 带 :account: 后缀,按前缀认
+  }
+  if (!keys.length) return 'none'
+  return keys.some((k) => { try { return !!JSON.parse(localStorage.getItem(k) || 'null') } catch { return false } }) ? 'parsed' : 'broken'
 }
 
 /** 启动早期调一次(registerTanguViews 里,布局还原 / 落盘之前)。已有结论不重判;独立窗口不判(它们的布局键另算)。 */
 export function decideSummaryMoved(): void {
   try {
-    if (typeof localStorage === 'undefined') return
-    if (new URLSearchParams(location.search).get('window')) return
-    if (localStorage.getItem(SUMMARY_MOVED_KEY)) return
-    const keys: string[] = []
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i)
-      if (k && (k.startsWith('tangu2_layout') || k.startsWith('tangu2_named_layouts'))) keys.push(k) // 带 :account: 后缀,按前缀认
-    }
-    let verdict: Verdict = 'fresh'
-    if (keys.length) {
-      const parsed = keys.some((k) => { try { return !!JSON.parse(localStorage.getItem(k) || 'null') } catch { return false } })
-      verdict = parsed ? 'pending' : 'unknown'
-    }
-    localStorage.setItem(SUMMARY_MOVED_KEY, verdict)
+    if (typeof localStorage === 'undefined' || detachedWindow()) return
+    const moved = localStorage.getItem(SUMMARY_MOVED_KEY), opened = localStorage.getItem(SUMMARY_OPENED_KEY)
+    if (moved && opened) return
+    const saved = savedLayouts()
+    if (!moved) localStorage.setItem(SUMMARY_MOVED_KEY, saved === 'none' ? 'fresh' : saved === 'parsed' ? 'pending' : 'unknown')
+    if (!opened) localStorage.setItem(SUMMARY_OPENED_KEY, saved === 'none' ? 'done' : saved === 'parsed' ? 'pending' : 'unknown')
   } catch { /* localStorage 读不了 = 不知道:什么都不记,也就不提示、不展开 */ }
 }
 
-/** 新装(从没存过布局):Tangu Space 右栏缺省展开、停在概览。结论留到用掉为止(第一次启动没进 Tangu 也不丢),
- *  用过一次就记成 done —— 日后布局读坏了重建缺省时不再替用户展开。 */
-export const summaryFreshInstall = (): boolean => { decideSummaryMoved(); return readSummaryMoved() === 'fresh' } // 幂等:不依赖注册顺序
+/** Tangu 新建布局(含重置)右栏展开停在概览之后调:新装那份「不提示」的结论用掉,记成 done。 */
 export function consumeSummaryFresh(): void {
-  try { if (readSummaryMoved() === 'fresh') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进:下回还按新装展开一次 */ }
+  try { if (readSummaryMoved() === 'fresh') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进:无碍,fresh 本来就不提示 */ }
 }
 
 export function markSummaryMovedSeen(): void {
   try { if (readSummaryMoved() === 'pending') localStorage.setItem(SUMMARY_MOVED_KEY, 'done') } catch { /* 写不进就下回再提示 */ }
+}
+
+/** Tangu Space 的 restored 钩子(已存布局刚还原上来)。升级补展开只做一次:先把 done 写进去,写不进就不展开(免得每次启动都展开)。
+ *  右栏开着 = 不动(哪个标签在前台照旧);收着 = 展开、概览顶到前台(老存档的右栏 stash 里没有概览,showSideView 会补开),
+ *  顺带把「概览搬到右栏了」提示记成看过。独立窗口 / 手机 / 概览没注册时不判也不消费。 */
+export function backfillSummaryOpen(): void {
+  if (!summaryAvailable() || detachedWindow()) return
+  decideSummaryMoved() // 幂等;正常已在启动早期判过,不依赖注册顺序
+  const ws = useWorkspace.getState()
+  if (!ws.api || !getView(SUMMARY_VIEW)) return
+  try {
+    if (localStorage.getItem(SUMMARY_OPENED_KEY) !== 'pending') return
+    localStorage.setItem(SUMMARY_OPENED_KEY, 'done')
+  } catch { return }
+  if (ws.rightVisible) return // 还原时按存档同步写好的;存档的 visible 又是按真实面板记的
+  markSummaryMovedSeen()
+  ws.showSideView('right', SUMMARY_VIEW)
 }

@@ -520,8 +520,14 @@ export class LayoutCoordinator {
       const minHeight = clipped?.height && reference ? Math.max(0, clipped.height - (group.api.height - reference.clientHeight)) : undefined
       slots.push({ overlay, group, visible, active: visible && this.api.activePanel === panel, minWidth: clipped?.width, minHeight, bounds })
     }
+    const join = this.paperJoin(slots)
     for (const { overlay, group, visible, active, minWidth, minHeight, bounds } of slots) {
       const content = overlay.firstElementChild as HTMLElement | null
+      const j = join.get(overlay) ?? 0
+      if (overlay.style.getPropertyValue('--lcl-join') !== String(j)) {
+        overlay.style.setProperty('--lcl-join', String(j)); content?.style.setProperty('--lcl-join', String(j))
+        overlay.toggleAttribute('data-lcl-join', j > 0)
+      }
       if (content) {
         content.style.minWidth = minWidth ? `${minWidth}px` : ''
         content.style.minHeight = minHeight == null ? '' : `${minHeight}px`
@@ -536,6 +542,7 @@ export class LayoutCoordinator {
       overlay.toggleAttribute('data-lcl-folding', folding)
       if (data.lclGroup !== group.id) data.lclGroup = group.id
       if (data.lclLoc !== loc) data.lclLoc = loc
+      if (group.element.dataset.lclLoc !== loc) group.element.dataset.lclLoc = loc // sashAffordance 按它认右栏也是纸
       if (data.lclVisible !== String(visible)) data.lclVisible = String(visible)
       if (data.lclActive !== String(active)) data.lclActive = String(active)
       const inert = !visible || folding
@@ -547,6 +554,22 @@ export class LayoutCoordinator {
       // request, so the View stays blank until the next resize. Geometry is already owned here; reveal it.
       if (overlay.style.visibility === 'hidden') { overlay.style.visibility = ''; overlay.style.pointerEvents = '' }
     }
+  }
+  /** 右栏并进主区的纸(12-19 用户定方案 B,DESIGN §6):主区格的右缘贴着右栏左缘(竖向有重叠)时,按右栏此刻的宽度
+   *  收掉主区纸右侧的内缩和圆角:join = 右栏宽 ÷ 主区卡内缩量,钳到 0..1。开合补间、弹性折叠每帧都经这里,
+   *  纸的右外缘在任何一帧都落在「右栏右缘 − 内缩」上,不跳。右栏收起(不可见)= 0 = 现状。分屏只有最右那格接。 */
+  private paperJoin(slots: Array<{ overlay: HTMLElement; group: LayoutGroup; visible: boolean; bounds?: { x: number; y: number; w: number; h: number } }>): Map<HTMLElement, number> {
+    const out = new Map<HTMLElement, number>()
+    const rights = slots.filter(s => s.visible && s.bounds && s.bounds.w > 0 && location(s.group) === 'right').map(s => s.bounds!)
+    if (!rights.length) return out
+    const raw = parseFloat(getComputedStyle(this.viewport).getPropertyValue('--lcl-card-inset'))
+    const inset = Number.isFinite(raw) && raw >= 0 ? raw : 8
+    for (const { overlay, group, visible, bounds: m } of slots) {
+      if (!visible || !m || location(group) !== 'main') continue
+      const r = rights.find(b => Math.abs(m.x + m.w - b.x) <= 2 && m.y < b.y + b.h && b.y < m.y + m.h)
+      if (r) out.set(overlay, inset > 0 ? Math.round(Math.min(1, r.w / inset) * 1000) / 1000 : 1)
+    }
+    return out
   }
   dispose(): void {
     this.disposed = true; this.cancel(); this.endSideDrag(); cancelAnimationFrame(this.overlayFrame); cancelAnimationFrame(this.reassertFrame); this.observer.disconnect(); this.subscriptions.forEach(s => s.dispose())
