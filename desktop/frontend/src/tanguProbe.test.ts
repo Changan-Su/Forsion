@@ -340,14 +340,15 @@ describe('插件本次调用模型目录', () => {
   it('asr lists the speech models of saved direct connections, which the engine catalog does not carry', async () => {
     vi.stubGlobal('window', { tangu: { getConfig: async () => ({ asrModelId: 'Bailian/qwen3-asr-flash-realtime' }),
       listProviders: async () => [{ providerId: 'Bailian', apiKey: 'never-read', asrModelIds: ['qwen3-asr-flash-realtime', 'speech'] }, { providerId: 'Other' }] } })
-    rememberCatalog('home', { models: { models: [{ id: 'Bailian/speech', name: 'Speech', provider: 'Bailian', source: 'direct', modelType: 'asr' }], fileTranscriptionModelId: 'batch' } as never })
+    rememberCatalog('home', { models: { models: [{ id: 'Bailian/speech', name: 'Speech', provider: 'forsion-group', source: 'forsion', modelType: 'asr' }], fileTranscriptionModelId: 'batch' } as never })
     const asr = await modelCatalog('asr')
     expect(asr.models.map(m => m.id)).toEqual(['Bailian/speech', 'Bailian/qwen3-asr-flash-realtime'])
+    expect([asr.models[0].source, asr.models[0].provider], 'an id the desktop sends to a saved connection is shown as direct').toEqual(['direct', 'Bailian'])
     expect(asr.models[1]).toEqual({ id: 'Bailian/qwen3-asr-flash-realtime', name: 'qwen3-asr-flash-realtime', provider: 'Bailian', source: 'direct', available: true, supportsCorrection: false })
     expect(asr.defaultModelId).toBe('Bailian/qwen3-asr-flash-realtime')
     expect(JSON.stringify(asr)).not.toContain('never-read')
     vi.stubGlobal('window', { tangu: { getConfig: async () => ({}), listProviders: async () => { throw new Error('unreadable') } } })
-    expect((await modelCatalog('asr')).models.map(m => m.id)).toEqual(['Bailian/speech'])
+    expect((await modelCatalog('asr')).models).toMatchObject([{ id: 'Bailian/speech', source: 'forsion' }])
   })
   it('chat 只列对话模型,跟随的是缺省对话模型(不是翻译槽位、不是当前窗口的模型)', async () => {
     vi.stubGlobal('window', { tangu: { getConfig: async () => ({ translateModelId: 'home-mini' }) } })

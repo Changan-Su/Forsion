@@ -165,11 +165,16 @@ export async function modelCatalog(kind: import('../../shared/pluginModelPicker'
     // Speech models of saved direct connections: the engine catalog does not list them (recognition runs on the
     // desktop side), the desktop's own picker adds them the same way (modelKinds.catalogByKind). Ids only, no keys.
     const saved = await window.tangu?.listProviders?.().catch(() => null)
-    const seen = new Set(hosted.map(m => m.id))
-    const direct = (Array.isArray(saved) ? saved : []).flatMap(p => (Array.isArray(p?.asrModelIds) ? p.asrModelIds : [])
+    const connections = Array.isArray(saved) ? saved : []
+    // `<connection>/<model>` is sent to that saved connection, never to Forsion (main.ts runTranscribe): an id the
+    // engine lists that starts with a saved connection's name is shown as what it is, direct.
+    const names = new Set(connections.map(p => p?.providerId).filter((v): v is string => typeof v === 'string' && !!v))
+    const routed = hosted.map(m => { const i = m.id.indexOf('/'); return i > 0 && names.has(m.id.slice(0, i)) ? { ...m, provider: m.id.slice(0, i), source: 'direct' as const } : m })
+    const seen = new Set(routed.map(m => m.id))
+    const direct = connections.flatMap(p => (Array.isArray(p?.asrModelIds) ? p.asrModelIds : [])
       .filter((id): id is string => typeof id === 'string' && !!id).map(id => ({ id: `${p.providerId}/${id}`, name: id, provider: p.providerId, source: 'direct' as const, available: true, supportsCorrection: false })))
       .filter(m => !seen.has(m.id) && (seen.add(m.id), true))
-    const models = [...hosted, ...direct]
+    const models = [...routed, ...direct]
     return { models: [...(window.tangu?.asrLocalStatus ? [{ id: 'local', name: 'SenseVoice', provider: '', source: 'local' as const, available: !!local?.ready, supportsCorrection: false }] : []), ...models], defaultModelId: cfg?.asrBackend === 'local' && local?.ready ? 'local' : models.find(m => m.source === 'direct' && m.id === cfg?.asrModelId)?.id || cat?.fileTranscriptionModelId || '' }
   }
   const llm = (cat?.models || []).filter(m => !m.modelType || m.modelType === 'llm').map(m => ({ id: m.id, name: m.name || m.id, provider: m.provider, source: m.source, available: true, supportsCorrection: true }))
