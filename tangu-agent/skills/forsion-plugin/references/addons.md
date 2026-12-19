@@ -657,8 +657,9 @@ while running shows "takes effect after restart" in Settings.
 out: `agents/` at the package root is refused; with `tangu-plugins/` or `skills/`, `minAppVersion` must be `x.y.z` (no `v`)
 and at least `2.15.3`. Review treats it as a plugin with engine code (skills-only too). The install card adds one line
 that its engine code (or skills) isn't covered by the data choices; older Forsion versions see the version they need.
-Where add-on tools and skills are off, a Store install is refused before unpacking. An installed one isn't updated in
-place yet: users uninstall it, then install the new version.
+Where add-on tools and skills are off, a Store install is refused before unpacking. Where they're on, an update or
+reinstall replaces the whole folder (files the new version dropped are gone), so a new version can drop a tool or skill.
+A new version must stay an add-on: one without `extends` is refused until the user uninstalls the old one.
 
 **What to tell the user** (in addition to step 6). An add-on **without** tools or skills: only **Load into Forsion**
 (**在 Forsion 中加载**); never point it to Install. An add-on **with** them: which tool or skill it brings and what for;

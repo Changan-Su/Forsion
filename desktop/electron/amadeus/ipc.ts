@@ -1039,6 +1039,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 读不到顶层目录 ≠ 没带:这一轮清单算不完整,渲染层不拿它去撤引擎里在跑的
         if (engineDirs === null) inventoryIncomplete = true
         // 入口验签没过(见下)也会变成 blocked,所以是 let;addonEngineHalf 等最终 blocked 定了再算
+        let fromStore = false
         let blocked: ExternalPluginSource['blocked'] | null = gate.blocked
         let blockedReason = gate.reason
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
@@ -1071,10 +1072,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             entryBytes = null
           }
         }
+        // 设置页的来源标(「商店」):只认读得出、写着 store 的记录;没记录 / 读不出都不标(读失败 ≠ 不是商店装的,也不说是)。
+        // 拒载的那份也读,好照样标出来源
+        const record = await readPluginInstallRecord(forsionHomeDir(), e.name)
+        fromStore = record.state === 'ok' && record.record.source === 'store'
         if (!blocked) {
           // 安装身份(2026-12-19):目录里 manifest 的 id 要和宿主装它时记下的包 id 一致。商店目录没有可用记录 = 不知道,拒载;
           // 随包目录有记录就核,手动目录不核(口径见 pluginInstallRecord.ts)。拒了同样不交代码、不给资产根。
-          const verdict = identityVerdict(e.name, await readPluginInstallRecord(forsionHomeDir(), e.name), m.id)
+          const verdict = identityVerdict(e.name, record, m.id)
           if (!verdict.ok) {
             console.warn(`[amadeus] 插件 "${e.name}" 安装身份对不上,不交给渲染层,按加载失败列出:${verdict.reason}`)
             blocked = 'identity'
@@ -1119,6 +1124,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(await hasAutomationTemplates(pdir) ? { automations: true as const } : {}),
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(engineDirs === null ? { addonEngineHalfUnknown: true as const } : {}),
+          ...(fromStore ? { installedFrom: 'store' as const } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
             ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
           ...(assets ? { assetBase: assets.base, assetFiles: assets.files } : {}),
