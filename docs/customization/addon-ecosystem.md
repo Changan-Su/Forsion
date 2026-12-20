@@ -68,7 +68,7 @@ try {
 
 在拓展清单的 `extends.uses.replace` 中写 `["export"]`，再用 `ctx.base.commands.replace('export', handler)` 登记一次。用户在「设置 › 插件 › 已安装插件」打开原插件详情，在「拓展」里选择「导出」交给谁。选择只在本机生效，缺省由原版执行。候选的排列顺序不决定谁接管。默认只接管手动调用，允许接管 Agent 调用需要第三个参数 `{ agent: true }`。
 
-`handler(args, { original, yieldBack })` 可以自己处理、调用 `await original()` 后处理结果，或用 `return yieldBack()` 交还这一次执行。后两个入口合计只能用一次。接管者出错或超时，可能已经写入部分内容，宿主会停止本次执行，绝不补跑原动作。检查已有结果后，用户可选「原版」收回接管，下次导出由原插件处理。
+`handler(args, { original, yieldBack })` 可以自己处理、调用 `await original()` 后处理结果，或用 `return yieldBack()` 交还这一次执行。后两个入口合计只能用一次。接管者出错或超时，可能已经写入部分内容。如果接管者在出错前已调用 `yieldBack()` 交还执行，本次结果由原动作决定。如果接管者未交还就出错或超时，宿主会停止本次执行。宿主绝不补跑或重复执行原动作。检查已有结果后，用户可选「原版」收回接管，下次导出由原插件处理。
 
 ## 试算、确认和关闭本机深改
 
@@ -91,4 +91,4 @@ try {
 | `pluginAddonReplaceEnabled` | 不显示接管选择，命令由原版执行。`commands.replace()` 抛出 `addon-not-implemented`，原有的 `before` 和 `after` 仍可用。 |
 | `pluginAddonDeepEnabled` | 不显示「查看深改」，原插件使用原计算。仍可在沙箱主动试算，试算不会启用深改。 |
 | `feature_market_addon_point_suggestions_enabled` | 商店不接收稳定位置建议。 |
-| `feature_market_addon_deep_enabled` | 商店不开放深改投稿和审核。 |
+| `feature_market_addon_deep_enabled` | 商店拒绝清单中带 `deep` 的 ZIP 投稿。商店插件拓展开启时，GitHub 和 npm 来源仍按普通拓展流程投稿和审核。深改开关关闭期间，任何来源都拿不到深改审核凭据，之后打开开关也不会自动补发。 |

@@ -68,7 +68,7 @@ If the author has provided no point, you can still insert a button by selector w
 
 List `["export"]` in the add-on’s `extends.uses.replace`, then register once with `ctx.base.commands.replace('export', handler)`. Under Settings › Plugins › Installed plugins, users open the base plugin’s details and choose who handles Export under Add-ons. The choice applies only to this device. The original command runs by default. List order does not select a handler. Handlers cover manual calls by default. To include agent calls, pass `{ agent: true }` as the third argument.
 
-`handler(args, { original, yieldBack })` can handle the request itself, call `await original()` and process the result, or use `return yieldBack()` to return this call to the plugin. The two functions share a single use. If the handler fails or times out, it may already have written some data. Forsion stops the call without retrying the original action. After checking the result, users can select Original to have the base plugin handle the next export.
+`handler(args, { original, yieldBack })` can handle the request itself, call `await original()` and process the result, or use `return yieldBack()` to return this call to the plugin. The two functions share a single use. If the handler fails or times out before handing the call back, Forsion stops the call. The handler may already have written some data. Once the handler calls `yieldBack()`, the original action determines the outcome even if the handler later fails. Forsion never runs the original action as a fallback or executes it twice. After checking the result, users can select Original to have the base plugin handle the next export.
 
 ## Try, confirm and turn off a local internal change
 
@@ -91,4 +91,4 @@ Desktop reads the switches at startup. The four desktop switches below default t
 | `pluginAddonReplaceEnabled` | The handler picker is hidden and the original command runs. `commands.replace()` throws `addon-not-implemented`. Existing `before` and `after` hooks still work. |
 | `pluginAddonDeepEnabled` | Review change is hidden and the original calculation runs. An explicit sandbox trial remains available and cannot activate a change. |
 | `feature_market_addon_point_suggestions_enabled` | The store does not accept stable point suggestions. |
-| `feature_market_addon_deep_enabled` | The store does not accept or review internal changes. |
+| `feature_market_addon_deep_enabled` | The store rejects ZIP submissions whose manifest includes `deep`. When store add-ons are enabled, GitHub and npm submissions follow the ordinary add-on submission and review process. No source receives an approval record for internal changes while this switch is off. Turning it on later does not automatically grant approval. |

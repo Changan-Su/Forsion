@@ -1,8 +1,9 @@
 /**
  * 真窗口截图，检查复习卡的拓展位置、命令接管与收回、深改换版后重新确认和恢复原版。
  * 在 desktop 先运行 npm run build，再按明暗和语言分别运行
- *   node scripts/addon-p4-shots.electron.cjs --out=<目录> --look=light|dark --lang=zh|en --flags=off|points|replace|deep|all
+ *   node scripts/addon-p4-shots.electron.cjs --out=<目录> --look=light|dark --lang=zh|en --flags=off|points|replace|deep|all|off-after-all
  *   node scripts/addon-p4-shots.electron.cjs --dry [--flags=all]（缺省 all）
+ * off-after-all 在同一资料目录中启用深改、选中表格导出，再关开关重启。截图分存到 all 和 off 子目录。
  *
  * 插件、TANGU_HOME、工作区和 user-data-dir 都在临时目录。引擎用本地桩，深改由桌面宿主实际试算。
  * 商店安装确认需要真实订阅条目，本机插件没有这张卡。--dry 只核对夹具与配置，不起服务或窗口。
@@ -26,7 +27,7 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2))
 const manifest = (fx, id) => path.join(fx.plugins, id, 'manifest.json')
 
-const modes = ['off', 'points', 'replace', 'deep', 'all']
+const modes = ['off', 'points', 'replace', 'deep', 'all', 'off-after-all']
 function switches(flags) {
   return {
     pluginAddonsEnabled: true,
@@ -52,10 +53,12 @@ function prepareExporters(plugins) {
       fs.writeFileSync(entry, optional(failing) + '\n' + rest)
     } else {
       assert.match(rest, /^ctx\.base\.point\('toolbar'\)/)
-      // 只有原动作成功才会调用 after。保留原插件入口的字节，供深改核对摘要。
-      fs.writeFileSync(entry, [optional(replace), optional(rest),
+      // 接管者直接返回时不会触发 after。分别记录表格接管和原版回执，保留原插件的入口摘要。
+      const tracked = replace.replace("() => 'sheet'", "() => { (globalThis.__exportTrace ??= []).push('sheet'); return 'sheet' }")
+      assert.notEqual(tracked, replace, '无法记录表格导出')
+      fs.writeFileSync(entry, [optional(tracked), optional(rest),
         'globalThis.__reviewBaseVersion = ctx.base.version',
-        "ctx.base.commands.after('export', (_, result) => { (globalThis.__exportReceipts ??= []).push(result) })",
+        "ctx.base.commands.after('export', (_, result) => { (globalThis.__exportTrace ??= []).push(result) })",
       ].join('\n'))
     }
   }
@@ -80,6 +83,28 @@ function prepare(tmp, backendUrl, flags) {
     write(path.join(dir, 'amadeus-config.dev.json'), { localVault: vault, lastVault: vault })
   }
   return { home, plugins, ws, vault, userdata, backendUrl }
+}
+
+function turnFeaturesOff(fx) {
+  // 退出后再读两份现有配置。桌面端可能已迁移其他字段，不用首次启动的模板覆盖它们。
+  const configs = [fx.userdata, fx.userdata + '-dev'].map(dir => {
+    const file = path.join(dir, 'tangu-desktop-config.json')
+    const config = read(file)
+    for (const key of Object.keys(switches('all'))) assert.equal(config[key], true, '关停前未开启 ' + key)
+    return { file, config }
+  })
+  for (const { file, config } of configs) write(file, { ...config, ...switches('off') })
+}
+
+async function savedChoices(win) {
+  const saved = await win.evaluate(({ base, deep }) => ({
+    owner: JSON.parse(localStorage.getItem('forsion.pluginAddons.commandOwner.v1.' + JSON.stringify([base, 'export']))),
+    approval: JSON.parse(localStorage.getItem('forsion.pluginAddons.deepOk.v1.' + deep)),
+  }), { base: BASE, deep: DEEP })
+  assert.deepEqual(saved.owner, { addonId: SHEET }, '缺少表格接管选择')
+  assert.ok(saved.approval?.pairs.some(p => p.baseId === BASE && p.baseVersion === '1.3.1' && p.addonId === DEEP),
+    '缺少复习卡 1.3.1 的深改确认')
+  return saved
 }
 
 function upgrade(fx) {
@@ -180,7 +205,7 @@ function checkExporters(fx, flags) {
     assert.throws(handlers[1][1], /Handout export failed/)
   }
   after(undefined, original())
-  assert.deepEqual(Array.from(scope.__exportReceipts), ['original'])
+  assert.deepEqual(Array.from(scope.__exportTrace), handlers.length ? ['sheet', 'original'] : ['original'])
 }
 
 async function sizeWindow(app, page, width, height, { look, lang }) {
@@ -228,7 +253,7 @@ async function shoot(app, fx, options) {
   await win.waitForSelector('#root', { timeout: 60000 })
   await app.evaluate(({ nativeTheme }, mode) => { nativeTheme.themeSource = mode }, look)
   // 设置在独立浮窗中。用主窗的命令快捷键跑原插件，保持入口字节和深改声明的摘要一致。
-  await win.evaluate(({ look, lang }) => {
+  if (!options.saved) await win.evaluate(({ look, lang }) => {
     localStorage.setItem('tangu_locale', lang)
     localStorage.setItem('forsion_theme_pref', look)
     localStorage.setItem('forsion_shortcuts', JSON.stringify({
@@ -236,14 +261,16 @@ async function shoot(app, fx, options) {
       'amadeus:review-desk:export': 'shift+f8',
     }))
   }, { look, lang })
+  const waitForBase = version => win.waitForFunction(v => globalThis.__reviewBaseVersion === v, version, { timeout: 90000 })
   const loadMain = async version => {
-    await win.reload()
+    if (!options.saved) await win.reload()
     assert.ok(await skipOnboarding(win), '主窗未离开首启引导')
     await win.waitForSelector('.dv-groupview', { timeout: 60000 })
     await sizeWindow(app, win, 1280, 860, options)
-    await win.waitForFunction(v => globalThis.__reviewBaseVersion === v, version, { timeout: 90000 })
+    await waitForBase(version)
   }
   await loadMain('1.3.1')
+  if (options.saved) assert.deepEqual(await savedChoices(win), options.saved, '重启后未保留同一份选择和确认')
 
   stage = '1 设置 › 插件 › 已安装插件 › ' + base
   await win.evaluate(title => window.tangu.openFloatingPanel({
@@ -332,8 +359,13 @@ async function shoot(app, fx, options) {
   } else assert.equal(await detail.locator('.choose-row').count(), 0)
   await capture(fl, '1-addons', detail, checks, options)
 
-  const receipts = () => win.evaluate(() => globalThis.__exportReceipts ?? [])
-  if (replace) {
+  const trace = () => win.evaluate(() => globalThis.__exportTrace ?? [])
+  const checkExport = async expected => {
+    await win.keyboard.press('Shift+F8')
+    await win.waitForFunction(() => globalThis.__exportTrace?.length)
+    assert.deepEqual(await trace(), [expected], '导出应只由 ' + expected + ' 执行一次')
+  }
+  if (replace && !options.beforeRestart) {
     stage = '2 选中讲义并在主窗导出，等待停止提示'
     await choice(handout).click()
     await owner.locator('[role=radio][aria-checked=true]').filter({ hasText: handout }).waitFor()
@@ -346,19 +378,20 @@ async function shoot(app, fx, options) {
         'Handout failed and “Export” stopped. Some data may have been written. Forsion didn’t run the original command as a fallback.')],
       [row(HANDOUT).locator('[data-addon-state=stopped]'), t('本次已停止', 'Stopped this time')],
     ], options)
-    assert.deepEqual(await receipts(), [], '失败时不应补跑原动作')
+    assert.deepEqual(await trace(), [], '失败时不应补跑原动作')
     stage = '2 收回接管并再次导出'
     await choice(original).click()
     await stopped.waitFor({ state: 'detached' })
     assert.equal(await choice(original).getAttribute('aria-checked'), 'true')
     assert.equal(await row(HANDOUT).locator('[data-addon-state=stopped]').count(), 0)
+    await checkExport('original')
+    await capture(fl, '2-export-original', detail, [
+      [owner.locator('[role=radio][aria-checked=true]'), original],
+    ], options)
+  } else if (!replace) {
+    stage = '2 接管关闭，主窗执行原版导出'
+    await checkExport('original')
   }
-  await win.keyboard.press('Shift+F8')
-  await win.waitForFunction(() => globalThis.__exportReceipts?.length)
-  assert.deepEqual(await receipts(), ['original'], '应只收到一次原版导出回执')
-  if (replace) await capture(fl, '2-export-original', detail, [
-    [owner.locator('[role=radio][aria-checked=true]'), original],
-  ], options)
   if (!deep) {
     await checkDesk(originalDays)
     await capture(win, '1-review-original', days, [[days, originalDays]], options)
@@ -410,6 +443,16 @@ async function shoot(app, fx, options) {
   await change(true, '1.3.1', '3-deep-confirm')
   await capture(win, '4-review-desk', days, [[days, shorterDays], ...(points ? [[header, label]] : [])], options)
 
+  if (options.beforeRestart) {
+    stage = '4 保留深改确认，选择表格接管并核对实际导出'
+    await choice(sheet).click()
+    const selected = owner.locator('[role=radio][aria-checked=true]').filter({ hasText: sheet })
+    await selected.waitFor()
+    await checkExport('sheet')
+    await capture(fl, '4-export-sheet', detail, [[selected, sheet]], options)
+    return savedChoices(win)
+  }
+
   stage = '5 临时复习卡升级到 1.3.2，核对暂停原因和原版计算'
   upgrade(fx)
   await reload()
@@ -422,6 +465,7 @@ async function shoot(app, fx, options) {
     [paused, t('已暂停 · 等你确认', 'Paused · Awaiting confirmation')],
     [touched(DEEP), t('复习卡 1.3.2 正在用原版计算 interval。', 'Review cards 1.3.2 is using its original calculation for interval.')],
   ], options)
+  await waitForBase('1.3.2')
   await reopen(originalDays)
   await capture(win, '5-review-paused', days, [[days, originalDays]], options)
 
@@ -460,33 +504,54 @@ async function main() {
     assert.ok(values.out, '请指定 --out=<目录>')
     assert.ok(fs.existsSync(path.join(ROOT, 'out/main/main.js')), '请在 desktop 先运行 npm run build')
     values.out = path.resolve(values.out)
-    fs.mkdirSync(values.out, { recursive: true })
   }
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'addon-p4-shots-')))
   let app, stub
   try {
     if (!values.dry) stub = await require('./lib/stub-engine.cjs').startStubEngine({ sessions: [], messages: [] })
-    const fx = prepare(tmp, stub?.url ?? 'http://127.0.0.1:1', values.flags)
-    checkFixture(fx, values.flags)
+    const restart = values.flags === 'off-after-all'
+    const initial = restart ? 'all' : values.flags
+    const fx = prepare(tmp, stub?.url ?? 'http://127.0.0.1:1', initial)
+    checkFixture(fx, initial)
     if (values.dry) {
-      checkExporters(fx, switches(values.flags))
+      checkExporters(fx, switches(initial))
+      if (restart) {
+        turnFeaturesOff(fx)
+        checkFixture(fx, 'off')
+        checkExporters(fx, switches('off'))
+        console.log('PASS --dry --flags=off-after-all  同一临时目录，2 份配置从全开切到全关，复习卡保持 1.3.1')
+        return
+      }
       upgrade(fx)
       assert.equal(read(manifest(fx, BASE)).version, '1.3.2')
       assert.equal(read(manifest(fx, DEEP)).deep.target.version, '1.3.1')
       retarget(fx)
-      checkFixture(fx, values.flags)
+      checkFixture(fx, initial)
       assert.equal(read(path.join(__dirname, 'fixtures', DEEP, 'manifest.json')).deep.target.version, '1.3.1')
       assert.equal(read(path.join(__dirname, 'fixtures', BASE, 'manifest.json')).version, '1.3.1')
-      console.log('PASS --dry --flags=' + values.flags + '  4 个夹具、2 份启动配置、讲义导出故障、换版和重新指定目标')
+      console.log('PASS --dry --flags=' + initial + '  4 个夹具、2 份启动配置、讲义导出故障、换版和重新指定目标')
       return
     }
-    stage = '启动隔离的 Electron 主窗'
-    app = await require('./lib/launch-electron.cjs').launch({
-      cwd: ROOT,
-      args: ['--user-data-dir=' + fx.userdata, '--lang=' + (values.lang === 'zh' ? 'zh-CN' : 'en-US'), '--use-mock-keychain', ROOT],
-      env: launchEnv(fx),
-    })
-    await shoot(app, fx, values)
+    const boot = async (flags, saved) => {
+      stage = '启动隔离的 Electron 主窗 ' + flags
+      const out = restart ? path.join(values.out, flags) : values.out
+      fs.mkdirSync(out, { recursive: true })
+      app = await require('./lib/launch-electron.cjs').launch({
+        cwd: ROOT,
+        args: ['--user-data-dir=' + fx.userdata, '--lang=' + (values.lang === 'zh' ? 'zh-CN' : 'en-US'), '--use-mock-keychain', ROOT],
+        env: launchEnv(fx),
+      })
+      return shoot(app, fx, { ...values, flags, out, beforeRestart: restart && flags === 'all', saved })
+    }
+    const saved = await boot(initial)
+    if (restart) {
+      assert.ok(saved, '重启前缺少已验证的接管选择和深改确认')
+      stage = '退出全开实例，在同一资料目录关闭四个开关'
+      await app.close()
+      app = undefined
+      turnFeaturesOff(fx)
+      await boot('off', saved)
+    }
     if (values.flags === 'all') console.log('本机夹具不含商店安装确认卡。')
   } finally {
     try { await app?.close() } finally {
