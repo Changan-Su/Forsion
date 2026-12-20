@@ -13,7 +13,8 @@ import {
   cloudSaveAgentAvatar, cloudReadAgentAvatar, cloudDeleteAgentAvatar,
   cloudReadAgentsMeta, cloudWriteAgentsMeta,
 } from '../src/agents/cloudAgentStore.js';
-import { DEFAULT_AGENTS, stockDshConfig } from '../src/agents/agentRegistry.js';
+import { legacyAgentAvatar } from '../src/agents/builtinAvatars.js';
+import { builtinAgentDef, serializeAgentConfig, DEFAULT_AGENTS, stockDshConfig } from '../src/agents/agentRegistry.js';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
 
 type Row = { content?: string; contentBase64?: string; isBinary: boolean; mtimeMs: number; size: number; deleted: boolean };
@@ -218,6 +219,24 @@ describe('cloudDeleteAgent', () => {
 
 describe('avatar 往返', () => {
   const PNG_B64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+
+  it('keeps virtual and stored JPEGs with the cloud persona and respects tombstones', async () => {
+    const stock = builtinAgentDef('aria')!;
+    const jpeg = (await legacyAgentAvatar('aria'))!;
+    await agentFiles.putFile('u1', 'aria', 'SOUL.md', { content: stock.soul });
+    for (const edited of [true, false]) {
+      await agentFiles.putFile('u1', 'aria', 'config.toml', {
+        content: serializeAgentConfig({ ...stock, avatar: 'avatar.jpg', nameZh: edited ? 'My Aria' : stock.nameZh }),
+      });
+      expect((await cloudReadAgentAvatar('u1', 'aria'))?.mimeType).toBe(edited ? 'image/jpeg' : 'image/webp');
+      if (edited) {
+        await agentFiles.putFile('u1', 'aria', 'Library/avatar.jpg', { isBinary: true, contentBase64: jpeg.data.toString('base64') });
+        expect((await cloudReadAgentAvatar('u1', 'aria'))?.data.equals(jpeg.data)).toBe(true);
+      }
+    }
+    await agentFiles.deleteFile('u1', 'aria', 'Library/avatar.jpg', 1);
+    expect(await cloudReadAgentAvatar('u1', 'aria')).toBeNull();
+  });
 
   it('save → read round-trips bytes and updates config.avatar; delete clears it', async () => {
     await cloudSaveAgent('u1', 'ava', { slug: 'ava', name: 'Ava', systemPrompt: 'x' });
