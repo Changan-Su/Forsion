@@ -12,6 +12,7 @@
  * 真内存 SQLite + 真 agentLoop + 脚本化 fake llm(套路同 agentLoop.safetyStop.test.ts);泄漏的那发用真实 DSML 串过
  * parseTextToolCalls(同 openaiCompat 的文本兜底)。
  */
+import { settleActivityWrites } from './userActivity.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -99,7 +100,7 @@ afterEach(async () => {
   closeDb?.();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  await settleActivityWrites(); await rm(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 /** 原生工具调用的一发。 */
