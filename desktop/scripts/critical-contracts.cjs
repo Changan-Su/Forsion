@@ -145,6 +145,7 @@ const suites = {
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',
     'frontend/src/amadeus/plugins/addons/points.test.ts',
+    'frontend/src/amadeus/plugins/addons/commands.test.ts',
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',
