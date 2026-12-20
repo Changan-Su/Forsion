@@ -33,6 +33,7 @@ export interface UnitBridgeCfg {
   base: string
   /** Published websites keep each visitor's plugin state in their own browser tab. */
   browserStorage?: string
+  memberCalendar?: AmadeusApi['memberCalendar']
   memberPluginFiles?: AmadeusApi['memberPluginFiles']
   memberNotes?: (channel: string, args: unknown[]) => Promise<unknown>
   pluginData?: { read(id: string): Promise<string | null>; write(id: string, data: string): Promise<void> }
@@ -216,6 +217,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
   const notSupported = (what: () => string) => (): never => { throw new Error(translate('amxbridge.remoteOnly', { what: what() })) }
 
   return {
+    memberCalendar: cfg.memberCalendar,
     memberPluginFiles: cfg.memberPluginFiles,
     openVault: async () => null, // 换库是 B 自己的事,远程页不弹对方的目录选择框
     restoreVault: async () => {

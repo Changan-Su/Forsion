@@ -1,6 +1,7 @@
 // Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
+import { memberCore } from '../../desktop/shared/memberCores'
 import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
-type Catalog = Omit<Parameters<typeof projectWebCatalog>[0], 'memberUi'> & { memberData?: boolean; memberMarket?: boolean; memberUiAdmin?: boolean; memberUi?: Array<{ plugin: string; version: string; generation: number; profile?: { spaces: string[]; workFolder: boolean } }>; modelAutomation?: boolean }
+type Catalog = Omit<Parameters<typeof projectWebCatalog>[0], 'memberUi'> & { memberData?: boolean; memberMarket?: boolean; memberUiAdmin?: boolean; memberRecovery?: boolean; memberUi?: Array<{ plugin: string; version: string; generation: number; webDigest?: string; profile?: { spaces: string[]; workFolder: boolean } }>; modelAutomation?: boolean }
 const host = window as unknown as {
   __FORSION_UNIT_PAGE__?: {
     services?: { market?: boolean; quota?: boolean; manageAgents?: boolean }
@@ -27,6 +28,9 @@ try {
     accept?.(plugins)
     Object.assign(member, {
       uiAdmin: catalog.memberUiAdmin === true,
+      recovery: catalog.memberRecovery === true,
+      calendarGrant: catalog.memberUi?.find(row => memberCore(row)?.capabilities.includes('calendar') &&
+        plugins.some(plugin => plugin.id === row.plugin && plugin.version === row.version)),
       uiGenerations: new Map(catalog.memberUi?.map(row => [row.plugin, row.generation])),
       releases: catalog.memberMarket === true,
       data: catalog.memberData === true && (catalog.spaces.length > 0 || plugins.length > 0),
