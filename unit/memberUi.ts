@@ -1,10 +1,11 @@
+import { memberCore } from '../desktop/shared/memberCores'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { compareMarketVersions } from '../desktop/shared/marketPluginUpdates'
-import { WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
+import { CALENDAR_READ, CALENDAR_WRITE, WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
 import { IPC } from '../desktop/shared/amadeus/ipc'
-import { externalId, packageMemberUi, validProfile, type MemberProfile } from './memberPackage'
+import { externalId, memberId, packageMemberUi, validProfile, type MemberProfile } from './memberPackage'
 import { readPackage } from './packages'
 import type { createManagement } from './management'
 import type { MemberSpacePolicy } from './memberSpaces'
@@ -31,7 +32,8 @@ type Options = {
 }
 const hex = (s: string) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
 const legacyId = (s: string) => typeof s === 'string' && /^member-[a-z0-9-]{1,56}$/.test(s)
-const valid = (p: Pin) => p && (p.profile === undefined || validProfile(p.profile)) && hex(p.unitDigest) && hex(p.webDigest) && typeof p.version === 'string' &&
+const valid = (p: Pin, plugin: string) => p && (externalId(plugin) || !!memberCore({ ...p, plugin })) &&
+  (p.profile === undefined || validProfile(p.profile, plugin)) && hex(p.unitDigest) && hex(p.webDigest) && typeof p.version === 'string' &&
   /^\d+\.\d+\.\d+$/.test(p.version) && typeof p.format === 'string' && /^[\w.-]{1,64}$/.test(p.format)
 const same = (a: Pin, b: Pin) => a.unitDigest === b.unitDigest && a.webDigest === b.webDigest && a.version === b.version && a.format === b.format && JSON.stringify(a.profile) === JSON.stringify(b.profile)
 const pin = ({ version, unitDigest, webDigest, format, profile }: Pin): Pin => ({ version, unitDigest, webDigest, format, profile })
@@ -43,7 +45,7 @@ export function memberUi(o: Options) {
   const dir = join(o.dir, 'member-ui')
   const entries = Object.entries(o.items)
   const ids = new Set(entries.map(([, v]) => v.plugin))
-  if (entries.length > 16 || ids.size !== entries.length || entries.some(([, v]) => !externalId(v.plugin) || !o.available(v.plugin)))
+  if (entries.length > 16 || ids.size !== entries.length || entries.some(([, v]) => !memberId(v.plugin) || !o.available(v.plugin)))
     throw Error('Invalid member UI allowlist')
   const file = (plugin: string) => join(dir, plugin + '.json')
   const read = async (plugin: string): Promise<State | undefined> => {
@@ -52,19 +54,19 @@ export function memberUi(o: Options) {
     catch (e: any) { if (e.code === 'ENOENT') return; throw e }
     const s: State = JSON.parse(raw)
     if (s?.plugin !== plugin || s.unit !== o.unit || !Number.isSafeInteger(s.generation) || s.generation < 1 ||
-        typeof s.enabled !== 'boolean' || !valid(s.current) || (s.previous !== undefined && !valid(s.previous)) ||
+        typeof s.enabled !== 'boolean' || !valid(s.current, plugin) || (s.previous !== undefined && !valid(s.previous, plugin)) ||
         !Array.isArray(s.history) || s.history[0]?.generation !== s.generation || s.history.length > 100 ||
         s.history.some((r, i) => typeof r.request !== 'string' || typeof r.choice !== 'string' || typeof r.user !== 'string' ||
           !r.at || r.generation !== s.generation - i || !['install', 'update', 'enable', 'disable', 'rollback'].includes(r.action))) throw Error('Invalid member UI state')
     return s
   }
   const compatible = (g: Grant, grants: Grant[]) => g.profile
-    ? (!g.profile.workFolder || o.workFilesAvailable?.() === true) && g.profile.spaces.every(space => o.available(space) && (space === g.plugin || !ids.has(space)) &&
+    ? (!(g.profile.workFolder || memberCore(g)) || o.workFilesAvailable?.() === true) && g.profile.spaces.every(space => o.available(space) && (space === g.plugin || !ids.has(space)) &&
       !grants.some(other => other.plugin !== g.plugin && other.profile?.spaces?.includes(space)))
     : legacyId(g.plugin)
   const approved = (grants: Grant[], item: string) => {
     const entry = o.items[item]
-    return grants.filter(g => g.item === item && g.plugin === entry.plugin && valid(g) &&
+    return grants.filter(g => g.item === item && g.plugin === entry.plugin && valid(g, g.plugin) &&
       entry.digests[g.version] === g.unitDigest && o.available(g.plugin) && compatible(g, grants))
   }
   const queue = new Map<string, Promise<unknown>>()
@@ -131,7 +133,7 @@ export function memberUi(o: Options) {
     },
     guard<T>(channel: string, args: unknown[], run: () => Promise<T>) {
       const plugin = args[0]
-      if ((channel !== IPC.pluginDataWrite && channel !== IPC.pluginDataRead && channel !== WORK_READ && channel !== WORK_WRITE) || typeof plugin !== 'string' || !ids.has(plugin)) return run()
+      if ((channel !== IPC.pluginDataWrite && channel !== IPC.pluginDataRead && channel !== WORK_READ && channel !== WORK_WRITE && channel !== CALENDAR_READ && channel !== CALENDAR_WRITE) || typeof plugin !== 'string' || !ids.has(plugin)) return run()
       return locked(plugin, async () => {
         const state = await read(plugin)
         if (!state?.enabled || args[channel === IPC.pluginDataWrite ? 2 : 1] !== state.generation) return failed(409)

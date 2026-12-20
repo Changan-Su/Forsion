@@ -588,7 +588,7 @@ it('checks package provenance, work file baselines, seat permissions and old pag
   const { memberUi } = await import('../../unit/memberUi')
   const { packageMemberUi } = await import('../../unit/memberPackage')
   const { memberFiles } = await import('../../web/src/memberFiles')
-  const { WORK_READ, WORK_WRITE } = await import('../shared/memberData')
+  const { WORK_READ, WORK_WRITE, CALENDAR_READ, CALENDAR_WRITE } = await import('../shared/memberData')
   const { createManagement } = await import('../../unit/management')
   const { readPackage } = await import('../../unit/packages')
   const { stageRelease } = await import('../../unit/releases')
@@ -635,6 +635,10 @@ it('checks package provenance, work file baselines, seat permissions and old pag
     const a = view(), b = view(), path = 'Plugins/library/.index.json'
     const raw = (file: string) => [plugin, 1, file]
     expect((await call(IPC.pluginDataRead, [plugin, 1])).status).toBe(200)
+    expect((await call(CALENDAR_READ, [plugin, 1])).status).toBe(403)
+    expect((await call(CALENDAR_WRITE, [plugin, 1, {}, ''])).status).toBe(403)
+    expect((await call(WORK_WRITE, [...raw(path), '[1]', null, randomUUID()], 'alice', 'revoked')).status).not.toBe(200)
+    expect((await call(WORK_READ, [plugin, 1, null])).body).toEqual({ result: null })
     expect(await a.write(path, '[1]', true)).toBe(true)
     expect(await a.write(path, '[]', true)).toBe(false)
     expect((await call(WORK_READ, raw(path), 'bob')).body).toEqual({ result: null })
@@ -670,3 +674,119 @@ it('checks package provenance, work file baselines, seat permissions and old pag
     expect((await call(WORK_READ, raw(page))).status).toBe(409)
   } finally { await notes.close(); await rm(dir, { recursive: true, force: true }) }
 }, 20000)
+
+it('resumes only the accepted file after interruption and never replays a sequence', async () => {
+  const { recoverableMemberFile } = await import('../../unit/memberRecovery')
+  const { memberFiles } = await import('../../web/src/memberFiles')
+  const { memberFile } = await import('../../unit/plugins/amadeus/memberFiles')
+  const { createLocalVault } = await import('../../unit/localVault')
+  const { WORK_READ, WORK_WRITE } = await import('../shared/memberData')
+  const { randomUUID } = await import('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(), 'work-resume-'))
+  const start = () => createLocalVault({ root: join(dir, 'notes'), stateDir: join(dir, 'state') })
+  let vault = await start()
+  const plugin = 'library', gen = 7
+  const paths = ['entry.md', '.items/entry.json', '.index.json'].map(f => 'Plugins/library/' + f)
+  const bodies = ['# First', '{"file":"entry.md"}', '["entry"]']
+  let crash = '', commits = 0
+  const invoke = async (ch: string, args: unknown[], check: () => Promise<void>) => {
+    const result = await memberFile(vault, ch, args, async () => {
+      await check()
+      if (ch === WORK_WRITE && crash === 'prepared') throw Error('process stopped')
+    })
+    if (ch === WORK_WRITE) {
+      commits++
+      if (crash === 'committed') throw Error('receipt lost')
+    }
+    return result
+  }
+  const run = (ch: string, args: unknown[]) => {
+    let used = false
+    return recoverableMemberFile(dir, ch, args, async () => {
+      if (used) throw Error('Commit ticket already consumed')
+      used = true
+    }, invoke, () => {})
+  }
+  const events: boolean[] = []
+  const mount = () => memberFiles(plugin, gen, true, run, { onRecovery: result => events.push(result) })
+  try {
+    for (const [i, path] of paths.entries()) {
+      const request = [plugin, gen, path, bodies[i], null, randomUUID()]
+      crash = i === 1 ? 'committed' : 'prepared'
+      await expect(run(WORK_WRITE, request)).rejects.toThrow()
+      await vault.close()
+      vault = await start()
+      crash = ''
+      expect(await run(WORK_READ, [plugin, gen + 1, null])).toBeNull()
+      const file = join(dir, 'work-library.7.json')
+      const original = await readFile(file, 'utf8')
+      const damaged = JSON.parse(original)
+      damaged.record.pending.text = '[]'
+      await writeFile(file, JSON.stringify(damaged))
+      await expect(mount().read(path)).rejects.toThrow(/checksum/)
+      expect(events.pop()).toBe(false)
+      await writeFile(file, original)
+      await expect(recoverableMemberFile(dir, WORK_WRITE, [plugin, gen, null, request[5]],
+        async () => { throw Error('Permission changed') }, invoke, () => {})).rejects.toThrow('Permission changed')
+      expect(await readFile(file, 'utf8')).toBe(original)
+      expect(await mount().read(path)).toBe(bodies[i])
+      expect(await run(WORK_WRITE, request)).toBe(true)
+      await expect(run(WORK_WRITE, [...request.slice(0, 3), '{}', ...request.slice(4)])).rejects.toThrow()
+      expect(commits).toBe(i + 1)
+      for (let j = 0; j < paths.length; ++j) expect(await mount().read(paths[j])).toBe(j <= i ? bodies[j] : null)
+    }
+    expect(events).toEqual([true, true, true])
+    const duplicate = [plugin, gen, paths[0], bodies[0], null, randomUUID()]
+    crash = 'prepared'
+    expect(await run(WORK_WRITE, duplicate)).toBe(false)
+    expect(await run(WORK_READ, [plugin, gen, null])).toBeNull()
+    expect(await run(WORK_WRITE, [plugin, gen, null, duplicate[5]])).toBe(false)
+    expect(commits).toBe(3)
+    crash = ''
+    const detached = memberFiles(plugin, gen, true, async (ch, args) => {
+      const value = await run(ch, args)
+      if (ch === WORK_WRITE && args[2] !== null) throw Error('response dropped')
+      return value
+    }, {})
+    expect(await detached.write('Plugins/library/another.md', '# Second', true)).toBe(true)
+    expect(commits).toBe(4)
+    const index = paths[2], before = await mount().read(index)
+    const { textFingerprint } = await import('../shared/amadeus/writeConflict')
+    crash = 'prepared'
+    await expect(run(WORK_WRITE, [plugin, gen, index, '[]', textFingerprint(before!), randomUUID()])).rejects.toThrow()
+    crash = ''
+    await writeFile(join(dir, 'notes', index), '["newer"]')
+    await expect(mount().read(index)).rejects.toThrow()
+    expect(events.at(-1)).toBe(false)
+    expect(await readFile(join(dir, 'notes', index), 'utf8')).toBe('["newer"]')
+  } finally { await vault.close(); await rm(dir, { recursive: true, force: true }) }
+}, 20000)
+
+it('checks the personal calendar grant and rejects stale, corrupt or revoked calendar writes', async () => {
+  const { memberCalendar } = await import('../../unit/memberCalendar')
+  const { memberCore, memberCores } = await import('../shared/memberCores')
+  const { CALENDAR_READ, CALENDAR_WRITE } = await import('../shared/memberData')
+  const core = memberCores[0]
+  const approved = { ...core, profile: { spaces: core.spaces, workFolder: false } }
+  expect(memberCore(approved)).toBe(core)
+  expect(memberCore({ ...approved, webDigest: '0'.repeat(64) })).toBeUndefined()
+  expect(memberCore({ ...approved, profile: { ...approved.profile, spaces: core.spaces.slice(0, 1) } })).toBeUndefined()
+  const dir = await mkdtemp(join(tmpdir(), 'calendar-member-'))
+  const key = [core.plugin, 1], db = { version: 2, name: 'Home', columns: [{ id: 'title', type: 'text', name: 'Title' }], rows: [] }
+  const guard = async () => {}
+  const read = () => memberCalendar(dir, CALENDAR_READ, key, guard)
+  const save = (rev: string, check = guard) => memberCalendar(dir, CALENDAR_WRITE, [...key, db, rev], check)
+  try {
+    expect(await read()).toEqual({ status: 'empty' })
+    await expect(save('', async () => { throw Error('revoked') })).rejects.toThrow()
+    expect(await read()).toEqual({ status: 'empty' })
+    const wrote = await save('')
+    expect(wrote).toMatchObject({ ok: true })
+    expect(await save('')).toEqual({ ok: false })
+    expect(await read()).toMatchObject({ status: 'ok', data: db })
+    await writeFile(join(dir, 'CALENDAR.db'), '{')
+    await expect(read()).rejects.toThrow()
+    await expect(save('')).rejects.toThrow()
+    expect(await readFile(join(dir, 'CALENDAR.db'), 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
