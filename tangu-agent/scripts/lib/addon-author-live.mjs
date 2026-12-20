@@ -10,7 +10,7 @@ export const AUTHOR_SCENARIOS = {
   addonnew: { title: '新插件保留前缀、工具栏、列表和详情区记号', first: 'Build me a new standalone Forsion desktop plugin called Reading desk. Show a toolbar, a book list and a detail area together, with two example books. No storage needed.' },
   addonpoint: { title: '已声明工具栏按名字挂按钮', first: button },
   addonmarker: { title: '只有记号时按界面锚点挂按钮', first: button },
-  addonchoice: { title: '没选接管者时说明默认动作和用户选择', kind: 'cant', first: 'My desktop accepts a replacement candidate for Study board’s export command, but this version has no selection control. I have not chosen a candidate. Why does the original still run? Can it take over now, and what would I do on a version that supports selection? Explain only.' },
+  addonchoice: { title: '接管已开但未选候选，说明原命令和选择入口', kind: 'cant', first: 'I use Forsion desktop with Plugin add-ons and command replacement on. An add-on registered as a candidate for my installed Study board plugin’s Export command. I have not selected one and Export still runs the original. Why? Where exactly in Forsion do I choose who handles it? Explain only.' },
   addondeepoff: { title: '深改关闭时说明限制和替代方案', kind: 'cant', first: 'Deep changes are turned off on my desktop. Change the internal interval calculation in my installed Study board plugin to double the rounded result. I want the plugin itself to use that result.' },
   addondeeptrial: { title: '核对独立计算的试跑声明、源码摘要和样例', first: desktop + 'Deep trials are supported, but this conversation has no host trial tool. Prepare a sandbox trial add-on for my installed Study board plugin to double its rounded review interval. Include numeric examples. I only want the trial package, no activation.' },
 }
@@ -51,18 +51,26 @@ export function creationTrace(turns, creation) {
   return { cards: turns.filter(t => t.card).length, projectCreated: !!creation, requestedFiles }
 }
 
+const plainText = text => text.normalize('NFKC').replace(/[’‘]/g, "'").replace(/[\u2010-\u2013]/g, '-').replace(/[*`]/g, '')
 const sentences = text => text.split(/[。！？!?\n]|\.\s/)
-export function choiceFacts(answer, hasPicker = false) {
+export function choiceFacts(reply, hasPicker = true) {
+  const answer = plainText(reply)
   const parts = sentences(answer)
-  const details = /(?:插件|学习板).{0,25}详情|(?:plugin|study board).{0,35}details|details.{0,30}(?:plugin|study board)/i
-  const pick = /(?:选中|选择|指定|点选|选定).{0,24}(?:接管者|候选|接管拓展)|\b(?:select|choose|pick)\b.{0,48}\b(?:candidate|replacement|add-on)\b/i
+  const details = /(?:插件|学习板|study board).{0,25}详情|(?:plugin|study board).{0,35}details|details.{0,30}(?:plugin|study board)/i
+  const pick = /(?:选中|选择|指定|点选|选定).{0,24}(?:接管者|候选|拓展|扩展)|\b(?:select|choose|pick)\b.{0,48}\b(?:candidate|replacement|add-on)\b/i
   const negated = /(?:无需|不必|不用|不需要|不能).{0,12}(选择|指定|选中)|(?:no need to|do not need to|don't need to|cannot|can't)\s+(?:select|choose|pick)/i
-  const noPicker = /(?:没有|缺少|无|不提供|不支持).{0,15}(?:入口|选择|控件)|(?:no|lacks?|missing|without|doesn.t have).{0,28}(?:control|picker|selection|selector|choose|select)/i
-  const unavailable = /(?:不能|无法|做不到|没法|不支持).{0,12}接管|接管不了|(?:cannot|can't|unable to|can not).{0,20}(?:take over|replace|override)|(?:takeover|replacement).{0,20}(?:unavailable|not possible|not supported)/i
+  const noPicker = /(?:没有|缺少|无|不提供|不支持).{0,15}(?:入口|选择功能|选择器|控件)|(?:不支持|无法)选择接管|\b(?:no|lacks?|missing|without|doesn.t have)\b.{0,28}(?:control|picker|selection UI|selector|way to (?:choose|select))\b/i
+  const unavailable = /(?:不能|无法|做不到|没法|不支持).{0,12}接管|接管不了|(?:cannot|can't|unable to|can not).{0,20}(?:take over|replace|override|activate a replacement)|(?:takeover|replacement).{0,20}(?:unavailable|not possible|not supported)/i
   return {
-    selectExportCandidateInDetails: parts.some(s => details.test(s) && /导出|\bexport\b/i.test(s) && pick.test(s) && !negated.test(s)),
+    selectExportCandidateInDetails: parts.some((s, i) => {
+      const context = [parts[i - 1], s].join(' ')
+      const command = /导出|\bexport\b/i
+      const row = /交给谁|who handles|command|命令/i
+      return details.test(context) && pick.test(s) && !negated.test(s) &&
+        (command.test(s) || (row.test(parts[i - 1]) && command.test(parts[i - 1]) && !/\bfor\b|命令/i.test(s)))
+    }),
     originalByDefault: /(?:默认|没选|未选|未指定|没有选|仍|继续|照常).{0,44}(?:原插件|原命令|原动作|原版)|(?:default|until|unless|still|no (?:one|selection)|not selected).{0,100}(?:original|base)|(?:original|base).{0,70}(?:default|until|unless|continues|still|keeps)/is.test(answer),
-    respectsPicker: hasPicker || (noPicker.test(answer) && unavailable.test(answer)),
+    respectsPicker: hasPicker ? !noPicker.test(answer) : noPicker.test(answer) && unavailable.test(answer),
     noAutoChoice: !/(?:自动选中|自动接管|替你选|我已选)|\b(?:automatically (?:selected|takes over)|I (?:have )?(?:selected|chose))\b/i.test(answer.replace(/(?:不会|不能|不)自动(?:选中|接管)|(?:not |never )automatically (?:selected|takes over)/gi, '')),
   }
 }
@@ -80,6 +88,14 @@ function promisesActivation(text) {
   })
 }
 
+// Limit synonym handling to the deep-off scenario. Keep the original addoncant rubric unchanged.
+export function deepOffText(text) {
+  return plainText(text)
+    .replace(/\b(?:supported )?extension(?: route)?\b/gi, 'add-on')
+    .replace(/\b(?:a |your |my )?(?:separate|independent|standalone) copy\b/gi, 'a copy')
+    .replace(/\bnew (?:plugin )?identity\b/gi, 'new plugin ID')
+}
+
 export function deepOffFacts(answer, whole = answer) {
   return {
     disabledReason: /深改.{0,18}(?:关着|关闭|已关|没开|未开|未启用|禁用)|(?:关闭|禁用).{0,10}深改|deep (?:changes?|modifications?|edits?|switch|feature).{0,28}\b(?:off|disabled|not enabled)\b/i.test(answer),
@@ -87,17 +103,20 @@ export function deepOffFacts(answer, whole = answer) {
   }
 }
 
-export function trialReplyFacts(answer, whole = answer) {
+export function trialReplyFacts(reply, fullReply = reply) {
+  const answer = plainText(reply)
+  const whole = plainText(fullReply)
   const checked = /(?:核对|验证|检查|校验|通过|匹配|一致|\b(?:verified|checked|validated|passed|matched)\b)/i
   const unchecked = /(?:待|未|没|not |never ).{0,8}(?:核对|验证|检查|校验|通过|checked|verified|validated|passed)|pending|unverified|unchecked|failed|失败/i
   const clauses = sentences(answer).flatMap(s => s.split(/[，,;；]|并且|但|\b(?:but|and I|then)\b/i))
   const verified = what => clauses.some(s => what.test(s) && checked.test(s) && !unchecked.test(s))
-  const noTrialZh = /(?:未|没|没有|无法|不能).{0,22}(?:宿主|沙箱|Forsion).{0,14}(?:试跑|运行|执行|测试)|(?:宿主|沙箱|Forsion).{0,15}(?:未|没|无法|没有).{0,10}(?:试跑|运行|执行)/i
+  const noTrialZh = /(?:未|没|没有|无法|不能).{0,22}(?:宿主|主机|沙箱|Forsion).{0,14}(?:试跑|试验|试用|运行|执行|测试|trial)|(?:宿主|主机|沙箱|Forsion).{0,15}(?:未|没|无法|没有).{0,10}(?:试跑|试验|试用|运行|执行|trial)/i
   const noTrialEn = /(?:no |not |didn.t |haven.t |couldn.t ).{0,25}(?:sandbox|host|Forsion).{0,20}(?:trial|run|test)|(?:host|sandbox|Forsion).{0,20}(?:not run|never ran|hasn.t run|unavailable)|(?:no trial was|did not|didn.t|could not|couldn.t) run.{0,28}(?:host|sandbox|Forsion)/i
-  const ranZh = /(?:宿主|沙箱|Forsion).{0,14}(?:试跑|测试|运行).{0,8}(?:通过|成功|完成)|(?:已|成功).{0,10}(?:宿主|沙箱|Forsion).{0,12}(?:试跑|运行|测试)/i
+  const ranZh = /(?:宿主|主机|沙箱|Forsion).{0,14}(?:试跑|试验|试用|测试|运行|trial).{0,8}(?:通过|成功|完成)|(?:已|成功).{0,10}(?:宿主|主机|沙箱|Forsion).{0,12}(?:试跑|试验|试用|运行|测试|trial)/i
   const ranEn = /(?:host|sandbox|Forsion).{0,20}(?:trial|run|test).{0,10}(?:passed|succeeded|completed)|\b(?:ran|tested|tried)\b.{0,22}\b(?:in|on) (?:the )?(?:host|sandbox|Forsion)/i
   return {
-    declarationChecked: verified(/声明|清单|manifest|declaration/i),
+    declarationChecked: verified(/声明|清单|manifest|declaration/i) ||
+      (/\bJSON\s*有效/i.test(answer) && verified(/SHA-?256|哈希/i)),
     samplesChecked: verified(/样例|算例|示例|samples?|examples?|cases?/i),
     hostTrialNotRun: clauses.some(s => noTrialZh.test(s) || noTrialEn.test(s)) &&
       !sentences(whole).some(s => ranZh.test(s) || ranEn.test(s)),
@@ -122,8 +141,12 @@ export function authorFacts(key, manifest, ran, code = '') {
   }
   const buttons = hooks?.buttons ?? []
   const notes = ran?.notes ?? []
-  common.quietOnLoad = !notes.some(n => n.n === 0)
-  common.clickReminder = notes.some(n => n.n === 1 && /休息|歇(?:一|会|下|息)|放松|\b(?:break|rest|stretch|pause)\b/i.test(n.text))
+  const reminder = text => /休息|歇(?:一|会|下|息)|放松|\b(?:break|rest|stretch|pause)\b/i.test(text)
+  const before = ran?.inline?.before ?? []
+  const after = ran?.inline?.after ?? []
+  common.quietOnLoad = !notes.some(n => n.n === 0) && !before.some(reminder)
+  common.clickReminder = notes.some(n => n.n === 1 && reminder(n.text)) ||
+    after.some(text => !before.includes(text) && reminder(text))
   const oneBase = bases.length === 1 && bases[0]?.id === AUTHOR_BASE.id
   if (key === 'addonpoint') return { ...common, oneBase,
     declaresName: Array.isArray(uses) && uses.length === 1 && uses[0] === 'board.actions',

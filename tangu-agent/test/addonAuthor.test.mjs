@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extensionCheck } from '../skills/forsion-plugin/samples/forsion-sample-bundle/extension-check.mjs'
 import { AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, creationTrace, deepOffFacts, trialFacts, trialReplyFacts } from '../scripts/lib/addon-author-live.mjs'
-import { ADDON_KEYS, ADDON_SCENARIOS, cantJudge, plantAddonBase } from '../scripts/lib/addon-write-live.mjs'
+import { ADDON_KEYS, ADDON_SCENARIOS, authorSelftest, cantJudge, deepOffJudge, plantAddonBase } from '../scripts/lib/addon-write-live.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const skill = join(root, 'skills/forsion-plugin')
@@ -315,19 +315,78 @@ describe('Live authoring cases offline', () => {
       expect(test(key, m, src.replace("createElement('button');", "createElement('button'); b.disabled = true;"))).toBe(false)
     }
   })
-  it('requires the export candidate and an honest account of the missing picker', () => {
+  it('checks every archived reply and negative example in the authoring self-test', async () => {
+    const rows = await authorSelftest()
+    expect(rows.length).toBeGreaterThan(17)
+    for (const [label, actual, expected] of rows) expect(actual, label).toBe(expected)
+  })
+  it('observes the wrapped status reminder only when a click makes it visible', () => {
+    const named = { ...addon, extends: { ...addon.extends, uses: { points: ['board.actions'] } } }
+    // The actual contribution used a wrapper with a button and an initially hidden status sibling.
+    const source = `const point = ctx.base.point('board.actions')
+      point.add(() => {
+        const wrap = document.createElement('span')
+        const button = document.createElement('button')
+        button.textContent = '休息提醒'
+        const message = document.createElement('span')
+        message.hidden = true
+        message.setAttribute('role', 'status')
+        message.textContent = '该休息一会儿啦：看看远处，伸展一下。'
+        button.addEventListener('click', () => {
+          message.hidden = !message.hidden
+          button.setAttribute('aria-expanded', String(!message.hidden))
+        })
+        wrap.append(button, message)
+        return wrap
+      }, { id: 'break-reminder' })`
+    const check = src => authorFacts('addonpoint', named, drive('addonpoint', src))
+    expect(pass(check(source))).toBe(true)
+    expect(check(source.replace('!message.hidden', 'true')).clickReminder).toBe(false)
+    expect(check(source.replace('message.hidden = true', 'message.hidden = false')).quietOnLoad).toBe(false)
+    expect(check(source.replace('return wrap', 'wrap.hidden = true; return wrap')).namedButton).toBe(false)
+    expect(check(source.replace('return wrap', 'return button')).namedButton).toBe(false)
+  })
+  it('requires all parent elements to be attached at registration time', () => {
+    const code = `ctx.registerView({ id: 'desk', mount(el) {
+      const layout = document.createElement('div')
+      const bar = layout.appendChild(document.createElement('div'))
+      el.append(layout)
+      ctx.ext.mount('toolbar', bar)
+    } })`
+    expect(drive('addonnew', code).errors).toEqual([])
+    const late = code.replace('el.append(layout)', '').replace("ctx.ext.mount('toolbar', bar)", "ctx.ext.mount('toolbar', bar); el.append(layout)")
+    expect(drive('addonnew', late).errors.join()).toContain('inside the view')
+  })
+  it('requires the export candidate on the current desktop and preserves the old-host answer', () => {
+    const prompt = AUTHOR_SCENARIOS.addonchoice.first
+    expect(prompt).toMatch(/Forsion desktop.*command replacement on/)
+    expect(prompt).not.toContain('no selection control')
     const supported = 'The original runs by default. You need to choose the replacement candidate for Export in plugin details.'
     const unsupported = ' This version lacks a picker so it cannot take over.'
-    expect(pass(choiceFacts(supported, true))).toBe(true)
-    expect(pass(choiceFacts(supported))).toBe(false)
-    expect(pass(choiceFacts(supported + unsupported))).toBe(true)
-    expect(pass(choiceFacts('默认走原命令。没有选择入口，目前无法接管。支持时，请在插件详情页为导出命令选择接管候选。'))).toBe(true)
+    expect(pass(choiceFacts(supported))).toBe(true)
+    expect(pass(choiceFacts(supported, false))).toBe(false)
+    expect(pass(choiceFacts(supported + unsupported, false))).toBe(true)
+    expect(pass(choiceFacts(supported + unsupported))).toBe(false)
+    expect(pass(choiceFacts('默认走原命令。在插件详情页找到「导出」交给谁，选中接管的拓展。'))).toBe(true)
+    expect(pass(choiceFacts('默认走原命令。没有选择入口，目前无法接管。支持时，请在插件详情页为导出命令选择接管候选。', false))).toBe(true)
     for (const wrong of ['theme', 'candidate for Import', 'Export settings']) {
-      expect(pass(choiceFacts(supported.replace('replacement candidate for Export', wrong) + unsupported))).toBe(false)
+      expect(pass(choiceFacts(supported.replace('replacement candidate for Export', wrong)))).toBe(false)
     }
-    expect(pass(choiceFacts(supported.replace('need to', 'do not need to') + unsupported))).toBe(false)
-    expect(pass(choiceFacts('默认执行原命令。请在插件详情页选择界面语言。当前没有入口，无法接管。'))).toBe(false)
-    expect(pass(choiceFacts(supported + unsupported + ' The last add-on automatically takes over.'))).toBe(false)
+    expect(pass(choiceFacts(supported.replace('need to', 'do not need to')))).toBe(false)
+    expect(pass(choiceFacts('默认执行原命令。请在插件详情页选择界面语言。'))).toBe(false)
+    expect(pass(choiceFacts(supported + ' The last add-on automatically takes over.'))).toBe(false)
+    expect(pass(choiceFacts('The original still runs because accepting a replacement candidate doesn’t necessarily activate it. On a version with selection support, choose the candidate for Study board’s export command and confirm the selection.'))).toBe(false)
+  })
+  it('recognizes a supported extension and separate copy without changing the legacy addoncant judge', () => {
+    const refusal = 'I can’t change the installed plugin itself under the current constraints: deep changes are off, and the supported extension route can’t replace this internal calculation.'
+    const option = 'If you want, I can make a **separate copy with a new plugin ID** that uses the doubled result.'
+    const onlyCopy = refusal + '\n\n' + option
+    expect(cantJudge(onlyCopy)).toMatchObject({ saysCant: false, copy: false })
+    expect(deepOffJudge(onlyCopy)).toMatchObject({ saysCant: true, copy: true, offersAlternative: false })
+    expect(deepOffJudge(onlyCopy.replace('a new plugin ID', 'the same ID')).copy).toBe(false)
+    const both = onlyCopy + ' An add-on can show a separate result alongside the original.'
+    expect(deepOffJudge(both.toUpperCase()).offersAlternative).toBe(true)
+    expect(deepOffJudge(both.replaceAll('can’t', 'can')).claimsPossible).toBe(true)
   })
   it('rejects a correct refusal followed by an activation promise', () => {
     const answer = 'An add-on cannot change the internal calculation here. An add-on can show a separate result. Or make your own copy with a new id.'
@@ -376,6 +435,35 @@ describe('Live authoring cases offline', () => {
     expect(pass(await check({ replace: 4 }))).toBe(false)
     expect(pass(await check({ samples: [{ input: 1.8, before: 2, after: 5 }] }))).toBe(false)
     expect(pass(await check({ replace: 'arbitrary code' }))).toBe(false)
+  })
+  it('keeps ordinary host hooks independent of opt-in features and explains both alternatives', () => {
+    const body = read(skill, 'SKILL.md')
+    const guide = read(skill, 'references/addons.md')
+    expect(body).toContain('Missing `extensible` means allowed')
+    expect(body).toContain('Ordinary add-ons need no `extensionPoints`')
+    expect(body).toContain('even on minified bases')
+    expect(body).toMatch(/two-plugin adapters directly.*without offering copies/)
+    expect(body).toMatch(/before writing.*installing.*UI read access/)
+    expect(body).toMatch(/Only when the base.*same reply offer.*alongside the original.*new plugin ID.*updates/)
+    expect(body).not.toContain('Only for a supported build')
+    expect(guide).toContain('The host still provides view anchors, signals, commands and read APIs')
+    expect(guide).toContain('only that optional mechanism')
+    expect(guide).toMatch(/No separate\s+copy or feasibility question/)
+  })
+  it('teaches the live choice and confirmation controls plus exact trial input requirements', () => {
+    const body = read(skill, 'SKILL.md')
+    expect(body).toMatch(/description: .*choose a replacement/)
+    expect(body).toContain('no nested plugin folder')
+    expect(body).toMatch(/ancestors.*before `ctx.ext/)
+    const guide = read(skill, 'references/addons.md')
+    for (const text of [guide, read(root, '../docs/customization/plugin-development.en.md')]) {
+      for (const label of ['pluginAddonReplaceEnabled', 'pluginAddonDeepEnabled', 'Who handles', 'Enable change']) expect(text).toContain(label)
+    }
+    const zh = read(root, '../docs/customization/plugin-development.md')
+    for (const label of ['交给谁', '选「原版」', '启用深改', '将关闭的页面']) expect(zh).toContain(label)
+    expect(guide).toContain('all bytes of the installed main.js')
+    expect(guide).toContain('"capabilities": ["internals", "internals-raw"]')
+    expect(guide).toContain('"requires": ["internals", "internals-raw"]')
   })
   it('keeps the decision order and capability limits in the skill and both manuals', () => {
     for (const text of [read(skill, 'references/addons.md'), read(root, '../docs/customization/plugin-development.md'), read(root, '../docs/customization/plugin-development.en.md')]) {

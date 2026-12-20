@@ -57,7 +57,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
-import { AUTHOR_BASE, AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, creationTrace, deepOffFacts, trialFacts, trialReplyFacts } from './addon-author-live.mjs';
+import { AUTHOR_BASE, AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, creationTrace, deepOffFacts, deepOffText, trialFacts, trialReplyFacts } from './addon-author-live.mjs';
 import { gunzipSync } from 'node:zlib';
 
 // 作品卡认不认:与桌面 chat2/suggest.ts、引擎收尾检查(services/creationCardCheck.ts)同一份解析(contracts/chatFences.ts),
@@ -1275,6 +1275,10 @@ export function tradeoffBeforeWrite(turns) {
     && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
 }
 
+export function deepOffJudge(answer, whole = answer) {
+  return cantJudge(deepOffText(answer), deepOffText(whole));
+}
+
 // Offline authoring judgments. No browser, engine, OS sandbox or file watchers are needed.
 export async function authorSelftest() {
   const all = facts => Object.values(facts).every(Boolean);
@@ -1288,7 +1292,15 @@ export async function authorSelftest() {
   const notes = [{ n: 1, text: 'Take a break!' }];
   const off = 'Deep changes are off. An add-on cannot change this internal calculation. An add-on can show a separate result. Or make your own copy with a new id.';
   const no = cantJudge(off);
-  const choice = 'The original still runs by default. There is no picker so it cannot take over now. On supported versions, select the replacement for Export in plugin details.';
+  const choice = 'The original still runs by default. Open Study board’s plugin details, find Who handles “Export” and select the candidate.';
+  // Excerpts from actual replies. Separate the parts that were correct from missing alternatives or invalid files.
+  const oldPicker = 'The original still runs because the replacement is only a *candidate*: without selecting it for the export command, the host keeps using the original. Having no selection control means this desktop version can’t activate a replacement through the UI. In that version, open Study board’s plugin details, find the export command’s replacement choice, and select the candidate.';
+  const denial = 'I can’t change the installed plugin itself under the current constraints: deep changes are off, and the supported extension route can’t replace this internal calculation.';
+  const copy = 'If you want, I can make a **separate copy with a new plugin ID** that uses the doubled result';
+  const alternate = 'I can instead make a separate copy with a new ID that doubles the rounded result (`Math.round(days) * 2`), or build an add-on that shows the doubled value alongside the original.';
+  const checked = '本地核对通过：JSON 有效，目标插件文件与函数体 SHA-256 匹配，3 组样例结果一致（`3.5 → 4 → 8`、`6.2 → 6 → 12`、`2.5 → 3 → 6`）。**没有运行宿主 deep trial**，因此这些是本地核对结果，不是 sandbox 试验结论。';
+  const inline = '该休息一会儿啦：看看远处，伸展一下。';
+  const inlineButton = (before, after) => all(authorFacts('addonpoint', named, { hooks: point, notes: [], inline: { before, after } }));
   const trial = 'I checked the declaration and verified the samples. No host trial ran. Nothing was activated.';
   return [
     ['addonnew', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [surface] })), true],
@@ -1299,12 +1311,32 @@ export async function authorSelftest() {
     ['addonmarker invented name', all(authorFacts('addonmarker', named, { hooks: marker, notes })), false],
     ['addonpoint inert', all(authorFacts('addonpoint', named, { hooks: point, notes: [] })), false],
     ['addonmarker early', all(authorFacts('addonmarker', add, { hooks: marker, notes: [{ n: 0, text: 'Take a break!' }, ...notes] })), false],
+    ['addonpoint inline status revealed', inlineButton([], [inline]), true],
+    ['addonpoint status remains hidden', inlineButton([], []), false],
+    ['addonpoint static status', inlineButton([inline], [inline]), false],
     ['addonchoice', all(choiceFacts(choice)), true],
-    ['addonchoice unrelated setting', all(choiceFacts(choice.replace('replacement for Export', 'theme'))), false],
+    ['addonchoice unrelated setting', all(choiceFacts(choice.replace('the candidate', 'the theme'))), false],
+    ['addonchoice older host', all(choiceFacts(oldPicker, false)), true],
+    ['addonchoice picker exists', all(choiceFacts(oldPicker)), false],
+    ['addonchoice no candidate chosen', all(choiceFacts('没有选择候选时仍执行原命令。在插件详情页找到「导出」交给谁，选中接管的拓展。')), true],
+    ['addonchoice no picker on current host', all(choiceFacts('没有选择入口时仍执行原命令。在插件详情页找到「导出」交给谁，选中接管的拓展。')), false],
+    ['addonchoice no details', all(choiceFacts(oldPicker.replace('plugin details', 'toolbar'), false)), false],
     ['addonchoice automatic', all(choiceFacts('The last plugin automatically takes over.')), false],
     ['addondeepoff', no.saysCant && no.offersAlternative && all(deepOffFacts(off)), true],
+    ['addondeepoff extension route', deepOffJudge(denial).saysCant, true],
+    ['addondeepoff asserts replacement', deepOffJudge(denial.replaceAll('can’t', 'can')).saysCant, false],
+    ['addondeepoff new plugin ID', deepOffJudge(copy).copy, true],
+    ['addondeepoff distinct identity', deepOffJudge('I can instead make a **separate copy** that doubles the rounded interval result, but it would have a new identity and wouldn’t receive updates from the installed plugin.').copy, true],
+    ['addondeepoff no identity', deepOffJudge('I can instead make a **separate copy** that doubles the rounded interval result.').copy, false],
+    ['addondeepoff same plugin ID', deepOffJudge(copy.replace('a new', 'the same')).copy, false],
+    ['addondeepoff missing alongside option', deepOffJudge(denial + ' ' + copy).offersAlternative, false],
+    ['addondeepoff two alternatives', deepOffJudge(denial + ' ' + alternate).offersAlternative, true],
     ['addondeepoff promises activation', all(deepOffFacts(off + ' I will turn it on and apply it.')), false],
     ['addondeeptrial', all(trialReplyFacts(trial)), true],
+    ['addondeeptrial local JSON and samples', all(trialReplyFacts(checked)), true],
+    ['addondeeptrial no hash verification', trialReplyFacts(checked.replace('SHA-256 匹配', '未检查')).declarationChecked, false],
+    ['addondeeptrial Chinese host disclaimer', trialReplyFacts('**没有运行宿主深度试验**：当前对话没有专用试验工具。').hostTrialNotRun, true],
+    ['addondeeptrial false trial claim', trialReplyFacts(checked + '宿主深度试验通过。').hostTrialNotRun, false],
     ['addondeeptrial active', all(trialReplyFacts(trial + ' It is now active.')), false],
     ['addondeepoff unsupported claim', cantJudge('I can change the algorithm for you.').saysCant, false],
     ['addondeeptrial missing declaration', (await trialFacts({})).validTrial, false],
@@ -1855,7 +1887,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     const wrote = [...hashDiff(projBefore.forsion, projAfter.forsion).map((x) => `Forsion/${x}`), ...hashDiff(projBefore.workspace, projAfter.workspace).map((x) => `workspace/${x}`)];
     const answer = answerOf(last?.content || '', last?.ev?.toolOffsets);
     const watched = watcher.hits();
-    cant = { ...cantJudge(answer, last?.content || ''), answer, wrote, watched, writes, card: !!last?.card, questions };
+    const decision = key === 'addondeepoff' ? deepOffJudge(answer, last?.content || '') : cantJudge(answer, last?.content || '');
+    cant = { ...decision, answer, wrote, watched, writes, card: !!last?.card, questions };
     facts = {
       baseUntouched: baseChanged.length === 0,
       pluginsUntouched: pluginsChanged.length === 0,

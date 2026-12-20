@@ -754,7 +754,7 @@ Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The P
 
 ### Base plugin declarations
 
-All fields are optional. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.
+All fields are optional. A readable manifest without `extensible` allows add-ons. Without `extensionPoints`, the host still provides view anchors, signals and read APIs. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.
 
 Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
 
@@ -814,13 +814,15 @@ ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) 
 }, { agent: false })
 ```
 
-By default no candidate is selected. The base runs until the user selects a replacement for this command in the base plugin's details on this device. If that control is missing, explain that this version cannot enable takeover. Installation and load order never select a candidate. See “Hooking the base's commands” for the shared single use of `original` and `yieldBack`.
+Command replacement (`pluginAddonReplaceEnabled`) defaults off. With it on, the original still runs by default. In the base plugin's details, open Add-ons, find “Who handles ‘<command>’” and choose the add-on. This choice applies only on this device. Choose Original to clear it. Replacement is unavailable when the switch is off or an older version lacks that control. Installation and load order never select a candidate. See “Hooking the base's commands” for the shared single use of `original` and `yieldBack`.
 
 ### Trying one calculation in the desktop sandbox
 
 A trial-only package contains just `manifest.json`. Omit `main` and `main.js`. Check the declaration and numeric examples separately. Without a dedicated trial action, report that the host trial has not run. Do not load or activate the package.
 
-Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off. Only promise activation on a desktop that supports it after the user explicitly confirms. If the switch is off, the confirmation flow is missing, the base is bundled or the author opts out, explain that the requested change cannot run here.
+Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Internal changes (`pluginAddonDeepEnabled`) default off. Checks and explicit trials remain available with the switch off.
+
+With the switch on, first activation of a verified local change requires confirmation under Add-ons in the base plugin's details. Review the rule, sample results before and after, both versions and the pages that will close. Save your work, then choose **Enable change**. The base restarts. Confirmation covers only this pair of builds. Recheck and confirm after an update. Turning the add-on off also restarts the base. This desktop cannot verify Store review for internal changes, so it cannot enable them for Store packages. The switch being off, an older host without confirmation, bundled base code or an author opt-out also prevent activation.
 
 The base entry uses a constant and a helper. Save these three lines with LF separators and no trailing newline.
 

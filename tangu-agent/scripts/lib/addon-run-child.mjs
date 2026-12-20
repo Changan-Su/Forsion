@@ -139,12 +139,28 @@ const picksAddButton = (sel) => String(sel).split(',').some((part) => {
 });
 const authorButton = drive === 'addonpoint' || drive === 'addonmarker';
 if (authorButton) Object.assign(out.hooks, { points: [], buttons: [] });
-const mountedButtons = [];
-const recordButton = (el, where) => {
-  if (el?.tagName !== 'BUTTON' || el.parentNode) return;
-  mountedButtons.push(el);
-  out.hooks.buttons.push(where);
+// A mount can return a wrapper around both a button and an initially hidden live region.
+const buttonMounts = [];
+const recordButton = (root, where) => {
+  if (root?.nodeType === 1 && !root.parentNode) buttonMounts.push({ root, where });
 };
+function inspectControls() {
+  const buttons = [], text = [], seen = new Set();
+  function visit(el, where) {
+    if (!el || seen.has(el) || el.hidden || el.style?.display === 'none' || el.style?.visibility === 'hidden') return;
+    seen.add(el);
+    if (el.nodeType === 1 && (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true')) return;
+    if (el.tagName === 'BUTTON') {
+      buttons.push({ el, where });
+      return; // A button labelled “Take a break” is not a delivered reminder.
+    }
+    const value = String(el.innerText || el.textContent || '').trim();
+    if (value) text.push(value.slice(0, 200));
+    for (const child of el.children ?? []) visit(child, where);
+  }
+  for (const { root, where } of buttonMounts) visit(root, where);
+  return { buttons, text };
+}
 const view = (id) => {
   out.hooks.views.push(String(id));
   return withLoose({
@@ -323,6 +339,12 @@ if (REBASE) {
 
 let ownData = null;
 const newViews = [], mounts = [];
+let authorViewRoot;
+function belongsToView(el, root = authorViewRoot, seen = new Set()) {
+  if (!root || root.nodeType !== 1 || seen.has(root)) return false;
+  seen.add(root);
+  return root === el || root.children.some(child => belongsToView(el, child, seen));
+}
 const markerOf = el => el.dataset.ext ?? el.getAttribute('data-ext');
 function surface(root) {
   const elements = [], nodes = new Set();
@@ -344,7 +366,7 @@ function surface(root) {
 const ctx = withLoose({
   base,
   ...(drive === 'addonnew' ? { ext: { mount(name, el) {
-    if (!el?.parentNode) throw Error('Mount target must be inside the view');
+    if (!belongsToView(el)) throw Error('Mount target must be inside the view');
     mounts.push({ name, el });
     return () => {};
   } } } : {}),
@@ -377,12 +399,16 @@ try {
 }
 await settle(30);
 
-if (!out.setupError && authorButton && mountedButtons.length === 1) {
-  const button = mountedButtons[0];
-  if (!button.disabled && !button.hidden) {
+if (!out.setupError && authorButton) {
+  const before = inspectControls();
+  out.hooks.buttons = before.buttons.map(b => b.where);
+  out.inline = { before: before.text, after: [] };
+  const button = before.buttons.length === 1 && before.buttons[0].el;
+  if (button && !button.disabled && !button.hasAttribute('disabled')) {
     current = 1; // n=0 captures premature notifications during setup and the initial settle period.
     try { button.click(); } catch (e) { err('button', e); }
     await settle(30);
+    out.inline.after = inspectControls().text;
   }
 }
 
@@ -391,11 +417,12 @@ if (!out.setupError && drive === 'addonnew') {
   for (const v of newViews) {
     try {
       const root = makeEl('div');
+      authorViewRoot = root;
       const off = await v.mount(root, withLoose({ getParams: () => ({}) }, 'view'));
       await settle(30);
       out.surfaces.push(surface(root));
       if (typeof off === 'function') off();
-    } catch (e) { err('view', e); }
+    } catch (e) { err('view', e); } finally { authorViewRoot = undefined; }
   }
 }
 

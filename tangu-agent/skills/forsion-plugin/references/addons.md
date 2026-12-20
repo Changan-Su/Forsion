@@ -27,9 +27,15 @@ the end.
 
 ## Can an add-on do it? (decide this before you plan or reply)
 
-Sort the request first. It is an **add-on** when it can be put as "before / after / when the base does X, do Y", "show
-Y in or next to its view", or "use its data for Y". The user often words it as a change to the plugin itself ("make it
-save a copy after every export", "add a button to it"); that is still an add-on:
+**Ordinary add-ons work on existing plugins by default.** A readable API 1 base manifest with no
+`extensible` field allows add-ons. Only `extensible: false` blocks them. Omitted `extensionPoints` means
+there are no custom named positions. The host still provides view anchors, signals, commands and read APIs.
+A missing optional field differs from a manifest that failed to read. Stop on a read failure.
+
+Plan the add-on directly for anything new after an event, beside a view or using existing data. No separate
+copy or feasibility question. Read the installed code before replying, even if it is minified. A button inside
+the original view is an ordinary add-on. Use `ctx.base.view(viewId).insert(selector, button, { id })` and
+`.text(selector)` on verified anchors even when there are no named positions. See “Choosing hooks”.
 
 - run a step before or after one of its commands, or rename / rekey / hide a command;
 - react to what it reports or saves (a round ended, a file written, something it saved changed:
@@ -45,22 +51,23 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
   "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
 
-For a change to existing behavior, read the installed manifest and entry first. Respect `extensible: false`
-(no add-ons), `extensible.data: false` (no saved-data reads) and `extensible.deep: false` (no deep trials).
-Named positions, command replacement and deep changes each need separate desktop support and default off.
-Use explicit evidence from this running host or the user's confirmed setup. Missing support, an unreadable state
-or an unknown switch means unavailable. A method can exist and still throw `addon-not-implemented`.
-Never change settings, grant access, select a candidate or use raw modules to bypass a refusal.
+Respect `extensible.data: false` for saved data and `extensible.deep: false` for internal calculations.
+Named positions, command replacement and internal changes have separate switches, off by default.
+A missing or unknown switch rules out **only that optional mechanism**. Use documented anchors when named
+positions are unavailable. Do not infer any switch from a manifest or method. Never grant access, change a
+selection or bypass a refusal. The separate `addon_engine` probe is for tools and skills only.
 
-- If the base hands the **command** to the host, see "Command replacement". Registration alone changes nothing.
-  For a selection question, explain the default and the user's next step. Don't create a project for a question.
-- For **one independent numeric calculation**, see "Desktop sandbox calculation trials". A trial never activates it.
-  Only prepare a trial when requested. Do not promise an active change without a supported enable flow and user confirmation.
-- For a change that cannot run here (disabled feature, missing choice or confirmation UI, bundled or minified entry
-  for a deep change, ineligible target or arbitrary internal rewrite), follow SKILL.md step 7:
+**Only if the base itself must compute, save or do something differently**, check these paths:
+
+- For a host-dispatched command, see “Command replacement”. If asked why the original still runs, explain the
+  default and identify the exact command row on the base plugin’s details page. No project for a question.
+- For one isolated calculation, see “Desktop sandbox calculation trials”. Apply its eligibility checks only
+  to that calculation. Preparing an explicitly requested trial is separate from making a change active.
+- For an unsupported rewrite (including the required switch off or unknown), give all of step 7 in your first
+  reply. Do not ask permission to investigate, wait for another turn to offer both options or issue a card.
 
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
-   in this version (it can add to, react to and read the plugin, not rewrite it).
+   here. Give the specific reason, such as deep changes being off.
 2. **What an add-on can do instead**: one concrete approximation built from the list above, and what it won't do. For a
    rule the base computes: the add-on computes the user's rule itself after each event and shows it next to the base's
    own result, while the base keeps working by its rule. If the author disabled add-ons entirely, suggest a
@@ -125,7 +132,7 @@ For a new base, keep stable `<manifest-id>-` classes and literal `data-ext` mark
 detail area through bundling. Keep public classes such as `.btn`. Register only positions you intend to support.
 In the bundle template, `toolbar` is an extension-only row inside the view. The existing controls are on the
 host header outside the view, at `view.<viewId>.actions`. Choose the position the user means. Release the handle on unmount.
-For the host's actual header use its automatic `view.<viewId>.actions` position when present.
+Append the toolbar and its containing layout to the live view root before registering it.
 
 ```js
 const release = ctx.ext?.mount('toolbar', toolbar)
@@ -180,29 +187,62 @@ ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) 
 Return your own result, call `original()` to process the base result or `return yieldBack()` to hand back this call.
 They share **one** use. Late or repeated calls throw. `before` can still cancel. Only a successful original runs
 `after`. Errors, timeouts, disabling or returning nothing never trigger a fallback run. Opt into Agent calls only
-with `{ agent: true }`. No candidate is selected by default. Until the user selects one for the command on this
-device in the base plugin's details, the base runs. If this version lacks that control, say takeover is unavailable.
-Never claim registration, installation or load order selects a winner.
+with `{ agent: true }`.
+
+On desktop, `pluginAddonReplaceEnabled` defaults off. With it on, registration adds a candidate. The original
+runs until the user picks one on this device. Open the **base plugin’s details → Add-ons → Who handles
+“<command>”**, using the actual command title. Select the desired add-on. Choose **Original** to clear it.
+If the switch is off or an older host lacks the control, takeover is unavailable there. Loading or installing
+a candidate never chooses it. Never select on the user’s behalf.
 
 ### Desktop sandbox calculation trials
 
-For a **trial package only**, follow steps 1–2 and the Creations card rule, then use this workflow instead
-of ordinary steps 3–7. Check eligibility before writing. Write only `manifest.json` at the project root
-(`apiVersion: 2`, fresh id, `extends`, `minAppVersion`, capabilities and `deep`). Omit `main` and `main.js`.
-Verify the declaration, target hashes and expected numbers independently. Report what you checked and which
-samples matched. A local calculation or ordinary `plugin_sandbox` check is not a host trial. Only report a
-sandbox result from a dedicated deep trial action. If none is available, explicitly say that no host trial
-ran. Leave the change inactive. Do not ask the user to load, install or enable this package.
+For a **trial package only**, follow steps 1–2 and the Creations card rule. Skip ordinary steps 3–7 and the
+bundle template. Write only `manifest.json` directly in the project root. Omit `main` and `main.js`.
+Check the manifest fields and both hashes, then independently compute each before/after example. Report both
+checks and their actual results in the handoff. If no dedicated trial action is available, explicitly say no
+host sandbox trial ran. A local calculation or ordinary `plugin_sandbox` check cannot establish a host result.
+Leave the package inactive. Do not offer loading, installation or activation.
 
-For an active change, first verify the deep switch and a confirmation flow on this device. If missing or off,
-use step 7. An explicitly requested check or isolated trial may still be available with the switch off.
+For an **active change**, desktop has a separate confirmation in the base plugin's details → Add-ons.
+`pluginAddonDeepEnabled` defaults off. Off or unknown blocks activation, not an explicit trial request.
+Only verified local builds qualify. Store review cannot be verified on this desktop. For the first enable,
+review the rule, sample inputs and before/after results, both versions and pages that will close. Tell the
+user to save work before choosing **Enable change**. The base restarts. Confirmation covers only these
+builds. Changes require rechecking and fresh confirmation. Turning it off restarts the base again.
+Never claim activation without a confirmed result. When unavailable use step 7.
+
 Reject signed, sealed, bundled or minified targets, missing permissions, author opt-outs and ambiguous functions.
-Put `deep` alongside `extends` with exactly one external base. Declare `internals` and
-`internals-raw` in both `capabilities` and `deep.requires`. Pin `target.id`, `version`, `main`, the full entry
-`sha256` and `selector` (`kind` = `topLevelConstArrow` or `topLevelFunction`, `name`, `parameter`, `bodySha256`).
-Use lowercase SHA-256 hex of the full entry bytes and the exact UTF-8 return expression including parentheses,
-respectively. Select a top-level const arrow expression or a function declaration with one return and a single
-numeric parameter. Recheck both hashes after any change, even at the same version.
+Use one external base. Both `capabilities` and `deep.requires` are JSON **arrays**, never objects. Include these fields
+alongside a fresh `id`, `name`, `version` and a verified `minAppVersion`:
+
+```json
+{
+  "apiVersion": 2,
+  "extends": { "id": "board" },
+  "capabilities": ["internals", "internals-raw"],
+  "deep": {
+    "requires": ["internals", "internals-raw"],
+    "target": {
+      "id": "board", "version": "1.0.0", "main": "main.js",
+      "sha256": "<full entry digest>",
+      "selector": {
+        "kind": "topLevelConstArrow", "name": "roundDays", "parameter": "days",
+        "bodySha256": "<return expression digest>"
+      }
+    },
+    "replace": ["round", ["mul", "originalDays", 0.8]],
+    "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+  }
+}
+```
+
+Replace every example value. For `const roundDays = days => Math.round(days)`, compute `target.sha256` from
+**all bytes of the installed main.js** (including its final newline if present). Use a binary file read, never
+the first line, a reconstructed string or the function alone. For `bodySha256` hash just the exact UTF-8
+expression `Math.round(days)`, including any parentheses in the source. Both use lowercase SHA-256 hex.
+Alternatively select a `topLevelFunction` declaration with one return. Both require a single numeric parameter.
+Recheck both digests against the installed source after writing the manifest, even at the same version.
 The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
 and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
 probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
@@ -211,16 +251,9 @@ vault writes fail. A change to the full `deep` declaration invalidates the resul
 `replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
 `min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
 `before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a
-trial activates a change. Use at most 64 expression nodes and 12 levels, and 1–64 cases. For a base that rounds
-its input, the following fields inside `deep` reduce the result by 20 percent and round it again. These samples
-are separate from any top-level `samples` file.
-
-```json
-{
-  "replace": ["round", ["mul", "originalDays", 0.8]],
-  "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
-}
-```
+trial activates a change. Use at most 64 expression nodes and 12 levels, and 1–64 cases. The example
+reduces the rounded result by 20 percent and rounds it again. These samples are separate from any
+top-level `samples` file.
 
 ## Lifecycle
 
@@ -258,7 +291,8 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   data (vault files, the JSON it saves, `ctx.storage`). A bundled `main.js` (long minified lines) still carries these
   as strings: search it for `registerCommand`, `registerView`, `class="`, `className`, the CSS it injects. What the
   code can't tell you, the sandbox shows (step 5).
-- **Step 4, the Creations project.** For ordinary add-ons in local development, use "Load into Forsion" from Creations. The project can
+- **Step 4, the Creations project.** The folder opened by the click is the package root. Check it with
+  `list_dir` and write there directly. Never nest another folder named after the plugin. For ordinary add-ons in local development, use "Load into Forsion" from Creations. The project can
   read an unsealed base's saved JSON and data folder without asking unless it shadows an installed copy or a Store
   copy of the same package is installed. After publication, Store installs need permission for each base.
   Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
@@ -294,7 +328,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   - If no workflow qualifies (including UI-only changes or actions triggered only by clicks or timers), omit
     both the file and the manifest entry. Explain why in step 6. Never ship an empty `cases` array.
 - **Step 6, ordinary add-on handoff.**
-  - For a command replacement, explain how to select the candidate for that command in plugin details and why
+  - For a command replacement, name the “Who handles” row in the base plugin details → Add-ons and explain why
     the original runs by default. If the control is missing, say that takeover is unavailable here.
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.

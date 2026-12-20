@@ -8,11 +8,13 @@ A plugin that cannot work without it should also set `"isDesktopOnly": true`.
 ## Add-ons
 
 Follow [addons.md](addons.md) before reaching for internal APIs. Prefer a declared `extensionPoints` name,
-then `data-ext`, then other stable selectors. A registered command can have a user-selected replacement
-only on a host that offers it. Never patch a module to force a choice or rewrite an installed plugin.
+then `data-ext`, then other stable selectors. Ordinary add-ons require no author declaration unless explicitly
+disabled. With command replacement on, the user picks a candidate for that command in the base plugin’s
+details under Add-ons. Never patch a module to force a choice or rewrite an installed plugin.
 One independent numeric calculation can be tried with a top-level `deep` declaration, `minAppVersion`,
 both `internals` and `internals-raw` in `capabilities` and `deep.requires`, pinned entry and expression
-hashes, a restricted JSON expression and `deep.samples`. A sandbox result gives no permission to enable it.
+hashes, a restricted JSON expression and `deep.samples`. With internal changes on, first activation requires a separate
+confirmation in plugin details for the verified pair of builds. A sandbox result gives no permission to enable it.
 For a disabled or unavailable feature, a bundled target or an author opt-out, explain the limit and offer
 the alternatives in "Can an add-on do it?". Never use raw access to bypass these checks.
 
