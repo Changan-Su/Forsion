@@ -762,7 +762,13 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。关闭 `pluginAddonDeepEnabled` 仍可核对和试跑。
 
-下面的原插件入口只有一行 `const interval = (amount) => Math.round(amount)`，末尾没有换行。
+示例中的原插件用到了常量和辅助函数。下面三行之间用 LF 换行，末尾没有换行。
+
+```js
+const CAP = 90
+const asNumber = (n, fallback) => Number.isFinite(n) ? n : fallback
+const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
+```
 
 ```json
 {
@@ -776,10 +782,10 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
     "requires": ["internals", "internals-raw"],
     "target": {
       "id": "reading", "version": "1.2.0", "main": "main.js",
-      "sha256": "c18f2ce72cc084da83137ff8c024465e746e0b4458906c3cc96874d12c351aa6",
+      "sha256": "59b72f2ed07a49f34922c3d62fd10e9dd1d2cc36a44bdcab2f32f9291e111890",
       "selector": {
         "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
-        "bodySha256": "9851c0be6559a53367d6f19ae554698eed79e59a7f15e25c6c685c723ebd9d27"
+        "bodySha256": "f7f54395b8d888796f9d447815095a8ff404da23c2a58864b86432d1248f145c"
       }
     },
     "replace": ["round", ["mul", "originalDays", 0.8]],
@@ -789,9 +795,9 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 ```
 
 - `target` 锁定原插件清单的包名、版本和入口路径。`sha256` 取完整入口文件的字节，`bodySha256` 取返回表达式原文的 UTF-8 字节，保留括号，均用小写十六进制。同版换内容也要重新核对。
-- `selector.kind` 还可用 `topLevelFunction` 指定函数体只有一条 `return` 的顶层函数声明。两种写法都只收一个具名数值参数。计算须能单独调用，只用参数、有限数字、四则运算和下列取整与限值函数。重名、无法辨认的打包或压缩源码、签名包、封存名单里的插件、`extensible: false` 或 `extensible.deep: false` 都会被拒绝。
+- `selector.kind` 还可用 `topLevelFunction` 指定函数体只有一条 `return` 的顶层函数声明。两种写法都只收一个具名数值参数。原表达式在原来的作用域里求值一次，可以使用顶层常量和辅助函数。引用的绑定被重新赋值或辅助函数被重复声明时，试跑会被拒绝（`mutable-closure`）。重名、无法辨认的打包或压缩源码、签名包、封存名单里的插件、`extensible: false` 或 `extensible.deep: false` 都会被拒绝。
 - `replace` 只接受 JSON。用 `originalDays` 取原结果，可写有限数字、一元 `round`、`floor`、`ceil` 和二元 `add`、`sub`、`mul`、`div`、`min`、`max`，最多 64 个节点、12 层嵌套。`deep.samples` 需 1 到 64 条数值样例，和顶层样例文件分开。每条的 `before`、`after` 都须精确匹配，至少一条结果有变化。
-- 请使用未压缩的源码，在 `=>` 和函数体的 `{` 旁保留空格。清单和入口文件各不超过 2 MiB，入口每行最多 1,024 个字符，改写前后的目标函数各最多 4,096 个字符。试跑不加载外部常量或辅助函数。
+- 请使用未压缩的源码，在 `=>` 和函数体的 `{` 旁保留空格。清单和入口文件各不超过 2 MiB，入口每行最多 1,024 个字符，改写前后的目标函数各最多 4,096 个字符。沙箱分别装载原版和改版的完整入口。宿主用私有探针取得目标函数，逐条传入 `input`，用原版的返回值核对 `before`，用改版的返回值核对 `after`。原插件无需提供测试入口。装载失败或探针取不到目标时，宿主会报 `samples-not-callable`。
 
 ### 让 Tangu 写一个拓展
 

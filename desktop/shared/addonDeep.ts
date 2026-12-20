@@ -42,6 +42,7 @@ export enum DeepReason {
   Shape = 'target-shape-mismatch',
   BodyHash = 'body-hash-mismatch',
   Scope = 'rewrite-outside-target',
+  MutableClosure = 'mutable-closure',
   Unrunnable = 'samples-not-callable',
   Before = 'before-mismatch',
   After = 'after-mismatch',

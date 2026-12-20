@@ -1,22 +1,11 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import { DeepReason, deepFailure, parseAddonDeep, type AddonDeep, type DeepResult, type DeepSample } from '../shared/addonDeep'
-import { checkDeepEntry, deepTargetProblem, prepareDeepTrial, type DeepBase } from '../shared/addonDeepSource'
+import { checkDeepEntry, deepTargetProblem, prepareDeepTrial, type DeepBase, type DeepTrialRunner } from '../shared/addonDeepSource'
 import { effectivePluginId } from '../shared/products'
 
 export type DeepTrialReport = DeepResult<{ rows: DeepSample[] }>
-
-// Never run setup or a test export supplied by the add-on. Both functions have passed the standalone AST check.
-// The two contexts receive only numbers and each returns a string. Neither holds a reference to host objects.
-function evaluate(fn: string, inputs: number[]): (number | null)[] {
-  const script = '"use strict"; const calculate = (' + fn + '); JSON.stringify(' +
-    JSON.stringify(inputs) + '.map(input => calculate(input)))'
-  return JSON.parse(runInNewContext(script, Object.create(null), {
-    timeout: 500, contextCodeGeneration: { strings: false, wasm: false },
-  }))
-}
 
 async function readPlain(root: string, rel: string): Promise<Buffer> {
   const file = join(root, rel)
@@ -68,24 +57,26 @@ export async function checkTrialOriginal(addonDir: string, addonId: string, base
 
 /** The child selects the copied directory. The renderer may veto a stale binding, never supply a path or code. */
 export async function runDeepTrial(
-  addonDir: string, addonId: string, baseDir: string, binding: unknown,
+  addonDir: string, addonId: string, baseDir: string, run: DeepTrialRunner,
 ): Promise<DeepTrialReport> {
   const pkg = await readTrialPackages(addonDir, addonId, baseDir)
   if (!pkg.ok) return pkg
   const plan = await prepareDeepTrial(pkg.addon, pkg.base)
   if (!plan.ok) return plan
-  if (!binding || typeof binding !== 'object' || !('runtimeId' in binding) || binding.runtimeId !== pkg.base.runtimeId ||
-      !('version' in binding) || binding.version !== pkg.base.manifest.version) return deepFailure(DeepReason.Unrunnable)
-  const inputs = plan.samples.map(s => s.input)
-  let before, after
+  const { ok: _, samples, ...sources } = plan
+  let result
   try {
-    before = evaluate(plan.originalFunction, inputs)
-    after = evaluate(plan.patchedFunction, inputs)
+    result = await run({
+      ...sources, runtimeId: pkg.base.runtimeId, target: pkg.deep.target, inputs: samples.map(s => s.input),
+    })
   } catch { return deepFailure(DeepReason.Unrunnable) }
+  if (!result || !Array.isArray(result.before) || !Array.isArray(result.after) ||
+      result.before.length !== samples.length || result.after.length !== samples.length) return deepFailure(DeepReason.Unrunnable)
+  const { before, after } = result
   const rows: DeepSample[] = []
-  for (const [i, sample] of plan.samples.entries()) {
+  for (const [i, sample] of samples.entries()) {
     const a = before[i], b = after[i]
-    if (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b)) return deepFailure(DeepReason.Unrunnable)
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return deepFailure(DeepReason.Unrunnable)
     if (a !== sample.before) return { ok: false, reason: DeepReason.Before, sample: i }
     if (b !== sample.after) return { ok: false, reason: DeepReason.After, sample: i }
     rows.push({ input: sample.input, before: a, after: b })

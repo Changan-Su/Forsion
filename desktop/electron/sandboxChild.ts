@@ -9,13 +9,14 @@
  *  · 监视插件文件夹,保存即重载(Coding Studio 的「保存即重载」靠项目开着,沙箱里没有 Coding Studio);
  *  · 渲染层沙箱条上的按钮(报告问题 / 安装 / 重置)经 IPC 到这里,再作为事件转给父进程。
  */
-import { app, BrowserWindow, dialog, ipcMain, session, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, session, type WebContents } from 'electron'
 import { connect, type Socket } from 'node:net'
 import { watch, lstatSync, realpathSync, type FSWatcher } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { parseStageInfo, type StageChildInfo } from '../shared/pluginStage'
 import { mtFor } from './mainI18n'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import { sandboxDeepTrial } from './pluginSandbox'
 
 export interface SandboxSelf {
@@ -167,6 +168,23 @@ async function waitFor<T>(probe: () => T | null | Promise<T | null>, ms: number)
     if (Date.now() >= end) return null
     await new Promise((r) => setTimeout(r, 200))
   }
+}
+
+/** One private reply port per trial. The public window hook never accepts source or exposes the probe. */
+export function rendererDeepTrial(wc: WebContents): DeepTrialRunner {
+  return request => new Promise(resolve => {
+    const { port1, port2 } = new MessageChannelMain()
+    const timeout = setTimeout(() => finish(null), 12_000)
+    function finish(result: Awaited<ReturnType<DeepTrialRunner>>) {
+      clearTimeout(timeout)
+      port1.close()
+      resolve(result)
+    }
+    port1.once('message', event => finish(event.data))
+    port1.start()
+    try { wc.postMessage('pluginSandbox:deepTrial', request, [port2]) }
+    catch { port2.close(); finish(null) }
+  })
 }
 
 export function startSandboxChild(self: SandboxSelf, opts: {
@@ -629,7 +647,8 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       case 'status': return { status: await status() }
       case 'addonDeepTrial': {
         if (!samplesMode || stage) return { error: 'unknown op' }
-        return { trial: await sandboxDeepTrial(self, await hook('addonDeepTrial()')) }
+        const w = win()
+        return { trial: await sandboxDeepTrial(self, w ? rendererDeepTrial(w.webContents) : async () => null) }
       }
       // 「让 Tangu 适配」的宿主核对(第 2 期第 6 步):只给样例实例用(主进程 addonRebase.ts);别的实例回 unknown op
       case 'addonCheck': {

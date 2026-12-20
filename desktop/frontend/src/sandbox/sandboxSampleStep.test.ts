@@ -6,6 +6,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { createHash } from 'node:crypto'
+import { prepareDeepTrial, type DeepTrialRunner } from '../../../shared/addonDeepSource'
 import { installedPluginFields } from '@amadeus-shared/pluginSource'
 
 const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
@@ -49,34 +51,100 @@ afterEach(() => {
   setAddonsEnabledForTest(undefined)
 })
 
-it('deep trial binding is available only for the resolved external base in the samples window', async () => {
-  const self = window.tangu!.sandbox!.self
-  const read = () => (hook() as Hook & { addonDeepTrial?: () => unknown }).addonDeepTrial
-  expect(read()).toBeUndefined()
-  const requires = ['internals', 'internals-raw']
-  const addon = installedPluginFields({
-    id: 'next', version: '1.0.0', apiVersion: 2, extends: { id: 'reading' }, capabilities: requires,
-    deep: { requires, target: {
-      id: 'reading', version: '1.0.0', main: 'main.js', sha256: '0'.repeat(64),
-      selector: { kind: 'topLevelConstArrow', name: 'interval', parameter: 'amount', bodySha256: '1'.repeat(64) },
-    }, replace: ['add', 'originalDays', 1], samples: [{ input: 1, before: 1, after: 2 }] },
-  }, 'next')
-  try {
-    self.samples = { baseData: false }
-    installSandboxHook()
-    expect(read()?.()).toBeNull()
-    env.sources = [src('reading', ''), src('next', '', addon)]
-    await st().loadExternal()
-    expect(read()?.()).toEqual({ runtimeId: 'reading', version: '1.0.0' })
-    for (const change of [{ version: '2.0.0' }, { preinstalled: true }, { builtin: true }]) {
-      usePluginStore.setState({ plugins: st().plugins.map(p => p.id === 'reading' ? { ...p, version: '1.0.0', preinstalled: false, ...change } : p) })
-      expect(read()?.()).toBeNull()
+describe('deep trial in the sample renderer', () => {
+  const bridge = window.tangu!.sandbox!
+  const expression = 'Math.min(CAP, Math.round(normalize(amount, 1)))'
+  const code = [
+    'const CAP = 50',
+    'const normalize = (value, fallback) => Number.isFinite(value) ? value : fallback',
+    'const interval = (amount) => ' + expression,
+    'if (arguments.length !== 1 || arguments[0] !== ctx) throw Error("unexpected setup argument")',
+    'ctx.registerCommand({ id: "read", title: "Read", run: () => interval(10) })',
+    'console.info("start", interval(10), ctx)',
+    'return Promise.resolve(() => console.info("dispose", interval(10), ctx))',
+  ].join('\n')
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  async function fixture(text = code, wait = true) {
+    const requires = ['internals', 'internals-raw']
+    const base = { id: 'reading', version: '1.0.0', main: 'main.js' }
+    const target = { ...base, sha256: hash(text),
+      selector: { kind: 'topLevelConstArrow' as const, name: 'interval', parameter: 'amount', bodySha256: hash(expression) } }
+    const addon = {
+      id: 'next', version: '1.0.0', apiVersion: 2, extends: { id: base.id }, capabilities: requires,
+      deep: { requires, target, replace: ['add', 'originalDays', 1], samples: [{ input: 10, before: 10, after: 11 }] },
     }
-  } finally {
-    delete self.samples
+    const plan = await prepareDeepTrial(addon, { manifest: base, runtimeId: base.id, signed: false, entry: new TextEncoder().encode(text) })
+    if (!plan.ok) throw Error(plan.reason)
+    let run!: DeepTrialRunner
+    bridge.onDeepTrial = cb => { run = cb }
     installSandboxHook()
+    expect(run).toBeUndefined()
+    bridge.self.samples = { baseData: false }
+    installSandboxHook()
+    expect(hook()).not.toHaveProperty('addonDeepTrial')
+    const request = { ...plan, runtimeId: base.id, target, inputs: [10] }
+    expect(await run(request)).toBeNull()
+    env.sources = [src(base.id, text), src('next', '', installedPluginFields(addon, 'next'))]
+    await st().loadExternal()
+    if (wait) await until(() => !!st().disposers[base.id])
+    return { run, request }
   }
-  expect(read()).toBeUndefined()
+
+  afterEach(() => {
+    delete bridge.self.samples
+    delete bridge.onDeepTrial
+    installSandboxHook()
+  })
+
+  it('uses the real ctx twice, removes both command registrations and restores the resident base', async () => {
+    const { run, request } = await fixture()
+    const active = [...st().activeIds]
+    const log = vi.mocked(console.info)
+    log.mockClear()
+    const first = run(request)
+    expect(await run(request)).toBeNull()
+    expect(await first).toEqual({ before: [10], after: [11] })
+    await until(() => !!st().disposers.reading)
+    const events = log.mock.calls.filter(([event]) => event === 'start' || event === 'dispose')
+    expect(events.map(([event, value]) => [event, value])).toEqual([
+      ['dispose', 10], ['start', 10], ['dispose', 10], ['start', 11], ['dispose', 11], ['start', 10],
+    ])
+    expect(events[1][2]).not.toBe(events[3][2])
+    expect(events[1][2]).toBe(events[2][2])
+    expect(events[3][2]).toBe(events[4][2])
+    expect(st().commands.filter(c => c.pluginId === 'reading')).toHaveLength(1)
+    expect(st().activeIds).toEqual(active)
+    expect(globalThis).not.toHaveProperty('interval')
+    expect(Object.keys(globalThis).some(k => k.startsWith('__sample_'))).toBe(false)
+  })
+
+  it('waits for an asynchronous resident setup before taking its sample context', async () => {
+    const delayed = code.replace('return Promise.resolve(', 'return new Promise(resolve => setTimeout(() => resolve(') + ', 50))'
+    const { run, request } = await fixture(delayed, false)
+    expect(st().disposers.reading).toBeUndefined()
+    expect(await run(request)).toEqual({ before: [10], after: [11] })
+    await until(() => !!st().disposers.reading)
+  })
+
+  it('rolls back a failed patched setup without leaving commands or a failed base behind', async () => {
+    const { run, request } = await fixture(code.replace('return Promise.resolve',
+      'if (interval(10) !== 10) return Promise.reject(Error("patched"))\nreturn Promise.resolve'))
+    expect(await run(request)).toBeNull()
+    expect(st().commands.filter(c => c.pluginId === 'reading')).toHaveLength(1)
+    expect(st().activeIds).toContain('reading')
+    expect(st().lastSetupError.reading).toBeUndefined()
+  })
+
+  it('refuses stale bindings and bases outside the resolved external sample copy', async () => {
+    const { run, request } = await fixture()
+    expect(await run({ ...request, original: code + ' ' })).toBeNull()
+    expect(await run({ ...request, runtimeId: 'other' })).toBeNull()
+    const plugins = st().plugins
+    for (const change of [{ version: '2.0.0' }, { preinstalled: true }, { builtin: true }]) {
+      usePluginStore.setState({ plugins: plugins.map(p => p.id === 'reading' ? { ...p, ...change } : p) })
+      expect(await run(request)).toBeNull()
+    }
+  })
 })
 
 describe('样例的一步:先等 setup 落定', () => {

@@ -90,18 +90,20 @@ describe('插件契约 ↔ 作者手册漂移', () => {
     const examples = [manual(), manual('.en')].map(text => {
       const example = [...text.matchAll(/```json\n([\s\S]*?)\n```/g)].find(m => m[1].includes('"bodySha256"'))
       expect(example).toBeDefined()
-      return JSON.parse(example![1])
+      const code = [...text.matchAll(/```js\n([\s\S]*?)\n```/g)].find(m => m[1].startsWith('const CAP ='))?.[1]
+      expect(code).toContain('asNumber(amount, 1)')
+      return { addon: JSON.parse(example![1]), code }
     })
     expect(examples[0]).toEqual(examples[1])
-    const code = 'const interval = (amount) => Math.round(amount)'
-    const trial = await prepareDeepTrial(examples[0], {
+    const { addon, code } = examples[0]
+    const trial = await prepareDeepTrial(addon, {
       manifest: { id: 'reading', version: '1.2.0', main: 'main.js' },
       runtimeId: 'reading', signed: false, entry: new TextEncoder().encode(code),
     })
     expect(trial).toMatchObject({ ok: true, samples: [{ input: 10.6, before: 11, after: 9 }] })
     for (const text of [manual(), manual('.en'), readFileSync(path.join(REFS, 'addons.md'), 'utf8')]) {
       for (const field of ['deep.requires', 'internals-raw', 'topLevelConstArrow', 'topLevelFunction', 'bodySha256',
-        'originalDays', 'deep.samples', 'extensible.deep: false']) expect(text).toContain(field)
+        'originalDays', 'deep.samples', 'extensible.deep: false', 'mutable-closure', 'samples-not-callable']) expect(text).toContain(field)
     }
   })
   it('documents per-instance legacy records in both manuals', () => {

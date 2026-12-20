@@ -34,6 +34,7 @@ import { ADDON_SAMPLE_LIMITS, parseAddonSamples, runAddonSampleCases, sanitizeAd
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
 import { DeepReason, deepFailure } from '../shared/addonDeep'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { DeepTrialReport } from './addonDeepTrial'
 
 /** 「安装到我的 Forsion」确认框(main.ts 弹)。 */
@@ -282,14 +283,14 @@ export async function sandboxCopiedBases(sandboxHome: string): Promise<string[]>
 }
 
 /** Use only the copy recorded for this samples instance. Never search the user's installation from the child. */
-export async function sandboxDeepTrial(self: { root: string; dir: string; pluginId: string; samples?: SandboxSamplesGrant }, binding: unknown): Promise<DeepTrialReport> {
+export async function sandboxDeepTrial(self: { root: string; dir: string; pluginId: string; samples?: SandboxSamplesGrant }, run: DeepTrialRunner): Promise<DeepTrialReport> {
   if (!self.samples || !isAbsolute(self.root)) return deepFailure(DeepReason.Unrunnable)
   try {
     const home = join(await realpath(self.root), 'home')
     const copies = await sandboxCopiedBases(home)
     if (copies.length !== 1 || await realpath(copies[0]) !== copies[0]) return deepFailure(DeepReason.Unreadable)
     const { runDeepTrial } = await import('./addonDeepTrial')
-    return await runDeepTrial(self.dir, self.pluginId, copies[0], binding)
+    return await runDeepTrial(self.dir, self.pluginId, copies[0], run)
   } catch { return deepFailure(DeepReason.Unreadable) }
 }
 

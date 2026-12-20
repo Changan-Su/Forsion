@@ -108,6 +108,8 @@ import { createDatabasesApi, createNoteTasksApi, pluginDatabasePath } from './pl
 import { loadSyncedPluginData, notePluginDataEdit, notePluginDataUnverifiedWrite, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
 import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLocalPluginData } from './pluginLocalData'
 import { attachHost, withHost } from './hostContext'
+import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
+import { runTrialEntry } from '../../sandbox/deepTrial'
 import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
@@ -1896,6 +1898,9 @@ export const externalPluginsLoaded = (): boolean => externalInventoryLoaded
 let inventoryComplete = false
 /** Only a successful full scan can confirm an absent plugin was removed. */
 export const externalInventoryComplete = (): boolean => inventoryComplete
+
+// Kept out of the store API and the public sandbox hook. Only the sample window subscribes.
+export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) => ReturnType<DeepTrialRunner>
 
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
@@ -4163,6 +4168,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
    *  先按依赖倒序停(依赖方先停,它收尾时前置还在),再按依赖顺序起(前置先起)。起失败了重算一轮(它的依赖方不能起)。
    *  失败过的不自动重试(等用户重开 / 重载清掉错因),否则一个坏插件每次对齐都报一遍错。 */
   const reconcile = (): void => {
+    if (trialRunning) return
     for (let round = 0; round <= get().plugins.length; round++) {
       const order = topoOrder(get().plugins)
       const want = desiredIds(order)
@@ -4178,6 +4184,42 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (!changed) break
     }
     afterReconcile()
+  }
+
+  // Use the real sample sandbox context and the same ownership/cleanup as an external plug-in.
+  // Never put a trial setup in plugins, loadedCode, activeIds or the activation preferences.
+  let trialRunning = false
+  runSandboxDeepTrial = async (request, deadline) => {
+    const { runtimeId: id, original, originalProbe, patched, patchedProbe, target, inputs } = request
+    const base = get().plugins.find(p => p.id === id)
+    if (!window.tangu?.sandbox?.self.samples || windowKind() !== 'main' || trialRunning ||
+        !base || base.blocked || base.builtin || base.preinstalled || base.extends?.length ||
+        (base.packageId ?? base.id) !== target.id || base.version !== target.version ||
+        !get().activeIds.includes(id) || !pluginSetupSettled(id) || loadedCode.get(id) !== original) return null
+    const run = async (code: string, offset: number) => {
+      if (!get().plugins.includes(base) || liveScopes.has(id)) return null
+      let scope: EffectScope | undefined
+      try {
+        const ctx = makeContext(id)
+        scope = liveScopes.get(id)!
+        const result = await runTrialEntry(sourceFor(scope, code), offset, target.selector.name, inputs, ctx, deadline)
+        return scope.alive() && get().plugins.includes(base) ? result : null
+      } finally {
+        if (!scope || liveScopes.get(id) === scope) teardown(id)
+      }
+    }
+    trialRunning = true
+    try {
+      stopWithDependents([id])
+      const before = await run(original, originalProbe)
+      if (!before) return null
+      const after = await run(patched, patchedProbe)
+      return after ? { before, after } : null
+    } catch { return null }
+    finally {
+      trialRunning = false
+      reconcile()
+    }
   }
 
   /** 按来源列表对齐插件表(only = 只动这一个 id):没了的拆掉丢弃;代码与运行身份没变的只刷元数据 —— 不拆不装,

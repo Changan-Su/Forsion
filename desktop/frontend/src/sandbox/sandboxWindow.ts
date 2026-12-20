@@ -16,7 +16,7 @@
 import { useRibbonStore, useSpaceStore, useWorkspace, activeMainPanel, addRibbonIcon, removeRibbonIcon, setActiveSpace, label as spaceLabel, type RibbonItem } from '@lcl/engine'
 import { useNotifications } from '../stores/notificationStore'
 import { useUiStore } from '../amadeus/store/uiStore'
-import { pluginSetupSettled, usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginSetupSettled, runSandboxDeepTrial, usePluginStore } from '../amadeus/plugins/pluginStore'
 import { getDevPluginState, reloadDevPlugin } from '../amadeus/plugins/devSandbox'
 import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
@@ -712,21 +712,28 @@ export function installSandboxHook(): void {
     // 条目随 Space 注册 / 插件 Space 装卸而变,每变一次对一遍;pureRibbon 自己的增删会再触发一次,那一次什么也不改
     useRibbonStore.subscribe((st, prev) => { if (st.items !== prev.items) pureRibbon(pid) })
   }
+  if (main && self.samples && !self.stage) {
+    window.tangu?.sandbox?.onDeepTrial?.(async request => {
+      const { plugins } = usePluginStore.getState()
+      const addon = plugins.find(p => p.id === pid)
+      if (!addon?.deep || addon.blocked || addon.extends?.length !== 1 ||
+          JSON.stringify(addon.deep.target) !== JSON.stringify(request.target)) return null
+      const [base] = basesOfAddon(addon, plugins)
+      if (!base || base.id !== request.runtimeId) return null
+      // Share the normal setup budget across the resident base and both temporary activations.
+      const deadline = Date.now() + addonCheckSettleMs
+      while (!pluginSetupSettled(base.id) && usePluginStore.getState().activeIds.includes(base.id) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 150))
+      }
+      if (Date.now() >= deadline || usePluginStore.getState().plugins !== plugins) return null
+      return runSandboxDeepTrial(request, deadline)
+    })
+  }
   publishSandboxHook({
     status: () => status(pid),
     command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => command(pid, id, args, allowPending === true, typeof settleMs === 'number' && settleMs > 0 ? settleMs : 0),
     openView: (view?: string) => openView(pid, view),
     addonCheck: (views: unknown) => addonCheck(pid, Array.isArray(views) ? views.filter((v): v is string => typeof v === 'string').slice(0, 8) : []),
-    // Bind the trial to the external base actually resolved in this window. The child verifies the copy and runs both functions.
-    ...(main && self.samples && !self.stage && { addonDeepTrial: () => {
-      const { plugins } = usePluginStore.getState()
-      const addon = plugins.find(p => p.id === pid)
-      if (!addon?.deep || addon.blocked || addon.extends?.length !== 1) return null
-      const [base] = basesOfAddon(addon, plugins)
-      if (!base || base.blocked || base.builtin || base.preinstalled || base.extends?.length ||
-          (base.packageId ?? base.id) !== addon.deep.target.id || base.version !== addon.deep.target.version) return null
-      return { runtimeId: base.id, version: base.version }
-    } }),
     openSettings: () => openSettings(pid),
     /** 设置窗口:插件在这扇窗里落定了没有(详情页要等它)。setup 还在 await 时不算(设置面板可能还没注册);
      *  抛了错 / 没激活(停用、被拒载)也算落定:详情页照样画得出来,画的是它为什么没跑。 */

@@ -1,10 +1,49 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { WebContents } from 'electron'
+import type { DeepTrialRequest } from '../shared/addonDeepSource'
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
 
-vi.mock('electron', () => ({ app: {}, BrowserWindow: class {}, dialog: {}, ipcMain: {} }))
-const { commandAnswer, hookMissText, keyEvents, samplesMessageBoxCancel, sandboxFilePath, sandboxSelf } = await import('./sandboxChild')
+const channels = vi.hoisted(() => {
+  const ports: { close: ReturnType<typeof vi.fn>; reply(data: unknown): void }[] = []
+  class MessageChannelMain {
+    listener?: (event: { data: unknown }) => void
+    port1 = {
+      once: (_name: string, fn: typeof this.listener) => { this.listener = fn },
+      start: vi.fn(), close: vi.fn(),
+    }
+    port2 = { close: vi.fn(), reply: (data: unknown) => this.listener?.({ data }) }
+    constructor() { ports.push({ close: this.port1.close, reply: this.port2.reply }) }
+  }
+  return { MessageChannelMain, ports }
+})
+vi.mock('electron', () => ({ app: {}, BrowserWindow: class {}, dialog: {}, ipcMain: {}, MessageChannelMain: channels.MessageChannelMain }))
+const { rendererDeepTrial, commandAnswer, hookMissText, keyEvents, samplesMessageBoxCancel, sandboxFilePath, sandboxSelf } = await import('./sandboxChild')
+
+describe('private sample channel', () => {
+  it('correlates concurrent replies by port and closes the port on success, send failure or timeout', async () => {
+    const postMessage = vi.fn()
+    const run = rendererDeepTrial({ postMessage } as unknown as WebContents)
+    const request = { runtimeId: 'reading' } as DeepTrialRequest
+    vi.useFakeTimers()
+    try {
+      const first = run(request)
+      const second = run(request)
+      expect(postMessage).toHaveBeenCalledWith('pluginSandbox:deepTrial', request, [expect.any(Object)])
+      const result = { before: [10], after: [11] }
+      channels.ports[1].reply(result)
+      expect(await second).toEqual(result)
+      expect(channels.ports[0].close).not.toHaveBeenCalled()
+      postMessage.mockImplementationOnce(() => { throw new Error('closed') })
+      expect(await run(request)).toBeNull()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(await first).toBeNull()
+      for (const port of channels.ports) expect(port.close).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+})
 
 describe('press 的键', () => {
   it('普通键带字符事件(真打进输入框);带 Meta / Ctrl 的是快捷键,不打字;Mod 跟平台走', () => {

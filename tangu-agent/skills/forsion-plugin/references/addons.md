@@ -114,10 +114,13 @@ them in place, even when a sample has the same name as the plugin the user insta
 For a trial only, one external base in `extends` may have a sibling `deep` object. Declare `internals` and
 `internals-raw` in both `capabilities` and `deep.requires`. Pin `target.id`, `version`, `main`, the full entry
 `sha256` and `selector` (`kind` = `topLevelConstArrow` or `topLevelFunction`, `name`, `parameter`, `bodySha256`).
-Hash the exact UTF-8 return expression including parentheses. Use only an independent single-parameter calculation.
+Hash the exact UTF-8 return expression including parentheses. Choose a single numeric parameter.
+The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
+and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
+probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
 `replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
 `min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
-`before` and `after`. All must match and at least one result must change. Never edit either package or claim a
+`before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a
 trial activates a change. Signed or sealed bases and `extensible.deep: false` block trials.
 
 ## Lifecycle

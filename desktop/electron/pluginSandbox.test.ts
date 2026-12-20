@@ -7,6 +7,7 @@ import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, r
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import { createAddonSampleRunner } from './addonSamples'
 import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
 import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
@@ -29,7 +30,7 @@ const status = (over: Record<string, unknown> = {}) => ({
 })
 
 /** 假子进程:像 sandboxChild 那样用环境里的地址和令牌连回来,按行答请求。 */
-function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown>; trialBinding?: unknown } = {}) {
+function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown>; trialRunner?: DeepTrialRunner } = {}) {
   const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = []
   const ops: string[] = []
   const reqs: Array<{ op: string; args: Record<string, unknown> }> = []
@@ -53,7 +54,7 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
         reqs.push({ op: msg.op, args: msg.args ?? {} })
         if (msg.op === 'quit') { sock.end(); exit(); continue }
         if (msg.op === 'addonDeepTrial') {
-          void sandboxDeepTrial(JSON.parse(env.FORSION_SANDBOX_INFO!), opts.trialBinding)
+          void sandboxDeepTrial(JSON.parse(env.FORSION_SANDBOX_INFO!), opts.trialRunner ?? (async () => null))
             .then(trial => sock.write(JSON.stringify({ id: msg.id, trial }) + '\n'))
           continue
         }
@@ -121,7 +122,9 @@ describe('deep trial IPC', () => {
       }, replace: ['round', ['mul', 'originalDays', 0.8]], samples: trial.rows },
     }))
     const before = await Promise.all([pluginDigest(pkg), pluginDigest(dir)])
-    const f = fakeSpawn({ states: ['running'], trialBinding: { runtimeId: 'reading', version: '1.0.0' } })
+    const f = fakeSpawn({ states: ['running'], trialRunner: async request =>
+      request.runtimeId === 'reading' && request.original === source && request.patched !== source
+        ? { before: [14], after: [11] } : null })
     const sbx = sandbox(home, f, { base: 'samples', addonFeatures: () => ({ pluginAddonDeepEnabled: enabled }) })
     try {
       const started = await sbx.startQuiet(dir)

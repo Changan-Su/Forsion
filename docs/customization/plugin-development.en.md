@@ -773,7 +773,13 @@ Add-ons list position names in `extends[].uses.points` and command IDs in `exten
 
 Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off.
 
-The base entry in this example contains just `const interval = (amount) => Math.round(amount)` with no trailing newline.
+The base entry uses a constant and a helper. Save these three lines with LF separators and no trailing newline.
+
+```js
+const CAP = 90
+const asNumber = (n, fallback) => Number.isFinite(n) ? n : fallback
+const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
+```
 
 ```json
 {
@@ -787,10 +793,10 @@ The base entry in this example contains just `const interval = (amount) => Math.
     "requires": ["internals", "internals-raw"],
     "target": {
       "id": "reading", "version": "1.2.0", "main": "main.js",
-      "sha256": "c18f2ce72cc084da83137ff8c024465e746e0b4458906c3cc96874d12c351aa6",
+      "sha256": "59b72f2ed07a49f34922c3d62fd10e9dd1d2cc36a44bdcab2f32f9291e111890",
       "selector": {
         "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
-        "bodySha256": "9851c0be6559a53367d6f19ae554698eed79e59a7f15e25c6c685c723ebd9d27"
+        "bodySha256": "f7f54395b8d888796f9d447815095a8ff404da23c2a58864b86432d1248f145c"
       }
     },
     "replace": ["round", ["mul", "originalDays", 0.8]],
@@ -800,9 +806,9 @@ The base entry in this example contains just `const interval = (amount) => Math.
 ```
 
 - `target` pins the base manifest ID, version and entry path. Use lowercase hexadecimal SHA-256 for the complete file bytes (`sha256`) and the exact UTF-8 return expression including parentheses (`bodySha256`). Changed bytes require a new check even at the same version.
-- `selector.kind` also accepts `topLevelFunction` for a top-level function declaration with just one `return`. Both forms take a single named numeric parameter. The calculation must run independently using only that parameter, finite numbers, arithmetic and the rounding and limit functions below. Duplicate names, unrecognizable bundles or minified code, signed or sealed packages, `extensible: false` and `extensible.deep: false` all block a trial.
+- `selector.kind` also accepts `topLevelFunction` for a top-level function declaration with just one `return`. Both forms take a single named numeric parameter. The original expression runs once in its own scope. It may use top-level constants and helpers. Reassigning a captured binding or redeclaring a helper blocks the trial (`mutable-closure`). Duplicate names, unrecognizable bundles or minified code, signed or sealed packages, `extensible: false` and `extensible.deep: false` all block a trial.
 - `replace` accepts JSON only. Use `originalDays` for the original result, finite numbers, unary `round`, `floor`, `ceil` and binary `add`, `sub`, `mul`, `div`, `min`, `max`. Use at most 64 nodes and 12 levels of nesting. Provide 1–64 numeric cases in `deep.samples`, separate from the top-level samples file. Every `before` and `after` must match exactly and at least one result must change.
-- Use unminified source with spaces around `=>` and the opening `{` of a function body. Each manifest and entry file may be up to 2 MiB. Keep entry lines within 1,024 characters and the function within 4,096 characters before and after the edit. Trials do not load external constants or helpers.
+- Use unminified source with spaces around `=>` and the opening `{` of a function body. Each manifest and entry file may be up to 2 MiB. Keep entry lines within 1,024 characters and the function within 4,096 characters before and after the edit. The sandbox loads the complete base entry once per version. A private probe calls the target with each `input` and compares its numeric return value with `before` for the original and `after` for the edit. No test export is needed. Failed setup or an unreachable probe gives `samples-not-callable`.
 
 ### Have Tangu write an add-on
 

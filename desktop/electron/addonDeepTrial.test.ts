@@ -5,25 +5,26 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DeepReason as R, parseAddonDeep, type DeepExpression, type DeepSample } from '../shared/addonDeep'
-import { prepareDeepTrial } from '../shared/addonDeepSource'
+import { prepareDeepTrial, type DeepTrialRunner } from '../shared/addonDeepSource'
 import { installedPluginFields, pluginExtensionFields } from '../shared/amadeus/pluginSource'
 import { sandboxDeepTrial, pluginDigest } from './pluginSandbox'
-
-vi.mock('node:vm', { spy: true })
+import { runTrialEntry } from '../frontend/src/sandbox/deepTrial'
+import type { PluginContext } from '../frontend/src/amadeus/plugins/types'
 
 const sha = (text: string | Uint8Array) => createHash('sha256').update(text).digest('hex')
 const base = { id: 'reading', version: '1.2.0', main: 'main.js' }
-const body = 'Math.min(36500, Math.max(1, Math.round(amount)))'
+const body = 'Math.max(1, Math.min(LIMIT, Math.round(asNumber(amount, 1))))'
 const arrow = 'const interval = (amount) => ' + body
 const named = 'function interval(amount) { return ' + body + ' }'
 // A reading reminder has four priority levels. Short reminders and minimum delays live outside the selected calculation.
 const source = [
-  '// Reading reminders 📚', arrow,
+  '// Reading reminders 📚', 'const LIMIT = 36500',
+  'function asNumber(value, fallback) { return Number.isFinite(value) ? value : fallback }', arrow,
   'function reminder(stage, priority, amount) {',
   '  const minutes = priority < 3 && stage !== 2 ? [1, 10][priority - 1] : stage === 2 && priority === 1 ? 10 : 0',
   '  const days = stage === 0 && priority === 3 ? 1 : Math.max(priority === 4 && stage !== 2 ? 4 : 0, interval(amount))',
   '  return { stage, priority, due: new Date(Date.UTC(2026, 0, 1) + (minutes || days * 1440) * 60000).toISOString() }',
-  '}', 'return reminder', '',
+  '}', 'return () => reminder', '',
 ].join('\r\n')
 const sample = (input: number, before: number, after: number) => ({ input, before, after })
 const defaultSamples = [sample(14, 14, 11), sample(35, 35, 28), sample(0.01, 1, 1)]
@@ -123,9 +124,10 @@ describe('only the selected expression can change', () => {
     const result = await prepareDeepTrial(declaration(text), original)
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.patched).toBe(text.replace(body, 'Math.round(((' + body + ') * 0.8))'))
+    expect(result.patched).toBe(text.replace(body,
+      '((originalDays) => typeof originalDays === "number" ? Math.round((originalDays * 0.8)) : 0/0)(' + body + ')'))
     expect(sha(original.entry)).toBe(sha(text))
-    expect(result.originalFunction).toBe('(amount) => ' + body)
+    expect(result.original).toBe(text)
   })
 
   it('zero targets, even with a matching comment', async () => {
@@ -145,7 +147,7 @@ describe('only the selected expression can change', () => {
       source.replace(arrow, 'function local() { ' + arrow + ' }'), source.replace('=> ', '=> async () => ')]) {
       expect((await check(text)).ok).toBe(false)
     }
-    expect(await check(source.replace('36500', '36501'))).toEqual(refused(R.BodyHash))
+    expect(await check(source.replace('Math.max(1', 'Math.max(2'))).toEqual(refused(R.BodyHash))
     expect(await check('const bad = ( ')).toEqual(refused(R.Syntax))
   })
 
@@ -155,14 +157,15 @@ describe('only the selected expression can change', () => {
     expect(await check(source.replace(body, '/*' + 'a\n'.repeat(2048) + '*/' + body))).toEqual(refused(R.Unsupported))
   })
 
-  it('refuses a rewrite that merges the replacement into the return keyword', async () => {
+  it('keeps the rewrite separate from an adjacent return keyword', async () => {
     const text = 'function interval(amount) { return(amount) }'
     const addon = declaration(text, '(amount)')
     addon.deep.target.selector.kind = 'topLevelFunction'
-    expect(await prepareDeepTrial(addon, snapshot(text))).toEqual(refused(R.Scope))
+    const plan = await prepareDeepTrial(addon, snapshot(text))
+    expect(plan.ok && plan.patched).toContain('return((')
   })
 
-  it('cannot invoke stateful or context-dependent calculations in isolation', async () => {
+  it('rejects unresolved bindings, direct state updates and calls outside the calculation', async () => {
     for (const expr of ['ctx.read(amount)', 'helper(amount)', 'amount + extra', 'Date.now()', 'Math.random()', 'amount++',
       'amount ? 1 : 2', 'this.current', 'Math["round"](amount)', 'globalThis.changed = 1']) {
       expect(await check(source.replace(body, expr), expr)).toEqual(refused(R.Unrunnable))
@@ -170,11 +173,33 @@ describe('only the selected expression can change', () => {
     expect(await check('const Math = custom\n' + source)).toEqual(refused(R.Unrunnable))
   })
 
-  // Exercise a neutral caller as well as the isolated function. Only this fixed test fixture runs as a complete entry.
+  it.each([
+    ['assignment', 'let LIMIT = 36500', 'LIMIT = 9'],
+    ['update inside callback', 'var LIMIT = 36500', 'function change() { ++LIMIT }'],
+    ['destructuring', 'let LIMIT = 36500', 'function change() { ({ value: LIMIT } = { value: 7 }) }'],
+    ['loop', 'var LIMIT = 36500', 'for (LIMIT of [12]) {}'],
+    ['duplicate helper', 'const LIMIT = 36500', 'function asNumber(x) { return x }'],
+    ['reassigned helper', 'const LIMIT = 36500', 'asNumber = x => x'],
+    ['transitive dependency', 'const LIMIT = 36500; let bias = 0', 'bias += 1'],
+    ['transitive late initialization', 'const LIMIT = 36500; let bias', 'bias = 2'],
+    ['transitive destructured binding', 'const LIMIT = 36500; let [bias] = [1]', 'bias++'],
+  ])('refuses a mutable closure: %s', async (kind, init, write) => {
+    const text = source.replace('const LIMIT = 36500', init).replace(arrow, write + '\n' + arrow)
+    expect(await check(kind.startsWith('transitive') ? text.replace('? value', '? value + bias') : text))
+      .toEqual(refused(R.MutableClosure))
+  })
+
+  it('allows stable arrow helpers and ignores writes unrelated to the calculation', async () => {
+    const text = source.replace('function asNumber(value, fallback) { return Number.isFinite(value) ? value : fallback }',
+      'let other = 0; other++\nconst asNumber = (x, fallback) => Number.isFinite(x) ? x : fallback')
+    expect((await check(text)).ok).toBe(true)
+  })
+
+  // This fixed test fixture returns the caller so all scheduling branches can be checked.
   async function reminders() {
     const result = await check(source)
     if (!result.ok) throw new Error(result.reason)
-    const evaluate = (text: string) => runInNewContext('(function(){\n' + text + '\n})()', {}, { timeout: 500 })
+    const evaluate = (text: string) => runInNewContext('(function(){\n' + text + '\n})()()', {}, { timeout: 500 })
     return [evaluate(source), evaluate(result.patched)] as ((stage: number, priority: number, amount: number) => { due: string })[]
   }
 
@@ -228,29 +253,69 @@ function instance(text = source, replace: DeepExpression = scale(0.8), samples: 
   writeFileSync(join(copy, 'manifest.json'), JSON.stringify(base))
   writeFileSync(join(copy, 'main.js'), text)
   const self = { root, dir, pluginId: addon.id, samples: { baseData: false } }
-  const binding = { runtimeId: base.id, version: base.version }
-  return { copy, dir, self, binding, run: () => sandboxDeepTrial(self, binding) }
+  const contexts: PluginContext[] = []
+  const renderer: DeepTrialRunner = async request => {
+    const execute = (code: string, offset: number) => {
+      const ctx = {} as PluginContext
+      contexts.push(ctx)
+      return runTrialEntry(code, offset, request.target.selector.name, request.inputs, ctx, Date.now() + 10_000)
+    }
+    const before = await execute(request.original, request.originalProbe)
+    const after = await execute(request.patched, request.patchedProbe)
+    return before && after ? { before, after } : null
+  }
+  return { copy, dir, self, contexts, run: () => sandboxDeepTrial(self, renderer) }
 }
 
 describe('sandbox calculations', () => {
   it('runs both versions in fresh contexts and leaves both directories and the host untouched', async () => {
-    const { run, dir, copy } = instance('throw new Error("setup must not run")\n' + source)
+    const { run, dir, copy, contexts } = instance()
     const digest = () => Promise.all([pluginDigest(dir), pluginDigest(copy)])
     const before = await digest()
     expect(before.every(m => m?.size)).toBe(true)
     const hash = () => sha(readFileSync(join(copy, 'main.js')))
     const original = hash()
-    const vm = vi.mocked(runInNewContext)
-    vm.mockClear()
     expect(await run()).toEqual({ ok: true, rows: defaultSamples })
-    expect(vm).toHaveBeenCalledTimes(2)
-    expect(vm.mock.calls[0][0]).not.toBe(vm.mock.calls[1][0])
-    expect(vm.mock.calls[0][1]).not.toBe(vm.mock.calls[1][1])
+    expect(contexts).toHaveLength(2)
     expect(await run()).toEqual({ ok: true, rows: defaultSamples })
-    expect(new Set(vm.mock.calls.map(call => call[1])).size).toBe(4)
-    expect(globalThis).not.toHaveProperty('calculate')
+    expect(new Set(contexts).size).toBe(4)
+    expect(globalThis).not.toHaveProperty('interval')
     expect(hash()).toBe(original)
     expect(await digest()).toEqual(before)
+  })
+
+  it('evaluates the original only once when the rule uses it twice', async () => {
+    const calls = vi.spyOn(console, 'count').mockImplementation(() => {})
+    const text = source.replace('return Number.isFinite(value)', 'console.count("sample"); return Number.isFinite(value)')
+    const samples = [sample(10, 10, 20)]
+    expect(await instance(text, ['add', 'originalDays', 'originalDays'], samples).run()).toEqual({ ok: true, rows: samples })
+    expect(calls).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes a late setup result once after the trial timed out', async () => {
+    const dispose = vi.fn()
+    const setup = 'const interval = n => n\nreturn new Promise(resolve => setTimeout(() => resolve(ctx.dispose), 5000))'
+    vi.useFakeTimers()
+    try {
+      const pending = runTrialEntry(setup, setup.indexOf('return'), 'interval', [1],
+        { dispose } as unknown as PluginContext, Date.now() + 4000)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(await pending).toBeNull()
+      expect(dispose).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(dispose).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each([
+    'throw new Error("setup")\n' + source,
+    source.replace('return () => reminder', 'return Promise.reject(new Error("setup"))'),
+    source.replace(arrow, arrow + '\nif (true) return'),
+    source.replace('return () => reminder', 'if (interval(14) !== 14) throw new Error("patched setup")'),
+    source.replace('return Number.isFinite(value)', 'throw new Error("sample"); return Number.isFinite(value)'),
+  ])('rejects failed setup, missing probes and failing samples (%#)', async text => {
+    expect(await instance(text).run()).toEqual(refused(R.Unrunnable))
   })
 
   it('uses the declared multiplier on a single-return function declaration', async () => {
@@ -271,11 +336,13 @@ describe('sandbox calculations', () => {
     expect(await instance(source, scale(0.8), [sample(14, 14, 12)]).run()).toEqual({ ...refused(R.After), sample: 0 })
   })
 
-  it('requires a sample sandbox and the same callable external base in its renderer', async () => {
-    const { self, binding } = instance()
-    expect(await sandboxDeepTrial({ ...self, samples: undefined }, binding)).toEqual(refused(R.Unrunnable))
-    for (const stale of [null, {}, { ...binding, version: '2' }, { ...binding, runtimeId: 'other' }]) {
-      expect(await sandboxDeepTrial(self, stale)).toEqual(refused(R.Unrunnable))
+  it('requires a sample sandbox and complete numeric replies from its renderer', async () => {
+    const { self } = instance()
+    const run = vi.fn(async () => null)
+    expect(await sandboxDeepTrial({ ...self, samples: undefined }, run)).toEqual(refused(R.Unrunnable))
+    expect(run).not.toHaveBeenCalled()
+    for (const reply of [null, { before: [], after: [] }, { before: [14, 35, NaN], after: [11, 28, 1] }]) {
+      expect(await sandboxDeepTrial(self, async () => reply)).toEqual(refused(R.Unrunnable))
     }
   })
 
