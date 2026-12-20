@@ -57,6 +57,13 @@ async function main() {
     card('rule-observed', 'rule-observed', { triggerId: 'w-paper', desc: '新论文入库后写摘要', hits: 4, days: 7 }),
     card('rule', 'rule', { rule: RULE }),
   ]
+  const cloudOnly = process.env.CLOUD_CARD_ONLY === '1'
+  if (cloudOnly) {
+    cards.splice(0, cards.length, card('settings', 'settings', {
+      cloudProposal: { source: 'aria', heartbeat_mode: 'cloud', cache_mode: 'cloud' },
+      changes: [{ field: 'heartbeatMode', from: 120, to: 'cloud' }, { field: 'cacheMode', from: 'off', to: 'cloud' }],
+    }))
+  }
   const seen = { decide: [], feedback: [] }
   const byId = (id) => cards.find((c) => c.id === id)
   const ctx = await launch({
@@ -66,7 +73,7 @@ async function main() {
       if (p === '/agent/sessions' && method === 'GET') return { sessions: [sess] }
       if (p === '/agent/sessions/attention') return { sessions: [] }
       if (p === `/agent/sessions/${MUSE}/config`) return { agent_config: sess.agent_config }
-      if (p === `/agent/sessions/${MUSE}/messages` && method === 'GET') return { messages: MSGS }
+      if (p === `/agent/sessions/${MUSE}/messages` && method === 'GET') return { messages: cloudOnly ? MSGS.filter(m => m.id === 'c-settings') : MSGS }
       if (p === `/agent/sessions/${MUSE}/read`) return { ok: true }
       if (p === '/agent/runs') return { runs: [] }
       if (p === '/agent/solo/agent/muse/open') return { session: sess, created: false }
@@ -132,12 +139,29 @@ async function main() {
     await boot(ctx.app, win, { space: 'tangu', width: 1440, height: 900 })
     await win.evaluate((en) => { if (en) localStorage.setItem('tangu_locale', 'en') }, !!process.env.LANG_EN)
     await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.addStyleTag({ content: ".sync-setup-backdrop { display: none !important; }" }) // 隔离首次同步弹窗，避免遮住私聊。
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     await enterSpace(win, 'tangu')
     if (process.env.DARK) await win.evaluate(() => { const e = document.documentElement; e.dataset.mode = 'dark'; e.classList.add('dark') })
     const row = win.locator('.t2o-row', { has: win.locator('.t2o-name', { hasText: /^Muse$/ }) }).first()
     await row.waitFor({ timeout: 20_000 })
     await row.click()
+    if (cloudOnly) {
+      const item = win.locator(inCard('settings'))
+      await item.waitFor({ timeout: 15000 })
+      await win.waitForTimeout(500)
+      const text = await item.innerText()
+      r.check('提议者、两项变化和确认动作', text.includes('aria') && (text.match(/跟随云端|Follow cloud/g) || []).length === 2 &&
+        /确认修改|Confirm changes/.test(text) && !seen.decide.length, text)
+      await win.screenshot({ path: path.join(dir, 'cloud-card.png') })
+      await item.locator('button.primary').click()
+      const receipt = win.locator('#tocmsg-c-settings [data-muse-card-line="done"]')
+      await receipt.waitFor({ timeout: 8000 })
+      r.check('确认只发送专用动作，回执区分心跳与续期', JSON.stringify(seen.decide) === JSON.stringify([{id:'settings',action:'apply_cloud'}]) &&
+        /缓存续期|Cache refresh/.test(await receipt.innerText()), await receipt.innerText())
+      process.exitCode = r.summary() ? 1 : 0
+      return
+    }
     await win.locator('#tocmsg-c-feature').waitFor({ timeout: 15_000 })
     await win.waitForSelector('#tocmsg-p1 [data-muse-feedback]', { timeout: 10_000 }).catch(() => {})
     await win.waitForSelector(inCard('intro'), { timeout: 10_000 }).catch(() => {})
@@ -285,6 +309,7 @@ async function main() {
     await win.screenshot({ path: path.join(dir, 'done.png') })
 
     await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.addStyleTag({ content: ".sync-setup-backdrop { display: none !important; }" }) // 隔离首次同步弹窗，避免遮住私聊。
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     // R8 的「改一下」在 Tangu 里开了自动化(左栏下钻到规则列表),重载后恢复的是那一档:先回会话列表。
     await openTanguChats(win)

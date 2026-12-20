@@ -13,7 +13,8 @@ import { configureTangu } from '../seams/runtime.js';
 import { __museAliveBeatForTests, __museTickForTests, museStatus, stopMuseSupervisor, seedLoadoutReviewOnce, tokensInWindow } from './muse.js';
 import { setMuseSleep } from './museState.js';
 import { fixedStillAllowed } from './museHeartbeat.js';
-import { applySpecialAgentEnableMigration, loadSpecialAgentsConfig, saveSpecialAgentsConfig } from './specialAgentsConfig.js';
+import { cloudProposal, confirmedCloudPatch, ProposalChanged } from './museCloudProposal.js';
+import { updateMuseConfig, applySpecialAgentEnableMigration, loadSpecialAgentsConfig, saveSpecialAgentsConfig } from './specialAgentsConfig.js';
 
 import { heartbeatLease } from '../core/heartbeatContext.js';
 it('uses separate leases for real Muse runs and keepalives, without storing them', async () => {
@@ -105,6 +106,14 @@ it('uses separate leases for real Muse runs and keepalives, without storing them
     expect(off.muse.heartbeatMode).toBe('off');
     expect(off.muse.heartbeatFixedMinutes).toBe(90);
     expect(saveSpecialAgentsConfig({muse:{heartbeatMode:'fixed'}}).muse.heartbeatMinutes).toBe(90);
+    const proposal = cloudProposal(loadSpecialAgentsConfig().muse, 'aria', { heartbeat_mode: 'cloud', cache_mode: 'cloud' });
+    expect(proposal.payload).toBeDefined();
+    const confirm = () => updateMuseConfig(cur => confirmedCloudPatch(cur, proposal.payload!));
+    confirm();
+    const applied = loadSpecialAgentsConfig().muse;
+    expect(applied).toMatchObject({ heartbeatOwner: owner, heartbeatMode: 'cloud', heartbeatMinutes: 90, cacheMode: 'cloud' });
+    expect(applied).not.toHaveProperty('cloudProposal');
+    expect(confirm).toThrow(ProposalChanged);
   } finally {
     stopMuseSupervisor();
     vi.useRealTimers();

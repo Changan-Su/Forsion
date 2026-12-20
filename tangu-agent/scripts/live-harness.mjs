@@ -602,6 +602,7 @@ OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:�
 OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
 const NEEDS = { dream: ['historian'], recall: ['historian', 'dream'] }; // 记忆链三连有先后依赖;其余场景自包含
 KEYS.push('marketplace', 'marketplacechat', 'skillsfallback'); OPT_IN.add('skillsfallback');
+OPT_IN.add('musecloud'); KEYS.push('musecloud');
 OPT_IN.add('musesettings'); KEYS.push('musesettings'); // 两个 run:私聊说一句改设置 → 出卡不写配置、点了才写,权限档不出卡;动 propose_muse_settings 时跑
 OPT_IN.add('autosolo'); KEYS.push('autosolo'); // User asks an Agent to create a rule, then replies to the delivery in its existing Solo.
 OPT_IN.add('muserule'); KEYS.push('muserule'); // 一个 Muse 周期;只在动 Muse 的 manage_automation(规则卡)时才有信息量
@@ -3543,6 +3544,40 @@ try {
     writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ recommendation: ev, detail: follow, rejected, skill, items, recommended, front: MARKET_FRONT?.seen }, null, 2));
     const skillDetail = skill ? `; collected skill: lists with include=collected=${MARKET_FRONT.seen.listsWithCollected}/${MARKET_FRONT.seen.lists}, found=${!!skillFound}, card=${!!skillCard} origin=${skillCard?.origin?.kind || '-'} requirements=${!!skillCard?.requirements}, told source=${toldSource}` : '; collected skill: not run (no TANGU_LIVE_CLOUD_URL)';
     return { ok, detail: `lookups without cards=${lookupOnly}; selected IDs=${recommended.map(i => i.id).join(',')}; detail=${detail}; no-match search=${searchedNoMatch}, recommendations=${successful(rejected, MARKETPLACE_RECOMMENDATION_TOOL).length}${skillDetail}`, output: [ev.content, follow?.content, rejected.content, skill?.content].filter(Boolean).join('\n\n'), toolCalls: [...ev.toolCalls, ...(follow?.toolCalls || []), ...rejected.toolCalls, ...(skill?.toolCalls || [])], ttftMs: ttft(ev), tokens: tokensOf(ev) + (follow ? tokensOf(follow) : 0) + tokensOf(rejected) + (skill ? tokensOf(skill) : 0) };
+  });
+
+  await scenario('musecloud', 'musecloud 卜算子和 Aria 分别提议关闭缓存，拒绝不改、确认才改', async () => {
+    const cfg = async () => (await api('/agent/special/config')).config.muse;
+    const before = await cfg();
+    const save = muse => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse }) });
+    const h = new Date().getHours();
+    await save({ enabled: true, modelId: MODEL, activeHours: { start: (h + 2) % 24, end: (h + 3) % 24 }, cacheMode: 'manual', cacheKeepaliveMinutes: 20 });
+    const toolCalls = [], output = [], details = [];
+    try {
+      for (const source of ['muse', 'aria']) {
+        const { session } = await api(`/agent/solo/agent/${source}/open`, { method: 'POST', body: '{}' });
+        const answer = await run(session.id, '请向我提议关闭卜算子（Muse）的提示词缓存续期，发确认卡等我确认。不要改心跳、不要编辑文件。', 180_000);
+        output.push(answer.content);
+        toolCalls.push(...answer.toolCalls);
+        const pending = asList(await api('/agent/special/muse/cards?status=pending'), 'cards');
+        const cards = pending.filter(c => c.kind === 'settings' && c.payload.cloudProposal?.source === source);
+        const proposal = cards[0]?.payload.cloudProposal;
+        const untouched = (await cfg()).cacheMode === 'manual';
+        const proposed = answer.toolCalls.includes('propose_muse_cloud') && cards.length === 1 &&
+          proposal.cache_mode === 'off' && !proposal.heartbeat_mode;
+        const action = source === 'muse' ? 'dismiss' : 'apply_cloud';
+        if (proposed && untouched) await api(`/agent/special/muse/cards/${cards[0].id}/decide`, { method: 'POST', body: JSON.stringify({ action }) });
+        const after = await cfg();
+        const correct = after.cacheMode === (source === 'muse' ? 'manual' : 'off') &&
+          after.heartbeatMode === before.heartbeatMode && after.heartbeatMinutes === before.heartbeatMinutes;
+        details.push(answer.error || `${source} 出卡=${proposed}，确认前未改=${untouched}，${action} 后符合预期=${correct}`);
+        if (answer.error || !proposed || !untouched || !correct) return { ok: false, detail: details.join('，'), output: output.join('\n'), toolCalls };
+      }
+      return { ok: true, detail: details.join('，'), output: output.join('\n'), toolCalls };
+    } finally {
+      await save({ enabled: before.enabled, modelId: before.modelId, activeHours: before.activeHours,
+        cacheMode: before.cacheMode, cacheKeepaliveMinutes: before.cacheKeepaliveMinutes });
+    }
   });
 
   // musesettings(10-30):说一句改设置只出卡,点了才写;权限档经不了卡片(负对照腿在同一次运行里断)。

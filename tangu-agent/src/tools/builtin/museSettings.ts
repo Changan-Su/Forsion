@@ -1,9 +1,12 @@
 /**
- * propose_muse_settings —— 用户在私聊里说「晚上 11 点以后别找我」,Muse 回一张设置变更卡,点「改」才写进设置(10-30 方案 A + C)。
+ * propose_muse_settings —— 用户在私聊里说「晚上 11 点以后别找我」,Muse 回一张设置变更卡,点「改」才写进设置。
  * 只出卡,不写配置:写配置走用户点的那一下(services/museCards.ts decideMuseCard)。
- * 能改的只有下面四项。权限档、能读的文件夹、预算不在这里,也加不进来:放权不该由它提议、用户点一下就成。
- * 只给 Muse(周期与手聊,子代理除外);普通 run 不可见,tooldefs 快照零漂移。
+ * 原设置卡只支持四项。权限档、能读的文件夹、预算不在这里,也加不进来:放权不该由它提议、用户点一下就成。
+ * 作息卡只给卜算子的周期和手聊，排除子代理。云端偏好另用独立工具，允许本机主 Agent 发起。
  */
+import { cloudProposal } from '../../services/museCloudProposal.js';
+import { effectiveRemote } from '../../services/remoteOrigin.js';
+import type { ToolContext } from '../toolTypes.js';
 import { MUSE_AGENT_SLUG } from '../../agents/agentRegistry.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import { loadSpecialAgentsConfig } from '../../services/specialAgentsConfig.js';
@@ -11,6 +14,10 @@ import { postMuseCard, pickMuseSettings } from '../../services/museCards.js';
 
 const KNOWN = new Set(['heartbeat_minutes', 'active_hours', 'all_day', 'notify', 'max_messages_per_day']);
 const int = (v: unknown, lo: number, hi: number): boolean => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
+
+const canSuggestCloud = (ctx: ToolContext) => !!ctx.agentSlug && !ctx.subAgentDepth && !ctx.standIn &&
+  !ctx.automationOrigin && !ctx.inDiscussion && !ctx.planMode &&
+  ctx.runOrigin === 'local' && !effectiveRemote(ctx);
 
 export const museSettingsProvider: ToolProvider = {
   id: 'builtin:propose_muse_settings',
@@ -25,7 +32,7 @@ export const museSettingsProvider: ToolProvider = {
           name: 'propose_muse_settings',
           description:
             'When the user asks you to change when or how often you work, propose it: this shows them a card with the old and new value, and nothing changes until they tap it. ' +
-            'Covers your heartbeat, active hours, daily digest and daily message limit. Your permission tier, folders and budget cannot be changed this way; they change those themselves in Settings › Agents › Background agents.',
+            'Covers a fixed heartbeat, active hours, daily digest and daily message limit. For cloud heartbeat or cache refresh use propose_muse_cloud. Your permission tier, folders and budget cannot be changed this way; they change those themselves in Agents › Muse › Super Agent.',
           parameters: {
             type: 'object',
             properties: {
@@ -48,6 +55,8 @@ export const museSettingsProvider: ToolProvider = {
           || (args.notify !== undefined && args.notify !== 'immediate' && args.notify !== 'digest')
           || (h !== undefined && !(int(h?.start, 0, 23) && int(h?.end, 0, 23) && h.start !== h.end))) return 'Error: a value is out of range.';
         const cur = loadSpecialAgentsConfig().muse;
+        if (args.heartbeat_minutes !== undefined && cur.heartbeatMode === 'cloud')
+          return 'Error: heartbeat follows the cloud. Switch to a fixed interval in Agents › Muse › Super Agent first.';
         const { patch, changes } = pickMuseSettings(cur, {
           ...(args.heartbeat_minutes !== undefined ? { heartbeatMinutes: args.heartbeat_minutes } : {}),
           ...(args.all_day === true ? { activeHours: null } : args.active_hours ? { activeHours: args.active_hours } : {}),
@@ -57,6 +66,35 @@ export const museSettingsProvider: ToolProvider = {
         if (!changes.length) return 'Error: nothing to change; these are already the current values.';
         const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: { patch, changes }, text: '', uncapped: true });
         return r.ok ? 'The card is at the end of your direct chat. Nothing changes until they tap it; say so in one line, without repeating the values.' : r.error;
+      },
+    },
+    {
+      name: 'propose_muse_cloud',
+      mode: 'both',
+      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && canSuggestCloud(ctx),
+      definition: {
+        type: 'function',
+        function: {
+          name: 'propose_muse_cloud',
+          description: 'Only when the user asks, propose cloud settings for Muse (卜算子), never for the requesting agent itself. ' +
+            'Send a confirmation card to the user’s private chat with Muse. Include only explicitly requested preferences. ' +
+            'The user must confirm on this computer. Cloud availability and intervals depend on the account policy and background quota.',
+          parameters: {
+            type: 'object',
+            properties: {
+              heartbeat_mode: { type: 'string', enum: ['cloud'], description: 'Let the cloud choose the scheduled heartbeat interval.' },
+              cache_mode: { type: 'string', enum: ['cloud', 'off'], description: 'Cloud-managed prompt cache refresh requires cloud heartbeat. Off disables refresh.' },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      execute: async (args, ctx) => {
+        if (!canSuggestCloud(ctx)) return 'Error: only a local primary agent may propose these settings.';
+        const result = cloudProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
+        if (!result.payload) return 'Error: ' + result.error;
+        const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
+        return r.ok ? 'A proposal is in the user’s private chat with Muse. No setting changed. Ask the user to review and confirm the card there.' : r.error;
       },
     },
   ],

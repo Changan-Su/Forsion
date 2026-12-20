@@ -772,7 +772,7 @@ export function museChatSection(opts: { memoryOff?: boolean } = {}): string {
       ? '(what to watch, what to stop suggesting, when to stay quiet), save it with log_event before you reply. '
       : '(what to watch, what to stop suggesting, when to stay quiet), save it before you reply: remember for a lasting preference, log_event for a one-off request. ') +
     'Actions here follow this conversation\'s approval setting, with the user present to confirm; your background permission tier applies to your cycles only. ' +
-    'When they want to change when or how often you work, use propose_muse_settings; they confirm on a card. ' +
+    'For cloud heartbeat or prompt cache refresh, use propose_muse_cloud. For a fixed heartbeat or active hours, use propose_muse_settings. The user must confirm the card. ' +
     // 11-08:Space 换成布局后,聊天里不再先装 forsion-plugin 技能(从前 10-14 实测要先装才写得对 main.js)。
     spaceKickoff('turn') + ' ' +
     'When the user wants a card moved, hidden or removed, tell them to do it on the page with the edit button at the top; you cannot.';

@@ -14,6 +14,7 @@ import { claimOnEngine, cloudInboxIdFor, decideMuseCard, editMuseSummary, getMus
 import { currentClientId } from '../../services/agentRunService'
 import { peekLetter, useInbox } from '../../stores/inboxStore'
 import { setActiveSpace, useWorkspace } from '@lcl/engine'
+import { capsForRef } from '../../services/engine/targetCaps'
 import { HOME_REF, homeTarget, sameRef, targetForSession } from '../../services/engine/targets'
 import type { MuseCardInfo, MuseDismissReason, ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { MUSE_DISMISS_REASONS } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -50,6 +51,17 @@ registerMessages({
   'museCard.channelOpened': { zh: '已打开通道设置', en: 'Opened channel settings' },
   'museCard.failed': { zh: '没处理成：{e}', en: 'Couldn’t do that: {e}' },
   'museCard.change': { zh: '改', en: 'Change' },
+  'museCard.cloudTitle': { zh: '调整卜算子的后台设置', en: 'Change Muse background settings' },
+  'museCard.proposedBy': { zh: '由 {agent} 提议', en: 'Proposed by {agent}' },
+  'museCard.cloudNotice': { zh: '确认后保存偏好。云端按试用范围和后台额度决定是否运行。', en: 'Confirmation saves your preferences. Cloud runs depend on rollout eligibility and background quota.' },
+  'museCard.cloudConfirm': { zh: '确认修改', en: 'Confirm changes' },
+  'museCard.cloudLocal': { zh: '请在这台电脑上确认修改。', en: 'Confirm on the computer running Muse.' },
+  'museCard.cloudChanged': { zh: '账号或设置已变更，本次未修改。请重新提议。', en: 'Account or settings changed. Nothing was saved. Request a new proposal.' },
+  'museCard.field.heartbeatMode': { zh: '定时心跳', en: 'Heartbeat' },
+  'museCard.field.cacheMode': { zh: '缓存续期', en: 'Cache refresh' },
+  'museCard.val.cloud': { zh: '跟随云端', en: 'Follow cloud' },
+  'museCard.val.off': { zh: '关闭', en: 'Off' },
+  'museCard.val.paused': { zh: '跟随云端（已暂停）', en: 'Follow cloud (paused)' },
   'museCard.settingsDone': { zh: '已改成 {list}', en: 'Changed to {list}' },
   'museCard.settingsKept': { zh: '设置没改', en: 'Settings kept as they were' },
   'museCard.field.heartbeatMinutes': { zh: '心跳间隔', en: 'Heartbeat' },
@@ -174,6 +186,8 @@ function useDecide(sessionId: string | undefined) {
       return true
     } catch (e: any) {
       if (e?.code === 'card_not_pending') useDecided.getState().bump() // 别处处理过了:跟着引擎的真状态走
+      else if (e?.code === 'muse_proposal_changed') useApp.getState().toast(t('museCard.cloudChanged'), true)
+      else if (e?.code === 'local_only') useApp.getState().toast(t('museCard.cloudLocal'), true)
       else useApp.getState().toast(t('museCard.failed', { e: e?.message || String(e) }), true)
       // 别处先答了,或建规则失败卡被引擎放回待答:两边都按引擎现在的状态重读
       if (e?.code === 'card_not_pending' || e?.code === 'rule_not_created') { useDecided.getState().bump(); useAutomation.getState().bumpCards() }
@@ -305,14 +319,20 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
   if (card.kind === 'summary') return <SummaryCard card={card} sessionId={sessionId} />
   if (card.kind === 'settings') {
     const changes: SettingChange[] = card.payload.changes || []
+    const proposal = card.payload.cloudProposal
+    const ref = sessionId && targetForSession(sessionId).ref
+    const local = !!ref && sameRef(ref, HOME_REF) && !capsForRef(ref).remoteApprover
+    const cloud = changes.some(c => c.to === 'cloud')
     return (
       <div className="t2-tasks"><div className="t2-taskcard" data-muse-card="settings">
-        <div className="t2-taskcard-head"><Settings size={14} /><b>{t('muse.settings')}</b></div>
+        <div className="t2-taskcard-head"><Settings size={14} /><b>{proposal ? t('museCard.cloudTitle') : t('muse.settings')}</b></div>
+        {proposal && <div className="t2-musecard-row"><span>{t('museCard.proposedBy', { agent: proposal.source })}</span></div>}
         {changes.map((c) => (
           <div key={c.field} className="t2-musecard-row"><div><b>{t(`museCard.field.${c.field}`)}</b><span>{settingValue(c.field, c.from, t)} → {settingValue(c.field, c.to, t)}</span></div></div>
         ))}
+        {proposal && (!local || cloud) && <div className="t2-musecard-row"><span>{t(local ? 'museCard.cloudNotice' : 'museCard.cloudLocal')}</span></div>}
         {asking ? reasons : <div className="t2-taskcard-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, 'apply')}>{t('museCard.change')}</button>
+          {(!proposal || local) && <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, proposal ? 'apply_cloud' : 'apply')}>{t(proposal ? 'museCard.cloudConfirm' : 'museCard.change')}</button>}
           <button type="button" disabled={busy} onClick={() => setAsking(true)}>{t('museCard.noThanks')}</button>
         </div>}
       </div></div>
@@ -394,6 +414,12 @@ type SettingChange = { field: string; from: unknown; to: unknown }
 
 /** 设置项的值怎么念(卡上和回执共用)。 */
 function settingValue(field: string, v: any, t: Tr): string {
+  if (field === 'heartbeatMode' || field === 'cacheMode') {
+    if (typeof v === 'number') return settingValue('heartbeatMinutes', v, t)
+    if (v === 'cloud') return t('museCard.val.cloud')
+    if (v === 'paused') return t('museCard.val.paused')
+    return t('museCard.val.off')
+  }
   if (field === 'heartbeatMinutes') return !v ? t('museCard.val.scheduleOnly') : v % 60 ? t('museCard.val.minutes', { n: v }) : t('museCard.val.hours', { n: v / 60 })
   if (field === 'activeHours') return v ? t('museCard.val.hourRange', { start: v.start, end: v.end }) : t('museCard.val.allDay')
   if (field === 'notify') return t(v === 'digest' ? 'museCard.val.digest' : 'museCard.val.immediate')
@@ -490,7 +516,10 @@ const cardTitle =(card: MuseCardInfo, t: Tr): string => {
 function receipt(card: MuseCardInfo, t: Tr): { ok: boolean; text: string } {
   if (card.kind === 'settings') {
     if (card.status === 'dismissed') return { ok: false, text: t('museCard.settingsKept') }
-    const list = ((card.payload.changes || []) as SettingChange[]).map((c) => settingValue(c.field, c.to, t)).join(t('common.listSep'))
+    const list = ((card.payload.changes || []) as SettingChange[]).map((c) => {
+      const value = settingValue(c.field, c.to, t)
+      return card.payload.cloudProposal ? `${t(`museCard.field.${c.field}`)} · ${value}` : value
+    }).join(t('common.listSep'))
     return { ok: true, text: t('museCard.settingsDone', { list }) }
   }
   if (card.kind === 'intro') return { ok: card.result === 'answer', text: t(card.result === 'answer' ? 'museCard.introDone' : 'museCard.introSkipped') }
