@@ -1,6 +1,6 @@
 // Install the profile before any imports that read PRODUCT. Session transport belongs to the host.
 import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitProduct'
-type Catalog = Parameters<typeof projectWebCatalog>[0] & { memberData?: boolean; memberMarket?: boolean; memberUiAdmin?: boolean; memberUi?: Array<{ plugin: string; generation: number }>; modelAutomation?: boolean }
+type Catalog = Omit<Parameters<typeof projectWebCatalog>[0], 'memberUi'> & { memberData?: boolean; memberMarket?: boolean; memberUiAdmin?: boolean; memberUi?: Array<{ plugin: string; version: string; generation: number; profile?: { spaces: string[]; workFolder: boolean } }>; modelAutomation?: boolean }
 const host = window as unknown as {
   __FORSION_UNIT_PAGE__?: {
     services?: { market?: boolean; quota?: boolean; manageAgents?: boolean }
@@ -29,7 +29,8 @@ try {
       uiAdmin: catalog.memberUiAdmin === true,
       uiGenerations: new Map(catalog.memberUi?.map(row => [row.plugin, row.generation])),
       releases: catalog.memberMarket === true,
-      data: catalog.memberData === true && catalog.spaces.length > 0,
+      data: catalog.memberData === true && (catalog.spaces.length > 0 || plugins.length > 0),
+      uiFiles: new Map(catalog.memberUi?.filter(row => row.profile).map(row => [row.plugin, row.profile?.workFolder === true])),
       notes: catalog.memberNotes === true && product.nativeFeatures?.includes('amadeus'),
       modelAutomation: catalog.modelAutomation === true,
       scheduler: catalog.memberScheduler === true && product.nativeFeatures?.includes('automation'),

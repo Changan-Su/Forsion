@@ -1649,6 +1649,11 @@ export interface AmadeusApi {
   /** create:true = **仅新建**(原子;优先于 base):已存在 → 不写,{ ok:false, current:<现文> };现文取不到 → current:null
    *  (调用方按「没建成」处理,绝不当成已存在)。建成 → ok:true。桌面 / Unit 主进程 `wx`,移动桥锁内判存在,云桥 seq 0 的 PUT。 */
   migrateWorkFolder?(request: WorkFolderMigration): Promise<WorkFolderMigrationResult>
+  /** Member Web only. The host binds this handle to the current package activation. */
+  memberPluginFiles?(plugin: string): {
+    read(path: string): Promise<string | null>
+    write(path: string, text: string, create: boolean): Promise<boolean>
+  } | undefined
   scopedTextWrites?: true
   writeTextFile(path: string, text: string, opts?: TextWriteOptions): Promise<void | TextWriteResult>
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */

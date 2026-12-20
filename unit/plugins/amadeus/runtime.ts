@@ -1,3 +1,5 @@
+import { memberFile } from './memberFiles'
+import { WORK_READ, WORK_WRITE } from '../../../desktop/shared/memberData'
 import { IPC } from '@amadeus-shared/ipc'
 import { resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -23,6 +25,7 @@ export async function createRuntime(context: RuntimeContext): Promise<LocalRunti
       if (closed) throw new Error('Local vault is closed')
       return vault.call(...args)
     } },
+    memberWorkFiles: true,
     memberNotes: async (dir, channel, args, guard) => {
       if (closed) throw Error('Runtime stopped')
       await retiring.get(dir)
@@ -38,6 +41,12 @@ export async function createRuntime(context: RuntimeContext): Promise<LocalRunti
       catch (error) { members.delete(dir); throw error }
       try {
         if (closed) throw Error('Runtime stopped')
+        if (channel === WORK_READ || channel === WORK_WRITE) {
+          return await memberFile(personal, channel, args, async () => {
+            await guard()
+            if (closed) throw Error('Runtime stopped')
+          })
+        }
         if (channel === IPC.writeTextFile) {
           if (typeof args[0] !== 'string' || !/\.md$/i.test(args[0]) || typeof args[1] !== 'string') throw Error('Expected Markdown')
           const opts = args[2] as { expectedRoot?: string; base?: string; create?: boolean } | undefined
