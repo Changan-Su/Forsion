@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   nav.mainTabs = [{ id: 'first', type: 'chat' }, { id: 'recent', type: 'chat' }]
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
 
 describe('Agents navigation', () => {
   it('opens a separate tab without replacing either chat, then reuses the profile without resetting its fields', () => {
@@ -98,27 +98,32 @@ describe('Agents navigation', () => {
     expect(nav.activateLeaf).not.toHaveBeenCalled()
   })
 
-  it('peeks at an agent in a fixed-key main-form Floating Panel without touching the workspace', () => {
+  it('opens the profile in the current workbench even when native panels are available', () => {
+    const openFloatingPanel = vi.fn()
+    vi.stubGlobal('tangu', { openFloatingPanel, requestMainAction: vi.fn() })
     peekAgentProfile('writer', 'Writer')
-    expect(nav.hostOpen).toHaveBeenCalledWith({ type: 'agent-peek', params: { agentSlug: 'writer' } }, expect.objectContaining({ layer: { float: 'desktop' }, form: 'main', key: 'current', title: 'Writer' }))
-    peekAgentProfile('research')
-    expect((nav.hostOpen.mock.calls[1] as unknown[])[1]).toMatchObject({ key: 'current', title: 'research' })
+    expect(nav.hostOpen).toHaveBeenCalledWith({ type: 'agent-profile', params: { agentSlug: 'writer', fromAgentCard: true } }, { mode: 'preview', title: 'Writer' })
+    expect(openFloatingPanel).not.toHaveBeenCalled()
     expect(nav.space).not.toHaveBeenCalled()
     expect(nav.openView).not.toHaveBeenCalled()
   })
 
-  it('keeps the full-page jump on phones, for delegated admins and when no panel can open', async () => {
+  it('keeps the full-page jump on phones and for delegated admins', () => {
     vi.stubGlobal('tangu', { mobile: true })
     peekAgentProfile('writer')
-    expect(nav.hostOpen).not.toHaveBeenCalled()
     expect(nav.openView).toHaveBeenCalledTimes(1)
     vi.stubGlobal('tangu', { unitPage: true, delegatedAdmin: {} })
     peekAgentProfile('writer')
+    expect(nav.openView).toHaveBeenCalledTimes(2)
     expect(nav.hostOpen).not.toHaveBeenCalled()
-    vi.unstubAllGlobals()
+  })
+
+  it('keeps the native panel fallback in a mini window', async () => {
+    window.history.replaceState(null, '', '/?window=mini')
     nav.hostOpen.mockResolvedValueOnce({ ok: false })
     peekAgentProfile('writer')
-    await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(3))
+    expect(nav.hostOpen).toHaveBeenCalledWith({ type: 'agent-peek', params: { agentSlug: 'writer' } }, expect.objectContaining({ layer: { float: 'desktop' }, form: 'main', key: 'current' }))
+    await vi.waitFor(() => expect(nav.openView).toHaveBeenCalledTimes(1))
   })
 
 })
