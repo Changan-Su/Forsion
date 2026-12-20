@@ -301,7 +301,7 @@ export function bindIdentity(s: State, slug: string, root = agentsDir()) {
   if (!info.isDirectory()) throw Error('Missing agent');
   (s.identities ??= {})[slug] = [info.dev, info.ino, info.birthtimeNs].join(':');
 }
-export function state(change?: (s: State) => void, file = statePath()): State {
+export function state(change?: (s: State) => void, file = statePath(), preview = false): State {
   if (!change && !statSync(file, { throwIfNoEntry: false })) return initial();
   return withConfigLock(file, (lock) => {
     const read = readLockedJson(file, lock, 'Super Agent');
@@ -341,6 +341,11 @@ export function state(change?: (s: State) => void, file = statePath()): State {
     // a new file, so the saved values are never switched back by a later read. A plain
     // read of a restored backup waits for the next clean read.
     const migrate = !grantsMigrated(s) && (read.raw !== null || !!change);
+    if (!change && preview) {
+      // Simulate the migration a confirmed edit would perform, without touching disk.
+      if (!grantsMigrated(s)) migrateGrants(s);
+      return s;
+    }
     if (!change) {
       if (!migrate) return s;
       // Migrate a copy and hand it out only once it is on disk. If the write fails the

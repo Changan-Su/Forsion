@@ -1,9 +1,10 @@
 /**
  * propose_muse_settings —— 用户在私聊里说「晚上 11 点以后别找我」,Muse 回一张设置变更卡,点「改」才写进设置。
  * 只出卡,不写配置:写配置走用户点的那一下(services/museCards.ts decideMuseCard)。
- * 原设置卡只支持四项。权限档、能读的文件夹、预算不在这里,也加不进来:放权不该由它提议、用户点一下就成。
- * 卜算子的周期和手聊保留原工具，排除子代理。其他本机主 Agent 的作息工具不含私信上限。云端提议仅限本机主 Agent。
+ * 原作息卡只支持四项。权限、目录和预算等配置单独发卡，只有本机用户核对后才能应用。
+ * 卜算子的周期和手聊保留原工具，排除子代理。其他本机主 Agent 可提议相同的四项。云端提议仅限本机主 Agent。
  */
+import { configFields, configProposal } from '../../services/museConfigProposal.js';
 import { routineProposal } from '../../services/museRoutineProposal.js';
 import { cloudProposal } from '../../services/museCloudProposal.js';
 import { effectiveRemote } from '../../services/remoteOrigin.js';
@@ -13,6 +14,8 @@ import type { ToolProvider } from '../toolRegistry.js';
 import { loadSpecialAgentsConfig } from '../../services/specialAgentsConfig.js';
 import { postMuseCard, pickMuseSettings } from '../../services/museCards.js';
 
+// All cache choices share one mode selector. A number alone can never mean "turn off".
+const { cacheKeepaliveMinutes: manualInterval, ...otherSettings } = configFields;
 const KNOWN = new Set(['heartbeat_minutes', 'active_hours', 'all_day', 'notify', 'max_messages_per_day']);
 const int = (v: unknown, lo: number, hi: number): boolean => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 
@@ -33,7 +36,7 @@ export const museSettingsProvider: ToolProvider = {
           name: 'propose_muse_settings',
           description:
             'When the user asks you to change when or how often you work, propose it: this shows them a card with the old and new value, and nothing changes until they tap it. ' +
-            'Covers a fixed heartbeat, active hours, daily digest and daily message limit. For cloud heartbeat or cache refresh use propose_muse_cloud. Your permission tier, folders and budget cannot be changed this way; they change those themselves in Agents › Muse › Super Agent.',
+            'Covers a fixed heartbeat, active hours, daily digest and daily message limit. For cloud heartbeat or cache refresh use propose_muse_cloud. For permissions, folders, budgets or other settings use propose_muse_config when available.',
           parameters: {
             type: 'object',
             properties: {
@@ -50,13 +53,19 @@ export const museSettingsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         if (ctx.agentSlug !== MUSE_AGENT_SLUG || ctx.subAgentDepth) return 'Error: this tool is only available to Muse.';
         const other = Object.keys(args || {}).filter((k) => !KNOWN.has(k));
-        if (other.length) return `Error: ${other.join(', ')} can't be changed from here. Your permission tier, folders and budget change only when the user does it in Settings.`;
+        if (other.length) return `Error: ${other.join(', ')} can't be changed from here. Use propose_muse_config if available.`;
         const h = args.active_hours;
         if ((args.heartbeat_minutes !== undefined && !int(args.heartbeat_minutes, 0, 10080))
           || (args.max_messages_per_day !== undefined && !int(args.max_messages_per_day, 0, 24))
           || (args.notify !== undefined && args.notify !== 'immediate' && args.notify !== 'digest')
           || (h !== undefined && !(int(h?.start, 0, 23) && int(h?.end, 0, 23) && h.start !== h.end))) return 'Error: a value is out of range.';
         const cur = loadSpecialAgentsConfig().muse;
+        if (canSuggestLocally(ctx)) {
+          const result = routineProposal(cur, MUSE_AGENT_SLUG, args);
+          if (!result.payload) return 'Error: ' + result.error;
+          const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
+          return r.ok ? 'No settings changed. Ask the user to confirm the card in this private chat.' : r.error;
+        }
         if (args.heartbeat_minutes !== undefined && cur.heartbeatMode === 'cloud')
           return 'Error: heartbeat follows the cloud. Switch to a fixed interval in Agents › Muse › Super Agent first.';
         const { patch, changes } = pickMuseSettings(cur, {
@@ -78,14 +87,15 @@ export const museSettingsProvider: ToolProvider = {
         type: 'function',
         function: {
           name: 'propose_muse_cloud',
-          description: 'Only when the user asks, propose cloud settings for Muse (卜算子), never for the requesting agent itself. ' +
+          description: 'Propose a cloud heartbeat or any prompt cache refresh change for Muse (卜算子) only on explicit request. To stop refresh use cache_mode=off alone. Never infer an interval. ' +
             'Send a confirmation card to the user’s private chat with Muse. Include only explicitly requested preferences. ' +
             'The user must confirm on this computer. Cloud availability and intervals depend on the account policy and background quota.',
           parameters: {
             type: 'object',
             properties: {
               heartbeat_mode: { type: 'string', enum: ['cloud'], description: 'Let the cloud choose the scheduled heartbeat interval.' },
-              cache_mode: { type: 'string', enum: ['cloud', 'off'], description: 'Cloud-managed prompt cache refresh requires cloud heartbeat. Off disables refresh.' },
+              cache_mode: { type: 'string', enum: ['off', 'cloud', 'manual'], description: 'Off stops renewal. Cloud follows the cloud heartbeat. Manual enables timed renewal.' },
+              manual_minutes: { ...manualInterval, description: 'Only with cache_mode=manual. Use the exact interval the user asked for.' },
             },
             additionalProperties: false,
           },
@@ -93,6 +103,16 @@ export const museSettingsProvider: ToolProvider = {
       },
       execute: async (args, ctx) => {
         if (!canSuggestLocally(ctx)) return 'Error: only a local primary agent may propose these settings.';
+        if (args?.cache_mode === 'manual') {
+          if (!int(args.manual_minutes, manualInterval.minimum, manualInterval.maximum) ||
+              Object.keys(args).some(k => k !== 'cache_mode' && k !== 'manual_minutes'))
+            return 'Error: manual refresh requires an explicit minute interval and a separate card.';
+          const proposal = await configProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, { cacheKeepaliveMinutes: args.manual_minutes });
+          if (!proposal.payload) return 'Error: ' + proposal.error;
+          if (!canSuggestLocally(ctx)) return 'Error: request is no longer local.';
+          const sent = await postMuseCard(ctx.userId, { kind: 'settings', payload: proposal.payload, text: '', uncapped: true });
+          return sent.ok ? `Proposed enabling manual refresh every ${args.manual_minutes} minutes. Nothing changed. Ask the user to review and confirm in their Muse chat.` : sent.error;
+        }
         const result = cloudProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
         if (!result.payload) return 'Error: ' + result.error;
         const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
@@ -113,7 +133,8 @@ export const museSettingsProvider: ToolProvider = {
           parameters: {
             type: 'object',
             properties: {
-              heartbeat_minutes: { type: 'integer', minimum: 1, maximum: 10080, description: 'Fixed heartbeat interval in minutes. Cannot override cloud mode.' },
+              heartbeat_minutes: { type: 'integer', minimum: 0, maximum: 10080, description: '0 disables periodic heartbeats only. A positive interval selects fixed mode. Either choice replaces cloud heartbeat.' },
+              max_messages_per_day: { type: 'integer', minimum: 0, maximum: 24, description: 'Daily proactive message cap. 0 removes the daily cap, it does not mute messages.' },
               active_hours: { type: 'object', properties: { start: { type: 'integer', minimum: 0, maximum: 23 }, end: { type: 'integer', minimum: 0, maximum: 23 } }, required: ['start', 'end'], additionalProperties: false, description: 'Local hours. May span midnight.' },
               all_day: { type: 'boolean', description: 'True removes the active hours limit. Omit active_hours.' },
               notify: { type: 'string', enum: ['immediate', 'digest'], description: 'Notify immediately or in the daily digest.' },
@@ -128,6 +149,31 @@ export const museSettingsProvider: ToolProvider = {
         if (!result.payload) return 'Error: ' + result.error;
         const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
         return r.ok ? 'No setting changed. Ask the user to review and confirm the proposal in their private chat with Muse.' : r.error;
+      },
+    },
+    {
+      name: 'propose_muse_config',
+      mode: 'both',
+      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && canSuggestLocally(ctx),
+      definition: {
+        type: 'function',
+        function: {
+          name: 'propose_muse_config',
+          description: 'Only on an explicit user request, propose ONE local Muse (卜算子) setting per private confirmation card. ' +
+            'Use the exact requested value. Never guess access, grant yourself rights or use this for another agent. ' +
+            'For heartbeat, hours, notifications or daily message limits use the routine or settings tool. For all cache settings use propose_muse_cloud. ' +
+            'No setting changes until the user reviews the impact and confirms on this computer.',
+          parameters: { type: 'object', properties: otherSettings, additionalProperties: false },
+        },
+      },
+      execute: async (args, ctx) => {
+        if (!canSuggestLocally(ctx)) return 'Error: only local primary agents can propose these settings.';
+        if (args && Object.hasOwn(args, 'cacheKeepaliveMinutes')) return 'Error: use propose_muse_cloud with an explicit cache_mode.';
+        const result = await configProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
+        if (!result.payload) return 'Error: ' + result.error;
+        if (!canSuggestLocally(ctx)) return 'Error: request is no longer local.';
+        const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
+        return r.ok ? 'Nothing changed. Ask the user to review the impact and confirm the card in the Muse private chat on this computer.' : r.error;
       },
     },
   ],

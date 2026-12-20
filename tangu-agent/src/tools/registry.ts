@@ -109,6 +109,7 @@ const DEFAULT_TOOL_CAPABILITIES: Record<string, ToolCapabilities> = {
   get_datetime: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   calculator: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   inbox_read: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 10_000 },
+  propose_muse_config: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   propose_muse_routine: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   propose_muse_cloud: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   propose_muse_settings: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },

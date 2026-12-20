@@ -57,10 +57,18 @@ async function main() {
     card('rule-observed', 'rule-observed', { triggerId: 'w-paper', desc: '新论文入库后写摘要', hits: 4, days: 7 }),
     card('rule', 'rule', { rule: RULE }),
   ]
+  const access = process.env.CARD_SCENE === 'access'
+  const off = process.env.CARD_SCENE === 'off'
   const routine = process.env.ROUTINE_CARD_ONLY === '1'
   const cloudOnly = process.env.CLOUD_CARD_ONLY === '1'
   if (cloudOnly || routine) {
-    cards.splice(0, cards.length, card('settings', 'settings', routine ? {
+    cards.splice(0, cards.length, card('settings', 'settings', access ? {
+      configProposal: { source: 'aria', key: 'mode', value: 'auto', stamp: 'example', mode: 'ask', folders: ['/Projects/Notes'] },
+      changes: [{ field: 'mode', from: 'ask', to: 'auto' }],
+    } : off ? {
+      routineProposal: { source: 'aria', cachePaused: true },
+      changes: [{ field: 'heartbeatMinutes', from: 'cloud', to: 0 }, { field: 'maxDmPerDay', from: 0, to: 3 }],
+    } : routine ? {
       routineProposal: { source: 'aria' },
       changes: [{ field: 'heartbeatMinutes', from: 120, to: 60 },
         { field: 'activeHours', from: null, to: { start: 8, end: 23 } },
@@ -166,17 +174,29 @@ async function main() {
         : [['心跳间隔', '每 2 小时 → 每 1 小时'], ['作息时段', '全天 → 8–23 点'], ['通知方式', '即时 → 日报']]
       const rows = await item.locator('.t2-musecard-row > div').evaluateAll(nodes =>
         nodes.map(row => [row.querySelector('b')?.textContent, row.querySelector('span')?.textContent]))
-      const fields = routine ? JSON.stringify(rows) === JSON.stringify(expected) : (text.match(/跟随云端|Follow cloud/g) || []).length === 2
+      const fields = access ? /询问我 → 全自动|Ask me → Full automation/.test(text) && text.includes('/Projects/Notes') &&
+        /执行命令|commands/.test(text) :
+        off ? /跟随云端 → 关闭定时心跳|Follow cloud → Off/.test(text) && /每日不限.*→ 3 条|No daily cap.*→ 3 a day/.test(text) &&
+        /缓存续期也会暂停|pauses cloud cache/.test(text) :
+        routine ? JSON.stringify(rows) === JSON.stringify(expected) && /用量和费用|usage and costs/.test(text) : (text.match(/跟随云端|Follow cloud/g) || []).length === 2
       r.check('提议者、设置变化和确认动作', text.includes('aria') && fields &&
         /确认修改|Confirm changes/.test(text) && !seen.decide.length, text)
       await win.screenshot({ path: path.join(dir, routine ? 'routine-card.png' : 'cloud-card.png') })
+      if (access) {
+        r.check('核对影响前不可确认', await item.locator('button.primary').isDisabled() && !seen.decide.length, text)
+        await item.locator('input[type=checkbox]').check()
+        r.check('勾选不写配置', !seen.decide.length, text)
+      }
       await item.locator('button.primary').click()
       const receipt = win.locator('#tocmsg-c-settings [data-muse-card-line="done"]')
       await receipt.waitFor({ timeout: 8000 })
       const line = await receipt.innerText()
-      const receiptFields = routine ? /作息时段|Active hours/.test(line) && /通知方式|Notifications/.test(line) : /缓存续期|Cache refresh/.test(line)
-      r.check('确认只发送专用动作，回执区分设置项', JSON.stringify(seen.decide) === JSON.stringify([{id:'settings',action:routine ? 'apply_routine' : 'apply_cloud'}]) &&
-        receiptFields && /心跳|Heartbeat/.test(line), line)
+      const receiptFields = access ? /权限档.*全自动|Approval level.*Full automation/.test(line) :
+        off ? /关闭定时心跳.*3 条|Off.*3 a day/.test(line) : routine ? /作息时段|Active hours/.test(line) && /通知方式|Notifications/.test(line) : /缓存续期|Cache refresh/.test(line)
+      r.check('确认只发送专用动作，回执区分设置项', seen.decide.length === 1 &&
+        sameFields(seen.decide[0], access ? { id: 'settings', action: 'apply_config', expected: 'example' } :
+          { id: 'settings', action: routine ? 'apply_routine' : 'apply_cloud' }) &&
+        receiptFields && (access || /心跳|Heartbeat/.test(line)), line)
       process.exitCode = r.summary() ? 1 : 0
       return
     }

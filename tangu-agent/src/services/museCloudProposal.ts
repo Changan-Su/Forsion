@@ -16,6 +16,7 @@ export function cloudProposal(cur: MuseConfig, source: string, input: Choice) {
     return { error: 'Only heartbeat_mode=cloud and cache_mode=cloud or off are supported.' } as const;
   }
   const owner = deps().brain.amadeus?.accountNamespace?.();
+  if (owner === undefined) return { error: 'The active account could not be read. Try again later.' } as const;
   const heartbeat = cur.heartbeatMode ?? (cur.heartbeatMinutes ? 'fixed' : 'off');
   const cache = cur.cacheMode ?? (cur.cacheKeepalive ? 'manual' : 'off');
   const follow = input.heartbeat_mode === 'cloud';
