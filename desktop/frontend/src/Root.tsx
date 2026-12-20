@@ -44,7 +44,7 @@ import { openSolo } from './sessionNav'
 import { listSkills } from './services/backendService'
 import { FloatingPanelFrame } from './components/FloatingPanelFrame'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
-import { closeWebFloatingPanel, getWebFloatingPanel, subscribeWebFloatingPanel } from './pluginPanelSeam'
+import { closeWebFloatingPanel, getWebFloatingPanel, setWebFloatingPanelTitle, subscribeWebFloatingPanel } from './pluginPanelSeam'
 import { homeTarget } from './services/engine/targets'
 import { readTanguShell, TanguBtwHost } from './amadeus/plugins/tanguSeam'
 
@@ -321,7 +321,7 @@ export function Root() {
 
       <AnimatePresence>
         {pluginFloating?.view && <FloatingPanelFrame key={pluginFloating.id} title={pluginFloating.title} onClose={closeWebFloatingPanel}>
-          <FloatingViewSurface target={pluginFloating.view} onUnavailable={closeWebFloatingPanel} />
+          <FloatingViewSurface target={pluginFloating.view} onUnavailable={closeWebFloatingPanel} onTitleChange={setWebFloatingPanelTitle} />
         </FloatingPanelFrame>}
       </AnimatePresence>
 
