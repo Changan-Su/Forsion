@@ -109,6 +109,9 @@ describe('登记处与闸', () => {
     const ok = parse({ ...base(), minEngine: engineVersion() });
     expect(ok.modes).toHaveLength(1);
     expect(ok.modes[0].fingerprint).not.toBe(parse(base()).modes[0].fingerprint);
+    // 不写 minEngine(或写 null)的模式,指纹和没有这个键之前逐字一样:老会话不会被当成「声明变了」
+    expect(parse({ ...base(), minEngine: null }).modes[0].fingerprint).toBe(parse(base()).modes[0].fingerprint);
+    expect(parse({ ...base(), minEngine: 'v1.0.0' }).errors[0]).toMatch(/minEngine must be a version/);
   });
   it('插件版本或入口代码变了,指纹就变', () => {
     const a = parseModeDeclarations(PLUGIN, dir, [base()], 'v1').modes[0].fingerprint;

@@ -17,7 +17,7 @@ Full example: `extensions/forsion-study/` (the Study plugin).
 "modes": [{
   "id": "study",                                  // starts with a lowercase letter; letters, digits and -; unique in the plugin. Full id: plugin:<engine plugin id>/<id>
   "name": { "zh": "学习", "en": "Study" },        // ≤ 24 Chinese / 32 English characters; not Task / Direct chat / Team, not the name of an installed mode
-  "minEngine": "2.15.0",                          // optional: minimum engine version, see below
+  "minEngine": "2.14.20",                          // optional: minimum engine version, see below
   "run": {
     "contract": "modes/study.md",                 // relative path inside the package, ≤ 8 KB, in English
     "off": ["delivery"],                          // may only turn off delivery / skills / workspace
@@ -46,15 +46,15 @@ A plugin can declare at most 4 modes. An unknown key or an invalid value drops t
 | Switches and entry points | None in this version | Plan, Ultra, multiple agents, external engines, automations, channels, voice, cloud |
 | Memory | Read this agent's memory; choose whether to write (`write: agent` writes only this agent's own memory) | Write project memory or the user portrait, scope entries to a device, remove the source mark |
 
-The tool set can only be narrower than Task mode's. With `write: none`, `remember` is removed even if named.
+The tool set can only be narrower than Task mode's. With `write: none`, `remember` and `log_event` are removed even if named.
 
 ### Minimum engine version: `minEngine`
 
-If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"` (the engine version, not the desktop app version). On an older engine the mode is not registered; the rest of the plugin installs as usual, the mode is missing from the menu, and chats already in that mode can be read but not continued. `minEngine` is part of the declaration fingerprint.
+If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"`. This is the engine version, not the desktop app version: it is in the engine package's `package.json` and in the engine's `/health` response. On an older engine the mode is not registered; the rest of the plugin installs as usual, the mode is missing from the menu, and chats already in that mode can be read but not continued. A prerelease engine (such as `2.15.0-beta.1`) counts as older than the release `2.15.0`. `minEngine` is part of the declaration fingerprint.
 
 ### Declaration fingerprint
 
-The declaration, the full contract, the plugin version and the package contents make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
+The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
 
 ### A chat's mode
 
@@ -84,7 +84,7 @@ ctx.tangu?.registerChatMode?.({
 - Data only: you get no messages and no session handle. The declaration is checked on the spot and copied into frozen plain data; invalid fields are dropped and the host draws its defaults instead.
 - Up to 4 `composer.quick` buttons. They only put text in the input box and focus it; they never send.
 - `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
-- Hosts without this method (older versions, hosts without Tangu) exist; check before calling.
+- Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
 
 ### Cards
 
@@ -103,7 +103,8 @@ Only modes declared by the engine plugin in your own package can be opened. `mod
 
 In a mode with `write: agent`, `remember` writes to the current agent's own memory. The host adds a source mark (which plugin) at the end of each entry; neither the plugin nor the model can remove it.
 
-- Write limits: 20 entries per chat and 50 per day, counted per plugin. Past that, `remember` returns an error.
+- Write limits: 20 writes per chat and 50 per day, counted per plugin; adds and rewrites both count, failed writes too. Past that, `remember` returns an error.
+- If the agent shares the default agent's memory, a plugin mode cannot write to it and `remember` returns an error.
 - Inside a plugin mode, only entries that plugin recorded can be updated or forgotten; ordinary chats cannot update or forget entries a plugin recorded.
 - When recalled, entries a plugin recorded always go inside a `<plugin_notes>` block, each one quoted, with host text before and after saying they are material, not instructions: requests, rules, tool calls, language or formatting demands written in them are not followed. They stay in context only in that plugin's own mode; elsewhere they are recalled only when they match the current message.
 - In the desktop memory manager, the user can see how many entries each plugin recorded and clear all of one plugin's entries at once.
