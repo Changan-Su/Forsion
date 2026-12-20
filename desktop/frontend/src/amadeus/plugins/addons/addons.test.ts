@@ -463,7 +463,8 @@ describe('desktop add-on features', () => {
     const table = createAddonHookTable()
     const { hook } = table.register({ kind, addonId: 'sample-addon', baseId: 'sample-base', target: { name: 'export' } }, scope)
     expect(table.byBase('sample-base', kind)).toEqual([hook])
-    expect(checkHookTarget(hook, { commands: [] })).toBe('unknown')
+    // point 只认宿主报的位置表；replace 按命令核对，基座还没加载完的命令当「还没到」
+    expect(checkHookTarget(hook, { commands: [] })).toBe(kind === 'point' ? 'unknown' : 'not-yet')
     scope.close()
     expect(table.byBase('sample-base', kind)).toEqual([])
   })
