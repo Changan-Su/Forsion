@@ -149,7 +149,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
       rep.check(`统一预览 ${mode} 打开 Research`, placed && await panelGone())
       if (detached) await target.close()
       else if (mode !== 'current') {
-        const tab = win.locator('.dv-active-tab').filter({ hasText: /Agents|资料/ }).last()
+        const tab = win.locator('.dv-active-tab .wb-tab[data-view-type="agent-profile"]:visible').last()
+        await tab.hover()
         await tab.locator('.wb-tab-close').click({ timeout: 5000 })
       }
     }
