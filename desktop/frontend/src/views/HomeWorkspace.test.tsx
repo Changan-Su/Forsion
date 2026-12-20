@@ -349,7 +349,7 @@ it('starts portable Home on today and remembers classic per account without the 
   try {
     await render('web-a')
     expect(el.textContent).toContain('Today.dashboard.md')
-    const select = el.querySelector('main select')!
+    const select = el.querySelector<HTMLSelectElement>('main select')!
     expect(el.querySelectorAll('select')).toHaveLength(1)
     await act(async()=>{select.value='classic';select.dispatchEvent(new Event('change',{bubbles:true}))})
     expect(el.querySelector('.home-content')?.textContent).toBe('classic')
