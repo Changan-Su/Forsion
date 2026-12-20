@@ -100,6 +100,16 @@ describe('登记处与闸', () => {
     off();
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
   });
+  it('minEngine:比这台引擎新就不登记并说明;写法不对拒;不比它新照常登记,且进指纹', async () => {
+    const { engineVersion } = await import('../src/core/version.js');
+    const tooNew = parse({ ...base(), minEngine: '999.0.0' });
+    expect(tooNew.modes).toHaveLength(0);
+    expect(tooNew.errors[0]).toMatch(/needs Tangu engine 999\.0\.0 or later/);
+    expect(parse({ ...base(), minEngine: 'latest' }).errors[0]).toMatch(/minEngine must be a version/);
+    const ok = parse({ ...base(), minEngine: engineVersion() });
+    expect(ok.modes).toHaveLength(1);
+    expect(ok.modes[0].fingerprint).not.toBe(parse(base()).modes[0].fingerprint);
+  });
   it('插件版本或入口代码变了,指纹就变', () => {
     const a = parseModeDeclarations(PLUGIN, dir, [base()], 'v1').modes[0].fingerprint;
     const b = parseModeDeclarations(PLUGIN, dir, [base()], 'v2').modes[0].fingerprint;
