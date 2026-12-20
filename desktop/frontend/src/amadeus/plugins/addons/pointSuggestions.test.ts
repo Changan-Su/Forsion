@@ -3,6 +3,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { installedPluginFields } from '@amadeus-shared/pluginSource'
 import type { PluginContext } from '../types'
 import { PLUGIN_VIEW_HOST_ATTR, clearPluginViewModes } from '../pluginViewModes'
 import fixture from '../../../../../scripts/fixtures/sample-board-suggestions.json'
@@ -46,10 +47,16 @@ const show = async (visible = true) => act(async () => {
   const item = marketItemOfBase(base())
   root.render(visible && item ? h(HostLocaleProvider, { children: h(AddonPointSuggestionNotice, { base: base(), item }) }) : null)
 })
-const click = async (action: 'primary' | 'ghost') => act(async () => {
+const click = async (action: 'primary' | 'ghost', trusted = true) => act(async () => {
   const button = host.querySelector<HTMLButtonElement>('.' + action)
   expect(button).toBeTruthy()
-  button!.click()
+  if (!trusted) button!.click()
+  else {
+    // happy-dom has no physical input device. Exercise React's trusted branch separately from .click().
+    const event = new MouseEvent('click', { bubbles: true })
+    Object.defineProperty(event, 'isTrusted', { value: true })
+    button!.dispatchEvent(event)
+  }
   await settle()
 })
 
@@ -126,6 +133,7 @@ describe('device evidence', () => {
     await open()
     for (const close of cleanups.splice(0)) close()
     expect(offer()?.count).toBe(3)
+    await open()
     await show()
     expect(Array.from(host.querySelectorAll('dd'), n => n.textContent)).toEqual(['Sample board', '1.0.0', 'board', 'toolbar', '3'])
     expect(host.textContent).toContain('不向作者发送')
@@ -157,13 +165,41 @@ describe('device evidence', () => {
   })
 
   it('never combines two views with the same marker', async () => {
-    await load([insert(), insert(), insert('header', 'third', 'other')])
+    await load([insert(), insert(), insert('header', 'third', 'other')], { declaredViewIds: ['board', 'other'] })
     ctx[id].registerView({ id: 'other', title: 'Other', mount() {} })
     await open()
     await open('<header data-ext="toolbar"></header>', 'other')
     expect(actualAddonHits('board-three')[0].viewId).toBe('other')
     expect(offer()).toBeUndefined()
     expect(sends()).toEqual([])
+  })
+
+  it('forwards only static manifest view identifiers to the loaded plugin', async () => {
+    const fields = installedPluginFields({ views: ['board', { id: 'other', title: 'Notes' }, 'board', { id: 'x@y' }, null] }, id)
+    expect(fields.declaredViewIds).toEqual(['board', 'other'])
+    expect(installedPluginFields({ views: 'board' }, id)).not.toHaveProperty('declaredViewIds')
+    await load(all, { declaredViewIds: fields.declaredViewIds })
+    expect(base().declaredViewIds).toEqual(['board', 'other'])
+    await open()
+    expect(offer()?.viewId).toBe('board')
+  })
+
+  it('never reports a runtime-only view id', async () => {
+    const dynamic = 'record-42'
+    await load(all.map(() => insert('header', 'button', dynamic)))
+    ctx[id].registerView({ id: dynamic, title: 'Notes', mount() {} })
+    await open('<header data-ext="toolbar"></header>', dynamic)
+    expect(actualAddonHits('board-one')[0].viewId).toBe(dynamic)
+    expect(offer()).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['class', 'data-ext'])('rejects numeric position suffixes in %s', async attr => {
+    await load(all)
+    await open(`<header ${attr}="row-42"></header>`)
+    expect(actualAddonHits('board-one')).toHaveLength(1)
+    expect(offer()).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('rejects ambiguous selectors even when the first hit has a unique marker', async () => {
@@ -219,6 +255,30 @@ describe('device evidence', () => {
 })
 
 describe('one-time consent', () => {
+  it('ignores synthetic send clicks without consuming consent', async () => {
+    await load()
+    await open()
+    await show()
+    await click('primary', false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(records()).toEqual([])
+    expect(offer()?.count).toBe(3)
+  })
+
+  it.each(['before consent', 'during preflight', 'after closing'])('drops a stale preview %s', async when => {
+    await load()
+    const el = await open()
+    const preview = offer()!
+    const duplicate = () => el.insertAdjacentHTML('beforeend', '<aside data-ext="toolbar"></aside>')
+    if (when === 'after closing') cleanups.pop()!()
+    else if (when === 'during preflight') fetch.mockImplementationOnce(async () => { duplicate(); return supported })
+    else duplicate()
+    await answerPointOffer(id, preview, 'send', account)
+    expect(sends()).toEqual([])
+    expect(offer()).toBeUndefined()
+    expect(records()).toEqual([])
+  })
+
   it('declining never sends and dismisses the same version', async () => {
     await load()
     await open()
@@ -359,6 +419,8 @@ describe('floating settings', () => {
     await preview()
     expect(offer()).toBeUndefined()
     expect(sends()).toEqual([])
+    await click('primary', false)
+    expect(out).toEqual([])
     await click('primary')
     const answer = JSON.parse(out.shift()!)
     expect(Object.keys(answer).sort()).toEqual(['account', 'nonce', 'op', 'request'])

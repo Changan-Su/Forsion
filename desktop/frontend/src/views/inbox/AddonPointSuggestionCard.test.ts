@@ -6,12 +6,13 @@ import fixture from '../../../../scripts/fixtures/sample-board-suggestions.json'
 import { HostLocaleProvider, setLocaleGlobal } from '../../i18n'
 import { setAddonsEnabledForTest } from '../../amadeus/plugins/addons/flag'
 import { setTanguDrafts, setTanguNewChat, type TanguNewChat } from '../../amadeus/plugins/tanguSeam'
-import { fillBlankDraft, setDraftField, useComposerDrafts } from '../chat2/composerDrafts'
+import { fillBlankDraft, setDraftField, useComposerDrafts, watchInboxDraftAccounts } from '../chat2/composerDrafts'
 import type { InboxMessage } from '../../services/backendService'
+import { provideInboxChannel } from '../../services/inboxChannel'
 
 const env = vi.hoisted(() => ({ space: vi.fn(), list: vi.fn() }))
 vi.mock('@lcl/engine', async load => ({ ...await load<object>(), setActiveSpace: env.space }))
-vi.mock('../../services/backendService', async load => ({ ...await load<object>(), listInbox: env.list }))
+vi.mock('../../services/backendService', async load => ({ ...await load<object>(), listInbox: env.list, getInboxUnreadCount: async () => ({ count: 0, latestId: null }) }))
 
 const { useApp } = await import('../../stores/appStore')
 const { useInbox } = await import('../../stores/inboxStore')
@@ -26,7 +27,9 @@ const copy = vi.fn().mockResolvedValue(undefined)
 let host: HTMLElement
 let root: Root
 let enabled = true
+let stopDraftAccounts: () => void
 const show = async (letter = msg) => act(async () => {
+  useInbox.setState({ messages: [letter], selectedId: letter.id })
   root.render(h(HostLocaleProvider, { children: h(AddonPointSuggestionCard, { msg: letter }) }))
 })
 const click = async (index: number) => act(async () => { host.querySelectorAll('button')[index].click() })
@@ -35,7 +38,10 @@ beforeEach(() => {
   enabled = true
   window.tangu = { pluginAddonPointsEnabled: () => true, pluginAddonPointSuggestionsEnabled: () => enabled } as typeof window.tangu
   setAddonsEnabledForTest(true)
-  useApp.setState({ authInfo: auth('reader'), toast, connState: 'idle' })
+  stopDraftAccounts = watchInboxDraftAccounts(useApp)
+  useApp.setState({ authInfo: auth('reader'), toast, connState: 'idle', newChatCfg: {}, newChatModel: null, newChatWs: null })
+  useInbox.setState({ messages: [], archived: [], selectedId: null, listLoaded: false, archivedLoaded: false, unreadCount: 0 })
+  env.list.mockReset().mockResolvedValue([])
   vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(copy)
   setTanguNewChat({ blank, send } as unknown as TanguNewChat)
   setTanguDrafts({ fillBlank: fillBlankDraft, fill: vi.fn(), replace: vi.fn(), read: () => ({}), subscribe: () => () => {} })
@@ -46,6 +52,8 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   useInbox.getState().stopPolling()
+  provideInboxChannel('test', null)
+  stopDraftAccounts()
   setTanguDrafts(null)
   setTanguNewChat(null)
   useComposerDrafts.setState({}, true)
@@ -98,19 +106,134 @@ it('leaves text and attachment-only drafts untouched', async () => {
   expect(toast).toHaveBeenCalledTimes(2)
 })
 
-it('withdraws only an untouched handoff on account switch', async () => {
-  let change: ((event: { loggedIn: boolean; committed: boolean }) => void) | undefined
-  window.tangu!.onAuthChanged = fn => { change = fn; return () => { change = undefined } }
+const changeAccount = (id: string | null) => act(async () => {
+  useApp.setState({ authInfo: id === null ? null : auth(id) })
+})
+
+it('parks an edited suggestion with its attachments and restores each account separately', async () => {
   await show()
   await click(1)
-  change!({ loggedIn: true, committed: false })
-  expect(useComposerDrafts.getState().new.text).toContain('untrusted reference data')
-  change!({ loggedIn: true, committed: true })
+  setDraftField('new', 'text', 'Reader edits')
+  setDraftField('new', 'attachments', [{ name: 'Notes' } as never])
+  const edited = useComposerDrafts.getState().new
+  await show({ ...msg, thread: null })
+  await changeAccount(null)
   expect(useComposerDrafts.getState().new).toBeUndefined()
+  await changeAccount('other')
+  expect(useComposerDrafts.getState().new).toBeUndefined()
+  await show({ ...msg, id: 'second' })
   await click(1)
-  setDraftField('new', 'text', 'My draft')
-  expect(change).toBeUndefined()
-  expect(useComposerDrafts.getState().new.text).toBe('My draft')
+  setDraftField('new', 'text', 'Other edits')
+  await changeAccount('reader')
+  expect(useComposerDrafts.getState().new).toEqual(edited)
+  await changeAccount('other')
+  expect(useComposerDrafts.getState().new.text).toBe('Other edits')
+  expect(useComposerDrafts.getState().new.attachments).toEqual([])
+})
+
+it('keeps an ordinary draft made while the originating account is away', async () => {
+  await show()
+  await click(1)
+  const original = useComposerDrafts.getState().new.text
+  await changeAccount('other')
+  setDraftField('new', 'text', 'Work')
+  await changeAccount('reader')
+  expect(useComposerDrafts.getState().new.text).toBe(original)
+  await changeAccount('other')
+  expect(useComposerDrafts.getState().new.text).toBe('Work')
+})
+
+it.each([
+  { newChatWs: { kind: 'local', key: 'Notes', name: 'Notes', path: 'Notes' } as const },
+  { newChatModel: 'selected-model' },
+  { newChatCfg: { agentSlug: 'writer' } },
+])('protects previously selected chat settings %j', async config => {
+  useApp.setState(config)
+  await show()
+  await click(1)
+  expect(blank).not.toHaveBeenCalled()
+  expect(useComposerDrafts.getState().new).toBeUndefined()
+  expect(useApp.getState()).toMatchObject(config)
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('先清空或另开一个对话'), true)
+})
+
+it('keeps the mailbox during transient authentication loss', async () => {
+  await show()
+  useInbox.setState({ archived: [{ ...msg, id: 'archived' }], archivedLoaded: true, listLoaded: true, unreadCount: 4 })
+  useInbox.getState().startPolling()
+  const before = useInbox.getState()
+  await changeAccount(null)
+  expect(useInbox.getState()).toBe(before)
+  expect(host.textContent).not.toContain(thread.sampleLine)
+  await changeAccount('reader')
+  expect(useInbox.getState()).toBe(before)
+  expect(host.textContent).toContain(thread.sampleLine)
+  expect(env.list).not.toHaveBeenCalled()
+})
+
+it('does not observe account changes when suggestions are disabled', async () => {
+  enabled = false
+  await show()
+  useInbox.getState().startPolling()
+  const before = useInbox.getState()
+  await changeAccount(null)
+  await changeAccount('other')
+  expect(useInbox.getState()).toBe(before)
+  expect(env.list).not.toHaveBeenCalled()
+})
+
+it('reloads both lists only when the new account is ready after an unknown interval', async () => {
+  await show()
+  useInbox.getState().startPolling()
+  const fresh = { ...msg, id: 'fresh' }
+  const archived = { ...msg, id: 'fresh-archived' }
+  env.list.mockImplementation(async (_target, filter) => [filter === 'archived' ? archived : fresh])
+  await changeAccount(null)
+  await changeAccount('other')
+  expect(useInbox.getState()).toMatchObject({ messages: [], archived: [], selectedId: null })
+  expect(env.list).not.toHaveBeenCalled()
+  await act(async () => { useApp.setState({ connState: 'ok' }) })
+  expect(useInbox.getState()).toMatchObject({ messages: [fresh], archived: [archived], listLoaded: true, archivedLoaded: true })
+  expect(env.list).toHaveBeenCalledTimes(2)
+})
+
+it('reloads the archive when a replacement inbox channel becomes ready after sign-out', async () => {
+  await show()
+  useInbox.getState().startPolling()
+  await act(async () => { useApp.setState({ authInfo: { ...auth('reader'), loggedIn: false } }) })
+  expect(useInbox.getState().messages).toEqual([])
+  await changeAccount('other')
+  expect(env.list).not.toHaveBeenCalled()
+  const archived = { ...msg, id: 'other-archived' }
+  env.list.mockImplementation(async (_target, filter) => filter === 'archived' ? [archived] : [])
+  await act(async () => {
+    provideInboxChannel('test', {
+      list: vi.fn(), unreadCount: vi.fn(), patch: vi.fn(), readAll: vi.fn(), remove: vi.fn(), claim: vi.fn(),
+    })
+  })
+  expect(useInbox.getState()).toMatchObject({ messages: [], archived: [archived], listLoaded: true, archivedLoaded: true })
+  expect(env.list).toHaveBeenCalledTimes(2)
+})
+
+it('shows a placeholder while identity is unknown then resolves the same letter', async () => {
+  await changeAccount(null)
+  useInbox.getState().startPolling()
+  await show()
+  expect(host.querySelector('[aria-busy="true"]')).toBeTruthy()
+  expect(host.querySelector('button')).toBeNull()
+  await changeAccount('reader')
+  expect(host.textContent).toContain(thread.sampleLine)
+  expect(host.querySelectorAll('button')).toHaveLength(2)
+})
+
+it('does not revive a previous generation when the same account returns', async () => {
+  await show()
+  useInbox.getState().startPolling()
+  await changeAccount('other')
+  await changeAccount('reader')
+  expect(host.querySelector('button')).toBeNull()
+  await show({ ...msg, thread: JSON.stringify({ ...thread, parent: { ...thread.parent, name: 'Fresh' } }) })
+  expect(host.textContent).toContain('Fresh')
 })
 
 it('does not add a card for legacy, malformed, local or disabled messages', async () => {

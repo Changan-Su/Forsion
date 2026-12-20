@@ -69,7 +69,9 @@ export function AddonPointSuggestionNotice({ base, item }: { base: AmadeusPlugin
           <span>{t('addonPoint.once')}</span>
           <div>
             <button type="button" className="btn ghost sm" onClick={() => void answer('decline')}>{t('addonPoint.decline')}</button>
-            <button type="button" className="btn primary sm" onClick={() => void answer('send')}>{t('addonPoint.send')}</button>
+            <button type="button" className="btn primary sm" onClick={event => {
+              if (event.isTrusted === true) void answer('send')
+            }}>{t('addonPoint.send')}</button>
           </div>
         </div>
       </div>

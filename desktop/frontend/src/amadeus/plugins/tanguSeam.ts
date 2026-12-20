@@ -482,7 +482,7 @@ export function readTanguPrefs(): TanguPrefs | null {
 export interface TanguDraftText { text: string; pastes: string[] }
 export interface TanguDrafts {
   /** For isolated handoffs, reject drafts containing attachments, references or other user input. */
-  fillBlank?(key: string, text: string): boolean
+  fillBlank?(key: string, text: string, account: string): boolean
   read(): Record<string, TanguDraftText>
   /** 只填空着的那份:那个会话里已经有字 / 长粘贴就不动。 */
   fill(key: string, d: TanguDraftText): void

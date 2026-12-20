@@ -510,6 +510,8 @@ export interface PluginExtensionFields {
   /** Trial metadata only. Neither field authorizes changing the base at load time. */
   deep?: AddonDeep
   deepProblem?: DeepReason
+  /** Static manifest.views IDs only. Runtime view registration is not a public declaration. */
+  declaredViewIds?: string[]
   /** Absence means unknown. A partial declaration carries its diagnostics alongside the valid entries. */
   extensionPoints?: PluginExtensionPoint[]
   extensionPointProblems?: string[]

@@ -1,4 +1,3 @@
-import { useRef } from 'react'
 import { Copy, MapPin, MessageCircle } from 'lucide-react'
 import { setActiveSpace } from '@lcl/engine'
 import { parseAddonPointSuggestion, type AddonPointSuggestion } from '../../../../../tangu-agent/src/contracts/addonPointSuggestion'
@@ -7,6 +6,7 @@ import { readTanguDrafts, readTanguNewChat } from '../../amadeus/plugins/tanguSe
 import { registerMessages, useI18n } from '../../i18n'
 import type { InboxMessage } from '../../services/backendService'
 import { useApp } from '../../stores/appStore'
+import { inboxAccountOf, inboxMessageGeneration, useInbox } from '../../stores/inboxStore'
 import './addonProposal.css'
 
 registerMessages({
@@ -24,7 +24,8 @@ registerMessages({
   'inbox.point.copyFailed': { zh: '没能复制示例', en: 'Couldn’t copy the example' },
   'inbox.point.handoff': { zh: '交给 Tangu', en: 'Send to Tangu' },
   'inbox.point.hint': { zh: '交给 Tangu 后，确认发送草稿再让它帮你找位置。收件箱不会执行代码。', en: 'Review and send the draft to ask Tangu where the point belongs. The inbox never runs this code.' },
-  'inbox.point.busy': { zh: '请先处理新对话里的草稿。原有内容已保留。', en: 'Finish the draft in the new chat first. Your draft is unchanged.' },
+  'inbox.point.busy': { zh: '新对话已有草稿或设置，请先清空或另开一个对话。', en: 'The new chat already has a draft or settings. Clear them or open another chat first.' },
+  'inbox.point.checking': { zh: '正在确认收件账号…', en: 'Checking the inbox account…' },
 })
 
 function suggestionOf(msg: InboxMessage): AddonPointSuggestion | null {
@@ -41,27 +42,31 @@ function draftFor(card: AddonPointSuggestion): string {
 
 export function AddonPointSuggestionCard({ msg, onNavigate }: { msg: InboxMessage; onNavigate?: () => void }) {
   const card = suggestionOf(msg)
-  return card ? <Suggestion key={msg.id} card={card} onNavigate={onNavigate} /> : null
+  return card ? <Suggestion msg={msg} card={card} onNavigate={onNavigate} /> : null
 }
 
-function Suggestion({ card, onNavigate }: { card: AddonPointSuggestion; onNavigate?: () => void }) {
+function Suggestion({ msg, card, onNavigate }: { msg: InboxMessage; card: AddonPointSuggestion; onNavigate?: () => void }) {
   const { t } = useI18n()
-  const account = useApp(s => s.authInfo?.loggedIn ? s.authInfo.accountId : null)
-  const original = useRef(account)
-  if (!account || account !== original.current) return null
+  const account = useApp(s => inboxAccountOf(s.authInfo))
+  const generation = useInbox(s => inboxMessageGeneration(s, msg, account))
+  if (generation === undefined || account === null) return null
+  if (account === undefined) return <div className="t2-taskcard-note" aria-busy="true">{t('inbox.point.checking')}</div>
+  const current = () => inboxAccountOf(useApp.getState().authInfo) === account &&
+    inboxMessageGeneration(useInbox.getState(), msg, account) === generation
   const { point, viewId } = card
   const mount = point.kind === 'mount' || point.kind === 'selector'
   const copy = async () => {
     const app = useApp.getState()
-    if (app.authInfo?.accountId !== account) return
+    if (!current()) return
     try { await navigator.clipboard.writeText(card.sampleLine); app.toast(t('inbox.point.copied')) }
     catch { app.toast(t('inbox.point.copyFailed'), true) }
   }
   const handoff = () => {
     const app = useApp.getState()
     const chat = readTanguNewChat()
-    if (!chat || app.authInfo?.accountId !== account) return
-    if (!readTanguDrafts()?.fillBlank?.('new', draftFor(card))) return app.toast(t('inbox.point.busy'), true)
+    if (!chat || !current()) return
+    if (app.newChatWs || app.newChatModel || Object.values(app.newChatCfg ?? {}).some(value => value != null) ||
+        !readTanguDrafts()?.fillBlank?.('new', draftFor(card), account)) return app.toast(t('inbox.point.busy'), true)
     setActiveSpace('tangu')
     chat.blank()
     onNavigate?.()

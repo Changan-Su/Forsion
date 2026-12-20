@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid'
 import { publicLocation, publicPluginVersion, publicPointName, publicViewId, type AddonPointReport } from '../../../../../../tangu-agent/src/contracts/addonPointSuggestion'
 import { MARKET_ITEM_ID } from '../../../../../shared/products'
-import { currentAccount, sendPointReport } from '../../../services/addonProposals'
+import { currentAccount, pointReportSupport, sendPointReport } from '../../../services/addonProposals'
 import { currentPlatform } from '../../../services/platform'
 import { windowKind } from '../../../windowKind'
 import type { AmadeusPlugin } from '../types'
@@ -25,6 +25,7 @@ const prefix = 'forsion.addonPointSuggestion.v1:'
 const keyOf = (o: PointOffer) => prefix + JSON.stringify([o.parentId, o.parentVersion, o.viewId, o.point.name])
 const tallies = new Map<string, Tally>()
 const answered = new Set<string>()
+const checking = new Set<PointOffer>()
 const listeners = new Set<() => void>()
 let host: AddonStoreHost | undefined
 let revision = 0
@@ -71,39 +72,56 @@ function identify(hit: AddonHit): Spot | undefined {
   const names = marker === null ? Array.from(target.classList).filter(publicLocation) : [marker]
   const [name] = names
   // A marker and a class on different nodes must not collapse into the same public name.
-  if (names.length !== 1 || !publicLocation(name) || !unique(view.root, `[data-ext="${name}"], .${name}`, target)) return
+  // The server also reads old numbered hints. Never derive one from a device's DOM.
+  if (names.length !== 1 || !publicLocation(name) || /\d/.test(name) ||
+      !unique(view.root, `[data-ext="${name}"], .${name}`, target)) return
   return { viewId, point: { kind: marker === null ? 'selector' : 'mount', name } }
 }
 
 function scan(baseId: string): void {
   if (!host || !enabled()) return
-  const { plugins, views, activeIds } = host.snapshot()
+  const { plugins, activeIds } = host.snapshot()
   const base = plugins.find(p => p.id === baseId)
   if (!base || !activeIds.includes(baseId)) return
   const item = listing(base)
   if (!item) return
   const ids = new Set(addonHooks.byBase(baseId).map(h => h.addonId))
-  let dirty = false
+  const live = new Map<string, Tally>()
+  const declared = new Set<string>()
   for (const id of ids) {
     if (!activeIds.includes(id)) continue
     for (const hit of actualAddonHits(id)) {
       if (hit.baseId !== baseId || !hit.target || addonHooks.get(hit.hookId)?.kind === 'view-text') continue
       const spot = identify(hit)
-      if (!spot || !views.some(v => v.pluginId === baseId && v.item.id === spot.viewId)) continue
+      if (!spot || !base.declaredViewIds?.includes(spot.viewId)) continue
       const offer = { parentId: item.id, parentVersion: base.version, ...spot, count: 0 }
       const key = keyOf(offer)
       if (base.extensionPoints?.some(p => p.name === spot.point.name) || hasAuthorMount(baseId, spot.point.name, hit.target)) {
-        if (tallies.delete(key)) dirty = true
+        declared.add(key)
         continue
       }
-      const tally = tallies.get(key) ?? { offer, addons: new Set<string>() }
+      const tally = live.get(key) ?? { offer, addons: new Set<string>() }
       if (answered.has(key) || tally.addons.has(id)) continue
       tally.addons.add(id)
-      tally.offer = { ...offer, count: tally.addons.size }
-      tallies.set(key, tally)
-      dirty = true
+      tally.offer.count = tally.addons.size
+      live.set(key, tally)
     }
   }
+  // Reuse the preview only while the same distinct add-ons still identify this exact spot.
+  for (const key of declared) live.delete(key)
+  let dirty = false
+  for (const [key, previous] of tallies) {
+    if (previous.offer.parentId !== item.id) continue
+    const next = live.get(key)
+    if (next && next.offer.point.kind === previous.offer.point.kind && next.addons.size === previous.addons.size &&
+        [...next.addons].every(id => previous.addons.has(id))) {
+      live.delete(key)
+      continue
+    }
+    tallies.delete(key)
+    dirty = true
+  }
+  for (const [key, tally] of live) { tallies.set(key, tally); dirty = true }
   if (dirty) changed()
 }
 
@@ -144,19 +162,34 @@ export function nextPointOffer(base: AmadeusPlugin): PointOffer | undefined {
   if (!item) return
   for (const [key, { offer }] of tallies) {
     if (offer.parentId !== item.id || offer.parentVersion !== base.version || offer.count < 3 || offer.count > 99 ||
+        !base.declaredViewIds?.includes(offer.viewId) ||
         base.extensionPoints?.some(p => p.name === offer.point.name) || hasAuthorMount(base.id, offer.point.name) || answered.has(key)) continue
     const prior = decision(key)
     if (prior === null || prior === 'unknown') return offer
   }
 }
 
+function stillMatches(baseId: string, offer: PointOffer): boolean {
+  scan(baseId)
+  const snapshot = host?.snapshot()
+  const base = snapshot?.plugins.find(p => p.id === baseId)
+  return !!base && !!snapshot?.activeIds.includes(baseId) && nextPointOffer(base) === offer
+}
+
 /** An answer consumes this exact preview once. Closing settings without answering consumes nothing. */
 export async function answerPointOffer(baseId: string, offer: PointOffer, choice: 'send' | 'decline', account: string) {
   if (!host || !enabled() || !account) return
-  if (choice === 'send' && (await currentAccount())?.accountId !== account) return
-  const snapshot = host?.snapshot()
-  const base = snapshot?.plugins.find(p => p.id === baseId)
-  if (!base || !snapshot?.activeIds.includes(baseId) || nextPointOffer(base) !== offer) return
+  let support: 'on' | 'off' | 'failed' = 'on'
+  if (choice === 'send') {
+    if (checking.has(offer)) return
+    checking.add(offer)
+    try {
+      if ((await currentAccount())?.accountId !== account || !stillMatches(baseId, offer)) return
+      support = await pointReportSupport(account)
+    } finally { checking.delete(offer) }
+  }
+  // The view can close or become ambiguous while the capabilities request is pending.
+  if (!stillMatches(baseId, offer)) return
   const key = keyOf(offer)
   answered.add(key)
   let saved = false
@@ -168,6 +201,7 @@ export async function answerPointOffer(baseId: string, offer: PointOffer, choice
   } catch { /* The in-memory answer still suppresses repeats. */ }
   changed()
   if (choice !== 'send') return
+  if (support !== 'on') return support
   const result = await sendPointReport(offer, account)
   if (saved && result === 'sent') {
     try { if (decision(key) === 'asked') localStorage.setItem(key, 'sent') } catch { /* Already answered. */ }

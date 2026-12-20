@@ -3,6 +3,7 @@
  * 与 appStore 单向解耦——只经 getState() 读 cfg/connState/agentDefs/agentAvatars/desktopConfig/tr,零反向依赖。
  * 失败纪律:轮询/列表静默(external 老后端无 /agent/inbox 时 404 不弹错);用户主动操作失败 toast + 刷新回收。
  */
+import { addonPointSuggestionsEnabled } from '@amadeus/plugins/addons/flag'
 import { inboxCardOf } from '@amadeus/plugins/inboxCards'
 import { create } from 'zustand'
 import { setActiveSpace } from '@lcl/engine'
@@ -29,6 +30,17 @@ let pollTimer: number | null = null
 let unsubConn: (() => void) | null = null
 let unsubLocale: (() => void) | null = null
 let inboxGeneration = 0
+let unsubAccount: (() => void) | undefined
+// undefined means identity is still being resolved. Only a definite sign-out is null.
+let mailboxAccount: string | null | undefined
+export const inboxAccountOf = (auth: ReturnType<typeof useApp.getState>['authInfo']) =>
+  auth?.loggedIn === false ? null : auth?.loggedIn && auth.accountId || undefined
+
+/** A stale reader can keep a message prop even after a channel or account was replaced. */
+export function inboxMessageGeneration(state: InboxState, msg: InboxMessage, account: string | null | undefined) {
+  if (mailboxAccount !== undefined && account !== undefined && mailboxAccount !== account) return
+  if (state.messages.includes(msg) || state.archived.includes(msg)) return inboxGeneration
+}
 let referencedLetter: string | undefined
 export function pinInboxReference(id: string) { referencedLetter = id }
 /** refreshList 的序号:只让最后发起的那次落地(12-06,Codex 评审:慢的旧请求晚回来会把刚标的已读盖回未读)。 */
@@ -331,21 +343,13 @@ export const useInbox = create<InboxState>((set, get) => ({
     }
     pollTimer = window.setInterval(tickBody, 15_000)
     // 连接从非 ok → ok 立即首拉(角标零等待);boot 已 ok 时下一 tick 也只有 15s。
-    // The account can change before the cloud channel is replaced. Discard pending reads as well as visible mail.
-    const clearMailbox = () => {
-      inboxGeneration++
-      referencedLetter = undefined
-      lastLatestId = undefined
-      lastRevision = undefined
-      set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
-      setBadge(0)
-    }
-    unsubConn = useApp.subscribe((s, prev) => {
-      const previousAccount = prev.authInfo?.loggedIn && prev.authInfo.accountId
-      if (previousAccount && (!s.authInfo?.loggedIn || previousAccount !== s.authInfo.accountId)) clearMailbox()
-      const connected = s.connState === 'ok' && prev.connState !== 'ok'
-      if (connected) void get().refreshUnread()
-      if (connected || s.cfg.token !== prev.cfg.token) void pull()
+    let prev = useApp.getState().connState
+    let prevToken = useApp.getState().cfg.token
+    unsubConn = useApp.subscribe((s) => {
+      if (s.connState === 'ok' && prev !== 'ok') void get().refreshUnread()
+      if ((s.connState === 'ok' && prev !== 'ok') || s.cfg.token !== prevToken) void pull()
+      prev = s.connState
+      prevToken = s.cfg.token
     })
     // 广播的中英文在 listInbox 里挑:切界面语言时重拉一遍已载入的列表
     unsubLocale = subscribeLocale(() => {
@@ -353,14 +357,53 @@ export const useInbox = create<InboxState>((set, get) => ({
       if (get().archivedLoaded) void get().refreshArchived()
     })
     unsubChannel = subscribeInboxChannel(() => {
-      clearMailbox()
+      inboxGeneration++
+      referencedLetter = undefined
+      lastLatestId = undefined
+      lastRevision = undefined
+      set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
+      setBadge(0)
       void get().refreshList()
       void get().refreshUnread()
     })
+    if (addonPointSuggestionsEnabled()) {
+      mailboxAccount = inboxAccountOf(useApp.getState().authInfo)
+      let needsReload = false
+      const offAccount = useApp.subscribe(s => {
+        const account = inboxAccountOf(s.authInfo)
+        if (account === undefined) return
+        const previous = mailboxAccount
+        mailboxAccount = account
+        if (previous !== undefined && account !== previous) {
+          inboxGeneration++
+          referencedLetter = undefined
+          lastLatestId = undefined
+          lastRevision = undefined
+          needsReload = !!account
+          set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
+          setBadge(0)
+        }
+        if (!needsReload || !ready()) return
+        needsReload = false
+        void get().refreshList()
+        void get().refreshArchived()
+        void get().refreshUnread()
+      })
+      // A replacement channel starts a new generation, invalidating any archive read above.
+      const offChannel = subscribeInboxChannel(() => {
+        const account = inboxAccountOf(useApp.getState().authInfo)
+        if (!account || account !== mailboxAccount || !ready()) return
+        needsReload = false
+        void get().refreshArchived()
+      })
+      unsubAccount = () => { offAccount(); offChannel(); mailboxAccount = undefined }
+    }
     tickBody()
   },
 
   stopPolling: () => {
+    unsubAccount?.()
+    unsubAccount = undefined
     unsubChannel?.()
     unsubChannel = null
     stopClientPull?.()

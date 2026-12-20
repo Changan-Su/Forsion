@@ -4,10 +4,13 @@ import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contr
 import type { RefChip } from './Composer2'
 import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
+import type { useApp } from '../../stores/appStore'
 
 /** 一个会话里写了还没发出去的那份输入:输入框里的字,连同挂在它上面的附件 / 引用 / 技能和 @ 选出来的绑定。
  *  它们是一份东西 —— 只按会话存文字的话,切走再回来 `@某人` 三个字还在,绑定却已经被别的会话里的打字清掉了。 */
 export interface ComposerDraft {
+  /** Only drafts originating from an account's inbox are scoped by default. */
+  inboxAccount?: string
   text: string
   quoteDraft: QuoteDraft
   attachments: Attachment[]
@@ -52,29 +55,53 @@ export function clearDraft(key: string, keepText = false, sentText?: string, sen
       ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
       : ''
     const elements = sentElements ? cur.elements.filter(el => !sentElements.includes(el)) : []
-    return text || elements.length ? { ...rest, [key]: { ...EMPTY, text, elements } } : rest
+    return text || elements.length ? { ...rest, [key]: { ...EMPTY, text, elements, ...(cur.inboxAccount && { inboxAccount: cur.inboxAccount }) } } : rest
   }, true)
 }
 
 const isBlank = (d: ComposerDraft | undefined): boolean =>
   !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
-export function fillBlankDraft(key: string, text: string): boolean {
+export function fillBlankDraft(key: string, text: string, account: string): boolean {
   const draft = useComposerDrafts.getState()[key]
-  if (!isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
-  // An untouched inbox handoff belongs to this account. Once edited it is the user's draft.
-  const inserted = { ...(draft ?? EMPTY), text }
+  if (!account || !isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
+  const inserted = { ...(draft ?? EMPTY), text, inboxAccount: account }
   useComposerDrafts.setState({ [key]: inserted })
-  if (useComposerDrafts.getState()[key] !== inserted) return false
-  const off = window.tangu?.onAuthChanged?.(event => {
-    if (event?.committed !== false && useComposerDrafts.getState()[key] === inserted) clearDraft(key)
+  return useComposerDrafts.getState()[key] === inserted
+}
+
+/** Keep parked drafts out of the active store and its snapshot readers, even after edits or a chat move. */
+export function watchInboxDraftAccounts(app: typeof useApp): () => void {
+  const parked = new Map<string, Map<string, ComposerDraft>>()
+  return app.subscribe((current, previous) => {
+    if (current.authInfo === previous.authInfo) return
+    const account = current.authInfo?.loggedIn ? current.authInfo.accountId : null
+    const prior = previous.authInfo?.loggedIn ? previous.authInfo.accountId : null
+    if (account === prior) return
+    useComposerDrafts.setState(all => {
+      const next = { ...all }
+      let changed = false
+      for (const [key, draft] of Object.entries(all)) {
+        // When another account used this slot while the handoff was away, keep its work too.
+        const owner = draft.inboxAccount || (parked.has(key) && prior)
+        if (!owner || owner === account) continue
+        const byAccount = parked.get(key) ?? new Map<string, ComposerDraft>()
+        byAccount.set(owner, draft)
+        parked.set(key, byAccount)
+        delete next[key]
+        changed = true
+      }
+      if (account) for (const [key, byAccount] of parked) {
+        const draft = byAccount.get(account)
+        if (!draft || next[key]) continue
+        next[key] = draft
+        byAccount.delete(account)
+        if (!byAccount.size) parked.delete(key)
+        changed = true
+      }
+      return changed ? next : all
+    }, true)
   })
-  if (off) {
-    const stop = useComposerDrafts.subscribe(all => {
-      if (all[key] !== inserted) { off(); stop() }
-    })
-  }
-  return true
 }
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
