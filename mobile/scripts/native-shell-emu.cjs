@@ -2427,7 +2427,10 @@ const tabCountText = (list) => {
 
   await check('Orbits row menu (long-press; pin round-trip) and the main button\'s long-press menu open natively', async () => {
     await tanguDrawer()
-    const row = rowExpr('E2E Agent')
+    // The roster shortcut repeats the agent names in its subtitle. Long-press
+    // the actual conversation row, including after it moves to Pinned.
+    const row = `[...document.querySelectorAll('.mb-drawer--left .t2s-srow:not(.t2o-agents-entry)')].find(e => e.querySelector('.t2s-srow-title')?.textContent.trim() === 'E2E Agent')`
+    assert.ok(await h.waitPage(cdp, `!!(${row})`, 5000), 'Agent conversation row not found')
     const pinned = `${sectionOf(row)} === 'pinned'`
     const before = await cdp.eval(pinned)
     for (const step of [1, 2]) { // pin, then unpin again (leaves the pin store as found)
