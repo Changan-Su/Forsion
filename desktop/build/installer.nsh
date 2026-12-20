@@ -99,13 +99,15 @@ LangString forsionInstallWait 2052 "可能需要几分钟，期间快捷方式�
 ; 用户点的是「更新」,数据当然留着(实报:更新途中弹「是否保留数据」)。${isUpdated} 由 electron-builder
 ; 在卸载器里提供(见 app-builder-lib/templates/nsis/uninstaller.nsh 同段用法),NSIS 的静默模式并不会
 ; 自动吞掉 MessageBox,所以必须显式绕开。
+; 普通静默卸载(`/S`,winget / 脚本 / 企业部署)也不许问:没有 /SD 时 NSIS 照样弹框,卸载就卡在那里等人点(12-19 Windows 实测)。
+; /SD IDNO = 静默时按「否」,数据留着;要删数据只能在有界面的卸载里自己点「是」。
 !macro customUnInstall
   ${ifNot} ${isUpdated}
-    MessageBox MB_YESNO|MB_ICONQUESTION "同时删除 Forsion 的数据与工作区(账号/设置/Agent 数据/会话)?$\r$\n位置:$PROFILE\.forsion 与 $PROFILE\Forsion。此操作不可恢复。" IDNO skipTangu
+    MessageBox MB_YESNO|MB_ICONQUESTION "同时删除 Forsion 的数据与工作区(账号/设置/Agent 数据/会话)?$\r$\n位置:$PROFILE\.forsion 与 $PROFILE\Forsion。此操作不可恢复。" /SD IDNO IDNO skipTangu
       RMDir /r "$PROFILE\.forsion"
       RMDir /r "$PROFILE\Forsion"
     skipTangu:
-    MessageBox MB_YESNO|MB_ICONQUESTION "同时删除 Forsion 的桌面设置(窗口/壳层配置)?" IDNO skipDesktop
+    MessageBox MB_YESNO|MB_ICONQUESTION "同时删除 Forsion 的桌面设置(窗口/壳层配置)?" /SD IDNO IDNO skipDesktop
       RMDir /r "$APPDATA\Forsion"
     skipDesktop:
   ${endif}
