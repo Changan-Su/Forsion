@@ -1,9 +1,10 @@
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, Info, Palette, X } from 'lucide-react'
 import { useSpaceStore } from '@lcl/engine'
 import type { ProductBranding } from '../../shared/product'
 import type { PluginSettingsPageSchema } from '../../shared/settingsPage'
+import { observeViewport } from './amadeus/components/useAvailableViewport'
 import { APP_VERSION } from './changelog'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { SettingsPage } from './components/SettingsPage'
@@ -93,8 +94,11 @@ export function ProductFrame({ brand }: { brand: ProductBranding }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const target = useMemo(() => ({ type: brand.view }), [brand.view])
   const ready = useSpaceStore(s => s.activeSpaceId === PRODUCT.defaultSpace && s.spaces.some(sp => sp.id === PRODUCT.defaultSpace))
-  useEffect(() => {
-    if (section && !dialog.current?.open) dialog.current?.showModal()
+  useLayoutEffect(() => {
+    const panel = dialog.current
+    if (!section || !panel) return
+    if (!panel.open) panel.showModal()
+    return observeViewport(panel)
   }, [section])
   const name = PRODUCT.displayName
   return <div className="shell product-frame" data-navigation={brand.navigation}>
