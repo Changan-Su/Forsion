@@ -287,7 +287,7 @@ describe('A4 single-commit grant records', () => {
     await s.settle('A', ADDON, base, 1, { review: 'invalid' })
     await s.annotate('A', ADDON, base, 1, { was: true, parentId: 'old', snap: null })
     await s.unsubscribed('A', ADDON, old.gens[ADDON])
-    expect(await s.read()).toEqual(fresh)
+    expect(await s.read()).toEqual({ ...fresh, epochs: { [ADDON]: 1 } })
     await s.settle('A', ADDON, base, 2, 'done')
     await s.fill(ADDON, { [base]: false }, old.gens[ADDON])
     expect(await s.grant(ADDON, base)).toBe(true)
@@ -373,7 +373,7 @@ describe('A4 single-commit grant records', () => {
     expect(await gate(h)).toEqual({ ok: true })
   })
 
-  it.each([{ gens: [] }, { gens: { [ADDON]: { [base]: -1 } } }, { records: null }, { records: { A: { [ADDON]: { [base]: {} } } } }])(
+  it.each([{ epochs: [] }, { epochs: { [ADDON]: -1 } }, { gens: [] }, { gens: { [ADDON]: { [base]: -1 } } }, { records: null }, { records: { A: { [ADDON]: { [base]: {} } } } }])(
     'I5 corrupt sections deny grants but preserve raw legacy revocation CAS %j', async (broken) => {
       const h = world(), s = open(h)
       writeFileSync(s.file(), JSON.stringify({ v: 1, choices: { [ADDON]: { [base]: true } }, ...broken }))

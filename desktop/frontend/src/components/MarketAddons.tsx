@@ -635,6 +635,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const cell = data ? Object.fromEntries(parents.filter((p) => Object.hasOwn(data, p.packageId)).map((p) => [p.id, data[p.packageId]])) : null
       const decision = data && slug && Object.keys(data).length
         ? { account, itemId: card.id, slug, parents, data, mode, subscription, initialData, caps,
+            epoch: visibleGrants.status === 'ok' ? visibleGrants.epochs?.[slug] ?? 0 : 0,
             seen: visibleGrants.status === 'ok' ? visibleGrants.gens?.[slug] ?? {} : {} } : null
       const saved = decision ? await confirmGrant(decision).catch(() => {
         throw new Error(t('market.subs.saveFailed'))
@@ -774,7 +775,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     let alive = true
     // a data choice that did not reach the account before goes first, so the list (and an "Install here" card) shows it.
     // Nothing noted, or "Plugin add-ons" off: no request at all (the list is asked as before)
-    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions()).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
+    replayDataChoices(account).catch(() => {}).then(() => listSubscriptions(addonsEnabled() ? account : undefined)).then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
       // the server switch went off (a remembered "on" was stale): nothing here, collections included
@@ -835,6 +836,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
       try {
         if (await currentAccount() !== account) throw new Error(t('market.subs.accountMoved'))
         await confirmGrant({ account, itemId: s.itemId, slug, mode: 'removedParent', subscription: s,
+          epoch: grants.status === 'ok' ? grants.epochs?.[slug] ?? 0 : 0,
           seen: grants.status === 'ok' ? grants.gens?.[slug] ?? {} : {},
           parents: [{ id, packageId: pkg }], data: { [pkg]: false } })
       } catch (error) { panelToast(ipcErrorText(error), true) }

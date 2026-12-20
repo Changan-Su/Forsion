@@ -104,6 +104,8 @@ export interface GrantState {
   choices: AddonDataChoices
   masked: AddonDataChoices
   gens: GrantGens
+  /** A committed unsubscribe cleanup invalidates old reads even for unanswered parents. */
+  epochs?: Record<string, number>
   records: GrantRecords
 }
 export type GrantRead = GrantState | { ok: false }
@@ -158,12 +160,12 @@ export type GrantAnnotation = Pick<GrantDecision, 'snap' | 'parentId' | 'proto' 
 }
 export type GrantResult = 'done' | { review: GrantReason }
 export interface GrantOperations {
-  confirm(account: string | null, addon: string, patch: Record<string, GrantDecision>, record?: boolean): Promise<GrantState>
-  queueSetting(account: string, addon: string, base: string, gen: number, parentId: string, want: boolean): Promise<GrantState>
+  confirm(account: string | null, addon: string, patch: Record<string, GrantDecision>, record?: boolean | 'setting', epoch?: number): Promise<GrantState>
+  queueSetting(account: string, addon: string, base: string, gen: number, parentId: string, want: boolean, epoch?: number): Promise<GrantState>
   annotate(account: string, addon: string, base: string, gen: number, annotation: GrantAnnotation): Promise<GrantState>
   settle(account: string, addon: string, base: string, gen: number, result: GrantResult): Promise<GrantState>
   retire(account: string, addon: string, base: string, gen: number): Promise<GrantState>
-  fill(addon: string, patch: Record<string, boolean>, gensSeen: Record<string, number>, account?: string): Promise<GrantState>
+  fill(addon: string, patch: Record<string, boolean>, gensSeen: Record<string, number>, account?: string, epoch?: number): Promise<GrantState>
   unsubscribed(account: string, addon: string, gensSeen: Record<string, number> | null): Promise<GrantState>
   importLegacy(account: string, notes: LegacyGrantNote[]): Promise<GrantState>
   digest(addon: string): Promise<string | null>
