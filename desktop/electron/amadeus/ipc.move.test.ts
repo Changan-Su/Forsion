@@ -88,3 +88,116 @@ it('a failed last-page preference write must not report a committed move as fail
     expect(await fs.readFile(path.join(local, 'Dest/A.md'), 'utf8')).toBe('# A\n\n![pic](../.assets/a.png)\n')
   } finally { blocked.mockRestore() }
 })
+
+async function entry(source: string, dest = '', mode: 'copy' | 'cut' = 'copy', skip = false) {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { stamp } = await invoke(IPC.transferEntry, { root: local, source, mode: 'inspect' })
+  return invoke(IPC.transferEntry, { root: local, source, dest, stamp, mode, skip })
+}
+
+it('copies paired notes exclusively, preserves binary children and rebases only the new note', async () => {
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.writeFile(path.join(local, 'A.fd/img.png'), new Uint8Array([0, 255]))
+  await fs.writeFile(path.join(local, 'A.md'), '![pic](A.fd/img.png)')
+  await expect(entry('A.md', '', 'copy', true)).rejects.toThrow('Name conflict')
+  const r = await entry('A.md')
+  expect(r.paths).toEqual([['A.md', 'A (2).md'], ['A.fd', 'A (2).fd']])
+  expect(await fs.readFile(path.join(local, 'A (2).fd/img.png'))).toEqual(Buffer.from([0, 255]))
+  expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toBe('![pic](A.fd/img.png)')
+  expect(decodeURI(await fs.readFile(path.join(local, 'A (2).md'), 'utf8'))).toContain('A (2).fd/img.png')
+})
+
+it('moves paired notes to a fresh name and updates referring notes', async () => {
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.mkdir(path.join(local, 'B/A.fd'), { recursive: true })
+  await fs.writeFile(path.join(local, 'ref.md'), '[[/A]]')
+  const result = await entry('A.md', 'B', 'cut')
+  expect(result.paths).toEqual([['A.md', 'B/A (2).md'], ['A.fd', 'B/A (2).fd']])
+  expect(result.warning).toBeUndefined()
+  expect(decodeURI(await fs.readFile(path.join(local, 'ref.md'), 'utf8'))).toContain('B/A (2)')
+})
+
+it('refuses stale source, switched vault, symlinks, hidden roots and recursive moves', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const req = { root: local, source: 'A.md', mode: 'inspect' }
+  const { stamp } = await invoke(IPC.transferEntry, req)
+  await fs.rename(path.join(local, 'A.md'), path.join(local, 'B.md'))
+  await fs.writeFile(path.join(local, 'A.md'), 'different')
+  await expect(invoke(IPC.transferEntry, { ...req, stamp, mode: 'copy' })).rejects.toThrow()
+  await expect(invoke(IPC.transferEntry, { ...req, root: env.root })).rejects.toThrow()
+  await fs.mkdir(path.join(local, 'd/e'), { recursive: true })
+  await fs.symlink(env.root, path.join(local, 'link'), 'junction')
+  for (const p of ['link', '../notes', '.trash']) await expect(entry('A.md', p)).rejects.toThrow()
+  await expect(entry('d', 'd/e', 'cut')).rejects.toThrow()
+})
+
+it('rolls back a paired cut when the child move fails', async () => {
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.mkdir(path.join(local, 'B'))
+  const rename = fs.rename.bind(fs)
+  const fail = vi.spyOn(fs, 'rename').mockImplementation(async (a, b) => {
+    if (String(b).endsWith('.fd')) throw Error('denied')
+    return rename(a, b)
+  })
+  try {
+    await expect(entry('A.md', 'B', 'cut')).rejects.toThrow('denied')
+    expect(await fs.readdir(path.join(local, 'B'))).toEqual([])
+    expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toContain('Original')
+  } finally { fail.mockRestore() }
+})
+
+it('recovers a split note after interrupted rollback on restart', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.mkdir(path.join(local, 'B'))
+  const rename = fs.rename.bind(fs)
+  const fail = vi.spyOn(fs, 'rename').mockImplementation(async (a, b) => {
+    if (String(b).endsWith('.fd') || String(b) === path.join(local, 'A.md')) throw Error('locked')
+    return rename(a, b)
+  })
+  try { expect((await entry('A.md', 'B', 'cut')).warning).toBe('rollback') }
+  finally { fail.mockRestore() }
+  await stop?.()
+  env.handlers.clear()
+  const { registerIpc } = await import('./ipc')
+  stop = registerIpc(() => null).stopSync
+  await invoke(IPC.restoreVault)
+  expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toContain('Original')
+  expect(await fs.readdir(path.join(local, 'B'))).toEqual([])
+})
+
+it('does not remove a replacement while unwinding a failed copy', async () => {
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.writeFile(path.join(local, 'A.fd/child.md'), 'child')
+  const replacement = path.join(local, 'A (2).md')
+  const link = fs.link.bind(fs)
+  const fail = vi.spyOn(fs, 'link').mockImplementation(async (a, b) => {
+    if (String(b).endsWith('/child.md') || String(b).endsWith('\\child.md')) {
+      await fs.unlink(replacement)
+      await fs.writeFile(replacement, 'external')
+      throw Error('locked')
+    }
+    return link(a, b)
+  })
+  try { await expect(entry('A.md')).rejects.toThrow('Incomplete copy cleanup') }
+  finally { fail.mockRestore() }
+  expect(await fs.readFile(replacement, 'utf8')).toBe('external')
+})
+
+it('does not hand the editor a rolled-back destination if journal removal fails', async () => {
+  await fs.mkdir(path.join(local, 'A.fd'))
+  await fs.mkdir(path.join(local, 'B'))
+  const rename = fs.rename.bind(fs), unlink = fs.unlink.bind(fs)
+  const failMove = vi.spyOn(fs, 'rename').mockImplementation(async (a, b) => {
+    if (String(b).endsWith('.fd')) throw Error('locked')
+    return rename(a, b)
+  })
+  const failCleanup = vi.spyOn(fs, 'unlink').mockImplementation(async a => {
+    if (String(a).includes('pending-note-moves')) throw Error('busy')
+    return unlink(a)
+  })
+  try { await expect(entry('A.md', 'B', 'cut')).rejects.toThrow('locked') }
+  finally { failMove.mockRestore(); failCleanup.mockRestore() }
+  expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toContain('Original')
+  expect(await fs.readdir(path.join(local, 'B'))).toEqual([])
+})

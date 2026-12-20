@@ -25,14 +25,23 @@ function engineSwap(): Plugin {
   return {
     name: 'mobile-engine-swap',
     enforce: 'pre',
+    generateBundle() {
+      const stores = [...this.getModuleIds()].filter(id => id.replace(/\\/g, '/').endsWith('/engine/singleColumnStore.ts'))
+      if (stores.length > 1) this.error('Multiple mobile workspace stores: ' + stores.join(', '))
+    },
     async resolveId(source, importer, options) {
       // 先按常规解析拿到绝对路径,再按后缀改写(不改写就返回 null 交回默认解析)。
       const r = await this.resolve(source, importer, { ...options, skipSelf: true })
       if (!r) return null
       const id = r.id.replace(/\\/g, '/')
-      // 返回的替身也要用正斜杠:Windows 上 resolve() 给的是反斜杠,而直接 import 同一文件时 Vite 的模块 id 是正斜杠 ——
-      // 两种写法会被当成两个模块各打一份,单列 store 一分为二(Space.build() 开进一份、壳读另一份,主页空白)。
-      for (const [suffix, target] of MAP) if (id.endsWith(suffix)) return target.replace(/\\/g, '/')
+      // Resolve the replacement through Vite too. Returning the raw path would
+      // split the workspace store when lcl is symlinked into a staging build.
+      for (const [suffix, target] of MAP) {
+        if (!id.endsWith(suffix)) continue
+        const replacement = await this.resolve(target, importer, { ...options, skipSelf: true })
+        if (!replacement) this.error('Cannot resolve mobile engine replacement: ' + target)
+        return replacement
+      }
       return null
     },
   }

@@ -1030,6 +1030,8 @@ declare global {
       listDir?(dirPath: string): Promise<Array<{ name: string; isDir: boolean; size: number; path: string }>>
       /** 单条目 stat(侧栏悬停提示):文件→修改/创建时间;目录→另带直接子项计数。
        *  birthtimeMs=null → 该文件系统给不出创建时间(Linux 常见)。 */
+      inspectHostEntry?(path: string, destination?: boolean): Promise<{ path: string; stamp: string; folder: boolean }>
+      pasteHostEntry?(request: { source: { path: string; stamp: string; folder: boolean }; dest: { path: string; stamp: string; folder: boolean }; mode: 'cut' | 'copy' }): Promise<{ target: string; warning?: 'partial' | 'retained' }>
       statPath?(p: string): Promise<{ isDir: boolean; mtimeMs: number; birthtimeMs: number | null; files?: number; folders?: number } | null>
       readHostFile?(filePath: string): Promise<{ mimeType: string; content: string; size: number; mtimeMs?: number; tooLarge?: boolean }>
       /** 用系统默认应用打开(预览不支持的类型)。 */

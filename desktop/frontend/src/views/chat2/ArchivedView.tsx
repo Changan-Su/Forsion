@@ -1,3 +1,6 @@
+import { localSessionActions } from './localSessionMenu'
+import { sessionActions, sessionSections } from './sessionMenu'
+import { keepNativeMenu, menuKey, useBusinessMenu } from '../../components/CtxMenuButtons'
 /**
  * 「已归档」View(12-19 方案 D,docs/ToBeImproved/侧栏底栏已归档方案_2026-12-19/d.html)。
  *
@@ -13,7 +16,7 @@
  * 归档时间:引擎没有这一列(updated_at 是消息活动时间,归档不动它),所以组内按最近活动倒序,行尾时间也是它。
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Archive, ArchiveRestore, ChevronDown, Check, Folder, Maximize2, MessageSquare, Minimize2, Pencil, Plus, Search, Smile, Trash2, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChevronDown, Check, Folder, Maximize2, MessageSquare, Minimize2, Search, Trash2, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { OverlayAt, inSingleColumnShell, openPanel, reducedMotion, useSpaceStore, useWorkspace, workspaceOpen, type SheetMenuItem } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../../i18n'
@@ -306,7 +309,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) 
   renamingRef.current = renaming
 
   useEffect(() => {
-    if (!menu && !projMenu) return
+    if (!projMenu) return
     const close = (): void => { setMenu(null); setProjMenu(null) }
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') close() }
     window.addEventListener('click', close)
@@ -355,10 +358,10 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) 
   const restore = (list: string[]): void => { const ok = stillArchived(list); if (ok.length) run(ok, (id) => archiveSession(id, false)) }
   const remove = (list: string[]): void => {
     const ok = stillArchived(list)
-    if (!ok.length) return
+    if (!ok.length || ok.length !== list.length) return
     const one = all.find((s) => s.id === ok[0])
     if (!confirmDeleteSessions(ok.length, displaySessionTitle(one?.title, t), t)) return
-    run(stillArchived(ok), (id) => deleteSession(id))
+    if (stillArchived(ok).length === ok.length) run(ok, (id) => deleteSession(id))
   }
   const batchOf = (id: string): string[] => (sel.length > 1 && sel.includes(id) ? [...sel] : [id])
 
@@ -378,22 +381,24 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) 
     else openSession(s.id, { newTab: true })
   }
   const openMenu = (e: React.MouseEvent, s: SessionRecord): void => {
+    if (keepNativeMenu(e)) return
     e.preventDefault(); e.stopPropagation(); setProjMenu(null)
     const list = batchOf(s.id)
     if (list.length === 1) setArch({ sel: [s.id], anchor: s.id })
     setMenu({ id: s.id, ids: list, x: e.clientX, y: e.clientY })
   }
   const menuItems = (m: NonNullable<typeof menu>): SheetMenuItem[] => {
-    const one = m.ids.length === 1
-    const s = all.find((x) => x.id === m.id)
-    const items: SheetMenuItem[] = []
-    if (one) items.push({ id: 'open-new-tab', label: t('sidebar.openInNewTab'), icon: <Plus size={13} />, run: () => { setMenu(null); openSession(m.id, { newTab: true }); if (surface === 'float') void closeArchivedFloat() } })
-    if (one) items.push({ id: 'set-icon', label: t('session.icon.set'), icon: <Smile size={13} />, run: () => { setMenu(null); setIconPicker({ id: m.id, current: s?.emoji ?? null, x: m.x, y: m.y }) } })
-    if (one) items.push({ id: 'rename', label: t('sidebar.rename'), icon: <Pencil size={13} />, run: () => { setMenu(null); setDraft(s?.title || ''); setRenaming(m.id) } })
-    items.push({ id: 'unarchive', label: one ? t('sidebar.unarchive') : t('sidebar.unarchiveN', { n: String(m.ids.length) }), icon: <ArchiveRestore size={13} />, run: () => { setMenu(null); restore(m.ids) } })
-    items.push({ id: 'delete', danger: true, label: one ? t('sidebar.delete') : t('sidebar.deleteN', { n: String(m.ids.length) }), icon: <Trash2 size={13} />, run: () => { setMenu(null); remove(m.ids) } })
-    return items
+    const s = all.find(x => x.id === m.id)
+    if (!s || stillArchived(m.ids).length !== m.ids.length) return []
+    return [...sessionActions(t, {
+      count: m.ids.length, archived: true,
+      openTab: () => { openSession(m.id, { newTab: true }); if (surface === 'float') void closeArchivedFloat() },
+      icon: () => setIconPicker({ id: m.id, current: s.emoji ?? null, x: m.x, y: m.y }),
+      rename: () => { setDraft(s.title || ''); setRenaming(m.id) },
+      archive: () => restore(m.ids), remove: () => remove(m.ids),
+    }), ...(m.ids.length === 1 ? localSessionActions(t, m.id) : [])]
   }
+  useBusinessMenu(menu, menu && { sections: sessionSections(menuItems(menu)) }, () => setMenu(null))
   const commitRename = (): void => {
     if (renaming) void renameSession(renaming, draft.trim())
     setRenaming(null)
@@ -454,7 +459,7 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) 
                     data-sel-id={s.id}
                     title={s.summary || s.title || undefined}
                     onClick={(e) => onRowClick(e, s)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(e as unknown as React.MouseEvent, s) }}
+                    onKeyDown={(e) => { menuKey(e); if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(e as unknown as React.MouseEvent, s) }}
                     onContextMenu={(e) => openMenu(e, s)}
                   >
                     <span className="arv-row-ic"><SessionIcon emoji={s.emoji} fallback={<MessageSquare className="arv-lead-icon" />} /></span>
@@ -486,11 +491,6 @@ export const ArchivedView: React.FC<ViewProps> = ({ surface, leafId, onClose }) 
     <div ref={rootRef} className="arv" data-surface={surface}>
       {surface === 'main' ? <div className="arv-inner">{head}{body}</div> : <>{head}{body}</>}
       {/* 菜单挂到 body:浮层卡有 backdrop-filter + overflow hidden,挂在里面会被裁 */}
-      {menu && createPortal(
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-          <CtxMenuButtons items={menuItems(menu)} />
-        </OverlayAt>, document.body,
-      )}
       {projMenu && createPortal(
         <OverlayAt className="ctx-menu arv-proj-menu" x={projMenu.x} y={projMenu.y} alignEnd onClick={(e) => e.stopPropagation()}>
           <CtxMenuButtons items={[

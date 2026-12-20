@@ -44,6 +44,7 @@ export const LCL_MESSAGES: Record<string, { zh: string; en: string }> = {
   'lcl.ribbon.dissolveFolder': { zh: '解散收纳夹', en: 'Dissolve folder' },
   'lcl.ribbon.setIcon': { zh: '设置图标', en: 'Set icon' },
   'lcl.ribbon.removeCommand': { zh: '从 Ribbon 移除', en: 'Remove from ribbon' },
+  'lcl.ribbon.moveTo': { zh: '移动到收纳夹', en: 'Move to folder' },
   'lcl.ribbon.moveOut': { zh: '移出收纳夹', en: 'Move out of folder' },
   'lcl.ribbon.folderEmpty': { zh: '把图标拖到收纳夹图标上即可放入', en: 'Drag icons onto the folder to collect them' },
   'lcl.peek.enter': { zh: '进入「{name}」', en: 'Go to {name}' },

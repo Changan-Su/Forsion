@@ -1,3 +1,4 @@
+import { businessSections, useBusinessMenu } from './CtxMenuButtons'
 /**
  * 新对话「Agent 选择条」(轨道方案 §4 / §11 拍板 ⑦):把原来的两条选择器(EnginePicker + AgentPicker)
  * 合成**一条多选条** —— 左边是已选(按点选顺序、带序号、再点移除),竖线,右边是候选:
@@ -15,13 +16,13 @@
  * `.agent-select-strip` / `.compact-chat-picker` 两个类名是仪器的抓手(check:chatlayout、phone-stage、session-mode)。
  */
 import React, { useMemo, useState, useRef, useEffect } from 'react'
-import { Loader2, MessageCircle, Star, Users } from 'lucide-react'
+import { Loader2, Users } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { commandHotkeyText, nativeSheetPresenter, presentNativeChecklist } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { EngineIcon } from './EngineIcon'
 import { CompactChatPicker, type ChatPickItem } from './CompactChatPicker'
-import { ContextMenu, type CtxItem, type CtxMenu } from './RightPanel'
+import { agentActions } from '../views/chat2/agentMenu'
 import { useApp } from '../stores/appStore'
 import { newChatProjectPath } from '../tangu/store/tanguSlice'
 import { currentPlatform } from '../services/agentRunService'
@@ -29,8 +30,7 @@ import { projectDefaultsForNewSession } from '../stores/projectSettings'
 import { draftDispatch } from './agentSelectStatus'
 import { AgentAvatar, initialFor } from './AgentAvatar'
 import { openSolo } from '../sessionNav'
-import { putAgentsMeta } from '../services/backendService'
-import { homeTarget } from '../services/engine/targets'
+
 import type { AgentConfig } from '../types'
 import { agentName, agentNames } from '../agentName'
 import { agentDescription } from './builtinAgentDescriptions'
@@ -48,8 +48,6 @@ registerMessages({
   'agentSelect.default': { zh: '默认 Agent', en: 'Default agent' },
   'agentSelect.defaultTag': { zh: '默认', en: 'Default' },
   'agentSelect.sessionTag': { zh: '本会话', en: 'This session' },
-  'agentSelect.direct': { zh: '私聊', en: 'Direct chat' },
-  'agentSelect.makeDefault': { zh: '设为默认', en: 'Set as default' },
   'agentSelect.search': { zh: '找 Agent 或引擎', en: 'Find an agent or engine' },
   'agentSelect.switch': { zh: '换 Agent', en: 'Switch agent' },
 })
@@ -93,7 +91,7 @@ export function pickedAgentSlugs(cfg: AgentConfig): string[] {
  */
 export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null; cfg: AgentConfig }): React.ReactElement | null {
   const { t } = useI18n()
-  const [menu, setMenu] = useState<CtxMenu>(null)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; close: () => void } | null>(null)
   const s = useApp(useShallow((state) => ({
     agentDefs: state.agentDefs,
     agentAvatars: state.agentAvatars,
@@ -224,27 +222,15 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
     return <AgentAvatar name={item.name} url={s.agentAvatars[item.slug]} siblings={siblingNames} imgClassName="agent-pill-avatar" initialClassName="agent-pill-initial" />
   }
 
-  // 「设为默认」= Agent 资料页名册里的同一个操作(AgentProfileView.setDefault)。
-  const makeDefault = async (slug: string): Promise<void> => {
-    try {
-      const meta = await putAgentsMeta(homeTarget(), { defaultSlug: slug })
-      useApp.setState({ defaultAgentSlug: meta.defaultSlug })
-      window.dispatchEvent(new Event('forsion:agents-changed'))
-      window.tangu?.requestMainAction?.('agents-changed')
-    } catch (error) {
-      useApp.getState().toast(String((error as Error)?.message || error), true)
-    }
-  }
   const rowMenu = (id: string, at: { x: number; y: number }, close: () => void): void => {
-    const item = byId.get(id)
-    if (!item) return
-    const entries: CtxItem[] = [{ label: t('agentSelect.direct'), icon: <MessageCircle size={13} />, run: () => { close(); openDirect(item) } }]
-    // 只给名册里的人:临时 / 已删的没法当默认
-    if (item.kind === 'agent' && !item.session) {
-      entries.push({ label: t('agentSelect.makeDefault'), icon: <Star size={13} />, disabled: item.slug === s.defaultAgentSlug, run: () => void makeDefault(item.slug) })
-    }
-    setMenu({ ...at, items: entries })
+    if (byId.has(id)) setMenu({ ...at, id, close })
   }
+  const target = menu && byId.get(menu.id)
+  useBusinessMenu(menu, menu && target ? {
+    title: target.name,
+    sections: businessSections(agentActions(t, target.kind === 'agent' && !target.session ? target.slug : undefined,
+      () => { menu.close(); openDirect(target) }), ['direct', 'agent-details']),
+  } : null, () => setMenu(null))
 
   // 原生清单开着时会话可能被换掉 / 本组件被卸掉:回来的结果只认发起它的那一轮,且用最新的 applyAgents 写(评审 10-24)。
   const nativeAbort = useRef<AbortController | null>(null)
@@ -363,7 +349,6 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
         hotkeyHint={commandHotkeyText('switch-agent') || undefined} // features/tangu 注册的那条;分平台、跟用户改过的键走
         busy={!!warming}
       />
-      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </span>
   )
 }

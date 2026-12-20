@@ -1,3 +1,5 @@
+import { sessionActions, sessionSections } from './sessionMenu'
+import { keepNativeMenu, menuKey, useBusinessMenu } from '../../components/CtxMenuButtons'
 /**
  * 侧栏的「我的电脑」分组(P1-K7a;方案 §4.7 b1 / b5、D6,规格 K7 §3.5)。
  *
@@ -9,10 +11,9 @@
  * 闸:runLocationsAvailable()(手机 App;桌面主窗口 / 网页版 / 设备页恒不渲染)。名册里没有电脑 → 什么都不画。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, ChevronRight, Laptop, MessageSquare, Monitor, MoreHorizontal, Pencil, Smartphone, Smile } from 'lucide-react'
+import { ChevronRight, Laptop, MessageSquare, Monitor, MoreHorizontal, Smartphone } from 'lucide-react'
 import { SessionIcon, SessionIconPicker } from '../../components/SessionIcon'
-import { OverlayAt, nativeSheetPresenter, presentNativePrompt, useNativeSheetMenu, type SheetMenuItem } from '@lcl/engine'
-import { CtxMenuButtons } from '../../components/CtxMenuButtons'
+import { nativeSheetPresenter, presentNativePrompt, type SheetMenuItem } from '@lcl/engine'
 import { SidebarRow } from '../../components/SidebarRow'
 import { AnimatedCollapse } from '../../components/AnimatedUI'
 import { registerMessages, useI18n } from '../../i18n'
@@ -162,17 +163,6 @@ export function DeviceSessionSections(p: Props): React.ReactElement | null {
   const [draft, setDraft] = useState('')
   const renameRef = useRef<HTMLInputElement>(null)
   useEffect(() => { if (renaming) renameRef.current?.select() }, [renaming])
-  // 菜单:点别处 / 右键别处 / Escape 关(同 SidebarPane)
-  useEffect(() => {
-    if (!menu) return
-    const close = (): void => setMenu(null)
-    const esc = (e: KeyboardEvent): void => { if (e.key === 'Escape') setMenu(null) }
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    window.addEventListener('keydown', esc)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close); window.removeEventListener('keydown', esc) }
-  }, [menu])
-
   // 每台的行 = 现拉的列表 ∪ 本页打开 / 刚建的、列表还没带上的(不然刚在那台上建的会话要等下一轮刷新才出现)
   const rowsByUnit = useMemo(() => {
     const out: Record<string, SessionRecord[]> = {}
@@ -196,27 +186,25 @@ export function DeviceSessionSections(p: Props): React.ReactElement | null {
   /** 行菜单的唯一一份条目:Web 浮层与 Android 原生半屏(lcl nativeSheet 可选宿主)都从这里渲染。 */
   const menuItems = (m: MenuState): SheetMenuItem[] => {
     const row = rowsByUnit[m.unitId]?.find((x) => x.id === m.id)
-    return [
-      { id: 'set-icon', label: t('session.icon.set'), icon: <Smile size={13} />, run: () => { setIconPicker({ ...m, current: row?.emoji ?? null }); setMenu(null) } },
-      {
-        id: 'rename', label: t('sidebar.rename'), icon: <Pencil size={13} />,
-        run: () => {
-          setMenu(null)
-          const inline = (): void => { setDraft(row?.title || ''); setRenaming({ unitId: m.unitId, id: m.id }) }
-          if (!nativeSheetPresenter()) { inline(); return }
-          // 原生半屏输入与行内输入同一条提交规则:清空 = 把标题交还给 Historian。
-          void presentNativePrompt({ title: t('sidebar.rename'), initial: row?.title || '', confirm: t('common.confirm'), cancel: t('common.cancel') }).then((out) => {
-            if (!out.handled) { inline(); return }
-            if (out.value) void renameRemote(m.unitId, m.id, out.value.text.trim())
-          })
-        },
+    if (!row) return []
+    return sessionActions(t, {
+      count: 1, archived: false,
+      icon: () => setIconPicker({ ...m, current: row.emoji ?? null }),
+      rename: () => {
+        const inline = (): void => { setDraft(row?.title || ''); setRenaming({ unitId: m.unitId, id: m.id }) }
+        if (!nativeSheetPresenter()) { inline(); return }
+        // 原生半屏输入与行内输入同一条提交规则:清空 = 把标题交还给 Historian。
+        void presentNativePrompt({ title: t('sidebar.rename'), initial: row?.title || '', confirm: t('common.confirm'), cancel: t('common.cancel') }).then((out) => {
+          if (!out.handled) { inline(); return }
+          if (out.value) void renameRemote(m.unitId, m.id, out.value.text.trim())
+        })
       },
-      { id: 'archive', label: t('sidebar.archive'), icon: <Archive size={13} />, run: () => { setMenu(null); void archiveRemote(m.unitId, m.id) } },
-    ]
+      archive: () => { void archiveRemote(m.unitId, m.id) },
+    })
   }
-  const webMenu = useNativeSheetMenu(menu, () => menu && {
+  useBusinessMenu(menu, menu && {
     title: displaySessionTitle(clampText(rowsByUnit[menu.unitId]?.find((x) => x.id === menu.id)?.title, 200), t),
-    sections: [{ items: menuItems(menu) }],
+    sections: sessionSections(menuItems(menu)),
   }, () => setMenu(null))
 
   const phoneShown = phone.shown
@@ -313,7 +301,7 @@ export function DeviceSessionSections(p: Props): React.ReactElement | null {
                   </span>
                 </>)}
                 onClick={() => { if (renaming?.id !== s.id) f.open(s) }}
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ unitId: id, id: s.id, x: e.clientX, y: e.clientY }) }}
+                onKeyDown={menuKey} onContextMenu={(e) => { if (keepNativeMenu(e)) return; e.preventDefault(); e.stopPropagation(); setMenu({ unitId: id, id: s.id, x: e.clientX, y: e.clientY }) }}
               >
                 {renaming?.id === s.id ? (
                   <input
@@ -358,11 +346,6 @@ export function DeviceSessionSections(p: Props): React.ReactElement | null {
   return (
     <div className="t2d-sections" data-device-sections>
       {sections}
-      {menu && webMenu && (
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-          <CtxMenuButtons items={menuItems(menu)} />
-        </OverlayAt>
-      )}
       {iconPicker && <SessionIconPicker sessionId={iconPicker.id} current={iconPicker.current} x={iconPicker.x} y={iconPicker.y} onSave={(emoji) => setRemoteSessionEmoji(iconPicker.unitId, iconPicker.id, emoji)} onClose={() => setIconPicker(null)} />}
     </div>
   )

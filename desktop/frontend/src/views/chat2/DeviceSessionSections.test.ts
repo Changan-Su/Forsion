@@ -10,15 +10,6 @@ const fakeApp = create(() => ({ sessions: [] as SessionRecord[], archivedSession
 vi.mock('../../stores/appStore', () => ({ useApp: fakeApp }))
 vi.mock('../../sessionNav', () => ({ openSession: vi.fn() }))
 vi.mock('../../features/runtime', () => ({ runLocationsAvailable: () => true, rosterAvailable: () => true }))
-vi.mock('@lcl/engine', () => ({
-  OverlayAt: ({ children, className }: { children: React.ReactNode; className?: string }) => React.createElement('div', { className, 'data-overlay': '' }, children),
-  setActiveSpace: () => {},
-  useSpaceStore: { getState: () => ({ activeSpaceId: 'tangu' }) },
-  // 无原生半屏宿主(桌面 / 网页):菜单照旧画 Web 版。
-  nativeSheetPresenter: () => undefined,
-  presentNativePrompt: async () => ({ handled: false }),
-  useNativeSheetMenu: () => true,
-}))
 vi.mock('../../components/AnimatedUI', () => ({ AnimatedCollapse: ({ open, children }: { open: boolean; children: React.ReactNode }) => (open ? React.createElement(React.Fragment, null, children) : null) }))
 
 const { DeviceSessionSections } = await import('./DeviceSessionSections')
@@ -154,9 +145,11 @@ describe('DeviceSessionSections', () => {
     await render()
     const trigger = host.querySelector(`[data-device-section="${A}"] .t2s-srow-menu`) as HTMLElement
     await act(async () => { trigger.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    const items = [...host.querySelectorAll('[data-overlay] button')].map((b) => b.textContent?.trim())
+    const items = [...document.querySelectorAll('[data-lcl-menu] button')].map((b) => b.textContent?.trim())
     expect(items).toHaveLength(3)
     expect(items[0]).toMatch(/设置图标|Set icon/)
     expect(items.join('|')).not.toMatch(/删除|Delete/)
+    await act(async () => { useDeviceSessions.setState({ units: [unit(B)] }) })
+    expect(document.querySelector('[data-lcl-menu]')).toBeNull()
   })
 })

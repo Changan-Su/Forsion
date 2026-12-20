@@ -46,6 +46,11 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    // Menu snapshots, clipboard integrity and plugin dismissal order.
+    '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
+    'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
+    'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',
+    'frontend/src/amadeus/plugins/contextMenuSurface.test.ts', 'frontend/src/amadeus/plugins/addons/menu.test.ts',
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
     'electron/amadeus/fs/docCommit.test.ts', 'electron/amadeus/fs/watcher.office.test.ts', 'frontend/src/amadeus/plugins/docCommitCtx.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',

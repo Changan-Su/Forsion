@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronRight, Folder, FolderOpen, RefreshCw, Download,
-  Eye, ExternalLink, FilePlus2, FolderPlus, Pencil, Copy, FolderSearch, Trash2,
+  ClipboardPaste, Scissors, Undo2, Plus, Eye, ExternalLink, FilePlus2, FolderPlus, Pencil, Copy, FolderSearch, Trash2,
 } from 'lucide-react'
 import type { WorkspaceDescriptor, WorkspaceFileMeta } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
@@ -24,18 +24,22 @@ import { iconForFile, mimeForExt, fmtSize, b64ToBytes } from '../../services/fil
 import { listWorkspace, readWorkspaceFile, downloadWorkspaceFile, deleteWorkspaceFile } from '../../services/backendService'
 import { AnimatedCollapse } from '../../components/AnimatedUI'
 import { useApp } from '../../stores/appStore'
+import { forgetHostClip, hostClip, markHostFiles, pasteHostFiles } from './hostClipboard'
+import { usePageStore } from '@amadeus/store/pageStore'
 import { hostTargetFor } from '../wsFileNav'
-import { refForSession, targetForSession, useComposerRef } from '../../services/engine/targets'
+import { refForSession, sameRef, targetKeyOf, targetForSession, useComposerRef } from '../../services/engine/targets'
 import { capsForRef } from '../../services/engine/targetCaps'
 import { tipProps, fsTipLines } from '../../hoverTip'
 import { startOpenDrag } from '@lcl/engine'
 import { folderPadLeft, nameLeft, rowPadLeft } from '@amadeus/lib/treeIndent'
-import { useItemSelect, type ClickAct, type ItemSelect } from '../itemSelect'
+import { useItemSelect, type ClickAct } from '../itemSelect'
 import { PATHS_MIME as DRAG_MIME, REF_MIME } from '../../components/chatDragRef' // 行拖载荷的单源(RightPanel 同值)
 import '../../styles/sidebar2.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
+  'panel.files.changed': { zh: '目标或权限已变更，请刷新后重试', en: 'The target or permissions changed. Refresh and try again.' },
+  'panel.files.chooseRoot': { zh: '选择目标项目', en: 'Choose destination project' },
   'panel.files.showAllWs': { zh: '显示全部项目', en: 'Show all projects' },
   // M1B:远端会话的引擎沙箱(附件 / 产物)
   'panel.files.sessionFiles': { zh: '本会话的文件', en: 'Session files' },
@@ -48,6 +52,10 @@ const sortEntries = (es: Entry[]): Entry[] =>
   [...es].sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
 
 const dirOf = (p: string): string => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')))
+const normalizeHostPath = (p: string): string => {
+  const normalized = p.replace(/\\/g, '/')
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized
+}
 /** 单段文件名合法性(与主进程 safeName 同规):无路径分隔符、非 ./..、非空、<256。 */
 const validName = (s: string): boolean => !!s && s.length < 256 && !/[\\/]/.test(s) && !s.includes('\0') && s !== '.' && s !== '..'
 
@@ -136,11 +144,13 @@ function FileRow({ entry, depth, ctx }: { entry: Entry; depth: number; ctx: Tree
 }
 
 /** 目录节点:惰性加载,可递归展开;是移动/复制的投放目标。forceOpen=位于该路径链上的目录自动展开。 */
-function DirRow({ entry, depth, ctx, forceOpen }: { entry: Entry; depth: number; ctx: TreeCtx; forceOpen?: string | null }) {
-  const onPath = !!forceOpen && (forceOpen === entry.path || forceOpen.startsWith(entry.path + '/') || forceOpen.startsWith(entry.path + '\\'))
+function DirRow({ entry, depth, ctx, forceOpen, locateN }: { entry: Entry; depth: number; ctx: TreeCtx; forceOpen?: string | null; locateN?: number }) {
+  const target = forceOpen && normalizeHostPath(forceOpen)
+  const current = normalizeHostPath(entry.path)
+  const onPath = !!target && (target === current || target.startsWith(current + '/'))
   const [open, setOpen] = useState(onPath)
   const [kids, setKids] = useState<Entry[] | null>(null)
-  useEffect(() => { if (onPath) setOpen(true) }, [onPath, forceOpen])
+  useEffect(() => { if (onPath) setOpen(true) }, [onPath, forceOpen, locateN])
   // 刷新总线:本目录被 bump(或 '*' 全树)→ 丢缓存;open && !kids 的加载 effect 会重拉。
   useEffect(() => {
     const h = (ev: Event): void => {
@@ -197,7 +207,7 @@ function DirRow({ entry, depth, ctx, forceOpen }: { entry: Entry; depth: number;
         {kids === null
           ? <div className="t2sf-loading" style={{ paddingLeft: nameLeft(depth + 2) }}>…</div>
           : <>{kids.map((k) => k.isDir
-            ? <DirRow key={k.path} entry={k} depth={depth + 1} ctx={ctx} forceOpen={onPath ? forceOpen : null} />
+            ? <DirRow key={k.path} entry={k} depth={depth + 1} ctx={ctx} forceOpen={onPath ? forceOpen : null} locateN={locateN} />
             : <FileRow key={k.path} entry={k} depth={depth + 1} ctx={ctx} />)}</>}
       </AnimatedCollapse>
     </>
@@ -209,7 +219,7 @@ function DirRow({ entry, depth, ctx, forceOpen }: { entry: Entry; depth: number;
  *  - 会话沙箱(M1B,scope.sessionId = 当前会话):远端会话的附件 / 产物,按会话路由到那台电脑;rowDownload 给行尾常显的下载键。
  *  删除按目标能力(unit 上 workspaceDelete=false → 不给)。
  *  ponytail: 平铺相对路径,文件多层级复杂了再做树。 */
-function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, sel, rowDownload = false, emptyText }: {
+function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, rowDownload = false, emptyText }: {
   label: string
   title?: string
   scope: { sessionId: string; project?: string }
@@ -218,8 +228,6 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
   open: boolean
   onToggle: () => void
   onOpenPreview: (t: PreviewTarget, opts?: { newTab?: boolean }) => void
-  /** 与本地工作区共用同一个多选(同一个滚动容器里,范围选要能跨过去)。 */
-  sel: ItemSelect
   rowDownload?: boolean
   emptyText?: string
 }) {
@@ -230,12 +238,20 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
   const running = useApp((s) => (project ? Object.keys(s.runningBySession).length > 0 : !!s.runningBySession[sessionId]))
   const [files, setFiles] = useState<WorkspaceFileMeta[] | null>(null)
   const [menu, setMenu] = useState<CtxMenu>(null)
-  const deletable = capsForRef(refForSession(sessionId)).workspaceDelete
+  const target = useComposerRef(sessionId)
+  const group = useRef<HTMLDivElement>(null)
+  const sel = useItemSelect(group)
+  const deletable = capsForRef(target).workspaceDelete
+  const live = () => sameRef(target, refForSession(sessionId)) && sigRef.current === sig
+  const remove = async (path: string) => {
+    if (!live() || !capsForRef(refForSession(sessionId)).workspaceDelete) throw Error(t('panel.files.changed'))
+    await deleteWorkspaceFile(targetForSession(sessionId), sessionId, path, project)
+  }
   // 范围换了(切会话 / 换 Project)→ 丢掉旧列表;在途的旧请求回来也不许覆盖新范围
-  const sig = `${sessionId}\n${project ?? ''}`
+  const sig = JSON.stringify([targetKeyOf(target), sessionId, project])
   const sigRef = useRef(sig)
   sigRef.current = sig
-  useEffect(() => { setFiles(null) }, [sig])
+  useEffect(() => { setFiles(null); sel.clear(); setMenu(null) }, [sig])
   const refresh = useCallback(() => {
     const mine = sig
     void listWorkspace(targetForSession(sessionId), sessionId, project)
@@ -266,13 +282,13 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
   }
   const del = async (f: WorkspaceFileMeta): Promise<void> => {
     if (!window.confirm(t('panel.confirm.delete', { name: f.path }))) return
-    try { await deleteWorkspaceFile(targetForSession(sessionId), sessionId, f.path, project); refresh() }
+    try { await remove(f.path); refresh() }
     catch (err: any) { useApp.getState().toast(err?.message || String(err), true) }
   }
   /** 整批删除(云端文件无回收站 → 一次确认后逐个 DELETE)。 */
   const delMany = async (fs: WorkspaceFileMeta[]): Promise<void> => {
     if (!fs.length || !window.confirm(t('panel.confirm.deleteN', { n: String(fs.length) }))) return
-    try { for (const f of fs) await deleteWorkspaceFile(targetForSession(sessionId), sessionId, f.path, project) }
+    try { for (const f of fs) await remove(f.path) }
     catch (err: any) { useApp.getState().toast(err?.message || String(err), true) }
     sel.clear()
     refresh()
@@ -282,18 +298,19 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
     const paths = sel.batch(f.path)
     if (paths.length === 1) sel.only(f.path)
     if (paths.length > 1) {
-      if (!deletable) return
       const targets = (files ?? []).filter((x) => paths.includes(x.path))
-      const items: CtxItem[] = [{
+      const items: CtxItem[] = [{ label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => navigator.clipboard.writeText(targets.map(x => x.path).join('\n')) }]
+      if (deletable) items.push({
         label: t('panel.action.deleteN', { n: String(targets.length) }),
         icon: <Trash2 size={13} />, danger: true,
         run: () => void delMany(targets),
-      }]
+      })
       setMenu({ ...menuPos(ev, items.length), items })
       return
     }
     const items: CtxItem[] = [
       { label: t('panel.action.preview'), icon: <Eye size={13} />, run: () => preview(f) },
+      { label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => navigator.clipboard.writeText(f.path) },
       { label: t('panel.action.download'), icon: <Download size={13} />, run: () => download(f) },
       ...(deletable ? [{ label: t('panel.action.delete'), icon: <Trash2 size={13} />, danger: true, run: () => void del(f) }] : []),
     ]
@@ -301,7 +318,7 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
   }
 
   return (
-    <div data-ws-scope={kind}>
+    <div ref={group} data-ws-scope={kind}>
       <div className="t2s-group" style={{ paddingLeft: folderPadLeft(0) }}>
         <button className="t2s-group-toggle t2s-folder-row" onClick={onToggle} title={title}>
           <span className="t2s-lead">
@@ -322,7 +339,7 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
                 <div
                   key={f.path}
                   className={`t2sf-row t2sf-file${sel.has(f.path) ? ' sel' : ''}`}
-                  data-sel-id={f.path}
+                  data-sel-id={f.path} data-sel-scope="remote"
                   data-ws-file={f.path}
                   style={{ paddingLeft: rowPadLeft(1) }}
                   onClick={(e) => { const act = sel.click(f.path, e); if (act.open !== 'none') preview(f, act.open === 'new') }}
@@ -354,7 +371,7 @@ function ScopeGroup({ label, title, scope, kind, open, onToggle, onOpenPreview, 
   )
 }
 
-export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEnterWorkspace, expandToPath, pinnedWorkspaceKey, tagFor, emptyText }: {
+export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEnterWorkspace, expandToPath, pinnedWorkspaceKey, tagFor, emptyText, locate, onLocated }: {
   workspaces: WorkspaceDescriptor[]
   /** newTab = ⌘/Ctrl 单击:强开一个新标签页(缺省则同路径已开就聚焦过去)。 */
   onOpenPreview: (t: PreviewTarget, opts?: { newTab?: boolean }) => void
@@ -366,6 +383,8 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
   /** 置顶(常驻可见)的工作区;缺席/认不出 → 退回「进入的工作区」,再退回第一个。 */
   pinnedWorkspaceKey?: string | null
   tagFor?: (path: string) => string | undefined
+  locate?: { key: string; path: string; n: number }
+  onLocated?: (n: number) => void
   /** 工作区根目录为空时的那句话(缺省「空文件夹」类的通用文案)。 */
   emptyText?: string
 }) {
@@ -382,13 +401,41 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
   const [sessionOpen, setSessionOpen] = useState(true)
   const [rootsByKey, setRootsByKey] = useState<Record<string, Entry[] | null>>({})
   const scrollRef = useRef<HTMLDivElement>(null)
-  const sel = useItemSelect(scrollRef) // 多选(范围选按 DOM 顺序,故要给容器 ref)
+  const sel = useItemSelect(scrollRef, '[data-sel-id]:not([data-sel-scope])') // 多选(范围选按 DOM 顺序,故要给容器 ref)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [creating, setCreating] = useState<{ dir: string; kind: 'file' | 'folder' } | null>(null)
   const [menu, setMenu] = useState<CtxMenu>(null)
   const [dropDir, setDropDir] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
   const draggingRef = useRef<string[] | null>(null)
+  const locateN = locate?.n
+  const locatePath = locate?.path
+  const locateKey = locate?.key
+  const locateDone = useRef(onLocated)
+  locateDone.current = onLocated
+  const select = useRef(sel.only)
+  select.current = sel.only
+  useEffect(() => {
+    if (!locateKey || !locatePath || locateN == null) return
+    toggleOpenWorkspace(locateKey, true)
+    setShowAll(true)
+    const scope = scrollRef.current
+    if (!scope) return
+    const target = normalizeHostPath(locatePath)
+    const observer = new MutationObserver(() => find())
+    const find = (): void => {
+      const group = Array.from(scope.querySelectorAll<HTMLElement>('[data-workspace-key]')).find((el) => el.dataset.workspaceKey === locateKey)
+      const row = Array.from(group?.querySelectorAll<HTMLElement>('[data-sel-id]') ?? []).find((el) => normalizeHostPath(el.dataset.selId ?? '') === target)
+      if (!row || row.closest('[data-motion="collapse"]:not([data-settled="true"])')) return
+      observer.disconnect()
+      select.current(row.dataset.selId!)
+      row.scrollIntoView({ block: 'nearest' })
+      locateDone.current?.(locateN)
+    }
+    observer.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-open', 'data-settled'] })
+    find()
+    return () => observer.disconnect()
+  }, [locateKey, locatePath, locateN, toggleOpenWorkspace])
 
   const toast = (m: string, err?: boolean): void => useApp.getState().toast(m, err)
   const openFile = (e: Entry, newTab?: boolean): void => {
@@ -504,6 +551,25 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
   }
 
   // ── 右键菜单 ──
+  const transferRows = (paths: string[], dest?: string): CtxItem[] => {
+    if (!canWrite() || !window.tangu?.inspectHostEntry || !window.tangu.pasteHostEntry) return []
+    const root = usePageStore.getState().vaultRoot
+    const inside = (path: string) => root && (normalizeHostPath(path) === normalizeHostPath(root) || normalizeHostPath(path).startsWith(normalizeHostPath(root) + '/'))
+    if (paths.some(inside) || dest && inside(dest)) return []
+    const snapshot = hostClip()
+    const rows: CtxItem[] = []
+    if (paths.length) rows.push(
+      { id: 'host-cut', label: t('hostClip.cut'), icon: <Scissors size={13} />, separatorBefore: true, run: () => markHostFiles(paths, 'cut', toast) },
+      { id: 'host-copy', label: t('hostClip.copy'), icon: <Copy size={13} />, run: () => markHostFiles(paths, 'copy', toast) },
+    )
+    if (dest) rows.push({ id: 'host-paste', label: t('hostClip.paste'), icon: <ClipboardPaste size={13} />, disabled: !snapshot,
+      title: !snapshot ? t('hostClip.empty') : undefined, run: async () => {
+        await pasteHostFiles(snapshot, dest, toast, file => bumpDir(dirOf(file)))
+        bumpDir(dest)
+      } })
+    if (snapshot?.mode === 'cut') rows.push({ label: t('hostClip.cancel'), icon: <Undo2 size={13} />, run: forgetHostClip })
+    return rows
+  }
   const onMenu = (ev: React.MouseEvent, e: Entry): void => {
     ev.preventDefault(); ev.stopPropagation()
     // 右键落在已选中的项上 → 整批;落在别处 → 改成只选它(与 Finder 一致)。
@@ -511,15 +577,17 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
     if (paths.length === 1) sel.only(e.path)
     if (paths.length > 1) {
       const items: CtxItem[] = [
-        { label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => { void navigator.clipboard.writeText(paths.join('\n')) } },
+        { label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => { void navigator.clipboard.writeText(paths.join('\n')).then(forgetHostClip) } },
       ]
-      if (canWrite()) items.push({ label: t('panel.action.deleteN', { n: String(paths.length) }), icon: <Trash2 size={13} />, danger: true, run: () => void trashPaths(paths) })
+      items.unshift(...transferRows(paths))
+      if (canWrite()) items.push({ separatorBefore: true, label: t('panel.action.deleteN', { n: String(paths.length) }), icon: <Trash2 size={13} />, danger: true, run: () => void trashPaths(paths) })
       setMenu({ ...menuPos(ev, items.length), items })
       return
     }
     const items: CtxItem[] = []
     if (!e.isDir) {
       items.push({ label: t('panel.action.open'), icon: <Eye size={13} />, run: () => openFile(e) })
+      items.push({ label: t('amxv.menu.openInNewTab'), icon: <Plus size={13} />, run: () => openFile(e, true) })
       if (window.tangu?.openHostPath) items.push({ label: t('preview.openWithDefault'), icon: <ExternalLink size={13} />, run: () => {
         void window.tangu?.openHostPath?.(e.path).then((r) => { if (r && !r.ok) toast(r.error || 'open failed', true) })
       } })
@@ -527,21 +595,29 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
       items.push({ label: t('panel.action.newFile'), icon: <FilePlus2 size={13} />, run: () => setCreating({ dir: e.path, kind: 'file' }) })
       items.push({ label: t('panel.action.newFolder'), icon: <FolderPlus size={13} />, run: () => setCreating({ dir: e.path, kind: 'folder' }) })
     }
+    items.push(...transferRows(paths, e.isDir ? e.path : undefined))
     if (canWrite()) items.push({ label: t('panel.action.rename'), icon: <Pencil size={13} />, run: () => setRenaming(e.path) })
-    items.push({ label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => { void navigator.clipboard.writeText(e.path) } })
+    items.push({ label: t('panel.action.copyPath'), icon: <Copy size={13} />, run: () => { void navigator.clipboard.writeText(e.path).then(forgetHostClip) } })
     if (canReveal()) items.push({ label: t('panel.action.revealInFileManager'), icon: <FolderSearch size={13} />, run: () => void window.tangu?.revealHostPath?.(e.path) })
-    if (canWrite()) items.push({ label: t('panel.action.moveToTrash'), icon: <Trash2 size={13} />, danger: true, run: () => void trashPaths([e.path]) })
+    if (canWrite()) items.push({ separatorBefore: true, label: t('panel.action.moveToTrash'), icon: <Trash2 size={13} />, danger: true, run: () => void trashPaths([e.path]) })
     setMenu({ ...menuPos(ev, items.length), items })
   }
-  const onWsMenu = (ev: React.MouseEvent, ws: WorkspaceDescriptor): void => {
+  const onWsMenu = (ev: React.MouseEvent, ws: WorkspaceDescriptor, blank = false): void => {
     if (!ws.path) return
     ev.preventDefault(); ev.stopPropagation()
     const path = ws.path
-    const items: CtxItem[] = []
+    const items: CtxItem[] = [{ kind: 'head', label: ws.name, run: () => {} }]
     if (canWrite()) {
       items.push({ label: t('panel.action.newFile'), icon: <FilePlus2 size={13} />, run: () => { onEnterWorkspace?.(ws.key); setCreating({ dir: path, kind: 'file' }) } })
       items.push({ label: t('panel.action.newFolder'), icon: <FolderPlus size={13} />, run: () => { onEnterWorkspace?.(ws.key); setCreating({ dir: path, kind: 'folder' }) } })
     }
+    // Only blank space can inherit a selection. Never borrow rows from another project.
+    const group = blank && scrollRef.current?.querySelector('[data-workspace-key="' + CSS.escape(ws.key) + '"]')
+    const selected = group ? sel.ids.filter(id => {
+      const el = group.querySelector('[data-sel-id="' + CSS.escape(id) + '"]')
+      return el && el.getBoundingClientRect().height > 0
+    }) : []
+    items.push(...transferRows(selected.length === sel.ids.length ? selected : [], path))
     if (canReveal()) items.push({ label: t('panel.action.revealInFileManager'), icon: <FolderSearch size={13} />, run: () => void window.tangu?.revealHostPath?.(path) })
     items.push({ label: t('panel.files.refresh'), icon: <RefreshCw size={13} />, run: () => bumpDir(path) })
     setMenu({ ...menuPos(ev, items.length), items })
@@ -625,7 +701,6 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
       open={sessionOpen}
       onToggle={() => setSessionOpen((v) => !v)}
       onOpenPreview={onOpenPreview}
-      sel={sel}
       rowDownload
       emptyText={t('panel.files.sessionEmpty')}
     />
@@ -648,14 +723,13 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
           open={openKeys.includes(ws.key)}
           onToggle={() => toggleWs(ws)}
           onOpenPreview={onOpenPreview}
-          sel={sel}
-        />
+            />
       )
     }
     const open = openKeys.includes(ws.key)
     const roots = rootsByKey[ws.key]
     return (
-            <div key={ws.key}>
+            <div key={ws.key} data-workspace-key={ws.key}>
               <div
                 className={`t2s-group${dropDir === ws.path ? ' drop' : ''}`}
                 // 组头 = depth 0;其下的文件/文件夹行走 rowPadLeft(depth+1) → 缩进一级(见 treeIndent.ts)。
@@ -682,14 +756,14 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
                 <button className="t2s-group-add" title={t('panel.files.refresh')} onClick={() => { if (ws.path) loadRoot(ws.key, ws.path) }}><RefreshCw size={13} /></button>
               </div>
               <AnimatedCollapse open={open}>
-                <div className="t2sf-tree">
+                <div className="t2sf-tree" onContextMenu={ev => { if (ev.target === ev.currentTarget || (ev.target as Element).closest('.t2sf-empty')) onWsMenu(ev, ws, true) }}>
                   {creating && ws.path && creating.dir === ws.path && (
                     <NameInput initial="" depth={1} onCommit={(n) => commitCreate(ws.path!, creating.kind, n)} onCancel={() => setCreating(null)} />
                   )}
                   {roots == null ? <div className="t2sf-loading" style={{ paddingLeft: nameLeft(1) }}>…</div>
                     : roots.length === 0 ? <div className="t2sf-empty">{emptyText ?? t('panel.files.empty')}</div>
                     : roots.map((e) => e.isDir
-                      ? <DirRow key={e.path} entry={e} depth={1} ctx={ctx} forceOpen={open ? expandToPath : null} />
+                      ? <DirRow key={e.path} entry={e} depth={1} ctx={ctx} forceOpen={open ? (locateKey === ws.key ? locatePath : expandToPath) : null} locateN={locateKey === ws.key ? locateN : undefined} />
                       : <FileRow key={e.path} entry={e} depth={1} ctx={ctx} />)}
                 </div>
               </AnimatedCollapse>
@@ -705,7 +779,20 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
 
   return (
     <aside className="t2s-side">
-      <div ref={scrollRef} className="t2s-scroll" onClick={(e) => { if (e.target === e.currentTarget) sel.clear() }}>
+      <div ref={scrollRef} className="t2s-scroll" onContextMenu={ev => {
+        const ws = locals.find(w => w.key === pinKey)
+        if (ev.target !== ev.currentTarget) return
+        if (showAll && locals.length > 1) {
+          ev.preventDefault()
+          const at = menuPos(ev)
+          setMenu({ ...at, items: [
+            { kind: 'head', label: t('panel.files.chooseRoot'), run: () => {} },
+            ...locals.map(project => ({
+              label: project.name, detail: project.path ?? undefined, icon: <Folder size={13} />, run: () => onWsMenu(ev, project, true),
+            })),
+          ] })
+        } else if (ws) onWsMenu(ev, ws, true)
+      }} onClick={(e) => { if (e.target === e.currentTarget) sel.clear() }}>
         {sessionGroup}
         {ordered.filter((w) => w.key === pinKey).map(renderWs)}
         {rest.length > 0 && (

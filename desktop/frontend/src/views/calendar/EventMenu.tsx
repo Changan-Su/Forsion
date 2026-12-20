@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
+import { Fragment, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayAt } from '@lcl/engine'
 import { Copy, Scissors, CopyPlus, ClipboardPaste, Trash2, Undo2, Redo2, FileText, ArrowLeft } from 'lucide-react'
@@ -29,6 +30,7 @@ export function EventMenu({ at, mobile, writable, note, hasClip, onRun, onClose,
   canCut?: boolean;
 }) {
   const { t } = useI18n()
+  useMenuSession(true, onClose)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus()
@@ -36,24 +38,20 @@ export function EventMenu({ at, mobile, writable, note, hasClip, onRun, onClose,
     if (!mobile) window.addEventListener('pointerdown', dismiss)
     return () => window.removeEventListener('pointerdown', dismiss)
   }, [])
-  const actions: EventCommand[] = !hasEvent ? ['paste', 'undo', 'redo'] : writable ? ['copy', 'cut', 'clone', 'paste', 'summary', 'delete', 'undo', 'redo'] : ['summary']
+  const actions: EventCommand[] = !hasEvent ? ['paste', 'undo', 'redo'] : writable ? ['copy', 'cut', 'clone', 'paste', 'summary', 'undo', 'redo', 'delete'] : ['summary']
   const body = <div ref={ref} className={`amx-cal-eventmenu${mobile ? ' phone' : ''}`} role="menu" onKeyDown={(e) => {
     if (e.key === 'Escape' || (mobile && e.key === 'ArrowLeft')) { e.preventDefault(); e.stopPropagation(); onClose(); return }
-    const buttons = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? [])
-    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-      e.preventDefault()
-      const i = buttons.indexOf(document.activeElement as HTMLButtonElement)
-      const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
-      buttons[next]?.focus()
-    }
+    moveMenuFocus(e)
   }}>
     {mobile && <button role="menuitem" onClick={onClose}><ArrowLeft size={16} />{t('calevmenu.back')}</button>}
     {hasEvent && (!writable || note) && <p>{t(note ? 'calevmenu.note' : 'calevmenu.readonly')}</p>}
-    {actions.map((action) => { const Icon = icons[action]; return <button key={action} role="menuitem" aria-label={t(`calevmenu.${action}`)} className={action === 'delete' ? 'danger' : ''}
+    {actions.map((action) => { const Icon = icons[action]; return <Fragment key={action}>
+      {(action === 'undo' || action === 'delete') && <div className="ctx-separator" role="separator" />}
+      <button role="menuitem" aria-label={t(`calevmenu.${action}`)} className={action === 'delete' ? 'danger' : ''}
       title={action === 'cut' && !canCut ? t('calevmenu.fixedTime') : undefined}
       disabled={(action === 'cut' && !canCut) || (action === 'paste' && !hasClip) || (action === 'undo' && !canUndoCalendarEdit()) || (action === 'redo' && !canRedoCalendarEdit())} onClick={() => onRun(action)}>
       <Icon size={16} /><span>{t(`calevmenu.${action}`)}</span>{!mobile && keys[action] && <kbd aria-hidden="true">{action === 'delete' ? 'Del' : `${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}${keys[action]}`}</kbd>}
-    </button> })}
+    </button></Fragment> })}
   </div>
   return mobile ? body : createPortal(<OverlayAt x={at.x} y={at.y} className="ctx-menu amx-cal-menu-position">{body}</OverlayAt>, document.body)
 }

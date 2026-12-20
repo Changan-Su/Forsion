@@ -1064,6 +1064,22 @@ export function Ribbon() {
     const own = [...(item.menu?.() ?? []), ...extra]
     const placeSections: SheetMenuSection[] = own.length ? [{ items: toItems(own) }] : []
     const sid = spaceIdOf(item.id)
+    const destinations = folders.filter(f => f.zone === 'top' && f.id !== folderId)
+    if (sid && !readOnly() && !pinIds.includes(item.id) && destinations.length && !st().pinReadFailed) {
+      placeSections.push({ items: [{
+        id: 'ribbon.moveTo', label: t('lcl.ribbon.moveTo'), icon: <FolderIcon size={13} />,
+        children: [{ items: destinations.map(f => ({
+          id: 'ribbon.to.' + f.id, label: f.name, icon: <FolderIcon size={13} />, run: () => {
+            const live = st()
+            if (readOnly() || live.pinReadFailed || live.pinnedTop.includes(item.id)) return
+            if (!useSpaceStore.getState().spaces.some(space => space.id === sid)) return
+            if (live.folders.find(group => group.items.includes(item.id))?.id !== folderId) return
+            const dest = live.folders.find(group => group.id === f.id && group.zone === 'top')
+            if (dest) dropIntoFolder(dest, undefined, { id: item.id, zone: 'top', from: folderId ?? null })
+          },
+        })) }],
+      }] })
+    }
     const tok: MenuOpen = { opener }
     const onClose = untrack(tok)
     let opened = false

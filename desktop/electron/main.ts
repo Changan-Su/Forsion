@@ -1,3 +1,4 @@
+import { inspectHostEntry, transferHostEntry, type HostTransfer } from './hostClipboard'
 import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -4956,6 +4957,14 @@ app.whenReady().then(async () => {
   /** 单条目 stat(侧栏悬停提示用;悬停 1s 才调 = 天然节流,不进 listDir 热路径)。
    *  文件 → 修改/创建时间;目录 → 另带直接子项计数。⚠️birthtime 只有 mac/Windows 可靠,
    *  Linux 部分文件系统拿不到 → Node 给 0(或悄悄回退 ctime);0 一律当「无」,由渲染层省略该行。 */
+  ipcMain.handle('fs:inspectClipboard', (event, path: string, destination: boolean) => {
+    if (!isTrustedSender(event)) throw Error('forbidden')
+    return inspectHostEntry(path, amadeusVaultFace?.root() ?? null, destination)
+  })
+  ipcMain.handle('fs:pasteClipboard', (event, request: HostTransfer) => {
+    if (!isTrustedSender(event)) throw Error('forbidden')
+    return transferHostEntry(request, () => amadeusVaultFace?.root() ?? null)
+  })
   ipcMain.handle('fs:stat', (_e, p: string) => statPathImpl(p))
   const MIME_BY_EXT: Record<string, string> = {
     txt: 'text/plain', md: 'text/markdown', markdown: 'text/markdown', json: 'application/json',
