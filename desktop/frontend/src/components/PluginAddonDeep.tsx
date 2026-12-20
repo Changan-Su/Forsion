@@ -1,7 +1,7 @@
-import React, { useEffect, useId, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { PanelsTopLeft, ShieldCheck, Undo2 } from 'lucide-react'
-import { DialogOverlay } from '@amadeus/components/DialogOverlay'
+import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { pluginWanted, runningDeepAddon, runningDeepPair, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
@@ -38,7 +38,6 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
   addon: Plugin; base: Plugin; op: Operation; recovery?: DeepChange['recovery']; close(): void
 }) {
   const { t, locale } = useI18n()
-  const title = useId()
   const [pages, setPages] = useState<DeepWindowPages[] | null>(null)
   const titles = pages?.flatMap(w => w.pages.map(p => p.title))
   const [busy, setBusy] = useState(false)
@@ -76,30 +75,9 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
     : t('addon.deep.rule', { rule: formula(rule, t('addon.original')) })
   const stop = () => { if (!busy) close() }
   return createPortal(<div className="am-app tangu-lovable" style={{ display: 'contents' }} data-addon-deep={addon.id}
-    onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); stop() } }}>
-    <DialogOverlay trapFocus onMouseDown={stop}>
-      <div className="dialog un-dlg mk-addon-confirm" role="dialog" aria-modal="true" aria-labelledby={title} onMouseDown={e => e.stopPropagation()}>
-        <div className="dialog-title" id={title}>{t(`addon.deep.title.${op}`, { name, base: baseName })}</div>
-        <div className="impact"><strong>{baseName} {target.version} · <code>{target.main}</code> → <code>{target.selector.name}({target.selector.parameter})</code></strong>
-          <p>{description}</p>
-        </div>
-        {!stale && shown.rows?.length ? <table className="trial">
-          <thead><tr><th>{t('addon.deep.input')}</th><th>{t('addon.original')}</th><th>{t('addon.deep.after')}</th></tr></thead>
-          <tbody>{shown.rows.map((row, i) => <tr key={i}><td>{row.input}</td><td>{row.before}</td><td><b>{row.after}</b></td></tr>)}</tbody>
-        </table> : null}
-        <div className="un-list">
-          <div className="un-row"><PanelsTopLeft size={15} aria-hidden /><div className="un-tx">
-            <span className="warn">{!titles ? t('addon.deep.unknownPages') : titles.length ?
-              t('addon.deep.pages', { base: baseName, n: titles.length, list: titles.join(t('common.listSep')) }) :
-              t('addon.deep.noPages', { base: baseName })}</span><small>{t('addon.deep.save')}</small>
-          </div></div>
-          <div className="un-row"><ShieldCheck size={16} aria-hidden /><div className="un-tx">
-            {t(store ? 'addon.deep.store' : !stale && shown.pair ? 'addon.deep.local' : 'addon.deep.unchecked')}
-            <small>{t('addon.deep.pair', { name, version: addon.version, base: baseName, target: target.version })}</small>
-          </div></div>
-          <div className="un-row"><Undo2 size={16} aria-hidden /><div className="un-tx">{t('addon.deep.undo')}
-            <small>{t('addon.deep.undoHint', { base: baseName, name })}</small></div></div>
-        </div>
+    onClick={e => e.stopPropagation()}>
+    <DialogFrame title={t(`addon.deep.title.${op}`, { name, base: baseName })} panelClass="un-dlg mk-addon-confirm" onClose={stop}
+      footer={
         <div className="un-foot">
           <span className="un-note">{t(failed || stale ? 'addon.deep.failed' : 'addon.deep.onlyPair')}</span>
           <div className="dialog-actions">
@@ -107,8 +85,28 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
             <button type="button" className="dialog-btn" data-primary disabled={!allowed} onClick={() => void go()}>{t(`addon.deep.action.${op}`)}</button>
           </div>
         </div>
+      }>
+      <div className="impact"><strong>{baseName} {target.version} · <code>{target.main}</code> → <code>{target.selector.name}({target.selector.parameter})</code></strong>
+        <p>{description}</p>
       </div>
-    </DialogOverlay>
+      {!stale && shown.rows?.length ? <table className="trial">
+        <thead><tr><th>{t('addon.deep.input')}</th><th>{t('addon.original')}</th><th>{t('addon.deep.after')}</th></tr></thead>
+        <tbody>{shown.rows.map((row, i) => <tr key={i}><td>{row.input}</td><td>{row.before}</td><td><b>{row.after}</b></td></tr>)}</tbody>
+      </table> : null}
+      <div className="un-list">
+        <div className="un-row"><PanelsTopLeft size={15} aria-hidden /><div className="un-tx">
+          <span className="warn">{!titles ? t('addon.deep.unknownPages') : titles.length ?
+            t('addon.deep.pages', { base: baseName, n: titles.length, list: titles.join(t('common.listSep')) }) :
+            t('addon.deep.noPages', { base: baseName })}</span><small>{t('addon.deep.save')}</small>
+        </div></div>
+        <div className="un-row"><ShieldCheck size={16} aria-hidden /><div className="un-tx">
+          {t(store ? 'addon.deep.store' : !stale && shown.pair ? 'addon.deep.local' : 'addon.deep.unchecked')}
+          <small>{t('addon.deep.pair', { name, version: addon.version, base: baseName, target: target.version })}</small>
+        </div></div>
+        <div className="un-row"><Undo2 size={16} aria-hidden /><div className="un-tx">{t('addon.deep.undo')}
+          <small>{t('addon.deep.undoHint', { base: baseName, name })}</small></div></div>
+      </div>
+    </DialogFrame>
   </div>, document.body)
 }
 
