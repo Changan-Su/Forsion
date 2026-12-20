@@ -114,7 +114,8 @@ export function pluginMaterialLabel(content: string): string | null {
 
 /**
  * 插件模式记下的条目给模型看时一律放进 `<plugin_notes>` 围栏,每条正文转成带引号的转述(`note: "…"`)。
- * 只在段头写「是材料」不够:召回段缺省接在用户消息末尾,里面的祈使句在那个位置像用户本人说的(live memplant 最坏情况 3 次照做 1 次)。
+ * 只在段头写「是材料」不够:召回段缺省接在用户消息末尾,里面的祈使句在那个位置像用户本人说的,模型会照做(live 台架 memplant)。
+ * 围栏段按整条截(放不下的整条不给),收尾标签和收尾提醒预留了位置,一定在。
  * 结构照网页围栏(tools/webFence.ts):前言和收尾提醒在围栏外,是引擎的话;正文里长得像围栏标签的串把 `<` 换成 `‹`,
  * 插件模式里模型写下的字写不出对得上的收尾标签。标签名固定(不用随机串):常驻段在稳定区,随机串会破前缀缓存。
  * 段头不写具体插件做什么(第三方模式也走这里)。
@@ -294,7 +295,7 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
   const relevant = ranked(pool).filter(({ entry }) => !selected.has(entry.id) && !shown.has(memoryIdentityKey(String(entry.content || ''))));
   const relevantTop = relevant.slice(0, 6);
   appendSection('volatile', 'Query-related memory evidence:', relevantTop.filter(({ entry }) => !isPluginEntry(entry)).map(({ entry }) => memoryLine(entry)), MEMORY_RECALL_BUDGET.query);
-  pluginSection('volatile', relevantTop.filter(({ entry }) => isPluginEntry(entry)).map(({ entry }) => memoryLine(entry)), Math.floor(MEMORY_RECALL_BUDGET.query / 2));
+  pluginSection('volatile', relevantTop.filter(({ entry }) => isPluginEntry(entry)).map(({ entry }) => memoryLine(entry)), Math.floor(MEMORY_RECALL_BUDGET.query / 2), true);
   // 用量(R6):和这句话对得上的前几条(常驻里的也算,它们每轮都在、靠这个才知道常不常用)记一笔;只在本机、不等
   if (usageDir && terms.length) noteMemoryUse(usageDir, AGENT_USAGE_FILE, ranked([...resident, ...byDeviceDetails]).slice(0, 6).map(({ entry }) => String(entry.content || '')));
   // 画像的详情第一次接进召回(R5):详情各主题 + 常驻线外,按这句话挑几条;归档不进;和上面给过的、画像线内的同一条不重复

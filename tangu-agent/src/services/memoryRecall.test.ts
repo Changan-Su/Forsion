@@ -54,6 +54,11 @@ describe('Agent memory recall', () => {
     expect(ownNotes).toBeGreaterThan(own.indexOf('Agent memory (stored evidence'));
     expect(own.slice(ownNotes)).toContain('Calvin');
     expect(own.slice(0, ownNotes)).not.toContain('PINEAPPLE');
+    // 常驻段(稳定区)换一句话问逐字不变:围栏不带随机串,不破前缀缓存
+    const ownAgain = await runWithAgentSlug('gamma', () => buildAgentMemoryContext({ userId: 'u1', appId: 'tangu', agentSlug: 'gamma', query: 'Calvin photosynthesis', excludeSessionId: 'current', pluginModeOwner: 'study' }));
+    const ownFirst = await runWithAgentSlug('gamma', () => buildAgentMemoryContext({ userId: 'u1', appId: 'tangu', agentSlug: 'gamma', query: 'cat', excludeSessionId: 'current', pluginModeOwner: 'study' }));
+    expect(ownAgain.stable).toBe(ownFirst.stable);
+    expect(ownFirst.stable).toContain('</plugin_notes>');
   });
   it('plugin notes cannot forge the end of their fence, and multi-line or quoted text stays one quoted note', async () => {
     configure();
