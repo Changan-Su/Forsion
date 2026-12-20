@@ -18,9 +18,9 @@ async function boot(baseURI: string, defaultSpace: string, projection = 'public'
 it.each([
   ['https://ai.forsion.net/web/', 'tangu'],
   ['https://ai2.forsion.net/web/', 'amadeus'],
-])('adds Home without changing the launch target on %s', async (url, target) => {
+])('enables Home and retains the explicit Unit target on %s', async (url, target) => {
   expect(await boot(url, target)).toEqual({
-    defaultSpace: target, defaultHomeSlot: target, spaces: ['home'], nativeFeatures: ['tangu', 'amadeus'],
+    defaultSpace: target, publicWebHome: true, spaces: ['home'], nativeFeatures: ['tangu', 'amadeus'],
   })
 })
 
