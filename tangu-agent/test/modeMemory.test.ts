@@ -9,7 +9,7 @@ import { splitMark, withMark, normalizeMemoryFact, memoryIdentityKey, stripAllMa
 import { withoutPluginLines } from '../src/contracts/modeProvenance.js';
 import { createMemoryRepository, memoryFactFingerprint } from '../src/services/memoryRepository.js';
 import { applyAgentOrganize, forgetPluginSourceEntries, pluginSourceCounts, readAgentLayers } from '../src/services/agentMemoryLayers.js';
-import { labelPluginLines, pluginMaterialLabel } from '../src/services/memoryRecall.js';
+import { PLUGIN_NOTES_CLOSE, pluginMaterialLabel, splitPluginLines } from '../src/services/memoryRecall.js';
 import { validateDreamProposal } from '../src/services/memoryDream.js';
 import { notPluginModeSql } from '../src/services/sessionSearchSql.js';
 import { mkdirSync } from 'node:fs';
@@ -172,11 +172,13 @@ describe('按插件清:常驻 + 详情 + 归档', () => {
 describe('读记忆的其他路', () => {
   const line = markPluginFact('Studies at night.', 'forsion-study');
   it('语音 / list / 回忆共用一个标注;普通行不动', () => {
-    expect(pluginMaterialLabel(line)).toMatch(/recorded in a plugin mode.*reference material/);
+    const label = pluginMaterialLabel(line);
+    expect(label).toMatch(/recorded in a plugin mode.*reference material/);
     expect(pluginMaterialLabel('Plain.')).toBeNull();
-    const out = labelPluginLines(`Plain.\n${line}`).split('\n');
-    expect(out[0]).toBe('Plain.');
-    expect(out[1]).toMatch(/^Studies at night\. \[recorded in a plugin mode/);
+    const { rest, fence } = splitPluginLines(`Plain.\n${line}`, 1000);
+    expect(rest).toBe('Plain.');
+    expect(fence).toContain(`<plugin_notes>\n- [${label}] note: "Studies at night."\n</plugin_notes>`);
+    expect(fence.endsWith(PLUGIN_NOTES_CLOSE)).toBe(true);
   });
   it('Muse / 代批拿到的记忆原文里没有插件条目', () => {
     expect(withoutPluginLines(`Plain.\n${line}\nOther.`)).toBe('Plain.\nOther.');

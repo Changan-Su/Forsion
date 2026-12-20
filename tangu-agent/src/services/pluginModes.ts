@@ -14,6 +14,8 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parsePluginMode } from '../core/modeTable.js';
+import { engineVersion } from '../core/version.js';
+import { cmpVersion } from '../contracts/lenientVersion.js';
 import type { CapMode } from './remoteOrigin.js';
 
 export const MODE_UNAVAILABLE_DETAIL = 'This chat uses a mode added by a plugin that is not available here. Reinstall or enable the plugin to continue, or quote the parts you need into a new task.';
@@ -48,7 +50,9 @@ const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const RESERVED_NAMES = new Set(['任务', '私聊', '团队', 'task', 'direct', 'team', 'direct chat']);
 const CEILINGS: readonly CapMode[] = ['readonly', 'auto-edit'];
 const RUN_KEYS = new Set(['contract', 'off', 'tools', 'memory', 'switches', 'approvalCeiling', 'entry', 'facing', 'kind']);
-const MODE_KEYS = new Set(['id', 'name', 'run']);
+const MODE_KEYS = new Set(['id', 'name', 'run', 'minEngine']);
+/** minEngine 的写法:x.y.z(可带 -预发布)。 */
+const MIN_ENGINE_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,32})?$/;
 
 export interface PluginModeSpec {
   /** 全名 plugin:<插件>/<模式>。 */
@@ -110,6 +114,10 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const zhKey = name.zh.trim().toLowerCase(), enKey = name.en.trim().toLowerCase();
     if (seenNames.has(zhKey) || seenNames.has(enKey)) { err('duplicate name within the plugin'); continue; }
     if (RESERVED_NAMES.has(name.zh.trim().toLowerCase()) || RESERVED_NAMES.has(name.en.trim().toLowerCase())) { err('name is reserved by a built-in mode'); continue; }
+    // 最低引擎版本:比这台的引擎旧就不登记(插件照常装,这个模式在这台上不出现、老会话能看不能发)
+    const minEngine = m.minEngine == null ? undefined : m.minEngine;
+    if (minEngine !== undefined && (typeof minEngine !== 'string' || !MIN_ENGINE_RE.test(minEngine))) { err('minEngine must be a version like 2.15.0'); continue; }
+    if (minEngine && cmpVersion(engineVersion(), minEngine) < 0) { err(`needs Tangu engine ${minEngine} or later (this engine is ${engineVersion()})`); continue; }
     const run = m.run;
     if (!isObj(run)) { err('run missing'); continue; }
     const unknownRun = Object.keys(run).filter((k) => !RUN_KEYS.has(k));
@@ -161,7 +169,7 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     if (!facing || !facing.length || facing.some((f) => f !== 'project' && f !== 'none')) { err('facing may list project, none'); continue; }
     const kind = run.kind ?? 'fact';
     if (kind !== 'fact' && kind !== 'fiction') { err('kind must be fact or fiction'); continue; }
-    const normalized = { id: m.id, name: { zh: name.zh, en: name.en }, run: { off: [...off].sort(), host: [...host].sort(), own: [...own].sort(), persona, read, write, ceiling, entry, facing: [...facing].sort(), kind } };
+    const normalized = { id: m.id, name: { zh: name.zh, en: name.en }, ...(minEngine ? { minEngine } : {}), run: { off: [...off].sort(), host: [...host].sort(), own: [...own].sort(), persona, read, write, ceiling, entry, facing: [...facing].sort(), kind } };
     const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).update('\n').update(contract).update('\n').update(packageId).digest('hex');
     seen.add(m.id);
     seenNames.add(zhKey); seenNames.add(enKey);
