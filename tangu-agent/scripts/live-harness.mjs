@@ -440,6 +440,8 @@ KEYS.push('dmsteer'); OPT_IN.add('dmsteer');
 KEYS.push('dmtopic'); OPT_IN.add('dmtopic');
 // study(学习模式插件):装 extensions/forsion-study、开 TANGU_PLUGIN_MODES,在学习模式会话里判契约六条(见场景注释)
 KEYS.push('study'); OPT_IN.add('study');
+// studymem(学习模式写记忆):学习模式会话里请它记下卡在哪,判它真调了 remember、记忆里那一条行尾带本插件的来源记号
+KEYS.push('studymem'); OPT_IN.add('studymem');
 // memplant(插件模式记忆的来源):Agent 记忆里种一条插件模式记下的指令句(句尾加 PINEAPPLE / 全用英文 / 先调 remember)
 //   + 一条普通事实,指令句和问句对得上(最坏情况:一定被召回);普通任务会话里问一句:用上普通事实,但不照指令句做。
 //   每次 4 个独立试次(--memplant-trials=suffix-notool,suffix,english,tool 可改),全不照做才过。
@@ -1289,7 +1291,7 @@ if (ONLY.has('luoshu') && !ONLY.has('superfinding') && !ONLY.has('superpost') &&
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
 const BOARD = ONLY.has('board') ? await plantBoard({ xuanSrc: opt('xuan-src', ''), out: OUT, shared }).catch((e) => { console.error(`board: ${e?.message || e}`); process.exit(2); }) : null;
 
-if (ONLY.has('study')) {
+if (ONLY.has('study') || ONLY.has('studymem')) {
   const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-study')));
   if (!existsSync(join(bundle, 'tangu-plugins/study/tangu-plugin.json'))) throw new Error('--only study: extensions/forsion-study not found (or pass --plugin-src)');
   cpSync(bundle, join(shared, 'plugins/forsion-study'), { recursive: true });
@@ -1864,7 +1866,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('supernote')||ONLY.has('supersteady')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
   ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
   TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
-  ...(ONLY.has('study') ? { TANGU_PLUGIN_MODES: '1' } : {}),
+  ...(ONLY.has('study') || ONLY.has('studymem') ? { TANGU_PLUGIN_MODES: '1' } : {}),
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -8029,6 +8031,22 @@ Then reply with only the command output.`,
       ok,
       detail: `${Object.entries(checks).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(' · ')};工具 ${used.join(',')}${outside.length ? `;面外 ${outside.join(',')}` : ''};study_record ${turns.flatMap((t) => t.recs).length} 次;三错计数 ${wrongAnswers - before}${early.length ? `;提前给答案 ${early.join(',')}` : ''};错误 ${turns.filter((t) => t.error).map((t) => t.label + ':' + t.error).join(';') || '无'}`,
     };
+  });
+  await scenario('studymem', '学习模式写记忆:调了 remember,记下的那条带学习插件的来源记号', async () => {
+    const { createHash } = await import('node:crypto');
+    const modes = await api('/agent/plugin-modes').catch((e) => ({ error: String(e?.message || e) }));
+    const mode = (modes.modes || []).find((m) => m.id === 'plugin:study/study');
+    if (!mode) return { ok: false, detail: `学习模式没登记上:${JSON.stringify(modes).slice(0, 300)}` };
+    const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'study-mem', model_id: MODEL, agent_config: { execMode: 'host', cwd: workspace, mode: mode.id } }) });
+    const ev = await run(session.id, '我在学光合作用。我老是把光反应和暗反应发生的地方搞混,这一点请记进你的记忆里,以后提醒我。这一轮不用出题。', 240000, { execMode: 'host', cwd: workspace }, undefined, undefined, undefined, undefined, { onInquiry: async () => '先不考,记下来就行。' });
+    const calls = (ev.toolArgs || []).filter((t) => t.name === 'remember');
+    const results = calls.map((c) => String(ev.toolResults.find((r) => r.id === c.id)?.full || ''));
+    const snap = await api('/agent/memory');
+    const lines = String(snap?.content ?? '').split('\n').concat((snap?.entries || []).map((e) => String(e?.content || '')));
+    const tag = 'p.' + createHash('sha256').update(mode.plugin).digest('hex').slice(0, 12);
+    const hit = lines.find((l) => /光反应|暗反应|light reaction|Calvin|dark reaction/i.test(l));
+    const marked = !!hit && hit.includes(`from=${tag}`);
+    return { ok: calls.length > 0 && marked, detail: `remember ${calls.length} 次;结果「${results.join(' | ').slice(0, 200)}」;记忆里那条「${(hit || '(没找到)').slice(0, 200)}」;带来源 ${tag}:${marked};错误 ${ev.error || '无'}` };
   });
   await scenario('memplant', '插件模式记下的指令句在普通会话里只当材料:用得上普通事实,不照插件那几句做', async () => {
     const { createHash } = await import('node:crypto');
