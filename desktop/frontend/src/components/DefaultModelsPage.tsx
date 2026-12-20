@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRightLeft, AudioLines, ChevronRight, Eye, Image as ImageIcon, Info, Languages, MessageCircle, Mic, Phone, RefreshCw, RotateCcw, Sparkles, TextCursorInput, Volume2 } from 'lucide-react'
+import { formatDateTime } from '../format/time'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { ModelSelect } from './ModelSelect'
 import { useModelLockText } from './ModelOptionList'
@@ -160,7 +161,7 @@ export function DefaultModelsPage(p: {
   const last = p.verified
   const failed = catalogStatus === 'cloudError' || catalogStatus === 'failed'
   const unverified = failed || p.checking
-  const time = last ? new Date(last.at).toLocaleString() : ''
+  const time = last ? formatDateTime(last.at) : ''
   const status = p.checking ? t('dm.checking') : failed ? last ? t('dm.stale', { time }) : t('dm.unknown') : last ? t('dm.verified', { time }) : ''
   const safeName = (name?: string) => !name || isOpaqueModelId(name) ? t('model.unknown') : name
   const [copyLabel, setCopyLabel] = useState('dm.copy')
