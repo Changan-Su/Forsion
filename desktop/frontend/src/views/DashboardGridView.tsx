@@ -159,7 +159,7 @@ registerMessages({
   // 卡片外壳
   'dashgrid.viewUnavailable': { zh: '视图「{type}」不可用', en: 'View "{type}" is unavailable' },
   'dashgrid.viewNotEmbeddable': { zh: '视图「{type}」不支持嵌入卡片', en: 'View "{type}" cannot be embedded in a card' },
-  'dashgrid.nativeWidget': {zh:'原生小组件', en:'Native widget'},
+  'dashgrid.nativeWidget': {zh:'Agent 小组件', en:'Agent widget'},
   'dashgrid.relink': {zh:'重新关联', en:'Reconnect'},
   'dashgrid.reload': {zh:'重新检查原件', en:'Check original again'},
   'dashgrid.upgrade': { zh: '需要更新 Forsion 才能使用此组件。配置已保留。', en: 'Update Forsion to use this widget. Its settings are preserved.' },

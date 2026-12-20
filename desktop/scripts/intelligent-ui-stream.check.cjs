@@ -56,8 +56,9 @@ async function main() {
     const openSession = async () => {
       await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
       await enterSpace(win, 'tangu')
-      if (!(await win.locator('.t2s-search input').first().isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
-      await win.locator('.t2s-srow[data-sel-id="s1"]').first().click({ timeout: 15000 })
+      const row = win.locator('.t2s-srow[data-sel-id="s1"]').first()
+      if (!await row.isVisible()) await win.locator('.dv-edge-left').click().catch(() => {})
+      await row.click({ timeout: 15000 })
       await win.locator('.t2-stream').first().waitFor()
       await sleep(1500)
     }

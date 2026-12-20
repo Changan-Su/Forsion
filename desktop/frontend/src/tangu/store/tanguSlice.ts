@@ -48,7 +48,7 @@ import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight 
 import { forgetUICardsSent, markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
 import { forgetUIStateForSession, uiStateKey } from '../../components/intelligentUiState'
 import { uiStateReceipt } from '../../../../../tangu-agent/src/contracts/intelligentUiReceipt'
-import { savedWidgetOf } from '../../services/widgetClient'
+import { savedChatWidget, savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
 import { DEFAULT_APPROVAL, applyPreset, stickyDefaults, withAmadeusWorkspace } from '../../../../../tangu-agent/src/contracts/sessionDefaults'
@@ -138,11 +138,12 @@ function saveUnread(s: Set<string>): void {
 export const isHtmlCardTool = (name: string): boolean => name === 'intelligent_ui_html' || name === 'sketch'
 
 export function sketchFromToolEvent(ev: ToolEvent): SketchItem | undefined {
-  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || ev.result === undefined || !ev.arguments) return undefined
+  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || /^Error[:\s]/i.test(ev.result ?? '') || ev.result === undefined || !ev.arguments) return undefined
   try {
     const a = JSON.parse(ev.arguments)
     const html = typeof a.html === 'string' ? a.html.trim() : ''
-    if (!html) return undefined
+    // Only a committed edit may reserve a slot without inline HTML. ChatSketch reads its saved revision.
+    if (!html && !(Array.isArray(a.edits) && savedChatWidget(ev))) return undefined
     return { callId: ev.id, html, title: typeof a.title === 'string' && a.title ? a.title : undefined }
   } catch { return undefined }
 }

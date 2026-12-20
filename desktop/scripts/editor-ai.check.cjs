@@ -16,8 +16,7 @@
 //   F = G3-08 助手回答插回笔记:台架里挂一条生产 EditorialMessage(侧栏对话的形态),点操作行「插入笔记」→
 //       正文没被聚焦过 → 文末;有过光标 → 光标所在块之后,连插两条按序排、各自一步 Cmd+Z;「问 Tangu」发起的对话 →
 //       插回被引用块之后(胜过光标);不抢焦点;代码块 / 公式原样落盘;回执点名笔记 + 撤销(之后又改过就不撤、说明);
-//       锁定 / 只读 → 按钮 aria-disabled、点了给说明、零写入;源码模式 → 不接、提示;
-//       一篇 v4 笔记都没开 → 按钮不出现(用户 09-29 拍板),实例挂上 / 卸下随之出现 / 消失;
+//       QuickFind 选择目标;取消、锁定和源码模式均不写入。
 //       F8(Codex 复核 P1)插入后在画布里改了形状颜色(只在 frontmatter、文档不变)→ 回执撤销拒撤,颜色与回答都在。
 //   G = 对标 ChatGPT Space(2026-10-01):笔记里的 ```forsion-sketch 交互块按对话 sketch 卡同一沙箱渲染(只 allow-scripts allow-forms、
 //       代码块工具条收掉、打开不写盘);对话 sketch 卡「插入笔记」→ 围栏落盘 + 笔记里出卡;整段对话「整理成笔记」→
@@ -868,8 +867,11 @@ async function mountChat(page, { quote, question = '帮我改改', reply }) {
   await page.waitForTimeout(300)
 }
 const insBtn = '.harness-chat [data-act="insert-note"]'
-// force:aria-disabled 在 Playwright 眼里算「不可用」会一直等;真人照样点得到(不可用时点了要给说明),回退时也要报 FAIL 而不是超时
-const clickIns = (page) => page.click(insBtn, { force: true })
+async function clickIns(page, selector = insBtn) {
+  await page.click(selector)
+  await page.fill('.amx-qf-input', 'Unified', { timeout: 6000 })
+  await page.locator('.amx-qf-row', { hasText: 'Unified' }).click({ timeout: 5000 })
+}
 const pmFocused = (page) => page.evaluate((PM) => !!document.querySelector(PM)?.contains(document.activeElement), PM)
 async function openF(browser, md, flags = '') {
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1560, height: 900 } })
@@ -878,6 +880,15 @@ async function openF(browser, md, flags = '') {
   await page.goto(`${URL}?upage${flags}&useed=${encodeURIComponent(md)}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
   await page.waitForSelector(PM, { timeout: 120000 })
   await page.waitForTimeout(400)
+  await page.evaluate(async (MOD) => {
+    const dep = (re) => performance.getEntriesByType('resource').map((e) => e.name).find((n) => re.test(n))
+    const R = await import(dep(/\/deps\/react\.js\?/))
+    const RD = await import(dep(/\/deps\/react-dom_client\.js\?/))
+    const { QuickFind } = await eval(MOD)('/src/quickFind\\.tsx(\\?|$)', '/src/quickFind.tsx')
+    window.__upage.pageStore.setState({ vaultRoot: '/harness', pages: ['Unified.md', 'Sample.dashboard.md', 'Board.excalidraw.md'] })
+    const el = document.body.appendChild(document.createElement('div'))
+    ;(RD.createRoot ?? RD.default.createRoot)(el).render((R.default ?? R).createElement(QuickFind))
+  }, MOD)
   return page
 }
 async function groupF(browser) {
@@ -969,7 +980,7 @@ async function groupF(browser) {
     check('F4 之后又改过 → 回执撤销不动文档,提示去笔记里撤', d.includes('回答丙') && d.includes('又打几个字') && ntf[1] === '笔记之后又有改动，请在笔记里撤销', JSON.stringify({ d, ntf }))
     await page.close()
   }
-  // F5 锁定 → 按钮 aria-disabled、点了给说明、零写入;解锁 → 恢复可用
+  // F5 锁定笔记不接收回答，仍可选别的笔记
   {
     const page = await openF(browser, md, '&ulock')
     await mountChat(page, { reply: '回答丁' })
@@ -983,8 +994,8 @@ async function groupF(browser) {
     await page.evaluate(() => window.__upage.setLocked(false))
     await page.waitForTimeout(800)
     const aria2 = await page.evaluate((s) => document.querySelector(s)?.getAttribute('aria-disabled'), insBtn)
-    check('F5 锁定:按钮 aria-disabled、点了说明「没有可写入的笔记」、零写入;解锁后恢复',
-      aria === 'true' && st.w === w0 && !st.d.includes('回答丁') && st.ntf.length === 1 && st.ntf[0].startsWith('没有可写入的笔记') && aria2 == null,
+    check('F5 选中被锁定的笔记时提示失败，零写入',
+      aria == null && st.w === w0 && !st.d.includes('回答丁') && st.ntf.length === 1 && st.ntf[0].startsWith('未能插入') && aria2 == null,
       JSON.stringify({ aria, aria2, w0, st }))
     await page.close()
   }
@@ -1001,36 +1012,50 @@ async function groupF(browser) {
     await page.waitForTimeout(800)
     const back = await page.evaluate(() => window.__upage.probe.view().state.doc.textContent)
     const ntf = await page.evaluate(() => window.__ntf.map((x) => x.text))
-    check('F6 源码模式:不插(textarea / 切回可视 / 盘上都没有),提示「没能插入」',
-      !ta.includes('回答戊') && !back.includes('回答戊') && !(await vault(page)).includes('回答戊') && ntf.length === 1 && ntf[0].startsWith('没能插入'),
+    check('F6 源码模式:不插(textarea / 切回可视 / 盘上都没有),提示「未能插入」',
+      !ta.includes('回答戊') && !back.includes('回答戊') && !(await vault(page)).includes('回答戊') && ntf.length === 1 && ntf[0].startsWith('未能插入'),
       JSON.stringify({ ntf, ta: ta.slice(0, 40) }))
     await page.close()
   }
-  // F7 一篇 v4 笔记都没开(台架缺省壳 = v3 编辑器)→ 按钮不出现;实例挂上 → 出现(只读 = 灰态、可写 = 可用);全卸下 → 再消失。
-  //    实例用生产 lifecycle 登记的最小桩(只读实例的形态 = 不登记 insertReply),验的是按钮对挂载通知的反应。
+  // The picker must not fall through to the open note on cancellation or a vault change.
   {
-    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1560, height: 900 } })
-    page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
-    await page.addInitScript(() => performance.setResourceTimingBufferSize(100000))
-    await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 120000 })
-    await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/deps\/react-dom_client\.js\?/.test(e.name)), null, { timeout: 120000 })
-    await page.waitForTimeout(800)
+    const page = await openF(browser, md)
     await mountChat(page, { reply: '回答己' })
-    const btn = () => page.evaluate((s) => { const b = document.querySelector(s); return !b ? 'absent' : b.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'ready' }, insBtn)
-    const lc = (fn) => page.evaluate(async ({ MOD, fn }) => {
-      const m = await eval(MOD)('/src/amadeus/unified/lifecycle\\.ts(\\?|$)', '/src/amadeus/unified/lifecycle.ts')
-      eval(fn)(m)
-      await new Promise((r) => setTimeout(r, 150))
-    }, { MOD, fn: fn.toString() })
-    const s0 = await btn()
-    await lc((m) => { window.__unRO = m.registerUnifiedPipe({ path: 'RO.md', flush: async () => {}, retire: () => {} }) })
-    const s1 = await btn()
-    await lc((m) => { window.__unRW = m.registerUnifiedPipe({ path: 'RW.md', flush: async () => {}, retire: () => {}, insertReply: () => null }) })
-    const s2 = await btn()
-    await lc(() => { window.__unRO(); window.__unRW() })
-    const s3 = await btn()
-    check('F7 没有 v4 实例 → 按钮不出现;只读实例挂上 → 灰态;可写实例挂上 → 可用;全卸下 → 再消失',
-      s0 === 'absent' && s1 === 'disabled' && s2 === 'ready' && s3 === 'absent', JSON.stringify({ s0, s1, s2, s3 }))
+    await page.click(insBtn)
+    await page.waitForSelector('.amx-qf-row')
+    const names = await page.locator('.amx-qf-title').allTextContents()
+    if (process.argv.includes('--shot')) {
+      await page.waitForTimeout(300)
+      await page.screenshot({ path: '/tmp/forsion-insert-picker.png' })
+    }
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.amx-qf-input', { state: 'detached' })
+    check('F7a QuickFind 只列普通笔记，取消后没有插入', names.join() === 'Unified' &&
+      (await vault(page)) === md && await page.evaluate(() => !window.__ntf.length), names.join())
+    await page.click(insBtn)
+    await page.waitForSelector('.amx-qf-input')
+    await page.evaluate(() => window.__upage.pageStore.setState({ vaultRoot: '/other' }))
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    check('F7b 选择期间换库，拒绝同路径写入', await page.evaluate(() =>
+      window.__ntf.length === 1 && !window.__upage.probe.view().state.doc.textContent.includes('回答己')))
+    await page.close()
+  }
+  {
+    const page = await openF(browser, md)
+    await mountChat(page, { reply: '写到另一篇' })
+    await page.evaluate(async (MOD) => {
+      const { useWorkspace } = await eval(MOD)('/lcl/engine/dockviewStore\\.ts', '/@fs/lcl/engine/dockviewStore.ts')
+      window.__upage.pageStore.setState({ pages: ['Unified.md', 'Other.md'] })
+      useWorkspace.setState({ openView(type, params, loc, opts) {
+        if (type === 'amadeus-editor' && opts.newTab) window.__upage.switchFile(params.notePath, '# Other\n')
+      } })
+    }, MOD)
+    await page.click(insBtn)
+    await page.fill('.amx-qf-input', 'Other')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => window.__upage.vault.get('Other.md')?.includes('写到另一篇'), null, { timeout: 6500 })
+    check('F7c 选择未打开的笔记，只写选中那篇', (await vault(page)) === md)
     await page.close()
   }
   // F8 画布态:插入回答后右键形状设色(元素颜色只在 amadeus_canvas 行,PM 文档不变;舞台统一时间线记一格 fm)→
@@ -1110,13 +1135,81 @@ async function groupG(browser) {
       createRoot(host).render(React.createElement(EditorialMessage, { msg, handlers: { onCopy: () => {}, onInsertNote: (text) => { ins.insertReplyToNote(text, null) } } }))
     }, { MOD })
     await page.waitForTimeout(400)
-    await page.click('.harness-chat .sketch-card [data-act="insert-note"]', { force: true })
+    await clickIns(page, '.harness-chat .sketch-card [data-act="insert-note"]')
     await page.waitForTimeout(1500)
     const d = await vault(page)
     const frames = await page.evaluate(() => document.querySelectorAll('.unified-body .unified-embed .sketch-frame').length)
     // 10-20 改名:新插入的写 ```forsion-intelligent-ui-html;G1 那份旧笔记里的 ```forsion-sketch 照样出卡、原样不动。
     check('G2 对话 sketch 卡「插入笔记」→ ```forsion-intelligent-ui-html 围栏原样落盘,笔记里出卡',
       d.includes('```forsion-intelligent-ui-html\n<i>\\(x\\)</i>\n```') && frames === 1, JSON.stringify({ d, frames }))
+    await page.close()
+  }
+  // Replay the actual tool events and verify the read receipt, including an unavailable revision.
+  {
+    const page = await openF(browser, '# Notes\n')
+    const id = 'w_123456789abc'
+    let rev = 2
+    await page.route('**/agent/widgets/' + id + '**', route => rev === 4 ? route.fulfill({ status: 503 }) : route.fulfill({ json: { widget: {
+      id, scope: 'project', entry: 'widget.html', rev, title: '随机编码', name: 'sample', records: { status: 'none' },
+      content: '<button onclick="this.textContent=42">Generate ' + rev + '</button>',
+    } } }))
+    await page.evaluate(async ({ MOD, id }) => {
+      const imp = eval(MOD)
+      const dep = (re) => performance.getEntriesByType('resource').map((e) => e.name).find((n) => re.test(n))
+      const R = await import(dep(/\/deps\/react\.js\?/))
+      const RD = await import(dep(/\/deps\/react-dom_client\.js\?/))
+      const h = (R.default ?? R).createElement
+      const { EditorialMessage } = await imp('/src/views/chat2/EditorialMessage\\.tsx', '/src/views/chat2/EditorialMessage.tsx')
+      const { installEngineHost } = await imp('/src/services/engine/targets\\.ts', '/src/services/engine/targets.ts')
+      const { useApp } = await imp('/src/stores/appStore\\.ts', '/src/stores/appStore.ts')
+      installEngineHost({ cfg: () => ({ backendUrl: location.origin }), desktopConfig: () => null })
+      useApp.setState({ sessions: [{ id: 'chat', project_path: '/harness' }] })
+      window.__widgets = await imp('/src/services/widgetClient\\.ts', '/src/services/widgetClient.ts')
+      const receipts = await imp('/src/components/sketchReceipts\\.ts', '/src/components/sketchReceipts.ts')
+      window.__reports = []
+      receipts.setSketchReceiptSink((run, call, body) => window.__reports.push([call, body.phase]))
+      const host = document.body.appendChild(document.createElement('div'))
+      host.className = 'harness-chat t2-chat-view'
+      host.style.cssText = 'position:fixed;inset:0 0 0 auto;width:420px;padding:16px;overflow:auto;z-index:40;background:var(--bg)'
+      const root = (RD.createRoot ?? RD.default.createRoot)(host)
+      const ref = { current: 'msg' }
+      useApp.setState({ runningBySession: { chat: 'run' }, messagesBySession: { chat: [{ id: 'msg', role: 'assistant', status: 'streaming', timestamp: 2, content: '' }] } })
+      window.__update = rev => {
+        const name = rev === 1 ? 'sketch' : 'intelligent_ui_html'
+        const call = 'html' + rev
+        const args = rev === 1 ? { html: '<b>old</b>', widget: { name: 'sample' } } :
+          { edits: [{ find: 'old', replace: 'new' }], widget: { id, expectedRev: rev - 1 } }
+        const result = (rev === 1 ? 'Saved' : 'Updated') + ' widget "sample" (id ' + id + ', rev ' + rev + ', saved to this project).'
+        const emit = (seq, type, data) => useApp.getState().reduceEvent('chat', 'run', ref, { seq, type, payload: { id: call, name, ...data } })
+        emit(2 * rev - 1, 'tool_call', { arguments: JSON.stringify(args) })
+        emit(2 * rev, 'tool_result', { result })
+        receipts.markLiveSketch(receipts.sketchReceiptKey('chat:msg', call), { runId: 'run', sessionId: 'chat', callId: call })
+        const msg = useApp.getState().messagesBySession.chat[0]
+        root.render(h(EditorialMessage, { msg, fileCtx: { sessionId: 'chat' }, handlers: { onCopy() {}, onInsertNote() {} } }))
+      }
+      window.__update(1)
+      window.__update(2)
+    }, { MOD, id })
+    // The Electron test clicks inside the nested sandbox. Here check the document and its runtime receipt.
+    const source = call => page.locator('[data-widget-live] [data-sketch-call-id="' + call + '"] .sketch-frame').getAttribute('srcdoc', { timeout: 4000 })
+    const reported = (call, phase) => page.waitForFunction(([c, p]) => window.__reports.some(([id, status]) => id === c && status === p), [call, phase], { timeout: 6000 })
+    await reported('html2', 'ready').catch(async e => {
+      console.log('Card receipts', await page.evaluate(() => [window.__reports, document.querySelector('.harness-chat')?.innerText]))
+      throw e
+    })
+    check('G2a 局部修改在对话中加载完成，旧版折叠，三个摆放入口可用', (await source('html2')).includes('Generate 2') &&
+      await page.locator('.wgt-old').count() === 1 && await page.locator('.wgt-meta .wgt-btn:not([aria-disabled])').count() === 4 &&
+      await page.evaluate(id => window.__widgets.projectOf(id) === '/harness', id))
+    rev = 3
+    await page.evaluate(() => window.__update(3))
+    await reported('html3', 'ready')
+    check('G2b 新工具结果使缓存刷新，同一条回答只展示最新卡片', (await source('html3')).includes('Generate 3') &&
+      await page.locator('[data-widget-live]').count() === 1 && await page.locator('.wgt-old').count() === 2)
+    rev = 4
+    await page.evaluate(() => window.__update(4))
+    await reported('html4', 'error')
+    check('G2c 已保存的新版读不到时回报错误，不把旧版画成新版', await page.locator('.wgt-old').count() === 3 &&
+      await page.locator('[data-widget-live], .wgt-meta, .sketch-frame').count() === 0)
     await page.close()
   }
   // G3 整段对话整理成笔记:complete 收到 custom + 对话记录;新笔记以一级标题命名、标题剥出正文;再来一次重名 → -2
@@ -1129,6 +1222,8 @@ async function groupG(browser) {
       const c2n = await imp('/src/views/chat2/chatToNote\\.ts(\\?|$)', '/src/views/chat2/chatToNote.ts')
       useApp.setState({
         sessions: [{ id: 's1', title: '旧会话' }],
+        // The complete transcript lives below. There is no history backend in this editor fixture.
+        ensureHistoryDepth: async sid => sid === 's1',
         messagesBySession: { s1: [
           { id: 'u1', role: 'user', content: '怎么发版?', status: 'done', timestamp: 1 },
           { id: 'a1', role: 'assistant', content: '先 bump 再打 tag', status: 'done', timestamp: 2 },

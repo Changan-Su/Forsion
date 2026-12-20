@@ -28,6 +28,7 @@ import { runTaskCard } from './chat2/taskLanding'
 import { NO_QUOTE_DRAFT, notesFor, quoteAdded, quoteNoted, quotesFor } from './chat2/quotes'
 import { ReplyPopover } from './chat2/QuoteTile'
 import { askOriginOf, insertReplyToNote } from './chat2/insertToNote'
+import { windowKind, isDockWindow } from '../windowKind'
 import { amadeusAvailable } from '../features/runtime'
 import { resolveDeskPath } from '../stores/deskPlan'
 import { useDeskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
@@ -802,7 +803,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   useLayoutEffect(() => { handlerEnv.current = { s, activeId, activeMessages, copy, speak, startEdit, activeSession, mvModelId, transcript, scrollToBottom } })
   const readOnly = !!params.readOnly
   const childSurface = !!params.childSurface
-  const canInsertNote = amadeusAvailable()
+  const canInsertNote = amadeusAvailable() && !!amadeusRoot && !isDockWindow() && windowKind() !== 'floating'
   const handlerCache = useMemo(() => new Map<string, MessageHandlers>(), [activeId, readOnly, childSurface, canInsertNote, ttsEnabled])
   // 待读插话只有「复制」(撤回 / 立即插话走 PendingSend);编辑 / 回退要等它真的进了对话
   const pendingHandlers = useMemo<MessageHandlers>(() => ({ onCopy: (text) => handlerEnv.current.copy(text) }), [])
