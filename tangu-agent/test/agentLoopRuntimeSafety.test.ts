@@ -1,4 +1,5 @@
 /** 真 loop + 内存 SQLite：重试链预算、中流续写取消、外部引擎沙箱边界。无网络/用户进程。 */
+import { settleActivityWrites } from '../src/services/userActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -89,7 +90,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   if (previousHome === undefined) delete process.env.TANGU_HOME;
   else process.env.TANGU_HOME = previousHome;
-  rmSync(home, { recursive: true, force: true });
+  await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 async function launch(agentConfig: any = {}): Promise<void> {

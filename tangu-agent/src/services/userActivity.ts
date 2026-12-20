@@ -61,21 +61,32 @@ export function formatActivityLine(event: string, detail?: Record<string, unknow
   return line.slice(0, LINE_CAP);
 }
 
+// 还在写的几笔:调用方不等它们;测试删临时目录前用 settleActivityWrites 等完,
+// 不然写失败后的补建目录会把刚删的目录又建出来(rm 报 ENOTEMPTY)
+const inflight = new Set<Promise<void>>();
+
 /** 引擎侧写入口:fire-and-forget,懒建目录,绝不抛。 */
 export function appendActivityLine(event: string, detail?: Record<string, unknown>): void {
   try {
     const line = formatActivityLine(event, detail);
     if (!line) return;
     const file = join(activityDir(), `${localDateStr()}.log`);
-    void fs
+    const write: Promise<void> = fs
       .appendFile(file, line + '\n', 'utf8')
       .catch(async () => {
         try {
           await fs.mkdir(activityDir(), { recursive: true });
           await fs.appendFile(file, line + '\n', 'utf8');
         } catch { /* 装饰性数据,失败即弃 */ }
-      });
+      })
+      .finally(() => { inflight.delete(write); });
+    inflight.add(write);
   } catch { /* 绝不拖累调用方 */ }
+}
+
+/** 等此刻还在写的活动行写完(测试收尾删临时目录前用)。 */
+export async function settleActivityWrites(): Promise<void> {
+  while (inflight.size) await Promise.allSettled([...inflight]);
 }
 
 export interface ReadActivityOptions {
