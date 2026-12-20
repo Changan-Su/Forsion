@@ -1,6 +1,6 @@
 import { Copy, FolderOpen, Link2, LocateFixed } from 'lucide-react'
-import { create } from 'zustand'
-import { buildObjectMenu, getView, registerTabMenuItems, useSpaceStore, useWorkspace, type TabMenuProvider } from '@lcl/engine'
+import { canLocateHostFile, locateHostFile } from './hostFileLocate'
+import { buildObjectMenu, registerTabMenuItems, useSpaceStore, useWorkspace, type TabMenuProvider } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { canRevealInFileManager } from '@amadeus/lib/hostCaps'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -15,27 +15,10 @@ import { sidebarHasNoteTree } from './amadeusLocate'
 import { windowKind } from './windowKind'
 
 registerMessages({
+  'fileTab.copyPath': { zh: '复制路径', en: 'Copy path' },
   'fileTab.links': { zh: '复制链接与路径', en: 'Copy link or path' },
   'fileTab.locate': { zh: '在文件中显示', en: 'Show in files' },
 })
-
-interface FileLocate { leafId: string; path: string; n: number; handled?: boolean }
-export const useFileLocate = create<{ request: FileLocate | null }>(() => ({ request: null }))
-
-export const canLocateHostFile = () => windowKind() === 'main' && !!window.tangu?.listDir && !!readTanguShell()?.FilesPanel && !!getView('workspace')
-
-export function locateHostFile(path: string): void {
-  if (!canLocateHostFile()) return
-  const ws = useWorkspace.getState()
-  if (!ws.rightVisible) ws.toggleSidebar('right')
-  const existing = ws.api?.panels.find((panel) => {
-    const params = panel.params ?? {}
-    return params.__type === 'workspace' && params.__loc === 'right' && params.mode === 'files'
-  })
-  const leaf = existing ? ws.leafById(existing.id) : ws.openView('workspace', { mode: 'files' }, 'right', { newTab: true })
-  if (existing) { existing.api.setActive(); ws.refreshTabs() }
-  if (leaf) useFileLocate.setState((s) => ({ request: { leafId: leaf.id, path, n: (s.request?.n ?? 0) + 1 } }))
-}
 
 export const fileTabMenu: TabMenuProvider = ({ id, type, params }) => {
   const target = fileMenuTarget(type, params)
@@ -55,7 +38,7 @@ export const fileTabMenu: TabMenuProvider = ({ id, type, params }) => {
     if (window.tangu?.revealHostPath) {
       items.push({ id: 'reveal-file', label: translate('panel.action.revealInFileManager'), icon: <FolderOpen size={13} />, run: () => { if (valid()) void window.tangu?.revealHostPath?.(path) } })
     }
-    items.push({ id: 'copy-path', label: translate('panel.action.copyPath'), icon: <Copy size={13} />,
+    items.push({ id: 'copy-path', label: translate('fileTab.copyPath'), icon: <Copy size={13} />,
       run: async () => { if (valid()) { await navigator.clipboard.writeText(path); clearNoteClip() } } })
     return items
   }

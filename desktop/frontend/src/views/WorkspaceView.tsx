@@ -46,7 +46,7 @@ import { ensureAmadeusReady } from '../amadeusPlugins'
 import { EmptyState } from '../components/EmptyState'
 import { hostListEmpty, isEmptySpace } from './hostListEmpty'
 import { AnimatedCollapse } from '../components/AnimatedUI'
-import { useFileLocate } from '../fileTabMenu'
+import { useFileLocate } from '../hostFileLocate'
 
 registerMessages({
   'wsview.all': { zh: '全部', en: 'All' },

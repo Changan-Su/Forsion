@@ -1,3 +1,4 @@
+import '../../tangu/messages'
 import React from 'react'
 import { Archive, ArchiveRestore, Pencil, Plus, Smile, Trash2 } from 'lucide-react'
 import type { SheetMenuItem, SheetMenuSection } from '@lcl/engine'

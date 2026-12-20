@@ -24,6 +24,7 @@ import { fmtSize, b64ToBytes } from '../services/fileKinds'
 import { registerMessages, useI18n } from '../i18n'
 
 registerMessages({
+  'panel.fileCopyPath': { zh: '复制路径', en: 'Copy path' },
   'panel.fileChanged': { zh: '文件已变化，请刷新后重新选择', en: 'File changed. Refresh and select again.' },
   'panel.upload.failed': { zh: '上传失败', en: 'Upload failed' },
   'panel.upload.retry': { zh: '重试', en: 'Retry' },
@@ -668,7 +669,7 @@ const SandboxFilesTab: React.FC<{
     const items: CtxItem[] = []
     if (!multi) items.push({ label: t('panel.action.preview'), icon: <Eye size={13} />, run: () => preview(f) })
     if (!multi) items.push({ label: t('panel.action.download'), icon: <Download size={13} />, run: () => download(f.path) })
-    items.push({ label: t('panel.action.copyPath'), icon: <FileText size={13} />, run: () => navigator.clipboard.writeText(selPaths.join('\n')) })
+    items.push({ label: t('panel.fileCopyPath'), icon: <FileText size={13} />, run: () => navigator.clipboard.writeText(selPaths.join('\n')) })
     if (capsForRef(targetRef).workspaceDelete) items.push({
       separatorBefore: true, label: multi ? t('panel.action.deleteN', { n: String(selPaths.length) }) : t('panel.action.delete'),
       icon: <Trash2 size={13} />, danger: true, run: () => void del(selPaths),

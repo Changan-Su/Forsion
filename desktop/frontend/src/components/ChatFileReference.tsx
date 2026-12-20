@@ -1,5 +1,5 @@
 import { createContext, useEffect, useState, type ReactNode } from 'react'
-import { canLocateHostFile, locateHostFile } from '../fileTabMenu'
+import { canLocateHostFile, locateHostFile } from '../hostFileLocate'
 import { LocateFixed, Columns2, Copy, ExternalLink, Eye, FolderOpen, Link2, MessageSquarePlus, Plus } from 'lucide-react'
 import { useHoverCard } from '@lcl/components'
 import { openMenu, type SheetMenuItem } from '@lcl/engine'
