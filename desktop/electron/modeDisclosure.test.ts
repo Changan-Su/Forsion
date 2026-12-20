@@ -20,7 +20,7 @@ it('reviews real bundle instructions, only adds new tools on upgrade, and reject
     await seed(incoming, ['ask_user', 'remember'])
     expect(await modeChanges(incoming, old, true)).toMatchObject([{ contract: 'ask first', memory: 'agent' }])
     await seed(old, ['ask_user'])
-    expect(await modeChanges(incoming, old, true)).toMatchObject([{ host: ['remember'] }])
+    expect(await modeChanges(incoming, old, true)).toMatchObject([{ changed: true, host: ['remember'] }])
     await seed(old, ['remember', 'ask_user'])
     expect(await modeChanges(incoming, old, true)).toEqual([])
     await seed(old, ['remember', 'ask_user'], 'missing')

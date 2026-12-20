@@ -2,6 +2,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export type ModeNotice = {
+  changed?: boolean
   key: string
   name: { zh: string; en: string }
   host: string[]
@@ -71,6 +72,6 @@ export async function modeChanges(next: string, installed: string, bundle: boole
     const host = row.host.filter(t => !old.host.includes(t))
     const own = row.own.filter(t => !old.own.includes(t))
     if (!host.length && !own.length && old.memory === row.memory && old.approval === row.approval && old.contract === row.contract && old.settings === row.settings) return []
-    return [{ ...row, host, own }]
+    return [{ ...row, changed: true, host, own }]
   })
 }

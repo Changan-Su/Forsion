@@ -1,4 +1,4 @@
-import { defineMainMessages, mtFor } from './mainI18n'
+import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -675,7 +675,8 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  marketInlineReview: true,
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { reviewSlot?: string; codeNotice?: boolean; createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
     extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
@@ -1242,67 +1243,12 @@ if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
   return true
 })
 
-defineMainMessages({
-  'main.modeReview.title': { zh: '确认新增或变更的对话模式', en: 'Review new or changed chat modes' },
-  'main.modeReview.host': { zh: '新增宿主工具 · ', en: 'Added host tools · ' },
-  'main.modeReview.own': { zh: '新增插件工具 · ', en: 'Added plugin tools · ' },
-  'main.modeReview.write': { zh: '可读取并写入 Agent 记忆', en: 'Can read and write agent memory' },
-  'main.modeReview.read': { zh: '只读 Agent 记忆', en: 'Read-only agent memory' },
-  'main.modeReview.approval': { zh: '审批上限 · ', en: 'Approval ceiling · ' },
-  'main.modeReview.readonly': { zh: '只读', en: 'Read only' },
-  'main.modeReview.contract': { zh: '查看完整模式指令', en: 'View full instructions' },
-  'main.modeReview.cancel': { zh: '取消', en: 'Cancel' },
-  'main.modeReview.install': { zh: '确认并安装', en: 'Confirm and install' },
-})
-
-// The reply port belongs only to this download. Package text never becomes markup.
-ipcRenderer.on('market:reviewModes', (event, data: { slug: string; rows: import('./modeDisclosure').ModeNotice[] }) => {
+// Only the preload holds the reply port for the package waiting in the install lock.
+ipcRenderer.on('market:reviewModes', (event, data) => {
   const port = event.ports[0]
-  const zh = document.documentElement.lang.toLowerCase().startsWith('zh')
-  const card = document.createElement('dialog')
-  card.className = 'mk-mode-review'
-  const add = <K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, content = '') => {
-    const el = document.createElement(tag)
-    el.textContent = content
-    parent.append(el)
-    return el
-  }
-  const body = add(card, 'div')
-  body.className = 'mk-src-confirm'
-  const title = mtFor(zh ? 'zh' : 'en', 'main.modeReview.title')
-  card.setAttribute('aria-label', title)
-  add(body, 'strong', title)
-  add(body, 'div', data.slug)
-  for (const row of data.rows) {
-    const group = add(body, 'section')
-    add(group, 'strong', (zh ? row.name.zh : row.name.en) + ' · ' + row.key)
-    if (row.host.length) add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.host') + row.host.join(', '))
-    if (row.own.length) add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.own') + row.own.join(', '))
-    const write = row.memory === 'agent'
-    const memory = add(group, 'div', write ? mtFor(zh ? 'zh' : 'en', 'main.modeReview.write') : mtFor(zh ? 'zh' : 'en', 'main.modeReview.read'))
-    if (write) memory.style.color = 'var(--warning)'
-    add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.approval') + (row.approval === 'readonly' ? mtFor(zh ? 'zh' : 'en', 'main.modeReview.readonly') : row.approval))
-    const details = add(group, 'details')
-    add(details, 'summary', mtFor(zh ? 'zh' : 'en', 'main.modeReview.contract'))
-    add(details, 'pre', row.contract)
-    add(details, 'pre', row.settings)
-  }
-  const actions = add(body, 'div')
-  actions.className = 'mk-src-acts'
-  const cancel = add(actions, 'button', mtFor(zh ? 'zh' : 'en', 'main.modeReview.cancel'))
-  cancel.className = 'btn sm'
-  cancel.onclick = () => card.close()
-  const accept = add(actions, 'button', mtFor(zh ? 'zh' : 'en', 'main.modeReview.install'))
-  accept.className = 'btn sm primary'
-  let confirmed = false
-  accept.onclick = e => { if (e.isTrusted) { confirmed = true; card.close() } }
-  const timeout = setTimeout(() => card.close(), 180000)
-  card.onclose = () => {
-    clearTimeout(timeout)
-    port.postMessage(confirmed)
+  const reply = (approved: boolean) => {
+    port.postMessage(approved)
     port.close()
-    card.remove()
   }
-  document.body.append(card)
-  card.showModal()
+  try { showModeReview(data, reply) } catch { reply(false) }
 })

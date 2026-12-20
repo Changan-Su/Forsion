@@ -6118,7 +6118,7 @@ app.whenReady().then(async () => {
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { createOnlySlug?: string; addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }, extra?: { reviewSlot?: string; codeNotice?: boolean; createOnlySlug?: string; addonRecords?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -6133,6 +6133,7 @@ app.whenReady().then(async () => {
     // 后端 category 对插件家族可能误标(Forsion 插件标成引擎 'plugin')→ 按包内 manifest 实测重定,
     // 否则装进错误目录后两边加载器都不认。返回 effType 让渲染层走对应的装后流程(引擎重扫 / amadeus 重载)。
     const effType = await detectMarketType(downloaded, info.type)
+    if (extra?.codeNotice && effType !== 'plugin' && effType !== 'amadeus-plugin') throw new Error('install: listing changed')
     const createOnly = extra?.createOnlySlug !== undefined
     if (createOnly && (effType !== 'amadeus-plugin' || info.type !== effType || info.installSlug !== extra?.createOnlySlug)) {
       throw new Error('install: listing changed')
@@ -6191,7 +6192,9 @@ app.whenReady().then(async () => {
     const rebase = effType === 'amadeus-plugin' && pluginAddonsEnabled() && addonRebase ? addonRebase : null
     if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
     const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
-      await confirmModes(e.sender, buf, dest, effType, info.installSlug)
+      await confirmModes(e.sender, buf, dest, effType, info.installSlug, {
+        slot: extra?.reviewSlot, codeNotice: extra?.codeNotice, version: info.version,
+      })
       if (effType === 'amadeus-plugin') {
         // A second window may have installed the selected package while it was downloading.
         if (createOnly) await assertNewPluginFolder(tanguHomeDir(), info.installSlug)
