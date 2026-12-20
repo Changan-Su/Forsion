@@ -16,7 +16,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { parseStageInfo, type StageChildInfo } from '../shared/pluginStage'
 import { mtFor } from './mainI18n'
-import './pluginSandbox' // 窗口标题的文案片段(PLUGIN_SANDBOX_MESSAGES)在那边注册
+import { sandboxDeepTrial } from './pluginSandbox'
 
 export interface SandboxSelf {
   pluginId: string
@@ -627,6 +627,10 @@ export function startSandboxChild(self: SandboxSelf, opts: {
         return {}
       }
       case 'status': return { status: await status() }
+      case 'addonDeepTrial': {
+        if (!samplesMode || stage) return { error: 'unknown op' }
+        return { trial: await sandboxDeepTrial(self, await hook('addonDeepTrial()')) }
+      }
       // 「让 Tangu 适配」的宿主核对(第 2 期第 6 步):只给样例实例用(主进程 addonRebase.ts);别的实例回 unknown op
       case 'addonCheck': {
         if (!samplesMode) return { error: 'unknown op' }

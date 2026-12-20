@@ -153,6 +153,7 @@ const suites = {
     'electron/amadeus/ipc.installIdentity.test.ts',
     'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
+    'electron/addonDeepTrial.test.ts', 'electron/pluginSandbox.test.ts', 'frontend/src/sandbox/sandboxSampleStep.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
     'frontend/src/views/inbox/AddonProposalCard.test.ts',
     // Plugin add-ons (G-ui): no main-process English original in a toast, letters with an inbox deadline and a retry,

@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { installedPluginFields } from '@amadeus-shared/pluginSource'
 
 const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
 vi.mock('../amadeus/api', () => ({
@@ -46,6 +47,36 @@ beforeEach(() => {
 afterEach(() => {
   for (const id of [...st().activeIds].reverse()) st().disable(id)
   setAddonsEnabledForTest(undefined)
+})
+
+it('deep trial binding is available only for the resolved external base in the samples window', async () => {
+  const self = window.tangu!.sandbox!.self
+  const read = () => (hook() as Hook & { addonDeepTrial?: () => unknown }).addonDeepTrial
+  expect(read()).toBeUndefined()
+  const requires = ['internals', 'internals-raw']
+  const addon = installedPluginFields({
+    id: 'next', version: '1.0.0', apiVersion: 2, extends: { id: 'reading' }, capabilities: requires,
+    deep: { requires, target: {
+      id: 'reading', version: '1.0.0', main: 'main.js', sha256: '0'.repeat(64),
+      selector: { kind: 'topLevelConstArrow', name: 'interval', parameter: 'amount', bodySha256: '1'.repeat(64) },
+    }, replace: ['add', 'originalDays', 1], samples: [{ input: 1, before: 1, after: 2 }] },
+  }, 'next')
+  try {
+    self.samples = { baseData: false }
+    installSandboxHook()
+    expect(read()?.()).toBeNull()
+    env.sources = [src('reading', ''), src('next', '', addon)]
+    await st().loadExternal()
+    expect(read()?.()).toEqual({ runtimeId: 'reading', version: '1.0.0' })
+    for (const change of [{ version: '2.0.0' }, { preinstalled: true }, { builtin: true }]) {
+      usePluginStore.setState({ plugins: st().plugins.map(p => p.id === 'reading' ? { ...p, version: '1.0.0', preinstalled: false, ...change } : p) })
+      expect(read()?.()).toBeNull()
+    }
+  } finally {
+    delete self.samples
+    installSandboxHook()
+  }
+  expect(read()).toBeUndefined()
 })
 
 describe('样例的一步:先等 setup 落定', () => {

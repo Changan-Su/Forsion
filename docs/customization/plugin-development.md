@@ -758,6 +758,41 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个；使用任一项须在清单顶层写 `minAppVersion`。桌面端默认关闭命令接管，关闭时调用 `ctx.base.commands.replace(id, …)` 会抛出 `addon-not-implemented`。
 
+### 在桌面沙箱试改一段计算
+
+在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。关闭 `pluginAddonDeepEnabled` 仍可核对和试跑。
+
+下面的原插件入口只有一行 `const interval = (amount) => Math.round(amount)`，末尾没有换行。
+
+```json
+{
+  "id": "adjust-reminders",
+  "name": "Adjust reminders",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "extends": [{ "id": "reading" }],
+  "capabilities": ["internals", "internals-raw"],
+  "deep": {
+    "requires": ["internals", "internals-raw"],
+    "target": {
+      "id": "reading", "version": "1.2.0", "main": "main.js",
+      "sha256": "c18f2ce72cc084da83137ff8c024465e746e0b4458906c3cc96874d12c351aa6",
+      "selector": {
+        "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
+        "bodySha256": "9851c0be6559a53367d6f19ae554698eed79e59a7f15e25c6c685c723ebd9d27"
+      }
+    },
+    "replace": ["round", ["mul", "originalDays", 0.8]],
+    "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+  }
+}
+```
+
+- `target` 锁定原插件清单的包名、版本和入口路径。`sha256` 取完整入口文件的字节，`bodySha256` 取返回表达式原文的 UTF-8 字节，保留括号，均用小写十六进制。同版换内容也要重新核对。
+- `selector.kind` 还可用 `topLevelFunction` 指定函数体只有一条 `return` 的顶层函数声明。两种写法都只收一个具名数值参数。计算须能单独调用，只用参数、有限数字、四则运算和下列取整与限值函数。重名、无法辨认的打包或压缩源码、签名包、封存名单里的插件、`extensible: false` 或 `extensible.deep: false` 都会被拒绝。
+- `replace` 只接受 JSON。用 `originalDays` 取原结果，可写有限数字、一元 `round`、`floor`、`ceil` 和二元 `add`、`sub`、`mul`、`div`、`min`、`max`，最多 64 个节点、12 层嵌套。`deep.samples` 需 1 到 64 条数值样例，和顶层样例文件分开。每条的 `before`、`after` 都须精确匹配，至少一条结果有变化。
+- 请使用未压缩的源码，在 `=>` 和函数体的 `{` 旁保留空格。清单和入口文件各不超过 2 MiB，入口每行最多 1,024 个字符，改写前后的目标函数各最多 4,096 个字符。试跑不加载外部常量或辅助函数。
+
 ### 让 Tangu 写一个拓展
 
 最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：

@@ -717,6 +717,16 @@ export function installSandboxHook(): void {
     command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => command(pid, id, args, allowPending === true, typeof settleMs === 'number' && settleMs > 0 ? settleMs : 0),
     openView: (view?: string) => openView(pid, view),
     addonCheck: (views: unknown) => addonCheck(pid, Array.isArray(views) ? views.filter((v): v is string => typeof v === 'string').slice(0, 8) : []),
+    // Bind the trial to the external base actually resolved in this window. The child verifies the copy and runs both functions.
+    ...(main && self.samples && !self.stage && { addonDeepTrial: () => {
+      const { plugins } = usePluginStore.getState()
+      const addon = plugins.find(p => p.id === pid)
+      if (!addon?.deep || addon.blocked || addon.extends?.length !== 1) return null
+      const [base] = basesOfAddon(addon, plugins)
+      if (!base || base.blocked || base.builtin || base.preinstalled || base.extends?.length ||
+          (base.packageId ?? base.id) !== addon.deep.target.id || base.version !== addon.deep.target.version) return null
+      return { runtimeId: base.id, version: base.version }
+    } }),
     openSettings: () => openSettings(pid),
     /** 设置窗口:插件在这扇窗里落定了没有(详情页要等它)。setup 还在 await 时不算(设置面板可能还没注册);
      *  抛了错 / 没激活(停用、被拒载)也算落定:详情页照样画得出来,画的是它为什么没跑。 */

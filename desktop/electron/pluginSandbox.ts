@@ -33,6 +33,8 @@ import { parseSandboxCommandValue, parseSandboxStatus, type SandboxAddon, type S
 import { ADDON_SAMPLE_LIMITS, parseAddonSamples, runAddonSampleCases, sanitizeAddonSamplesPath, type AddonSampleStepAnswer } from '../shared/addonSamples'
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
+import { DeepReason, deepFailure } from '../shared/addonDeep'
+import type { DeepTrialReport } from './addonDeepTrial'
 
 /** 「安装到我的 Forsion」确认框(main.ts 弹)。 */
 export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
@@ -277,6 +279,18 @@ export async function sandboxCopiedBases(sandboxHome: string): Promise<string[]>
   let mark: unknown = null
   try { mark = JSON.parse(await readFile(join(dirname(sandboxHome), BASE_MARK), 'utf8')) } catch { return [] }
   return markFolders(mark).map((f) => join(sandboxHome, 'plugins', f))
+}
+
+/** Use only the copy recorded for this samples instance. Never search the user's installation from the child. */
+export async function sandboxDeepTrial(self: { root: string; dir: string; pluginId: string; samples?: SandboxSamplesGrant }, binding: unknown): Promise<DeepTrialReport> {
+  if (!self.samples || !isAbsolute(self.root)) return deepFailure(DeepReason.Unrunnable)
+  try {
+    const home = join(await realpath(self.root), 'home')
+    const copies = await sandboxCopiedBases(home)
+    if (copies.length !== 1 || await realpath(copies[0]) !== copies[0]) return deepFailure(DeepReason.Unreadable)
+    const { runDeepTrial } = await import('./addonDeepTrial')
+    return await runDeepTrial(self.dir, self.pluginId, copies[0], binding)
+  } catch { return deepFailure(DeepReason.Unreadable) }
 }
 
 /** 这个插件文件夹装的是不是包名为 packageId 的插件(认法同 findSandboxBase:商店目录按清单 id,普通目录按生效 id)。 */
@@ -1294,6 +1308,33 @@ export function createPluginSandbox(deps: SandboxDeps) {
     /** 样例的一步(见 stepIn)。和起停排同一队。 */
     step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
+    /** Explicit diagnostics only. The feature switch never turns a passing trial into permission to load code. */
+    deepTrial: () => serial(async (): Promise<DeepTrialReport & { active: false; blocked?: DeepReason.Disabled }> => {
+      const config = sandboxAddonConfig(true, deps)
+      const blocked = 'pluginAddonDeepEnabled' in config && config.pluginAddonDeepEnabled === true ? {} : { blocked: DeepReason.Disabled as const }
+      const unavailable = { ...deepFailure(DeepReason.Unrunnable), active: false as const, ...blocked }
+      const c = child
+      if (folder !== 'samples' || !c?.sock || c.exited) return unavailable
+      if (c.addons?.length !== 1 || !c.addon) return { ...unavailable, reason: DeepReason.SingleBase }
+      const current = await findSandboxBase(deps.forsionHome(), c.addon.base).catch(() => null)
+      if (!current || current.folder !== c.addon.folder) return { ...unavailable, reason: DeepReason.Unreadable }
+      const { checkTrialOriginal } = await import('./addonDeepTrial')
+      const checked = await checkTrialOriginal(c.dir, c.manifest.pluginId, current.dir)
+      if (!checked.ok) return { ...unavailable, reason: checked.reason }
+      const reply = await request(c, 'addonDeepTrial').catch(() => null)
+      const trial = reply?.trial as DeepTrialReport | undefined
+      if (!trial || child !== c || c.exited) return unavailable
+      if (trial.ok === false && Object.values(DeepReason).includes(trial.reason)) {
+        return { ...unavailable, reason: trial.reason, ...(Number.isSafeInteger(trial.sample) && { sample: trial.sample }) }
+      }
+      const samples = checked.deep.samples
+      if (trial.ok !== true || !Array.isArray(trial.rows) || trial.rows.length !== samples.length ||
+          !samples.every((s, i) => {
+            const row = trial.rows[i]
+            return row?.input === s.input && row.before === s.before && row.after === s.after
+          }) || !samples.some(s => s.before !== s.after)) return unavailable
+      return { ok: true, rows: samples, active: false, ...blocked }
+    }),
     /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
     wipe: (pluginId: string): Promise<boolean> => serial(async () => {
       // 子进程真退出了才删(还在跑的会接着往槽位里写;下一轮也不能和它叠着)
