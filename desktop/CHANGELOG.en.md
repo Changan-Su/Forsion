@@ -11,7 +11,7 @@
 - **Agent profiles** — Open a profile from an avatar card to preview it in the current window, a new tab, a split view, or a separate window. When you review a built-in Agent update, the previous profile and personal copies keep their original portraits.
 - **File menus** — Right-click a file in Penzor or press Shift+F10 to open its menu. Paste copied files to upload them. Pasting a path as text won’t upload a file.
 - **Events** — Event banners and thumbnails follow the window’s light or dark theme. Events with a single image use it in both themes.
-- **Plugin installation** — Review the chat modes a plugin wants to add before deciding whether to install it.
+- **Plugin installation** — Review the chat modes a plugin wants to add before deciding whether to install it. Enable the plugin to see its modes in open chats. Disable it to remove them from the list.
 
 ## 2.15.4 (2026-12-20)
 

@@ -671,8 +671,9 @@ async function main() {
       check('⑥ 方向键切换详情', !(await note.evaluate(el => el.classList.contains('sel'))))
     }
     await shot('drive-done-fail')
-    await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
-    await win.waitForTimeout(400)
+    await win.locator('.pz-txfoot button', { hasText: /^清除$/ }).click({ timeout: 5000 })
+    // Clearing goes through IPC and a second transfer-list read before rendering.
+    await win.locator('.pz-txcard, .pz-txpill').first().waitFor({ state: 'detached', timeout: 5000 })
     check('⑥ 清除后卡片收掉', !(await win.locator('.pz-txcard, .pz-txpill').count()))
 
     await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[3]])
