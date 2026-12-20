@@ -11,7 +11,9 @@ import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
   Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
-import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { effectiveTtsConfig } from '../../services/ttsService'
+import { dictationStreamable, type ChatCallParams } from '../../mini/voiceCallMode'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
@@ -814,6 +816,15 @@ export const Composer2: React.FC<{
         [e.sessionId]: { ...st.configBySession[e.sessionId], thinkingLevel: e.level as AgentConfig['thinkingLevel'], ...(e.level !== 'max' ? { ultra: undefined } : {}) } } } : {})
     })
   }, [liveOwnerResolved])
+  // 通话窗(Mini 另一个渲染进程)读不到这边的会话缓存:本会话的模型 / 配置变了就把新的委派参数发过去,下一轮起按新的跑
+  // (主模型语音的每一轮、实时语音之后交给 Tangu 的 run)。Mini 只认自己那通电话的会话。
+  const callSessionModel = useApp((s) => (activeSessionId ? s.sessions.find((x) => x.id === activeSessionId)?.model_id : undefined))
+  const callSessionCfg = useApp((s) => (activeSessionId ? s.configBySession[activeSessionId] : undefined))
+  useEffect(() => {
+    if (!liveOwnerResolved || !activeSessionId || phoneCall) return
+    const { modelId, agentConfig } = useApp.getState().voiceRunParams(activeSessionId)
+    postCallEvent({ kind: 'run', sessionId: activeSessionId, run: { model_id: modelId, agent_config: agentConfig } })
+  }, [liveOwnerResolved, activeSessionId, callSessionModel, callSessionCfg, phoneCall])
   const startVoiceCall = async () => {
     if (callStarting) return
     track('chat.voiceCall') // 打过一通 = 通话键首次提示「会了」(宿主 amadeus/plugins/hostTips.ts)
@@ -832,8 +843,18 @@ export const Composer2: React.FC<{
       // 通话只走本端的引擎(桌面 = 本机引擎,只收回环;手机 = 云网关);绑在别的电脑上的会话没有 WebSocket 转发,别带着令牌白连一趟
       if (target.key !== 'home') { setCallError(t(phoneCall ? 'livecall.cloudOnly' : 'livecall.localOnly')); return }
       const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid)
+      // 谁来说话(桌面才有):记住的是主模型时,通话窗要知道听写和朗读能不能用、药丸上是哪个模型;开不了就由通话窗退回实时语音
+      const cfg = phoneCall ? null : await window.tangu?.getConfig?.().catch(() => null)
+      const st = useApp.getState()
+      const ttsCfg = cfg ? effectiveTtsConfig(cfg, st.modelsResp, forsionSignedIn) : null
+      const chat: ChatCallParams | undefined = cfg ? {
+        tts: ttsCfg?.ttsModelId?.trim() ? { model: ttsCfg.ttsModelId.trim(), ...(ttsCfg.ttsVoice ? { voice: ttsCfg.ttsVoice } : {}), ...(ttsCfg.ttsSpeed && ttsCfg.ttsSpeed !== 1 ? { speed: ttsCfg.ttsSpeed } : {}) } : null,
+        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
+        modelName: st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop() || '',
+      } : undefined
       const view = { type: 'voice-call', params: { sessionId: sid, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
-        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig } } }
+        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig },
+        ...(chat ? { chat, mode: cfg?.voiceCallMode === 'chat' ? 'chat' : 'realtime' } : {}) } }
       // 同一会话再按一次 = 把(可能被 ⌘⇧M 藏起来的)通话卡叫回来:Mini 只更新同一 leaf 的参数,不重挂、不重拨(e2e R14)。
       // 手机没有 Mini 窗:同一组参数交给页面顶上的通话条(正在打时再按同样不重拨;上一通已经收线则拨新的,见 openCallLayer)。
       if (window.tangu?.openMini) window.tangu.openMini({ view, mainView: { type: 'chat', params: { sessionId: sid } }, title: t('livecall.title') })

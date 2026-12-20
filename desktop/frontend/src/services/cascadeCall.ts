@@ -1,0 +1,557 @@
+/**
+ * 语音通话的「主模型语音」模式(方案页 docs/ToBeImproved/主模型语音方案_2026-12-20,仓根):
+ * 听写 → 输入框药丸上的主模型(正常 agent 循环)→ 回复边生成边按句朗读。和 realtimeCall.ts 的实时语音并列,
+ * 同一张通话卡、同一份通话状态(claimCall),界面按 state.mode 区分。
+ *
+ * 全在通话小窗(Mini)这个渲染进程里串:
+ * - 听写:window.tangu.openVoiceInput(主进程 asr:streamStart,百炼直连已开 server_vad;本机 SenseVoice 同一套事件但没有 speech_started)。
+ *   一条连接连续出多段,每段定稿(…transcription.completed)交给 TurnRouter。
+ * - TurnRouter:整句停止词 → abort 这一轮;有在跑的 run → steer + expedite(返回 false = 正在收尾,等它结束再作新一轮发出);
+ *   否则 POST /agent/runs,带 ephemeral_hint(voiceCascadeHint.ts)。不传 user_message_id:用户这句由引擎照常插入。
+ * - 主窗:每轮出了第一个事件(这时引擎已插好用户那行)就发 activity,主窗 pollSession 接上这一轮的流;插话的用户行由主窗的
+ *   turn_boundary 处理插进对话。通话中在主窗打字照常发出(这个模式不登记「在通话」),这边轮询 listActiveRuns 发现那一轮也念。
+ * - 朗读:token → speechChunker → /agent/tts 逐句合成(放一句时合成下一句)→ 本文件自己的 WebAudio 输出(不用 ttsService 的
+ *   单例 <audio>:麦克风回声消除认 WebAudio 外放,口型 / 光环也读这里的电平)。进度句、审批句、「好，停了」接通时预合成。
+ * - 打断:speech_started → 音量压到三成;听写出了 ≥ 2 个字 → 停放音、清队列,run 不停;定稿只有语气词 → 恢复,从下一句接着念。
+ *   插话之后到引擎读到它(turn_boundary)之前的 token 是旧话,不念。
+ * - 挂断 / 关窗:停放音、关听写、退订;正在跑的 run 不停,结果照常落主窗。
+ */
+import type { EngineTarget } from './engine/target'
+import type { AgentConfig, AgentRunEvent } from '../types'
+import type { OpenVoiceInput, VoiceInputConnection } from '../../../shared/voiceInputStream'
+import { VOICE_INPUT_RATE } from '../../../shared/voiceInputStream'
+import { abortRun, expediteSteer, listActiveRuns, startRun, steerRun, subscribeRunEvents } from './agentRunService'
+import { synthesizeTts } from './backendService'
+import { BARGE_IN_RMS, claimCall, getCall as currentState, type CallState } from './realtimeCall'
+import { CALL_VOICE_BEAT_MS, CALL_VOICE_TICK_MS, postCallVoice } from './callVoice'
+import { createSpeechChunker, type SpeechChunker } from './speechChunker'
+import { createProgressGate, voiceProgressKey, VOICE_PROGRESS_KEYS, type VoiceProgressKey } from './voiceProgress'
+import { interruptChars, isFillerUtterance, isStopUtterance } from './voiceStopWords'
+import { CASCADE_VOICE_HINT } from './voiceCascadeHint'
+import { registerMessages, translate } from '../i18n'
+
+registerMessages({
+  'livecall.progress.openApp': { zh: '正在打开应用…', en: 'Opening the app…' },
+  'livecall.progress.lookScreen': { zh: '正在看屏幕…', en: 'Looking at the screen…' },
+  'livecall.progress.waitScreen': { zh: '等画面加载…', en: 'Waiting for the screen…' },
+  'livecall.progress.openPage': { zh: '正在打开网页…', en: 'Opening a web page…' },
+  'livecall.progress.readPage': { zh: '正在读取网页…', en: 'Reading the page…' },
+  'livecall.progress.click': { zh: '正在点击…', en: 'Clicking…' },
+  'livecall.progress.type': { zh: '正在输入…', en: 'Typing…' },
+  'livecall.progress.key': { zh: '正在按键…', en: 'Pressing keys…' },
+  'livecall.progress.scroll': { zh: '正在滚动…', en: 'Scrolling…' },
+  'livecall.progress.drag': { zh: '正在拖动…', en: 'Dragging…' },
+  'livecall.progress.search': { zh: '正在查资料…', en: 'Looking it up…' },
+  'livecall.progress.readFile': { zh: '正在读文件…', en: 'Reading files…' },
+  'livecall.progress.writeFile': { zh: '正在改文件…', en: 'Editing files…' },
+  'livecall.progress.command': { zh: '正在跑命令…', en: 'Running a command…' },
+  'livecall.progress.delegate': { zh: '正在分头去做…', en: 'Splitting up the work…' },
+  'livecall.progress.working': { zh: '正在处理…', en: 'Working…' },
+  'livecall.approvalSpoken': { zh: '有一步要你在屏幕上确认。', en: 'One step needs your OK on screen.' },
+  'livecall.stoppedSpoken': { zh: '好，停了。', en: 'OK, stopped.' },
+  'livecall.dictationLost': { zh: '听写连接断了', en: 'dictation disconnected' },
+  'livecall.chatNeedsSetup': { zh: '先在设置里配好听写和朗读', en: 'Set up dictation and read-aloud in Settings first' },
+})
+
+// ── 插话路由(纯逻辑,单测见 cascadeCall.test.ts) ─────────────────────────────
+
+export interface TurnPort {
+  /** 这个会话此刻在跑的 run(running / queued);读失败抛错。 */
+  activeRun(): Promise<string | null>
+  start(text: string): Promise<string>
+  /** false = 这一轮已经在收尾,收不下插话。 */
+  steer(runId: string, text: string): Promise<boolean>
+  expedite(runId: string): Promise<void>
+  abort(runId: string): Promise<void>
+}
+
+export type TurnOutcome =
+  | { kind: 'ignored' }
+  | { kind: 'stopped'; runId: string | null }
+  | { kind: 'steered'; runId: string }
+  | { kind: 'started'; runId: string }
+  /** steer 被拒:等 runId 收尾后再作新一轮发出(调用方在那一轮 done 时调 TurnRouter.runEnded)。 */
+  | { kind: 'deferred'; runId: string }
+
+export interface TurnRouter {
+  /** 一段听写定稿。串行处理:上一段还没路由完,这一段排在它后面(不并发起两轮)。 */
+  final(text: string): Promise<TurnOutcome>
+  /** 某一轮收尾了:之前因为它在收尾而没插进去的话,现在作为新一轮发出。返回新 run 的 id。 */
+  runEnded(runId: string): Promise<string | null>
+}
+
+export function createTurnRouter(port: TurnPort): TurnRouter {
+  let chain: Promise<unknown> = Promise.resolve()
+  const deferred = new Map<string, string[]>() // 在收尾的 runId → 等它结束再发的话(按先后)
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = chain.then(fn, fn)
+    chain = next.catch(() => {})
+    return next
+  }
+  return {
+    final: (raw) => serial(async (): Promise<TurnOutcome> => {
+      const text = raw.trim()
+      if (!text || isFillerUtterance(text)) return { kind: 'ignored' }
+      const active = await port.activeRun()
+      if (isStopUtterance(text)) {
+        if (active) await port.abort(active)
+        for (const id of deferred.keys()) deferred.delete(id) // 喊停也作废等着发的话
+        return { kind: 'stopped', runId: active }
+      }
+      if (active) {
+        const queued = deferred.get(active)
+        if (queued) { queued.push(text); return { kind: 'deferred', runId: active } }
+        if (await port.steer(active, text)) {
+          await port.expedite(active).catch(() => {})
+          return { kind: 'steered', runId: active }
+        }
+        deferred.set(active, [text])
+        return { kind: 'deferred', runId: active }
+      }
+      return { kind: 'started', runId: await port.start(text) }
+    }),
+    runEnded: (runId) => serial(async () => {
+      const queued = deferred.get(runId)
+      if (!queued) return null
+      deferred.delete(runId)
+      return port.start(queued.join('\n'))
+    }),
+  }
+}
+
+// ── 通话本体 ─────────────────────────────────────────────────────────────────
+
+export interface CascadeCallOptions {
+  target: EngineTarget
+  sessionId: string
+  run: { model_id: string; agent_config: object }
+  micId?: string
+  speakerId?: string
+  /** 朗读:设置 → 语音朗读 的模型 / 音色 / 语速(effectiveTtsConfig 之后的)。 */
+  tts: { model: string; voice?: string; speed?: number }
+  /** 听写用的模型;不给 = 主进程按「设置 → 听写」选。 */
+  asrModelId?: string
+  locale?: 'zh' | 'en'
+  onActivity?: () => void
+  /** 通话中从实时语音换过来:计时接着算。 */
+  connectedAt?: number | null
+  /** 测试 / 台架注入;缺省 window.tangu.openVoiceInput。 */
+  openVoiceInput?: OpenVoiceInput
+}
+
+/** 朗读时用户开口:先压到这个音量,听写出了 ≥ 2 个字才停。 */
+export const DUCK_GAIN = 0.3
+/** 没在等哪一轮时,隔多久问一次引擎这个会话有没有新起的 run(主窗打字起的那一轮也要念)。 */
+const DISCOVER_MS = 1500
+/** 听写连接断了重连的次数上限(每通;连上并出过字就清零)。 */
+const ASR_RETRIES = 3
+
+interface Clip { text: string; buffer: Promise<AudioBuffer | null> }
+
+export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
+  const t = (key: string): string => translate(key)
+  let ended = false
+  const finish = (error?: string): void => {
+    if (ended) return
+    ended = true
+    window.clearInterval(tickTimer)
+    window.clearInterval(voiceTimer)
+    window.clearInterval(discoverTimer)
+    window.removeEventListener('pagehide', voiceBye)
+    subs.forEach((ac) => ac.abort())
+    subs.clear()
+    synthAbort.abort()
+    stopPlayback(true)
+    asr?.close()
+    asr = null
+    capture?.disconnect()
+    stream?.getTracks().forEach((tr) => tr.stop())
+    void inCtx.close().catch(() => {})
+    void outCtx.close().catch(() => {})
+    if (handle.current()) voiceBye()
+    handle.release(error)
+    ping(300)
+  }
+  const init: CallState = {
+    sessionId: o.sessionId, phase: 'connecting', muted: false, working: null, analyser: null,
+    connectedAt: o.connectedAt ?? null, live: { availability: null, on: false, acting: false, justDone: false },
+    mode: 'chat', line: null, acting: false, waiting: false,
+  }
+  let run = o.run
+  const handle = claimCall(init, finish, {
+    mic: async (id) => {
+      const next = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(id) })
+      if (ended) { next.getTracks().forEach((tr) => tr.stop()); return }
+      micSrc?.disconnect()
+      stream?.getTracks().forEach((tr) => tr.stop())
+      stream = next
+      attachMic()
+    },
+    speaker: (id) => setSink(id),
+    run: (next) => { run = next },
+    text: () => false, // 这个模式下主窗打的字照常发出,不进电话
+    live: () => {},
+    liveCheck: () => {},
+  })
+  const own = handle.own
+  const ping = (delay = 500): void => { if (o.onActivity) window.setTimeout(o.onActivity, delay) }
+
+  // ── 音频 ──
+  const inCtx = new AudioContext({ sampleRate: VOICE_INPUT_RATE })
+  const outCtx = new AudioContext()
+  const micAnalyser = inCtx.createAnalyser()
+  const outGain = outCtx.createGain()
+  const outAnalyser = outCtx.createAnalyser()
+  outGain.connect(outAnalyser)
+  outAnalyser.connect(outCtx.destination)
+  let stream: MediaStream | null = null
+  let micSrc: MediaStreamAudioSourceNode | null = null
+  let capture: ScriptProcessorNode | null = null
+  const micConstraints = (id?: string): MediaTrackConstraints => ({
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, ...(id ? { deviceId: id } : {}),
+  })
+  const attachMic = (): void => {
+    if (!stream) return
+    micSrc = inCtx.createMediaStreamSource(stream)
+    micSrc.connect(micAnalyser)
+    if (capture) micSrc.connect(capture)
+  }
+  const setSink = (id: string): Promise<void> =>
+    ((outCtx as unknown as { setSinkId?: (id: string) => Promise<void> }).setSinkId?.(id) ?? Promise.resolve())
+      .catch((e: unknown) => console.warn('[cascade] setSinkId failed:', e))
+
+  // ── 放音队列 ──
+  const synthAbort = new AbortController()
+  const queue: Clip[] = [] // 待念(第一项可能正在合成)
+  let playing: { clip: Clip; src: AudioBufferSourceNode } | null = null
+  let paused = false // 被开口打断:停在这里,定稿出来再定是接着念还是清掉
+  let generation = 0
+  let lastSpokeAt = 0
+  const synth = (text: string): Promise<AudioBuffer | null> =>
+    synthesizeTts(o.target, { text, model: o.tts.model, ...(o.tts.voice ? { voice: o.tts.voice } : {}), ...(o.tts.speed && o.tts.speed !== 1 ? { speed: o.tts.speed } : {}) }, synthAbort.signal)
+      .then((blob) => blob.arrayBuffer())
+      .then((buf) => outCtx.decodeAudioData(buf))
+      .catch((e) => { if (!ended && e?.name !== 'AbortError') console.warn('[cascade] tts failed:', e); return null })
+  const clipOf = (text: string): Clip => ({ text, buffer: synth(text) })
+  /** 放一句时合成下一句:队里最多提前合成 2 句(clipOf 一建就开始合成,所以只在入队时建)。 */
+  const enqueue = (text: string): void => {
+    if (ended) return
+    queue.push(clipOf(text))
+    pump()
+  }
+  const pump = (): void => {
+    if (ended || playing || paused || !queue.length) return
+    const clip = queue[0]
+    const gen = generation
+    void clip.buffer.then((buffer) => {
+      if (ended || gen !== generation || playing || paused || queue[0] !== clip) return
+      queue.shift()
+      if (!buffer) { pump(); return }
+      const src = outCtx.createBufferSource()
+      src.buffer = buffer
+      src.connect(outGain)
+      playing = { clip, src }
+      src.onended = () => {
+        if (playing?.src !== src) return
+        playing = null
+        lastSpokeAt = Date.now()
+        if (!queue.length) own({ phase: 'listening', analyser: micAnalyser, line: null })
+        pump()
+      }
+      src.start()
+      lastSpokeAt = Date.now()
+      own({ phase: 'speaking', analyser: outAnalyser, line: clip.text })
+    })
+  }
+  /** 停放音。clear = 连待念的一起清掉;否则只停当前这句(被打断的那句不重念),队里的留着等定稿。 */
+  function stopPlayback(clear: boolean): void {
+    generation++
+    if (playing) { const p = playing; playing = null; try { p.src.onended = null; p.src.stop() } catch { /* 已停 */ } }
+    if (clear) queue.length = 0
+    outGain.gain.value = 1
+  }
+
+  // 预合成:进度句十来句、审批句、「好，停了」(接通就合,用时零等待)
+  const cached = new Map<string, Clip>()
+  const cachedClip = (key: string): Clip => {
+    let c = cached.get(key)
+    if (!c) { c = clipOf(t(key)); cached.set(key, c) }
+    return c
+  }
+  const speakCached = (key: string): void => {
+    if (ended) return
+    queue.push(cachedClip(key))
+    pump()
+  }
+
+  // ── 口型 / 电平上报(同 realtimeCall)──
+  const lvl = new Uint8Array(outAnalyser.fftSize)
+  let saidPhase = ''
+  let saidAt = 0
+  const voiceTimer = window.setInterval(() => {
+    const s = getState()
+    if (ended || !s) return
+    const speaking = !!playing
+    const phase = speaking ? 'speaking' : s.phase
+    const now = Date.now()
+    if (!speaking && phase === saidPhase && now - saidAt < CALL_VOICE_BEAT_MS) return
+    let level = 0
+    if (speaking) {
+      outAnalyser.getByteTimeDomainData(lvl)
+      const from = lvl.length >> 1
+      let sum = 0
+      for (let i = from; i < lvl.length; i++) { const v = (lvl[i] - 128) / 128; sum += v * v }
+      level = Math.min(1, Math.sqrt(sum / (lvl.length - from)) * 4)
+    }
+    saidPhase = phase
+    saidAt = now
+    postCallVoice({ sessionId: o.sessionId, phase, level })
+  }, CALL_VOICE_TICK_MS)
+  const voiceBye = (): void => postCallVoice(null)
+  window.addEventListener('pagehide', voiceBye)
+
+  // ── run 订阅 ──
+  interface Watched { runId: string; chunker: SpeechChunker; stale: boolean; tools: Map<string, { key: VoiceProgressKey; at: number }>; approvals: Set<string>; announced: boolean }
+  const subs = new Map<string, AbortController>()
+  const seen = new Set<string>() // 念过 / 在念的 run(发现时跳过);接通前就在跑的也记进来,不从头念
+  let watched: Watched | null = null
+  const gate = createProgressGate()
+
+  const takeSentences = (w: Watched, list: string[]): void => {
+    if (w.stale || watched !== w) return
+    for (const s of list) enqueue(s)
+  }
+  const watch = (runId: string): void => {
+    if (ended || subs.has(runId)) return
+    seen.add(runId)
+    const w: Watched = { runId, chunker: createSpeechChunker(), stale: false, tools: new Map(), approvals: new Set(), announced: false }
+    watched = w
+    const ac = new AbortController()
+    subs.set(runId, ac)
+    own({ phase: 'thinking', acting: false, waiting: false })
+    const onEvent = (ev: AgentRunEvent): void => {
+      if (ended || ac.signal.aborted) return
+      const p = ev.payload || {}
+      if (!w.announced) { w.announced = true; ping(0) } // 引擎已插好用户那行:叫主窗接上这一轮的流
+      switch (ev.type) {
+        case 'token':
+          if (typeof p.delta === 'string') takeSentences(w, w.chunker.push(p.delta, Date.now()))
+          break
+        case 'tool_call':
+          if (p.id) w.tools.set(String(p.id), { key: voiceProgressKey(String(p.name || ''), p.arguments), at: Date.now() })
+          if (watched === w) own({ acting: true })
+          break
+        case 'tool_result':
+          if (p.id) w.tools.delete(String(p.id))
+          if (watched === w && !w.tools.size) own({ acting: false })
+          break
+        case 'approval_request': {
+          const id = String(p.approvalId || p.id || p.approval_id || '')
+          if (id && !w.approvals.has(id)) {
+            w.approvals.add(id)
+            if (watched === w) { own({ waiting: true }); if (!w.stale) speakCached('livecall.approvalSpoken') }
+          }
+          break
+        }
+        case 'approval_result':
+          if (watched === w) own({ waiting: false })
+          break
+        case 'turn_boundary':
+          // 插话被引擎读到了:之前那段的尾巴照常交出(没插话时)或丢掉(插话后的旧话),从新一段起念
+          if (!w.stale) takeSentences(w, w.chunker.flush())
+          w.chunker = createSpeechChunker()
+          w.stale = false
+          w.tools.clear()
+          if (watched === w) own({ acting: false })
+          break
+        case 'done': case 'error': case 'aborted': case 'interrupted':
+          ended_(w, ev.type)
+          break
+      }
+    }
+    void subscribeRunEvents(o.target, runId, onEvent, ac.signal).catch((e) => {
+      if (!ac.signal.aborted) console.warn('[cascade] run events failed:', e)
+    }).finally(() => ended_(w, 'closed'))
+  }
+  const ended_ = (w: Watched, how: string): void => {
+    const ac = subs.get(w.runId)
+    if (!ac) return
+    subs.delete(w.runId)
+    ac.abort()
+    if (how !== 'aborted') takeSentences(w, w.chunker.flush())
+    if (watched === w) {
+      watched = null
+      own({ acting: false, waiting: false, ...(!playing && !queue.length ? { phase: 'listening' as const, analyser: micAnalyser, line: null } : {}) })
+    }
+    ping(300)
+    void router.runEnded(w.runId).then((next) => { if (next) watch(next) }).catch((e) => console.warn('[cascade] deferred send failed:', e))
+  }
+
+  // ── 定稿 → 路由 ──
+  const router = createTurnRouter({
+    activeRun: async () => {
+      if (watched) return watched.runId
+      const list = await listActiveRuns(o.target, o.sessionId)
+      return list.find((r) => r.status === 'running' || r.status === 'queued')?.id ?? null
+    },
+    start: async (text) => {
+      const r = await startRun(o.target, { sessionId: o.sessionId, message: text, modelId: run.model_id || undefined, agentConfig: run.agent_config as AgentConfig, ephemeralHint: CASCADE_VOICE_HINT })
+      watch(r.runId)
+      return r.runId
+    },
+    steer: async (runId, text) => (await steerRun(o.target, runId, { message: text })).ok,
+    expedite: async (runId) => { await expediteSteer(o.target, runId) },
+    abort: (runId) => abortRun(o.target, runId),
+  })
+
+  const onFinal = (text: string): void => {
+    heardChars = 0
+    const real = !!text.trim() && !isFillerUtterance(text)
+    if (!real) {
+      // 只是「嗯 / 啊」或咳嗽:恢复音量,从下一句接着念
+      outGain.gain.value = 1
+      if (paused) { paused = false; pump() }
+      if (!playing && !queue.length) own({ phase: watched ? 'thinking' : 'listening', analyser: micAnalyser })
+      return
+    }
+    paused = false
+    stopPlayback(true)
+    if (watched) watched.stale = true // 引擎读到这句之前的 token 是旧话
+    own({ phase: 'thinking', analyser: micAnalyser, line: null })
+    void router.final(text).then((out) => {
+      // stopped:这一轮已 abort;steered:等 turn_boundary 再念;deferred:那一轮剩下的是旧话,这句等它收尾后作新一轮发出
+      if (out.kind === 'stopped') speakCached('livecall.stoppedSpoken')
+    }).catch((e) => {
+      console.warn('[cascade] send failed:', e)
+      own({ phase: watched ? 'thinking' : 'listening', line: null })
+    })
+  }
+  let heardChars = 0
+  const onSpeechStarted = (): void => {
+    if (playing || queue.length) outGain.gain.value = DUCK_GAIN
+    own({ phase: 'hearing', analyser: micAnalyser })
+  }
+  const onPartial = (text: string): void => {
+    heardChars = interruptChars(text)
+    if (heardChars >= 2 && !isFillerUtterance(text) && (playing || queue.length) && !paused) {
+      paused = true
+      stopPlayback(false) // 停当前这句,队里的等定稿再定
+    }
+    if (getState()?.phase !== 'hearing') own({ phase: 'hearing', analyser: micAnalyser })
+  }
+
+  // ── 听写 ──
+  const open = o.openVoiceInput ?? window.tangu?.openVoiceInput
+  let asr: VoiceInputConnection | null = null
+  let asrReady = false
+  let asrFails = 0
+  const asrBuffered: ArrayBuffer[] = []
+  const partials = new Map<string, string>()
+  const connectAsr = (): void => {
+    if (ended || !open) return
+    asrReady = false
+    partials.clear()
+    let conn: VoiceInputConnection | null = null
+    const lost = (): void => {
+      if (ended || asr !== conn) return
+      asr?.close()
+      asr = null
+      if (++asrFails > ASR_RETRIES) { finish(t('livecall.dictationLost')); return }
+      window.setTimeout(connectAsr, 300 * asrFails)
+    }
+    conn = open(o.asrModelId, (event) => queueMicrotask(() => {
+      if (ended || asr !== conn) return
+      if (event.type === 'closed') { lost(); return }
+      if (event.type !== 'message') return
+      let m: any
+      try { m = JSON.parse(event.data) } catch { return }
+      if (m.type === 'session.updated') {
+        if (!asrReady) {
+          asrReady = true
+          for (const pcm of asrBuffered.splice(0)) { try { conn?.write(pcm) } catch { lost(); return } }
+          if (!getState()?.connectedAt) own({ connectedAt: Date.now() })
+          if (getState()?.phase === 'connecting') own({ phase: 'listening', analyser: micAnalyser })
+        }
+      } else if (m.type === 'input_audio_buffer.speech_started') onSpeechStarted()
+      else if (m.type === 'conversation.item.input_audio_transcription.text' && typeof m.item_id === 'string') {
+        const text = String(m.text || '') + (typeof m.stash === 'string' ? m.stash : '')
+        partials.set(m.item_id, text)
+        onPartial(text)
+      } else if (m.type === 'conversation.item.input_audio_transcription.completed' && typeof m.item_id === 'string') {
+        asrFails = 0
+        partials.delete(m.item_id)
+        onFinal(String(m.transcript || ''))
+      } else if (m.type === 'error' || m.type === 'conversation.item.input_audio_transcription.failed') {
+        console.warn('[cascade] dictation error:', m.error?.message || m.type)
+        if (m.type === 'error') lost()
+        else onFinal('')
+      }
+    }))
+    asr = conn
+    if (!conn) lost()
+  }
+
+  // ── 定时:切句器首句 600 ms、进度句、发现主窗打字起的 run ──
+  const tickTimer = window.setInterval(() => {
+    const w = watched
+    if (ended || !w) return
+    takeSentences(w, w.chunker.tick(Date.now()))
+    if (w.stale || paused || playing || queue.length || !w.tools.size) return
+    const now = Date.now()
+    for (const tool of w.tools.values()) {
+      if (gate.shouldSpeak(tool.key, now - tool.at, now, lastSpokeAt)) {
+        gate.spoke(tool.key, now)
+        speakCached(tool.key)
+        break
+      }
+    }
+  }, 100)
+  let discovering = false
+  const discoverTimer = window.setInterval(() => {
+    if (ended || watched || discovering) return
+    discovering = true
+    void listActiveRuns(o.target, o.sessionId).then((list) => {
+      for (const r of list) if ((r.status === 'running' || r.status === 'queued') && !seen.has(r.id)) { watch(r.id); break }
+    }).catch(() => {}).finally(() => { discovering = false })
+  }, DISCOVER_MS)
+
+  // ── 接通 ──
+  try {
+    if (!open) throw new Error(t('livecall.chatNeedsSetup'))
+    // 接通前就在跑的 run 不从头念(那是打电话之前的事)
+    try { for (const r of await listActiveRuns(o.target, o.sessionId)) seen.add(r.id) } catch { /* 读不到就当没有 */ }
+    stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(o.micId) })
+    if (ended) { stream.getTracks().forEach((tr) => tr.stop()); return }
+    if (o.speakerId) await setSink(o.speakerId)
+    capture = inCtx.createScriptProcessor(1024, 1, 1)
+    capture.connect(inCtx.destination)
+    capture.onaudioprocess = (e) => {
+      const s = getState()
+      if (ended || !s) return
+      const f = e.inputBuffer.getChannelData(0)
+      let sum = 0
+      for (let i = 0; i < f.length; i++) sum += f[i] * f[i]
+      // 静音 / 放音时低于打断门槛的回声:送静音(保持听写的断句节奏,不让自己的声音被当成用户说话)
+      const gated = s.muted || (!!playing && Math.sqrt(sum / f.length) < BARGE_IN_RMS)
+      const pcm = new Int16Array(f.length)
+      if (!gated) for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767)))
+      if (asr && asrReady) { try { asr.write(pcm.buffer) } catch { /* 连接正断,lost 会重连 */ } }
+      else if (asrBuffered.length < 64) asrBuffered.push(pcm.buffer)
+    }
+    attachMic()
+    connectAsr()
+    void inCtx.resume().catch(() => {})
+    void outCtx.resume().catch(() => {})
+    // 预合成固定句(两个一组,别一下子打出十几个请求)
+    void (async () => {
+      const keys = ['livecall.approvalSpoken', 'livecall.stoppedSpoken', ...VOICE_PROGRESS_KEYS]
+      for (let i = 0; i < keys.length && !ended; i += 2) await Promise.all(keys.slice(i, i + 2).map((k) => cachedClip(k).buffer))
+    })()
+  } catch (e: any) {
+    finish(e?.message || String(e))
+  }
+
+  function getState(): CallState | null {
+    return handle.current() ? currentState() : null
+  }
+}

@@ -106,3 +106,14 @@ body:has(.vc-bar) .mb-shell:not(.mini-shell) { --mb-top-extra: 70px; }
    连同胶囊一起推走,自己从屏幕顶起。通话条不跟着走,照样浮在它们上面 —— 所以通话中它们也从通话条下面起。
    (原生外壳下它们本来就吃 --mb-top,见 singleColumn.css 末尾。) 仪器:mobile `npm run e2e:voicecall` 的 F「拉开左栏」。 */
 body:has(.vc-bar) .mb-shell:not(.mini-shell):not([data-native-chrome]) :is(.mb-drawer, .mb-sidecol) { padding-top: var(--mb-top); }
+
+/* 主模型语音(界面 A):谁来说话的分段;正在念的那句 */
+.vc-mode { padding-right: 4px; }
+.vc-mode .vc-live-note { padding-right: 4px; }
+.vc-mode-seg { flex: 0 0 auto; }
+.vc-mode-seg .lcl-vmode-pill > button:disabled { opacity: 0.4; cursor: default; }
+.vc-line {
+  max-width: 100%; padding: 0 12px; text-align: center;
+  font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 1.5); color: var(--text-muted);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}

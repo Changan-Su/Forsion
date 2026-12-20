@@ -734,6 +734,9 @@ interface TanguStoredConfig {
   ttsModelUnset: boolean
   /** 实时通话音色;'' = 引擎按模型家族给缺省(Omni=Tina,Qwen-Audio=longanqian)。存 tts.realtimeVoice。 */
   realtimeVoice: string
+  /** 语音通话谁来说话:realtime = 实时语音模型(缺省),chat = 主模型语音(听写 → 输入框药丸上的模型 → 按句朗读)。
+   *  存 tts.callMode;没存过 = realtime,升级不写这个键。 */
+  voiceCallMode: 'realtime' | 'chat'
   /** 记录应用内活动日志(~/.forsion/activity;Muse 数据源+bug 排查导出);关=停止新记录。 */
   activityLogEnabled: boolean
   /** 电脑历史(electron/computerHistory.ts):订阅 CU helper 记录全机 App / 标题 / URL / 输入差分,落 <forsionHome>/computer-history。
@@ -832,6 +835,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   realtimeModelUnset: true,
   ttsModelUnset: true,
   realtimeVoice: '',
+  voiceCallMode: 'realtime',
   activityLogEnabled: true,
   computerHistoryEnabled: false,
   computerHistoryPausedUntil: null,
@@ -1075,6 +1079,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       ttsAutoSpeak: !!tts.autoSpeak,
       realtimeModelId: tts.realtimeModel || '',
       realtimeVoice: tts.realtimeVoice || '',
+      voiceCallMode: tts.callMode === 'chat' ? 'chat' : 'realtime',
     } : {}),
     realtimeModelUnset: tts.realtimeModel === undefined,
     ttsModelUnset: tts.modelId === undefined,
@@ -1194,6 +1199,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('ttsAutoSpeak' in patch) { tts.autoSpeak = patch.ttsAutoSpeak; tT = true }
   if ('realtimeModelId' in patch) { tts.realtimeModel = patch.realtimeModelId; tT = true }
   if ('realtimeVoice' in patch) { tts.realtimeVoice = patch.realtimeVoice; tT = true }
+  if ('voiceCallMode' in patch) { tts.callMode = patch.voiceCallMode === 'chat' ? 'chat' : 'realtime'; tT = true }
   if (cT) home.cloud = cloud
   if (bT) home.browser = browser
   if (nT) home.notes = notes
