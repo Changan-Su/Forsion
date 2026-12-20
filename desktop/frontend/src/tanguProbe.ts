@@ -13,6 +13,7 @@ import {
   readTanguDrafts,
   readTanguNewChat,
   setTanguProbe,
+  setPluginRouteHost,
   type TanguProbe,
   type TanguAgentSelf,
   type TanguAgentInfo,
@@ -588,19 +589,34 @@ const agentImportDeps: AgentImportDeps = {
   refreshSessions: () => { const s = useApp.getState(); if (s.cfg) void s.refreshSessions?.(s.cfg)?.catch?.(() => {}); window.tangu?.requestMainAction?.('sessions-changed') },
 }
 
+const executionChecks = {
+  hostExecution: () => window.tangu?.executionCapabilities?.host ?? (useApp.getState().desktopConfig?.mode === 'managed'),
+  // 和上面同一套判定,只是说出为什么不行(插件请求被拒时的诊断、设置卡上的注明;pluginStore / AmadeusPluginsTab)
+  hostExecutionBlock: (): 'external-engine' | 'no-local-engine' | 'pending' | null => {
+    const declared = window.tangu?.executionCapabilities?.host
+    if (declared === true) return null
+    if (declared === false) return 'no-local-engine'
+    const mode = useApp.getState().desktopConfig?.mode
+    return mode === 'managed' ? null : mode === 'external' ? 'external-engine' : 'pending'
+  },
+}
+
+export function installPluginRouteHost(): void {
+  setPluginRouteHost({
+    ...executionChecks,
+    waitBackend,
+    activeSpace: readActiveSpace,
+    subscribe: cb => useSpaceStore.subscribe((state, old) => {
+      if (state.activeSpaceId !== old.activeSpaceId) cb()
+    }),
+  })
+}
+
 export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {}): void {
   // Computer Use 悬浮小画面(?window=pip)里:这一轮跑在别的窗口,停止 / 状态经主进程转过去(computerUsePipAgent.ts)
   const pip = pipAgentClient()
   setTanguProbe({
-    hostExecution: () => window.tangu?.executionCapabilities?.host ?? (useApp.getState().desktopConfig?.mode === 'managed'),
-    // 和上面同一套判定,只是说出为什么不行(插件请求被拒时的诊断、设置卡上的注明;pluginStore / AmadeusPluginsTab)
-    hostExecutionBlock: () => {
-      const declared = window.tangu?.executionCapabilities?.host
-      if (declared === true) return null
-      if (declared === false) return 'no-local-engine'
-      const mode = useApp.getState().desktopConfig?.mode
-      return mode === 'managed' ? null : mode === 'external' ? 'external-engine' : 'pending'
-    },
+    ...executionChecks,
     activeModel: readActiveModel,
     models: readModels,
     modelCatalog,

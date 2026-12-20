@@ -39,8 +39,8 @@ function removeDanglingSymlinks(root) {
 exports.default = async function afterPack(context) {
   const { appOutDir, packager, electronPlatformName, arch } = context;
 
-  const productId = process.env.FORSION_PRODUCT || 'forsion';
-  const product = JSON.parse(require('fs').readFileSync(path.join(__dirname, '..', 'products', `${productId}.json`), 'utf8'));
+  const selected = require('./product.cjs').selectProduct();
+  const { product } = selected;
 
   /** 打包后的 resources 目录(mac 在 .app/Contents/Resources,其余在 resources/)。 */
   const resourcesDir = () =>
@@ -72,6 +72,11 @@ exports.default = async function afterPack(context) {
     console.log(`[afterPack] electron-rebuild better-sqlite3 → Electron ${electronVersion} (${archName}) @ ${buildPath}`);
     await rebuild({ buildPath, electronVersion, arch: archName, onlyModules: ['better-sqlite3'], force: true });
     console.log('[afterPack] better-sqlite3 已为 Electron ABI 重建');
+  }
+
+  if (product.isolated) {
+    require('./verify-isolated.cjs')(selected, resourcesDir(), packager.appInfo.id, electronPlatformName);
+    return;
   }
 
   // ③ 内置 Node 完整性闸:**npm 本体必须在包里**。没有它,`npx` 只是个会 MODULE_NOT_FOUND 的 shim,

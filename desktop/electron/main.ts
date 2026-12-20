@@ -72,6 +72,9 @@ import { clearRecoveryNotice, createSerialQueue, lockedUpdateJson, readJsonRecov
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, renameSync, rmSync, watch as fsWatch } from 'fs'
 import { ensureCliInstalled } from './cliInstall'
 import { PRODUCT } from './product'
+import { bindIsolatedProduct, installEntryPlugin, isolatedProductPaths, type EntryPlugin } from './isolatedProduct'
+
+declare const __FORSION_ENTRY_PLUGIN__: EntryPlugin | null
 import { readSpaceIconDataUrl } from './spaceIcon'
 import { bindDevTanguHome, bindFolderUnitWorkspace, forsionHomeDir, tanguDataDir, migrateForsionHome, migrateEngineData, migratePair, setDevMode, defaultWorkspaceDir as forsionWorkspaceDir } from './forsionHome'
 import { moveToDesktopTrash } from './trashWriter'
@@ -230,6 +233,15 @@ setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔�
 /** 本进程是插件沙箱(用户那份 Forsion 按需另起的,见 pluginSandbox.ts)。沙箱不碰整机共享的东西:协议注册、托盘、全局快捷键、
  *  CLI、MCP 固定端口、更新检查、自动 Mini;关窗即退出。数据目录由父进程经 --user-data-dir / TANGU_HOME / FORSION_WORKSPACE_DIR 指进去。 */
 const SANDBOX = sandboxSelf()
+const ISOLATED_PRODUCT = PRODUCT.isolated === true
+const ISOLATED_PATHS = ISOLATED_PRODUCT && !SANDBOX ? isolatedProductPaths(homedir(), PRODUCT.appId, app.isPackaged) : null
+if (ISOLATED_PATHS) {
+  const paths = ISOLATED_PATHS
+  bindIsolatedProduct(paths, process.env)
+  bindFolderUnitWorkspace(paths.workspace)
+  app.setPath('userData', paths.appData)
+  app.setPath('sessionData', paths.appData)
+}
 // Windows 的 Chromium 可能忽略过长的 --user-data-dir。显式使用已准备的沙箱目录，扩展路径也让单实例锁能创建锁文件。
 if (process.platform === 'win32' && SANDBOX?.root) app.setPath('userData', toNamespacedPath(join(SANDBOX.root, 'userdata')))
 
@@ -241,6 +253,7 @@ const DEFAULT_USER_DATA = defaultUserDataDir(app.getPath('userData'), app.isPack
 const LOCAL_UNIT_REGISTRY_FILE = localUnitRegistryFile(DEFAULT_USER_DATA)
 const LOCAL_UNIT_CHANNEL = localUnitChannel(app.isPackaged)
 const LOCAL_UNIT_ARGS = parseLocalUnitArgs(process.argv.slice(1))
+if (ISOLATED_PRODUCT && LOCAL_UNIT_ARGS.present) process.exit(3)
 /** 这个 --user-data-dir(若启动时带着)定的是「哪一台是默认那台」:拉起同一家的别的实例时原样转交(台架靠它隔离;安装版平时没有)。 */
 const USER_DATA_DIR_SWITCH = app.commandLine.getSwitchValue('user-data-dir') || null
 if (!SANDBOX && LOCAL_UNIT_ARGS.quit && !LOCAL_UNIT_ARGS.present) process.exit(0) // 只有退出请求、没说哪一台:什么也不做
@@ -269,8 +282,10 @@ const LOCAL_UNIT = (() => {
   process.exit(0)
 })()
 /** 启动时这个文件夹的身份:清数据时核它没被换掉。 */
-const LOCAL_UNIT_DIR_ID = LOCAL_UNIT ? dirIdentity(LOCAL_UNIT.paths.dir) : null
-setHostRole({ pluginSandbox: !!SANDBOX, folderUnitId: LOCAL_UNIT?.id ?? null })
+// Isolated products use the same verified folder boundary when clearing their own data.
+const OWN_FOLDER = ISOLATED_PATHS ?? LOCAL_UNIT?.paths
+const LOCAL_UNIT_DIR_ID = OWN_FOLDER ? dirIdentity(OWN_FOLDER.dir) : null
+setHostRole({ pluginSandbox: !!SANDBOX, folderUnitId: LOCAL_UNIT?.id ?? null, isolatedProduct: ISOLATED_PRODUCT })
 /** 这台电脑的主人(默认那台):只有它碰整机共享的东西(hostRole.ts)。插件沙箱与文件夹 Unit 都不是。 */
 const MACHINE_OWNER = isMachineOwner()
 if (LOCAL_UNIT) {
@@ -290,9 +305,9 @@ if (SANDBOX?.stage) app.commandLine.appendSwitch('force-device-scale-factor', St
 // name="forsion-desktop";electron-builder 的 productName 只改 .app 包名/CFBundleName「Forsion」,不动 userData)。
 // → 二者抢同一把 userData/SingletonLock,后启者 requestSingleInstanceLock() 返 false 被下方 app.exit(0)(即
 // 「安装版在跑时 npm run dev 静默退出」)。dev 重定向 userData 到独立目录,彻底隔离(锁 + 壳层配置 + 窗口状态)→ 可同开。
-if (!app.isPackaged && !LOCAL_UNIT) app.setPath('userData', app.getPath('userData') + '-dev')
+if (!app.isPackaged && !LOCAL_UNIT && !ISOLATED_PRODUCT) app.setPath('userData', app.getPath('userData') + '-dev')
 // productName 改名(Tangu Agent 2.0 → Forsion)→ userData 目录随名走:一次性迁移壳层配置(打包态才有产品名目录)。
-if (app.isPackaged && !LOCAL_UNIT) migratePair(join(app.getPath('appData'), 'Tangu Agent 2.0'), join(app.getPath('appData'), 'Forsion'))
+if (app.isPackaged && !LOCAL_UNIT && !ISOLATED_PRODUCT) migratePair(join(app.getPath('appData'), 'Tangu Agent 2.0'), join(app.getPath('appData'), 'Forsion'))
 const tanguHomeDir = forsionHomeDir // 品牌迁移后真身在 ~/.forsion(名字保留,少动 20+ 调用点)
 /** ~/.tangu/themes:拖入式主题目录(每主题一子目录:theme.json + theme.css)。 */
 const themesDir = (): string => join(tanguHomeDir(), 'themes')
@@ -792,7 +807,7 @@ interface TanguStoredConfig {
 const DEFAULT_CLOUD_URL = 'https://api.forsion.net'
 
 const DEFAULT_CONFIG: TanguStoredConfig = {
-  mode: 'external',
+  mode: ISOLATED_PRODUCT ? 'managed' : 'external',
   backendUrl: 'http://localhost:8787',
   token: '',
   unitHostEnabled: false,
@@ -875,7 +890,7 @@ async function ensureDefaultWorkspaceDir(stored: TanguStoredConfig): Promise<str
     const old = vault && join(vault, 'Sessions')
     if (old && (await stat(old).then((s) => s.isDirectory()).catch(() => false))) dir = old
   }
-  if (!dir && LOCAL_UNIT) dir = join(forsionWorkspaceDir(), 'Sessions') // 文件夹 Unit 不认家目录里的老 ~/Tangu(那是默认那台的)
+  if (!dir && (LOCAL_UNIT || ISOLATED_PRODUCT)) dir = join(forsionWorkspaceDir(), 'Sessions') // 文件夹 Unit 不认家目录里的老 ~/Tangu(那是默认那台的)
   if (!dir) {
     const legacy = join(app.getPath('home'), 'Tangu')
     const isRealLegacyDir = await lstat(legacy).then((s) => s.isDirectory() && !s.isSymbolicLink()).catch(() => false)
@@ -1030,7 +1045,7 @@ async function readShellConfig(): Promise<Partial<TanguStoredConfig>> {
   // 首启从旧 desktop 迁移:本端 shell 配置无 mode(从未初始化)→ 依次尝试旧目录继承连接设置
   // (mode=managed + 云 token + 同步/工作区等)。tangu-agent-desktop2 = 2.4.0 包名 Forsion 化前的
   // dev userData 目录(打包版 userData 走 productName「Forsion」,不受包名影响);tangu-agent-desktop = 1.0。
-  if (!cur.mode) {
+  if (!cur.mode && !ISOLATED_PRODUCT) {
     for (const legacyDir of ['tangu-agent-desktop2', 'tangu-agent-desktop']) {
       try {
         const legacyPath = join(app.getPath('userData'), '..', legacyDir, 'tangu-desktop-config.json')
@@ -1338,7 +1353,7 @@ const mcpLifecycle = createMcpLifecycle({
     log: (m) => console.log(m),
   // 文件夹 Unit 不占 3591 起的固定口(那是默认那台的,外部 agent 按它找):引擎的桌面桥照样要,系统随机分一个口,
   // 发现文件(desktop-bridge.json / forsion-mcp.json)只写进它自己的 home,引擎从那里读
-  }, LOCAL_UNIT ? { port: 0, tries: 1 } : undefined),
+  }, LOCAL_UNIT || ISOLATED_PRODUCT ? { port: 0, tries: 1 } : undefined),
   homeDir: () => forsionHomeDir(),
   localSecret: () => backend.localSecret(),
   log: (m) => console.log(m),
@@ -1954,7 +1969,7 @@ let engineOverlay: EngineOverlayHandle | null = null
 let engineOverlayInit: Promise<void> | null = null
 function initEngineOverlay(): Promise<void> {
   return (engineOverlayInit ??= (async () => {
-    if (!app.isPackaged || !PRODUCT.agentBackend) return
+    if (!app.isPackaged || !PRODUCT.agentBackend || ISOLATED_PRODUCT) return
     engineOverlay = await setupEngineOverlay({ bundledRoot: join(process.resourcesPath, 'tangu-server'), forsionHome: forsionHomeDir(), desktopVersion: app.getVersion(), log: (m) => console.log(m) })
     if (engineOverlay) backend.setEngineOverlay(engineOverlay.control)
   })().catch((e) => console.warn('[engine-updates] 初始化失败(忽略,引擎照常跑自带的):', (e as Error)?.message)))
@@ -1962,7 +1977,7 @@ function initEngineOverlay(): Promise<void> {
 
 // Tangu 界面半身的运行时加载(界面热更新 4b;electron/coreTangu.ts):界面跟着引擎走,从引擎选中的那份目录读 ui/main.js。
 // 打包版走它;dev 要 TANGU_UI=bundle(读仓里 tangu-agent/ui/main.js,先跑 desktop 的 node scripts/build-tangu-ui.mjs)。
-const coreTanguOn = PRODUCT.agentBackend && (app.isPackaged || process.env.TANGU_UI === 'bundle')
+const coreTanguOn = !ISOLATED_PRODUCT && PRODUCT.agentBackend && (app.isPackaged || process.env.TANGU_UI === 'bundle')
 const coreTangu = createCoreTangu({
   bundledRoot: BackendManager.engineRoot() ?? join(process.resourcesPath, 'tangu-server'),
   desktopVersion: app.getVersion(),
@@ -2075,7 +2090,7 @@ let telemetryBeta: boolean | null = null
 const refreshTelemetryChannel = (): void => { void betaChannelOn().then((b) => { telemetryBeta = b }, () => {}) }
 const telemetry = createTelemetryHost({
   packaged: telemetryPackaged({
-    isPackaged: app.isPackaged, harness: QUIET_WINDOWS || !!process.env.TANGU_HARNESS_QUIET, sandbox: !!SANDBOX, env: process.env.FORSION_TELEMETRY,
+    isPackaged: app.isPackaged, harness: QUIET_WINDOWS || !!process.env.TANGU_HARNESS_QUIET, sandbox: !!SANDBOX, env: ISOLATED_PRODUCT ? '0' : process.env.FORSION_TELEMETRY,
   }),
   sessionId: randomUUID(),
   // 更新通道现读 config(每次读完更新缓存、先回上一次的值);还没读到时按版本号:预发布号 = beta
@@ -3930,7 +3945,7 @@ app.whenReady().then(async () => {
   // 电脑历史:IPC 先登记(设置页随时会问,handler 里等 ready),配置读完再 start(见下方活动日志那段)。
   // 读者是 agent 工具 / Muse,没有 agent 后端的产品形态不建(preload 同步收掉 window.tangu.computerHistory)。
   // 文件夹 Unit 不录电脑历史(整机只录一份,归默认那台;preload 同步收掉 window.tangu.computerHistory)
-  if (PRODUCT.agentBackend && !LOCAL_UNIT) {
+  if (PRODUCT.agentBackend && !LOCAL_UNIT && !ISOLATED_PRODUCT) {
     const socketPath = helperSocketPath()
     const chRoot = join(forsionHomeDir(), 'computer-history')
     computerHistory = new ComputerHistory({
@@ -4087,8 +4102,8 @@ app.whenReady().then(async () => {
   } catch (e) {
     console.error('[main] localhost CORS 补头注册失败(外置插件直连本机服务会被 CORS 挡):', e)
   }
-  migrateForsionHome() // 品牌迁移 ~/.tangu→~/.forsion + ~/Tangu→~/Forsion(改名+兼容软链;最早期,先于一切读盘)
-  migrateEngineData() // 两层布局:顶层引擎条目 → ~/.forsion/tangu/ + ~/.tangu 软链改指(dev 家同法;须在 backend spawn/读盘之前)
+  if (!ISOLATED_PRODUCT) migrateForsionHome() // 品牌迁移 ~/.tangu→~/.forsion + ~/Tangu→~/Forsion(改名+兼容软链;最早期,先于一切读盘)
+  if (!ISOLATED_PRODUCT) migrateEngineData() // 两层布局:顶层引擎条目 → ~/.forsion/tangu/ + ~/.tangu 软链改指(dev 家同法;须在 backend spawn/读盘之前)
   await loadTanguEnvFile() // 先于一切 loadConfig(其 env 兜底读 TANGU_CLOUD_URL/TANGU_BACKEND_URL)
   await migrateCloudTokenToAuthJson() // config.json cloud.token(历史第二真源)并入 auth.json;须在首次 ensureBackend 前
   // P1-K5:主进程文案(mt)的系统语言来源(界面语言之后由渲染层经 ui:locale 报上来,P1-KF)。托盘、对话框都在这之后才建。
@@ -4198,7 +4213,7 @@ app.whenReady().then(async () => {
   // bundle 根;随包版本更新才替换,不降级;逐包吞错不阻塞启动(见 builtinPlugins.ts)。单品变体不捆内置包 → 不播。
   const bundleOptions = { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), agentBackend: PRODUCT.agentBackend, spaces: PRODUCT.spaces }
   const npmBundles = builtinBundleSources(bundleOptions)
-  const allBundleSources = [...npmBundles, ...sourceBundles(bundleOptions)]
+  const allBundleSources = ISOLATED_PRODUCT ? [] : [...npmBundles, ...sourceBundles(bundleOptions)]
   // 插件沙箱只装被测插件 requiresPlugins 点名的内置包:别的(Extend / 日历 / 电脑操作)会把自己的 Space、Ribbon 图标带进来,
   // 沙箱里看到的就不是「只有这一个插件」(11-03 反馈)。旧版沙箱播种过的也撤掉 —— 删的是沙箱自己的 home。
   // 演示舞台:点名的插件就是要的那几个(父进程已把用户装的那份包拷进来;随包的更新才替换、不降级)
@@ -4243,7 +4258,7 @@ app.whenReady().then(async () => {
       ...(PRODUCT.agentBackend ? [{ id: ENGINE_UPDATE_ID, packageName: ENGINE_PACKAGE, phase: 'idle' as const }] : []),
       ...updatableBundles.map((s) => ({ id: s.id, packageName: s.pkg, phase: 'idle' as const })),
     ],
-    enabled: app.isPackaged,
+    enabled: app.isPackaged && !ISOLATED_PRODUCT,
     broadcast: (status) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('updater:core-status', status)
     },
@@ -4277,7 +4292,7 @@ app.whenReady().then(async () => {
     },
   })
   // 装好 / 升级后第一次启动:先限时查一次 npm,查到的新版这一次就播种 / 拉起;超时照常用安装包那份(见 prefetchOnFirstBoot)。
-  const firstBootPrefetch = app.isPackaged && !SANDBOX
+  const firstBootPrefetch = app.isPackaged && !SANDBOX && !ISOLATED_PRODUCT
     ? await prefetchOnFirstBoot({ markerFile: join(app.getPath('userData'), 'core-prefetch-version'), version: app.getVersion(), timeoutMs: 10_000, check: corePluginUpdater.check })
     : 'skipped'
   // 匿名遥测 update(首启预取):超时 / 查到新版这一次就用上(applied)/ 都是最新 / 出错;不是装好后第一次启动(skipped)不报
@@ -4290,8 +4305,22 @@ app.whenReady().then(async () => {
   // 全档案都播种 / 装载(2026-09-28 起):Amadeus / basic 单品也跑云同步、penzor、登录态续期,这些都住在 Extend 里;
   // 只在 agent 后端才有意义的包(电脑操作)由清单 requires 挡在 bundleSources 之外。
   {
-    await seedBuiltinBundles(join(forsionHomeDir(), 'plugins'), bundleSources, { appVersion: app.getVersion() })
-      .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
+    if (ISOLATED_PATHS && app.isPackaged) {
+      try {
+        if (!__FORSION_ENTRY_PLUGIN__) throw new Error('Missing product plugin')
+        await installEntryPlugin(join(ISOLATED_PATHS.home, 'plugins'), process.resourcesPath, __FORSION_ENTRY_PLUGIN__, app.getVersion())
+      } catch (error) {
+        console.error('[product] Could not load the bundled plugin', error)
+        dialog.showErrorBox(PRODUCT.displayName,
+          '无法加载随附插件。已保留本地文件，请检查安装版本及插件目录。\n' +
+          'Cannot load the bundled plugin. Local files were preserved. Check the installed version and plugin directory.')
+        app.exit(3)
+        return
+      }
+    } else {
+      await seedBuiltinBundles(join(forsionHomeDir(), 'plugins'), bundleSources, { appVersion: app.getVersion() })
+        .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
+    }
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
@@ -5207,7 +5236,7 @@ app.whenReady().then(async () => {
   })
   registerPlatformAccountsIpc() // 插件的平台账号(B 站登录信息等):只读内置浏览器分区、按插件授权
   // 本机多 Unit(localUnitsHost.ts):不依赖登录或 Extend —— 新建的文件夹 Unit 没登录,也要能从面板回到这台电脑的别的 Unit
-  if (PRODUCT.agentBackend && !SANDBOX) localUnitsHost = createLocalUnitsHost({
+  if (PRODUCT.agentBackend && !SANDBOX && !ISOLATED_PRODUCT) localUnitsHost = createLocalUnitsHost({
     registryFile: LOCAL_UNIT_REGISTRY_FILE,
     channel: LOCAL_UNIT_CHANNEL,
     self: LOCAL_UNIT ? { id: LOCAL_UNIT.id, dir: LOCAL_UNIT.paths.dir } : null,
@@ -5931,13 +5960,13 @@ app.whenReady().then(async () => {
     // 插件沙箱不碰整机的 ~/.tangu、~/Tangu 兼容软链;文件夹 Unit 只删本文件夹下的 home/ 与 Forsion/,绝不碰默认那台的数据目录;
     // 默认那台:名册里有 Unit 落在要删的路径里(或名册读不出)→ 整个不删。有一条不行就一条都不删、什么都不停,告诉用户。
     const clearInput = (): ClearDataInput => {
-      const reg = SANDBOX ? null : readLocalUnitRegistry(LOCAL_UNIT_REGISTRY_FILE)
-      const unitDirs = SANDBOX ? [] : reg?.state === 'ok' ? reg.registry.units.filter((u) => u.id !== LOCAL_UNIT?.id).map((u) => u.path) : null
+      const reg = SANDBOX || ISOLATED_PATHS ? null : readLocalUnitRegistry(LOCAL_UNIT_REGISTRY_FILE)
+      const unitDirs = SANDBOX || ISOLATED_PATHS ? [] : reg?.state === 'ok' ? reg.registry.units.filter((u) => u.id !== LOCAL_UNIT?.id).map((u) => u.path) : null
       return {
-        role: LOCAL_UNIT ? 'folder' : SANDBOX ? 'sandbox' : 'owner', tangu: !!opts?.tangu, desktop: !!opts?.desktop,
+        role: OWN_FOLDER ? 'folder' : SANDBOX ? 'sandbox' : 'owner', tangu: !!opts?.tangu, desktop: !!opts?.desktop,
         envTanguHome: process.env.TANGU_HOME, forsionHome: forsionHomeDir(), workspace: forsionWorkspaceDir(),
-        userData: app.getPath('userData'), home: homedir(), folderDir: LOCAL_UNIT?.paths.dir, folderIdentity: LOCAL_UNIT_DIR_ID,
-        unitDirs, protectedRoots: LOCAL_UNIT_GUARD.strict,
+        userData: app.getPath('userData'), home: homedir(), folderDir: OWN_FOLDER?.dir, folderIdentity: LOCAL_UNIT_DIR_ID,
+        unitDirs, protectedRoots: ISOLATED_PATHS ? [ISOLATED_PATHS.appData] : LOCAL_UNIT_GUARD.strict,
         desktopFiles: ['tangu-desktop-config.json', 'amadeus-config.json', REMOTE_SESSIONS_FILE], // P1-K4:remote-sessions.json(重置远程会话开关与信任)
       }
     }

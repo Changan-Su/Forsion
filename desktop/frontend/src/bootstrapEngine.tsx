@@ -33,13 +33,13 @@ import { resolveSpaceLanding } from './spaceLanding'
 import { loadUserSpaces, settleAsyncStartupSpace, parkOnStartupFallback, saveCurrentAsSpace, createBlankSpace } from './userSpaces'
 import { installAmadeusPlugins } from './amadeusPlugins'
 import { resetGuide } from '@amadeus/plugins/guideTips'
-import { installTanguProbe } from './tanguProbe'
+import { installPluginRouteHost, installTanguProbe } from './tanguProbe'
 import { installBuiltins } from './builtins'
 import { AccountCard, accountCardWanted, settingsInAvatarMenu } from './components/AccountCard'
 import { RestartUpdateButton } from './components/RestartUpdateButton'
 import { UnitSwitcher } from './components/UnitSwitcher'
 import { installTanguSlice, useApp } from './stores/appStore'
-import { PRODUCT } from './product'
+import { isolatedDesktop, PRODUCT } from './product'
 import { useTheme, useVisualTheme, toggleVisibleMode } from './stores/themeStore'
 import { notifyApp, useNotifications } from './stores/notificationStore'
 import { cycleLocale, registerMessages, subscribeLocale, translate, useI18n } from './i18n'
@@ -147,6 +147,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // Tangu 唯一的入口:store 半身 + 视图 + 给宿主的接缝 + ctx.tangu 探针 + 命令(界面热更新 3b / 3c)。排在这里同时满足两条:
   // 早于布局恢复(视图要先进注册表),早于 installAmadeusPlugins(ctx.tangu 的有无在建 plugin context 那一刻定)。
   activateTangu({ installSlice: installTanguSlice, installProbe: installTanguProbe })
+  if (isolatedDesktop && PRODUCT.agentBackend) installPluginRouteHost()
   // 新建标签页(空白启动器):列出所有视图按 主区/侧区 分类,选中即在对应区打开。
   registerView({ type: 'launcher', kind: 'page', displayName: () => app().tr('newtab.title'), icon: Plus, factory: (props) => <NewTabView {...props} /> })
   // 工作区文件预览标签页(多实例,params.path 随布局持久化;打开一律走 views/wsFileNav.openWsFile,

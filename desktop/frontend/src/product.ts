@@ -10,4 +10,6 @@ declare const __FORSION_PRODUCT__: ProductProfile | undefined
 const runtime = typeof window === 'undefined' ? undefined
   : (window as unknown as { __FORSION_PRODUCT_RUNTIME__?: ProductProfile }).__FORSION_PRODUCT_RUNTIME__
 export const PRODUCT = resolveProduct(typeof __FORSION_PRODUCT__ === 'undefined' ? undefined : __FORSION_PRODUCT__, runtime)
+// Runtime profiles supplied by a browser cannot opt in to desktop execution.
+export const isolatedDesktop = typeof __FORSION_PRODUCT__ !== 'undefined' && __FORSION_PRODUCT__?.isolated === true
 export const PRODUCT_DISPLAY_NAME = PRODUCT.displayName

@@ -17,12 +17,15 @@ exports.default = async function beforeBuild(context) {
   // Vite has already copied the build host's public assets. Select fonts by
   // package target, including desktop variants without an agent backend.
   const { join } = require('node:path');
+  const { selectProduct, verifyProductBuild } = require('./product.cjs');
+  const selected = selectProduct();
+  verifyProductBuild(selected, join(__dirname, '..', 'out'), platformName);
+  const { product } = selected;
   require('node:child_process').execFileSync(process.execPath, [
     join(__dirname, 'gen-fonts.cjs'), '--desktop-target', platformName,
     '--out', join(__dirname, '..', 'out', 'renderer', 'fonts'),
   ], { stdio: 'inherit' });
-  const productId = process.env.FORSION_PRODUCT || 'forsion';
-  const product = JSON.parse(require('fs').readFileSync(join(__dirname, '..', 'products', `${productId}.json`), 'utf8'));
+  if (product.isolated) return true;
   if (!product.agentBackend) return true; // 本变体不捆后端 → 不拉内置运行时;true=保留默认依赖处理
   const archName = context.arch;                   // 'x64' | 'arm64' | 'armv7l'
   if (platformName === 'darwin' && archName === 'arm64' && process.env.GITHUB_RUN_ID &&

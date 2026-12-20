@@ -1,15 +1,24 @@
 import { startupAppearanceHtml } from './frontend/startupAppearancePlugin'
 import { astryxHasFix } from './frontend/astryxHasPlugin'
 import { resolve } from 'path'
-import { readFileSync } from 'fs'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import distribution from './build/distribution.cjs'
+import { createRequire } from 'node:module'
 
-// 产品档案:FORSION_PRODUCT 选 products/<id>.json(缺省 forsion=全家桶),define 注入三端。
-const PRODUCT_ID = process.env.FORSION_PRODUCT || 'forsion'
-const PRODUCT = JSON.parse(readFileSync(resolve(`products/${PRODUCT_ID}.json`), 'utf8'))
-if (PRODUCT.id !== PRODUCT_ID) throw new Error(`products/${PRODUCT_ID}.json 的 id 与文件名不一致`)
+const profiles = createRequire(import.meta.url)('./build/product.cjs')
+
+const { product: PRODUCT, digest, plugin } = profiles.selectProduct()
+const profileStamp = () => ({
+  name: 'isolated-product',
+  transformIndexHtml(html: string) {
+    // Product names are validated before interpolation.
+    return digest ? html.replace('<title>Forsion</title>', '<title>' + PRODUCT.displayName + '</title>') : html
+  },
+  generateBundle(this: import('rollup').PluginContext) {
+    if (digest) this.emitFile({ type: 'asset', fileName: profiles.stamp, source: JSON.stringify(digest) })
+  },
+})
 const DEFINE = {
   __FORSION_PRODUCT__: JSON.stringify(PRODUCT),
   __FORSION_BUNDLE_EXTEND__: JSON.stringify(distribution.bundleExtend),
@@ -17,14 +26,14 @@ const DEFINE = {
 
 export default defineConfig({
   main: {
-    define: DEFINE,
-    plugins: [externalizeDepsPlugin()],
+    define: { ...DEFINE, __FORSION_ENTRY_PLUGIN__: JSON.stringify(plugin ?? null) },
+    plugins: [profileStamp(), externalizeDepsPlugin()],
     build: { lib: { entry: resolve('electron/main.ts') } },
     resolve: { alias: { '@amadeus-shared': resolve('shared/amadeus') } },
   },
   preload: {
     define: DEFINE,
-    plugins: [externalizeDepsPlugin()],
+    plugins: [profileStamp(), externalizeDepsPlugin()],
     // p2pPreload = 扶桑根 P2P 隐藏窗专用(RTCPeerConnection 住 renderer 侧,主进程没有);
     // 多入口下产物名跟 entry 键走:out/preload/preload.mjs + out/preload/p2pPreload.mjs。
     build: { lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } } },
@@ -33,7 +42,7 @@ export default defineConfig({
   renderer: {
     root: resolve('frontend'),
     define: DEFINE,
-    plugins: [startupAppearanceHtml(), astryxHasFix(), react()],
+    plugins: [profileStamp(), startupAppearanceHtml(), astryxHasFix(), react()],
     // 依赖预构建缓存放本检出自己的目录、且与台架(frontend/vite.config.ts,原因写在那边)分开;仪器 check:vitecache。
     cacheDir: process.env.FORSION_VITE_CACHE_DIR || resolve('.vite-cache/renderer'),
     // 允许 ?raw 读取 desktop 根目录的 CHANGELOG.md(位于 renderer root=frontend 之外)。

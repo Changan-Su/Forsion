@@ -425,6 +425,13 @@ export interface TanguHost {
   installProbe(tangu: Pick<TanguProbe, 'askInChat'>): void
 }
 
+// A desktop without the chat UI still needs its own bundle routes. Keep this
+// separate from the full probe so unrelated features stay unavailable.
+type PluginRouteHost = Required<Pick<TanguProbe, 'hostExecution' | 'hostExecutionBlock' | 'waitBackend' | 'activeSpace' | 'subscribe'>>
+let routeHost: PluginRouteHost | null = null
+export function setPluginRouteHost(host: PluginRouteHost | null): void { routeHost = host }
+export function readPluginRouteHost(): PluginRouteHost | null { return routeHost }
+
 let probe: TanguProbe | null = null
 
 /** 由 `installEngine()` 注入(desktop / web / mobile 三端共用那一处装配 → 天然对齐)。

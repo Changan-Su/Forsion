@@ -12,6 +12,8 @@ export interface ProductProfile {
   agentBackend: boolean
   market: boolean
   unit?: boolean
+  /** Build-only identity for a local, separately installed desktop product. */
+  isolated?: boolean
   /** Deployed websites can enter their plugin workflow directly. */
   onboarding?: boolean
 }

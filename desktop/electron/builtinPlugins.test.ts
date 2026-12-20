@@ -349,11 +349,11 @@ describe('activeBundleDir', () => {
 describe('builtinBundleSources', () => {
   it('打包版走 resources/bundled-plugins/<name>,dev 走 node_modules/<pkg>;清单项原样带上', () => {
     const packaged = builtinBundleSources({ isPackaged: true, resourcesPath: '/App/Contents/Resources', appPath: '/x', platform: 'darwin' })
-    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan', '/App/Contents/Resources/bundled-plugins/docx-reader', '/App/Contents/Resources/bundled-plugins/xlsx-reader', '/App/Contents/Resources/bundled-plugins/pptx-reader'])
+    expect(packaged.map((s) => s.dir)).toEqual(['/App/Contents/Resources/bundled-plugins/tangu-computer-use', '/App/Contents/Resources/bundled-plugins/extend', '/App/Contents/Resources/bundled-plugins/calendar', '/App/Contents/Resources/bundled-plugins/translation', '/App/Contents/Resources/bundled-plugins/xuan', '/App/Contents/Resources/bundled-plugins/docx-reader', '/App/Contents/Resources/bundled-plugins/xlsx-reader', '/App/Contents/Resources/bundled-plugins/pptx-reader'].map(p => path.normalize(p)))
     expect(packaged[1]).toMatchObject({ pkg: '@forsion/extend', id: 'forsion-extend', desktop: { entry: 'dist/desktop.mjs' } })
     expect(packaged[1].desktop?.signingKey).toMatch(/^-----BEGIN PUBLIC KEY-----\n/)
     expect(builtinBundleSources({ isPackaged: false, resourcesPath: '/x', appPath: '/repo/desktop', platform: 'win32' }).map((s) => s.dir))
-      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan', '/repo/desktop/node_modules/@forsion/docx-reader', '/repo/desktop/node_modules/@forsion/xlsx-reader', '/repo/desktop/node_modules/@forsion/pptx-reader'])
+      .toEqual(['/repo/desktop/node_modules/@forsion/tangu-computer-use', '/repo/desktop/node_modules/@forsion/extend', '/repo/desktop/node_modules/@forsion/calendar', '/repo/desktop/node_modules/@forsion/translation', '/repo/desktop/node_modules/@forsion/xuan', '/repo/desktop/node_modules/@forsion/docx-reader', '/repo/desktop/node_modules/@forsion/xlsx-reader', '/repo/desktop/node_modules/@forsion/pptx-reader'].map(p => path.normalize(p)))
   })
 
   it('按清单项自己声明的 platforms 过滤:电脑操作不进 Linux,Forsion Extend 全平台', () => {
