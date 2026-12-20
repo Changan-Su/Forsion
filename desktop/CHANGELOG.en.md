@@ -2,6 +2,18 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.4 (2026-12-20)
+
+- **Word documents** — Edit text in .docx files directly in Forsion. When Tangu suggests revisions, review each change and choose which ones to save.
+- **Excel workbooks** — Edit cell values and formulas in .xlsx files and review Tangu’s suggested changes one by one.
+- **Left sidebar** — Pinned Spaces now scroll with the list. After the update, Tangu, Notes, Calendar and Luoshu appear first, followed by your other pins. You can reorder or unpin them at any time.
+- **Built-in Agent updates** — Upgrades now recognize the original prompts from older versions of Arioso, Aria, and Recita. Forsion still asks before replacing prompts you’ve edited.
+- **Glass effect** — Turn the glass effect on or off during setup. With the effect on, you can choose whether the desktop shows through the sidebar on supported Macs and Windows 11 PCs.
+- **Topic memory in direct chats** — Pick up an earlier topic with an Agent where you left off. You can turn off topic memory in Settings.
+- **Workspace** — Layout controls now share a menu in the top right. The right sidebar toggle stays in place. Browse the list of archived chats in a floating window or a workspace tab. Select a chat to read it in the main workspace.
+- **Team chats** — Choose a team from the mode menu in the message box to see how many members it has.
+- **Achievements** — The shortcut is hidden by default. Turn on “Show achievements” in Developer options to bring it back.
+
 ## 2.15.3 (2026-12-19)
 
 - **Word, Excel and PowerPoint** — Open .docx, .xlsx and .pptx files read-only inside Forsion, ask Tangu about a selection, or open the file in its system app. On macOS, Forsion appears under Open With in Finder without replacing your default app.
