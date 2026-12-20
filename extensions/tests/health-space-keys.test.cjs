@@ -33,8 +33,10 @@ function storage(data, entries = {}) {
         ops.push('set');
         keys.set(name, value);
       },
-      async delete() {
+      async delete(name) {
         ops.push('delete');
+        if (store.deleteFails) throw new Error('Keychain unavailable');
+        keys.delete(name);
       },
     },
   };
@@ -91,6 +93,8 @@ function open(t, store, { id = 'one', userId, connected = true, locks } = {}) {
             return reply({ accountId: id, connected, configured: true, grantId });
           case '/wellness/summary':
             summaries.push(JSON.parse(init.body).spaceKey);
+            if (store.revoked && summaries.at(-1) === store.revoked)
+              return { ok: false, json: async () => ({ code: 'device_pairing_required' }) };
             return reply({ days: [] });
           case '/wellness/xiaomi/start':
             return reply({ url: 'https://account.xiaomi.com/oauth2/authorize' });
@@ -299,15 +303,96 @@ for (const fault of ['old host', 'set failure']) {
   });
 }
 
-test('failed relink write keeps both keys and subsequent loads prefer the keychain', async (t) => {
-  const store = storage(null, { one: first });
+test('failed relink write deletes only the old account key and refresh uses the new one', async (t) => {
+  const store = storage(null, { one: first, two: second });
   store.secrets.set = async () => { throw new Error(fresh); };
   const app = open(t, store);
+  app.onConfirm = () => { store.revoked = first; };
   await app.pair();
   assert.ok(store.data.one === fresh && app.summaries.at(-1) === fresh);
+  assert.ok(!store.keys.has(nameOf('one')) && store.keys.get(nameOf('two')) === second);
+  assert.deepEqual(Object.keys(store.data), ['one']);
   await app.click('refresh');
-  assert.ok(app.summaries.at(-1) === first && store.keys.get(nameOf('one')) === first);
+  assert.ok(app.summaries.at(-1) === fresh);
+  assert.equal(app.doc.querySelector('[role=alert]'), null);
   assert.ok(store.data.one === fresh);
+});
+
+test('revoked key is never reused after restart when both relink write and delete fail', async (t) => {
+  const store = storage({ two: second }, { one: first });
+  const set = store.secrets.set;
+  store.secrets.set = async () => { throw new Error(fresh); };
+  store.deleteFails = true;
+  const app = open(t, store);
+  app.onConfirm = () => { store.revoked = first; };
+  await app.pair();
+  app.close();
+
+  const reopened = open(t, store);
+  await reopened.idle();
+  assert.ok(reopened.summaries[0] === fresh, 'A revoked key shadowed the new pairing');
+  assert.equal(reopened.doc.querySelector('[role=alert]'), null);
+  assert.ok(store.data.one === fresh && store.keys.get(nameOf('one')) === first);
+  assert.deepEqual(store.data[''], { one: true });
+  assert.equal(store.ops.filter((op) => op === 'delete').length, 1);
+
+  store.secrets.set = set;
+  store.ops.length = 0;
+  await reopened.click('refresh');
+  assert.deepEqual(store.ops, ['get', 'load', 'set', 'get', 'load', 'save']);
+  assert.ok(store.keys.get(nameOf('one')) === fresh && store.data.two === second);
+  assert.deepEqual(Object.keys(store.data), ['two']);
+});
+
+test('recovery leaves other accounts marked and retries cleanup only after a verified read', async (t) => {
+  const store = storage({ '': { one: true, two: true }, one: fresh, two: second }, { one: first });
+  const get = store.secrets.get;
+  store.secrets.get = async () => first;
+  const app = open(t, store);
+  await app.idle();
+  assert.ok(app.summaries[0] === fresh && store.data.one === fresh);
+  assert.ok(!store.ops.includes('save') && !store.ops.includes('delete'));
+  assert.deepEqual(store.data[''], { one: true, two: true });
+  store.secrets.get = get;
+  store.ops.length = 0;
+  await app.click('refresh');
+  assert.deepEqual(store.ops, ['get', 'load', 'load', 'save']);
+  assert.deepEqual(store.data[''], { two: true });
+  assert.ok(!Object.hasOwn(store.data, 'one') && store.data.two === second);
+});
+
+test('a locked keychain leaves marked data untouched until it can be read', async (t) => {
+  const store = storage({ '': { one: true }, one: fresh }, { one: first });
+  store.secrets.get = async () => { throw new Error(first); };
+  const app = open(t, store);
+  await app.idle();
+  assert.ok(app.summaries[0] === fresh && store.data.one === fresh && store.data[''].one);
+  assert.deepEqual(store.ops, ['load']);
+});
+
+test('recovery skips cleanup if another window changes only the preference flag', async (t) => {
+  const store = storage({ '': { one: true }, one: fresh }, { one: first });
+  const set = store.secrets.set;
+  store.secrets.set = async (...args) => {
+    await set(...args);
+    delete store.data[''];
+  };
+  await open(t, store).idle();
+  assert.ok(store.data.one === fresh && !store.ops.includes('save'));
+});
+
+test('switching accounts during a failed delete cancels the fallback write', async (t) => {
+  const store = storage(null, { one: first, two: second });
+  const app = open(t, store);
+  store.secrets.set = async () => { throw new Error(fresh); };
+  store.secrets.delete = async () => {
+    app.switchTo('two');
+    throw new Error(first);
+  };
+  await app.pair();
+  await app.idle();
+  assert.ok(app.summaries.at(-1) === second && store.data === null);
+  assert.ok(!store.ops.includes('save'));
 });
 
 test('a failed pairing write cannot clobber concurrent JSON changes', async (t) => {

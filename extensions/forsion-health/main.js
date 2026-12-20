@@ -112,21 +112,42 @@ async function secretName(accountId) {
 const hasValue = (value) => typeof value === 'string' && value.trim().length > 0;
 const entry = (data, accountId) => (Object.hasOwn(data, accountId) ? data[accountId] : undefined);
 
+// Account IDs must be nonempty. Keep the per-account flags separate from the keys older clients read.
+const JSON_FIRST = '';
+function legacyEntry(data, accountId) {
+  return { value: entry(data, accountId), preferred: entry(data[JSON_FIRST] ?? {}, accountId) === true };
+}
+
+function unchanged(data, accountId, previous) {
+  const latest = legacyEntry(data, accountId);
+  return latest.value === previous.value && latest.preferred === previous.preferred;
+}
+
+function setPreference(data, accountId, preferred) {
+  const flags = { ...data[JSON_FIRST], [accountId]: true };
+  if (!preferred) delete flags[accountId];
+  if (Object.keys(flags).length) data[JSON_FIRST] = flags;
+  else delete data[JSON_FIRST];
+}
+
 async function readKeyData() {
   const data = await ctx.loadData();
   if (data === null) return {};
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+  const flags = data[JSON_FIRST];
+  if (flags !== undefined && (!flags || typeof flags !== 'object' || Array.isArray(flags))) throw new Error();
   return data;
 }
 
 async function clearLegacyKey(accountId, previous, current) {
-  if (!current() || !hasValue(previous)) return;
+  if (!current() || !hasValue(previous.value)) return;
   try {
     // A writer outside the lock can still race the final read and save. The host has no conditional write.
     const latest = await readKeyData();
-    if (!current() || entry(latest, accountId) !== previous) return;
+    if (!current() || !unchanged(latest, accountId, previous)) return;
     const remaining = { ...latest };
     delete remaining[accountId];
+    if (previous.preferred) setPreference(remaining, accountId, false);
     await ctx.saveData(remaining);
   } catch {
     console.warn('[health] Could not remove the old device key from plugin data.');
@@ -156,20 +177,20 @@ async function readSpaceKey(accountId, current) {
   if (!current()) return;
   let stored;
   try {
-    stored = entry(await readKeyData(), accountId);
+    stored = legacyEntry(await readKeyData(), accountId);
   } catch (error) {
     if (!hasValue(secret)) throw error;
     console.warn('[health] Could not read plugin data. Skipping device key cleanup.');
     return secret;
   }
   if (!current()) return;
-  const legacy = hasValue(stored) ? stored : '';
+  const legacy = hasValue(stored.value) ? stored.value : '';
   if (secret !== null && !hasValue(secret)) {
     console.warn('[health] Keychain unavailable. Leaving device keys in plugin data unchanged.');
     return legacy;
   }
-  if (!legacy) return secret ?? '';
-  if (secret === null) {
+  if (!legacy) return stored.preferred ? '' : secret ?? '';
+  if (secret === null || (stored.preferred && secret !== legacy)) {
     try {
       if (!(await setSecret(name, legacy, current))) return legacy;
     } catch {
@@ -180,14 +201,15 @@ async function readSpaceKey(accountId, current) {
     console.warn('[health] Device keys differ. Using the keychain and keeping both copies.');
     return secret;
   }
-  await clearLegacyKey(accountId, legacy, current);
+  await clearLegacyKey(accountId, stored, current);
   return legacy;
 }
 
-async function saveSpaceKey(accountId, value, previous, current) {
+async function saveSpaceKey(accountId, value, previous, relinking, current) {
+  let name;
   if (ctx.secrets) {
     try {
-      const name = await secretName(accountId);
+      name = await secretName(accountId);
       if (!current()) return;
       if (await setSecret(name, value, current)) await clearLegacyKey(accountId, previous, current);
       return;
@@ -196,10 +218,26 @@ async function saveSpaceKey(accountId, value, previous, current) {
       console.warn('[health] Could not save the new device key in the keychain. Using plugin data.');
     }
   }
-  const latest = await readKeyData();
-  if (!current() || entry(latest, accountId) !== previous) return;
-  if (previous != null && typeof previous !== 'string') return;
-  await ctx.saveData({ ...latest, [accountId]: value });
+  if (previous.value != null && typeof previous.value !== 'string') return;
+  let latest = await readKeyData();
+  if (!current() || !unchanged(latest, accountId, previous)) return;
+  let preferred = previous.preferred;
+  if (relinking && ctx.secrets) {
+    // The new grant may have revoked the old key. Do not let it shadow the fallback on the next load.
+    preferred = true;
+    if (name) {
+      try {
+        await ctx.secrets.delete(name);
+        preferred = false;
+      } catch {}
+      if (!current()) return;
+      latest = await readKeyData();
+      if (!current() || !unchanged(latest, accountId, previous)) return;
+    }
+  }
+  const next = { ...latest, [accountId]: value };
+  if (preferred || previous.preferred) setPreference(next, accountId, preferred);
+  await ctx.saveData(next);
 }
 
 ctx.registerView({
@@ -366,13 +404,14 @@ ctx.registerView({
         input.value = proof;
         const confirm = action(controls, 'confirm', async (current) => {
           const accountId = status.accountId;
-          const previous = entry(await readKeyData(), accountId);
+          const relinking = status.connected || !!spaceKey;
+          const previous = legacyEntry(await readKeyData(), accountId);
           if (!current()) return;
           const confirmed = await api('xiaomi/confirm', 'POST', { proof, grantId: status.grantId, spaceKey });
           if (!current()) return;
           if (confirmed.accountId !== accountId || !hasValue(confirmed.spaceKey))
             throw new Error('access_changed');
-          await withKeyStore(current, () => saveSpaceKey(accountId, confirmed.spaceKey, previous, current));
+          await withKeyStore(current, () => saveSpaceKey(accountId, confirmed.spaceKey, previous, relinking, current));
           if (!current()) return;
           url = '';
           proof = '';
