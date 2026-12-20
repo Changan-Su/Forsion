@@ -394,6 +394,8 @@ const defaultWorkFolder = (pluginId: string): string => {
 }
 
 function configuredWorkFolder(pluginId: string): string | null {
+  // The member mount is fixed by the grant. Leave the desktop preference untouched.
+  if (amadeus?.memberPluginFiles?.(pluginId)) return defaultWorkFolder(pluginId)
   let path = ''
   try { path = (localStorage.getItem(`plugin.${pluginId}.workFolder`) || '').trim().replace(/^\/+|\/+$/g, '') } catch { /* no custom setting */ }
   return path && !path.split('/').some(part => !part.trim() || part === '.' || part === '..') ? path : null
@@ -637,6 +639,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     console.warn(`[amadeus] 插件 ${pluginId} 往智库里写了 ${path}:这像插件自己的数据(${dotted ? '点开头的隐藏文件' : '超过 5 MB 的非笔记文件'})。`
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
+  const files = amadeus?.memberPluginFiles?.(pluginId)
   const api: PluginAppApi = {
     get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
@@ -678,7 +681,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
     notify: (m) => useUiStore.getState().notify(m),
-    readFile: (p) => amadeus.readTextFile(p),
+    readFile: (p) => files ? files.read(p) : amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
     hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
@@ -686,12 +689,18 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!ok()) return Promise.resolve()
       devVaultDataHint(p, String(text ?? '').length)
       const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
-      return amadeus.writeTextFile(p, text).then(() => noteCreated(p, fresh, root)).finally(dropListCache)
+      const save = files ? files.write(p, text, false) : amadeus.writeTextFile(p, text)
+      return save.then(() => noteCreated(p, fresh, root)).finally(dropListCache)
     }),
-    ...(amadeus?.scopedTextWrites ? {
+    ...(files || amadeus?.scopedTextWrites ? {
       writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
         const fresh = options?.create === true ? Promise.resolve(true) : probeAbsent(p) // 同主进程:只认 create === true 为仅新建
+        if (files) {
+          const saved = await files.write(p, text, options?.create === true).finally(dropListCache)
+          if (saved) await noteCreated(p, fresh, expectedRoot)
+          return saved
+        }
         const result = await amadeus.writeTextFile(p, text, { ...options, expectedRoot }).finally(dropListCache)
         if (result?.ok !== false) await noteCreated(p, fresh, expectedRoot)
         return result?.ok !== false
@@ -4162,7 +4171,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     // 标准设置行:每个插件自动获得「工作文件夹」(ctx.app.workFolder() 的数据源;
     // 插件在 setup 里自注册同 key 会覆盖本行,见 registerSetting 的去重)。拆 / 失败按 pluginId 一并收走。
-    set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
+    if (!amadeus?.memberPluginFiles?.(id)) set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
     const ctx = makeContext(id)
     // Bundled Extend through 0.10.23 uses this optional editor only in Guide.
     // Its own capability gate skips the entire obsolete feature, including timers and inbox cards.
