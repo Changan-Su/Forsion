@@ -346,6 +346,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const [compatibleOnly, setCompatibleOnly] = useState(false)
   const body = useRef<HTMLDivElement>(null)
   const detailRequest = useRef(0)
+  const [reviewSession] = useState(() => window.tangu?.marketInlineReview ? crypto.randomUUID() : '')
+  const reviewSlot = detail && window.tangu?.marketInlineReview && pluginRunsCode(detail)
+    ? `${reviewSession}/${detailRequest.current}/${detail.id}` : undefined
   const loadingSource = useRef(false)
   const listPosition = useRef<{ scroll: number; id: string } | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -728,7 +731,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       // 本机适配过的商店拓展同版本重装:主进程先留底、整目录换成商店的包。此刻这个拓展的本机记录随底留着(「退回重装前」时交回去)
       const mine = addonsEnabled() ? installedPlugin(c) : undefined
       const addonRecords = mine?.extends?.length ? snapshotAddonRebaseRecords(mine) : undefined
-      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, addonRecords ? { addonRecords } : undefined)
+      const slot = detail?.id === c.id ? reviewSlot : undefined
+      const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, slot ? { reviewSlot: slot, codeNotice: needsCodeNotice(c), addonRecords } : addonRecords ? { addonRecords } : undefined)
       // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检。
       // 只写回下载开始以来没被别处改过的键(R1 P0-5:另一个窗口这期间点的「仍然启用」不被旧记录盖掉);没拍到的键此刻有值就不覆盖,只补空的
       if (res?.addonKept?.records && mine) await applyReinstallRecords(mine, {
@@ -765,6 +769,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       await scanCatalog()
       return { ok: true, restart }
     } catch (e: any) {
+      if (e?.raw === 'install: cancelled') return { ok: false, restart: false }
       tele.fail(e)
       // 包里有脚本 / 审计有警告,用户还没在这一项上确认过(目录没说,或说少了):回到详情页按主进程数出来的问一次
       const need = confirmNeededOf(e)
@@ -1016,7 +1021,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
 
   /** 来源条目要先确认:这个来源第一次装东西,会运行代码的条目第一次装,或技能(连同前置)带脚本 / 审计有警告(内置来源也问,逐个问)。 */
   const needsConfirm = (c: MarketCard): boolean => isSourceCardId(c.id) && ((!isInstalled(c) && (!sourceOf(c)?.trusted || CODE_TYPES.has(c.type))) || (!isInstalled(c) && !!scriptsConfirm(c)))
-  /** 商店里带代码的插件第一次装:列表卡上点安装先打开详情、展开确认块,让权限那一行先上屏(详情页里它常显,直接装)。 */
+  /** 商店里带代码的插件第一次装:列表卡上点安装先打开详情、展开确认块,让权限那一行先上屏。桌面端详情和版本页也在主进程写入前确认。 */
   const needsCodeNotice = (c: MarketCard): boolean => !isSourceCardId(c.id) && !isInstalled(c) && pluginRunsCode(c)
   // 商店里带代码的插件:列表卡点安装后在详情操作区展开的确认块(拓展走订阅卡,不在这里确认)
   /** Whether the regular Install button would be enabled for this item (the confirmation's button follows the same rules). */
@@ -1030,6 +1035,14 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     return !installing[c.id] && pluginUpdates.items.find((x) => x.id === c.id)?.phase !== 'downloading'
   }
   const codeConfirmShown = !!detail && confirming === detail.id && needsCodeNotice(detail) && !isContentAddon(detail) && !(addonSide && detailIsAddon) && installAvailable(detail)
+  // The desktop download pauses before writing, even for a plain code plugin.
+  // Start only once the requested detail has loaded and passed its availability checks.
+  useEffect(() => {
+    if (!detail || !reviewSlot || confirming !== detail.id || isSourceCardId(detail.id)) return
+    if (!codeConfirmShown && !(isInstalled(detail) && installAvailable(detail))) return
+    setConfirming(null)
+    void onInstall(detail)
+  }, [codeConfirmShown, reviewSlot, confirming])
   const onConfirmSourceInstall = async (c: MarketCard): Promise<void> => {
     const s = sourceOf(c)
     setTrusting(true)
@@ -1094,7 +1107,10 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           e.stopPropagation()
           if (pending) void window.tangu?.restartForUpdate?.().catch((error) => toast(String(error?.message || error), true))
           else if (needsConfirm(c)) { setConfirming(c.id); if (detail?.id !== c.id) openDetail(c, true) }
-          else if (needsCodeNotice(c) && !failed[c.id] && detail?.id !== c.id) { setConfirming(c.id); openDetail(c, true) } // Retry after a failed install: already confirmed
+          else if (detail?.id !== c.id && !isSourceCardId(c.id) && window.tangu?.marketInlineReview && pluginRunsCode(c)) {
+            setConfirming(c.id)
+            openDetail(c, true)
+          } else if (needsCodeNotice(c) && !failed[c.id] && detail?.id !== c.id) { setConfirming(c.id); openDetail(c, true) }
           else void startInstall(c)
         }}
       >
@@ -1558,14 +1574,19 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
             : detail ? (
             <div className="mk-detail">
               <div className="mk-detail-hero"><div className="mk-detail-icon"><ItemIcon url={detail.iconUrl} type={detail.type} size={36} /></div><div className="mk-detail-intro"><span className="mk-detail-kind">{detailAddonKind ?? kindLabel[detail.type]}{detailAddonBases.length > 0 && <span data-market-addon-base> · {t('market.addons.baseOf', { names: detailAddonBases.join(t('common.listSep')) })}</span>}{!!requirementText(detail.collected, t) && <span className="mk-tier"> · {requirementText(detail.collected, t)}</span>}</span><h2>{detail.name}</h2>{intro && <p>{intro}</p>}<div className="mk-detail-byline">{!!detail.author && <>{t('market.author')} {detail.author} </>}<PublisherChip label={publisher(detail)} id={detail.id} />{!isSourceCardId(detail.id) ? <><span aria-hidden="true"> · </span>{t('market.downloads', { n: detail.downloads })}</> : isBuiltinCard(detail) && detail.collected ? <><span aria-hidden="true"> · </span>{t('market.count.installsLong', { n: compactCount(detail.downloads, locale) })}</> : null}{!!(detail as { addonCount?: unknown }).addonCount && <><span aria-hidden="true"> · </span><AddonCountChip n={(detail as { addonCount?: unknown }).addonCount} onOpen={addonsTab ? () => setDetailTab('addons') : undefined} /></>}</div></div>
-                  <div className="mk-detail-actions">{confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
+                  <div className="mk-detail-actions">
+                    {reviewSlot && installing[detail.id] && <div key={reviewSlot} data-mode-slot={reviewSlot} data-name={detail.name} data-installed={installedEntry(detail)?.version} data-id={detail.id}>
+                      <PluginPermissionNote id={detail.id} then={isSourceCardId(detail.id) ? t('market.sources.notReviewed') : undefined} />
+                      {detailIsAddon && <AddonEngineNote card={detail} id={detail.id} />}
+                    </div>}
+                    {confirming === detail.id && isSourceCardId(detail.id) && (!isInstalled(detail) || !!scriptsConfirm(detail))
                     ? <SourceConfirm sourceTitle={detail.origin?.sourceTitle ?? ''} kindLabel={kindLabel[detail.type]} code={CODE_TYPES.has(detail.type)} plugin={pluginRunsCode(detail)} id={detail.id} first={!isInstalled(detail) && !detailSource?.trusted} busy={trusting || !!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => void onConfirmSourceInstall(detail)}
                       scripts={scriptsConfirm(detail) ? <ScriptsConfirmText steps={scriptsConfirm(detail)!.items} collected={detail.collected} sourceTitle={isBuiltinCard(detail) ? undefined : detail.origin?.sourceTitle} /> : undefined} />
-                    : codeConfirmShown
+                    : codeConfirmShown && !reviewSlot
                     ? <SourceConfirm sourceTitle="" kindLabel={kindLabel[detail.type]} code plugin fromSource={false} id={detail.id} first={false} busy={!!installing[detail.id]} onCancel={() => setConfirming(null)} onConfirm={() => { setConfirming(null); if (installAvailable(detail)) void startInstall(detail) }} />
                     : isContentAddon(detail) ? (addonSide ? <AddonSubscribe key={detail.id} card={detail} wide store={addonStore} /> : null) /* a content add-on is not a plugin: never the plugin install; subscribing places its files (C7) */
                     : addonSide && detailIsAddon ? <><AddonSubscribe key={detail.id} card={detail} wide store={addonStore} fallback={isInstalled(detail) ? null : installBtn(detail, 'mk-wide-btn')} />{isInstalled(detail) && installBtn(detail, 'mk-wide-btn')}</>
-                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} store={plugins.some((p) => p.dir === detail.installSlug && p.installedFrom === 'store')} />}{versionBlock(detail)}{!codeConfirmShown && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}{(!isInstalled(detail) || hasUpdate(detail)) && detailIsAddon && <AddonEngineNote card={detail} id={detail.id} />}</div>
+                    : installBtn(detail, 'mk-wide-btn')}{uninstallBtn(detail, true)}{canOpenSettings(detail) && <button className="btn sm mk-wide-btn" onClick={() => openPluginSettings(detail)}><Settings size={13} />{t('market.openSettings')}</button>}{canOpenSettings(detail) && !window.tangu?.unitPage && <LocalPluginCheck key={detail.installSlug} slug={detail.installSlug} engineOnly={installedInfo(detail)?.realType === 'plugin'} store={plugins.some((p) => p.dir === detail.installSlug && p.installedFrom === 'store')} />}{versionBlock(detail)}{(!codeConfirmShown || reviewSlot) && needsCodeNotice(detail) && <PluginPermissionNote id={detail.id} />}{(!isInstalled(detail) || hasUpdate(detail)) && detailIsAddon && <AddonEngineNote card={detail} id={detail.id} />}</div>
               </div>
                   {detailPlugin && <RequiredPlugins p={detailPlugin} store={depsStore(detailPlugin)} />}
                   {detail.type === 'skill' && !isInstalled(detail) && <SkillAgentPicker hint agents={skillAgents} choice={skillChoice[detail.id] ?? null} disabled={!!installing[detail.id]} onChange={(next) => setSkillChoice((m) => ({ ...m, [detail.id]: next }))} />}

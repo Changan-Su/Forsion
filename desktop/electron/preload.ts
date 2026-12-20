@@ -1,3 +1,4 @@
+import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -676,7 +677,8 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
+  marketInlineReview: true,
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { reviewSlot?: string; codeNotice?: boolean; createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> =>
     extra ? ipcRenderer.invoke('market:install', id, version, expect, extra) : ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
@@ -1241,4 +1243,14 @@ if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
   if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
   ipcRenderer.send('window:blankDrag', phase, dx, dy)
   return true
+})
+
+// Only the preload holds the reply port for the package waiting in the install lock.
+ipcRenderer.on('market:reviewModes', (event, data) => {
+  const port = event.ports[0]
+  const reply = (approved: boolean) => {
+    port.postMessage(approved)
+    port.close()
+  }
+  try { showModeReview(data, reply) } catch { reply(false) }
 })
