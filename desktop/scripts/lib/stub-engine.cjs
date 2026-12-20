@@ -31,6 +31,9 @@ function sseLines(events) {
  *  - seen:UI 发来的请求记录(runs/configs(带 method:PUT 整对象 / PATCH 按键)/inquiries/approvals/search/checkpoints/restore/messagesDeleted/sessionCreates)
  *  - data:可改的静态数据(sessions/messages/models/searchHits/checkpoints)
  */
+/** override 自己写完了响应(见下)。 */
+const HANDLED = Symbol('stub-handled')
+
 async function startStubEngine(data = {}) {
   const seen = {
     runs: [], configs: [], inquiries: [], approvals: [], approvalRules: [], search: [], checkpoints: 0, restore: [], messagesDeleted: [], sessionCreates: [],
@@ -93,7 +96,9 @@ async function startStubEngine(data = {}) {
 
     // Per-scenario overrides for persisted child sessions and configuration round trips.
     if (typeof data.override === 'function') {
-      const result = await data.override({ path: p, method: req.method, url: u, body });
+      // res 也交出去:台架要自己写流式响应时(如同一个 run 有多个订阅者的 SSE)写完返回 HANDLED,桩不再碰这个响应。
+      const result = await data.override({ path: p, method: req.method, url: u, body, req, res });
+      if (result === HANDLED) return;
       if (result !== undefined) return scripted(result);
     }
 
@@ -314,4 +319,4 @@ async function startStubEngine(data = {}) {
   };
 }
 
-module.exports = { startStubEngine };
+module.exports = { startStubEngine, HANDLED };

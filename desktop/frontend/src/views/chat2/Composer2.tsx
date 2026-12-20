@@ -13,8 +13,7 @@ import {
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { effectiveTtsConfig } from '../../services/ttsService'
-import { dictationStreamable, type ChatCallParams } from '../../mini/voiceCallMode'
-import { resolveRealtimeCall } from '../../services/realtimeModel'
+import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
 

@@ -146,7 +146,7 @@ const DISCOVER_MS = 1500
 /** 听写连接断了重连的次数上限(每通;连上并出过字就清零)。 */
 const ASR_RETRIES = 3
 
-interface Clip { text: string; buffer: Promise<AudioBuffer | null> }
+interface Clip { text: string; buffer?: Promise<AudioBuffer | null> }
 
 export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const t = (key: string): string => translate(key)
@@ -232,18 +232,19 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       .then((blob) => blob.arrayBuffer())
       .then((buf) => outCtx.decodeAudioData(buf))
       .catch((e) => { if (!ended && e?.name !== 'AbortError') console.warn('[cascade] tts failed:', e); return null })
-  const clipOf = (text: string): Clip => ({ text, buffer: synth(text) })
-  /** 放一句时合成下一句:队里最多提前合成 2 句(clipOf 一建就开始合成,所以只在入队时建)。 */
+  /** 合成按需起:只给队首两句起合成(放一句时合成下一句),被打断清掉的后几句不花钱。 */
+  const ensure = (clip: Clip | undefined): void => { if (clip && !clip.buffer) clip.buffer = synth(clip.text) }
   const enqueue = (text: string): void => {
     if (ended) return
-    queue.push(clipOf(text))
+    queue.push({ text })
     pump()
   }
   const pump = (): void => {
+    ensure(queue[0]); ensure(queue[1])
     if (ended || playing || paused || !queue.length) return
     const clip = queue[0]
     const gen = generation
-    void clip.buffer.then((buffer) => {
+    void clip.buffer!.then((buffer) => {
       if (ended || gen !== generation || playing || paused || queue[0] !== clip) return
       queue.shift()
       if (!buffer) { pump(); return }
@@ -260,6 +261,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       }
       src.start()
       lastSpokeAt = Date.now()
+      ensure(queue[0]); ensure(queue[1])
       own({ phase: 'speaking', analyser: outAnalyser, line: clip.text })
     })
   }
@@ -275,12 +277,13 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const cached = new Map<string, Clip>()
   const cachedClip = (key: string): Clip => {
     let c = cached.get(key)
-    if (!c) { c = clipOf(t(key)); cached.set(key, c) }
+    if (!c) { c = { text: t(key) }; ensure(c); cached.set(key, c) }
     return c
   }
   const speakCached = (key: string): void => {
     if (ended) return
-    queue.push(cachedClip(key))
+    const c = cachedClip(key)
+    queue.push({ text: c.text, buffer: c.buffer }) // 同一句可以念多次:队里放一份引用,不动缓存那份
     pump()
   }
 
@@ -423,12 +426,19 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       if (out.kind === 'stopped') speakCached('livecall.stoppedSpoken')
     }).catch((e) => {
       console.warn('[cascade] send failed:', e)
+      if (watched) watched.stale = false // 没交出去:这一轮后面的话照常念
       own({ phase: watched ? 'thinking' : 'listening', line: null })
     })
   }
   let heardChars = 0
+  let unduck = 0
   const onSpeechStarted = (): void => {
-    if (playing || queue.length) outGain.gain.value = DUCK_GAIN
+    if (playing || queue.length) {
+      outGain.gain.value = DUCK_GAIN
+      // 开了口却一直没出字也没定稿(咳嗽、关门声):别一直压着
+      window.clearTimeout(unduck)
+      unduck = window.setTimeout(() => { if (!paused && heardChars < 2) outGain.gain.value = 1 }, 5000)
+    }
     own({ phase: 'hearing', analyser: micAnalyser })
   }
   const onPartial = (text: string): void => {
@@ -545,7 +555,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     // 预合成固定句(两个一组,别一下子打出十几个请求)
     void (async () => {
       const keys = ['livecall.approvalSpoken', 'livecall.stoppedSpoken', ...VOICE_PROGRESS_KEYS]
-      for (let i = 0; i < keys.length && !ended; i += 2) await Promise.all(keys.slice(i, i + 2).map((k) => cachedClip(k).buffer))
+      for (let i = 0; i < keys.length && !ended; i += 2) await Promise.all(keys.slice(i, i + 2).map((k) => cachedClip(k).buffer!))
     })()
   } catch (e: any) {
     finish(e?.message || String(e))

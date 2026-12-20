@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chatCallReady, dictationStreamable } from './voiceCallMode'
+import { chatCallReady, dictationStreamable } from './realtimeModel'
 
 const on = { bridge: true, signedIn: false, directProviderIds: ['BailianTTS'] }
 describe('voiceCallMode', () => {
