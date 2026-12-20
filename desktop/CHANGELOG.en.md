@@ -2,6 +2,17 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.5 (2026-12-20)
+
+- **Open local files** — Press ⌘O or Ctrl+O on desktop to choose a file, or drag it onto the main tab bar or a new tab. You’re working with the original file. Edits to Markdown files outside your vault are saved there directly.
+- **PowerPoint** — Edit text and move or resize objects in .pptx files. Review Tangu’s suggestions one at a time and choose which changes to save to the presentation.
+- **Excel** — Tangu can suggest changes by worksheet. IDs entered as text keep their leading zeros and every digit of a long number.
+- **Web cards** — Place web cards saved from chat on your home page, dashboard, or Cards. When inserting a card or reply into a note, search for the note and select it first.
+- **Agent profiles** — Open a profile from an avatar card to preview it in the current window, a new tab, a split view, or a separate window. When you review a built-in Agent update, the previous profile and personal copies keep their original portraits.
+- **File menus** — Right-click a file in Penzor or press Shift+F10 to open its menu. Paste copied files to upload them. Pasting a path as text won’t upload a file.
+- **Events** — Event banners and thumbnails follow the window’s light or dark theme. Events with a single image use it in both themes.
+- **Plugin installation** — Review the chat modes a plugin wants to add before deciding whether to install it.
+
 ## 2.15.4 (2026-12-20)
 
 - **Word documents** — Edit text in .docx files directly in Forsion. When Tangu suggests revisions, review each change and choose which ones to save.
