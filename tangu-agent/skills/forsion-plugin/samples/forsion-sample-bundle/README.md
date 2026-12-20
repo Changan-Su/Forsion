@@ -12,6 +12,7 @@ sample-bundle/
 ├── manifest.json                 ← bundle 标志 = 普通 Forsion 插件 manifest(无新增字段)
 ├── main.js                       ← UI 部分(可省:纯捆绑包无 UI 也合法,宿主按 no-op 处理)
 ├── check.mjs                     ← 宿主同构自检(node check.mjs)
+├── extension-check.mjs           ← 和 check.mjs 一起复制 / Copy with check.mjs
 ├── tangu-plugins/                ← 内嵌引擎插件(标志:tangu-plugin.json)
 │   └── sample-bundle-tool/
 │       ├── tangu-plugin.json
@@ -27,6 +28,9 @@ sample-bundle/
 │   └── sample-bundle-space/space.json
 └── README.md / CHANGELOG.md      ← 设置详情页会渲染
 ```
+
+模板的 `toolbar` 和 `data-ext="toolbar"` 指向视图内专供拓展使用的一行，默认没有按钮。要和现有按钮放在同一行，请用宿主头行的 `view.<viewId>.actions`。
+The template reserves `toolbar` and `data-ext="toolbar"` for add-ons in an initially empty row inside the view. To join the existing buttons, use the host header position `view.<viewId>.actions`.
 
 ## 宿主怎么识别(零注册表,全靠标志文件)
 
