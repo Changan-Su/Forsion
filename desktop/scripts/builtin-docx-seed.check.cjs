@@ -1,10 +1,10 @@
-/** 随包 Better Docs(@forsion/docx-reader)/ Better Sheets(@forsion/xlsx-reader,--pkg xlsx)的首启播种与升级:
+/** 随包 Better Docs、Better Sheets、Better Slides 的首次安装与升级。
  *  真 Electron × 桩引擎,隔离 TANGU_HOME,不碰用户数据。
  *  ① 全新 home:播种出钉的版本(package.json 里那个包的精确版本),带 SIGNATURE 和引擎那半 tangu-plugins/;
  *  ② 已有旧版(--old 给一个旧版 tgz,解进 <home>/plugins/<插件 id>):启动后换成钉的版本,旧文件不残留;
  *  两种情况下都按 electron/pinnedPluginKeys.json 的钉公钥验播种出的整包(含引擎那半)。
  *  用法(desktop/):先 `npx electron-vite build`;
- *    node scripts/builtin-docx-seed.check.cjs [--pkg docx|xlsx] [--old <旧版 .tgz>] */
+ *    node scripts/builtin-docx-seed.check.cjs [--pkg docx|xlsx|pptx] [--old <旧版 .tgz>] */
 const assert = require('assert/strict')
 const fs = require('fs')
 const path = require('path')
@@ -15,10 +15,11 @@ const DESK = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
 const PKGS = {
   docx: { id: 'docx-reader', engine: 'tangu-plugins/better-docs-proposals/dist/index.mjs' },
+  pptx: { id: 'pptx-reader', engine: 'tangu-plugins/better-slides-proposals/dist/index.mjs' },
   xlsx: { id: 'xlsx-reader', engine: 'tangu-plugins/better-sheets-proposals/dist/index.mjs' },
 }
 const P = PKGS[argv.includes('--pkg') ? argv[argv.indexOf('--pkg') + 1] : 'docx']
-if (!P) throw new Error('--pkg docx|xlsx')
+if (!P) throw new Error('--pkg docx|xlsx|pptx')
 const ID = P.id
 const PIN = require(path.join(DESK, 'package.json')).dependencies[`@forsion/${ID}`]
 const oldTgz = argv.includes('--old') ? argv[argv.indexOf('--old') + 1] : null

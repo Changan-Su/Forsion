@@ -632,7 +632,7 @@
     "@forsion/calendar": "0.1.18",
     "@forsion/docx-reader": "0.2.0",
     "@forsion/extend": "0.10.27",
-    "@forsion/pptx-reader": "0.1.0",
+    "@forsion/pptx-reader": "0.2.0",
     "@forsion/tangu-computer-use": "0.7.11",
     "@forsion/translation": "0.2.0",
     "@forsion/xlsx-reader": "0.2.0",
