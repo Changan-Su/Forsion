@@ -24,6 +24,13 @@ const location = (g: LayoutGroup): string => g.panels[0]?.params?.__loc ?? 'main
 const isPlaceholderSide = (g: LayoutGroup): boolean => g.panels.length > 0 && g.panels.every(p => p.params?.__type === 'sidebar-empty')
 const box = (g: LayoutGroup): LayoutRect => ({ x: 0, y: 0, width: g.api.width, height: g.api.height })
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
+interface RightExpansion {
+  fraction: number
+  resized: boolean
+  min: number
+  max: number
+  commit(fraction: number): void
+}
 type LayoutBranch = Exclude<LayoutNode, { id: string }>
 const leafIds = (n: LayoutNode): string[] => 'id' in n ? [n.id] : n.children.flatMap(leafIds)
 
@@ -31,6 +38,7 @@ const leafIds = (n: LayoutNode): string[] => 'id' in n ? [n.id] : n.children.fla
  * every frame sizes its real grid, with exact frame constraints, then releases them for sash input.
  * No screenshot layers, transforms, DOM reparenting or content remounts. */
 export class LayoutCoordinator {
+  private expandedRight?: RightExpansion
   private ratios: LayoutRatios = {}
   private ratioBranches = new Map<string, { axis: string; children: string[] }>()
   private activeRatioKeys = new Set<string>()
@@ -105,6 +113,56 @@ export class LayoutCoordinator {
   }
   initialize(): void { this.ready = true; this.refresh(false) }
   private cancel(): void { ++this.generation; cancelAnimationFrame(this.frame); this.frame = 0; this.targetSignature = '' }
+  /** The active view can borrow the right sash. Its width is relative to Main + Right.
+   * Switches and cancellations must never save this width as the regular sidebar preference. */
+  expandRight(expansion: RightExpansion): () => void {
+    if (this.sideDrag?.side === 'right') this.resetDrag()
+    const owner = { ...expansion }
+    this.expandedRight = owner
+    this.request()
+    return () => {
+      if (owner !== this.expandedRight) return
+      if (this.sideDrag?.side === 'right') this.resetDrag()
+      this.expandedRight = undefined
+      this.request()
+    }
+  }
+  private get rightOwner(): RightExpansion | undefined {
+    return this.options.elastic('right') ? this.expandedRight : undefined
+  }
+  private rightSpan(viewport: LayoutBox, tree: LayoutNode): number {
+    if (!this.visible('left')) return Math.max(1, viewport.width)
+    // The left group can be wider than its saved preference, including stacked Views.
+    const leftMinimum = (n: LayoutNode): number => nodeLocation(n) === 'left' ? minimum(n).width
+      : 'id' in n ? 0 : Math.max(0, ...n.children.map(leftMinimum))
+    const left = Math.max(this.options.sideSize('left', viewport), leftMinimum(tree))
+    return Math.max(1, viewport.width - left)
+  }
+  private dragFloor(side: DockSide, min: number, tree: LayoutNode): number {
+    if (side !== 'right' || !this.rightOwner) return min
+    const viewport = { width: this.viewport.clientWidth, height: this.viewport.clientHeight }
+    const floor = Math.round(this.rightSpan(viewport, tree) * this.rightOwner.min)
+    return Math.max(min, Math.min(this.sideTarget(side, viewport, tree), floor))
+  }
+  private sideTarget(side: DockSide, viewport: LayoutBox, tree: LayoutNode): number {
+    const regular = this.options.sideSize(side, viewport)
+    const owner = this.rightOwner
+    if (side !== 'right' || !owner || !this.visible(side)) return regular
+    const span = this.rightSpan(viewport, tree)
+    const target = Math.round(span * Math.min(owner.max, Math.max(owner.min, owner.fraction)))
+    // Leave the minimum width of every main split intact, even when the window shrinks.
+    const needed = requestedMinimum(tree, { left: viewport.width - span, right: regular }).width
+    const room = regular + Math.max(0, viewport.width - needed)
+    return Math.min(room, Math.max(owner.resized ? RESIZABLE_MIN : regular, target))
+  }
+  private commitSide(side: DockSide, width: number, tree: LayoutNode): void {
+    const owner = this.rightOwner
+    if (side !== 'right' || !owner) return this.options.didResize(side, width)
+    const span = this.rightSpan({ width: this.viewport.clientWidth, height: this.viewport.clientHeight }, tree)
+    owner.fraction = Math.max(owner.min, Math.min(owner.max, width / span))
+    owner.resized = true
+    owner.commit(owner.fraction)
+  }
   private divider(sash: HTMLElement, tree: LayoutNode | null) {
     const split = sash.closest('.dv-split-view-container')
     const ids = this.api.groups.filter(g => g.panels.length && split?.contains(g.element)).map(g => g.id).sort().join(',')
@@ -152,12 +210,12 @@ export class LayoutCoordinator {
       e.preventDefault(); e.stopPropagation(); if (!e.repeat) this.options.toggle(side)
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault(); e.stopPropagation()
-      const min = minimum(node).width
+      const min = this.dragFloor(side, minimum(node).width, tree)
       // During a return the rendered width can still be outside either stop.
-      const start = this.frame ? this.options.sideSize(side, { width: this.viewport.clientWidth, height: this.viewport.clientHeight }) : node.size.width
+      const start = this.frame ? this.sideTarget(side, { width: this.viewport.clientWidth, height: this.viewport.clientHeight }, tree) : node.size.width
       const { max } = this.dragBounds({ tree, branch, side, min, axis: 'width', start })
       const width = Math.min(max, Math.max(min, start + sign * (e.key === 'ArrowRight' ? 12 : -12)))
-      this.options.didResize(side, width)
+      if (width !== start) this.commitSide(side, width, tree)
       this.refresh(false)
     }
   }
@@ -183,7 +241,7 @@ export class LayoutCoordinator {
       // delta to the adjacent Main View and release would then re-split Main, so the gesture stays here and each frame is final.
       e.stopPropagation()
       // Settled sizing never goes below RESIZABLE_MIN, so the gesture must not preview or commit narrower legal widths.
-      const floor = Math.max(minimum(node).width, RESIZABLE_MIN)
+      const floor = this.dragFloor(this.dragSide, Math.max(minimum(node).width, RESIZABLE_MIN), tree)
       const elastic = this.options.elastic(this.dragSide) ? new SidebarDrag(node.size.width, floor) : undefined
       if (elastic) e.preventDefault() // Suppress native mouse/drag events over draggable rows.
       const rect = this.viewport.getBoundingClientRect()
@@ -217,17 +275,20 @@ export class LayoutCoordinator {
   }
   private dragBounds(d: { tree: LayoutNode; branch: LayoutBranch; side: DockSide; axis: 'width' | 'height'; min: number; start: number; interrupted?: boolean }) {
     const viewport = { width: this.viewport.clientWidth, height: this.viewport.clientHeight }
-    const others = Object.fromEntries(sides.map(s => [s, s === d.side ? 0 : this.options.sideSize(s, viewport)]))
+    const others = Object.fromEntries(sides.map(s => [s, s === d.side ? 0 : this.sideTarget(s, viewport, d.tree)]))
     // Room inside the branch holding this sash once its other regions keep their minimums and the other sidebars their
     // sizes; parallel branches (a stacked sidebar beside a bottom panel) don't count. A canvas that already scrolls keeps
     // the current size reachable instead of jumping to the floor on the first move.
-    const floor = solveLayout(d.tree, viewport, this.ratios, { ...others, [d.side]: d.min })
+    const minima = { ...others, [d.side]: d.min }
+    const floor = solveLayout(d.tree, viewport, this.ratios, minima)
     const spans = leafIds(d.branch).map(id => floor.boxes.get(id)).filter((r): r is LayoutRect => !!r)
     const lo = Math.min(...spans.map(r => d.axis === 'width' ? r.x : r.y)), hi = Math.max(...spans.map(r => d.axis === 'width' ? r.x + r.width : r.y + r.height))
     // Grabbing during the return must not turn overshoot into permanent room.
-    const prior = d.interrupted ? this.options.sideSize(d.side, viewport) : d.start
-    const ceiling = Math.max(prior, d.min + hi - lo - requestedMinimum(d.branch, others)[d.axis])
-    const max = Math.max(d.min, this.options.sideSize(d.side, viewport, Math.round(ceiling)))
+    const prior = d.interrupted ? this.sideTarget(d.side, viewport, d.tree) : d.start
+    const ceiling = Math.max(prior, d.min + hi - lo - requestedMinimum(d.branch, minima)[d.axis])
+    const max = Math.max(d.min, d.side === 'right' && this.rightOwner
+      ? Math.min(Math.round(ceiling), Math.round(this.rightSpan(viewport, d.tree) * this.rightOwner.max))
+      : this.options.sideSize(d.side, viewport, Math.round(ceiling)))
     return { viewport, others, max, ceiling }
   }
   private dragTo(pos: number): void {
@@ -299,7 +360,7 @@ export class LayoutCoordinator {
       if (closed && this.visible(d.side)) this.options.toggle(d.side)
       // Pushing against a viewport ceiling that already caps the shown width is not a new preference:
       // saving it would overwrite a wider remembered width that returns once the window grows.
-      else if (moved && commit !== undefined && Math.abs(commit - d.start) > 2) this.options.didResize(d.side, commit)
+      else if (moved && commit !== undefined && Math.abs(commit - d.start) > 2) this.commitSide(d.side, commit, d.tree)
       const settling = !closed && (commit === undefined || Math.abs(width - commit) > 0.5)
       this.refresh(animating || settling, animating
         ? { duration: d.elastic.remaining, ease: foldEase }
@@ -417,7 +478,7 @@ export class LayoutCoordinator {
     // client sizes are logical CSS pixels, including under application zoom.
     const viewport = { width: this.viewport.clientWidth, height: this.viewport.clientHeight }
     if (!viewport.width || !viewport.height) return
-    const target = solveLayout(tree, viewport, this.ratios, Object.fromEntries(sides.map(s => [s, this.options.sideSize(s, viewport)])))
+    const target = solveLayout(tree, viewport, this.ratios, Object.fromEntries(sides.map(s => [s, this.sideTarget(s, viewport, tree)])))
     const signature = JSON.stringify([...target.boxes]) + JSON.stringify(target.size)
     if (signature === this.targetSignature && this.rendered.size && !this.completions.size) { this.updateOverlays(); return }
     this.targetSignature = signature

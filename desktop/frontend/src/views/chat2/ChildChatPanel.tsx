@@ -10,7 +10,7 @@ import { getBackgroundSessions, getSessionDetail, listMessages, openTeamMemberSe
 import { inheritBinding, inheritChildRows, refForSession, targetForSession } from '../../services/engine/targets'
 import { registerMessages, useI18n } from '../../i18n'
 import { ChatView } from '../ChatView'
-import { useDeskGrip } from './AgentDesk'
+import { useDeskGrip, useExpandedDeskWidth } from './AgentDesk'
 import { subChatRows, type SubChatRow } from './subChatRows'
 import { BtwPanel } from './BtwPanel'
 import { agentName, agentNames } from '../../agentName'
@@ -97,9 +97,11 @@ export function ChildChatPanel({ parentId }: { parentId: string }) {
   const delegateRunning = useApp((s) => (s.subChatsBySession[parentId] || []).some((c) => c.sessionId === sessionId && c.streaming) && !!s.runningBySession[parentId])
   const cfg = useApp((s) => s.cfg)
   // 顺便问缺省窄一档(11-22 方案 A:37%,主对话的代码块别被截);拖过的宽度照旧记住、和子会话共用
-  const fraction = useApp((s) => s.deskBySession[parentId]?.fraction ?? (target?.aside ? 0.37 : 0.52))
+  const saved = useApp((s) => s.deskBySession[parentId]?.fraction)
+  const fraction = saved ?? (target?.aside ? 0.37 : 0.52)
   const root = useRef<HTMLDivElement>(null)
   const grip = useDeskGrip(parentId, root)
+  useExpandedDeskWidth(parentId, root, target?.aside ? fraction : undefined, saved !== undefined)
   const [ready, setReady] = useState('')
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
