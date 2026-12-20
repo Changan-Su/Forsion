@@ -72,7 +72,7 @@ export interface StagedPluginInfo {
   manifestId?: string
   /** Would this machine refuse to load it (`gatePluginManifest` / marketplace requirements)? null = loads. */
   gate: 'api' | 'minApp' | 'requirements' | null
-  manifest: Pick<import('./amadeus/ipc').ExternalPluginSource, 'apiVersion' | 'minAppVersion' | 'requiresPlugins' | 'events' | 'fileExtensions' | 'capabilities'>
+  manifest: import('./amadeus/ipc').PluginExtensionFields & Pick<import('./amadeus/ipc').ExternalPluginSource, 'apiVersion' | 'minAppVersion' | 'requiresPlugins' | 'events' | 'fileExtensions' | 'capabilities'>
   changelog?: string
 }
 /** A plugin folder that is not a marketplace install (copied in by hand). Old versions are kept, never updated. */

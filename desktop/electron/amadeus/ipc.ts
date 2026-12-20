@@ -13,7 +13,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorag
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
-import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
+import { addonOverlayOf, addonSamplesOf, extendsOf, extensionFieldsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonEngineEnabled, pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -833,6 +833,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
       network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
+      extensionPoints?: unknown; extensible?: unknown
     }
     for (const product of products) {
       const pdir = product.root
@@ -925,6 +926,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         network: networkOf(m?.network),
         widgets,
         events: sanitizeEvents(m?.events),
+        ...extensionFieldsOf(m ?? {}),
         // fileExtensions 刻意不透出:声明了就已经 blocked,再把它传下去只会让下游误以为这套后缀受保护。
         blocked: blocked ?? undefined,
         ...(manifestUnreadable ? { manifestUnreadable: true } : {}),
@@ -941,9 +943,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return out
   }
 
-  /** ctx.net 的白名单从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
+  /** ctx.net 的白名单和拓展代读数据时的作者声明从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
    *  插件 id → 目录。渲染层每次重载插件都会经 listPlugins 重算它;agent 自建 Space 不在其中(没有「用户点安装」这一步授权)。 */
-  let netSourceDirs: Map<string, string> | null = null
+  let pluginSourceDirs: Map<string, string> | null = null
 
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
@@ -1142,7 +1144,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     if (!opts.inspect) refreshPluginExts()
     if (opts.assets) setPluginAssetRoots(assetRoots)
     if (opts.dev && !opts.inspect) {
-      netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
+      pluginSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
     }
@@ -1198,7 +1200,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const addonDataChoices = createAddonDataAccess({ home: forsionHomeDir })
   const sandboxInfo = sandboxSelf()
   const assertAddonMayRead = async (addonId: unknown, baseId: string): Promise<void> => {
-    const gate = await addonReadAllowed({ home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant })
+    const gate = await addonReadAllowed({
+      home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant,
+      baseDir: pluginSourceDirs ? pluginSourceDirs.get(baseId) ?? null : undefined,
+    })
     if (!gate.ok) throw new Error(`addon-data-denied: ${gate.reason}`)
   }
   const pluginDataFile = (id: unknown): string | null =>
@@ -1469,12 +1474,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
 
   // ctx.net(2026-11-16+,electron/pluginNet.ts):主进程代插件请求它在 manifest `network` 里声明过的 https 域名。
-  // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(netSourceDirs)。
+  // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(pluginSourceDirs)。
   // 直接挂 ipcMain:不走 handle() —— 那条带「库换了就拒」的闸,还会进 Unit 设备页的派发表,联网跟库无关、也不给远端。
   const pluginNetworkPatterns = createManifestPatternLookup({
     sourceDir: async (id) => {
-      if (!netSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
-      return netSourceDirs?.get(id) ?? null
+      if (!pluginSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
+      return pluginSourceDirs?.get(id) ?? null
     },
     idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
     warn: (m) => console.warn(m),

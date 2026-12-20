@@ -35,7 +35,7 @@ import { isPluginText, pluginText } from '../pluginText'
 import { pluginDefaultHotkey } from '../../../shortcutUsage'
 import { recordAddonFault, runAddonStep, type AddonStepRef } from './attribution'
 import { addonHooks } from './hookTable'
-import type { AddonFacadeEnv, AddonHookKind, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
+import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookKind, type AddonHookRecord, type AddonHookStatus, type AddonPresence, type AddonReplaceMembers } from './types'
 
 /** 前面问一句。返回 `false`(或 resolve 成 false)= 取消这一次,后面接的那些也不跑;其它情况原动作照跑。
  *  出错 / 超过 5 秒没回(没在等宿主确认框)按没装处理:原动作照跑一次,记一次错。参数是冻结的副本。 */
@@ -57,7 +57,7 @@ export interface AddonCommandOverlay {
   hidden?: boolean
 }
 
-export interface AddonCommandsApi {
+export interface AddonCommandsApi extends AddonReplaceMembers {
   /** 在原插件命令 `commandId`(原插件自己的短名)前面问一句。返回撤销函数。 */
   before(commandId: string, step: AddonBeforeStep, opts?: AddonCommandStepOptions): () => void
   /** 在原插件命令 `commandId` 后面接一步。返回撤销函数。 */
@@ -130,6 +130,7 @@ export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers
     if (typeof step !== 'function') throw new TypeError(`ctx.base.commands.${name} needs a function`)
   }
   const commands: AddonCommandsApi = {
+    replace(): never { throw new AddonNotImplementedError('commands.replace') },
     before(commandId, step, opts) {
       fn('before', step)
       return register(env, 'command-before', commandId, opts, { kind: 'before', step })

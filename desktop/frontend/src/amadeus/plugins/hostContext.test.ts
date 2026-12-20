@@ -69,11 +69,12 @@ function check(ctx: PluginContext) {
   expect(Object.keys(host)).toEqual(['commands', 'signals', 'data', 'ui', 'menu'])
   expect(Object.getOwnPropertyDescriptor(ctx, 'host')).toMatchObject({ enumerable: false, writable: false, configurable: false })
   expect({ ...ctx }).not.toHaveProperty('host')
-  const top = new Set(Object.keys(ctx).filter(k => !['internals', 'base', 'bases', 'ui'].includes(k)))
+  // Add-on facades belong to a particular plugin, outside the five host groups.
+  const top = new Set(Object.keys(ctx).filter(k => !['internals', 'base', 'bases', 'ext', 'ui'].includes(k)))
   for (const [group, value] of Object.entries(host)) {
     expect(Object.isFrozen(value)).toBe(true)
     for (const [key, leaf] of Object.entries(value)) {
-      expect(['internals', 'base', 'bases']).not.toContain(key)
+      expect(['internals', 'base', 'bases', 'ext']).not.toContain(key)
       const original = key === 'surface' ? ctx.ui : key === 'spaceContextMenu' ? ctx.spaces?.contextMenu
         : key in ctx ? Reflect.get(ctx, key)
         : group === 'ui' || key === 'contextMenu' ? Reflect.get(ctx.ui!, key) : Reflect.get(ctx.app, key)
@@ -95,7 +96,10 @@ it.each([false, true])('projects final references with add-ons enabled=%s', asyn
   env.sources = [plugin('notes'), plugin('work'), plugin('dev', [], { dev: true })]
   await store().loadExternal()
   expect(contexts.size).toBe(3)
-  for (const ctx of contexts.values()) check(ctx)
+  for (const ctx of contexts.values()) {
+    expect('ext' in ctx).toBe(enabled)
+    check(ctx)
+  }
   expect(new Set(env.track.mock.calls.map(c => c[0])).size).toBe(3)
   expect(env.track.mock.calls.every(([url]) => /^forsion-host\/\d+\/main\.js$/.test(url))).toBe(true)
 })
@@ -249,7 +253,7 @@ it('releases the old activation on reload and unload', async () => {
 
 it('covers all 74 top-level capabilities, including members unavailable in this window', () => {
   const keys = Object.values(hostMembers).flat()
-  type Missing = Exclude<keyof PluginContext, typeof keys[number] | 'ui' | 'host' | 'base' | 'bases' | 'internals'>
+  type Missing = Exclude<keyof PluginContext, typeof keys[number] | 'ui' | 'host' | 'base' | 'bases' | 'ext' | 'internals'>
   const exhaustive: Record<Missing, never> = {}
   expect(Object.keys(exhaustive)).toHaveLength(0)
   expect(new Set(keys).size + 1).toBe(74)

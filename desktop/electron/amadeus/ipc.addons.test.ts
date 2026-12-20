@@ -89,6 +89,7 @@ describe('A6 add-on storage', () => {
 
   beforeEach(async () => {
     env.addons = true
+    await installed(BASE.id, BASE)
     await register()
     root = path.join(env.root, 'app-data', 'tangu', 'plugin-data', BASE.id)
     const layer = path.join(root, 'vaults', storageVaultKey(path.join(env.root, 'notes')))
@@ -461,4 +462,44 @@ it('⑤ 普通插件:开关开不开,列出来的东西逐字一样', async () =
   const on = await list()
   const strip = (s: ExternalPluginSource) => ({ ...s, devProductId: undefined })
   for (const id of ['flashcards', 'bundle-only', 'plain-dev']) expect(strip(on[id])).toEqual(strip(off[id]))
+})
+
+it.each([false, true])('keeps declarations and diagnoses bad entries in installed and development copies (addons=%s)', async (on) => {
+  env.addons = on
+  const fields = { extensionPoints: [{ name: 'cards', kind: 'data' }, { name: 'Bad', kind: 'mount' }], extensible: false }
+  await installed('sample-base', { ...BASE, ...fields, id: 'sample-base' })
+  await project('sample-dev', { ...BASE, ...fields, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-base', 'sample-dev']) {
+    expect(sources[id].blocked).toBeUndefined()
+    expect(sources[id].code).toBeTruthy()
+    expect(sources[id]).toMatchObject({
+      extensible: false, extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }],
+      extensionPointProblems: [expect.stringContaining('extensionPoints[1].name')],
+    })
+  }
+})
+
+it('checks the selected development copy for JSON and storage reads, including after a manifest read failure', async () => {
+  env.addons = true
+  const id = 'sample-base'
+  await installed(id, { ...BASE, id })
+  await project('sample-dev', { ...BASE, id, extensible: { data: false } }, { 'main.js': 'void 0' })
+  expect((await list())[id]).toMatchObject({ dev: true, extensible: { data: false } })
+  const peek = () => invoke('plugins:data-peek', id, 'sample-addon')
+  await expect(peek()).rejects.toThrow('addon-data-denied: author-closed')
+  await expect(invoke('plugins:storage', { id, addon: 'sample-addon', op: 'list' })).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(path.join(env.root, 'workspace', 'Project', 'sample-dev', 'manifest.json'), '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+})
+
+it('refuses installed and development add-ons missing a required minAppVersion before loading code', async () => {
+  env.addons = true
+  const m = { ...ADDON, extends: { id: 'sample-base', uses: { points: ['toolbar'] } } }
+  await installed('sample-addon', { ...m, id: 'sample-addon' })
+  await project('sample-dev', { ...m, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-addon', 'sample-dev']) {
+    expect(sources[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('minAppVersion') })
+  }
 })

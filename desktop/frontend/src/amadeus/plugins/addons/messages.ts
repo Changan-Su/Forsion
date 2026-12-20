@@ -93,6 +93,7 @@ registerMessages({
   'settings.amadeusPlugins.addons.touch.nothing': { zh: '还没在{base}上登记任何东西', en: 'Hasn’t hooked into {base} yet' },
   'settings.amadeusPlugins.addons.touch.off': { zh: '关着', en: 'Off' },
   'settings.amadeusPlugins.addons.touch.originalOnly': { zh: '「只跑原版」开着，暂时没在跑', en: 'Paused while Original only is on' },
+  'settings.amadeusPlugins.addons.touch.authorClosed': { zh: '原插件的作者关掉了拓展', en: "The plugin's author turned off add-ons" },
   'settings.amadeusPlugins.addons.touch.baseOff': { zh: '{base}没在跑，拓展跟着停', en: '{base} isn’t running, so this add-on is stopped too' },
   'settings.amadeusPlugins.addons.touch.faulted': { zh: '最近的错：{message}', en: 'Last error: {message}' },
   'settings.amadeusPlugins.addons.touch.missing': { zh: '它挂着的「{name}」在 {version} 里没有了', en: '“{name}”, which it hooks into, is gone in {version}' },

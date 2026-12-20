@@ -136,3 +136,74 @@ describe('hasEngineHalf / installedPluginFields', () => {
     expect('extends' in installedPluginFields({ id: 'plain', apiVersion: 1 }, 'plain', 'plain') && installedPluginFields({ id: 'plain', apiVersion: 1 }, 'plain', 'plain').extends).toBeFalsy()
   })
 })
+
+describe('base manifest declarations', () => {
+  it('keeps all four kinds and defaults the data version only', () => {
+    const fields = installedPluginFields({
+      extensionPoints: [
+        { name: 'card.menu', kind: 'menu', version: 99 }, { name: 'toolbar', kind: 'mount' },
+        { name: 'export_formats', kind: 'collection' }, { name: 'cards', kind: 'data' },
+        { name: 'a'.repeat(64), kind: 'data', version: 2 },
+      ], extensible: { data: false, deep: false },
+    }, 'sample-base')
+    expect(fields.extensionPoints).toEqual([
+      { name: 'card.menu', kind: 'menu' }, { name: 'toolbar', kind: 'mount' },
+      { name: 'export_formats', kind: 'collection' }, { name: 'cards', kind: 'data', version: 1 },
+      { name: 'a'.repeat(64), kind: 'data', version: 2 },
+    ])
+    expect(fields.extensible).toEqual({ data: false, deep: false })
+    expect(fields.extensionPointProblems).toBeUndefined()
+    const old = installedPluginFields({}, 'sample-base')
+    for (const key of ['extensible', 'extensionPoints', 'extensionPointProblems']) expect(old).not.toHaveProperty(key)
+  })
+
+  it('reports malformed declarations without losing the valid entries', () => {
+    const fields = installedPluginFields({ extensionPoints: [
+      { name: 'one', kind: 'menu' }, { name: 'one', kind: 'data' }, null, { name: 'two', kind: 'other' },
+      ...['', 'Upper', '.abc', '0'.repeat(65)].map((name) => ({ name, kind: 'data' })),
+      ...[0, -1, 1.5, '2', null].map((version) => ({ name: 'data', kind: 'data', version })),
+      { name: 'two', kind: 'mount' },
+    ] }, 'sample-base')
+    expect(fields.extensionPoints).toEqual([{ name: 'one', kind: 'menu' }, { name: 'two', kind: 'mount' }])
+    const errors = fields.extensionPointProblems
+    expect(errors).toHaveLength(12)
+    expect(errors?.[0]).toContain('extensionPoints[1].name duplicates "one"')
+    expect(errors?.[1]).toContain('object')
+    expect(errors?.[2]).toContain('kind')
+    for (const problem of errors!.slice(3, 7)) expect(problem).toContain('.name')
+    for (const problem of errors!.slice(7)) expect(problem).toContain('.version')
+  })
+
+  it('distinguishes a malformed list from an empty or omitted declaration', () => {
+    for (const extensionPoints of [{}, null, 'cards']) {
+      expect(installedPluginFields({ extensionPoints }, 'sample-base')).toMatchObject({
+        extensionPoints: [], extensionPointProblems: ['extensionPoints must be an array'],
+      })
+    }
+    expect(installedPluginFields({ extensionPoints: [] }, 'sample-base').extensionPointProblems).toBeUndefined()
+  })
+})
+
+describe('add-on dependency declarations', () => {
+  it('deduplicates and caps each list separately without inserting tools', () => {
+    const names = Array.from({ length: 40 }, (_, i) => `key-${i}`)
+    const list = ['bad name', null, names[0], ...names]
+    const { bases } = sanitizeExtends([
+      { id: 'sample-base', uses: { tools: list, points: list, replace: list } },
+      { id: 'another', uses: { points: ['card.menu', 'Upper'], replace: ['Export:csv', 'Export:csv'] } },
+    ])
+    const first = names.slice(0, 32)
+    expect(bases[0].uses).toEqual({ tools: first, points: first, replace: first })
+    expect(bases[1].uses).toEqual({ points: ['card.menu'], replace: ['Export:csv'] })
+  })
+
+  it.each(['points', 'replace'])('requires minAppVersion on either base for uses.%s', (key) => {
+    const m = { apiVersion: 2, extends: [{ id: 'sample-base' }, { id: 'other', uses: { [key]: ['export'] } }] }
+    const gate = (minAppVersion?: unknown) => gateDesktopPlugin({ ...m, minAppVersion }, '2.15.3', { addons: true })
+    for (const v of [undefined, '', 'broken', 3]) expect(gate(v)).toMatchObject({ blocked: 'invalid', reason: expect.stringContaining('minAppVersion') })
+    expect(gate('2.15.3')).toEqual({ blocked: null })
+    expect(gate('9.0.0')).toEqual({ blocked: 'minApp' })
+    expect(gateDesktopPlugin(m, '2.15.3', { addons: false }).blocked).toBe('api')
+    expect(gateDesktopPlugin({ apiVersion: 2, extends: { id: 'sample-base', uses: { tools: ['find'], points: [], replace: [] } } }, '2.15.3', { addons: true })).toEqual({ blocked: null })
+  })
+})

@@ -593,6 +593,18 @@ it('malformed hold fields from a hand edit or another build are ignored, never b
   expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
   expect((await stateOf(f.home)).items[0].extra).toEqual({ kept: true }) // unknown fields survive a rewrite
 })
+it('passes sanitized positions, diagnostics and author restrictions to the pre-swap check', async () => {
+  const f = await fixture()
+  f.offer({ id: 'different-id', version: '1.1.0', apiVersion: 1, extensible: { deep: false },
+    extensionPoints: [{ name: 'cards', kind: 'data' }, { name: 'cards', kind: 'menu' }] })
+  await f.updater.setAutoUpdate(f.item.id, true)
+  await f.updater.check()
+  expect((await f.updater.stagedPlugin(f.item.id))?.manifest).toMatchObject({
+    extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }], extensible: { deep: false },
+    extensionPointProblems: [expect.stringContaining('duplicates')],
+  })
+})
+
 it('stagedPlugin reads only the package staged for that store item: sanitized manifest, gate and changelog head', async () => {
   const f = await fixture()
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull() // nothing staged
@@ -657,6 +669,17 @@ describe('add-on packages: automatic updates pass the same gates as a manual ins
   }
   const mainJs = (f: { target: string }) => readFile(join(f.target, 'main.js'), 'utf8').catch((e) => `(${e.code})`)
   const pendingDir = (f: { home: string }) => join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+
+  it('explains a missing minimum app version and leaves the installed add-on unchanged', async () => {
+    const f = await addonFixture(true, { assertAddonKind: kindGate({ kind: 'feature' }) })
+    f.offer(addon('1.1.0', { extends: { id: 'sample-base', uses: { replace: ['export'] } } }))
+    await f.updater.setAutoUpdate(f.item.id, true)
+    await f.updater.check()
+    const item = f.updater.snapshot().items[0]
+    expect(item).toMatchObject({ phase: 'error', error: expect.stringContaining('minAppVersion') })
+    expect(item.pendingVersion).toBeUndefined()
+    expect(await mainJs(f)).toBe('old')
+  })
 
   // P0-4:负对照 = 撤掉 check() 里的种类闸 → 这两例照样暂存、下次启动换上(红)。
   it.each([

@@ -38,7 +38,8 @@ vi.mock('./host', async (importOriginal) => {
 })
 
 const { usePluginStore } = await import('../pluginStore')
-const { setAddonsEnabledForTest } = await import('./flag')
+const { setAddonsEnabledForTest, addonPointsEnabled, addonPointSuggestionsEnabled, addonReplaceEnabled, addonDeepEnabled } = await import('./flag')
+const { addonStatus } = await import('./control')
 const host = await import('./host')
 const { addonHooks, createAddonHookTable } = await import('./hookTable')
 const { callAddonStep, runAddonStep, addonFaults, onAddonFault, resetAddonFaultsForTest } = await import('./attribution')
@@ -368,5 +369,124 @@ describe('⑤ 挂接表 / 出错记账 / 目标在不在', () => {
       .toEqual([{ id: 'fc', market: 'market-x', minVersion: '1.4.0', name: 'Flashcards' }, { id: 'lib', minVersion: '1.0.0' }])
     const plain = [src('a', ''), src('b', '')]
     expect(markAddonChains(plain)).toBe(plain)
+  })
+})
+
+describe('desktop add-on features', () => {
+  const flags = () => [addonPointsEnabled(), addonPointSuggestionsEnabled(), addonReplaceEnabled(), addonDeepEnabled()]
+  it('reads each synchronous bridge once per window and keeps the startup snapshot', () => {
+    const read = vi.fn(() => true)
+    Object.assign(window.tangu!, {
+      pluginAddonsEnabled: read, pluginAddonPointsEnabled: read, pluginAddonPointSuggestionsEnabled: read,
+      pluginAddonReplaceEnabled: read, pluginAddonDeepEnabled: read,
+    })
+    setAddonsEnabledForTest(undefined)
+    expect(flags()).toEqual([true, true, true, true])
+    read.mockReturnValue(false)
+    expect(flags()).toEqual([true, true, true, true])
+    expect(read).toHaveBeenCalledTimes(5)
+  })
+
+  it('treats a missing, throwing or non-boolean bridge as off and requires points for suggestions', () => {
+    setAddonsEnabledForTest(true)
+    const suggestions = vi.fn(() => true)
+    Object.assign(window.tangu!, {
+      pluginAddonPointSuggestionsEnabled: suggestions, pluginAddonReplaceEnabled: () => { throw Error('old host') },
+      pluginAddonDeepEnabled: () => 'true',
+    })
+    expect(flags()).toEqual([false, false, false, false])
+    expect(suggestions).not.toHaveBeenCalled()
+  })
+
+  it('leaves the original context and command untouched when add-ons are off', async () => {
+    setAddonsEnabledForTest(false)
+    const get = vi.fn(() => true)
+    Object.assign(window.tangu!, { pluginAddonPointsEnabled: get, pluginAddonReplaceEnabled: get, pluginAddonDeepEnabled: get })
+    env.sources = [src('sample-base', BASE_BODY, { extensible: false, extensionPoints: [{ kind: 'mount', name: 'toolbar' }] })]
+    await st().loadExternal()
+    expect(flags()).toEqual([false, false, false, false])
+    expect(get).not.toHaveBeenCalled()
+    expect(g.__ctx.flashcards).not.toHaveProperty('ext')
+    expect(st().commands[0].item).toBe(g.__cmd.export)
+    expect(host.addonHeld({ ...st().plugins[0], id: 'sample-addon', extends: [{ id: 'sample-base' }] }, st().plugins)).toBe(false)
+  })
+
+  it('returns inert disposers and rejects reserved add-on calls without changing command dispatch', async () => {
+    setAddonsEnabledForTest(true)
+    env.sources = [src('sample-base', BASE_BODY, { extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }] }), ADDON('sample-addon', 'sample-base')]
+    await st().loadExternal()
+    expect(st().plugins.find((p) => p.id === 'sample-base')?.extensionPoints).toEqual(env.sources[0].extensionPoints)
+    const cmd = st().commands[0].item
+    const run = cmd.run
+    const ext = g.__ctx.flashcards.ext!
+    const read = vi.fn()
+    for (const dispose of [ext.mount('toolbar', document.createElement('div'), {}), ext.collection('formats'), ext.data('cards', read)]) {
+      dispose()
+      dispose()
+    }
+    expect(read).not.toHaveBeenCalled()
+    const base = g.__ctx['sample-addon'].base!
+    for (const call of [() => base.point('toolbar'), () => base.commands.replace('export', read)]) {
+      expect(call).toThrow(AddonNotImplementedError)
+      expect(call).toThrow(expect.objectContaining({ code: 'addon-not-implemented' }))
+    }
+    expect(addonHooks.byAddon('sample-addon')).toEqual([])
+    expect(st().commands[0].item).toBe(cmd)
+    expect(cmd.run).toBe(run)
+    expect(await cmd.run({ value: 1 })).toEqual({ ran: { value: 1 } })
+  })
+
+  it('honors author opt-out through a store alias, stops an active add-on and resumes without toggling it', async () => {
+    setAddonsEnabledForTest(true)
+    const id = 'market-11111111-1111-4111-8111-111111111111'
+    const original = src(id, BASE_BODY, { packageId: 'sample-base' })
+    const a = ADDON('sample-addon', 'sample-base', { overlay: { commands: { export: { hidden: true } } } })
+    env.sources = [original, a]
+    await st().loadExternal()
+    const cmd = st().commands[0].item
+    expect(addonHooks.byAddon(a.id)).toHaveLength(1)
+    env.sources = [{ ...original, extensible: false }, a]
+    await st().loadExternal()
+    expect(st().activeIds).toEqual([id])
+    expect(addonHooks.byAddon(a.id)).toHaveLength(0)
+    expect(addonStatus(st().plugins.find((p) => p.id === a.id)!)).toMatchObject({ state: 'author-closed', holdReason: 'author-closed' })
+    expect(st().disabledIds).not.toContain(a.id)
+    env.sources = [{ ...original, extensible: { deep: false } }, a]
+    await st().loadExternal()
+    expect(st().activeIds).toContain(a.id)
+    expect(st().commands[0].item).toBe(cmd)
+    expect(g.__setups.flashcards).toBe(1)
+  })
+
+  it.each(['point', 'replace'] as const)('reserves %s in the shared hook table without claiming a match', (kind) => {
+    const scope = createEffectScope('sample-addon')
+    const table = createAddonHookTable()
+    const { hook } = table.register({ kind, addonId: 'sample-addon', baseId: 'sample-base', target: { name: 'export' } }, scope)
+    expect(table.byBase('sample-base', kind)).toEqual([hook])
+    expect(checkHookTarget(hook, { commands: [] })).toBe('unknown')
+    scope.close()
+    expect(table.byBase('sample-base', kind)).toEqual([])
+  })
+
+  it('still respects the author when control initialization fails', async () => {
+    setAddonsEnabledForTest(true)
+    const plugin = { id: 'sample-base', name: 'Sample', version: '1', setup() {} }
+    const a = { ...plugin, id: 'sample-addon', extends: [{ id: plugin.id }] }
+    const start = vi.spyOn(await import('./control'), 'startAddonControl').mockImplementation(() => { throw Error('unavailable') })
+    try {
+      expect(host.addonHeld(a, [a, { ...plugin, extensible: false }])).toBe(true)
+      expect(host.addonHeld(a, [a, plugin])).toBe(false)
+      expect(start).toHaveBeenCalledTimes(2)
+    } finally { start.mockRestore() }
+  })
+
+  it('keeps an adapter off when either author has disabled add-ons', async () => {
+    setAddonsEnabledForTest(true)
+    const a = ADDON('sample-addon', 'sample-base', { extends: [{ id: 'sample-base' }, { id: 'other' }] })
+    env.sources = [src('sample-base', BASE_BODY), src('other', body('other'), { extensible: false }), a]
+    await st().loadExternal()
+    expect(st().activeIds).not.toContain(a.id)
+    expect(g.__setups[a.id]).toBeUndefined()
+    expect(addonStatus(st().plugins.find((p) => p.id === a.id)!).state).toBe('author-closed')
   })
 })

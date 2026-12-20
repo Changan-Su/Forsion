@@ -500,6 +500,66 @@ export function sanitizeRequiresPlugins(raw: unknown, selfId?: string): PluginDe
  *  the "Plugin add-ons" switch is on (see `gatePluginManifest`). */
 export const AMADEUS_ADDON_API = 2
 
+export type PluginExtensionPoint =
+  | { name: string; kind: 'menu' | 'mount' | 'collection' }
+  | { name: string; kind: 'data'; version: number }
+
+export type PluginExtensible = false | { data?: false; deep?: false }
+export interface PluginExtensionFields {
+  /** Absence means unknown. A partial declaration carries its diagnostics alongside the valid entries. */
+  extensionPoints?: PluginExtensionPoint[]
+  extensionPointProblems?: string[]
+  extensible?: PluginExtensible
+}
+
+const POINT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+export function sanitizeExtensionPoints(raw: unknown): Pick<PluginExtensionFields, 'extensionPoints' | 'extensionPointProblems'> {
+  if (raw === undefined) return {}
+  if (!Array.isArray(raw)) return { extensionPoints: [], extensionPointProblems: ['extensionPoints must be an array'] }
+  const extensionPoints: PluginExtensionPoint[] = []
+  const problems: string[] = []
+  const seen = new Set<string>()
+  for (const [i, item] of raw.entries()) {
+    const path = `extensionPoints[${i}]`
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      problems.push(`${path} must be an object with a name and kind`)
+      continue
+    }
+    const { name, kind, version } = item
+    if (typeof name !== 'string' || !POINT_NAME.test(name)) {
+      problems.push(`${path}.name must match [a-z0-9][a-z0-9._-]{0,63}`)
+    } else if (seen.has(name)) {
+      problems.push(`${path}.name duplicates "${name}"`)
+    } else if (kind === 'data') {
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+        problems.push(`${path}.version must be a positive integer`)
+        continue
+      }
+      extensionPoints.push({ name, kind, version: version ?? 1 })
+      seen.add(name)
+    } else if (kind === 'menu' || kind === 'mount' || kind === 'collection') {
+      extensionPoints.push({ name, kind })
+      seen.add(name)
+    } else {
+      problems.push(`${path}.kind must be menu, mount, collection or data`)
+    }
+  }
+  return { extensionPoints, ...(problems.length ? { extensionPointProblems: problems } : {}) }
+}
+
+export function sanitizeExtensible(raw: unknown): PluginExtensible | undefined {
+  if (raw === false) return false
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { data, deep } = raw as Record<string, unknown>
+  if (data !== false && deep !== false) return undefined
+  return { ...(data === false && { data: false as const }), ...(deep === false && { deep: false as const }) }
+}
+
+export function authorAllowsAddonData(policy: PluginExtensible | undefined): boolean {
+  return policy !== false && policy?.data !== false
+}
+
 /** One plugin an add-on sits on (manifest `extends`). The host treats it as a prerequisite (`requiresPlugins`):
  *  the base starts first, and stopping / uninstalling / replacing the base stops the add-on with it. */
 export interface PluginExtendsBase {
@@ -513,24 +573,29 @@ export interface PluginExtendsBase {
   /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
    *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
   name?: string
-  /** Which of the base's own engine tools this add-on relies on (2026-12-19+, plugin add-ons phase 5 step 6): the names the
-   *  base's engine plugin registers, as its author wrote them. Only read while "add-ons' tools and skills" is on: after the
-   *  base changes version, the upgrade check names this add-on in the update notice when one of them is gone. Report only:
-   *  nothing is paused. Not declared = the check does not guess ("can't verify"). Bad names are dropped, at most
-   *  ADDON_USES_TOOLS_MAX. */
-  uses?: { tools: string[] }
+  /** Dependencies on this base, deduplicated per list. Missing tools are reported at upgrade time
+   *  only when add-on tools are enabled. They do not pause the add-on. Points and replacements require minAppVersion. */
+  uses?: { tools?: string[]; points?: string[]; replace?: string[] }
 }
-/** At most this many tool names in `extends[].uses.tools`. */
+/** Each list in `extends[].uses` has its own limit. */
 export const ADDON_USES_TOOLS_MAX = 32
-/** A tool name in `extends[].uses.tools` (same characters engine tool names use). */
 const ADDON_TOOL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/
-/** `extends[].uses` → `{ tools }` (deduplicated, bad names dropped); nothing usable = undefined (not declared). */
-export function sanitizeAddonUses(raw: unknown): { tools: string[] } | undefined {
+
+export function sanitizeAddonUses(raw: unknown): PluginExtendsBase['uses'] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const list = (raw as { tools?: unknown }).tools
-  if (!Array.isArray(list)) return undefined
-  const tools = [...new Set(list.filter((x): x is string => typeof x === 'string' && ADDON_TOOL_NAME_RE.test(x)))].slice(0, ADDON_USES_TOOLS_MAX)
-  return tools.length ? { tools } : undefined
+  const obj = raw as Record<string, unknown>
+  const uses: NonNullable<PluginExtendsBase['uses']> = {}
+  for (const [key, pattern] of [['tools', ADDON_TOOL_NAME_RE], ['points', POINT_NAME], ['replace', ADDON_OVERLAY_COMMAND_ID]] as const) {
+    const list = obj[key]
+    if (!Array.isArray(list)) continue
+    const names = new Set<string>()
+    for (const name of list) {
+      if (typeof name === 'string' && pattern.test(name)) names.add(name)
+      if (names.size === ADDON_USES_TOOLS_MAX) break
+    }
+    if (names.size) uses[key] = [...names]
+  }
+  return Object.keys(uses).length ? uses : undefined
 }
 
 /** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
@@ -657,6 +722,22 @@ export const ADDON_ENGINE_MIN_APP_VERSION = '2.15.3'
 export const ADDON_AGENTS_REASON = 'add-ons cannot carry agents/'
 export const ADDON_ENGINE_MIN_APP_REASON = `add-ons that carry tangu-plugins/ or skills/ must declare "minAppVersion" of at least ${ADDON_ENGINE_MIN_APP_VERSION}`
 
+export const ADDON_USES_MIN_APP_REASON = 'add-ons declaring "uses.points" or "uses.replace" must declare a valid "minAppVersion" (major.minor.patch)'
+const ADDON_MIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+
+/** The zip installer and the desktop loader must reject the same missing version before reading add-on code. */
+export function addonUsesVersionProblem(m: { extends?: unknown; minAppVersion?: unknown }): string | undefined {
+  if (!declaresExtends(m)) return undefined
+  const list = Array.isArray(m.extends) ? m.extends : [m.extends]
+  const needsVersion = list.some((base) => {
+    const uses = (base as { uses?: { points?: unknown; replace?: unknown } } | null)?.uses
+    return [uses?.points, uses?.replace].some((names) => Array.isArray(names) && names.length > 0)
+  })
+  if (needsVersion && !(typeof m.minAppVersion === 'string' && ADDON_MIN_VERSION.test(m.minAppVersion.trim()))) {
+    return ADDON_USES_MIN_APP_REASON
+  }
+}
+
 /** 包内相对路径里出现了哪几个引擎那一半的顶层文件夹(小写、去重;口径同 hasEngineHalf)。 */
 export function engineHalfDirs(relPaths: readonly string[]): string[] {
   const out = new Set<string>()
@@ -674,7 +755,7 @@ export function addonEngineHalfProblem(m: { minAppVersion?: unknown }, dirs: rea
   if (!allowed || !dirs) return ADDON_ENGINE_HALF_REASON
   if (dirs.some((d) => !ADDON_ENGINE_ALLOWED_DIRS.includes(d.toLowerCase()))) return ADDON_AGENTS_REASON
   const min = typeof m.minAppVersion === 'string' ? m.minAppVersion.trim() : ''
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
+  if (!ADDON_MIN_VERSION.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
   return null
 }
 /** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
@@ -746,7 +827,7 @@ export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean 
 export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
 
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
-export interface ExternalPluginSource {
+export interface ExternalPluginSource extends PluginExtensionFields {
   /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
   inventoryIncomplete?: true
   id: string
@@ -929,6 +1010,7 @@ export function gateDesktopPlugin(
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
   const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
   const problem = ext.problem
+    ?? addonUsesVersionProblem(m)
     ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
     ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
   return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }

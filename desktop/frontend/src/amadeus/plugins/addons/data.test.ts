@@ -291,3 +291,22 @@ describe('⑤ 读过的字段 / 挂接表', () => {
 })
 
 const err = (C: new (...a: never[]) => Error): string => C.name
+
+it('author restrictions reject saved data and app storage before IPC but leave vault files readable', async () => {
+  const market = 'market-11111111-1111-4111-8111-111111111111'
+  await load(BASE(market, { packageId: 'sample-base', extensible: { data: false } }), ADDON({}, 'sample-base'))
+  env.calls = []
+  expect(await reason(addon().data.read())).toBe('denied:author-closed')
+  expect(await reason(addon().storage.readText('cache.txt'))).toBe('denied:author-closed')
+  expect(await reason(addon().storage.list())).toBe('denied:author-closed')
+  expect(env.calls).toEqual([])
+  await expect(addon().files('**/*.deck.md')).resolves.toContain('Decks/Smoke.deck.md')
+})
+
+it('propagates an author denial from the main process, including when a development copy changes', async () => {
+  await load(BASE('sample-base', { extensible: { deep: false } }), ADDON({}, 'sample-base'))
+  await expect(addon().data.read()).resolves.toBeNull()
+  env.failRead = new Error('addon-data-denied: author-closed')
+  expect(await reason(addon().data.read())).toBe('denied:author-closed')
+  expect(await reason(addon().storage.list())).toBe('denied:author-closed')
+})

@@ -294,6 +294,7 @@ function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string
       const name = w ? w.name || w.id : ''
       return { badge: { text: t('settings.amadeusPlugins.addons.badge.waiting', { base: name }), state: 'base-waiting' }, line: t('settings.amadeusPlugins.addons.touch.waiting', { base: name }), faded: true }
     }
+    case 'author-closed': return { line: t('settings.amadeusPlugins.addons.touch.authorClosed'), faded: true }
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required, sideOf) }
