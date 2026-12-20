@@ -11,7 +11,7 @@ import { installPackage } from './install'
 import { migrateBackend } from './backendRunner'
 import { sendControl, startControl, unitIsOffline, type ControlCommand } from './control'
 import desktop from '../desktop/package.json'
-import { packageMemberUi } from './memberPackage'
+import { memberPackageDigests, packageMemberUi } from './memberPackage'
 import { packageDigest, stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
 import type { ManagementCommand } from './management'
 import { OperationError } from './errors'
@@ -40,10 +40,12 @@ async function run() {
     const pack = await readPackage(file, desktop.version)
     const { source, profile, webDigest } = packageMemberUi(pack, args[1] === '--work-folder')
     const unitDigest = await packageDigest(file)
+    const packageDigests = await memberPackageDigests(file)
+    if (!packageDigests.length) throw Error('Unknown package tree')
     const dest = resolve(args[0])
     await mkdir(dest, { recursive: true })
     await writeFile(resolve(dest, webDigest + '.js'), source, { flag: 'wx' })
-    print({ plugin: pack.manifest.id, version: pack.manifest.version, unitDigest, webDigest, profile })
+    print({ plugin: pack.manifest.id, version: pack.manifest.version, unitDigest, webDigest, profile, packageDigests })
     return
   }
   if (action === 'update') {

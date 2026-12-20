@@ -1,3 +1,5 @@
+import { digestFiles, ft1OfFiles } from '../desktop/electron/addonDigest'
+import { SIGNATURE_FILE } from '../desktop/electron/bundleSignature'
 import { memberCores } from '../desktop/shared/memberCores'
 import { createHash } from 'node:crypto'
 import { Script } from 'node:vm'
@@ -44,4 +46,14 @@ export function packageMemberUi(pack: InstalledPackage, workFolder = false) {
   const webDigest = createHash('sha256').update(source).digest('hex')
   if (core && core.webDigest !== webDigest) throw Error('Unapproved built-in module')
   return { source, profile, webDigest }
+}
+
+// The store archive may already carry SIGNATURE or acquire it during staging.
+// Both variants still require an independent pin of the complete signed Unit release.
+export async function memberPackageDigests(dir: string): Promise<string[]> {
+  const files = await digestFiles(dir)
+  if (!files) return []
+  const tree = ft1OfFiles(files.filter(file => file.path !== SIGNATURE_FILE))
+  const signed = ft1OfFiles(files)
+  return tree && signed ? [...new Set([tree, signed])] : []
 }

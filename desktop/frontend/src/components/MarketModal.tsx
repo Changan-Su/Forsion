@@ -1085,7 +1085,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         finally { setApplying(false); setApproval('') }
       }}>{confirm ? t('market.unitConfirm') : t(release.previous ? 'market.unitUpdate' : 'market.unitInstall')} {release.version}</button>
     }
-    const sharedItem = shared.find(r => r.item === c.id && r.plugin === c.installSlug)
+    // Shared plans already bind a store item to the signed manifest. Folder names can collide.
+    const sharedItem = shared.find(r => r.item === c.id && (r.previous || r.version === c.latestVersion))
     if (sharedItem) return <span className="mk-dim">{sharedItem.previous
       ? t('market.sharedStatus', { version: sharedItem.previous }) : t('market.sharedAvailable')}</span>
     if (window.tangu?.marketBrowseOnly) return <span className="mk-dim">{t('market.browseOnly')}</span>

@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import { compareMarketVersions } from '../desktop/shared/marketPluginUpdates'
 import { CALENDAR_READ, CALENDAR_WRITE, WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
 import { IPC } from '../desktop/shared/amadeus/ipc'
-import { externalId, memberId, packageMemberUi, validProfile, type MemberProfile } from './memberPackage'
+import { externalId, memberId, memberPackageDigests, packageMemberUi, validProfile, type MemberProfile } from './memberPackage'
 import { readPackage } from './packages'
 import type { createManagement } from './management'
 import type { MemberSpacePolicy } from './memberSpaces'
 
 export type Grant = {
   item: string; plugin: string; version: string; unitDigest: string; webDigest: string
+  packageDigest?: string
   profile?: MemberProfile
   format: string; rollback: boolean; latest: boolean
 }
@@ -106,6 +107,11 @@ export function memberUi(o: Options) {
             const pack = await readPackage(release.path, o.version)
             if (release.item.sha256 !== target.unitDigest || pack.manifest.id !== plugin || pack.manifest.version !== target.version) continue
             if (target.profile) {
+              const grant = rows.find(g => same(g, target))
+              if (!grant) continue
+              if (grant.packageDigest !== undefined || action === 'install' || action === 'update') {
+                if (!grant.packageDigest || !(await memberPackageDigests(release.path)).includes(grant.packageDigest)) continue
+              }
               const built = packageMemberUi(pack, target.profile.workFolder)
               if (built.webDigest !== target.webDigest || JSON.stringify(built.profile.spaces) !== JSON.stringify(target.profile.spaces)) continue
             } else if (pack.manifest.backend || pack.manifest.runtime ||
