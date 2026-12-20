@@ -4,7 +4,7 @@
  * 关窗 = 渲染进程销毁 = 通话结束,不会留僵尸通话。聊天区在主窗:双方转写与代跑 run 由引擎落库,经 CALL_EVENT_KEY 叫主窗拉一次。
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Brain, Mic, MicOff, MousePointerClick, PhoneOff, Volume2 } from 'lucide-react'
+import { AudioLines, Brain, Mic, MicOff, MousePointerClick, PhoneOff, Volume2 } from 'lucide-react'
 import type { ViewProps } from '@lcl/engine'
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
@@ -12,7 +12,9 @@ import { THINKING_LEVELS, type AgentConfig, type ThinkingLevel } from '../types'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { homeTarget } from '../services/engine/targets'
-import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, checkCallLive, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallLive, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type StartCallOptions } from '../services/realtimeCall'
+import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, checkCallLive, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallLive, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type CallMode, type StartCallOptions, REALTIME_CFG_BUMP_KEY } from '../services/realtimeCall'
+import { startCascadeCall } from '../services/cascadeCall'
+import { chatCallReady, type ChatCallParams } from '../services/realtimeModel'
 import { SettingsSwitch } from '../components/SettingsPrimitives'
 import { LIVE_RETURN_MS, liveNote } from './voiceCallLive'
 import { agentName } from '../agentName'
@@ -46,6 +48,13 @@ registerMessages({
   'livecall.liveNeedsPlugin': { zh: '需要电脑操作插件', en: 'Needs the Computer Use plugin' },
   'livecall.liveNeedsCompanion': { zh: '先在 Freefall 里打开桌面助手', en: 'Turn on the companion in Freefall first' },
   'livecall.liveJustDone': { zh: '刚做完', en: 'Just finished' },
+  'livecall.whoSpeaks': { zh: '谁来说话', en: 'Who speaks' },
+  'livecall.modeRealtime': { zh: '实时语音', en: 'Realtime voice' },
+  'livecall.modeChat': { zh: '主模型', en: 'Chat model' },
+  'livecall.whoSpeaksHint': { zh: '实时语音：通话模型听和说，办事交给 Tangu。主模型：这段对话输入框上的模型直接听你说、办事，回复边写边念。', en: 'Realtime voice: a call model listens and talks, and hands tasks to Tangu. Chat model: the model on this chat\'s input box listens, does the work, and reads its reply aloud as it writes.' },
+  'livecall.doing': { zh: '正在做', en: 'Working' },
+  'livecall.waitingYou': { zh: '等你确认', en: 'Waiting for confirmation' },
+  'livecall.effortChat': { zh: 'Effort（主模型的思考档位；档位越高，开口越慢）', en: 'Effort (thinking level of the chat model; higher levels take longer to start talking)' },
 })
 
 
@@ -106,18 +115,42 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   const name = agentName(agent) || 'Tangu'
   const effLevel = level || agent?.thinkingLevel || 'medium'
 
-  useEffect(() => {
+  // 谁来说话:电脑上的通话小窗才有这一行;手机那一条只打实时语音。
+  const chat = (bar ? null : (params.chat as ChatCallParams | undefined)) ?? null
+  const chatReady = chatCallReady(chat)
+  const realtimeReady = typeof params.model === 'string' && !!params.model
+  const [mode, setMode] = useState<CallMode>(() => (params.mode === 'chat' && chatReady) || !realtimeReady ? 'chat' : 'realtime')
+  const dial = (m: CallMode, connectedAt: number | null): void => {
     const run = runRef.current
-    if (sessionId && run && typeof params.model === 'string') {
-      void startCall({
-        target: homeTarget(), sessionId, model: params.model, voice: typeof params.voice === 'string' ? params.voice : undefined,
-        title: typeof params.title === 'string' ? params.title : '', run, micId: devices.mic, speakerId: devices.speaker, locale: locale === 'en' ? 'en' : 'zh',
-        onActivity: () => postCallEvent({ kind: 'activity', sessionId }),
-        onTranscriptFix: (messageId, text) => postCallEvent({ kind: 'transcript', sessionId, messageId, text }),
-      })
+    if (!sessionId || !run) return
+    const onActivity = (): void => postCallEvent({ kind: 'activity', sessionId })
+    const common = { target: homeTarget(), sessionId, run, micId: devices.mic, speakerId: devices.speaker, locale: locale === 'en' ? 'en' as const : 'zh' as const, onActivity, connectedAt, muted: !!getCall()?.muted }
+    if (m === 'chat') {
+      if (chat?.tts) void startCascadeCall({ ...common, tts: chat.tts })
+      return
     }
+    if (typeof params.model !== 'string') return
+    void startCall({
+      ...common, model: params.model, voice: typeof params.voice === 'string' ? params.voice : undefined,
+      title: typeof params.title === 'string' ? params.title : '',
+      onTranscriptFix: (messageId, text) => postCallEvent({ kind: 'transcript', sessionId, messageId, text }),
+    })
+  }
+  useEffect(() => {
+    dial(mode, null)
     return () => endCall()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- 一张卡一通电话;设备 / 档位走各自的通话中接口
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- 一张卡一通电话;设备 / 档位 / 模式走各自的通话中接口
+  // 通话中切换:当场停放音、换一条连接,计时接着算、静音跟着走;记住这次选的(全局一项,存桌面配置)。
+  // 实时语音那边已交给 Tangu、还在跑的普通任务照常做完,结果落主窗,不再念;实时操控正在做的那件随实时连接一起停。
+  // 上一种连接报错收线了也能切:切过去就是重新拨。
+  const switchMode = (m: CallMode): void => {
+    if (m === mode || (m === 'chat' ? !chatReady : !realtimeReady)) return
+    setMode(m)
+    void window.tangu?.setConfig?.({ voiceCallMode: m }).then(() => {
+      try { localStorage.setItem(REALTIME_CFG_BUMP_KEY, String(Date.now())) } catch { /* ignore */ } // 设置窗 / 主窗当场重读
+    }).catch((e: unknown) => console.warn('[voice-call] save mode failed:', e))
+    dial(m, getCall()?.connectedAt ?? null)
+  }
 
   // 对方正常收线(没报错)就收起卡片;报错的留着,让人看清原因再关。
   const hadCall = useRef(false)
@@ -137,19 +170,33 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     updateCallRun(runRef.current)
   }, [bar, sessionCfg, sessionModel, sessionId])
 
+  // 主窗换了药丸上的模型 / 会话配置:之后的 run 按新参数(条上那一份由上面的会话订阅管)
+  useEffect(() => {
+    if (bar) return
+    return onCallEvent((e) => {
+      if (e.kind !== 'run' || e.sessionId !== sessionId) return
+      runRef.current = e.run
+      updateCallRun(e.run)
+    })
+  }, [bar, sessionId])
+
   // 接通后登记「这个会话在通话」,主窗输入框据此把打的字送进来;收线 / 关窗撤销(崩了没撤,主窗等不到确认会自己清)。
   // 重连中收不下打的字:撤掉登记让主窗直接发 Tangu(不用等 2s 超时),接回来再登记 —— 超时那条路会把登记清掉且再也不补(Codex 10-02)。
-  const live0 = !!call?.connectedAt && call.phase !== 'reconnecting'
+  // 主模型语音也登记(更新守卫靠它判断「正在通话」),只是登记的模式是 chat:主窗据此照常发打的字,不送进电话。
+  // 实时语音要真连上(不是换连接时接过来的计时)才登记,不然主窗送来的字没人收。
+  const live0 = !!call?.connectedAt && call.phase !== 'reconnecting' && call.phase !== 'connecting'
+  const callMode = call?.mode === 'chat' ? 'chat' : 'realtime'
   useEffect(() => {
     if (!live0) return
-    setCallPresence(sessionId)
+    setCallPresence(sessionId, callMode)
     const clear = (): void => { if (getCallPresence() === sessionId) setCallPresence(null) }
     window.addEventListener('pagehide', clear)
     const off = onCallEvent((e) => {
+      if (callMode === 'chat') return
       if (e.kind === 'text' && e.sessionId === sessionId && Date.now() - e.at < CALL_TEXT_FRESH_MS && sendCallText(e.text)) postCallEvent({ kind: 'text-ack', id: e.id })
     })
     return () => { off(); window.removeEventListener('pagehide', clear); clear() }
-  }, [live0, sessionId])
+  }, [live0, sessionId, callMode])
 
   // 实时操控(只在电脑上的 Mini 小窗里,手机那一条没有):操控开始小窗收起(不挂断),状态交给 Freefall 的原生浮条;
   // 做完安静 LIVE_RETURN_MS 再回来,停 / 失败 / 通话结束(包括报错,要让人看得到原因)立刻回来。
@@ -168,10 +215,10 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   }, [bar, acting, justDone, inCall])
   // 插件 / 桌面助手可能在通话中途才开:接通期间隔一会儿再问一次能不能开。
   useEffect(() => {
-    if (bar || !live0) return
+    if (bar || !live0 || callMode === 'chat') return // 主模型语音没有实时操控:主模型自己就有电脑操作工具
     const id = window.setInterval(checkCallLive, 5000)
     return () => window.clearInterval(id)
-  }, [bar, live0])
+  }, [bar, live0, callMode])
 
   // 头像光环跟着真实声音动:说话时读模型输出,其余读麦克风。直接写 CSS 变量,不走 React 渲染。
   const ringRef = useRef<HTMLDivElement>(null)
@@ -242,16 +289,21 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   }
 
   // 百炼服务端错误(<50002> InternalError…)原文太长也看不懂:说人话,原文放悬停里。
-  const status = error ? t('livecall.failed', { e: callEndText(error, t) })
+  const chatMode = call?.mode === 'chat'
+  const phaseText = error ? t('livecall.failed', { e: callEndText(error, t) })
     : !call ? ''
     : call.phase === 'connecting' ? t('livecall.connecting')
     : call.phase === 'reconnecting' ? t('livecall.reconnecting')
+    : chatMode && call.waiting && call.phase !== 'speaking' ? t('livecall.waitingYou')
     : call.phase === 'speaking' ? t('livecall.speaking')
     : call.working ? t('livecall.working')
+    : chatMode && call.acting ? t('livecall.doing')
     : call.muted ? t('livecall.muted')
     : call.phase === 'thinking' ? t('livecall.thinking') : t('livecall.listening')
+  // 主模型语音:状态后面带上是哪个模型在说
+  const status = chatMode && !error && chat?.modelName ? `${phaseText} · ${chat.modelName}` : phaseText
   const liveCall = !!call && !error
-  const activity = !call ? 'idle' : call.muted ? 'muted' : call.working && call.phase !== 'speaking' ? 'working' : call.phase
+  const activity = !call ? 'idle' : call.muted ? 'muted' : (call.working || (chatMode && (call.acting || call.waiting))) && call.phase !== 'speaking' ? 'working' : call.phase
 
   const portrait = (
     <div className="vc-portrait" ref={ringRef}>
@@ -265,6 +317,8 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
       {liveCall && connectedAt ? <span className="vc-timer">{fmtDuration(now - connectedAt)}</span> : null}
     </div>
   )
+  // 主模型语音:正在念的那句(干活时是进度句),最多两行;长内容不进小窗
+  const spokenLine = chatMode && !error && call?.line ? <div className="vc-line" aria-live="off">{call.line}</div> : null
   const muteButton = (
     <button className="vc-btn vc-mute" aria-pressed={!!call?.muted} disabled={!liveCall}
       title={call?.muted ? t('livecall.unmute') : t('livecall.mute')} aria-label={call?.muted ? t('livecall.unmute') : t('livecall.mute')}
@@ -293,11 +347,12 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   }
 
   return (
-    <div className="mini-native voice-call" data-phase={activity}>
+    <div className={`mini-native voice-call${mode === 'chat' ? '' : ' vc-dense'}`} data-phase={activity}>
       <div className="vc-stage">
         {portrait}
         <div className="vc-name">{name}</div>
         {statusLine}
+        {spokenLine}
       </div>
       <div className="vc-settings">
         <label className="mini-native-bar vc-row" title={t('livecall.mic')}>
@@ -314,20 +369,37 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
             {options('audiooutput').map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label || d.deviceId.slice(0, 8)}</option>)}
           </select>
         </label>
-        <label className="mini-native-bar vc-row" title={t('livecall.effort')}>
+        <label className="mini-native-bar vc-row" title={t(mode === 'chat' ? 'livecall.effortChat' : 'livecall.effort')}>
           <Brain size={14} aria-hidden="true" />
-          <select aria-label={t('livecall.effort')} value={effLevel} onChange={(e) => pickEffort(e.target.value as ThinkingLevel)}>
+          <select aria-label={t(mode === 'chat' ? 'livecall.effortChat' : 'livecall.effort')} value={effLevel} onChange={(e) => pickEffort(e.target.value as ThinkingLevel)}>
             {THINKING_LEVELS.map((lv) => <option key={lv} value={lv}>{thinkingLabel(lv, t)}</option>)}
           </select>
         </label>
-        <div className="mini-native-bar vc-row vc-live" title={t('livecall.liveControlHint')}>
+        <div className="mini-native-bar vc-row vc-mode" title={t('livecall.whoSpeaksHint')}>
+          <AudioLines size={14} aria-hidden="true" />
+          <span className="vc-live-label">{t('livecall.whoSpeaks')}</span>
+          <span className="vc-live-note">{chatReady ? '' : t('livecall.chatNeedsSetup')}</span>
+          <div className="lcl-vmode vc-mode-seg" data-n={2} style={{ ['--seg-n' as string]: 2, ['--seg-i' as string]: mode === 'chat' ? 1 : 0 }}>
+            <div className="lcl-vmode-pill" role="tablist" aria-label={t('livecall.whoSpeaks')}>
+              <div className="lcl-vmode-thumb" />
+              {(['realtime', 'chat'] as const).map((m) => (
+                <button key={m} type="button" role="tab" aria-selected={mode === m} className={mode === m ? 'on' : ''}
+                  disabled={m === 'chat' ? !chatReady : !realtimeReady}
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => switchMode(m)}>
+                  <span className="lcl-vmode-tx">{t(m === 'chat' ? 'livecall.modeChat' : 'livecall.modeRealtime')}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        {mode === 'chat' ? null : <div className="mini-native-bar vc-row vc-live" title={t('livecall.liveControlHint')}>
           <MousePointerClick size={14} aria-hidden="true" />
           <span className="vc-live-label">{t('livecall.liveControl')}</span>
           <span className="vc-live-note">{live ? liveNote(live, t) : ''}</span>
           <SettingsSwitch checked={!!live?.on} label={t('livecall.liveControl')}
             disabled={!liveCall || !live || (!live.on && live.availability !== 'ready')}
             onChange={(on) => setCallLive(on)} />
-        </div>
+        </div>}
       </div>
       <div className="vc-controls">
         {muteButton}

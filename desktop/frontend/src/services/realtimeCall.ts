@@ -56,7 +56,16 @@ export interface CallState {
   connectedAt: number | null
   /** 实时操控(只有本机引擎报)。 */
   live: CallLive
+  /** 谁来说话:realtime = 实时语音模型(本文件);chat = 主模型语音(cascadeCall.ts)。缺省 realtime。 */
+  mode?: CallMode
+  /** 主模型语音:正在念的那句,或干活时的进度句;null = 没在念。 */
+  line?: string | null
+  /** 主模型语音:有工具在跑(状态写「正在做」)。 */
+  acting?: boolean
+  /** 主模型语音:有一步在等用户在屏幕上确认(状态写「等你确认」)。 */
+  waiting?: boolean
 }
+export type CallMode = 'realtime' | 'chat'
 
 /** 引擎报的此刻能不能开:ready = 能;companion-off = 电脑操作插件在、但 Freefall 的桌面助手没开;unavailable = 没装 / 没启用;
  *  null = 引擎没报(老引擎 / 手机网关)= 不能开。 */
@@ -90,6 +99,10 @@ export interface StartCallOptions {
   onTranscriptFix?: (messageId: string, text: string) => void
   /** 界面语言:实时操控的进度句、原生浮条跟它走。 */
   locale?: 'zh' | 'en'
+  /** 通话中换「谁来说话」:接着上一种连接的计时,不从零算。 */
+  connectedAt?: number | null
+  /** 通话中换「谁来说话」:静音跟着走。 */
+  muted?: boolean
 }
 
 /** 跨窗口事件(通话跑在 Mini 窗,聊天区在主窗):localStorage 的 storage 事件只投给**别的**窗口。 */
@@ -99,6 +112,10 @@ export type CallEvent = { kind: 'activity'; sessionId: string } | { kind: 'effor
   | { kind: 'text'; sessionId: string; text: string; id: string; at: number } | { kind: 'text-ack'; id: string }
   /** Mini → 主窗:引擎用实时模型听到的原话改正了一行语音转写(轮询不刷已显示的消息,得点名替换)。 */
   | { kind: 'transcript'; sessionId: string; messageId: string; text: string }
+  /** 主窗 → Mini:这个会话的模型 / 配置变了,之后起的 run 按这份参数(通话中在主窗换药丸,下一轮起生效)。 */
+  | { kind: 'run'; sessionId: string; run: StartCallOptions['run'] }
+  /** 主窗 → Mini:主窗刚起了这个会话的一轮(打的字);主模型语音通话据此接上并念出回复。 */
+  | { kind: 'run-started'; sessionId: string; runId: string }
 const callEventListeners = new Set<(e: CallEvent) => void>()
 export function postCallEvent(e: CallEvent): void {
   try { localStorage.setItem(CALL_EVENT_KEY, JSON.stringify({ ...e, n: `${Date.now()}-${Math.random()}` })) } catch { /* ignore */ }
@@ -127,9 +144,17 @@ export function subscribeCallLayer(fn: () => void): () => void {
 const ACTIVE_KEY = 'forsion_voice_call_active'
 const presenceListeners = new Set<() => void>()
 let presenceWired = false
-export function setCallPresence(sessionId: string | null): void {
-  try { if (sessionId) localStorage.setItem(ACTIVE_KEY, sessionId); else localStorage.removeItem(ACTIVE_KEY) } catch { /* ignore */ }
+/** 正在通话的是哪种连接;chat(主模型语音)时主窗打的字照常发,不送进电话。 */
+const ACTIVE_MODE_KEY = 'forsion_voice_call_active_mode'
+export function setCallPresence(sessionId: string | null, mode: CallMode = 'realtime'): void {
+  try {
+    if (sessionId) { localStorage.setItem(ACTIVE_MODE_KEY, mode); localStorage.setItem(ACTIVE_KEY, sessionId) }
+    else { localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(ACTIVE_MODE_KEY) }
+  } catch { /* ignore */ }
   presenceListeners.forEach((l) => l())
+}
+export function getCallPresenceMode(): CallMode {
+  try { return localStorage.getItem(ACTIVE_MODE_KEY) === 'chat' ? 'chat' : 'realtime' } catch { return 'realtime' }
 }
 export function getCallPresence(): string | null {
   try { return localStorage.getItem(ACTIVE_KEY) } catch { return null }
@@ -137,7 +162,7 @@ export function getCallPresence(): string | null {
 export function subscribeCallPresence(fn: () => void): () => void {
   if (!presenceWired) {
     presenceWired = true
-    window.addEventListener('storage', (e) => { if (e.key === ACTIVE_KEY || e.key === null) presenceListeners.forEach((l) => l()) })
+    window.addEventListener('storage', (e) => { if (e.key === ACTIVE_KEY || e.key === ACTIVE_MODE_KEY || e.key === null) presenceListeners.forEach((l) => l()) })
   }
   presenceListeners.add(fn)
   return () => { presenceListeners.delete(fn) }
@@ -193,7 +218,9 @@ let callKeep: CallKeepHost | null = null
 let keepSeq = 0
 export const setCallKeepHost = (h: CallKeepHost | null): void => { callKeep = h }
 
-let controls: { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean; live(on: boolean): void; liveCheck(): void } | null = null
+/** 通话中的控制(两种连接各给一份,见 claimCall)。 */
+export interface CallControls { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean; live(on: boolean): void; liveCheck(): void }
+let controls: CallControls | null = null
 
 const emit = (): void => listeners.forEach((l) => l())
 const patch = (p: Partial<CallState>): void => { if (state) { state = { ...state, ...p }; emit() } }
@@ -225,10 +252,38 @@ export const setCallLive = (on: boolean): void => controls?.live(on)
 /** 再问一次引擎此刻能不能开(插件 / 桌面助手可能刚开)。 */
 export const checkCallLive = (): void => controls?.liveCheck()
 
+/**
+ * 另一种通话连接(主模型语音,cascadeCall.ts)接管同一份通话状态:界面、计时、主窗登记、口型都认这一份。
+ * 先挂掉正在打的那通,再登记新的收线函数和控制。两步在同一段同步代码里:订阅者会依次收到「没有通话」和新通话两次通知,
+ * React 渲染时只读到后者(通话卡据此不会因为换连接被关掉)。
+ * 返回的 own 只在这通还是当前通话时才改状态;release 收线(error 给了就留着让界面显示)。
+ */
+export function claimCall(init: CallState, finish: (error?: string) => void, ctl: CallControls): { own(p: Partial<CallState>): void; release(error?: string): void; current(): boolean } {
+  if (state) endCall()
+  lastError = null
+  state = init
+  teardown = finish
+  controls = ctl
+  emit()
+  const current = (): boolean => teardown === finish
+  return {
+    current,
+    own: (p) => { if (current()) patch(p) },
+    release: (error) => {
+      if (!current()) return
+      teardown = null
+      controls = null
+      lastError = error || null
+      state = null
+      emit()
+    },
+  }
+}
+
 export async function startCall(o: StartCallOptions): Promise<void> {
   if (state) endCall()
   lastError = null
-  state = { sessionId: o.sessionId, phase: 'connecting', muted: false, working: null, analyser: null, connectedAt: null, live: LIVE_OFF }
+  state = { sessionId: o.sessionId, phase: 'connecting', muted: !!o.muted, working: null, analyser: null, connectedAt: o.connectedAt ?? null, live: LIVE_OFF, mode: 'realtime' }
   emit()
 
   let stream: MediaStream | null = null
@@ -416,7 +471,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
           sock.send(pcm.buffer)
         }
         attachMic()
-        own({ phase: 'listening', analyser: micAnalyser, connectedAt: Date.now() })
+        own({ phase: 'listening', analyser: micAnalyser, connectedAt: state?.connectedAt ?? Date.now() })
         break
       }
       case 'input_audio_buffer.speech_started':

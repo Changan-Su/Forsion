@@ -23,6 +23,7 @@ import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, set
 import { abortRunAndWait, checkRunReceipt, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
 import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
+import { getCallPresence, getCallPresenceMode } from '../../services/realtimeCall'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
 import type { ChatRef } from '../../components/chatDragRef'
@@ -2351,7 +2352,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         set((s) => touchSessionActivity(s, sessionId))
         // 自动朗读:仅当前活跃会话的新完成回复(历史加载走 loadSessionHistory 不经本 reducer,无误触发)。
         // 每次 done 实时拉 config 而非用 store 缓存:设置模态开着改的开关/音色立即生效(store 副本只在关模态时刷新)。
-        if (sessionId === get().activeId && window.tangu?.getConfig) {
+        // 这个会话正在打主模型语音电话:通话窗自己按句念,这里再念一遍就成了两个声音。
+        if (sessionId === get().activeId && window.tangu?.getConfig && !(getCallPresence() === sessionId && getCallPresenceMode() === 'chat')) {
           void window.tangu.getConfig().then((raw) => {
             const st = get()
             const dc = effectiveTtsConfig(raw, st.modelsResp, !!st.authInfo?.loggedIn && st.authInfo.tokenValid !== false)

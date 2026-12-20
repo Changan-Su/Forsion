@@ -59,6 +59,10 @@ export function saveRealtimeModel(next: string | undefined, stored: StoredDeskto
 
 registerMessages({
   'settings.realtime.title': { zh: '语音通话', en: 'Voice call' },
+  'settings.realtime.mode': { zh: '缺省谁来说话', en: 'Who speaks by default' },
+  'settings.realtime.modeHint': { zh: '主模型：这段对话输入框上的模型直接听你说、办事，回复边写边念；要先配好听写和朗读。通话窗里也能随时切。', en: 'Chat model: the model on the chat\'s input box listens, does the work, and reads its reply aloud as it writes. Needs dictation and read-aloud set up. You can also switch in the call window.' },
+  'settings.realtime.modeRealtime': { zh: '实时语音', en: 'Realtime voice' },
+  'settings.realtime.modeChat': { zh: '主模型', en: 'Chat model' },
   'settings.realtime.off': { zh: '已关闭。输入框的发送键不再变成通话键；你的音色都还在。', en: 'Off. The send button stays as send, and your voices are kept.' },
   'settings.realtime.billing': { zh: '走阿里云百炼的实时语音模型（Qwen-Omni / Qwen-Audio），费用由百炼按各模型的价格收取，不同模型差别很大。', en: 'Runs on Alibaba Cloud Bailian realtime voice models (Qwen-Omni / Qwen-Audio). Bailian bills each model at its own rate, and rates differ a lot between models.' },
   'settings.realtime.billingCloud': { zh: '走 Forsion 云端的实时语音模型，不用配密钥；通话用量从你的额度里扣。', en: 'Runs on the Forsion cloud voice model, with no key to set up. Calls use your quota.' },
@@ -187,6 +191,14 @@ export function RealtimeVoiceSettings({ stored, providers, onSaved, cloudModel =
         <div className="settings-control-list">
           <SettingsRow fit="inline" label={t('settings.realtime.model')} control={
             <button type="button" className="voice-link realtime-model-link" onClick={() => onOpen?.('call-model')}>{modelName}<ChevronRight size={13} /></button>
+          } />
+          {/* 和通话窗里「谁来说话」是同一项(config.json tts.callMode);通话中切过也记在这里 */}
+          <SettingsRow fit="inline" anchor="voice-call-mode" label={t('settings.realtime.mode')} description={t('settings.realtime.modeHint')} control={
+            <select aria-label={t('settings.realtime.mode')} value={stored.voiceCallMode === 'chat' ? 'chat' : 'realtime'}
+              onChange={(e) => void save({ voiceCallMode: e.target.value === 'chat' ? 'chat' : 'realtime' })}>
+              <option value="realtime">{t('settings.realtime.modeRealtime')}</option>
+              <option value="chat">{t('settings.realtime.modeChat')}</option>
+            </select>
           } />
         </div>
       )}

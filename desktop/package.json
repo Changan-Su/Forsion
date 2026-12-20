@@ -162,6 +162,7 @@
     "live:harness": "cd ../tangu-agent && npm run live:harness",
     "probe:gzipupload": "node scripts/gzip-upload.probe.cjs",
     "e2e:realtimevoice": "node scripts/realtime-voice.e2e.cjs",
+    "e2e:cascadevoice": "node scripts/cascade-voice.e2e.cjs",
     "e2e:dictation": "node scripts/dictation.e2e.cjs",
     "e2e:voicelocal": "node scripts/voice-input-local.e2e.cjs",
     "e2e:cloudvoice": "node scripts/cloud-voice-default.e2e.cjs",

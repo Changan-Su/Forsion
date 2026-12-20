@@ -296,6 +296,7 @@ import { realUseLive } from './lib/real-use-live.mjs';
 import { humanRealLive } from './lib/human-real-live.mjs';
 import { humanPortraitLive } from './lib/human-portrait-live.mjs';
 import { tiersLive } from './lib/tiers-live.mjs';
+import { cascadeVoiceLive, loadCascadeHint } from './lib/cascade-voice-live.mjs';
 import { projTiersLive } from './lib/projtiers-live.mjs';
 import { portraitMoveLive } from './lib/portrait-move-live.mjs';
 import { importLive } from './lib/import-live.mjs';
@@ -398,6 +399,8 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['realtimelive', 'pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
+// --only cascade(12-20):通话「主模型语音」的时延分段 + 说话方式(lib/cascade-voice-live.mjs);烧百炼听写 / 合成额度(几分钱)。
+KEYS.push('cascade'); OPT_IN.add('cascade');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -1465,7 +1468,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
     realtimeProviders = [{ providerId: 'volcengine', baseUrl: p.baseUrl, apiKey: p.apiKey, modelIds: [] }];
   }
   // 云端线路(TANGU_LIVE_REALTIME_CLOUD_MODEL)不抄:引擎手里一把百炼 key 都没有,接得通就只能是经 Forsion 服务端中转的
-  if ((!doubaoCall && (ONLY.has('realtime') || ONLY.has('realtimelive')) && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone')) {
+  if ((!doubaoCall && (ONLY.has('realtime') || ONLY.has('realtimelive')) && !process.env.TANGU_LIVE_REALTIME_CLOUD_MODEL) || ONLY.has('voiceclone') || ONLY.has('cascade')) {
     const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
     const p = (JSON.parse(readFileSync(src, 'utf8')).providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
     if (!p) { console.error(`realtime:${src} 里没有带 key 的百炼 provider`); process.exit(2); }
@@ -2104,10 +2107,13 @@ async function phoneResponder(runId, p, phone) {
 /** 起 run 并消费 SSE 到 done/error;approval_request 一律代批(记数),单 run 超时算 error。
  *  onApproval(p):代批前先回调(teamapproval D 腿在第一张审批卡出现时切档,模拟用户在输入区中途切到完全通行);
  *  回调返回 'reject' = 这一张代**拒**(remotesession 探针腿:模型要跑的命令只记下、一条都不在本机执行)。 */
+// TANGU_LIVE_VOICE_HINT=1(12-20):每个 run 都带上「主模型语音」通话的一次性提示(ephemeral_hint,原文读桌面 voiceCascadeHint.ts),
+// 拿现成场景(如 cumanaged 的电脑操作任务)看模型在通话里怎么办事、怎么说。
+const VOICE_HINT = process.env.TANGU_LIVE_VOICE_HINT === '1' ? loadCascadeHint() : '';
 async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {}, client, onApproval, headers, approveHeaders, opts = {}) {
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(VOICE_HINT ? { ephemeral_hint: VOICE_HINT } : {}), ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -10670,6 +10676,20 @@ Then reply with only the command output.`,
 
   // realtimelive(12-19):通话「实时操控」× 真百炼实时模型 × 真引擎。通话中途打开开关(验上游认不认中途换工具 / 指令的 session.update),
   // 再说一件「电脑上的事」→ 应交给 provider、run 落在通话的会话里、结果念回;再说一件长的 → 改口 → 应再调 ask_tangu 换任务;喊停(整句「停下」)→ 引擎按停止词直接停、只停一次(模型调没调 stop_tangu 只记录)。
+  // ── 主模型语音(12-20):听写 → 主模型 run → 按句合成;设计见 lib/cascade-voice-live.mjs ──
+  await scenario('cascade', `cascade 主模型语音:时延分段 + 首句短 / 不念路径 / 改口跟最新 ×${SELF_ROUNDS} 轮`, async () => {
+    const src = process.env.TANGU_LIVE_DASHSCOPE_CONFIG || join(homedir(), '.forsion-dev', 'config.json');
+    const cfg = JSON.parse(readFileSync(src, 'utf8'));
+    const p = (cfg.providers || []).find((x) => /dashscope|aliyuncs\.com/i.test(x?.baseUrl || '') && x.apiKey);
+    // 朗读用开发机「设置 → 语音朗读」里的模型和音色(提供方前缀换成隔离 config 里钉的 bailian);没配百炼朗读就用 qwen3-tts-flash
+    const stored = String(cfg.tts?.modelId || '');
+    const bailianTts = /^[^/]+\/(qwen|cosyvoice)/i.test(stored) && /bailian|dashscope|BailianTTS/i.test(stored.split('/')[0]);
+    const tts = process.env.TANGU_LIVE_CASCADE_TTS
+      ? { model: process.env.TANGU_LIVE_CASCADE_TTS, voice: process.env.TANGU_LIVE_CASCADE_VOICE || '' }
+      : bailianTts ? { model: 'bailian/' + stored.split('/').slice(1).join('/'), voice: cfg.tts?.voice || '' } : { model: 'bailian/qwen3-tts-flash', voice: 'Cherry' };
+    return cascadeVoiceLive({ base, token: TOKEN, api, OUT, MODEL, AGENT_CONFIG, workspace, dash: { baseUrl: p.baseUrl, apiKey: p.apiKey }, tts, rounds: SELF_ROUNDS, runHintOf, runThinkingOf });
+  });
+
   await scenario('realtimelive', 'realtimelive 通话实时操控:开关、交给插件、改口、喊停', async () => {
     if (process.platform !== 'darwin') return { ok: false, skipped: true, detail: '需要 macOS 的 say 合成测试语音' };
     const WS = createRequire(import.meta.url)('ws');

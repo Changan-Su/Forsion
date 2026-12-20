@@ -170,6 +170,8 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
+    /** 只进这一轮模型上下文的一次性提示(语音通话「主模型语音」的说话方式):不写进对话消息,引擎只收本机来源。 */
+    ephemeralHint?: string
   },
 ): Promise<StartRunResult> {
   const platform = currentPlatform()
@@ -205,6 +207,7 @@ export async function startRun(
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
+      ...(params.ephemeralHint ? { ephemeral_hint: params.ephemeralHint } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文

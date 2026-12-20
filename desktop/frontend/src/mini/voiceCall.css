@@ -1,8 +1,10 @@
 /* 语音通话 Mini 卡片:上头像与状态,中间三行设置(沿用 .mini-native-bar 的 select),底部静音 / 挂断。
  * 光环大小由 VoiceCallView 逐帧写进 --vc-level(0–1);在想 / Tangu 办事时换成慢呼吸,静音时收起。 */
 .voice-call { justify-content: space-between; padding-bottom: 14px; }
-.vc-stage { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 28px 16px 4px; min-height: 0; }
-.vc-portrait { --vc-level: 0; position: relative; width: 84px; height: 84px; margin-bottom: 20px; }
+.vc-stage { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 20px 16px 4px; min-height: 0; }
+/* 舞台里的东西不许被压扁(主模型语音多一行正在念的那句、设置多一行「谁来说话」,放不下时让设置区挤,不让名字和状态被裁) */
+.vc-stage > * { flex-shrink: 0; }
+.vc-portrait { --vc-level: 0; position: relative; width: 72px; height: 72px; margin-bottom: 16px; }
 .vc-halo {
   position: absolute;
   inset: -14px;
@@ -106,3 +108,17 @@ body:has(.vc-bar) .mb-shell:not(.mini-shell) { --mb-top-extra: 70px; }
    连同胶囊一起推走,自己从屏幕顶起。通话条不跟着走,照样浮在它们上面 —— 所以通话中它们也从通话条下面起。
    (原生外壳下它们本来就吃 --mb-top,见 singleColumn.css 末尾。) 仪器:mobile `npm run e2e:voicecall` 的 F「拉开左栏」。 */
 body:has(.vc-bar) .mb-shell:not(.mini-shell):not([data-native-chrome]) :is(.mb-drawer, .mb-sidecol) { padding-top: var(--mb-top); }
+
+/* 主模型语音(界面 A):谁来说话的分段;正在念的那句 */
+.vc-mode { padding-right: 4px; }
+.vc-mode .vc-live-note { padding-right: 4px; }
+.vc-mode-seg { flex: 0 0 auto; }
+.vc-mode-seg .lcl-vmode-pill > button:disabled { opacity: 0.4; cursor: default; }
+.vc-line {
+  max-width: 100%; padding: 0 12px; text-align: center;
+  font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 1.5); color: var(--text-muted);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+/* 实时语音那边设置有五行(多了「谁来说话」):头像再小一号、行高收 2px,状态行才放得下 */
+.voice-call.vc-dense .vc-portrait { width: 60px; height: 60px; margin-bottom: 12px; }
+.voice-call.vc-dense .vc-row { flex-basis: 30px; }
