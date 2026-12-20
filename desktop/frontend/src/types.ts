@@ -988,6 +988,7 @@ declare global {
       pluginAddonPointSuggestionsEnabled?(): boolean
       pluginAddonReplaceEnabled?(): boolean
       pluginAddonDeepEnabled?(): boolean
+      addonDeep?: import('../../shared/addonDeep').DeepBridge
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>

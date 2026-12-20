@@ -101,3 +101,25 @@
 .addon-point-actions { align-items: center; }
 .addon-point-actions > span { flex: 1 1 235px; }
 .addon-point-actions > div { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.plugin-addons .choose-row { flex-wrap: wrap; }
+.plugin-addons .choose-row > .settings-control-copy { flex: 1 1 246px; }
+.plugin-addons .choose-error { background: var(--danger-light); }
+.plugin-addons .stop-note {
+  display: flex; align-items: flex-start; gap: 6px; flex-basis: 100%;
+  font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); color: var(--danger);
+}
+.plugin-addons .stop-note > svg { flex-shrink: 0; margin-top: 2px; }
+[data-addon-deep] .impact { line-height: var(--ui-line-heading); overflow-wrap: anywhere; }
+[data-addon-deep] .impact code { font-size: var(--ui-font-meta); }
+[data-addon-deep] .impact p { color: var(--text-muted); }
+[data-addon-deep] .trial {
+  width: 100%; border-spacing: 0; font-size: var(--ui-font-body); line-height: var(--ui-line-body);
+  text-align: left; font-variant-numeric: tabular-nums; background: var(--overlay-light);
+  border-radius: var(--radius-sm); overflow-wrap: anywhere; table-layout: fixed;
+}
+[data-addon-deep] .trial tr > * { padding: 7px 12px; font-weight: 400; vertical-align: middle; }
+[data-addon-deep] .trial tr > *:not(:first-child) { text-align: right; width: 25%; }
+[data-addon-deep] .trial th { font-size: var(--ui-font-meta); color: var(--text-muted); }
+[data-addon-deep] .trial td { border-top: var(--border-width) solid var(--border); }
+[data-addon-deep] .trial b { font-weight: 630; color: var(--accent-ink); }
+[data-addon-deep] .warn { color: var(--warning); }

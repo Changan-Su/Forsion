@@ -72,7 +72,7 @@ export async function runDeepTrial(
   return runTrialPackages(pkg, addonDir, baseDir, run)
 }
 
-async function runTrialPackages(pkg: TrialPackages, addonDir: string, baseDir: string, run: DeepTrialRunner): Promise<DeepTrialReport> {
+async function runTrialPackages(pkg: TrialPackages, addonDir: string, baseDir: string, run: DeepTrialRunner, installed?: (entry: { original: string; patched: string }) => void): Promise<DeepTrialReport> {
   const { addonId, addon, base, deep } = pkg
   if (builtinPluginIds().has(base.runtimeId) || gateDesktopPlugin(base.manifest, null, { addons: false }).blocked ||
       gateDesktopPlugin(addon, null, { addons: true, selfId: addonId }).blocked) return deepFailure(DeepReason.Unrunnable)
@@ -117,6 +117,7 @@ async function runTrialPackages(pkg: TrialPackages, addonDir: string, baseDir: s
     if (current.id !== addonId || !parsed.ok || declarationHash(current.deep) !== hash) return deepFailure(DeepReason.DeclarationChanged)
   } catch { return deepFailure(DeepReason.DeclarationChanged) }
   if (failure) return failure
+  installed?.({ original: plan.original, patched: plan.patched })
   return rows.some(row => row.before !== row.after) ? { ok: true, rows } : deepFailure(DeepReason.Unchanged)
 }
 
@@ -131,12 +132,13 @@ export async function checkInstalledDeep(
   const pkg = await readTrialPackages(addon.dir, addon.id, baseDir)
   if (!pkg.ok) return pkg
   if (typeof pkg.addon.version !== 'string' || !pkg.addon.version) return deepFailure(DeepReason.Unreadable)
-  const report = await runTrialPackages(pkg, addon.dir, baseDir, run)
+  let entry: { original: string; patched: string } | undefined
+  const report = await runTrialPackages(pkg, addon.dir, baseDir, run, checked => { entry = checked })
   if (!report.ok) return report
   if (await digest() !== addonDigest) return deepFailure(DeepReason.DeclarationChanged)
   const { target } = pkg.deep
   return {
-    ...report, source: addon.source === 'dev' ? 'local' : addon.source,
+    ...report, entry, source: addon.source === 'dev' ? 'local' : addon.source,
     pair: {
       baseId: pkg.base.runtimeId, baseVersion: target.version, entryHash: target.sha256,
       addonId: addon.id, addonVersion: pkg.addon.version, addonDigest, declarationHash: declarationHash(pkg.deep),

@@ -177,7 +177,7 @@ export function useSegDir(i: number): 'r' | 'l' | undefined {
 /** compact:恒只留图标(每种都给了图标时),给本来就窄的地方(Agent Desk 胶囊)用。 */
 type SwitchProps = { className?: string; testId?: string; compact?: boolean } & (
   | { leafId: string | null | undefined; spec?: undefined; inTopbar?: boolean }
-  | { spec: ViewModesSpec; leafId?: undefined; inTopbar?: undefined }
+  | { spec: ViewModesSpec; leafId?: undefined; inTopbar?: undefined; onReselect?(value: string): void }
 )
 
 /** 看法胶囊。给 `leafId` = 画那个视图登记的那份(手机上由顶栏画,视图里这颗返回 null);给 `spec` = 当普通零件用(插件零件、表单里)。 */
@@ -235,7 +235,10 @@ export function ViewModeSwitch(props: SwitchProps): React.ReactElement | null {
     return key ? t('lcl.withHotkey', { label: m.label, key }) : m.label
   }
   const pick = (v: string): void => {
-    if (v === spec.value) return
+    if (v === spec.value) {
+      if (props.spec) props.onReselect?.(v)
+      return
+    }
     // 点了哪个视图的胶囊,哪个视图就是 ⌥⌘V / 命令面板的落点(按钮不抢焦点,不显式激活的话落点还停在上一个视图)
     if (props.leafId && useWorkspace.getState().getActiveLeaf()?.id !== props.leafId) useWorkspace.getState().activateLeaf(props.leafId)
     spec.onChange(v)

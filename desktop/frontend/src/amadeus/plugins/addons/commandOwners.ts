@@ -56,6 +56,8 @@ function writeOwner(key: string, addonId: string | null): boolean {
     }
     if (addonId === null) localStorage.removeItem(key)
     else localStorage.setItem(key, JSON.stringify({ addonId }))
+    resetOutcome(key)
+    publish({ key, addonId: '', stopped: false })
     return true
   } catch { return false }
 }
@@ -68,4 +70,69 @@ export function selectCommandOwner(baseId: string, commandId: string, addonId: s
 
 export function clearCommandOwner(baseId: string, commandId: string): boolean {
   return addonReplaceEnabled() && writeOwner(ownerKey(baseId, commandId), null)
+}
+
+// A failure describes one invocation, not the add-on's persisted pause. Keep it only in live windows.
+const outcomes = new Map<string, { key: string; addonId: string; stopped: boolean }>()
+const latest = new Map<string, object>()
+const listeners = new Set<() => void>()
+let channel: BroadcastChannel | undefined
+let revision = 0
+const notify = () => {
+  revision++
+  for (const listener of listeners) try { listener() } catch { /* A view cannot interrupt a command. */ }
+}
+function publish(value: unknown) {
+  try { channel?.postMessage(value) } catch { /* Keep the result in this window. */ }
+}
+function resetOutcome(key: string) {
+  latest.delete(key)
+  outcomes.delete(key)
+  notify()
+}
+const receive = (value: { key: string; addonId: string; stopped: boolean }) => {
+  if (!value.stopped) return resetOutcome(value.key)
+  outcomes.set(value.key, value)
+  notify()
+}
+function connect() {
+  if (channel || typeof window === 'undefined' || !window.BroadcastChannel) return
+  try {
+    channel = new window.BroadcastChannel('forsion.addon-command-result')
+    channel.onmessage = ({ data }) => {
+      if (data === 'query') { for (const outcome of outcomes.values()) publish(outcome) }
+      else if (typeof data?.key === 'string' && typeof data.addonId === 'string' && typeof data.stopped === 'boolean') receive(data)
+    }
+  } catch { /* Only the current window has an outcome. */ }
+}
+export function beginCommandOutcome(h: AddonHookRecord) {
+  const key = ownerKey(h.baseId, h.target.name)
+  const value = { key, addonId: h.addonId, stopped: false }
+  connect()
+  resetOutcome(key)
+  latest.set(key, value)
+  publish(value)
+  return (stopped: boolean) => {
+    if (latest.get(key) !== value) return
+    latest.delete(key)
+    if (!stopped || getCommandOwner(h.baseId, h.target.name) !== h.addonId) return
+    value.stopped = true
+    receive(value)
+    publish(value)
+  }
+}
+export const ownerRevision = () => revision
+export const commandStopped = (baseId: string, commandId: string, addonId: string) =>
+  outcomes.get(ownerKey(baseId, commandId))?.addonId === addonId && getCommandOwner(baseId, commandId) === addonId
+export function subscribeOwners(listener: () => void) {
+  if (!addonReplaceEnabled()) return () => {}
+  listeners.add(listener)
+  connect()
+  publish('query')
+  const sync = (e: StorageEvent) => {
+    if (!e.key) { latest.clear(); outcomes.clear(); notify() }
+    else if (e.key.startsWith('forsion.pluginAddons.commandOwner.v1.')) resetOutcome(e.key)
+  }
+  window.addEventListener('storage', sync)
+  return () => { listeners.delete(listener); window.removeEventListener('storage', sync) }
 }

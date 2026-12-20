@@ -23,6 +23,7 @@ import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
+import '../amadeus/plugins/addons/messages'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
@@ -700,6 +701,8 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
               : dataAccess ?? (dataRowsOn && <AddonDataRows rows={bases.map((b) => ({ packageId: b.p.packageId, name: b.name }))} value={readData} undecided={undecided} onChange={(next) => setTouched((t0) => ({ ...t0, ...Object.fromEntries(Object.entries(next).filter(([k, v]) => readData[k] !== v)) }))} disabled={busy} />)}
           </div>
           {codeNote && <PluginPermissionNote id={card.id} />}
+          {!content && (card.capabilities?.includes('internals-raw') || plugins.some(p => p.dir === slug && p.deep && !!slug)) &&
+            <p className="mk-permission-note" data-market-addon-deep={card.id}>{t('addon.deep.install')}</p>}
           {!content && <AddonEngineNote card={card} id={card.id} />}
           {absorbed && <p className="mk-addon-confirm-note" data-addon-confirm-note="absorbed">{absorbed.version ? t('market.subs.absorbed', { version: absorbed.version }) : t('market.subs.absorbedNoVersion')}</p>}
           {content && <ContentConfirmNotes target={target} />}

@@ -474,6 +474,8 @@ useViewModes(leaf.id, { modes, value, onChange })
 <ViewModeSwitch spec={{ modes, value, onChange }} />
 ```
 
+When passing `spec` directly to the native component, use the optional `onReselect(value)` prop to handle a repeat selection. This leaves `onChange` for changes only.
+
 Plugin views use `ctx.ui?.setViewModes?.(el, spec)`: `el` is the element `mount()` received, and `spec` has the shape below, where `icon` is a name from the plugin icon vocabulary (`audio-lines` / `notebook-pen` / `list-checks` are new). The handle is `{ set(id), update(patch), actions, dispose() }`: `set` moves only the switch and doesn't call `onChange`; `actions` is the empty slot at the right end of the same row, so move your toolbar buttons there and the whole view keeps a single head row. Calling it again on the same view replaces the previous one; the host takes it back on plugin disable / reload / view close. Fewer than 2 or more than 4 modes throws synchronously. Older hosts lack the method: keep your own tabs.
 
 ```js

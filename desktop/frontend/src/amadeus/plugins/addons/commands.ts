@@ -35,7 +35,7 @@ import type { CommandContribution, PluginContext, PluginText } from '../types'
 import { isPluginText, pluginText } from '../pluginText'
 import { pluginDefaultHotkey } from '../../../shortcutUsage'
 import { recordAddonFault, runAddonStep, type AddonStepRef, type AddonStepResult } from './attribution'
-import { selectedCommandHook } from './commandOwners'
+import { beginCommandOutcome, selectedCommandHook } from './commandOwners'
 import { addonReplaceEnabled } from './flag'
 import { addonHooks } from './hookTable'
 import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookKind, type AddonHookRecord, type AddonHookStatus, type AddonPresence, type AddonReplaceMembers } from './types'
@@ -378,6 +378,7 @@ async function runReplacement(
   h: AddonHookRecord, step: AddonReplaceStep, args: Record<string, unknown> | undefined,
   source: CommandDispatchSource, runOriginal: () => unknown, baseAlive?: () => boolean,
 ): Promise<unknown> {
+  const report = beginCommandOutcome(h)
   let state: 'unused' | 'calling' | 'yielded' | 'finished' | 'expired' = 'unused'
   let original: Promise<unknown> | undefined
   let originalFailure: { error: unknown } | undefined
@@ -448,6 +449,7 @@ async function runReplacement(
       }
     }).then(finish)
   })
+  report(!result.ok && !yielded)
   const receipt = await original
   // 交还后由原动作决定派发结果。original() 只执行原动作，回执仍由接管者交出。
   if (yielded) return receipt

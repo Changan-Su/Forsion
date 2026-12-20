@@ -198,7 +198,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
   stopSync: () => Promise<void>
-  readExternalPlugins: () => Promise<ExternalPluginSource[]>
+  readExternalPlugins: (opts?: { dev: true; addons: true; inspect: true }) => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>

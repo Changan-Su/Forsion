@@ -169,6 +169,12 @@ describe('the subscribe button', () => {
     expect(deviceRecord('acc-1').seen).toEqual(['a1'])
   })
 
+  it('separates store review from approval for internal changes', async () => {
+    await mountOne(addon('a1', { capabilities: ['internals', 'internals-raw'], reviewed: true }))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-market-addon-deep]')?.textContent).toContain('cannot verify store reviews for internal changes')
+  })
+
   it('商店审核标:reviewed:false 的拓展在订阅卡上标未审核', async () => {
     await mountOne(addon('a1', { reviewed: false }))
     await click(q('[data-addon-subscribe="off"]'))
