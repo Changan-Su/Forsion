@@ -7580,7 +7580,8 @@ ipcMain.handle('addons:deep:change', async (e, change: DeepChange) => {
     const fresh = await verifyInstalledDeep(change.addonId, change.baseId)
     if (!fresh.ok || fresh.source !== 'local' || !sameDeepPair(fresh.pair, change.pair) || !deepUi(e)) return false
   }
-  return applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change)
+  const caller = deepWindows().find(w => w.webContents === e.sender)
+  return !!caller && applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change, deepWindow(caller))
 })
 
 // 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);

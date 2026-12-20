@@ -179,7 +179,7 @@ import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest,
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
 import { editDisabled, readDisabledPreference } from './pluginDisabled'
 import { commitDeepChange, dropDeepEvidence, planDeepLoads, prepareDeepLoads, type DeepLoad } from './addons/deepRuntime'
-import type { DeepChange, DeepSurface } from '../../../../shared/addonDeep'
+import type { DeepChange, DeepCommitResult, DeepSurface } from '../../../../shared/addonDeep'
 import { pauseFailedDeep } from './addons/deepCheck'
 import { mountedPluginViews } from './addons/view'
 import { addonDeepEnabled, addonEngineEnabled, addonPointsEnabled, addonReplaceEnabled } from './addons/flag'
@@ -222,6 +222,10 @@ registerMessages({
     zh: '本插件替你存笔记的文件夹（相对库根；留空恢复默认 = Plugins/<英文插件 ID>）。插件自己的缓存和草稿不放这里',
     en: 'Folder in your vault where this plugin saves notes for you (relative to the vault root; leave empty to fall back to Plugins/<plugin ID>). The plugin’s own caches and drafts don’t go here',
   },
+  'pluginhost.stopNotSaved': {
+    zh: '本窗口已停用。这次没保存，重启后会恢复。',
+    en: 'Turned off in this window. This change couldn’t be saved and will be undone on restart.',
+  },
   'pluginhost.preferenceFailed': { zh: '无法保存插件开关，已保留原来的状态。', en: 'Could not save the plug-in setting. Its previous state is unchanged.' },
   'pluginhost.setupFailed': { zh: '插件「{name}」加载失败', en: 'Plugin "{name}" failed to load' },
   'pluginhost.internalsFaulted.title': { zh: '已停用插件「{name}」', en: 'Turned off "{name}"' },
@@ -238,6 +242,7 @@ registerMessages({
 })
 
 const runningDeep = new Map<string, DeepLoad>()
+export const runningDeepPair = (baseId: string) => runningDeep.get(baseId)?.pair
 export const runningDeepAddon = (baseId: string) => runningDeep.get(baseId)?.addonId
 /** 「用户在某个窗口明确打开了 X」的一次性戳,偏好保存成功后写。别的窗口收到 → 清本窗记着的加载失败(重开 = 重试;
  *  偏好没变、或关了马上又开被合并成没变时也照样到达);主窗再记下欠它内嵌引擎插件的 true。 */
@@ -1100,7 +1105,7 @@ export function seedDefaultOff(plugins: readonly AmadeusPlugin[], disabled: stri
   const fresh = candidates.filter((id) => !seen.includes(id))
   if (!fresh.length) return disabled
   const next = [...disabled, ...fresh.filter((id) => !disabled.includes(id))]
-  const saved = editDisabled(fresh, true)
+  const saved = editDisabled(fresh, true)?.ids
   if (!saved) return next
   try { localStorage.setItem(DEFAULT_OFF_SEEN_KEY, JSON.stringify([...seen, ...fresh])) } catch { /* ignore */ }
   return saved
@@ -4120,6 +4125,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     for (const p of topoOrder(s.plugins).reverse()) if (drop.has(p.id) && get().activeIds.includes(p.id)) teardown(p.id)
   }
 
+  // A storage event or a write to another ID must not undo a stop that only this window knows about.
+  const localStops = new Set<string>()
+  const withLocalStops = (ids: string[]) => localStops.size ? [...new Set([...ids, ...localStops])] : ids
   const awaitingOriginal = new Set<string>()
 
   /** 激活(调用方已判过门禁 / 偏好 / 前置),返回是否成功。setup 同步抛错 → 当场回滚成没装过的样子并记错因。
@@ -4215,8 +4223,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(plugin, scope)
     // locked 包:旧开关拨下的「关」留在 localStorage 里没意义(它跟主进程开关走),跑起来就顺手擦掉。
     if (plugin.locked && get().disabledIds.includes(id)) {
-      const disabledIds = editDisabled(id, false)
-      if (disabledIds) set({ disabledIds })
+      const disabledIds = editDisabled(id, false)?.ids
+      if (disabledIds) set({ disabledIds: withLocalStops(disabledIds) })
     }
     // 上一轮停用留下的「待停用」欠账作废:插件又跑起来了,再让边沿去关它的规则就是倒着走。
     pendingDisable.delete(id)
@@ -4278,18 +4286,24 @@ export const usePluginStore = create<PluginState>((set, get) => {
     afterReconcile()
   }
 
-  function saveSwitch(id: string, off: boolean, saveDecision?: () => boolean): string[] | null {
-    const ids = editDisabled(id, off)
-    if (ids && (!saveDecision || saveDecision())) return ids
-    // The main window has not touched the running setup yet. Undo just this ID on the latest list.
-    const restored = !ids || editDisabled(id, !off)
-    panelToast(translate(restored ? 'pluginhost.preferenceFailed' : 'addon.deep.failed'), true)
+  function saveSwitch(id: string, off: boolean, saveDecision?: (() => boolean) | null): string[] | null {
+    // null means the approval record is unreadable or this window was asked to stop locally only.
+    if (saveDecision === null) return null
+    const edit = editDisabled(id, off, !off)
+    if (edit && (!saveDecision || saveDecision())) {
+      localStops.delete(id)
+      return withLocalStops(edit.ids)
+    }
+    // Roll back only a change made here, preserving a concurrent choice that was already on disk.
+    const restored = !edit?.changed || editDisabled(id, !off)
+    if (!off) panelToast(translate(restored ? 'pluginhost.preferenceFailed' : 'addon.deep.failed'), true)
     return null
   }
 
-  function disablePlugin(id: string, opts?: { reason?: string; quiet?: boolean }, saveDecision?: () => boolean): boolean {
-    const disabledIds = saveSwitch(id, true, saveDecision)
-    if (!disabledIds) return false
+  function disablePlugin(id: string, opts?: { reason?: string; quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
+    const saved = saveSwitch(id, true, saveDecision)
+    if (!saved) localStops.add(id)
+    const disabledIds = saved ?? withLocalStops(get().disabledIds)
     clearNoteRendererReload(id)
     const plugin = get().plugins.find((p) => p.id === id)
     const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
@@ -4303,6 +4317,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     if (wasOn && automationHost()) {
       void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
     }
+    if (!saved) panelToast(translate('pluginhost.stopNotSaved'), true)
     return true
   }
 
@@ -4326,20 +4341,32 @@ export const usePluginStore = create<PluginState>((set, get) => {
     return true
   }
 
-  async function changeDeep(request: DeepChange): Promise<boolean> {
+  async function changeDeep(request: DeepChange, localOnly = false): Promise<DeepCommitResult> {
     const { baseId, addonId, op } = request
     const direct = request.pages === null
     if (direct && (op !== 'disable' || runningDeep.get(baseId)?.addonId === addonId)) return false
     const state = get()
-    if (!commitDeepChange(request, {
+    const result = commitDeepChange(request, {
+      running: runningDeep.get(baseId), localStops, localOnly,
       plugins: state.plugins, activeIds: state.activeIds, disabledIds: state.disabledIds,
       enable: (id, save) => enablePlugin(id, undefined, save),
-      disable: (id, save) => disablePlugin(id, undefined, save),
-    }, noteExplicitEnable, reconcile)) return false
-    if (direct) return runningDeep.get(baseId)?.addonId !== addonId
+      disable: (id, save) => {
+        if (!localOnly) return disablePlugin(id, undefined, save)
+        // The main window already handled automation and telemetry for this action.
+        localStops.add(id)
+        set({ disabledIds: withLocalStops(get().disabledIds) })
+        reconcile()
+        panelToast(translate('pluginhost.stopNotSaved'), true)
+        return true
+      },
+    }, noteExplicitEnable, reconcile)
+    if (!result) return false
+    if (result === 'local') panelToast(translate('pluginhost.stopNotSaved'), true)
+    const stopped = result === 'local' || (op === 'disable' && localStops.has(addonId)) ? 'local' : true
+    if (direct) return runningDeep.get(baseId)?.addonId !== addonId && stopped
     const scope = liveScopes.get(baseId)
     if (!scope || !await waitForSetup(baseId) || !scope.alive()) return false
-    if (op === 'disable' || op === 'original-only') return !runningDeep.has(baseId)
+    if (op === 'disable' || op === 'original-only') return !runningDeep.has(baseId) && stopped
     const addonScope = liveScopes.get(addonId)
     return !!addonScope && await waitForSetup(addonId) && scope.alive() && addonScope.alive()
       && runningDeep.get(baseId)?.addonId === addonId
@@ -4531,9 +4558,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
     init(plugins = BUILTIN_PLUGINS) {
       if (get().initialized) return
+      localStops.clear()
       if (addonDeepEnabled() && !window.tangu?.sandbox) {
         window.tangu?.addonDeep?.listen(request => {
           if (typeof request === 'string') return deepPageTitles(request, get())
+          if (request.op === 'stop-local') return changeDeep(request.change, true)
           if (windowKind() !== 'main') return false
           if (request.op === 'failed') {
             if (!pauseFailedDeep(request.pair)) return false
@@ -4557,7 +4586,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 别的窗口拨了开关:只对齐本窗的实例,不重放用户侧的自动化动作(那边已经做过)。
       // locked 包不跟 localStorage(pluginWanted),别的窗口拨了它本窗也不拆装 —— 它的开关到重启才生效。
       const disabledIds = readDisabledPreference()
-      if (disabledIds) set({ disabledIds })
+      if (disabledIds) set({ disabledIds: withLocalStops(disabledIds) })
       for (const id of get().disabledIds) clearNoteRendererReload(id)
       reconcile()
     },

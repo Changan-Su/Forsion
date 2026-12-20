@@ -15,6 +15,7 @@ vi.mock('../amadeus/api', () => ({
 }))
 vi.mock('../stores/notificationStore', async importOriginal => ({ ...await importOriginal<object>(), notifyApp: vi.fn() }))
 vi.mock('../services/backendService', async importOriginal => ({ ...await importOriginal<object>(), postInboxMessage: vi.fn(async () => ({ id: 'message' })) }))
+const notices = await import('./PanelNotice')
 const { usePluginStore, seedDefaultOff } = await import('@amadeus/plugins/pluginStore')
 const { setAddonsEnabledForTest } = await import('@amadeus/plugins/addons/flag')
 const { resetAddonControlForTest, setOriginalOnly, addonStatus, confirmAddonDeep, applyAddonRebaseSwap } = await import('@amadeus/plugins/addons/control')
@@ -72,7 +73,10 @@ beforeEach(async () => {
     failed: async pair => await listener({ op: 'failed', pair }) === true,
     check: vi.fn(async () => ({ ok: true as const, source: 'local' as const, pair, rows: plan.samples, entry: { original: b.code, patched } })),
     pages: vi.fn(async () => [{ windowId: 1, running: null, pages: [{ id: 'review', title: '复习台' }] }]),
-    change: vi.fn(async change => await listener(change) === true),
+    change: vi.fn(async change => {
+      const result = await listener(change)
+      return result === true || result === 'local'
+    }),
     listen: handler => { listener = handler; return () => {} },
   }
   env.unreadable = false
@@ -86,6 +90,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   if (root) await act(async () => root!.unmount())
   root = undefined
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -422,9 +427,10 @@ it('seeds new defaults on the latest preferences without dropping another choice
   expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(seeded)
 })
 
-it.each(['enable', 'disable'] as const)('does not run %s effects when saving the preference fails', async op => {
+it('does not run enable effects when saving the preference fails', async () => {
+  const op = 'enable'
   save()
-  if (op === 'enable') localStorage.setItem(disabled, JSON.stringify([addonId]))
+  localStorage.setItem(disabled, JSON.stringify([addonId]))
   st().syncDisabledPreferences()
   await st().loadExternal()
   const prev = st()
@@ -440,6 +446,114 @@ it.each(['enable', 'disable'] as const)('does not run %s effects when saving the
   expect(st().disabledIds).toEqual(prev.disabledIds)
   expect(localStorage.getItem('amadeus.plugins.enableStamp')).toBeNull()
   expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([pair])
+})
+
+const storageFailures = ['missing storage', 'failed write', 'unreadable record'] as const
+function breakStorage(mode: typeof storageFailures[number], record = disabled) {
+  const storage = localStorage
+  if (mode === 'unreadable record') storage.setItem(record, '{broken')
+  const before = storage.getItem(record)
+  const write = storage.setItem.bind(storage)
+  const writes = vi.spyOn(storage, 'setItem').mockImplementation((k, value) => {
+    if (mode === 'failed write') throw Error('disk full')
+    write(k, value)
+  })
+  if (mode === 'missing storage') vi.stubGlobal('localStorage', undefined)
+  return () => {
+    expect(storage.getItem(record)).toBe(before)
+    if (mode !== 'failed write') expect(writes.mock.calls.some(([k]) => k === record)).toBe(false)
+  }
+}
+
+it.each(storageFailures)('stops the base and its dependents locally and refuses to restart on %s', async mode => {
+  env.sources.push(source('sheet-export'))
+  await st().loadExternal()
+  const toast = vi.spyOn(notices, 'panelToast')
+  const unchanged = breakStorage(mode)
+  expect(st().disable(baseId)).toBe(true)
+  expect(st().activeIds).toEqual([])
+  expect(st().disabledIds).toEqual([baseId])
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('重启后'), true)
+  st().syncDisabledPreferences()
+  expect(st().enable(baseId)).toBe(false)
+  expect(st().activeIds).toEqual([])
+  expect(st().disabledIds).toEqual([baseId])
+  unchanged()
+})
+
+it('keeps a temporary stop across unrelated writes without persisting it and allows a saved restart', async () => {
+  await st().loadExternal()
+  setLocaleGlobal('en')
+  const toast = vi.spyOn(notices, 'panelToast')
+  const fail = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw Error('full') })
+  st().disable(baseId)
+  fail.mockRestore()
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('restart'), true)
+  st().disable('other')
+  expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(['other'])
+  expect(st().activeIds).toEqual([])
+  expect(st().enable(baseId)).toBe(true)
+  expect(st().activeIds).toEqual([baseId])
+  expect(st().disabledIds).toEqual(['other'])
+})
+
+it.each(storageFailures)('returns to the original locally on %s and blocks a deep restart', async mode => {
+  save()
+  await st().loadExternal()
+  expect(run('interval')).toBe(11)
+  const toast = vi.spyOn(notices, 'panelToast')
+  const unchanged = breakStorage(mode)
+  const request = { baseId, addonId, pair, pages: [] }
+  expect(await listener({ ...request, op: 'disable' })).toBe('local')
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('重启后'), true)
+  expect(st().disabledIds).toContain(addonId)
+  expect(run('interval')).toBe(14)
+  st().syncDisabledPreferences()
+  expect(await listener({ ...request, op: 'enable' })).toBe(false)
+  expect(run('interval')).toBe(14)
+  unchanged()
+})
+
+it.each(storageFailures)('stays original-only locally on %s until the preference can be saved', async mode => {
+  const { ADDON_CONTROL_KEY, originalOnly } = await import('@amadeus/plugins/addons/control')
+  save()
+  await st().loadExternal()
+  const toast = vi.spyOn(notices, 'panelToast')
+  const unchanged = breakStorage(mode, ADDON_CONTROL_KEY)
+  const request = { baseId, addonId, pair, pages: [] }
+  expect(await listener({ ...request, op: 'original-only' })).toBe('local')
+  expect(originalOnly(baseId)).toBe(true)
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('重启后'), true)
+  expect(await listener({ ...request, op: 'resume' })).toBe(false)
+  expect(run('interval')).toBe(14)
+  unchanged()
+})
+
+it.each([toggle, '[data-addon-original-only]'])('can confirm a local stop from %s when approval becomes unreadable', async selector => {
+  save()
+  await st().loadExternal()
+  localStorage.setItem(key, '{broken')
+  await render()
+  expect(q(selector).disabled).toBe(false)
+  await click(selector)
+  expect(q(confirm).disabled).toBe(false)
+  await click(confirm)
+  expect(run('interval')).toBe(14)
+  expect(q('[role=dialog]')).toBeNull()
+  expect(localStorage.getItem(key)).toBe('{broken')
+  expect(localStorage.getItem(disabled)).toBeNull()
+})
+
+it('applies a relayed stop without touching preferences and rejects a relayed enable', async () => {
+  save()
+  await st().loadExternal()
+  const change = { op: 'disable' as const, baseId, addonId, pair, pages: [] }
+  expect(await listener({ op: 'stop-local', change })).toBe('local')
+  expect(run('interval')).toBe(14)
+  expect(await listener({ op: 'stop-local', change: { ...change, op: 'enable' } })).toBe(false)
+  expect(localStorage.getItem(disabled)).toBeNull()
+  expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([pair])
+  expect(run('interval')).toBe(14)
 })
 
 function deferred() {
@@ -581,7 +695,7 @@ it('clears an unavailable command owner even though the original is running', as
   expect(hint).toContain('暂时不可用')
 })
 
-it.each(['enable', 'disable'] as const)('keeps both the switch and the setup when the %s decision cannot be written', async op => {
+it.each(['enable', 'disable'] as const)('only permits stopping locally when the %s decision cannot be written', async op => {
   if (op === 'enable') {
     localStorage.setItem(disabled, JSON.stringify([addonId]))
     st().syncDisabledPreferences()
@@ -594,11 +708,36 @@ it.each(['enable', 'disable'] as const)('keeps both the switch and the setup whe
     if (k === key) throw Error('no room for the decision')
     write(k, value)
   })
-  expect(await listener({ op, baseId, addonId, pair, pages: [] })).toBe(false)
+  const toast = vi.spyOn(notices, 'panelToast')
+  const result = await listener({ op, baseId, addonId, pair, pages: [] })
+  if (op === 'disable') {
+    expect(result).toBe('local')
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('重启后'), true)
+    expect(st().disabledIds).toContain(addonId)
+    expect(run('interval')).toBe(14)
+    expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([pair])
+    expect(JSON.parse(localStorage.getItem(disabled) ?? '[]')).toEqual(before.disabledIds)
+    return
+  }
+  expect(result).toBe(false)
   expect(globals.__starts).toEqual([])
   expect(st().disabledIds).toEqual(before.disabledIds)
   expect(JSON.parse(localStorage.getItem(disabled) ?? '[]')).toEqual(before.disabledIds)
   expect(st().activeIds).toEqual(before.activeIds)
+})
+
+it('keeps a disable already saved by another window if revoking the decision fails', async () => {
+  save()
+  await st().loadExternal()
+  localStorage.setItem(disabled, JSON.stringify(['other', addonId]))
+  const write = localStorage.setItem.bind(localStorage)
+  vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+    if (k === key) throw Error('disk full')
+    write(k, value)
+  })
+  expect(await listener({ op: 'disable', baseId, addonId, pair, pages: [] })).toBe('local')
+  expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(['other', addonId])
+  expect(run('interval')).toBe(14)
 })
 
 it('retries a failed setup only after explicit approval and shares a later failure with other hosts', async () => {

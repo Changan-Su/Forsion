@@ -10,14 +10,15 @@ export function readDisabledPreference(): string[] | null {
 }
 
 // Merge only the requested change. Storage events can lag behind another window's write.
-export function editDisabled(id: string | readonly string[], disabled: boolean): string[] | null {
+export function editDisabled(id: string | readonly string[], disabled: boolean, requireWrite = false): { ids: string[]; changed: boolean } | null {
   const latest = readDisabledPreference()
   if (!latest) return null
   const ids = typeof id === 'string' ? [id] : id
   const next = disabled ? [...latest, ...ids.filter(x => !latest.includes(x))] : latest.filter(x => !ids.includes(x))
-  if (next.length === latest.length) return latest
+  const changed = next.length !== latest.length
   try {
-    localStorage.setItem(DISABLED_KEY, JSON.stringify(next))
-    return next
+    // An explicit restart must have a writable preference even when the preceding stop was local.
+    if (changed || requireWrite) localStorage.setItem(DISABLED_KEY, JSON.stringify(next))
+    return { ids: next, changed }
   } catch { return null }
 }

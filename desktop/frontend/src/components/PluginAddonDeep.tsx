@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { PanelsTopLeft, ShieldCheck, Undo2 } from 'lucide-react'
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
-import { pluginWanted, runningDeepAddon, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginWanted, runningDeepAddon, runningDeepPair, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonControlRevision, addonStatus, originalOnly, setOriginalOnly, subscribeAddonControl } from '@amadeus/plugins/addons/control'
@@ -43,9 +43,12 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
   const titles = pages?.flatMap(w => w.pages.map(p => p.title))
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [shown] = useState(() => deepCheck(addon, base))
+  const enable = op === 'enable' || op === 'resume'
   const current = deepCheck(addon, base)
-  const stale = shown.pair ? !current.pair || !sameDeepPair(current.pair, shown.pair) : !!current.pair
+  const running = !enable && runningDeepAddon(base.id) === addon.id ? runningDeepPair(base.id) : undefined
+  const pair = running ?? current.pair
+  const [shown] = useState(() => ({ ...current, pair }))
+  const stale = shown.pair ? !pair || !sameDeepPair(pair, shown.pair) : !!pair
   const api = window.tangu?.addonDeep
   useEffect(() => {
     let live = true
@@ -55,7 +58,6 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
   const target = addon.deep!.target
   const name = pluginDisplayName(addon, locale)
   const baseName = pluginDisplayName(base, locale)
-  const enable = op === 'enable' || op === 'resume'
   const allowed = !!api && !!pages && !busy && !failed && !stale && (!enable || (!!shown.pair && !!shown.rows?.length))
   const go = async () => {
     if (!allowed || !pages || !api) return
@@ -152,17 +154,18 @@ export function DeepOriginalSwitch({ base, addons, only }: { base: Plugin; addon
   const { t } = useI18n()
   const [change, setChange] = useState<{ addon: Plugin; op: Operation }>()
   const deep = addonDeepEnabled() ? addons.filter(a => a.deep && pluginWanted(a)) : []
+  const running = deep.find(a => runningDeepAddon(base.id) === a.id)
   const unknown = deep.some(a => {
     const { reason } = deepCheck(a, base)
     return hasDeepHistory(a.id) && (reason === 'unchecked' || reason === 'unreadable-confirmation' || reason === DeepReason.Unreadable)
   })
   const toggle = (next: boolean) => {
-    const active = deep.find(a => deepCheck(a, base).confirmed)
+    const active = running ?? deep.find(a => deepCheck(a, base).confirmed)
     if (active) setChange({ addon: active, op: next ? 'original-only' : 'resume' })
     else if (!setOriginalOnly(base.id, next)) panelToast(t('pluginhost.preferenceFailed'), true)
   }
   return <>
-    <SettingsSwitch data-addon-original-only="" checked={only} disabled={unknown} label={t('settings.amadeusPlugins.addons.originalOnly')} onChange={toggle} />
+    <SettingsSwitch data-addon-original-only="" checked={only} disabled={unknown && !running} label={t('settings.amadeusPlugins.addons.originalOnly')} onChange={toggle} />
     {change && <DeepDialog {...change} base={base} close={() => setChange(undefined)} />}
   </>
 }

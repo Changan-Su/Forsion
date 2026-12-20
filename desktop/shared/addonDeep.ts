@@ -149,13 +149,14 @@ export type DeepChange = {
   /** null is only valid for switching off an inactive add-on without a restart. */
   pages: DeepWindowPages[] | null
 }
-export type DeepRequest = string | DeepChange | { op: 'failed'; pair: DeepPair }
+export type DeepCommitResult = boolean | 'local'
+export type DeepRequest = string | DeepChange | { op: 'failed'; pair: DeepPair } | { op: 'stop-local'; change: DeepChange }
 export interface DeepBridge {
   failed(pair: DeepPair): Promise<boolean>
   check(addonId: string, baseId: string): Promise<DeepCheckEvidence>
   pages(baseId: string): Promise<DeepWindowPages[] | null>
   change(change: DeepChange): Promise<boolean>
-  listen(handler: (request: DeepRequest) => DeepSurface | boolean | null | Promise<boolean>): () => void
+  listen(handler: (request: DeepRequest) => DeepSurface | boolean | null | Promise<DeepCommitResult>): () => void
 }
 
 export const sameDeepPair = (a: DeepPair, b: DeepPair) => a.baseId === b.baseId && a.baseVersion === b.baseVersion && a.entryHash === b.entryHash

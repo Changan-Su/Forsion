@@ -85,3 +85,15 @@ it('includes automatic Mini in the trusted host list and checks its running chan
   expect(await applyDeepChange(windows, main, change)).toBe(true)
   expect(await applyDeepChange(windows, main, { ...change, op: 'enable' })).toBe(false)
 })
+
+it('relays only unsaved stops to the settings window that requested them', async () => {
+  const ask = vi.fn(async (request: unknown) => typeof request === 'string' ? surface() : 'local')
+  const main = { id: 1, ask }
+  const settings = { id: 2, ask: vi.fn(async (request: unknown) => typeof request === 'string' ? surface() : 'local') }
+  const windows = () => [main, settings]
+  const change = { op: 'disable' as const, addonId: 'sample', baseId: 'review', pages: await deepPages(windows(), 'review') }
+  expect(await applyDeepChange(windows, main, change, settings)).toBe(true)
+  expect(settings.ask).toHaveBeenCalledWith({ op: 'stop-local', change })
+  expect(await applyDeepChange(windows, main, { ...change, op: 'enable' }, settings)).toBe(false)
+  expect(settings.ask.mock.calls.filter(([req]) => typeof req !== 'string')).toHaveLength(1)
+})

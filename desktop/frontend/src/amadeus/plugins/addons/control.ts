@@ -308,6 +308,7 @@ let cache: AddonControlState | null = null
 let rev = 0
 /** 这个窗口停住了、但没能写进存储的(存储满 / 用不了):照样停住,只在这个窗口。重新启用时一并清。 */
 const memHolds = new Map<string, AddonHold>()
+const localOriginalOnly = new Set<string>()
 const viewListeners = new Set<() => void>()
 
 /** 从存储读一遍(读不出来的那份当没有:不停住任何拓展)。存储本身用不了 = 全空。 */
@@ -324,6 +325,7 @@ function readAll(): AddonControlState {
       if (hold) out.holds[key.slice(ADDON_HOLD_PREFIX.length)] = hold
     }
   } catch { /* 存储用不了:只认这个窗口自己记下的 */ }
+  for (const id of localOriginalOnly) if (!out.originalOnly.includes(id)) out.originalOnly.push(id)
   for (const [id, hold] of memHolds) out.holds[id] ??= hold
   return out
 }
@@ -548,8 +550,15 @@ export function deepPreferences(id: string, baseId: string): { only: boolean; he
         !Object.values(prefs.order).every(v => Array.isArray(v) && v.every(isStr))) return null
     const hold = localStorage.getItem(ADDON_HOLD_PREFIX + id)
     if (hold !== null && !parseHold(hold)) return null
-    return { only: prefs.originalOnly.includes(baseId), held: hold !== null }
+    return { only: localOriginalOnly.has(baseId) || prefs.originalOnly.includes(baseId), held: hold !== null }
   } catch { return null }
+}
+
+/** The confirmed stop could not be saved. Keep it across storage events without writing a replacement preference. */
+export function useOriginalInThisWindow(baseId: string): void {
+  localOriginalOnly.add(baseId)
+  changed()
+  host?.reconcile()
 }
 
 /** 「只跑原版」:开 = 停住 `baseId` 上的全部拓展;关 = 各自回到原来的开关状态。 */
@@ -566,7 +575,7 @@ export function setOriginalOnly(baseId: string, on: boolean, shown?: DeepPair): 
     s.originalOnly = s.originalOnly.filter((x) => x !== baseId)
     if (on) s.originalOnly.push(baseId)
   })
-  if (saved) { changed(); host?.reconcile() }
+  if (saved) { localOriginalOnly.delete(baseId); changed(); host?.reconcile() }
   return saved
 }
 
@@ -2341,6 +2350,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   cache = null
   strikes.clear()
   memHolds.clear()
+  localOriginalOnly.clear()
   staleGens.clear()
   absorbSnaps.clear()
   heldAs = new WeakMap()

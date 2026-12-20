@@ -65,7 +65,7 @@ export async function deepPages(windows: DeepWindow[], id: string): Promise<Deep
   return replies.map((reply, i) => ({ windowId: windows[i].id, running: reply.running, pages: reply.pages }))
 }
 
-export async function applyDeepChange(windows: () => DeepWindow[], main: DeepWindow, change: DeepChange): Promise<boolean> {
+export async function applyDeepChange(windows: () => DeepWindow[], main: DeepWindow, change: DeepChange, caller = main): Promise<boolean> {
   if (!change || !['enable', 'disable', 'original-only', 'resume'].includes(change.op) ||
       typeof change.baseId !== 'string' || typeof change.addonId !== 'string') return false
   const before = windows()
@@ -74,5 +74,10 @@ export async function applyDeepChange(windows: () => DeepWindow[], main: DeepWin
   if (change.pages === null) {
     if (change.op !== 'disable' || pages.some(w => w.running === change.addonId)) return false
   } else if (JSON.stringify(pages) !== JSON.stringify(change.pages)) return false
-  return await main.ask(change) === true
+  const result = await main.ask(change)
+  if (result !== 'local') return result === true
+  // A local stop generates no storage event. Mirror it only in the settings window that requested it.
+  if (change.op !== 'disable' && change.op !== 'original-only') return false
+  if (caller.id === main.id) return true
+  return before.some(w => w.id === caller.id) && await caller.ask({ op: 'stop-local', change }) === 'local'
 }
