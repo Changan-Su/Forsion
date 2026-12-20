@@ -555,12 +555,12 @@ export const ModelPill: React.FC<{
     // 云端那份没拉到(forsion.status = error)时只说「未知模型」:读失败 ≠ 下架
     return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName, modelsResponse ? catalogStatusOf(modelsResponse) : undefined)
   }
-  const slotLabel = (slot: DefaultModelSlot): string => {
-    const selected = defaultModelIds?.[slot]
-    if (selected) return modelName(selected)
-    const cloud = cloudDefaultFor(slot)
-    return cloud ? `${t('pill.followCloudDefault')} · ${modelName(cloud)}` : t('pill.followCloudDefault')
+  const followLabel = (slot: DefaultModelSlot): string => {
+    const id = cloudDefaultFor(slot)
+    const cloud = modelsResponse?.models.find(m => m.id === id && m.source === 'forsion')
+    return cloud ? `${t('pill.followCloudDefault')} · ${displayName(cloud)}` : t('pill.followCloudDefault')
   }
+  const slotLabel = (slot: DefaultModelSlot): string => modelName(defaultModelIds?.[slot]) || followLabel(slot)
   const slotRows: Array<{ slot: DefaultModelSlot; label: string }> = [
     { slot: 'backgroundModelId', label: t('pill.defaultAuxModel') },
     { slot: 'imageModelId', label: t('pill.defaultImageModel') },
@@ -573,7 +573,8 @@ export const ModelPill: React.FC<{
   const paneGroups = rawPaneGroups.map((g) => ({ ...g, options: g.options.filter((m) => `${g.label} ${displayName(m)} ${m.id} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)) })).filter((g) => g.options.length)
   const paneValue = pane === 'model' ? modelId : slot ? (defaultModelIds?.[slot] || '') : ''
   const selectDefault = (slot: DefaultModelSlot, id: string): void => {
-    if (lockedModel(id)) { setLockTip(id); return }
+    const target = id || cloudDefaultFor(slot)
+    if (target && lockedModel(target)) { setLockTip(target); return }
     onDefaultModelChange?.(slot, id)
     cancelHover()
     setPane(null)
@@ -643,8 +644,8 @@ export const ModelPill: React.FC<{
       { value: 'fast', label: t('pill.fastTag'), detail: fastText },
       ...(showUltrafast ? [{ value: 'ultra', label: t('pill.ultrafastTag'), detail: ultrafastText }] : []),
     ] }] })
-    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', valueLabel: modelName(defaultModelIds?.[slot]) || t('pill.followCloudDefault'), groups: [
-      { label: '', options: [{ value: '', label: t('pill.followCloudDefault') }] }, ...toGroups(groupCatalog(slotModels(slot))),
+    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', valueLabel: slotLabel(slot), groups: [
+      { label: '', options: [{ value: '', label: followLabel(slot) }] }, ...toGroups(groupCatalog(slotModels(slot))),
     ] })
     if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', valueLabel: ctx.selected ? undefined : fmtWindow(ctx.current), groups: [{ label: '', options: [
       { value: 'default', label: t('pill.ctxDefault', { n: fmtWindow(ctx.defaultTokens) }), detail: t('pill.ctxHint', { n: fmtWindow(ctx.defaultTokens) }) },
@@ -672,7 +673,8 @@ export const ModelPill: React.FC<{
     }
     if ('speed' in changes) onFastChange?.(changes.speed === 'ultra' ? 'ultra' : changes.speed === 'fast')
     for (const { slot } of slotRows) if (slot in changes) {
-      if (lockedModel(changes[slot])) lockedPicked(changes[slot])
+      const target = changes[slot] || cloudDefaultFor(slot)
+      if (target && lockedModel(target)) lockedPicked(target)
       else onDefaultModelChange?.(slot, changes[slot])
     }
     // 原生菜单填不了数,自定义只在网页面板里;这里只有默认 / 另一档(512k 或 272k)/ 最大
@@ -1032,7 +1034,7 @@ export const ModelPill: React.FC<{
                       className={`menu-item${paneValue ? '' : ' active'}`}
                       onClick={() => selectDefault(slot, '')}
                     >
-                      <span className="grow">{slotLabel(slot)}</span>
+                      <span className="grow">{followLabel(slot)}</span>
                       <span className="mi-check">{paneValue ? '' : '✓'}</span>
                     </button>
                   )}

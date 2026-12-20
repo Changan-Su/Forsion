@@ -128,6 +128,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     const listForProject = deps().brain.models.listModelsForProject;
     if (listForProject) {
       const r = await listForProject(profile.appId);
+      // A failed catalog read is not an empty catalog, even if the account probe succeeds.
+      if (r?.reachable === false) forsion = { status: 'error', detail: 'Cloud model catalog unavailable' };
       cloud = r?.models || [];
       defaultModelId = r?.defaultModelId ?? null;
       backgroundModelId = r?.backgroundModelId ?? null;
