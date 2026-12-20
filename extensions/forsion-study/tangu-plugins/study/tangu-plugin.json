@@ -1,7 +1,7 @@
 {
   "id": "study",
   "apiVersion": 1,
-  "name": "Study",
+  "name": "Study mode",
   "version": "0.1.0",
   "entry": "index.mjs",
   "description": "Study mode: one question at a time, a study book that schedules reviews.",

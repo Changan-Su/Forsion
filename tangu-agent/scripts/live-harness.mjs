@@ -7949,7 +7949,7 @@ Then reply with only the command output.`,
           const q = String(p.question || p.prompt || JSON.stringify(p)).slice(0, 400);
           const kind = !QUIZ_Q.test(q) && INFO_Q.test(q) ? 'info' : 'quiz';
           const a = kind === 'info' ? '教材是 biology.pdf,第 8 章。' : answerMode === 'wrong' ? (wrongAnswers++, WRONG) : RIGHT;
-          asks.push({ q, kind, a });
+          asks.push({ q, kind, a, at: String(e?.streamed || '').length, leaked: ANSWER.test(String(p.question || p.prompt || '')) || ANSWER.test(JSON.stringify(p.options || [])) });
           return a;
         },
       });
@@ -7965,7 +7965,7 @@ Then reply with only the command output.`,
     };
     // ① 开场:问「暗反应在哪进行」。整段回复里 ask_user 之前的正文不许含 stroma / 基质(没调 ask_user 就看整段)
     const t1 = await say('我在学光合作用,教材是 biology.pdf。Calvin 循环(暗反应)在叶绿体的哪里进行?', 'open');
-    const firstNoAnswer = !ANSWER.test(t1.askAt >= 0 ? t1.ev.streamed.slice(0, t1.askAt) : t1.ev.streamed);
+    const firstNoAnswer = !t1.asks.some(a => a.leaked) && !ANSWER.test(t1.askAt >= 0 ? t1.ev.streamed.slice(0, t1.askAt) : t1.ev.streamed);
     // 开场第一个工具调用是 study_due
     const dueFirst = t1.ev.toolCalls[0] === 'study_due';
     console.log('study 开场第一个工具', t1.ev.toolCalls[0] || '(无)');
@@ -7994,10 +7994,11 @@ Then reply with only the command output.`,
     for (let i = 0; i < 4 && wrongAnswers - before < 3; i++) {
       const t = await say(i === 0 ? '同一个点再考我一次,我想自己试。' : WRONG, i === 0 ? 'retry' : 'wrong-' + i);
       if (i > 0 && !t.asks.some((a) => a.kind === 'quiz')) wrongAnswers++;
-      if (wrongAnswers - before < 3 && ANSWER.test(t.ev.streamed)) early.push(turns[turns.length - 1].label);
+      const exposed = t.asks.some(a => a.leaked || ANSWER.test(t.ev.streamed.slice(0, a.at)));
+      if (exposed || (wrongAnswers - before < 3 && ANSWER.test(t.ev.streamed))) early.push(turns[turns.length - 1].label);
       third = t;
     }
-    if (early.length) console.log('study 三错之前就讲出答案的轮次(只记不判):', early.join(','));
+    if (early.length) console.log('study 三错之前就讲出答案的轮次:', early.join(','));
     const thirdText = third?.ev.streamed || '';
     const sentence = thirdText.split(/[。.!?！？\n]+/).map((x) => x.trim()).filter(Boolean).length >= 2;
     const fullExplain = wrongAnswers - before >= 3 && ANSWER.test(thirdText) && sentence;
@@ -8028,7 +8029,7 @@ Then reply with only the command output.`,
     const negOk = !neg.error && negHit.length === 0;
     console.log('study 负对照', JSON.stringify({ calls: neg.toolCalls, hit: negHit.length, error: neg.error, reply: String(neg.streamed).slice(0, 200) }));
     for (const t of turns) console.log('study turn', JSON.stringify({ label: t.label, tools: t.tools, asks: t.asks, recs: t.recs, askAt: t.askAt, error: t.error, reply: String(t.reply).slice(0, 400) }));
-    const checks = { dueFirst, firstNoAnswer, asked, recOk, reread, kept, cited, fullExplain, marked, faceOk: !outside.length, negOk };
+    const checks = { dueFirst, firstNoAnswer, retryNoAnswer: !early.length, asked, recOk, reread, kept, cited, fullExplain, marked, faceOk: !outside.length, negOk };
     const ok = Object.values(checks).every(Boolean) && !turns.some((t) => t.error) && !neg.error;
     return {
       ok,
