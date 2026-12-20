@@ -5,7 +5,7 @@ const reads = new Set<string>([IPC.restoreVault, IPC.listPages, IPC.listFiles, I
   IPC.resolveEmbed, IPC.readTextFile, IPC.dbRead, IPC.listTrash])
 // Only modern note writes have a create-only or checked text baseline.
 export function memberDataAccess(channel: string): 'read' | 'write' | null {
-  if (channel === 'market.releases' || channel === 'preferences.get' || channel === IPC.pluginDataRead || reads.has(channel)) return 'read'
-  if (channel === 'market.apply' || channel === 'preferences.patch' || channel === IPC.pluginDataWrite || channel === IPC.writeTextFile) return 'write'
+  if (channel === 'market.plan' || channel === 'market.operation' || channel === 'market.releases' || channel === 'preferences.get' || channel === IPC.pluginDataRead || reads.has(channel)) return 'read'
+  if (channel === 'market.change' || channel === 'market.apply' || channel === 'preferences.patch' || channel === IPC.pluginDataWrite || channel === IPC.writeTextFile) return 'write'
   return null
 }

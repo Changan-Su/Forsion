@@ -92,6 +92,16 @@ registerMessages({
   'market.browse.guide': { zh: '使用说明', en: 'Usage' },
   'market.browse.copyOk': { zh: '已复制条目 ID', en: 'Item ID copied' },
   'market.browse.copyFail': { zh: '未能复制，请手动选择 ID', en: 'Could not copy. Select the ID manually.' },
+  'market.sharedPlugins': { zh: '此 Unit 的共享插件', en: 'Shared plugins on this Unit' },
+  'market.sharedStatus': { zh: '此 Unit 已安装 {version}', en: 'Installed on this Unit · {version}' },
+  'market.sharedAvailable': { zh: '可在共享插件中安装', en: 'Available under shared plugins' },
+  'market.sharedOff': { zh: '已停用', en: 'Disabled' },
+  'market.sharedScope': { zh: '对有权限的成员生效。停用或回退会保留成员数据。', en: 'Applies to eligible members. Disabling or rolling back preserves member data.' },
+  'market.sharedRollback': { zh: '回退到', en: 'Roll back to' },
+  'market.sharedDisable': { zh: '停用', en: 'Disable' },
+  'market.sharedEnable': { zh: '重新启用', en: 'Enable' },
+  'market.sharedDone': { zh: '变更已保存，请刷新以加载当前版本', en: 'Changes saved. Reload to use the current version.' },
+  'market.sharedConfirm': { zh: '确认变更', en: 'Confirm change' },
   'market.unitInstall': { zh: '安装到此 Unit', en: 'Install on this Unit' },
   'market.unitUpdate': { zh: '升级此 Unit 的插件', en: 'Update on this Unit' },
   'market.unitConfirm': { zh: '确认对所有成员生效', en: 'Confirm for all members' },
@@ -308,10 +318,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     else if (storeOnly && tab === 'discover' && !storeViewKey && submissionView) setTab('submit')
   }, [firstStoreView, storeOnly, tab, storeViewKey, submissionView])
   const [releases, setReleases] = useState<import('../types').UnitMarketRelease[]>([])
+  const [shared, setShared] = useState<import('../types').UnitMarketRelease[]>([])
   const [approval, setApproval] = useState('')
   const [applying, setApplying] = useState(false)
   useEffect(() => {
     let active = true
+    window.tangu?.unitUiPlan?.().then(rows => { if (active) setShared(rows) }).catch(() => { if (active) toast(t('market.unitFailed'), true) })
     window.tangu?.unitMarketReleases?.().then(rows => { if (active) setReleases(rows) }).catch(() => {})
     return () => { active = false }
   }, [])
@@ -1073,6 +1085,9 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
         finally { setApplying(false); setApproval('') }
       }}>{confirm ? t('market.unitConfirm') : t(release.previous ? 'market.unitUpdate' : 'market.unitInstall')} {release.version}</button>
     }
+    const sharedItem = shared.find(r => r.item === c.id && r.plugin === c.installSlug)
+    if (sharedItem) return <span className="mk-dim">{sharedItem.previous
+      ? t('market.sharedStatus', { version: sharedItem.previous }) : t('market.sharedAvailable')}</span>
     if (window.tangu?.marketBrowseOnly) return <span className="mk-dim">{t('market.browseOnly')}</span>
     if (isSourceCardId(c.id) && removedSourceCards.has(c.id)) return null // 来源已移除:不再更新,卡片角标说明
     // 上游仓库已删:没装的不给装(下不到了),装着的照常用
@@ -1569,6 +1584,36 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           </div>}
         </div>}
         <div className="settings-body mk-body" ref={body}>
+          {!livePreview && !detail && !storeView && !activeSource && tab === 'discover' && shared.length > 0 && <section className="mk-shared">
+            <strong>{t('market.sharedPlugins')}</strong>
+            <div className="mk-dim">{t('market.sharedScope')}</div>
+            {[...new Set(shared.map(r => r.plugin))].map(plugin => {
+              const actions = shared.filter(r => r.plugin === plugin)
+              const current = actions[0]
+              return <div className="mk-shared-row" key={plugin}>
+                <span>{catalog.find(c => c.id === current.item)?.name ?? plugin} {current.previous}{actions.some(r => r.action === 'enable') && ' · ' + t('market.sharedOff')}</span>
+                {actions.map(row => {
+                  const confirming = approval === row.releaseId
+                  const label = row.action === 'rollback' ? t('market.sharedRollback') : row.action === 'disable' ? t('market.sharedDisable')
+                    : row.action === 'enable' ? t('market.sharedEnable') : row.action === 'update' ? t('market.unitUpdate') : t('market.unitInstall')
+                  return <button type="button" key={row.releaseId} disabled={applying} className="btn sm" data-unit-change={row.action}
+                    onClick={async () => {
+                      if (!confirming) { setApproval(row.releaseId); return }
+                      setApplying(true)
+                      try {
+                        if (!(await window.tangu?.unitUiChange?.(row))?.ok) throw Error()
+                        toast(t('market.sharedDone'))
+                      } catch { toast(t('market.unitFailed'), true) }
+                      finally {
+                        setApproval('')
+                        setShared(await window.tangu?.unitUiPlan?.().catch(() => []) ?? [])
+                        setApplying(false)
+                      }
+                    }}>{confirming && t('market.sharedConfirm') + ' · '}{label} {row.version}</button>
+                })}
+              </div>
+            })}
+          </section>}
           {livePreview ? <LiveSkillPreview key={livePreview.hit.repo + '/' + livePreview.hit.skill} selection={livePreview}
             onBack={closeLivePreview} onInstall={() => void selectLive(livePreview.hit, livePreview.summary, true)} />
             : detail ? (
