@@ -49,7 +49,7 @@ const { useCommandStore, useShortcuts, installHotkeys } = await import('@lcl/eng
 const { runAgentCommand } = await import('../../../agentCommands')
 const { runPublish } = await import('../../../views/coding/publishEntry')
 const { installSandboxHook } = await import('../../../sandbox/sandboxWindow')
-const { addonFaults, resetAddonFaultsForTest } = await import('./attribution')
+const { addonFaults, onAddonFault, resetAddonFaultsForTest } = await import('./attribution')
 const { addonHooks, createAddonHookTable } = await import('./hookTable')
 const { checkHookTarget } = await import('./presence')
 const { ADDON_STEP_TIMEOUT_MS, ADDON_REPLACE_TIMEOUT_MS, AddonCommandCancelledError, composeCommandRun, resetAddonCommandsForTest } = await import('./commands')
@@ -789,6 +789,41 @@ describe('commands.replace', () => {
     expect(getCommandOwner(EXT, CMD)).toBe(ADDON)
   })
 
+  it('同一毫秒两窗交错修复同一选择，各留一份原文，不探测备份键或覆盖另一窗的选择', async () => {
+    await selected(() => 'chosen')
+    const [key] = ownerKeys()
+    const prefix = key + '.unreadable.'
+    localStorage.setItem(key, '{')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(123456789)
+    const save = localStorage.setItem.bind(localStorage)
+    const reads = vi.spyOn(localStorage, 'getItem')
+    let secondWindow = false
+    let cleared: boolean | undefined
+    const writes = vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+      if (!secondWindow && k.startsWith(prefix)) {
+        // 第一窗已读到原文，还没写备份。第二窗看到另一份损坏原文并先完成修复。
+        secondWindow = true
+        save(key, '[')
+        cleared = clearCommandOwner(EXT, CMD)
+      }
+      save(k, value)
+    })
+    try {
+      expect(selectCommandOwner(EXT, CMD, ADDON)).toBe(false)
+      expect(cleared).toBe(true)
+      expect(localStorage.getItem(key)).toBeNull()
+      const backups = ownerKeys().filter(k => k.startsWith(prefix))
+      expect(backups).toHaveLength(2)
+      expect(backups.every(k => k.startsWith(prefix + '123456789-'))).toBe(true)
+      expect(reads.mock.calls.some(([k]) => k.startsWith(prefix))).toBe(false)
+      expect(backups.map(k => localStorage.getItem(k)).sort()).toEqual(['[', '{'])
+    } finally {
+      writes.mockRestore()
+      reads.mockRestore()
+      now.mockRestore()
+    }
+  })
+
   it('读存储抛错时不改选择，备份失败也不覆盖或清除原文', async () => {
     await selected(() => 'chosen')
     const [key] = ownerKeys()
@@ -883,6 +918,76 @@ describe('commands.replace', () => {
     expect(g.__ran).toHaveLength(1)
     expect(g.__ran[0].a).toBe(args)
     expect(after.mock.calls).toEqual([[args, 'ran']])
+  })
+
+  it.each(['同步', '异步'])('yieldBack 后%s抛错，原回执与 after 保留，拓展错账和控制台各一次', async mode => {
+    const error = Error('failed after handoff')
+    await selected(mode === '同步'
+      ? (_a, control) => { void control.yieldBack(); throw error }
+      : async (_a, control) => { await control.yieldBack(); throw error })
+    const hook = addonHooks.byAddon(ADDON, 'replace')[0]
+    const after = vi.fn(), notify = vi.fn()
+    api().after(CMD, after)
+    const off = onAddonFault(notify)
+    try {
+      expect(await item().run()).toBe('ran')
+      expect(g.__ran).toHaveLength(1)
+      expect(after.mock.calls).toEqual([[undefined, 'ran']])
+      expect(addonFaults(ADDON)).toMatchObject([{ addonId: ADDON, hookId: hook.id, message: error.message }])
+      expect(notify.mock.calls).toEqual([[addonFaults(ADDON)[0]]])
+      expect(vi.mocked(console.error).mock.calls.filter(([, e]) => e === error)).toEqual([[expect.stringContaining(hook.id), error]])
+    } finally { off() }
+  })
+
+  it('yieldBack 后同步抛错再立即撤销，已发生的错误仍计入拓展错账', async () => {
+    await setup()
+    const revoke = api().replace(CMD, (_a, control) => { void control.yieldBack(); throw Error('before revoke') })
+    choose()
+    const pending = item().run()
+    revoke()
+    expect(await pending).toBe('ran')
+    expect(g.__ran).toHaveLength(1)
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual(['before revoke'])
+  })
+
+  it('yieldBack 后原动作执行中停用接管者，原回执和其他拓展的 after 保留，停用不记错', async () => {
+    await setup([ADDON, other])
+    api().replace(CMD, (_a, control) => control.yieldBack())
+    choose()
+    const after = vi.fn()
+    api(other).after(CMD, after)
+    let finish!: (value: string) => void
+    const original = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+    const pending = composeCommandRun(EXT, CMD, 'human', original, undefined)
+    st().disable(ADDON)
+    expect(addonHooks.byAddon(ADDON, 'replace')).toHaveLength(0)
+    finish('saved')
+    expect(await pending).toBe('saved')
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(after.mock.calls).toEqual([[undefined, 'saved']])
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('yieldBack 后原动作拒绝，原错交给调用方，不记拓展错账或跑 after', async () => {
+    await selected((_a, control) => control.yieldBack())
+    const after = vi.fn()
+    api().after(CMD, after)
+    const error = Error('base failed')
+    const original = vi.fn(() => Promise.reject(error))
+    await expect(composeCommandRun(EXT, CMD, 'human', original, undefined)).rejects.toBe(error)
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(after).not.toHaveBeenCalled()
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('original 成功后接管者抛错，Agent 收到失败，原动作和 after 各一次', async () => {
+    await selected(async (_a, control) => { await control.original(); throw Error('owner failed') }, true)
+    const after = vi.fn()
+    api().after(CMD, after, { agent: true })
+    expect(await runAgentCommand(EID)).toMatchObject({ ok: false, error: expect.stringContaining(ADDON) })
+    expect(g.__ran).toEqual([{ via: 'invoke', a: {} }])
+    expect(after.mock.calls).toEqual([[{}, { state: 'published' }]])
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual(['owner failed'])
   })
 
   it.each(['original', 'yieldBack'] as const)('%s 在原动作开始前就占用机会，同步重入、等待中和结束后都不能再用', async method => {

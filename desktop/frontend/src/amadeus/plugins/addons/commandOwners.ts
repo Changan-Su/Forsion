@@ -49,8 +49,8 @@ function writeOwner(key: string, addonId: string | null): boolean {
   try {
     const raw = localStorage.getItem(key)
     if (raw !== null && parseOwner(raw) === undefined) {
-      const backup = `${key}.unreadable.${Date.now()}`
-      if (localStorage.getItem(backup) !== null) return false
+      // 同一毫秒内，两个窗口可能都在写入前读到同一个空备份键。
+      const backup = `${key}.unreadable.${Date.now()}-${crypto.randomUUID()}`
       localStorage.setItem(backup, raw)
       if (localStorage.getItem(key) !== raw) return false
     }

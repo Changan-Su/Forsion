@@ -396,11 +396,16 @@ async function runReplacement(
     const off = addonHooks.subscribe(c => {
       if (c.hook === h && (c.type === 'remove' || !active(h))) finish({ ok: false, reason: 'stale' })
     })
+    const ref = stepRef(h, () => !done)
+    const fail = (error: unknown): void => {
+      if (!ref.alive()) return
+      // 错误发生时就记账。等到下一轮微任务再查，刚撤销的挂接会把先前的同步错误当成迟到结果。
+      finish({ ok: false, reason: 'error', error })
+      recordAddonFault(ref, error)
+    }
     const arm = (): void => {
       timer = setTimeout(() => {
-        const error = new Error(`replacement for "${h.target.name}" did not finish within ${ADDON_REPLACE_TIMEOUT_MS / 1000}s`)
-        finish({ ok: false, reason: 'error', error })
-        recordAddonFault({ addonId: h.addonId, hookId: h.id }, error)
+        fail(new Error(`replacement for "${h.target.name}" did not finish within ${ADDON_REPLACE_TIMEOUT_MS / 1000}s`))
       }, ADDON_REPLACE_TIMEOUT_MS)
     }
     const settled = (): void => {
@@ -430,13 +435,13 @@ async function runReplacement(
       yieldBack: () => start('yielded'),
     })
     arm()
-    void runAddonStep(stepRef(h, () => !done), async () => {
+    void runAddonStep(ref, async () => {
       try {
         const value = source === 'agent' ? asAgentDispatch(() => step(args, control)) : step(args, control)
         return isThenable(value) ? await value : value
       } catch (error) {
         // 接管者透传的原动作错误由下面的 await original 交给调用方，只给拓展记它自己的错。
-        if (!originalFailure || !Object.is(originalFailure.error, error)) throw error
+        if (!originalFailure || !Object.is(originalFailure.error, error)) fail(error)
       } finally {
         // 同步返回时就收回句柄，不能等到下一轮微任务。
         if (state === 'unused') state = 'expired'
@@ -444,6 +449,7 @@ async function runReplacement(
     }).then(finish)
   })
   const receipt = await original
+  // 交还后由原动作决定派发结果。original() 只执行原动作，回执仍由接管者交出。
   if (yielded) return receipt
   if (result.ok) return result.value
   if (source === 'agent') throw new Error(`command "${h.target.name}" was not completed by add-on "${h.addonId}"`)
