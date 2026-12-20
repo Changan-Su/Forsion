@@ -1332,8 +1332,8 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
 @container (width < 760px) { .agent-desk:not(.child-chat-panel, .t2-summary-host > .agent-desk) { display: none; } }
-.t2-summary-host:has(> .agent-desk.open) > .t2-rail { flex: 0 1 auto; max-height: 42%; }
-.t2-summary-host:has(> [data-aside-panel]) > .t2-rail,
+/* 展开时整栏给 Desk 或顺便问。概览留在原处，收起后恢复卡片状态。 */
+.t2-summary-host:has(> .agent-desk.open) > .t2-rail,
 .t2-summary-host:has(> .agent-desk.open) + .t2-summary-empty,
 .t2-summary-host > .agent-desk > .agent-desk-grip { display: none; }
 .t2-summary-host .desk-caps > .desk-cap:last-child:has(.desk-cap-slot:empty) { flex-shrink: 0; }

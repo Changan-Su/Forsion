@@ -8,7 +8,8 @@ import { superSettings, type SuperSettings } from '../../services/backendService
 import { ForkBlock } from './ChildSessions'
 import '../agentProfileMessages'
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, Sparkles, SquarePen, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, SquarePen, X } from 'lucide-react'
+import { AgentDeskIcon } from './AgentDeskIcon'
 import { useSummaryInFront } from '../../stores/summaryHost'
 import { getView, layoutCoordinator, subscribeViews, useWorkspace } from '@lcl/engine'
 import type { ViewProps } from '@lcl/engine'
@@ -158,7 +159,7 @@ export function DeskShimView({ type, params, k }: { type: string; params: Record
   if (!def) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{type}</span>
       </div>
     )
@@ -282,7 +283,7 @@ export function DeskViewPane({ item, k }: { item: DeskItem; k?: string }) {
   if (!to.path) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{name}</span>
       </div>
     )
@@ -753,7 +754,7 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
               )) : (
                 <DeskCaps sessionId={sessionId} panel={panelBtns} lead={switcher}>
                   <div className="agent-desk-card-empty agent-desk-empty-open">
-                    <Sparkles size={18} />
+                    <AgentDeskIcon size={18} />
                     <span>{t('desk.empty')}</span>
                   </div>
                 </DeskCaps>
@@ -861,7 +862,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
       open={open}
       onToggle={(o) => { touchDesk(sessionId, 'desk'); if (hasContent) setUserOpen(sessionId, 'desk', o); else setPeek(o) }}
       head={<>
-        <Sparkles size={13} className="agent-desk-spark" />
+        <AgentDeskIcon size={13} className="agent-desk-spark" />
         <span>{t('desk.title')}</span>
         {!companion && <span className="t2-card-hint agent-desk-card-title">{items[0]?.name || t('desk.idle')}</span>}
       </>}
@@ -890,7 +891,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
             ))
           ) : (
             <div className="agent-desk-card-empty">
-              <Sparkles size={18} />
+              <AgentDeskIcon size={18} />
               <span>{t('desk.empty')}</span>
             </div>
           )}

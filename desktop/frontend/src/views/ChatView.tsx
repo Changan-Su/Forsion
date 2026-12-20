@@ -977,6 +977,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   const nativeRight = summaryEligible && !summaryInline && !IS_VIEW_WINDOW && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile
   const dockAside = nativeRight && !!activeId && !!childSelections[activeId]?.aside
   const summaryHere = summaryOwner && summaryFront && !dockAside
+  const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
+  const occupied = deskOpenNow || !!humanOpen
+  const dockDesk = nativeRight && occupied
   // 对话里的胶囊点了能不能开右栏:有规则右栏(桌面 / web 宽屏)、概览注册了、对话列不窄于 760;否则照旧向上弹
   // 分离出去的普通窗口(IS_VIEW_WINDOW)只装主区,store 不往它的右栏开东西:胶囊照旧向上弹清单
   const canRevealSummary = nativeRight && summaryFits
@@ -1005,7 +1008,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 对话末尾那行折叠清单:概览在前台、进度卡此刻正摊开着同一份清单时不画(两处重复);别的情况照旧画,不许两边都没有。
   // 判断跟 TaskSummary 同源:summarizeTask 的 todos(同一个数组引用)+ 它出进度卡的条件 hasFacts + 进度卡的开合(进度卡不参与挤压,
   // 开合 = 用户点过的 ?? 自动的 ?? 缺省开)。画布 / 审阅时概览那叠是 off 的;窄于 760 照旧画。tailTodo 本身不动(DeckPill / todoInTail 照读)。
-  const summaryFacts = useMemo(() => (summaryHere ? summarizeTask(activeMessages, running) : null), [summaryHere, activeMessages, running])
+  // Desk 占满右栏时，概览仍在前台，但进度卡已经看不见了。
+  const summaryCardsVisible = summaryHere && !(dockDesk && deskEnabled)
+  const summaryFacts = useMemo(() => (summaryCardsVisible ? summarizeTask(activeMessages, running) : null), [summaryCardsVisible, activeMessages, running])
   const progressOpen = useSummaryOpen((st) => openOf(st.by[activeId ?? ''], 'progress', true))
   const summaryMounted = useSummaryHost((s) => !!s.host) // 宿主没挂上 = SummaryPortal 什么都不画
   const tailInSummary = !!tailTodo && !!summaryFacts && summaryMounted && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
@@ -1109,7 +1114,6 @@ export function ChatView({ leaf, params }: ViewProps) {
 
   const [expandedRun, setExpandedRun] = useState<string>()
   const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
-  const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
   const toolCardDesk = nativeRight ? (deskTakesFiles && !canvasOn && !showReview ? activeId : null) : inlineDesk
   const canExpand = !!inlineDesk && !deskOpenNow && !humanOpen && !childSelections[inlineDesk] && !showReview
   const operation = useMemo(() => canExpand && activeRun ? {
@@ -1129,8 +1133,6 @@ export function ChatView({ leaf, params }: ViewProps) {
     if (!el || params.childSurface || activityChat || !peekHost || ownerSpace !== 'tangu' || showReview) return
     return registerPeekHost(el, peekHost)
   }, [peekHost, params.childSurface, activityChat, ownerSpace, showReview])
-  const occupied = deskOpenNow || !!humanOpen
-  const dockDesk = nativeRight && occupied
   const deskPanel = deskEnabled && (!creation.current || occupied) && activeId && (!childSelections[activeId] || dockDesk) && !canvasOn && !showReview ? (
     <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
       humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
