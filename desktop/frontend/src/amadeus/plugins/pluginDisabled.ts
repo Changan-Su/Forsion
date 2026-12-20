@@ -17,8 +17,16 @@ export function editDisabled(id: string | readonly string[], disabled: boolean, 
   const next = disabled ? [...latest, ...ids.filter(x => !latest.includes(x))] : latest.filter(x => !ids.includes(x))
   const changed = next.length !== latest.length
   try {
-    // An explicit restart must have a writable preference even when the preceding stop was local.
-    if (changed || requireWrite) localStorage.setItem(DISABLED_KEY, JSON.stringify(next))
+    if (changed) localStorage.setItem(DISABLED_KEY, JSON.stringify(next))
+    else if (requireWrite) {
+      // A local stop leaves the shared list unchanged. Never use a stale snapshot as a write probe.
+      const probe = 'amadeus.plugins.writeProbe.' + crypto.randomUUID()
+      localStorage.setItem(probe, '1')
+      localStorage.removeItem(probe)
+      const current = readDisabledPreference()
+      if (!current || ids.some(x => current.includes(x) !== disabled)) return null
+      return { ids: current, changed: false }
+    }
     return { ids: next, changed }
   } catch { return null }
 }

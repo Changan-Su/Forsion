@@ -481,6 +481,66 @@ it.each(storageFailures)('stops the base and its dependents locally and refuses 
   unchanged()
 })
 
+it.each(['immediate', 'reload', 'reload one'])('preserves artwork for a temporary stop and its dependents (%s)', async step => {
+  const { useAppearance } = await import('../appearance/store')
+  const previous = useAppearance.getState().value
+  const child = source('sheet-export')
+  env.sources.push(child)
+  await st().loadExternal()
+  const image = 'data:image/png;base64,aGVsbG8='
+  const value = {
+    ...previous, icon: { id: 'blue', label: 'Blue', pluginId: baseId, image },
+    splash: { id: 'sky', label: 'Sky', pluginId: child.id, image },
+  }
+  const update = vi.fn(async () => value)
+  window.tangu!.startupAppearance = { initial: value, update, subscribe: () => () => {} }
+  useAppearance.setState({ value })
+  try {
+    expect(st().activeIds).toContain(child.id)
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw Error('full') })
+    st().disable(baseId)
+    write.mockRestore()
+    expect(st().activeIds).toEqual([])
+    if (step !== 'immediate') {
+      update.mockClear()
+      if (step === 'reload') await st().reloadExternal()
+      else { await st().reloadOne(baseId); await st().reloadOne(child.id) }
+    }
+    expect(update).not.toHaveBeenCalled()
+    expect(useAppearance.getState().value).toEqual(value)
+  } finally {
+    delete window.tangu!.startupAppearance
+    useAppearance.setState({ value: previous })
+  }
+})
+
+it.each(['other', baseId])('never overwrites a concurrent disable of %s during a restart probe', async id => {
+  await st().loadExternal()
+  const fail = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw Error('full') })
+  st().disable(baseId)
+  fail.mockRestore()
+  const read = localStorage.getItem.bind(localStorage)
+  const write = localStorage.setItem.bind(localStorage)
+  const writes = vi.spyOn(localStorage, 'setItem')
+  let pending = true
+  vi.spyOn(localStorage, 'getItem').mockImplementation(k => {
+    const snapshot = read(k)
+    if (k === disabled && pending) {
+      pending = false
+      write(disabled, JSON.stringify([id]))
+    }
+    return snapshot
+  })
+  const enabled = st().enable(baseId)
+  expect(pending).toBe(false)
+  expect(JSON.parse(read(disabled)!)).toEqual([id])
+  expect(writes.mock.calls.some(([k]) => k === disabled)).toBe(false)
+  expect(enabled).toBe(id !== baseId)
+  expect(st().disabledIds).toEqual([id])
+  expect(st().activeIds.includes(baseId)).toBe(enabled)
+  expect(Object.keys(localStorage).filter(k => k.startsWith('amadeus.plugins.writeProbe.'))).toEqual([])
+})
+
 it('keeps a temporary stop across unrelated writes without persisting it and allows a saved restart', async () => {
   await st().loadExternal()
   setLocaleGlobal('en')

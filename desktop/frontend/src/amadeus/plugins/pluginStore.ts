@@ -4128,6 +4128,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
   // A storage event or a write to another ID must not undo a stop that only this window knows about.
   const localStops = new Set<string>()
   const withLocalStops = (ids: string[]) => localStops.size ? [...new Set([...ids, ...localStops])] : ids
+  function clearInactiveAppearance(id: string) {
+    const { activeIds, plugins } = get()
+    if (activeIds.includes(id)) return
+    // A later inventory refresh must not convert a temporary stop into a persistent cleanup.
+    if (localStops.size && plugins.some(p => p.id === id) && affectedPlugins([...localStops], plugins).has(id)) return
+    clearPluginAppearance(id)
+  }
   const awaitingOriginal = new Set<string>()
 
   /** 激活(调用方已判过门禁 / 偏好 / 前置),返回是否成功。setup 同步抛错 → 当场回滚成没装过的样子并记错因。
@@ -4311,8 +4318,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
     set({ disabledIds })
     const before = get().activeIds
     reconcile() // 依赖它的先停,再停它
-    // 连带停掉的依赖方也要收:它们的预设已撤,选中的图标 / 开屏不能留着。
-    for (const stopped of new Set([id, ...before])) if (!get().activeIds.includes(stopped)) { clearPluginAppearance(stopped); clearNoteRendererReload(stopped) }
+    // A local stop revokes runtime contributions only. Clearing the artwork persists across restarts.
+    for (const stopped of new Set([id, ...before])) {
+      if (get().activeIds.includes(stopped)) continue
+      if (saved) clearPluginAppearance(stopped)
+      clearNoteRendererReload(stopped)
+    }
     // 用户明确禁用 → 它种下的自动化规则一并停(卸载走 applySources 那条;非 Tangu 宿主没有探针就没有规则可关)。
     if (wasOn && automationHost()) {
       void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
@@ -4624,7 +4635,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       const appearance = useAppearance.getState().value
       for (const asset of [appearance.icon, appearance.splash]) {
-        if (asset?.pluginId && !get().activeIds.includes(asset.pluginId)) clearPluginAppearance(asset.pluginId)
+        if (asset?.pluginId) clearInactiveAppearance(asset.pluginId)
       }
     },
 
@@ -4664,7 +4675,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         // 只比代码的话「在 Forsion 中加载」开了等于没开,撤下开发副本后它也永远拆不掉。
         const bind = await prepareDeepLoads(sources, id)
         if (!superseded()) applySources(sources, bind, id, !!opts?.force)
-        if (!get().activeIds.includes(id)) clearPluginAppearance(id)
+        clearInactiveAppearance(id)
       }
       const next = (reloadChains.get(id) ?? Promise.resolve()).then(run, run)
       const guard = next.catch(() => {}).then(() => { if (reloadChains.get(id) === guard) reloadChains.delete(id) })
