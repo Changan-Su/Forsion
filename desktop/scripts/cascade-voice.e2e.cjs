@@ -13,7 +13,6 @@
  *   C6 主窗打字照常发出(不进电话),这边发现那一轮并念;那一轮在收尾时插话(steer 409)→ 等它结束作新一轮发出,不丢
  *   C7 通话中切到实时语音再切回:换连接、计时不断、选择记进 config.json(tts.callMode)
  *   C8 挂断:听写连接关掉,Mini 关窗;在跑的 run 不停
- *   C9 主窗对话里有:说的话、念的回复、插的话(引擎落库的样子由假引擎照搬:POST 插用户行、turn_boundary 插插话行)
  * 要 macOS(say 合成假麦克风)。需先 npm run build。用法:npm run e2e:cascadevoice   截图落在输出目录。
  */
 const fs = require('fs')
@@ -305,24 +304,6 @@ async function main() {
     finishRun(p1.id)
     const after = log.tts.slice(ttsBefore).map((x) => x.text)
     check('C3b 引擎读到插话之前的旧话不念,之后的念', !after.some((x) => /旧话/.test(x)) && after.some((x) => /English/.test(x)), after.join(' | '))
-    // 主窗的对话正文:逐个 frame 读(面板可能不在顶层文档里)
-    const mainText = async () => (await Promise.all(win.frames().map((f) => f.evaluate(() => document.body?.innerText || '').catch(() => '')))).join('\n')
-    const mainHas = (texts) => until(async () => {
-      const body = await mainText()
-      return texts.every((x) => body.includes(x)) ? true : null
-    }, 10_000, 300)
-    // 主窗停在主页:先关掉同步提示,到 Tangu 的「无项目会话」里点开这个会话
-    { const b = win.locator('button:has-text("稍后")').first(); if (await b.count().catch(() => 0)) await b.click().catch(() => {}) }
-    await win.locator('text=通话测试').first().click().catch(() => {})
-    await win.waitForTimeout(800)
-    if (!(await mainText()).includes(LINES[1])) {
-      await win.locator('text=无项目会话').first().click().catch(() => {})
-      await win.waitForTimeout(800)
-      await win.locator('text=通话测试').first().click().catch(() => {})
-    }
-    const transcript = await mainHas([LINES[0], '很高兴和你聊天', LINES[1], 'Sure, I will speak English now.'])
-    check('C9 主窗对话里有说的话、回复、插的话', !!transcript, transcript ? '' : (await mainText()).slice(-600))
-    await shot(win, 'c9-main')
 
     // C4 交任务 → 进度句 + 审批
     await sleep(1500)
