@@ -3,7 +3,7 @@
  * 桩引擎扮一台「和小满聊过报销 / 组会,开出三个话题(一个做完、一个等你回复、一个在做),文献助手还没聊过」的电脑。
  * 断言:
  *  D1 对话列顶上是联系人条:头像、名字、状态小字(有话题在等你 → 等你回复);右端「话题 3」带等待点;没有「⋯」
- *  D2 助手消息画成左侧气泡:名字条不画,连续几条只第一条有头像;你那边气泡不动、不画名字 / 头像
+ *  D2 助手消息画成左侧气泡:名字条不画,连续几条只第一条有头像;你那边气泡不动、显示头像、不画名字
  *  D3 时间行:第一行带「今天」,隔 5 分钟以上才有下一行,同一天的只写时刻
  *  D4 过程收着:没有过程行,回答下面「用了 4 分钟 · 看过程」;点了展开这一条的过程行
  *  D5 子会话块画成任务卡(没有「从这里分出」卡头),行前一个状态点
@@ -143,12 +143,13 @@ async function main() {
         nameHidden: !vis(a('a1')?.querySelector('.t2-name')),
         a2Avatar: vis(a('a2')?.querySelector('.t2-avatar')), a3Avatar: vis(a('a3')?.querySelector('.t2-avatar')),
         bubbleBg: getComputedStyle(a('a2')?.querySelector('.t2-content') || document.body).backgroundColor,
+        userAvatar: vis(document.querySelector('.t2-userwrap .t2-user-avatar')),
         userName: vis(document.querySelector('.t2-userwrap .t2-username')),
         times, toolVisible: vis(a('a1')?.querySelector('.tool-group')), work,
         task: !!a('a1')?.querySelector('.t2-childs [data-child-session]'), taskHead: vis(a('a1')?.querySelector('.t2-childs-head')),
       }
     })
-    r.check('D2 左侧气泡:名字条不画,连续两条只第一条有头像;你那边不画名字', chat.dm && chat.nameHidden && chat.a2Avatar && !chat.a3Avatar && chat.bubbleBg !== 'rgba(0, 0, 0, 0)' && !chat.userName, JSON.stringify(chat))
+    r.check('D2 左侧气泡:名字条不画,连续两条只第一条有头像;你那边不画名字', chat.dm && chat.nameHidden && chat.a2Avatar && !chat.a3Avatar && chat.bubbleBg !== 'rgba(0, 0, 0, 0)' && chat.userAvatar && !chat.userName, JSON.stringify(chat))
     const hero = await win.evaluate(() => { const h = document.querySelector('.t2-stream [data-dm-hero]'); const first = document.querySelector('.t2-stream .t2-userwrap, .t2-stream .t2-asst'); return { hero: !!h, name: h?.textContent || '', above: !!h && !!first && h.getBoundingClientRect().top < first.getBoundingClientRect().top } })
     r.check('D2b 聊过以后头像、名字、简介留在线的最上面', hero.hero && /小满/.test(hero.name) && /私人助理/.test(hero.name) && hero.above, JSON.stringify(hero))
     r.check('D3 时间行:第一行带「今天」,隔 5 分钟以上才有一行', chat.times.length === 3 && /今天|Today/.test(chat.times[0]) && !/今天|Today/.test(chat.times[1] || ''), JSON.stringify(chat.times))

@@ -6,6 +6,7 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
+import { requestChatRight } from '../chatRight'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
@@ -3730,6 +3731,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       return { deskBySession: { ...s.deskBySession, [sessionId]: { ...c, ...next, mode: 'open' as const } } }
     })
     persistDeskSoon(sessionId, true)
+    requestChatRight(sessionId, 'desk')
     humanYieldsToAgent(sessionId) // 你点的引用 / 「正在编辑」:右边换成 Agent Desk
   },
   patchDesk: (sessionId, patch) => {
@@ -3783,6 +3785,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
   setDeskSide: (sessionId, side) => {
     const cur = get().deskBySession[sessionId]
+    if (side) requestChatRight(sessionId, 'desk')
     if (side === 'agent') { get().patchDesk(sessionId, { mode: 'open' }); return }
     if (cur?.mode === 'open') get().patchDesk(sessionId, { mode: undefined })
     if (side === 'human' && get().humanDeskBySession[sessionId]?.out) {

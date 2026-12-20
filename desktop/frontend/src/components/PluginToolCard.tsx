@@ -7,6 +7,7 @@
  * 挂载(先跑插件的清理)、在新位置重新 mount,视图状态经 call.state 交还。没有 Desk 的地方(手机、Desk 关着、
  * 画布 / 子会话占着侧边)一律卡片。
  */
+import { requestChatRight } from '../tangu/chatRight'
 import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, LayoutGrid, MessageSquare, PanelRight, Puzzle } from 'lucide-react'
 import type { ToolEvent } from '../types'
@@ -73,6 +74,7 @@ export function WidgetFoldButton({ n, onExpand }: { n: number; onExpand: () => v
 
 /** 这块对话的 Desk 此刻看得见、收得下卡片 → 它所属的会话 id;否则(手机、Desk 关着、画布、窗口窄于 760px 被 CSS 藏掉、
  *  子会话面板顶掉了展开的 Desk)→ null,一律画卡片。ChatView 提供。 */
+export const ToolCardDeskVisible = createContext(true)
 export const ToolCardDeskContext = createContext<string | null>(null)
 
 /** Match the 760px container query even at fractional Windows display scales. */
@@ -105,6 +107,7 @@ export function showToolCardInDesk(sessionId: string, callId: string, name: stri
   // Human Desk 展开着:Agent 自动放的不抢右边,只在切换件「Agent」那段亮点(r3 §5;你点「放到 Desk」照样切过去)
   const humanHere = byAgent && deskSideOf(cur?.mode, app.humanDeskBySession[sessionId]?.open) === 'human'
   app.patchDesk(sessionId, { ...placed, ...(landed && !humanHere ? { mode: 'open' as const, ...(cur?.userResized ? {} : { size: 'half' as const }) } : {}) })
+  if (!byAgent) requestChatRight(sessionId, 'desk')
   if (humanHere) app.humanDeskAct(sessionId, { type: 'agentNews' })
 }
 
@@ -217,7 +220,8 @@ export function PluginToolCard({ event, claim, onQuote, fallback }: {
   const title = toolCardTitle(claim.item)
   const widgetKey = claim.widget?.key
   const deleted = useWidgetDeleted((s) => !!widgetKey && s.keys[widgetKey] === claim.widget?.item)
-  if (deskSid && inDesk) {
+  const visible = useContext(ToolCardDeskVisible)
+  if (deskSid && visible && inDesk) {
     return (
       <div className="sketch-card plugin-tool-card is-stub" data-plugin-tool-stub={event.name}>
         <Puzzle size={14} className="plugin-tool-stub-ic" />
