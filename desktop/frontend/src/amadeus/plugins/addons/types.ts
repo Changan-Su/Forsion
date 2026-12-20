@@ -143,6 +143,7 @@ export interface AddonHookTarget {
   name: string
   /** 界面锚点:视图根里的 CSS 选择器(`:scope` = 视图根)。 */
   selector?: string
+  pointKind?: import('@amadeus-shared/ipc').PluginExtensionPoint['kind']
 }
 
 /** 登记一条挂接时交给挂接表的东西(状态、id、哪一次装载由表补)。 */
@@ -174,9 +175,23 @@ export interface AddonHookRecord extends AddonHookInput {
 export type AddonPointHook = AddonHookRecord & { kind: 'point' }
 export type AddonReplaceHook = AddonHookRecord & { kind: 'replace' }
 
-/** Reserved calls throw before registering a hook. */
+export interface AddonPointMenuItem {
+  id: string
+  label: import('../types').PluginText
+  icon?: string
+  run(subject: unknown): void | Promise<void>
+}
+
+export type AddonPointContribution = Element | ((subject: unknown) => Element) | AddonPointMenuItem | { id: string; value: unknown }
+
+export interface AddonPoint {
+  /** Pass a new element or factory for a mount, a menu item for a menu, or { id, value } for a collection. */
+  add(item: AddonPointContribution, opts?: { id?: string; optional?: boolean }): () => void
+  read<T = unknown>(): Promise<Readonly<{ version: number; data: T }>>
+}
+
 export interface AddonPointMembers {
-  point(name: string): never
+  point(name: string): AddonPoint
 }
 
 export interface AddonReplaceMembers {

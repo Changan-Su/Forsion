@@ -175,7 +175,8 @@ import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi,
 import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
-import { addonEngineEnabled } from './addons/flag'
+import { addonEngineEnabled, addonPointsEnabled } from './addons/flag'
+import { capturePointMenu } from './addons/points'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
@@ -1238,6 +1239,8 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && caps(p.capabilities) === caps(src.capabilities)
     // 叠在谁上面决定了 setup 那一刻的 ctx.base;extends[].uses 只给升级体检读(第 5 期第 6 步),改了不用重起
     && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
+    // Providers belong to the generation that registered their data version. A grant change alone never restarts the base.
+    && (!addonPointsEnabled() || JSON.stringify(p.extensionPoints) === JSON.stringify(src.extensionPoints))
     && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
 }
 
@@ -2013,7 +2016,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 宿主样式的右键菜单(10-18,主页插件化 S7;8.16 起带图标 / 分隔 / 小节 / 快捷键、锚在按钮上、安卓原生抽屉)。
     // 动态 import 破环;形态错同步抛。插件停用后点菜单项不再调它的 run。keepOpen:点了不关(勾选清单连勾),插件用 update 换行。
     const uiContextMenu = (...args: unknown[]): import('./types').PluginMenuHandle => {
-      let at: import('./contextMenuSurface').PluginMenuAt, items: unknown, opts: { keepOpen?: boolean; onClose?(): void } | undefined
+      let at: import('./contextMenuSurface').PluginMenuAt, items: unknown, opts: import('./types').PluginContextMenuOptions | undefined
       if (typeof args[0] === 'number') {
         const [x, y] = args as [number, number]
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Array.isArray(args[2])) throw new TypeError('contextMenu needs x, y and an item list')
@@ -2025,15 +2028,23 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       const clean = tidyMenu(items)
       if (!ctxAlive() || !clean.some((e) => e.kind === 'item')) return Object.assign(() => {}, { update() {} })
+      const point = capturePointMenu(scope, at, opts)
       let menu: import('./contextMenuSurface').PluginMenuHandle | null = null, cancelled = false, latest = clean
       const onClose = typeof opts?.onClose === 'function' ? opts.onClose : undefined
-      const dispose = scope.own('mount', () => { cancelled = true; menu?.() }, 'contextMenu')
+      const dispose = scope.own('mount', () => {
+        cancelled = true
+        if (menu) menu()
+        else point?.close()
+      }, 'contextMenu')
       void import('./contextMenuSurface').then((m) => {
         if (cancelled) return
         menu = m.openPluginContextMenu(at, latest, (run) => { guard(run) },
           () => { dispose.forget(); if (onClose) guard(onClose) }, // 自己关掉的(Esc / 点外面 / 点了某项)从账上划掉,别攒到停用(Codex 评审)
-          { keepOpen: opts?.keepOpen === true, owner: pluginId })
-      }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" context menu failed`, e))
+          { keepOpen: opts?.keepOpen === true, owner: pluginId, ...(point && { point }) })
+      }).catch((e) => {
+        point?.close()
+        console.error(`[amadeus] plugin "${pluginId}" context menu failed`, e)
+      })
       return Object.assign(() => dispose(), {
         update: (next: unknown) => {
           if (cancelled || !ctxAlive()) return

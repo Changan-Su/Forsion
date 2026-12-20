@@ -514,6 +514,10 @@ export interface PluginExtensionFields {
 
 const POINT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
+export function isExtensionPointName(name: unknown): name is string {
+  return typeof name === 'string' && POINT_NAME.test(name)
+}
+
 export function sanitizeExtensionPoints(raw: unknown): Pick<PluginExtensionFields, 'extensionPoints' | 'extensionPointProblems'> {
   if (raw === undefined) return {}
   if (!Array.isArray(raw)) return { extensionPoints: [], extensionPointProblems: ['extensionPoints must be an array'] }
@@ -527,7 +531,7 @@ export function sanitizeExtensionPoints(raw: unknown): Pick<PluginExtensionField
       continue
     }
     const { name, kind, version } = item
-    if (typeof name !== 'string' || !POINT_NAME.test(name)) {
+    if (!isExtensionPointName(name)) {
       problems.push(`${path}.name must match [a-z0-9][a-z0-9._-]{0,63}`)
     } else if (seen.has(name)) {
       problems.push(`${path}.name duplicates "${name}"`)
