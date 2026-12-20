@@ -39,6 +39,8 @@
  * 测试:surface.test.ts(并集、上限、坏数据不覆盖、不知道的传播、沙箱隔离、开发副本、只主窗写)。
  */
 import { isExtensionPointName, sanitizeExtensionPoints, type PluginExtensionPoint } from '@amadeus-shared/ipc'
+import { requiredHookBaseline, type AddonRebaseBaseline } from '../../../../../../tangu-agent/src/contracts/addonRebase'
+import { addonPointsEnabled } from './flag'
 import { ADDON_STATES } from './state'
 import type { AddonState } from './types'
 
@@ -109,6 +111,9 @@ export interface AddonCheckupRecord {
   state: AddonState
   /** Last compatible declarations used on this side, retained across a same-version replacement. */
   points?: PluginExtensionPoint[]
+  pointDigest?: string
+  /** Complete required hooks of the last running, confirmed deep add-on. */
+  requiredHooks?: AddonRebaseBaseline
   /** 记下的时间(结果变了才更新,毫秒)。 */
   at: number
 }
@@ -197,9 +202,11 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
     // 第 6 步的可选字段:在就得对得上形状(不在 = 没记过,照常读)
     if ((x.tools !== undefined && !names(x.tools)) || (x.skills !== undefined && !names(x.skills))) return null
     if (x.incompleteEngine !== undefined && (!Array.isArray(x.incompleteEngine) || !x.incompleteEngine.every((k) => k === 'tools' || k === 'skills'))) return null
-    if (x.points !== undefined && !validPoints(x.points)) return null
-    if (x.runtimePoints !== undefined && !validPoints(x.runtimePoints, true)) return null
-    if (x.incompletePoints !== undefined && typeof x.incompletePoints !== 'boolean') return null
+    if (addonPointsEnabled()) {
+      if (x.points !== undefined && !validPoints(x.points)) return null
+      if (x.runtimePoints !== undefined && !validPoints(x.runtimePoints, true)) return null
+      if (x.incompletePoints !== undefined && typeof x.incompletePoints !== 'boolean') return null
+    }
     seen.add(x.version)
     versions.push({
       ...x,
@@ -216,9 +223,16 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
   return { ...v, v: 1, packageId: v.packageId, versions }
 }
 
+export const isAddonDigest = (value: unknown): value is string =>
+  typeof value === 'string' && /^(ft1|pt1):[a-f0-9]{64}$/.test(value)
+
 function parseCheckup(v: unknown): AddonCheckupRecord | null {
   if (!isObj(v) || v.v !== 1 || !isStr(v.base) || !isStr(v.baseVersion) || !isStr(v.addonVersion) || !isTime(v.at)) return null
-  if (v.points !== undefined && !validPoints(v.points)) return null
+  if (addonPointsEnabled()) {
+    if (v.points !== undefined && !validPoints(v.points)) return null
+    if (v.pointDigest !== undefined && !isAddonDigest(v.pointDigest)) return null
+  }
+  if (v.requiredHooks !== undefined && !requiredHookBaseline(v.requiredHooks)) return null
   if (!isStr(v.state) || !(ADDON_STATES as readonly string[]).includes(v.state)) return null
   return { ...v, v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, state: v.state as AddonState, at: v.at }
 }
@@ -270,9 +284,9 @@ export function addonSurface(baseId: string, version: string, opts?: { dev?: boo
  */
 export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition: boolean; now?: number }): AddonRecordWrite {
   if (o.dev || !o.version) return 'same'
-  if (o.pointsUnreadable) return 'unknown'
-  const declaration = sanitizeExtensionPoints(o.points)
-  if (declaration.extensionPointProblems) return 'unknown'
+  const pointsOn = addonPointsEnabled()
+  const declaration = pointsOn ? sanitizeExtensionPoints(o.points) : undefined
+  if (pointsOn && (o.pointsUnreadable || declaration?.extensionPointProblems)) return 'unknown'
   const key = `${ADDON_SURFACE_PREFIX}${o.baseId}`
   const cur = read(key, parseSurface)
   if (cur.kind === 'unknown') return 'unknown'
@@ -304,17 +318,19 @@ export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition:
     }
   }
   if (o.loggedUnknown) incomplete('logged')
-  // A version string can refer to a different package after a manual reinstall.
-  const byName = (a: RuntimePoint, b: RuntimePoint) => a.name < b.name ? -1 : Number(a.name > b.name)
-  const points = declaration.extensionPoints?.sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
-  const incompletePoints = (o.points?.length ?? 0) > ADDON_SURFACE_NAME_CAP || undefined
-  const declared = new Set(o.points?.map(p => p.name))
-  const runtimePoints = o.runtimePoints?.filter(p => isExtensionPointName(p.name) && !declared.has(p.name))
-    .map(({ name, kind }) => ({ name, kind })).sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
-  if (runtimePoints && !validPoints(runtimePoints, true)) return 'unknown'
-  if (JSON.stringify([snap.points, snap.incompletePoints, snap.runtimePoints]) !== JSON.stringify([points, incompletePoints, runtimePoints])) {
-    Object.assign(snap, { points, incompletePoints, runtimePoints })
-    changed = true
+  if (declaration) {
+    // A version string can refer to a different package after a manual reinstall.
+    const byName = (a: RuntimePoint, b: RuntimePoint) => a.name < b.name ? -1 : Number(a.name > b.name)
+    const points = declaration.extensionPoints?.sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
+    const incompletePoints = (o.points?.length ?? 0) > ADDON_SURFACE_NAME_CAP || undefined
+    const declared = new Set(o.points?.map(p => p.name))
+    const runtimePoints = o.runtimePoints?.filter(p => isExtensionPointName(p.name) && !declared.has(p.name))
+      .map(({ name, kind }) => ({ name, kind })).sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
+    if (runtimePoints && !validPoints(runtimePoints, true)) return 'unknown'
+    if (JSON.stringify([snap.points, snap.incompletePoints, snap.runtimePoints]) !== JSON.stringify([points, incompletePoints, runtimePoints])) {
+      Object.assign(snap, { points, incompletePoints, runtimePoints })
+      changed = true
+    }
   }
   for (const kind of ['tools', 'skills'] as const) {
     const seenNow = o[kind]
@@ -417,7 +433,7 @@ export function diffAddonSurface(a: AddonSurfaceSnapshot, b: AddonSurfaceSnapsho
     views: diffNames(a.views, b.views, full(a, 'views'), full(b, 'views'), new Set(a.late.views)),
     events,
     stillLogged: { kept, unknown: full(b, 'logged') ? [] : events.removed.filter((x) => !kept.includes(x)) },
-    points: diffPoints(a, b),
+    ...(addonPointsEnabled() && { points: diffPoints(a, b) }),
     ...engineDiff(a, b, 'tools'),
     ...engineDiff(a, b, 'skills'),
   }
@@ -443,9 +459,11 @@ export function compareAddonSurface(baseId: string, from: string, to: string, op
 
 // ── 上次体检 ────────────────────────────────────────────────────────────────────
 
-export function priorPoints(key: string, base: string, addonVersion: string): PluginExtensionPoint[] | undefined {
+export function priorPoints(key: string, base: string, addonVersion: string, digest?: string | null): PluginExtensionPoint[] | undefined {
+  if (!addonPointsEnabled()) return
   const last = addonLastCheckup(key)
   if (last.kind !== 'ok' || last.value.base !== base || last.value.addonVersion !== addonVersion) return
+  if (last.value.pointDigest && digest !== last.value.pointDigest) return
   return last.value.points
 }
 
@@ -463,13 +481,14 @@ export function noteAddonCheckup(addonId: string, next: Omit<AddonCheckupRecord,
   const key = `${ADDON_CHECKED_PREFIX}${addonId}`
   const previous = read(key, parseCheckup)
   if (previous.kind === 'unknown') return { result: 'unknown', previous }
-  if (previous.kind === 'ok') {
-    const p = previous.value
-    if (p.base === next.base && p.baseVersion === next.baseVersion && p.addonVersion === next.addonVersion && p.state === next.state && JSON.stringify(p.points) === JSON.stringify(next.points)) return { result: 'same', previous }
-  }
   const rec: AddonCheckupRecord = {
-    ...(previous.kind === 'ok' ? previous.value : {}), // 认不得的字段原样带上
-    v: 1, points: next.points, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now,
+    ...(previous.kind === 'ok' ? previous.value : {}),
+    v: 1, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now,
+    ...(addonPointsEnabled() && 'points' in next && { points: next.points, pointDigest: next.pointDigest }),
+    ...('requiredHooks' in next && { requiredHooks: next.requiredHooks }),
+  }
+  if (previous.kind === 'ok' && JSON.stringify({ ...previous.value, at: now }) === JSON.stringify(rec)) {
+    return { result: 'same', previous }
   }
   return { result: setRaw(key, JSON.stringify(rec)) ? 'wrote' : 'unsaved', previous }
 }

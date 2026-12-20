@@ -14,6 +14,7 @@ import {
   ADDON_PRESWAP_PREFIX, addonPreswapNotice, changelogSection, composeAddonPreswapText, judgeAddonPreswap, parseAddonPreswapRecord, readAddonPreswap,
   resetAddonPreswapForTest, retryAddonPreswapLetters, runAddonPreswap, setAddonPreswapMarketForTest, type AddonPreswapEnv, type AddonPreswapInput,
 } from './preswap'
+import { setAddonsEnabledForTest } from './flag'
 import { setLocaleGlobal } from '../../../i18n'
 
 const sig = (event: string, optional = false) => ({ kind: 'signal' as const, target: { name: `activity:${event}` }, optional })
@@ -487,6 +488,11 @@ describe('② 主窗:开关拨来拨去', () => {
 })
 
 describe('declared extension points', () => {
+  beforeEach(() => {
+    setAddonsEnabledForTest(true)
+    Object.assign(window.tangu!, { pluginAddonPointsEnabled: () => true })
+  })
+  afterEach(() => setAddonsEnabledForTest(undefined))
   const data = { name: 'records', kind: 'data' as const, version: 1 }
   const point = { kind: 'point' as const, target: { name: data.name, pointKind: data.kind } }
   const check = (points?: typeof data[], oldPoints: typeof data[] = [data]) => judgeAddonPreswap(input({
@@ -536,4 +542,11 @@ describe('declared extension points', () => {
     expect(localStorage.getItem(ADDON_PRESWAP_PREFIX + BASE.id)).toBe(saved)
     expect(t.holds).toHaveLength(1)
   })
+})
+
+it('keeps activity prechecks with points off and a malformed declaration', async () => {
+  t.staged!.manifest.extensionPointProblems = ['invalid']
+  await settle({ plugins: [{ ...BASE, extensionPointProblems: ['invalid'] }, ...addons] })
+  expect(readAddonPreswap(BASE.id)).toMatchObject({ kind: 'ok', value: { stop: [{ id: REQ.id, reasons: [{ kind: 'event-gone' }] }] } })
+  expect(letters).toHaveLength(1)
 })

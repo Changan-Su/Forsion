@@ -33,14 +33,25 @@ function decisions(id: string) {
 const same = (a: DeepPair, b: DeepPair) => a.baseId === b.baseId && a.baseVersion === b.baseVersion && a.entryHash === b.entryHash
   && a.addonId === b.addonId && a.addonVersion === b.addonVersion && a.addonDigest === b.addonDigest && a.declarationHash === b.declarationHash
 
-// A replacement invalidates both sides, even when its manifest repeats the old version.
-type Trial = { base: AmadeusPlugin; pair?: DeepPair; reason?: DeepCheck['reason']; rule?: string }
-const trials = new WeakMap<AmadeusPlugin, Trial>()
-export function forgetDeepTrial(a: AmadeusPlugin): void { trials.delete(a) }
+// Metadata refreshes replace the wrapper but retain the loaded setup. Keep only the current
+// trial per add-on and bind successful results to the three independently checked digests.
+type Trial = { setup: AmadeusPlugin['setup']; baseSetup: AmadeusPlugin['setup']; pair?: DeepPair; reason?: DeepCheck['reason']; rule?: string }
+const trialKey = (p: DeepPair) => JSON.stringify([p.addonId, p.baseId, p.entryHash, p.addonDigest, p.declarationHash])
+const trials = new Map<string, Trial>()
+const current = new Map<string, string>()
+export function forgetDeepTrial(a: AmadeusPlugin): void {
+  const key = current.get(a.id)
+  if (key) trials.delete(key)
+  current.delete(a.id)
+}
+export function resetDeepTrialsForTest(): void { current.clear(); trials.clear() }
 
 export async function acceptDeepTrial(a: AmadeusPlugin, base: AmadeusPlugin, evidence: DeepCheckEvidence): Promise<void> {
-  const trial: Trial = { base, reason: 'unchecked' }
-  trials.set(a, trial)
+  forgetDeepTrial(a)
+  const trial: Trial = { setup: a.setup, baseSetup: base.setup, reason: 'unchecked' }
+  const key = evidence.ok && validPair(evidence.pair) ? trialKey(evidence.pair) : 'failed:' + a.id
+  current.set(a.id, key)
+  trials.set(key, trial)
   if (!evidence.ok) { trial.reason = evidence.reason; return }
   if (evidence.source !== 'local') { trial.reason = 'unreviewed'; return }
   const deep = a.deep
@@ -71,14 +82,19 @@ export function deepCheck(a: AmadeusPlugin, base?: AmadeusPlugin): DeepCheck {
   if (a.installedFrom === 'store' || MARKET_ITEM_ID.test(a.id) || MARKET_ITEM_ID.test(a.dir ?? '')) return stop('unreviewed')
   const target = a.deep.target
   if (target.id !== (base.packageId ?? base.id) || target.id !== a.extends[0].id) return stop(DeepReason.Identity)
-  if (target.version !== base.version) return stop(DeepReason.Version)
-  const trial = trials.get(a)
-  if (!trial || trial.base !== base) return stop('unchecked')
+  if (target.version !== base.version) {
+    forgetDeepTrial(a)
+    return stop(DeepReason.Version)
+  }
+  const key = current.get(a.id)
+  const trial = key && trials.get(key)
+  if (!trial || trial.setup !== a.setup || trial.baseSetup !== base.setup) return stop('unchecked')
   const pair = trial.pair
   if (!pair) return stop(trial.reason)
   if (pair.baseId !== base.id || pair.addonId !== a.id) return stop(DeepReason.Identity)
   if (pair.baseVersion !== base.version || pair.addonVersion !== a.version) return stop(DeepReason.Version)
-  if (pair.entryHash !== target.sha256) return stop(DeepReason.EntryHash)
+  if (pair.entryHash !== target.sha256 || pair.entryHash !== base.entryHash) return stop(DeepReason.EntryHash)
+  if (!a.addonDigest || pair.addonDigest !== a.addonDigest) return stop(DeepReason.DeclarationChanged)
   if (trial.rule !== deepDeclarationJson(a.deep)) return stop(DeepReason.DeclarationChanged)
   const stored = decisions(a.id)
   if (stored.kind === 'unknown') return stop('unreadable-confirmation')

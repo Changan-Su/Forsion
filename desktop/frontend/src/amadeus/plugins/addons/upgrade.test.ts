@@ -835,3 +835,16 @@ describe('declared points and command replacements after installation', () => {
     expect(control.addonStatus(plugin('owner')).mismatched.required.map(h => h.kind)).toEqual(['replace'])
   })
 })
+
+it('keeps command checkups and snapshots with points off and a malformed declaration', async () => {
+  const { addonSurface, addonLastCheckup } = await import('./surface')
+  const invalid = { extensionPointProblems: ['bad declaration'], extensionPoints: [] }
+  const extra = ADDON('extra', 'notes')
+  await relaunch([BASE('notes', '1', ['export'], invalid), extra])
+  expect(state('extra')).toBe('running')
+  expect(addonSurface('notes', '1')).toMatchObject({ kind: 'ok', value: { commands: ['export'] } })
+  await relaunch([BASE('notes', '2', [], invalid), extra])
+  expect(state('extra')).toBe('mismatch')
+  expect(addonLastCheckup('extra')).toMatchObject({ kind: 'ok', value: { baseVersion: '2', state: 'mismatch' } })
+  expect(env.inbox).toHaveLength(1)
+})

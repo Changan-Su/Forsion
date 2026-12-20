@@ -13,7 +13,7 @@
 import { REBASE_RELEASED_KEEP_DAYS } from '../../../../../shared/addonRebaseIpc'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ADDON_REBASE_TIMEOUT_MS, buildAddonRebasePrompt, parseAddonRebaseResult, type AddonRebaseHook, type AddonRebasePromptBase } from '../../../../../../tangu-agent/src/contracts/addonRebase'
+import { ADDON_REBASE_TIMEOUT_MS, buildAddonRebasePrompt, parseAddonRebaseResult, type AddonRebaseBaseline, type AddonRebaseHook, type AddonRebasePromptBase } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 import { stickyDefaults } from '../../../../../../tangu-agent/src/contracts/sessionDefaults'
 import { HostLocaleProvider, translate } from '../../../i18n'
 import { createSession, getSessionDetail, postInboxMessage } from '../../../services/backendService'
@@ -23,12 +23,13 @@ import { windowKind } from '../../../windowKind'
 import { setInboxCard } from '../inboxCards'
 import { pluginSetupSettled, usePluginStore } from '../pluginStore'
 import type { AmadeusPlugin } from '../types'
-import { resolveAddonBases } from './adapter'
-import { ADDON_HOLD_PREFIX, ADDON_INBOX_TIMEOUT_MS, addonEnableIntent, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, reconcileAddonRestore, restoreAddonRebaseRecords, snapshotAddonRebaseRecords, withAddonRecordWrite } from './control'
+import { addonPairKey, resolveAddonBases } from './adapter'
+import { ADDON_HOLD_PREFIX, ADDON_INBOX_TIMEOUT_MS, addonEnableIntent, addonHookStates, addonStatus, applyAddonRebaseSwap, beginAddonRebaseSwap, endAddonRebaseSwap, reconcileAddonRestore, restoreAddonRebaseRecords, retireAddonCheckup, snapshotAddonRebaseRecords, withAddonRecordWrite } from './control'
 import { checkRestoredAbsorbs, pendingRestoreHolds } from './absorbs'
 import { addonFailureText } from './failureText'
 import { changelogSection } from './preswap'
-import { addonSurfaceRecord, compareAddonSurface } from './surface'
+import { addonPointsEnabled } from './flag'
+import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_NAME_CAP, addonLastCheckup, addonSurfaceRecord, compareAddonSurface, getRaw, isAddonDigest, noteAddonCheckup } from './surface'
 import type { AddonHookRecord } from './types'
 import {
   REBASE_ACTIVE, addonRebaseActive, addonRebaseReason, normalizeRebaseJobs, parseAddonRebaseRequest, rebaseBridge, refreshAddonRebaseSwapped,
@@ -105,12 +106,19 @@ const pkgOf = (a: AmadeusPlugin, runtimeBaseId: string, plugins: readonly Amadeu
   resolveAddonBases(a, plugins).find((x) => x.base?.id === runtimeBaseId)?.ext.id ?? runtimeBaseId
 
 const hookOf = (a: AmadeusPlugin, h: AddonHookRecord, plugins: readonly AmadeusPlugin[]): AddonRebaseHook => ({
-  kind: h.kind, base: pkgOf(a, h.baseId, plugins), target: h.target.name, ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional,
+  kind: h.kind, base: pkgOf(a, h.baseId, plugins), target: h.target.name, ...(h.label && { stableId: h.label }), ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional,
 })
 
 /** 主窗挂接表里这个拓展的挂接(按包名;给主进程当基线的后备)。 */
-function installedHooks(a: AmadeusPlugin): AddonRebaseHook[] {
+export function installedHooks(a: AmadeusPlugin): AddonRebaseHook[] | AddonRebaseBaseline | null {
   const plugins = usePluginStore.getState().plugins
+  if (a.deep) {
+    const base = resolveAddonBases(a, plugins)[0]?.base
+    const last = addonLastCheckup(a.id)
+    if (!base || last.kind !== 'ok' || last.value.base !== base.id || last.value.addonVersion !== a.version) return null
+    const saved = last.value.requiredHooks
+    return saved && saved.digest === a.addonDigest ? saved : null
+  }
   return addonHookStates(a.id).map((x) => hookOf(a, x.record, plugins))
 }
 
@@ -372,11 +380,12 @@ export function rebaseNotice(j: RebaseJobView, kind: string): RebaseNotice {
 }
 
 /** 没适配成的原因(卡面和正文同一句)。 */
-export function rebaseFailureText(j: Pick<RebaseJobView, 'failure'>): string {
+export function rebaseFailureText(j: Pick<RebaseJobView, 'failure' | 'verify'>): string {
   const f = j.failure
   switch (f?.code) {
     case 'cannot': return translate('addonRebase.why.cannot')
-    case 'checks': return translate('addonRebase.why.checks')
+    case 'checks': return Array.isArray(j.verify?.problems) && j.verify.problems.some(p => p?.key === 'required-baseline')
+      ? translate('addonRebase.why.requiredBaseline') : translate('addonRebase.why.checks')
     case 'error': return translate('addonRebase.why.error')
     case 'stopped': return translate('addonRebase.why.stopped')
     case 'timeout': return translate('addonRebase.why.timeout', { min: Math.round(ADDON_REBASE_TIMEOUT_MS / 60_000) })
@@ -545,6 +554,36 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
   return { pass: false, detail: translate('addonRebase.post.timeout') }
 }
 
+// A copy can read a data point in setup. Install its verified declarations before any
+// window reloads, while the previous records are still held by the swap transaction.
+function adoptVerifiedPoints(a: AmadeusPlugin, job: RebaseJobView, saved?: Record<string, string | null>): boolean {
+  if (!addonPointsEnabled()) return true
+  const verified = job.verify
+  const hooks = verified?.check?.hooks.filter(h => h.kind === 'point' && h.status === 'ok')
+  if (!hooks?.length) return true
+  if (!saved || job.addon.id !== a.id || !verified?.pass || !isAddonDigest(verified.copyDigest)
+    || !isAddonDigest(job.installedDigest) || a.addonDigest !== job.installedDigest) return false
+  for (const { ext, base } of resolveAddonBases(a, usePluginStore.getState().plugins)) {
+    const names = new Set(hooks.filter(h => h.base === ext.id).map(h => h.target))
+    if (!names.size) continue
+    if (!base || base.manifestUnreadable || base.extensionPointProblems?.length) return false
+    if (base.dev || (a.dev && a.shadowsInstalled)) continue
+    const key = addonPairKey(a, base.id)
+    const rawKey = ADDON_CHECKED_PREFIX + key
+    if (!(rawKey in saved) || getRaw(rawKey) !== saved[rawKey]) return false
+    const last = addonLastCheckup(key)
+    if (last.kind === 'unknown') return false
+    const points = base.extensionPoints?.filter(p => names.has(p.name))
+    if ((points?.length ?? 0) > ADDON_SURFACE_NAME_CAP) return false
+    const write = noteAddonCheckup(key, {
+      base: base.id, baseVersion: base.version, addonVersion: a.version,
+      state: last.kind === 'ok' ? last.value.state : 'waiting', points, pointDigest: verified.copyDigest,
+    })
+    if (write.result !== 'wrote' && write.result !== 'same') return false
+  }
+  return true
+}
+
 /** 「换上」:主进程再核一遍、留底、原子替换;这里改本机记录、重载、再体检,没过自动换回。 */
 export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; code?: string; error?: string; cause?: string }> {
   const b = rebaseBridge()
@@ -559,12 +598,16 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
   let restored = false
   try {
     const snap = snapshotAddonRebaseRecords(a)
-    // 换上前那一代在各窗口照旧停着(按 setup 认),直到各自重载换成新的;记录等本窗口重载成功、广播之后才改(F2 返修第二轮,control.ts)
+    // 各窗口按 setup 认出并暂停旧运行代。副本首次 setup 前先更新稳定位置基线，其他记录等重载成功后再改。
     beginAddonRebaseSwap(a)
-    const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string }
+    const r = await b.swap(jobId, snap ?? null) as { ok: boolean; code?: string; error?: string; job?: RebaseJobView }
     if (!r.ok) return r
     swapped = true
-    const reloaded = await reloadAddon(a.id)
+    if (addonPointsEnabled() || a.deep) retireAddonCheckup(a)
+    const installed = r.job ?? job
+    const prepared = adoptVerifiedPoints(a, installed, snap)
+    const reloaded = prepared && await reloadAddon(a.id) && (!addonPointsEnabled() || !installed.verify?.copyDigest
+      || pluginOf(a.id)?.addonDigest === installed.verify.copyDigest)
     if (reloaded) {
       applyAddonRebaseSwap(pluginOf(a.id) ?? a, {
         samples: job.verify?.samples.result === 'passed' ? { result: 'passed', cases: job.verify.samples.cases ?? 0 } : undefined,
@@ -576,6 +619,7 @@ export async function swapAddonRebase(jobId: string): Promise<{ ok: boolean; cod
       const back = await b.restore(jobId, 'post-check', check.detail) as { ok: boolean; code?: string; error?: string; records?: Record<string, string | null> | null }
       const now = pluginOf(a.id) ?? a
       if (back.ok) {
+        if (addonPointsEnabled() || now.deep) retireAddonCheckup(now)
         restored = restoreAddonRebaseRecords(now, back.records ?? snap ?? {})
         await reloadAddon(a.id)
       } else {
@@ -619,6 +663,7 @@ export async function restoreAddonRebase(jobId: string): Promise<boolean> {
   const a = pluginOf(job.addon.id)
   // 退回重装前期间别的窗口可能重新启用了拓展。读不到起始记录时，保留当前选择。
   const records = r.records
+  if (a && (addonPointsEnabled() || a.deep)) retireAddonCheckup(a)
   if (a && records) {
     if (!undoReinstall) restoreAddonRebaseRecords(a, records)
     else if (snapshot) {

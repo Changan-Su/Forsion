@@ -502,13 +502,19 @@ it('G2 B registers both recovery probes and the update fault suite', () => {
 it('offers a deep recheck for a paused rule and sends only the affected replacement commands', async () => {
   expect(addonRebaseReason(addon({ deep: {} as never }), st('confirm'))).toBe('confirm')
   expect(addonRebaseReason(addon(), st('confirm'))).toBeNull()
+  const { setAddonsEnabledForTest } = await import('./flag')
+  setAddonsEnabledForTest(true)
+  window.tangu = { pluginAddonPointsEnabled: () => true } as typeof window.tangu
   const { noteAddonSurface } = await import('./surface')
   const obs = { packageId: 'notes', baseId: 'notes', events: [], views: [], logged: [] }
   const from = { name: 'records', kind: 'data' as const, version: 1 }
   const to = { ...from, version: 2 }
   noteAddonSurface({ ...obs, version: '1', commands: ['export', 'other'], points: [from] }, { transition: true })
   noteAddonSurface({ ...obs, version: '2', commands: ['new'], points: [to] }, { transition: true })
-  expect(rebaseSurface(addon({ id: 'notes', version: '2' }), ['export'])).toMatchObject({
+  const result = rebaseSurface(addon({ id: 'notes', version: '2' }), ['export'])
+  setAddonsEnabledForTest(undefined)
+  delete window.tangu
+  expect(result).toMatchObject({
     oldVersion: '1', surface: { points: { changed: [{ from, to }] }, replace: { added: [], removed: ['export'] } },
   })
 })

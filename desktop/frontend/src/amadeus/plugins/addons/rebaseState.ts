@@ -23,6 +23,7 @@ export interface RebaseJobView {
   addon: { id: string; packageId: string; name: string; version: string }
   source: { kind: 'dev' | 'plain' | 'market'; dir: string; folder?: string }
   copyDir: string
+  installedDigest?: string
   bases: { id: string; version: string; dir: string; changelog?: string; entryHash?: string }[]
   reason: RebaseReason
   createdAt: number
@@ -33,6 +34,7 @@ export interface RebaseJobView {
   sessionId?: string
   failure?: { code: string; detail?: string; tangu?: string }
   verify?: {
+    copyDigest?: string
     at: number
     pass: boolean
     problems: { key: string; detail: string }[]

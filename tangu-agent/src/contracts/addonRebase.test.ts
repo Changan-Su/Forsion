@@ -144,3 +144,18 @@ describe('parseAddonRebaseResult', () => {
     expect(parseAddonRebaseResult(`Result: adapted - ${'z'.repeat(301)}`)).toEqual({ outcome: 'adapted', text: 'z'.repeat(300) })
   })
 })
+
+it('matches repeated hooks by required count regardless of registration order', () => {
+  const required = h('command-after', 'export')
+  const optional = { ...required, optional: true }
+  for (const hooks of [[optional, required], [required, optional], [required, required]]) {
+    expect(compareAddonRebase(side([required, optional]), side(hooks)).demoted).toEqual([])
+  }
+  expect(compareAddonRebase(side([required, optional]), side([optional, optional])).demoted).toHaveLength(1)
+})
+it('matches stable hook identities before comparing counts', () => {
+  const first = { ...h('point', 'tools'), stableId: 'one' }
+  const second = { ...h('point', 'tools', true), stableId: 'two' }
+  const r = compareAddonRebase(side([first, second]), side([{ ...first, optional: true }, { ...second, optional: false }]))
+  expect(r.demoted).toEqual([{ ...first, optional: true }])
+})

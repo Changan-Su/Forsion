@@ -91,8 +91,9 @@ import { addonBaseDataAllowed, addonDataFieldsAt, baseSealed } from './data'
 import { addonDataChoicesState, loadAddonDataChoices, subscribeAddonDataChoices } from './dataAccess'
 import { MARKET_ITEM_ID } from '../../../../../shared/products'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
+import { requiredHookBaseline } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 import type { DeepCheckEvidence, DeepPair } from '../../../../../shared/addonDeep'
-import { acceptDeepTrial, deepCheck, forgetDeepTrial, setDeepDecision, type DeepCheck } from './deepCheck'
+import { acceptDeepTrial, deepCheck, forgetDeepTrial, resetDeepTrialsForTest, setDeepDecision, type DeepCheck } from './deepCheck'
 import { addonHooks } from './hookTable'
 import { runtimePoints, subscribePointRuntime } from './points'
 import { checkHookTarget, checkPointTarget, type AddonPresenceEnv } from './presence'
@@ -106,7 +107,7 @@ import {
   ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX, addonSampleBase, addonSampleFailedHere, addonSampleHold, addonSampleSettledBefore, addonSampleView, addonSamplesInFlight,
   forgetAddonSampleMemory, recordAddonSampleResultForRebase, resetAddonSamplesForTest, startAddonSampleRun, waiveAddonSamples, type AddonSampleBase, type AddonSampleGrant, type AddonSampleView,
 } from './samples'
-import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
+import type { AddonHookRecord, AddonHookStatus, AddonPresence, AddonState } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
@@ -479,16 +480,19 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
   if (!p.extends?.length) return null
   if (p.manifestUnreadable || p.deepProblem || basesOfAddon(p, plugins).some(unreadableBase)) return 'unreadable'
   if (addonClosedByAuthor(p, plugins)) return 'author-closed'
+  // A pinned confirmation keeps the old setup stopped, but cannot hide a newer stop decision.
+  const priority = originalOnlyBy(p, plugins) ? 'original-only'
+    : addonHold(p) && !addonMergedInto(p, plugins) ? 'faulted' : null
   // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
   const stale = staleGens.get(p.id)
-  if (stale && stale.setup === p.setup) return stale.reason
+  if (stale && stale.setup === p.setup) return priority ?? stale.reason
   // Reconcile can arrive over IPC before the storage notification. Pin the last held setup while the barrier is up.
   const seen = typeof p.setup === 'function' ? heldAs.get(p.setup) : undefined
   if (seen && !stale && !absorbSnaps.has(p.id) && !host?.snapshot().activeIds.includes(p.id) && swapInProgress(p.id)) {
     staleGens.set(p.id, { setup: p.setup, reason: seen })
-    return seen
+    return priority ?? seen
   }
-  const reason = liveHoldReason(p, plugins)
+  const reason = priority ?? liveHoldReason(p, plugins)
   // 这个窗口见过这一代停着(G-ui ⑪a):别的窗口的「在换上」晚到、那时共享记录已经改了,照这里见过的原因记下这一代(noteStale)
   // A setup first seen during the swap can already be the replacement. Never mark that setup as the old one.
   if (reason && typeof p.setup === 'function' && !swapInProgress(p.id)) heldAs.set(p.setup, reason)
@@ -497,7 +501,6 @@ export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugi
 
 /** addonHoldReason 去掉「换上前那一代」之后的那一段:按此刻的记录判。 */
 function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
-  if (originalOnlyBy(p, plugins)) return 'original-only'
   const merged = addonMergedInto(p, plugins)
   if (merged) {
     if (host && !host.isMain() && host.snapshot().activeIds.includes(p.id) && restoredMatch(p, merged)) {
@@ -505,7 +508,6 @@ function liveHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): Ad
     }
     return 'merged'
   }
-  if (addonHold(p)) return 'faulted'
   // The sample sandbox inspects ordinary hooks only. It never loads a patched entry or grants consent.
   if (p.deep && !(typeof window !== 'undefined' && window.tangu?.sandbox?.self?.samples)
       && !deepCheck(p, baseOfAddon(p, plugins)).confirmed) return 'confirm'
@@ -712,12 +714,12 @@ export interface AddonStatus extends AddonStateResult<AddonHookRecord> {
 function pointEnv(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]) {
   const previous = new Map<string, ReturnType<typeof priorPoints>>()
   return {
-    points: base.extensionPoints,
-    pointsUnreadable: !!base.manifestUnreadable || !!base.extensionPointProblems?.length,
+    points: addonPointsEnabled() ? base.extensionPoints : undefined,
+    pointsUnreadable: addonPointsEnabled() && (!!base.manifestUnreadable || !!base.extensionPointProblems?.length),
     priorPoint(h: AddonHookRecord) {
       const a = plugins.find(p => p.id === h.addonId)
       if (!a || base.dev || (a.dev && a.shadowsInstalled)) return
-      if (!previous.has(a.id)) previous.set(a.id, priorPoints(addonPairKey(a, base.id), base.id, a.version))
+      if (!previous.has(a.id)) previous.set(a.id, priorPoints(addonPairKey(a, base.id), base.id, a.version, a.addonDigest))
       return previous.get(a.id)?.find(p => p.name === h.target.name)
     },
   }
@@ -832,7 +834,10 @@ function addonAbsorbedViewOn(a: AmadeusPlugin, b: AmadeusPlugin, plugins: readon
 /** 换上 / 换回会动到的本机记录(这个拓展的)。 */
 export function addonRebaseRecordKeys(a: AmadeusPlugin): string[] {
   const pairs = basesOfAddon(a, host?.snapshot().plugins ?? []).map((b) => addonPairKey(a, b.id))
-  return [`${ADDON_HOLD_PREFIX}${a.id}`, `${ADDON_SAMPLES_PREFIX}${a.id}`, `${ADDON_SAMPLES_OK_PREFIX}${a.id}`, ...[...new Set(pairs)].map((k) => `${ADDON_DATA_OK_PREFIX}${k}`)]
+  return [`${ADDON_HOLD_PREFIX}${a.id}`, `${ADDON_SAMPLES_PREFIX}${a.id}`, `${ADDON_SAMPLES_OK_PREFIX}${a.id}`,
+    ...[...new Set(pairs)].map(k => ADDON_DATA_OK_PREFIX + k),
+    ...(addonPointsEnabled() || a.deep ? [...new Set(pairs)].map(k => ADDON_CHECKED_PREFIX + k) : []),
+  ]
 }
 
 /** 原文(null = 没有这条)。存储用不了 → undefined(换上照做,换回时就写不回去:调用方据此在卡上如实说)。 */
@@ -941,7 +946,7 @@ export function addonSwapStaleForTest(): string[] {
 /** 换上之后(本窗口重载成功、广播之后):解开熔断(新代码重新给机会);样例按宿主刚在沙箱里拿这份跑出来的结果记;
  *  用户在「数据格式变了」那张卡上点了「换上」只确认这一版的数据。深改保留熔断，换上后另行核对和确认。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
-  checkingDeep.delete(a)
+  checkingDeep.delete(a.setup)
   forgetDeepTrial(a)
   if (!a.deep && addonControlState().holds[a.id]) reconcileAddonEnable(a.id, clearAddonPause(a.id), true)
   const plugins = host?.snapshot().plugins ?? []
@@ -1025,7 +1030,7 @@ export function restoreAddonRebaseRecords(a: AmadeusPlugin, snap: Record<string,
     // A later write can fail after the pause was already restored.
     if (holdForPin) pinPausedCopy(a.id, parseHold(holdForPin) ?? undefined)
   }
-  for (const k of pairs) probedAt.delete(k)
+  for (const k of pairs) { probedAt.delete(k); checkedSig.delete(k) }
   cache = null
   if (!opts?.deferReconcile) reconcileAddonRestore()
   return ok
@@ -1080,7 +1085,7 @@ export function confirmAddonDataChange(a: AmadeusPlugin, shown?: { id: string; v
   return ok
 }
 
-const checkingDeep = new WeakMap<AmadeusPlugin, object>()
+const checkingDeep = new WeakMap<AmadeusPlugin['setup'], object>()
 function refreshDeep(): void {
   bumpViews()
   host?.reconcile()
@@ -1094,12 +1099,15 @@ export async function recheckAddonDeep(a: AmadeusPlugin, run: (base: AmadeusPlug
   const base = baseOfAddon(a, current)
   if (!base) return
   const token = {}
-  checkingDeep.set(a, token)
+  checkingDeep.set(a.setup, token)
   forgetDeepTrial(a)
   refreshDeep()
   const live = () => {
     const plugins = host?.snapshot().plugins
-    return checkingDeep.get(a) === token && plugins?.includes(a) && baseOfAddon(a, plugins) === base && !swapInProgress(a.id)
+    const now = plugins?.find(x => x.id === a.id)
+    const b = now && plugins && baseOfAddon(now, plugins)
+    return checkingDeep.get(a.setup) === token && now?.setup === a.setup && now.addonDigest === a.addonDigest
+      && b?.setup === base.setup && b.version === base.version && b.entryHash === base.entryHash && !swapInProgress(a.id)
   }
   try {
     const result = await run(base)
@@ -1108,7 +1116,9 @@ export async function recheckAddonDeep(a: AmadeusPlugin, run: (base: AmadeusPlug
   } catch { if (live()) forgetDeepTrial(a) }
   if (!live()) return
   refreshDeep()
-  return deepCheck(a, base)
+  const plugins = host!.snapshot().plugins
+  const now = plugins.find(x => x.id === a.id)!
+  return deepCheck(now, baseOfAddon(now, plugins))
 }
 
 function decideDeep(a: AmadeusPlugin, shown: DeepPair, allow: boolean): boolean {
@@ -1320,6 +1330,9 @@ const surfaceVersion = new Map<string, string>()
 const surfaceSig = new Map<string, string>()
 /** 主窗最近一次记下的上次体检(拓展 → 签名)。 */
 const checkedSig = new Map<string, string>()
+// An outgoing setup can still receive store notifications while the restored package is being read.
+const retiringCheckups = new WeakSet<AmadeusPlugin['setup']>()
+export function retireAddonCheckup(a: AmadeusPlugin): void { retiringCheckups.add(a.setup) }
 
 /** 第 5 期第 6 步:要问引擎工具名的原插件(装着拓展、在跑、落定了、不是开发副本),带上面拓展声明用到的工具名。
  *  开关关着 = 空(什么都不问)。 */
@@ -1369,9 +1382,11 @@ function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
       events: [...new Set(declared)].sort(),
       logged: loggedThisVersion(base, seen).filter((n) => !declared.includes(n)).sort(),
       loggedUnknown,
-      points: base.extensionPoints,
-      pointsUnreadable: !!base.manifestUnreadable || !!base.extensionPointProblems?.length,
-      runtimePoints: addonPointsEnabled() ? runtimePoints(base.id) : undefined,
+      ...(addonPointsEnabled() && {
+        points: base.extensionPoints,
+        pointsUnreadable: !!base.manifestUnreadable || !!base.extensionPointProblems?.length,
+        runtimePoints: runtimePoints(base.id),
+      }),
       ...engineSurfaceOf(base, snap.plugins),
     }
     const sig = JSON.stringify(obs)
@@ -1394,8 +1409,19 @@ function engineSurfaceOf(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[])
   }
 }
 
+function requiredSnapshot(a: AmadeusPlugin, base: AmadeusPlugin, state: AddonState) {
+  if (!a.deep || !ADDON_RUNNING_STATES.has(state) || !deepCheck(a, base).confirmed) return {}
+  const hooks = addonHooks.byAddon(a.id).filter(h => !h.optional).map(h => ({
+    base: base.packageId ?? base.id, kind: h.kind, target: h.target.name, optional: false,
+    ...(h.label && { stableId: h.label }), ...(h.target.selector && { selector: h.target.selector }),
+  }))
+  if (!hooks.length) return {}
+  const requiredHooks = requiredHookBaseline({ digest: a.addonDigest, count: hooks.length, hooks })
+  return { requiredHooks: requiredHooks ?? undefined }
+}
+
 function usedPoints(a: AmadeusPlugin, base: AmadeusPlugin, key: string) {
-  const old = priorPoints(key, base.id, a.version)
+  const old = priorPoints(key, base.id, a.version, a.addonDigest)
   if (!base.extensionPoints || base.extensionPoints.length > ADDON_SURFACE_NAME_CAP) return old
   const used = new Map(old?.map(p => [p.name, p]))
   for (const h of addonHooks.byAddon(a.id, 'point')) {
@@ -1418,12 +1444,13 @@ function usedPoints(a: AmadeusPlugin, base: AmadeusPlugin, key: string) {
  *  记不进去就不覆盖(上一份留着,下次体检再试:第 1 步留下的「写完之后旧的那份就没了」)。 */
 function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[]): void {
   for (const a of snap.plugins) {
+    if (retiringCheckups.has(a.setup)) continue
     if (!a.extends?.length || (a.dev && a.shadowsInstalled)) continue
     // 适配拓展(第 2 期第 5 步):两边各记各的(key 是 <拓展>~<原插件>),换版也按那一边记 —— 闪卡升级只记闪卡那一边
     const sampleBase = sampleBaseOf(a, snap.plugins)
     for (const base of basesOfAddon(a, snap.plugins)) {
       if (base.dev || !base.version || !settledBases.includes(base.id)) continue
-      if (a.manifestUnreadable || base.manifestUnreadable || base.extensionPointProblems?.length) continue
+      if (addonPointsEnabled() && (a.manifestUnreadable || base.manifestUnreadable || base.extensionPointProblems?.length)) continue
       const pk = addonPairKey(a, base.id)
       if (!settledBases.includes(a.id)) {
         // 第 4 步:样例扣着的拓展起不来、不会落定 —— 正在核对的、这次运行跑出「没过」的,也把换版记进这一轮(汇总信要说它);
@@ -1438,7 +1465,7 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
         const mergedHere = held === 'merged' && host!.wanted(a) && addonMergedInto(a, snap.plugins)?.id === base.id && !addonAbsorbedSettledBefore(a, base, last.kind === 'ok' ? last.value.at : undefined)
         if (held === 'confirm' && host!.wanted(a) && last.kind === 'ok' && last.value.base === base.id && last.value.baseVersion !== base.version) {
           if ((summaryPhase === 'done' && !hasUpgradeItem(pk)) || noteUpgrade(pk, base.id, last.value.baseVersion, base.version)) {
-            noteAddonCheckup(pk, { base: base.id, baseVersion: base.version, addonVersion: a.version, state: 'confirm', points: priorPoints(pk, base.id, a.version) })
+            noteAddonCheckup(pk, { base: base.id, baseVersion: base.version, addonVersion: a.version, state: 'confirm' })
             checkedSig.delete(pk)
           }
         }
@@ -1450,7 +1477,10 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
       }
       const { state } = isAdapterAddon(a) ? addonStatus(a, base.id) : addonStatus(a)
       if (!ADDON_RUNNING_STATES.has(state) && state !== 'mismatch') continue
-      const next = { base: base.id, baseVersion: base.version, addonVersion: a.version, state, points: usedPoints(a, base, pk) }
+      const next = { base: base.id, baseVersion: base.version, addonVersion: a.version, state,
+        ...requiredSnapshot(a, base, state),
+        ...(addonPointsEnabled() && a.addonDigest !== null && { points: usedPoints(a, base, pk), pointDigest: a.addonDigest }),
+      }
       const sig = JSON.stringify(next)
       if (checkedSig.get(pk) === sig) continue
       // 汇总还能发,或上次没发出去、这个拓展还有待写的(再换版要把 to 跟上,不然下次启动那条成了过期的被丢掉)
@@ -2263,6 +2293,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   choicesRetryFails = 0
   choicesRetryMs = opts?.choicesRetryMs ?? ADDON_CHOICES_RETRY_MS
   resetAddonSurfaceForTest()
+  resetDeepTrialsForTest()
   surfaceVersion.clear()
   surfaceSig.clear()
   checkedSig.clear()

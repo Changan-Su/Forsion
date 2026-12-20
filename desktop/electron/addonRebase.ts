@@ -43,7 +43,7 @@ import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, write
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
   addonRebaseIdentity, compareAddonRebase, extendsEntries, samplesChangedCount,
-  type AddonRebaseChanges, type AddonRebaseHook,
+  requiredHookBaseline, type AddonRebaseBaseline, type AddonRebaseChanges, type AddonRebaseHook,
 } from '../../tangu-agent/src/contracts/addonRebase'
 import { deepDeclarationJson, parseAddonDeep } from '../shared/addonDeep'
 import { effectivePluginId } from '../shared/products'
@@ -188,7 +188,7 @@ const RECORDS_MAX = 512 * 1024
 const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** 这个拓展的那几种 key,逐字(别的拓展同前缀的 key 不收:foo 的不能带上 foobar 的)。适配拓展的数据确认按 <拓展>~<原插件运行身份> 记。 */
 const recordKeyOf = (addonId: string): RegExp =>
-  new RegExp(`^forsion\\.pluginAddons\\.(?:hold\\.${esc(addonId)}|samples\\.v1\\.${esc(addonId)}|samplesOk\\.v1\\.${esc(addonId)}|dataOk\\.v1\\.${esc(addonId)}(?:~[^.~/\\\\]{1,120})?)$`)
+  new RegExp(`^forsion\\.pluginAddons\\.(?:hold\\.${esc(addonId)}|samples\\.v1\\.${esc(addonId)}|samplesOk\\.v1\\.${esc(addonId)}|(?:dataOk|checked)\\.v1\\.${esc(addonId)}(?:~[^.~/\\\\]{1,120})?)$`)
 export function sanitizeRebaseRecords(raw: unknown, addonId: string): RebaseRecords | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const out: RebaseRecords = {}
@@ -585,7 +585,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
         const hooks: RebaseHookCheck[] = Array.isArray(c?.hooks) ? (c!.hooks as unknown[]).flatMap((x) => {
           const h = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
           if (!h || typeof h.kind !== 'string' || typeof h.base !== 'string' || typeof h.target !== 'string') return []
-          return [{ kind: h.kind, base: h.base, target: h.target, ...(typeof h.selector === 'string' ? { selector: h.selector } : {}), optional: h.optional === true, status: typeof h.status === 'string' ? h.status : 'unknown' }]
+          return [{ kind: h.kind, base: h.base, target: h.target, ...(typeof h.stableId === 'string' && { stableId: h.stableId }), ...(typeof h.selector === 'string' ? { selector: h.selector } : {}), optional: h.optional === true, status: typeof h.status === 'string' ? h.status : 'unknown' }]
         }) : []
         const check: RebaseCopyCheck | null = c ? {
           state: typeof c.state === 'string' ? c.state : status?.state ?? 'unknown',
@@ -628,7 +628,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     return out
   }
 
-  async function verify(jobId: string, installedHooks: AddonRebaseHook[] | null): Promise<RebaseJob | { error: string }> {
+  async function verify(jobId: string, evidence: AddonRebaseHook[] | AddonRebaseBaseline | null): Promise<RebaseJob | { error: string }> {
     await load()
     const j = jobs.get(jobId)
     if (!j) return { error: 'no such job' }
@@ -653,6 +653,13 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       const installedSamples = installedManifest?.samples ? await readSamplesFile(j.source.dir).catch(() => null) : null
       const copySamples = copyManifest?.samples ? await readSamplesFile(copyDir(j)).catch(() => null) : null
       // 基线:装着的那份在同一个沙箱里对着新版原插件跑出来的挂接清单;沙箱里没起来时用主窗挂接表那份(渲染层带来);都没有 = 不知道
+      const saved = requiredHookBaseline(evidence)
+      const deep = copyManifest?.deep !== undefined
+      const complete = saved && saved.digest === j.installedDigest && saved.hooks.every(h => h.base === j.bases[0]?.id)
+      const installedHooks = deep ? complete ? saved.hooks : null : Array.isArray(evidence) ? evidence : null
+      if (deep && !complete && !problems.length) {
+        problems.push({ key: 'required-baseline', detail: 'Cannot verify the deep copy without a complete snapshot of required hooks for the installed add-on digest.' })
+      }
       const views0 = viewsOf(installedHooks)
       const base = problems.some((p) => ['manifest', 'id', 'extends'].includes(p.key)) ? null : await sandboxRun(j, j.source.dir, views0, null)
       if (copyManifest?.deep !== undefined && base?.staged !== j.installedDigest) {

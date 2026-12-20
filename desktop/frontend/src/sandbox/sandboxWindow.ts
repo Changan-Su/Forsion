@@ -532,7 +532,7 @@ async function addonCheck(pluginId: string, views: readonly string[]): Promise<{
       // An unobserved hook stays usable in the app, but cannot certify a copy for installation.
       const unverified = h.kind === 'point' && status === 'ok' &&
         (!h.target.pointKind || !pointRegistered(h.baseId, h.target.name, h.target.pointKind))
-      return { id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name,
+      return { id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name, ...(h.label && { stableId: h.label }),
         ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional, status: unverified ? 'unknown' : String(status) }
     })
   }

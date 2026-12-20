@@ -41,6 +41,7 @@ import { pluginDisplayName } from '../display'
 import type { AmadeusPlugin } from '../types'
 import { getRaw, pointChange, removeRaw, setRaw, type PointChange } from './surface'
 import type { AddonHookKind } from './types'
+import { addonPointsEnabled } from './flag'
 import './messages'
 
 /** 换版前核对结论的 key 前缀(后接原插件的运行身份)。 */
@@ -455,9 +456,10 @@ function readStaged(item: MarketPluginUpdate): void {
 /** 主窗每次体检之后跑一遍(control.ts runAddonCheckup)。只读快照、写自己那几把 key、经 IPC 请主进程挡 / 放。 */
 export function runAddonPreswap(env: AddonPreswapEnv): void {
   if (!market) return
+  const pointsOn = addonPointsEnabled()
   const locale = currentLocale()
   for (const base of env.plugins) {
-    if (base.extends?.length || base.dev || base.manifestUnreadable || base.extensionPointProblems?.length) continue
+    if (base.extends?.length || base.dev || (pointsOn && (base.manifestUnreadable || base.extensionPointProblems?.length))) continue
     const item = marketItemOfBase(base)
     const addons = env.addonsOf(base.id)
     const prev = readAddonPreswap(base.id)
@@ -468,6 +470,8 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
       continue
     }
     const version = item.pendingVersion
+    const obsolete = prev.kind === 'ok' && (prev.value.item !== item.id || prev.value.version !== version)
+    if (!pointsOn && obsolete) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
     // 这一轮还没落定(原插件 / 在跑的拓展 setup 没回来,挂接表还会变):先不判
     if (env.activeIds.includes(base.id) && !env.settled(base.id)) continue
     const wanted = addons.filter((a) => env.wanted(a) && !a.blocked)
@@ -475,12 +479,13 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     const key = `${item.id}@${version}`
     if (!staged.has(key)) { readStaged(item); continue }
     const info = staged.get(key) ?? null
-    if (!info || info.manifest.extensionPointProblems?.length || addons.some(a => a.manifestUnreadable)) continue
-    if (prev.kind === 'ok' && (prev.value.item !== item.id || prev.value.version !== version)) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
+    if (pointsOn && (!info || info.manifest.extensionPointProblems?.length || addons.some(a => a.manifestUnreadable))) continue
+    if (pointsOn && obsolete) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
     const result = judgeAddonPreswap({
       version, rollback: item.pendingRollback === true,
-      staged: { gate: info.gate, events: (info.manifest.events ?? []).map((e) => e.name), points: info.manifest.extensionPoints },
-      oldPoints: base.version === item.installedVersion ? base.extensionPoints : undefined,
+      staged: info ? { gate: info.gate, events: (info.manifest.events ?? []).map((e) => e.name),
+        ...(pointsOn && { points: info.manifest.extensionPoints }) } : null,
+      oldPoints: pointsOn && base.version === item.installedVersion ? base.extensionPoints : undefined,
       // 此刻装着那一版声明的活动:装着的就是更新器认的那一版、清单读得出来才算
       oldEvents: !base.manifestUnreadable && base.version === item.installedVersion ? (base.events ?? []).map((e) => e.name) : null,
       addons: wanted.map((a) => ({

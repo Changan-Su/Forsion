@@ -23,7 +23,29 @@ export interface AddonRebaseHook {
   target: string
   /** 界面锚点的选择器。 */
   selector?: string
+  /** Author-provided identity, never the runtime registration counter. */
+  stableId?: string
   optional: boolean
+}
+
+export interface AddonRebaseBaseline {
+  digest: string
+  count: number
+  hooks: AddonRebaseHook[]
+}
+
+/** A partial list, including one truncated by IPC, cannot certify a deep copy. */
+export function requiredHookBaseline(value: unknown): AddonRebaseBaseline | null {
+  if (!value || typeof value !== 'object') return null
+  const { digest, count, hooks } = value as AddonRebaseBaseline
+  if (typeof digest !== 'string' || !/^(ft1|pt1):[a-f0-9]{64}$/.test(digest) ||
+      !Array.isArray(hooks) || !hooks.length || hooks.length > 400 || count !== hooks.length) return null
+  const text = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max
+  if (!hooks.every(h => h && text(h.kind, 40) && text(h.base, 64) && text(h.target, 300) && h.optional === false
+    && (h.selector === undefined || text(h.selector, 300)) && (h.stableId === undefined || text(h.stableId, 300)))) return null
+  return { digest, count, hooks: hooks.map(({ kind, base, target, selector, stableId }) => ({
+    kind, base, target, optional: false, ...(selector && { selector }), ...(stableId && { stableId }),
+  })) }
 }
 
 /** 比对的一边。hooks = null:这一边的挂接清单不知道(装着的那份这次没跑起来);不知道不能当「一条都没有」。 */
@@ -134,12 +156,26 @@ export function compareAddonRebase(installed: AddonRebaseSide, copy: AddonRebase
       const a = [...(A.get(g) ?? [])]
       const b = [...(B.get(g) ?? [])]
       const pairs: [AddonRebaseHook, AddonRebaseHook][] = []
-      // 先按目标精确配对,剩下的按出现顺序配成「换了目标」,还剩的就是少了 / 多了
-      for (let i = a.length - 1; i >= 0; i--) {
-        const j = b.findIndex((y) => KEY(y) === KEY(a[i]))
-        if (j >= 0) { pairs.push([a[i], b[j]]); a.splice(i, 1); b.splice(j, 1) }
+      // Match the author's identity first. For indistinguishable hooks, pair equal requirements
+      // before counting demotions. Registration order can differ between the two sandboxes.
+      const match = (same: (x: AddonRebaseHook, y: AddonRebaseHook) => boolean) => {
+        for (let i = 0; i < a.length;) {
+          const j = b.findIndex(y => same(a[i], y))
+          if (j < 0) { i++; continue }
+          const [from] = a.splice(i, 1)
+          const [to] = b.splice(j, 1)
+          pairs.push([from, to])
+          if (KEY(from) !== KEY(to)) retargeted.push({ from, to })
+        }
       }
-      while (a.length && b.length) { const x = a.shift()!; const y = b.shift()!; pairs.push([x, y]); retargeted.push({ from: x, to: y }) }
+      const identity = (x: AddonRebaseHook, y: AddonRebaseHook) => !!x.stableId && x.stableId === y.stableId
+      match((x, y) => identity(x, y) && KEY(x) === KEY(y) && x.optional === y.optional)
+      match((x, y) => identity(x, y) && KEY(x) === KEY(y))
+      match(identity)
+      match((x, y) => KEY(x) === KEY(y) && x.optional === y.optional)
+      match((x, y) => KEY(x) === KEY(y))
+      match((x, y) => x.optional === y.optional)
+      match(() => true)
       lost.push(...a)
       added.push(...b)
       for (const [x, y] of pairs) if (!x.optional && y.optional) demoted.push(y)
