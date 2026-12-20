@@ -756,7 +756,14 @@ All fields are optional. Set `"extensible": false` in the base manifest to stop 
 
 Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
 
-Check for `ctx.ext` first. Currently `ctx.ext.mount(name, element, subject)`, `ctx.ext.collection(name)` and `ctx.ext.data(name, read)` only return disposers. They never invoke callbacks. The options in `ctx.ui.contextMenu(at, items, { point, subject })` leave the original menu unchanged. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Both `ctx.base.point(name)` and `ctx.base.commands.replace(id, …)` still throw `addon-not-implemented`.
+Check for `ctx.ext` first. On desktop, enable both plugin add-ons and named positions. Base plugins register positions by name. Add-ons use `ctx.base.point(name)`, or `ctx.bases[packageId].point(name)` for an adapter. Runtime-only positions work, but only manifest declarations are available before an update.
+
+- Call `ctx.ext.mount(name, element, subject)` inside your own view. An add-on calls `.add(subject => newButton, { id })` to create a fresh element per view. The host restores it when you redraw the contents. Call `mount` again if you replace the target element. The host header exposes `view.<viewId>.actions`.
+- Name a single menu with `ctx.ui.contextMenu(at, items, { point, subject })`. Add-ons append an item with `.add({ id, label, run(subject) {} })`. Both menus and mounts pass frozen copies of the subject.
+- Register an append-only list with `const formats = ctx.ext.collection(name)`. Add-ons append plain data with `.add({ id, value })`. Call `formats.items?.()` for the current read-only list of entries containing `addonId`, `id` and `value`.
+- Register a local snapshot with `ctx.ext.data(name, read)`. The provider must never write or start a sync. Add-ons call `await ctx.base.point(name).read()` for a frozen `{ version, data }`. Sealed plugins, author opt-outs and user grants follow the same rules as saved plugin data. Access denial, provider errors and timeouts reject the read.
+
+All three `ctx.ext` registrations and `.add()` return disposers. The host also revokes them on unload. With named positions off, `ctx.ext` returns inert disposers, menus open as usual and `ctx.base.point(name)` throws `addon-not-implemented`. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Calling `ctx.base.commands.replace(id, …)` still throws `addon-not-implemented`.
 
 ### Have Tangu write an add-on
 

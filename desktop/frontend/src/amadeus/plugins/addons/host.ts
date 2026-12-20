@@ -29,7 +29,7 @@
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
-import { addonsEnabled } from './flag'
+import { addonPointsEnabled, addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
@@ -38,6 +38,7 @@ import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, typ
 import { attachAddonBaseToolsDeps } from './engineTools'
 import { addonHooks } from './hookTable'
 import { menuOpen } from './menu'
+import { createExtensionApi, pointViewMounted, type PointMenu } from './points'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
 
@@ -62,7 +63,7 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   const self = plugins.find((p) => p.id === pluginId)
   if (!self || self.blocked) return
   if (!self.extends?.length) {
-    ctx.ext = inertExtensions
+    ctx.ext = addonPointsEnabled() ? createExtensionApi(self, scope) : inertExtensions
     return
   }
   // 每个原插件一份门面(适配拓展两份,第 2 期第 5 步;两边都装着、都在跑它才起得来,这里按别名表对到运行身份)
@@ -79,7 +80,11 @@ export function addonAppWrite<F extends (path: string, text: string) => Promise<
 
 /** 插件视图要画之前;返回视图卸下时调的函数。关着(或不是插件的视图):返回空操作,什么都不挂。 */
 export function addonViewMounted(pluginId: string | undefined, viewId: string, root: HTMLElement): () => void {
-  return pluginId && addonsEnabled() ? viewMounted(pluginId, viewId, root) : NOOP
+  if (!pluginId || !addonsEnabled()) return NOOP
+  const detach = viewMounted(pluginId, viewId, root)
+  if (!addonPointsEnabled()) return detach
+  const detachPoints = pointViewMounted(pluginId, viewId, root)
+  return () => { detachPoints(); detach() }
 }
 
 /** 新建标签页把插件视图按插件归到 Space 格子里:拓展自己加的视图归到原插件名下。关着:返回 undefined(按插件自己的 id 归,
@@ -89,8 +94,8 @@ export function addonLauncherGroupOf(plugins: readonly AmadeusPlugin[]): ((plugi
 }
 
 /** 右键菜单打开那一刻。只管插件开的(`owner` 有值);关着或宿主自己开的:`open(items)` 原样打开。 */
-export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
-  return owner && addonsEnabled() ? menuOpen(owner, items, open) : open(items)
+export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu): H {
+  return owner && addonsEnabled() ? menuOpen(owner, items, open, point) : open(items)
 }
 
 /** 命令桥写命令表之前(改标题 / 换键 / 隐藏)。关着:原样返回 `rows`。 */

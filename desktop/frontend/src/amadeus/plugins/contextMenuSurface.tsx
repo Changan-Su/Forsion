@@ -13,12 +13,12 @@ import { addonMenuOpen } from './addons/host'
 import './pluginParts.css'
 
 export type PluginMenuEntry =
-  | { kind: 'item'; label: unknown; run(): void; icon?: string; shortcut?: string; checked?: boolean; disabled?: boolean; danger?: boolean }
+  | { kind: 'item'; label: unknown; run(): void; prepare?(): () => void; icon?: string; shortcut?: string; checked?: boolean; disabled?: boolean; danger?: boolean }
   | { kind: 'sep' }
   | { kind: 'head'; label: unknown }
 export type PluginMenuAt = { x: number; y: number } | { anchor: HTMLElement; align?: 'start' | 'end'; side?: 'bottom' | 'top' }
 /** `owner`:开菜单的插件 id —— 菜单记作它的表面(ctx.ui.capture / record:自己开的菜单盖在自己视图上不算「被挡」)。 */
-export interface PluginMenuOptions { keepOpen?: boolean; owner?: string }
+export interface PluginMenuOptions { keepOpen?: boolean; owner?: string; point?: import('./addons/points').PointMenu }
 /** 调用 = 关;`update` = 换一份行(关了之后是空操作)。 */
 export type PluginMenuHandle = (() => void) & { update(items: readonly PluginMenuEntry[]): void }
 
@@ -58,7 +58,9 @@ export function openPluginContextMenu(
   at: PluginMenuAt, items: readonly PluginMenuEntry[], guard: (run: () => void) => void, onClosed?: () => void, opts: PluginMenuOptions = {},
 ): PluginMenuHandle {
   // 插件拓展「菜单加一项」:插件开的菜单在打开那一刻按挂接表加项、包住 update(addons/;关着 / 宿主自己开的原样打开)
-  return addonMenuOpen(opts.owner, items, (list) => openMenuNow(at, list, guard, onClosed, opts))
+  const point = opts.point
+  const closed = point ? () => { point.close(); onClosed?.() } : onClosed
+  return addonMenuOpen(opts.owner, items, (list) => openMenuNow(at, list, guard, closed, opts), opts.point)
 }
 
 function openMenuNow(
@@ -122,7 +124,12 @@ function webMenu(at: PluginMenuAt, items: readonly PluginMenuEntry[], guard: (ru
             : (
               <button key={i} type="button" role={typeof it.checked === 'boolean' ? 'menuitemcheckbox' : 'menuitem'} aria-checked={typeof it.checked === 'boolean' ? it.checked : undefined}
                 className={it.danger ? 'danger' : undefined} disabled={it.disabled}
-                onClick={() => { if (!opts.keepOpen) close(); guard(() => it.run()) }}>
+                onClick={() => {
+                  // Capture the selected row's subject before closing discards the menu.
+                  const run = opts.point && it.prepare ? it.prepare() : () => it.run()
+                  if (!opts.keepOpen) close()
+                  guard(run)
+                }}>
                 {anyIcon ? <Icon name={it.icon} /> : anyChecked ? <Check size={13} style={{ opacity: it.checked ? 1 : 0 }} /> : null}
                 <span className="plugin-menu-label">{pluginText(it.label)}</span>
                 {it.shortcut ? <kbd className="ctx-shortcut">{it.shortcut}</kbd> : null}
