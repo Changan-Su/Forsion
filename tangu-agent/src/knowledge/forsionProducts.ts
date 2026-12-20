@@ -89,6 +89,7 @@ const sections = (ctx: GuideContext): Record<Exclude<StaticGuideTopic, 'git'>, s
   store: [
     '## Store (商店)',
     '- Where users get plugins, skills, agents, Spaces, themes and web apps; also Installed, Updates and Submit (投稿) for authors. Opened from the "商店" / "Store" icon in the ribbon.',
+    '- Desktop command replacement requires both Plugin add-ons and command replacement. Registration only lists a candidate. The original runs by default. In Settings › Plugins › Installed plugins, open the base plugin’s details › Add-ons (拓展) › Who handles “<command>” (「<命令>」交给谁) and select the add-on for that command. Use its displayed title. Choose Original (原版) to clear the choice on this device. Older clients without this control cannot replace the command.',
     ctx.marketplace
       ? '- Find candidates with `search_marketplace`. Use `recommend_marketplace_plugin` if available to show a card for a candidate that meets the user’s need. Installation is the user’s choice.'
       : '- You cannot search the Store from this conversation; tell the user to open it and search there. Never claim you installed anything.',

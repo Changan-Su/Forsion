@@ -34,6 +34,7 @@ const suites = {
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'test/addonAuthor.test.mjs',
+    'src/tools/builtin/forsionGuide.test.ts',
     'src/contracts/accountRoutes.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',

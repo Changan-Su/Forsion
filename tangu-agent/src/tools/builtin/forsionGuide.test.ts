@@ -86,6 +86,14 @@ describe('forsion_guide 正文按会话形态改说法', () => {
     }
   });
 
+  it('describes the desktop selector in the Store guide without assuming a candidate is active', async () => {
+    const store = await run(base, { topic: 'store' });
+    for (const detail of ['Desktop command replacement requires both Plugin add-ons and command replacement',
+      'The original runs by default', 'base plugin’s details › Add-ons', 'Who handles “<command>”',
+      '交给谁', 'select the add-on', 'Original (原版)', 'on this device']) expect(store).toContain(detail);
+    expect(await run(base, { topic: 'git' })).not.toContain('Who handles');
+  });
+
   it('topic 只取那一节;不传 = 全部;非法值当不传', async () => {
     const penzor = await run(base, { topic: 'penzor_cloud' });
     expect(penzor).toContain('蓬洲云 › 同步 / Penzor Cloud › Sync');
