@@ -31,6 +31,7 @@ import { currentLocale } from '../../../i18n'
 import type { PluginText } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { addonHooks } from './hookTable'
+import { bindPointMenu, pointMenuRows, type PointMenu } from './points'
 import { callAddonStep } from './attribution'
 import type { AddonFacadeEnv, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 
@@ -89,7 +90,7 @@ const writeStatus = (hookId: string, status: AddonHookStatus): void => {
   if (!isPaused(hookId)) addonHooks.setStatus(hookId, status)
 }
 /** 同一时刻只开一份宿主菜单(contextMenuSurface 的 current):记下最后打开的那份,拓展停用时让它重画。 */
-let lastOpen: { owner: string; items: readonly PluginMenuEntry[]; repaint(items: readonly PluginMenuEntry[]): void } | null = null
+let lastOpen: { owner: string; point?: PointMenu; items: readonly PluginMenuEntry[]; repaint(items: readonly PluginMenuEntry[]): void } | null = null
 
 const norm = (s: string): string => s.normalize('NFKC').replace(/\s+/g, ' ').trim().replace(/(…|\.\.\.)$/, '').trim().toLowerCase()
 
@@ -178,7 +179,7 @@ const inEffect = (hookId: string, learn: boolean): boolean => {
   return st !== undefined && st !== 'paused' && (learn || st !== 'mismatch')
 }
 
-function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean): readonly PluginMenuEntry[] {
+function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean, point?: PointMenu): readonly PluginMenuEntry[] {
   let adds: MenuReg[] = []
   // 按挂接表 byBase 的先后(第 5 步设了用户排序后跟着它)
   for (const hook of addonHooks.byBase(owner, 'menu-add')) {
@@ -187,7 +188,8 @@ function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean
   }
   // 学的时候改了状态,别处的订阅可能当场停了前面已经收下的那条:按此刻的状态再筛一遍
   adds = adds.filter((reg) => regs.get(reg.hookId) === reg && addonHooks.get(reg.hookId)?.status !== 'paused')
-  if (!adds.length) return list
+  const named = point ? pointMenuRows(point) : undefined
+  if (!adds.length && !named?.size) return list
   const out: PluginMenuEntry[] = [...list]
   if (out.length && out[out.length - 1].kind !== 'sep') out.push({ kind: 'sep' })
   for (const reg of adds) {
@@ -200,13 +202,22 @@ function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean
         return r.ok ? r.value : ''
       }
       : item.label
-    out.push({
+    const row: PluginMenuEntry = {
       kind: 'item',
       label,
       ...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
       // 菜单画出来之后才被停住的(还没来得及重画):点了也不调
       run: () => { if (addonHooks.get(reg.hookId)?.status !== 'paused') callAddonStep(ref, () => item.run()) },
-    })
+    }
+    if (named) named.set(reg.hookId, row)
+    else out.push(row)
+  }
+  if (named) {
+    // Both kinds follow the user's order. Only the base rows participate in text matching.
+    for (const hook of addonHooks.byBase(owner)) {
+      const row = named.get(hook.id)
+      if (row) out.push(row)
+    }
   }
   return out
 }
@@ -216,7 +227,7 @@ let repaintQueued = false
 /** 最后打开的那份菜单是 owner 的就重画(换行规则:只按认定的菜单判断,不学)。 */
 function repaintOpen(owner: string): void {
   if (!lastOpen || lastOpen.owner !== owner) return
-  try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
+  try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false, lastOpen.point)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
 }
 
 function ensureSubscribed(): void {
@@ -290,17 +301,20 @@ export function createMenuMembers(env: AddonFacadeEnv): AddonMenuMembers {
 }
 
 /** 打开菜单那一刻:按挂接表往 `owner` 的菜单里加项,并包住返回的句柄(`update` 换行时也要再加一遍)。 */
-export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
+export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu): H {
   let hasRegs = false
   for (const reg of regs.values()) if (reg.baseId === owner) { hasRegs = true; break }
-  if (!hasRegs) return open(items)
-  const handle = open(augment(owner, items, true))
+  if (!hasRegs && !point) return open(items)
+  const handle = open(augment(owner, items, true, point))
   const h = handle as unknown as { update?: (next: readonly PluginMenuEntry[]) => void }
   if (h && (typeof h === 'function' || typeof h === 'object') && typeof h.update === 'function') {
     const orig = h.update.bind(h)
-    const entry = { owner, items, repaint: orig }
-    h.update = (next) => { entry.items = next; orig(augment(owner, next, false)) }
+    const entry = { owner, items, repaint: orig, point }
+    h.update = (next) => { entry.items = next; orig(augment(owner, next, false, point)) }
     lastOpen = entry
+    if (point) bindPointMenu(point, () => repaintOpen(owner), () => {
+      if (lastOpen === entry) lastOpen = null
+    })
   }
   return handle
 }
