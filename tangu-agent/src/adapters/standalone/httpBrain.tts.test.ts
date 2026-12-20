@@ -25,6 +25,14 @@ async function start(): Promise<string> {
 afterEach(async () => { await new Promise((r) => srv?.close(() => r(null))) })
 
 describe('httpBrain.tts', () => {
+  it('does not treat a failed catalog read as an empty cloud default', async () => {
+    respond = (_req, res) => { res.writeHead(503); res.end() }
+    const brain = createHttpBrain({ cloudUrl: await start(), token: 'tok' })
+    const profile = { appId: 'tangu', defaultModelId: 'fast' }
+    configureTangu({ brain, profile, profileStore: {} } as any)
+    expect(await listModelCatalog(profile as any)).toMatchObject({ forsion: { status: 'error' }, backgroundModelId: null })
+  })
+
   it('keeps the dictation default separate from the file default across catalog refreshes', async () => {
     let asrModelId: string | null = 'stream'
     respond = (_req, res) => {

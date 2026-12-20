@@ -1256,6 +1256,8 @@ declare global {
       /** Forsion Market:浏览(公开)/ 详情含 README / 安装(下载+按类型解压到 ~/.tangu)/ 已装列表。 */
       engineInbox?: boolean
       automationActions?: readonly string[]
+      unitUiPlan?: () => Promise<UnitMarketRelease[]>
+      unitUiChange?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
       unitMarketReleases?: () => Promise<UnitMarketRelease[]>
       unitMarketApply?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
       marketBrowseOnly?: boolean
@@ -1737,6 +1739,7 @@ export interface AmadeusSyncStatus {
 
 /** 市场卡片(浏览列表)。 */
 export interface UnitMarketRelease {
+  action?: 'install' | 'update' | 'disable' | 'enable' | 'rollback'
   item: string
   plugin: string
   version: string

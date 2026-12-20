@@ -54,7 +54,7 @@ function moveMenuFocus(e: KeyboardEvent<HTMLDivElement>): void {
   items[next]?.focus()
 }
 
-export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn', catalogStatus, namingCatalog }: {
+export function ModelSelect({ onOpen, followNote, followBlocked, models, value, onChange, icon, cloudDefaultId, disabled, defaultLabel, off, ariaLabel, labelId, chip, footer, tagFor, extra, allowCustomId, buttonClassName = 'model-select-btn', catalogStatus, namingCatalog }: {
   models: ModelInfo[]
   /** 空串 = 未选择(跟随默认槽)。 */
   value: string
@@ -62,6 +62,9 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
   icon?: React.ReactNode
   /** 空选实际落到的模型(admin 的 app 级默认槽、资料页「跟随默认」的那一个);有值时空选显示成「跟随… · 某模型」。 */
   cloudDefaultId?: string | null
+  onOpen?: () => void
+  followNote?: React.ReactNode
+  followBlocked?: boolean
   disabled?: boolean
   defaultLabel?: string
   /** A separate explicit off state when the empty ID means inherit. */
@@ -189,8 +192,8 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
     <div ref={wrapRef} className="model-select" data-cmenu>
       <button ref={btnRef} type="button" className={`${buttonClassName}${open ? ' is-open' : ''}${retired ? ' is-retired' : ''}`} title={typeof valueText === 'string' ? valueText : undefined}
         aria-label={labelId ? undefined : ariaLabel} aria-labelledby={labelId ? `${labelId} ${valueId}` : undefined}
-        aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}
-        onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); byKey.current = true; setOpen(true) } }}>
+        aria-expanded={open} disabled={disabled} onClick={() => { if (!open) onOpen?.(); setOpen(!open) }}
+        onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); byKey.current = true; onOpen?.(); setOpen(true) } }}>
         {icon}
         <span className="grow" id={valueId}>{label}{custom && allowCustomId && <small className="profile-model-custom">{t('agentProfile.customModelId')}</small>}</span>
         {chip}
@@ -228,14 +231,15 @@ export function ModelSelect({ models, value, onChange, icon, cloudDefaultId, dis
           {/* 留空 = 回到跟随默认;没有这一项就只能选、不能撤销。 */}
           {/* 默认模型被锁时这一行也锁:能看见、不能选,点了在下面说明(和 ModelOptionList 的锁行同一种画法,用 aria-disabled 不用 disabled,方向键照样能走到) */}
           <button type="button" className={`menu-item${value || off?.active ? '' : ' active'}${followLocked ? ' model-menu-option is-locked' : ''}`} aria-current={value || off?.active ? undefined : 'true'}
-            aria-disabled={followLocked || undefined} aria-expanded={followLocked ? lockTip === FOLLOW_TIP : undefined}
-            onClick={() => { if (followLocked) { setLockTip(lockTip === FOLLOW_TIP ? null : FOLLOW_TIP); return } pick('') }}>
+            aria-disabled={followBlocked || followLocked || undefined} aria-expanded={followLocked ? lockTip === FOLLOW_TIP : undefined}
+            onClick={() => { if (followBlocked) return; if (followLocked) { setLockTip(lockTip === FOLLOW_TIP ? null : FOLLOW_TIP); return } pick('') }}>
             {followLocked
               ? <span className="grow model-lock-name"><span>{followLabel}</span><span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lock.lockedNote(followModel)}</span></span>
               : <span className="grow">{followLabel}</span>}
             {tagFor?.('')}
             <span className="mi-check">{value || off?.active ? '' : <Check size={12} />}</span>
           </button>
+          {followNote}
           {followLocked && lockTip === FOLLOW_TIP && (
             <div className="cm-lock-tip" role="note">
               <div className="menu-section cm-foot">{lock.lockTipText({ name: followName, multiplier: followModel!.multiplier })}</div>

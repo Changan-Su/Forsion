@@ -148,3 +148,5 @@
 /* 限时开放(2026-11-15):后台临时开给这一档的模型,名字下面一行「[限时] 至 11/30」—— 和锁注同位置,琥珀小标签读作「现在能用、限时」 */
 .model-trial-note .model-tag { padding: 0 5px; }
 .pill-lock { flex: none; color: var(--text-muted); }
+
+.model-select-menu .model-check { padding: 6px 12px; color: var(--text-muted); font-size: var(--ui-font-caption); line-height: 1.55; white-space: normal; overflow-wrap: anywhere; }
