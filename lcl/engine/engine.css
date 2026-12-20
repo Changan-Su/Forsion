@@ -94,16 +94,11 @@
 /* 滚轮翻看的滑动框(10-02):框只露 n 格高,里面整区一列按窗口起点 translateY。overflow:clip 不建滚动容器
    (不会被 scrollIntoView / 键盘滚走);留 4px 裁切余量给焦点环、插入线、未读角标。窗外占位 .rb-cell 与槽等高。 */
 .rb-strip { flex-shrink: 0; overflow: clip; overflow-clip-margin: 4px; transition: height 0.2s var(--ease-out, ease-out); }
-.rb-strip-in { display: flex; flex-direction: column; gap: 4px; align-items: center; transition: transform 0.2s var(--ease-out, ease-out); }
+.rb-strip-in { position: relative; display: flex; flex-direction: column; gap: 4px; align-items: center; transition: transform 0.2s var(--ease-out, ease-out); }
 .rb-cell { display: flex; justify-content: center; pointer-events: none; }
-/* 置顶组(12-18 方案 C):上区最前几格,不进滑动框(滚轮不动)。和其余之间一条 1px 线,线 + 组内上下 gap = 9px(Ribbon 的 RIBBON_SEP_H)。
-   收起态居中 16px 宽,展开态左右各缩 8px;颜色走 --overlay-medium(暗色主题另有一档)。让位预览跨线时线跟着挪一格,过渡同 .rb-slot。 */
-.rb-pins { display: flex; flex-direction: column; gap: 4px; align-items: center; flex-shrink: 0; }
-.rb-expanded .rb-pins { align-items: stretch; }
-.rb-sep { flex-shrink: 0; align-self: center; width: 16px; height: 1px; background: var(--overlay-medium, rgba(28, 28, 28, 0.09)); }
-.rb-expanded .rb-sep { align-self: stretch; width: auto; margin: 0 8px; }
-/* 拖动中让位预览把线下的格子挪进置顶那一段(或反过来):滑动框临时不裁切;窗外占位是空的,不会露出别的图标 */
-.rb-strip.rb-strip-open { overflow: visible; }
+/* 分隔线位于统一滑动列的槽间距中,与图标一起滚动。 */
+.rb-sep { position: absolute; pointer-events: none; align-self: center; width: 16px; height: 1px; background: var(--overlay-medium, rgba(28, 28, 28, 0.09)); }
+.rb-expanded .rb-sep { align-self: stretch; width: auto; left: 8px; right: 8px; }
 .rb-expanded .rb-strip-in { align-items: stretch; }
 .rb-expanded .rb-cell { width: 100%; justify-content: stretch; }
 /* 开合时框高与列位移必须同速，命令区底部图标才不会先跳再滑。 */
@@ -204,6 +199,7 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
   opacity: 0; scale: .6 1; transform-origin: left center; transition: var(--lcl-drop-leave);
 }
 .rb-slot.drag-over::before { opacity: 1; scale: 1; transition: var(--lcl-drop-enter); } /* 落点线常驻透明,换落点原地淡出淡入(dropIndicator.css) */
+.rb-slot.drag-over.below::before { top: 100%; }
 .rb-label { font-size: var(--ui-font-body, 13px); line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* .rb 的宽度过渡在文件末尾「Ribbon 开合零位移」一段(2026-11-26 起 --duration-base × --ease-surface) */
 /* ribbon 内可交互元素一律 no-drag(否则落在 -webkit-app-region:drag 的 .rb 上会被当成拖窗)。 */
@@ -1232,8 +1228,8 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 .rb > :is(.rb-head, .rb-group) { align-items: stretch; padding: 0 6px; }
 .rb > .rb-group :is(.rb-slot, .rb-recent-slot, .rb-cell) { width: 100%; justify-content: stretch; }
-.rb > .rb-group :is(.rb-strip-in, .rb-pins) { align-items: stretch; }
-.rb > .rb-group .rb-sep { align-self: stretch; width: auto; margin: 0 8px; }
+.rb > .rb-group .rb-strip-in { align-items: stretch; }
+.rb > .rb-group .rb-sep { width: auto; left: 8px; right: 8px; }
 .rb > :is(.rb-head, .rb-group) .rb-btn { width: 100%; height: 32px; justify-content: flex-start; gap: 8px; padding: 0 7px; }
 /* 名字定宽后会伸出还没长开的按钮:按钮裁掉,余量 6px = 组的内距(裁在条的右缘;收起态 top:-3px 的数字角标、右缘 35px 也都在里面) */
 .rb > :is(.rb-head, .rb-group) .rb-btn { overflow: clip; overflow-clip-margin: 6px; }
