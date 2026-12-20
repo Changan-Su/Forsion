@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { staticResumeBlocker } from '../src/services/runResume.js';
 
 const PM = 'plugin:third-party-study/study';
 let stored: unknown = null;
@@ -14,10 +15,9 @@ vi.mock('../src/seams/runtime.js', async (orig) => {
 const src = (p: string) => readFileSync(path.join(__dirname, '..', 'src', p), 'utf8');
 
 describe('自动续跑:插件模式的会话不续', () => {
-  beforeEach(() => { process.env.TANGU_PLUGIN_MODES = '1'; });
-  afterEach(() => { delete process.env.TANGU_PLUGIN_MODES; stored = null; });
+  beforeEach(() => { vi.stubEnv('TANGU_PLUGIN_MODES', undefined); });
+  afterEach(() => { vi.unstubAllEnvs(); stored = null; });
   it('存值是插件模式 → plugin_mode', async () => {
-    const { staticResumeBlocker } = await import('../src/services/runResume.js');
     stored = JSON.stringify({ mode: PM });
     const run = { id: 'r', session_id: 's', user_id: 'u', app_id: 'a', model_id: null, assistant_message_id: null, input: { hostRecovery: true } };
     expect(await staticResumeBlocker(run as any, 'app_update' as any, 'user')).toBe('plugin_mode');

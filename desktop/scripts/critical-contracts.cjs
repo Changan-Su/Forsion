@@ -4,6 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
+    'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
     'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
@@ -73,6 +74,7 @@ const suites = {
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
+    'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',

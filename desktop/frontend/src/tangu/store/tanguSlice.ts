@@ -1220,6 +1220,7 @@ type SessionMode = 'chat' | 'work'
 /** 界面动作 / Agent 命令的结果(与 agentCommands 的 UiActionResult 同形)。 */
 type UiCommandResult = { ok: boolean; error?: string; state?: string; result?: string; pending?: boolean }
 let sessionRefreshSequence = 0
+let pluginModeRefreshSequence = 0
 let appliedSessionRefresh = 0
 let host: TanguSliceDeps
 /** 组装时绑定的 store 句柄:模块级辅助函数(不在 createTanguSlice 闭包里)经它读写,不 import useApp。 */
@@ -3355,8 +3356,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
 
   pluginModes: [],
   refreshPluginModes: async () => {
+    // 菜单打开时的旧请求可能比启停通知后的重查更晚返回。
+    const seq = ++pluginModeRefreshSequence
+    const generation = host.authGen()
     const modes = await api.listPluginModes(homeTarget()).catch(() => [])
-    set({ pluginModes: modes })
+    if (seq === pluginModeRefreshSequence && generation === host.authGen()) set({ pluginModes: modes })
   },
   newModeSession: (mode) => {
     const cur = get().sessions.find((x) => x.id === get().activeId)

@@ -1,3 +1,4 @@
+import { subscribePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { useChildChat } from './childChatStore'
 import { PRODUCT } from '../product'
 /**
@@ -373,6 +374,10 @@ export function installTanguSlice(mod: TanguSliceModule): void {
     agentWriteKnown,
   }
   useApp.setState(mod.create(useApp.setState, useApp.getState, deps))
+  // 与本窗的 Tangu store 同寿命。插件启停后,已打开的会话也要更新模式名称和可用性。
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.tangu?.mobile && !window.tangu?.unitPage) {
+    subscribePluginRuntimeChanged(() => { void useApp.getState().refreshPluginModes?.() })
+  }
 }
 
 /** openFeedback 等账号查询时的请求号:新的一次打开 / 关闭都会让在途的那次作废。 */

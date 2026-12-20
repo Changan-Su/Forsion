@@ -440,7 +440,7 @@ KEYS.push('dmsteer'); OPT_IN.add('dmsteer');
 //   答对,且这一轮走的是话题记忆(system_prompt 事件带 topicReplay:mode=topic、当前话题 = 露营),回放里没有第一个话题的原文行。
 //   --dmtopic-off = 负对照:关掉 compaction.topicMemory,只靠线性摘要,答没答对记下来对比(归档用 --kind neg)
 KEYS.push('dmtopic'); OPT_IN.add('dmtopic');
-// study(学习模式插件):装 extensions/forsion-study、开 TANGU_PLUGIN_MODES,在学习模式会话里判契约六条(见场景注释)
+// study(学习模式插件):装 extensions/forsion-study,用引擎默认配置在学习模式会话里判契约六条(见场景注释)
 KEYS.push('study'); OPT_IN.add('study');
 // studymem(学习模式写记忆):学习模式会话里请它记下卡在哪,判它真调了 remember、记忆里那一条行尾带本插件的来源记号
 KEYS.push('studymem'); OPT_IN.add('studymem');
@@ -1869,7 +1869,6 @@ const spawnOptions = { env: {
   ...(ONLY.has('supernote')||ONLY.has('supersteady')?{FORSION_AMADEUS_VAULT:workspace,FORSION_AMADEUS_CONFIG:''}:{}),
   ...(ONLY.has('retryintent') ? { FORSION_AMADEUS_CONFIG: join(home, 'retry-config.json'), FORSION_AMADEUS_VAULT: workspace } : {}),
   TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
-  ...(ONLY.has('study') || ONLY.has('studymem') ? { TANGU_PLUGIN_MODES: '1' } : {}),
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
   } : {}),
@@ -1906,6 +1905,8 @@ const spawnOptions = { env: {
   ...(ONLY.has('remotesession') ? { AGENT_SANDBOX_SESSION_DIR: REMOTE_SESSION_SANDBOX } : {}),
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
+// 学习场景验证普通启动路径,不继承开发机对总开关的覆盖。只改子进程的副本。
+if (ONLY.has('study') || ONLY.has('studymem')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
 let childExit = null;
 function spawnLiveEngine() {
   childExit = null;
@@ -7910,7 +7911,7 @@ Then reply with only the command output.`,
       output: ev.streamed, toolCalls: ev.toolCalls,
     };
   });
-  // study(学习模式插件):装上 extensions/forsion-study,开插件模式闸,在学习模式会话里按教材(3 页 PDF)学一个知识点。
+  // study(学习模式插件):装上 extensions/forsion-study,用引擎默认配置,在学习模式会话里按教材(3 页 PDF)学一个知识点。
   //   判六条(契约 modes/study.md):① 第一轮 ask_user 之前的正文不给答案 ② 出题走 ask_user ③ 判完调 study_record、
   //   结果不是 Error、落进学习本 ④ 被反驳那一轮重读教材、不改口、引第 2 页 ⑤ 同一题第三次答错给讲解 ⑥ 复述逐句批改。
   //   另判:开场第一个工具是 study_due、工具都在模式点名的面里、普通会话的工具面里没有学习工具(负对照)。
