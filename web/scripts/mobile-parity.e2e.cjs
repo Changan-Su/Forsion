@@ -198,7 +198,7 @@ async function main() {
         assert(await page.getByText('Renamed fixture', { exact: true }).count())
       })
       // On a phone More holds only the page's own rows. A first-level list has none, so the button is not drawn there; what
-      // used to live in it sits on the Me page (settings, light / dark, command palette, achievements…) and on the Apps page
+      // used to live in it sits on the Me page (settings, light / dark, command palette, and achievements when the developer option shows them) and on the Apps page
       // (the store and the other launchers).
       await check('view search uses mobile actions; a first-level list has no More, its rows live on the Me and Apps pages', async () => {
         await page.locator('[data-chrome-action="search"]').click()
@@ -209,7 +209,9 @@ async function main() {
         assert.equal(await page.locator('[data-chrome-action="more"]').count(), 0, 'a first-level list has nothing of its own')
         await page.locator('.bmc-dock [data-space="@me"]').click()
         await phonePage('me').waitFor()
-        for (const id of ['rb-settings', 'rb-mode', 'rb-cmd', 'rb-achievements']) assert.equal(await pageRow(id).count(), 1, `${id} on the Me page`)
+        for (const id of ['rb-settings', 'rb-mode', 'rb-cmd']) assert.equal(await pageRow(id).count(), 1, `${id} on the Me page`)
+        // Clean storage: the developer option that shows achievements is off.
+        assert.equal(await pageRow('rb-achievements').count(), 0, 'achievements stay hidden by default')
         await shot(`me-${config.width}-${config.mode}.png`)
         await guardSettled(true)
         await page.goBack()

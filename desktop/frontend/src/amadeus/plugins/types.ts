@@ -8,7 +8,7 @@ import type { SyncSnapshot } from '../../services/syncSetup'
 import type { InboxChannel } from '../../services/inboxChannel'
 import type { ComponentType } from 'react'
 import type { PropertyTypeDef } from '../blocks/database/propertyTypes'
-import type { PluginOnboardingSpec } from '@amadeus-shared/ipc'
+import type { PluginExtensionFields, PluginOnboardingSpec } from '@amadeus-shared/ipc'
 import type { ExtendViewController } from '@lcl/engine/extendView'
 import type { CommandInvoke } from '@lcl/engine/types'
 import type { FloatingTocOptions } from '@lcl/engine/FloatingToc'
@@ -2367,7 +2367,7 @@ export type PluginIconName =
   | 'callout-warning' | 'pin' | 'cursor' | 'button' | 'cloud' | 'workflow' | 'agent' | 'mail' | 'mail-open'
   | 'archive' | 'unarchive' | 'trash' | 'refresh' | 'highlight' | 'underline' | 'strikethrough' | 'annotate' | 'copy'
   | 'cite' | 'circle' | 'circle-check' | 'lock' | 'hard-drive' | 'penzor' | 'audio-lines' | 'notebook-pen' | 'bell'
-  | 'gauge' | 'coins' | 'clock' | 'gift' | 'tent' | 'user' | 'shield' | 'package' | 'activity' | 'message' | 'plug'
+  | 'gauge' | 'coins' | 'clock' | 'gift' | 'graduation-cap' | 'tent' | 'user' | 'shield' | 'package' | 'activity' | 'message' | 'plug'
   | 'list-checks' | 'bot' | 'inbox' | 'notebook-text' | 'book-open' | 'briefcase' | 'calendar-days'
   | 'message-circle' | 'folder-open' | 'file-text' | 'star' | 'heart' | 'home' | 'target' | 'zap' | 'globe' | 'music'
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
@@ -2390,6 +2390,20 @@ export interface PluginContextMenuItem {
 }
 /** A menu entry: a row, a divider line, or a small section heading above the rows that follow it. */
 export type PluginContextMenuEntry = PluginContextMenuItem | { separator: true } | { section: PluginText }
+
+export interface PluginContextMenuOptions {
+  keepOpen?: boolean
+  onClose?(): void
+  point?: string
+  subject?: unknown
+}
+
+/** Optional on older hosts. Registrations are inert and return a disposer. */
+export interface PluginExtensionApi {
+  mount(name: string, element: HTMLElement, subject?: unknown): () => void
+  collection(name: string): () => void
+  data(name: string, read: () => unknown): () => void
+}
 /** Open a menu (or popover) under a button instead of at a point: the host measures the element, keeps the menu on
  *  screen and accounts for UI zoom. `align: 'end'` lines the menu's right edge up with the element's; `side: 'top'`
  *  opens above it (flips when there is no room). */
@@ -3096,8 +3110,8 @@ export interface PluginContext {
      *  native bottom sheet (sections become its groups; `keepOpen` / `update` don't apply there). `opts.onClose` runs
      *  once when the menu closes, however it closed. Older hosts drop the new fields — feature-detect with
      *  `ctx.ui.icon`, which arrived in the same version. */
-    contextMenu?(x: number, y: number, items: PluginContextMenuEntry[], opts?: { keepOpen?: boolean; onClose?(): void }): PluginMenuHandle
-    contextMenu?(at: PluginAnchor, items: PluginContextMenuEntry[], opts?: { keepOpen?: boolean; onClose?(): void }): PluginMenuHandle
+    contextMenu?(x: number, y: number, items: PluginContextMenuEntry[], opts?: PluginContextMenuOptions): PluginMenuHandle
+    contextMenu?(at: PluginAnchor, items: PluginContextMenuEntry[], opts?: PluginContextMenuOptions): PluginMenuHandle
     /** Shared prompt input + live model catalog. Local draft; the plugin owns submission.
      *  Feature-detect on older hosts. The host disposes mounts on disable/reload/setup failure.
      *  `modelPicker` / `toolbar` / `suggest` / `insertText` arrived together: older hosts ignore the options, so check
@@ -3449,6 +3463,21 @@ export interface PluginContext {
      *  `runId`, the subscription follows whichever session runs it and fires once more (idle, `runId: null`)
      *  when that run ends. */
     subscribeAgentStatus?(cb: (s: import('./tanguSeam').TanguAgentStatus) => void, sessionId?: import('./tanguSeam').TanguSessionTarget): () => void
+    /** The view half of a Chat mode your plugin adds (2026-12-19+, off unless the host enables plugin modes).
+     *  The engine half lives in `tangu-plugin.json` → `modes` and is what decides tools, rules and memory; this call
+     *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
+     *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
+     *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
+     *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
+     *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
+     *  no session handle. Hosts before 2.15.4 do not have this method. */
+    registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
+    /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
+     *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
+     *  your own package can be opened. `draft` is put in the input box and is never sent; the user presses Enter.
+     *  Never throws: when the mode is not available (plugin modes are off, or the engine has not loaded it) you get
+     *  `{ ok: false, error }`. Hosts without Tangu chat do not have this method; feature-detect it. */
+    startChatMode?(modeId: string, opts?: { draft?: string }): Promise<{ ok: boolean; error?: string; sessionId?: string }>
     /** Stop a running agent run (2026-11-13+). Same path as the stop button in the chat input.
      *  - string / `null` / omitted: a session id, same meaning as `agentStatus(sessionId?)` (omitted = the
      *    active session in the main area).
@@ -3818,6 +3847,8 @@ export interface PluginContext {
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
   stage?: PluginStageApi
+  /** Named positions on the base plugin. Check for `ctx.ext` before use. */
+  ext?: PluginExtensionApi
   /** Present on an add-on's ctx (manifest `extends` + `apiVersion: 2`) on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
    *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
@@ -4146,7 +4177,7 @@ export interface PluginHomeApi {
   track(event: 'home.edit' | (string & {})): void
 }
 
-export interface AmadeusPlugin {
+export interface AmadeusPlugin extends PluginExtensionFields {
   id: string
   /** 安装目录名(外置插件,主进程扫出来的;见 ExternalPluginSource.dir)。 */
   dir?: string
@@ -4252,6 +4283,8 @@ export interface AmadeusPlugin {
   /** 拓展包带了引擎那一半(tangu-plugins/ 或 skills/),本次启动「拓展的工具和技能」开着、门禁放行(主进程装载器报)。
    *  主窗口按拓展状态决定点不点它的目录名(`dir`)给引擎(addons/engineHalf.ts)。External plugins only. */
   addonEngineHalf?: boolean
+  /** 宿主的安装记录写着从商店装的(主进程装载器报;没记录 / 读不出不报)。设置页的来源标。 */
+  installedFrom?: 'store'
   /** 拓展包的顶层目录这一轮读不出来:带没带引擎那一半不知道(清单不完整时,点名不拿它的目录做增减)。只在「拓展的工具和技能」开着时报。 */
   addonEngineHalfUnknown?: boolean
   /** 开发副本遮住的安装版目录名(共享 plugins/ 下)。只在「拓展的工具和技能」开着时报;点名据此撤掉之前点过的那份。 */

@@ -652,6 +652,15 @@ export const getCompactionSettings = (t: EngineTarget) =>
 export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent?: number | null; topicMemory?: boolean | null }) =>
   request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
 
+/** 本机引擎装着的插件模式(闸关 / 老引擎 / 非本机 → 空)。见 views/chatModes.ts。 */
+/** 引擎的插件模式闸开没开(读不到 / 老引擎 = 没开)。 */
+export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean> =>
+  request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, () => false)
+
+export const listPluginModes = (t: EngineTarget) =>
+  request<{ enabled?: boolean; modes?: import('../views/chatModes').EnginePluginMode[] }>(t, '/agent/plugin-modes')
+    .then((r) => (r.enabled ? r.modes || [] : []), () => [])
+
 /** host 端外部 agent 引擎清单(含 available 检测 + 每引擎默认模型;云端/非 host → 抛或空 → 调用方回退 [])。 */
 export const listEngines = (t: EngineTarget) =>
   request<{ engines: Array<{ id: string; name: string; available?: boolean; status?: 'available' | 'needs-signin' | 'not-installed'; defaultModel?: string; setup?: string }> }>(t, '/agent/engines').then((r) => r.engines || [])
@@ -1101,6 +1110,8 @@ export interface AgentMemoryEntry { id: string; content: string; source: AgentMe
 export interface AgentMemorySnapshot {
   version: string; content: string; entries: AgentMemoryEntry[]; updatedAt: number
   tombstones: Array<{ id: string; forgottenAt: number }>
+  /** 本机:插件模式记下的条目按来源(p.<哈希>)在常驻、详情、归档里各几条。 */
+  pluginSources?: Record<string, number>
   /** 云端(网页 / 手机)= 桌面同步上来的那份:能改(按 version 比对交换),没有版本记录与 Dream。 */
   cloud?: boolean
   /** 本机名、系统、账号里别台的名字(按条标适用范围,tangu-agent contracts/deviceTags.ts);老引擎 / 云端没有。 */
@@ -1119,6 +1130,11 @@ export const getAgentMemory = (t: EngineTarget, slug: string) =>
   getAgentMemorySnapshot(t, slug).then((r) => r.content)
 export const putAgentMemory = (t: EngineTarget, slug: string, content: string, expectedVersion: string) =>
   request<AgentMemorySnapshot>(t, agentMemoryPath(slug), { method: 'PUT', body: JSON.stringify({ content, expectedVersion }) })
+/** 清掉某个插件在这个 Agent 本机记忆里记下的条目(source = 行尾记号里的 p.<哈希>):常驻、详情、归档,和该插件模式会话的待整理候选。
+ *  只清本机这份(Agent 同步封着时别的设备不受影响);共用默认 Agent 记忆的回 409 SHARED_MEMORY。每条单独落盘,可能部分成功:看 failed。 */
+export const forgetAgentMemorySource = (t: EngineTarget, slug: string, source: string) =>
+  request<AgentMemorySnapshot & { removed: number; failed: number; candidates: number }>(t, `/agent/agents/${encodeURIComponent(slug)}/memory/forget-source`, { method: 'POST', body: JSON.stringify({ source }) })
+
 export const mutateAgentMemoryEntry = (t: EngineTarget, slug: string, body: { action: 'add' | 'update' | 'forget'; id?: string; fact?: string; expectedVersion: string; /** 不给 = 新的一条是所有设备;改一条沿用原标签 */ appliesTo?: 'all' | 'this-computer' | 'this-os'; /** 只跟 forget 走:遗忘理由(帮助改进 P3,枚举) */ reason?: 'wrong' | 'stale' | 'unwanted' | 'duplicate' }) =>
   request<AgentMemorySnapshot>(t, `${agentMemoryPath(slug)}/entries`, { method: 'POST', body: JSON.stringify(body) })
 /** 把一条 Agent 记忆交给所有 Agent:原句追加进 human/AGENT.md,写成后才从这位的记忆里拿掉;409 = 读出之后改过(两边都没动)。只在宿主本机。 */

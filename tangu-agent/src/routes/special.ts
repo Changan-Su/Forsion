@@ -100,6 +100,7 @@ import { appendMuseFeedback, applyOnboardingIntro, countObservedHits, decideMuse
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { ledger } from '../services/telemetryLedger.js';
+import { rawConfigIsPluginMode } from '../services/pluginModes.js';
 
 const router = Router();
 
@@ -406,6 +407,8 @@ router.post('/agent/special/muse/todos/inject', authMiddleware, async (req: Auth
     const sRows = await query<any[]>(`SELECT user_id, model_id, agent_config FROM chat_sessions WHERE id = ? LIMIT 1`, [sessionId]);
     const s = sRows[0];
     if (!s || s.user_id !== userId) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不收 Muse 待办:不起 run、不写历史,待办也不标成已注入
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     let sessionAgentConfig: any = {};
     try {
       const raw = s.agent_config;

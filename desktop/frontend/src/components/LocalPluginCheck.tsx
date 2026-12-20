@@ -106,9 +106,12 @@ export function PluginComparison({ row }: { row: Row }) {
   </span>
 }
 
-export function PluginFeatureCheck({ id }: { id?: string }) {
+/** store = 宿主的安装记录写着从商店装的:这一行「功能未验证」说的是本窗没做功能自检,放在商店安装上读起来像对这个插件的警告,
+ *  所以不显示;不换成任何「已验证」的说法(开关保存回读核过的那句照显示)。 */
+export function PluginFeatureCheck({ id, store = false }: { id?: string; store?: boolean }) {
   const { t } = useI18n()
   const label = id && verifiedPluginSwitch(id)
+  if (!label && store) return null
   return <div className="mk-muted" data-plugin-feature-check role="status">
     {label ? t('localCheck.switchVerified', { label }) : t('localCheck.unverified')}
   </div>
@@ -149,7 +152,7 @@ function EngineCheck({ id, entry, standalone }: { id: string; entry: InstalledIt
   </div>
 }
 
-export function LocalPluginCheck({ slug, engineOnly = false }: { slug: string; engineOnly?: boolean }) {
+export function LocalPluginCheck({ slug, engineOnly = false, store = false }: { slug: string; engineOnly?: boolean; store?: boolean }) {
   const { t } = useI18n()
   const { data, refresh } = useLocalInventory(engineOnly)
   const row = !engineOnly ? data?.plugins.find(p => p.slug === slug) : undefined
@@ -180,7 +183,7 @@ export function LocalPluginCheck({ slug, engineOnly = false }: { slug: string; e
         : !ids.length ? <div>{t('localCheck.engineNone')}</div>
         : ids.map(id => <EngineCheck key={id} id={id} entry={entry} standalone={engineOnly} />))}
     </div>
-    <PluginFeatureCheck id={row?.status === 'same' ? row.id : undefined} />
+    <PluginFeatureCheck id={row?.status === 'same' ? row.id : undefined} store={store} />
     <button type="button" className="btn sm ghost" onClick={refresh}>{t('localCheck.retry')}</button>
   </div>
 }

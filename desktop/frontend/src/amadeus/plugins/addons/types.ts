@@ -54,10 +54,12 @@ export type AddonHookKind =
   | 'menu-add'
   /** 圈在原插件视图里的样式。 */
   | 'style'
+  | 'point'
+  | 'replace'
 
 export const ADDON_HOOK_KINDS: readonly AddonHookKind[] = [
   'command-before', 'command-after', 'command-overlay', 'signal', 'data-read',
-  'view-insert', 'view-on', 'view-text', 'menu-add', 'style',
+  'view-insert', 'view-on', 'view-text', 'menu-add', 'style', 'point', 'replace',
 ]
 
 /** 一条挂接此刻的状态(方案 4.5 的状态表,落到单条上)。正常运行时界面上不显示任何标签,只有不是 'ok' 才出现。 */
@@ -98,6 +100,8 @@ export type AddonState =
   | 'faulted'
   /** 这次装载 setup 出错(加载失败)。 */
   | 'failed'
+  /** The author of a base plugin disabled add-ons in its manifest. */
+  | 'author-closed'
   /** 原插件版本太低(低于 extends.minVersion)。 */
   | 'base-too-old'
   /** 原插件没装。 */
@@ -167,6 +171,18 @@ export interface AddonHookRecord extends AddonHookInput {
   status: AddonHookStatus
 }
 
+export type AddonPointHook = AddonHookRecord & { kind: 'point' }
+export type AddonReplaceHook = AddonHookRecord & { kind: 'replace' }
+
+/** Reserved calls throw before registering a hook. */
+export interface AddonPointMembers {
+  point(name: string): never
+}
+
+export interface AddonReplaceMembers {
+  replace(commandId: string, ...args: unknown[]): never
+}
+
 /** 挂接表的变化(订阅者据此重算:命令表重新同步、详情页刷新、体检)。 */
 export interface AddonHookChange {
   type: 'add' | 'remove' | 'status'
@@ -187,7 +203,7 @@ export interface AddonBaseInfo {
  * 拓展拿到的 `ctx.base`(只有拓展的 ctx 上有,而且只在「插件拓展」开着的桌面上)。每次调用都落成挂接表里的一条,
  * 都返回撤销函数;拓展停用时宿主一并撤。还没轮到的那几步,成员调用会抛「还没实现」(code `addon-not-implemented`)。
  */
-export interface AddonBase extends AddonBaseInfo, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
+export interface AddonBase extends AddonBaseInfo, AddonPointMembers, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
 
 /** `ctx.bases`:extends 里每个原插件一份门面,按 extends 里写的包名索引(第 2 期第 5 步)。 */
 export type AddonBases = Readonly<Record<string, AddonBase>>

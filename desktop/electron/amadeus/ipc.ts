@@ -13,7 +13,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorag
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
-import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
+import { addonOverlayOf, addonSamplesOf, extendsOf, extensionFieldsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonEngineEnabled, pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -727,7 +727,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
    *    引擎也只认一个 bundle 根(子目录放了也不生效);不可卸载,想不用关开关;
    *  · 目录空 / 无 Space → 不列;有 main.js 但 manifest 缺失或坏 → 列出为 blocked:'invalid' 带原因,让桌面把失败回写给 agent
    *    (agentSpaceSync),而不是静默消失。只有桌面 IPC 路径带它(unit 设备页不带:Space 主槽在桌面)。 */
-  const readAgentSpacePlugins = async (seen: Set<string>): Promise<ExternalPluginSource[]> => {
+  const readAgentSpacePlugins = async (seen: Set<string>, addonBaseDirs?: Map<string, string>): Promise<ExternalPluginSource[]> => {
     const out: ExternalPluginSource[] = []
     const root = path.join(tanguDataDir(), 'agents')
     let entries: import('node:fs').Dirent[]
@@ -773,6 +773,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         readPluginIconDataUrl(sdir),
       ])
       seen.add(id)
+      if (!invalid && !blocked) addonBaseDirs?.set(id, sdir)
       out.push({
         id,
         name: str(m?.name, 120) || `${e.name} Space`,
@@ -833,6 +834,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
       network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
+      extensionPoints?: unknown; extensible?: unknown
     }
     for (const product of products) {
       const pdir = product.root
@@ -925,6 +927,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         network: networkOf(m?.network),
         widgets,
         events: sanitizeEvents(m?.events),
+        ...extensionFieldsOf(m ?? {}),
         // fileExtensions 刻意不透出:声明了就已经 blocked,再把它传下去只会让下游误以为这套后缀受保护。
         blocked: blocked ?? undefined,
         ...(manifestUnreadable ? { manifestUnreadable: true } : {}),
@@ -941,9 +944,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return out
   }
 
-  /** ctx.net 的白名单从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
+  /** ctx.net 的白名单和拓展代读数据时的作者声明从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
    *  插件 id → 目录。渲染层每次重载插件都会经 listPlugins 重算它;agent 自建 Space 不在其中(没有「用户点安装」这一步授权)。 */
-  let netSourceDirs: Map<string, string> | null = null
+  let pluginSourceDirs: Map<string, string> | null = null
+  // Agent Space 也能作原插件。单独记录目录供拓展代读，ctx.net 仍只查 pluginSourceDirs。
+  let agentSpaceDirs: Map<string, string> | undefined
 
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
@@ -1039,6 +1044,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         // 读不到顶层目录 ≠ 没带:这一轮清单算不完整,渲染层不拿它去撤引擎里在跑的
         if (engineDirs === null) inventoryIncomplete = true
         // 入口验签没过(见下)也会变成 blocked,所以是 let;addonEngineHalf 等最终 blocked 定了再算
+        let fromStore = false
         let blocked: ExternalPluginSource['blocked'] | null = gate.blocked
         let blockedReason = gate.reason
         // main.js 仅在「未显式声明 main 且确是捆绑包」时可省(空代码 no-op);显式声明的 main 读不到 /
@@ -1071,10 +1077,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
             entryBytes = null
           }
         }
+        // 设置页的来源标(「商店」):只认读得出、写着 store 的记录;没记录 / 读不出都不标(读失败 ≠ 不是商店装的,也不说是)。
+        // 拒载的那份也读,好照样标出来源
+        const record = await readPluginInstallRecord(forsionHomeDir(), e.name)
+        fromStore = record.state === 'ok' && record.record.source === 'store'
         if (!blocked) {
           // 安装身份(2026-12-19):目录里 manifest 的 id 要和宿主装它时记下的包 id 一致。商店目录没有可用记录 = 不知道,拒载;
           // 随包目录有记录就核,手动目录不核(口径见 pluginInstallRecord.ts)。拒了同样不交代码、不给资产根。
-          const verdict = identityVerdict(e.name, await readPluginInstallRecord(forsionHomeDir(), e.name), m.id)
+          const verdict = identityVerdict(e.name, record, m.id)
           if (!verdict.ok) {
             console.warn(`[amadeus] 插件 "${e.name}" 安装身份对不上,不交给渲染层,按加载失败列出:${verdict.reason}`)
             blocked = 'identity'
@@ -1119,6 +1129,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           ...(await hasAutomationTemplates(pdir) ? { automations: true as const } : {}),
           ...(addonEngineHalf ? { addonEngineHalf: true } : {}),
           ...(engineDirs === null ? { addonEngineHalfUnknown: true as const } : {}),
+          ...(fromStore ? { installedFrom: 'store' as const } : {}),
           ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
             ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
           ...(assets ? { assetBase: assets.base, assetFiles: assets.files } : {}),
@@ -1135,12 +1146,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
     if (!opts.inspect) refreshPluginExts()
     if (opts.assets) setPluginAssetRoots(assetRoots)
+    const spaceDirs = opts.agents && addonsOn ? new Map<string, string>() : undefined
+    const spaces = opts.agents ? await readAgentSpacePlugins(seen, spaceDirs) : [] // 主根之后:同 id 主根先赢
     if (opts.dev && !opts.inspect) {
-      netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
+      pluginSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
+      agentSpaceDirs = spaceDirs
     }
-    if (opts.agents) out.push(...(await readAgentSpacePlugins(seen))) // 主根之后:同 id 主根先赢
+    out.push(...spaces)
     if (addonsOn && inventoryIncomplete) {
       // Keep the array IPC contract. The context bridge copies elements, not custom properties on an array.
       if (!out.length) throw new Error(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)
@@ -1192,7 +1206,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const addonDataChoices = createAddonDataAccess({ home: forsionHomeDir })
   const sandboxInfo = sandboxSelf()
   const assertAddonMayRead = async (addonId: unknown, baseId: string): Promise<void> => {
-    const gate = await addonReadAllowed({ home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant })
+    const gate = await addonReadAllowed({
+      home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant,
+      baseDir: pluginSourceDirs ? pluginSourceDirs.get(baseId) ?? agentSpaceDirs?.get(baseId) ?? null : undefined,
+    })
     if (!gate.ok) throw new Error(`addon-data-denied: ${gate.reason}`)
   }
   const pluginDataFile = (id: unknown): string | null =>
@@ -1463,12 +1480,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
 
   // ctx.net(2026-11-16+,electron/pluginNet.ts):主进程代插件请求它在 manifest `network` 里声明过的 https 域名。
-  // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(netSourceDirs)。
+  // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(pluginSourceDirs)。
   // 直接挂 ipcMain:不走 handle() —— 那条带「库换了就拒」的闸,还会进 Unit 设备页的派发表,联网跟库无关、也不给远端。
   const pluginNetworkPatterns = createManifestPatternLookup({
     sourceDir: async (id) => {
-      if (!netSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
-      return netSourceDirs?.get(id) ?? null
+      if (!pluginSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
+      return pluginSourceDirs?.get(id) ?? null
     },
     idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
     warn: (m) => console.warn(m),

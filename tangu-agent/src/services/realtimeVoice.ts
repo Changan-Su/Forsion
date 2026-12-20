@@ -23,6 +23,7 @@
  * 自己不跑 loop)—— 它经 handleRealtimeUpgrade 接手 Upgrade,把「连哪个上游」「委派的 run 交给谁跑」换成自己的,其余(人设、
  * 转写落库、改正、重连)是同一份代码。网关上人设从云端取(cloudAgentStore / brain.memory),不读本机文件。
  */
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from './pluginModes.js';
 import { getAgentForRun } from '../agents/standIn.js';
 import type { IncomingMessage, Server } from 'node:http';
 import { channelHub } from '../channels/hub.js';
@@ -41,6 +42,7 @@ import { agentsDir, readHumanFile, readUserMdForPrompt } from '../core/tanguHome
 import { memoryUse } from './specialAgentsConfig.js';
 import { ABOUT_HUMAN_LIMITS, clipForPrompt } from '../contracts/promptClip.js';
 import { createMemoryRepository } from './memoryRepository.js';
+import { labelPluginLines } from './memoryRecall.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
 import { wellFormed } from '../llm/wellFormedJson.js';
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
@@ -115,6 +117,7 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
   if (user) sections.push(`## About the user\n${clipForPrompt(user, ABOUT_HUMAN_LIMITS['MEMORY.md'])}`);
   const portrait = own ? readHumanFile('SOUL.md').trim() : ''; // 画像:Agent 们对这个人的认识,同 renderAboutHuman 按整条截前 2000 字
   if (portrait) sections.push(`## How agents see the human\n${clipForPrompt(portrait, ABOUT_HUMAN_LIMITS['SOUL.md'])}`);
+  memory = labelPluginLines(memory); // 插件模式记下的条目标成材料,和文字对话的回忆同一个标注
   if (memory.trim()) sections.push(`## Your memory\n${clip(textForThisDevice(memory.trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry'), 3000)}`); // 别台的条目折成一行(11-06)
   if (history) sections.push(`## Recent messages in this chat\n${history}`);
   return sections.join('\n\n');
@@ -171,7 +174,7 @@ const localHost: RealtimeVoiceHost = {
       // 等同用户在输入框发出:origin=client(审批档现读会话设置)、审批托盘握手(待批卡出在输入框上方)。
       // 复用语音那行时 insertUserMessage 是 ON CONFLICT DO NOTHING:库里留用户原话,模型按原话 + 前文接活。
       input: {
-        message: r.task, userMessageId: r.userMessageId || uuidv4(), attachments: [], agentConfig: r.agentConfig, origin: 'client', approvalTray: true,
+        message: r.task, userMessageId: r.userMessageId || uuidv4(), attachments: [], agentConfig: r.agentConfig, origin: 'client', approvalTray: true, voiceDelegate: true,
         ...(r.ephemeralHint ? { ephemeralHint: r.ephemeralHint } : {}),
       },
     });
@@ -468,6 +471,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     const st = deps().state;
     const owner = await st.getSessionOwner(s.session_id);
     if (owner && owner !== userId) return end('session not found');
+    // 插件模式的会话第一版不进语音(语音会把历史发给上游、把转写写回会话,不走模式的工具面和契约)
+    if (modeEntryDenied(await st.getAgentConfig(s.session_id).then(storedConfigForAdmission, () => UNREADABLE), 'voice')) return end('voice is not available in this mode');
     const profile = resolveProfile(s.run.app_id);
     if (!profile) return end(`unknown app_id: ${s.run.app_id}`);
     if (!owner) {

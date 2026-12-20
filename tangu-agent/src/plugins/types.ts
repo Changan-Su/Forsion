@@ -68,6 +68,10 @@ export interface TanguPluginManifest {
    * command 里的 `${pluginDir}` 展开成插件目录。随插件启停。见 hooks/pluginHooks.ts。
    */
   hooks?: Record<string, unknown>;
+  /**
+   * 插件加的 Chat 模式(纯数据,宿主校验;格式与规矩见 services/pluginModes.ts)。`TANGU_PLUGIN_MODES=1` 时才生效。
+   */
+  modes?: unknown[];
 }
 
 /** 插件注册的 CLI 子命令（`tangu <name> ...`）。 */

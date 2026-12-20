@@ -12,6 +12,7 @@ import { createDataMembers } from './data'
 import { createMenuMembers } from './menu'
 import { createSignalsMembers } from './signals'
 import { createViewMembers } from './view'
+import { AddonNotImplementedError } from './types'
 import type { AddonBase, AddonBaseInfo, AddonFacadeEnv } from './types'
 import { addonPairKey } from './adapter'
 import { noteAdapterBases } from './cause'
@@ -23,6 +24,7 @@ export function createAddonBase(env: AddonFacadeEnv): AddonBase {
     id: info.id,
     packageId: info.packageId,
     version: info.version,
+    point(): never { throw new AddonNotImplementedError('point') },
     ...createCommandsMembers(env),
     ...createSignalsMembers(env),
     ...createDataMembers(env),

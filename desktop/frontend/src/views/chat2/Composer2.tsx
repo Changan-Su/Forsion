@@ -1,4 +1,6 @@
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
+import { isPluginModeId } from '../chatModes'
+import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -9,7 +11,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -110,6 +112,11 @@ registerMessages({
   // Chat / Work 是会话事实;可见切换统一放在侧栏胶囊。
   'input.normalWork': { zh: '任务', en: 'Task' },
   'input.teamMode': { zh: '团队', en: 'Team' },
+  'input.mode.newChat': { zh: '另开', en: 'New chat' },
+  'input.quick.label': { zh: '快捷动作', en: 'Quick actions' },
+  'input.quick.more': { zh: '更多快捷动作', en: 'More quick actions' },
+  'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
+  'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
@@ -523,6 +530,10 @@ export const Composer2: React.FC<{
 }) => {
   const { t, locale } = useI18n()
   const storeActiveSessionId = useApp((s) => s.activeId)
+  const pluginModes = useApp((s) => s.pluginModes)
+  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
+  // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
+  const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
@@ -643,6 +654,26 @@ export const Composer2: React.FC<{
   }), [draftKey])
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
+  // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
+  const modeComposer = useModeRender(activeSessionId).composer
+  const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
+  const modeQuick = modeComposer?.quick ?? []
+  const [quickMore, setQuickMore] = useState(false)
+  const [narrowQuick, setNarrowQuick] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 480px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia?.('(max-width: 480px)')
+    if (!mq) return
+    const on = (): void => setNarrowQuick(mq.matches)
+    mq.addEventListener?.('change', on)
+    return () => mq.removeEventListener?.('change', on)
+  }, [])
+  // 草稿原样保留(尾部空白也不动),非空时换一行接上。键盘只在松开那一下生效:按住 Enter 的连发停在按钮上,进不了输入框的发送。
+  const quickArmed = useRef<string | null>(null)
+  const fillQuick = (text: string): void => {
+    setDraft((d) => (d ? `${d}\n${text}` : text))
+    setQuickMore(false)
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) } })
+  }
   const cardRef = useRef<HTMLDivElement>(null)
   const layout = useComposerLayout(cardRef)
   const addAnchorRef = useRef<HTMLSpanElement>(null)
@@ -887,6 +918,16 @@ export const Composer2: React.FC<{
   // 视口兜底:这些菜单是 absolute-in-relative + 固定宽度,窄屏时仍可能被边缘夹住。
   // mode 的外层会先占住 224px 最终宽度,避免胶囊展开时 right:0 锚点横移。见 menuAnchor.useEdgeNudge。
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
+  // 打开模式菜单时向引擎要一次插件模式清单(装 / 卸插件后不用重启就能看到)
+  useEffect(() => { if (openMenu === 'mode') void useApp.getState().refreshPluginModes?.() }, [openMenu])
+  // 冷开一条插件模式会话时清单还没拉过,药丸会误写「不可用」:清单里没有当前模式就拉一次(每条会话只拉一次,真没装的不反复拉)
+  const pluginModeFetchedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeSessionMode || !isPluginModeId(activeSessionMode) || !activeSessionId) return
+    if (pluginModes.some((m) => m.id === activeSessionMode) || pluginModeFetchedFor.current === activeSessionId) return
+    pluginModeFetchedFor.current = activeSessionId
+    void useApp.getState().refreshPluginModes?.()
+  }, [activeSessionMode, activeSessionId, pluginModes])
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
   const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
@@ -1898,7 +1939,13 @@ export const Composer2: React.FC<{
   const curApproval = APPROVALS.find((a) => a.id === approval) || APPROVALS[1]
   // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「团队 · N 人」(团队算模式);审批档不再写字,改成文字后面一颗小图标(只 host)。
   // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
-  const modeLabel = isChat ? t('input.presetChat')
+  // 插件加的模式(闸开着、装着才有):当前会话是插件模式时药丸写它的名字;装不上了写「不可用」
+  const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
+  // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
+  const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
+  const modeLabel = pluginModeStale ? t('input.mode.updated')
+    : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
+    : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
@@ -1927,6 +1974,8 @@ export const Composer2: React.FC<{
   // ponytail: 原生菜单失败过一次,这张输入卡就一直留着模式药丸(不自动再试,重新挂载才恢复)—— 目录太大那种会一直失败,
   // 自动再试只会让药丸每换一次会话闪一回;真有「偶发失败后想恢复」的报告,再按会话重置 hubFailed。
   const phoneCard = useNativeChromeInstalled()
+  // 快捷动作窄排:按输入卡自己的宽度(分屏里的窄列也算);手机的卡不量宽,退到窗口宽
+  const quickNarrow = layout.compact || (phoneCard && narrowQuick)
   const [hubFailed, setHubFailed] = useState(false)
   const hubOn = phoneCard && !!nativeSheetPresenter() && !hubFailed
   const modeMerged = hubOn && showModeChip && showModelPill && !disabled && !(isEngine && !engineModels?.length)
@@ -1936,7 +1985,7 @@ export const Composer2: React.FC<{
   const closeModeMenu = (): void => setOpenMenu(null)
   const normalProps = {
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
-    active: !planMode && !groupActive,
+    active: !planMode && !groupActive && activePluginMode === undefined,
     disabled: running,
     agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
     currentAgentSlug,
@@ -1960,6 +2009,11 @@ export const Composer2: React.FC<{
     checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
+  // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <BookOpen size={14} />,
+    checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
+  })) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
     ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
     : null
@@ -1985,7 +2039,7 @@ export const Composer2: React.FC<{
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
     // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
     return [
-      ...(normal || groupItem ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : [])] }] : []),
+      ...(normal || groupItem || pluginModeItems.length ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : []), ...pluginModeItems] }] : []),
       ...(toggleItems.length ? [{ items: toggleItems }] : []),
     ]
   }
@@ -2103,6 +2157,21 @@ export const Composer2: React.FC<{
           </div>
         )}
         {approvalTray}
+        {modeQuick.length > 0 && !running && !disabled && (
+          <div className="t2c-quick" role="group" aria-label={t('input.quick.label')}>
+            {(quickNarrow && !quickMore ? modeQuick.slice(0, 2) : modeQuick).map((q) => (
+              <button type="button" key={q.id} className="t2c-quick-btn" disabled={histPos > 0}
+                onClick={(e) => { if (e.detail > 0) fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) quickArmed.current = q.id } }}
+                onKeyUp={(e) => { if ((e.key === 'Enter' || e.key === ' ') && quickArmed.current === q.id) { quickArmed.current = null; fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) } }}>
+                {locale === 'zh' ? q.label.zh : q.label.en}
+              </button>
+            ))}
+            {quickNarrow && !quickMore && modeQuick.length > 2 && (
+              <button type="button" className="t2c-quick-btn t2c-quick-more" aria-label={t('input.quick.more')} title={t('input.quick.more')} onClick={() => setQuickMore(true)}>＋</button>
+            )}
+          </div>
+        )}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {advisory}
           {hint && <div className="t2c-hint">{hint}</div>}
@@ -2174,8 +2243,8 @@ export const Composer2: React.FC<{
             value={shownDraft}
             readOnly={voiceActive}
             data-voice-pending={pendingVoice ? true : undefined}
-            title={layout.compact ? t('input.placeholder') : undefined}
-            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : dm && !layout.compact ? t('dm.placeholder', { name: dm.name }) : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
+            title={layout.compact ? modePlaceholder || t('input.placeholder') : undefined}
+            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : dm && !layout.compact ? t('dm.placeholder', { name: dm.name }) : modePlaceholder ? modePlaceholder : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
             data-suggestion={showSuggestion || undefined}
             data-tip-fade={(running && !compactCard && tipFade) || undefined}
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
@@ -2421,6 +2490,7 @@ export const Composer2: React.FC<{
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
                   onClick={() => {
+                    if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')
@@ -2445,6 +2515,13 @@ export const Composer2: React.FC<{
                         {groupItem.checked && <Check size={13} />}
                       </button>
                     )}
+                    {pluginModeItems.map((it) => (
+                      <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} onClick={it.run} data-menu-item={it.id}>
+                        {it.icon}
+                        <span className="grow">{it.label}</span>
+                        {it.checked ? <Check size={13} /> : <span className="menu-meta">{it.detail}</span>}
+                      </button>
+                    ))}
                     {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 模式(任务、团队)/ 开关两行 / 审批 › */}
                     {(onNormalWork || groupItem) && toggleItems.length > 0 && <div className="mode-menu-gap" aria-hidden="true" />}
                     {toggleItems.map((it) => (

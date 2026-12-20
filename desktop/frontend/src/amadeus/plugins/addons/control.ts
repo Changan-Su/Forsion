@@ -454,10 +454,14 @@ export function addonHold(p: AmadeusPlugin): AddonHold | undefined {
   return hold && hold.version === p.version ? hold : undefined
 }
 
-/** 宿主为什么停住一个拓展(不看用户的开关)。 */
-export type AddonHoldReason = 'original-only' | 'merged' | 'faulted' | 'sample-failed' | 'sample-checking'
+export function addonClosedByAuthor(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
+  return addonsEnabled() && basesOfAddon(p, plugins).some((base) => base.extensible === false)
+}
 
-/** 宿主此刻为什么停住这个拓展:'original-only'(原插件开着只跑原版)/ 'faulted'(熔断)/
+/** 宿主为什么停住一个拓展(不看用户的开关)。 */
+export type AddonHoldReason = 'author-closed' | 'original-only' | 'merged' | 'faulted' | 'sample-failed' | 'sample-checking'
+
+/** 宿主此刻为什么停住这个拓展:'author-closed'(任一原插件的作者禁止拓展,优先于已有的暂停记录) / 'original-only'(原插件开着只跑原版)/ 'faulted'(熔断)/
  *  'sample-failed'(自带的样例没过、用户没点「仍然启用」)/ 'sample-checking'(原插件换了版,样例跑完之前先不启用;第 2 期第 4 步,samples.ts)/
  *  'merged'(已并入原版:原插件这一版声明已含它、它没改过;第 3 期 C5,absorbs.ts)/
  *  null(没停住)。先后:用户在原插件上的选择 > 已并入原版 > 熔断 > 样例(并入了就不再为这一版熔断 / 跑样例)。
@@ -465,6 +469,7 @@ export type AddonHoldReason = 'original-only' | 'merged' | 'faulted' | 'sample-f
  *  只停一边会让另一边做一半的事(比如只记不同步);设置页那一行写明是哪一边开的(`originalOnlyBy`)。 */
 export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): AddonHoldReason | null {
   if (!p.extends?.length) return null
+  if (addonClosedByAuthor(p, plugins)) return 'author-closed'
   // 正在换上适配副本、换上前停着的那一代(按 setup 认):照旧按换上前的原因停着,等重载换成新的(见 beginAddonRebaseSwap)
   const stale = staleGens.get(p.id)
   if (stale && stale.setup === p.setup) return stale.reason
@@ -746,6 +751,7 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
     blocked: !!a.blocked,
     enabled: host.wanted(a),
     originalOnly: holdReason === 'original-only',
+    authorClosed: holdReason === 'author-closed',
     merged: holdReason === 'merged',
     faulted: holdReason === 'faulted',
     setupFailed: !!setupError,
@@ -1939,7 +1945,7 @@ function sendSummary(): void {
 /** 第 5 期第 6 步:有拓展声明了用到这个原插件的哪几个工具(开关关着 = 没有)。 */
 function toolsDeclaredOn(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
   // 用户关着的拓展汇总信不写,也不为它等
-  return addonBaseToolsOn() && addonsOf(base.id, plugins).some((a) => host!.wanted(a) && !!addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools.length)
+  return addonBaseToolsOn() && addonsOf(base.id, plugins).some((a) => host!.wanted(a) && !!addonExtendsEntryFor(a, base.id, plugins)?.uses?.tools?.length)
 }
 
 /** 第 5 期第 6 步:这个拓展声明用到的原插件工具,这一版没了的那几个(作者写的原名)。不知道 / 没声明 / 开关关着 = 不给。 */

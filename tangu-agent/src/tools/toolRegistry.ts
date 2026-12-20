@@ -117,7 +117,7 @@ export function isMcpDeferred(t: Pick<LoadedMcpTool, 'deferLoading'>): boolean {
 export function visibleMcpTools(ctx: ToolContext, taken: ReadonlySet<string>): LoadedMcpTool[] {
   if (!ctx.mcpTools?.size) return [];
   if (standInOf(ctx)) return []; // 分身不给 MCP(第一期:连「通道驱动插件自带的 MCP」也不给,见 services/accessDomain)
-  if (!presetOf(ctx.preset).externalTools || isHostSandboxRestricted(ctx)) return [];
+  if (!presetOf(ctx.preset).externalTools || ctx.modeFace || isHostSandboxRestricted(ctx)) return []; // 插件模式不给 MCP
   const out: LoadedMcpTool[] = [];
   for (const t of ctx.mcpTools.values()) {
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -147,6 +147,8 @@ export function isDeferredIn(ctx: ToolContext, name: string, deferred?: boolean)
   // 而不是可恢复的报错,发现不了就不会去 load。
   // ponytail: 上限=一个工具名。别在这儿续名单 —— 其余按需工具走 load_tools 那条通道即可。
   if (name === 'read_document' && (ctx.subAgentDepth || 0) >= 1) return false;
+  // 插件模式:声明点名的宿主工具一律常驻。工具面已收窄成那几件,再按需加载只会让点名的工具取不到(load_tools 不一定在面里)。
+  if (ctx.modeFace?.host.has(name)) return false;
   return !!deferred || presetOf(ctx.preset).toolFace.deferred.has(name) || (!!ctx.shelvedTools?.has(name) && isShelvable(name));
 }
 
@@ -562,6 +564,14 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     if (ctx.planMode && !PLAN_MODE_TOOLS.has(t.name) && !((ctx as any).muse && (t.name === 'remember' || t.name === 'delegate'))) return;
     // 会话设置「不开子会话」(11-23):开子会话的两条路都拿掉 —— 只写在提示词里模型守不住(第二轮 dogfood 明令禁止仍开了一个)。
     if (ctx.noChildSessions && CHILD_SESSION_TOOLS.has(t.name)) return;
+    // 插件模式的工具面(只能收窄):宿主工具只认核心 provider 上点名的,插件工具只认这个插件自己登记、点名的。
+    // 按来源认,不按名字:别的插件 / app 工具同名顶替、带能力的工具、MCP、自定义工具一律不进。
+    if (ctx.modeFace) {
+      const mf = ctx.modeFace;
+      const hostOk = isBuiltin && !fromPlugin && mf.host.has(t.name);
+      const ownOk = isBuiltin && fromPlugin && !provider.addon && ownerPlugin === mf.plugin && mf.own.has(t.name);
+      if (!hostOk && !ownOk) return;
+    }
     // preset 硬闸(PRESET_TABLE.toolFace;chat 用):planMode 之后、isEnabledFor 之前——工具根本不进 out map,
     // defs / 目录 / load_tools 三处同时看不见。work/coding 的集合为空 → 零行为变化(旧快照逐字节不动)。
     // ① host 族按 t.mode 整族拒,不靠名单:host 侧同名的 read_file/write_file 打的是用户真实磁盘(D45);

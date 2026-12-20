@@ -24,7 +24,7 @@ import { enqueueRun, pickSessionFacts, bindSessionFacts, storedSessionFacts } fr
 
 describe('路由级:会话事实锁与校验', () => {
   it('锁集只含轨道身份键;运行模式键(groupChat/groupAgents)恒不在锁集', () => {
-    expect([...LOCKED_SESSION_FACT_KEYS]).toEqual(['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode']);
+    expect([...LOCKED_SESSION_FACT_KEYS]).toEqual(['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint']);
     for (const k of ['groupChat', 'groupAgents', 'groupTempAgents', 'agentSlug']) expect((LOCKED_SESSION_FACT_KEYS as readonly string[]).includes(k)).toBe(false);
   });
 

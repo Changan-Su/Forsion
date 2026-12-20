@@ -12,6 +12,7 @@ import { createRun } from '../services/runStore.js';
 import { enqueueRun, abortRun, enqueueSteer, cancelSteer } from '../services/agentLoop.js';
 import { subscribe } from '../services/eventBus.js';
 import { compactSession } from '../services/compaction.js';
+import { UNREADABLE, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
 import { resolveCompactionSettings, globalCompactionLayer } from '../services/compactionSettings.js';
 import { branchSession } from '../services/sessionBranch.js';
 import { effectiveContextWindowInfo } from '../services/contextBudget.js';
@@ -1354,6 +1355,10 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
         compactingRef.current = true; // 压缩期间新发的消息排队,压完再发(不与检查点写入并发起 run)
         // 旋钮与自动压缩同一契约:当前 Agent 的 [compaction] 表 > config.json > 缺省
         void (async () => {
+          // 插件模式的会话不从 TUI 压缩(压缩会把历史发给模型,不在统一准入里)
+          if (storedIsPluginMode(await deps().state.getAgentConfig(sessionIdRef.current).then(storedConfigForAdmission, () => UNREADABLE))) {
+            return { ok: false, reason: '这个模式不支持压缩' } as { ok: boolean; summarizedCount?: number; reason?: string };
+          }
           const def = cfgRef.current.activeAgentSlug ? await getAgent(cfgRef.current.activeAgentSlug).catch(() => null) : null;
           return compactSession(sessionIdRef.current, cfgRef.current.model, 'tangu', undefined, {
             focus: rest || undefined, settings: resolveCompactionSettings(def?.compaction, globalCompactionLayer()),

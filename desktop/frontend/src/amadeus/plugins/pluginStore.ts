@@ -3,6 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { installChatModeRenders, isPluginModeId, parseChatModeRender } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -26,7 +27,7 @@ import { onOpenTarget, openSpaceWithTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
-import { request as engineJsonRequest } from '../../services/backendService'
+import { request as engineJsonRequest, pluginModesGateOpen } from '../../services/backendService'
 
 /** Mini / 浮层的身份:去空白、限长;空 = 没有。 */
 const cleanKey = (key: unknown): string | undefined => (typeof key === 'string' ? key.trim().slice(0, 128) || undefined : undefined)
@@ -171,6 +172,7 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
+import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
 import { addonEngineEnabled } from './addons/flag'
@@ -1208,12 +1210,14 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     bundle: src.bundle,
     ...(src.automations ? { automations: true as const } : {}),
     events: src.events,
+    ...pluginExtensionFields(src),
     dev: src.dev,
     devRoot: src.devRoot,
     devProductId: src.devProductId,
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
     ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
+    ...(src.installedFrom === 'store' ? { installedFrom: 'store' as const } : {}),
     // 「拓展的工具和技能」开着时装载器才报(清单不完整时点名据此判哪些目录判得了,addons/host.ts addonEngineFolders)
     ...(src.addonEngineHalfUnknown ? { addonEngineHalfUnknown: true } : {}),
     ...(src.shadowedDirs?.length ? { shadowedDirs: [...src.shadowedDirs] } : {}),
@@ -3615,6 +3619,42 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // 与契约「缺席按 idle 处理」同口径;省略 sessionId 时此处拿不到 activeId(appStore 有 import 环),报 null。
             // 2026-11-13 起会话参数也收 { sessionId?, runId? }(按 runId 找正在跑它的会话,见 stores/agentStatus.ts)
             agentStatus: (sid?: TanguSessionTarget): TanguAgentStatus => readTangu()?.agentStatus?.(sid) ?? idleAgentStatus(typeof sid === 'string' ? sid : null),
+            // 插件加的 Chat 模式的界面半(只收数据,views/chatModes.ts 校验)。引擎那半在 tangu-plugin.json 的 modes,两半按模式名对上;
+            // 引擎按安装目录名 / 包内引擎插件 id 认插件,和插件 id 不同时几个名字都登记。停用 / 卸载时随 scope 撤掉。
+            // 声明当场校验、拷成冻结的纯数据(之后插件再改来件也不影响);引擎闸关着(GET /agent/plugin-modes 的 enabled 不是 true)不登记。
+            registerChatMode: (def: unknown): void => {
+              if (!ctxAlive()) return
+              const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
+              const owners = [pluginId, bundle?.dir, ...((bundle?.enginePlugins ?? []) as unknown[])].filter((x): x is string => typeof x === 'string' && !!x)
+              // 卡片按生效 id 登记(ctx.summary.registerCard),声明里写包名的卡改写成 plugin:<pluginId>:<卡>
+              const items = parseChatModeRender(owners, def, pluginId)
+              if (!items.length) return
+              void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
+                if (!open || !ctxAlive()) return
+                scope.own('registration', installChatModeRenders(items), 'chatMode')
+              })
+            },
+            // 另开一条本包模式的会话(草稿不发送):modeId 是短名,只拼本包引擎插件名下的完整 id,开不了别家的模式。
+            ...(readTangu()?.startChatMode
+              ? {
+                  startChatMode: async (modeId: string, opts?: { draft?: string }): Promise<{ ok: boolean; error?: string; sessionId?: string }> => {
+                    try {
+                      if (!ctxAlive()) return { ok: false, error: 'plugin disabled' }
+                      if (typeof modeId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(modeId)) return { ok: false, error: 'invalid mode id' }
+                      const probe = readTangu()
+                      if (!probe?.startChatMode) return { ok: false, error: 'startChatMode is not available on this host' }
+                      const engines = ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
+                        .filter((x): x is string => typeof x === 'string' && !!x)
+                      const modes = engines.map((e) => `plugin:${e}/${modeId}`).filter((id) => isPluginModeId(id))
+                      if (!modes.length) return { ok: false, error: 'this plugin has no engine plugin' }
+                      const draft = typeof opts?.draft === 'string' ? opts.draft : undefined
+                      return await probe.startChatMode({ modes, ...(draft ? { draft } : {}), alive: ctxAlive })
+                    } catch (e) {
+                      return { ok: false, error: String((e as { message?: unknown } | null)?.message ?? e) }
+                    }
+                  },
+                }
+              : {}),
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}
               return scope.own('subscription', readTangu()?.subscribeAgentStatus?.(cb, sid) ?? (() => {}), 'agentStatus')

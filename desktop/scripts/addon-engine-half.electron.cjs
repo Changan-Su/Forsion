@@ -9,7 +9,8 @@
  * dev 构建的版本号低于门槛:起来后把应用版本设成门槛、重载窗口(只改这个进程的 app.getVersion())。
  *
  * 另放一个坏拓展 engine-kit-broken(tangu-plugins/ 里的入口文件不存在、没有技能):点了名也装不上,设置浮窗那一行要说「没装上」。
- * 台架从 Node 这一侧问引擎:按 TANGU_HOME 认出这次起的引擎子进程,读它的端口和本机令牌(macOS 的 ps -E;只认自己起的那个)。
+ * 台架从 Node 这一侧问引擎:按 TANGU_HOME 认出这次起的引擎子进程,读它的端口和本机令牌(macOS 的 ps -E;Windows 由预加载的
+ * lib/engine-spawn-observer.cjs 在拉起时记下;都只认自己起的那个)。
  *
  * 配置里开着 pluginAddonsEnabled + pluginAddonEngineEnabled。依次:
  *   E0 起来 → 宿主点了名:引擎回报 nominated 里有 engine-kit,工具在 /agent/tools、技能在 /agent/skills;设置页那一行没有「没装上」,
@@ -61,6 +62,9 @@ const TOOL = 'engine_kit_lookup'
 const SKILL = 'engine-kit-guide'
 const HOLD_PREFIX = 'forsion.pluginAddons.hold.'
 const KEEP = process.env.KEEP === '1'
+const WINDOWS = process.platform === 'win32'
+const ENGINE_OBSERVER = path.join(__dirname, 'lib', 'engine-spawn-observer.cjs')
+let OBSERVE_DIR = null // Windows:引擎观察记录目录(launchApp 里按夹具设)
 const DEV = 'engine-kit-sbx'
 const DEV_TOOL = 'engine_kit_sbx_lookup'
 const TB = 'tools-base'
@@ -145,7 +149,8 @@ function writeToolsBase(plugins, version, tool) {
 
 /** 这次起的引擎子进程(按 TANGU_HOME 认;重启过渡期取进程号最大的那个):进程号、端口、本机令牌。 */
 function engineProc(home) {
-  if (process.platform !== 'darwin') throw new Error('check:addon-engine reads the engine child via `ps -E` (macOS only)')
+  if (WINDOWS) return engineProcWindows()
+  if (process.platform !== 'darwin') throw new Error('check:addon-engine reads the engine child via `ps -E` (macOS) or the spawn observer (Windows)')
   const out = execFileSync('ps', ['-E', '-ww', '-axo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
   // 桌面把 TANGU_HOME 解析成真实路径再交给引擎(macOS 的临时目录 /var → /private/var):两种写法都认
   const homes = [...new Set([home, fs.realpathSync(home)])]
@@ -158,6 +163,22 @@ function engineProc(home) {
     if (pid && port && token && (!best || pid > best.pid)) best = { pid, port, token }
   }
   return best
+}
+
+/** Windows 没有 ps -E:桌面主进程里预加载的 lib/engine-spawn-observer.cjs 在拉起引擎时记下进程号、端口、令牌
+ *  (只记 TANGU_HOME 等于这次夹具的那个);取最后拉起、还没退出的那个(Windows 的进程号不递增,不能按大小比)。 */
+function engineProcWindows() {
+  if (!OBSERVE_DIR || !fs.existsSync(OBSERVE_DIR)) return null
+  let best = null
+  for (const f of fs.readdirSync(OBSERVE_DIR)) {
+    if (!/^engine-\d+\.json$/.test(f)) continue
+    let r
+    try { r = JSON.parse(fs.readFileSync(path.join(OBSERVE_DIR, f), 'utf8')) } catch { continue }
+    if (r.exited) continue
+    try { process.kill(r.pid, 0) } catch { continue }
+    if (!best || r.at > best.at || (r.at === best.at && r.seq > best.seq)) best = r
+  }
+  return best && { pid: best.pid, port: best.port, token: best.token }
 }
 
 /** 从台架(Node)问这次起的引擎。 */
@@ -262,10 +283,12 @@ async function devSeen(home) {
 }
 /** 把应用版本设到门槛、自动点安装确认框(记下弹了几次)、跳过新手引导。 */
 async function launchApp(fx, errors) {
+  const observe = WINDOWS ? { FORSION_ENGINE_OBSERVATIONS: (OBSERVE_DIR = path.join(path.dirname(path.dirname(fx.home)), 'engine-observations')), FORSION_ENGINE_OBSERVE_HOME: fx.home } : {}
+  if (WINDOWS) fs.mkdirSync(OBSERVE_DIR, { recursive: true })
   const app = await electron.launch({
-    args: [`--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
+    args: [...(WINDOWS ? ['-r', ENGINE_OBSERVER] : []), `--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', FORSION_HARNESS_SANDBOX_CONFIRM: '0' },
+    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', FORSION_HARNESS_SANDBOX_CONFIRM: '0', ...observe },
   })
   const win = await app.firstWindow({ timeout: 60000 })
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))

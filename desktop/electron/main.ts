@@ -139,7 +139,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { assertNewPluginFolder, installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { assertNewPluginFolder, assertStagedAddon, installMarketZip, writeStorePlugin, storeKeepBefore, assertKeptBefore, removeStaleCrossTypeCopy, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -195,7 +195,11 @@ import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, sync
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
-import { initPluginAddonEngine, initPluginAddons, pluginAddonEngineEnabled, pluginAddonsEnabled } from './pluginAddonsFlag'
+import {
+  ADDON_FEATURE_KEYS, initPluginAddonEngine, initPluginAddonFeatures, initPluginAddons, pluginAddonEngineEnabled,
+  pluginAddonsEnabled, pluginAddonPointsEnabled, pluginAddonPointSuggestionsEnabled, pluginAddonReplaceEnabled,
+  pluginAddonDeepEnabled, readAddonFeatures, sandboxAddonFeatures,
+} from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
 import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
 import { supersededPluginDirs } from './supersededPlugins'
@@ -759,6 +763,10 @@ interface TanguStoredConfig {
   /** 「拓展带自己的工具和技能」:开 = 拓展包可以带 tangu-plugins/、skills/,主窗口按拓展状态把在跑的点名给引擎。**缺省关**,
    *  设置页没有这个开关;只在「插件拓展」也开着时算开。启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效。 */
   pluginAddonEngineEnabled: boolean
+  pluginAddonPointsEnabled: boolean
+  pluginAddonPointSuggestionsEnabled: boolean
+  pluginAddonReplaceEnabled: boolean
+  pluginAddonDeepEnabled: boolean
   /** 有会话运行时阻止电脑闲置休眠(electron/keepAwake.ts)。默认关。 */
   keepAwakeWhileRunning: boolean
   /** 应用退出 / 更新 / 引擎重启时没做完的任务,下次引擎启动时自动接着做(中断任务续跑方案 B;经 TANGU_AUTO_RESUME 交给引擎)。默认开。 */
@@ -845,6 +853,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   activeWindowEnabled: false,
   pluginAddonsEnabled: true,
   pluginAddonEngineEnabled: false,
+  ...readAddonFeatures(),
   keepAwakeWhileRunning: false,
   autoResumeInterrupted: true,
   closeAction: 'ask',
@@ -888,6 +897,7 @@ const SHELL_KEYS: Array<keyof TanguStoredConfig> = [
   'mcpEnabled', // 桌面专属(对外 MCP 端点由 main 起停)
   'activeWindowEnabled', // 桌面专属(前台窗口采样由 main 探)
   'pluginAddonsEnabled', // 桌面专属(插件拓展的门禁在 main 的插件装载器,启动时读一次)
+  ...ADDON_FEATURE_KEYS,
   'pluginAddonEngineEnabled', // 桌面专属(拓展的工具和技能,缺省关,启动时读一次)
   'keepAwakeWhileRunning', // 桌面专属(powerSaveBlocker 由 main 持有)
   'autoResumeInterrupted', // 桌面专属(拉起托管引擎时经 TANGU_AUTO_RESUME 注入;CLI / TUI 自己的引擎不读这里)
@@ -1056,6 +1066,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       : shell.pluginAddonsEnabled === true),
     // 只认字面量 true:缺省关,没写 / 读不到 = 关
     pluginAddonEngineEnabled: !!shell && shell.pluginAddonEngineEnabled === true,
+    ...readAddonFeatures(shell),
     ...(home.cloud !== undefined ? { cloudUrl: cloud.url || '', modelId: cloud.defaultModel || '' } : {}),
     ...(home.sandbox !== undefined ? { sandbox: home.sandbox } : {}),
     hostSandbox: normalizeHostSandboxConfig(home.hostSandbox),
@@ -1135,6 +1146,9 @@ function saveConfig(
 async function writeConfigPatch(patch: Partial<TanguStoredConfig>, accountCreds: ReturnType<typeof loadTanguCreds>): Promise<void> {
   if ('pluginAddonsEnabled' in patch && typeof patch.pluginAddonsEnabled !== 'boolean') throw new Error('Invalid plugin add-ons preference')
   if ('pluginAddonEngineEnabled' in patch && typeof patch.pluginAddonEngineEnabled !== 'boolean') throw new Error('Invalid plugin add-on engine preference')
+  for (const key of ADDON_FEATURE_KEYS) {
+    if (key in patch && typeof patch[key] !== 'boolean') throw new Error(`Invalid add-on preference ${key}`)
+  }
   const shellKeys = SHELL_KEYS.filter((key) => key in patch)
   const tokenTouched = 'token' in patch
   const shell = shellKeys.length || tokenTouched ? await readShellConfig() : undefined
@@ -4112,6 +4126,8 @@ app.whenReady().then(async () => {
     paused: (id) => sources.updatesPaused(id),
     // The updater, plugin loader and renderers all use the same snapshot for this launch.
     addonsOn: pluginAddonsEnabled,
+    // 「拓展的工具和技能」:开着时带工具 / 技能的拓展也能自动更新(启动时整目录换上,引擎起来时扫到的就是新版)
+    addonEngineOn: pluginAddonEngineEnabled,
     // 自动更新暂存拓展包时过手动安装那同一道「服务端标成内容的条目不当代码装」(读不出种类也不装;来源条目不问,同手动安装)。
     // 更新器只在开关开着时调(R1 P0-4)
     assertAddonKind: (id, buf) => (isSourceCardId(id) ? Promise.resolve() : assertNotContentAddon(buf, id, marketItemKind)),
@@ -4171,6 +4187,7 @@ app.whenReady().then(async () => {
   const startupCfg = await loadConfig().catch(() => null)
   initPluginAddons(startupCfg?.pluginAddonsEnabled ?? false)
   initPluginAddonEngine(startupCfg?.pluginAddonEngineEnabled ?? false)
+  initPluginAddonFeatures(startupCfg)
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
   if (PRODUCT.market) void marketPluginUpdater.exclusive(() => marketPluginUpdater.keepLocalVersions()).catch((e) => console.warn('[market-updates] keep local versions:', e))
@@ -6149,7 +6166,8 @@ app.whenReady().then(async () => {
     // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
     // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
     if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
-    if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest, { addonEngine: pluginAddonEngineEnabled() }) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
+    const engineOn = effType === 'amadeus-plugin' && pluginAddonEngineEnabled()
+    if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest, { addonEngine: engineOn }) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 安装记录(pluginInstallRecord.ts):包 id 取下载包里的 manifest(不取解压后重读的磁盘);这个目录记着别的包 → 不覆盖
     const incomingPackageId = effType === 'amadeus-plugin' ? await packageManifestId(buf, effType) : null
     if (effType === 'amadeus-plugin') await assertStoreInstallIdentity(tanguHomeDir(), info.installSlug, incomingPackageId, dest)
@@ -6173,6 +6191,8 @@ app.whenReady().then(async () => {
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
           // 留不留同版本按包内清单的版本判(和 writeStorePlugin 比的是同一个),不用商店目录里的 info.version
           keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
+          // 装着的拓展带工具 / 技能:解到旁边、过装载器那道门禁再整目录换上(和沙箱「安装到我的 Forsion」同一套),装好由渲染层让引擎重扫、重新点名
+          engineSwap: engineOn ? (staging) => assertStagedAddon(staging, { appVersion: app.getVersion(), selfId: effectivePluginId(info.installSlug, incomingPackageId), addons: pluginAddonsEnabled() }) : null,
         })
       }
       // 没留成底(读不出 / 留不成)就不原地解压:PLUGIN_KEEP_FAILED(后续小包 G)
@@ -7208,6 +7228,10 @@ pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 // 「拓展的工具和技能」本次启动的值(同上,同步;只在插件拓展也开着时为 true)。
 ipcMain.on('plugins:addonEngineEnabled', (e) => { e.returnValue = pluginAddonEngineEnabled() })
+ipcMain.on('plugins:addonPointsEnabled', (e) => { e.returnValue = pluginAddonPointsEnabled() })
+ipcMain.on('plugins:addonPointSuggestionsEnabled', (e) => { e.returnValue = pluginAddonPointSuggestionsEnabled() })
+ipcMain.on('plugins:addonReplaceEnabled', (e) => { e.returnValue = pluginAddonReplaceEnabled() })
+ipcMain.on('plugins:addonDeepEnabled', (e) => { e.returnValue = pluginAddonDeepEnabled() })
 /** 父进程渲染层最近一次带来的主题键(起沙箱时随 exec 报上来)。 */
 let sandboxStorage: Record<string, string> = {}
 /** 开发夹具可替换系统命令。Windows PowerShell 走环境变量传参，隐藏控制台。 */
@@ -7232,6 +7256,7 @@ const pluginSandbox = SANDBOX ? null : createPluginSandbox({
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: sandboxStorage }),
   // 被测的是插件拓展时报给 agent:用户这份的「插件拓展」开关(沙箱里自己总是开着)
   addonsEnabled: pluginAddonsEnabled,
+  addonFeatures: sandboxAddonFeatures,
   // 「拓展的工具和技能」(缺省关):开着时带工具 / 技能的拓展在沙箱里跑得起来、可以「安装到我的 Forsion」(插件拓展第 5 期第 5 步)
   addonEngineEnabled: pluginAddonEngineEnabled,
   addonInstallGate: {
@@ -7420,6 +7445,7 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   pid: process.pid,
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
   addonsEnabled: pluginAddonsEnabled,
+  addonFeatures: sandboxAddonFeatures,
   // 「拓展的工具和技能」开着时,带 tangu-plugins/、skills/ 的拓展(装着的那份、Tangu 适配的副本)在样例沙箱里照样起得来(第 5 期第 6 步):
   // 沙箱没有引擎,只验界面那一半;不给的话核对卡在「装不上」,副本永远到不了「换上」
   addonEngineEnabled: pluginAddonEngineEnabled,

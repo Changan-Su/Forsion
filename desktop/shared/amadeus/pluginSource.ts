@@ -4,7 +4,7 @@
  * 应用私有目录 plugins/(mobile/src/plugins/pluginHost.ts)共用这一份 —— 两端列出来的插件长同一个样,
  * 新加 manifest 字段只改这里。I/O(读 main / README / 图标、bundle 清点、门禁所需的宿主版本)各端自理。
  */
-import { AMADEUS_ADDON_API, PLUGIN_CAPABILITIES, declaresExtends, sanitizeAddonOverlay, sanitizeEvents, sanitizeExtends, sanitizeGuide, sanitizeInternalsVerified, sanitizeOnboarding, sanitizeRequiresPlugins,type ExternalPluginSource } from './ipc'
+import { AMADEUS_ADDON_API, PLUGIN_CAPABILITIES, declaresExtends, sanitizeAddonOverlay, sanitizeEvents, sanitizeExtends, sanitizeExtensible, sanitizeExtensionPoints, sanitizeGuide, sanitizeInternalsVerified, sanitizeOnboarding, sanitizeRequiresPlugins, type ExternalPluginSource, type PluginExtensionFields } from './ipc'
 import { parseManifestRequires } from './manifestRequires'
 import { declaredSourcesOf } from '../storeSources'
 import { sanitizeNetworkPatterns } from '../pluginNetwork'
@@ -40,6 +40,8 @@ export interface InstalledPluginManifest {
   guide?: unknown
   fileExtensions?: unknown
   events?: unknown
+  extensionPoints?: unknown
+  extensible?: unknown
   /** Obsidian 式平台旗标:true = 只能在桌面端运行(Android 列出但不装载、市场拒装)。 */
   isDesktopOnly?: unknown
   /** true = ctx.saveData 的数据随 Forsion 账号跨设备同步(用户可在设置里逐个关)。 */
@@ -54,7 +56,7 @@ export interface InstalledPluginManifest {
 
 /** manifest 推导出的展示 / 门禁字段(id、code、文档、图标、blocked 由调用方补)。
  *  ⚠️ name / version / description 沿用桌面原有的宽松取值(`m.name || 目录名`),别在这里顺手收紧 —— 两端同时变。 */
-export type InstalledPluginFields = Pick<ExternalPluginSource,
+export type InstalledPluginFields = PluginExtensionFields & Pick<ExternalPluginSource,
   'name' | 'version' | 'description' | 'nameEn' | 'descriptionEn' | 'apiVersion' | 'minAppVersion' | 'requiresApp' | 'packageId'
   | 'requiresPlugins' | 'extends' | 'overlay' | 'samples' | 'entitlement' | 'capabilities' | 'internalsVerified' | 'onboarding' | 'guide' | 'events' | 'fileExtensions' | 'isDesktopOnly' | 'syncData' | 'storeSources' | 'network'>
 
@@ -73,6 +75,21 @@ export function addonOverlayOf(m: { apiVersion?: unknown; extends?: unknown; ove
 /** manifest 的 samples(拓展自带的样例文件,包里的相对路径)。只有拓展包才认;路径不合规当没写(主进程跑的时候会再核一遍)。 */
 export function addonSamplesOf(m: { apiVersion?: unknown; extends?: unknown; samples?: unknown }): ExternalPluginSource['samples'] {
   return declaresExtends(m) && m.apiVersion === AMADEUS_ADDON_API ? sanitizeAddonSamplesPath(m.samples) : undefined
+}
+
+export function extensionFieldsOf(m: InstalledPluginManifest): PluginExtensionFields {
+  const extensible = sanitizeExtensible(m.extensible)
+  return { ...sanitizeExtensionPoints(m.extensionPoints), ...(extensible !== undefined && { extensible }) }
+}
+
+/** Forward only sanitized fields. Keep manifests without declarations unchanged. */
+export function pluginExtensionFields(src: PluginExtensionFields): PluginExtensionFields {
+  const { extensionPoints, extensionPointProblems, extensible } = src
+  return {
+    ...(extensionPoints && { extensionPoints }),
+    ...(extensionPointProblems && { extensionPointProblems }),
+    ...(extensible !== undefined && { extensible }),
+  }
 }
 
 export function installedPluginFields(m: InstalledPluginManifest, dirName: string, id?: string): InstalledPluginFields {
@@ -101,6 +118,7 @@ export function installedPluginFields(m: InstalledPluginManifest, dirName: strin
     onboarding: sanitizeOnboarding(m.onboarding),
     guide: sanitizeGuide(m.guide),
     events: sanitizeEvents(m.events),
+    ...extensionFieldsOf(m),
     fileExtensions: Array.isArray(m.fileExtensions)
       ? m.fileExtensions.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 8)
       : undefined,

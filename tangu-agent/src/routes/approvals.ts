@@ -25,6 +25,12 @@ import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, 
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
 import { resolveRenderReceipt } from '../services/renderReceipts.js';
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
+
+/** 远端回执落到插件模式会话的 run 上:统一准入按「远端」判(拒绝原因;内置模式放行 = null)。 */
+async function remoteModeDenied(run: { session_id?: unknown }): Promise<string | null> {
+  return modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'remote');
+}
 
 const router = Router();
 
@@ -177,6 +183,11 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     if (remoteArgsOverrideRejected(req.headers, req.body)) return res.status(400).json(remoteArgsOverrideBody);
     const remote = parseRemoteOrigin(req.headers);
     const remoteAnswer = !!remote;
+    // 插件模式的会话只认本机:远端不能替本机用户批准(也不收远端的拒绝,条目照旧在等本机)
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
     // 「允许这个网站」同理(12-07):远端答的只算这一次,不写本机的网站放行名单。
     const effective: ApprovalAction = remoteAnswer && (action === 'approve_always' || action === 'approve_site') ? 'approve' : action;
     // P1 · K3(方案 §6.3):受保护路径(凭据 / ~/.forsion 配置)的审批只在执行设备本机批准 —— 远端的批准(含降级后的总允许)
@@ -267,6 +278,11 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
     const run = await getRunForUser(req.params.runId, userId);
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入:远端的 ask_user 回答是一段自由文本,等于远端发言
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
     const ok = resolveInquiry(req.params.inquiryId, answer.slice(0, 4000), req.params.runId, answerByOf(remote));
     if (!ok) return res.status(410).json({ detail: 'inquiry is no longer pending' });
     // 远端的答案(最长 4000 字自由文本)从这一刻起就在驱动这条 run —— 与远端 steer 同理染色(P0 第三轮 E8,评审 F#1):

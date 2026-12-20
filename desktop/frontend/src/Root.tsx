@@ -22,6 +22,7 @@ import { OnboardingWizard } from './components/OnboardingWizard'
 import { FeedbackModal, draftInMainChat, requestFeedbackClose } from './components/FeedbackModal'
 import { AchievementsModal } from './achievements/AchievementsModal'
 import { AchievementToast } from './achievements/AchievementToast'
+import { useAchievementsShown } from './achievementsEntry'
 import { debugFireToast } from './achievements/store'
 import { forgetUserSpace, pluginOfSpace } from './userSpaces'
 import { NotificationHost } from './components/NotificationHost'
@@ -183,6 +184,7 @@ export function Root() {
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
 
   // 只有首启引导仍是全屏任务空间。设置/市场/成就/反馈改为 Floating Panel 后主工作台保持可见。
+  const achievementsShown = useAchievementsShown() // 成就入口缺省隐藏(开发者选项),解锁 toast 跟着它
   const overlayOpen = a.settingsOpen || a.marketOpen || a.achievementsOpen || a.feedbackOpen || !!pluginFloating || a.onboarding
 
   return (
@@ -326,7 +328,7 @@ export function Root() {
       {/* 全屏二级界面是单任务空间:插件引导、成就延后到回到主应用后再出现(通知见下)。 */}
       {!overlayOpen && <PluginOnboardingHost />}
 
-      {!overlayOpen && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
+      {!overlayOpen && achievementsShown && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
 
       {/* 通知只在首启引导(仍是全屏)时让位:设置 / 市场 / 成就 / 反馈在 web 上是居中浮层、主工作台可见,
           卡片(z 100)压在浮层(z 55)上正常弹 —— 否则浮层开着时「发送测试通知」等于没按(Codex 评审 P1)。

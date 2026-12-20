@@ -750,6 +750,14 @@ Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The P
 
 **Prefer to start from source?** [Two runnable desktop projects](../../examples/addons/README.md#english) include a sample deck, local setup, a ZIP builder and submission checks. You can test them before the store accepts submissions.
 
+### Base plugin declarations
+
+All fields are optional. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.
+
+Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
+
+Check for `ctx.ext` first. Currently `ctx.ext.mount(name, element, subject)`, `ctx.ext.collection(name)` and `ctx.ext.data(name, read)` only return disposers. They never invoke callbacks. The options in `ctx.ui.contextMenu(at, items, { point, subject })` leave the original menu unchanged. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Both `ctx.base.point(name)` and `ctx.base.commands.replace(id, …)` still throw `addon-not-implemented`.
+
 ### Have Tangu write an add-on
 
 The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):
@@ -1027,7 +1035,7 @@ After installing, have Tangu call the tool once in a new chat and look at what i
 - Older Forsion versions show the version they need in the Store, going by `minAppVersion`, and can't install it.
 - Where "Add-on tools and skills" is off, installing such an add-on from the Store is refused before unpacking, with the reason in the error. Where it is on, the host has the engine rescan and then names it, the same path as **Install in my Forsion**. Turning it off or uninstalling it in Settings › Plugins takes its tools and skills away.
 - A subscribed add-on of this kind is not installed in the background when the user signs in on another computer: they click **Install here** under **Subscribed add-ons** in the Store and see the install card first.
-- No in-place updates yet: when an installed add-on of this kind has a new version, the Store's auto-update does not swap it in, and **Update** asks you to uninstall first. Uninstall it, then install the new version.
+- Updating and reinstalling (2026-12-19+): with "Add-on tools and skills" on, auto-update, **Update** and **Reinstall** replace the whole install folder (nothing from the previous version is left, so tools and skills the new version dropped are gone). The new copy passes the same check as an install first; when the version changes, the installed version is kept as an old version (not for a same-version reinstall, or a folder over the size limit for kept versions). After a manual update the engine rescans and names it again; an auto-update is swapped in the next time Forsion starts. With the switch off, a downloaded update waits for the first launch with it on. A new version that is no longer an add-on (no `extends`) still needs an uninstall first.
 
 **Declare which of the base's tools it uses** (2026-12-19+, optional). When the add-on's skill or tool works together with tools the base's own engine plugin registers, list them in its `extends` entry, by the names the base's author wrote:
 
