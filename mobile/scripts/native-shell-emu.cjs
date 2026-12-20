@@ -901,13 +901,28 @@ const tabCountText = (list) => {
   }
   const sheetItem = (id) => (l) => h.byId(l, `nativeSheet.item.${id}`)
   const dangerKey = "document.querySelector('.model-pill-wrap').classList.contains('is-danger')"
-  // Home on a phone: no cards since 2026-11-19 (Continue instead, and nothing at all when there is nothing to continue)
+  // The organizer and Continue live on Classic Home. The portable picker defaults to Daily planner.
   const homeShown = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage') && !!document.querySelector('.hp-root .hp-greet')"
   async function goHome() {
     if (await cdp.eval(homeShown)) return
     await toSpace('home')
     await closeDrawer()
-    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'homepage did not come back')
+    await h.waitPage(cdp, `(${homeShown}) || !!document.querySelector('.home-portable-picker')`, 6000)
+    await cdp.eval(`(() => {
+      const picker = document.querySelector('.home-portable-picker')
+      if (!picker || picker.value === 'classic') return false
+      // Select through React, then restore the preference immediately. Only this mount changes.
+      const before = new Map(Object.keys(localStorage).filter(k => k.startsWith('forsion.home.portable.')).map(k => [k, localStorage.getItem(k)]))
+      picker.value = 'classic'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      for (const k of Object.keys(localStorage)) {
+        if (!k.startsWith('forsion.home.portable.') || localStorage.getItem(k) !== 'classic') continue
+        if (before.has(k)) localStorage.setItem(k, before.get(k))
+        else localStorage.removeItem(k)
+      }
+      return true
+    })()`)
+    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'classic homepage did not come back')
   }
   /** Homepage "new folder": the button lives in the All-Spaces layer, opened the way a long-press on the blank page does. */
   const newFolderPrompt = () => cdp.eval(`(async () => {
@@ -2427,7 +2442,10 @@ const tabCountText = (list) => {
 
   await check('Orbits row menu (long-press; pin round-trip) and the main button\'s long-press menu open natively', async () => {
     await tanguDrawer()
-    const row = rowExpr('E2E Agent')
+    // The roster shortcut repeats the agent names in its subtitle. Long-press
+    // the actual conversation row, including after it moves to Pinned.
+    const row = `[...document.querySelectorAll('.mb-drawer--left .t2s-srow:not(.t2o-agents-entry)')].find(e => e.querySelector('.t2s-srow-title')?.textContent.trim() === 'E2E Agent')`
+    assert.ok(await h.waitPage(cdp, `!!(${row})`, 5000), 'Agent conversation row not found')
     const pinned = `${sectionOf(row)} === 'pinned'`
     const before = await cdp.eval(pinned)
     for (const step of [1, 2]) { // pin, then unpin again (leaves the pin store as found)
@@ -3098,6 +3116,9 @@ const tabCountText = (list) => {
     await holdEl(`document.querySelector('.mb-drawer--left [data-act="list-fab"]')`)
     const menu = await waitSheet(true)
     assert.deepEqual(ids(menu).slice(0, 5), ['new-note', 'new-folder', 'new-database', 'new-drawing', 'new-dashboard'])
+    for (const id of ['cut', 'copy', 'paste']) {
+      assert.equal(ids(menu).includes(id), false, 'desktop-only clipboard action on phone: ' + id)
+    }
     assert.equal(await cdp.eval("!!document.querySelector('.ctx-menu')"), false, 'web menu rendered as well')
     shot('03g-notes-fab-menu')
     h.key(4)
@@ -3157,6 +3178,7 @@ const tabCountText = (list) => {
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'system Back did not close the Unit sheet')
     await h.pause(500)
     st = await look()
+    assert.ok(!imeShown(), 'closing the vault sheet reopened the search keyboard')
     assert.ok(st.pane && st.nav === 'list', `Back on the vault sheet also closed the search / left the list: ${JSON.stringify(st)}`)
     h.key(4)
     assert.ok(await h.waitPage(cdp, `!document.querySelector(${JSON.stringify(PANE)})`, 4000), 'system Back did not close the search')

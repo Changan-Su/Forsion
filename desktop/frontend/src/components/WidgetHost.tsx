@@ -1,17 +1,21 @@
 // 小组件(对话里做出来的卡)的宿主:对话卡头第二行(版本 · 归属 · 三个去处)+ 卡片区 / 仪表盘 / 主页按 id 画同一份原件。
-// 这一版只开原生文档型;网页型三个去处灰着,只在对话里用(卡内 WebRTC 外泄,要等隔离方案)。
-// 界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
-import { useState } from 'react'
+// 网页型复用对话和笔记的隔离渲染器。对话以外不接续问。
+// 网页卡的状态按 id 和网页内容共用。
+// 原生界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
+import { useEffect, useState } from 'react'
+import { SketchCards } from './SketchCard'
+import { reportSketchReceipt, sketchReceiptKey, watchSketchEdit } from './sketchReceipts'
+import { currentPlatform } from '../services/platform'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
 import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
-import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { SketchItem, ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { ContextMenu, type CtxMenu } from './RightPanel'
 import { panelToast } from './PanelNotice'
 import { registerMessages, useI18n } from '../i18n'
 import { agentName } from '../agentName'
 import { useApp } from '../stores/appStore'
-import { projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
+import { useKnownWidgetRevision, isSettledWidget, projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { useHomePlace } from '../views/homeDestination'
@@ -39,7 +43,6 @@ registerMessages({
   'widget.otherDash': { zh: '放到 {name}', en: 'Add to {name}' },
   'widget.noOtherDash': { zh: '还没有别的仪表盘', en: 'No other dashboards yet' },
   'widget.railAll': { zh: '卡片区：所有会话都显示', en: 'Cards: show in every chat' },
-  'widget.htmlChatOnly': { zh: '网页型小组件这一版只能在对话里用', en: 'Web widgets stay in chat for now' },
   'widget.homeFull': { zh: '下排和两栏都满了', en: 'The row and both side columns are full' },
   'widget.homeReadonly': { zh: '现在的主页是 Agent 的，放不进去；先换回自己的主页', en: "The current Home belongs to an agent and can't take widgets. Switch to your own Home first" },
   'widget.homePending': { zh: '主页还在准备，稍后再放', en: 'Home is still loading, try again shortly' },
@@ -101,15 +104,14 @@ function MetaButton({ on, icon, off, onLabel, disabled, onClick }: { on: boolean
   )
 }
 
-export function WidgetMeta({ saved, html, deleted, sessionSlug }: { saved: SavedWidget; html: boolean; deleted: boolean; sessionSlug?: string }): React.JSX.Element {
+export function WidgetMeta({ saved, deleted, sessionSlug }: { saved: SavedWidget; deleted: boolean; sessionSlug?: string }): React.JSX.Element {
   const { t } = useI18n()
   const owner = useWidgetOwner(saved, sessionSlug)
   return (
     <div className="wgt-meta">
       <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
       {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
-      {html && <span className="wgt-note">{t('widget.htmlChatOnly')}</span>}
-      <PlaceActions id={saved.id} disabled={html || deleted} railScope />
+      <PlaceActions id={saved.id} disabled={deleted} railScope />
     </div>
   )
 }
@@ -200,27 +202,74 @@ export function ChatIntelligentUi({ event, messageEvents, live, stateScope, onAs
   return <ChatWidgetCall messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} saved={saved} sessionId={sessionId} messageId={messageId} stateScope={stateScope} />
 }
 
-function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, sessionId, messageId, stateScope }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; onAsk?: (text: string) => void; onCompose?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; messageId?: string; stateScope?: string }): React.JSX.Element {
+function useChatOriginal(saved: SavedWidget | null, sessionId?: string) {
+  const project = useApp((s) => saved?.scope === 'project' && sessionId
+    ? [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.project_path : undefined)
+  const id = saved?.id
+  useEffect(() => { if (id && project) rememberWidgetProject(id, project) }, [id, project])
+  return useWidget(id, saved?.rev)
+}
+
+function OlderWidget({ saved, latest }: { saved: SavedWidget; latest: WidgetOriginal | null }) {
   const { t } = useI18n()
-  const st = useWidget(saved?.id)
   const [peek, setPeek] = useState(false)
-  const projectPath = useApp((s) => (saved && sessionId ? [...s.sessions, ...s.archivedSessions].find((x) => x.id === sessionId)?.project_path : undefined))
-  const sessionSlug = useSessionAgentSlug(saved ? sessionId : undefined)
-  if (saved?.scope === 'project') rememberWidgetProject(saved.id, projectPath)
-  const latest = saved && st.status === 'ok' ? st.widget : null
-  if (saved && latest && latest.rev > saved.rev) {
-    const jump = (): void => {
-      const live = [...document.querySelectorAll<HTMLElement>(`[data-widget-id="${saved.id}"][data-widget-live]`)].at(-1)
-      if (live) live.scrollIntoView({ block: 'center', behavior: 'smooth' }); else setPeek((v) => !v)
-    }
-    return (
-      <div className="wgt-old" data-widget-id={saved.id}>
-        <div className="wgt-old-line"><LayoutGrid size={13} /><span>{t('widget.old', { title: latest.title || saved.name, rev: saved.rev })}</span><span className="wgt-dot">·</span>
-          <button type="button" className="wgt-link" onClick={jump}>{t('widget.seeLatest')}</button></div>
-        {peek && <div className="wgt-peek"><WidgetHost id={saved.id} /></div>}
-      </div>
-    )
+  const jump = (): void => {
+    const live = [...document.querySelectorAll<HTMLElement>(`[data-widget-id="${saved.id}"][data-widget-live]`)].at(-1)
+    if (live) live.scrollIntoView({ block: 'center', behavior: 'smooth' }); else setPeek((v) => !v)
   }
+  return (
+    <div className="wgt-old" data-widget-id={saved.id}>
+      <div className="wgt-old-line"><LayoutGrid size={13} /><span>{t('widget.old', { title: latest?.title || saved.name, rev: saved.rev })}</span><span className="wgt-dot">·</span>
+        <button type="button" className="wgt-link" onClick={jump}>{t('widget.seeLatest')}</button></div>
+      {peek && <div className="wgt-peek"><WidgetHost id={saved.id} /></div>}
+    </div>
+  )
+}
+
+type ChatSketchProps = Omit<React.ComponentProps<typeof SketchCards>, 'items'> & {
+  item: SketchItem
+  event?: ToolEvent
+  sessionId?: string
+}
+
+export function ChatSketch({ item, event, sessionId, ...props }: ChatSketchProps) {
+  const saved = event && !item.draft ? savedChatWidget(event) : null
+  const state = useChatOriginal(saved, sessionId)
+  const knownRev = useKnownWidgetRevision(saved?.id, saved?.rev)
+  const slug = useSessionAgentSlug(saved ? sessionId : undefined)
+  const latest = state.status === 'ok' && state.widget.id === saved?.id ? state.widget : null
+  const superseded = !!saved && Math.max(knownRev, latest?.rev ?? 0) > saved.rev
+  const editKey = saved && !item.html && props.stateScope ? sketchReceiptKey(props.stateScope, item.callId) : null
+  useEffect(() => editKey ? watchSketchEdit(editKey, superseded) : undefined, [editKey, superseded])
+  useEffect(() => {
+    if (!saved || knownRev > saved.rev || item.html || !props.stateScope || state.status === 'loading' || !isSettledWidget(saved.id, state)) return
+    if (latest && (latest.rev > saved.rev || (latest.rev === saved.rev && !latest.deletedAt && latest.entry === 'widget.html' && latest.content?.trim()))) return
+    reportSketchReceipt(sketchReceiptKey(props.stateScope, item.callId), 'error', {
+      stage: 'unsupported', message: 'Could not load the saved widget revision.',
+    })
+  }, [saved, knownRev, state, latest, props.stateScope, item.callId, item.html])
+  if (saved && superseded) return <OlderWidget saved={saved} latest={latest} />
+  if (saved && latest?.deletedAt) return <WidgetPlaceholder id={saved.id} kind="deleted" />
+  // Keep the streaming iframe mounted. Only edits lack an inline document.
+  if (!item.html) {
+    if (!saved) return null
+    if (state.status === 'loading') return <div className="wgt-host wgt-loading" aria-busy="true" />
+    if (!latest || latest.rev !== saved.rev || latest.entry !== 'widget.html' || !latest.content?.trim())
+      return <WidgetPlaceholder id={saved.id} kind="unreadable" />
+    item = { ...item, html: latest.content, title: latest.title || latest.name }
+  }
+  return (
+    <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
+      <SketchCards {...props} widgetId={saved?.id} items={[item]} head={saved && <WidgetMeta saved={saved} deleted={false} sessionSlug={slug} />} />
+    </div>
+  )
+}
+
+function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, sessionId, messageId, stateScope }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; onAsk?: (text: string) => void; onCompose?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; messageId?: string; stateScope?: string }): React.JSX.Element {
+  const st = useChatOriginal(saved, sessionId)
+  const sessionSlug = useSessionAgentSlug(saved ? sessionId : undefined)
+  const latest = st.status === 'ok' ? st.widget : null
+  if (saved && latest && latest.rev > saved.rev) return <OlderWidget saved={saved} latest={latest} />
   const records = saved && latest && latest.rev === saved.rev ? rowsOf(latest) : undefined
   const IntelligentUi = readTanguIntelligentUi()?.IntelligentUi
   if (!IntelligentUi) return <></>
@@ -228,7 +277,7 @@ function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, s
   return (
     <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
       <IntelligentUi messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
-        head={saved ? <WidgetMeta saved={saved} html={false} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
+        head={saved ? <WidgetMeta saved={saved} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
     </div>
   )
 }
@@ -249,7 +298,7 @@ export function WidgetPlaceholder({ kind, id, onRemove }: { kind: 'deleted' | 'u
   )
 }
 
-/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文 = 原生文档。
+/** 卡片区 / 仪表盘 / 主页里的一张小组件:不画标题(各处卡头自己画),正文复用原生文档或隔离的网页卡。
  *  id 是插件组件的引用键(pw:…)时交给插件自己画(PluginWidgetFace);surface / size 只对它有用。 */
 export function WidgetHost({ id, onRemove, titled, surface = 'dashboard', size }: { id: string; onRemove?: () => void; titled?: boolean; surface?: WidgetSurface; size?: WidgetSize | 'auto' }): React.JSX.Element {
   if (looksLikeComponentKey(id)) return <PluginWidgetFace id={id} surface={surface} size={size} onRemove={onRemove} />
@@ -263,7 +312,12 @@ function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () =
   if (st.status !== 'ok') return <WidgetPlaceholder kind="unreadable" id={id} />
   const w = st.widget
   if (w.deletedAt) return <WidgetPlaceholder kind="deleted" id={id} onRemove={onRemove} />
-  if (w.entry !== 'widget.json') return <div className="wgt-ph"><span>{t('widget.htmlChatOnly')}</span></div>
+  if (w.entry === 'widget.html' && currentPlatform() === 'desktop' && w.id === id && w.content?.trim()) {
+    return <div className="wgt-host" data-widget-id={id}>
+      <SketchCards key={w.rev} widgetId={id} items={[{ callId: id, html: w.content, title: titled ? w.title : undefined }]} />
+    </div>
+  }
+  if (w.entry !== 'widget.json') return <WidgetPlaceholder kind="unreadable" id={id} />
   const doc = docOf(w)
   const NativeDocument = readTanguIntelligentUi()?.NativeDocument
   if (!doc || !NativeDocument) return <WidgetPlaceholder kind="unreadable" id={id} />

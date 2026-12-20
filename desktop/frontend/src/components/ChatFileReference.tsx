@@ -1,5 +1,6 @@
 import { createContext, useEffect, useState, type ReactNode } from 'react'
-import { Columns2, Copy, ExternalLink, Eye, FolderOpen, Link2, MessageSquarePlus, Plus } from 'lucide-react'
+import { canLocateHostFile, locateHostFile } from '../hostFileLocate'
+import { LocateFixed, Columns2, Copy, ExternalLink, Eye, FolderOpen, Link2, MessageSquarePlus, Plus } from 'lucide-react'
 import { useHoverCard } from '@lcl/components'
 import { openMenu, type SheetMenuItem } from '@lcl/engine'
 import type { LineLoc } from '@amadeus-shared/pdfLink'
@@ -135,6 +136,11 @@ export function ChatFileReference(props: Reference) {
         system.push(item('default', t('fileRef.default'), <ExternalLink size={14} />, async () => {
           const r = await window.tangu?.openHostPath?.(path)
           if (!r?.ok) throw new Error(r?.error || t('fileRef.error'))
+        }))
+      }
+      if (canLocateHostFile() && index.paths.has(path.replace(/\\/g, '/'))) {
+        system.push(item('locate', t('fileTab.locate'), <LocateFixed size={14} />, () => {
+          if (hostFsForSession(sessionId)?.local) locateHostFile(path)
         }))
       }
       if (window.tangu?.revealHostPath) system.push(item('reveal', /Mac/.test(navigator.platform) ? t('fileRef.finder') : t('fileRef.folder'), <FolderOpen size={14} />, () => window.tangu?.revealHostPath?.(path)))

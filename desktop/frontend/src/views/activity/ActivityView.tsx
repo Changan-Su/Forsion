@@ -1,3 +1,4 @@
+import { businessSections, menuKey, useBusinessMenu } from '../../components/CtxMenuButtons'
 import { Suspense, useId, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Archive, ArchiveRestore, BookOpen, Bell, Check, CheckCheck, ChevronLeft, Inbox, Mail, MailOpen, Maximize2, MessageCircle, MessageSquare, Reply, Search, X, type LucideIcon } from 'lucide-react'
@@ -21,7 +22,6 @@ import { onAccountWillChange } from '../../services/accountTransition'
 import { knownTargets, refForSession } from '../../services/engine/targets'
 import { openRemoteSession } from '../../stores/deviceSessionsStore'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
-import { CtxMenuButtons } from '../../components/CtxMenuButtons'
 import { useItemSelect } from '../itemSelect'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
@@ -257,7 +257,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
   }
   const context = (key: string) => (e: ReactMouseEvent) => {
     if (compact || uid) return
-    e.preventDefault()
+    e.preventDefault(); e.stopPropagation()
     const keys = multi ? sel.batch(key) : [key]
     if (keys.length === 1) { sel.only(key); setMulti(false) }
     setMenu({ x: e.clientX, y: e.clientY, keys })
@@ -272,6 +272,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
   const readPlan = planReadAll({ ...writeInput, mail: inbox.messages, unreadCount: inbox.unreadCount, sessions: sessions.filter(s => !held.includes(s.id)) })
   const canReadAll = !uid && (readPlan.letters.length > 0 || readPlan.chats.length > 0 || readPlan.more || readPlan.discussions.length > 0)
   const bulk = (keys: string[], action: BulkAction) => {
+    if (uid || compact) return
     const plan = planBulk(keys, action, writeInput)
     const store = useInbox.getState()
     for (const id of plan.letters) action === 'archive' ? store.markArchived(id, true) : store.markRead(id, action === 'read')
@@ -279,7 +280,11 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     if (plan.discussions.length) void markDiscussionsNow(plan, action === 'read')
     sel.clear(); setMulti(false); setMenu(null)
   }
-  const usable = (keys: string[], action: BulkAction) => { const p = planBulk(keys, action, writeInput); return p.letters.length + p.chats.length + p.discussions.length > 0 }
+  const applicable = (keys: string[], action: BulkAction) => {
+    const p = planBulk(keys, action, writeInput)
+    return p.letters.length + p.chats.length + p.discussions.length
+  }
+  const usable = (keys: string[], action: BulkAction) => applicable(keys, action) > 0
   const rows: { key: string; date: number; priority: number; element: React.ReactNode }[] = []
   const messages = filter === 'archive' ? inbox.archived : inbox.messages
   const face = (author: string) => {
@@ -295,7 +300,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     const latest = items.reduce((a, b) => Date.parse(b.at) > Date.parse(a.at) ? b : a)
     rows.push({ key, date: Date.parse(first.at), priority: unread && !first.muted ? 1 : 0, element:
       <button className="act-item" data-feed="" data-sel-id={key} data-picked={picked(key) || undefined} data-unread={unread > 0 || undefined}
-        aria-current={!compact && group === key || undefined} onContextMenu={context(key)}
+        aria-current={!compact && group === key || undefined} onKeyDown={menuKey} onContextMenu={context(key)}
         onClick={e => pick(key, e, () => {
           if (compact) onPeek ? onPeek({ kind: 'thread', id: key, uid, title: feed.title(first) }) : void expand(undefined, key)
           else { useActivity.setState({ discussion: key }); onSelect?.() }
@@ -332,7 +337,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     const key = 'mail:' + m.id
     rows.push({ key, date, priority: m.read_at ? 0 : 1, element:
       <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined}
-        aria-current={!compact && !group && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined} onContextMenu={context(key)}
+        aria-current={!compact && !group && selected === m.id ? 'true' : undefined} data-unread={!m.read_at || undefined} onKeyDown={menuKey} onContextMenu={context(key)}
         onClick={e => pick(key, e, () => {
           if (compact) onPeek ? onPeek({ kind: 'mail', id: m.id, uid: null, title: m.title }) : void expand(m.id)
           else { chooseLetter(m.id); onSelect?.() }
@@ -371,7 +376,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     }
     rows.push({ key, date: parseUtc(s.updated_at)?.getTime() ?? 0, priority: n ? 3 : fresh || dm[s.id]?.awaiting ? 2 : 0, element:
       <div className="act-session">
-        <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} onContextMenu={context(key)}
+        <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} onKeyDown={menuKey} onContextMenu={context(key)}
           onClick={e => pick(key, e, () => go(e))} aria-current={!compact && !group && replying === s.id || undefined} data-unread={fresh || n > 0 || waiting || undefined}>
           <Avatar url={cfg?.soloAgentSlug ? avatars[cfg.soloAgentSlug] : undefined} text={title} kind={n ? Bell : MessageCircle} picked={picked(key)}/>
           <span className="act-text"><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
@@ -389,7 +394,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
       void openRequest(id).then(ok => { if (!ok) useApp.getState().toast(t('inbox.approvalOpenFail'), true) })
     }
     rows.push({ key, date: 0, priority: 3, element:
-      <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} data-unread="" onContextMenu={context(key)}
+      <button className="act-item" data-sel-id={key} data-picked={picked(key) || undefined} data-unread="" onKeyDown={menuKey} onContextMenu={context(key)}
         onClick={e => pick(key, e, open)}>
         <Avatar icon={<Bell size={15}/>} kind={Bell} picked={picked(key)}/>
         <span className="act-text"><b>{t('activity.wait', {n:wait.n})}</b></span><Tail unread/>
@@ -399,10 +404,16 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
   const loading = uid ? false : filter === 'archive' ? !inbox.archivedLoaded : !inbox.listLoaded
   const chosen = !compact && multi ? sel.ids : []
   const menuItems = (keys: string[]) => ([
-    { id: 'read', label: t('inbox.action.markRead'), icon: <CheckCheck size={14}/>, disabled: !usable(keys, 'read'), run: () => bulk(keys, 'read') },
-    { id: 'unread', label: t('inbox.action.markUnread'), icon: <MailOpen size={14}/>, disabled: !usable(keys, 'unread'), run: () => bulk(keys, 'unread') },
-    { id: 'archive', label: t('inbox.action.archive'), icon: <Archive size={14}/>, disabled: !usable(keys, 'archive'), run: () => bulk(keys, 'archive') },
-  ])
+    { id: 'read', label: t('inbox.action.markRead'), icon: <CheckCheck size={14}/> },
+    { id: 'unread', label: t('inbox.action.markUnread'), icon: <MailOpen size={14}/> },
+    { id: 'archive', label: t('inbox.action.archive'), icon: <Archive size={14}/> },
+  ] as const).map(item => {
+    const n = applicable(keys, item.id)
+    return { ...item, label: keys.length > 1 ? `${item.label} (${n})` : item.label, disabled: !n, run: () => bulk(keys, item.id) }
+  })
+  useBusinessMenu(menu, menu && !uid && !compact ? {
+    sections: businessSections(menuItems(menu.keys), ['read', 'unread']),
+  } : null, () => setMenu(null))
   return <section className="act-list">
     <header><RecipientPicker uid={uid} change={next => compact ? local?.setUid(next) : selectFeed(next, null)}/>
       <span className="act-head-gap"/>
@@ -440,12 +451,6 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
       {uid && letters.more && <button onClick={letters.more}>{t('activity.moreMail')}</button>}
       {!letters.failed && !rows.length && !feed.unavailable && <p>{t(loading ? 'activity.loading' : 'activity.none')}</p>}
     </div>
-    {menu && createPortal(<div className="act-menu-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) setMenu(null) }}
-      onContextMenu={e => { e.preventDefault(); setMenu(null) }}>
-      <OverlayAt className="ctx-menu" role="menu" x={menu.x} y={menu.y} onClick={e => e.stopPropagation()}>
-        <CtxMenuButtons items={menuItems(menu.keys)}/>
-      </OverlayAt>
-    </div>, document.body)}
   </section>
 }
 

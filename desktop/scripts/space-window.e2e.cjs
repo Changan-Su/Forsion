@@ -51,8 +51,8 @@ async function main() {
   // A 单独验异步用户 Space 的开窗与布局。
   const probeId = 'probe-win'
   seedSpace('probe', probeId, { zh: '探针空间', en: 'Probe space' })
-  // R2b 要切过五个溢出项。产品档案或内置入口增减时，测试资料仍提供足够的 Space。
-  const recentFixtureIds = Array.from({ length: 5 }, (_, i) => `recent-probe-${i + 1}`)
+  // 上区最多直接显示 9 项（RIBBON_TOP_MAX）。即使全是测试项，溢出层也要留出 5 项。
+  const recentFixtureIds = Array.from({ length: 9 + 5 }, (_, i) => `recent-probe-${i + 1}`)
   for (const [i, id] of recentFixtureIds.entries()) {
     seedSpace(id, id, { zh: `最近使用探针 ${i + 1}`, en: `Recent space probe ${i + 1}` })
   }

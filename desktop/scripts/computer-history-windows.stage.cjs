@@ -54,8 +54,10 @@ async function main() {
     app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, LOCALAPPDATA: path.join(home, 'local'), USERDOMAIN: path.basename(home), TANGU_HARNESS_QUIET: '1' } })
     win = await app.firstWindow(); if (!await skipOnboarding(win)) throw Error('Onboarding did not close')
     await win.evaluate(apps => window.tangu.computerHistory.setExclude({ apps, domains: [] }), excluded)
-    const opened = app.waitForEvent('window')
-    await win.getByRole('button', { name: '设置', exact: true }).click(); const settings = await opened
+    const [settings] = await Promise.all([
+      app.waitForEvent('window', { timeout: 20000 }),
+      win.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'general' }))),
+    ])
     await settings.locator('.settings-nav').getByRole('button', { name: '电脑历史', exact: true }).click()
     await settings.locator('.ch-page [role="switch"]').first().click()
     await settings.locator('.ch-confirm--consent button').last().click()

@@ -1,3 +1,4 @@
+import { businessSections } from '../../components/CtxMenuButtons'
 import { OperationCard } from './OperationCard'
 import { PluginSettingsCard, pluginSettingsReport } from './PluginSettingsCard'
 import { CompactionNotice } from './CompactionNotice'
@@ -25,7 +26,6 @@ import { useQuotaTierLock } from '../../tangu/quotaCap'
 import { tanguQuotaPrompt, tanguQuotaPromptShownOnce } from '../../tangu/telemetry'
 import { TURN_RESUME_OPEN, parseAutoResume, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { isEngineModelNoApiKey, parseEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
-import { useNoteInsertState } from './insertToNote'
 import * as api from '../../services/backendService'
 import type { UiMessage, TanguDesktopConfig, AgentConfig, StoredDesktopConfig, ToolEvent, InquiryRequest, SketchItem, LiveWait } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
@@ -38,9 +38,9 @@ import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
 import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
-import { ChatIntelligentUi } from '../../components/WidgetHost'
-import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
+import { ChatIntelligentUi, ChatSketch } from '../../components/WidgetHost'
+import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { PluginToolCard, WidgetFoldButton, usePlannedCardOf, useToolCardOf, type PlannedCardClaim, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
 import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
@@ -121,7 +121,7 @@ import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
 import { runResultText, type RunResult } from '../../builtins/runCommand'
 import { SUB_PROVIDER_LABELS } from '../../components/OnboardingWizard'
-import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, runNativeCtxMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
+import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, openMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
 import { splitSuggestions, type FenceKind, type SuggestState, type TaskCard } from './suggest'
 import { replyText } from './replyText'
 import { CreationCards } from './CreationCards'
@@ -749,19 +749,13 @@ function ApprovalUpdatePreview({ sessionId, callId, preview }: { sessionId?: str
   return <span className="t2-apv-update-preview" title={text}>{text}</span>
 }
 
-/** 「插入笔记」(G3-08):一篇 v4 笔记都没开 → 不出现;开着的全是只读 / 锁定 → aria-disabled + 说明 —— 不用 disabled:
- *  手机上没有悬停,点一下得有人告诉他为什么不行(点了走 onInsert,insertReplyToNote 自己说明)。 */
 function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
   const { t } = useI18n()
-  const state = useNoteInsertState()
-  if (state === 'hidden') return null
-  const ready = state === 'ready'
   return (
     <button
       className="t2-iconbtn"
       data-act="insert-note"
-      aria-disabled={ready ? undefined : true}
-      title={t(ready ? 'chat.action.insertNote' : 'chat.insertNote.none')}
+      title={t('chat.action.insertNote')}
       aria-label={t('chat.action.insertNote')}
       onClick={onInsert}
     >
@@ -869,8 +863,32 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const [suggestSent, setSuggestSent] = useState(false)
   const [rewindOpen, setRewindOpen] = useState(false)
   const [previewQuote, setPreviewQuote] = useState<{ text: string; note?: string } | null>(null)
-  // 手机:长按菜单原生那头弹不出来过(宿主拒了这次请求)→ 这条消息把三个小键和文字选择还回来,动作不至于够不着。
-  const [inlineActions, setInlineActions] = useState(false)
+  const closeBubble = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => () => {
+    closeBubble.current?.()
+    closeBubble.current = null
+  }, [runSid, msg.id, msg.status, msg.content, pending, !!handlers?.onEdit, !!handlers?.onRewind, !!handlers?.onCopy])
+  const showBubbleMenu = (e: React.MouseEvent, content: string, actions: SheetMenuItem[] = [], title?: string): void => {
+    if (e.defaultPrevented || !window.getSelection()?.isCollapsed ||
+      (e.target as Element).closest('a, input, textarea, [contenteditable="true"], button, [role="button"], img, video, audio, canvas, .wikilink')) return
+    const items: SheetMenuItem[] = []
+    if (handlers?.onCopy) {
+      items.push({ id: 'copy', label: t('chat.action.copy'), icon: <Copy size={14} />, run: () => handlers.onCopy?.(content) })
+      if (runSid && !elsewhere && desktopActivityAvailable?.() && typeof activityLink === 'function') {
+        items.push({ id: 'copy-reference', label: t('activity.copyRef'), icon: <Link2 size={14} />, run: () => handlers.onCopy?.(activityLink({ session: runSid, message: msg.id })) })
+      }
+    }
+    items.push(...actions)
+    if (!items.length) return
+    e.preventDefault()
+    e.stopPropagation()
+    rewindReq.current?.abort()
+    closeBubble.current = openMenu({
+      x: e.clientX, y: e.clientY, returnFocus: e.currentTarget,
+      menu: { title, sections: businessSections(items, ['withdraw', 'steer'], ['copy', 'copy-reference']) },
+      onClose: () => { closeBubble.current = null },
+    })
+  }
   // 原生回退半屏的在途请求(Android):消息卸载、或它所属的会话 / 消息换了 → 作废(见 openNativeRewind)。
   const rewindReq = useRef<AbortController | null>(null)
   useEffect(() => () => { rewindReq.current?.abort(); rewindReq.current = null }, [msg.id, runSid])
@@ -1030,30 +1048,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
       }
       setRewindOpen((v) => !v)
     }
-    // 手机(原生半屏宿主):气泡下面不常驻那三个小键(chat2.css 文件末尾按 [data-native-chrome] 收成看不见、读屏与键盘仍够得着),
-    // 长按气泡出同样三项。没有宿主(桌面 / 网页 / 手机浏览器)→ 不拦,系统右键菜单与行内按钮照旧。
-    // 与回退共用 rewindReq 这一个槽:消息卸载 / 换会话时上面的 effect 一并作废 —— 菜单开着时会话换了,它跟着关,
-    // 不会对着已经离开的会话执行编辑 / 回退。
-    // 只列这条消息真有的动作(只读会话没有编辑 / 回退);一个都没有就不拦,长按照系统的来。
     const onBubbleMenu = (e: React.MouseEvent): void => {
-      const items = [
-        ...(pending ? [{ label: t('chat.pending.withdraw'), icon: <Undo2 size={14} />, run: pending.onWithdraw }] : []),
-        ...(pending?.onSteerNow ? [{ label: t('input.steer.now'), icon: <Zap size={14} />, run: pending.onSteerNow }] : []),
-        ...(handlers?.onCopy ? [{ label: t('chat.action.copy'), icon: <Copy size={14} />, run: () => handlers.onCopy?.(msg.content) }] : []),
-        ...(handlers?.onEdit ? [{ label: t('chat.action.edit'), icon: <Pencil size={14} />, run: () => handlers.onEdit?.() }] : []),
-        ...(handlers?.onRewind ? [{ label: t('rewind.title'), icon: <HistoryIcon size={14} />, run: toggleRewind }] : []),
-      ]
-      if (!items.length || !nativeSheetPresenter()) return
-      e.preventDefault()
-      rewindReq.current?.abort()
-      const req = new AbortController()
-      rewindReq.current = req
-      const restore = (): void => { if (!req.signal.aborted) setInlineActions(true) }
-      void runNativeCtxMenu(items, { title: [...tocTitle.trim()].slice(0, 80).join(''), signal: req.signal }) // 按码点截:半个表情不过桥
-        .then((shown) => { if (!shown) restore() }, restore)
+      const actions: SheetMenuItem[] = []
+      if (pending) actions.push({ id: 'withdraw', label: t('chat.pending.withdraw'), icon: <Undo2 size={14} />, run: pending.onWithdraw })
+      if (pending?.onSteerNow) actions.push({ id: 'steer', label: t('input.steer.now'), icon: <Zap size={14} />, run: pending.onSteerNow })
+      if (handlers?.onEdit) actions.push({ id: 'edit', label: t('chat.action.edit'), icon: <Pencil size={14} />, run: handlers.onEdit })
+      if (handlers?.onRewind) actions.push({ id: 'rewind', label: t('rewind.title'), icon: <HistoryIcon size={14} />, run: toggleRewind })
+      showBubbleMenu(e, msg.content, actions, [...tocTitle.trim()].slice(0, 80).join(''))
     }
     return (
-      <div ref={setUserWrap} className={`t2-userwrap${inlineActions ? ' t2-userwrap--inline' : ''}${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
+      <div ref={setUserWrap} className={`t2-userwrap${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
         <div className="t2-user-col">
           <div className="t2-username" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openMine'))}>{name}</div>
           {msg.role === 'user' && <BtwRelayTag sessionId={runSid} content={msg.content} timestamp={msg.timestamp} />}
@@ -1168,6 +1172,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const awaitingAnswer = pendingAsk.length > 0 || planInq?.status === 'pending'
   const voiceMode = !!voice?.on && (msg.status === 'done' || msg.status === 'stopped')
   // 顺序段里已消费的 Sketch 不许再在底部画一次。旧历史/语音消息走尾部兼容路径。
+  // A hot-updated chat can be running on a shell that predates saved HTML widgets.
+  const renderSketch = (item: SketchItem) => {
+    const props = { actions: sketchActions, stateScope: runSid ? `${runSid}:${msg.id}` : undefined, onAsk: handlers?.onSuggest }
+    const key = `sketch-${item.callId}`
+    if (typeof ChatSketch !== 'function') return item.html && <SketchCards key={key} items={[item]} {...props} />
+    return <ChatSketch key={key} item={item} event={msg.toolEvents?.find((e) => e.id === item.callId)} sessionId={runSid} {...props} />
+  }
   const availableSketchIds = new Set((msg.sketches || []).map((item) => item.callId))
   const inlineSketchIds = new Set<string>()
   if (!voiceMode) {
@@ -1189,7 +1200,14 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     <div ref={setAsst} className="t2-asst" id={`tocmsg-${msg.id}`} data-streaming={msg.status === 'streaming' ? '' : undefined} data-quiet={quiet}
       data-dm={dm ? '' : undefined} data-dm-cont={dm && dmCont ? '' : undefined} data-dm-work={workLine ? (showWork ? 'open' : 'closed') : undefined}>
       <div className="t2-avatar" style={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{avatarUrl ? <img src={avatarUrl} alt="" /> : firstChar(speakerName || msg.agentName || agentNameFallback || 'Tangu')}</div>
-      <div className="t2-asst-col">
+      <div className="t2-asst-col" onContextMenu={e => {
+        if ((msg.status !== 'done' && msg.status !== 'stopped') || !(e.target as Element).closest('.t2-content')) return
+        const actions: SheetMenuItem[] = []
+        if (handlers?.onRegenerate) actions.push({ id: 'regenerate', label: t('chat.action.regenerate'), icon: <RotateCcw size={14} />, run: handlers.onRegenerate })
+        if (handlers?.onBranch) actions.push({ id: 'branch', label: t('chat.action.branch'), icon: <GitBranch size={14} />, run: handlers.onBranch })
+        if (handlers?.onAside) actions.push({ id: 'aside', label: t('chat.action.aside'), icon: <MessageCircleQuestion size={14} />, run: handlers.onAside })
+        showBubbleMenu(e, museCard ? body : replyText(msg, fenceKinds), actions)
+      }}>
         <div className="t2-name" style={msg.agentColor ? { color: msg.agentColor } : undefined}>{onProfile
           ? <span className="t2-name-hit" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{speakerName || msg.agentName || agentNameFallback || 'Tangu'}</span>
           : speakerName || msg.agentName || agentNameFallback || 'Tangu'}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</div>
@@ -1255,7 +1273,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? pluginCardNode(part.event, part.claim)
                     : part.t === 'intelligent'
                       ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
-                    : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
+                    : renderSketch(part.item))}
                 </Fragment>
               ) : null
             })
@@ -1376,7 +1394,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {/* 日程 / 笔记卡:没有分段的消息(老历史、语音)不经 partitionToolSegment,在这里补上 */}
         {[...amadeusPlan].filter(([id]) => !inlineToolIds.has(id)).map(([, spec]) => <AmadeusCard key={`amadeus-${spec.ident}`} spec={spec} messageId={msg.id} sessionId={runSid} />)}
         {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
-        {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
+        {trailingSketches.map(renderSketch)}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
         {runSid && msg.operation ? <OperationCard msg={msg} sessionId={runSid} /> : null}
         {trailingCards.map(({ ev, claim }) => pluginCardNode(ev, claim))}

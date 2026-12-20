@@ -488,6 +488,8 @@ const api = {
     ipcRenderer.invoke('fs:listDir', dirPath),
   /** 单条目 stat(侧栏悬停提示):文件→修改/创建时间;目录→另带直接子项计数。不存在/无权限 → null。
    *  birthtimeMs 为 null = 该文件系统拿不到创建时间(Linux 常见),调用方省略「创建」那行。 */
+  inspectHostEntry: (path: string, destination = false) => ipcRenderer.invoke('fs:inspectClipboard', path, destination),
+  pasteHostEntry: (request: import('./hostClipboard').HostTransfer) => ipcRenderer.invoke('fs:pasteClipboard', request),
   statPath: (p: string): Promise<{ isDir: boolean; mtimeMs: number; birthtimeMs: number | null; files?: number; folders?: number } | null> =>
     ipcRenderer.invoke('fs:stat', p),
   readHostFile: (filePath: string): Promise<{ mimeType: string; content: string; size: number; mtimeMs?: number; tooLarge?: boolean }> =>

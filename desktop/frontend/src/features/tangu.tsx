@@ -235,7 +235,9 @@ export function registerTanguViews(): void {
   registerView({ type: 'tangu-details', kind: 'aux', displayName: () => translate('agentProfile.title'), icon: Bot, factory: (props) => <TanguDetailsView {...props} />, singleton: true })
   // Bot 专属 Tangu 本体(tangu-details / agents-detail);Agent 名册与 Agents 页用 Users,与 Agents Space 的图标一致(评审 U-22)。
   registerView({ type: 'agents-roster', kind: 'aux', displayName: () => translate('agentProfile.roster'), icon: Users, factory: () => <AgentsRosterView />, singleton: true })
-  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => <AgentsSpaceView {...props} />, singleton: true, workspaceSource: 'agents' })
+  registerView({ type: 'agent-profile', kind: 'page', displayName: () => translate('agentProfile.space'), icon: Users, factory: (props) => props.leaf.preview && props.params.fromAgentCard
+    ? <AgentPeekView {...props} /> : <AgentsSpaceView {...props} />,
+    singleton: true, workspaceSource: 'agents', copyParams: (params) => ({ ...params }) })
   // 资料卡「资料」开的 Floating Panel(peekAgentProfile):主窗不动,面板里看紧凑资料;不进标签页,不进 Space 布局
   registerView({ type: AGENT_PEEK_VIEW, kind: 'page', displayName: () => translate('agentProfile.peek.view'), icon: Users, factory: (props) => <AgentPeekView {...props} />, singleton: true, forms: { main: true } })
   // 右栏视图(可关,可重开)

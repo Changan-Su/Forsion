@@ -6,6 +6,7 @@ import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
 import { hostWorkspaceOpen } from '../workspaceOpenHost'
+import { windowKind } from '../windowKind'
 
 /** 资料卡「资料」开的浮动面板视图(views/AgentProfileView.tsx 的 AgentPeekView)。 */
 export const AGENT_PEEK_VIEW = 'agent-peek'
@@ -19,7 +20,7 @@ function openProfile(params?: Record<string, unknown>): void {
   setActiveSpace(delegated ? 'agents' : 'tangu')
   if (delegated && !params) return // 独立 Space 自带固定的资料页
   const ws = useWorkspace.getState()
-  const target = { reuseKey: 'primary', ...(params ? { superCenter: false } : {}), ...params }
+  const target = { reuseKey: 'primary', fromAgentCard: undefined, ...(params ? { superCenter: false } : {}), ...params }
   if (!delegated && !mainOpensBeside() && !ws.mainTabs.some((tab) => tab.type === 'agent-profile')) {
     ws.openView('agent-profile', target, 'main', { newTab: true })
   } else {
@@ -85,13 +86,19 @@ export function openAgentProfile(slug: string, section?: 'evolution' | 'memory' 
   openProfile({ agentSlug: slug, creating: false, me: false, ...(section ? { section, sectionAt: Date.now() } : {}) })
 }
 
-/** 资料卡「资料」:开一扇 Floating Panel 看这个 Agent 的完整资料(同 Agents 页主区),主窗的 Space 和当前标签不动(桌面 = 独立窗口,
- *  网页 = 页内浮层)。按类型字符串开,不 import AgentProfileView(理由同上)。key 固定:点另一个 Agent 时同一扇面板换内容。
- *  form 'main' 必须显式给:workspaceOpen 缺省是 mini。手机没有 Floating Panel、委托管理员只有独立的 Agents Space,照旧跳整页。 */
+/** Open the agent profile in the workbench's centered, in-window panel. */
 export function peekAgentProfile(slug: string, name?: string): void {
   if ((window.tangu as { mobile?: boolean } | undefined)?.mobile || isDelegatedAdmin()) { openAgentProfile(slug); return }
-  void hostWorkspaceOpen({ type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }, {
-    layer: { float: 'desktop' }, form: 'main', key: 'current', title: name || slug,
+  const view = { type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }
+  const title = name || slug
+  if (windowKind() === 'main') {
+    void hostWorkspaceOpen({ type: 'agent-profile', params: { agentSlug: slug, fromAgentCard: true } }, { mode: 'preview', title })
+      .then((result) => { if (!result.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
+    return
+  }
+  // Mini and detached windows have no workbench panel host. Explicit main form avoids the default mini form.
+  void hostWorkspaceOpen(view, {
+    layer: { float: 'desktop' }, form: 'main', key: 'current', title,
     size: { width: 860, height: 760, minWidth: 560, minHeight: 520 },
   }).then((r) => { if (!r.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
 }
@@ -127,9 +134,9 @@ export function openHumanProfile(human?: HumanJump): void {
 
 // ── 资料浮动面板里的出口(原 panelNav.ts) ──
 /** 资料浮动面板(agent-peek)里「跳去别处」的统一出口,做法同设置面板的 viaMain(SettingsModal):
- *  - 桌面:面板是卫星窗,openAgentProfile / setActiveSpace 只会改它自己的 workspace(还会写共享的 active-space 键),
+ *  - 原生卫星窗:openAgentProfile / setActiveSpace 只会改它自己的 workspace(还会写共享的 active-space 键),
  *    所以请主窗代办(requestMainAction 白名单里的动作);主窗没有对应动作的去处在面板里不出。
- *  - 网页:面板是页内浮层,和工作台同一个 workspace,直接跳。
+ *  - 主窗口内浮层与工作台共用 workspace,直接跳。
  *  两种都在跳完后关面板。不在面板里(Agents 整页、右栏、设置)没有 Provider,照旧就地跳。 */
 export interface NavOut { action: MainAction; payload?: string }
 export interface PanelNav {
@@ -141,7 +148,7 @@ export interface PanelNav {
 const PanelNavContext = createContext<PanelNav | null>(null)
 export const PanelNavProvider = PanelNavContext.Provider
 
-const satelliteWindow = (): boolean => !!window.tangu?.requestMainAction
+export const isNativeAgentProfilePanel = (): boolean => windowKind() === 'floating' && !!window.tangu?.requestMainAction
 
 export function useNavOut(): {
   inPanel: boolean
@@ -154,9 +161,9 @@ export function useNavOut(): {
   if (!panel) return { inPanel: false, can: () => true, go: (here) => here() }
   return {
     inPanel: true,
-    can: (main) => !satelliteWindow() || !!main,
+    can: (main) => !isNativeAgentProfilePanel() || !!main,
     go: (here, main) => {
-      if (satelliteWindow()) {
+      if (isNativeAgentProfilePanel()) {
         if (!main) return
         window.tangu!.requestMainAction!(main.action, main.payload)
       } else here()
@@ -170,9 +177,29 @@ export function useNavOut(): {
 /** Agent 资料页没保存的草稿,按「surface:slug」各存一份(只在本渲染进程内存里)。
  *  Agents 页有未保存修改时在名册切到别的 Agent:不拦、不丢,草稿留在这里,切回来原样接着改(底栏照旧是「未保存」)。
  *  资料浮动面板照同一规矩:面板里换人 = 草稿留在面板这份;「在 Agents 中打开」= 把这份交给主窗(下面的 handoff),
- *  主窗那个 Agent 已有自己的草稿时不覆盖(两份都是用户写的,不替用户挑),面板这份随面板关掉。 */
+ *  主窗已经有该 Agent 的草稿时不覆盖;原生面板这份随关闭丢弃。窗内面板按账号与连接分别留草稿。 */
 export type StoredProfileDraft = { draft: NormalAgentDef; base: NormalAgentDef; fields: Array<keyof NormalAgentDef> }
 export const profileDrafts = new Map<string, StoredProfileDraft>()
+
+export function inlineProfileDraftKey(scope: string, slug: string): string {
+  return `peek:${scope}:${slug}`
+}
+
+export function clearSavedProfileDraft(key: string, saved: StoredProfileDraft | undefined): boolean {
+  if (profileDrafts.get(key) !== saved) return false
+  profileDrafts.delete(key)
+  return true
+}
+
+/** Move a preview draft only if its destination has no independent edits. */
+export function handoffInlineProfileDraft(scope: string, slug: string, to = `space:${slug}`): void {
+  const from = inlineProfileDraftKey(scope, slug)
+  const entry = profileDrafts.get(from)
+  if (!entry || profileDrafts.has(to)) return
+  profileDrafts.set(to, entry)
+  profileDrafts.delete(from)
+  if (to === `space:${slug}`) window.dispatchEvent(new Event(DRAFT_HANDOFF_EVENT))
+}
 
 const HANDOFF_KEY = 'forsion_agent_profile_draft_handoff'
 const HANDOFF_TTL_MS = 30_000

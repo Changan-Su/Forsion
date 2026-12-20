@@ -141,9 +141,15 @@ async function run(app, win, stub, seen, home, ctx) {
     ipcMain.handle('products:isCreation', (_e, dir) => globalThis.__registered.includes(dir))
   })
   await openSession(win, 'Demo main', 'pd-main')
-  await win.locator('.dv-edge-right').click()
   const details = win.locator('[data-tangu-details]')
-  await details.waitFor()
+  const showDetails = async () => {
+    // 新档案的右栏先显示概览。切到详情时，概览和详情可能都已挂载。
+    const toggle = win.locator('.dv-edge-right')
+    if (!(await toggle.evaluate(el => el.classList.contains('is-on')))) await toggle.click()
+    if (!(await details.isVisible())) await win.locator('.dv-tab [data-view-type="tangu-details"]').click()
+    await details.waitFor()
+  }
+  await showDetails()
   const profile = details.locator('[data-project-profile]')
   const shots = {}
   const shot = (name) => path.join(home, `${name}.png`)
@@ -991,11 +997,14 @@ async function run(app, win, stub, seen, home, ctx) {
   const ta = win.locator('.t2c-ta').first()
   await ta.click().catch(() => {})
   await win.keyboard.type('[[')
-  await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).waitFor({ timeout: 15_000 }).catch(() => {})
+  // The background Files panel also labels its workspace containers with this key.
+  // Count all matching session groups so duplicates in the sidebar still fail.
+  const vaultGroup = win.locator('.t2s-group[data-workspace-key]').filter({ hasText: '智库 · vault' })
+  await vaultGroup.waitFor({ timeout: 15_000 }).catch(() => {})
   await win.keyboard.press('Backspace'); await win.keyboard.press('Backspace'); await win.keyboard.press('Escape')
   await details.locator('[data-project-profile]').waitFor({ timeout: 10_000 }).catch(() => {})
-  const vaultHead = await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).count()
-  const vaultKey = vaultHead === 1 ? await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).getAttribute('data-workspace-key') : null
+  const vaultHead = await vaultGroup.count()
+  const vaultKey = vaultHead === 1 ? await vaultGroup.getAttribute('data-workspace-key') : null
   const vaultProfile = await details.evaluate((el) => {
     const p = el.querySelector('[data-project-profile]'), name = p && p.querySelector('.team-profile-name')
     return p ? { path: p.getAttribute('data-project-profile'), readOnly: !!(name && name.readOnly) } : null
@@ -1011,7 +1020,7 @@ async function run(app, win, stub, seen, home, ctx) {
   await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
   await sleep(1000)
   await openSession(win, 'Demo main', 'pd-main')
-  if (!(await details.count())) await win.locator('.dv-edge-right').click()
+  await showDetails()
   await profile.waitFor()
   await profile.locator('[data-project-executor]').first().waitFor()
   const enHead = await profile.evaluate((el) => ({ kind: (el.querySelector('.team-profile-identity h3') || {}).textContent, tabs: Array.from(el.querySelectorAll('.agent-section-nav [role=tab]')).map((b) => b.textContent) }))
@@ -1075,7 +1084,7 @@ async function run(app, win, stub, seen, home, ctx) {
     await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
     await sleep(1000)
     await openSession(win, 'Demo main', 'pd-main')
-    if (!(await details.count())) await win.locator('.dv-edge-right').click()
+    await showDetails()
     await profile.locator('[data-project-executor]').first().waitFor()
     await win.waitForTimeout(300)
     await dismissToasts(win)
@@ -1115,7 +1124,7 @@ async function run(app, win, stub, seen, home, ctx) {
   await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
   await sleep(1000)
   await openSession(win, 'Rootless chat', 'pd-rootless')
-  if (!(await details.count())) await win.locator('.dv-edge-right').click()
+  await showDetails()
   await details.locator('[data-agent-profile="xyra"]').waitFor()
   await win.locator('.dv-edge-right').click() // 收起右栏:「查看详情」得自己把它展开
   await win.waitForTimeout(400)
