@@ -635,7 +635,7 @@
     "@forsion/pptx-reader": "0.2.0",
     "@forsion/tangu-computer-use": "0.7.11",
     "@forsion/translation": "0.2.0",
-    "@forsion/xlsx-reader": "0.2.0",
+    "@forsion/xlsx-reader": "0.3.0",
     "@forsion/xuan": "0.2.4",
     "@milkdown/kit": "^7.21.2",
     "@milkdown/plugin-math": "^7.5.9",

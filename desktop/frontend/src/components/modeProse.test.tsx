@@ -71,6 +71,12 @@ describe('modeProse 围栏块', () => {
     void mount
   })
 
+  it('keeps a trailing file reference outside the citation fence', () => {
+    const src = CITE + '[[/work/course/biology.md#L1]]'
+    expect(render(src, { prose: ALL })).toContain('class="mode-cite"')
+    expect(render(src)).not.toContain('class="mode-cite"')
+  })
+
   it('cite:文件名 + 第 N 页 + 引文;目标在工作目录里才给「打开原文」', () => {
     const html = render(CITE, { prose: ALL })
     expect(html).toContain('class="mode-cite"')

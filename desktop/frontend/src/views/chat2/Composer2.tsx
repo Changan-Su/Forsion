@@ -1,5 +1,5 @@
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
-import { isPluginModeId } from '../chatModes'
+import { chatModeRender, isPluginModeId } from '../chatModes'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
@@ -11,7 +11,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -1950,7 +1950,7 @@ export const Composer2: React.FC<{
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
   const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
-  const ModeIcon = Bot
+  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
@@ -2011,7 +2011,7 @@ export const Composer2: React.FC<{
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
   const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
-    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <BookOpen size={14} />,
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
     checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
   })) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
@@ -2164,6 +2164,7 @@ export const Composer2: React.FC<{
                 onClick={(e) => { if (e.detail > 0) fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) }}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) quickArmed.current = q.id } }}
                 onKeyUp={(e) => { if ((e.key === 'Enter' || e.key === ' ') && quickArmed.current === q.id) { quickArmed.current = null; fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) } }}>
+                {q.id === 'hint' ? <Lightbulb size={13} /> : q.id === 'quiz' ? <CircleHelp size={13} /> : q.id === 'retell' ? <MessageCircle size={13} /> : <BookOpen size={13} />}
                 {locale === 'zh' ? q.label.zh : q.label.en}
               </button>
             ))}

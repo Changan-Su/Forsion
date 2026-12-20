@@ -57,6 +57,7 @@ import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSource
 import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'study.progressLine': { zh: '学习 · 已记录 {topic} · 下次复习 {next}', en: 'Study · Recorded {topic} · Review {next}' },
   'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
   'delivery.fileMissing': { zh: '未记录文件展示，请确认交付位置。', en: 'No file display recorded. Check the delivery location.' },
   'delivery.checkFile': { zh: '已展示文件，请打开核对内容。', en: 'File shown. Open it to check the contents.' },
@@ -847,6 +848,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const modeTerms = useModeTerms(msg.role === 'assistant' ? runSid : null, modeRender, msg.status === 'streaming' ? 'live' : msg.status)
   const folded = modeRender.process === 'folded'
   const workLine = dm || folded
+  const progressLine = (() => {
+    if (!folded || dm || msg.status === 'streaming') return
+    const ev = msg.toolEvents?.slice().reverse().find(e => e.name === 'study_record' && e.done && !e.isError)
+    if (!ev?.result) return
+    try {
+      const value = JSON.parse(ev.result)
+      if (typeof value.topic === 'string' && typeof value.next === 'string')
+        return t('study.progressLine', { topic: value.topic.slice(0, 48), next: value.next.slice(0, 10) })
+    } catch { /* Keep the ordinary process line for incomplete results. */ }
+  })()
   msg = useSpeechReveal(msg)
   // 建议芯片是一次性的:点了就等于用户按了回车,整排随即失效 —— 不然双击会把同一句排两遍。
   const [suggestSent, setSuggestSent] = useState(false)
@@ -1420,7 +1431,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {msg.status === 'error' && <RunErrorRow msg={msg} sessionId={runSid} modelId={msg.fallback?.to ?? modelId} handlers={handlers} />}
         <HaltRow msg={msg} sessionId={runSid} handlers={handlers} />
         {msg.status === 'done' && msg.lengthResumed && !msg.truncated && <div className="t2-dim">{t('chat.lengthResumed')}</div>}
-        {workLine && msg.status !== 'streaming' && hasProcess(msg) && <DmWorkLine spanMs={processSpanMs(msg)} open={showWork} onToggle={() => setShowWork((v) => !v)} />}
+        {workLine && msg.status !== 'streaming' && hasProcess(msg) && <DmWorkLine summary={progressLine} spanMs={processSpanMs(msg)} open={showWork} onToggle={() => setShowWork((v) => !v)} />}
         {/* run 统计行放操作条之前:流式 → 完成时它原地不动,悬停出现的操作条长在下面,不会把它顶走。 */}
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (

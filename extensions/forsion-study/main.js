@@ -31,7 +31,7 @@ const ERROR_TEXT = {
   exists: () => tr('已经有这个名字了。', 'That name is taken.'),
   missing: () => tr('找不到这一项，可能已经改过名或删掉了。', 'That item is gone; it may have been renamed or deleted.'),
   name: () => tr('这个名字不能用。', 'That name is not allowed.'),
-  disabled: () => tr('学习插件已关闭。', 'The study plugin is turned off.'),
+  disabled: () => tr('「学习模式」插件已关闭。', 'The Study mode plugin is turned off.'),
 };
 const errorText = (e) => (ERROR_TEXT[codeOf(e)] || (() => tr('学习本暂时打不开。', 'The study book is unavailable right now.')))();
 const todayKey = () => {
@@ -136,8 +136,9 @@ function mountProgress(host, card) {
       const li = el(list, 'li', 'st-row');
       el(li, 'i', 'st-dot st-' + t.level);
       el(li, 'span', 'st-name', t.name);
-      el(li, 'span', 'st-muted', t.next ? short(t.next) : '');
+      el(li, 'span', 'st-muted', levelText(t.level) + (t.next ? ' · ' + short(t.next) : ''));
     }
+    bookButton(box);
     card.update({ count: s.dueCount || null });
   };
   paint();
@@ -149,11 +150,18 @@ function mountProgress(host, card) {
   };
 }
 
+function bookButton(host) {
+  const b = el(host, 'button', 'st-btn', tr('打开学习本', 'Open study book'));
+  b.type = 'button';
+  b.onclick = () => ctx.openView('book');
+}
+
 function mountStart(host) {
   let alive = true;
   const box = el(host, 'div', 'st-start');
   el(box, 'b', '', tr('从哪儿开始？', 'Where to start?'));
   el(box, 'p', 'st-muted', tr('说说你在学什么、用的哪本教材或哪份讲义。我会先问一两道题看看你会多少，再一次讲一个点。', "Tell me what you're studying and which book or notes you use. I'll ask a question or two to see what you know, then go one point at a time."));
+  bookButton(box);
   const due = el(box, 'p', 'st-muted');
   call('/book')
     .then((book) => {
@@ -173,7 +181,7 @@ function mountStart(host) {
 // 停用 / 卸载时宿主按插件撤掉这些登记(summaryCards.revokeSummaryCards)
 if (ctx.summary?.registerCard) {
   ctx.summary.registerCard({ id: 'subject', title: { zh: '课题', en: 'Subject' }, mount: mountSubject });
-  ctx.summary.registerCard({ id: 'progress', title: { zh: '学习进度', en: 'Progress' }, mount: mountProgress });
+  ctx.summary.registerCard({ id: 'progress', title: { zh: '本章进度', en: 'Chapter progress' }, mount: mountProgress });
   ctx.summary.registerCard({ id: 'start', title: { zh: '开始学习', en: 'Start' }, mount: mountStart });
 }
 

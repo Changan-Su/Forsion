@@ -359,7 +359,10 @@ export const Markdown: React.FC<MarkdownProps> = React.memo(
   ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false, prose, terms, proseKey, proseBase = 0 }) => {
     const previous = React.useRef<MarkdownSnapshot | undefined>(undefined)
     // \( \[ 由解析器直接认(remarkLlmMath),不再先用正则改写源文。
-    const normalized = content
+    // A file reference attached directly to the closing fence would swallow the rest of the reply.
+    const normalized = prose?.has('cite') && content.includes('```cite ')
+      ? content.replace(/^([ \t]{0,3}```)(?=\[\[[^\]\r\n]+\]\])/gm, '$1\n\n')
+      : content
     const snapshot = useMemo(() => {
       if (!streaming && !previous.current) return undefined // history/README: parse once as before
       const next = markdownSnapshot(normalized, streaming ? previous.current : undefined)
