@@ -3,7 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
-import { installChatModeRenders, isPluginModeId, parseChatModeRender } from '../../views/chatModes'
+import { holdModeCards, installChatModeRenders, isPluginModeId, parseChatModeRender, releaseModeCards } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -175,7 +175,7 @@ import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi,
 import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
-import { addonEngineEnabled, addonPointsEnabled } from './addons/flag'
+import { addonEngineEnabled, addonPointsEnabled, addonReplaceEnabled } from './addons/flag'
 import { capturePointMenu } from './addons/points'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
@@ -1237,16 +1237,17 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && !!p.shadowsInstalled === !!src.shadowsInstalled
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
-    // 叠在谁上面决定了 setup 那一刻的 ctx.base;extends[].uses 只给升级体检读(第 5 期第 6 步),改了不用重起
+    // ctx.base 及其可接管的命令在 setup 时确定。
     && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
     // Providers belong to the generation that registered their data version. A grant change alone never restarts the base.
     && (!addonPointsEnabled() || JSON.stringify(p.extensionPoints) === JSON.stringify(src.extensionPoints))
     && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
 }
 
-/** extends 比较用:去掉只给升级体检读的 `uses`。 */
+/** 只比较影响登记的声明。命令顺序变化不重启拓展。 */
 function extendsKey(x: AmadeusPlugin['extends'] | null | undefined): unknown {
-  return x ? x.map(({ uses: _uses, ...rest }) => rest) : null
+  return x ? x.map(({ uses, ...rest }) => uses?.replace?.length && addonReplaceEnabled()
+    ? { ...rest, replace: [...uses.replace].sort() } : rest) : null
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */
@@ -3640,9 +3641,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
               // 卡片按生效 id 登记(ctx.summary.registerCard),声明里写包名的卡改写成 plugin:<pluginId>:<卡>
               const items = parseChatModeRender(owners, def, pluginId)
               if (!items.length) return
+              // 声明点名的卡先扣下(闸关着就一直扣着),闸开了登记上模式再放开这个插件的全部扣留
+              scope.own('registration', holdModeCards(pluginId, items), 'chatMode')
               void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
                 if (!open || !ctxAlive()) return
                 scope.own('registration', installChatModeRenders(items), 'chatMode')
+                releaseModeCards(pluginId)
               })
             },
             // 另开一条本包模式的会话(草稿不发送):modeId 是短名,只拼本包引擎插件名下的完整 id,开不了别家的模式。

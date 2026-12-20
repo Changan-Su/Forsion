@@ -754,6 +754,8 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 原插件的三种 `ctx.ext` 登记和拓展的 `.add()` 都返回撤销函数，卸载时宿主自动撤销。稳定位置关闭时，`ctx.ext` 只返回空操作，菜单照常打开，`ctx.base.point(name)` 抛出 `addon-not-implemented`。拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个。使用任一项须在清单顶层写 `minAppVersion`。`ctx.base.commands.replace(id, …)` 仍会抛出 `addon-not-implemented`。
 
+拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个；使用任一项须在清单顶层写 `minAppVersion`。桌面端默认关闭命令接管，关闭时调用 `ctx.base.commands.replace(id, …)` 会抛出 `addon-not-implemented`。
+
 ### 让 Tangu 写一个拓展
 
 最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：
@@ -832,9 +834,11 @@ base.commands.after('export', (args, receipt) => { /* 备份 */ })
 base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
 ```
 
-- 前面问一句：明确返回 `false`（或 resolve 成 `false`）= 取消这一次，原动作和后面接的都不跑。人点的取消安静结束；Agent 调用被取消时，它拿到一条写明被哪个拓展取消的错误。返回别的（`true`、什么都不返回）原动作照跑。抛错、或超过 5 秒没回，按没装处理：原动作照跑一次，记一次错到你的拓展头上。开着 `ctx.ui.confirm` 等用户回答时不计时，框关了再算 5 秒。
+- `before` 明确返回 `false`（或 resolve 成 `false`）会取消本次命令，接管者、原动作和后续步骤都不跑。人点的取消安静结束。Agent 调用被取消时，它拿到一条写明被哪个拓展取消的错误。返回其他值或什么也不返回时继续派发。抛错或超过 5 秒没回，宿主会给你的拓展记一次错并继续派发。开着 `ctx.ui.confirm` 等用户回答时不计时，框关了再算 5 秒。
 - 后面接一步：只在原动作成功做完之后跑，第二个参数是原动作的返回值（Agent 调用时是它的回执）。调用方不等它；它出错只记账，不影响原动作的结果。超过 5 秒宿主不再等它，接着跑下一个拓展的那一步。原动作出错时它不跑。
-- 同一条命令上的几个拓展按它们起来（登记）的先后依次跑。原动作每次最多跑一次，出错不重放。你拿到的参数和回执是冻结的副本：问一句不是改一句，改参数、接管原动作这一期都不做。
+- 多个拓展的 `before` 和 `after` 各自按挂接表的顺序跑。拓展收到的参数和回执是冻结的副本。
+- 接管命令时，用 `ctx.base.commands.replace(id, (args, { original, yieldBack }) => …, options)` 登记候选。同一拓展对同一原插件的同一命令只能登记一次，命令须列在对应的 `extends[].uses.replace` 中。只有用户在本机选中的拓展生效。未选或所选拓展已停用时按原版走。`before` 仍可取消这次派发。
+- 接管者可以直接返回结果、用 `await original()` 取得原动作的结果再处理，或用 `return yieldBack()` 把这次命令交还原插件。两个入口共用一次机会，重复或过期调用会抛错。只有原动作成功才跑 `after`。接管者抛错、超时、停用或什么也没返回，宿主都不会补跑原动作。接管者有 20 秒处理时间，原动作执行期间不计时，结束后重新给 20 秒。Agent 调用时，接管也须显式传入 `{ agent: true }`。
 - Agent：原插件同意 Agent 调它的命令，不等于你这一步也跟着跑。缺省只在人点的时候跑；写 `{ agent: true }` 才在 Agent 调用时也跑。`{ optional: true }` = 原插件新版没了这条命令时只跳过这一条，不停整个拓展。
 - 改样子（`overlay`）：`title` 写字符串、`{ zh, en }` 或返回字符串的函数；`hotkey` 改的是默认键（写法同 `registerCommand` 的 `hotkey`），`null` 去掉原插件的默认键，必须带 `Mod`（代码里写错直接抛 `TypeError`，清单里写错只丢这一项、控制台警告），用户自己设过的键永远优先；`hidden: true` 让这条命令不出现在命令面板、快捷键、Ribbon、手机「⋯」和 Agent 的命令目录里，原插件自己界面上的按钮照常能用。同一字段有几条改法时以后登记的为准；撤了之后标题和键都回到原样。
 - 只改样子不用写代码：写在清单的 `overlay` 里，没有 `main.js` 也能装。

@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useApp } from '../../stores/appStore'
-import { chatModeRender, chatModeRenders, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
+import { chatModeRender, chatModeRenders, heldModeCards, isPluginModeId, sessionModeId, subscribeChatModeRenders, type ChatModeRender } from '../chatModes'
 import type { ModeTerm } from '../../components/modeProse'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 
@@ -119,8 +119,10 @@ export const ownsCard = (e: SummaryCardEntry, key: string): boolean => e.key ===
 
 /** 小结栏里的插件卡筛选。内置模式(任务 / 私聊 / 团队):只拿掉被模式点名为 head / empty 的卡(那是课题条、空会话卡,
  *  不是小结栏卡;点名只认卡的注册者自己),其余原样,`rail.cards` 点名的也照常出。
- *  插件模式的会话:出它 `rail.cards` 点名的卡,加上没被任何已知模式点名的插件卡;它自己点名为 head / empty 的不出。 */
-export function railPluginCards(list: readonly SummaryCardEntry[], modeId: string, renders: Iterable<ChatModeRender>): SummaryCardEntry[] {
+ *  插件模式的会话:出它 `rail.cards` 点名的卡,加上没被任何已知模式点名的插件卡;它自己点名为 head / empty 的不出。
+ *  `held`:声明点名、但模式没登记上的卡(闸关着 / 还在等引擎,chatModes.holdModeCards),哪种会话都不出。 */
+export function railPluginCards(list: readonly SummaryCardEntry[], modeId: string, renders: Iterable<ChatModeRender>, held: ReadonlySet<string> = new Set()): SummaryCardEntry[] {
+  if (held.size) list = list.filter((e) => !(cardOwner(e.key) === e.pluginId && held.has(e.key)))
   const all = [...renders]
   if (!isPluginModeId(modeId)) {
     const placed = new Set<string>()
@@ -138,6 +140,12 @@ export function railPluginCards(list: readonly SummaryCardEntry[], modeId: strin
     if (owned && mine.has(e.key)) return true
     return !(owned && named.has(e.key))
   })
+}
+
+/** 此刻被扣下的卡(见 railPluginCards 的 held)。 */
+export function useHeldModeCards(): ReadonlySet<string> {
+  const v = useSyncExternalStore(subscribe, snap, snap)
+  return useMemo(() => heldModeCards(), [v])
 }
 
 /** 本机登记过的插件模式渲染声明(插件加载时同步登记,闸关着不登记);不等引擎的模式清单,冷开会话也齐。 */

@@ -67,7 +67,9 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
     return
   }
   // 每个原插件一份门面(适配拓展两份,第 2 期第 5 步;两边都装着、都在跑它才起得来,这里按别名表对到运行身份)
-  const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({ id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }))
+  const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({
+    id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '', replaceCommands: ext.uses?.replace,
+  }))
   decorateAddonContext(ctx, pluginId, bases, scope)
   // 不写代码的改动(manifest overlay.commands,第 2 步):只有单原插件的拓展有(适配拓展写了 overlay 在门禁就拒了)
   if (bases.length === 1) registerManifestOverlay(pluginId, bases[0].id, self.overlay, scope)
