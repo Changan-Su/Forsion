@@ -14,6 +14,7 @@ import { claimOnEngine, cloudInboxIdFor, decideMuseCard, editMuseSummary, getMus
 import { currentClientId } from '../../services/agentRunService'
 import { peekLetter, useInbox } from '../../stores/inboxStore'
 import { setActiveSpace, useWorkspace } from '@lcl/engine'
+import { capsForRef } from '../../services/engine/targetCaps'
 import { HOME_REF, homeTarget, sameRef, targetForSession } from '../../services/engine/targets'
 import type { MuseCardInfo, MuseDismissReason, ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { MUSE_DISMISS_REASONS } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -50,20 +51,84 @@ registerMessages({
   'museCard.channelOpened': { zh: '已打开通道设置', en: 'Opened channel settings' },
   'museCard.failed': { zh: '没处理成：{e}', en: 'Couldn’t do that: {e}' },
   'museCard.change': { zh: '改', en: 'Change' },
+  'museCard.cloudTitle': { zh: '调整卜算子的后台设置', en: 'Change Muse background settings' },
+  'museCard.proposedBy': { zh: '由 {agent} 提议', en: 'Proposed by {agent}' },
+  'museCard.cloudNotice': { zh: '确认后保存偏好。云端按试用范围和后台额度决定是否运行。', en: 'Confirmation saves your preferences. Cloud runs depend on rollout eligibility and background quota.' },
+  'museCard.cloudConfirm': { zh: '确认修改', en: 'Confirm changes' },
+  'museCard.cloudLocal': { zh: '请在这台电脑上确认修改。', en: 'Confirm on the computer running Muse.' },
+  'museCard.cloudChanged': { zh: '账号或设置已变更，本次未修改。请重新提议。', en: 'Account or settings changed. Nothing was saved. Request a new proposal.' },
+  'museCard.field.heartbeatMode': { zh: '定时心跳', en: 'Heartbeat' },
+  'museCard.field.cacheMode': { zh: '缓存续期', en: 'Cache refresh' },
+  'museCard.val.cloud': { zh: '跟随云端', en: 'Follow cloud' },
+  'museCard.val.off': { zh: '关闭', en: 'Off' },
+  'museCard.val.paused': { zh: '跟随云端（已暂停）', en: 'Follow cloud (paused)' },
   'museCard.settingsDone': { zh: '已改成 {list}', en: 'Changed to {list}' },
   'museCard.settingsKept': { zh: '设置没改', en: 'Settings kept as they were' },
   'museCard.field.heartbeatMinutes': { zh: '心跳间隔', en: 'Heartbeat' },
   'museCard.field.activeHours': { zh: '作息时段', en: 'Active hours' },
   'museCard.field.notify': { zh: '通知方式', en: 'Notifications' },
+  'museCard.field.enabled': { zh: '卜算子后台运行', en: 'Run Muse in the background' },
+  'museCard.field.mode': { zh: '权限档', en: 'Approval level' },
+  'museCard.field.allowedFolders': { zh: '授权目录', en: 'Authorized folders' },
+  'museCard.field.modelId': { zh: '后台模型', en: 'Background model' },
+  'museCard.field.cacheKeepaliveMinutes': { zh: '手动续期间隔（分钟）', en: 'Manual refresh interval (minutes)' },
+  'museCard.field.chatStarters': { zh: '对话开场建议', en: 'Conversation starters' },
+  'museCard.field.automationSuggestions': { zh: '自动化建议', en: 'Automation suggestions' },
+  'museCard.field.escalateTo': { zh: '复杂任务转交给', en: 'Delegate difficult tasks to' },
+  'museCard.field.inboxAutoRead': { zh: '自动标为已读的类别', en: 'Automatically mark as read' },
+  'museCard.field.inboxIgnored': { zh: '忽略的收件箱类别', en: 'Ignored inbox categories' },
+  'museCard.field.restartWindowHours': { zh: '周期统计窗口（小时）', en: 'Cycle window (hours)' },
+  'museCard.field.maxRestartsPerWindow': { zh: '窗口内最多运行周期数', en: 'Cycle limit per window' },
+  'museCard.field.maxIterationsPerCycle': { zh: '每周期最多迭代轮数', en: 'Iteration limit per cycle' },
+  'museCard.field.maxTodosPerWindow': { zh: '窗口内最多新增待办数', en: 'New task limit per window' },
+  'museCard.field.supervisorPollMinutes': { zh: '巡检间隔（分钟）', en: 'Poll interval (minutes)' },
+  'museCard.field.maxTokensPerWindow': { zh: '共享 Token 预算（0 表示不限）', en: 'Shared token budget (0 removes the limit)' },
+  'museCard.field.tokenBudgetWindowHours': { zh: '共享预算窗口（小时）', en: 'Shared budget window (hours)' },
+  'museCard.field.pace': { zh: '自主活动间隔（分钟）', en: 'Autonomous activity interval (minutes)' },
+  'museCard.field.cap': { zh: '卜算子 Token 上限（0 跟随总额）', en: 'Muse token cap (0 inherits total)' },
+  'museCard.field.autonomy': { zh: '自主活动方式', en: 'Autonomous activity mode' },
+  'museCard.field.focus': { zh: '兴趣方向', en: 'Interests' },
+  'museCard.field.social': { zh: '与其他 Agent 交流', en: 'Interact with other agents' },
+  'museCard.field.feedRead': { zh: '浏览小洛书', en: 'Read the Luoshu feed' },
+  'museCard.field.share': { zh: '创作小洛书草稿', en: 'Create Luoshu drafts' },
+  'museCard.field.autoShare': { zh: '自动发布小洛书', en: 'Publish to Luoshu automatically' },
+  'museCard.field.freezeGrowth': { zh: '暂停成长', en: 'Freeze growth' },
+  'museCard.field.reviewSkill': { zh: '检查方法', en: 'Review method' },
+  'museCard.field.criterion': { zh: '研究判断标准', en: 'Research criterion' },
+  'museCard.field.visibleBrowser': { zh: '使用可见浏览器', en: 'Use the visible browser' },
+  'museCard.field.discover': { zh: '探索相关资料', en: 'Discover related material' },
+  'museCard.field.exchange': { zh: '与其他 Agent 讨论资料', en: 'Discuss sources with other agents' },
+  'museCard.field.shareFindings': { zh: '用研究结果创作小洛书', en: 'Use research findings for Luoshu' },
+  'museCard.field.repeatHours': { zh: '复查间隔（小时，0 表示仅一次）', en: 'Review interval (hours, 0 runs once)' },
+  'museCard.val.yes': { zh: '开启', en: 'On' },
+  'museCard.val.none': { zh: '无', en: 'None' },
+  'museCard.val.default': { zh: '跟随后台默认', en: 'Background default' },
+  'museCard.val.ask': { zh: '询问我', en: 'Ask me' },
+  'museCard.val.agent': { zh: '由默认 Agent 先审批', en: 'Default agent reviews first' },
+  'museCard.val.auto': { zh: '全自动', en: 'Full automation' },
+  'museCard.val.manual': { zh: '手动', en: 'Manual' },
+  'museCard.val.work': { zh: '仅工作', en: 'Work only' },
+  'museCard.val.guided': { zh: '围绕用户兴趣探索', en: 'Explore user interests' },
+  'museCard.val.independent': { zh: '独立探索与生活', en: 'Independent exploration' },
+  'museCard.warn.auto': { zh: '全自动允许卜算子执行命令、写入前 8 个授权目录，无需逐次询问。', en: 'Full automation permits commands and writes to the first 8 authorized folders without asking each time.' },
+  'museCard.warn.access': { zh: '授权目录可供卜算子读取。请核对完整路径和审批方式。', en: 'Muse can read authorized folders. Check the full paths and the approval level.' },
+  'museCard.warn.cost': { zh: '这可能改变后台用量和费用。不会增加会员额度。', en: 'This may change background usage and costs. It does not increase your plan quota.' },
+  'museCard.warn.shared': { zh: '这会改变所有 Super Agent 共用的本机预算，可能增加费用。', en: 'This changes the local budget shared by all Super Agents and may increase costs.' },
+  'museCard.warn.publish': { zh: '小洛书允许主动发布时，卜算子可自动公开发布，无需逐篇确认。', en: 'If Luoshu permits proactive posting, Muse may publish publicly without per-post approval.' },
+  'museCard.warn.research': { zh: '会改变现有研究任务的运行方式，可能重置进度或停止复查。', en: 'This affects current research and may reset progress or stop recurring reviews.' },
+  'museCard.warn.activity': { zh: '会启用卜算子的自主活动。请同时核对社交、草稿和自动发布设置。', en: 'This activates autonomous activities for Muse. Check social access, drafts and publishing as well.' },
+  'museCard.warn.local': { zh: '仅更改这台电脑上的卜算子设置。', en: 'This changes Muse settings on this computer only.' },
+  'museCard.ack': { zh: '我已核对变更和影响', en: 'I have reviewed the changes and their impact' },
   'museCard.field.maxDmPerDay': { zh: '每天最多主动找你', en: 'Daily message limit' },
-  'museCard.val.scheduleOnly': { zh: '只在定时和规则时醒', en: 'Only for schedules and rules' },
+  'museCard.val.scheduleOnly': { zh: '关闭定时心跳（保留日程和规则）', en: 'Off (schedules and rules still run)' },
+  'museCard.val.cachePaused': { zh: '退出云端心跳后，云端缓存续期也会暂停。', en: 'Leaving cloud heartbeat also pauses cloud cache refresh.' },
   'museCard.val.minutes': { zh: '每 {n} 分钟', en: 'Every {n} min' },
   'museCard.val.hours': { zh: '每 {n} 小时', en: 'Every {n} h' },
   'museCard.val.allDay': { zh: '全天', en: 'All day' },
   'museCard.val.hourRange': { zh: '{start}–{end} 点', en: '{start}:00–{end}:00' },
   'museCard.val.immediate': { zh: '即时', en: 'Right away' },
   'museCard.val.digest': { zh: '日报', en: 'Daily digest' },
-  'museCard.val.noLimit': { zh: '不限', en: 'No limit' },
+  'museCard.val.noLimit': { zh: '每日不限（仍有每小时限制）', en: 'No daily cap (hourly limits still apply)' },
   'museCard.val.perDay': { zh: '{n} 条', en: '{n} a day' },
   'museCard.intro': { zh: '先认识一下', en: 'Getting to know you' },
   'museCard.introBody': { zh: '我是 Muse。我在后台替你盯事情、整理东西，有要紧的才来找你。先问三句，不答就按缺省来。', en: 'I’m Muse. I work in the background, keeping an eye on things and tidying up, and come to you when something matters. Three quick questions; skip them and I’ll use the defaults.' },
@@ -174,6 +239,8 @@ function useDecide(sessionId: string | undefined) {
       return true
     } catch (e: any) {
       if (e?.code === 'card_not_pending') useDecided.getState().bump() // 别处处理过了:跟着引擎的真状态走
+      else if (e?.code === 'muse_proposal_changed') useApp.getState().toast(t('museCard.cloudChanged'), true)
+      else if (e?.code === 'local_only') useApp.getState().toast(t('museCard.cloudLocal'), true)
       else useApp.getState().toast(t('museCard.failed', { e: e?.message || String(e) }), true)
       // 别处先答了,或建规则失败卡被引擎放回待答:两边都按引擎现在的状态重读
       if (e?.code === 'card_not_pending' || e?.code === 'rule_not_created') { useDecided.getState().bump(); useAutomation.getState().bumpCards() }
@@ -230,7 +297,7 @@ function DismissReasons({ card, sessionId, onCancel }: { card: MuseCardInfo; ses
   }
   return (
     <ReasonPrompt reasons={MUSE_DISMISS_REASONS.map((id) => ({ id, label: t(`museReason.${id}`) }))}
-      busy={busy} shareable={canShareOriginal()} onPick={(r, s) => void pick(r, s)} onCancel={onCancel} />
+      busy={busy} shareable={!card.payload.configProposal && canShareOriginal()} onPick={(r, s) => void pick(r, s)} onCancel={onCancel} />
   )
 }
 
@@ -240,6 +307,7 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
   const { busy, decide } = useDecide(sessionId)
   // 点了「不感兴趣 / 不用」:动作行原地换成理由行,选了(或「直接关掉」)才真的收卡
   const [asking, setAsking] = useState(false)
+  const [reviewed, setReviewed] = useState('')
   const reasons = <DismissReasons card={card} sessionId={sessionId} onCancel={() => setAsking(false)} />
   if (card.kind === 'rule') {
     const r = card.payload.rule ?? {}
@@ -305,14 +373,34 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
   if (card.kind === 'summary') return <SummaryCard card={card} sessionId={sessionId} />
   if (card.kind === 'settings') {
     const changes: SettingChange[] = card.payload.changes || []
+    const config = card.payload.configProposal
+    const proposal = config ?? card.payload.cloudProposal ?? card.payload.routineProposal
+    const action = config ? 'apply_config' : card.payload.routineProposal ? 'apply_routine' : proposal ? 'apply_cloud' : 'apply'
+    const ref = sessionId && targetForSession(sessionId).ref
+    const local = !!ref && sameRef(ref, HOME_REF) && !capsForRef(ref).remoteApprover
+    const token = config && card.id + ':' + config.stamp
+    const cloud = changes.some(c => c.to === 'cloud')
     return (
       <div className="t2-tasks"><div className="t2-taskcard" data-muse-card="settings">
-        <div className="t2-taskcard-head"><Settings size={14} /><b>{t('muse.settings')}</b></div>
+        <div className="t2-taskcard-head"><Settings size={14} /><b>{proposal ? t('museCard.cloudTitle') : t('muse.settings')}</b></div>
+        {proposal && <div className="t2-musecard-row"><span>{t('museCard.proposedBy', { agent: proposal.source })}</span></div>}
         {changes.map((c) => (
           <div key={c.field} className="t2-musecard-row"><div><b>{t(`museCard.field.${c.field}`)}</b><span>{settingValue(c.field, c.from, t)} → {settingValue(c.field, c.to, t)}</span></div></div>
         ))}
+        {config && local && <>
+          {config.mode && config.key !== 'mode' && <div className="t2-musecard-row"><span>{t('museCard.field.mode')} · {settingValue('mode', config.mode, t)}</span></div>}
+          {config.folders && <div className="t2-musecard-row"><div><b>{t('museCard.field.allowedFolders')}</b><span>{settingValue('allowedFolders', config.folders, t)}</span></div></div>}
+          {config.activates && <div className="t2-musecard-row"><b>{t('museCard.warn.activity')}</b></div>}
+          {impact(config).map(k => <div className="t2-musecard-row" key={k}><b>{t(`museCard.warn.${k}`)}</b></div>)}
+          {!asking && <label className="t2-musecard-row"><span><input type="checkbox" checked={reviewed === token}
+            onChange={e => setReviewed(e.target.checked ? token : '')} disabled={busy} /> {t('museCard.ack')}</span></label>}
+        </>}
+        {!config && changes.some(c => c.field === 'activeHours' || (c.field === 'heartbeatMinutes' && c.to !== 0)) &&
+          <div className="t2-musecard-row"><b>{t('museCard.warn.cost')}</b></div>}
+        {proposal?.cachePaused && <div className="t2-musecard-row"><span>{t('museCard.val.cachePaused')}</span></div>}
+        {proposal && (!local || cloud) && <div className="t2-musecard-row"><span>{t(local ? 'museCard.cloudNotice' : 'museCard.cloudLocal')}</span></div>}
         {asking ? reasons : <div className="t2-taskcard-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, 'apply')}>{t('museCard.change')}</button>
+          {(!proposal || local) && <button type="button" className="primary" disabled={busy || !!config && (!config.stamp || reviewed !== token)} onClick={() => void decide(card, action, config ? { expected: config.stamp } : undefined)}>{t(proposal ? 'museCard.cloudConfirm' : 'museCard.change')}</button>}
           <button type="button" disabled={busy} onClick={() => setAsking(true)}>{t('museCard.noThanks')}</button>
         </div>}
       </div></div>
@@ -390,14 +478,38 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
 }
 
 type Tr = (k: string, v?: Record<string, unknown>) => string
+function impact({ key, value, mode }: { key: string; value: unknown; mode?: string }) {
+  const warnings = []
+  if (['enabled','mode','addFolder','removeFolder'].includes(key)) warnings.push((key === 'mode' ? value : mode) === 'auto' ? 'auto' : 'access')
+  if (['maxTokensPerWindow','tokenBudgetWindowHours'].includes(key)) warnings.push('shared')
+  if (['enabled','modelId','cacheKeepaliveMinutes','restartWindowHours','maxRestartsPerWindow','maxTodosPerWindow',
+    'maxIterationsPerCycle','supervisorPollMinutes','cap','pace','autonomy','escalateTo','repeatHours'].includes(key)) warnings.push('cost')
+  if (['autoShare','shareFindings'].includes(key) && value) warnings.push('publish')
+  if (['visibleBrowser','discover','exchange','shareFindings','repeatHours','criterion','reviewSkill'].includes(key)) warnings.push('research')
+  return warnings.length ? warnings : ['local']
+}
+
 type SettingChange = { field: string; from: unknown; to: unknown }
 
 /** 设置项的值怎么念(卡上和回执共用)。 */
 function settingValue(field: string, v: any, t: Tr): string {
+  if (typeof v === 'boolean') return t(v ? 'museCard.val.yes' : 'museCard.val.off')
+  if (Array.isArray(v)) return v.length ? v.map(x => JSON.stringify(x)).join(' · ') : t('museCard.val.none')
+  if (field === 'autonomy' || field === 'mode') return t(`museCard.val.${v}`)
+  if (field === 'heartbeatMode' || field === 'cacheMode') {
+    if (v === 'manual') return t('museCard.val.manual')
+    if (typeof v === 'number') return settingValue('heartbeatMinutes', v, t)
+    if (v === 'cloud') return t('museCard.val.cloud')
+    if (v === 'paused') return t('museCard.val.paused')
+    return t('museCard.val.off')
+  }
+  if (field === 'heartbeatMinutes' && v === 'cloud') return t('museCard.val.cloud')
   if (field === 'heartbeatMinutes') return !v ? t('museCard.val.scheduleOnly') : v % 60 ? t('museCard.val.minutes', { n: v }) : t('museCard.val.hours', { n: v / 60 })
   if (field === 'activeHours') return v ? t('museCard.val.hourRange', { start: v.start, end: v.end }) : t('museCard.val.allDay')
   if (field === 'notify') return t(v === 'digest' ? 'museCard.val.digest' : 'museCard.val.immediate')
-  return v ? t('museCard.val.perDay', { n: v }) : t('museCard.val.noLimit')
+  if (field === 'maxDmPerDay') return v ? t('museCard.val.perDay', { n: v }) : t('museCard.val.noLimit')
+  if (v === '') return t(field === 'modelId' ? 'museCard.val.default' : 'museCard.val.none')
+  return typeof v === 'string' ? JSON.stringify(v) : String(v)
 }
 
 /** 第一次见面的三问:可跳过、都不必答全。能对应到设置的引擎改设置,其余记进 Muse 的记忆。 */
@@ -490,7 +602,10 @@ const cardTitle =(card: MuseCardInfo, t: Tr): string => {
 function receipt(card: MuseCardInfo, t: Tr): { ok: boolean; text: string } {
   if (card.kind === 'settings') {
     if (card.status === 'dismissed') return { ok: false, text: t('museCard.settingsKept') }
-    const list = ((card.payload.changes || []) as SettingChange[]).map((c) => settingValue(c.field, c.to, t)).join(t('common.listSep'))
+    const list = ((card.payload.changes || []) as SettingChange[]).map((c) => {
+      const value = settingValue(c.field, c.to, t)
+      return (card.payload.configProposal || card.payload.cloudProposal || card.payload.routineProposal) ? `${t(`museCard.field.${c.field}`)} · ${value}` : value
+    }).join(t('common.listSep'))
     return { ok: true, text: t('museCard.settingsDone', { list }) }
   }
   if (card.kind === 'intro') return { ok: card.result === 'answer', text: t(card.result === 'answer' ? 'museCard.introDone' : 'museCard.introSkipped') }

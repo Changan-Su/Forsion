@@ -10,6 +10,9 @@
 import { automationSenderError } from './automationMessage.js';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
+import { configConfirmation, configVisible } from './museConfigProposal.js';
+import { confirmedRoutinePatch } from './museRoutineProposal.js';
+import { confirmedCloudPatch, ProposalChanged } from './museCloudProposal.js';
 import { deps } from '../seams/runtime.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
@@ -64,12 +67,23 @@ function toInfo(r: any): MuseCardInfo {
   };
 }
 
-export async function listMuseCards(userId: string, status?: string): Promise<MuseCardInfo[]> {
-  const rows = await query<any[]>(
-    `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC LIMIT 100`,
-    status ? [userId, status] : [userId],
-  );
-  return (rows || []).map(toInfo);
+export async function listMuseCards(userId: string, status?: string, remote = false): Promise<MuseCardInfo[]> {
+  const cards: MuseCardInfo[] = [];
+  const params = status ? [userId, status] : [userId];
+  // Limit the visible result, not the first page shared with prior accounts.
+  for (let offset = 0; cards.length < 100; offset += 100) {
+    const rows = await query<any[]>(
+      `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC, id ASC LIMIT 100 OFFSET ?`,
+      [...params, offset],
+    );
+    for (const row of rows || []) {
+      const card = toInfo(row);
+      if (!card.payload.configProposal || (!remote && configVisible(card.payload))) cards.push(card);
+      if (cards.length === 100) break;
+    }
+    if (!rows || rows.length < 100) break;
+  }
+  return cards.filter(c => !c.payload.configProposal || configVisible(c.payload));
 }
 
 export async function getMuseCard(userId: string, id: string): Promise<MuseCardInfo | null> {
@@ -199,7 +213,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   }
 }
 
-/** 设置变更卡能碰的字段。这张表是唯一的放行名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
+/** 原作息卡能碰的字段。云端卡另有名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
 const SETTINGS_FIELDS = ['heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay'] as const;
 type SettingsField = typeof SETTINGS_FIELDS[number];
 
@@ -446,7 +460,7 @@ export async function decideMuseCard(userId: string, id: string, action: string,
 function noteCardDecision(card: MuseCardInfo, action: string, opts: DecideOpts): void {
   if (!isCardKind(card.kind)) return;
   const dim = card.kind;
-  const field = card.result === 'gone' ? 'gone' : action;
+  const field = card.result === 'gone' ? 'gone' : (action === 'apply_cloud' || action === 'apply_routine' || action === 'apply_config') ? 'apply' : action;
   if (isLedgerField('daily_muse_card', field) && field !== 'created' && !isGaugeField(field) && field !== 'decideSecTotal' && field !== 'decidedRemote') {
     ledger.inc('daily_muse_card', field as 'accept', { dim });
   }
@@ -559,10 +573,56 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
       break;
     }
     case 'settings': {
-      if (action === 'apply') {
+      const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
+      const routine = card.payload.routineProposal;
+      const config = card.payload.configProposal;
+      if (config && (opts.remote || !configVisible(card.payload)))
+        return { ok: false, status: 403, error: 'local_only', detail: 'Review on the originating computer and account.' };
+      if ((card.payload.cloudProposal || routine || config) && action !== 'dismiss') {
+        if (action !== (config ? 'apply_config' : routine ? 'apply_routine' : 'apply_cloud')) return bad;
+        if (opts.remote) return { ok: false, status: 403, error: 'local_only', detail: 'Confirm on this computer.' };
+        try {
+          // Never commit a success receipt before the preference write returns. A crash
+          // after the file write leaves a pending card whose old snapshot cannot replay.
+          const host = deps().host;
+          if (!host.transactionSync) return { ok: false, status: 403, error: 'local_only', detail: 'Local transaction required.' };
+          const writeConfig = config && await configConfirmation(card.payload, opts.expected);
+          const applied = host.transactionSync(run => {
+            const rows = run(
+              `UPDATE muse_cards SET status = 'done', result = 'applied', decided_at = ?
+               WHERE id = ? AND user_id = ? AND kind = 'settings' AND status = 'pending' AND payload = ? RETURNING id`,
+              [Date.now(), id, userId, JSON.stringify(card.payload)],
+            );
+            if (!rows.length) return false;
+            if (writeConfig) writeConfig();
+            else {
+              const confirm = routine ? confirmedRoutinePatch : confirmedCloudPatch;
+              updateMuseConfig(cur => confirm(cur, card.payload));
+            }
+            return true;
+          });
+          if (!applied) return gone;
+        } catch (e) {
+          if (!(e instanceof ProposalChanged)) throw e;
+          return changed;
+        }
+        const topic = config ? `Muse setting ${config.key}` : routine ? 'Muse routine' : 'Muse cloud preferences';
+        await appendMuseFeedback(userId, `[feedback] user confirmed ${topic}.`);
+      } else if (action === 'apply') {
         // 再过一遍名单:payload 是这张卡发出时存的,配置可能已经变了,也别信它里面只有这几个键
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});
-        if (!(await settleThen(userId, id, 'done', 'applied', () => { if (wanted.changes.length) updateMuseConfig(() => wanted.patch); }))) return gone;
+        try {
+          if (!(await settleThen(userId, id, 'done', 'applied', () => {
+            if (wanted.changes.length || card.payload?.patch?.heartbeatMinutes !== undefined) updateMuseConfig(cur => {
+              // An older fixed-interval card cannot silently opt out of cloud management.
+              if (card.payload?.patch?.heartbeatMinutes !== undefined && cur.heartbeatMode === 'cloud') throw new ProposalChanged();
+              return wanted.patch;
+            });
+          }))) return gone;
+        } catch (e) {
+          if (e instanceof ProposalChanged) return changed;
+          throw e;
+        }
         await appendMuseFeedback(userId, `[feedback] settings change applied by user: ${wanted.changes.map((c) => `${c.field} → ${JSON.stringify(c.to)}`).join(', ') || 'already in place'}`);
       } else if (action === 'dismiss') {
         if (!(await settle(userId, id, 'dismissed', 'dismissed'))) return gone;

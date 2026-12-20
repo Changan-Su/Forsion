@@ -58,6 +58,7 @@
  * 本地特性：profile.capabilities.hostExec=false（云端）一律 404；例外 = /agent/special/config(云端返回每用户的按轮 Historian 设置)。
  * 远程来源(x-forsion-remote)读 /agent/special/config 只拿最小投影(开关 + 两个节奏值,remote:true;P1 · K10b)。
  */
+import { configVisible } from '../services/museConfigProposal.js';
 import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
@@ -194,6 +195,7 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if(patch.muse) (await import('../services/museHeartbeat.js')).resetHeartbeat();
     if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
       const {state}=await import('../services/superAgent.js');
       if(state().profiles.muse) state(s=>{
@@ -584,7 +586,10 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
           ...(total !== undefined ? { maxTokensPerWindow: total } : {}),
         },
       });
-    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) clearMuseCache();
+    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) {
+      clearMuseCache();
+      (await import('../services/museHeartbeat.js')).resetHeartbeat();
+    }
     (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
     kickMuse();
     res.json(await superView(req,slug));
@@ -1240,7 +1245,8 @@ router.get('/agent/special/muse/cards', authMiddleware, async (req: AuthRequest,
   if (!ensureLocal(res)) return;
   try {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    res.json({ cards: await listMuseCards(req.user!.userId, status) });
+    const cards = await listMuseCards(req.user!.userId, status, !!parseRemoteOrigin(req.headers));
+    res.json({ cards });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'cards failed' }); }
 });
 
@@ -1248,7 +1254,8 @@ router.get('/agent/special/muse/cards/:id', authMiddleware, async (req: AuthRequ
   if (!ensureLocal(res)) return;
   try {
     const card = await getMuseCard(req.user!.userId, req.params.id);
-    if (!card) return res.status(404).json({ detail: 'card not found' });
+    if (!card || (card.payload.configProposal && (parseRemoteOrigin(req.headers) || !configVisible(card.payload))))
+      return res.status(404).json({ detail: 'card not found' });
     res.json({ card });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'card failed' }); }
 });
@@ -1267,7 +1274,22 @@ router.post('/agent/special/muse/cards/:id/decide', authMiddleware, async (req: 
       reason: b.action === 'dismiss' ? museDismissReason(b.reason) : undefined,
     });
     if (!r.ok) return res.status(r.status).json({ error: r.error, detail: r.detail });
-    if (r.card.kind === 'settings' || r.card.kind === 'intro') kickMuse(); // 心跳 / 作息变了:巡检节奏下一轮就跟上
+    if (r.card.kind === 'settings' && b.action === 'apply_config') {
+      const key = r.card.payload.configProposal.key;
+      if (['enabled', 'modelId', 'cacheKeepaliveMinutes', 'mode', 'addFolder', 'removeFolder'].includes(key)) {
+        clearMuseCache();
+        (await import('../services/museHeartbeat.js')).resetHeartbeat();
+      }
+      if (key === 'enabled' && r.card.payload.configProposal.value) void ensureMuseAgent().catch(() => {});
+      const shared = key === 'maxTokensPerWindow' || key === 'tokenBudgetWindowHours';
+      (await import('../services/superRuntime.js')).cancelSuper(shared ? undefined : 'muse');
+    }
+    if (r.card.kind === 'settings' && (b.action === 'apply_cloud' ||
+        (b.action === 'apply_routine' && r.card.payload.routineProposal?.choice?.heartbeat_minutes !== undefined))) {
+      (await import('../services/museHeartbeat.js')).resetHeartbeat();
+      clearMuseCache();
+    }
+    if ((r.card.kind === 'settings' && b.action !== 'dismiss') || r.card.kind === 'intro') kickMuse(); // 心跳 / 作息变了:巡检节奏下一轮就跟上
     res.json({ ok: true, card: r.card, ...(r.trigger ? { trigger: r.trigger } : {}) });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'decide failed' }); }
 });

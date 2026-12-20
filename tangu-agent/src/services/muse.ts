@@ -1,3 +1,5 @@
+import { claimHeartbeat, effectiveHeartbeat, heartbeatStatus, readHeartbeat, type Advice } from './museHeartbeat.js';
+import { queueHeartbeat, type HeartbeatLease } from '../core/heartbeatContext.js';
 /**
  * Muse（后台常驻 Special Agent）—— 一直自动思考「现在能为用户做点什么」。
  *
@@ -770,7 +772,7 @@ export function museChatSection(opts: { memoryOff?: boolean } = {}): string {
       ? '(what to watch, what to stop suggesting, when to stay quiet), save it with log_event before you reply. '
       : '(what to watch, what to stop suggesting, when to stay quiet), save it before you reply: remember for a lasting preference, log_event for a one-off request. ') +
     'Actions here follow this conversation\'s approval setting, with the user present to confirm; your background permission tier applies to your cycles only. ' +
-    'When they want to change when or how often you work, use propose_muse_settings; they confirm on a card. ' +
+    'Use propose_muse_settings for heartbeat minutes (0 stops periodic heartbeats), active hours, notifications and daily messages (0 removes the daily cap). Use propose_muse_cloud for cloud heartbeat or any prompt cache refresh change (off, cloud or manual). Use propose_muse_config for other explicit requests including permissions and budgets. The user must confirm each card. ' +
     // 11-08:Space 换成布局后,聊天里不再先装 forsion-plugin 技能(从前 10-14 实测要先装才写得对 main.js)。
     spaceKickoff('turn') + ' ' +
     'When the user wants a card moved, hidden or removed, tell them to do it on the page with the edit button at the top; you cannot.';
@@ -880,7 +882,7 @@ function cacheScope(owner = museOwner()): string {
   return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember, owner]);
 }
 
-async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date(), scheduledOnly = false): Promise<string> {
+async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date(), scheduledOnly = false, lease?:HeartbeatLease): Promise<string> {
   const userId = museUserId();
   const owner = museOwner();
   const hadCycle = lastCycleAt > 0;
@@ -924,6 +926,16 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       throw new Error('Muse schedule changed during setup');
     }
   }
+  if(trigger==='heartbeat'&&!lease) {
+    const selected=loadSpecialAgentsConfig().muse;
+    const model=await resolveBackgroundModelId(selected.modelId);
+    const fresh=loadSpecialAgentsConfig().muse;
+    if(!fresh.enabled||fresh.heartbeatMode!=='fixed'||fresh.heartbeatMinutes!==cfg.heartbeatMinutes||
+       model!==cfg.modelId||selected.modelId!==fresh.modelId||remoteLocked()||wakeRequestedAt||deferForWake()||
+       !isWithinActiveHours(fresh,nowHour())) throw new Error('heartbeat_changed');
+  }
+  if(lease && (!lease.valid()||remoteLocked()||wakeRequestedAt||await anyUserRunActive()||!lease.valid()))
+    throw new Error('heartbeat_changed');
   await commitMuseCycle({
     id: runId,
     sessionId,
@@ -941,6 +953,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       client: backgroundClientTag('muse'), // 后台用量归因(api_usage_logs.client),与用户 run 可分
       background: 'muse', // 引擎内部来源标记(路由组装 input 时不透传此键):agentLoop 只对它放行 approvalDeferral
       museOwner: owner,
+      ...(lease && {cloudHeartbeat:true}),
       museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
       ...(scheduledOnly && { museScheduleOnly: true }),
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)
@@ -960,6 +973,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
   // 叫醒的那轮不进这三类(账本键是和服务端对过的契约,不为它新加键;总数仍可由 cyclesModeX 加出来)
   if (trigger !== 'manual') ledger.inc('daily_muse', trigger.startsWith('rule:') ? 'cyclesRule' : trigger.startsWith('schedule:') ? 'cyclesSchedule' : 'cyclesHeartbeat');
   ledger.inc('daily_muse', cfg.mode === 'auto' ? 'cyclesModeAuto' : cfg.mode === 'agent' ? 'cyclesModeAgent' : 'cyclesModeAsk');
+  if(lease)queueHeartbeat(runId,lease);
   try { enqueueRun(sessionId, runId); }
   catch (err) {
     await failQueuedSchedule(userId, runId);
@@ -1134,7 +1148,7 @@ async function tickOutsideRun(): Promise<void> {
 
     const cfg = loadSpecialAgentsConfig().muse;
     allowSuper = !!timer && !wakeRequestedAt && !pendingJournal;
-    if (!cfg.enabled || !cfg.cacheKeepalive) clearMuseCache();
+    if (!cfg.enabled || (!cfg.cacheKeepalive&&cfg.cacheMode!=='cloud')) clearMuseCache();
     if (!cfg.enabled) { lastRunning = false; dropWake('disabled'); return; }
     // 模型解析:用户显式配置 > admin 后台默认槽 > 对话默认(未选模型=跟随云端,admin 改动下轮生效)。
     cfg.modelId = await resolveBackgroundModelId(cfg.modelId);
@@ -1178,6 +1192,11 @@ async function tickOutsideRun(): Promise<void> {
     const tickAt = new Date();
     let dueMuse: ScheduleEntry[] = [];
     try { dueMuse = await pendingMuseEntries(userId, await museDueSchedules(tickAt), tickAt); } catch (e: any) { log(`读自己的日程失败:${e?.message || e}`); }
+    const priority=manual || museFired.length>0 || dueMuse.length>0;
+    const advice=priority?undefined:await readHeartbeat(cfg);
+    if(!priority&&cfg.heartbeatFirstRun){pendingKick=true;return;}
+    if(!manual&&wakeRequestedAt){pendingKick=true;return;}
+    Object.assign(cfg,effectiveHeartbeat(cfg,advice));
     const heartbeatDue = heartbeatDecision({ heartbeatMinutes: cfg.heartbeatMinutes, lastCycleAt, now: Date.now(), sleep }) === 'due';
     let trigger = cycleTrigger({ manual, fired: museFired, due: dueMuse, heartbeatDue });
     const poll = () => { if (timer) void tick(); };
@@ -1243,7 +1262,7 @@ async function tickOutsideRun(): Promise<void> {
       // 不让网络等待阻塞下一次巡检或手动叫醒。新周期、停用和急停会中止旧请求。
       void refreshMuseCache(cfg, scope, poll, async () => {
         if (await anyUserRunActive()) return false;
-        const fresh = loadSpecialAgentsConfig().muse;
+        const fresh = effectiveHeartbeat(loadSpecialAgentsConfig().muse,advice);
         if (!fresh.enabled || !fresh.cacheKeepalive || fresh.cacheKeepaliveMinutes !== cfg.cacheKeepaliveMinutes ||
             await resolveBackgroundModelId(fresh.modelId) !== cfg.modelId) return false;
         const latest = sharedUsage(Date.now()-fresh.tokenBudgetWindowHours*3600000);
@@ -1268,10 +1287,20 @@ async function tickOutsideRun(): Promise<void> {
       }
     }
     if (restartsThisWindow >= cfg.maxRestartsPerWindow) { dropWake('restartCap'); ledger.inc('daily_muse', 'skipRestartCap'); log(`本窗口预算用尽(${restartsThisWindow}/${cfg.maxRestartsPerWindow})`); return; }
-    restartsThisWindow += 1;
-    log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},毛量 ${spent.gross+pool.gross}/${grossCap})`);
-    const cycleRunId = await startCycle(cfg, scheduledOnly ? '' : (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired),
-      trigger, quietSince, dueMuse, tickAt, scheduledOnly);
+    const lease=trigger==='heartbeat'?await claimHeartbeat(cfg,'heartbeat').catch(()=>null):undefined;
+    if(lease===null || (cfg.heartbeatMode==='cloud' && trigger==='heartbeat' && !lease))return;
+    let handedOff=false;
+    let cycleRunId:string;
+    try {
+      if(lease&&(!lease.valid()||!unchanged(policy,readSuper(),'muse')||deferForWake()||remoteLocked()))return;
+      restartsThisWindow += 1;
+      log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},毛量 ${spent.gross+pool.gross}/${grossCap})`);
+      cycleRunId = await startCycle(cfg, scheduledOnly ? '' : (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired),
+        trigger, quietSince, dueMuse, tickAt, scheduledOnly,lease);
+      handedOff=true;
+    } finally {
+      if(!handedOff) await lease?.finish(false);
+    }
     if (manual && !scheduledOnly) {
       // 起跑的异步准备期间被急停 → agentLoop 把这轮标成 remote_locked 拒跑:叫醒留着,解锁后照办
       let lockedNow = true;
@@ -1388,6 +1417,7 @@ export interface MuseStatus {
   /** 权限档 / 心跳 / 待批数 / Library 路径(桌面 MuseView 与 Agent Space 用)。 */
   mode: 'ask' | 'agent' | 'auto';
   heartbeatMinutes: number;
+  heartbeatAdvice?:Advice;
   pendingApprovals: number;
   libraryDir: string;
   /** 自建 Space:插件目录 + 内容戳(桌面 agentSpaceSync 按戳变化重载 agent-muse 插件;0=目录空/不存在)。 */
@@ -1420,6 +1450,7 @@ export async function museStatus(): Promise<MuseStatus> {
   if (!spaceStamp) spaceStamp = await spaceDirStamp().catch(() => 0); // 引擎刚起还没跑过周期 → 按磁盘现状算一次
   const sleep = await getMuseSleep().catch(() => null);
   const onboarding = await readMuseOnboarding().catch(() => null);
+  const advice=cfg?await heartbeatStatus(cfg):undefined;
   return {
     enabled: !!cfg?.enabled,
     hasModel: !!cfg?.modelId,
@@ -1430,7 +1461,8 @@ export async function museStatus(): Promise<MuseStatus> {
     lastError,
     sessionId,
     mode: cfg?.mode ?? 'ask',
-    heartbeatMinutes: cfg?.heartbeatMinutes ?? 120,
+    heartbeatMinutes: cfg?effectiveHeartbeat(cfg,advice).heartbeatMinutes:120,
+    ...(advice&&{heartbeatAdvice:advice}),
     pendingApprovals,
     libraryDir: museLibraryDir(),
     spaceDir: museSpaceDir(),

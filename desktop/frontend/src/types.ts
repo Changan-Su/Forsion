@@ -91,6 +91,9 @@ export interface MuseConfig {
    *  权限档(与普通 agent 审批档对齐):ask=越界排队待批 / agent=默认 agent 代批一次 / auto=全开。 */
   mode?: 'ask' | 'agent' | 'auto'
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟;旧引擎仍回 heartbeatHours,读端 ×60 兜底。 */
+  heartbeatMode?: 'cloud'|'fixed'|'off'
+  heartbeatFirstRun?: boolean
+  cacheMode?: 'cloud'|'manual'|'off'
   heartbeatMinutes?: number
   cacheKeepalive?: boolean
   cacheKeepaliveMinutes?: number
@@ -174,6 +177,8 @@ export interface MuseTodo {
   evidence?: MuseTodoEvidence[]
 }
 export interface MuseStatusInfo {
+  heartbeatAdvice?: {active:boolean; minutes:number; cacheMinutes:number; tier?:string; reason:string; reserve?:number; used?:number;
+    limit?:number; history?:number[]; forecast?:number|null; candidatePct?:number|null; checkedAt:number}
   enabled: boolean
   /** 这四个远程来源拿不到(引擎 routes/special.ts remoteMuseStatusView:设备页 / 手机整端切过去时缺席),读端自己兜底。 */
   hasModel?: boolean

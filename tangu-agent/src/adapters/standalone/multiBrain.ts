@@ -1,3 +1,4 @@
+import { heartbeatLease } from '../../core/heartbeatContext.js';
 /**
  * standalone 多 provider brain —— 接缝② `brain.llm` 的 dispatcher。
  *
@@ -398,6 +399,7 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
       streamProviderCompletion: async (opts: StreamOpts) => {
         const p = opts.payload as any;
         if (p?.[DIRECT_MARK]) {
+          if (heartbeatLease()) throw new Error('heartbeat_model');
           // 订阅登录的原生端点据协议再分发;缺省 OpenAI 兼容。
           const sendOnce = () => p[PROTOCOL_MARK] === 'anthropic-messages' ? streamAnthropicMessages(opts)
             : p[PROTOCOL_MARK] === 'openai-responses' ? streamOpenAiResponses(opts)
