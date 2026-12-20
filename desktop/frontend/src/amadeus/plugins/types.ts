@@ -2398,10 +2398,20 @@ export interface PluginContextMenuOptions {
   subject?: unknown
 }
 
-/** Optional on older hosts. Registrations are inert and return a disposer. */
+export interface PluginCollectionEntry {
+  readonly addonId: string
+  readonly id: string
+  readonly value: unknown
+}
+
+/** Calling the handle unregisters the collection. With points disabled only the disposer is present. */
+export type PluginCollection = (() => void) & { items?(): readonly PluginCollectionEntry[] }
+
+/** Optional on older hosts. Each registration lasts until disposed or the plugin unloads. */
 export interface PluginExtensionApi {
   mount(name: string, element: HTMLElement, subject?: unknown): () => void
-  collection(name: string): () => void
+  collection(name: string): PluginCollection
+  /** Return only local, read-only snapshots. Do not start a sync or write from the provider. */
   data(name: string, read: () => unknown): () => void
 }
 /** Open a menu (or popover) under a button instead of at a point: the host measures the element, keeps the menu on

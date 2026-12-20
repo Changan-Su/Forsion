@@ -745,7 +745,14 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 可用 `extensionPoints` 数组声明稳定位置，例如 `[{"name":"cards","kind":"data","version":1}]`。名字在包内唯一，匹配 `[a-z0-9][a-z0-9._-]{0,63}`。`kind` 可选 `menu`、`mount`、`collection`、`data`。只有数据用正整数版本号，缺省为 1。宿主跳过坏项，在 `extensionPointProblems` 里保留原因。
 
-先检查 `ctx.ext` 是否存在。`ctx.ext.mount(name, element, subject)`、`ctx.ext.collection(name)` 和 `ctx.ext.data(name, read)` 目前只返回撤销函数，不调用回调。`ctx.ui.contextMenu(at, items, { point, subject })` 仍打开原菜单。拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个。使用任一项须在清单顶层写 `minAppVersion`。调用 `ctx.base.point(name)` 和 `ctx.base.commands.replace(id, …)` 仍会抛出 `addon-not-implemented`。
+先检查 `ctx.ext` 是否存在。桌面端同时启用插件拓展和稳定位置时，原插件按名字登记，拓展用 `ctx.base.point(name)` 取用。适配两个插件时用 `ctx.bases[packageId].point(name)`。只在运行时登记的名字也能用，换版前只能核对清单里的声明。
+
+- `ctx.ext.mount(name, element, subject)` 在自己的视图内登记元素。拓展用 `.add(subject => newButton, { id })` 为每份视图创建新元素。重画元素内容时宿主自动放回挂件，换了元素要对新元素再调用一次 `mount`。宿主头行的动作区名为 `view.<viewId>.actions`。
+- `ctx.ui.contextMenu(at, items, { point, subject })` 给这一次菜单命名。拓展用 `.add({ id, label, run(subject) {} })` 追加一项。菜单和界面的 `subject` 都是冻结的副本。
+- `const formats = ctx.ext.collection(name)` 登记一张只许追加的表。拓展用 `.add({ id, value })` 追加普通数据，原插件每次用 `formats.items?.()` 读取当前的只读列表，条目含 `addonId`、`id` 和 `value`。
+- `ctx.ext.data(name, read)` 只提供本机快照。提供者不得写入或触发同步。拓展用 `await ctx.base.point(name).read()` 获取冻结的 `{ version, data }`。封存、作者禁读和用户授权规则与读取原插件另存的数据相同。拒读、提供者报错或超时都会让读取失败。
+
+原插件的三种 `ctx.ext` 登记和拓展的 `.add()` 都返回撤销函数，卸载时宿主自动撤销。稳定位置关闭时，`ctx.ext` 只返回空操作，菜单照常打开，`ctx.base.point(name)` 抛出 `addon-not-implemented`。拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个。使用任一项须在清单顶层写 `minAppVersion`。`ctx.base.commands.replace(id, …)` 仍会抛出 `addon-not-implemented`。
 
 ### 让 Tangu 写一个拓展
 
