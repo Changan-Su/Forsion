@@ -14,7 +14,7 @@ import { voiceInputPlugin } from './dictation/voiceInputPlugin'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { useQuickFind } from './quickFind'
-import { addCommand, ensurePinnedTopSeed } from '@lcl/engine'
+import { addCommand } from '@lcl/engine'
 import { translate } from './i18n'
 import { installPluginCommandBridge } from './pluginCommandBridge'
 import { followMainWindowSpaceHealth, pluginProblemsForAgent, pluginReportForAgent } from './pluginSpaceHealth'
@@ -106,8 +106,7 @@ export function installAmadeusPlugins(): void {
     // 动态 import:userSpaces → spaces.tsx 在模块顶层读 window,静态引会把它拖进 Composer2 的
     // node 环境单测(ReferenceError: window is not defined)。这里只在真装载完时才需要它。
     const spacesLoaded = import('./userSpaces').then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })
-    // Ribbon 缺省置顶只播种一次:插件 Space 都注册完(带 ribbon.after 的新 Space 已插进持久顺序)再种。委托管理员不走这里。
-    void spacesLoaded.catch(() => {}).then(() => ensurePinnedTopSeed())
+    void spacesLoaded.catch(() => {})
     // 启动期自动激活的插件不弹检查卡(不伏击):只实测本地两类前置(设置 / 授权),确有未满足才投一次 Inbox;
     // 徽标常驻设置页。check 类(可能打远端)启动期不跑,见 pluginOnboardingStore 文件头。
     const s = usePluginStore.getState()

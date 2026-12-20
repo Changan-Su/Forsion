@@ -101,7 +101,7 @@ async function main() {
       localStorage.setItem('forsion_theme_skin', 'cream')
       localStorage.setItem('forsion_theme_bg', 'cream')
       localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(['space:home', 'folder:glass', 'space:tangu', 'space:inbox']))
-      localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify({ bottomOrder: [], commandItems: [], commandIcons: {}, folders: [
+      localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ seeded: true, pinnedTop: [], order: JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'), bottomOrder: [], commandItems: [], commandIcons: {}, folders: [
         { id: 'folder:glass', name: '工作空间', zone: 'top', items: ['space:calendar', 'space:coding'] },
       ] }))
     }, !!HOME_PLUGIN_DIR)

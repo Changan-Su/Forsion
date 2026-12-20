@@ -6396,6 +6396,17 @@ app.whenReady().then(async () => {
     await writeFile(join(dir, 'space.json'), json, 'utf8')
     return { ok: true }
   })
+  // Ribbon 删除恢复只查用户目录。读取失败不能按删除成功处理。
+  ipcMain.handle('spaces:user-exists', async (_e, slug: string) => {
+    if (!isSafeSlug(slug)) throw new Error('invalid-space-id')
+    try {
+      await lstat(join(tanguHomeDir(), 'spaces', slug))
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  })
   ipcMain.handle('spaces:delete', async (_e, slug: string) => {
     if (!isSafeSlug(slug)) throw new Error('invalid-space-id') // 原因码,渲染层 ipcErrorText 译
     await rm(join(tanguHomeDir(), 'spaces', slug), { recursive: true, force: true })

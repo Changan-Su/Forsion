@@ -26,7 +26,7 @@ async function applyCombo(win, c) {
     localStorage.setItem('tangu_locale', lang)
     localStorage.setItem('forsion_theme_pref', mode)
     // 命令区种两条命令 + 一个收纳夹(内含一条命令):右键命令 / 收纳夹 / 收纳夹浮层行的菜单也要量到。
-    localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify({
+    localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ seeded: true, pinnedTop: [],
       bottomOrder: [], commandIcons: {}, commandItems: ['quick-find', 'toggle-left'],
       folders: [{ id: 'folder:probe', name: 'Probe', zone: 'bottom', items: ['cmd:toggle-left'] }],
     }))
