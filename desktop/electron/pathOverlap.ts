@@ -41,9 +41,10 @@ export function realPathLoose(p: string): string | null {
   }
 }
 
-type DevIno = { dev: number; ino: number }
+// Keep the full file ID when comparing live paths. NTFS siblings can round to the same JS number.
+type DevIno = { dev: bigint; ino: bigint }
 const idOf = (p: string): DevIno | null => {
-  try { const st = statSync(p); return { dev: st.dev, ino: st.ino } } catch { return null }
+  try { const st = statSync(p, { bigint: true }); return { dev: st.dev, ino: st.ino } } catch { return null }
 }
 const same = (a: DevIno, b: DevIno): boolean => a.dev === b.dev && a.ino === b.ino
 /** p 自己和它每一级祖先里存在的那些的身份。 */
