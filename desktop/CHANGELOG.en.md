@@ -9,6 +9,7 @@
 - **Left sidebar** — Pinned Spaces now scroll with the list. After the update, Tangu, Notes, Calendar and Luoshu appear first, followed by your other pins. You can reorder or unpin them at any time.
 - **Built-in Agent updates** — Upgrades now recognize the original prompts from older versions of Arioso, Aria, and Recita. Forsion still asks before replacing prompts you’ve edited.
 - **Glass effect** — Turn the glass effect on or off during setup. With the effect on, you can choose whether the desktop shows through the sidebar on supported Macs and Windows 11 PCs.
+- **Windows** — Silent uninstalls keep your workspace and settings without prompting you to delete them. When you open a PDF outside your vault, Forsion no longer follows symbolic links to annotation files.
 - **Topic memory in direct chats** — Pick up an earlier topic with an Agent where you left off. You can turn off topic memory in Settings.
 - **Workspace** — Layout controls now share a menu in the top right. The right sidebar toggle stays in place. Browse the list of archived chats in a floating window or a workspace tab. Select a chat to read it in the main workspace.
 - **Team chats** — Choose a team from the mode menu in the message box to see how many members it has.
