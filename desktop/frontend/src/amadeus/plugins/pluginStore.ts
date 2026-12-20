@@ -108,6 +108,8 @@ import { createDatabasesApi, createNoteTasksApi, pluginDatabasePath } from './pl
 import { loadSyncedPluginData, notePluginDataEdit, notePluginDataUnverifiedWrite, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
 import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLocalPluginData } from './pluginLocalData'
 import { attachHost, withHost } from './hostContext'
+import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
+import { runTrialEntry } from '../../sandbox/deepTrial'
 import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
@@ -1896,6 +1898,9 @@ export const externalPluginsLoaded = (): boolean => externalInventoryLoaded
 let inventoryComplete = false
 /** Only a successful full scan can confirm an absent plugin was removed. */
 export const externalInventoryComplete = (): boolean => inventoryComplete
+
+// Kept out of the store API and the public sandbox hook. Only the sample window subscribes.
+export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) => ReturnType<DeepTrialRunner>
 
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
@@ -4178,6 +4183,30 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (!changed) break
     }
     afterReconcile()
+  }
+
+  // A dedicated renderer starts with an empty store. Never stop or reconcile a resident activation.
+  runSandboxDeepTrial = async (request, deadline) => {
+    const { runtimeId: id, code, probe, target, inputs, declarationHash, side } = request
+    const self = window.tangu?.sandbox?.self
+    if (!self?.deepTrial || !self.samples || self.stage || windowKind() !== 'main' ||
+        id !== self.pluginId || target.version !== self.version || get().plugins.length || get().activeIds.length ||
+        liveScopes.has(id) || gatePluginManifest({ minAppVersion: request.minAppVersion }, self.appVersion) ||
+        gatePluginManifest({ minAppVersion: request.addonMinAppVersion }, self.appVersion)) return null
+    const owner: AmadeusPlugin = {
+      id, name: self.name, packageId: target.id, version: target.version, builtin: false, setup: () => {},
+    }
+    set({ plugins: [owner] })
+    try {
+      const ctx = makeContext(id)
+      const scope = liveScopes.get(id)!
+      const values = await runTrialEntry(sourceFor(scope, code), probe, target.selector.name, inputs, ctx, deadline)
+      return scope.alive() && values ? { declarationHash, side, values } : null
+    } catch { return null }
+    finally {
+      teardown(id)
+      set({ plugins: [] })
+    }
   }
 
   /** 按来源列表对齐插件表(only = 只动这一个 id):没了的拆掉丢弃;代码与运行身份没变的只刷元数据 —— 不拆不装,

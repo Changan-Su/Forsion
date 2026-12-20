@@ -758,6 +758,48 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个；使用任一项须在清单顶层写 `minAppVersion`。桌面端默认关闭命令接管，关闭时调用 `ctx.base.commands.replace(id, …)` 会抛出 `addon-not-implemented`。
 
+### 在桌面沙箱试改一段计算
+
+在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。关闭 `pluginAddonDeepEnabled` 仍可核对和试跑。
+
+示例中的原插件用到了常量和辅助函数。下面三行之间用 LF 换行，末尾没有换行。
+
+```js
+const CAP = 90
+const asNumber = (n, fallback) => Number.isFinite(n) ? n : fallback
+const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
+```
+
+```json
+{
+  "id": "adjust-reminders",
+  "name": "Adjust reminders",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "extends": [{ "id": "reading" }],
+  "capabilities": ["internals", "internals-raw"],
+  "deep": {
+    "requires": ["internals", "internals-raw"],
+    "target": {
+      "id": "reading", "version": "1.2.0", "main": "main.js",
+      "sha256": "59b72f2ed07a49f34922c3d62fd10e9dd1d2cc36a44bdcab2f32f9291e111890",
+      "selector": {
+        "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
+        "bodySha256": "f7f54395b8d888796f9d447815095a8ff404da23c2a58864b86432d1248f145c"
+      }
+    },
+    "replace": ["round", ["mul", "originalDays", 0.8]],
+    "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+  }
+}
+```
+
+- `target` 锁定原插件清单的包名、版本和入口路径。`sha256` 取完整入口文件的字节，`bodySha256` 取返回表达式原文的 UTF-8 字节，保留括号，均用小写十六进制。同版换内容也要重新核对。
+- `selector.kind` 还可用 `topLevelFunction` 指定函数体只有一条 `return` 的顶层函数声明。两种写法都只收一个具名数值参数。原表达式在原来的作用域里求值一次，可以使用顶层常量和辅助函数。引用的绑定被重新赋值或辅助函数被重复声明时，试跑会被拒绝（`mutable-closure`）。重名、无法辨认的打包或压缩源码、签名包、封存名单里的插件、`extensible: false` 或 `extensible.deep: false` 都会被拒绝。
+- `replace` 只接受 JSON。用 `originalDays` 取原结果，可写有限数字、一元 `round`、`floor`、`ceil` 和二元 `add`、`sub`、`mul`、`div`、`min`、`max`，最多 64 个节点、12 层嵌套。`deep.samples` 需 1 到 64 条数值样例，和顶层样例文件分开。每条的 `before`、`after` 都须精确匹配，至少一条结果有变化。
+- 请使用未压缩的源码，在 `=>` 和函数体的 `{` 旁保留空格。清单和入口文件各不超过 2 MiB，入口每行最多 1,024 个字符，改写前后的目标函数各最多 4,096 个字符。沙箱分别装载原版和改版的完整入口。宿主用私有探针取得目标函数，逐条传入 `input`，用原版的返回值核对 `before`，用改版的返回值核对 `after`。原插件无需提供测试入口。装载失败或探针取不到目标时，宿主会报 `samples-not-callable`。
+- 原版和改版各用一个临时沙箱，超时就终止该进程。`ctx.saveData` 和 `ctx.storage` 写入的内容随沙箱一起清除，写智库文件会报错。试跑结束时，宿主会复核整份 `deep` 声明。声明有变，结果作废（`declaration-changed`）。
+
 ### 让 Tangu 写一个拓展
 
 最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：

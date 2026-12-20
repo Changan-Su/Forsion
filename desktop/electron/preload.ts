@@ -13,6 +13,7 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -1157,9 +1158,24 @@ const on = <T,>(channel: string) => (cb: (v: T) => void): (() => void) => {
   return () => { ipcRenderer.removeListener(channel, listener) }
 }
 if (sandboxSelf) {
+  // The sample host registers once at bootstrap, before any plug-in setup. Keep the port in preload.
+  let trialRegistered = false
+  const onDeepTrial = (run: DeepTrialRunner) => {
+    if (trialRegistered) return
+    trialRegistered = true
+    ipcRenderer.once('pluginSandbox:deepTrial', async (event, request) => {
+      const port = event.ports[0]
+      if (!port) return
+      try { port.postMessage(await run(request)) }
+      catch { port.postMessage(null) }
+      finally { port.close() }
+    })
+    ipcRenderer.send('pluginSandbox:deepReady')
+  }
   delete (api as Record<string, unknown>).localUnits // 沙箱里不管本机 Unit
   ;(api as Record<string, unknown>).sandbox = {
     self: sandboxSelf,
+    ...((sandboxSelf as { deepTrial?: unknown }).deepTrial === true ? { onDeepTrial } : {}),
     action: (a: string, note?: string) => ipcRenderer.invoke('pluginSandbox:childAction', a, note),
     changed: () => ipcRenderer.send('pluginSandbox:changed'),
     // 用户那份 Forsion 里装没装这一份(父进程算、推过来);装的结果(顶条的回执卡 / 报错)

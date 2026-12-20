@@ -109,6 +109,22 @@ them in place, even when a sample has the same name as the plugin the user insta
 - `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
   "Samples: checking meaning after the base changes version" below.
 
+### Desktop sandbox calculation trials
+
+For a trial only, one external base in `extends` may have a sibling `deep` object. Declare `internals` and
+`internals-raw` in both `capabilities` and `deep.requires`. Pin `target.id`, `version`, `main`, the full entry
+`sha256` and `selector` (`kind` = `topLevelConstArrow` or `topLevelFunction`, `name`, `parameter`, `bodySha256`).
+Hash the exact UTF-8 return expression including parentheses. Choose a single numeric parameter.
+The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
+and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
+probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
+Each version runs in its own temporary process. Writes to `ctx.saveData` and `ctx.storage` are discarded, and
+vault writes fail. A change to the full `deep` declaration invalidates the result (`declaration-changed`).
+`replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
+`min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
+`before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a
+trial activates a change. Signed or sealed bases and `extensible.deep: false` block trials.
+
 ## Lifecycle
 
 `extends` counts as a prerequisite (`requiresPlugins`): the base starts first; stopping, uninstalling or replacing the

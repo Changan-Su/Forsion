@@ -769,6 +769,48 @@ All three `ctx.ext` registrations and `.add()` return disposers. The host also r
 
 Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Desktop command replacement is off by default. While it is off, `ctx.base.commands.replace(id, …)` throws `addon-not-implemented`.
 
+### Trying one calculation in the desktop sandbox
+
+Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off.
+
+The base entry uses a constant and a helper. Save these three lines with LF separators and no trailing newline.
+
+```js
+const CAP = 90
+const asNumber = (n, fallback) => Number.isFinite(n) ? n : fallback
+const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
+```
+
+```json
+{
+  "id": "adjust-reminders",
+  "name": "Adjust reminders",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "extends": [{ "id": "reading" }],
+  "capabilities": ["internals", "internals-raw"],
+  "deep": {
+    "requires": ["internals", "internals-raw"],
+    "target": {
+      "id": "reading", "version": "1.2.0", "main": "main.js",
+      "sha256": "59b72f2ed07a49f34922c3d62fd10e9dd1d2cc36a44bdcab2f32f9291e111890",
+      "selector": {
+        "kind": "topLevelConstArrow", "name": "interval", "parameter": "amount",
+        "bodySha256": "f7f54395b8d888796f9d447815095a8ff404da23c2a58864b86432d1248f145c"
+      }
+    },
+    "replace": ["round", ["mul", "originalDays", 0.8]],
+    "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+  }
+}
+```
+
+- `target` pins the base manifest ID, version and entry path. Use lowercase hexadecimal SHA-256 for the complete file bytes (`sha256`) and the exact UTF-8 return expression including parentheses (`bodySha256`). Changed bytes require a new check even at the same version.
+- `selector.kind` also accepts `topLevelFunction` for a top-level function declaration with just one `return`. Both forms take a single named numeric parameter. The original expression runs once in its own scope. It may use top-level constants and helpers. Reassigning a captured binding or redeclaring a helper blocks the trial (`mutable-closure`). Duplicate names, unrecognizable bundles or minified code, signed or sealed packages, `extensible: false` and `extensible.deep: false` all block a trial.
+- `replace` accepts JSON only. Use `originalDays` for the original result, finite numbers, unary `round`, `floor`, `ceil` and binary `add`, `sub`, `mul`, `div`, `min`, `max`. Use at most 64 nodes and 12 levels of nesting. Provide 1–64 numeric cases in `deep.samples`, separate from the top-level samples file. Every `before` and `after` must match exactly and at least one result must change.
+- Use unminified source with spaces around `=>` and the opening `{` of a function body. Each manifest and entry file may be up to 2 MiB. Keep entry lines within 1,024 characters and the function within 4,096 characters before and after the edit. The sandbox loads the complete base entry once per version. A private probe calls the target with each `input` and compares its numeric return value with `before` for the original and `after` for the edit. No test export is needed. Failed setup or an unreachable probe gives `samples-not-callable`.
+- Each version runs in its own temporary sandbox. A timeout ends that process. Changes made through `ctx.saveData` and `ctx.storage` are discarded. Vault writes fail. If the full `deep` declaration changes during the trial, the host discards the result (`declaration-changed`).
+
 ### Have Tangu write an add-on
 
 The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):

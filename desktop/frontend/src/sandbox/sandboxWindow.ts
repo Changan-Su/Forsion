@@ -16,7 +16,7 @@
 import { useRibbonStore, useSpaceStore, useWorkspace, activeMainPanel, addRibbonIcon, removeRibbonIcon, setActiveSpace, label as spaceLabel, type RibbonItem } from '@lcl/engine'
 import { useNotifications } from '../stores/notificationStore'
 import { useUiStore } from '../amadeus/store/uiStore'
-import { pluginSetupSettled, usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginSetupSettled, runSandboxDeepTrial, usePluginStore } from '../amadeus/plugins/pluginStore'
 import { getDevPluginState, reloadDevPlugin } from '../amadeus/plugins/devSandbox'
 import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
@@ -705,6 +705,17 @@ export function installSandboxHook(): void {
     window.alert = () => {}
     window.confirm = () => false
     window.prompt = () => null
+  }
+  if (self.deepTrial) {
+    if (main && self.samples && !self.stage) {
+      let consumed = false
+      window.tangu?.sandbox?.onDeepTrial?.(async request => {
+        if (consumed || request.runtimeId !== pid || request.target.version !== self.version) return null
+        consumed = true
+        return runSandboxDeepTrial(request, Date.now() + addonCheckSettleMs)
+      })
+    }
+    return
   }
   watchNotices()
   if (main && !self.stage) {
