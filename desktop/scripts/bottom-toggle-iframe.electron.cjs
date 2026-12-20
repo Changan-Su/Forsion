@@ -42,12 +42,12 @@ const STATE = `(() => {
   const st = window.__bt || {}
   let mark = null
   try { mark = f?.contentWindow?.__mark ?? null } catch {}
-  const groupsOf = (sel) => [...new Set([...document.querySelectorAll(sel)].map((v) => v.closest('.dv-groupview')).filter(Boolean))]
-  const bottomGroups = groupsOf('.wb-view--bottom')
+  // Retained views render in a separate overlay. Read the actual grid leaf for tab names and height.
+  const bottomGroups = [...document.querySelectorAll('.dv-groupview[data-lcl-loc="bottom"]')]
   return {
     loads: st.loads, detaches: st.detaches, mark,
     bottomOn: !!document.querySelector('.dv-edge-more[data-bottom-open="true"]'),
-    mainH: Math.round(f?.closest('.dv-groupview')?.getBoundingClientRect().height ?? -1),
+    mainH: Math.round(f?.closest('.wb-view--main')?.getBoundingClientRect().height ?? -1),
     bottomH: Math.round(bottomGroups[0]?.getBoundingClientRect().height ?? 0),
     bottomTabs: bottomGroups.flatMap((g) => [...g.querySelectorAll('.wb-tab-name')].map((t) => t.textContent)),
     parked: [...document.querySelectorAll('.dv-view')].filter((v) => !v.classList.contains('visible') && v.querySelector('.dv-groupview')).length,
@@ -101,10 +101,10 @@ async function main() {
     await toggle('2.4 展开', true)
 
     // 4 × 关掉最后一个底部标签 = 收起面板(closeLeaf)
-    const closeBtn = win.locator('.dv-groupview:has(.wb-view--bottom) .wb-tab-close')
+    const closeBtn = win.locator('.dv-groupview[data-lcl-loc="bottom"] .wb-tab-close')
     if (await closeBtn.count() === 1) {
       const b = await state()
-      await win.locator('.dv-groupview:has(.wb-view--bottom) .dv-tab').first().hover() // 单标签组的 × 只在悬停时可点
+      await win.locator('.dv-groupview[data-lcl-loc="bottom"] .dv-tab').first().hover() // 单标签组的 × 只在悬停时可点
       await closeBtn.click()
       await sleep(SETTLE)
       const a = await state()
