@@ -1,8 +1,10 @@
-# Chat modes added by a plugin (experimental, off by default)
+# Chat modes added by a plugin (experimental)
 
 Full guide for people: `docs/customization/chat-modes.en.md` in the Genesis repo. Example plugin: `extensions/forsion-study/`.
 
-Plugin modes only work when the engine runs with `TANGU_PLUGIN_MODES=1`. While off, `modes` is ignored, `registerChatMode` registers nothing and the cards the mode names do not show.
+Plugin modes are enabled by default when `TANGU_PLUGIN_MODES` is unset. Setting it to `1` also enables them. Setting it to `0`, an empty string or any other value disables them. Restart the engine after changing the variable. The published desktop release 2.15.4 still requires `TANGU_PLUGIN_MODES=1` to enable plugin modes.
+
+While off, `modes` is ignored, `registerChatMode` registers nothing and the cards the mode names do not show.
 
 ## Engine half: `modes` in `tangu-plugin.json`
 

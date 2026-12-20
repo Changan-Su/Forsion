@@ -1,5 +1,5 @@
 /** 插件模式(PR ②):清单 modes 的校验、工具面按来源收窄、统一准入、闸。第三方能做 / 不能做的上限各有一条被拒的用例。 */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import {
   parseModeDeclarations, attachPluginModes, pluginModeSpec, pluginModeRunnable, modeToolFace, modeEntryDenied, UNREADABLE,
   isForegroundTurn, pluginModeContractSection, _resetPluginModesForTest,
 } from '../src/services/pluginModes.js';
+import { pluginModeCreateError, stampModeFingerprint } from '../src/routes/sessions.js';
 
 const PLUGIN = 'third-party-study';
 let dir: string;
@@ -23,10 +24,10 @@ beforeEach(() => {
   writeFileSync(path.join(dir, 'modes/study.md'), 'Ask before you tell.');
   writeFileSync(path.join(dir, 'tangu-plugin.json'), JSON.stringify({ id: PLUGIN, entry: 'index.mjs' }));
   writeFileSync(path.join(dir, 'index.mjs'), 'export default {}');
-  process.env.TANGU_PLUGIN_MODES = '1';
+  vi.stubEnv('TANGU_PLUGIN_MODES', undefined);
   _resetPluginModesForTest();
 });
-afterEach(() => { rmSync(dir, { recursive: true, force: true }); delete process.env.TANGU_PLUGIN_MODES; _resetPluginModesForTest(); });
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); vi.unstubAllEnvs(); _resetPluginModesForTest(); });
 
 describe('声明校验:合法的收下', () => {
   it('学习样例', () => {
@@ -85,18 +86,19 @@ describe('第三方不能做的,一条一条被拒', () => {
 });
 
 describe('登记处与闸', () => {
-  it('闸关着什么都不登记,也不能跑', () => {
-    delete process.env.TANGU_PLUGIN_MODES;
+  it.each(['0', '', 'invalid'])('显式关闭或值无效 (%j) 时不登记,重新开启后也不能直接跑', (value) => {
+    vi.stubEnv('TANGU_PLUGIN_MODES', value);
     expect(attachPluginModes(PLUGIN, dir, [base()], { version: '1' })).toBeUndefined();
-    process.env.TANGU_PLUGIN_MODES = '1';
+    vi.stubEnv('TANGU_PLUGIN_MODES', '1');
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
   });
-  it('登记后能跑;撤销后不能跑;闸再关也不能跑', () => {
+  it('默认可登记和运行,显式关闭后停用,重新开启后可撤销', () => {
     const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!;
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(true);
-    process.env.TANGU_PLUGIN_MODES = '0';
+    vi.stubEnv('TANGU_PLUGIN_MODES', '0');
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
-    process.env.TANGU_PLUGIN_MODES = '1';
+    vi.stubEnv('TANGU_PLUGIN_MODES', '1');
+    expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(true);
     off();
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
   });
@@ -149,6 +151,8 @@ describe('统一准入', () => {
     const cfg = { mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint };
     expect(modeEntryDenied(cfg, 'turn')).toBeNull();
     for (const e of ['voice', 'aside', 'compact', 'child', 'background', 'steer-remote', 'remote'] as const) expect(modeEntryDenied(cfg, e)).toBe('mode_entry_denied');
+    vi.stubEnv('TANGU_PLUGIN_MODES', '0');
+    expect(modeEntryDenied(cfg, 'turn')).toBe('mode_unavailable');
   });
   it('存值读不出:闸开着按拒', () => {
     expect(modeEntryDenied(UNREADABLE, 'turn')).toBe('session_unreadable');
@@ -207,9 +211,9 @@ describe('返修:存值读法', () => {
   });
   it('storedIsPluginMode:读不出时闸开按是、闸关按不是', () => {
     expect(storedIsPluginMode(UNREADABLE)).toBe(true);
-    process.env.TANGU_PLUGIN_MODES = '0';
+    vi.stubEnv('TANGU_PLUGIN_MODES', '0');
     expect(storedIsPluginMode(UNREADABLE)).toBe(false);
-    process.env.TANGU_PLUGIN_MODES = '1';
+    vi.stubEnv('TANGU_PLUGIN_MODES', '1');
     expect(rawConfigIsPluginMode(JSON.stringify({ mode: `plugin:${PLUGIN}/study` }))).toBe(true);
     expect(rawConfigIsPluginMode(JSON.stringify({ soloAgentSlug: 'x' }))).toBe(false);
     expect(rawConfigIsPluginMode(null)).toBe(false);
@@ -255,8 +259,7 @@ describe('返修:插件停用中止在跑的模式 run', () => {
 
 describe('返修:建会话只收本机宿主、按 facing 收项目', () => {
   const PM = `plugin:${PLUGIN}/study`;
-  it('sandbox 拒;facing 不含 project 带项目拒;不含 none 没项目拒', async () => {
-    const { pluginModeCreateError } = await import('../src/routes/sessions.js');
+  it('sandbox 拒;facing 不含 project 带项目拒;不含 none 没项目拒', () => {
     attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['none'] } }], { version: '1' });
     expect(pluginModeCreateError({ mode: PM, execMode: 'sandbox' }, false, false)).toMatch(/sandbox/);
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toMatch(/inside a project/);
@@ -266,8 +269,7 @@ describe('返修:建会话只收本机宿主、按 facing 收项目', () => {
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, false)).toMatch(/needs a project/);
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toBeNull();
   });
-  it('建会话时盖上当前指纹,客户端带的不算', async () => {
-    const { stampModeFingerprint } = await import('../src/routes/sessions.js');
+  it('建会话时盖上当前指纹,客户端带的不算', () => {
     attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
     expect(stampModeFingerprint({ mode: PM, modeFingerprint: 'forged' })).toEqual({ mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint });
   });

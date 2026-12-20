@@ -1,4 +1,4 @@
-# 给 Chat 加模式（测试性，缺省关）
+# 给 Chat 加模式（测试性）
 
 [English](chat-modes.en.md)
 
@@ -7,9 +7,11 @@
 - **引擎半**：写在引擎插件的 `tangu-plugin.json` 的 `modes` 段，决定这个模式的规矩（契约）、能用哪些工具、读写哪些记忆、审批上限。宿主在代码里卡住它能声明到哪，超出的整个模式不登记。
 - **界面半**：界面插件里调 `ctx.tangu.registerChatMode(def)`，只收数据，挑宿主提供的画法（课题条、小结栏卡、快捷动作、分步块等）。两半按模式 id 对上。
 
-插件模式现在缺省关：引擎要有环境变量 `TANGU_PLUGIN_MODES=1` 才认 `modes` 段。关着时 `modes` 被忽略，`registerChatMode` 不登记，菜单里不出现，模式点名的卡也不出（见下文「卡片」）。第三方插件可以加模式，规矩对官方和第三方一样。
+未设置环境变量 `TANGU_PLUGIN_MODES` 时，插件模式默认开启。设为 `1` 也会开启，设为 `0`、空字符串或其他值会关闭所有插件提供的模式。修改后请重启引擎。已发布的桌面版 2.15.4 仍需显式设置 `TANGU_PLUGIN_MODES=1` 才能开启。
 
-完整样例：`extensions/forsion-study/`（学习插件）。
+关着时 `modes` 被忽略，`registerChatMode` 不登记，菜单里不出现，模式点名的卡也不出（见下文「卡片」）。第三方插件可以加模式，规矩对官方和第三方一样。
+
+完整样例：`extensions/forsion-study/`（学习模式插件）。
 
 ## 引擎半：`tangu-plugin.json` 的 `modes`
 

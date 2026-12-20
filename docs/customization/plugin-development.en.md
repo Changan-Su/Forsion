@@ -10,7 +10,7 @@ For plugin authors. Installing plugins, bundles and the security model are cover
 
 Plugins are written in JavaScript / TypeScript, with official type definitions and templates. The built-in "Forsion extension development" skill lets the agent scaffold a plugin, theme, Space or agent straight from the official templates; see [Skills](../agents/skills.md).
 
-A plugin can add a mode to Tangu's Chat (experimental, off by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md).
+A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md).
 
 Engine plugins can expose live, read-only external skills through `registerSkillProvider` without copying them into the user's skills directory. See the [external skill provider contract](plugin-skill-providers.en.md).
 
