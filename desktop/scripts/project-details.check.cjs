@@ -141,9 +141,15 @@ async function run(app, win, stub, seen, home, ctx) {
     ipcMain.handle('products:isCreation', (_e, dir) => globalThis.__registered.includes(dir))
   })
   await openSession(win, 'Demo main', 'pd-main')
-  await win.locator('.dv-edge-right').click()
   const details = win.locator('[data-tangu-details]')
-  await details.waitFor()
+  const showDetails = async () => {
+    // 新档案的右栏先显示概览。切到详情时，概览和详情可能都已挂载。
+    const toggle = win.locator('.dv-edge-right')
+    if (!(await toggle.evaluate(el => el.classList.contains('is-on')))) await toggle.click()
+    if (!(await details.isVisible())) await win.locator('.dv-tab [data-view-type="tangu-details"]').click()
+    await details.waitFor()
+  }
+  await showDetails()
   const profile = details.locator('[data-project-profile]')
   const shots = {}
   const shot = (name) => path.join(home, `${name}.png`)
@@ -1011,7 +1017,7 @@ async function run(app, win, stub, seen, home, ctx) {
   await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
   await sleep(1000)
   await openSession(win, 'Demo main', 'pd-main')
-  if (!(await details.count())) await win.locator('.dv-edge-right').click()
+  await showDetails()
   await profile.waitFor()
   await profile.locator('[data-project-executor]').first().waitFor()
   const enHead = await profile.evaluate((el) => ({ kind: (el.querySelector('.team-profile-identity h3') || {}).textContent, tabs: Array.from(el.querySelectorAll('.agent-section-nav [role=tab]')).map((b) => b.textContent) }))
@@ -1075,7 +1081,7 @@ async function run(app, win, stub, seen, home, ctx) {
     await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
     await sleep(1000)
     await openSession(win, 'Demo main', 'pd-main')
-    if (!(await details.count())) await win.locator('.dv-edge-right').click()
+    await showDetails()
     await profile.locator('[data-project-executor]').first().waitFor()
     await win.waitForTimeout(300)
     await dismissToasts(win)
@@ -1115,7 +1121,7 @@ async function run(app, win, stub, seen, home, ctx) {
   await win.waitForSelector('.t2sw, .t2s-side', { timeout: 30_000 })
   await sleep(1000)
   await openSession(win, 'Rootless chat', 'pd-rootless')
-  if (!(await details.count())) await win.locator('.dv-edge-right').click()
+  await showDetails()
   await details.locator('[data-agent-profile="xyra"]').waitFor()
   await win.locator('.dv-edge-right').click() // 收起右栏:「查看详情」得自己把它展开
   await win.waitForTimeout(400)

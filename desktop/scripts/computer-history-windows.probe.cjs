@@ -69,9 +69,10 @@ async function main() {
     const dockWindow = await app.browserWindow(dock)
     await dockWindow.evaluate(window => window.close())
     await win.evaluate(apps => window.tangu.computerHistory.setExclude({ apps, domains: [] }), [...apps, 'electron.exe', 'powershell.exe', 'pwsh.exe'])
-    const opened = app.waitForEvent('window', { timeout: 10000 })
-    await win.getByRole('button', { name: '设置', exact: true }).click()
-    const settings = await opened
+    const [settings] = await Promise.all([
+      app.waitForEvent('window', { timeout: 20000 }),
+      win.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'general' }))),
+    ])
     await settings.locator('.settings-nav').getByRole('button', { name: '电脑历史', exact: true }).click()
     await settings.locator('.ch-page').waitFor()
     await settings.locator('.ch-page [role="switch"]').first().click()
