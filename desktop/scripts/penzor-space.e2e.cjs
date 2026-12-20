@@ -6,7 +6,7 @@
  * 钉住:
  *  ① 笔记工作区有「蓬洲云」,点开先是概览(总量 / 四张账卡 / 占用最多),右栏收起(closeView collapse 接缝);
  *  ② 左栏位置树点同步库 → 主区文件表 + 右栏详情,同步库只给下载、右栏写明为什么;
- *  ③ 应用文件右键 → 宿主 .ctx-menu「移到回收站」→ 不弹确认、吐司、回收站多一项;回收站里恢复;
+ *  ③ 右键应用文件和已发布网页文件时只能下载，网页文件夹没有菜单，孤立文件可以移到回收站。
  *  ④ 设置 › 同步 › 远程同步:下拉项叫「蓬洲云 Penzor Cloud(推荐)」,「在蓬洲云中查看 WMOSv11」把主窗切过来停在那个库;
  *  ⑤ 云端说 401 → 登录页。
  * 截图在 $SHOTS_DIR(缺省系统临时目录下 forsion-penzor-space-shots/),交付前人眼看一遍。
@@ -481,13 +481,21 @@ async function main() {
     await shot('sync')
     await setMode('light', 'teal'); await shot('sync-teal'); await setMode('light')
 
-    // Other applications are read-only, including the native context menu.
+    // Look for both the host menu and the Penzor fallback, including menus without ARIA roles.
+    const fileMenus = win.locator('.ctx-menu:is(.plugin-menu,.pz-menu):visible')
+    const fileActions = async () => {
+      await fileMenus.waitFor()
+      return fileMenus.locator('button').allTextContents()
+    }
+    const dismissFileMenu = async () => {
+      await win.keyboard.press('Escape')
+      await fileMenus.waitFor({ state: 'hidden' })
+    }
     await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click()
     const row = win.locator('.pz-table tbody tr', { hasText: '海报_v3_4k.png' }).first()
     await row.click({ button: 'right' })
-    await win.waitForSelector('.ctx-menu.pz-menu')
-    check('③ 应用文件仅下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-    await win.keyboard.press('Escape')
+    check('③ 应用文件仅下载', (await fileActions()).join('|') === '下载')
+    await dismissFileMenu()
     await shot('app-readonly')
 
     // 在线网页的文件夹显示网页名、只读;没人引用的孤儿照常能管
@@ -501,22 +509,20 @@ async function main() {
       check('③ 有去「我的网页」的入口', await win.locator('.pz-chip', { hasText: '管理我的网页' }).count() === 1)
       await pageRow.click({ button: 'right' })
       await win.waitForTimeout(300)
-      check('③ 网页文件夹没有改名 / 移动 / 删除', await win.locator('.ctx-menu.pz-menu').count() === 0)
-      await win.keyboard.press('Escape')
+      check('③ 网页文件夹没有改名 / 移动 / 删除', await fileMenus.count() === 0)
+      await dismissFileMenu()
       await pageRow.dblclick()
       const pageFile = win.locator('.pz-table tbody tr', { hasText: 'index.html' }).first()
       await pageFile.waitFor()
       await pageFile.click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 网页文件只能下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-      await win.keyboard.press('Escape')
+      check('③ 网页文件只能下载', (await fileActions()).join('|') === '下载')
+      await dismissFileMenu()
       await pageFile.click()
       check('③ 右栏写明去哪管', /已发布网页/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')))
       await shot('hosted-page-file')
       await win.locator('.pz-table tbody tr', { hasText: 'stray.bin' }).first().click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 没人引用的孤儿能删', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).includes('移到回收站'))
-      await win.keyboard.press('Escape')
+      check('③ 没人引用的孤儿能删', (await fileActions()).includes('移到回收站'))
+      await dismissFileMenu()
       await win.locator('.pz-top .pz-ibtn').first().click()
       await pageRow.waitFor()
       await pageRow.click()
