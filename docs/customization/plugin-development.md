@@ -770,7 +770,7 @@ const release = ctx.ext?.mount('toolbar', toolbar)
 return () => { release?.(); toolbar.remove() }
 ```
 
-对应清单写 `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`。在[作者技能目录](../../tangu-agent/skills/forsion-plugin/)运行 `node tools/extension-points.mjs <构建目录> --write`，给自己即将打包的产物补清单。工具用它能加载到的 TypeScript 解析 `main.js`，把写死的登记名和菜单 `point` 追加进去，保留手写项和数据版本。换成 `--check` 只核对缺项和冲突，不写入。间接调用和动态名字要逐条人工核对。缺少 TypeScript 时手动维护清单。运行 `node tools/check-plugin.mjs <构建目录>` 检查清单，并查看前缀和记号提示。
+对应清单写 `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`。在[作者技能目录](../../tangu-agent/skills/forsion-plugin/)运行 `node tools/extension-points.mjs <构建目录> --write`，给自己即将打包的产物补清单。工具从技能或插件构建工程加载 TypeScript， 解析 `main.js`，把写死的登记名和菜单 `point` 追加进去，保留手写项和数据版本。换成 `--check` 只核对缺项和冲突，不写入。间接调用和动态名字要逐条人工核对。缺少 TypeScript 时工具只列出可疑调用的行号，不改文件。请检查源码里的别名，手动维护清单。运行 `node tools/check-plugin.mjs <构建目录>` 检查清单，并查看前缀和记号提示。
 
 支持建议的桌面端还可以在本机统计常用位置。商店插件已声明的视图内，至少三个不同的拓展用到同一处符合条件的位置时，宿主可以询问是否建议作者把它标成稳定位置。建议开关还依赖稳定位置开关。只有用户同意且服务端支持时才会发送，建议本身不会变成声明。
 
@@ -806,6 +806,8 @@ ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) 
 默认谁也不选，照常执行原命令。用户要在本机原插件的详情页为这条命令选中接管者。如果没有这个入口，就说明这版暂时无法启用接管。安装顺序和加载顺序都不代替用户选择。`original` 和 `yieldBack` 共用一次机会，详见下文「接在命令上」。
 
 ### 在桌面沙箱试改一段计算
+
+仅供试跑的包只写 `manifest.json`，省略 `main` 和 `main.js`。分别核对声明和算例。没有专用试跑入口时，明确说明尚未在宿主里试跑。不要加载或启用这个包。
 
 在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。关闭 `pluginAddonDeepEnabled` 仍可核对和试跑。 只有这台宿主支持正式启用、且用户明确确认后才能说已启用。开关关闭、没有确认入口、原插件已打包或作者禁止时，要说明这台做不到让改法生效。
 

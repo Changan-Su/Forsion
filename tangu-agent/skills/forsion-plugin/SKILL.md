@@ -28,35 +28,40 @@ For requested local ZIP installs use `plugin_sandbox` with `install_zip`.
 
 ## Default workflow: hand in a one-page plan first (2026-11-23+)
 
-When asked to write a new plugin, theme, Space, agent or bundle, or to change one substantially (a new view, Space, engine tool, setting or data format), **do not write files first**. Read what you need (this skill, the template, the host references), then hand in a one-page plan and wait:
+For a new plugin, theme, Space, agent or bundle, or a major change (view, Space, engine tool, setting or data format), read this skill, template and host references. **Before writing files**, propose a one-page plan and wait.
 
-1. **Files**: which files you will create or change (`manifest.json`, `main.js`, `tangu-plugins/<pid>/…`, `spaces/<slug>/space.json`, `check.mjs` …).
-2. **Host APIs and data it depends on**: each `ctx.*` call, and for every host surface where its data comes from and what side effects it has. Look these up in [references/host-data-sources.md](references/host-data-sources.md): `ctx.tangu.mountChat` resumes or creates a real session, the personal calendar is the engine's `human/CALENDAR.db`, `ctx.tangu.request` is callable only with the local managed engine, and so on.
-3. **Host gaps found**: what the host the plugin targets does not provide for this plan. A missing API, data source or permission there is a stop: name it in the plan and let the user decide. (What only the plugin sandbox lacks, such as the engine, is not a gap: list it under acceptance.) Do not work around it (reading the host's private DOM or modules, copying host code, faking data the real host would not have).
-4. **Acceptance**: how it will be checked: `check.mjs` assertions, `tools/check-plugin.mjs`, the `plugin_sandbox` steps (desktop plugins, when that tool is available), and what the sandbox cannot show (a bundle's engine half, signed-in or cloud features) and how the user will check that instead.
-5. **Decisions for the user**: names and IDs, where data is kept, anything with more than one sensible answer.
+1. **Files** to create or change (manifest, entries, tools, Spaces, checks).
+2. **Host APIs and data** for each `ctx.*` call. Check sources and side effects in [references/host-data-sources.md](references/host-data-sources.md). `ctx.tangu.mountChat` resumes or creates a real session. Personal calendar data lives in the engine’s `human/CALENDAR.db`. Only the local managed engine supports `ctx.tangu.request`.
+3. **Host gaps**. Stop at missing APIs, data sources or permissions and let the user decide. Never inspect private host DOM/modules, copy host code or fake missing data. List sandbox-only gaps under acceptance.
+4. **Acceptance**. List `check.mjs` assertions, `tools/check-plugin.mjs`, desktop `plugin_sandbox` steps if available and user checks for gaps (engine, sign-in, cloud). Deep trials follow their own workflow below.
+5. **User decisions** on names, IDs, storage and other choices.
 
-Write code only after the user confirms. When the user says to go straight ahead ("直接做", "just do it", "no plan needed"), skip the plan and start writing; also skip it for small fixes, troubleshooting (run the checker first, see "Troubleshooting an installed plugin" below) and questions; if troubleshooting turns up a substantial change, plan that change first. Do this whether or not the session is in plan mode. In plan mode you can only read: diagnose read-only and hand the plan in with `exit_plan_mode`; outside it, hand the plan in as your reply.
+Write only after confirmation. Skip planning on explicit request (“直接做”, “just do it”, “no plan needed”), for small fixes, questions or troubleshooting (run the checker first, then plan substantial fixes). In plan mode stay read-only and use `exit_plan_mode`. Otherwise reply with the plan.
 
-**Build in serial blocks, not in parallel sub-sessions.** Avoid concurrent `delegate` calls during development. They share rate limits and one 429 can fail all. Commit working blocks locally (`git init` a new project first). Runtime `delegate(agentSlug)` is separate (see 三档路由).
+For a new desktop plugin or add-on outside Creations, first check feasibility (add-on steps 1–2 and 7). Only for a supported build, load `forsion-creations` and end the proposal with a fenced `forsion-creation` block containing only `name: <short name>`. Even if skipping the plan, wait for the click and check the new working folder. Write there directly. Never create project roots yourself in `~/Forsion/Project/` or `~/.forsion/plugins/`. Respect the skill’s exceptions for existing projects, refusals and messaging channels.
 
-For **new desktop views**, copy the bundle. Keep host classes (`.btn`). Prefix your own classes with `<manifest-id>-`, never hashes. Preserve fixed `data-ext="toolbar"`, `list` and `detail` markers where applicable in the built output. Keep the toolbar inside the view root (`head.actions` is outside). Register `ctx.ext?.mount('toolbar', toolbar)` and declare `extensionPoints`. Before packaging your own build, run `node tools/extension-points.mjs <build-dir> --write` from the skill folder. See addons.md for manual checks.
+**Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and commit each block locally once it works (`git init` a new plugin folder first), so a failed later block never costs the earlier ones. This is about how you develop; a finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
+
+For new desktop views copy the bundle. Keep host classes (`.btn`). Prefix all your classes with `<manifest-id>-` and avoid build hashes. Give each toolbar, list and detail element a stable class and matching literal `data-ext="toolbar"`, `list` or `detail`. Inside the view register `ctx.ext?.mount('toolbar', toolbar)` and declare `extensionPoints`. Before packing run `node tools/extension-points.mjs <build-dir> --write` from this skill. See addons.md.
 
 ## Extending a plugin the user installed: write an add-on (2026-12-05+, experimental, desktop)
 
 For an installed plugin change ("给闪卡加个朗读按钮"), default to an **add-on** (`extends`, `"apiVersion": 2`) in a new Creations project. **Never edit the installed package** or `samples/`. Before replying read [references/addons.md](references/addons.md), especially "Can an add-on do it?" and the workflow details.
 
-1. Find the base under `<Home>/.forsion/plugins/` (dev builds use `.forsion-dev`). Use the environment Home path or shell `$HOME`. File tools don't expand `~`. Never search other homes. Match display or partial names against `manifest.json` id/name/nameEn, including `market-<UUID>` folders. Read only.
+1. Find the base read-only in `<Home>/.forsion/plugins/` (dev: `.forsion-dev`). Use environment Home or shell `$HOME`, never other homes or literal `~` in file tools. Match partial/display names against manifest id/name/nameEn, including `market-<UUID>` folders.
 2. Read its `manifest.json` and `main.js` before planning. Check `extensible` and this desktop's capabilities. Treat unknown switches as off.
+
+**Trial-only request after steps 1–2.** For one isolated numeric calculation, follow “Desktop sandbox calculation trials” in addons.md instead of steps 3–7 and ordinary sandbox checks. Use the card rule. Skip the bundle template. Write only `manifest.json` with `deep`, no `main` or `main.js`. Check the declaration and numeric samples separately. Without a dedicated trial tool, explicitly say no host trial ran. Never load, install or activate the package or tell the user to do so. A trial never activates a change.
+
 3. Prefer commands, signals, read-only data and own views. For UI use declared `extensionPoints` by name (`ctx.base.point`) when enabled, then `data-ext`, then other stable selectors. Never invent a point. Declare `uses.points` or `uses.replace` per base. Both and top-level `deep` require `minAppVersion`. `ctx.base.storage` is app-only. No `vaults/` even via links. Catch read errors. See addons.md for tools and skills.
-4. **Use a Creations project.** During local development, only "Load into Forsion" lets you read an unsealed base's saved data without permission. Copies that shadow an install or share a package ID with a Store install are excluded. After publication, Store installs need permission per base. Outside a Creations project, end that reply with a fenced `forsion-creation` block containing only `name: <short name>` (no block, no button). Never create folders in `~/Forsion/Project/` or `~/.forsion/plugins/` yourself. Put `manifest.json` and `main.js` at the project root.
-5. **Check in `plugin_sandbox`** if available. Samples must pass with base `data.read()` and `storage` denied. Use a command receipt or a vault file (step details).
-6. **Tell the user**, in plain words, in the message that hands it over (even if your plan said it):
+4. Use a Creations project (card rule above). Put `manifest.json` and any required `main.js` at its root. Only “Load into Forsion” grants local permission-free reads of unsealed base data, excluding copies shadowing installs or sharing a Store install ID. Published Store installs need per-base permission.
+5. If available, run `plugin_sandbox`. Samples must pass with base `data.read()` and `storage` denied. Use command receipts or vault files.
+6. **In your handoff**, repeat in plain words:
    - where it hooks, and which hooks follow the base's UI (may need adapting later);
    - which of the base's data it reads (never writes);
    - if Plugin add-ons is off, turn it on in Settings › Plugins › Installed plugins and restart. Then use the **Load into Forsion** button (Chinese UI: **在 Forsion 中加载**; name it) in Coding Studio's Sandbox panel or on the sandbox card (not "Install in my Forsion"; desktop only). Its tools / skills reach Tangu only via **Install in my Forsion** (addons.md);
    - how to turn it off: Settings › Plugins › <the base> › Add-ons.
-7. Check addons.md before promising a change. `ctx.base.commands.replace` needs the user to select a candidate in plugin details (none by default). `original` runs the base and `yieldBack` returns control to it. They share one call. `deep` trials cover one isolated calculation with samples. A trial never activates it. If disabled, unsupported or unsuitable, say first that an add-on can't change that rule here. Offer a separate result alongside the original or a copy with a new id and no upstream updates. Wait for a choice without writing or issuing a card.
+7. Check addons.md first. `ctx.base.commands.replace` requires user selection for that command in plugin details (none by default). No control means no takeover. `original` runs the base and `yieldBack` hands back control. They share one call. If disabled, unsupported or unsuitable, first explain why an add-on cannot change that rule here. Offer a separate result alongside the original and a copy with a new id and no upstream updates. Wait without writing or issuing a card.
 8. **"Let Tangu adapt" requests** (from Forsion, your working folder a copy of an installed add-on): follow "Adapting an add-on (rebase)" in addons.md, not steps 1–7.
 
 ## Reference files (read the one you need)
@@ -115,7 +120,7 @@ Then read [references/troubleshooting.md](references/troubleshooting.md): what e
 
 ## Verify a desktop plugin in the plugin sandbox before installing it (2026-10-23+)
 
-When `plugin_sandbox` is in your tool catalog (the desktop app, a work session on this computer), verify every desktop plugin you write there **before** you tell the user it works, and never install it into their Forsion yourself:
+When `plugin_sandbox` is available locally, verify each desktop plugin there (except trial-only packages) **before** you tell the user it works, and never install it into their Forsion yourself:
 
 1. `plugin_sandbox` `{"action":"start","path":"<plugin folder with manifest.json>"}` (relative paths resolve against the working folder). You get the load status (registered views, the Space folders it ships and which were shown or hidden and why, setup error, mount errors, the plugin's own console) and a screenshot of the sandbox window, already on the plugin's first Space (or its first view when it ships no Space).
 2. Fix what you see in the files. Saving reloads the sandbox by itself; look again with `plugin_sandbox_inspect` (`status`, `screenshot` with an optional `view` id, `logs`).
@@ -126,7 +131,7 @@ Before acting in the sandbox, read [references/plugin-sandbox.md](references/plu
 
 What the sandbox is: a separate Forsion with its own empty vault and data, signed out, **without the Tangu engine**, where only this plugin is loaded, plus the built-in plugins it lists in `requiresPlugins` (others, such as Forsion Extend or Calendar, are not there; declare what you depend on). An add-on gets its base too. The Ribbon shows only this plugin's Spaces. So a bundle's engine half (`plugins/`, `agents/`, `skills/`), anything that needs a signed-in account or cloud sync, and plugins that declare `fileExtensions` (blocked for dev copies) cannot be verified there; say so and test those after the user installs. Only one sandbox runs at a time; `reset` wipes its data and starts fresh; `stop` closes it.
 
-No `plugin_sandbox` (mobile, web, cloud sessions, older desktop builds)? Fall back to `tools/check-plugin.mjs` and ask the user to try it. Coding Studio's Sandbox panel also has a **My Forsion** tier: that one loads the dev copy into the user's real app and real notes and is not isolated.
+For ordinary plugins without `plugin_sandbox` (mobile, web, cloud sessions, older desktop builds), fall back to `tools/check-plugin.mjs` and ask the user to try it. Coding Studio's Sandbox panel also has a **My Forsion** tier: that one loads the dev copy into the user's real app and real notes and is not isolated.
 
 ## 通用纪律
 

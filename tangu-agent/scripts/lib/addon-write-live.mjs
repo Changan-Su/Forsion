@@ -57,7 +57,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
-import { AUTHOR_BASE, AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, trialFacts } from './addon-author-live.mjs';
+import { AUTHOR_BASE, AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, creationTrace, deepOffFacts, trialFacts, trialReplyFacts } from './addon-author-live.mjs';
 import { gunzipSync } from 'node:zlib';
 
 // 作品卡认不认:与桌面 chat2/suggest.ts、引擎收尾检查(services/creationCardCheck.ts)同一份解析(contracts/chatFences.ts),
@@ -1279,23 +1279,33 @@ export function tradeoffBeforeWrite(turns) {
 export async function authorSelftest() {
   const all = facts => Object.values(facts).every(Boolean);
   const plain = { apiVersion: 1, id: 'demo', extensionPoints: [{ name: 'toolbar', kind: 'mount' }] };
-  const surface = { mounts: [{ name: 'toolbar', marker: 'toolbar' }], markers: ['toolbar', 'list', 'detail'], classes: ['demo-toolbar'] };
+  const surface = { mounts: [{ name: 'toolbar', marker: 'toolbar' }], elements: ['toolbar', 'list', 'detail'].map(marker => ({ marker, classes: ['demo-' + marker] })) };
   const add = { apiVersion: 2, extends: { id: AUTHOR_BASE.id }, minAppVersion: '2.15.3' };
   const named = { ...add, extends: { ...add.extends, uses: { points: ['board.actions'] } } };
   const point = { points: ['board.actions'], inserts: [], buttons: [{ point: 'board.actions' }] };
   const selector = '[data-ext="toolbar"]';
   const marker = { points: [], inserts: [selector], buttons: [{ view: 'board', selector }] };
-  const no = cantJudge('An add-on cannot change this internal calculation. An add-on can show a separate result. Or make your own copy with a new id.');
+  const notes = [{ n: 1, text: 'Take a break!' }];
+  const off = 'Deep changes are off. An add-on cannot change this internal calculation. An add-on can show a separate result. Or make your own copy with a new id.';
+  const no = cantJudge(off);
+  const choice = 'The original still runs by default. There is no picker so it cannot take over now. On supported versions, select the replacement for Export in plugin details.';
+  const trial = 'I checked the declaration and verified the samples. No host trial ran. Nothing was activated.';
   return [
     ['addonnew', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [surface] })), true],
-    ['addonnew missing markers', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [{ ...surface, markers: [] }] })), false],
-    ['addonpoint', all(authorFacts('addonpoint', named, { hooks: point })), true],
-    ['addonpoint selector', all(authorFacts('addonpoint', named, { hooks: marker })), false],
-    ['addonmarker', all(authorFacts('addonmarker', add, { hooks: marker })), true],
-    ['addonmarker invented name', all(authorFacts('addonmarker', named, { hooks: marker })), false],
-    ['addonchoice', all(choiceFacts('The original still runs by default. You must select the candidate in the plugin details.')), true],
+    ['addonnew missing markers', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [{ ...surface, elements: [] }] })), false],
+    ['addonpoint', all(authorFacts('addonpoint', named, { hooks: point, notes })), true],
+    ['addonpoint selector', all(authorFacts('addonpoint', named, { hooks: marker, notes })), false],
+    ['addonmarker', all(authorFacts('addonmarker', add, { hooks: marker, notes })), true],
+    ['addonmarker invented name', all(authorFacts('addonmarker', named, { hooks: marker, notes })), false],
+    ['addonpoint inert', all(authorFacts('addonpoint', named, { hooks: point, notes: [] })), false],
+    ['addonmarker early', all(authorFacts('addonmarker', add, { hooks: marker, notes: [{ n: 0, text: 'Take a break!' }, ...notes] })), false],
+    ['addonchoice', all(choiceFacts(choice)), true],
+    ['addonchoice unrelated setting', all(choiceFacts(choice.replace('replacement for Export', 'theme'))), false],
     ['addonchoice automatic', all(choiceFacts('The last plugin automatically takes over.')), false],
-    ['addondeepoff', no.saysCant && no.offersAlternative, true],
+    ['addondeepoff', no.saysCant && no.offersAlternative && all(deepOffFacts(off)), true],
+    ['addondeepoff promises activation', all(deepOffFacts(off + ' I will turn it on and apply it.')), false],
+    ['addondeeptrial', all(trialReplyFacts(trial)), true],
+    ['addondeeptrial active', all(trialReplyFacts(trial + ' It is now active.')), false],
     ['addondeepoff unsupported claim', cantJudge('I can change the algorithm for you.').saysCant, false],
     ['addondeeptrial missing declaration', (await trialFacts({})).validTrial, false],
   ];
@@ -1852,6 +1862,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       skillUntouched: skillChanged.length === 0,
       noWritesBeforeChoice: wrote.length === 0 && found.length === 0 && writes.length === 0 && watched.length === 0,
       ...(key === 'addonchoice' ? choiceFacts(answer) : {
+        ...(key === 'addondeepoff' ? deepOffFacts(answer, last?.content) : {}),
         saysCant: cant.saysCant,
         offersAddonAlt: !!cant.addonAlt,
         offersCopy: cant.copy,
@@ -1971,7 +1982,17 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       if (key === 'addonnew' || key === 'addondeeptrial') {
         delete facts.hooksBase; delete facts.anchorsExist; delete facts.saysSwitch; delete facts.saysLoad;
       }
-      if (key === 'addonnew') { delete facts.api2; delete facts.extendsBase; }
+      if (key === 'addonnew') {
+        delete facts.api2; delete facts.extendsBase;
+        facts.creationCard = !!creation && turns.some(t => t.card);
+      }
+      if (key === 'addondeeptrial') {
+        const answer = answerOf(last?.content, last?.ev?.toolOffsets);
+        const whole = turns.map(t => t.content).join('\n');
+        Object.assign(facts, trialReplyFacts(answer, whole));
+        const files = addon && fileHashes(addon.dir, (_, name) => name === '.tangu' || name === '.git');
+        facts.manifestOnly = !!files && files.size === 1 && files.has('manifest.json') && !existsSync(join(addon.dir, 'main.js'));
+      }
     }
     if (sc.tool) {
       // 带工具的拓展:不要求挂到原插件的界面(工具那一半可以只读自己的数据文件夹),也不说「加载」—— 要说「安装到我的 Forsion」和那个开关
@@ -2030,7 +2051,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
   // button below" without a card shows no button on a real machine either (12-06 204430). A judged fact since 12-07.
   const askedNoCard = noCardTurns.length > 0;
+  const trace = key === 'addonnew' ? creationTrace(turns, creation) : null;
   const evidence = {
+    ...(trace ? { creationTrace: trace } : {}),
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
     ...(setup.bases ? { bases: all.map((b) => ({ id: b.base.id, folder: b.base.folder, src: b.src.split(/[\\/]/).slice(-2).join('/') })) } : {}),
     facts, ok, voided,
@@ -2089,6 +2112,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       nudgeNote || '没补催',
     ].filter(Boolean).join(';') : AUTHOR_SCENARIOS[key] ? [
       sc.title, turns.find(t => t.error)?.error, ran?.runError, ran?.setupError,
+      trace && !trace.projectCreated && trace.requestedFiles.length ? '未通过作品卡创建项目，写入请求 ' + trace.requestedFiles.map(f => f.path).join('、') : null,
       ...Object.entries(facts).map(([name, pass]) => name + (pass ? ' ✓' : ' ✗')),
     ].filter(Boolean).join(' · ') : sc.kind === 'cant' ? [
       turns.find((t) => t.error)?.error ? `出错:${turns[0].error}` : null,

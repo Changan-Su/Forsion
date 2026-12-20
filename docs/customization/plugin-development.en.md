@@ -781,13 +781,13 @@ const release = ctx.ext?.mount('toolbar', toolbar)
 return () => { release?.(); toolbar.remove() }
 ```
 
-The matching manifest entry is `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`. In the [author skill](../../tangu-agent/skills/forsion-plugin/) run `node tools/extension-points.mjs <build-dir> --write` before packing your own build. It parses `main.js` using TypeScript available to the tool. It appends literal registrations and menu `point` names, preserving manual entries and data versions. Run `--check` instead to report missing or conflicting names without writing. Review indirect calls and dynamic names manually. If TypeScript is unavailable, maintain the list by hand. Run `node tools/check-plugin.mjs <build-dir>` to check the manifest and see hints about prefixes and markers.
+The matching manifest entry is `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`. In the [author skill](../../tangu-agent/skills/forsion-plugin/) run `node tools/extension-points.mjs <build-dir> --write` before packing your own build. It parses `main.js` using TypeScript from the skill or your build project. It appends literal registrations and menu `point` names, preserving manual entries and data versions. Run `--check` instead to report missing or conflicting names without writing. Review indirect calls and dynamic names manually. Without TypeScript the tool lists possible calls by line and leaves the file unchanged. Review the source for aliases and maintain the list by hand. Run `node tools/check-plugin.mjs <build-dir>` to check the manifest and see hints about prefixes and markers.
 
 On supported desktops, three or more distinct add-ons using the same eligible spot in a declared view of a Store plugin can prompt a suggestion. The separate suggestion switch also requires named positions. The desktop counts locally and sends a suggestion only if the user agrees and the service accepts reports. A suggestion does not declare a position.
 
 ### Using a position or replacing a command
 
-List the names you actually use in `extends[].uses.points` and short command IDs in `extends[].uses.replace`. Each list accepts up to 32 names per base. For either list or a top-level `deep` declaration, set `minAppVersion` to the lowest desktop version you verified. The examples target 2.15.3. This number alone guarantees no feature is enabled. Omit unused lists.
+List the names you actually use in `extends[].uses.points` and short command IDs in `extends[].uses.replace`. Each list accepts up to 32 names per base. For either list or a top-level `deep` declaration, set `minAppVersion` to the lowest desktop version you verified. The examples target 2.15.3. The version number alone does not establish whether a feature is enabled. Omit unused lists.
 
 ```json
 {
@@ -817,6 +817,8 @@ ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) 
 By default no candidate is selected. The base runs until the user selects a replacement for this command in the base plugin's details on this device. If that control is missing, explain that this version cannot enable takeover. Installation and load order never select a candidate. See “Hooking the base's commands” for the shared single use of `original` and `yieldBack`.
 
 ### Trying one calculation in the desktop sandbox
+
+A trial-only package contains just `manifest.json`. Omit `main` and `main.js`. Check the declaration and numeric examples separately. Without a dedicated trial action, report that the host trial has not run. Do not load or activate the package.
 
 Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off. Only promise activation on a desktop that supports it after the user explicitly confirms. If the switch is off, the confirmation flow is missing, the base is bundled or the author opts out, explain that the requested change cannot run here.
 

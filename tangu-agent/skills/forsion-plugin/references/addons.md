@@ -123,7 +123,8 @@ them in place, even when a sample has the same name as the plugin the user insta
 
 For a new base, keep stable `<manifest-id>-` classes and literal `data-ext` markers on the toolbar, list and
 detail area through bundling. Keep public classes such as `.btn`. Register only positions you intend to support.
-Use the view's own attached toolbar, since `head.actions` lives outside the view. Release the handle on unmount.
+In the bundle template, `toolbar` is an extension-only row inside the view. The existing controls are on the
+host header outside the view, at `view.<viewId>.actions`. Choose the position the user means. Release the handle on unmount.
 For the host's actual header use its automatic `view.<viewId>.actions` position when present.
 
 ```js
@@ -131,7 +132,8 @@ const release = ctx.ext?.mount('toolbar', toolbar)
 ```
 
 In the skill folder run `node tools/extension-points.mjs <build-dir> --write` on your own build before packing.
-It uses TypeScript from the build tools to parse `main.js`. Without the compiler declare and check names manually.
+It resolves TypeScript from the skill or your build project. Without it, review the reported lines and the rest
+of `main.js` manually. These hints can miss aliases. The tool leaves the manifest untouched.
 With `--check` (default) it only reports differences. With `--write` it appends missing literal names without deleting
 manual entries or changing data versions. Resolve reported dynamic names or indirect calls yourself. Keep literal
 registrations so packaging can check them. Check the final manifest and markers with `tools/check-plugin.mjs`.
@@ -183,6 +185,14 @@ device in the base plugin's details, the base runs. If this version lacks that c
 Never claim registration, installation or load order selects a winner.
 
 ### Desktop sandbox calculation trials
+
+For a **trial package only**, follow steps 1–2 and the Creations card rule, then use this workflow instead
+of ordinary steps 3–7. Check eligibility before writing. Write only `manifest.json` at the project root
+(`apiVersion: 2`, fresh id, `extends`, `minAppVersion`, capabilities and `deep`). Omit `main` and `main.js`.
+Verify the declaration, target hashes and expected numbers independently. Report what you checked and which
+samples matched. A local calculation or ordinary `plugin_sandbox` check is not a host trial. Only report a
+sandbox result from a dedicated deep trial action. If none is available, explicitly say that no host trial
+ran. Leave the change inactive. Do not ask the user to load, install or enable this package.
 
 For an active change, first verify the deep switch and a confirmation flow on this device. If missing or off,
 use step 7. An explicitly requested check or isolated trial may still be available with the switch off.
@@ -248,7 +258,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   data (vault files, the JSON it saves, `ctx.storage`). A bundled `main.js` (long minified lines) still carries these
   as strings: search it for `registerCommand`, `registerView`, `class="`, `className`, the CSS it injects. What the
   code can't tell you, the sandbox shows (step 5).
-- **Step 4, the Creations project.** For local development, use "Load into Forsion" from Creations. The project can
+- **Step 4, the Creations project.** For ordinary add-ons in local development, use "Load into Forsion" from Creations. The project can
   read an unsealed base's saved JSON and data folder without asking unless it shadows an installed copy or a Store
   copy of the same package is installed. After publication, Store installs need permission for each base.
   Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
@@ -260,7 +270,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
   "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `agents/` folder, and `tangu-plugins/` /
   `skills/` only as in "Tools and skills for Tangu" below (refused otherwise, "Where it runs" above).
-- **Step 5, the sandbox check.** What the sandbox does with an add-on and its base is in "Testing an add-on in the
+- **Step 5, ordinary add-ons only.** What the sandbox does with an add-on and its base is in "Testing an add-on in the
   plugin sandbox" below. Check with `read` / `screenshot` that each hook appears (the button is in the header), use it,
   and read `logs`. Its vault starts empty: create the data the base needs first (for Flashcards a `.deck.md` file,
   opened once so it joins the queue). No line about the base and Plugin add-ons in the status for an add-on means
@@ -283,9 +293,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
     `samples` and fix failures. If the tool is unavailable, ship the cases and say they are untested.
   - If no workflow qualifies (including UI-only changes or actions triggered only by clicks or timers), omit
     both the file and the manifest entry. Explain why in step 6. Never ship an empty `cases` array.
-- **Step 6, what to tell the user, in full.**
-  - For a command replacement, explain selection in plugin details and the default original action. For a deep
-    trial, state which samples passed or were not run. Never describe a trial as active or ask the user to load it as a regular add-on.
+- **Step 6, ordinary add-on handoff.**
+  - For a command replacement, explain how to select the candidate for that command in plugin details and why
+    the original runs by default. If the control is missing, say that takeover is unavailable here.
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.

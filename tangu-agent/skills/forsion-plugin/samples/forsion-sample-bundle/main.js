@@ -94,7 +94,8 @@ for (const id of ['counter', 'mini-counter']) {
       more.setAttribute('aria-label', isZh() ? '更多' : 'More')
       more.append(ctx.ui.icon('more', { size: 16 }))
       head.actions.append(pick, add, more)
-      // The host renders head.actions outside el. Only an element inside this view can be a custom mount.
+      // The controls above use the host header point view.<viewId>.actions, outside el.
+      // This separate toolbar inside el stays empty until an add-on contributes a control.
       const toolbar = el.appendChild(document.createElement('div'))
       toolbar.className = 'sample-bundle-toolbar'
       toolbar.setAttribute('data-ext', 'toolbar')

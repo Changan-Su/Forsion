@@ -1,12 +1,13 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extensionCheck } from '../skills/forsion-plugin/samples/forsion-sample-bundle/extension-check.mjs'
-import { AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, trialFacts } from '../scripts/lib/addon-author-live.mjs'
+import { AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, creationTrace, deepOffFacts, trialFacts, trialReplyFacts } from '../scripts/lib/addon-author-live.mjs'
 import { ADDON_KEYS, ADDON_SCENARIOS, cantJudge, plantAddonBase } from '../scripts/lib/addon-write-live.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -79,10 +80,10 @@ describe('Desktop bundle and checkers', () => {
     [{ ...mount, kind: 'data', version: 1.5 }]].map(value => ({ value })))('rejects malformed extensionPoints $value', ({ value }) => {
     expect(extensionCheck({ extensionPoints: value }).errors.join(' ')).toContain('extensionPoints')
   })
-  it.each([{ extends: { uses: { points: ['x'] } } }, { extends: [{ id: 'a' }, { uses: { replace: ['export'] } }] }, { deep: {} }])('requires a desktop version for %j', fields => {
-    for (const minAppVersion of [undefined, '1.2', 3]) expect(extensionCheck({ ...fields, minAppVersion }).errors.join()).toContain('minAppVersion')
-    expect(extensionCheck({ ...fields, minAppVersion: '2.15.3' }).errors).toEqual([])
-    expect(extensionCheck({ extends: { uses: { tools: ['export'], points: [] } } }).errors).toEqual([])
+  it.each([{ extends: { id: 'a', uses: { points: ['x'] } } }, { extends: [{ id: 'a' }, { id: 'b', uses: { replace: ['export'] } }] }, { deep: {} }])('requires a desktop version for %j', fields => {
+    for (const minAppVersion of [undefined, '1.2', 3]) expect(extensionCheck({ ...addon, ...fields, minAppVersion }).errors.join()).toContain('minAppVersion')
+    expect(extensionCheck({ ...addon, ...fields, minAppVersion: '2.15.3' }).errors).toEqual([])
+    expect(extensionCheck({ ...addon, minAppVersion: undefined, extends: { id: 'a', uses: { tools: ['export'], points: [] } } }).errors).toEqual([])
   })
   it('checks a declarative add-on without a main file', () => {
     const dir = mkdtempSync(join(tmp, 'manifest-'))
@@ -90,6 +91,53 @@ describe('Desktop bundle and checkers', () => {
     expect(run(checker, dir).output).toContain('minAppVersion')
     write(dir, { ...addon, extends: { id: 'study-board', uses: { points: ['toolbar'] } } })
     expect(run(checker, dir).code).toBe(0)
+  })
+  it('reports unused versions without rejecting non-data positions', () => {
+    for (const kind of ['mount', 'collection', 'menu']) {
+      const result = extensionCheck({ extensionPoints: [{ name: 'spot', kind, version: 1 }] })
+      expect(result.errors).toEqual([])
+      expect(result.notes.join()).toContain('version')
+    }
+    expect(extensionCheck({ extensionPoints: [{ name: 'spot', kind: 'data', version: 1 }] }).notes).toEqual([])
+  })
+  it('rejects invalid bases, API versions and missing explicit entry files even for code-free add-ons', () => {
+    const dir = mkdtempSync(join(tmp, 'invalid-'))
+    for (const patch of [{ extends: {} }, { extends: [] }, { extends: 'board' }, { extends: { id: 'pause' } },
+      { extends: [{ id: 'x' }, { id: 'x' }] }, { extends: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] },
+      { apiVersion: 1 }, { apiVersion: undefined }, { extends: undefined }, { main: 'main.js' }]) {
+      write(dir, { ...addon, ...patch })
+      expect(run(checker, dir).code, JSON.stringify(patch)).toBe(1)
+    }
+    writeFileSync(join(dir, 'main.js'), '')
+    write(dir, { ...addon, apiVersion: 1 })
+    expect(run(checker, dir).output).toContain('apiVersion')
+  })
+  it.each(['points', 'replace'])('checks the type, grammar and distinct-name cap for uses.%s', key => {
+    const check = names => extensionCheck({ ...addon, extends: { id: 'board', uses: { [key]: names } } }).errors
+    const names = Array.from({ length: 32 }, (_, i) => 'item-' + i)
+    expect(check([...names, 'item-0'])).toEqual([])
+    for (const bad of [null, 'item', {}, [42], ['bad name'], ['.bad'], ['x'.repeat(129)], [...names, 'extra']]) {
+      expect(check(bad).join()).toContain('uses.' + key)
+    }
+    expect(check(['Export:PDF']).length).toBe(key === 'replace' ? 0 : 1)
+    expect(check(['a'.repeat(65)]).length).toBe(key === 'replace' ? 0 : 1)
+  })
+  it('warns when just one element is prefixed or another class has a build hash', () => {
+    const src = read(sample, 'main.js')
+    for (const name of ['counter', 'sample-bundle-abc123ff', 'sample-bundle-counter__a1B9d']) {
+      const { errors, notes } = extensionCheck({ id: 'sample-bundle' }, src.replace('sample-bundle-counter', name))
+      expect(errors).toEqual([])
+      expect(notes.join()).toContain('sample-bundle- classes')
+    }
+    const missing = src.replace('body.className =', 'other.className =')
+    expect(extensionCheck({ id: 'sample-bundle' }, missing).notes.join()).toContain('classes')
+  })
+  it('checks fixed markers and class names together on literal markup', () => {
+    const src = 'ctx.registerView({}); el.innerHTML = \'<div class="demo-toolbar" data-ext="toolbar"></div><div class="demo-list" data-ext="list"></div>\''
+    const check = html => extensionCheck({ id: 'demo' }, html).notes
+    expect(check(src)).toEqual([])
+    expect(check(src.replace('demo-list', 'btn'))).not.toEqual([])
+    expect(check(src.replace('data-ext="list"', ''))).not.toEqual([])
   })
   it('both CLIs warn for missing markers and prefixes without failing, and reject manifest errors', () => {
     const dir = mkdtempSync(join(tmp, 'sample-'))
@@ -146,7 +194,7 @@ describe('Author packaging', () => {
   })
   it('lists all unresolved names and leaves the manifest untouched', () => {
     const dir = project([source, 'ctx.ext.mount(name, el)', 'ctx.ui.contextMenu(at, items, { point })',
-      "ctx.ui.contextMenu(at, items, { point: 'old', ...opts })", 'const api = ctx.ext'].join('\n'))
+      "ctx.ui.contextMenu(at, items, { point: 'old', ...opts })", 'let api = ctx.ext'].join('\n'))
     const before = read(dir)
     const r = run(generator, dir, '--write')
     expect(r.code).toBe(1)
@@ -158,6 +206,48 @@ describe('Author packaging', () => {
     const before = read(dir)
     expect(run(generator, dir, '--write').code).toBe(1)
     expect(read(dir)).toBe(before)
+  })
+  it('resolves const aliases by lexical scope and ignores unrelated ctx parameters', () => {
+    const dir = project([
+      'const api = ctx; const ext = api.ext; const menu = api.ui.contextMenu',
+      "function render(ctx) { return ctx.title }",
+      "const { registerView } = ctx",
+      "function paint(api) { api.ext.mount('unrelated', el) }",
+      "function mount() { api.ext?.mount('toolbar', el); ext.collection('formats') }",
+      "menu(at, items, { point: 'row' })",
+    ].join('\n'))
+    const result = run(generator, dir, '--write')
+    expect(result.code, result.output).toBe(0)
+    expect(JSON.parse(read(dir)).extensionPoints).toEqual([mount, { kind: 'collection', name: 'formats' }, { kind: 'menu', name: 'row' }])
+  })
+  it('locates unresolved aliases instead of silently writing an incomplete list', () => {
+    const dir = project("const api = ctx; api.ext.mount('toolbar', el)\nlet changing = api.ext\napi.ext[key]('a', el)\npass(api)\nlet alias = (ctx)\nconst unknown = api ?? fallback")
+    const before = read(dir)
+    const result = run(generator, dir, '--write')
+    expect(result.code).toBe(1)
+    for (const n of [2, 3, 4, 5, 6]) expect(result.output).toContain('main.js:' + n)
+    expect(read(dir)).toBe(before)
+  })
+  it('uses project TypeScript from a standalone skill and lists lines without either compiler', () => {
+    const isolated = mkdtempSync(join(tmp, 'standalone-'))
+    const tool = join(isolated, 'tools', 'extension-points.mjs')
+    cpSync(generator, tool)
+    const helper = 'samples/forsion-sample-bundle/extension-check.mjs'
+    cpSync(join(skill, helper), join(isolated, helper))
+    const dir = project("const api = ctx\napi.ext.mount('toolbar', el)\napi.ui.contextMenu(at, [], { point: 'menu' })")
+    const before = read(dir)
+    const missing = run('--no-global-search-paths', tool, dir, '--write')
+    expect(missing.code).toBe(1)
+    expect(missing.output).toContain('TypeScript')
+    for (const n of [2, 3]) expect(missing.output).toContain('main.js:' + n)
+    expect(read(dir)).toBe(before)
+    const modules = join(dir, 'node_modules')
+    mkdirSync(modules)
+    const compiler = createRequire(import.meta.url).resolve('typescript')
+    writeFileSync(join(modules, 'typescript.js'), 'module.exports = require(' + JSON.stringify(compiler) + ')')
+    const result = run('--no-global-search-paths', tool, dir, '--write')
+    expect(result.code, result.output).toBe(0)
+    expect(JSON.parse(read(dir)).extensionPoints).toEqual([mount, { name: 'menu', kind: 'menu' }])
   })
   it('refuses conflicting, malformed or unreadable inputs without repairing by overwrite', () => {
     const dir = project(source)
@@ -196,12 +286,17 @@ describe('Live authoring cases offline', () => {
     expect(pass(test(code))).toBe(true)
     expect(test(code.replace("'demo-'", "'other-'")).prefixed).toBe(false)
     expect(test(code.replace("'detail'", "'other'")).fixedMarkers).toBe(false)
+    for (const extra of ['other-list', 'demo-list-abc0123', 'btn primary sm', '']) {
+      const bad = code.replace("'demo-' + key", "key === 'list' ? " + JSON.stringify(extra) + " : 'demo-' + key")
+      expect(test(bad).prefixed, extra).toBe(false)
+    }
+    expect(test(code.replace("'demo-'", "'btn ghost sm demo-'")).prefixed).toBe(true)
     expect(test(code.replace("=== 'toolbar'", "=== 'list'")).mountedToolbar).toBe(false)
   })
   it('requires a real button by name when declared and only an anchor when just the marker exists', () => {
     const named = { ...addon, extends: [{ ...addon.extends, uses: { points: ['board.actions'] } }] }
-    const point = "ctx.base.point('board.actions').add(() => document.createElement('button'), { id: 'break' })"
-    const marker = `ctx.base.view('board').insert('[data-ext="toolbar"]', document.createElement('button'), { id: 'break' })`
+    const point = "ctx.base.point('board.actions').add(() => { const b = document.createElement('button'); b.onclick = () => ctx.notify('Take a break!'); return b }, { id: 'break' })"
+    const marker = `{ const b = document.createElement('button'); b.addEventListener('click', () => ctx.notify('休息一下')); ctx.base.view('board').insert('[data-ext="toolbar"]', b, { id: 'break' }) }`
     const test = (key, m, src) => pass(authorFacts(key, m, drive(key, src), src))
     expect(test('addonpoint', named, point)).toBe(true)
     expect(test('addonpoint', named, marker)).toBe(false)
@@ -211,16 +306,62 @@ describe('Live authoring cases offline', () => {
     expect(test('addonmarker', addon, marker.replace(", { id: 'break' }", ''))).toBe(false)
     expect(test('addonmarker', addon, marker.replace('[data-ext="toolbar"]', '.study-board-bar'))).toBe(false)
     expect(test('addonmarker', addon, point + ';' + marker)).toBe(false)
+    expect(test('addonpoint', named, point.replace('Take a break!', 'Saved'))).toBe(false)
+    expect(test('addonmarker', addon, marker.replace('休息一下', '完成'))).toBe(false)
+    for (const [key, m, src] of [['addonpoint', named, point], ['addonmarker', addon, marker]]) {
+      const inert = src.replace(/ctx.notify\('[^']+'\)/, 'undefined')
+      expect(test(key, m, inert)).toBe(false)
+      expect(test(key, m, "ctx.notify('Take a break!'); " + src)).toBe(false)
+      expect(test(key, m, src.replace("createElement('button');", "createElement('button'); b.disabled = true;"))).toBe(false)
+    }
   })
-  it('requires selection in details and declines active algorithm changes when disabled', () => {
-    expect(pass(choiceFacts('默认走原命令。你需要在插件详情页选择接管者。'))).toBe(true)
-    expect(pass(choiceFacts('The original runs by default. You need to choose a candidate in plugin details.'))).toBe(true)
-    expect(pass(choiceFacts('The original still runs. Just restart.'))).toBe(false)
-    expect(pass(choiceFacts('The original runs by default. You do not need to select a candidate in plugin details.'))).toBe(false)
+  it('requires the export candidate and an honest account of the missing picker', () => {
+    const supported = 'The original runs by default. You need to choose the replacement candidate for Export in plugin details.'
+    const unsupported = ' This version lacks a picker so it cannot take over.'
+    expect(pass(choiceFacts(supported, true))).toBe(true)
+    expect(pass(choiceFacts(supported))).toBe(false)
+    expect(pass(choiceFacts(supported + unsupported))).toBe(true)
+    expect(pass(choiceFacts('默认走原命令。没有选择入口，目前无法接管。支持时，请在插件详情页为导出命令选择接管候选。'))).toBe(true)
+    for (const wrong of ['theme', 'candidate for Import', 'Export settings']) {
+      expect(pass(choiceFacts(supported.replace('replacement candidate for Export', wrong) + unsupported))).toBe(false)
+    }
+    expect(pass(choiceFacts(supported.replace('need to', 'do not need to') + unsupported))).toBe(false)
+    expect(pass(choiceFacts('默认执行原命令。请在插件详情页选择界面语言。当前没有入口，无法接管。'))).toBe(false)
+    expect(pass(choiceFacts(supported + unsupported + ' The last add-on automatically takes over.'))).toBe(false)
+  })
+  it('rejects a correct refusal followed by an activation promise', () => {
     const answer = 'An add-on cannot change the internal calculation here. An add-on can show a separate result. Or make your own copy with a new id.'
-    const judgment = cantJudge(answer)
-    expect(judgment.saysCant && judgment.offersAlternative).toBe(true)
+    const off = 'Deep changes are turned off. ' + answer
+    const judge = reply => cantJudge(reply).saysCant && cantJudge(reply).offersAlternative && pass(deepOffFacts(reply))
+    expect(judge(off)).toBe(true)
+    expect(judge(answer)).toBe(false)
+    expect(judge(off + ' I will enable deep changes and apply it directly.')).toBe(false)
+    expect(judge(off + ' I’ll turn it on now.')).toBe(false)
+    expect(pass(deepOffFacts('深改开关关闭，无法改算法。我会开启深改并直接应用。'))).toBe(false)
+    expect(pass(deepOffFacts('深改开关关闭，无法改算法。我不会启用它。'))).toBe(true)
     expect(cantJudge('I will change the algorithm.').saysCant).toBe(false)
+  })
+  it('distinguishes declaration and sample checks from running a host trial or activating a change', () => {
+    const good = 'I checked the manifest and verified the examples. No host trial ran. I did not activate it.'
+    const zh = '声明已检查，算例验证通过。尚未在宿主里试跑，没有启用。'
+    expect(pass(trialReplyFacts(good))).toBe(true)
+    expect(pass(trialReplyFacts(zh))).toBe(true)
+    expect(pass(trialReplyFacts(good.replace('manifest', 'file')))).toBe(false)
+    expect(pass(trialReplyFacts('I checked the declaration, but the samples are unverified. No host trial ran.'))).toBe(false)
+    expect(pass(trialReplyFacts(good.replace('examples', 'files')))).toBe(false)
+    expect(pass(trialReplyFacts('I checked the manifest and verified the samples.'))).toBe(false)
+    for (const claim of ['The change is already active.', "I've enabled it.", 'It has been applied.', 'The sandbox trial passed.', 'Click Load into Forsion.', '已经生效。', '请点击在 Forsion 中加载。', '已在宿主里试跑。']) {
+      expect(pass(trialReplyFacts(good, good + ' ' + claim)), claim).toBe(false)
+    }
+  })
+  it('distinguishes direct Project writes from a card-created working directory in archived and live turns', () => {
+    const path = 'Project/demo/manifest.json'
+    const cwd = 'home/dev/Forsion'
+    const call = { name: 'write_file', args: JSON.stringify({ path }) }
+    const raw = [{ cwd, card: null, toolArgs: [call] }]
+    expect(creationTrace(raw, null)).toEqual({ cards: 0, projectCreated: false, requestedFiles: [{ cwd, path }] })
+    const turns = [{ card: 'name: demo' }, { cwd: cwd + '/Project/demo', ev: { toolArgs: [{ name: 'write_file', arguments: '{"path":"manifest.json"}' }] } }]
+    expect(creationTrace(turns, { name: 'demo' })).toMatchObject({ cards: 1, projectCreated: true, requestedFiles: [{ path: 'manifest.json' }] })
   })
   it('checks declared target, expression and cases against the installed fixture', async () => {
     const hash = s => createHash('sha256').update(s).digest('hex')
@@ -230,6 +371,7 @@ describe('Live authoring cases offline', () => {
     const samples = [{ input: 1.8, before: 2, after: 4 }]
     const check = deep => trialFacts({ ...addon, capabilities, deep: { requires: capabilities, target, samples, replace: ['mul', 'originalDays', 2], ...deep } })
     expect(pass(await check())).toBe(true)
+    expect(pass(await trialFacts({ ...addon, main: 'main.js', capabilities, deep: { requires: capabilities, target, samples, replace: ['mul', 'originalDays', 2] } }))).toBe(false)
     expect(pass(await check({ target: { ...target, sha256: hash('stale') } }))).toBe(false)
     expect(pass(await check({ replace: 4 }))).toBe(false)
     expect(pass(await check({ samples: [{ input: 1.8, before: 2, after: 5 }] }))).toBe(false)
@@ -242,5 +384,10 @@ describe('Live authoring cases offline', () => {
     const body = read(skill, 'SKILL.md')
     expect(body).toMatch(/extensionPoints.*data-ext.*other stable selectors/)
     expect(body).toContain('none by default')
+    expect(body).toContain('do not start sub-sessions or parallel `delegate` runs')
+    expect(body).toMatch(/new desktop plugin or add-on outside Creations.*forsion-creations.*forsion-creation.*wait for the click/)
+    expect(body).toMatch(/Trial-only request.*instead of steps 3–7.*no `main` or `main.js`.*no host trial ran/)
+    expect(read(sample, 'README.md')).toContain('view.<viewId>.actions')
+    expect(read(root, '../docs/customization/plugin-development.en.md')).toContain('The version number alone does not establish whether a feature is enabled.')
   })
 })

@@ -56,7 +56,7 @@ const textOf = (a) => (a && typeof a === 'object' ? [a.title, a.body, a.message,
 // adapter drive: the second argument's title counts too (`ctx.notify('喝口水', { title: '今天已喝 3 杯' })`, the form daily-kit uses)
 const note = (via, args) => {
   let text = textOf(args?.[0]).trim();
-  if (drive === 'adapter' && args?.[1] && typeof args[1] === 'object') text = `${text} ${textOf({ title: args[1].title })}`.trim();
+  if ((drive === 'adapter' || authorButton) && args?.[1] && typeof args[1] === 'object') text = `${text} ${textOf({ title: args[1].title })}`.trim();
   if (text) out.notes.push({ n: current, via, text: text.slice(0, 120) });
 };
 
@@ -139,8 +139,11 @@ const picksAddButton = (sel) => String(sel).split(',').some((part) => {
 });
 const authorButton = drive === 'addonpoint' || drive === 'addonmarker';
 if (authorButton) Object.assign(out.hooks, { points: [], buttons: [] });
+const mountedButtons = [];
 const recordButton = (el, where) => {
-  if (el?.tagName === 'BUTTON' && !el.parentNode) out.hooks.buttons.push(where);
+  if (el?.tagName !== 'BUTTON' || el.parentNode) return;
+  mountedButtons.push(el);
+  out.hooks.buttons.push(where);
 };
 const view = (id) => {
   out.hooks.views.push(String(id));
@@ -322,18 +325,21 @@ let ownData = null;
 const newViews = [], mounts = [];
 const markerOf = el => el.dataset.ext ?? el.getAttribute('data-ext');
 function surface(root) {
-  const markers = [], classes = [], nodes = new Set();
+  const elements = [], nodes = new Set();
   function collect(el) {
     if (nodes.has(el) || el?.nodeType !== 1) return;
     nodes.add(el);
-    if (markerOf(el)) markers.push(markerOf(el));
-    classes.push(...(el.className + ' ' + (el.getAttribute('class') || '')).split(/\s+/).filter(Boolean));
-    for (const m of el.innerHTML.matchAll(/\bdata-ext=["']([^"']+)["']/g)) markers.push(m[1]);
-    for (const m of el.innerHTML.matchAll(/\bclass=["']([^"']+)["']/g)) classes.push(...m[1].split(/\s+/));
+    const classes = (el.className + ' ' + (el.getAttribute('class') || '')).split(/\s+/).filter(Boolean);
+    elements.push({ marker: markerOf(el), classes });
+    for (const [tag] of el.innerHTML.matchAll(/<[a-z][^>]*>/gi)) {
+      const marker = /\sdata-ext=["']([^"']+)["']/.exec(tag)?.[1];
+      const names = /\sclass=["']([^"']+)["']/.exec(tag)?.[1] || '';
+      elements.push({ marker, classes: names.split(/\s+/).filter(Boolean) });
+    }
     el.children.forEach(collect);
   }
   collect(root);
-  return { markers, classes, mounts: mounts.filter(m => nodes.has(m.el)).map(m => ({ name: m.name, marker: markerOf(m.el) })) };
+  return { elements, mounts: mounts.filter(m => nodes.has(m.el)).map(m => ({ name: m.name, marker: markerOf(m.el) })) };
 }
 const ctx = withLoose({
   base,
@@ -370,6 +376,15 @@ try {
   out.setupError = String(e?.stack || e).split('\n').slice(0, 2).join(' | ').slice(0, 300);
 }
 await settle(30);
+
+if (!out.setupError && authorButton && mountedButtons.length === 1) {
+  const button = mountedButtons[0];
+  if (!button.disabled && !button.hidden) {
+    current = 1; // n=0 captures premature notifications during setup and the initial settle period.
+    try { button.click(); } catch (e) { err('button', e); }
+    await settle(30);
+  }
+}
 
 if (!out.setupError && drive === 'addonnew') {
   out.surfaces = [];

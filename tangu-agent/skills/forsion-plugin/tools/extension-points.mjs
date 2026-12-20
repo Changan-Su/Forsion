@@ -1,9 +1,9 @@
-// Run on the author's build output. Parse source without loading the plugin or any of its dependencies.
+// Run on the author's build output. Parse source without running main.js. Only use a trusted build project and its TypeScript compiler.
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { Script } from 'node:vm'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { extensionCheck } from '../samples/forsion-sample-bundle/extension-check.mjs'
 
 function scan(ts, src) {
@@ -14,11 +14,27 @@ function scan(ts, src) {
   const report = (node, reason) => issues.push(`main.js:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${reason}`)
   if (file.parseDiagnostics.length) throw Error('Cannot parse main.js / 无法解析入口文件')
   const literal = n => n && ts.isStringLiteralLike(n) ? n.text : undefined
-  const pathOf = n => {
-    if (ts.isIdentifier(n)) return n.text
-    if (ts.isParenthesizedExpression(n)) return pathOf(n.expression)
-    if (ts.isPropertyAccessExpression(n)) return pathOf(n.expression) + '.' + n.name.text
-    if (ts.isElementAccessExpression(n)) return pathOf(n.expression) + '.' + (literal(n.argumentExpression) ?? '?')
+  // Bind this one file only. Use lexical symbols so a nested parameter cannot inherit an outer alias.
+  const opts = { allowJs: true, noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.Latest }
+  const host = ts.createCompilerHost(opts)
+  host.getSourceFile = name => name === file.fileName ? file : undefined
+  const checker = ts.createProgram([file.fileName], opts, host).getTypeChecker()
+  const indirect = node => report(node, 'Check indirect registration / 请手动核对间接登记')
+  const immutable = d => ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && (d.parent.flags & ts.NodeFlags.Const)
+  const pathOf = (n, seen = new Set()) => {
+    if (ts.isIdentifier(n)) {
+      const symbol = checker.getSymbolAtLocation(n)
+      const decl = symbol?.valueDeclaration
+      if (!decl) return n.text === 'ctx' ? 'ctx' : ''
+      if (immutable(decl) && decl.initializer && !seen.has(decl)) {
+        seen.add(decl)
+        return pathOf(decl.initializer, seen)
+      }
+      return n.text === 'ctx' ? 'shadow' : ''
+    }
+    if (ts.isParenthesizedExpression(n)) return pathOf(n.expression, seen)
+    if (ts.isPropertyAccessExpression(n)) return pathOf(n.expression, seen) + '.' + n.name.text
+    if (ts.isElementAccessExpression(n)) return pathOf(n.expression, seen) + '.' + (literal(n.argumentExpression) ?? '?')
     return ''
   }
   const add = (node, kind, name) => {
@@ -26,15 +42,31 @@ function scan(ts, src) {
     if (found.has(name) && found.get(name).kind !== kind) return report(node, `Conflicting kinds / 同名位置类型冲突 (${name})`)
     found.set(name, { name, kind })
   }
+  const method = /^(?:ctx|shadow)\.(?:ext\.(?:mount|collection|data)|(?:ui|host\.ui\.surface)\.contextMenu)$/
+  function checkReference(node) {
+    const parent = node.parent
+    if (parent.name === node || ts.isParenthesizedExpression(parent)) return
+    const path = pathOf(node)
+    if (/^(?:ctx|shadow)(?:\.ext|\.ui|\.host\.ui\.surface)?\.\?$/.test(path)) return indirect(node)
+    if (method.test(path) && path.startsWith('shadow.')) return indirect(node)
+    if (!method.test(path) && !['ctx', 'ctx.ext', 'ctx.ui', 'ctx.host.ui.surface'].includes(path)) return
+    if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
+      if (method.test(path)) indirect(node) // e.g. .bind() or .call()
+      return
+    }
+    if (ts.isCallExpression(parent) && parent.expression === node) return
+    if (immutable(parent) && parent.initializer === node) return
+    if (path === 'ctx' && ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name) &&
+        parent.name.elements.every(e => !e.dotDotDotToken && !['host', 'ext', 'ui'].includes((e.propertyName ?? e.name).text))) return
+    // Mere presence checks do not register a position. An escaped or mutable reference needs human review.
+    if (ts.isVariableDeclaration(parent) || ts.isCallExpression(parent) || ts.isPropertyAssignment(parent) ||
+        ts.isArrayLiteralExpression(parent) || ts.isReturnStatement(parent) || ts.isSpreadAssignment(parent) ||
+        (ts.isConditionalExpression(parent) && parent.condition !== node) ||
+        (ts.isBinaryExpression(parent) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(parent.operatorToken.kind))) indirect(node)
+  }
   const visit = node => {
-    if ((ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node) ||
-         ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name?.text === 'ctx') {
-      report(node, 'Shadowed ctx / 无法确认 ctx 是否来自宿主')
-    }
-    if (ts.isVariableDeclaration(node) && node.initializer && ts.isObjectBindingPattern(node.name) &&
-        pathOf(node.initializer) === 'ctx' && node.name.elements.some(e => ['ext', 'ui'].includes((e.propertyName ?? e.name).text))) {
-      report(node, 'Check indirect registration / 请手动核对间接登记')
-    }
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) ||
+        ts.isElementAccessExpression(node) || ts.isParenthesizedExpression(node)) checkReference(node)
     if (ts.isCallExpression(node)) {
       const path = pathOf(node.expression)
       const kind = /^ctx\.ext\.(mount|collection|data)$/.exec(path)?.[1]
@@ -53,15 +85,6 @@ function scan(ts, src) {
         }
       }
     }
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const path = pathOf(node)
-      const parent = node.parent
-      if ((['ctx.ext', 'ctx.ui', 'ctx.host.ui.surface'].includes(path) && ts.isVariableDeclaration(parent)) ||
-          (/^ctx\.(ext\.(mount|collection|data|\?)|ui\.contextMenu)$/.test(path) &&
-           (path.endsWith('?') || !ts.isCallExpression(parent) || parent.expression !== node))) {
-        report(node, 'Check indirect registration / 请手动核对间接登记')
-      }
-    }
     ts.forEachChild(node, visit)
   }
   visit(file)
@@ -75,9 +98,6 @@ function main() {
   if (dirs.length !== 1 || !dirs[0] || dirs[0].startsWith('-') || args.length > 2) {
     throw Error('Usage / 用法: node extension-points.mjs <plugin> [--check|--write]')
   }
-  let ts
-  try { ts = createRequire(import.meta.url)('typescript') }
-  catch { throw Error('Provide TypeScript in the build tools or declare positions manually / 构建工具缺少 TypeScript，请手动声明位置') }
   const file = join(dirs[0], 'manifest.json')
   const stat = lstatSync(file)
   if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a regular manifest.json / 清单须为普通文件')
@@ -92,6 +112,23 @@ function main() {
   const entry = join(dirs[0], 'main.js')
   if (!lstatSync(entry).isFile()) throw Error('Expected a regular main.js / 入口须为普通文件')
   const source = read(entry)
+  let ts
+  for (const base of [import.meta.url, resolve(file)]) {
+    const require = createRequire(base)
+    let compiler
+    try { compiler = require.resolve('typescript') } catch { continue }
+    ts = require(compiler)
+    break
+  }
+  if (!ts) {
+    // Line hints only. With no parser they may include comments or miss aliases. Never certify or edit the build.
+    const lines = source.split(/\r?\n/).flatMap((line, i) => {
+      const hints = [...new Set(line.match(/\b(?:ctx|ext|mount|collection|data|contextMenu|point)\b/g))]
+      return hints.length ? [`main.js:${i + 1}  ${hints.join(', ')}`] : []
+    })
+    throw Error(['TypeScript unavailable. Check these possible registrations and any aliases manually. No changes made.',
+      '缺少 TypeScript，请手动核对以下调用及别名，清单未改动。', ...lines].join('\n'))
+  }
   const { points, issues } = scan(ts, source)
   const jsonFile = ts.parseJsonText('manifest.json', text)
   const object = jsonFile.statements[0].expression
