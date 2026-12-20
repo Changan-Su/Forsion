@@ -2,6 +2,7 @@ import { defineMainMessages, mtFor } from './mainI18n'
 import type { ModeNotice } from './modeDisclosure'
 
 defineMainMessages({
+  'main.modeReview.studyName': { zh: '学习模式', en: 'Study mode' },
   'main.modeReview.add': { zh: '安装「{name}」会给 Chat 添加模式', en: 'Installing {name} adds chat modes' },
   'main.modeReview.one': { zh: '安装「{name}」会给 Chat 加一个模式', en: 'Installing {name} adds a chat mode' },
   'main.modeReview.update': { zh: '「{name}」的模式有变化', en: 'Chat mode changes in {name}' },
@@ -65,7 +66,7 @@ export function showModeReview(data: Review, reply: (approved: boolean) => void)
   if (card.classList.contains('mk-mode-review')) return reply(false)
   const lang = document.documentElement.lang.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   const t = (key: string, vars?: Record<string, string>) => mtFor(lang, 'main.modeReview.' + key, vars)
-  const name = card.dataset.name || (data.slug === 'forsion-study' && data.rows[0]?.key === 'study/study' ? data.rows[0].name[lang] : data.slug)
+  const name = card.dataset.name || (data.slug === 'forsion-study' && data.rows[0]?.key === 'study/study' ? t('studyName') : data.slug)
   const installed = card.dataset.installed
   const update = installed || data.rows.some(r => r.changed)
   const title = t(update ? 'update' : data.rows.length === 1 ? 'one' : 'add', { name })

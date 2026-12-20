@@ -107,8 +107,8 @@ export default {
 
     ctx.registerPlugin({
       id,
-      name: '学习',
-      nameEn: 'Study',
+      name: '学习模式',
+      nameEn: 'Study mode',
       description: '学习模式:一次一题,学习本按间隔安排复习。',
       descriptionEn: 'Study mode: one question at a time; the study book schedules reviews.',
       defaultEnabled: true,

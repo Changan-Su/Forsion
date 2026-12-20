@@ -31,7 +31,7 @@ const ERROR_TEXT = {
   exists: () => tr('已经有这个名字了。', 'That name is taken.'),
   missing: () => tr('找不到这一项，可能已经改过名或删掉了。', 'That item is gone; it may have been renamed or deleted.'),
   name: () => tr('这个名字不能用。', 'That name is not allowed.'),
-  disabled: () => tr('学习插件已关闭。', 'The study plugin is turned off.'),
+  disabled: () => tr('「学习模式」插件已关闭。', 'The Study mode plugin is turned off.'),
 };
 const errorText = (e) => (ERROR_TEXT[codeOf(e)] || (() => tr('学习本暂时打不开。', 'The study book is unavailable right now.')))();
 const todayKey = () => {
