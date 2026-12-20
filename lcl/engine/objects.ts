@@ -228,7 +228,11 @@ const inflight = new Set<string>()
  *  `targets` 传冻结的(菜单弹出时 freezeRefs 的结果);直接传 ObjectRef 视为当场冻结。 */
 export async function executeAction(actionId: string, targets: Array<FrozenRef | ObjectRef>, cx0: ObjectContext): Promise<ActionResult[]> {
   const frozen = targets.map((t) => ('ref' in t ? t : freezeRefs([t])[0]))
-  const cx: ObjectContext = { ...cx0, caps: objectCaps(), batch: frozen.length }
+  // Standalone callers supply their own capabilities before a host is installed.
+  // Once installed, losing the host during confirmation must revoke its grants.
+  const standalone = host === defaultHost
+  const liveCaps = () => standalone && host === defaultHost ? cx0.caps : objectCaps()
+  const cx: ObjectContext = { ...cx0, caps: liveCaps(), batch: frozen.length }
   const refs = frozen.map((f) => f.ref)
   const a = actions.get(actionId)?.a
   if (!a || !listed(a, refs, cx)) {
@@ -262,7 +266,7 @@ export async function executeAction(actionId: string, targets: Array<FrozenRef |
     if (ok.length) {
       const live = ok.map((t) => t.ref)
       try {
-        cx.caps = objectCaps()
+        cx.caps = liveCaps()
         const reason = actions.get(actionId)?.a !== a || !listed(a, live, cx)
           ? OBJECT_REASON.unavailable : a.disabledReason?.(live, cx)
         if (reason) throw new Error(reason)

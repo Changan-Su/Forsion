@@ -248,3 +248,13 @@ it('fails closed when confirmation construction fails or an action becomes disab
   expect((await executeAction('revoked', [sp('home')], CX))[0]).toMatchObject({ ok: false, reason: 'readonly' })
   expect(run).not.toHaveBeenCalled()
 })
+
+it('uses standalone capabilities but never restores them if the host is lost during confirmation', async () => {
+  registerObjectType(spaceType())
+  const run = vi.fn()
+  registerObjectAction(act({ id: 'window', when: (_, cx) => cx.caps.openWindow, confirm: () => ({ title: 'Open?', confirm: 'Open' }), run }))
+  confirmAnswer = async () => { setObjectHost(null); return true }
+  const [result] = await executeAction('window', [sp('home')], CX)
+  expect(result.ok).toBe(false)
+  expect(run).not.toHaveBeenCalled()
+})
