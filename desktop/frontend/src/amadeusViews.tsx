@@ -392,7 +392,7 @@ let lastContextTarget: { el: Element | null; at: number } = { el: null, at: 0 }
 if (typeof window !== 'undefined') window.addEventListener('contextmenu', (e) => { lastContextTarget = { el: e.target instanceof Element ? e.target : null, at: Date.now() } }, true)
 
 /** 右键菜单目标;kind='multi' = 作用于整批选中(paths)。 */
-interface Ctx { kind: 'folder' | 'root' | 'vaultsec'; path: string; x: number; y: number }
+interface Ctx { creationOnly?: boolean; kind: 'folder' | 'root' | 'vaultsec'; path: string; x: number; y: number }
 
 const isNotePath = (p: string): boolean => /\.md$/i.test(p)
 const isDbPath = (p: string): boolean => /\.db$/i.test(p)
@@ -1568,7 +1568,8 @@ export function AmadeusPagesView() {
       if (snapshot && canTransfer(vaultRoot)) setMove(snapshot)
     },
   })
-  const treeMenu = ({ path: f, kind }: Ctx): SheetMenu => {
+  const treeMenu = ({ path: f, kind, creationOnly }: Ctx): SheetMenu => {
+    if (creationOnly) return { title: t('amxv.phone.new'), sections: [{ items: creationItems(f) }] }
     const protectedReason = t('ssync.web.rootProtected')
     const del: SheetMenuItem = { id: 'delete', danger: true, label: t('amxv.menu.delete'), icon: <Trash2 size={13} />, disabled: true, detail: protectedReason }
     if (kind === 'vaultsec') return { sections: [{ items: [
@@ -1587,7 +1588,7 @@ export function AmadeusPagesView() {
         id: 'reveal', label: t('objects.file.reveal'), icon: <FolderOpen size={13} />, run: () => window.tangu?.revealHostPath?.(vaultRoot),
       })
       tools.push({ id: 'refresh', label: t('treeMenu.refresh'), icon: <RefreshCw size={13} />, run: () => ps().refreshStructure() })
-      // The phone's + and long-press are creation shortcuts. Keep all creators
+      // The phone's long-press is a creation shortcut. Keep all creators
       // one tap away and omit desktop-only file transfer actions.
       if (phone) return { title: t('amxv.phone.new'), sections: [{ items: creationItems(f) }, { items: [...importRows, ...tools] }] }
       return { title: t('amxv.phone.new'), sections: [{ items: [create, ...importRows] }, { items: edits }, { items: tools }] }
@@ -2133,7 +2134,7 @@ export function AmadeusPagesView() {
                     <button className="t2o-plus" title={t('amxv.phone.new')} aria-label={t('amxv.phone.new')} onClick={e => {
                       e.stopPropagation()
                       const box = e.currentTarget.getBoundingClientRect()
-                      setMenu(rootMenu ? null : { kind: 'root', path: '', x: box.left, y: box.bottom })
+                      setMenu(rootMenu ? null : { kind: 'root', creationOnly: true, path: '', x: box.left, y: box.bottom })
                     }}><Plus size={14}/></button>
                   </div>
                   <LibraryLinks />
