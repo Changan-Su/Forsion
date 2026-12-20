@@ -339,7 +339,7 @@ const samePins = (a: Dash3Pins | null, b: Dash3Pins): boolean => {
 }
 
 /** footer:卡片网格下面、同一滚动区里的附加节(主页的「Space」一节由 Surface 传进来)。 */
-export function DashboardGridView(props: ViewProps & { footer?: ReactNode }) {
+export function DashboardGridView(props: ViewProps & { footer?: ReactNode; toolbarStart?: ReactNode }) {
   return (
     <PageScopeCtx.Provider value={props.leaf.id}>
       <GridInner {...props} />
@@ -347,7 +347,7 @@ export function DashboardGridView(props: ViewProps & { footer?: ReactNode }) {
   )
 }
 
-function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
+function GridInner({ leaf, footer, toolbarStart }: ViewProps & { footer?: ReactNode; toolbarStart?: ReactNode }) {
   const { t, locale } = useI18n()
   const widgetFaces = usePluginStore((s) => s.widgetFaces)
   const pluginsList = usePluginStore((s) => s.plugins)
@@ -1306,6 +1306,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     >
       {art.layer}
       {!isMuse && <div className="amx-toolbar">
+        {toolbarStart}
         {!isObject && <><Breadcrumb />
         <button
           className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}

@@ -6,7 +6,7 @@ export interface ProductProfile {
   id: string
   displayName: string
   defaultSpace: string
-  defaultHomeSlot?: string
+  publicWebHome?: boolean
   spaces: string[]
   /** Explicit installed native UI contributions. Undefined preserves legacy product profiles. */
   nativeFeatures?: NativeFeatureId[]
