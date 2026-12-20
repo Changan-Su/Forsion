@@ -11,7 +11,7 @@ import './homeWorkspace.css'
 
 const VaultHome = lazy(() => import('./VaultHome'))
 let instance = 0
-function LocalToday({ storage }: { storage: string }) {
+function LocalToday({ storage, picker }: { storage: string; picker: ReactNode }) {
   const { t } = useI18n()
   const [scope, setScope] = useState('')
   const [failed, fail] = useState(false)
@@ -47,7 +47,7 @@ function LocalToday({ storage }: { storage: string }) {
   return (
     <div className="home-grid">
       {failed && <p role="alert">{t('homeFiles.localFailure')}</p>}
-      <div>{scope && <Surface scope={scope} dashPath={path} locked />}</div>
+      <div>{scope ? <Surface scope={scope} dashPath={path} locked toolbarStart={picker} /> : picker}</div>
     </div>
   )
 }
@@ -77,42 +77,45 @@ function Picker({ storage, children }: { storage: string; children: ReactNode })
     }
   })
   const [failed, fail] = useState(false)
+  const picker = (
+    <select
+      className="home-portable-picker"
+      aria-label={t('homeFiles.HomeWorkspace')}
+      value={value}
+      onChange={(e) => {
+        const path = e.currentTarget.value
+        choose(path)
+        try {
+          localStorage.setItem(storage, path)
+          fail(false)
+        } catch {
+          fail(true)
+        }
+      }}
+    >
+      <option value="today">{t('homeFiles.portableToday')}</option>
+      <option value="classic">{t('homeFiles.portableClassic')}</option>
+      {value !== 'today' && value !== 'classic' && !paths.includes(value) && (
+        <option disabled value={value}>
+          {t('homeFiles.missingVault')}
+        </option>
+      )}
+      {paths.map((p) => (
+        <option key={p} value={p}>
+          {p.replace(/\.dashboard\.md$/i, '')}
+        </option>
+      ))}
+    </select>
+  )
   return (
     <div className="home-workspace home-portable">
-      <select
-        className="home-portable-picker"
-        aria-label={t('homeFiles.HomeWorkspace')}
-        value={value}
-        onChange={(e) => {
-          const path = e.currentTarget.value
-          choose(path)
-          try {
-            localStorage.setItem(storage, path)
-            fail(false)
-          } catch {
-            fail(true)
-          }
-        }}
-      >
-        <option value="today">{t('homeFiles.portableToday')}</option>
-        <option value="classic">{t('homeFiles.portableClassic')}</option>
-        {value !== 'today' && value !== 'classic' && !paths.includes(value) && (
-          <option disabled value={value}>
-            {t('homeFiles.missingVault')}
-          </option>
-        )}
-        {paths.map((p) => (
-          <option key={p} value={p}>
-            {p.replace(/\.dashboard\.md$/i, '')}
-          </option>
-        ))}
-      </select>
+      {value !== 'today' && picker}
       {failed && <p role="alert">{t('homeFiles.localFailure')}</p>}
       <div className="home-content">
         {value === 'classic' ? (
           children
         ) : value === 'today' ? (
-          <LocalToday storage={storage + '.layout'} />
+          <LocalToday picker={picker} storage={storage + '.layout'} />
         ) : (
           <Suspense fallback={null}>
             <VaultHome key={value} path={value} />

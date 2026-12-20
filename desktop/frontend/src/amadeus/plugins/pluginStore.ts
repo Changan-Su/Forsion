@@ -215,6 +215,14 @@ import { TRANSLATION_PLUGIN_ID } from '../../selectionActions'
 // 宿主自己产出的用户可见文案(插件贡献的文案由插件自己带双语,见 display.ts 的语言解析单点)。
 // 命名空间 `pluginhost.*` 是本文件专属,别处不要复用。
 registerMessages({
+  'pluginhost.workRecovered': {
+    zh: '已恢复上次中断的文件写入。请核对其余文件，再决定是否继续。',
+    en: 'An interrupted file write was recovered. Check the other files before continuing.',
+  },
+  'pluginhost.workBlocked': {
+    zh: '无法确认上次保存结果。请先另存草稿，再核对工作文件。',
+    en: 'Could not confirm the last save. Back up your draft before checking the work files.',
+  },
   'pluginhost.workFolder.label': { zh: '工作文件夹', en: 'Working folder' },
   'pluginhost.ttsNoModel': { zh: '还没选朗读模型：在「设置 → 模型 → 语音」里选一个', en: 'No read-aloud model yet: pick one in Settings → Models → Voice' },
   'pluginhost.ttsNoModel.action': { zh: '去设置', en: 'Open settings' },
@@ -639,7 +647,9 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     console.warn(`[amadeus] 插件 ${pluginId} 往智库里写了 ${path}:这像插件自己的数据(${dotted ? '点开头的隐藏文件' : '超过 5 MB 的非笔记文件'})。`
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
-  const files = amadeus?.memberPluginFiles?.(pluginId)
+  const files = amadeus?.memberPluginFiles?.(pluginId, completed => {
+    if (ok()) useUiStore.getState().notify(translate(completed ? 'pluginhost.workRecovered' : 'pluginhost.workBlocked'))
+  })
   const api: PluginAppApi = {
     get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。

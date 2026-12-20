@@ -45,7 +45,7 @@ vi.mock('@amadeus/store/pageStore', () => ({
   },
   disposePageStoreScope: vi.fn((id: string) => { void state.stores.find(s => s.id === id)?.getState().flushSave().catch(() => {}) }),
 }))
-vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{dashPath}{footer}</main> }))
+vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer, toolbarStart }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode; toolbarStart?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{toolbarStart}{dashPath}{footer}</main> }))
 vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
 vi.mock('./VaultHome', () => ({ default: ({ path }: { path: string }) => <section data-vault-home={path} /> }))
 vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
@@ -349,7 +349,8 @@ it('starts portable Home on today and remembers classic per account without the 
   try {
     await render('web-a')
     expect(el.textContent).toContain('Today.dashboard.md')
-    const select = el.querySelector('select')!
+    const select = el.querySelector<HTMLSelectElement>('main select')!
+    expect(el.querySelectorAll('select')).toHaveLength(1)
     await act(async()=>{select.value='classic';select.dispatchEvent(new Event('change',{bubbles:true}))})
     expect(el.querySelector('.home-content')?.textContent).toBe('classic')
     await render('web-b')

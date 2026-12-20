@@ -310,3 +310,57 @@ it('keeps Muse available as a dashboard without restoring its standalone Space b
   localStorage.setItem(MUSE_SPACE_KEY, '1')
   expect(standaloneMuse()).toBe(true)
 })
+
+it.each(['tangu', 'amadeus'])('puts Home first and keeps %s as a selectable Unit target', async (target) => {
+  const { PRODUCT } = await import('./product')
+  const original = PRODUCT.publicWebHome
+  const originalSpace = PRODUCT.defaultSpace
+  try {
+    PRODUCT.publicWebHome = true
+    PRODUCT.defaultSpace = target
+    vi.stubGlobal('amadeus', {})
+    vi.stubGlobal('tangu', { unitPage: true })
+    registerSpaces()
+    expect(useRibbonStore.getState().items.filter(i => i.side === 'home').map(i => i.id)).toEqual(['space:home'])
+    expect(resolveStartupTarget(target)).toBe('home')
+    expect(applyStartupLanding(target, true).id).toBe('home')
+    expect(useSpaceStore.getState().activeSpaceId).toBe('home')
+    expect(localStorage.getItem(HOME_SLOT_KEY)).toBeNull()
+    localStorage.setItem(HOME_SLOT_KEY, target)
+    expect(resolveStartupTarget('home')).toBe(target)
+    localStorage.setItem(DEFAULT_SPACE_KEY, 'home')
+    expect(resolveStartupTarget(target)).toBe('home')
+    vi.stubGlobal('tangu', { unitPage: true, unitLaunchSpace: target })
+    expect(resolveStartupTarget('home')).toBe(target)
+    expect(startupSpacePref()).toBe('home')
+  } finally {
+    PRODUCT.defaultSpace = originalSpace
+    PRODUCT.publicWebHome = original
+  }
+})
+
+it.each([false, true])('waits for the narrow public Web plugin unless navigation took over (%s)', async (navigate) => {
+  const { PRODUCT } = await import('./product')
+  const original = PRODUCT.publicWebHome
+  const target = 'late-plugin'
+  const store = useSpaceStore.getState()
+  const change = vi.fn()
+  try {
+    PRODUCT.publicWebHome = true
+    useSpaceStore.setState({ setActiveSpace: change })
+    localStorage.setItem(DEFAULT_SPACE_KEY, target)
+    expect(applyStartupLanding('tangu', true).waitingFor).toBe(target)
+    expect(change).not.toHaveBeenCalled()
+    useSpaceStore.setState({ spaces: [...store.spaces, { ...store.spaces[0], id: target }] })
+    if (navigate) {
+      useSpaceStore.setState({ activeSpaceId: 'home' })
+      useSpaceStore.setState({ activeSpaceId: 'tangu' })
+    }
+    await Promise.resolve()
+    if (navigate) expect(change).not.toHaveBeenCalled()
+    else expect(change).toHaveBeenCalledWith(target)
+  } finally {
+    useSpaceStore.setState({ setActiveSpace: store.setActiveSpace })
+    PRODUCT.publicWebHome = original
+  }
+})

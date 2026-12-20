@@ -57,6 +57,18 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
+.home-portable .amx-toolbar:has(> .home-portable-picker) {
+  flex-wrap: wrap;
+}
+.home-portable .amx-toolbar > .home-portable-picker {
+  align-self: center;
+  min-width: 0;
+  max-width: min(36%, 10em);
+  text-overflow: ellipsis;
+  margin: 0;
+  margin-inline-end: auto;
+  padding-block: 3px;
+}
 .home-progress {
   margin: 8px 12px 0;
   padding: 10px 12px;
