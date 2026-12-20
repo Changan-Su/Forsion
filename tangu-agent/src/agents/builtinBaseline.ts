@@ -44,23 +44,31 @@ const same = (a: string, b: string): boolean => norm(a) === norm(b);
 export const textSha256 = (s: string): string => createHash('sha256').update(norm(s)).digest('hex');
 
 /**
- * 历届出厂文本的指纹(冻结的历史表,以后不用维护:这次之后装的都有基线)。只给「没有基线的老用户」认原装用 ——
- * 文本和某一版出厂一字不差 = 没改过,换新不丢任何东西。从 git 历史里逐版求值算出(sha256(trim, CRLF→LF))。
- * 现行预设本身不必进表(当前 == 新默认那条先判)。
+ * 按 Agent 和字段记录出厂文本的 SHA-256，忽略首尾空白和 CRLF。跨版本升级和同步来的文件可能没有本机基线。
+ * 同一预设版本可能发过多份文本。更换预设时保留各版指纹，只把与出厂文本完全匹配的字段当作原装。
  */
 const STOCK_SHA256: Record<string, Partial<Record<BuiltinTextField, readonly string[]>>> = {
   xyra: {
-    systemPrompt: ['6e32fbed2418e974ef4173666530395564d490b1bffdce3e93cc87dea8360988'],
+    systemPrompt: [
+      '7e90f926952cc6d9555f5bc99b24b46e19f231457d6d35d4b7d03bab42484926', // v2.11.0
+      '6e32fbed2418e974ef4173666530395564d490b1bffdce3e93cc87dea8360988', // v2.13.8-beta.3
+    ],
     soul: ['0dd1e8a89655818a6e2d0941efd565a2c159098135219204de0cb209d0ea836d'],
     description: [textSha256("Quiet warmth and clear judgment, with memory of what matters to you")],
   },
   aria: {
-    systemPrompt: ['2c2651ee7606464b9c70a88d68f018f24b5a316aae37316bee71496bd2a21c31'],
+    systemPrompt: [
+      '9ad51379a2f40f24ba91b7cb2916a5d431ab5af383a9c7e9787db27ae4964c99', // v2.11.0
+      '2c2651ee7606464b9c70a88d68f018f24b5a316aae37316bee71496bd2a21c31', // v2.13.8-beta.3
+    ],
     soul: ['43d43854b319c59e9db6fe6bee8561cff302b364369877dcd855a1ebd33b33f9'],
     description: [textSha256("Emotional insight, expressive writing, and imaginative collaboration")],
   },
   recita: {
-    systemPrompt: ['13d08dfffb2c62863cf60c51639a60854c0e34a5f07b0ec753d63952b4186947'],
+    systemPrompt: [
+      '656163424fd089c9c2940317a420028a030367173fbc2b75750a01168e3f2b3d', // v2.11.0
+      '13d08dfffb2c62863cf60c51639a60854c0e34a5f07b0ec753d63952b4186947', // v2.13.8-beta.3
+    ],
     soul: ['12d6a726a3a9ebd8e9e6c5fe340a515c2503ab42d67b491b637d45ddd2707c50'],
     description: [textSha256("Critical thinking, grounded decisions, and practical next steps")],
   },
