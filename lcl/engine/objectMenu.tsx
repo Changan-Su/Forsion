@@ -9,9 +9,10 @@
  * 焦点还给发起处;按下菜单外面、在别处右键、窗口失焦都关。条目的标签是裸文本节点(台架按 `button:text-is(…)` 认行)。
  * 点了先关菜单再执行(执行里弹对话框时菜单已经收了)。
  */
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Check } from 'lucide-react'
+import { rectAnchor } from './textAnchor'
 import { OverlayAt } from './menuAnchor'
 import { nativeSheetPresenter } from './nativeSheet'
 import { runNativeSheetMenu, type SheetMenu, type SheetMenuSection } from './nativeSheetMenu'
@@ -28,8 +29,9 @@ export interface MenuAt {
   className?: string
 }
 
-export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose }: MenuAt & { menu: SheetMenu; onClose: () => void }): React.ReactElement {
+export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger }: MenuAt & { trigger?: HTMLElement; menu: SheetMenu; onClose: () => void }): React.ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
+  const anchor = useMemo(() => trigger ? rectAnchor(trigger, () => trigger.getBoundingClientRect()) : null, [trigger])
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -46,7 +48,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       close.current()
       if (back?.isConnected) back.focus({ preventScroll: true })
     }
-    const onDown = (e: PointerEvent): void => { if (outside(e.target)) close.current() }
+    const onDown = (e: PointerEvent): void => { if (outside(e.target) && !(e.target instanceof Node && trigger?.contains(e.target))) close.current() }
     const onCtx = (e: MouseEvent): void => { if (outside(e.target)) close.current(); else e.preventDefault() }
     const onBlur = (): void => close.current()
     document.addEventListener('keydown', onKey, true)
@@ -59,7 +61,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       document.removeEventListener('contextmenu', onCtx, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [returnFocus])
+  }, [returnFocus, trigger])
   const move = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
@@ -76,6 +78,9 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       role="menu"
       x={x}
       y={y}
+      anchor={anchor}
+      gap={4}
+      alignEnd={!!trigger}
       style={zIndex != null ? { zIndex } : undefined}
       innerRef={(el) => { ref.current = el }}
       data-kbd=""

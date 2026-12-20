@@ -64,7 +64,30 @@ async function main() {
     assert.equal(await page.evaluate(() => probe.bootFellThrough()), false)
     assert.equal((await measure()).groups.left, 606, 'ordinary load preserves a saved width')
     await page.screenshot({ path: path.join(out, 'before.png'), scale: 'css' })
-    await page.locator('.dv-edge-reset').click()
+    const more = page.locator('.dv-edge-more')
+    const right = page.locator('.dv-edge-right')
+    const before = await right.boundingBox()
+    for (let i = 0; i < 2; i++) {
+      await right.click()
+      await settled()
+      assert.deepEqual(await right.boundingBox(), before)
+    }
+    await more.click()
+    assert.equal(await page.locator('.dv-edge-menu button').count(), 2, 'no desktop Mini command in web host')
+    await page.setViewportSize({ width: 1650, height: 821 })
+    await page.waitForFunction(() => {
+      const menu = document.querySelector('.dv-edge-menu:not([inert])')
+      return menu && Math.abs(menu.getBoundingClientRect().right - document.querySelector('.dv-edge-more').getBoundingClientRect().right) < 2
+    }, null, { timeout: 4000 })
+    await page.keyboard.press('End')
+    assert.equal(await page.locator(':focus').getAttribute('data-act'), 'edge-bottom')
+    await page.keyboard.press('Escape')
+    assert.equal(await more.evaluate(el => el === document.activeElement), true)
+    await more.click()
+    await more.click()
+    await page.locator('.dv-edge-menu:not([inert])').waitFor({ state: 'hidden' })
+    await more.click()
+    await page.locator('.dv-edge-menu:not([inert]) [data-act="edge-reset"]').click()
     await settled()
     const reset = await measure()
     assert.equal(reset.groups.left, 280, 'explicit reset returns the left side to its default')
@@ -84,6 +107,36 @@ async function main() {
     await page.reload()
     await settled()
     assert.equal((await measure()).groups.left, 280, 'reset survives reload')
+    const contentBox = () => page.locator('.wb-view--right:visible').first().boundingBox()
+    const prior = await contentBox()
+    assert(prior && prior.width > 0)
+    // Simulate a Windows caption reservation beside four actual sidebar tabs.
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-tab-titlebar', '')
+      document.documentElement.style.setProperty('--windows-caption-width', '138px')
+      const ws = probe.ws.getState()
+      for (const type of ['document', 'canvas', 'launcher']) ws.openView(type, {}, 'right')
+    })
+    await settled()
+    const tabs = page.locator('.wb-tab--icon:not(.wb-tab--left)')
+    await tabs.nth(3).waitFor()
+    await page.waitForFunction(() => !!document.querySelector('.dv-edge-extended'), null, { timeout: 4000 })
+    const header = page.locator('.dv-edge-extended')
+    assert.equal(await header.evaluate(h => h.offsetHeight), 32)
+    assert.equal((await measure()).groups.right, 300, 'title extension keeps content width')
+    assert.deepEqual(await contentBox(), prior, 'content bounds unchanged')
+    const targets = await tabs.evaluateAll(items => items.map(tab => {
+      const { left, right, top, height } = tab.getBoundingClientRect()
+      const y = top + height / 2
+      const hit = [left + 3, (left + right) / 2, right - 3].every(x => tab.contains(document.elementFromPoint(x, y)))
+      return { x: (left + right) / 2, y, hit }
+    }))
+    assert.equal(targets.length, 4)
+    assert(targets.every(t => t.hit), JSON.stringify(targets))
+    for (const [i, target] of targets.entries()) {
+      await page.mouse.click(target.x, target.y)
+      assert(await tabs.nth(i).evaluate(el => el.closest('.dv-tab').classList.contains('dv-active-tab')))
+    }
     assert.deepEqual(errors, [])
     console.log('PASS saved widths, explicit reset, Space isolation, undo and reload')
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
