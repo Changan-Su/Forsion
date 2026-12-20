@@ -465,7 +465,8 @@ async function shoot(app, fx, options) {
     [paused, t('已暂停 · 等你确认', 'Paused · Awaiting confirmation')],
     [touched(DEEP), t('复习卡 1.3.2 正在用原版计算 interval。', 'Review cards 1.3.2 is using its original calculation for interval.')],
   ], options)
-  await waitForBase('1.3.2')
+  // 设置里的「重新加载」只重载本窗口（真实的装 / 更新走全窗广播），主窗此时还是 1.3.1，这里不断言主窗版本；
+  // 主窗换成 1.3.2 后的原版计算在第 6 步 loadMain('1.3.2') 之后核对。
   await reopen(originalDays)
   await capture(win, '5-review-paused', days, [[days, originalDays]], options)
 
