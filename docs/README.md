@@ -84,6 +84,7 @@ Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、�
 ## 开发者
 
 - [插件开发](customization/plugin-development.md) — 起步、布局与面板、列表源、审批、宿主零件、卡片与各类扩展点
+- [插件拓展指南](customization/addon-ecosystem.md) — 稳定位置、命令接管、深改确认与换版体检
 - [插件任务 SDK](customization/plugin-tasks.md) — 本地任务、只读外部引擎、隔离 Git 工作区、定时与 Desktop MCP
 - [可复用界面组件](customization/ui-components.md) — Chat Box 与 Markdown 编辑器在 View / 插件中的挂载契约
 - [Mini Panel 开发](customization/mini-panel-development.md) — 插件适配、实体参数交接与自动前台面板契约
