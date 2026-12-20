@@ -729,11 +729,11 @@ return () => { unsubscribe?.(); remove() }
 
 拓展是叠在另一个已装插件（原插件）上的普通插件：不改原插件的一个文件，原插件照常更新，拓展跟着它起停。想给别人的插件加一个按钮、在它的动作后面接一步、把它的数据导出去，用拓展，不用复制一份原插件来改。
 
-拓展能做什么、做不到什么，分三圈：
+先看要改的是哪一步。
 
-1. **稳的一圈**：接在原插件的命令前后、听它告诉宿主的事、只读它的数据、带自己的命令和视图。原插件改界面不影响这些。
-2. **界面那一圈**：在它的视图里加东西、往它的菜单里加项、给它的视图加样式。这些跟着原插件的界面走，原作者改了那一块，拓展就要重新适配（宿主会把那一条标成「没对上」并停住它）。
-3. **改原插件已经算出或存下的东西**（它怎么算、一个动作自己的步骤、换掉一个动作）：这一期做不到。在它的事件之后、视图旁边新加的东西（提醒、角标、导出）不算这一圈，前两圈就能做。必须改原插件本身的，要么用前两圈做个近似的（比如在它的每次事件之后按你的规则另算一个值，放在它的结果旁边），要么自己复制一份原插件、换一个新 id 来改（从此收不到原插件的更新）。
+1. 在原插件动作之后加提醒、导出数据，可以用命令、信号、只读数据或拓展自己的视图。
+2. 在界面里加东西，先看原插件在 `extensionPoints` 声明的稳定位置。没有可用的位置，再找固定的 `data-ext` 记号，最后才用其他核实过的选择器。界面锚点可能随原插件改版而失效。
+3. 要换掉已有动作，先看它是否经宿主派发命令。用户选中的拓展可以接管这条命令。原插件内部的计算只支持在桌面沙箱试改一段独立的数值表达式。两种做法都不允许随意改写安装包或原插件存下的数据。
 
 Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › 已安装插件中的「插件拓展」开关（`pluginAddonsEnabled`）控制本机是否加载拓展。商店的拓展功能由服务端的 `market_addons` 控制。
 
@@ -743,9 +743,11 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 ### 原插件的拓展声明
 
-原插件可以省略这些字段。清单写 `"extensible": false` 会停用挂在它上面的拓展，用户的开关保持原值。写 `"extensible": { "data": false }` 会让 `ctx.base.data.read()` 和 `ctx.base.storage` 的读取报错，即使用户已授权也一样。库里的文件仍照常读取。`{ "deep": false }` 只声明禁止深改。开关和作者声明属于宿主策略，和安装、启停插件的接口同级，不构成安全边界。
+原插件可以省略这些字段。清单可读但没写 `extensible`，默认允许拓展。没写 `extensionPoints` 时，仍可用宿主提供的界面锚点、信号和读取接口。清单写 `"extensible": false` 会停用挂在它上面的拓展，用户的开关保持原值。写 `"extensible": { "data": false }` 会让 `ctx.base.data.read()` 和 `ctx.base.storage` 的读取报错，即使用户已授权也一样。库里的文件仍照常读取。`{ "deep": false }` 只声明禁止深改。开关和作者声明属于宿主策略，和安装、启停插件的接口同级，不构成安全边界。
 
 可用 `extensionPoints` 数组声明稳定位置，例如 `[{"name":"cards","kind":"data","version":1}]`。名字在包内唯一，匹配 `[a-z0-9][a-z0-9._-]{0,63}`。`kind` 可选 `menu`、`mount`、`collection`、`data`。只有数据用正整数版本号，缺省为 1。宿主跳过坏项，在 `extensionPointProblems` 里保留原因。
+
+桌面端的稳定位置、命令接管和深改各有开关，都依赖「插件拓展」，默认关闭。宿主没有这项能力、读不到状态时按关闭处理。仅凭方法存在不能判定这台已启用。
 
 先检查 `ctx.ext` 是否存在。桌面端同时启用插件拓展和稳定位置时，原插件按名字登记，拓展用 `ctx.base.point(name)` 取用。适配两个插件时用 `ctx.bases[packageId].point(name)`。只在运行时登记的名字也能用，换版前只能核对清单里的声明。
 
@@ -754,13 +756,62 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 - `const formats = ctx.ext.collection(name)` 登记一张只许追加的表。拓展用 `.add({ id, value })` 追加普通数据，原插件每次用 `formats.items?.()` 读取当前的只读列表，条目含 `addonId`、`id` 和 `value`。
 - `ctx.ext.data(name, read)` 只提供本机快照。提供者不得写入或触发同步。拓展用 `await ctx.base.point(name).read()` 获取冻结的 `{ version, data }`。封存、作者禁读和用户授权规则与读取原插件另存的数据相同。拒读、提供者报错或超时都会让读取失败。
 
-原插件的三种 `ctx.ext` 登记和拓展的 `.add()` 都返回撤销函数，卸载时宿主自动撤销。稳定位置关闭时，`ctx.ext` 只返回空操作，菜单照常打开，`ctx.base.point(name)` 抛出 `addon-not-implemented`。拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个。使用任一项须在清单顶层写 `minAppVersion`。`ctx.base.commands.replace(id, …)` 仍会抛出 `addon-not-implemented`。
+原插件的三种 `ctx.ext` 登记和拓展的 `.add()` 都返回撤销函数，卸载时宿主也会撤销。稳定位置关闭时，登记不生效，菜单照常打开，`ctx.base.point(name)` 抛出 `addon-not-implemented`。读取失败或不认识数据版本时，把数据当作未知，不能拿默认值写回。
 
-拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个；使用任一项须在清单顶层写 `minAppVersion`。桌面端默认关闭命令接管，关闭时调用 `ctx.base.commands.replace(id, …)` 会抛出 `addon-not-implemented`。
+### 原插件怎么留记号、打包
+
+以 `board` 插件为例，自有类名用 `board-` 前缀，保留 `.btn` 等宿主公共类。类名不带构建工具生成的随机串。工具栏、列表、详情区等常用位置留固定的 `data-ext`，检查打包后还在。把下面这段写在视图的 `mount(el)` 里。宿主把 `head.actions` 画在 `el` 外面，要挂到那一行可以用宿主自动提供的头行动作位置。
+
+```js
+const toolbar = el.appendChild(document.createElement('div'))
+toolbar.className = 'board-toolbar'
+toolbar.setAttribute('data-ext', 'toolbar')
+const release = ctx.ext?.mount('toolbar', toolbar)
+return () => { release?.(); toolbar.remove() }
+```
+
+对应清单写 `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`。在[作者技能目录](../../tangu-agent/skills/forsion-plugin/)运行 `node tools/extension-points.mjs <构建目录> --write`，给自己即将打包的产物补清单。工具从技能或插件构建工程加载 TypeScript， 解析 `main.js`，把写死的登记名和菜单 `point` 追加进去，保留手写项和数据版本。换成 `--check` 只核对缺项和冲突，不写入。间接调用和动态名字要逐条人工核对。缺少 TypeScript 时工具只列出可疑调用的行号，不改文件。请检查源码里的别名，手动维护清单。运行 `node tools/check-plugin.mjs <构建目录>` 检查清单，并查看前缀和记号提示。
+
+支持建议的桌面端还可以在本机统计常用位置。商店插件已声明的视图内，至少三个不同的拓展用到同一处符合条件的位置时，宿主可以询问是否建议作者把它标成稳定位置。建议开关还依赖稳定位置开关。只有用户同意且服务端支持时才会发送，建议本身不会变成声明。
+
+### 拓展怎么使用位置、接管命令
+
+在 `extends[].uses.points` 列出用到的位置名，在 `extends[].uses.replace` 列出要接管的命令短名。每个原插件的每组最多 32 个名字。使用任一组或顶层 `deep` 时，清单顶层要写 `minAppVersion`，填自己验证过的最低桌面版本。示例以 2.15.3 为目标，版本号本身不保证开关已开。用不到的组就省略。
+
+```json
+{
+  "apiVersion": 2,
+  "minAppVersion": "2.15.3",
+  "extends": [{ "id": "board", "uses": { "points": ["toolbar"], "replace": ["board-export"] } }]
+}
+```
+
+原插件提供这个挂载位置且稳定位置已开启时，为每份打开的视图返回一个新按钮。
+
+```js
+ctx.base.point('toolbar').add(() => makeButton(), { id: 'pin' })
+```
+
+只有记号可用时，写 `ctx.base.view('board').insert('[data-ext="toolbar"]', makeButton(), { id: 'pin' })`。这条锚点不写 `uses.points`。记号不会生成同名位置。同一个按钮只挂一次。
+
+只有经宿主派发的命令能接管。原插件直接调用的私有回调不受影响。关闭接管时，`ctx.base.commands.replace` 抛出 `addon-not-implemented`。支持时，每条命令登记一次候选。
+
+```js
+ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) => {
+  if (!canHandle(args)) return yieldBack()
+  return formatResult(await original())
+}, { agent: false })
+```
+
+命令接管开关 `pluginAddonReplaceEnabled` 默认关闭。开启后，默认仍执行原命令。用户在原插件详情页的「拓展」里找到「〈命令名〉交给谁」，选中要接管的拓展。选择仅对这台设备生效，选「原版」可收回。开关关闭或旧版没有这个入口时，无法接管。安装顺序和加载顺序都不代替用户选择。`original` 和 `yieldBack` 共用一次机会，详见下文「接在命令上」。
 
 ### 在桌面沙箱试改一段计算
 
-在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。关闭 `pluginAddonDeepEnabled` 仍可核对和试跑。
+仅供试跑的包只写 `manifest.json`，省略 `main` 和 `main.js`。分别核对声明和算例。没有专用试跑入口时，明确说明尚未在宿主里试跑。不要加载或启用这个包。
+
+在 `extends` 旁写一份 `deep`，只指定一个外置原插件。`deep.requires` 和清单的 `capabilities` 都要声明 `internals`、`internals-raw`。后者涉及宿主内部模块，按版本审核。试跑只改内存里的副本，不写安装目录，也不会启用改版。深改开关 `pluginAddonDeepEnabled` 默认关闭，关闭时仍可核对和试跑。
+
+开启开关后，用户在原插件详情页的「拓展」里首次启用本机制作且核对通过的深改时，需要查看计算规则、样例前后结果、两个包的版本和将关闭的页面。先保存正在编辑的内容，再点「启用深改」。原插件会重启。确认只对这两个包有效，换版后须重新核对和确认。关闭拓展也会重启原插件。商店深改只有在宿主能核实该版本的审核记录时才可启用，仍须用户单独确认。开关关闭、旧版没有确认入口、原插件已打包或作者禁止时，无法启用深改。
 
 示例中的原插件用到了常量和辅助函数。下面三行之间用 LF 换行，末尾没有换行。
 
@@ -777,6 +828,7 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
   "version": "1.0.0",
   "apiVersion": 2,
   "extends": [{ "id": "reading" }],
+  "minAppVersion": "2.15.3",
   "capabilities": ["internals", "internals-raw"],
   "deep": {
     "requires": ["internals", "internals-raw"],
@@ -812,7 +864,7 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
 
 要**启用拓展**，如果关闭过「插件拓展」，请在 设置 › 插件 › 已安装插件 打开并重启 Forsion。到编码工作室里这个作品的「沙箱」面板点「在 Forsion 中加载」。本机开发时请用这个入口。通过「安装到我的 Forsion」装入的副本不能免授权读取原插件的数据。读取原插件另存数据的条件见下文「只读原插件的数据」。要**停用拓展**，请在 设置 › 插件 › 原插件 › 拓展 关掉它那一行的开关，或打开「只跑原版」。
 
-做不到的（上面第三圈），Tangu 先说明为什么，再给你两条路：用前两圈做个替代，或自己复制一份原插件、换新 id 改。由你选；哪条路都不会去改装好的原插件。
+这台做不到时，Tangu 先说明原因，再给两种选择。可以在原结果旁另算一份，也可以复制一份插件换新 ID 自行维护，后者收不到原插件的更新。作者禁止全部拓展时，另算的功能只能用独立插件做。Tangu 等你选择，不改安装包。
 
 自己动手写也是同一套：照下面的清单和例子，放在造物的一个作品里，用「在 Forsion 中加载」跑。
 
@@ -845,10 +897,12 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
 
 ### 怎么选挂接点
 
-从用户想要的效果出发，取第一行能做到的。前五行和宿主打交道，原插件重画、换样式都不受影响；后三行跟着原插件的界面走，要跟用户说清楚。
+从用户想要的效果出发，取第一行能做到的。跟着原插件界面走的挂接要跟用户说清楚。
 
 | 想要… | 挂接 | 跟着原插件的界面走？ |
 |---|---|---|
+| 使用原插件声明的位置 | `ctx.base.point(name).add(…)` 或 `.read()` | 不 |
+| 接管经宿主派发的命令 | `ctx.base.commands.replace`，由用户选中 | 不 |
 | 在它的某个动作前后做点事（确认、备份、记一笔、接下一步） | `ctx.base.commands.before` / `.after('<命令名>', …)` | 不 |
 | 给命令改名、换默认键、藏起来 | 清单的 `overlay.commands`（不用写代码）或 `ctx.base.commands.overlay` | 不 |
 | 它做完某件事时跟着做（一轮复习完、存了文件、改了设置） | `ctx.base.on('activity:<名字>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | 不 |
@@ -859,7 +913,7 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
 | 改它视图的样子 | `ctx.base.style(css)` | **跟** |
 
 - 名字从原插件的 `main.js` 里找：`registerCommand({ id })`、`registerView({ id })`、`ctx.activity.log('<名字>')`（清单的 `events` 里也列着）、`ctx.achievements.track('<id>')`。写短名，不带 `amadeus:<插件>:`。打包过的 `main.js`（一行很长）里这些照样是字符串，搜 `registerCommand`、`registerView`、`class="`、`className` 就能找到。
-- 选择器用原插件自己的稳定类名和 `data-*` 属性，不用位置（`:nth-child`）和打包生成的名字。几条窄的挂接好过一条宽的：各自失配、各自停。
+- 界面先找稳定位置，再看 `data-ext`，最后才找稳定类名或其他 `data-*` 属性。避开 `:nth-child` 和构建生成的名字。几条窄的挂接可以各自失配、各自停。
 - 信号未必是你以为的那个时刻，读一读 `ctx.activity.log` 前后的代码。闪卡在复习完一轮时、**以及**复习了几张后中途关掉复习页时，都会记一次 `review`，所以「复习完一轮」= 收到 `'activity:review'` 时完成块（`.fc-cele`）在屏幕上（例子 3）。
 - 优先听原插件在清单 `events` 里**声明过**的活动名（闪卡声明了 `review`）。原插件更新后，宿主的体检只判这些：声明了的、或者这一版实际记过的，算在；以前声明过、这一版既没声明也没记过的，标「没对上」。从没声明过的名字不判：原插件哪天不再记它，这条挂接只是不再响，没有人会知道。
 - 拓展没有它也能用的挂接，标成可有可无（`{ optional: true }`，见下文「可有可无的挂接」）：原插件新版没了它，只跳过这一条，不停整个拓展。
@@ -1342,7 +1396,7 @@ for (const [id, deck] of Object.entries(saved.decks ?? {})) { /* … */ }
 
 命令通过 `ctx.base.files('**/*.deck.md')` 找到智库中所有可读卡组，包括私人卡组。按实际配置取得工作文件夹，使用 `writeFileScoped` 和 `create: true` 保留已有导出。导出的文本只含问答。另见[导入步骤和测试卡组](../../examples/addons/README.md#中文)。
 
-**3. 每复习完一轮记一笔（稳的一圈 + 一处界面检查）**
+**3. 每复习完一轮记一笔（监听复习活动并检查界面）**
 
 ```js
 // 清单："id": "flashcards-rounds"，"extends": { "id": "flashcards" }，"apiVersion": 2

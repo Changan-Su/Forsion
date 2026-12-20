@@ -94,7 +94,15 @@ for (const id of ['counter', 'mini-counter']) {
       more.setAttribute('aria-label', isZh() ? '更多' : 'More')
       more.append(ctx.ui.icon('more', { size: 16 }))
       head.actions.append(pick, add, more)
+      // The controls above use the host header point view.<viewId>.actions, outside el.
+      // This separate toolbar inside el stays empty until an add-on contributes a control.
+      const toolbar = el.appendChild(document.createElement('div'))
+      toolbar.className = 'sample-bundle-toolbar'
+      toolbar.setAttribute('data-ext', 'toolbar')
+      const detachToolbar = ctx.ext?.mount('toolbar', toolbar)
       const body = el.appendChild(document.createElement('div'))
+      body.className = 'sample-bundle-counter'
+      body.setAttribute('data-ext', 'counter')
       body.style.cssText = 'padding:16px;font:var(--ui-font-display) var(--font-ui);color:var(--text);'
       const save = async (fn) => { const next = await change(fn); if (!disposed) { counts = next; render() } }
       const inc = async () => {
@@ -125,7 +133,7 @@ for (const id of ['counter', 'mini-counter']) {
         render()
       }, (e) => console.warn('[sample] stored counts could not be read', e))
       render()
-      return () => { disposed = true; off?.(); empty?.dispose(); picker.dispose(); head.dispose(); body.remove() }
+      return () => { disposed = true; off?.(); detachToolbar?.(); toolbar.remove(); empty?.dispose(); picker.dispose(); head.dispose(); body.remove() }
     },
   })
 }
