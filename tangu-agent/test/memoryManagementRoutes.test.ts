@@ -247,8 +247,10 @@ describe('插件模式与 Agent 记忆', () => {
     expect(await run({ fact: '[Windows] Uses vim.' }, inMode)).toContain('cannot be limited to one computer');
     const listed = JSON.parse(await run({ action: 'list' }, plain));
     expect(listed.entries).toHaveLength(2);
-    const mine = listed.entries.find((e: any) => /^\[recorded in a plugin mode/.test(e.content));
+    const mine = listed.entries.find((e: any) => /^recorded in a plugin mode/.test(e.pluginNote));
     expect(mine).toBeTruthy();
+    expect(mine.content).toBe('Uses vim.');
+    expect(listed.note).toContain('pluginNote');
     expect(await run({ action: 'forget', id: mine.id, expectedVersion: listed.version }, plain)).toContain('recorded by a plugin mode');
     expect(await run({ action: 'update', id: mine.id, fact: 'x', expectedVersion: listed.version }, plain)).toContain('recorded by a plugin mode');
     const snap = await api('/agent/agents/plugmem/memory');

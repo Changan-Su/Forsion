@@ -90,6 +90,7 @@ Forsion is a **local-first AI second brain**: your material, ideas and results s
 - [Floating Panel development](customization/floating-panel-development.md) — native floating windows, web overlays and the plugin API
 - [Desktop window development](customization/desktop-window-development.md) — transparent, chrome-less windows above other apps, such as desktop pets
 - [Plugin model providers](customization/plugin-model-providers.md) — offer a model through the native model catalog while the host keeps history, tools and approvals
+- [Adding a Chat mode](customization/chat-modes.en.md) — Chat modes added by plugins: declaration, what a mode can and cannot do, cards, memory rules (experimental, off by default)
 - [Plugin skill providers](customization/plugin-skill-providers.md) — register a live, read-only skill source for skill discovery and `use_skill`
 - [Note reading renderers](customization/note-renderers.md) — replace the Amadeus reading surface while the host keeps the editor and saving
 - [Exposing plugin settings to agents](customization/plugin-agent-settings.md) — an explicit read-only contract that lets agents read plugin settings
