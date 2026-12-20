@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindIsolatedProduct, installEntryPlugin, isolatedProductPaths } from '../electron/isolatedProduct'
+import { mtFor } from '../electron/mainI18n'
 import { isMachineOwner, setHostRole } from '../electron/hostRole'
 import { clearDataPaths, verifyClearTarget } from '../electron/clearDataPaths'
 import { dirIdentity } from '../electron/dirIdentity'
@@ -136,6 +137,11 @@ describe('Bundled product plugin', () => {
     }
     symlinkSync(home, join(dir, 'loop'), process.platform === 'win32' ? 'junction' : 'dir')
     expect(select).toThrow()
+  })
+
+  it('explains a failed entry in the active language before a window is available', () => {
+    expect(mtFor('zh', 'main.isolatedProduct.entryFailed')).toContain('已保留本地文件')
+    expect(mtFor('en', 'main.isolatedProduct.entryFailed')).toContain('Your local files are unchanged')
   })
 
   it('requires a nonempty entry layout with only the supplied plugin in each region', () => {

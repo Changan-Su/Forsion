@@ -4311,9 +4311,7 @@ app.whenReady().then(async () => {
         await installEntryPlugin(join(ISOLATED_PATHS.home, 'plugins'), process.resourcesPath, __FORSION_ENTRY_PLUGIN__, app.getVersion())
       } catch (error) {
         console.error('[product] Could not load the bundled plugin', error)
-        dialog.showErrorBox(PRODUCT.displayName,
-          '无法加载随附插件。已保留本地文件，请检查安装版本及插件目录。\n' +
-          'Cannot load the bundled plugin. Local files were preserved. Check the installed version and plugin directory.')
+        dialog.showErrorBox(PRODUCT.displayName, mt('main.isolatedProduct.entryFailed'))
         app.exit(3)
         return
       }

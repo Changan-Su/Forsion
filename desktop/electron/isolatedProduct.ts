@@ -2,7 +2,15 @@ import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, promises as fs } from 'node:fs'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { join } from 'node:path'
+import { defineMainMessages } from './mainI18n'
 import { localUnitEnvFile, localUnitPaths, parseTanguEnvText, SPAWN_ENV_STRIP } from './localUnits'
+
+defineMainMessages({
+  'main.isolatedProduct.entryFailed': {
+    zh: '无法加载随附插件。已保留本地文件，请检查安装版本及插件目录。',
+    en: 'The bundled plugin could not load. Your local files are unchanged. Check the installed version and plugin directory.',
+  },
+})
 
 const inherited = (key: string): boolean => SPAWN_ENV_STRIP.test(key.toUpperCase())
 
