@@ -88,6 +88,8 @@ interface ThemeState {
   /** 强调色(--signal):'' = 跟随主题色 / registry SIGNALS 的 id / '#rrggbb' 自定义。全局一份,Space 不单独覆盖。 */
   signal: string
   glass: boolean
+  /** 侧栏透出桌面:主题要原生窗口玻璃时真开(mac vibrancy / Windows 11 Acrylic)。缺省开;用户拨过就存 'on' / 'off'。 */
+  glassWindow: boolean
   flat: boolean
   /** 外壳随内容取色(Genesis + 毛玻璃下才有意义)。缺省开(12-13 起;旧版误存的 'off' 由 migrateLegacyAmbient 清一次)。 */
   ambient: boolean
@@ -108,6 +110,7 @@ interface ThemeState {
   setBgSeedValue(bg: string): void
   setSignal(signal: string): void
   setGlass(on: boolean): void
+  setGlassWindow(on: boolean): void
   setFlat(on: boolean): void
   setAmbient(on: boolean): void
   /** 快捷明暗翻转;resolve = 已落地(同 setModePref)。 */
@@ -130,6 +133,10 @@ function readBgSeed(): string {
 }
 function readSignal(): string {
   try { return localStorage.getItem('forsion_theme_signal') || '' } catch { return '' }
+}
+/** 侧栏透出桌面:存过 'off' 才关;没存过、读不到都按开(它还受毛玻璃总开关和平台能力管着)。 */
+function readGlassWindow(): boolean {
+  try { return localStorage.getItem('forsion_glass_window') !== 'off' } catch { return true }
 }
 function readGlass(): boolean {
   // 读不到 ≠ 用户选了关:按平台缺省走,也不写回(规则见 theme/glassDefault.ts)。
@@ -200,11 +207,13 @@ export const useTheme = create<ThemeState>((set, get) => {
    * 收方走 syncFromWindow(不回吼),故不会来回弹。web/移动无 host → 天然 no-op。
    * 字体/缩放/光标/语言那半走 uiPrefsBus.broadcastPrefs(挂在各自的 setter 里)。
    */
-  const notify = (ambient?: boolean): void => {
+  // glassWindow 只随它自己的开关动作广播:每次换外观都带上的话,别的窗口拿着旧值(或读失败落的缺省)会把刚关掉的开关拨回去。
+  const notify = (ambient?: boolean, glassWindow?: boolean): void => {
     const s = get()
     try {
       window.tangu?.broadcastUi?.({ theme: { lang: s.lang, skin: s.skin, bg: s.bg, modePref: s.modePref,
-        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, flat: s.flat, ...(ambient === undefined ? {} : { ambient }) } })
+        seed: s.seed, bgSeed: s.bgSeed, signal: s.signal, glass: s.glass, flat: s.flat, ...(ambient === undefined ? {} : { ambient }),
+        ...(glassWindow === undefined ? {} : { glassWindow }) } })
     } catch { /* 无 preload */ }
   }
   // glass 只是 <html> 上的属性;抽出来给「本窗动作」和「跨窗重放」共用(后者不能带 notify)。
@@ -215,6 +224,13 @@ export const useTheme = create<ThemeState>((set, get) => {
     if (persist) { try { localStorage.setItem('forsion_glass', on ? 'on' : 'off') } catch { /* ignore */ } }
     syncWindowMaterial()
     set({ glass: on })
+  }
+  // 同 applyGlass:跨窗重放不写存储(同源 localStorage 归发方写)。
+  const applyGlassWindow = (on: boolean, persist = true): void => {
+    try { document.documentElement.dataset.glassWindow = on ? 'on' : 'off' } catch { /* ignore */ }
+    if (persist) { try { localStorage.setItem('forsion_glass_window', on ? 'on' : 'off') } catch { /* ignore */ } }
+    syncWindowMaterial()
+    set({ glassWindow: on })
   }
   const applyFlat = (on: boolean): void => {
     try { document.documentElement.dataset.flat = on ? '1' : '0' } catch { /* ignore */ }
@@ -245,6 +261,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     const bgSeed = typeof p?.bgSeed === 'string' ? p.bgSeed : s.bgSeed
     set({ bgSeed })
     apply(lang, skin, bg, pref, seed, bgSeed)
+    if (typeof p?.glassWindow === 'boolean' && p.glassWindow !== s.glassWindow) applyGlassWindow(p.glassWindow, false)
     if (typeof p?.glass === 'boolean') applyGlass(p.glass, false)
     if (typeof p?.flat === 'boolean') applyFlat(p.flat)
     if (typeof p?.signal === 'string') set({ signal: p.signal }) // 发方已写同源 localStorage
@@ -276,6 +293,8 @@ export const useTheme = create<ThemeState>((set, get) => {
   // 免得 Windows 上设置显示「关」而界面在磨砂。只落 DOM,不写存储。
   const initialGlass = readGlass()
   try { document.documentElement.dataset.glass = initialGlass ? 'on' : 'off' } catch { /* ignore */ }
+  const initialGlassWindow = readGlassWindow()
+  try { document.documentElement.dataset.glassWindow = initialGlassWindow ? 'on' : 'off' } catch { /* ignore */ }
   return {
     lang: initialLang,
     skin: resolveInitialSkin(),
@@ -289,6 +308,7 @@ export const useTheme = create<ThemeState>((set, get) => {
     bgSeed: readBgSeed(),
     signal: readSignal(),
     glass: initialGlass,
+    glassWindow: initialGlassWindow,
     flat: readFlat(),
     ambient: (migrateLegacyAmbient(), readAmbient()),
     themesVersion: 0,
@@ -349,6 +369,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       notify()
     },
     setGlass: (on) => { applyGlass(on); notify() },
+    setGlassWindow: (on) => { applyGlassWindow(on); notify(undefined, on) },
     setFlat: (on) => { applyFlat(on); notify() },
     setAmbient: (on) => {
       applyAmbient(on)
