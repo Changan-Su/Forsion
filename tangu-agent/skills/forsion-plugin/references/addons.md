@@ -118,6 +118,8 @@ Hash the exact UTF-8 return expression including parentheses. Choose a single nu
 The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
 and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
 probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
+Each version runs in its own temporary process. Writes to `ctx.saveData` and `ctx.storage` are discarded, and
+vault writes fail. A change to the full `deep` declaration invalidates the result (`declaration-changed`).
 `replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
 `min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
 `before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a

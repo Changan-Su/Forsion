@@ -706,28 +706,22 @@ export function installSandboxHook(): void {
     window.confirm = () => false
     window.prompt = () => null
   }
+  if (self.deepTrial) {
+    if (main && self.samples && !self.stage) {
+      let consumed = false
+      window.tangu?.sandbox?.onDeepTrial?.(async request => {
+        if (consumed || request.runtimeId !== pid || request.target.version !== self.version) return null
+        consumed = true
+        return runSandboxDeepTrial(request, Date.now() + addonCheckSettleMs)
+      })
+    }
+    return
+  }
   watchNotices()
   if (main && !self.stage) {
     pureRibbon(pid)
     // 条目随 Space 注册 / 插件 Space 装卸而变,每变一次对一遍;pureRibbon 自己的增删会再触发一次,那一次什么也不改
     useRibbonStore.subscribe((st, prev) => { if (st.items !== prev.items) pureRibbon(pid) })
-  }
-  if (main && self.samples && !self.stage) {
-    window.tangu?.sandbox?.onDeepTrial?.(async request => {
-      const { plugins } = usePluginStore.getState()
-      const addon = plugins.find(p => p.id === pid)
-      if (!addon?.deep || addon.blocked || addon.extends?.length !== 1 ||
-          JSON.stringify(addon.deep.target) !== JSON.stringify(request.target)) return null
-      const [base] = basesOfAddon(addon, plugins)
-      if (!base || base.id !== request.runtimeId) return null
-      // Share the normal setup budget across the resident base and both temporary activations.
-      const deadline = Date.now() + addonCheckSettleMs
-      while (!pluginSetupSettled(base.id) && usePluginStore.getState().activeIds.includes(base.id) && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 150))
-      }
-      if (Date.now() >= deadline || usePluginStore.getState().plugins !== plugins) return null
-      return runSandboxDeepTrial(request, deadline)
-    })
   }
   publishSandboxHook({
     status: () => status(pid),

@@ -22,6 +22,7 @@ export interface AddonDeep {
 export enum DeepReason {
   Disabled = 'disabled',
   Declaration = 'invalid-declaration',
+  DeclarationChanged = 'declaration-changed',
   SingleBase = 'single-base-required',
   Requires = 'missing-capabilities',
   Selector = 'invalid-selector',

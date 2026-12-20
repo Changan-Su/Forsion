@@ -19,7 +19,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
@@ -282,18 +282,6 @@ export async function sandboxCopiedBases(sandboxHome: string): Promise<string[]>
   return markFolders(mark).map((f) => join(sandboxHome, 'plugins', f))
 }
 
-/** Use only the copy recorded for this samples instance. Never search the user's installation from the child. */
-export async function sandboxDeepTrial(self: { root: string; dir: string; pluginId: string; samples?: SandboxSamplesGrant }, run: DeepTrialRunner): Promise<DeepTrialReport> {
-  if (!self.samples || !isAbsolute(self.root)) return deepFailure(DeepReason.Unrunnable)
-  try {
-    const home = join(await realpath(self.root), 'home')
-    const copies = await sandboxCopiedBases(home)
-    if (copies.length !== 1 || await realpath(copies[0]) !== copies[0]) return deepFailure(DeepReason.Unreadable)
-    const { runDeepTrial } = await import('./addonDeepTrial')
-    return await runDeepTrial(self.dir, self.pluginId, copies[0], run)
-  } catch { return deepFailure(DeepReason.Unreadable) }
-}
-
 /** 这个插件文件夹装的是不是包名为 packageId 的插件(认法同 findSandboxBase:商店目录按清单 id,普通目录按生效 id)。 */
 function folderIsPackage(folder: string, m: Record<string, unknown> | null, packageId: string): boolean {
   if (!m || typeof m !== 'object') return false
@@ -525,6 +513,8 @@ export interface SandboxDeps {
   idleMs?: number
   /** 闲置检查的间隔(缺省 1 分钟,单测调小)。自停前提前一个间隔在沙箱窗口里提示。 */
   idleTickMs?: number
+  /** Parent deadline for one disposable deep sample, independent of renderer timers. */
+  deepTrialTimeoutMs?: number
   /** 槽位的父目录(缺省 sandbox = 开发沙箱;演示舞台另起一个实例,用 stages)。 */
   base?: SandboxBase
   /** 用户这份 Forsion 的「插件拓展」开关(启动快照,pluginAddonsFlag.ts):被测的是拓展时报给 agent。没给 = 不知道。 */
@@ -599,6 +589,11 @@ export type SandboxChildEvent =
   | { event: 'openHost'; pluginId: string; settings?: boolean }
   | { event: 'close'; pluginId: string; gen?: number }
   | { event: 'forward'; kind: 'url' | 'file'; value: string }
+
+interface TrialProcess {
+  home: string
+  child?: Child
+}
 
 interface Child {
   proc: ChildProcess
@@ -764,10 +759,12 @@ export function createPluginSandbox(deps: SandboxDeps) {
   const ok = (st: SandboxStatus | null, image?: string, error?: string): SandboxResult =>
     st ? { ok: true, text: JSON.stringify(st), ...(image ? { image } : {}), ...(error ? { error } : {}) } : { ok: false, code: 'error', error: 'the sandbox did not report its status' }
 
-  function onLine(c: Child, line: string): void {
+  function onLine(c: Child, line: string, repliesOnly: boolean): void {
     let msg: Record<string, unknown>
     try { msg = JSON.parse(line) } catch { return }
+    if (!msg || typeof msg !== 'object') return
     if (typeof msg.id === 'number') { c.pending.get(msg.id)?.(msg); c.pending.delete(msg.id); return }
+    if (repliesOnly) return // Disposable instances cannot install, reset or forward events.
     const ev = msg.event
     if (ev === 'state') {
       const st = parseSandboxStatus(msg.status)
@@ -799,8 +796,8 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (ev === 'forward' && (msg.kind === 'url' || msg.kind === 'file') && typeof msg.value === 'string') deps.onChildEvent({ event: 'forward', kind: msg.kind, value: msg.value.slice(0, 4096) })
   }
 
-  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: SandboxSamplesGrant): Promise<Child> {
-    const home = deps.forsionHome()
+  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: SandboxSamplesGrant, trial?: TrialProcess): Promise<Child> {
+    const home = trial?.home ?? deps.forsionHome()
     const paths = sandboxPaths(home, manifest.pluginId, folder)
     const dirs = [paths.userData, `${paths.userData}-dev`, paths.home, paths.workspace, paths.vault]
     for (const d of dirs) await mkdir(d, { recursive: true })
@@ -810,7 +807,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     let addon: SandboxAddon | null = null
     let addons: SandboxAddon[] = []
     let needs: string | undefined
-    if (!stage) {
+    if (!stage && !trial) {
       await mkdir(join(paths.home, 'plugins'), { recursive: true })
       if (!(await insideSandbox(home, paths, [join(paths.home, 'plugins')], folder))) throw new SandboxError('error', `refusing to use ${paths.root}: its plugins folder links outside the sandbox folder`)
       const copy = deps.copyPackage ?? (async (src: { dir: string; folder: string }, to: string) => {
@@ -846,7 +843,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     // 样例实例(samples/)恒带 samples 段:子进程据此对话框一律取消、读原插件数据照 baseData(缺省 = 不给),不按开发副本算(12-09)
     // 适配拓展再带 baseDataBy(按原插件包名逐个);单原插件没有这个键,段和以前逐字节相同
     const samplesInfo = folder === 'samples' ? { samples: { baseData: samples?.baseData === true, ...(samples?.baseDataBy ? { baseDataBy: samples.baseDataBy } : {}) } } : {}
-    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo })
+    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo, ...(trial && { deepTrial: true }) })
     const args = [...deps.appArgs, `--user-data-dir=${paths.userData}`, `--lang=${ui.locale === 'en' ? 'en' : 'zh-CN'}`, ...(stage?.args ?? []), ...(deps.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]
     const dropServer = (): void => { server.close(); if (deps.platform !== 'win32') void rm(sockPath, { force: true }) }
     let proc: ChildProcess
@@ -858,6 +855,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     }
     let markDone!: () => void
     const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon, addons, needs }
+    if (trial) trial.child = c
     let helloFail: (e: Error) => void = () => {}
     // 正常退出 / 被杀 / 根本没起来(spawn 失败只发 error + close,不发 exit)都走这一条,只收拾一次
     const finish = (why: string): void => {
@@ -873,7 +871,10 @@ export function createPluginSandbox(deps: SandboxDeps) {
     }
     proc.once('exit', (code) => finish(`exited (${code})`))
     proc.once('close', (code) => finish(`closed (${code})`))
-    proc.on('error', (e) => finish(`spawn failed: ${e.message}`))
+    proc.on('error', (e) => {
+      // A failed kill does not certify that a disposable writer has stopped.
+      if (!trial || !proc.pid) finish(`spawn failed: ${e.message}`)
+    })
     const hello = new Promise<void>((resolve, reject) => {
       helloFail = reject
       const timer = setTimeout(() => reject(new SandboxError('error', 'the sandbox window did not start in time')), HELLO_MS)
@@ -899,7 +900,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
               resolve()
               continue
             }
-            onLine(c, line)
+            onLine(c, line, !!trial)
           }
         })
         sock.on('close', () => { if (c.sock === sock) c.sock = null })
@@ -907,16 +908,50 @@ export function createPluginSandbox(deps: SandboxDeps) {
       })
       void c.done.then(() => clearTimeout(timer))
     })
-    child = c
-    changed()
+    if (!trial) {
+      child = c
+      changed()
+    }
     try {
       await hello
     } catch (e) {
-      await stop()
+      if (!trial) await stop()
       throw e
     }
     deps.log(`[plugin-sandbox] ${manifest.pluginId} started (pid ${proc.pid})`)
     return c
+  }
+
+  // Each side gets a new Electron profile, data home, workspace and empty vault. No package is installed.
+  const runTrialSide: DeepTrialRunner = async task => {
+    const trial: TrialProcess = { home: await mkdtemp(join(tmpdir(), 'forsion-deep-')) }
+    const paths = sandboxPaths(trial.home, task.runtimeId, 'samples')
+    let answered = false
+    try {
+      const c = await spawnChild(paths.workspace, {
+        pluginId: task.runtimeId, name: task.target.id, version: task.target.version,
+      }, undefined, undefined, undefined, trial)
+      const reply = await request(c, 'addonDeepTrial', { task }, deps.deepTrialTimeoutMs ?? REQ_MS)
+      answered = !!reply.trial
+      return (reply.trial ?? null) as Awaited<ReturnType<DeepTrialRunner>>
+    } finally {
+      const c = trial.child
+      const clean = () => rm(trial.home, { recursive: true, force: true, maxRetries: 3 })
+      if (c && !c.exited) {
+        if (answered) {
+          push(c, 'quit', {})
+          await waitForExit(c, 1_000)
+        }
+        if (!c.exited) {
+          try { c.proc.kill('SIGKILL') } catch { /* wait for confirmed exit */ }
+          if (!await waitForExit(c, 5_000)) {
+            void c.done.then(clean).catch(() => deps.log('[plugin-sandbox] trial cleanup failed'))
+            throw new Error('Trial did not exit')
+          }
+        }
+      }
+      await clean()
+    }
   }
 
   /** 样例的一步:跑一条已登记的命令、等它跑完(不走 pending)。拿到命令的回答 = answer(含它抛的错);
@@ -952,6 +987,13 @@ export function createPluginSandbox(deps: SandboxDeps) {
 
   /** 停掉的子进程里还没真退出的(SIGKILL 之后又等了 5 秒还在):清槽位(wipe)看到有就不删(Codex 12-09)。 */
   const lingering = new Set<Child>()
+  function waitForExit(c: Child, ms: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const t = setTimeout(() => resolve(false), ms)
+      void c.done.then(() => { clearTimeout(t); resolve(true) })
+    })
+  }
+
   /** 停掉当前这个:先请它自己退,5 秒不退就 SIGKILL,再等它真退出(最多 5 秒)。回 true = 已经没有在跑的子进程。 */
   async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<boolean> {
     const c = child
@@ -961,13 +1003,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
     changed()
     if (c.exited) return true
     try { c.sock?.write(JSON.stringify({ id: 0, op: 'quit' }) + '\n') } catch { /* 通道已断 */ }
-    const gone = (ms: number): Promise<boolean> => new Promise<boolean>((resolve) => {
-      const t = setTimeout(() => resolve(false), ms)
-      void c.done.then(() => { clearTimeout(t); resolve(true) })
-    })
-    if (await gone(5_000)) return true
+    if (await waitForExit(c, 5_000)) return true
     try { c.proc.kill('SIGKILL') } catch { /* 已退 */ }
-    if (await gone(5_000)) return true
+    if (await waitForExit(c, 5_000)) return true
     lingering.add(c)
     void c.done.then(() => lingering.delete(c))
     return false
@@ -1310,31 +1348,23 @@ export function createPluginSandbox(deps: SandboxDeps) {
     step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
     /** Explicit diagnostics only. The feature switch never turns a passing trial into permission to load code. */
-    deepTrial: () => serial(async (): Promise<DeepTrialReport & { active: false; blocked?: DeepReason.Disabled }> => {
+    deepTrial: (dir?: string) => serial(async (): Promise<DeepTrialReport & { active: false; blocked?: DeepReason.Disabled }> => {
       const config = sandboxAddonConfig(true, deps)
       const blocked = 'pluginAddonDeepEnabled' in config && config.pluginAddonDeepEnabled === true ? {} : { blocked: DeepReason.Disabled as const }
-      const unavailable = { ...deepFailure(DeepReason.Unrunnable), active: false as const, ...blocked }
-      const c = child
-      if (folder !== 'samples' || !c?.sock || c.exited) return unavailable
-      if (c.addons?.length !== 1 || !c.addon) return { ...unavailable, reason: DeepReason.SingleBase }
-      const current = await findSandboxBase(deps.forsionHome(), c.addon.base).catch(() => null)
-      if (!current || current.folder !== c.addon.folder) return { ...unavailable, reason: DeepReason.Unreadable }
-      const { checkTrialOriginal } = await import('./addonDeepTrial')
-      const checked = await checkTrialOriginal(c.dir, c.manifest.pluginId, current.dir)
-      if (!checked.ok) return { ...unavailable, reason: checked.reason }
-      const reply = await request(c, 'addonDeepTrial').catch(() => null)
-      const trial = reply?.trial as DeepTrialReport | undefined
-      if (!trial || child !== c || c.exited) return unavailable
-      if (trial.ok === false && Object.values(DeepReason).includes(trial.reason)) {
-        return { ...unavailable, reason: trial.reason, ...(Number.isSafeInteger(trial.sample) && { sample: trial.sample }) }
-      }
-      const samples = checked.deep.samples
-      if (trial.ok !== true || !Array.isArray(trial.rows) || trial.rows.length !== samples.length ||
-          !samples.every((s, i) => {
-            const row = trial.rows[i]
-            return row?.input === s.input && row.before === s.before && row.after === s.after
-          }) || !samples.some(s => s.before !== s.after)) return unavailable
-      return { ok: true, rows: samples, active: false, ...blocked }
+      const inactive = { active: false as const, ...blocked }
+      const addonDir = dir ?? child?.dir
+      if (folder !== 'samples' || !addonDir || disposed) return { ...deepFailure(DeepReason.Unrunnable), ...inactive }
+      try {
+        // Passing a directory does not require starting any resident plug-in, even for the original setup.
+        const addon = await readSandboxManifest(addonDir)
+        if (addon.extendsIds?.length !== 1) return { ...deepFailure(DeepReason.SingleBase), ...inactive }
+        const base = await findSandboxBase(deps.forsionHome(), addon.extendsIds[0])
+        if (!base || (!dir && (child?.manifest.pluginId !== addon.pluginId || child.addon?.folder !== base.folder))) {
+          return { ...deepFailure(DeepReason.Unreadable), ...inactive }
+        }
+        const { runDeepTrial } = await import('./addonDeepTrial')
+        return { ...await runDeepTrial(addonDir, addon.pluginId, base.dir, runTrialSide), ...inactive }
+      } catch { return { ...deepFailure(DeepReason.Unreadable), ...inactive } }
     }),
     /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
     wipe: (pluginId: string): Promise<boolean> => serial(async () => {

@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DeepReason as R, parseAddonDeep, type DeepExpression, type DeepSample } from '../shared/addonDeep'
 import { prepareDeepTrial, type DeepTrialRunner } from '../shared/addonDeepSource'
 import { installedPluginFields, pluginExtensionFields } from '../shared/amadeus/pluginSource'
-import { sandboxDeepTrial, pluginDigest } from './pluginSandbox'
+import { pluginDigest } from './pluginSandbox'
+import { runDeepTrial } from './addonDeepTrial'
 import { runTrialEntry } from '../frontend/src/sandbox/deepTrial'
 import type { PluginContext } from '../frontend/src/amadeus/plugins/types'
 
@@ -248,23 +249,17 @@ function instance(text = source, replace: DeepExpression = scale(0.8), samples: 
   const copy = join(root, 'home', 'plugins', base.id)
   for (const folder of [dir, copy]) mkdirSync(folder, { recursive: true })
   const addon = declaration(text)
-  writeFileSync(join(root, 'addon-base.json'), JSON.stringify({ folder: base.id }))
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...addon, deep: { ...addon.deep, replace, samples } }))
   writeFileSync(join(copy, 'manifest.json'), JSON.stringify(base))
   writeFileSync(join(copy, 'main.js'), text)
-  const self = { root, dir, pluginId: addon.id, samples: { baseData: false } }
   const contexts: PluginContext[] = []
   const renderer: DeepTrialRunner = async request => {
-    const execute = (code: string, offset: number) => {
-      const ctx = {} as PluginContext
-      contexts.push(ctx)
-      return runTrialEntry(code, offset, request.target.selector.name, request.inputs, ctx, Date.now() + 10_000)
-    }
-    const before = await execute(request.original, request.originalProbe)
-    const after = await execute(request.patched, request.patchedProbe)
-    return before && after ? { before, after } : null
+    const ctx = {} as PluginContext
+    contexts.push(ctx)
+    const values = await runTrialEntry(request.code, request.probe, request.target.selector.name, request.inputs, ctx, Date.now() + 10_000)
+    return values && { declarationHash: request.declarationHash, side: request.side, values }
   }
-  return { copy, dir, self, contexts, run: () => sandboxDeepTrial(self, renderer) }
+  return { copy, dir, contexts, renderer, run: (dispatch = renderer) => runDeepTrial(dir, addon.id, copy, dispatch) }
 }
 
 describe('sandbox calculations', () => {
@@ -336,14 +331,71 @@ describe('sandbox calculations', () => {
     expect(await instance(source, scale(0.8), [sample(14, 14, 12)]).run()).toEqual({ ...refused(R.After), sample: 0 })
   })
 
-  it('requires a sample sandbox and complete numeric replies from its renderer', async () => {
-    const { self } = instance()
-    const run = vi.fn(async () => null)
-    expect(await sandboxDeepTrial({ ...self, samples: undefined }, run)).toEqual(refused(R.Unrunnable))
-    expect(run).not.toHaveBeenCalled()
-    for (const reply of [null, { before: [], after: [] }, { before: [14, 35, NaN], after: [11, 28, 1] }]) {
-      expect(await sandboxDeepTrial(self, async () => reply)).toEqual(refused(R.Unrunnable))
+  it('requires complete finite numeric replies for the correct side', async () => {
+    const { run } = instance()
+    for (const values of [[], [14, 35, NaN], [14, 35, 1, 2]]) {
+      expect(await run(async ({ declarationHash, side }) => ({ declarationHash, side, values }))).toEqual(refused(R.Unrunnable))
     }
+    expect(await run(async () => null)).toEqual(refused(R.Unrunnable))
+    expect(await run(async ({ declarationHash }) => ({ declarationHash, side: 'after', values: [14, 35, 1] }))).toEqual(refused(R.Unrunnable))
+  })
+
+  it('invalidates a replace-only edit while the already prepared entries run', async () => {
+    const { run, dir, renderer } = instance()
+    const file = join(dir, 'manifest.json')
+    const seen: string[] = []
+    const result = await run(async request => {
+      seen.push(request.declarationHash)
+      if (request.side === 'before') writeFileSync(file, JSON.stringify(withRule({ replace: scale(0.5) })))
+      else expect(request.code).toContain('* 0.8')
+      return renderer(request)
+    })
+    expect(seen).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/), seen[0]])
+    expect(result).toEqual(refused(R.DeclarationChanged))
+  })
+
+  it('includes the full declared requires array in the canonical digest', async () => {
+    const { run, dir, renderer } = instance()
+    expect(await run(async r => {
+      const changed = declaration()
+      changed.deep.requires.reverse()
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify(changed))
+      return renderer(r)
+    })).toEqual(refused(R.DeclarationChanged))
+  })
+
+  it('rejects stale reply hashes and unreadable final declarations', async () => {
+    const { run, dir, renderer } = instance()
+    expect(await run(async r => ({ ...(await renderer(r))!, declarationHash: '0'.repeat(64) }))).toEqual(refused(R.DeclarationChanged))
+    expect(await run(async r => {
+      if (r.side === 'after') writeFileSync(join(dir, 'manifest.json'), '{')
+      return renderer(r)
+    })).toEqual(refused(R.DeclarationChanged))
+  })
+
+  it('ignores JSON formatting and object key order but checks the complete declaration', async () => {
+    const { run, dir, renderer } = instance()
+    const file = join(dir, 'manifest.json')
+    const hashes: string[] = []
+    const result = await run(async r => {
+      hashes.push(r.declarationHash)
+      const next = declaration()
+      writeFileSync(file, JSON.stringify(next, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).reverse()) : v, 2))
+      return renderer(r)
+    })
+    expect(result).toEqual({ ok: true, rows: defaultSamples })
+    const other = instance(source, scale(0.81))
+    await other.run(async r => { hashes.push(r.declarationHash); return other.renderer(r) })
+    expect(hashes[0]).not.toBe(hashes[2])
+  })
+
+  it('rechecks original bytes on completion', async () => {
+    const { run, copy, renderer } = instance()
+    expect(await run(async r => {
+      if (r.side === 'after') writeFileSync(join(copy, 'main.js'), source + ' ')
+      return renderer(r)
+    })).toEqual(refused(R.EntryHash))
   })
 
   it('refuses a SIGNATURE marker, an unreadable manifest, or a linked entry', async () => {

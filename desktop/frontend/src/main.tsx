@@ -82,7 +82,8 @@ try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* pr
 // 拿到之后再装主题 / 引擎、挂 React:dev 里 Tangu 的 <style> 是在 import 求值时插进去的、早于主题样式,打包版照这个先后。
 // ⚠️别写成顶层 await:Tangu 的 chunk 和共享表要从本入口的 chunk 里取宿主模块,入口等它们、它们等入口求值完 = 死锁,
 // 白屏且一个报错都没有(4b 实测)。
-void loadTanguEntry().then(async (activateTangu) => {
+// A disposable trial has only the private sample listener. Never bootstrap the installed plug-in inventory.
+if (!window.tangu?.sandbox?.self.deepTrial) void loadTanguEntry().then(async (activateTangu) => {
   if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
   boot(activateTangu)
 }, (err) => {

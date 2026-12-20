@@ -161,6 +161,7 @@ import { ComputerHistory, readSelfBundleId, registerComputerHistoryIpc, stopComp
 import { createWindowsRecorderResolver, launchWindowsRecorder, recorderBinDir, windowsRecorderSource } from './computerHistoryWin'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 // Amadeus Space:vendored 笔记后端(vault IPC + 资产协议)。renderImport 别名后保持 verbatim。
+import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
 import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
@@ -4206,7 +4207,10 @@ app.whenReady().then(async () => {
   // 原插件本身是随包内置包:先用同一个播种器只播它(随包更新才替换、不降级、验签,规则不变),读胜出那份点名的(Codex 12-06 第 6 条,
   // seedOneBundle);下面整批播种再碰到它就是「已是这一版」不动
   const seedSandboxBase = (id: string): Promise<string | null> => seedOneBundle(join(forsionHomeDir(), 'plugins'), allBundleSources, id, { appVersion: app.getVersion() })
-  const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })) : null
+  const sandboxNeeds = !SANDBOX ? null
+    : SANDBOX.deepTrial ? new Set<string>()
+    : SANDBOX.stage ? new Set(SANDBOX.stage.plugins)
+    : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })
   if (sandboxNeeds && /[\\/](sandbox|stages)[\\/][a-z0-9-]+[\\/]home$/.test(forsionHomeDir())) for (const s of allBundleSources) if (!sandboxNeeds.has(s.id)) await rm(join(forsionHomeDir(), 'plugins', s.id), { recursive: true, force: true }).catch(() => {})
   const bundleSources = sandboxNeeds ? allBundleSources.filter((s) => sandboxNeeds.has(s.id)) : allBundleSources
   // 源码内置包(小洛书)也走同一个 npm 更新器:随包那份从本仓出,新版从 npm 暂存、下次启动换上(见 sourceBundles)
@@ -7125,7 +7129,7 @@ app.whenReady().then(async () => {
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
   }
   startupWindowGate = false
-  hideMainOnLaunch = (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
+  hideMainOnLaunch = !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(startupMainPresentation)
   startupMainPresentation = undefined
   if (MACHINE_OWNER) restoreMiniWindows()
@@ -7138,6 +7142,10 @@ app.whenReady().then(async () => {
       quit: () => { isQuitting = true; app.quit() },
       log: (m) => console.log(m),
     })
+    if (SANDBOX.deepTrial) {
+      registerDeepTrialData(ipcMain, SANDBOX.root, SANDBOX.pluginId)
+      return // No vault, sync, external plug-in discovery or restored windows in a disposable trial.
+    }
   }
   // 恢复上次退出时的独立窗(位置/尺寸 + 各窗自恢复布局);之后再开排着的 Space 快捷方式窗 —— 上次没关的同一扇
   // 已经按原位置恢复了,createDetachedWindow 按 sp_<id> 去重,只是叫到前面。

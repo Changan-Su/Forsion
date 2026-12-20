@@ -5,17 +5,30 @@
  * 不带 settleMs 的(Agent 的 command 动作)照旧:当场找、找不到就说没有。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { IPC, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { createHash } from 'node:crypto'
 import { prepareDeepTrial, type DeepTrialRunner } from '../../../shared/addonDeepSource'
-import { installedPluginFields } from '@amadeus-shared/pluginSource'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerDeepTrialData } from '../../../electron/addonDeepData'
 
-const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
+type Handler = (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown
+const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[], handlers: new Map<string, Handler>() }))
+async function invoke(channel: string, ...args: unknown[]) {
+  const handle = env.handlers.get(channel)
+  if (!handle) throw Error('unregistered')
+  return handle({} as Electron.IpcMainInvokeEvent, ...args)
+}
 vi.mock('../amadeus/api', () => ({
   amadeus: {
     listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
-    readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
-    readPluginData: async () => null, peekPluginData: async () => null, writePluginData: async () => {},
+    readTextFile: async () => '', statPath: async () => null,
+    writeTextFile: (...args: unknown[]) => invoke(IPC.writeTextFile, ...args),
+    readPluginData: (...args: unknown[]) => env.handlers.size ? invoke(IPC.pluginDataRead, ...args) : Promise.resolve(null),
+    writePluginData: (...args: unknown[]) => invoke(IPC.pluginDataWrite, ...args),
+    pluginStorage: (...args: unknown[]) => invoke(IPC.pluginStorage, ...args),
+    peekPluginData: async () => null,
   },
 }))
 
@@ -64,7 +77,8 @@ describe('deep trial in the sample renderer', () => {
     'return Promise.resolve(() => console.info("dispose", interval(10), ctx))',
   ].join('\n')
   const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-  async function fixture(text = code, wait = true) {
+  const resident = bridge.self
+  async function fixture(text = code, side: 'before' | 'after' = 'before') {
     const requires = ['internals', 'internals-raw']
     const base = { id: 'reading', version: '1.0.0', main: 'main.js' }
     const target = { ...base, sha256: hash(text),
@@ -77,73 +91,104 @@ describe('deep trial in the sample renderer', () => {
     if (!plan.ok) throw Error(plan.reason)
     let run!: DeepTrialRunner
     bridge.onDeepTrial = cb => { run = cb }
+    bridge.self = { ...resident, pluginId: base.id, version: base.version, samples: { baseData: false } }
     installSandboxHook()
-    expect(run).toBeUndefined()
-    bridge.self.samples = { baseData: false }
+    expect(run).toBeUndefined() // An ordinary samples window has no deep trial channel.
+    bridge.self.deepTrial = true
     installSandboxHook()
     expect(hook()).not.toHaveProperty('addonDeepTrial')
-    const request = { ...plan, runtimeId: base.id, target, inputs: [10] }
-    expect(await run(request)).toBeNull()
-    env.sources = [src(base.id, text), src('next', '', installedPluginFields(addon, 'next'))]
-    await st().loadExternal()
-    if (wait) await until(() => !!st().disposers[base.id])
+    const request = {
+      runtimeId: base.id, target, inputs: [10], declarationHash: hash(JSON.stringify(addon.deep)), side,
+      code: side === 'before' ? plan.original : plan.patched,
+      probe: side === 'before' ? plan.originalProbe : plan.patchedProbe,
+    }
     return { run, request }
   }
 
   afterEach(() => {
-    delete bridge.self.samples
+    bridge.self = resident
     delete bridge.onDeepTrial
+    env.handlers.clear()
     installSandboxHook()
   })
 
-  it('uses the real ctx twice, removes both command registrations and restores the resident base', async () => {
-    const { run, request } = await fixture()
-    const active = [...st().activeIds]
+  it.each(['before', 'after'] as const)('accepts one %s entry in an empty disposable renderer', async side => {
+    const { run, request } = await fixture(code, side)
     const log = vi.mocked(console.info)
     log.mockClear()
-    const first = run(request)
+    const value = side === 'before' ? 10 : 11
+    const result = run(request)
     expect(await run(request)).toBeNull()
-    expect(await first).toEqual({ before: [10], after: [11] })
-    await until(() => !!st().disposers.reading)
+    expect(await result).toEqual({ declarationHash: request.declarationHash, side, values: [value] })
     const events = log.mock.calls.filter(([event]) => event === 'start' || event === 'dispose')
-    expect(events.map(([event, value]) => [event, value])).toEqual([
-      ['dispose', 10], ['start', 10], ['dispose', 10], ['start', 11], ['dispose', 11], ['start', 10],
-    ])
-    expect(events[1][2]).not.toBe(events[3][2])
-    expect(events[1][2]).toBe(events[2][2])
-    expect(events[3][2]).toBe(events[4][2])
-    expect(st().commands.filter(c => c.pluginId === 'reading')).toHaveLength(1)
-    expect(st().activeIds).toEqual(active)
+    expect(events.map(([event, n]) => [event, n])).toEqual([['start', value], ['dispose', value]])
+    expect(events[0][2]).toBe(events[1][2])
+    expect(st().commands.filter(c => c.pluginId === 'reading')).toHaveLength(0)
+    expect(st().plugins).toEqual([])
+    expect(st().activeIds).toEqual([])
     expect(globalThis).not.toHaveProperty('interval')
     expect(Object.keys(globalThis).some(k => k.startsWith('__sample_'))).toBe(false)
   })
 
-  it('waits for an asynchronous resident setup before taking its sample context', async () => {
-    const delayed = code.replace('return Promise.resolve(', 'return new Promise(resolve => setTimeout(() => resolve(') + ', 50))'
-    const { run, request } = await fixture(delayed, false)
-    expect(st().disposers.reading).toBeUndefined()
-    expect(await run(request)).toEqual({ before: [10], after: [11] })
+  it('refuses to borrow or stop an existing activation', async () => {
+    env.sources = [src('reading', code)]
+    await st().loadExternal()
     await until(() => !!st().disposers.reading)
-  })
-
-  it('rolls back a failed patched setup without leaving commands or a failed base behind', async () => {
-    const { run, request } = await fixture(code.replace('return Promise.resolve',
-      'if (interval(10) !== 10) return Promise.reject(Error("patched"))\nreturn Promise.resolve'))
-    expect(await run(request)).toBeNull()
-    expect(st().commands.filter(c => c.pluginId === 'reading')).toHaveLength(1)
-    expect(st().activeIds).toContain('reading')
-    expect(st().lastSetupError.reading).toBeUndefined()
-  })
-
-  it('refuses stale bindings and bases outside the resolved external sample copy', async () => {
     const { run, request } = await fixture()
-    expect(await run({ ...request, original: code + ' ' })).toBeNull()
+    const dispose = st().disposers.reading
+    expect(await run(request)).toBeNull()
+    expect(st().disposers.reading).toBe(dispose)
+    expect(st().activeIds).toContain('reading')
+  })
+
+  it('cleans failed setup and refuses wrong identities or versions', async () => {
+    const fail = await fixture(code.replace('return Promise.resolve', 'throw Error("setup")\nreturn Promise.resolve'))
+    expect(await fail.run(fail.request)).toBeNull()
+    expect(st().plugins).toEqual([])
+    expect(st().commands).toEqual([])
+    const { run, request } = await fixture()
     expect(await run({ ...request, runtimeId: 'other' })).toBeNull()
-    const plugins = st().plugins
-    for (const change of [{ version: '2.0.0' }, { preinstalled: true }, { builtin: true }]) {
-      usePluginStore.setState({ plugins: plugins.map(p => p.id === 'reading' ? { ...p, ...change } : p) })
-      expect(await run(request)).toBeNull()
-    }
+    expect(await run({ ...request, target: { ...request.target, version: '2.0.0' } })).toBeNull()
+  })
+
+  it('isolates saveData and storage per side and rejects vault writes without touching the original', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'trial-storage-'))
+    const home = join(root, 'original')
+    const data = join(home, 'plugins-data', 'reading.json')
+    const item = join(home, 'tangu', 'plugin-data', 'reading', 'row.txt')
+    mkdirSync(join(home, 'plugins-data'), { recursive: true })
+    mkdirSync(join(home, 'tangu', 'plugin-data', 'reading'), { recursive: true })
+    writeFileSync(data, '{"n":99}')
+    writeFileSync(item, 'original')
+    const setup = code.replace('return Promise.resolve', `return (async () => {
+      if (await ctx.loadData() !== null || await ctx.storage.readText("row.txt") !== null) throw Error("shared data")
+      const n = interval(10)
+      await ctx.saveData({ n })
+      await ctx.storage.write("row.txt", String(n))
+      if ((await ctx.loadData()).n !== n || await ctx.storage.readText("row.txt") !== String(n)) throw Error("missing data")
+      let denied = false
+      try { await ctx.app.writeFile("Notes.md", "sample") } catch (e) { denied = e.message === "trial-vault-write-denied" }
+      if (!denied) throw Error("vault write allowed")
+    })()\n//`)
+    try {
+      for (const side of ['before', 'after'] as const) {
+        const dir = join(root, side)
+        mkdirSync(dir)
+        env.handlers.clear()
+        registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, dir, 'reading')
+        const { run, request } = await fixture(setup, side)
+        const n = side === 'before' ? 10 : 11
+        expect(await run(request)).toEqual({ declarationHash: request.declarationHash, side, values: [n] })
+        expect(await invoke(IPC.pluginDataRead, 'reading')).toBe(JSON.stringify({ n }))
+        expect(readFileSync(join(dir, 'storage', 'reading', 'row.txt'), 'utf8')).toBe(String(n))
+        await expect(invoke(IPC.pluginDataWrite, 'other', '{}')).rejects.toThrow('trial-data-denied')
+        await expect(invoke(IPC.pluginStorage, { id: 'other', op: 'write', path: 'bad', data: 'bad' })).rejects.toThrow('trial-data-denied')
+        await expect(invoke(IPC.savePage, 'Notes.md')).rejects.toThrow('trial-vault-write-denied')
+        expect(existsSync(join(dir, 'vault', 'Notes.md'))).toBe(false)
+      }
+      expect(readFileSync(data, 'utf8')).toBe('{"n":99}')
+      expect(readFileSync(item, 'utf8')).toBe('original')
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 })
 

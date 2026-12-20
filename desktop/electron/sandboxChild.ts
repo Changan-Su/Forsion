@@ -16,10 +16,10 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { parseStageInfo, type StageChildInfo } from '../shared/pluginStage'
 import { mtFor } from './mainI18n'
-import type { DeepTrialRunner } from '../shared/addonDeepSource'
-import { sandboxDeepTrial } from './pluginSandbox'
+import type { DeepTrialRequest, DeepTrialRunner } from '../shared/addonDeepSource'
 
 export interface SandboxSelf {
+  deepTrial?: true
   pluginId: string
   name: string
   version: string
@@ -57,6 +57,7 @@ export function sandboxSelf(env: NodeJS.ProcessEnv = process.env): SandboxSelf |
       pluginId: info.pluginId, name: String(info.name || info.pluginId), version: String(info.version || ''), dir: env.FORSION_SANDBOX_PLUGIN,
       vault: typeof info.vault === 'string' ? info.vault : '', root: typeof info.root === 'string' ? info.root : '', ui: info.ui,
       ...(info.stage ? (() => { const st = parseStageInfo(info.stage); return st ? { stage: st } : {} })() : {}),
+      ...(info.deepTrial === true && info.samples && !info.stage && { deepTrial: true as const }),
       ...(info.samples && typeof info.samples === 'object' ? { samples: samplesOf(info.samples) } : {}),
     }
   } catch {
@@ -626,8 +627,10 @@ export function startSandboxChild(self: SandboxSelf, opts: {
     } finally { restore?.() }
   }
 
+  let trialConsumed = false
   async function handle(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
     const args = (msg.args && typeof msg.args === 'object' ? msg.args : {}) as Record<string, unknown>
+    if (self.deepTrial && msg.op !== 'addonDeepTrial' && msg.op !== 'quit') return { error: 'unknown op' }
     switch (msg.op) {
       case 'confirmInstall': return stage ? { error: 'unknown op' } : confirmInstall(args)
       case 'yieldPinned': {
@@ -646,9 +649,12 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       }
       case 'status': return { status: await status() }
       case 'addonDeepTrial': {
-        if (!samplesMode || stage) return { error: 'unknown op' }
+        if (!self.deepTrial || !samplesMode || stage || trialConsumed) return { error: 'unknown op' }
+        trialConsumed = true
         const w = win()
-        return { trial: await sandboxDeepTrial(self, w ? rendererDeepTrial(w.webContents) : async () => null) }
+        const task = args.task as DeepTrialRequest
+        if (!w || task?.runtimeId !== self.pluginId || task.target?.version !== self.version) return { trial: null }
+        return { trial: await rendererDeepTrial(w.webContents)(task) }
       }
       // 「让 Tangu 适配」的宿主核对(第 2 期第 6 步):只给样例实例用(主进程 addonRebase.ts);别的实例回 unknown op
       case 'addonCheck': {
@@ -715,7 +721,18 @@ export function startSandboxChild(self: SandboxSelf, opts: {
 
   sock = connect(process.env.FORSION_SANDBOX_SOCK!)
   sock.setEncoding('utf8')
-  sock.on('connect', () => {
+  // Hold the authenticated hello until the private preload listener is ready. The parent bounds startup.
+  const ready = self.deepTrial ? new Promise<void>(resolve => {
+    const listener = (event: Electron.IpcMainEvent) => {
+      if (event.sender !== win()?.webContents || event.senderFrame !== event.sender.mainFrame) return
+      ipcMain.removeListener('pluginSandbox:deepReady', listener)
+      resolve()
+    }
+    ipcMain.on('pluginSandbox:deepReady', listener)
+  }) : null
+  sock.on('connect', async () => {
+    if (ready) await ready
+    if (!sock || sock.destroyed) return
     sock!.write(JSON.stringify({ hello: process.env.FORSION_SANDBOX_TOKEN }) + '\n')
     authed = true
     for (const m of queued.splice(0)) send(m)
@@ -736,6 +753,8 @@ export function startSandboxChild(self: SandboxSelf, opts: {
   // 退出守卫(插件说还没做完)会拦下这次 quit:父进程已经没了,没人能点「仍要退出」,过一会儿硬退
   sock.on('close', () => { opts.log('[sandbox] control channel closed, quitting'); opts.quit(); setTimeout(() => app.exit(0), 3_000).unref() })
   sock.on('error', (e) => opts.log(`[sandbox] control channel error: ${e.message}`))
+
+  if (self.deepTrial) return
 
   // 保存即重载
   let watcher: FSWatcher | null = null

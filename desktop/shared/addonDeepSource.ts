@@ -20,13 +20,24 @@ export interface DeepTrialSource {
   samples: DeepSample[]
 }
 
-/** Sent only from the sample child to its own main renderer. No plug-in callback crosses IPC. */
-export interface DeepTrialRequest extends Omit<DeepTrialSource, 'samples'> {
+/** A disposable sample process receives one checked entry and never reads either installation. */
+export interface DeepTrialRequest {
+  declarationHash: string
+  side: 'before' | 'after'
   runtimeId: string
   target: AddonDeep['target']
+  code: string
+  probe: number
   inputs: number[]
+  minAppVersion?: string
+  addonMinAppVersion?: string
 }
-export type DeepTrialRunner = (request: DeepTrialRequest) => Promise<{ before: number[]; after: number[] } | null>
+export interface DeepTrialReply {
+  declarationHash: string
+  side: DeepTrialRequest['side']
+  values: number[]
+}
+export type DeepTrialRunner = (request: DeepTrialRequest) => Promise<DeepTrialReply | null>
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes)

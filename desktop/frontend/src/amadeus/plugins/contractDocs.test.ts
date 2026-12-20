@@ -103,7 +103,7 @@ describe('插件契约 ↔ 作者手册漂移', () => {
     expect(trial).toMatchObject({ ok: true, samples: [{ input: 10.6, before: 11, after: 9 }] })
     for (const text of [manual(), manual('.en'), readFileSync(path.join(REFS, 'addons.md'), 'utf8')]) {
       for (const field of ['deep.requires', 'internals-raw', 'topLevelConstArrow', 'topLevelFunction', 'bodySha256',
-        'originalDays', 'deep.samples', 'extensible.deep: false', 'mutable-closure', 'samples-not-callable']) expect(text).toContain(field)
+        'originalDays', 'deep.samples', 'extensible.deep: false', 'mutable-closure', 'samples-not-callable', 'declaration-changed']) expect(text).toContain(field)
     }
   })
   it('documents per-instance legacy records in both manuals', () => {

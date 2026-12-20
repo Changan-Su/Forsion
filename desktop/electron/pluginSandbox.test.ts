@@ -11,7 +11,7 @@ import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import { createAddonSampleRunner } from './addonSamples'
 import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
 import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
-import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxAddonConfig, sandboxCopiedBase, sandboxCopiedBases, sandboxDeepTrial, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxAddonConfig, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -33,13 +33,22 @@ const status = (over: Record<string, unknown> = {}) => ({
 function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown>; trialRunner?: DeepTrialRunner } = {}) {
   const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = []
   const ops: string[] = []
+  const killed: { index: number; signal: string }[] = []
+  const operations: string[][] = []
   const reqs: Array<{ op: string; args: Record<string, unknown> }> = []
   const spawn = (args: string[], env: NodeJS.ProcessEnv): ChildProcess => {
+    const index = seen.length
+    operations.push([])
     seen.push({ args, env })
     const proc = new EventEmitter() as ChildProcess & EventEmitter
     const states = [...(opts.states ?? ['starting', 'running'])]
     const exit = () => setImmediate(() => proc.emit('exit', 0))
-    ;(proc as { kill: unknown }).kill = () => { exit(); return true }
+    ;(proc as { kill: unknown }).kill = (signal: string) => {
+      killed.push({ index, signal })
+      sock.destroy()
+      exit()
+      return true
+    }
     ;(proc as { pid: number }).pid = 4242
     const sock = connect(env.FORSION_SANDBOX_SOCK!)
     sock.setEncoding('utf8')
@@ -51,10 +60,11 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
       while ((i = buf.indexOf('\n')) >= 0) {
         const msg = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
         ops.push(msg.op)
+        operations[index].push(msg.op)
         reqs.push({ op: msg.op, args: msg.args ?? {} })
         if (msg.op === 'quit') { sock.end(); exit(); continue }
         if (msg.op === 'addonDeepTrial') {
-          void sandboxDeepTrial(JSON.parse(env.FORSION_SANDBOX_INFO!), opts.trialRunner ?? (async () => null))
+          void (opts.trialRunner ?? (async () => null))(msg.args.task)
             .then(trial => sock.write(JSON.stringify({ id: msg.id, trial }) + '\n'))
           continue
         }
@@ -72,10 +82,10 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
     sock.on('error', () => {})
     return proc
   }
-  return { spawn, seen, ops, reqs }
+  return { spawn, seen, ops, reqs, killed, operations }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: Partial<Pick<SandboxDeps, 'addonsEnabled' | 'copyPackage' | 'base' | 'addonEngineEnabled' | 'addonInstallGate' | 'addonFeatures'>> = {}) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: Partial<Pick<SandboxDeps, 'addonsEnabled' | 'copyPackage' | 'base' | 'addonEngineEnabled' | 'addonInstallGate' | 'addonFeatures' | 'deepTrialTimeoutMs'>> = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
     ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
@@ -105,7 +115,7 @@ function addonDir(ext: unknown = { id: 'flashcards', minVersion: '1.3.0' }, id =
 const cfgOf = (home: string, id: string, ud = 'userdata') => JSON.parse(readFileSync(join(home, 'sandbox', id, ud, 'tangu-desktop-config.json'), 'utf8'))
 
 describe('deep trial IPC', () => {
-  it.each([true, false])('keeps explicit trials inactive with the switch set to %s and wipes the sample slot', async enabled => {
+  function fixture() {
     const home = tmp()
     const dir = addonDir({ id: 'reading' }, 'adjust-reminders')
     const trial = { ok: true, rows: [{ input: 14, before: 14, after: 11 }] }
@@ -121,23 +131,91 @@ describe('deep trial IPC', () => {
         selector: { kind: 'topLevelConstArrow', name: 'interval', parameter: 'amount', bodySha256: hash('Math.round(amount)') },
       }, replace: ['round', ['mul', 'originalDays', 0.8]], samples: trial.rows },
     }))
+    const answer: DeepTrialRunner = async ({ runtimeId, declarationHash, side, code }) =>
+      runtimeId === 'reading' && (side === 'before' ? code === source : code.includes('* 0.8'))
+        ? { declarationHash, side, values: [side === 'before' ? 14 : 11] } : null
+    return { home, dir, pkg, trial, answer, source }
+  }
+
+  it.each([true, false])('keeps explicit trials inactive with the switch set to %s and wipes the sample slot', async enabled => {
+    const { home, dir, pkg, trial, answer, source } = fixture()
     const before = await Promise.all([pluginDigest(pkg), pluginDigest(dir)])
-    const f = fakeSpawn({ states: ['running'], trialRunner: async request =>
-      request.runtimeId === 'reading' && request.original === source && request.patched !== source
-        ? { before: [14], after: [11] } : null })
+    const f = fakeSpawn({ states: ['running'], trialRunner: answer })
     const sbx = sandbox(home, f, { base: 'samples', addonFeatures: () => ({ pluginAddonDeepEnabled: enabled }) })
     try {
       const started = await sbx.startQuiet(dir)
       expect(started.ok, started.error).toBe(true)
+      const resident = sbx.gen()
       expect(f.ops).not.toContain('addonDeepTrial')
       expect(await sbx.deepTrial()).toEqual({ ...trial, active: false, ...(!enabled && { blocked: 'disabled' }) })
+      expect(sbx.gen()).toBe(resident)
+      expect(f.operations[0]).not.toContain('addonDeepTrial')
+      expect(f.operations.slice(1)).toEqual([['addonDeepTrial', 'quit'], ['addonDeepTrial', 'quit']])
+      const trials = f.seen.slice(1).map(x => JSON.parse(x.env.FORSION_SANDBOX_INFO!))
+      expect(new Set(trials.map(t => t.root)).size).toBe(2)
+      for (const [i, t] of trials.entries()) {
+        const trial = f.seen[i + 1]
+        expect(trial.env.TANGU_HOME).toBe(join(t.root, 'home'))
+        expect(trial.env.FORSION_WORKSPACE_DIR).toBe(join(t.root, 'workspace'))
+        expect(trial.args).toContain('--user-data-dir=' + join(t.root, 'userdata'))
+        expect(t.deepTrial).toBe(true)
+        expect(t.dir).toBe(join(t.root, 'workspace'))
+        expect(existsSync(t.root)).toBe(false)
+      }
       expect(await Promise.all([pluginDigest(pkg), pluginDigest(dir)])).toEqual(before)
       writeFileSync(join(pkg, 'main.js'), source + '\n')
       expect(await sbx.deepTrial()).toMatchObject({ ok: false, active: false, reason: 'entry-hash-mismatch' })
-      expect(f.ops.filter(op => op === 'addonDeepTrial')).toHaveLength(1)
+      expect(f.ops.filter(op => op === 'addonDeepTrial')).toHaveLength(2)
       expect(await sbx.wipe('adjust-reminders')).toBe(true)
       expect(existsSync(sandboxPaths(home, 'adjust-reminders', 'samples').root)).toBe(false)
       expect(await sbx.deepTrial()).toMatchObject({ ok: false, active: false })
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['before', 'after'])('kills only the stalled %s process at the parent deadline', async side => {
+    const { home, dir, answer } = fixture()
+    // A blocked renderer cannot run a timer, quit handler or finally. Model a completely silent peer.
+    const f = fakeSpawn({ states: ['running'], trialRunner: task =>
+      task.side === side ? new Promise(() => {}) : answer(task) })
+    const sbx = sandbox(home, f, { base: 'samples', deepTrialTimeoutMs: 60 })
+    try {
+      expect((await sbx.startQuiet(dir)).ok).toBe(true)
+      const gen = sbx.gen()
+      const residentOps = [...f.operations[0]]
+      expect(await sbx.deepTrial()).toMatchObject({ ok: false, reason: 'samples-not-callable', active: false })
+      expect(f.killed).toEqual([{ index: side === 'before' ? 1 : 2, signal: 'SIGKILL' }])
+      expect(f.operations[0]).toEqual(residentOps)
+      expect(sbx.gen()).toBe(gen)
+      expect((await sbx.exec('status', {})).ok).toBe(true)
+      for (const x of f.seen.slice(1)) expect(existsSync(x.env.TANGU_HOME!)).toBe(false)
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('runs without starting a resident and drops a replace-only race across the IPC round trip', async () => {
+    const { home, dir, answer } = fixture()
+    const file = join(dir, 'manifest.json')
+    const f = fakeSpawn({ trialRunner: async task => {
+      if (task.side === 'before') {
+        const changed = JSON.parse(readFileSync(file, 'utf8'))
+        changed.deep.replace = ['round', ['mul', 'originalDays', 0.81]]
+        writeFileSync(file, JSON.stringify(changed))
+      }
+      return answer(task)
+    } })
+    const sbx = sandbox(home, f, { base: 'samples' })
+    try {
+      expect(await sbx.deepTrial(dir)).toMatchObject({ ok: false, reason: 'declaration-changed', active: false })
+      expect(sbx.gen()).toBeNull()
+      expect(f.seen.length).toBe(2)
+      expect(f.reqs.filter(r => r.op === 'addonDeepTrial')).toHaveLength(2)
     } finally {
       await sbx.dispose()
       rmSync(home, { recursive: true, force: true })

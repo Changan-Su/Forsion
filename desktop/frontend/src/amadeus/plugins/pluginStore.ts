@@ -4168,7 +4168,6 @@ export const usePluginStore = create<PluginState>((set, get) => {
    *  先按依赖倒序停(依赖方先停,它收尾时前置还在),再按依赖顺序起(前置先起)。起失败了重算一轮(它的依赖方不能起)。
    *  失败过的不自动重试(等用户重开 / 重载清掉错因),否则一个坏插件每次对齐都报一遍错。 */
   const reconcile = (): void => {
-    if (trialRunning) return
     for (let round = 0; round <= get().plugins.length; round++) {
       const order = topoOrder(get().plugins)
       const want = desiredIds(order)
@@ -4186,39 +4185,27 @@ export const usePluginStore = create<PluginState>((set, get) => {
     afterReconcile()
   }
 
-  // Use the real sample sandbox context and the same ownership/cleanup as an external plug-in.
-  // Never put a trial setup in plugins, loadedCode, activeIds or the activation preferences.
-  let trialRunning = false
+  // A dedicated renderer starts with an empty store. Never stop or reconcile a resident activation.
   runSandboxDeepTrial = async (request, deadline) => {
-    const { runtimeId: id, original, originalProbe, patched, patchedProbe, target, inputs } = request
-    const base = get().plugins.find(p => p.id === id)
-    if (!window.tangu?.sandbox?.self.samples || windowKind() !== 'main' || trialRunning ||
-        !base || base.blocked || base.builtin || base.preinstalled || base.extends?.length ||
-        (base.packageId ?? base.id) !== target.id || base.version !== target.version ||
-        !get().activeIds.includes(id) || !pluginSetupSettled(id) || loadedCode.get(id) !== original) return null
-    const run = async (code: string, offset: number) => {
-      if (!get().plugins.includes(base) || liveScopes.has(id)) return null
-      let scope: EffectScope | undefined
-      try {
-        const ctx = makeContext(id)
-        scope = liveScopes.get(id)!
-        const result = await runTrialEntry(sourceFor(scope, code), offset, target.selector.name, inputs, ctx, deadline)
-        return scope.alive() && get().plugins.includes(base) ? result : null
-      } finally {
-        if (!scope || liveScopes.get(id) === scope) teardown(id)
-      }
+    const { runtimeId: id, code, probe, target, inputs, declarationHash, side } = request
+    const self = window.tangu?.sandbox?.self
+    if (!self?.deepTrial || !self.samples || self.stage || windowKind() !== 'main' ||
+        id !== self.pluginId || target.version !== self.version || get().plugins.length || get().activeIds.length ||
+        liveScopes.has(id) || gatePluginManifest({ minAppVersion: request.minAppVersion }, self.appVersion) ||
+        gatePluginManifest({ minAppVersion: request.addonMinAppVersion }, self.appVersion)) return null
+    const owner: AmadeusPlugin = {
+      id, name: self.name, packageId: target.id, version: target.version, builtin: false, setup: () => {},
     }
-    trialRunning = true
+    set({ plugins: [owner] })
     try {
-      stopWithDependents([id])
-      const before = await run(original, originalProbe)
-      if (!before) return null
-      const after = await run(patched, patchedProbe)
-      return after ? { before, after } : null
+      const ctx = makeContext(id)
+      const scope = liveScopes.get(id)!
+      const values = await runTrialEntry(sourceFor(scope, code), probe, target.selector.name, inputs, ctx, deadline)
+      return scope.alive() && values ? { declarationHash, side, values } : null
     } catch { return null }
     finally {
-      trialRunning = false
-      reconcile()
+      teardown(id)
+      set({ plugins: [] })
     }
   }
 

@@ -798,6 +798,7 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
 - `selector.kind` 还可用 `topLevelFunction` 指定函数体只有一条 `return` 的顶层函数声明。两种写法都只收一个具名数值参数。原表达式在原来的作用域里求值一次，可以使用顶层常量和辅助函数。引用的绑定被重新赋值或辅助函数被重复声明时，试跑会被拒绝（`mutable-closure`）。重名、无法辨认的打包或压缩源码、签名包、封存名单里的插件、`extensible: false` 或 `extensible.deep: false` 都会被拒绝。
 - `replace` 只接受 JSON。用 `originalDays` 取原结果，可写有限数字、一元 `round`、`floor`、`ceil` 和二元 `add`、`sub`、`mul`、`div`、`min`、`max`，最多 64 个节点、12 层嵌套。`deep.samples` 需 1 到 64 条数值样例，和顶层样例文件分开。每条的 `before`、`after` 都须精确匹配，至少一条结果有变化。
 - 请使用未压缩的源码，在 `=>` 和函数体的 `{` 旁保留空格。清单和入口文件各不超过 2 MiB，入口每行最多 1,024 个字符，改写前后的目标函数各最多 4,096 个字符。沙箱分别装载原版和改版的完整入口。宿主用私有探针取得目标函数，逐条传入 `input`，用原版的返回值核对 `before`，用改版的返回值核对 `after`。原插件无需提供测试入口。装载失败或探针取不到目标时，宿主会报 `samples-not-callable`。
+- 原版和改版各用一个临时沙箱，超时就终止该进程。`ctx.saveData` 和 `ctx.storage` 写入的内容随沙箱一起清除，写智库文件会报错。试跑结束时，宿主会复核整份 `deep` 声明。声明有变，结果作废（`declaration-changed`）。
 
 ### 让 Tangu 写一个拓展
 

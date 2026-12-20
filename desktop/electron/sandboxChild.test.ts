@@ -31,7 +31,7 @@ describe('private sample channel', () => {
       const first = run(request)
       const second = run(request)
       expect(postMessage).toHaveBeenCalledWith('pluginSandbox:deepTrial', request, [expect.any(Object)])
-      const result = { before: [10], after: [11] }
+      const result = { side: 'before', declarationHash: '1'.repeat(64), values: [10] }
       channels.ports[1].reply(result)
       expect(await second).toEqual(result)
       expect(channels.ports[0].close).not.toHaveBeenCalled()
@@ -117,6 +117,13 @@ describe('钩子没做成时的说法', () => {
 // 12-09:宿主自动跑拓展样例的那个子进程(samples 段)
 describe('样例子进程', () => {
   const env = (info: Record<string, unknown>) => ({ FORSION_SANDBOX: '1', FORSION_SANDBOX_SOCK: 's', FORSION_SANDBOX_TOKEN: 't', FORSION_SANDBOX_PLUGIN: '/p', FORSION_SANDBOX_INFO: JSON.stringify({ pluginId: 'next', ...info }) })
+  it('accepts the disposable role only with a sample grant outside stage mode', () => {
+    const samples = { baseData: false }
+    expect(sandboxSelf(env({ deepTrial: true }))?.deepTrial).toBeUndefined()
+    expect(sandboxSelf(env({ samples }))?.deepTrial).toBeUndefined()
+    expect(sandboxSelf(env({ samples, deepTrial: true, stage: {} }))?.deepTrial).toBeUndefined()
+    expect(sandboxSelf(env({ samples, deepTrial: true }))?.deepTrial).toBe(true)
+  })
   it('samples 段:只有样例实例带;baseData 只认 true', () => {
     expect(sandboxSelf(env({}))?.samples).toBeUndefined()
     expect(sandboxSelf(env({ samples: { baseData: true } }))?.samples).toEqual({ baseData: true })

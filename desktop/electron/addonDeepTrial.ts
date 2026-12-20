@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { DeepReason, deepFailure, parseAddonDeep, type AddonDeep, type DeepResult, type DeepSample } from '../shared/addonDeep'
+import { DeepReason, deepFailure, parseAddonDeep, type AddonDeep, type DeepFailure, type DeepResult, type DeepSample } from '../shared/addonDeep'
 import { checkDeepEntry, deepTargetProblem, prepareDeepTrial, type DeepBase, type DeepTrialRunner } from '../shared/addonDeepSource'
+import { gateDesktopPlugin } from '../shared/amadeus/ipc'
+import { builtinPluginIds } from './builtinPlugins'
 import { effectivePluginId } from '../shared/products'
 
 export type DeepTrialReport = DeepResult<{ rows: DeepSample[] }>
@@ -47,39 +50,63 @@ async function readTrialPackages(addonDir: string, addonId: string, baseDir: str
   } catch { return deepFailure(DeepReason.Unreadable) }
 }
 
-/** Recheck the installation before asking a running sandbox to use its earlier copy. */
-export async function checkTrialOriginal(addonDir: string, addonId: string, baseDir: string): Promise<DeepResult<{ deep: AddonDeep }>> {
-  const pkg = await readTrialPackages(addonDir, addonId, baseDir)
-  if (!pkg.ok) return pkg
-  const checked = await checkDeepEntry(pkg.deep.target, pkg.base)
-  return checked.ok ? { ok: true, deep: pkg.deep } : checked
+/** Object key order and whitespace are irrelevant. Array order, including operator arguments, is significant. */
+function declarationHash(deep: unknown): string {
+  const json = JSON.stringify(deep, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
+  return createHash('sha256').update(json).digest('hex')
 }
 
-/** The child selects the copied directory. The renderer may veto a stale binding, never supply a path or code. */
+/** Only the parent reads packages, prepares both entries and compares the returned numbers. */
 export async function runDeepTrial(
   addonDir: string, addonId: string, baseDir: string, run: DeepTrialRunner,
 ): Promise<DeepTrialReport> {
   const pkg = await readTrialPackages(addonDir, addonId, baseDir)
   if (!pkg.ok) return pkg
-  const plan = await prepareDeepTrial(pkg.addon, pkg.base)
+  const { addon, base, deep } = pkg
+  if (builtinPluginIds().has(base.runtimeId) || gateDesktopPlugin(base.manifest, null, { addons: false }).blocked ||
+      gateDesktopPlugin(addon, null, { addons: true, selfId: addonId }).blocked) return deepFailure(DeepReason.Unrunnable)
+  const plan = await prepareDeepTrial(addon, base)
   if (!plan.ok) return plan
-  const { ok: _, samples, ...sources } = plan
-  let result
-  try {
-    result = await run({
-      ...sources, runtimeId: pkg.base.runtimeId, target: pkg.deep.target, inputs: samples.map(s => s.input),
-    })
-  } catch { return deepFailure(DeepReason.Unrunnable) }
-  if (!result || !Array.isArray(result.before) || !Array.isArray(result.after) ||
-      result.before.length !== samples.length || result.after.length !== samples.length) return deepFailure(DeepReason.Unrunnable)
-  const { before, after } = result
-  const rows: DeepSample[] = []
-  for (const [i, sample] of samples.entries()) {
-    const a = before[i], b = after[i]
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return deepFailure(DeepReason.Unrunnable)
-    if (a !== sample.before) return { ok: false, reason: DeepReason.Before, sample: i }
-    if (b !== sample.after) return { ok: false, reason: DeepReason.After, sample: i }
-    rows.push({ input: sample.input, before: a, after: b })
+  const hash = declarationHash(addon.deep)
+  const { samples } = plan
+  const rows = samples.map(s => ({ ...s }))
+  let failure: DeepFailure | undefined
+  for (const side of ['before', 'after'] as const) {
+    const reply = await run({
+      side, declarationHash: hash, runtimeId: base.runtimeId, target: deep.target,
+      code: side === 'before' ? plan.original : plan.patched,
+      probe: side === 'before' ? plan.originalProbe : plan.patchedProbe,
+      inputs: samples.map(s => s.input),
+      ...(typeof base.manifest.minAppVersion === 'string' && { minAppVersion: base.manifest.minAppVersion }),
+      ...(typeof addon.minAppVersion === 'string' && { addonMinAppVersion: addon.minAppVersion }),
+    }).catch(() => null)
+    if (reply && reply.declarationHash !== hash) return deepFailure(DeepReason.DeclarationChanged)
+    if (!reply || reply.side !== side || !Array.isArray(reply.values) || reply.values.length !== samples.length ||
+        !samples.every((_, i) => Number.isFinite(reply.values[i]))) {
+      failure = deepFailure(DeepReason.Unrunnable)
+      break
+    }
+    for (const [i, sample] of samples.entries()) {
+      rows[i][side] = reply.values[i]
+      if (rows[i][side] !== sample[side]) failure ??= { ok: false, reason: side === 'before' ? DeepReason.Before : DeepReason.After, sample: i }
+    }
   }
+  // Check the entry again before the last manifest read. No stale success on replacement or read failure.
+  try {
+    const current = await manifest(baseDir)
+    const checked = await checkDeepEntry(deep.target, {
+      runtimeId: base.runtimeId, manifest: current, entry: await readPlain(baseDir, deep.target.main),
+      signed: (await readdir(baseDir)).some(name => name.toUpperCase() === 'SIGNATURE'),
+    })
+    if (!checked.ok) return checked
+  } catch { return deepFailure(DeepReason.Unreadable) }
+  try {
+    const current = await manifest(await realpath(addonDir))
+    const parsed = parseAddonDeep(current)
+    if (current.id !== addonId || !parsed.ok || declarationHash(current.deep) !== hash) return deepFailure(DeepReason.DeclarationChanged)
+  } catch { return deepFailure(DeepReason.DeclarationChanged) }
+  if (failure) return failure
   return rows.some(row => row.before !== row.after) ? { ok: true, rows } : deepFailure(DeepReason.Unchanged)
 }

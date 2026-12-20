@@ -664,6 +664,7 @@ export interface PluginSandboxApi {
   onReport(cb: (r: PluginSandboxReport) => void): () => void
 }
 export interface PluginSandboxSelf {
+  deepTrial?: true
   pluginId: string
   name: string
   version: string
