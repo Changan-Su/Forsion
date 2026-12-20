@@ -239,6 +239,33 @@ describe('named mounts', () => {
 })
 
 describe('menu', () => {
+  it.each(['web', 'native'] as const)('prepares the same subject before %s closes and rejects an unmounted view', async mode => {
+    await load()
+    const { target, close } = view()
+    const run = vi.fn()
+    point('card.menu').add({ id: 'read', label: 'Read', run })
+    let pick!: (value: unknown) => void
+    const native = mode === 'native'
+    if (native) {
+      const { installNativeSheetPresenter } = await import('@lcl/engine')
+      cleanup.push(installNativeSheetPresenter(() => new Promise(resolve => { pick = resolve })))
+    }
+    const choose = async () => {
+      if (native) { pick({ id: 'i2' }); await settle() }
+      else act(() => menuButtons()[1].click())
+    }
+    await openMenu('card.menu', { id: 7 }, target)
+    await choose()
+    expect(run).toHaveBeenCalledWith({ id: 7 })
+    const cancel = await openMenu('card.menu', { id: 8 }, target)
+    act(() => cancel())
+    if (native) await choose()
+    await openMenu('card.menu', { id: 9 }, target)
+    close()
+    await choose()
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('captures before lazy import, updates rows in both languages and delivers only this opening’s frozen subject', async () => {
     await load()
     const { target } = view()

@@ -15,7 +15,8 @@ import { Check } from 'lucide-react'
 import { rectAnchor } from './textAnchor'
 import { OverlayAt } from './menuAnchor'
 import { nativeSheetPresenter } from './nativeSheet'
-import { runNativeSheetMenu, type SheetMenu, type SheetMenuSection } from './nativeSheetMenu'
+import { MenuBranch, claimMenuSession, useMenuSession, moveMenuFocus, inMenu } from './menuController'
+import { pickSheetItem, runNativeSheetMenu, type SheetMenu, type SheetMenuSection } from './nativeSheetMenu'
 import { buildObjectMenu, menuHasItems, type ObjectMenuRequest, type ObjectRef, type Place } from './objects'
 
 export interface MenuAt {
@@ -29,7 +30,8 @@ export interface MenuAt {
   className?: string
 }
 
-export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger }: MenuAt & { trigger?: HTMLElement; menu: SheetMenu; onClose: () => void }): React.ReactElement {
+export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, managed }: MenuAt & { managed?: boolean; trigger?: HTMLElement; menu: SheetMenu; onClose: () => void }): React.ReactElement {
+  useMenuSession(!managed, onClose)
   const ref = useRef<HTMLDivElement | null>(null)
   const anchor = useMemo(() => trigger ? rectAnchor(trigger, () => trigger.getBoundingClientRect()) : null, [trigger])
   const close = useRef(onClose)
@@ -40,7 +42,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       ? returnFocus.closest<HTMLElement>('button, [tabindex]') ?? returnFocus
       : active instanceof HTMLElement && active !== document.body ? active : null
     ref.current?.querySelector<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
-    const outside = (t: EventTarget | null): boolean => !(t instanceof Node) || !ref.current?.contains(t)
+    const outside = (t: EventTarget | null): boolean => !inMenu(ref.current, t)
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' && e.key !== 'Tab') return
       e.preventDefault()
@@ -62,20 +64,11 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       window.removeEventListener('blur', onBlur)
     }
   }, [returnFocus, trigger])
-  const move = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-    e.preventDefault()
-    e.currentTarget.setAttribute('data-kbd', '')
-    const list = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)'))
-    if (!list.length) return
-    const i = list.indexOf(document.activeElement as HTMLButtonElement)
-    const n = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length
-    list[i < 0 && e.key === 'ArrowUp' ? list.length - 1 : n].focus({ preventScroll: true })
-  }
   return (
     <OverlayAt
       className={className ? `ctx-menu ${className}` : 'ctx-menu'}
       role="menu"
+      aria-label={menu.title}
       x={x}
       y={y}
       anchor={anchor}
@@ -85,7 +78,9 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       innerRef={(el) => { ref.current = el }}
       data-kbd=""
       data-lcl-menu=""
-      onKeyDown={move}
+      onKeyDown={moveMenuFocus}
+      onClick={e => e.stopPropagation()}
+      onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseMove={(e) => {
         e.currentTarget.removeAttribute('data-kbd')
@@ -107,17 +102,21 @@ export function MenuRows({ menu, onPick, leadingSeparator }: { menu: SheetMenu; 
         <React.Fragment key={si}>
           {(si > 0 || leadingSeparator) && <div className="ctx-separator" role="separator" />}
           {s.title && <div className="ctx-head">{s.title}</div>}
-          {s.items.map((it) => (
+          {s.items.map((it) => it.children?.some(group => group.items.length) ? (
+            <MenuBranch key={it.id} label={it.label} icon={it.icon} act={it.act ?? it.id} disabled={it.disabled} title={it.detail}>
+              <MenuRows menu={{ sections: it.children }} onPick={onPick} />
+            </MenuBranch>
+          ) : (
             <button
               key={it.id}
               type="button"
               role={it.checked !== undefined ? 'menuitemradio' : 'menuitem'}
               aria-checked={it.checked}
               className={it.danger ? 'danger' : undefined}
-              disabled={it.disabled || !it.run}
+              disabled={it.disabled || (!it.run && !it.prepare)}
               title={it.detail}
-              data-act={it.act}
-              onClick={() => { onPick(); it.run?.() }}
+              data-act={it.act ?? it.id}
+              onClick={() => pickSheetItem(it, onPick)}
             >
               {it.icon}{it.label}{it.checked ? <Check size={12} className="ctx-check" aria-hidden="true" /> : null}
             </button>
@@ -159,21 +158,27 @@ export interface OpenMenuRequest extends MenuAt { menu: SheetMenu; onClose?: () 
 
 /** 弹一个菜单(先关掉开着的那个)。没有条目就什么都不做。返回关闭函数。 */
 export function openMenu(req: OpenMenuRequest): () => void {
-  closeMenu()
-  if (!menuHasItems(req.menu)) return () => {}
+  if (!menuHasItems(req.menu)) { closeMenu(); return () => {} }
   const id = ++seq
+  closeMenu()
+  if (seq !== id) { req.onClose?.(); return () => {} }
+  let release = () => {}
+  const onClose = () => { release(); req.onClose?.() }
+  current = { id, onClose }
+  release = claimMenuSession(() => closeById(id))
+  if (current?.id !== id) { release(); return () => {} }
   const renderWeb = (): void => {
-    ensureRoot().render(<MenuSurface key={id} {...req} onClose={() => closeById(id)} />)
+    ensureRoot().render(<MenuSurface managed key={id} {...req} onClose={() => closeById(id)} />)
   }
   if (nativeSheetPresenter()) {
     const abort = new AbortController()
-    current = { id, onClose: req.onClose, abort }
+    current = { id, onClose, abort }
     void runNativeSheetMenu(req.menu, {
       signal: abort.signal,
-      onClose: () => { if (current?.id === id) { current = null; req.onClose?.() } },
+      onClose: () => { if (current?.id === id) { current = null; onClose() } },
     }).then((handled) => { if (!handled && current?.id === id && !abort.signal.aborted) renderWeb() })
   } else {
-    current = { id, onClose: req.onClose }
+    current = { id, onClose }
     renderWeb()
   }
   return () => closeById(id)

@@ -38,7 +38,8 @@ export function rememberWidgetProject(id: string, dir: string | null | undefined
   if (!dir) return
   const all = projects()
   if (all[id] === dir) return
-  try { localStorage.setItem(PROJECT_KEY, JSON.stringify({ ...all, [id]: dir })) } catch { /* 存不下就下次再记 */ }
+  try { localStorage.setItem(PROJECT_KEY, JSON.stringify({ ...all, [id]: dir })) } catch { return }
+  if (cache.has(id) || inflight.has(id)) ensure(id, true)
 }
 export const projectOf = (id: string): string | undefined => projects()[id]
 const query = (id?: string): string => {
@@ -65,8 +66,20 @@ async function load(id: string): Promise<void> {
   } catch (e) {
     next = { status: 'unreadable', error: String(e) }
   }
+  if (next.status === 'ok' && next.widget?.id === id && next.widget.rev > (knownRev.get(id) ?? 0)) knownRev.set(id, next.widget.rev)
   cache.set(id, next)
-  emit()
+}
+
+// A failed refresh cannot make an earlier document a writable current copy again.
+const knownRev = new Map<string, number>()
+export function useKnownWidgetRevision(id?: string, rev?: number): number {
+  useEffect(() => {
+    if (id && rev && rev > (knownRev.get(id) ?? 0)) {
+      knownRev.set(id, rev)
+      emit()
+    }
+  }, [id, rev])
+  return useSyncExternalStore(subscribe, () => id ? knownRev.get(id) ?? 0 : 0)
 }
 
 const stale = new Set<string>()
@@ -77,8 +90,17 @@ function ensure(id: string, force = false): void {
   // 读的半路原件又变了:这次读回来的可能是旧的,读完再读一遍
   if (inflight.has(id)) { if (force) stale.add(id); return }
   if (!cache.has(id)) cache.set(id, { status: 'loading' })
-  const p = load(id).finally(() => { inflight.delete(id); if (stale.delete(id)) ensure(id, true) })
+  const p = load(id).finally(() => {
+    inflight.delete(id)
+    if (stale.delete(id)) ensure(id, true)
+    emit()
+  })
   inflight.set(id, p)
+}
+
+/** A failed read is final only once any refresh queued by a tool result has finished. */
+export function isSettledWidget(id: string, state: WidgetState): boolean {
+  return !inflight.has(id) && cache.get(id) === state
 }
 
 let listGen = 0
@@ -98,8 +120,14 @@ function wire(): void {
 }
 
 const LOADING: WidgetState = { status: 'loading' }
-export function useWidget(id: string | null | undefined): WidgetState {
-  useEffect(() => { wire(); if (id) ensure(id) }, [id])
+export function useWidget(id: string | null | undefined, minRev?: number): WidgetState {
+  useEffect(() => {
+    wire()
+    if (!id) return
+    const cached = cache.get(id)
+    const behind = !!minRev && !!cached && cached.status !== 'loading' && (cached.status !== 'ok' || cached.widget.rev < minRev)
+    ensure(id, behind)
+  }, [id, minRev])
   return useSyncExternalStore(subscribe, () => (id ? cache.get(id) ?? LOADING : LOADING))
 }
 
@@ -117,6 +145,10 @@ export async function restoreWidget(id: string): Promise<void> {
   invalidateWidgets()
 }
 
+export function placeableWidget(w: WidgetListItem): boolean {
+  return w.entry === 'widget.json' || (w.entry === 'widget.html' && currentPlatform() === 'desktop')
+}
+
 /** 收纳面板「小组件」页:本机所有原件(不含删了的)。 */
 export async function listWidgets(projectDir?: string | null): Promise<WidgetListItem[]> {
   const q = projectDir ? `?project=${encodeURIComponent(projectDir)}` : ''
@@ -130,7 +162,7 @@ export const useWidgetListGen = (): number => useSyncExternalStore(subscribe, ()
 const SAVED_RE = /(?:Saved|Updated) widget "([^"]*)" \(id (w_[A-Za-z0-9_-]+), rev (\d+), (saved to this project|saved to you|available to all agents)\)/
 export interface SavedWidget { name: string; id: string; rev: number; scope: WidgetOriginal['scope'] }
 export function savedWidgetOf(result: unknown): SavedWidget | null {
-  if (typeof result !== 'string') return null
+  if (typeof result !== 'string' || /^Error[:\s]/i.test(result)) return null
   const m = SAVED_RE.exec(result)
   if (!m) return null
   const scope = m[4] === 'saved to this project' ? 'project' : m[4] === 'saved to you' ? 'agent' : 'user'
@@ -142,7 +174,7 @@ export function savedChatWidget(event: { done?: boolean; isError?: boolean; resu
   return event.done && !event.isError && currentPlatform() === 'desktop' ? savedWidgetOf(event.result) : null
 }
 
-const WIDGET_TOOLS = new Set(['intelligent_ui', 'sketch', 'manage_widget'])
+const WIDGET_TOOLS = new Set(['intelligent_ui', 'intelligent_ui_html', 'sketch', 'manage_widget'])
 /** tanguSlice 的 tool_result 钩子:动过小组件的工具一回来就作废缓存。 */
 export function noteToolResult(name: string | undefined): void {
   if (name && WIDGET_TOOLS.has(name)) invalidateWidgets()

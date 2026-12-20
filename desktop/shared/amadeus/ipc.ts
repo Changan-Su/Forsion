@@ -59,6 +59,7 @@ export const IPC = {
   patchMark: 'vault:patch-mark',
   pagesByTag: 'vault:tag-pages',
   deletePage: 'page:delete',
+  transferEntry: 'page:transfer-entry',
   movePage: 'page:move',
   resolveEmbed: 'embed:resolve',
   blockBacklinks: 'embed:backlinks',
@@ -1505,6 +1506,8 @@ export interface AmadeusApi {
   pagesByTag(tag: string): Promise<string[]>
   /** Delete a page and all its sidecar files. */
   deletePage(pagePath: string): Promise<void>
+  /** Inspect, copy or move an entry and report committed paths. */
+  transferEntry?(request: EntryTransfer): Promise<EntryReceipt>
   /** Move a page into another folder ('' = vault root); returns its new path. */
   movePage(pagePath: string, destFolder: string): Promise<string>
   /** Resolve a `![[ ]]` block embed target (by basename) to its content + owning note.
@@ -1667,4 +1670,20 @@ declare global {
     /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
     amadeusLocal?: AmadeusApi
   }
+}
+
+export interface EntryTransfer {
+  root: string
+  source: string
+  mode: 'inspect' | 'copy' | 'cut'
+  dest?: string
+  stamp?: string
+  skip?: boolean
+}
+export interface EntryReceipt {
+  stamp: string
+  folder: boolean
+  children: boolean
+  paths: Array<[string, string]>
+  warning?: string
 }

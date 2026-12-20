@@ -28,6 +28,7 @@ import { allViews, getView, subscribeViews } from './viewRegistry'
 import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, markSelfTitled, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
+import type { SheetMenuItem } from './nativeSheetMenu'
 import { MenuSurface } from './objectMenu'
 import { useEdgeAccessory } from './edgeAccessory'
 import { useCommandStore, commandHotkeyText } from './commandRegistry'
@@ -228,7 +229,6 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
     const extra = loc === 'left' || loc === 'right' ? [] : extraTabItems({ id: api.id, type, params: user })
     setMenu({ x: e.clientX, y: e.clientY, closeAll: c.all, others: c.others, right: c.right, copy: copiedParams(type, user), extra })
   }
-  const run = (fn: () => void) => (): void => { setMenu(null); fn() }
   const closeMany = (ids: string[]): void => { const ws = useWorkspace.getState(); for (const id of ids) ws.closeLeaf(id) }
   const split = (dir: 'right' | 'down', copy: Record<string, unknown>): void => {
     const ws = useWorkspace.getState()
@@ -248,13 +248,9 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
   const copy = menu?.copy ?? null
   const canWindow = can.window // 占位(视图没注册)不给:对面窗口开不出它、这边又先关了源面板,面板就没了(Codex 3a 评审)
   const tabRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!menu) return
-    const close = (): void => setMenu(null)
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
-  }, [menu])
+  const tabRows = (items: Array<SheetMenuItem | false | null>) => ({
+    items: items.filter((item): item is SheetMenuItem => !!item).map(item => ({ ...item, act: item.id })),
+  })
   // 原生 dragstart(非 React prop):须先于祖先 .dv-tab 的 Dockview 监听截断,见 onTabDragStart 注释。
   useEffect(() => {
     const el = tabRef.current
@@ -266,6 +262,7 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
   return (
     <div
       ref={tabRef}
+      tabIndex={-1}
       className={`wb-tab${iconOnly ? ' wb-tab--icon' : ''}${loc === 'left' ? ' wb-tab--left' : ''}${type === 'sidebar-empty' || type === 'home' ? ' wb-tab--empty' : ''}`}
       title={api.title}
       data-view-type={type} // 台架按类型认标签(标题会被视图自己改成会话名 / 笔记名)
@@ -292,24 +289,24 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
         </button>
       )}
       {menu && createPortal(
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-          {/* 宿主的项在最前(方案图:「放到 Human Desk」是标签右键第一项),和后面隔一条线 */}
-          {menu.extra.map((x) => <button key={x.id} data-act={`host-${x.id}`} onClick={run(x.run)}>{x.icon} {x.label}</button>)}
-          {menu.extra.length > 0 && (closable || menu.others.length > 0 || menu.right.length > 0 || menu.closeAll.length > 1 || (copy && canSplit) || canWindow) && <div className="ctx-separator" />}
-          {/* 关闭一组 → 拆分一组 → 窗口一组;按当下能不能做逐项出现,一组都没有就不画那条分隔线。 */}
-          {closable && <button data-act="close" onClick={run(() => useWorkspace.getState().closeLeaf(api.id))}><X size={13} /> {t('lcl.tab.close')}</button>}
-          {menu.others.length > 0 && <button data-act="close-others" onClick={run(() => closeMany(menu.others))}><ListX size={13} /> {t('lcl.tab.closeOthers')}</button>}
-          {menu.right.length > 0 && <button data-act="close-right" onClick={run(() => closeMany(menu.right))}><ArrowRightToLine size={13} /> {t('lcl.tab.closeRight')}</button>}
-          {menu.closeAll.length > 1 && <button data-act="close-all" onClick={run(() => closeMany(menu.closeAll))}><CopyX size={13} /> {t('lcl.tab.closeAll')}</button>}
-          {copy && canSplit && (closable || menu.closeAll.length > 0) && <div className="ctx-separator" />}
-          {/* 侧栏只许上下分(与拖放 / splitActive 同一铁律),所以侧栏标签没有「向右拆分」。 */}
-          {copy && canSplit && !iconOnly && <button data-act="split-right" onClick={run(() => split('right', copy))}><Columns2 size={13} /> {withHotkey(t, t('lcl.tab.splitRight'), 'split-right')}</button>}
-          {copy && canSplit && <button data-act="split-down" onClick={run(() => split('down', copy))}><Rows2 size={13} /> {t('lcl.tab.splitDown')}</button>}
-          {canWindow && ((copy && canSplit) || closable || menu.closeAll.length > 0) && <div className="ctx-separator" />}
-          {/* 「移到新窗口」:确定性撕出路径(不依赖跨窗拖拽);仅桌面(getDetachApi 有真身)显示。固定 View 移走后原处补一个新的(releaseLeaf)。 */}
-          {canWindow && copy && <button data-act="open-window" onClick={run(() => toWindow(false, copy))}><SquareArrowOutUpRight size={13} /> {t('lcl.tab.openInWindow')}</button>}
-          {canWindow && <button data-act="move-window" onClick={run(() => toWindow(true, copy))}><AppWindow size={13} /> {t('lcl.tab.moveToWindow')}</button>}
-        </OverlayAt>,
+        <MenuSurface x={menu.x} y={menu.y} returnFocus={tabRef.current} onClose={() => setMenu(null)}
+          menu={{ sections: [
+            tabRows(menu.extra.map(item => ({ ...item, id: 'host-' + item.id }))),
+            tabRows([
+              closable && { id: 'close', label: t('lcl.tab.close'), icon: <X size={13} />, run: () => useWorkspace.getState().closeLeaf(api.id) },
+              menu.others.length > 0 && { id: 'close-others', label: t('lcl.tab.closeOthers'), icon: <ListX size={13} />, run: () => closeMany(menu.others) },
+              menu.right.length > 0 && { id: 'close-right', label: t('lcl.tab.closeRight'), icon: <ArrowRightToLine size={13} />, run: () => closeMany(menu.right) },
+              menu.closeAll.length > 1 && { id: 'close-all', label: t('lcl.tab.closeAll'), icon: <CopyX size={13} />, run: () => closeMany(menu.closeAll) },
+            ]),
+            tabRows([
+              copy && canSplit && !iconOnly && { id: 'split-right', label: withHotkey(t, t('lcl.tab.splitRight'), 'split-right'), icon: <Columns2 size={13} />, run: () => split('right', copy) },
+              copy && canSplit && { id: 'split-down', label: t('lcl.tab.splitDown'), icon: <Rows2 size={13} />, run: () => split('down', copy) },
+            ]),
+            tabRows([
+              canWindow && copy && { id: 'open-window', label: t('lcl.tab.openInWindow'), icon: <SquareArrowOutUpRight size={13} />, run: () => toWindow(false, copy) },
+              canWindow && { id: 'move-window', label: t('lcl.tab.moveToWindow'), icon: <AppWindow size={13} />, run: () => toWindow(true, copy) },
+            ]),
+          ] }} />,
         document.body,
       )}
     </div>
@@ -359,7 +356,7 @@ function makeSuffixActions(): React.FC<IDockviewHeaderActionsProps> {
 
 // ── 宿主往标签右键菜单里加的项(最前面一组,如 Human Desk 的「放到 Human Desk」)──
 // 引擎不认识这些项:宿主按标签(类型 + 参数)决定给不给,文案也由宿主翻好。按当下能不能做逐项给,做不到的不给(同其余各项)。
-export interface TabMenuItem { id: string; label: string; icon?: React.ReactNode; run(): void }
+export type TabMenuItem = SheetMenuItem
 export type TabMenuProvider = (tab: { id: string; type: string; params: Record<string, unknown> }) => TabMenuItem[]
 const tabMenuProviders = new Set<TabMenuProvider>()
 /** 登记一组标签右键项;返回撤销。 */

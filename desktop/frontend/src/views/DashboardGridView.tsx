@@ -1,3 +1,4 @@
+import { businessSections, useBusinessMenu } from '../components/CtxMenuButtons'
 import {useDashboardBackground} from './DashboardBackground'
 /**
  * 结构化网格版 Dashboard(2026-08-27 拍板:「用户能简单拼凑出一个统一、美观的复合 view」)。
@@ -159,7 +160,7 @@ registerMessages({
   // 卡片外壳
   'dashgrid.viewUnavailable': { zh: '视图「{type}」不可用', en: 'View "{type}" is unavailable' },
   'dashgrid.viewNotEmbeddable': { zh: '视图「{type}」不支持嵌入卡片', en: 'View "{type}" cannot be embedded in a card' },
-  'dashgrid.nativeWidget': {zh:'原生小组件', en:'Native widget'},
+  'dashgrid.nativeWidget': {zh:'Agent 小组件', en:'Agent widget'},
   'dashgrid.relink': {zh:'重新关联', en:'Reconnect'},
   'dashgrid.reload': {zh:'重新检查原件', en:'Check original again'},
   'dashgrid.upgrade': { zh: '需要更新 Forsion 才能使用此组件。配置已保留。', en: 'Update Forsion to use this widget. Its settings are preserved.' },
@@ -380,13 +381,13 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
   const databaseCore = useDatabaseCore(s => s.context)
   const [addMenu, setAddMenu] = useState<TextAnchor | null>(null)
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null)
-  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string } | null>(null)
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string; nonce: unknown } | null>(null)
   const [configure, setConfigure] = useState<string | null>(null)
   useEffect(() => {
     setConfigure(null); setAddMenu(null); setCardMenu(null); setDirectory(false)
   }, [dashPath, locked])
   const noteMenuFix = useEdgeNudge(noteMenu ? `${noteMenu.x},${noteMenu.y}` : '')
-  const cardMenuFix = useEdgeNudge(cardMenu ? `${cardMenu.x},${cardMenu.y}` : '')
+
   const [dragOver, setDragOver] = useState(false)
 
   useEffect(() => { if (dashPath) leaf.setTitle(dashBaseName(dashPath)) }, [dashPath]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1041,6 +1042,34 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
     void store.getState().deleteBlock(id) // 布局键交给自愈清(deleteBlock 有反链二次确认)
   }
 
+  const cardActions = (id: string) => {
+    const options = boundOptions(id)
+    const content = blocks[id]?.content ?? ''
+    const choices = DASH3_SIZES.filter(s => profileOf(content).sizes.includes(s.key))
+    const items: import('@lcl/engine').SheetMenuItem[] = []
+    if (options?.type === 'home-slot' || !looksLikeComponentKey(parseWidgetRef(content)?.id ?? 'pw:')) {
+      // 选择器只列 Agent 原件，插件卡片误用会被替换。
+      items.push({ id: 'relink', label: t('dashgrid.relink'), icon: <ExternalLink size={14} />, run: () => chooseOriginal(id) })
+    }
+    if (databaseCore && options?.type === 'amadeus-db') {
+      items.push({ id: 'directory', label: t('dashgrid.bindHere'), icon: <LayoutGrid size={14} />, run: () => setDirectory(id) })
+    }
+    if (configFor(id)) items.push({ id: 'configure', label: t('widgets.configure'), icon: <Pencil size={14} />, run: () => setConfigure(id) })
+    if (choices.length) items.push({
+      id: 'size', label: t('dashgrid.menuSize'), icon: <LayoutGrid size={14} />,
+      children: [{ items: choices.map(s => ({
+        id: `size-${s.key}`, label: `${t(SIZE_LABEL_KEY[s.key])} ${s.w}×${s.h}`,
+        run: () => setCardSize(id, s.w, s.h),
+      })) }],
+    })
+    if (pins[id]) items.push({ id: 'auto', label: t('dashgrid.restoreAuto'), icon: <Pin size={14} />, run: () => releaseRow(id) })
+    items.push({ id: 'remove', label: t('dashgrid.deleteCard'), icon: <Trash2 size={14} />, danger: true,
+      run: () => { if (cardMenu?.nonce === store.getState().loadNonce) removeCard(id) } })
+    return businessSections(items, ['configure', 'directory', 'relink'])
+  }
+  useBusinessMenu(cardMenu, cardMenu && !locked && blocks[cardMenu.id] && cardMenu.nonce === store.getState().loadNonce
+    ? { sections: cardActions(cardMenu.id) } : null, () => setCardMenu(null))
+
   const setFilters = (next: DashFilter[]): void => {
     writeFm(setDashFiltersInFm(store.getState().manifest?.fmExtra ?? '', next))
   }
@@ -1411,7 +1440,7 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
                         onOpen={meta.openable}
                         onInteract={() => setInteractId(id)}
                         onDelete={() => removeCard(id)}
-                        onMenu={(x, y) => setCardMenu({ x, y, id })}
+                        onMenu={(x, y) => setCardMenu({ x, y, id, nonce: store.getState().loadNonce })}
                         onGripDown={(e) => onGripDown(e, id)}
                       >
                         {renderBody(id, size, colSpan * stepX - DASH3_GAP_PX, rowSpan * stepY - DASH3_GAP_PX, meta.openable)}
@@ -1473,37 +1502,6 @@ function GridInner({ leaf, footer }: ViewProps & { footer?: ReactNode }) {
       }}/>}
       {editingItem && !locked &&
         <WidgetLibrary items={[]} editing={editingItem} dismiss={() => setConfigure(null)}/>}
-      {cardMenu && !locked && (
-        <>
-          <div className="dash-menu-scrim" onClick={() => setCardMenu(null)} />
-          <div ref={cardMenuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: cardMenu.x, top: cardMenu.y, ...cardMenuFix.style }}>
-            {/* 「重新关联」只给 Agent 小组件:它的选择器只列 Agent 做的原件,插件组件会被换成别的东西 */}
-            {(boundOptions(cardMenu.id)?.type === 'home-slot' || !looksLikeComponentKey(parseWidgetRef(blocks[cardMenu.id]?.content || '')?.id ?? 'pw:')) &&
-              <button onClick={() => { chooseOriginal(cardMenu.id);setCardMenu(null) }}>{t('dashgrid.relink')}</button>}
-            {databaseCore && boundOptions(cardMenu.id)?.type === 'amadeus-db' && <button onClick={() => {
-              setDirectory(cardMenu.id); setCardMenu(null)
-            }}><LayoutGrid size={14}/>{t('dashgrid.bindHere')}</button>}
-            {configFor(cardMenu.id) && <button className="wl-edit" onClick={() => { setConfigure(cardMenu.id); setCardMenu(null) }}>
-              <Pencil size={14}/>{t('widgets.configure')}
-            </button>}
-            <div className="dash-menu-sep">{t('dashgrid.menuSize')}</div>
-            {DASH3_SIZES.filter((s) => profileOf(blocks[cardMenu.id]?.content ?? '').sizes.includes(s.key)).map((s) => (
-              <button key={s.key} onClick={() => { setCardSize(cardMenu.id, s.w, s.h); setCardMenu(null) }}>
-                {t(SIZE_LABEL_KEY[s.key])} <span className="dash3-size-dim">{s.w}×{s.h}</span>
-              </button>
-            ))}
-            {pins[cardMenu.id] && (
-              <>
-                <div className="dash-menu-sep" />
-                <button onClick={() => { releaseRow(cardMenu.id); setCardMenu(null) }}>{t('dashgrid.restoreAuto')}</button>
-              </>
-            )}
-            <div className="dash-menu-sep" />
-            <button className="dash-danger" onClick={() => { removeCard(cardMenu.id); setCardMenu(null) }}>{t('dashgrid.deleteCard')}</button>
-          </div>
-        </>
-      )}
-
       {noteMenu && (
         <>
           <div className="dash-menu-scrim" onClick={() => setNoteMenu(null)} />
@@ -1661,6 +1659,13 @@ function GridCard({
         data-dragging={isDragging || dragging || undefined}
         data-sizing={sizing || undefined}
         data-interact={interact || undefined}
+        onContextMenu={e => {
+          if (e.defaultPrevented || interact || locked || !window.getSelection()?.isCollapsed ||
+            (e.target as Element).closest('a, input, textarea, button, [contenteditable="true"]')) return
+          e.preventDefault()
+          e.stopPropagation()
+          onMenu(e.clientX, e.clientY)
+        }}
       >
         {title && !chrome && (
           <div className="dash3-card-head">

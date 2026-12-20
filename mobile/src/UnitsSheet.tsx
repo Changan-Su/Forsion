@@ -172,7 +172,17 @@ registerMessages({
 
 export const useUnitsSheet = create<{ open: boolean; setOpen: (v: boolean) => void }>((set) => ({
   open: false,
-  setOpen: (v) => set({ open: v }),
+  setOpen: (v) => {
+    // The native title button never takes WebView focus. Returning to the search
+    // input on dismissal reopens the IME and consumes the next system Back.
+    if (v && typeof document !== 'undefined') {
+      const active = document.activeElement
+      if (active?.matches('.amx-panel--inlist .amx-search-box input')) {
+        active.closest('.amx-panel--inlist')?.querySelector<HTMLElement>('.amx-panel-back')?.focus({ preventScroll: true })
+      }
+    }
+    set({ open: v })
+  },
 }))
 
 /** 左抽屉底部常驻入口(设置钮左侧,mobileFoot;曾住「⋯」菜单被用户报太隐蔽 2026-08-30)。

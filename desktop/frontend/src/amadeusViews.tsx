@@ -17,7 +17,7 @@ import {
   SquarePen, FolderOpen, Folder, FolderPlus, Plus, MoreHorizontal, Pencil, Trash2, BookOpen, BookMarked,
   ChevronRight, Search, Code2, Eye, Star, StarOff, Paperclip, FileDown, FileImage,
   Database, FileText, Share2, Cloud, CloudOff, Pin, PenTool, Upload, LayoutDashboard,
-  Undo2, Redo2, ChevronsDown, Frame, ListIndentDecrease, ListIndentIncrease, Copy, Monitor, FolderSync, FolderMinus,
+  RefreshCw, FolderInput, Scissors, ClipboardPaste, CopyPlus, FileInput, ListChecks, Undo2, Redo2, ChevronsDown, Frame, ListIndentDecrease, ListIndentIncrease, Copy, Monitor, FolderSync, FolderMinus,
   ArrowLeft, Globe2, Link2, LogOut, Users,
 } from 'lucide-react'
 import { useApp } from './stores/appStore'
@@ -109,10 +109,13 @@ import { track } from './achievements/store'
 import { act } from './activity/log'
 import '@amadeus/blocks' // 注册内置块类型(markdown→Milkdown);缺此 side-effect 导入则块显示「未知块类型」
 import './styles/sidebar2.css' // t2s- 侧栏样式(通常已随 SessionsView 全局加载;显式引入以防独立挂载)
-import { MenuRows, OverlayAt, buildObjectMenu, openObjectMenu, useListFirst, useNativeChromeExtras, useNativeSheetMenu, usePhoneForm, useRibbonStore, type SheetMenu, type SheetMenuItem } from '@lcl/engine'
+import { useMenuSession, moveMenuFocus, MenuSurface, MenuRows, OverlayAt, buildObjectMenu, openMenu, useListFirst, useNativeChromeExtras, useNativeSheetMenu, usePhoneForm, useRibbonStore, type SheetMenu, type SheetMenuItem } from '@lcl/engine'
 import { fileKind, installNoteObject, noteRef, noteSheetRows, openVaultEntry } from './objects/note'
 import { confirmedDelete, deleteNoteFlow } from './noteDelete'
-import { CtxMenuButtons } from './components/CtxMenuButtons'
+import { revealInTree } from './services/marketContent'
+import { FolderPickerDialog } from '@amadeus/components/Dialogs'
+import { vaultClipboardPath } from './lib/vaultClipboardPath'
+import { canTransfer, clearNoteClip, markNotes, pasteNotes, useNoteClipboard } from './noteClipboard'
 import { SidebarRow } from './components/SidebarRow'
 import { ListChips, ListFab, ListHint, ListSection, PullHint, SwipeRow, closeOtherSwipes, dayBucket, usePullToSearch, withSections, type SwipeAction } from './components/phoneList'
 import { useQuickFind } from './quickFind'
@@ -126,6 +129,13 @@ import { useVaultRelParam } from './views/vaultRelParam'
 import { AnimatedCollapse } from './components/AnimatedUI'
 
 registerMessages({
+  'treeMenu.new': { zh: '新建', en: 'New' },
+  'treeMenu.expand': { zh: '展开文件夹', en: 'Expand folder' },
+  'treeMenu.collapse': { zh: '折叠文件夹', en: 'Collapse folder' },
+  'treeMenu.organize': { zh: '移动与整理', en: 'Move and organize' },
+  'treeMenu.more': { zh: '更多操作', en: 'More actions' },
+  'treeMenu.move': { zh: '移动到…', en: 'Move to…' },
+  'treeMenu.refresh': { zh: '刷新', en: 'Refresh' },
   'amxv.upload.retry': { zh: '重试', en: 'Retry' },
   'amxv.upload.remove': { zh: '移除', en: 'Remove' },
   'amxv.newBaseFailed': { zh: '新建多维表失败：{e}', en: 'Could not create the database: {e}' },
@@ -295,6 +305,7 @@ const MINI_NOTE_VIEW = 'mini-amadeus'
 //    back/forward 复原期间 navigating 闸仍闭合,不会重记)。restore 作用于该 leaf 自身:若它已被
 //    就地切成别的视图,先 navigateLeaf 切回编辑器再 loadPage。 ──
 usePageStore.subscribe((state, prev) => {
+  if (vaultScopeKey(state) !== vaultScopeKey(prev)) clearNoteClip()
   const p = state.activePage
   if (!p || p === prev.activePage) return
   // 仪表盘也往本 leaf 的 scope 里 loadPage,但它的历史/最近使用归 bootstrapEngine 的 mainTabs 订阅
@@ -380,57 +391,8 @@ export function Breadcrumb({ path, hideLoneLeaf }: { path?: string; hideLoneLeaf
 let lastContextTarget: { el: Element | null; at: number } = { el: null, at: 0 }
 if (typeof window !== 'undefined') window.addEventListener('contextmenu', (e) => { lastContextTarget = { el: e.target instanceof Element ? e.target : null, at: Date.now() } }, true)
 
-/** 文件树右键菜单外壳(走查续六 6.9):`role="menu"`,打开时焦点进第一项,↑↓ / Home / End 走、回车执行(按钮原生),
- *  Esc 关菜单并把焦点还给那一行 —— 只关菜单,不往下传(别连带清掉树里的选中);点菜单外面也关。
- *  键盘焦点那一档(data-kbd)打开时就在;鼠标一动退回悬停淡底,焦点跟着鼠标走,方向键从鼠标所在那项接着走。 */
-function TreeMenu({ x, y, onClose, children }: { x: number; y: number; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement | null>(null)
-  const close = useRef(onClose)
-  close.current = onClose
-  useEffect(() => {
-    // 右键打开的:还给右键的那一行(焦点可能还在编辑器里);点「⋯」打开的:还给那颗按钮(它就是当前焦点)。
-    const ctx = Date.now() - lastContextTarget.at < 1000 ? lastContextTarget.el : null
-    const active = document.activeElement
-    const back = ctx ? ctx.closest<HTMLElement>('button, [tabindex]') ?? ctx.querySelector<HTMLElement>('button')
-      : active instanceof HTMLElement && active !== document.body ? active : null
-    const items = (): HTMLButtonElement[] => Array.from(ref.current?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])
-    for (const b of items()) b.setAttribute('role', 'menuitem')
-    items().find((b) => !b.disabled)?.focus({ preventScroll: true })
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      e.preventDefault(); e.stopPropagation()
-      close.current()
-      if (back?.isConnected) back.focus({ preventScroll: true })
-    }
-    const onDown = (e: PointerEvent): void => { if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) close.current() }
-    document.addEventListener('keydown', onKey, true)
-    document.addEventListener('pointerdown', onDown, true)
-    return () => { document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true) }
-  }, [])
-  const move = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-    e.preventDefault()
-    e.currentTarget.setAttribute('data-kbd', '')
-    const list = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)'))
-    if (!list.length) return
-    const i = list.indexOf(document.activeElement as HTMLButtonElement)
-    const n = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length
-    list[i < 0 && e.key === 'ArrowUp' ? list.length - 1 : n].focus({ preventScroll: true })
-  }
-  return (
-    <OverlayAt className="ctx-menu" role="menu" x={x} y={y} innerRef={(el) => { ref.current = el }} onClick={(e) => e.stopPropagation()} onKeyDown={move}
-      data-kbd="" onMouseMove={(e) => {
-        e.currentTarget.removeAttribute('data-kbd')
-        const b = (e.target as Element).closest('button')
-        if (b && !b.disabled && b !== document.activeElement && e.currentTarget.contains(b)) b.focus({ preventScroll: true })
-      }}>
-      {children}
-    </OverlayAt>
-  )
-}
-
 /** 右键菜单目标;kind='multi' = 作用于整批选中(paths)。 */
-interface Ctx { kind: 'folder' | 'root' | 'vaultsec'; path: string; x: number; y: number }
+interface Ctx { creationOnly?: boolean; kind: 'folder' | 'root' | 'vaultsec'; path: string; x: number; y: number }
 
 const isNotePath = (p: string): boolean => /\.md$/i.test(p)
 const isDbPath = (p: string): boolean => /\.db$/i.test(p)
@@ -1175,6 +1137,7 @@ export function AmadeusPagesView() {
     </div>
   )
   const [menu, setMenu] = useState<Ctx | null>(null)
+  const [move, setMove] = useState<ReturnType<typeof useNoteClipboard.getState>['clip']>(null)
   // 本地侧 <Vault名> 分区:树就在里面 → **唯一默认展开**的分区(用户点名);手动折叠仍会被记住。
   const [vaultOpen, toggleVault] = useSectionOpen('vault', true)
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -1209,13 +1172,7 @@ export function AmadeusPagesView() {
       .catch((e: unknown) => useApp.getState().toast(t('amxv.vaultSection.failed', { e: e instanceof Error ? e.message : String(e) }), true))
   }
   useEffect(() => { if (renaming) renameRef.current?.select() }, [renaming])
-  useEffect(() => {
-    if (!menu) return
-    const close = (): void => setMenu(null)
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
-  }, [menu])
+  useEffect(() => { setMenu(null); setMove(null) }, [vaultRoot])
   // 面包屑定位:逐级展开目标 folder(或 page 的父 folder)的所有祖先 → 滚动到目标行 → 短暂高亮。
   useEffect(() => {
     if (!nav || nav.n <= handledLocate.n) return
@@ -1519,21 +1476,172 @@ export function AmadeusPagesView() {
       if (rel && parent) setExpanded((prev) => new Set([...prev, ...prefixesOf(parent)]))
     })
   }
+  const clip = useNoteClipboard(s => s.clip)
+  const cutting = (p: string) => clip?.mode === 'cut' && clip.root === vaultRoot && clip.items.some(i => i.source === p)
+  const ambiguous = !!q || flatList || tagsTab || inListSearch
+  const selected = () => sel.ids.filter(p => scrollRef.current?.querySelector('[data-sel-id="' + CSS.escape(p) + '"]'))
+  const pickFiles = (dest: string) => {
+    const scope = vaultScopeKey(ps())
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.onchange = () => {
+      if (input.files && scope === vaultScopeKey(ps()) && !foreignVaultOwner(useSharedVault.getState())) void importToFolder(Array.from(input.files), dest)
+    }
+    input.click()
+  }
+  const clipItems = (folder?: string): SheetMenuItem[] => {
+    const paths = folder ? [folder] : selected()
+    const local = canTransfer(vaultRoot)
+    const target = !folder && ambiguous ? t('treeClip.target') : undefined
+    const reason = !local ? t('treeClip.local') : !paths.length ? t('treeClip.select') : undefined
+    const pasteReason = target ?? (!local || (clip && clip.root !== vaultRoot) ? t('treeClip.local') : !clip ? t('treeClip.empty') : undefined)
+    const run = (fn: () => unknown) => () => { setMenu(null); if (ps().vaultRoot === vaultRoot) void fn() }
+    const count = paths.length ? ' (' + paths.length + ')' : ''
+    return [
+      { id: 'paste', label: t('treeClip.paste', { n: clip?.items.length ?? 0 }), icon: <ClipboardPaste size={13} />, disabled: !!pasteReason, detail: pasteReason, run: run(() => pasteNotes(folder ?? '', clip)) },
+      { id: 'cut', label: t('treeClip.cut') + count, icon: <Scissors size={13} />, disabled: !!reason, detail: reason, run: run(() => markNotes(paths, 'cut')) },
+      { id: 'copy', label: t('treeClip.copy') + count, icon: <Copy size={13} />, disabled: !!reason, detail: reason, run: run(() => markNotes(paths, 'copy')) },
+      ...(folder ? [{ id: 'duplicate', label: t('treeClip.duplicate'), icon: <CopyPlus size={13} />, disabled: !!reason, detail: reason, run: run(() => markNotes(paths, 'copy', true)) }]
+        : [{ id: 'all', label: t('treeClip.all'), icon: <ListChecks size={13} />, run: run(sel.selectVisible) }]),
+      ...(clip?.mode === 'cut' ? [{ id: 'cancel-cut', label: t('treeClip.cancel'), icon: <Undo2 size={13} />, run: run(clearNoteClip) }] : []),
+      ...(!foreignOwner && vaultKind !== 'shared' ? [{ id: 'import', label: t('treeClip.import'), icon: <FileInput size={13} />, disabled: !!target, detail: target, run: run(() => pickFiles(folder ?? '')) }] : []),
+    ]
+  }
+  const onTreeKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement
+    if (e.defaultPrevented || e.nativeEvent.isComposing || el.closest('input,textarea,[contenteditable],select,[role=textbox]')) return
+    const row = el.closest<HTMLElement>('[data-sel-id]')?.dataset.selId
+    const folder = el.closest<HTMLElement>('[data-folder-target]')?.dataset.folderTarget
+    if (!row && !folder && el !== e.currentTarget) return
+    const paths = folder ? [folder] : row && !sel.has(row) ? [row] : selected()
+    const key = e.key.toLowerCase()
+    if (key === 'escape' && clip?.mode === 'cut') clearNoteClip()
+    else if (key === 'f2' && paths.length === 1) folder ? renameFolder(folder) : startRename(paths[0])
+    else if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+    else if (key === 'a') sel.selectVisible()
+    else if (!canTransfer(vaultRoot)) return
+    else if ((key === 'c' || key === 'x') && paths.length) void markNotes(paths, key === 'x' ? 'cut' : 'copy')
+    else if (key === 'v' && clip && (folder || !ambiguous)) {
+      // External clipboard changes are not observable on all hosts. A shortcut
+      // must not silently move an older cut when the user meant to paste text.
+      if (window.confirm(t(clip.mode === 'cut' ? 'treeClip.keyMove' : 'treeClip.keyPaste', { n: clip.items.length, dest: folder || '/' }))) {
+        void pasteNotes(folder ?? '', clip)
+      }
+    }
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
   /** 根目录「新建」菜单的唯一一份条目:空白处右键的 Web 菜单与手机主按钮长按的原生半屏(useNativeSheetMenu)都从这里渲染。 */
-  const rootMenuItems = (): SheetMenuItem[] => [
-    { id: 'new-note', label: t('amadeus.new.note'), icon: <SquarePen size={13} />, run: () => { void ps().createPage(); setMenu(null) } },
-    { id: 'new-folder', label: t('amadeus.new.folder'), icon: <FolderPlus size={13} />, run: () => { void newFolder('') } },
-    { id: 'new-database', label: t('amadeus.new.database'), icon: <Database size={13} />, run: () => { void newBase('') } },
-    { id: 'new-drawing', label: t('amadeus.new.drawing'), icon: <PenTool size={13} />, run: () => newDrawing('') },
-    { id: 'new-dashboard', label: t('amadeus.new.dashboard'), icon: <LayoutDashboard size={13} />, run: () => newDashboard('') },
+  const creationItems = (folder: string): SheetMenuItem[] => [
+    { id: 'new-note', label: t('amadeus.new.note'), icon: <SquarePen size={13} />, run: () => {
+      if (folder) {
+        setExpanded(prev => new Set([...prev, ...prefixesOf(folder)]))
+        void ps().createPageInFolder(folder)
+      } else void ps().createPage()
+      setMenu(null)
+    } },
+    { id: 'new-folder', label: t(folder ? 'amxv.menu.newSubfolder' : 'amadeus.new.folder'), icon: <FolderPlus size={13} />, run: () => { void newFolder(folder) } },
+    { id: 'new-database', label: t('amadeus.new.database'), icon: <Database size={13} />, run: () => { void newBase(folder) } },
+    { id: 'new-drawing', label: t('amadeus.new.drawing'), icon: <PenTool size={13} />, run: () => newDrawing(folder) },
+    { id: 'new-dashboard', label: t('amadeus.new.dashboard'), icon: <LayoutDashboard size={13} />, run: () => newDashboard(folder) },
     ...pluginFileCreators.map((o): SheetMenuItem => ({
       id: `creator:${o.item.id}`, label: o.item.label,
       icon: <span style={{ display: 'inline-flex', width: 13, justifyContent: 'center', fontSize: 13 }}>{resolveIcon(o.item.icon, '📄')}</span>,
-      run: () => runFileCreator('', o.item.label, o.item.run),
+      run: () => runFileCreator(folder, o.item.label, o.item.run),
     })),
   ]
   const rootMenu = menu?.kind === 'root' ? menu : null
-  const webRootMenu = useNativeSheetMenu(rootMenu, () => rootMenu && { title: t('amxv.phone.new'), sections: [{ items: rootMenuItems() }] }, () => setMenu(null))
+  const protectedFolder = (f: string) => !!(cloudLib && !f.includes('/') && cloudSections?.vaultSecs.some(v => v.name === f))
+  const renameFolder = (f: string) => {
+    if (protectedFolder(f)) return
+    const scope = vaultScopeKey(ps())
+    void askString(t('amxv.renameFolder'), folderName(f)).then(name => {
+      if (name?.trim() && scope === vaultScopeKey(ps()) && ps().folders.includes(f)) void ps().renameFolder(f, name.trim())
+    })
+  }
+  const moveItem = (paths: string[]): SheetMenuItem => ({
+    id: 'move-to', icon: <FolderInput size={13} />, label: t('treeMenu.move'), run: async () => {
+      if (!vaultRoot || !canTransfer(vaultRoot)) return
+      const snapshot = await markNotes(paths, 'cut', false, vaultRoot, true)
+      if (snapshot && canTransfer(vaultRoot)) setMove(snapshot)
+    },
+  })
+  const treeMenu = ({ path: f, kind, creationOnly }: Ctx): SheetMenu => {
+    if (creationOnly) return { title: t('amxv.phone.new'), sections: [{ items: creationItems(f) }] }
+    const protectedReason = t('ssync.web.rootProtected')
+    const del: SheetMenuItem = { id: 'delete', danger: true, label: t('amxv.menu.delete'), icon: <Trash2 size={13} />, disabled: true, detail: protectedReason }
+    if (kind === 'vaultsec') return { sections: [{ items: [
+      { id: 'unmark', disabled: true, detail: protectedReason, label: t('amxv.menu.vaultSectionOff'), icon: <FolderMinus size={13} /> },
+      ...(protectCloudSections ? [del] : []),
+    ] }] }
+    const create = { id: 'new', label: t('treeMenu.new'), icon: <Plus size={13} />, children: [{ items: creationItems(f) }] }
+    const clipRows = clipItems(f)
+    const importRows = clipRows.filter(it => it.id === 'import')
+    const edits = clipRows.filter(it => !['duplicate', 'import'].includes(it.id))
+    const paste = edits.shift()
+    if (paste) edits.splice(2, 0, paste)
+    if (kind === 'root') {
+      const tools: SheetMenuItem[] = []
+      if (canRevealInFileManager() && !onlineVault && vaultRoot && window.tangu?.revealHostPath) tools.push({
+        id: 'reveal', label: t('objects.file.reveal'), icon: <FolderOpen size={13} />, run: () => window.tangu?.revealHostPath?.(vaultRoot),
+      })
+      tools.push({ id: 'refresh', label: t('treeMenu.refresh'), icon: <RefreshCw size={13} />, run: () => ps().refreshStructure() })
+      // The phone's long-press is a creation shortcut. Keep all creators
+      // one tap away and omit desktop-only file transfer actions.
+      if (phone) return { title: t('amxv.phone.new'), sections: [{ items: creationItems(f) }, { items: [...importRows, ...tools] }] }
+      return { title: t('amxv.phone.new'), sections: [{ items: [create, ...importRows] }, { items: edits }, { items: tools }] }
+    }
+    const blocked = protectedFolder(f)
+    const actions: SheetMenuItem[] = [
+      { id: 'rename', label: t('amxv.menu.rename'), icon: <Pencil size={13} />, disabled: blocked, detail: blocked ? protectedReason : undefined, run: () => renameFolder(f) },
+    ]
+    if (canRevealInFileManager() || onlineVault) actions.push({ id: 'reveal', disabled: !!onlineVault, label: t('objects.file.reveal'), icon: <FolderOpen size={13} />, run: () => void amadeus.revealInFileManager(f) })
+    if (fullSync && vaultKind === 'local') {
+      const st = entrySyncState(vaultRoot, f, v2Status)
+      actions.push({ id: 'sync', label: entryLabel(st, 'folder'), icon: <span data-sync-entry={st || 'off'}>{st === 'explicit' ? <CloudOff size={13} /> : <Cloud size={13} />}</span>, run: () => runEntry(f, 'folder') })
+    }
+    if (legacySync && window.amadeusSync?.entrySyncEnable && vaultKind === 'local') {
+      actions.push(isSyncedEntry(vaultRoot, f)
+        ? { id: 'sync-off', label: t('amxv.menu.cloudSyncOff'), icon: <CloudOff size={13} />, run: () => void window.amadeusSync!.entrySyncDisable!(f) }
+        : { id: 'sync-on', label: t('amxv.menu.cloudSyncOn'), icon: <Cloud size={13} />, run: () => openCloudSyncDialog(f, 'folder') })
+    }
+    if (!onlineVault && markSupported && cloudLib && !f.includes('/') && !blocked) actions.push({
+      id: 'mark', label: t('amxv.menu.vaultSectionOn'), icon: <FolderSync size={13} />, run: () => markVaultSection(f, true),
+    })
+    if (!onlineVault && window.amadeusCollab) actions.push({
+      id: 'publish', label: t('amxv.menu.publishFolder'), icon: <Share2 size={13} />, run: () => {
+        // 完整模式下本机库的旧注册前缀不可信:v2 的发布接上之前不发,说清楚
+        if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.v2Later')); return }
+        const cloudPath = cloudPathFor(entryVaults, vaultRoot, vaultKind, f)
+        if (!cloudPath) { openCloudSyncDialog(f, 'folder'); return }
+        void window.amadeusCollab!.createPublish('subtree', cloudPath)
+          .then((s) => navigator.clipboard.writeText(s.url).then(() => useApp.getState().toast(t('amxv.publish.done'))))
+          .catch((e) => useApp.getState().toast((e as any)?.code === 'QUOTA' ? ((e as Error).message || t('amxv.publish.quota')) : (e as any)?.status === 404 ? t('amxv.publish.notUploaded') : t('amxv.publish.failed'), true))
+      },
+    })
+    if (!blocked) {
+      del.disabled = false
+      del.detail = undefined
+      del.run = () => { if (ps().vaultRoot === vaultRoot && confirmedDelete('folder', f)) void ps().deleteFolder(f) }
+    }
+    const more = actions.filter(it => !['reveal', 'rename'].includes(it.id))
+    const organize = blocked ? [] : [...(canTransfer() ? [moveItem([f])] : []), ...clipRows.filter(it => it.id === 'duplicate')]
+    const paths: SheetMenuItem[] = [{ id: 'copy-path', label: t('objects.file.copyPath'), icon: <Copy size={13} />, run: () => navigator.clipboard.writeText(f).then(clearNoteClip) }]
+    const absolute = vaultClipboardPath(vaultRoot, f)
+    if (absolute) paths.push({ id: 'copy-absolute', label: t('objects.file.copyAbsolutePath'), icon: <Copy size={13} />, run: () => navigator.clipboard.writeText(absolute).then(clearNoteClip) })
+    return { title: folderName(f), sections: [
+      { items: [{ id: 'toggle', label: t(expanded.has(f) ? 'treeMenu.collapse' : 'treeMenu.expand'), icon: <Folder size={13} />, run: () => toggle(f) }, create, ...importRows] },
+      { items: [...edits, ...actions.filter(it => it.id === 'rename'),
+        ...(organize.length ? [{ id: 'organize', label: t('treeMenu.organize'), icon: <FolderInput size={13} />, children: [{ items: organize }] }] : [])] },
+      { items: [...actions.filter(it => it.id === 'reveal'), { id: 'paths', label: t('objects.file.copyGroup'), icon: <Copy size={13} />, children: [{ items: paths }] },
+        ...(more.length ? [{ id: 'more', label: t('treeMenu.more'), icon: <MoreHorizontal size={13} />, children: [{ items: more }] }] : [])] },
+      { items: [del] },
+    ] }
+  }
+  const webTreeMenu = useNativeSheetMenu(menu, () => menu && treeMenu(menu), () => setMenu(null))
+
 
   /** 落区高亮一律只看 `dragOver`(它只在「这儿可落」时才被置上)。**别再加 `dragPath &&` 的闸** ——
    *  dragPath 只有树内搬动才有,OS 文件 / 文件面板拖来的东西一律为空,加了闸 = 拖着文件在树上走
@@ -1584,16 +1692,34 @@ export function AmadeusPagesView() {
       ...(k === 'page' ? [{ id: 'new-child', label: t('amadeus.new.childNote'), icon: <SquarePen size={13} />, run: () => newChild(path) }] : []),
       ...(k === 'page' || k === 'db' ? [{ id: 'rename', label: t('amxv.menu.rename'), icon: <Pencil size={13} />, run: () => startRename(path) }] : []),
     ]
-    openObjectMenu({
+    const objectMenu = buildObjectMenu({
       refs,
       place: { kind: 'tree' },
       placeSections: here.length ? [{ items: here }] : [],
-      x: e.clientX,
-      y: e.clientY,
-      returnFocus: e.currentTarget,
       // 真删掉了才清选区;取消确认、全部没删成时选区留着(同以前取消就不动)
       onDone: (id, rs) => { if (many && id === 'note.delete' && rs.some((x) => x.ok)) sel.clear() },
     })
+    const rows = objectMenu.sections.flatMap(s => s.items)
+    const take = (...ids: string[]) => rows.filter(it => ids.includes(it.id))
+    const common = take('note.open', 'note.openInNewTab')
+    const modes = take('note.openWithSystem', 'note.openBuiltinReader')
+    const links = take('note.copyWiki', 'note.copyAbsolutePath', 'note.copyPath')
+    const edits = take('note.cutFile', 'note.copyFile', 'rename')
+    const organize = take('note.duplicate', 'note.star', 'new-child')
+    if (canTransfer(vaultRoot)) organize.unshift(moveItem(refs.map(r => r.id)))
+    const reveal = take('note.reveal')
+    const primary = [...common, ...modes, ...edits, ...organize, ...links, ...reveal]
+    const more = rows.filter(it => !primary.includes(it) && !it.danger)
+    const group = (id: string, label: string, icon: ReactNode, items: SheetMenuItem[]): SheetMenuItem[] =>
+      items.length < 2 ? items : [{ id, label, icon, children: [{ items }] }]
+    objectMenu.sections = [
+      { items: [...common, ...group('open-with', t('objects.file.openGroup'), <FolderOpen size={13} />, modes)] },
+      { items: [...edits, ...group('organize', t('treeMenu.organize'), <FolderInput size={13} />, organize)] },
+      { items: [...reveal, ...group('links', t('objects.file.copyGroup'), <Copy size={13} />, links),
+        ...group('more', t('treeMenu.more'), <MoreHorizontal size={13} />, more)] },
+      { items: rows.filter(it => it.danger) },
+    ]
+    openMenu({ menu: objectMenu, x: e.clientX, y: e.clientY, returnFocus: e.currentTarget })
   }
 
 
@@ -1662,7 +1788,7 @@ export function AmadeusPagesView() {
       key={path}
       as="button"
       elRef={(el) => { if (path === flash) flashRef.current = el as HTMLButtonElement | null }}
-      className={`${path === (activeViewFile ?? activePage) ? 'active' : ''}${sel.has(path) ? ' sel' : ''}${path === flash ? ' amx-flash' : ''}${path === dragPath ? ' dragging' : ''}${dragOver === dropKeyOf(rowTarget(path, merged?.fd)) ? ' amx-drop-into' : ''}`.trim() || undefined}
+      className={`${path === (activeViewFile ?? activePage) ? 'active' : ''}${sel.has(path) ? ' sel' : ''}${path === flash ? ' amx-flash' : ''}${path === dragPath || cutting(path) ? ' dragging' : ''}${dragOver === dropKeyOf(rowTarget(path, merged?.fd)) ? ' amx-drop-into' : ''}`.trim() || undefined}
       selId={path}
       depth={depth}
       // 前导槽:**每行都有**(含文件夹行),故所有图标左边缘对齐、尺寸也一致(见 .t2s-lead)。
@@ -1803,7 +1929,8 @@ export function AmadeusPagesView() {
         <div
           ref={(el) => { if (folder === flash) flashRef.current = el }}
           className={`t2s-group${folder === flash ? ' amx-flash' : ''}${dragOver === folder ? ' amx-drop-into' : ''}`}
-          style={{ paddingLeft: folderPadLeft(depth) }}
+          data-folder-target={folder}
+          style={{ paddingLeft: folderPadLeft(depth), opacity: cutting(folder) ? 0.55 : undefined }}
           {...tipProps(() => [tipT('tip.folder', { files: fileCount, folders: dirCount })])}
           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ kind: 'folder', path: folder, x: e.clientX, y: e.clientY }) }}
           onDragOver={folderDragOver}
@@ -1947,6 +2074,8 @@ export function AmadeusPagesView() {
 
         <div
           ref={scrollRef}
+          tabIndex={0}
+          onKeyDown={onTreeKey}
           onScroll={rootMenu ? () => setMenu(null) : undefined}
           className={`t2s-scroll${dragOver === '' ? ' amx-drop-root' : ''}`}
           // 手机:列表从 Dock 底下穿过去(回收站与智库两行改排在列表末尾,见下),与会话列表同一种让位
@@ -2005,7 +2134,7 @@ export function AmadeusPagesView() {
                     <button className="t2o-plus" title={t('amxv.phone.new')} aria-label={t('amxv.phone.new')} onClick={e => {
                       e.stopPropagation()
                       const box = e.currentTarget.getBoundingClientRect()
-                      setMenu(rootMenu ? null : { kind: 'root', path: '', x: box.left, y: box.bottom })
+                      setMenu(rootMenu ? null : { kind: 'root', creationOnly: true, path: '', x: box.left, y: box.bottom })
                     }}><Plus size={14}/></button>
                   </div>
                   <LibraryLinks />
@@ -2036,66 +2165,13 @@ export function AmadeusPagesView() {
         {phone && vaultRoot && !foreignOwner && <ListFab label={t('amadeus.new.note')} icon={<SquarePen />} onClick={() => void ps().createPage()} onMenu={(at) => setMenu({ kind: 'root', path: '', x: at.x, y: at.y })} />}
       </aside>
 
-      {menu?.kind === 'folder' && (
-        <TreeMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-          <button onClick={() => { setExpanded((prev) => new Set([...prev, ...prefixesOf(menu.path)])); void ps().createPageInFolder(menu.path); setMenu(null) }}><SquarePen size={13} /> {t('amadeus.new.note')}</button>
-          <button onClick={() => newFolder(menu.path)}><FolderPlus size={13} /> {t('amxv.menu.newSubfolder')}</button>
-          <button onClick={() => newBase(menu.path)}><Database size={13} /> {t('amadeus.new.database')}</button>
-          <button onClick={() => newDrawing(menu.path)}><PenTool size={13} /> {t('amadeus.new.drawing')}</button>
-          <button onClick={() => newDashboard(menu.path)}><LayoutDashboard size={13} /> {t('amadeus.new.dashboard')}</button>
-          {pluginFileCreators.map((o) => (
-            <button key={o.item.id} onClick={() => runFileCreator(menu.path, o.item.label, o.item.run)}>
-              <span style={{ display: 'inline-flex', width: 13, justifyContent: 'center', fontSize: 13 }}>{resolveIcon(o.item.icon, '📄')}</span> {o.item.label}
-            </button>
-          ))}
-          <button onClick={() => { const f = menu.path; setMenu(null); void askString(t('amxv.renameFolder'), folderName(f)).then((name) => { const n = name?.trim(); if (n) void ps().renameFolder(f, n) }) }}><Pencil size={13} /> {t('amxv.menu.rename')}</button>
-          {(canRevealInFileManager() || onlineVault) && <button disabled={!!onlineVault} onClick={() => { void amadeus.revealInFileManager(menu.path); setMenu(null) }}><FolderOpen size={13} /> {t('objects.file.reveal')}</button>}
-          {fullSync && vaultKind === 'local' && (() => {
-            const st = entrySyncState(vaultRoot, menu.path, v2Status)
-            const f = menu.path
-            return <button data-sync-entry={st || 'off'} onClick={() => { setMenu(null); runEntry(f, 'folder') }}>{st === 'explicit' ? <CloudOff size={13} /> : <Cloud size={13} />} {entryLabel(st, 'folder')}</button>
-          })()}
-          {legacySync && window.amadeusSync?.entrySyncEnable && vaultKind === 'local' && (
-            isSyncedEntry(vaultRoot, menu.path) ? (
-              <button onClick={() => { const f = menu.path; setMenu(null); void window.amadeusSync!.entrySyncDisable!(f) }}><CloudOff size={13} /> {t('amxv.menu.cloudSyncOff')}</button>
-            ) : (
-              <button onClick={() => { const f = menu.path; setMenu(null); openCloudSyncDialog(f, 'folder') }}><Cloud size={13} /> {t('amxv.menu.cloudSyncOn')}</button>
-            )
-          )}
-          {!onlineVault && markSupported && cloudLib && !menu.path.includes('/') && !cloudSections?.vaultSecs.some((v) => v.name === menu.path) && (
-            <button onClick={() => { const f = menu.path; setMenu(null); markVaultSection(f, true) }}><FolderSync size={13} /> {t('amxv.menu.vaultSectionOn')}</button>
-          )}
-          {!onlineVault && window.amadeusCollab && (
-            <button onClick={() => {
-              const f = menu.path
-              setMenu(null)
-              // 完整模式下本机库的旧注册前缀不可信(Codex P1-5):v2 的发布接上之前不发,说清楚
-              if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.v2Later')); return }
-              const cloudPath = cloudPathFor(entryVaults, vaultRoot, vaultKind, f)
-              if (!cloudPath) { openCloudSyncDialog(f, 'folder'); return }
-              void window.amadeusCollab!.createPublish('subtree', cloudPath)
-                .then((s) => navigator.clipboard.writeText(s.url).then(() => useApp.getState().toast(t('amxv.publish.done'))))
-                .catch((e) => useApp.getState().toast((e as any)?.code === 'QUOTA' ? ((e as Error).message || t('amxv.publish.quota')) : (e as any)?.status === 404 ? t('amxv.publish.notUploaded') : t('amxv.publish.failed'), true))
-            }}><Share2 size={13} /> {t('amxv.menu.publishFolder')}</button>
-          )}
-          {cloudLib && !menu.path.includes('/') && cloudSections?.vaultSecs.some((v) => v.name === menu.path)
-            ? <button className="danger" disabled aria-disabled="true" title={t('ssync.web.rootProtected')} data-root-protected=""><Trash2 size={13} /> {t('amxv.menu.delete')}</button>
-            : <button className="danger" onClick={() => { const f = menu.path; setMenu(null); if (confirmedDelete('folder', f)) void ps().deleteFolder(f) }}><Trash2 size={13} /> {t('amxv.menu.delete')}</button>}
-        </TreeMenu>
-      )}
-      {menu?.kind === 'vaultsec' && (
-        <TreeMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-          {/* 智库同步第 2 步:云端笔记里的旧库根是别的电脑新同步的去处(legacy-root),网页 / 手机上不再取消分区、不删,删库到蓬洲云 */}
-          <button disabled aria-disabled="true" title={t('ssync.web.rootProtected')} data-root-protected=""><FolderMinus size={13} /> {t('amxv.menu.vaultSectionOff')}</button>
-          {protectCloudSections && <button className="danger" disabled aria-disabled="true" title={t('ssync.web.rootProtected')} data-root-protected=""><Trash2 size={13} /> {t('amxv.menu.delete')}</button>}
-          <div className="amx-menu-note">{t('ssync.web.rootProtected')}</div>
-        </TreeMenu>
-      )}
-      {rootMenu && webRootMenu && (
-        <TreeMenu x={rootMenu.x} y={rootMenu.y} onClose={() => setMenu(null)}>
-          <CtxMenuButtons items={rootMenuItems()} />
-        </TreeMenu>
-      )}
+      {move && move.root === vaultRoot && <FolderPickerDialog title={t('treeMenu.move')}
+        folders={folders.filter(dir => !move.items.some(i => dir === i.source || dir.startsWith(i.source + '/')))}
+        currentFolder={move.items.length === 1 ? parentOf(move.items[0].source) : '/'}
+        onClose={() => setMove(null)} onPick={dest => void pasteNotes(dest, move, true)} />}
+      {menu && webTreeMenu && <MenuSurface x={menu.x} y={menu.y} menu={treeMenu(menu)}
+        returnFocus={Date.now() - lastContextTarget.at < 1000 ? lastContextTarget.el : document.activeElement}
+        onClose={() => setMenu(null)} />}
 
       {cloudPanel && <CloudVaultPanel onClose={() => setCloudPanel(false)} />}
     </div>
@@ -2598,7 +2674,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     return () => { window.removeEventListener('dragend', clear); window.removeEventListener('drop', clear) }
   }, [dragging])
   // 笔记多功能菜单(Obsidian 式右上角 ⋮):导出/收藏/定位/删除。
-  const [noteMenu, setNoteMenu] = useState<{ x: number; y: number; objects: SheetMenu } | null>(null)
+  const [noteMenu, setNoteMenu] = useState<{ x: number; y: number; path: string | null; scope: string; objects: SheetMenu } | null>(null)
   // 「⋯」里关于这篇文件本身的那几项走 LCL 对象层(objects/note.tsx);删除用本面板这份 store(place.container = 本面板的 scope)
   const pageScope = usePageScope()
   const [historyFor, setHistoryFor] = useState<string | null>(null) // 「⋯ → 版本历史」面板开着的那篇(C-20)
@@ -2625,6 +2701,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   useEntrySync((s) => s.vaults) // 订阅注册表变更驱动重渲(isSyncedEntry 读 getState)
   useEffect(() => { ensureEntrySyncSubscribed() }, [])
   const canEntrySync = !!window.amadeusSync?.entrySyncEnable && vaultKind === 'local'
+  useMenuSession(!!noteMenu, () => setNoteMenu(null))
   useEffect(() => {
     if (!noteMenu) return
     const close = (): void => setNoteMenu(null)
@@ -2852,6 +2929,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
 
   // 顶栏/菜单/移动端胶囊的「当前笔记」:v3 = activePage;unified 不设 activePage,用 leaf 认领的路径。
   const barPath = activePage ?? (unifiedRoute && notePath ? notePath : null)
+  useEffect(() => { setNoteMenu(null) }, [barPath, vaultRoot])
   const pinned = !!barPath && pinsArr.includes(barPath)
   // 第 2 步完整模式:顶栏云按钮看 v2 的范围(null = 不是完整模式,照旧看条目同步)
   const barEntry = useV2EntrySync(myPs().vaultRoot, vaultKind === 'local' ? barPath : null)
@@ -3154,15 +3232,18 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               const r = e.currentTarget.getBoundingClientRect()
               // 关于文件本身的那几项在点开这一刻冻结(目标 + 「还是那个文件」的快照),菜单开着时重画不换
               const objects = barPath ? buildObjectMenu({ refs: [noteRef(barPath)], place: { kind: 'note-more', container: pageScope } }) : { sections: [] }
-              setNoteMenu({ x: Math.max(8, Math.min(r.right - 180, window.innerWidth - 196)), y: r.bottom + 4, objects })
+              setNoteMenu({ x: r.right, y: r.bottom + 4, path: barPath, scope: pageScope, objects })
             }}
           >
             <MoreHorizontal size={14} />
           </button>
         </div>
       )}
-      {noteMenu && barPath && (
-        <OverlayAt className="ctx-menu" x={noteMenu.x} y={noteMenu.y} onClick={(e) => e.stopPropagation()}>
+      {noteMenu && barPath && noteMenu.path === barPath && noteMenu.scope === pageScope && (
+        <OverlayAt className="ctx-menu" role="menu" alignEnd onKeyDown={e => {
+          if (e.key === 'Escape' || e.key === 'Tab') { e.stopPropagation(); setNoteMenu(null); return }
+          moveMenuFocus(e)
+        }} x={noteMenu.x} y={noteMenu.y} onClick={(e) => e.stopPropagation()}>
           {readingMode && <button disabled={readingMode.busy} onClick={() => { setNoteMenu(null); readingMode.toggle() }}>
             {readingMode.on ? <Pencil size={13} /> : <BookOpen size={13} />} {t(readingMode.on ? 'reading.edit' : 'reading.mode')}
           </button>}
@@ -3182,6 +3263,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           )}
           {unifiedRoute && canPageHistory() && <button data-page-history onClick={() => { setNoteMenu(null); setHistoryFor(barPath) }}><HistoryIcon size={13} /> {t('pghist.menu')}</button>}
           {/* 关于文件本身的(收藏 / 云同步 / 在文件管理器中显示 / 复制路径 / 删除):对象层同一份,树上右键也是它们 */}
+          <button data-act="locate" onClick={() => { setNoteMenu(null); revealInTree(barPath) }}><FolderOpen size={13} /> {t('fileTab.locate')}</button>
           <MenuRows menu={noteMenu.objects} onPick={() => setNoteMenu(null)} leadingSeparator />
         </OverlayAt>
       )}

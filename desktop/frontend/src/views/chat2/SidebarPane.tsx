@@ -1,3 +1,6 @@
+import { localSessionActions } from './localSessionMenu'
+import { sessionActions, sessionSections } from './sessionMenu'
+import { businessSections, keepNativeMenu, menuKey, useBusinessMenu } from '../../components/CtxMenuButtons'
 /**
  * 侧栏(编辑式新视觉,全量重写——非换肤)。完整复刻旧 Sidebar 的行为:
  * 按工作区分组(Cloud / Tangu 默认 常驻 + 本地)、组拖拽排序、折叠持久化、
@@ -6,11 +9,11 @@
  * 样式全在 sidebar2.css(t2s- 前缀,token 驱动);右键菜单复用 base.css 的 .ctx-menu。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AppWindow, Plus, MoreHorizontal, Pencil, Archive, ArchiveRestore, Trash2, ChevronRight, Folder, FolderOpen, Cloud, FolderPlus, SquarePen, Smartphone, Send, MessagesSquare, MessageSquare, Bot, GitBranch, Pin, PinOff, Info, NotebookPen, Smile, CircleAlert, Check, PanelTop } from 'lucide-react'
+import { AppWindow, Plus, MoreHorizontal, Pencil, Archive, ArchiveRestore, Trash2, ChevronRight, Folder, FolderOpen, Cloud, FolderPlus, SquarePen, Smartphone, Send, MessagesSquare, MessageSquare, Bot, GitBranch, Pin, PinOff, Info, CircleAlert, PanelTop } from 'lucide-react'
 import { SessionIcon, SessionIconPicker } from '../../components/SessionIcon'
 import { folderPadLeft, rowPadLeft } from '@amadeus/lib/treeIndent'
 import { SidebarRow } from '../../components/SidebarRow'
-import { dragGrab, landWhenMoved, moveTo, releasePoint, startOpenDrag, OverlayAt, nativeSheetPresenter, presentNativePrompt, useNativeChromeSpaces, useNativeSheetMenu, useSegDir, useSegFlow, type LandPoint, type SheetMenuItem } from '@lcl/engine'
+import { dragGrab, landWhenMoved, moveTo, releasePoint, startOpenDrag, nativeSheetPresenter, presentNativePrompt, useNativeChromeSpaces, useSegDir, useSegFlow, type LandPoint, type SheetMenuItem } from '@lcl/engine'
 import { ProjectIcon } from '../../components/ProjectIcon'
 import { RemoveDialog } from '../../components/RemoveDialog'
 import { isProjectWorkspace } from '../../stores/projectSettings'
@@ -25,14 +28,12 @@ import { setChatRefDrag } from '../../components/chatDragRef'
 import { isOrbitPinned, orderOrbitEntries, type OrbitPinTimes } from './orbitPins'
 import { displaySessionTitle, workspaceGroupLabel } from '../../sessionTitle'
 import '../../styles/sidebar2.css'
-import { CtxMenuButtons } from '../../components/CtxMenuButtons'
 import { AttentionDot, StatusMark } from './AttentionDot'
 import { ProjectRelinkDialog, onProjectRelinked, swapKey, useMissingProjects } from './ProjectRelink'
 import { SessionBgMark } from './BackgroundProcs'
 import { EXPAND_STEPS, WS_EXPAND_EVENT, expandStepOf, expandedExtra, setExpandStep, setExpandedExtra } from './wsExpand'
 import { mergeStatus, nestSessions, sessionAncestors, sessionDescendants, rowStatus, type RowStatus, type TreeNode } from './sessionTree'
 import { homeTarget } from '../../services/engine/targets'
-import { canTurnChatIntoNote, turnChatIntoNote } from './chatToNote'
 import { confirmDeleteSessions } from './sessionDelete'
 import { toggleArchived, useArchivedFloatOpen } from './ArchivedView'
 import { formatRowTime } from '../../format/time'
@@ -396,15 +397,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
 
   useEffect(() => { if (renaming) renameRef.current?.select() }, [renaming])
   useEffect(() => { if (wsRenaming) wsRenameRef.current?.select() }, [wsRenaming])
-  useEffect(() => {
-    if (!menu && !wsMenu) return
-    const close = () => { setMenu(null); setWsMenu(null) }
-    window.addEventListener('click', close)
-    window.addEventListener('contextmenu', close)
-    return () => { window.removeEventListener('click', close); window.removeEventListener('contextmenu', close) }
-  }, [menu, wsMenu])
-
   const openMenu = (e: React.MouseEvent, s: SessionRecord) => {
+    if (keepNativeMenu(e)) return
     e.preventDefault(); e.stopPropagation(); setWsMenu(null)
     // 右键落在已选中的会话上 → 整批;落在别处 → 改成只选它。
     const ids = sel.batch(s.id)
@@ -412,6 +406,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     setMenu({ id: s.id, ids, x: e.clientX, y: e.clientY, archived: !!s.archived })
   }
   const openWsMenu = (e: React.MouseEvent, ws: WorkspaceDescriptor) => {
+    if (keepNativeMenu(e)) return
     e.preventDefault(); e.stopPropagation(); setMenu(null)
     setWsMenu({ ws, x: e.clientX, y: e.clientY })
   }
@@ -440,24 +435,28 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     })
   }
 
-  /** 会话菜单的唯一一份条目:Web 右键菜单与 Android 原生半屏(useNativeSheetMenu)都从这里渲染。 */
   const sessionMenuItems = (m: MenuState): SheetMenuItem[] => {
-    const items: SheetMenuItem[] = []
     const one = m.ids.length === 1
-    const s = one ? [...allSessions, ...allArchived].find((x) => x.id === m.id) : undefined
-    // 与笔记树右键菜单同一项(amadeusViews 的「在新标签页打开」);⌘/Ctrl 单击是它的快捷路径。
-    if (one) items.push({ id: 'open-new-tab', label: t('sidebar.openInNewTab'), icon: <Plus size={13} />, run: () => { p.onSelect(m.id, { newTab: true }); setMenu(null) } })
-    if (one) items.push({ id: 'set-icon', label: t('session.icon.set'), icon: <Smile size={13} />, run: () => { setIconPicker({ id: m.id, current: s?.emoji ?? null, x: m.x, y: m.y }); setMenu(null) } })
-    if (one) items.push({ id: 'rename', label: t('sidebar.rename'), icon: <Pencil size={13} />, run: () => { setMenu(null); startRename(m.id) } })
-    if (one && canTurnChatIntoNote()) items.push({ id: 'to-note', label: t('chat.toNote.action'), icon: <NotebookPen size={13} />, run: () => { void turnChatIntoNote(m.id); setMenu(null) } })
-    items.push({
-      id: m.archived ? 'unarchive' : 'archive',
-      label: m.ids.length > 1
-        ? t(m.archived ? 'sidebar.unarchiveN' : 'sidebar.archiveN', { n: String(m.ids.length) })
-        : m.archived ? t('sidebar.unarchive') : t('sidebar.archive'),
-      icon: m.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />,
-      run: () => { for (const id of m.ids) p.onArchive(id, !m.archived); sel.clear(); setMenu(null) },
+    const s = [...allSessions, ...allArchived].find((x) => x.id === m.id)
+    if (!s || !!s.archived !== m.archived) return []
+    const allArchivedNow = () => m.ids.every(id => useApp.getState().archivedSessions.some(x => x.id === id))
+    const items = sessionActions(t, {
+      count: m.ids.length, archived: m.archived,
+      openTab: () => p.onSelect(m.id, { newTab: true }),
+      icon: () => setIconPicker({ id: m.id, current: s.emoji ?? null, x: m.x, y: m.y }),
+      rename: () => startRename(m.id),
+      archive: () => { for (const id of m.ids) p.onArchive(id, !m.archived); sel.clear() },
+      remove: m.ids.every(id => p.archivedSessions.some(x => x.id === id)) ? () => {
+        if (!allArchivedNow() || !confirmDeleteSessions(m.ids.length, displaySessionTitle(s.title, t), t) || !allArchivedNow()) return
+        for (const id of m.ids) p.onDelete(id)
+        sel.clear()
+      } : undefined,
     })
+    if (!one) return items
+    items.push(...localSessionActions(t, m.id))
+    if (s.project_path && !s.projectless && p.workspaces.some(w => isProjectWorkspace(w) && w.key === s.project_path)) {
+      items.push({ id: 'open-project', label: t('sidebar.ws.openMain'), icon: <PanelTop size={13} />, run: () => p.onOpenWorkspace(s.project_path!) })
+    }
     // 通道会话 → 「设为正在连接」(该通道的入站消息改走此会话)。
     const chWs = s?.project_path ? p.workspaces.find((w) => w.kind === 'channel' && w.key === s.project_path) : null
     if (s && chWs?.channel) {
@@ -486,20 +485,6 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
         })
       }
     }
-    // 删除仍只给已归档的(旧规矩:先归档再删);多选时要求**整批都已归档**,免得一刀切进活跃会话。
-    if (m.ids.every((id) => p.archivedSessions.some((x) => x.id === id))) {
-      items.push({
-        id: 'delete', danger: true, icon: <Trash2 size={13} />,
-        label: m.ids.length > 1 ? t('sidebar.deleteN', { n: String(m.ids.length) }) : t('sidebar.delete'),
-        run: () => {
-          const ids = m.ids
-          setMenu(null)
-          if (!confirmDeleteSessions(ids.length, displaySessionTitle(s?.title, t), t)) return
-          for (const id of ids) p.onDelete(id)
-          sel.clear()
-        },
-      })
-    }
     return items
   }
   const wsMenuItems = (w: NonNullable<typeof wsMenu>): SheetMenuItem[] => {
@@ -518,9 +503,13 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     if (!p.flat) {
       items.push({ id: 'ws-open-main', act: 'ws-open-main', label: t('sidebar.ws.openMain'), icon: <PanelTop size={13} />, run: () => { const key = w.ws.key; setWsMenu(null); p.onOpenWorkspace(key) } })
       const step = expandStepOf(w.ws.key)
-      for (const n of EXPAND_STEPS) {
-        items.push({ id: `ws-step-${n}`, act: 'ws-step', checked: n === step, label: t('sidebar.ws.expandStep', { n }), icon: n === step ? <Check size={13} /> : <span className="t2s-menu-blank" />, run: () => { setExpandStep(w.ws.key, n); setWsMenu(null) } })
-      }
+      items.push({
+        id: 'ws-step', label: t('sidebar.ws.expandStep', { n: step }), icon: <MoreHorizontal size={13} />,
+        children: [{ items: EXPAND_STEPS.map(n => ({
+          id: `ws-step-${n}`, act: 'ws-step', checked: n === step, label: t('sidebar.ws.expandStep', { n }),
+          run: () => setExpandStep(w.ws.key, n),
+        })) }],
+      })
     }
     if (!w.ws.system) {
       items.push({ id: 'ws-rename', label: t('sidebar.ws.rename'), icon: <Pencil size={13} />, run: () => { const ws = w.ws; setWsMenu(null); startWsRename(ws) } })
@@ -533,9 +522,11 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
     const s = [...allSessions, ...allArchived].find((x) => x.id === m.id)
     return displaySessionTitle(s?.title, t)
   }
-  // Android:两份菜单改由原生半屏呈现(Web 版此时不渲染);桌面 / 网页恒走 Web 菜单。
-  const webMenu = useNativeSheetMenu(menu, () => menu && { title: sessionMenuTitle(menu), sections: [{ items: sessionMenuItems(menu) }] }, () => setMenu(null))
-  const webWsMenu = useNativeSheetMenu(wsMenu, () => wsMenu && { title: workspaceGroupLabel(wsMenu.ws, t), sections: [{ items: wsMenuItems(wsMenu) }] }, () => setWsMenu(null))
+  useBusinessMenu(menu, menu && { title: sessionMenuTitle(menu), sections: sessionSections(sessionMenuItems(menu)) }, () => setMenu(null))
+  useBusinessMenu(wsMenu, wsMenu && {
+    title: workspaceGroupLabel(wsMenu.ws, t),
+    sections: businessSections(wsMenuItems(wsMenu), ['ws-details', 'ws-open-main'], ['pin', 'unpin', 'ws-rename', 'ws-relink']),
+  }, () => setWsMenu(null))
   const commitWsRename = () => {
     if (wsRenaming && wsDraft.trim()) {
       const ws = p.workspaces.find((w) => w.key === wsRenaming)
@@ -642,7 +633,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
           enterGroup(workspaceKey)
         }
       }}
-      onContextMenu={(e) => openMenu(e, s)}
+      onKeyDown={menuKey} onContextMenu={(e) => openMenu(e, s)}
       // 拖到聊天区 = 插入 [[session:id]] 引用(agent 用 read_session 读)。重命名中不拖,否则选不了文字。
       draggable={!p.timeline && renaming !== s.id}
       onDragStart={(e) => {
@@ -820,7 +811,7 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
                       tipT('tip.sessions', { count: items.length }),
                     ].filter(Boolean))}
                     draggable={manualOrder && wsRenaming !== ws.key}
-                    onContextMenu={(e) => openWsMenu(e, ws)}
+                    onKeyDown={menuKey} onContextMenu={(e) => openWsMenu(e, ws)}
                     onDragStart={(e) => {
                       // 用元素自身作拖影并按抓取点对齐光标(否则默认拖影/setState 重渲会让图标与光标错位)。
                       const r = e.currentTarget.getBoundingClientRect()
@@ -889,18 +880,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
 
       {/* 个人中心卡片 + 设置已移到左侧 ribbon 底部(见 bootstrapEngine rb-settings / rb-account)。 */}
 
-      {menu && webMenu && (
-        <OverlayAt className="ctx-menu" x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-          <CtxMenuButtons items={sessionMenuItems(menu)} />
-        </OverlayAt>
-      )}
 
       {iconPicker && <SessionIconPicker sessionId={iconPicker.id} current={iconPicker.current} x={iconPicker.x} y={iconPicker.y} onClose={() => setIconPicker(null)} />}
-      {wsMenu && webWsMenu && (
-        <OverlayAt className="ctx-menu" x={wsMenu.x} y={wsMenu.y} onClick={(e) => e.stopPropagation()}>
-          <CtxMenuButtons items={wsMenuItems(wsMenu)} />
-        </OverlayAt>
-      )}
       {relinking && <ProjectRelinkDialog ws={relinking.ws} sessionId={relinking.sessionId} onClose={() => setRelinking(null)} />}
       {wsRemoving && (
         <RemoveDialog

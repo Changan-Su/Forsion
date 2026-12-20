@@ -6,7 +6,7 @@ import { Check, GripVertical, LayoutGrid, Minus, Plus, Sparkles } from 'lucide-r
 import { createDropIndicator, land } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { panelToast } from '../components/PanelNotice'
-import { listWidgets, useWidgetListGen, type WidgetListItem } from '../services/widgetClient'
+import { placeableWidget, listWidgets, useWidgetListGen, type WidgetListItem } from '../services/widgetClient'
 import { useWidgetOwner } from '../components/WidgetHost'
 import { componentKey } from '@amadeus-shared/componentRef'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
@@ -279,7 +279,7 @@ export function WidgetLibrary({ layout, onAsk, onDrag }: { layout: HomeLayout; o
   const plugins = usePluginStore((s) => s.plugins)
   useEffect(() => {
     let alive = true
-    listWidgets().then((w) => { if (alive) { setItems(w.filter((x) => x.entry === 'widget.json')); setError('') } }).catch((e) => { if (alive) setError(String(e instanceof Error ? e.message : e)) })
+    listWidgets().then((w) => { if (alive) { setItems(w.filter(placeableWidget)); setError('') } }).catch((e) => { if (alive) setError(String(e instanceof Error ? e.message : e)) })
     return () => { alive = false }
   }, [gen])
   const faces = usePluginStore((s) => s.widgetFaces)

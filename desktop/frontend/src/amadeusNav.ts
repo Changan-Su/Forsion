@@ -23,6 +23,7 @@ import { track } from './achievements/store'
 import { openLocalHtml } from './builtins'
 import { registerMessages, translate } from './i18n'
 import { isCoarsePointer } from './touch'
+import { isDelegatedAdmin } from './services/delegatedAdmin'
 import { countTelemetry } from './telemetrySend'
 
 // 本文件自己的文案(命名空间 `amnav.*`,勿与 i18n.tsx 的 `amadeus.*` 基础词条混用)。
@@ -60,6 +61,17 @@ export async function openNote(path: string, opts?: OpenWhere & { reuseKey?: str
   // 未命名笔记先落标题(已挂着的实例路径没变、挂载 effect 不重跑,所以这里显式要一次);没有标题可聚焦(画布满铺等)才回正文。
   if (UNTITLED_RE.test((path.split('/').pop() ?? '').replace(/\.md$/i, '')) && await focusTitleWhenReady(path)) return
   await focusBodyWhenReady(path)
+}
+
+/** Select an ordinary note without navigating to files handled by another view. */
+export async function pickNote(title: string, onPick: (path: string) => void): Promise<void> {
+  const { useQuickFind } = await import('./quickFind')
+  if (isDelegatedAdmin()) return
+  useQuickFind.getState().openPicker({
+    title,
+    accept: (kind, path) => kind === 'note' && fileViewRef(path)?.type === 'amadeus-editor',
+    onPick,
+  })
 }
 
 async function focusTitleWhenReady(path: string): Promise<boolean> {

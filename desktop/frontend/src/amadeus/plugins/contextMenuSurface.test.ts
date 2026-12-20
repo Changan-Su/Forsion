@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { installNativeSheetPresenter } from '@lcl/engine'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { openPluginContextMenu } from './contextMenuSurface'
@@ -46,6 +47,59 @@ describe('ctx.ui.contextMenu(主页插件化 S7)', () => {
     open([{ label: 'A', run }], () => {})
     act(() => buttons()[0]!.click())
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it('uses web for keepOpen and retires a pending native selection on update', async () => {
+    let pick!: (answer: unknown) => void
+    const present = vi.fn(() => new Promise<unknown>(resolve => { pick = resolve }))
+    const uninstall = installNativeSheetPresenter(present)
+    const stale = vi.fn(), run = vi.fn(), closed = vi.fn()
+    try {
+      const first = open([{ label: 'Check', run }], undefined, { keepOpen: true })
+      expect(buttons()).toHaveLength(1)
+      expect(present).not.toHaveBeenCalled()
+      act(() => first.close())
+      const handle = openPluginContextMenu({ x: 0, y: 0 }, K([{ label: 'Old', run: stale }]), fn => fn(), closed)
+      await vi.waitFor(() => expect(present).toHaveBeenCalledTimes(1))
+      act(() => handle.update(K([{ label: 'New', run }])))
+      await act(async () => { pick({ id: 'i0' }) })
+      expect(stale).not.toHaveBeenCalled()
+      expect(closed).not.toHaveBeenCalled()
+      expect(buttons()[0].textContent).toBe('New')
+      act(() => buttons()[0].click())
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(closed).toHaveBeenCalledTimes(1)
+    } finally { uninstall() }
+  })
+
+  it('falls back on presenter failure and preserves the plugin dispose handle', async () => {
+    const uninstall = installNativeSheetPresenter(async () => { throw new Error('unavailable') })
+    try {
+      const run = vi.fn()
+      const menu = open([{ label: 'Open', run }])
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+      expect(buttons()).toHaveLength(1)
+      act(() => menu.close())
+      expect(buttons()).toHaveLength(0)
+      expect(run).not.toHaveBeenCalled()
+    } finally { uninstall() }
+  })
+
+  it('focuses enabled rows and restores the anchor on Escape', () => {
+    const anchor = document.body.appendChild(document.createElement('button'))
+    anchor.focus()
+    act(() => {
+      openPluginContextMenu({ anchor }, [
+        { kind: 'item', label: 'Disabled', disabled: true, run() {} },
+        ...K([{ label: 'Edit', run() {} }, { label: 'Remove', run() {} }]),
+      ], fn => fn())
+    })
+    expect(document.activeElement).toBe(buttons()[1])
+    act(() => { buttons()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
+    expect(document.activeElement).toBe(buttons()[2])
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(document.activeElement).toBe(anchor)
+    anchor.remove()
   })
 
   it('keepOpen:点了不关,update 换一份行(勾和 run 都换新的);关了之后 update 是空操作', () => {
