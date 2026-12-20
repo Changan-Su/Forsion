@@ -7,6 +7,7 @@
   "description": "捆绑包(bundle)开发模板:一个 Forsion 插件目录内嵌引擎插件(tangu-plugins/)、Agent+技能(agents/)与 Space(spaces/),装一处全就位。",
   "descriptionEn": "Bundle template: one Forsion plugin folder that ships an engine plugin (tangu-plugins/), an agent with its skills (agents/) and a Space (spaces/), all in place after a single install.",
   "main": "main.js",
+  "extensionPoints": [{ "name": "toolbar", "kind": "mount" }],
   "onboarding": {
     "intro": "「打个招呼」要先知道怎么称呼你,填上称呼才能用;引擎工具、Agent 与 Space 装完即就位。",
     "steps": [
