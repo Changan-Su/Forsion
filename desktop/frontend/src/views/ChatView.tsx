@@ -7,7 +7,7 @@ import { appendReviewDraft, setDraftField, useDraftField } from './chat2/compose
 import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
 import { useCreationDesk } from './chat2/useCreationDesk'
-import { useModeRender } from './chat2/useModeRender'
+import { useKnownModeRenders, useModeRender } from './chat2/useModeRender'
 import { EmptyModeCard, ModeCardSlot, useModeCardMount } from './chat2/ModeCards'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
@@ -454,6 +454,12 @@ export function ChatView({ leaf, params }: ViewProps) {
   const blankProject = !activeId && mvCfg.execMode === 'host' ? (mvCfg.cwd || null) : null
   // 插件模式点名的卡:课题条(对话 / 画布切换那一行居中);空会话卡在 EmptyState2 里由 EmptyModeCard 自己挂卸。内置模式都是 null。
   const modeRender = useModeRender(activeId)
+  const modeList = useApp(state => state.pluginModes)
+  const registered = useKnownModeRenders()
+  const learning = registered.find(m => m.id === 'plugin:study/study' && m.empty)
+  const entry = modeList.find(m => m.id === learning?.id)
+  const showEntry = !!learning && !params.miniSurface && !studioChat && modeRender.modeId === 'task' && activeMessages.length === 0 && mvCfg.execMode === 'host'
+  useEffect(() => { if (showEntry) void useApp.getState().refreshPluginModes?.() }, [showEntry, activeId])
   const subjectCard = useModeCardMount(modeRender.head?.kind === 'subject' ? modeRender.head.card : null, activeId, mvCfg.cwd)
   const focusNow = useEngineFocus((f) => f.ref)
   const skillTarget = useMemo(
@@ -1350,7 +1356,8 @@ export function ChatView({ leaf, params }: ViewProps) {
       {/* 历史读失败也是「没消息」:会话列表里带着最后一句话的就不是没聊过,不出初次招呼 */}
       {!hasMessages && !historyLoading && !canvasOn && dm && !activeSession?.last_line && <DmEmpty slug={dmSlug} />}
       {!hasMessages && !historyLoading && !canvasOn && !dm && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined}>
-        {modeRender.empty && !params.miniSurface ? (fallback: ReactNode) => <EmptyModeCard cardKey={modeRender.empty!.card} sessionId={activeId} cwd={mvCfg.cwd} fallback={fallback} /> : undefined}
+        {modeRender.empty && !params.miniSurface ? (fallback: ReactNode) => <EmptyModeCard cardKey={modeRender.empty!.card} sessionId={activeId} cwd={mvCfg.cwd} fallback={fallback} />
+          : showEntry && entry ? (fallback: ReactNode) => <>{fallback}<button type="button" className="btn sm" style={{ pointerEvents: 'auto' }} onClick={() => void useApp.getState().newModeSession(entry.id)}>{entry.name[document.documentElement.lang.startsWith('zh') ? 'zh' : 'en']} · {t('input.mode.newChat')}</button></> : undefined}
       </EmptyState2>}
 
       {/* 输入区整簇(新对话的项目栏 + 输入卡)一起悬浮:它们**都在 .composer-anchor 里**,

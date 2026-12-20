@@ -1,3 +1,4 @@
+import { confirmModes, requestModeReview } from './confirmModes'
 import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -6089,7 +6090,7 @@ app.whenReady().then(async () => {
         protectedIds: new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map(x => x.id)]),
         exclusive: fn => marketPluginUpdater.exclusive(fn), lock: pluginFolderLock,
         available: async () => (await loadConfig()).mode === 'managed' && !controller.signal.aborted && !parent.isDestroyed(),
-        confirm: async ({ id, version, file, engines, network, reused }) => {
+        confirm: async ({ id, version, file, engines, network, reused, modes }) => {
           if (controller.signal.aborted) return false
           const answer = await dialog.showMessageBox(parent, {
             type: 'warning', title: mt('main.pluginSandbox.installTitle'),
@@ -6102,7 +6103,7 @@ app.whenReady().then(async () => {
             buttons: [mt('main.pluginSandbox.cancel'), mt(reused ? 'main.pluginSandbox.reload' : 'main.pluginSandbox.install')],
             defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
           })
-          return answer.response === 1 && !controller.signal.aborted
+          return answer.response === 1 && !controller.signal.aborted && await requestModeReview(e.sender, id, modes ?? [], controller.signal)
         },
       })
     } catch { return { ok: false, code: 'io_error' } }
@@ -6190,6 +6191,7 @@ app.whenReady().then(async () => {
     const rebase = effType === 'amadeus-plugin' && pluginAddonsEnabled() && addonRebase ? addonRebase : null
     if (rebase) await rebase.ready() // 头一次载入会收拾中断的换上 / 换回(拿同一把锁):先载完再排队
     const { files, kept: addonKept } = await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, async () => {
+      await confirmModes(e.sender, buf, dest, effType, info.installSlug)
       if (effType === 'amadeus-plugin') {
         // A second window may have installed the selected package while it was downloading.
         if (createOnly) await assertNewPluginFolder(tanguHomeDir(), info.installSlug)

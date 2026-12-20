@@ -1,3 +1,4 @@
+import { defineMainMessages, mtFor } from './mainI18n'
 import { installBlankWindowDrag } from './blankWindowDrag'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -1239,4 +1240,69 @@ if (process.isMainFrame) installBlankWindowDrag((phase, dx, dy) => {
   if (phase === 'start') return ipcRenderer.sendSync('window:beginBlankDrag') === true
   ipcRenderer.send('window:blankDrag', phase, dx, dy)
   return true
+})
+
+defineMainMessages({
+  'main.modeReview.title': { zh: '确认新增或变更的对话模式', en: 'Review new or changed chat modes' },
+  'main.modeReview.host': { zh: '新增宿主工具 · ', en: 'Added host tools · ' },
+  'main.modeReview.own': { zh: '新增插件工具 · ', en: 'Added plugin tools · ' },
+  'main.modeReview.write': { zh: '可读取并写入 Agent 记忆', en: 'Can read and write agent memory' },
+  'main.modeReview.read': { zh: '只读 Agent 记忆', en: 'Read-only agent memory' },
+  'main.modeReview.approval': { zh: '审批上限 · ', en: 'Approval ceiling · ' },
+  'main.modeReview.readonly': { zh: '只读', en: 'Read only' },
+  'main.modeReview.contract': { zh: '查看完整模式指令', en: 'View full instructions' },
+  'main.modeReview.cancel': { zh: '取消', en: 'Cancel' },
+  'main.modeReview.install': { zh: '确认并安装', en: 'Confirm and install' },
+})
+
+// The reply port belongs only to this download. Package text never becomes markup.
+ipcRenderer.on('market:reviewModes', (event, data: { slug: string; rows: import('./modeDisclosure').ModeNotice[] }) => {
+  const port = event.ports[0]
+  const zh = document.documentElement.lang.toLowerCase().startsWith('zh')
+  const card = document.createElement('dialog')
+  card.className = 'mk-mode-review'
+  const add = <K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, content = '') => {
+    const el = document.createElement(tag)
+    el.textContent = content
+    parent.append(el)
+    return el
+  }
+  const body = add(card, 'div')
+  body.className = 'mk-src-confirm'
+  const title = mtFor(zh ? 'zh' : 'en', 'main.modeReview.title')
+  card.setAttribute('aria-label', title)
+  add(body, 'strong', title)
+  add(body, 'div', data.slug)
+  for (const row of data.rows) {
+    const group = add(body, 'section')
+    add(group, 'strong', (zh ? row.name.zh : row.name.en) + ' · ' + row.key)
+    if (row.host.length) add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.host') + row.host.join(', '))
+    if (row.own.length) add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.own') + row.own.join(', '))
+    const write = row.memory === 'agent'
+    const memory = add(group, 'div', write ? mtFor(zh ? 'zh' : 'en', 'main.modeReview.write') : mtFor(zh ? 'zh' : 'en', 'main.modeReview.read'))
+    if (write) memory.style.color = 'var(--warning)'
+    add(group, 'div', mtFor(zh ? 'zh' : 'en', 'main.modeReview.approval') + (row.approval === 'readonly' ? mtFor(zh ? 'zh' : 'en', 'main.modeReview.readonly') : row.approval))
+    const details = add(group, 'details')
+    add(details, 'summary', mtFor(zh ? 'zh' : 'en', 'main.modeReview.contract'))
+    add(details, 'pre', row.contract)
+    add(details, 'pre', row.settings)
+  }
+  const actions = add(body, 'div')
+  actions.className = 'mk-src-acts'
+  const cancel = add(actions, 'button', mtFor(zh ? 'zh' : 'en', 'main.modeReview.cancel'))
+  cancel.className = 'btn sm'
+  cancel.onclick = () => card.close()
+  const accept = add(actions, 'button', mtFor(zh ? 'zh' : 'en', 'main.modeReview.install'))
+  accept.className = 'btn sm primary'
+  let confirmed = false
+  accept.onclick = e => { if (e.isTrusted) { confirmed = true; card.close() } }
+  const timeout = setTimeout(() => card.close(), 180000)
+  card.onclose = () => {
+    clearTimeout(timeout)
+    port.postMessage(confirmed)
+    port.close()
+    card.remove()
+  }
+  document.body.append(card)
+  card.showModal()
 })

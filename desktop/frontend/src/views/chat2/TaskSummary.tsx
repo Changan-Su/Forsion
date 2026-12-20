@@ -642,7 +642,9 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)
-  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
+  const first = knownModes.find(m => m.id === railModeId)?.surround?.rail?.cards?.[0]
+  const lead = sessionId && plugins.find(p => p.key === first)
+  const defaults = [...(lead ? [lead.key] : []), ...BUILTIN, ...(sessionId ? plugins.filter(p => p !== lead).map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
   // 小组件之间的先后只认板上的顺序(拖动写回板),和别的卡的相对位置照旧记在本机
   let wi = 0
   const ordered = orderCards(Object.keys(cards), defaults, withHumanDeskSlot(prefs.order)).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))

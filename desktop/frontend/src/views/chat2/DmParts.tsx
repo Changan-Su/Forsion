@@ -190,13 +190,13 @@ function TopicEditPop({ anchor, sessionId, topic, segment, onClose }: { anchor: 
 }
 
 /** 「用了 N 分钟 · 看过程」:过程(思考 / 工具)照常跑,只是收起来不摆在聊天里;点了展开这一条的过程行。 */
-export function DmWorkLine({ spanMs, open, onToggle }: { spanMs: number | null; open: boolean; onToggle: () => void }): React.ReactElement {
+export function DmWorkLine({ spanMs, open, onToggle, summary }: { summary?: string; spanMs: number | null; open: boolean; onToggle: () => void }): React.ReactElement {
   const { t } = useI18n()
   const d = spanMs == null ? null : spanMs < 60_000 ? t('dm.work.underMin') : t('dm.work.min', { n: Math.round(spanMs / 60_000) })
   return (
     <div className="t2-dm-work" data-dm-work={open ? 'open' : 'closed'}>
-      {d && <span>{t('dm.work.took', { d })}</span>}
-      {d && <span aria-hidden="true"> · </span>}
+      {summary ? <span>{summary}</span> : d && <span>{t('dm.work.took', { d })}</span>}
+      {(summary || d) && <span aria-hidden="true"> · </span>}
       <button type="button" aria-expanded={open} onClick={onToggle}>{t(open ? 'dm.work.hide' : 'dm.work.show')}</button>
     </div>
   )

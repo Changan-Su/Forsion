@@ -1,3 +1,4 @@
+import { modeChanges } from './modeDisclosure'
 import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../shared/marketplace'
 /**
  * Marketplace plugin updates and the local version store.
@@ -229,6 +230,7 @@ export function createMarketPluginUpdater(o: {
       const dirs = await engineHalfDirsIn(dest(x))
       if (dirs === null || dirs.some((d) => ADDON_ENGINE_ALLOWED_DIRS.includes(d))) throw new Error('install: an add-on that carries tools or skills cannot be updated in place by a release that is no longer an add-on; uninstall it first')
     }
+    if (!downgrade && (await modeChanges(dir, dest(x), x.type === 'amadeus-plugin')).length) throw new Error('install: mode changes require manual confirmation')
     await assertCompatible(x.type, next, dir)
   }
   /** A staged add-on package that passes with the switch on (it could only be staged while on): with the switch off at this launch
