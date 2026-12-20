@@ -1,13 +1,16 @@
+import { memberCore } from '../desktop/shared/memberCores'
+import { memberCalendar } from './memberCalendar'
+import { recoverableMemberFile } from './memberRecovery'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IPC } from '../desktop/shared/amadeus/ipc'
-import { memberDataAccess, WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
+import { memberDataAccess, CALENDAR_READ, CALENDAR_WRITE, WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../desktop/shared/unitPreferences'
 import type { LocalRuntime } from './runtimeTypes'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-type Spaces = { memberUi?: Array<{ plugin: string; generation: number; profile?: { workFolder: boolean } }>; spaces: Array<{ plugin: string; id: string }> }
+type Spaces = { memberUi?: Array<{ plugin: string; generation: number; version?: string; webDigest?: string; profile?: { spaces?: string[]; workFolder: boolean } }>; spaces: Array<{ plugin: string; id: string }> }
 type Check = (ticket: string, user: string, requested: undefined, signal: AbortSignal, mode: 'read' | 'write') => Promise<Spaces | null>
 type Input = { ticket: string; user: string; commit?: string; channel: string; args: unknown[]; revision?: string }
 const error = (status: number) => ({ status, body: { error: 'Member data unavailable' } })
@@ -38,14 +41,16 @@ export function memberData(dataDir: string, unit: string, check: Check, notes: (
     }
     const plugin = channel === IPC.pluginDataRead || channel === IPC.pluginDataWrite
     const work = channel === WORK_READ || channel === WORK_WRITE
-    if (work && (!ui || typeof args[0] !== 'string' || !ui.owns(args[0]))) return error(403)
+    const calendar = channel === CALENDAR_READ || channel === CALENDAR_WRITE
+    if ((work || calendar) && (!ui || typeof args[0] !== 'string' || !ui.owns(args[0]))) return error(403)
     const prefs = channel === 'preferences.get' || channel === 'preferences.patch'
     const allowed = async (proof: string) => {
       const catalog = await check(proof, user, undefined, signal, mode)
       if (!catalog) return false
       if (prefs) return catalog.spaces.length > 0 || !!catalog.memberUi?.length
       const entry = catalog.memberUi?.find(row => row.plugin === args[0])
-      if (work) return entry?.profile?.workFolder === true && entry.generation === args[1] &&
+      if (work || calendar) return !!entry && entry.generation === args[1] &&
+        (calendar ? memberCore(entry)?.capabilities.includes('calendar') === true : entry.profile?.workFolder === true) &&
         catalog.spaces.some(row => row.plugin === 'amadeus' && row.id === 'amadeus')
       if (plugin && entry) return entry.generation === args[channel === IPC.pluginDataWrite ? 2 : 1]
       return catalog.spaces.some(row => plugin ? row.plugin === args[0] : row.plugin === 'amadeus' && row.id === 'amadeus')
@@ -64,11 +69,18 @@ export function memberData(dataDir: string, unit: string, check: Check, notes: (
         await mkdir(dir, { recursive: true, mode: 0o700 })
         const runtime = notes()
         if (!runtime?.memberNotes || (work && !runtime.memberWorkFiles)) return error(503)
-        const result = await runtime.memberNotes(dir, channel, args, async () => {
-          if (mode === 'write' && !await allowed(commit!)) throw Error('Permission changed')
+        const active = () => {
           signal.throwIfAborted()
           if (runtime !== notes()) throw Error('Runtime changed')
-        })
+        }
+        const guard = async () => {
+          if (mode === 'write' && !await allowed(commit!)) throw Error('Permission changed')
+          active()
+        }
+        if (calendar) return { status: 200, body: { result: await memberCalendar(dir, channel, args, guard, dataDir) } }
+        const result = work
+          ? await recoverableMemberFile(dir, channel, args, guard, (ch, a, check) => runtime.memberNotes!(dir, ch, a, check), active, dataDir)
+          : await runtime.memberNotes(dir, channel, args, guard)
         return { status: 200, body: { result } }
       }
       const file = join(dir, prefs ? 'preferences.json' : digest(args[0]) + '.json')

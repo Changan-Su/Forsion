@@ -1,3 +1,4 @@
+import { memberCore } from '../desktop/shared/memberCores'
 import { accountJsonRoute, accountWorkspaceRoute } from '../tangu-agent/src/contracts/accountRoutes'
 import { sendNoRoute } from './noRoute'
 import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
@@ -444,7 +445,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
           const policy = spaceProvider(unitId, identity.userId)
           if (!policy) return null
           const files = memberNotes()?.memberWorkFiles && catalog.spaces.some(row => row.plugin === 'amadeus' && row.id === 'amadeus')
-          const visible = (await ui.catalog(identity.uiGrants, policy)).filter(row => !row.profile?.workFolder || files)
+          const visible = (await ui.catalog(identity.uiGrants, policy)).filter(row => (!row.profile?.workFolder && !memberCore(row)) || files)
           for (const row of visible) for (const id of row.profile?.spaces ?? [row.plugin]) {
             catalog.spaces.push({ id, plugin: row.plugin, version: row.version })
           }
@@ -454,7 +455,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
             catalog.unavailable = false
           }
           return { version: config.version, unitId, userId: identity.userId, memberData: true, ...catalog,
-            memberUi: visible, memberUiAdmin: !!identity.operator && policy.packages === 'published' && !!delegatedAdmin(),
+            memberRecovery: true, memberUi: visible, memberUiAdmin: !!identity.operator && policy.packages === 'published' && !!delegatedAdmin(),
             memberMarket: !!market && !!identity.operator }
         }
         return { version: config.version, unitId, userId: identity.userId, memberData: true,

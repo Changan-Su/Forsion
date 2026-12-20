@@ -15,7 +15,7 @@ import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
 import { IPC } from '@amadeus-shared/ipc'
 import { memberFiles } from './memberFiles'
-import { memberDataAccess } from '../../desktop/shared/memberData'
+import { CALENDAR_READ, CALENDAR_WRITE, memberDataAccess } from '../../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
 import type { PluginAccount } from '../../desktop/frontend/src/amadeus/plugins/types'
@@ -29,6 +29,8 @@ interface MemberPage {
   modelAutomation?: boolean
   releases?: boolean
   uiAdmin?: boolean
+  recovery?: boolean
+  calendarGrant?: { plugin: string; generation: number }
   uiFiles?: Map<string, boolean>
   uiGenerations?: Map<string, number>
   userId: string
@@ -330,15 +332,31 @@ export async function installUnitShim(): Promise<boolean> {
     // 笔记库整个在白名单外(vault/*、asset-token、events 都 403):不挂文件桥,笔记 / 日历 / 插件这些面也就不长出来。
   } else {
     const { createUnitAmadeusBridge } = await import('./amadeus/unitBridge')
+    const calendar = member?.notes && member.calendarGrant
+    const scope = calendar && [calendar.plugin, calendar.generation]
     window.amadeus = await createUnitAmadeusBridge({
+      memberCalendar: scope ? {
+        read: async () => {
+          const row = await operation(CALENDAR_READ, scope) as { status: string; version?: string; data?: unknown }
+          if (row?.status === 'empty') return { status: 'empty' }
+          if (row?.status !== 'ok' || !row.version || !row.data) throw Error('Missing calendar revision')
+          return { status: 'ok', version: row.version, data: row.data as import('@amadeus-shared/db/schema').DbFile }
+        },
+        write: async (data, version) => {
+          const row = await operation(CALENDAR_WRITE, [...scope, data, version]) as { ok: boolean; version?: string }
+          if (row?.ok === false) return { ok: false }
+          if (row?.ok !== true || !row.version) throw Error('Unconfirmed calendar write')
+          return { ok: true, version: row.version }
+        },
+      } : undefined,
       base: base().href,
       browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
       memberNotes: member?.notes ? operation : undefined,
-      memberPluginFiles: member?.uiFiles ? id => {
+      memberPluginFiles: member?.uiFiles ? (id, onRecovery) => {
         if (!member.uiFiles?.has(id)) return
         const generation = member.uiGenerations?.get(id)
-        return memberFiles(id, generation ?? 0, !!member.notes && !!generation && member.uiFiles.get(id) === true, operation)
+        return memberFiles(id, generation ?? 0, !!member.notes && !!generation && member.uiFiles.get(id) === true, operation, member.recovery ? { onRecovery } : undefined)
       } : undefined,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
