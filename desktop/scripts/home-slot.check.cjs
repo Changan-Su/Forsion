@@ -8,7 +8,7 @@
  *   1 主位槽在场,且是 Space 区第一格:紧贴在上区之上(间距 ≤ 8px),不再悬在两组正中
  *   2 ⚠️同一个 Space 不在条上出现两次:主页只在主位槽里,上区没有它
  *   3 ⚠️右键换主位:新的进槽、旧的回上区、**回到它在用户排的序里原来那一格**,
- *     且 `forsion_tangu_ribbon_order` 一个字都没变 —— 换法必须是 addRibbonIcon 改 side,
+ *     且 上区排序 一个字都没变 —— 换法必须是 addRibbonIcon 改 side,
  *     不能 removeRibbonIcon(那会把 id 从持久顺序里抹掉,换回来的图标掉到区末尾 =
  *     每换一次主位就打乱一次用户排的序)。
  *     ⚠️夹具**必须先种一份非空的持久顺序**:顺序为空(从没拖过 ribbon)时「顺序没变」恒真,
@@ -55,7 +55,7 @@ const SNAP = `(() => {
       .map((e) => { const b = e.querySelector('.rb-space'); return { id: e.getAttribute('data-id'), name: b.getAttribute('aria-label') || b.querySelector('.rb-label')?.textContent || '' } }),
     slot: names('.rb-home .rb-space'),
     active: localStorage.getItem('forsion_tangu_active_space'),
-    order: JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'),
+    order: (JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3') || '{}').order ?? JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')),
     slotPref: localStorage.getItem('forsion_home_slot_space'),
     geom: { topG: box('.rb-top'), homeG: box('.rb-home'), botG: box('.rb-bottom') },
   }
@@ -160,7 +160,7 @@ async function main() {
     //   先种一份**非空**顺序(把主页放中间),否则「顺序没变」是空断言。
     const SEED = ['space:tangu', 'space:inbox', 'space:home', 'space:amadeus', 'space:calendar', 'space:coding', 'space:automation', 'space:public']
     //   置顶组清空(用户全取消后的真实状态):本条只验主位换进换出不挪格,缺省置顶会把 Amadeus / 日历提到最前、和种的序对不上。
-    await win.evaluate(`(() => { localStorage.setItem('forsion_tangu_ribbon_order', ${JSON.stringify(JSON.stringify(SEED))}); localStorage.setItem('forsion_tangu_ribbon_pinned_top', '[]') })()`)
+    await win.evaluate(`(() => { localStorage.setItem('forsion_tangu_ribbon_order', ${JSON.stringify(JSON.stringify(SEED))}); localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ seeded: true, pinnedTop: [], order: JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'), folders: [] })) })()`)
     await reload(win)
     const seeded = await win.evaluate(SNAP)
     if (HOME_PLUGIN_DIR) {

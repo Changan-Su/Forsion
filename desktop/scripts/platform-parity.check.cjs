@@ -158,6 +158,7 @@ const KNOWN_GATES = {
   'window.tangu?.mobile': '移动端标志',
   'window.tangu?.cloudWeb': 'web 云壳标志(cloudWeb shim 注入)— 端判定单源 services/agentRunService.ts 的 currentPlatform();web 有、desktop/mobile 天然无。新会话现已全端默认 Work，此标志用于工作区落点等端差异，不是功能门控',
   'window.tangu?.spacesList': 'Space 配方读盘(用户自建 + 各插件包里带的)— 桌面 = Electron IPC;Android App 自 2026-10-09 起也有(mobile/src/plugins/pluginHost.ts 的 listSpaces,由 mobile/src/main.tsx 在启动模块求值前挂上):只有插件包里带的那一半,装了带 Space 的插件,它的 Space 才进底部导航栏(此前装上只有命令 / 视图,Space 不出现);设备页 = 对端主机的清单(unitShim);web 无此方法 → 不装载',
+  'window.tangu?.spacesUserExists': '桌面用户 Space 删除中断后核对本机目录,移动端与设备页无自建目录',
   'window.tangu?.spacesSave': '用户自定义 Space 写盘 — 仅桌面',
   'window.tangu?.marketList': '应用市场入口(ribbon 图标 + open-market 命令)— 桌面 = Electron IPC;Android App 自 2026-10-02 起也有(mobile/src/plugins/mobileMarket.ts,只装 Forsion 插件,由 mobile/src/main.tsx 在启动模块求值前挂上 → rb-market 经「⋯」菜单可点,MobileRoot 挂了 MarketModal)。web / 设备页无此方法 → 不注册',
   'window.tangu?.submitFeedback': '反馈入口(ribbon 图标 rb-feedback + 命令面板 open-feedback + 输入框 /feedback)— 桌面 = Electron IPC,启动时就在;网页主入口 / Android App 自 2026-11-09 起由 Forsion Extend 装好后经 ctx.app.provideFeedbackChannel 交来(feedbackChannel.ts 把它挂成这个键并补注册入口),MobileRoot 渲染 FeedbackModal 全屏页。没有 Extend 的宿主(开源版网页 / 设备页)照旧没有',
