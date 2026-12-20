@@ -26,7 +26,6 @@ import { useQuotaTierLock } from '../../tangu/quotaCap'
 import { tanguQuotaPrompt, tanguQuotaPromptShownOnce } from '../../tangu/telemetry'
 import { TURN_RESUME_OPEN, parseAutoResume, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { isEngineModelNoApiKey, parseEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
-import { useNoteInsertState } from './insertToNote'
 import * as api from '../../services/backendService'
 import type { UiMessage, TanguDesktopConfig, AgentConfig, StoredDesktopConfig, ToolEvent, InquiryRequest, SketchItem, LiveWait } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
@@ -39,9 +38,9 @@ import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
 import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
-import { ChatIntelligentUi } from '../../components/WidgetHost'
-import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { SketchCards } from '../../components/SketchCard'
+import { ChatIntelligentUi, ChatSketch } from '../../components/WidgetHost'
+import { CarryReceipt } from '../../components/intelligentUiCarry'
 import { PluginToolCard, WidgetFoldButton, usePlannedCardOf, useToolCardOf, type PlannedCardClaim, type ToolCardClaim } from '../../components/PluginToolCard'
 import { HostWebCard, LocalWebCard, isHtmlFile, planWebCards, useSessionCwd, webCardsHere, type WebCardSpec } from './WebCards'
 import { BoardCard, planBoardCards, type BoardCardSpec } from './BoardCards'
@@ -749,19 +748,13 @@ function ApprovalUpdatePreview({ sessionId, callId, preview }: { sessionId?: str
   return <span className="t2-apv-update-preview" title={text}>{text}</span>
 }
 
-/** 「插入笔记」(G3-08):一篇 v4 笔记都没开 → 不出现;开着的全是只读 / 锁定 → aria-disabled + 说明 —— 不用 disabled:
- *  手机上没有悬停,点一下得有人告诉他为什么不行(点了走 onInsert,insertReplyToNote 自己说明)。 */
 function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
   const { t } = useI18n()
-  const state = useNoteInsertState()
-  if (state === 'hidden') return null
-  const ready = state === 'ready'
   return (
     <button
       className="t2-iconbtn"
       data-act="insert-note"
-      aria-disabled={ready ? undefined : true}
-      title={t(ready ? 'chat.action.insertNote' : 'chat.insertNote.none')}
+      title={t('chat.action.insertNote')}
       aria-label={t('chat.action.insertNote')}
       onClick={onInsert}
     >
@@ -1168,6 +1161,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const awaitingAnswer = pendingAsk.length > 0 || planInq?.status === 'pending'
   const voiceMode = !!voice?.on && (msg.status === 'done' || msg.status === 'stopped')
   // 顺序段里已消费的 Sketch 不许再在底部画一次。旧历史/语音消息走尾部兼容路径。
+  // A hot-updated chat can be running on a shell that predates saved HTML widgets.
+  const renderSketch = (item: SketchItem) => {
+    const props = { actions: sketchActions, stateScope: runSid ? `${runSid}:${msg.id}` : undefined, onAsk: handlers?.onSuggest }
+    const key = `sketch-${item.callId}`
+    if (typeof ChatSketch !== 'function') return item.html && <SketchCards key={key} items={[item]} {...props} />
+    return <ChatSketch key={key} item={item} event={msg.toolEvents?.find((e) => e.id === item.callId)} sessionId={runSid} {...props} />
+  }
   const availableSketchIds = new Set((msg.sketches || []).map((item) => item.callId))
   const inlineSketchIds = new Set<string>()
   if (!voiceMode) {
@@ -1262,7 +1262,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                       ? pluginCardNode(part.event, part.claim)
                     : part.t === 'intelligent'
                       ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>
-                    : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
+                    : renderSketch(part.item))}
                 </Fragment>
               ) : null
             })
@@ -1383,7 +1383,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {/* 日程 / 笔记卡:没有分段的消息(老历史、语音)不经 partitionToolSegment,在这里补上 */}
         {[...amadeusPlan].filter(([id]) => !inlineToolIds.has(id)).map(([, spec]) => <AmadeusCard key={`amadeus-${spec.ident}`} spec={spec} messageId={msg.id} sessionId={runSid} />)}
         {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi messageEvents={msg.toolEvents} event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} onCompose={handlers?.onCompose} sessionId={runSid} messageId={msg.id} /></RunContext.Provider>)}
-        {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
+        {trailingSketches.map(renderSketch)}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
         {runSid && msg.operation ? <OperationCard msg={msg} sessionId={runSid} /> : null}
         {trailingCards.map(({ ev, claim }) => pluginCardNode(ev, claim))}

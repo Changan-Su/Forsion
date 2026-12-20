@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'test/homeDashboards.test.ts',
+    'test/homeDashboards.test.ts', 'test/widgetStore.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
     'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
@@ -133,7 +133,9 @@ const suites = {
     'frontend/src/amadeus/plugins/pluginLocalData.test.ts', 'electron/spaceShortcut.test.ts', 'frontend/src/components/onboardingFlow.test.ts',
     'electron/marketInstall.test.ts',
     'frontend/src/components/OnboardingWizard.test.ts',
-    'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts',
+    'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
+    'frontend/src/views/chat2/insertToNote.test.ts',
+    'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',
     'frontend/src/components/intelligentUiCommands.test.ts', 'frontend/src/components/intelligentUiCloudTodos.test.ts',
     'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',

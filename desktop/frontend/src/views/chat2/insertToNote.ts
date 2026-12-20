@@ -1,25 +1,17 @@
-/**
- * 助手回答一键插回笔记(评审 G3-08;对话方案 D22 承诺的「保存到笔记」)。聊天操作行的「插入笔记」按钮走这里:
- *
- * - 落点:这条对话若由「问 Tangu」(G3-04)从某篇笔记的选区 / 块发起,那篇开着就插回那篇、落在被引用块之后;
- *   否则插进**最近用过**的那篇 v4 笔记实例(lifecycle 的 lastActive 口径,G1-02),光标所在顶层块之后,
- *   正文没被聚焦过就插在文末。只读 / 锁定 / 源码模式的实例不接。编辑器那半见 UnifiedPage 的 insertReply。
- * - 内容:摘掉建议 / 任务 / 作品围栏的正文(= 复制按钮给的那份;工具卡与思考本就不在正文里),公式定界符按聊天渲染
- *   同一口径归一(\( \) → $),由编辑器自己的解析器一个事务写入(Cmd+Z 一步撤回)。
- * - 只在点击时写;写完一条带「撤销」的回执,点名落到了哪篇。
- */
-import { useSyncExternalStore } from 'react'
+// The user chooses the destination. A quote only determines where to insert within that note.
+import { usePageStore } from '@amadeus/store/pageStore'
+import { currentAuthGeneration } from '../../stores/appStore'
 import type { UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { normalizeMath } from '../../services/mathNormalize'
-import { subscribeUnified, unifiedHasAny, unifiedHasReplyTarget, unifiedInsertReply, type ReplyAnchor } from '../../amadeus/unified/lifecycle'
+import { hasUnifiedInstance, unifiedInsertReply, type ReplyAnchor } from '../../amadeus/unified/lifecycle'
 import { notifyApp } from '../../stores/notificationStore'
 import { registerMessages, translate } from '../../i18n'
 
 registerMessages({
   'chat.action.insertNote': { zh: '插入笔记', en: 'Insert into note' },
-  'chat.insertNote.none': { zh: '没有可写入的笔记：开着的笔记是只读或已锁定', en: 'No writable note: the open notes are read-only or locked' },
+  'chat.insertNote.pick': { zh: '选择要插入的笔记', en: 'Choose a note to insert into' },
   'chat.insertNote.done': { zh: '已插入「{name}」', en: 'Inserted into “{name}”' },
-  'chat.insertNote.failed': { zh: '没能插入：笔记是只读、已锁定或处在源码模式', en: 'Couldn’t insert: the note is read-only, locked, or in source mode' },
+  'chat.insertNote.failed': { zh: '未能插入，请确认所选笔记仍可编辑。', en: 'Could not insert. Check that the selected note is still editable.' },
   'chat.insertNote.undo': { zh: '撤销', en: 'Undo' },
   'chat.insertNote.undoStale': { zh: '笔记之后又有改动，请在笔记里撤销', en: 'The note has changed since — undo it in the note' },
 })
@@ -69,19 +61,37 @@ function noteName(path: string): string {
   return (path.split('/').pop() || path).replace(/\.md$/i, '')
 }
 
-/** 点「插入笔记」。返回是否插进去了(测试 / 调用方用;提示已在这里发)。 */
-export function insertReplyToNote(body: string, origin: AskOrigin | null): boolean {
+/** Pass the same body as Copy (suggestions, tasks and artifact fences removed), or a complete HTML card fence. */
+export async function insertReplyToNote(body: string, origin: AskOrigin | null): Promise<void> {
   const md = replyMarkdown(body)
-  if (!md) return false
-  if (!unifiedHasReplyTarget()) {
-    notifyApp({ text: translate('chat.insertNote.none'), level: 'info', inAppOnly: true })
-    return false
-  }
-  const done = unifiedInsertReply(md, origin)
-  if (!done) {
-    notifyApp({ text: translate('chat.insertNote.failed'), level: 'warning', inAppOnly: true })
-    return false
-  }
+  if (!md) return
+  const { vaultRoot, onlineVault, vaultSide } = usePageStore.getState()
+  const auth = currentAuthGeneration()
+  const fail = () => notifyApp({ text: translate('chat.insertNote.failed'), level: 'warning', inAppOnly: true })
+  try {
+    const { pickNote, openNote, fileViewRef } = await import('../../amadeusNav')
+    const valid = (path: string) => {
+      const s = usePageStore.getState()
+      return vaultRoot && s.vaultRoot === vaultRoot && s.onlineVault === onlineVault && s.vaultSide === vaultSide
+        && auth === currentAuthGeneration() && s.pages.includes(path) && fileViewRef(path)?.type === 'amadeus-editor'
+    }
+    let picked = false
+    await pickNote(translate('chat.insertNote.pick'), async (path) => {
+      if (picked) return
+      picked = true
+      try {
+        if (!valid(path)) return fail()
+        if (!hasUnifiedInstance(path)) await openNote(path, { newTab: true })
+        if (!valid(path)) return fail()
+        const done = unifiedInsertReply(md, { path, anchor: origin?.path === path ? origin.anchor : null })
+        if (!done) return fail()
+        showReceipt(done)
+      } catch { fail() }
+    })
+  } catch { fail() }
+}
+
+function showReceipt(done: { path: string; undo: () => boolean }): void {
   notifyApp({
     text: translate('chat.insertNote.done', { name: noteName(done.path) }),
     level: 'success',
@@ -94,14 +104,4 @@ export function insertReplyToNote(body: string, origin: AskOrigin | null): boole
       },
     },
   })
-  return true
-}
-
-/** 按钮的三态(实例挂上 / 卸下时刷新,锁定 = 换 key 重挂同样会通知):
- *  hidden = 一篇 v4 笔记都没开(不出按钮;Mini / 浮窗 / 手机上每条回答挂个灰按钮只是噪音,用户 09-29 拍板);
- *  disabled = 开着的全是只读 / 锁定(灰态,点了说明);ready = 有能接的(源码模式点了再说明,不另算一态)。 */
-export type NoteInsertState = 'hidden' | 'disabled' | 'ready'
-const insertState = (): NoteInsertState => (!unifiedHasAny() ? 'hidden' : unifiedHasReplyTarget() ? 'ready' : 'disabled')
-export function useNoteInsertState(): NoteInsertState {
-  return useSyncExternalStore(subscribeUnified, insertState)
 }

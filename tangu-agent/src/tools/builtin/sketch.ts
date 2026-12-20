@@ -422,24 +422,27 @@ export const sketchProvider: ToolProvider = {
         const wantsWidget = args.widget != null || args.edits != null;
         // 定义里没有也挡得住:模型可能照着历史或别处的写法自己带上这几个参数
         if (wantsWidget && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Draw the card without widget and edits.';
+        // Both inline HTML and committed edits render in chat. Register only after a successful save.
+        const accepted = (): string => {
+          if (!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) || !ctx.runId || !ctx.toolCallId)
+            return 'HTML card accepted and sent to the conversation.';
+          registerRenderReceipt(ctx.runId, ctx.toolCallId, typeof args.title === 'string' ? args.title : undefined);
+          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
+        };
         if (args.edits != null) {
           if (!Array.isArray(args.edits)) return 'Error: edits must be a list of { find, replace }.';
           if (html.trim()) return 'Error: send edits or html, not both.';
           // agentLoop 已把参数换成线上旧接口名,原件和模型读到的历史都用新名,find 才对得上
-          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) });
+          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) })
+            .then((result) => {
+              if (result.startsWith('Updated widget ')) accepted();
+              return result;
+            });
         }
         if (!html.trim()) return 'Error: html is required';
         if (html.length > MAX_SKETCH_HTML_CHARS) {
           return `Error: html too large (${html.length} chars, max ${MAX_SKETCH_HTML_CHARS}). Slim the card down or split it into multiple intelligent_ui_html calls.`;
         }
-        // 渲染发生在前端:tool_result 事件(done 且非 Error)触发 SketchCard 从本调用的参数取 HTML 画卡 —— 这里只能说「收到了」。
-        // 报了回执能力的客户端会异步回报画没画成;只在卡确实会画出来时登记(报错的、只改小组件的 edits 都不画卡)。
-        const receipts = !!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) && !!ctx.runId && !!ctx.toolCallId;
-        const accepted = (): string => {
-          if (!receipts) return 'HTML card accepted and sent to the conversation.';
-          registerRenderReceipt(ctx.runId!, ctx.toolCallId!, typeof args.title === 'string' ? args.title : undefined);
-          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
-        };
         if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `${accepted()} ${r}`);
         return accepted();
       },

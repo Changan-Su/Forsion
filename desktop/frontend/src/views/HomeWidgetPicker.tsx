@@ -3,6 +3,7 @@ import { HomeDialog } from './HomeDialog'
 import { registerMessages, useI18n } from '../i18n'
 import { usePageStore } from '@amadeus/store/pageStore'
 import {
+  placeableWidget,
   rememberWidgetProject,
   invalidateWidgets,
   listWidgets,
@@ -11,11 +12,11 @@ import {
 import { widgetRefSource } from '@amadeus-shared/widgetBoard'
 
 registerMessages({
-  'homeWidgetPicker.LinkNativeWidget': { zh: '关联原生小组件', en: 'Link native widget' },
+  'homeWidgetPicker.LinkNativeWidget': { zh: '关联小组件', en: 'Link widget' },
   'homeWidgetPicker.WidgetCatalogUnavailable': { zh: '无法读取组件目录', en: 'Widget catalog unavailable' },
   'homeWidgetPicker.NoNativeWidgetsAvailable': {
-    zh: '暂无可关联的原生小组件',
-    en: 'No native widgets available',
+    zh: '暂无可关联的小组件',
+    en: 'No widgets available',
   },
 })
 
@@ -31,7 +32,7 @@ export function HomeWidgetPicker({ choose, close }: { choose: (text: string) => 
     void listWidgets(project)
       .then((list) => {
         if (!active) return
-        const filtered = list.filter((r) => r.entry === 'widget.json' && /^w_[a-z0-9_-]+$/.test(r.id))
+        const filtered = list.filter((r) => placeableWidget(r) && /^w_[a-z0-9_-]+$/.test(r.id))
         show(filtered.filter((r) => list.filter((other) => other.id === r.id).length === 1))
       })
       .catch(() => {
