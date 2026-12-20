@@ -285,9 +285,12 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
   const isOwnPluginEntry = (e: RecallEntry): boolean => !!ownSource && pluginSourceOf(String(e.content || '')) === ownSource;
   const PLUGIN_NOTES_HEAD = `${PLUGIN_NOTES_PREFACE}\n<${PLUGIN_NOTES_TAG}>`;
   const PLUGIN_NOTES_TAIL = `</${PLUGIN_NOTES_TAG}>\n${PLUGIN_NOTES_CLOSE}`;
-  // 围栏段:先挑出整条放得下的(按顺序,放不下的那条跳过),一条都放不下就整段不出;挑出来的一定放得下,appendSection 不会再截
-  const pluginSection = (kind: 'stable' | 'volatile', lines: Array<{ text: string; id?: string; key?: string }>, budget: number) => {
-    let room = Math.min(budget, cap - used) - (parts.length ? 1 : 0) - PLUGIN_NOTES_HEAD.length - 1 - PLUGIN_NOTES_TAIL.length - 1;
+  // 围栏段:先挑出整条放得下的(按顺序,放不下的那条跳过),一条都放不下就整段不出;挑出来的一定放得下,appendSection 不会再截。
+  // budget 只算条目,围栏本身(前言、标签、收尾提醒)另算,不然稍长一点的条目永远放不进来
+  const pluginSection = (kind: 'stable' | 'volatile', lines: Array<{ text: string; id?: string; key?: string }>, notesBudget: number) => {
+    const frame = (parts.length ? 1 : 0) + PLUGIN_NOTES_HEAD.length + 1 + PLUGIN_NOTES_TAIL.length + 1;
+    const budget = notesBudget + frame;
+    let room = Math.min(budget, cap - used) - frame;
     const fit: typeof lines = [];
     const left: typeof lines = [];
     for (const line of lines) {
