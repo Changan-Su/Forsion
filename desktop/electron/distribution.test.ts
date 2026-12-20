@@ -29,6 +29,7 @@ function config(value?: string) {
   // Generated NSIS template overrides belong to this fixture and are removed by afterAll.
   env.TMPDIR = env.TEMP = env.TMP = fixture
   delete env.FORSION_PRODUCT
+  delete env.FORSION_PRODUCT_FILE
   delete env.FORSION_BUNDLE_EXTEND
   if (value !== undefined) env.FORSION_BUNDLE_EXTEND = value
   return JSON.parse(execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require("./electron-builder.config.cjs")))'], { cwd: app, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString())
@@ -57,6 +58,15 @@ describe('desktop distributions', () => {
     expect(resources).toContain('bundled-plugins/tangu-computer-use')
     expect(resources).toContain('tangu-server/dist')
     expect(c.files).toContain('!node_modules/@forsion/extend/**')
+  })
+
+  it.each([undefined, '0'])('keeps the standard associations in the actual builder config with Extend=%s', (variant) => {
+    const c = config(variant)
+    const extensions = (items: Array<{ ext: string | string[] }>) => items.flatMap(item => item.ext)
+    expect(extensions(c.fileAssociations)).toEqual(['pdf', 'md', 'markdown'])
+    expect(extensions(c.mac.fileAssociations)).toEqual(['docx', 'xlsx', 'pptx'])
+    expect(extensions(c.win.fileAssociations)).toEqual(['docx', 'xlsx', 'pptx'])
+    expect(c.linux.fileAssociations).toBeUndefined()
   })
 
   it('rejects misspelled variant values instead of silently shipping the default', () => {

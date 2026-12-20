@@ -106,8 +106,10 @@ describe('Windows product build', () => {
       appId: input.appId, productName: input.productName, protocols: [], fileAssociations: [],
       extraMetadata: { name: 'isolated-sample-app', forsionBundleExtend: false, isolatedProduct: select().digest },
       win: { icon: join(home, 'icon.ico'), fileAssociations: [] },
+      mac: { fileAssociations: [] },
       nsis: { include: null, deleteAppDataOnUninstall: false, oneClick: true, runAfterFinish: false },
     })
+    expect(cfg.linux.fileAssociations).toBeUndefined()
     expect(cfg.publish).toBeUndefined()
     const targets = cfg.extraResources.map((r: { to: string }) => r.to)
     expect(targets).toContain('product-plugin')
