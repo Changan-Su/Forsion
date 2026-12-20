@@ -440,3 +440,97 @@ it('requires a fresh operator grant and exact staged bytes before changing a sha
     expect(version).toBe('1.0.0')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+it('switches approved UI pairs, preserving personal data, receipts and generation fences across restart', async () => {
+  const { memberUi } = await import('../../unit/memberUi')
+  const { createManagement } = await import('../../unit/management')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const { randomUUID } = await import('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(), 'member-ui-'))
+  const keys = testKeyPair()
+  const plugin = 'member-clock'
+  const signal = new AbortController().signal
+  try {
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [] }) })
+    const grants: import('../../unit/memberUi').Grant[] = []
+    for (const version of ['1.0.0', '2.0.0']) {
+      const source = join(dir, version)
+      await mkdir(join(source, 'spaces', plugin), { recursive: true })
+      await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: plugin, version, apiVersion: 1, main: 'main.js' }))
+      await writeFile(join(source, 'main.js'), 'throw Error("never execute staged code")')
+      await writeFile(join(source, 'spaces', plugin, 'space.json'), JSON.stringify({ id: plugin }))
+      await signDir(source, keys.privateKey)
+      const staged = await stageRelease(dir, source, '2.15.0')
+      grants.push({ plugin, item: 'clock', version, unitDigest: staged.sha256, webDigest: version[0].repeat(64),
+        format: 'notes', latest: version === '1.0.0', rollback: true })
+    }
+    const items = { clock: { plugin, digests: Object.fromEntries(grants.map(g => [g.version, g.unitDigest])) } }
+    const options: Parameters<typeof memberUi>[0] = { dir, unit: 'a', version: '2.15.0', items, releases: management.releases,
+      available: () => true, authorize: async (ticket, user) => user === 'alice' && ticket === 'ok' ? grants : undefined }
+    let ui = memberUi(options)
+    const catalog = () => ui.catalog(grants, { packages: 'published', entitlements: [] })
+    const data = () => memberData(dir, 'a', async ticket => ticket === 'ok' ? {
+      spaces: (await catalog()).map(g => ({ id: g.plugin, plugin: g.plugin })) } : null, () => undefined, signal, undefined, ui)
+    const invoke = (channel: string, args: unknown[], user = 'alice', revision?: string, commit = 'ok') =>
+      data()({ channel, args, user, revision, ticket: 'ok', commit }, signal)
+    const select = async (action: string) => {
+      const reply = await invoke('market.plan', [])
+      const rows = (reply.body as { result: { action: string; releaseId: string }[] }).result
+      return rows.find(r => r.action === action)?.releaseId
+    }
+    const change = async (action: string) => {
+      const choice = await select(action)
+      expect(choice).toBeTruthy()
+      expect((await invoke('market.change', [plugin, randomUUID(), choice])).status).toBe(200)
+    }
+    expect((await invoke('market.plan', [], 'bob')).status).toBe(403)
+    const install = [plugin, randomUUID(), await select('install')]
+    expect((await invoke('market.change', install, 'alice', undefined, 'revoked')).status).toBe(403)
+    expect(await catalog()).toEqual([])
+    const concurrent = await Promise.all([invoke('market.change', install), invoke('market.change', [plugin, randomUUID(), install[2]])])
+    expect(concurrent.map(r => r.status)).toEqual([200, 409])
+    expect(await ui.catalog(grants, { packages: [], entitlements: [] })).toEqual([])
+    const read = (n: number, user = 'alice') => invoke(IPC.pluginDataRead, [plugin, n], user)
+    const revision = async (n: number) => ((await read(n)).body as { revision: string }).revision
+    const save = (n: number, rev: string) => invoke(IPC.pluginDataWrite, [plugin, '{"new":true}', n], 'alice', rev)
+    const old = await revision(1)
+    grants[0].latest = false
+    grants[1].latest = true
+    grants[1].format = 'other'
+    expect(await select('update')).toBeUndefined()
+    grants[1].format = 'notes'
+    await change('update')
+    expect((await save(1, old)).status).toBe(409)
+    expect((await save(2, await revision(2))).status).toBe(200)
+    grants[0].rollback = false
+    expect(await select('rollback')).toBeUndefined()
+    grants[0].rollback = true
+    await change('rollback')
+    ui = memberUi(options)
+    expect((await invoke('market.operation', install.slice(0, 2))).body).toMatchObject({ result: { ok: true, generation: 1 } })
+    expect((await invoke('market.change', install)).status).toBe(200)
+    expect(await catalog()).toMatchObject([{ generation: 3, version: '1.0.0' }])
+    expect((await save(1, await revision(3))).status).toBe(409)
+    expect((await read(3)).body).toMatchObject({ result: '{"new":true}' })
+    expect((await read(3, 'bob')).body).toMatchObject({ exists: false })
+    await change('disable')
+    expect(await catalog()).toEqual([])
+    expect((await read(3)).status).toBe(409)
+    grants[0].rollback = false
+    await change('update')
+    expect(await catalog()).toEqual([])
+    expect(await select('rollback')).toBeUndefined()
+    grants[0].rollback = true
+    await change('rollback')
+    expect(await catalog()).toEqual([])
+    await change('enable')
+    expect((await read(7)).body).toMatchObject({ result: '{"new":true}' })
+    const state = join(dir, 'member-ui', plugin + '.json')
+    await writeFile(state, '{')
+    expect(await catalog()).toEqual([])
+    expect((await invoke('market.change', install)).status).not.toBe(200)
+    expect(await readFile(state, 'utf8')).toBe('{')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

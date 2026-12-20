@@ -188,7 +188,7 @@ export const MEMBER_ACCESS_FEATURE = 'member-access-v1'
 export function createMemberResolver({ origin, unitId, credential }: MemberAuthority) {
   if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(unitId) || typeof credential !== 'function') throw new Error('Invalid member authority')
   const url = new URL(`/api/units/${unitId}/member-identity`, validateRemoteAccount({ origin }).origin)
-  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void, selection?: { item: string; plugin: string; version: string }) => {
+  return async (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void, selection?: { item: string; plugin: string; version: string }, uiPlan = false) => {
     if (typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket) ||
         typeof expectedUser !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expectedUser) ||
         (access !== 'read' && access !== 'write')) return null
@@ -206,7 +206,7 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
       const response = await fetch(url, {
         method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-Unit-Secret': device.unitSecret },
-        body: JSON.stringify({ ticket, selection }),
+        body: JSON.stringify({ ticket, selection, ...(uiPlan && { uiPlan }) }),
         signal: deadline,
       })
       if (response.status !== 200) {
@@ -226,6 +226,7 @@ export function createMemberResolver({ origin, unitId, credential }: MemberAutho
             Number.isSafeInteger(grant.exp) && grant.exp * 1000 > Date.now() + 5000) onModel(body.modelTicket)
       }
       return { userId: expectedUser, access,
+        uiGrants: Array.isArray(body.uiGrants) ? body.uiGrants as import('./memberUi').Grant[] : undefined,
         ...(body.operator === true && (!selection || body.releaseApproved === true) && { operator: true }),
         ...(access === 'write' && body.paid === true && { paid: true }),
         ...(typeof body.schedule === 'string' && /^[0-9a-f]{64}$/.test(body.schedule) && { schedule: body.schedule }) }

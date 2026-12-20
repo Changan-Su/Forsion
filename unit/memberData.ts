@@ -20,13 +20,17 @@ async function assertLocal(path: string) {
 }
 
 // The Unit owns its data directory exclusively. Serialize each member's complete read/modify/commit cycle.
-export function memberData(dataDir: string, unit: string, check: Check, notes: () => LocalRuntime | undefined, lifetime?: AbortSignal, market?: ReturnType<typeof import('./memberMarket').memberMarket>) {
+export function memberData(dataDir: string, unit: string, check: Check, notes: () => LocalRuntime | undefined, lifetime?: AbortSignal, market?: ReturnType<typeof import('./memberMarket').memberMarket>, ui?: ReturnType<typeof import('./memberUi').memberUi>) {
   const queue = new Map<string, Promise<unknown>>()
-  return async (input: Input, signal: AbortSignal) => {
+  const processData = async (input: Input, signal: AbortSignal) => {
     if (lifetime) signal = AbortSignal.any([signal, lifetime])
     const { channel, args, ticket, user, commit } = input
     const mode = memberDataAccess(channel)
     if (!mode || !Array.isArray(args) || (mode === 'write' && typeof commit !== 'string')) return error(400)
+    if (['market.plan', 'market.change', 'market.operation'].includes(channel)) {
+      if (!ui) return error(403)
+      return ui.handle(channel, args, user, ticket, commit, signal).catch(() => error(503))
+    }
     if (channel === 'market.releases' || channel === 'market.apply') {
       if (!market) return error(403)
       try { return { status: 200, body: { result: await market(channel, args, user, ticket, commit, signal) } } }
@@ -93,5 +97,9 @@ export function memberData(dataDir: string, unit: string, check: Check, notes: (
     })
     queue.set(key, job)
     try { return await job } finally { if (queue.get(key) === job) queue.delete(key) }
+  }
+  return async (input: Input, signal: AbortSignal) => {
+    const run = () => processData(input, signal)
+    return ui && Array.isArray(input.args) ? ui.guard(input.channel, input.args, run).catch(() => error(503)) : run()
   }
 }
