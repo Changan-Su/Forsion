@@ -84,6 +84,11 @@ describe('deep declaration and entry pins', () => {
       [{ input: 1, before: 1 }], Array(65).fill(sample(1, 1, 2))]) expect(parseAddonDeep(withRule({ samples }))).toEqual(refused(R.Samples))
   })
 
+  it('rejects a CRLF entry when only the LF bytes were reviewed', async () => {
+    const lf = source.replaceAll('\r\n', '\n')
+    expect(await prepareDeepTrial(declaration(lf), snapshot())).toEqual(refused(R.EntryHash))
+  })
+
   it('pins the base identity, version, entry and declaration digest', async () => {
     for (const [change, reason] of [[{ id: 'other' }, R.Identity], [{ version: '1.2.1' }, R.Version], [{ main: 'other.js' }, R.Entry]] as const) {
       expect(await prepareDeepTrial(declaration(), { ...snapshot(), manifest: { ...base, ...change } })).toEqual(refused(reason))

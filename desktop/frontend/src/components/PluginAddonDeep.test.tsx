@@ -348,13 +348,27 @@ it('keeps an English dialog disabled on an unknown page list even when the trial
   expect(bridge.change).not.toHaveBeenCalled()
 })
 
+it('uses the original without checking the store or changing consent when deep changes are off', async () => {
+  save()
+  setAddonsEnabledForTest(undefined)
+  setAddonsEnabledForTest(true)
+  window.tangu!.pluginAddonDeepEnabled = () => false
+  env.sources[1].installedFrom = 'store'
+  await st().loadExternal()
+  await render()
+  expect(bridge.check).not.toHaveBeenCalled()
+  expect(q('[data-addon-touched="shorter-intervals"]').textContent).toContain('本次启动未开启深改')
+  expect(run('interval')).toBe(14)
+  expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([pair])
+})
+
 it('cannot approve a store change or a missing window list', async () => {
   env.sources[1].installedFrom = 'store'
   bridge.pages = async () => null
   await st().loadExternal()
   await render()
   await click(toggle)
-  expect(q('dialog').textContent).toContain('此版本的桌面端无法核实商店的深改审核结果')
+  expect(q('dialog').textContent).toContain('未能核实这份深改的商店审核结果')
   expect(q('dialog').textContent).toContain('尚未核清')
   expect(q(confirm).disabled).toBe(true)
   expect(confirmAddonDeep(addon(), pair)).toBe(false)
@@ -861,4 +875,35 @@ it.each(['settings', 'dependency'])('confirms a deep change from the %s enable a
   expect(q(confirm)).toBeTruthy()
   await click(confirm)
   expect(run('interval')).toBe(11)
+})
+
+it('asks for separate confirmation again after an identical store reinstall', async () => {
+  const base = 'market-00000000-0000-4000-8000-000000000001'
+  const addon = 'market-00000000-0000-4000-8000-000000000002'
+  const nonce = sha('first install')
+  env.sources = env.sources.map((src, i) => ({ ...src, packageId: src.id, id: i ? addon : base,
+    dir: i ? addon : base, installedFrom: 'store' }))
+  pair = { ...pair, addonId: addon, baseId: base, storeInstallation: nonce }
+  bridge.check = async () => ({ ok: true, source: 'store', pair, rows: env.sources[1].deep!.samples,
+    entry: { original: env.sources[0].code, patched } })
+  const interval = () => st().commands.find(c => c.pluginId === base && c.item.id === 'interval')!.item.run()
+  const current = () => st().plugins.find(p => p.id === addon)!
+  await st().loadExternal()
+  expect(interval()).toBe(14)
+  const shown = addonStatus(current()).deep?.pair
+  expect(shown).toEqual(pair)
+  expect(confirmAddonDeep(current(), pair)).toBe(true)
+  expect(interval()).toBe(11)
+  pair = { ...pair, storeInstallation: sha('reinstall') }
+  await st().reloadExternal()
+  expect(interval()).toBe(14)
+  expect(confirmAddonDeep(current(), shown!)).toBe(false)
+  expect(confirmAddonDeep(current(), pair)).toBe(true)
+  expect(interval()).toBe(11)
+  bridge.check = async () => { throw Error('offline') }
+  await st().reloadExternal()
+  expect(interval()).toBe(14)
+  const change = await listener({ op: 'disable', baseId: base, addonId: addon, pages: null })
+  expect(change).toBe(true)
+  expect(st().disabledIds).toContain(addon)
 })

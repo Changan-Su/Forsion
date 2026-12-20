@@ -78,7 +78,11 @@ An internal change replaces one independent numeric calculation in one external 
 2. Supply the input and both expected results in `deep.samples`. Forsion runs each version in a separate sandbox. All results must match, with at least one change. Users choose Review change, check the samples and the pages that will close, save their work and choose Enable change. When the plugin restarts, reopening the review desk shows 11 days in place of 14.
 3. Updating the base plugin pauses the change. The desk uses the original 14 days. The switch remembers the user’s preference. Check the new source, update the target version and any affected hashes and samples, then reload. Once the checks pass, users choose Enable again and confirm the new calculation. To restore 14 days, turn off the add-on, confirm Turn off change and reopen the review desk.
 
-The desktop app cannot verify store reviews for internal changes, so it cannot enable internal changes from the store.
+## Enable an internal change from the store
+
+Install both the add-on and its designated base plugin from the store. The desktop app checks the download and extracted files at installation. When loading the add-on and confirming activation, it checks the installed version’s review online. The base listing, package IDs, versions, entry hash and change declaration must match the review. After the samples pass, choose Review change and confirm separately.
+
+Updating, reinstalling or rolling back either package invalidates the previous confirmation. If you are offline or the approval has been withdrawn, reloading restores the original calculation. The switch remembers your preference and you can still turn it off. Go online and reload plugins. If verification still fails, reinstall the approved version from the store.
 
 ## When switches are off
 

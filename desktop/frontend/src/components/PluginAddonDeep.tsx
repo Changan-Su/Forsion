@@ -100,7 +100,7 @@ export function DeepDialog({ addon, base, op, recovery, close }: {
             t('addon.deep.noPages', { base: baseName })}</span><small>{t('addon.deep.save')}</small>
         </div></div>
         <div className="un-row"><ShieldCheck size={16} aria-hidden /><div className="un-tx">
-          {t(store ? 'addon.deep.store' : !stale && shown.pair ? 'addon.deep.local' : 'addon.deep.unchecked')}
+          {t(store ? 'addon.deep.store' : stale || !shown.pair ? 'addon.deep.unchecked' : shown.pair.storeInstallation ? 'addon.deep.reviewed' : 'addon.deep.local')}
           <small>{t('addon.deep.pair', { name, version: addon.version, base: baseName, target: target.version })}</small>
         </div></div>
         <div className="un-row"><Undo2 size={16} aria-hidden /><div className="un-tx">{t('addon.deep.undo')}

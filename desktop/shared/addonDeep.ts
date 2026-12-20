@@ -134,6 +134,7 @@ export interface DeepPair {
   addonVersion: string
   addonDigest: string
   declarationHash: string
+  storeInstallation?: string
 }
 export type DeepCheckEvidence = DeepResult<{ pair: DeepPair; source: 'local' | 'store' | 'unknown'; rows: DeepSample[]; entry?: { original: string; patched: string } }>
 
@@ -160,4 +161,4 @@ export interface DeepBridge {
 }
 
 export const sameDeepPair = (a: DeepPair, b: DeepPair) => a.baseId === b.baseId && a.baseVersion === b.baseVersion && a.entryHash === b.entryHash
-  && a.addonId === b.addonId && a.addonVersion === b.addonVersion && a.addonDigest === b.addonDigest && a.declarationHash === b.declarationHash
+  && a.addonId === b.addonId && a.addonVersion === b.addonVersion && a.addonDigest === b.addonDigest && a.declarationHash === b.declarationHash && a.storeInstallation === b.storeInstallation

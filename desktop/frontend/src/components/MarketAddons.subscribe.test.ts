@@ -172,7 +172,7 @@ describe('the subscribe button', () => {
   it('separates store review from approval for internal changes', async () => {
     await mountOne(addon('a1', { capabilities: ['internals', 'internals-raw'], reviewed: true }))
     await click(q('[data-addon-subscribe="off"]'))
-    expect(q('[data-market-addon-deep]')?.textContent).toContain('cannot verify store reviews for internal changes')
+    expect(q('[data-market-addon-deep]')?.textContent).toContain('an online store review check')
   })
 
   it('商店审核标:reviewed:false 的拓展在订阅卡上标未审核', async () => {
