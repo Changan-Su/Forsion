@@ -21,6 +21,7 @@ import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
 import { VaultManager } from './fs/vaultManager'
 import { trashSeedCalendar } from './fs/seedCalendar'
+import { recoverNoteMove } from './fs/entryTransfer'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
 import { createDocStore, sha256File } from './fs/docStore'
@@ -266,8 +267,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const vaultHandlers = new Map<string, (e: unknown, ...args: any[]) => unknown>()
   const isPagePath = (rel: string): boolean => vault.isPagePath(rel)
   const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
-    if (!desktopOnly) vaultHandlers.set(channel, fn)
+    if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
+      if (channel === IPC.transferEntry && (!vault.getRoot() || isManagedCloudVault(vault.getRoot()!))) throw Error('Local vault required')
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
         throw new Error('The active vault changed; reload the current account before editing')
@@ -289,7 +291,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           rendererRoots.set(e.sender.id, mountedRoot)
           landingHost?.localMounted(e, mountedRoot)
         }
-        const ev = casRejected(channel, r) ? undefined : VAULT_WRITE_EVENTS[channel]?.(a, isPagePath) // 被拒的 CAS 没写,不叫人回灌
+        const inspecting = channel === IPC.transferEntry && a[0]?.mode === 'inspect'
+        const ev = inspecting || casRejected(channel, r) ? undefined : VAULT_WRITE_EVENTS[channel]?.(a, isPagePath) // 被拒的 CAS 没写,不叫人回灌
         if (ev) {
           emitRemote(ev[0], ev[1], 'host')
           // Drawing echoes are suppressed by the watcher. Other local renderers
@@ -363,7 +366,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   /** 切到某个根:统一收口(setRoot + watcher + index + 返回渲染端所需载荷)。 */
   const activateRoot = async (root: string, keepLastPage: boolean): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string; strictExistingWrites: true }> => {
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+    const switched = vault.getRoot() !== root
     vault.setRoot(root)
+    if (switched && !isManagedCloudVault(root)) {
+      await recoverNoteMove(vault, root, replayMove).catch(e => console.warn('[amadeus] interrupted move requires attention', e))
+    }
     watcher.start(root)
     // 只有默认库是我们种过的;失败不挡开库,下次再试
     if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
@@ -576,7 +584,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     payload = relPayload(channel, payload)
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents !== sender) w.webContents.send(channel, payload)
   }
-  registerVaultHandlers({ vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, docStore, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }) }) // 版本历史存库外(C-20)
+  const replayMove = registerVaultHandlers({ desktopTransfer: true, vault, index, handle, rememberPage, notifyAll, notifyPeers, logActivity, logNoteEdit, docStore, pageHistory: createPageHistory({ root: () => path.join(tanguDataDir(), 'amadeus-history') }) }) // 版本历史存库外(C-20)
 
   handle(IPC.openAttachment, async (_e, pagePath: string, ref: string) => {
     const abs = await vault.resolveAttachment(pagePath, ref)

@@ -371,6 +371,7 @@ export interface PointMenu {
   name: string
   subject: unknown
   viewId?: string
+  valid(): boolean
   repaint(): void
   release(): void
   close(): void
@@ -387,11 +388,12 @@ export function capturePointMenu(scope: EffectScope, at: PluginMenuAt, opts?: Pl
   checkKind(owner, name, 'menu')
   observed(owner, name, 'menu')
   const anchor = 'anchor' in at ? at.anchor : document.elementFromPoint?.(at.x, at.y)
-  const viewId = anchor ? pointViewOf(scope.pluginId, anchor)?.viewId : undefined
+  const view = anchor ? pointViewOf(scope.pluginId, anchor) : undefined
   let subject: unknown
   try { subject = snapshot(opts?.subject) } catch { return }
   const menu: PointMenu = {
-    owner, name, subject, viewId, repaint: noop, release: noop,
+    owner, name, subject, viewId: view?.viewId, repaint: noop, release: noop,
+    valid: () => !view || !!anchor && anchor.isConnected && pointViewOf(scope.pluginId, anchor)?.root === view.root,
     close() {
       if (openMenu === menu) openMenu = undefined
       menu.release()
@@ -418,9 +420,9 @@ export function pointMenuRows(menu: PointMenu): Map<string, PluginMenuEntry> {
     const ref = { addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && live(menu.owner) && active(hook) }
     const label = item.label
     const prepare = () => {
-      if (openMenu !== menu) return noop
+      if (openMenu !== menu || !menu.valid()) return noop
       const subject = menu.subject
-      return () => { callAddonStep(ref, () => item.run(subject)) }
+      return () => { if (menu.valid()) callAddonStep(ref, () => item.run(subject)) }
     }
     rows.set(hook.id, {
       kind: 'item',

@@ -1,3 +1,4 @@
+import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
 import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaMigration'
@@ -247,9 +248,7 @@ export function AgentsRosterView() {
   const setDefault = async (next: string) => {
     setRosterBusy(true); setRosterError('')
     try {
-      const meta = await putAgentsMeta(homeTarget(), { defaultSlug: next })
-      useApp.setState({ defaultAgentSlug: meta.defaultSlug })
-      emitAgentsChange()
+      await setDefaultAgent(next)
     } catch (error: any) { setRosterError(String(error?.message || error)) } finally { setRosterBusy(false) }
   }
   const reorder = async (from: string, to: string, after = false) => {

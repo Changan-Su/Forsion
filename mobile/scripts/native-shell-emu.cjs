@@ -3097,9 +3097,19 @@ const tabCountText = (list) => {
     // its long-press = the other things to make: the list's root menu, on the native sheet
     await holdEl(`document.querySelector('.mb-drawer--left [data-act="list-fab"]')`)
     const menu = await waitSheet(true)
-    assert.deepEqual(ids(menu).slice(0, 5), ['new-note', 'new-folder', 'new-database', 'new-drawing', 'new-dashboard'])
+    assert.deepEqual(ids(menu).slice(0, 5), ['new', 'import', 'cut', 'copy', 'paste'])
+    for (const id of ['cut', 'copy', 'paste']) {
+      assert.equal(h.byId(menu, 'nativeSheet.item.' + id).enabled, 'false', 'unsupported desktop clipboard action enabled: ' + id)
+    }
     assert.equal(await cdp.eval("!!document.querySelector('.ctx-menu')"), false, 'web menu rendered as well')
     shot('03g-notes-fab-menu')
+    await tapId('nativeSheet.item.new', menu)
+    const creation = await h.waitNodes(l => h.byId(l, 'nativeSheet.item.new-note') ? l : null, { timeout: 5000 })
+    assert.deepEqual(ids(creation.nodes).slice(0, 5), ['new-note', 'new-folder', 'new-database', 'new-drawing', 'new-dashboard'])
+    shot('03g-notes-fab-new')
+    await tapId('nativeSheet.back', creation.nodes)
+    const back = await h.waitNodes(l => h.byId(l, 'nativeSheet.item.new'), { timeout: 5000 })
+    assert.ok(back.hit, 'back from New dismissed the entire sheet')
     h.key(4)
     await waitSheet(false)
     assert.equal(await cdp.eval(nav), 'list', 'the long-press on the main button also made a note')

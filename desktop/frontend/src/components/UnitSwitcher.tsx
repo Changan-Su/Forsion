@@ -1,3 +1,4 @@
+import { businessSections, menuKey, useBusinessMenu } from './CtxMenuButtons'
 import { vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * Forsion Unit 切换器(Ribbon 命令区常驻件,仅真桌面)。吸收原「本地 | 云端」胶囊(VaultSideSwitch
@@ -21,7 +22,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone, Users, X } from 'lucide-react'
-import { OverlayAt } from '@lcl/engine'
+import { SmilePlus, ArrowUpRight } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { notifyApp } from '../stores/notificationStore'
@@ -673,7 +674,7 @@ export function UnitSettings(): React.ReactElement {
   const [note, setNote] = useState<string | null>(null)
   /** LAN 探针结果(进页时探;true = 该设备的 lanUrl 此刻可达)。 */
   const [lanOk, setLanOk] = useState<Record<string, boolean>>({})
-  const [ctxMenu, setCtxMenu] = useState<{ u: UnitInfo; x: number; y: number } | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ id: string; via: 'lan' | 'p2p' | 'tunnel'; x: number; y: number } | null>(null)
   /** 离线设备缺省折起(10-14 用户定:列表主要看在线的)。 */
   const [offlineOpen, setOfflineOpen] = useState(false)
   /** 来访设备缺省折起(10-17 用户定)。 */
@@ -750,10 +751,10 @@ export function UnitSettings(): React.ReactElement {
   }
 
   // 设备行右键 → 小菜单:改图标 / 系统浏览器(server 的 /open 引导页换 cookie 进隧道页)。
-  const openCtxMenu = (u: UnitInfo) => (e: React.MouseEvent): void => {
+  const openCtxMenu = (u: UnitInfo, via: 'lan' | 'p2p' | 'tunnel') => (e: React.MouseEvent): void => {
     e.preventDefault()
     e.stopPropagation()
-    setCtxMenu({ u, x: e.clientX, y: e.clientY })
+    setCtxMenu({ id: u.id, via, x: e.clientX, y: e.clientY })
   }
   const editIcon = (u: UnitInfo): void => {
     void askString(t('unit.setEmoji'), u.icon || '').then(async (v) => {
@@ -799,6 +800,21 @@ export function UnitSettings(): React.ReactElement {
   const isOffline = (u: UnitInfo): boolean => !u.online && !lanOk[u.id]
   const onlineUnits = listed.filter((u) => !isOffline(u))
   const offlineUnits = listed.filter(isOffline)
+  const target = ctxMenu && listed.find(u => u.id === ctxMenu.id)
+  useBusinessMenu(ctxMenu, target && ctxMenu ? {
+    title: target.name,
+    sections: businessSections([
+      { id: 'switch', label: t('unit.panel.switchTo'), icon: <ArrowUpRight size={14} />,
+        disabled: ctxMenu.via === 'lan' ? !lanOk[target.id] || !target.lanUrl : !target.online,
+        run: () => openUnit(target, ctxMenu.via) },
+      { id: 'browser', label: t('unit.menuInBrowser'), icon: <Globe size={14} />, run: () => {
+        // 主进程通过登录引导页递交登录态，旧宿主回退到普通打开。
+        void (window.tangu?.unitsOpenInBrowser?.(target.id)
+          ?? window.tangu?.openExternal?.(`${(cloudUrl || '').replace(/\/+$/, '')}/api/units/${target.id}/open`))
+      } },
+      { id: 'edit-icon', label: t('unit.menuEditIcon'), icon: <SmilePlus size={14} />, run: () => editIcon(target) },
+    ], ['switch', 'browser']),
+  } : null, () => setCtxMenu(null))
   const deviceRows = (us: UnitInfo[]): React.ReactElement[] => us.flatMap((u) => {
     // 一台设备 = 每条通路各一行(直连只在探通时出现;P2P = 对端在线且本端有桥;中转恒在,离线灰显)。
     const vias: Array<'lan' | 'p2p' | 'tunnel'> = [
@@ -814,7 +830,7 @@ export function UnitSettings(): React.ReactElement {
           className={`unitsw-row${reachable ? '' : ' off'}`}
           title={reachable ? undefined : t('unit.offlineNote', { name: u.name })}
           onClick={() => openUnit(u, via)}
-          onContextMenu={openCtxMenu(u)}
+          onKeyDown={menuKey} onContextMenu={openCtxMenu(u, via)}
         >
           <span className="unitsw-ic">{deviceIcon(u)}</span>
           <span className="unitsw-col">
@@ -927,28 +943,6 @@ export function UnitSettings(): React.ReactElement {
         </div>
       </SettingsPanel>
 
-      {ctxMenu && createPortal(
-        <div className="unitsw-backdrop" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }}>
-          <OverlayAt className="unitsw-menu unitsw-ctx" x={ctxMenu.x} y={ctxMenu.y} onMouseDown={(e) => e.stopPropagation()}>
-            <button className="unitsw-row" onClick={() => { const u = ctxMenu.u; setCtxMenu(null); editIcon(u) }}>
-              <span className="unitsw-col"><span className="unitsw-title">{t('unit.menuEditIcon')}</span></span>
-            </button>
-            <button
-              className="unitsw-row"
-              onClick={() => {
-                const u = ctxMenu.u
-                setCtxMenu(null)
-                // server /open 引导页换 cookie 进隧道页。首选 main 代拼 `#token=`(登录态递交);
-                // 旧 preload / harness 无该桥 → 退回裸 /open(引导页自会读 localStorage)。
-                void (window.tangu?.unitsOpenInBrowser?.(u.id)
-                  ?? window.tangu?.openExternal?.(`${(cloudUrl || '').replace(/\/+$/, '')}/api/units/${u.id}/open`))
-              }}
-            >
-              <span className="unitsw-col"><span className="unitsw-title">{t('unit.menuInBrowser')}</span></span>
-            </button>
-          </OverlayAt>
-        </div>, document.body
-      )}
     </div>
   )
 }

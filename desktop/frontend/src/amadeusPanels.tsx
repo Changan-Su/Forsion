@@ -1,6 +1,6 @@
 /** Amadeus 侧栏面板(Tangu 原生 amx- 外观,只复用 vendored 组件的逻辑):全文搜索 / 标签 / 局部关系图。 */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Replace, Search } from 'lucide-react'
+import { Copy, ChevronLeft, ChevronRight, Replace, Search } from 'lucide-react'
 import { AnimatedCollapse } from '@lcl/components'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { amadeus } from '@amadeus/api'
@@ -20,10 +20,13 @@ import { useAmadeusPrefs } from './amadeusPrefs'
 import { askString } from '@amadeus/components/askString'
 import { registerMessages, useI18n } from './i18n'
 import { graphTopology } from '@amadeus/lib/localGraph'
-import { listFirstNow, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { openMenu, listFirstNow, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { isCloudRootOfVault } from '@amadeus/lib/cloudLibraryRoot'
 
 registerMessages({
+  'amxpanel.tagOpen': { zh: '查看匹配笔记', en: 'Show matching notes' },
+  'amxpanel.tagCopy': { zh: '复制完整标签', en: 'Copy full tag' },
+  'amxpanel.tagLocked': { zh: '筛选时自动展开', en: 'Expanded automatically while filtering' },
   'amxpanel.searchHead': { zh: '全文搜索', en: 'Full-text search' },
   'amxpanel.searchPlaceholder': { zh: '搜索全部笔记…', en: 'Search all notes…' },
   'amxpanel.saveCollection': { zh: '存为集合', en: 'Save as collection' },
@@ -257,7 +260,20 @@ function TagTreeRows({ nodes, depth, isOpen, locked }: { nodes: TagTreeNode[]; d
         const open = hasChildren && isOpen(key)
         return (
           <div key={key}>
-            <div className="amx-tagtree-row" style={{ '--amx-tag-depth': depth } as CSSProperties}>
+            <div className="amx-tagtree-row" onContextMenu={e => {
+              e.preventDefault()
+              e.stopPropagation()
+              const root = usePageStore.getState().vaultRoot
+              const live = () => root === usePageStore.getState().vaultRoot
+              openMenu({ x: e.clientX, y: e.clientY, returnFocus: e.currentTarget.querySelector('.amx-tag'),
+                menu: { title: '#' + node.tag, sections: [{ items: [
+                  { id: 'tag.open', label: t('amxpanel.tagOpen'), icon: <Search size={13} />, run: () => { if (live()) openTagView(node.tag) } },
+                  { id: 'tag.copy', label: t('amxpanel.tagCopy'), icon: <Copy size={13} />, run: () => navigator.clipboard.writeText('#' + node.tag) },
+                  ...(hasChildren ? [{ id: 'tag.toggle', label: t(open ? 'amxpanel.tagCollapse' : 'amxpanel.tagExpand', { tag: node.tag }),
+                    icon: <ChevronRight size={13} />, disabled: locked, detail: locked ? t('amxpanel.tagLocked') : undefined,
+                    run: () => { if (live() && !locked) useAmadeusPrefs.getState().toggleTagExpanded(key) } }] : []),
+                ] }] } })
+            }} style={{ '--amx-tag-depth': depth } as CSSProperties}>
               {hasChildren ? (
                 <button
                   className={`amx-tagtree-chev${open ? ' open' : ''}`}

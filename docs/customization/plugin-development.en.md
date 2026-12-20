@@ -73,7 +73,7 @@ ctx.ui.openDialog({ title, body, mount(el), actions })
 ctx.ui.mountControl(el, { type: 'segmented' | 'select', value, options, onChange })
 ```
 
-- Rows of `ctx.ui.contextMenu` take an `icon` and a `shortcut`, the list takes `{ separator: true }` and `{ section: 'Heading' }`, the first argument can be `{ anchor: button, align: 'end' }`, and on Android the same entries open as the native bottom drawer; older hosts silently drop these fields.
+- Rows of `ctx.ui.contextMenu` take an `icon` and a `shortcut`, the list takes `{ separator: true }` and `{ section: 'Heading' }`, the first argument can be `{ anchor: button, align: 'end' }`. Older hosts silently drop these fields. Android uses the native sheet for single picks. With `keepOpen`, the host renders a web menu. Calling `update` while the sheet is open switches to the web menu and discards any late sheet result.
 - For a small panel under a button use `ctx.ui.popover(button, { mount(el) })`.
 - Icons come from one vocabulary: `space.json`'s `icon`, lists, menus, settings, view tabs, controls and empty states all take the same names, and `ctx.ui.icon(name, { size })` gives your own buttons an `<svg>` (on a name's first use its paths arrive in a microtask, so call it again for each copy rather than cloning); a wrong name is reported once in the console with the closest match.
 - A list source can declare `empty: { icon, title, line, action }`: inside your own Space the sidebar then stops saying "Nothing here yet", and the full-screen phone list draws that empty state directly; draw the same one in the main area with `ctx.ui.mountEmptyState(el, …)`.

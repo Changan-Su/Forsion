@@ -726,12 +726,12 @@ function Panel({
                   {t('homeFiles.manage')}
                 </button>
               )}
-              <button data-home-default onClick={() => setDefault(menu.dest!)}>
+              <button data-home-default disabled={busy} onClick={() => setDefault(menu.dest!)}>
                 <Star size={16} />
                 {t(same(saved, menu.dest) ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')}
               </button>
               {menu.dest.owner === 'human' && !menu.dest.slug && !menu.dest.vault && (
-                <button data-home-spaces role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
+                <button data-home-spaces disabled={busy} role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
                   <LayoutGrid size={16} />
                   {t('homeFiles.showSpaces')}
                   {spacesPref.show && <Check size={14} className="home-menu-check" />}
@@ -739,6 +739,7 @@ function Panel({
               )}
               {targetName && (
                 <>
+                  <div className="ctx-separator" role="separator" />
                   <button disabled={busy} onClick={() => openTransfer({ name: targetName })}>
                     <FileOutput size={16} />
                     {t('homeFiles.export')}

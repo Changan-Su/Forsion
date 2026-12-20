@@ -228,7 +228,7 @@ const inflight = new Set<string>()
  *  `targets` 传冻结的(菜单弹出时 freezeRefs 的结果);直接传 ObjectRef 视为当场冻结。 */
 export async function executeAction(actionId: string, targets: Array<FrozenRef | ObjectRef>, cx0: ObjectContext): Promise<ActionResult[]> {
   const frozen = targets.map((t) => ('ref' in t ? t : freezeRefs([t])[0]))
-  const cx: ObjectContext = { ...cx0, batch: frozen.length }
+  const cx: ObjectContext = { ...cx0, caps: objectCaps(), batch: frozen.length }
   const refs = frozen.map((f) => f.ref)
   const a = actions.get(actionId)?.a
   if (!a || !listed(a, refs, cx)) {
@@ -236,7 +236,7 @@ export async function executeAction(actionId: string, targets: Array<FrozenRef |
     host.report(out, actionId)
     return out
   }
-  const key = actionId + '\u0000' + refs.map(objectKey).join('\u0001')
+  const key = actionId + '\u0000' + refs.map(objectKey).sort().join('\u0001')
   if (inflight.has(key)) return refs.map((r) => fail(r, OBJECT_REASON.busy))
   inflight.add(key)
   const failures: ActionResult[] = []
@@ -245,7 +245,11 @@ export async function executeAction(actionId: string, targets: Array<FrozenRef |
     failures.push(...failed)
     if (ok.length && a.confirm) {
       let req: ConfirmRequest | undefined
-      try { req = a.confirm(ok.map((t) => t.ref), cx) } catch (e) { console.error(`[objects] confirm() of "${a.id}" threw`, e) }
+      try { req = a.confirm(ok.map((t) => t.ref), cx) } catch (e) { console.error(`[objects] confirm() of "${a.id}" threw`, e)
+        const rejected = ok.map(t => fail(t.ref, OBJECT_REASON.error))
+        host.report([...rejected, ...failures], actionId)
+        return [...rejected, ...failures]
+      }
       if (req) {
         let yes = false
         try { yes = await host.confirm(req) } catch { yes = false }
@@ -258,6 +262,10 @@ export async function executeAction(actionId: string, targets: Array<FrozenRef |
     if (ok.length) {
       const live = ok.map((t) => t.ref)
       try {
+        cx.caps = objectCaps()
+        const reason = actions.get(actionId)?.a !== a || !listed(a, live, cx)
+          ? OBJECT_REASON.unavailable : a.disabledReason?.(live, cx)
+        if (reason) throw new Error(reason)
         const r = await a.run(live, cx)
         results = Array.isArray(r) ? r : live.map((ref) => ({ ref, ok: true as const }))
       } catch (e) {
@@ -323,7 +331,7 @@ export function buildObjectMenu(req: ObjectMenuRequest): SheetMenu {
       let label = a.id
       try { label = a.title(req.refs, cx) } catch (e) { console.error(`[objects] title() of "${a.id}" threw`, e) }
       let reason: string | undefined
-      try { reason = a.disabledReason?.(req.refs, cx) } catch { reason = undefined }
+      try { reason = a.disabledReason?.(req.refs, cx) } catch { reason = OBJECT_REASON.unavailable }
       return {
         id: a.id,
         label,
