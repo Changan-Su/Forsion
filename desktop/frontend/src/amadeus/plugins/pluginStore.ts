@@ -3,7 +3,7 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
-import { installChatModeRenders, isPluginModeId, parseChatModeRender } from '../../views/chatModes'
+import { holdModeCards, installChatModeRenders, isPluginModeId, parseChatModeRender } from '../../views/chatModes'
 import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
 import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
@@ -3627,9 +3627,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
               // 卡片按生效 id 登记(ctx.summary.registerCard),声明里写包名的卡改写成 plugin:<pluginId>:<卡>
               const items = parseChatModeRender(owners, def, pluginId)
               if (!items.length) return
+              // 声明点名的卡先扣下(闸关着就一直扣着),闸开了登记上模式再放开
+              const release = scope.own('registration', holdModeCards(items), 'chatMode')
               void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
                 if (!open || !ctxAlive()) return
                 scope.own('registration', installChatModeRenders(items), 'chatMode')
+                release()
               })
             },
             // 另开一条本包模式的会话(草稿不发送):modeId 是短名,只拼本包引擎插件名下的完整 id,开不了别家的模式。

@@ -17,6 +17,17 @@ describe('小结栏插件卡按模式筛', () => {
     for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [study]).map((e) => e.key)).toEqual(['plugin:study:review', 'plugin:other:x'])
     for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [])).toEqual(list)
   })
+  it('模式没登记上(闸关着)时它点名的卡哪里都不出;注册者对不上的同名卡不受影响', async () => {
+    const { holdModeCards, heldModeCards } = await import('../chatModes')
+    const release = holdModeCards([study])
+    const held = heldModeCards()
+    expect([...held].sort()).toEqual(['plugin:study:review', 'plugin:study:subject', 'plugin:study:today'])
+    for (const mode of ['task', 'direct', 'team']) expect(railPluginCards(list, mode, [], held).map((e) => e.key)).toEqual(['plugin:other:x'])
+    const fake = { ...card('plugin:study:today'), pluginId: 'impostor' }
+    expect(railPluginCards([fake], 'task', [], held)).toEqual([fake])
+    release()
+    expect(heldModeCards().size).toBe(0)
+  })
   it('内置模式:注册者对不上的同名卡不拿掉', () => {
     const fake = { ...card('plugin:study:today'), pluginId: 'impostor' }
     expect(railPluginCards([fake], 'task', [study])).toEqual([fake])
