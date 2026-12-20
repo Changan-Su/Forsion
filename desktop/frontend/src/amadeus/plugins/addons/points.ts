@@ -10,7 +10,7 @@ import { AddonDataError, pointReadGuard } from './data'
 import { addonPointsEnabled } from './flag'
 import { addonHooks } from './hookTable'
 import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookRecord, type AddonPointContribution, type AddonPointMembers, type AddonPointMenuItem } from './types'
-import { checkInsertElement, liveAnchorTargets, onPointError, pointViewOf } from './view'
+import { addonPassFinished, checkInsertElement, liveAnchorTargets, onPointError, pointViewOf } from './view'
 import { createViewAnchors, type ViewAnchors } from './viewAnchors'
 
 type Kind = PluginExtensionPoint['kind']
@@ -130,9 +130,10 @@ function bindMount(owner: Owner, name: string, root: HTMLElement, viewId: string
   for (const old of owner.mounts) if (old.name === name && old.root === root) old.dispose()
   const mount: Mount = {
     name, root, viewId, target, subject, attached: new Map(), dispose: noop,
-    engine: engine ?? createViewAnchors(target, { onError: onPointError }),
+    engine: engine ?? createViewAnchors(target, { onError: onPointError, onPass: () => addonPassFinished(owner.scope.pluginId) }),
   }
   owner.mounts.add(mount)
+  addonPassFinished(owner.scope.pluginId)
   mount.dispose = owner.scope.own('point-mount', () => {
     owner.mounts.delete(mount)
     for (const detach of mount.attached.values()) detach()
@@ -405,6 +406,17 @@ export function addonPointInfo(addonId: string) {
   return addonHooks.byAddon(addonId, 'point').map(h => ({
     hookId: h.id, baseId: h.baseId, name: h.target.name, kind: h.target.pointKind,
   }))
+}
+
+// An author may have registered a mount without listing it in the manifest, or under a different name.
+export function hasAuthorMount(baseId: string, name: string, target?: Element): boolean {
+  const owner = owners.get(baseId)
+  if (!owner || !live(owner)) return true
+  for (const m of owner.mounts) {
+    if (m.name !== name && m.target !== target) continue
+    if (m.name !== viewActionsPoint(m.viewId) || m.target !== (pluginViewHeadOf(m.root) ?? pluginViewModesOf(m.root))?.actions) return true
+  }
+  return false
 }
 
 export interface AddonHit {

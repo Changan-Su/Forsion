@@ -260,13 +260,18 @@ const stepRef = (reg: { addonId: string; hookId: string }): AddonStepRef => ({
   alive: () => addonHooks.get(reg.hookId) !== undefined,
 })
 
+// A redraw can change the actual target without changing the hook's status.
+let afterPass: ((baseId: string) => void) | undefined
+export function setAddonPassListener(fn?: typeof afterPass): void { afterPass = fn }
+export function addonPassFinished(baseId: string): void { afterPass?.(baseId) }
+
 function engineOf(m: Mount): ViewAnchors {
   if (m.va) return m.va
   m.va = createViewAnchors(m.root, {
     history: scopedHistory(m.pluginId, m.viewId),
     missLimit: ANCHOR_MISS_LIMIT,
     onError: (e) => onEngineError(m, e),
-    onPass: () => refreshStatuses(m.pluginId, m.viewId),
+    onPass: () => { refreshStatuses(m.pluginId, m.viewId); addonPassFinished(m.pluginId) },
   })
   return m.va
 }

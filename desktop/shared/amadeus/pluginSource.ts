@@ -10,6 +10,7 @@ import { declaredSourcesOf } from '../storeSources'
 import { sanitizeNetworkPatterns } from '../pluginNetwork'
 import { sanitizeAddonSamplesPath } from '../addonSamples'
 import { parseAddonDeep } from '../addonDeep'
+import { publicViewId } from '../../../tangu-agent/src/contracts/addonPointSuggestion'
 
 const storeSourcesOf = (pluginId: string, raw: unknown) => { const list = declaredSourcesOf(pluginId, raw); return list.length ? list : undefined }
 /** 列表展示用;主进程每次代请求时另从磁盘重读,不信这份。 */
@@ -42,6 +43,7 @@ export interface InstalledPluginManifest {
   guide?: unknown
   fileExtensions?: unknown
   events?: unknown
+  views?: unknown
   extensionPoints?: unknown
   extensible?: unknown
   /** Obsidian 式平台旗标:true = 只能在桌面端运行(Android 列出但不装载、市场拒装)。 */
@@ -81,7 +83,14 @@ export function addonSamplesOf(m: { apiVersion?: unknown; extends?: unknown; sam
 
 export function extensionFieldsOf(m: InstalledPluginManifest): PluginExtensionFields {
   const extensible = sanitizeExtensible(m.extensible)
-  const fields: PluginExtensionFields = { ...sanitizeExtensionPoints(m.extensionPoints), ...(extensible !== undefined && { extensible }) }
+  const declaredViewIds = Array.isArray(m.views)
+    ? [...new Set(m.views.map(entry => typeof entry === 'string' ? entry : entry?.id).filter(publicViewId))]
+    : undefined
+  const fields: PluginExtensionFields = {
+    ...sanitizeExtensionPoints(m.extensionPoints),
+    ...(extensible !== undefined && { extensible }),
+    ...(declaredViewIds && { declaredViewIds }),
+  }
   if (m.deep !== undefined && declaresExtends(m) && m.apiVersion === AMADEUS_ADDON_API) {
     const parsed = parseAddonDeep(m)
     if (parsed.ok) fields.deep = parsed.deep
@@ -92,8 +101,9 @@ export function extensionFieldsOf(m: InstalledPluginManifest): PluginExtensionFi
 
 /** Forward only sanitized fields. Keep manifests without declarations unchanged. */
 export function pluginExtensionFields(src: PluginExtensionFields): PluginExtensionFields {
-  const { extensionPoints, extensionPointProblems, extensible, deep, deepProblem } = src
+  const { declaredViewIds, extensionPoints, extensionPointProblems, extensible, deep, deepProblem } = src
   return {
+    ...(declaredViewIds && { declaredViewIds }),
     ...(deep && { deep }),
     ...(deepProblem && { deepProblem }),
     ...(extensionPoints && { extensionPoints }),

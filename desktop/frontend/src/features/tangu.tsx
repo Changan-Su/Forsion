@@ -7,7 +7,7 @@ import { translate } from '../i18n'
 import { ChatView } from '../views/ChatView'
 import { PreviewBody } from '../views/chat2/OperationCard'
 import { ChatPreview } from '../views/chat2/ChatPreview'
-import { setDraftField, useComposerDrafts } from '../views/chat2/composerDrafts'
+import { fillBlankDraft, setDraftField, useComposerDrafts, watchInboxDraftAccounts } from '../views/chat2/composerDrafts'
 import { ProcessLogView } from '../views/chat2/BackgroundProcs'
 import { ChangesView } from '../views/chat2/ChangesView'
 import { BtwHost, BtwPanel, BtwSideView } from '../views/chat2/BtwPanel'
@@ -175,6 +175,8 @@ export function registerTanguCommands(): void {
   addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage() })
 }
 
+let stopInboxDraftAccounts: (() => void) | undefined
+
 /** Activate only the Tangu package's native view contributions. */
 export function registerTanguViews(): void {
   decideSummaryMoved() // 新装 / 升级在布局落盘之前判一次(概览搬进右栏的一次性提示、新装右栏缺省展开)
@@ -186,6 +188,10 @@ export function registerTanguViews(): void {
   setTanguNewChat({ Composer: NewChatComposer, send: sendFromNewChat, startCall: startNewChatCall, mount: mountNewChatComposer, blank: blankNewChat })
   setTanguIntelligentUi({ IntelligentUi, NativeDocument }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
   setTanguDrafts({
+    fillBlank: (key, text, account) => {
+      stopInboxDraftAccounts ??= watchInboxDraftAccounts(useApp)
+      return fillBlankDraft(key, text, account)
+    },
     read: () => Object.fromEntries(Object.entries(useComposerDrafts.getState()).map(([k, d]) => [k, { text: d.text, pastes: d.pastes }])),
     fill: (key, d) => {
       const cur = useComposerDrafts.getState()[key]

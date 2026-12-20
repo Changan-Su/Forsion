@@ -27,7 +27,8 @@ import React, { useEffect, useState, useSyncExternalStore, type DragEvent, type 
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
-import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { AddonPointSuggestionNotice } from './AddonPointSuggestionNotice'
+import { addonPointSuggestionsEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
@@ -42,7 +43,7 @@ import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
 import { addonRebaseActive, addonRebaseJob, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase, type RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
 import { setActiveSpace } from '@lcl/engine'
-import { windowKind } from '../windowKind'
+import { floatingId, windowKind } from '../windowKind'
 import { useInbox } from '../stores/inboxStore'
 import '../amadeus/plugins/addons/rebaseMessages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
@@ -622,6 +623,8 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
   return (
     <>
       <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>
+      {item && addonPointSuggestionsEnabled() && (windowKind() === 'main' || (windowKind() === 'floating' && floatingId() === 'settings')) &&
+        <AddonPointSuggestionNotice base={base} item={item} />}
       {preswap && (
         <div className="plugin-card plugin-addons-notice" data-addon-preswap={base.id} data-addon-preswap-held={preswap.held ? '' : undefined}>
           <div className="plugin-addons-notice-item">

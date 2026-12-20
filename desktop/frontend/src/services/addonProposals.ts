@@ -250,3 +250,21 @@ export function setProposalBlock(parentId: string, proposerId: string, blocked: 
   return call(`/market/mine/${encodeURIComponent(parentId)}/proposal-blocks/${encodeURIComponent(proposerId)}`, blocked ? 'PUT' : 'DELETE', undefined,
     (j) => (isObj(j) && typeof j.blocked === 'boolean' ? { blocked: j.blocked } : null), account)
 }
+
+/** Check capabilities only after consent. Older servers must never receive the report body. */
+export async function pointReportSupport(account: string): Promise<'on' | 'off' | 'failed'> {
+  const features = await call('/features', 'GET', undefined,
+    j => isObj(j) && j.market_addons === true && j.market_addon_point_suggestions === true, account)
+  if (!features.ok) return features.off || features.status === 404 ? 'off' : 'failed'
+  return features.value ? 'on' : 'off'
+}
+
+/** Only send the fields shown in the confirmation. The bridge binds this POST to the account that confirmed it. */
+export async function sendPointReport(report: import('../../../../tangu-agent/src/contracts/addonPointSuggestion').AddonPointReport, account: string): Promise<'sent' | 'off' | 'failed'> {
+  const { parentId, parentVersion, viewId, point, count } = report
+  const body = { parentId, parentVersion, ...(viewId ? { viewId } : {}), point: { kind: point.kind, name: point.name }, count }
+  const result = await call('/market/addon-point-suggestions', 'POST', body,
+    (json) => isObj(json) && json.success === true ? true : null, account)
+  if (result.ok) return 'sent'
+  return result.off || result.status === 404 || result.code === 'market_addon_point_disabled' || result.code === 'market_addon_disabled' ? 'off' : 'failed'
+}
