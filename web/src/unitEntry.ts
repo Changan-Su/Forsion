@@ -3,6 +3,7 @@ import { projectWebCatalog, type PackagedUI } from '../../desktop/shared/unitPro
 type Catalog = Omit<Parameters<typeof projectWebCatalog>[0], 'memberUi'> & { memberData?: boolean; memberMarket?: boolean; memberUiAdmin?: boolean; memberUi?: Array<{ plugin: string; version: string; generation: number; profile?: { spaces: string[]; workFolder: boolean } }>; modelAutomation?: boolean }
 const host = window as unknown as {
   __FORSION_UNIT_PAGE__?: {
+    projection?: 'public' | 'local'
     services?: { market?: boolean; quota?: boolean; manageAgents?: boolean }
     inventory?: { plugins: PackagedUI['plugin'][]; spaces: unknown[] }
     acceptInventory?: (plugins: PackagedUI['plugin'][]) => void
@@ -42,6 +43,14 @@ try {
     const legacy = member as { plugins?: PackagedUI['plugin'][] }
     if (!Array.isArray(member.spaces)) throw Error('Missing Unit Space inventory')
     page.inventory = { plugins: legacy.plugins ?? [], spaces: member.spaces }
+  }
+  const profile = host.__FORSION_PRODUCT_RUNTIME__
+  if (!member && page?.projection === 'public' && profile && !profile.spaces.includes('home')) {
+    const base = new URL('.', document.baseURI)
+    if (base.origin === location.origin && (base.href === 'https://ai.forsion.net/web/' || base.href === 'https://ai2.forsion.net/web/')) {
+      profile.defaultHomeSlot = profile.defaultSpace
+      profile.spaces = [...profile.spaces, 'home']
+    }
   }
   if (!member && page?.services?.market === true && host.__FORSION_PRODUCT_RUNTIME__) host.__FORSION_PRODUCT_RUNTIME__.market = true
 } catch (error) {
