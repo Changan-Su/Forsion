@@ -100,7 +100,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const id of runs) { abortRun(id); await waitForRunSettlement(id, 2000); }
   await settleActivityWrites(); // run 收尾记的活动行是异步写的,没写完就删目录会被它补建回来
-  delete process.env.TANGU_HOME; delete process.env.DSH_AGENTS_HOME; delete process.env.DSH_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; delete process.env.DSH_AGENTS_HOME; delete process.env.DSH_HOME; rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 /** 发一句,等这一轮结束。input 里的 origin 缺省是 'client'(输入框发的);传 null 去掉。 */

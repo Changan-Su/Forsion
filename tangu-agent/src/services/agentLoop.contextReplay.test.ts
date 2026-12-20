@@ -1,5 +1,6 @@
 /** Real loop + in-memory SQLite. Summary provider deliberately ignores abort to exercise the
  * commit fence, original-context continuation, one main request, checkpoint and SSE replay. */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,7 +52,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 async function turn(n: number, ephemeralHint = '') {
   runId = `replay-${n}`;
