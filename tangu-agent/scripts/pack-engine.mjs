@@ -6,7 +6,7 @@
 // --stage-only:只暂存 + 签名,不调 npm 打 tgz(端到端核对用:暂存目录就是装机后的样子,不依赖 npm / tar)。
 // --root:从另一份引擎包根取 dist / skills / package.json(端到端核对用;缺省是本脚本所在的这份)。
 //
-// 包里只有运行要用的东西:dist 下的 .js、skills、agent-skills、LICENSE、package.json、SIGNATURE,
+// 包里只有运行要用的东西:dist 下的代码和旧版头像、skills、agent-skills、LICENSE、package.json、SIGNATURE,
 // 外加界面半身(界面热更新 4c):ui/main.js(desktop 的 node scripts/build-tangu-ui.mjs 打出来的,先跑它)+ manifest.json。
 // 不改本包 package.json 的 `files` —— server 的 vendor:tangu 靠那份白名单打自己要的 tgz(含类型声明)。
 //
@@ -71,10 +71,11 @@ const stage = path.join(outDir, 'package')
 rmSync(stage, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 
-// Runtime .js/.mjs only; declarations and source maps are not needed.
+// Include the original virtual portraits alongside the runtime modules.
 cpSync(path.join(root, 'dist'), path.join(stage, 'dist'), {
   recursive: true,
-  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from),
+  filter: (from) => !path.basename(from).includes('.') || /\.(?:m?js)$/.test(from) ||
+    (path.dirname(from) === path.join(root, 'dist', 'agents', 'legacyPortraits') && /^(xyra|aria|recita)\.jpg$/.test(path.basename(from))),
 })
 for (const dir of ['skills', 'agent-skills']) cpSync(path.join(root, dir), path.join(stage, dir), { recursive: true })
 mkdirSync(path.join(stage, path.dirname(UI_FILES.main)), { recursive: true })

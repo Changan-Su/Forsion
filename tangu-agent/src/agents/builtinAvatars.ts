@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { BUILTIN_AVATARS as AVATARS } from '../contracts/builtinAvatarData.js';
 
@@ -22,6 +23,15 @@ export function builtinAgentAvatar(slug: string): { data: Buffer; mimeType: stri
 export function isLegacyBuiltinAvatar(slug: string, bytes: Buffer): boolean {
   const hash = LEGACY_JPEG_HASHES[slug];
   return typeof hash === 'string' && createHash('sha256').update(bytes).digest('hex') === hash;
+}
+
+// Some cloud presets shipped only an avatar.jpg reference. Recover the exact
+// original even offline, including when a copy needs its own file.
+export async function legacyAgentAvatar(slug: string) {
+  if (!Object.hasOwn(LEGACY_JPEG_HASHES, slug)) return null;
+  const data = await readFile(new URL(`./legacyPortraits/${slug}.jpg`, import.meta.url));
+  if (!isLegacyBuiltinAvatar(slug, data)) throw new Error('Invalid legacy portrait');
+  return { data, mimeType: 'image/jpeg' };
 }
 
 /** Health check only: is this any shipped portrait, current or legacy? */
