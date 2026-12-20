@@ -310,3 +310,27 @@ it('keeps Muse available as a dashboard without restoring its standalone Space b
   localStorage.setItem(MUSE_SPACE_KEY, '1')
   expect(standaloneMuse()).toBe(true)
 })
+
+it.each(['tangu', 'amadeus'])('keeps %s in the default slot when Home is available', async (target) => {
+  const { PRODUCT } = await import('./product')
+  const original = PRODUCT.defaultHomeSlot
+  const originalSpace = PRODUCT.defaultSpace
+  try {
+    PRODUCT.defaultHomeSlot = target
+    PRODUCT.defaultSpace = target
+    vi.stubGlobal('amadeus', {})
+    registerSpaces()
+    expect(resolveStartupTarget('home')).toBe(target)
+    localStorage.setItem(HOME_SLOT_KEY, 'home')
+    expect(resolveStartupTarget(target)).toBe('home')
+    localStorage.setItem(DEFAULT_SPACE_KEY, target)
+    expect(resolveStartupTarget('home')).toBe(target)
+    for (const legacy of ['muse', 'forsion-guide']) {
+      localStorage.setItem(DEFAULT_SPACE_KEY, legacy)
+      expect(resolveStartupLanding('home')).toEqual({ id: target, page: null, waitingFor: legacy })
+    }
+  } finally {
+    PRODUCT.defaultSpace = originalSpace
+    PRODUCT.defaultHomeSlot = original
+  }
+})
