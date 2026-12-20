@@ -24,7 +24,7 @@ import { SpaceAppearancePanel } from './SpaceAppearancePanel'
 const LEGACY_STARTUP: Record<string, string> = { agents: 'agentProfile.space', automation: 'space.automation', artificial: 'space.artificial' }
 const BUILTIN_PURPOSE = ['home', 'tangu', 'amadeus', 'calendar', 'inbox', 'agents', 'coding', 'image-studio', 'artificial', 'automation', 'muse', 'public']
 registerMessages({
-  'settings.spaces.purpose.home': { zh: '壁纸、时钟和完整的输入区，打开 App 先到这里', en: 'Wallpaper, clock and the full input, where the app opens' },
+  'settings.spaces.purpose.home': { zh: '壁纸、时钟和完整的输入区', en: 'Wallpaper, clock and the full input' },
   'settings.spaces.purpose.tangu': { zh: '和 Agent 对话，管理会话与项目', en: 'Chat with agents, manage sessions and projects' },
   'settings.spaces.purpose.amadeus': { zh: '笔记、白板和多维表', en: 'Notes, boards and databases' },
   'settings.spaces.purpose.calendar': { zh: '日程、待办和笔记里的任务', en: 'Events, tasks and tasks from notes' },

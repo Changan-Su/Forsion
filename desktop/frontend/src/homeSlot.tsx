@@ -25,20 +25,20 @@ registerMessages({
   'homeSlot.menuHead': { zh: '主位放哪个 Space', en: 'Space in the home slot' },
 })
 
-/** 缺省主位 = 主页 Space。插件关掉 / 单品档案没有它时,由 homeSlotSpaceId 的回落链兜。 */
-const DEFAULT_HOME_SLOT = 'home'
+/** 产品可指定缺省主位，否则用主页。插件关掉 / 单品档案没有它时,由 homeSlotSpaceId 的回落链兜。 */
+const defaultHomeSlot = () => PRODUCT.defaultHomeSlot ?? 'home'
 
-/** 用户**设定**的主位 Space id:自己放的那个,没设过就是主页。 */
+/** 用户**设定**的主位 Space id:自己放的那个,没设过就用产品缺省值。 */
 export function homeSlotPref(): string {
-  return homeSlotChoice() ?? DEFAULT_HOME_SLOT
+  return homeSlotChoice() ?? defaultHomeSlot()
 }
 
-/** 主位槽**实际**指向的 Space id:设定值 → 主页 → 产品默认 → 第一个已注册的;一个都没有则 null。 */
+/** 主位槽**实际**指向的 Space id:设定值 → 缺省主位 → 产品默认 → 第一个已注册的;一个都没有则 null。 */
 export function homeSlotSpaceId(): string | null {
   const spaces = useSpaceStore.getState().spaces
   const has = (id: string): boolean => spaces.some((s) => s.id === id)
   const pref = resolveSpaceLanding(homeSlotPref()).id
-  for (const id of [pref, DEFAULT_HOME_SLOT, PRODUCT.defaultSpace]) if (id && has(id)) return id
+  for (const id of [pref, defaultHomeSlot(), PRODUCT.defaultSpace]) if (id && has(id)) return id
   return spaces[0]?.id ?? null
 }
 
