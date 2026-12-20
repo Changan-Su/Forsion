@@ -63,8 +63,8 @@ Read the matching `references/` file before using an API listed below or followi
 
 - [references/host-ui-mounts.md](references/host-ui-mounts.md) covers ctx.ui mounts, Markdown editing and reading, floating TOC, view modes, motion, tooltips, selection actions, tool islands, floats, UI capture and recording, host controls, styling, localization, settings, boards, dashboards and tables.
 - [references/tangu-host-apis.md](references/tangu-host-apis.md): 当前模型与当前 Space:ctx.tangu; Agent 状态:agentStatus / subscribeAgentStatus(含按 runId 跟状态与 stop); Agent 名册:agents; 开新对话:startChat; 把对话挂进自己的视图:mountChat; 新对话输入区:mountComposer; 正文 AI:ctx.tangu.complete 与 registerSelectionAction; 翻译:ctx.tangu.translate; 行内补全:ctx.tangu.fim; Agent Desk 伴随面:ctx.desk; 摘要栏插件卡:ctx.summary; 自动化规则播种:ctx.automation; 随包自动化模板:automations/<key>.json(缺省关、用户改过不盖); agent 自建 Space 的数据:section `ctx.agent`(今天没有 agent 在用)
-- [references/agent-settings.md](references/agent-settings.md): UI and engine `ctx.registerAgentSettings`; explicit read-only fields, secret configured flags, lifecycle revocation and the `read_plugin_settings` tool.
-- [references/chat-modes.md](references/chat-modes.md): add a Chat mode (experimental, off by default): `modes` in `tangu-plugin.json` (contract, tools, memory, `minEngine`), `ctx.tangu.registerChatMode`, `startChatMode`, which cards a mode names, memory rules.
+- [references/agent-settings.md](references/agent-settings.md): UI and engine `ctx.registerAgentSettings` (read-only), `read_plugin_settings`.
+- [Chat mode](references/chat-modes.md) (experimental, off by default)
 - [references/plugin-skill-providers.md](references/plugin-skill-providers.md): engine `ctx.registerSkillProvider` for live external skills.
 - [references/plugin-model-providers.md](references/plugin-model-providers.md): engine `ctx.registerModelProvider` for native single-inference sources.
 - [references/mini-panel.md](references/mini-panel.md): a Space's small floating window (`mini` in `space.json`)
