@@ -4,6 +4,7 @@
  *   · 用不了就明确失败,绝不回落 Tangu 替它答(远程、没装、不认识的引擎、仅聊天模式、团队 / 自动化这些还没接的路);
  *   · 会话里显式选了引擎(Claude Code / Codex)的照旧按选的走;
  *   · 换 harness:换到 DSH 从新的引擎会话开始,换回来再换过去也不接旧的。 */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,6 +99,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const id of runs) { abortRun(id); await waitForRunSettlement(id, 2000); }
+  await settleActivityWrites(); // run 收尾记的活动行是异步写的,没写完就删目录会被它补建回来
   delete process.env.TANGU_HOME; delete process.env.DSH_AGENTS_HOME; delete process.env.DSH_HOME; rmSync(home, { recursive: true, force: true });
 });
 
