@@ -32,7 +32,7 @@ import { windowKind, isDockWindow } from '../windowKind'
 import { amadeusAvailable } from '../features/runtime'
 import { resolveDeskPath } from '../stores/deskPlan'
 import { useDeskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
-import { ToolCardDeskContext, toolCardDeskFor, toolCardDeskFits } from '../components/PluginToolCard'
+import { ToolCardDeskVisible, ToolCardDeskContext, toolCardDeskFor, toolCardDeskFits } from '../components/PluginToolCard'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { EditorialMessage, type MessageHandlers, type PendingSend } from './chat2/EditorialMessage'
 import { EditBubble } from './chat2/EditBubble'
@@ -78,6 +78,7 @@ import { OperationContext, OperationPanel } from './chat2/OperationCard'
 import { AgentDesk, DeskCard, useDeskHome } from './chat2/AgentDesk'
 import { DeskSwitch, HumanDeskCard, HumanDeskPanel, HumanDeskSideCard, useHumanLiveChip } from './chat2/HumanDesk'
 import { HistorianStatus } from './chat2/HistorianStatus'
+import { registerChatRight } from '../tangu/chatRight'
 import { SummarySlot, useSummaryOwner } from './chat2/SummaryView'
 import { DeskChip, SummaryMovedHint, useDeskChip, useSummaryMovedHint } from './chat2/SummaryChips'
 import { SUMMARY_VIEW, revealSummary, useSummaryHost, useSummaryInFront } from '../stores/summaryHost'
@@ -973,17 +974,31 @@ export function ChatView({ leaf, params }: ViewProps) {
   useEffect(() => { if (!railOut) return; const t = setTimeout(() => setRailOut(false), 450); return () => clearTimeout(t) }, [railOut])
   const summaryOwner = useSummaryOwner(leaf.id, summaryEligible && !summaryInline)
   const summaryFront = useSummaryInFront()
-  const summaryHere = summaryOwner && summaryFront
+  const nativeRight = summaryEligible && !summaryInline && !IS_VIEW_WINDOW && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile
+  const dockAside = nativeRight && !!activeId && !!childSelections[activeId]?.aside
+  const summaryHere = summaryOwner && summaryFront && !dockAside
   // 对话里的胶囊点了能不能开右栏:有规则右栏(桌面 / web 宽屏)、概览注册了、对话列不窄于 760;否则照旧向上弹
   // 分离出去的普通窗口(IS_VIEW_WINDOW)只装主区,store 不往它的右栏开东西:胶囊照旧向上弹清单
-  const canRevealSummary = summaryEligible && !summaryInline && !IS_VIEW_WINDOW && !singleColumnShell && UI_MODE !== 'mobile' && !window.tangu?.mobile && summaryFits
+  const canRevealSummary = nativeRight && summaryFits
   const revealSummaryHere = (card?: string): void => {
+    if (dockAside && activeId) useChildChat.getState().close(activeId)
     if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id) // 分屏的另一格:先让它成主区当前那格,概览才跟它
     revealSummary(card, activeId ?? null)
   }
   const [review, setReview] = useState<ReviewTarget>()
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
-  const deskCardsOk = summaryInline || (!canvasOn && !showReview && deskFits) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
+  useLayoutEffect(() => {
+    if (!nativeRight || !isActiveSpace || !tabInFront || !activeId) return
+    return registerChatRight((sid, request) => {
+      if (sid !== activeId || !chatViewRef.current?.getClientRects().length) return false
+      if (request === 'desk' && (!deskEnabled || canvasOn || showReview)) return false
+      if (request === 'desk' && useChildChat.getState().selected[sid]?.aside) useChildChat.getState().close(sid)
+      if (!summaryOwner) useWorkspace.getState().activateLeaf(leaf.id)
+      if (!summaryFront) revealSummary()
+      return true
+    })
+  }, [nativeRight, isActiveSpace, tabInFront, activeId, deskEnabled, canvasOn, showReview, summaryOwner, leaf.id, summaryFront])
+  const deskCardsOk = summaryInline || (!canvasOn && !showReview && (nativeRight || deskFits)) // 概览里给不给两张 Desk 卡(见 TaskSummary 的 desk / humanDesk)
   // Desk 胶囊只在开得了概览、概览里也给 Desk 卡的地方出(窄列 / mini / 侧栏对话 / 画布 / 审阅时点了没处去)
   const deskChip = useDeskChip(deskEnabled && canRevealSummary && deskCardsOk ? activeId : null, running, summaryHere)
   const movedHint = useSummaryMovedHint(summaryOwner && canRevealSummary, summaryHere)
@@ -1039,7 +1054,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       onTask={(card, landing) => runTaskCard(card, landing, activeId)}
     />
   ) : null
-  const toolCardDesk = toolCardDeskFor({ sessionId: activeId, takesFiles: deskTakesFiles, canvas: canvasOn, fits: deskFits, childOpen: !!(activeId && childSelections[activeId]), deskOpen: deskOpenNow })
+  const inlineDesk = toolCardDeskFor({ sessionId: activeId, takesFiles: deskTakesFiles, canvas: canvasOn, fits: deskFits, childOpen: !!(activeId && childSelections[activeId]), deskOpen: deskOpenNow })
   // 「对话 / 画布」= 视图模式(lcl viewModes):胶囊在这一列的头行左端,⌥⌘V 切换;记忆照旧按树根
   useViewModes(leaf.id, canvasAllowed ? {
     modes: [
@@ -1095,7 +1110,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [expandedRun, setExpandedRun] = useState<string>()
   const activeRun = useApp(state => activeId ? state.runningBySession[activeId] : undefined)
   const humanOpen = useApp(state => activeId && state.humanDeskBySession[activeId]?.open)
-  const canExpand = !!toolCardDesk && !deskOpenNow && !humanOpen && !childSelections[toolCardDesk] && !showReview
+  const toolCardDesk = nativeRight ? (deskTakesFiles && !canvasOn && !showReview ? activeId : null) : inlineDesk
+  const canExpand = !!inlineDesk && !deskOpenNow && !humanOpen && !childSelections[inlineDesk] && !showReview
   const operation = useMemo(() => canExpand && activeRun ? {
     run: activeRun, expanded: expandedRun === activeRun,
     toggle: () => setExpandedRun(expandedRun === activeRun ? undefined : activeRun),
@@ -1114,6 +1130,12 @@ export function ChatView({ leaf, params }: ViewProps) {
     return registerPeekHost(el, peekHost)
   }, [peekHost, params.childSurface, activityChat, ownerSpace, showReview])
   const occupied = deskOpenNow || !!humanOpen
+  const dockDesk = nativeRight && occupied
+  const deskPanel = deskEnabled && (!creation.current || occupied) && activeId && (!childSelections[activeId] || dockDesk) && !canvasOn && !showReview ? (
+    <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
+      humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
+  ) : null
+  const childPanel = !params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null
   const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
@@ -1122,6 +1144,7 @@ export function ChatView({ leaf, params }: ViewProps) {
     <SessionPeekHost.Provider value={peekHost}>
     <ReviewContext.Provider value={params.childSurface || canvasOn || window.tangu?.remoteCaller || sessionElsewhere ? null : setReview}>
     <OperationContext.Provider value={operation}>
+    <ToolCardDeskVisible.Provider value={!nativeRight || (summaryHere && summaryMounted && isActiveSpace)}>
     <ToolCardDeskContext.Provider value={toolCardDesk}>
     <div
       ref={registerChatView}
@@ -1567,14 +1590,12 @@ export function ChatView({ leaf, params }: ViewProps) {
       {!params.childSurface && activeId && s.historianEnabled && <HistorianStatus key={`historian:${activeId}`} sessionId={activeId} />}
       {/* 摘要栏卡片栈(进度 / 后台 / 产物 / 来源 / 工作范围 / 插件卡 / Agent Desk 卡片态)住在原生右栏「概览」(SummaryView):
         * 主区前台这格是主人时画进右栏宿主;props / context / 按会话的开合原样 */}
-      {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
+      {(summaryInline ? (!canvasOn || railOut) : summaryOwner) && <SummarySlot panel={dockAside ? childPanel : dockDesk ? deskPanel : null} inline={summaryInline} off={canvasOn || !!showReview} sessionId={activeId ?? null}>
         <TaskSummary
           sessionId={activeId}
           dmTopics={dm}
           onRetry={params.readOnly ? undefined : () => retryOnce(activeId)}
           onContinue={params.readOnly || !turnHasOutput(activeMessages) ? undefined : () => retryOnce(activeId, 'continue')}
-          // 右栏里:画布 / 审阅开着、或对话列放不下 Desk 侧板时不给两张 Desk 卡(点「展开」侧板出不来,卡却藏了 = 死路;
-          // 搬家前这几种情况整叠本来就不在场)
           desk={deskEnabled && activeId && deskCardsOk ? <DeskCard key="desk" sessionId={activeId} /> : null}
           humanDesk={deskEnabled && activeId && deskCardsOk ? <HumanDeskCard key="humandesk" sessionId={activeId} /> : null}
           teamStatus={activeId ? <>
@@ -1622,14 +1643,12 @@ export function ChatView({ leaf, params }: ViewProps) {
         <Suspense fallback={null}><CreationDesk desk={creation} work={creation.current} full={full} canSplit={!phoneCanvas && creationFits && !occupied} /></Suspense>
       </ErrorBoundary>}
       {showReview && <PullReview key={JSON.stringify(review)} target={review} readOnly={!!params.readOnly} close={() => setReview(undefined)} />}
-      {deskEnabled && (!creation.current || occupied) && activeId && !childSelections[activeId] && !canvasOn && !showReview ? (
-        operation?.expanded ? <OperationPanel key={operation.run} sid={activeId} /> :
-        <AgentDesk sessionId={activeId} onQuote={deskQuote} switcher={<DeskSwitch sessionId={activeId} />}
-          humanPanel={<HumanDeskPanel sessionId={activeId} switcher={<DeskSwitch sessionId={activeId} />} />} />
-      ) : null}
-      {!params.childSurface && activeId ? <ChildChatPanel key={activeId} parentId={activeId} /> : null}
+      {operation?.expanded && deskEnabled && !creation.current && activeId && !childSelections[activeId] && !canvasOn && !showReview
+        ? <OperationPanel key={operation.run} sid={activeId} /> : !nativeRight && deskPanel}
+      {!dockAside && childPanel}
     </div>
     </ToolCardDeskContext.Provider>
+    </ToolCardDeskVisible.Provider>
     </OperationContext.Provider>
     </ReviewContext.Provider>
     </SessionPeekHost.Provider>

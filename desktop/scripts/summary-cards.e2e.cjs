@@ -334,7 +334,8 @@ async function main() {
     // 6 点行 → Desk 里看输出
     await win.locator('.t2-tsum [data-card="bg"] .t2-bg-row').first().locator('.t2-bg-main').click()
     await win.waitForTimeout(1800)
-    const log = await ev(() => document.querySelector('.agent-desk.open .t2-proclog-out')?.textContent || '')
+    const output = win.locator('.t2-summary-host > .agent-desk.open .t2-proclog-out')
+    const log = await output.isVisible() ? await output.innerText() : ''
     check('6 点行在 Desk 里开进程输出', log.includes('ready in 412 ms'), log.slice(0, 80))
     await ev(() => { const b = [...document.querySelectorAll('.agent-desk button')].find((x) => /收起|Collapse/.test(x.title || x.getAttribute('aria-label') || '')); b?.click() })
     await win.waitForTimeout(1000)

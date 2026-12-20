@@ -1331,7 +1331,14 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
  * 阈值与卡片的 760 对齐:错开会出现「侧板已藏、卡片又因 mode=open 不渲染」的内容消失带(Codex #3)。 */
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
-@container (width < 760px) { .agent-desk:not(.child-chat-panel) { display: none; } }
+@container (width < 760px) { .agent-desk:not(.child-chat-panel, .t2-summary-host > .agent-desk) { display: none; } }
+.t2-summary-host:has(> .agent-desk.open) > .t2-rail { flex: 0 1 auto; max-height: 42%; }
+.t2-summary-host:has(> [data-aside-panel]) > .t2-rail,
+.t2-summary-host:has(> .agent-desk.open) + .t2-summary-empty,
+.t2-summary-host > .agent-desk > .agent-desk-grip { display: none; }
+.t2-summary-host .desk-caps > .desk-cap:last-child:has(.desk-cap-slot:empty) { flex-shrink: 0; }
+.t2-summary-host > .agent-desk.open { flex: 1 1 0; transition: none; }
+.t2-summary-host > .agent-desk > .agent-desk-inner { border-left: 0; }
 
 /* ====== 卡片一律不描边(2026-08-14 用户要求)—— 必须留在文件最末 ==================
  * 输入卡(在 composer2.css 里就地改了)/ 任务概览 / Agent Desk / 工具调用等折叠块:
@@ -2335,8 +2342,6 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-asst[data-dm] .t2-child-state { justify-self: start; }
 .t2-asst[data-dm] .t2-child-sub { grid-column: 2 / 4; }
 
-/* 你那边:名字条和头像不画(两边一问一答,右边的就是你);气泡本身不动 */
-.t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) > .t2-user-avatar,
 .t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) .t2-username { display: none; }
 /* 私聊有时间行,每条消息自己的时刻不再写 */
 .t2-chat-view[data-dm] .t2-msgtime:not(.t2-chat-view:not([data-dm]) .t2-msgtime) { display: none; }

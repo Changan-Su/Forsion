@@ -112,7 +112,7 @@ async function main() {
     const windowsBefore = app.windows().length
     await input.fill('/btw 代号是什么?')
     await input.press('Enter')
-    const btw = win.locator('[data-aside-panel] .btw-panel[data-btw-session="sess-main"]')
+    const btw = win.locator('.t2-summary-host > [data-aside-panel] .btw-panel[data-btw-session="sess-main"]')
     await btw.waitFor({ timeout: 30000 })
     check('/btw 开在对话右边那块面板里,没有新开窗', app.windows().length === windowsBefore)
     await btw.locator('.btw-turn-a', { hasText: 'AZURE-FALCON' }).waitFor({ timeout: 15000 })
