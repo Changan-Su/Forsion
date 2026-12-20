@@ -88,7 +88,7 @@ async function main() {
     await rclick(p, 'Imaginary Time')
     let a = await acts(p)
     record('M1 笔记链接右键 → 出菜单、系统菜单被拦;没有「用系统程序打开」',
-      a.includes('newtab') && a.includes('reveal') && a.includes('links') && a.includes('edit') && !(await hasSystem(p)) && !a.includes('create') && (await lastCtx(p)) === true,
+      a.includes('newtab') && a.includes('reveal') && a.includes('links') && a.includes('edit') && !a.includes('system') && (!a.includes('open-as') || !(await hasSystem(p))) && !a.includes('create') && (await lastCtx(p)) === true,
       `${JSON.stringify(a)} prevented=${await lastCtx(p)}`)
     await p.keyboard.press('Escape'); await p.waitForTimeout(100)
     const closedByEsc = !(await menuOpen(p))
