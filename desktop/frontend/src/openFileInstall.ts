@@ -12,6 +12,8 @@ import { matchFileType } from '@amadeus/plugins/pluginStore'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { whenWorkspaceReady } from './deepLinkInstall'
 import { whenAmadeusPluginsReady, ensureAmadeusReady } from './amadeusPlugins'
+import { installLocalFileOpen } from './localFileOpen'
+import { isDelegatedAdmin } from './services/delegatedAdmin'
 import { windowKind } from './windowKind'
 
 const norm = (x: string): string => x.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -71,16 +73,17 @@ export function installOpenFiles(): void {
   }
   const t = w.tangu
   if (!t?.onOpenFile || !t.drainOpenFiles) return // 文件关联是桌面壳能力,web/mobile 没有
-  const pull = t.drainOpenFiles
-  const drain = (): void => {
-    void pull().then(async (ps) => {
-      if (!ps.length) return
-      await whenWorkspaceReady()
-      await whenVaultKnown()
-      await whenAmadeusPluginsReady().catch((e) => console.error('[open-file] plugin startup failed', e))
-      for (const p of ps) openExternalFile(p)
-    })
+  const open = async (paths: string[]): Promise<void> => {
+    if (!paths.length) return
+    await whenWorkspaceReady()
+    await whenVaultKnown()
+    await whenAmadeusPluginsReady().catch((e) => console.error('[open-file] plugin startup failed', e))
+    for (const path of paths) openExternalFile(path)
   }
+  const resolvePath = window.tangu?.getPathForFile
+  if (resolvePath && !isDelegatedAdmin()) installLocalFileOpen(resolvePath, open)
+  const pull = t.drainOpenFiles
+  const drain = (): void => { void pull().then(open) }
   t.onOpenFile(drain) // 主进程只推一声,文件留在它的队列里(见 electron/main.ts deliverOpenFile)
   drain() // 冷启动 / 重载前积压的
 }

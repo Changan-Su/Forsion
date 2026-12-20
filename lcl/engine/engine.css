@@ -812,6 +812,8 @@ html[data-lcl-sash-drag='row'], html[data-lcl-sash-drag='row'] * { cursor: row-r
 .dockview-theme-lcl .dv-view-container > .dv-view:not(.visible) { display: none; }
 /* 拖拽面板期间(WorkspaceHost 打 data-dv-dragging)临时关掉 tab 栏 / 侧栏的窗口拖拽区:
  * app-region:drag 会吞掉 Dockview 落点探测所需的 pointer/DnD 事件 → 否则拖到 tab 栏/侧栏上看不到落点框。 */
+html[data-local-file-drag] .dockview-theme-lcl .dv-tabs-and-actions-container,
+html[data-local-file-drag] .dockview-theme-lcl .dv-void-container,
 html[data-dv-dragging] .dockview-theme-lcl .dv-tabs-and-actions-container,
 html[data-dv-dragging] .dockview-theme-lcl .dv-void-container,
 html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
