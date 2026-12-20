@@ -80,7 +80,8 @@ const tDir = (slug: string) => join(agentsDir(), slug);
 const future = () => Date.now() + 5_000_000;
 
 describe('agentFileSync — push / pull', () => {
-  it('pushes a cloudSync agent definition + memory to cloud', async () => {
+  // The first save and sync can take over five seconds on Windows packaging runners.
+  it('pushes a cloudSync agent definition + memory to cloud', { timeout: process.platform === 'win32' ? 15_000 : undefined }, async () => {
     await saveAgent({ slug: 'tester', name: 'Tester', systemPrompt: 'be helpful', cloudSync: true });
     writeFileSync(join(tDir('tester'), 'MEMORY.md'), 'mem line');
     const cloud = fakeCloud(['tester']);
