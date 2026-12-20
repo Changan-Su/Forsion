@@ -2,6 +2,7 @@
 // 断言贡献点注册成功。跑法:node check.mjs;非 0 退出即违约。
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { extensionCheck } from './extension-check.mjs'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -9,6 +10,10 @@ const src = readFileSync(path.join(ROOT, 'main.js'), 'utf8')
 const manifest = JSON.parse(readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'))
 const fail = (msg) => { console.error(`❌ ${msg}`); process.exit(1) }
 if (/^\s*(import|export)\s/m.test(src)) fail('main.js 必须是裸 setup 体,不得有顶层 import/export')
+
+const { errors, notes } = extensionCheck(manifest, src)
+for (const note of notes) console.warn(note)
+if (errors.length) fail(errors.join('\n'))
 
 // CHANGELOG 顶节版本 = manifest.version(不 bump 商店推不下去更新)
 const top = readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8').match(/^## (\d+\.\d+\.\d+)/m)?.[1]

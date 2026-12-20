@@ -206,7 +206,7 @@ if (!existsSync(join(root, 'manifest.json'))) {
     console.log(`Forsion plugin check: ${kids.length} plugin(s) in ${root}\n`);
     for (const kid of kids) {
       const r = spawnSync(process.execPath, [SELF, join(root, kid), ...rest], { encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024 });
-      if (r.status === 0) { console.log(`  ✓ ${kid}`); if (/ (?:style|UI) note\(s\)/.test(r.stdout)) styled.push({ kid, text: r.stdout.trim() }); continue; }
+      if (r.status === 0) { console.log(`  ✓ ${kid}`); if (/Extension note| (?:style|UI) note\(s\)/.test(r.stdout)) styled.push({ kid, text: r.stdout.trim() }); continue; }
       const text = (r.stdout || r.stderr || String(r.error || 'no output')).trim();
       if (r.status === 3) { console.log(`  ? ${kid}: undecided from the files alone, details below`); unsure.push({ kid, text }); }
       else { console.log(`  ✗ ${kid}: details below`); bad.push({ kid, text }); }
@@ -241,14 +241,23 @@ say('manifest.json');
 let manifest;
 try { manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')); }
 catch (e) { problem(`cannot read manifest.json (${e.message}). Without it the host does not treat this folder as a plugin.`); await finish(); }
+if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) { problem('Expected a manifest object / 清单须为对象'); await finish(); }
 if (typeof manifest.id !== 'string' || !SLUG.test(manifest.id)) problem(`"id" must be kebab-case (a-z, 0-9, -): got ${JSON.stringify(manifest.id)}`);
 else ok(`id ${manifest.id}, version ${manifest.version ?? '(none)'}${basename(root) !== manifest.id ? ` (folder is "${basename(root)}"; views and Spaces go by the id, not the folder name)` : ''}`);
-const mainName = typeof manifest.main === 'string' && manifest.main ? manifest.main : 'main.js';
+const { extensionCheck } = await import('../samples/forsion-sample-bundle/extension-check.mjs');
+if (manifest.main !== undefined && (typeof manifest.main !== 'string' || !manifest.main.trim())) problem('Invalid main entry / 入口须为非空文件名');
+const mainName = typeof manifest.main === 'string' && manifest.main.trim() || 'main.js';
 const mainFile = join(root, mainName);
-// The host lets a bundle (engine plugins / agents / skills / Spaces only) omit main.js, but only when "main" is not declared.
-const bundleOnly = !existsSync(mainFile) && !manifest.main && ['tangu-plugins', 'agents', 'skills', 'spaces'].some((d) => existsSync(join(root, d)));
-if (!existsSync(mainFile) && !bundleOnly) { problem(`"main" points at ${mainName}, which does not exist`); await finish(); }
-const src = bundleOnly ? '' : readFileSync(mainFile, 'utf8');
+const hasMain = existsSync(mainFile);
+const src = hasMain ? readFileSync(mainFile, 'utf8') : '';
+const extensionReport = extensionCheck(manifest, src);
+for (const error of extensionReport.errors) problem(error);
+for (const note of extensionReport.notes) say('  ' + note);
+// A valid declarative add-on or a bundle without desktop code can omit the entry.
+const dataOnly = !problems.length && manifest.apiVersion === 2 && manifest.extends != null;
+const bundleOnly = !hasMain && manifest.main === undefined && (dataOnly ||
+  (manifest.extends == null && ['tangu-plugins', 'agents', 'skills', 'spaces'].some((d) => existsSync(join(root, d)))));
+if (!hasMain && !bundleOnly) { problem(`"main" points at ${mainName}, which does not exist`); await finish(); }
 const lineOf = (offset) => src.slice(0, Math.max(0, offset)).split('\n').length;
 
 // ── 1a. demo stage (ctx.stage, 2026-11-20+): declared before used; no direct calls to the host's internal channels ──
@@ -321,7 +330,7 @@ const lineOf = (offset) => src.slice(0, Math.max(0, offset)).split('\n').length;
 // ── 2. load main.js like the host does ─────────────────────────────────────────────────────────────────────────────
 say();
 let run = { loadError: null, returned: 'undefined', registered: [], late: [], timers: 0, dead: null };
-if (bundleOnly) say(`no ${mainName}: a bundle-only plugin (the host loads it with no desktop code, so it registers no views)`);
+if (bundleOnly) say(`no ${mainName}: ${dataOnly ? 'a declarative add-on' : 'a bundle-only plugin'} (the host loads it with no desktop code, so it registers no views)`);
 else {
   say(`${mainName} (${src.split('\n').length} lines), loaded the way the desktop host loads it: new Function('ctx', source)(ctx)`);
   const nonce = randomBytes(8).toString('hex');
