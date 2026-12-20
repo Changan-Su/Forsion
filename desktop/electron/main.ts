@@ -77,7 +77,7 @@ import { bindDevTanguHome, bindFolderUnitWorkspace, forsionHomeDir, tanguDataDir
 import { moveToDesktopTrash } from './trashWriter'
 import { privateHostReason } from './netGuard'
 import { execFile, execFileSync, spawn } from 'child_process'
-import { homedir, hostname, networkInterfaces, tmpdir } from 'os'
+import { homedir, hostname, networkInterfaces, release as osRelease, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
 import { createDeferredRestart } from './engineRestart'
@@ -210,7 +210,7 @@ import { registerPtyIpc } from './pty'
 import { registerAssetSchemes as registerAmadeusAssetSchemes, registerAssetProtocol as registerAmadeusAssetProtocol } from './amadeus/assetProtocol'
 import { registerIuiLibProtocol } from './iuiLibProtocol'
 import { nearestEdge, collapsedBounds, expandedBounds, visibleRect, pointInRect, growRect, resizeFromEdge, stackPosition, mostlyOnScreen, rectsOverlap, type Rect, type Edge } from './windowGeometry'
-import { applyWindowMaterial, parseWindowMaterialRequest } from './windowMaterial'
+import { applyWindowMaterial, nativeGlassSupported, parseWindowMaterialRequest } from './windowMaterial'
 import { tabTitleBarOptions, floatingTitleBarOptions, parseTabTitleBar, watchTabTitleBar, parseTrafficLightCenter, macTrafficLightPosition } from './tabTitleBar'
 import { createMiniDockMotion, miniDockFrame } from './miniDockMotion'
 import { isForsionUrl, pushDeepLink, drainDeepLinks, filesFromArgv, pushOpenFile, drainOpenFiles } from './deepLink'
@@ -2327,7 +2327,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     ...tabTitleBarOptions(),
     autoHideMenuBar: true, // 即便保留了菜单也不在窗口内显示(Alt 不唤出);与置空菜单双保险
     // macOS 系统玻璃必须在建窗时具备透明能力;是否真的启用 vibrancy 由当前主题经 IPC 动态决定。
-    // 其他平台保持原来的实色窗口,不改变稳定性/窗口行为。
+    // Windows 不开 transparent:DWM 背景材质(Acrylic)只要窗口底色全透即可,由同一条 IPC 动态切换。
     transparent: process.platform === 'darwin' && !stage,
     backgroundColor: stage ? (stageDark ? '#1b1b1a' : '#fbf8f5') : process.platform === 'darwin' ? '#00000000' : '#fbf8f5',
     // Let the early HTML paint the saved light/dark splash before showing the native window.
@@ -5399,10 +5399,11 @@ app.whenReady().then(async () => {
     const backing = miniBySender(e.sender)?.resizeBacking
     if (backing) {
       backing.setColor(request.backgroundColor ?? (request.mode === 'dark' ? '#252327' : '#fbf8f5'))
-      return { ok: true }
+      return { ok: true, native: false, supported: nativeGlassSupported(process.platform, osRelease()) }
     }
-    applyWindowMaterial(win, request, process.platform, !!win && (isMiniWindow(win) || win === autoMiniWindow || win === dockWindow))
-    return { ok: true }
+    const result = applyWindowMaterial(win, request, process.platform,
+      !!win && (isMiniWindow(win) || win === autoMiniWindow || win === dockWindow || win === pipWindow), osRelease())
+    return { ok: true, ...result }
   })
   ipcMain.handle('window:setTabTitleBar', (e, input: unknown) => {
     const request = parseTabTitleBar(input)

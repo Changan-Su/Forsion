@@ -61,6 +61,9 @@ registerMessages({
   'ob3.theme.desc': { zh: '整个 Forsion 跟着变，后面几页就是你选的样子。以后在 设置 › 外观 里改。', en: 'All of Forsion follows it, starting with the next screens. Change it any time in Settings › Appearance.' },
   'ob3.theme.descPhone': { zh: '点了马上生效。以后在 设置 › 外观 里改。', en: 'Changes apply right away. Change them later in Settings › Appearance.' },
   'ob3.theme.style': { zh: '风格', en: 'Style' },
+  'ob3.theme.glassOff': { zh: '关', en: 'Off' },
+  'ob3.theme.glassOn': { zh: '开', en: 'On' },
+  'ob3.theme.glassHint': { zh: '开着时面板半透明，后面的内容会模糊。关掉更省电。', en: 'Panels blur what is behind them. Off saves power.' },
   'ob3.theme.fontHint': { zh: '字体在 设置 › 外观 里', en: 'Fonts are in Settings › Appearance' },
 
   // ③ 关于你
