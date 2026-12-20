@@ -193,7 +193,7 @@ export function RealtimeVoiceSettings({ stored, providers, onSaved, cloudModel =
             <button type="button" className="voice-link realtime-model-link" onClick={() => onOpen?.('call-model')}>{modelName}<ChevronRight size={13} /></button>
           } />
           {/* 和通话窗里「谁来说话」是同一项(config.json tts.callMode);通话中切过也记在这里 */}
-          <SettingsRow fit="inline" label={t('settings.realtime.mode')} description={t('settings.realtime.modeHint')} control={
+          <SettingsRow fit="inline" anchor="voice-call-mode" label={t('settings.realtime.mode')} description={t('settings.realtime.modeHint')} control={
             <select aria-label={t('settings.realtime.mode')} value={stored.voiceCallMode === 'chat' ? 'chat' : 'realtime'}
               onChange={(e) => void save({ voiceCallMode: e.target.value === 'chat' ? 'chat' : 'realtime' })}>
               <option value="realtime">{t('settings.realtime.modeRealtime')}</option>
