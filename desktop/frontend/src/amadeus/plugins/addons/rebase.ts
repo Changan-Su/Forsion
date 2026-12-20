@@ -114,14 +114,23 @@ function installedHooks(a: AmadeusPlugin): AddonRebaseHook[] {
   return addonHookStates(a.id).map((x) => hookOf(a, x.record, plugins))
 }
 
-function surfaceOf(base: AmadeusPlugin): { oldVersion: string | null; surface: AddonRebasePromptBase['surface'] } {
+export function rebaseSurface(base: AmadeusPlugin, replace: readonly string[] = []): { oldVersion: string | null; surface: AddonRebasePromptBase['surface'] } {
   const r = addonSurfaceRecord(base.id)
   if (r.kind !== 'ok') return { oldVersion: null, surface: null }
   const prev = [...r.value.versions].filter((v) => v.version !== base.version).sort((x, y) => y.seen - x.seen)[0]
   if (!prev) return { oldVersion: null, surface: null }
   const c = compareAddonSurface(base.id, prev.version, base.version, { dev: !!base.dev })
   if (!c.known) return { oldVersion: prev.version, surface: null }
-  return { oldVersion: prev.version, surface: { commands: { added: c.commands.added, removed: c.commands.removed }, views: { added: c.views.added, removed: c.views.removed }, events: { added: c.events.added, removed: c.events.removed } } }
+  return { oldVersion: prev.version, surface: {
+    commands: { added: c.commands.added, removed: c.commands.removed },
+    views: { added: c.views.added, removed: c.views.removed },
+    events: { added: c.events.added, removed: c.events.removed },
+    ...(c.points && { points: c.points }),
+    ...(replace.length && { replace: {
+      added: c.commands.added.filter(id => replace.includes(id)),
+      removed: c.commands.removed.filter(id => replace.includes(id)),
+    } }),
+  } }
 }
 
 function sampleLine(s: ReturnType<typeof addonStatus>['sample']): string | null {
@@ -176,11 +185,12 @@ async function startJob(addonId: string): Promise<void> {
     addon: { id: a.id, packageId: job.addon.packageId, name: a.name, version: a.version },
     copyDir: job.copyDir,
     bases: bases.map((x) => {
-      const s = surfaceOf(x.base!)
-      const jb = (job.bases as { id: string; dir: string; changelog?: string }[]).find((y) => y.id === x.ext.id)
-      return { id: x.ext.id, name: x.base!.name, oldVersion: s.oldVersion, newVersion: x.base!.version, dir: jb?.dir ?? '', surface: s.surface, changelog: changelogSection(jb?.changelog, x.base!.version, 4000) ?? null }
+      const replaceCommands = x.ext.uses?.replace
+      const s = rebaseSurface(x.base!, replaceCommands)
+      const jb = job.bases.find((y) => y.id === x.ext.id)
+      return { id: x.ext.id, name: x.base!.name, replaceCommands, entryHash: jb?.entryHash, oldVersion: s.oldVersion, newVersion: x.base!.version, dir: jb?.dir ?? '', surface: s.surface, changelog: changelogSection(jb?.changelog, x.base!.version, 4000) ?? null }
     }),
-    reason,
+    reason, deep: !!a.deep,
     mismatched: all.map((h) => hookOf(a, h, plugins)),
     ...(status.dataChanges?.length ? { dataChanges: status.dataChanges } : {}),
     ...(a.samples ? { samples: { file: a.samples, lastResult: sampleLine(status.sample) } } : {}),
@@ -520,7 +530,7 @@ export async function postCheckAddon(addonId: string, io: PostCheckIo = postChec
       prev = s.state
       if (stable >= 2) {
         if (s.setupError) return { pass: false, detail: translate('addonRebase.post.setup', { error: s.setupError.slice(0, 200) }) }
-        if (['failed', 'faulted', 'blocked', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: translate('addonRebase.post.state', { state: s.state }) }
+        if (['failed', 'faulted', 'blocked', 'unreadable', 'sample-failed', 'mismatch', 'data-changed'].includes(s.state)) return { pass: false, detail: translate('addonRebase.post.state', { state: s.state }) }
         if (s.mismatched.required.length) return { pass: false, detail: translate('addonRebase.post.required', { n: s.mismatched.required.length }) }
         waitingOn = io.unsettled(a)
         if (!waitingOn.length) return { pass: true, detail: s.state }

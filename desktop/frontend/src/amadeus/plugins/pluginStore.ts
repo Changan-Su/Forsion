@@ -1243,6 +1243,7 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
     // Providers belong to the generation that registered their data version. A grant change alone never restarts the base.
     && (!addonPointsEnabled() || JSON.stringify(p.extensionPoints) === JSON.stringify(src.extensionPoints))
+    && JSON.stringify(p.deep) === JSON.stringify(src.deep) && p.deepProblem === src.deepProblem
     && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
 }
 

@@ -45,6 +45,7 @@ import {
   addonRebaseIdentity, compareAddonRebase, extendsEntries, samplesChangedCount,
   type AddonRebaseChanges, type AddonRebaseHook,
 } from '../../tangu-agent/src/contracts/addonRebase'
+import { deepDeclarationJson, parseAddonDeep } from '../shared/addonDeep'
 import { effectivePluginId } from '../shared/products'
 import { parseAddonSamples, runAddonSampleCases } from '../shared/addonSamples'
 import { addonEngineHalfProblem, declaresExtends, ENGINE_HALF_DIRS } from '../shared/amadeus/ipc'
@@ -119,9 +120,9 @@ export interface RebaseJob {
   /** 副本在哪(Tangu 在这里改;提示里给它)。 */
   copyDir: string
   /** changelog = 原插件包里 CHANGELOG.md 的开头(≤ 16 KB;作者写的,给 Tangu 时标成材料;没有就不带)。 */
-  bases: { id: string; version: string; dir: string; digest: string; changelog?: string }[]
+  bases: { id: string; version: string; dir: string; digest: string; changelog?: string; entryHash?: string }[]
   installedDigest: string
-  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial'
+  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial' | 'confirm'
   createdAt: number
   updatedAt: number
   phase: RebasePhase
@@ -220,7 +221,7 @@ export interface AddonRebaseDeps {
   addonsEnabled(): boolean
   /** 「拓展的工具和技能」本次启动开着吗(pluginAddonEngineEnabled;不给 = 关):开着时副本可以带 tangu-plugins/、skills/。 */
   addonEngineEnabled?(): boolean
-  sandbox: Pick<PluginSandbox, 'startQuiet' | 'step' | 'wipe' | 'raw'>
+  sandbox: Pick<PluginSandbox, 'startQuiet' | 'step' | 'wipe' | 'raw' | 'deepTrial'>
   /** 和样例运行器排同一个队(同一个沙箱实例)。 */
   enqueue<T>(fn: () => Promise<T>): Promise<T>
   /** 开发副本:主进程自己核过授权的项目根(插件运行身份 → 根的真实路径);不是授权的开发副本 = null。 */
@@ -495,7 +496,9 @@ export function createAddonRebase(o: AddonRebaseDeps) {
         const digest = await addonFolderDigest(f.dir)
         if (!digest) throw new RebaseError('digest', `the base "${b.id}" can't be fingerprinted (links or unreadable files)`)
         const changelog = await readFile(join(f.dir, 'CHANGELOG.md'), 'utf8').then((t) => t.slice(0, 16 * 1024), () => undefined)
-        bases.push({ id: b.id, version: f.version, dir: f.dir, digest, ...(changelog ? { changelog } : {}) })
+        const rule = m.deep !== undefined ? parseAddonDeep(m) : null
+        const entryHash = rule?.ok ? await (await import('./addonDeepTrial')).deepEntryHash(f.dir, rule.deep.target) : undefined
+        bases.push({ id: b.id, version: f.version, dir: f.dir, digest, ...(entryHash && { entryHash }), ...(changelog ? { changelog } : {}) })
       }
       const installedDigest = await installedDigestOf(src.kind, src.dir)
       if (!installedDigest) throw new RebaseError('digest', 'the installed add-on can\'t be fingerprinted (links or unreadable files)')
@@ -535,6 +538,14 @@ export function createAddonRebase(o: AddonRebaseDeps) {
     const before = await readJson(join(j.source.dir, 'manifest.json'))
     const copy = await readJson(join(copyDir(j), 'manifest.json'))
     const out: { key: string; detail: string }[] = addonRebaseIdentity(before, copy).map((x) => ({ key: x.key, detail: x.detail }))
+    if (before?.deep !== undefined || copy?.deep !== undefined || j.reason === 'confirm') {
+      const old = parseAddonDeep(before), next = parseAddonDeep(copy)
+      if (!old.ok || !next.ok) out.push({ key: 'deep', detail: 'the installed add-on and its copy must both declare a valid deep rule' })
+      else if (deepDeclarationJson(old.deep.samples) !== deepDeclarationJson(next.deep.samples) ||
+               deepDeclarationJson(old.deep.replace) !== deepDeclarationJson(next.deep.replace)) {
+        out.push({ key: 'deep', detail: 'the deep calculation and its original samples must be preserved' })
+      }
+    }
     if (o.addonEngineEnabled?.()) {
       // 「拓展的工具和技能」开着(第 5 期第 6 步):副本可以带 tangu-plugins/、skills/,只拦 agents/(和装载器同一道闸,含 minAppVersion 门槛);
       // 顶层读不出来 = 不知道,照旧拒(读失败 ≠ 没带)。换上之后渲染层让引擎重扫一遍再点名(热换不了的引擎回报「要重启」)
@@ -600,7 +611,11 @@ export function createAddonRebase(o: AddonRebaseDeps) {
 
   /** 挂接过的视图(界面锚点的目标视图 id),两边并起来,沙箱里都打开看一遍。 */
   const viewsOf = (...lists: (readonly AddonRebaseHook[] | null | undefined)[]): string[] =>
-    [...new Set(lists.flatMap((l) => (l ?? []).filter((h) => h.kind.startsWith('view-')).map((h) => h.target)))]
+    [...new Set(lists.flatMap(list => (list ?? []).flatMap(h => {
+      if (h.kind.startsWith('view-')) return [h.target]
+      const view = h.kind === 'point' && /^view\.(.+)\.actions$/.exec(h.target)
+      return view ? [view[1]] : []
+    })))]
 
   /** 「通过」的口径(换上前的核对、换上后的再体检同一条):副本起来了;每条必需的挂接 status === 'ok'
    *  (style 恒 'unchecked' 不挡);'waiting' / 'not-shown'(视图打开了还没找到)/ 'paused' / 'mismatch' 都不算过。 */
@@ -640,6 +655,9 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       // 基线:装着的那份在同一个沙箱里对着新版原插件跑出来的挂接清单;沙箱里没起来时用主窗挂接表那份(渲染层带来);都没有 = 不知道
       const views0 = viewsOf(installedHooks)
       const base = problems.some((p) => ['manifest', 'id', 'extends'].includes(p.key)) ? null : await sandboxRun(j, j.source.dir, views0, null)
+      if (copyManifest?.deep !== undefined && base?.staged !== j.installedDigest) {
+        problems.push({ key: 'deep', detail: 'the installed add-on changed during verification' })
+      }
       const baseline: AddonRebaseHook[] | null = base?.check && !base.check.setupError && base.check.hooks.length
         ? base.check.hooks.map(({ status: _s, ...h }) => h) : installedHooks
       let check: RebaseCopyCheck | null = null
@@ -662,11 +680,26 @@ export function createAddonRebase(o: AddonRebaseDeps) {
           if (samples.result === 'unrunnable') problems.push({ key: 'samples-unrunnable', detail: samples.detail ?? 'the samples could not run' })
         }
         problems.push(...checkProblems(check))
+        if (!problems.length && copyManifest?.deep !== undefined) {
+          const trial = await o.enqueue(() => o.sandbox.deepTrial(copyDir(j))).catch(() => null)
+          if (!trial?.ok || trial.blocked) problems.push({ key: 'deep', detail: trial?.blocked ?? (trial && !trial.ok ? trial.reason : 'deep trial unavailable') })
+          if (await copyDigestOf(j) !== copyDigest) problems.push({ key: 'copy-changed', detail: 'the copy changed during the deep trial' })
+        }
       }
       const changes = compareAddonRebase(
         { hooks: baseline, manifest: installedManifest, samplesText: installedSamples },
         { hooks: check ? check.hooks.map(({ status: _s, ...h }) => h) : null, manifest: copyManifest, samplesText: copySamples },
       )
+      const liveChanges = installedHooks && installedHooks !== baseline && check ? compareAddonRebase(
+        { hooks: installedHooks, manifest: installedManifest, samplesText: installedSamples },
+        { hooks: check.hooks, manifest: copyManifest, samplesText: copySamples },
+      ) : undefined
+      if (changes.demoted.length || liveChanges?.demoted.length || changes.declarations.some(x => /^overlay\..+ optional$/.test(x))) {
+        problems.push({ key: 'required', detail: 'the copy made a required hook optional' })
+      }
+      if (copyManifest?.deep !== undefined && (!base?.check || base.check.setupError || changes.lost.some(h => !h.optional) || liveChanges?.lost.some(h => !h.optional))) {
+        problems.push({ key: 'required', detail: 'could not verify all required hooks of the installed deep add-on' })
+      }
       if (samples.source === 'copy') changes.samplesChanged = Math.max(changes.samplesChanged, samplesChangedCount(installedSamples, copySamples))
       // 第 5 期第 6 步「多了什么」:开关开着时,副本比装着的那份多带的技能和引擎插件(两边的包都读得出来才算;读不出来 = 不写)
       if (o.addonEngineEnabled?.()) {

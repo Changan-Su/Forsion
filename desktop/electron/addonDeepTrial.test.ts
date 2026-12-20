@@ -8,7 +8,7 @@ import { DeepReason as R, parseAddonDeep, type DeepExpression, type DeepSample }
 import { prepareDeepTrial, type DeepTrialRunner } from '../shared/addonDeepSource'
 import { installedPluginFields, pluginExtensionFields } from '../shared/amadeus/pluginSource'
 import { pluginDigest } from './pluginSandbox'
-import { runDeepTrial } from './addonDeepTrial'
+import { checkInstalledDeep, runDeepTrial } from './addonDeepTrial'
 import { runTrialEntry } from '../frontend/src/sandbox/deepTrial'
 import type { PluginContext } from '../frontend/src/amadeus/plugins/types'
 
@@ -411,4 +411,18 @@ describe('sandbox calculations', () => {
     symlinkSync(join(signed.copy, 'main.js'), entry)
     expect(await linked.run()).toEqual(refused(R.Unreadable))
   })
+})
+
+it('binds installed evidence to the entry, declaration and complete add-on folder', async () => {
+  const { dir, copy, renderer } = instance()
+  const addon = { id: 'adjust-reminders', dir, source: 'local' as const }
+  expect(await checkInstalledDeep(addon, copy, renderer)).toMatchObject({
+    ok: true, rows: defaultSamples, source: 'local',
+    pair: { addonId: addon.id, baseId: base.id, baseVersion: base.version, entryHash: sha(source),
+      addonDigest: expect.stringMatching(/^ft1:/), declarationHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  })
+  expect(await checkInstalledDeep(addon, copy, async request => {
+    writeFileSync(join(dir, 'extra.txt'), 'different package')
+    return renderer(request)
+  })).toEqual(refused(R.DeclarationChanged))
 })

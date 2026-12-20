@@ -98,6 +98,22 @@ describe('buildAddonRebasePrompt:英文、外来文字关不掉围栏', () => {
     expect(p).toContain('Do not call plugin_sandbox')
     expect(p).toContain('Do not run shell commands at all')
   })
+  it('sends point and replacement changes as data and keeps deep confirmation with the user', () => {
+    const from = { kind: 'data' as const, name: 'items', version: 1 }
+    const to = { ...from, version: 2 }
+    const prompt = buildAddonRebasePrompt({
+      ...input, deep: true, reason: 'confirm', mismatched: [h('replace', 'export')],
+      bases: [{ ...input.bases[0], entryHash: 'a'.repeat(64), replaceCommands: ['export'],
+        surface: { points: { added: [to], removed: [from], changed: [{ from, to }] }, replace: { added: [], removed: ['export'] } } }],
+    })
+    expect(prompt).toContain('Never confirm a deep change or reuse a store review')
+    expect(prompt).toContain('Preserve required hooks')
+    expect(prompt).toContain('Work only in this folder')
+    const body = JSON.parse(prompt.split('<material-abc123>\n')[1].split('\n</material-abc123>')[0])
+    expect(body.bases[0]).toMatchObject({ replaceCommands: ['export'], entryHash: 'a'.repeat(64),
+      surfaceChanges: { points: { changed: [{ from, to }] }, replace: { removed: ['export'] } } })
+    expect(body.notMatching[0]).toMatchObject({ kind: 'replace', target: 'export', optional: false })
+  })
   it('围栏名不合规时换成合规的', () => {
     const p = buildAddonRebasePrompt({ ...input, fence: '<x>' })
     expect(p).toMatch(/<material-x[a-z0-9]+>/)

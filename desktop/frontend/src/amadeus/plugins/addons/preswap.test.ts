@@ -485,3 +485,55 @@ describe('② 主窗:开关拨来拨去', () => {
     expect(t.holds).toHaveLength(3)
   })
 })
+
+describe('declared extension points', () => {
+  const data = { name: 'records', kind: 'data' as const, version: 1 }
+  const point = { kind: 'point' as const, target: { name: data.name, pointKind: data.kind } }
+  const check = (points?: typeof data[], oldPoints: typeof data[] = [data]) => judgeAddonPreswap(input({
+    staged: { gate: null, events: [], points }, oldPoints,
+    addons: [
+      { id: 'a', name: 'A', running: true, hooks: [point] },
+      { id: 'b', name: 'B', running: true, hooks: [{ ...point, optional: true }] },
+      { id: 'c', name: 'C', running: true, hooks: [point], otherSideRunning: true },
+    ],
+  }))
+  it('distinguishes missing declarations and runtime-only hooks from an explicit removal', () => {
+    expect(check()).toMatchObject({ stop: [], partial: [], later: 3 })
+    expect(check([], [])).toMatchObject({ stop: [], partial: [], later: 3 })
+    expect(check([data])).toMatchObject({ stop: [], partial: [], later: 0 })
+    expect(check([])).toMatchObject({ stop: [{ id: 'a', reasons: [{ kind: 'point-gone' }] }], partial: [{ id: 'b' }, { id: 'c' }] })
+  })
+  it('reads the declaration again when a different package is staged at the same version', async () => {
+    const e = { plugins: [{ ...BASE, extensionPoints: [data] }, ...addons], hooksOf: () => [point] }
+    t.staged!.manifest.extensionPoints = [data]
+    await settle(e)
+    expect(letters).toHaveLength(0)
+    setMarket({ pendingVersion: undefined })
+    t.staged = stagedInfo([], { manifest: { apiVersion: 1, extensionPoints: [] } })
+    setMarket()
+    await settle(e)
+    expect(t.stagedCalls).toBe(2)
+    expect(letters).toHaveLength(1)
+    expect(letters[0].body).toContain(data.name)
+  })
+  it.each(['point-gone', 'point-kind', 'point-version'] as const)('round-trips a %s hold and preserves it on failed reads', async reason => {
+    const { parseMarketAddonHold } = await import('../../../../../shared/marketPluginUpdates')
+    const base = { ...BASE, extensionPoints: [data] }
+    const e = { plugins: [base, ...addons], hooksOf: () => [point] }
+    setMarket({ holdOnAddonMismatch: true })
+    t.staged!.manifest.extensionPoints = reason === 'point-gone' ? [] : reason === 'point-kind'
+      ? [{ name: data.name, kind: 'collection' }] : [{ ...data, version: 2 }]
+    await settle(e)
+    const hold = t.market!.items[0].addonHold!
+    expect(parseMarketAddonHold(hold)?.addons[0]).toMatchObject({ reason, detail: data.name })
+    expect(readAddonPreswap(BASE.id)).toMatchObject({ kind: 'ok', value: { notified: true } })
+    expect(letters).toHaveLength(1)
+    expect(letters[0].body).toContain(data.name)
+    const saved = localStorage.getItem(ADDON_PRESWAP_PREFIX + BASE.id)
+    resetAddonPreswapForTest(t.market)
+    t.staged!.manifest.extensionPointProblems = ['unreadable']
+    await settle(e)
+    expect(localStorage.getItem(ADDON_PRESWAP_PREFIX + BASE.id)).toBe(saved)
+    expect(t.holds).toHaveLength(1)
+  })
+})

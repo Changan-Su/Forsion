@@ -14,7 +14,7 @@
  * 记的时机(control.ts 体检里):
  *   · 快照:只给**装着拓展**的原插件记(按插件表里叠在它上面的拓展算,含被宿主停住的、挡下的;拓展那一层要起着 —— 它是开关开着、
  *     有拓展想跑时才起的,拓展全都被用户关掉时不记:拓展没在这些版本上跑过,用不着);原插件这一版在跑、setup 落定之后
- *     才记(落定之前登记还没齐,记了就是半份)。同一版本内只增不减(运行中才登记的后出现,取并集,另记在 `late` 里);
+ *     才记(落定之前登记还没齐,记了就是半份)。命令、视图和活动在同一版本内只增不减(运行中才登记的后出现,取并集,另记在 `late` 里);
  *     每类名字满 ADDON_SURFACE_NAME_CAP 个不再加;每个原插件留最近 ADDON_SURFACE_VERSIONS 个版本,超了丢**最久没见过的**那个
  *     (主窗每次见它换到某一版 —— 含起动后第一次见 —— 把那一版挪到最新;此刻这一版不会被丢)。只在内容真变了才写。
  *   · 上次体检:拓展在跑(整体状态是在跑的那几种或「没对上」)、它自己和原插件都落定、原插件不是开发副本时才写,
@@ -38,6 +38,7 @@
  *
  * 测试:surface.test.ts(并集、上限、坏数据不覆盖、不知道的传播、沙箱隔离、开发副本、只主窗写)。
  */
+import { isExtensionPointName, sanitizeExtensionPoints, type PluginExtensionPoint } from '@amadeus-shared/ipc'
 import { ADDON_STATES } from './state'
 import type { AddonState } from './types'
 
@@ -69,6 +70,10 @@ export interface AddonSurfaceSnapshot {
   late: { commands: string[]; views: string[] }
   /** 哪几类可能没记全:满了 ADDON_SURFACE_NAME_CAP 个,或记的那一刻读不出体检的证据(logged)。那一类的「消失 / 新增」判不了。 */
   incomplete: AddonSurfaceKind[]
+  /** Missing or truncated declarations cannot prove removal. Runtime observations never extend the declaration. */
+  points?: PluginExtensionPoint[]
+  incompletePoints?: boolean
+  runtimePoints?: RuntimePoint[]
   /** 原插件这一版的引擎工具名 / 技能名(第 5 期第 6 步,只在「拓展的工具和技能」开着时记)。⚠️ 可选:没有这个字段 = 这一版没记过
    *  (老记录、开关关着、引擎没答 / 原插件引擎那一半没在跑),判不了,不是「没有工具」。工具名照引擎回报原样记(商店装的是引擎起的别名);
    *  技能名是包里 skills/ 下的目录名(主进程读的包清单)。同一版本内只增不减,满上限不再加并记进 incompleteEngine。 */
@@ -102,6 +107,8 @@ export interface AddonCheckupRecord {
   addonVersion: string
   /** 那次体检后拓展的整体状态(state.ts)。 */
   state: AddonState
+  /** Last compatible declarations used on this side, retained across a same-version replacement. */
+  points?: PluginExtensionPoint[]
   /** 记下的时间(结果变了才更新,毫秒)。 */
   at: number
 }
@@ -167,7 +174,15 @@ const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFi
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const names = (x: unknown): x is string[] => Array.isArray(x) && x.length <= ADDON_SURFACE_NAME_CAP && x.every(isStr)
 
-/** 只认整份都对得上形状的;哪一条不对就整份当读不出来(不悄悄丢掉其中一条)。认不得的字段原样留着(写回时带上)。 */
+export type RuntimePoint = Pick<PluginExtensionPoint, 'name' | 'kind'>
+
+function validPoints(x: unknown, runtime = false): boolean {
+  if (!Array.isArray(x) || x.length > ADDON_SURFACE_NAME_CAP || sanitizeExtensionPoints(x).extensionPointProblems) return false
+  return x.every(p => Object.keys(p).length === (!runtime && p.kind === 'data' ? 3 : 2)
+    && (runtime || p.kind !== 'data' || Number.isSafeInteger(p.version)))
+}
+
+/** Reject the entire record if any snapshot is malformed. Preserve unknown fields. */
 function parseSurface(v: unknown): AddonSurfaceRecord | null {
   if (!isObj(v) || v.v !== 1 || !isStr(v.packageId) || !Array.isArray(v.versions) || v.versions.length > ADDON_SURFACE_VERSIONS) return null
   const versions: AddonSurfaceSnapshot[] = []
@@ -182,6 +197,9 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
     // 第 6 步的可选字段:在就得对得上形状(不在 = 没记过,照常读)
     if ((x.tools !== undefined && !names(x.tools)) || (x.skills !== undefined && !names(x.skills))) return null
     if (x.incompleteEngine !== undefined && (!Array.isArray(x.incompleteEngine) || !x.incompleteEngine.every((k) => k === 'tools' || k === 'skills'))) return null
+    if (x.points !== undefined && !validPoints(x.points)) return null
+    if (x.runtimePoints !== undefined && !validPoints(x.runtimePoints, true)) return null
+    if (x.incompletePoints !== undefined && typeof x.incompletePoints !== 'boolean') return null
     seen.add(x.version)
     versions.push({
       ...x,
@@ -200,6 +218,7 @@ function parseSurface(v: unknown): AddonSurfaceRecord | null {
 
 function parseCheckup(v: unknown): AddonCheckupRecord | null {
   if (!isObj(v) || v.v !== 1 || !isStr(v.base) || !isStr(v.baseVersion) || !isStr(v.addonVersion) || !isTime(v.at)) return null
+  if (v.points !== undefined && !validPoints(v.points)) return null
   if (!isStr(v.state) || !(ADDON_STATES as readonly string[]).includes(v.state)) return null
   return { ...v, v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, state: v.state as AddonState, at: v.at }
 }
@@ -221,6 +240,9 @@ export interface AddonSurfaceObservation {
   logged: readonly string[]
   /** 这一刻体检的证据读不出来(`forsion.pluginAddons.events` 坏了 / 存储用不了):`logged` 不全,记成不完整。 */
   loggedUnknown?: boolean
+  points?: readonly PluginExtensionPoint[]
+  runtimePoints?: readonly RuntimePoint[]
+  pointsUnreadable?: boolean
   /** 原插件这一版的引擎工具名 / 技能名(第 5 期第 6 步)。不给 / null = 这一刻不知道:不记,也不动已记的。 */
   tools?: readonly string[] | null
   skills?: readonly string[] | null
@@ -243,11 +265,14 @@ export function addonSurface(baseId: string, version: string, opts?: { dev?: boo
 /**
  * 把这一刻的拓展面并进记录(只主窗调)。`transition` = 主窗刚见原插件换到这一版(或起动后第一次见它):把这一版挪到最新,
  * 这一次的名字算「落定时就有的」;不是 transition 时新出现的命令 / 视图另记进 `late`(运行中才登记的)。
- * 同一版本只增不减;每类满 ADDON_SURFACE_NAME_CAP 个不再加、记下不完整;超过 ADDON_SURFACE_VERSIONS 个版本丢最久没见过的那个
+ * 运行时发现的名字在同一版本只增不减，稳定位置按当前包替换。每类满 ADDON_SURFACE_NAME_CAP 个不再加、记下不完整;超过 ADDON_SURFACE_VERSIONS 个版本丢最久没见过的那个
  * (此刻这一版刚挪到最新,不会被丢)。内容没变 → 'same'(不写)。原值读不出来 → 'unknown'(不写、不覆盖)。开发副本 → 'same'(不记)。
  */
 export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition: boolean; now?: number }): AddonRecordWrite {
   if (o.dev || !o.version) return 'same'
+  if (o.pointsUnreadable) return 'unknown'
+  const declaration = sanitizeExtensionPoints(o.points)
+  if (declaration.extensionPointProblems) return 'unknown'
   const key = `${ADDON_SURFACE_PREFIX}${o.baseId}`
   const cur = read(key, parseSurface)
   if (cur.kind === 'unknown') return 'unknown'
@@ -279,6 +304,18 @@ export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition:
     }
   }
   if (o.loggedUnknown) incomplete('logged')
+  // A version string can refer to a different package after a manual reinstall.
+  const byName = (a: RuntimePoint, b: RuntimePoint) => a.name < b.name ? -1 : Number(a.name > b.name)
+  const points = declaration.extensionPoints?.sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
+  const incompletePoints = (o.points?.length ?? 0) > ADDON_SURFACE_NAME_CAP || undefined
+  const declared = new Set(o.points?.map(p => p.name))
+  const runtimePoints = o.runtimePoints?.filter(p => isExtensionPointName(p.name) && !declared.has(p.name))
+    .map(({ name, kind }) => ({ name, kind })).sort(byName).slice(0, ADDON_SURFACE_NAME_CAP)
+  if (runtimePoints && !validPoints(runtimePoints, true)) return 'unknown'
+  if (JSON.stringify([snap.points, snap.incompletePoints, snap.runtimePoints]) !== JSON.stringify([points, incompletePoints, runtimePoints])) {
+    Object.assign(snap, { points, incompletePoints, runtimePoints })
+    changed = true
+  }
   for (const kind of ['tools', 'skills'] as const) {
     const seenNow = o[kind]
     if (!seenNow) continue
@@ -317,7 +354,28 @@ export interface AddonNameDiff {
   unknown: string[]
 }
 
+export type PointChange = 'point-gone' | 'point-kind' | 'point-version'
+export function pointChange(before: PluginExtensionPoint, after?: PluginExtensionPoint): PointChange | undefined {
+  if (!after) return 'point-gone'
+  if (before.kind !== after.kind) return 'point-kind'
+  if (before.kind === 'data' && after.kind === 'data' && before.version !== after.version) return 'point-version'
+}
+
+export function diffPoints(a: Pick<AddonSurfaceSnapshot, 'points' | 'incompletePoints'>, b: Pick<AddonSurfaceSnapshot, 'points' | 'incompletePoints'>) {
+  if (!a.points || !b.points || a.incompletePoints || b.incompletePoints) return undefined
+  const old = new Map(a.points.map(p => [p.name, p]))
+  const next = new Map(b.points.map(p => [p.name, p]))
+  const added = b.points.filter(p => !old.has(p.name))
+  const removed = a.points.filter(p => !next.has(p.name))
+  const changed = a.points.flatMap(from => {
+    const to = next.get(from.name)
+    return to && pointChange(from, to) ? [{ from, to }] : []
+  })
+  return { added, removed, changed }
+}
+
 export interface AddonSurfaceDiff {
+  points?: ReturnType<typeof diffPoints>
   from: string
   to: string
   commands: AddonNameDiff
@@ -359,6 +417,7 @@ export function diffAddonSurface(a: AddonSurfaceSnapshot, b: AddonSurfaceSnapsho
     views: diffNames(a.views, b.views, full(a, 'views'), full(b, 'views'), new Set(a.late.views)),
     events,
     stillLogged: { kept, unknown: full(b, 'logged') ? [] : events.removed.filter((x) => !kept.includes(x)) },
+    points: diffPoints(a, b),
     ...engineDiff(a, b, 'tools'),
     ...engineDiff(a, b, 'skills'),
   }
@@ -384,6 +443,12 @@ export function compareAddonSurface(baseId: string, from: string, to: string, op
 
 // ── 上次体检 ────────────────────────────────────────────────────────────────────
 
+export function priorPoints(key: string, base: string, addonVersion: string): PluginExtensionPoint[] | undefined {
+  const last = addonLastCheckup(key)
+  if (last.kind !== 'ok' || last.value.base !== base || last.value.addonVersion !== addonVersion) return
+  return last.value.points
+}
+
 /** 一个拓展上次体检的记录。 */
 export function addonLastCheckup(addonId: string): AddonRecordRead<AddonCheckupRecord> {
   return read(`${ADDON_CHECKED_PREFIX}${addonId}`, parseCheckup)
@@ -400,11 +465,11 @@ export function noteAddonCheckup(addonId: string, next: Omit<AddonCheckupRecord,
   if (previous.kind === 'unknown') return { result: 'unknown', previous }
   if (previous.kind === 'ok') {
     const p = previous.value
-    if (p.base === next.base && p.baseVersion === next.baseVersion && p.addonVersion === next.addonVersion && p.state === next.state) return { result: 'same', previous }
+    if (p.base === next.base && p.baseVersion === next.baseVersion && p.addonVersion === next.addonVersion && p.state === next.state && JSON.stringify(p.points) === JSON.stringify(next.points)) return { result: 'same', previous }
   }
   const rec: AddonCheckupRecord = {
     ...(previous.kind === 'ok' ? previous.value : {}), // 认不得的字段原样带上
-    v: 1, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now,
+    v: 1, points: next.points, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now,
   }
   return { result: setRaw(key, JSON.stringify(rec)) ? 'wrote' : 'unsaved', previous }
 }

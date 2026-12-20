@@ -247,12 +247,14 @@ describe('verify:宿主自己核,不信副本说的', () => {
     expect(v.verify?.problems.map((p) => p.key)).toContain('gate')
     expect(v.verify?.changes.declarations.join(' ')).toContain('network')
   })
-  it('删一条挂接 / 改成可有可无:照样能换上,但卡面数得出来(少了 1 / 改成可有可无 1)', async () => {
+  it('删一条挂接并把另一条改成可有可无，保留差别并拒绝换上', async () => {
     const s = await setup({ addon: { hooks: [{ kind: 'command-after', base: BASE.id, target: REVIEW_V1, status: 'mismatch' }, { kind: 'signal', base: BASE.id, target: 'reviewed' }] } })
     const j = await started(s)
     await put(j.copyDir, { 'hooks.json': JSON.stringify([{ kind: 'command-after', base: BASE.id, target: REVIEW_V2, optional: true }]) })
     const v = await s.rb.verify(j.id, null) as RebaseJob
-    expect(v.phase).toBe('ready')
+    expect(v.phase).toBe('failed')
+    expect(v.verify?.problems.map(p => p.key)).toContain('required')
+    expect((await s.rb.swap(j.id)).ok).toBe(false)
     expect(v.verify?.changes.lost.map((h) => h.target)).toEqual(['reviewed'])
     expect(v.verify?.changes.demoted.length).toBe(1)
   })
@@ -1358,5 +1360,40 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     // 前一个失败不卡住后面的
     await expect(lock('plugins/a', async () => { throw new Error('x') })).rejects.toThrow('x')
     expect(await lock('plugins/a', async () => 'ok')).toBe('ok')
+  })
+})
+
+describe('deep rebase verification', () => {
+  const rule = {
+    requires: ['internals', 'internals-raw'],
+    target: { id: BASE.id, version: BASE.version, main: 'main.js', sha256: 'a'.repeat(64),
+      selector: { kind: 'topLevelFunction', name: 'days', parameter: 'x', bodySha256: 'b'.repeat(64) } },
+    replace: ['add', 'originalDays', 1], samples: [{ input: 2, before: 2, after: 3 }],
+  }
+  const manifest = { ...JSON.parse(addonFiles()['manifest.json']), capabilities: rule.requires, deep: rule }
+  it('runs the deep trial on the copy, requires an exact baseline and rechecks the installed files before swapping', async () => {
+    const s = await setup({ addon: { extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    const trial = vi.fn<AddonRebaseDeps['sandbox']['deepTrial']>()
+    s.deps.sandbox.deepTrial = trial
+    const start = await s.rb.start({ ...s.req, reason: 'confirm' })
+    if (!start.ok) throw new Error(start.error)
+    const j = start.job
+    expect(j.bases[0].entryHash).toMatch(/^[a-f0-9]{64}$/)
+    await HONEST(j)
+    trial.mockResolvedValueOnce({ ok: false, active: false, reason: (await import('../shared/addonDeep')).DeepReason.Ambiguous })
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'deep' }] } })
+    expect(trial).toHaveBeenCalledWith(j.copyDir)
+    trial.mockResolvedValue({ ok: true, active: false, rows: rule.samples })
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'ready' })
+    await put(s.dir, { 'main.js': 'changed' })
+    expect(await s.rb.swap(j.id)).toMatchObject({ ok: false, code: 'expired' })
+  })
+  it.each(['delete', 'samples', 'calculation'])('rejects %s changes before running a copy', async change => {
+    const s = await setup({ addon: { extra: { 'manifest.json': JSON.stringify(manifest) } } })
+    const j = await started(s)
+    const deep = change === 'delete' ? undefined : change === 'samples'
+      ? { ...rule, samples: [{ input: 1, before: 1, after: 2 }] } : { ...rule, replace: 42 }
+    await put(j.copyDir, { 'manifest.json': JSON.stringify({ ...manifest, deep }) })
+    expect(await s.rb.verify(j.id, null)).toMatchObject({ phase: 'failed', verify: { problems: [{ key: 'deep' }] } })
   })
 })

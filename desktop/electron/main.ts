@@ -7575,7 +7575,7 @@ ipcMain.handle('addons:rebase:start', (e, req: unknown) => {
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown, n = 200): string => (typeof v === 'string' ? v.slice(0, n) : '')
   const bases = Array.isArray(r.bases) ? r.bases.slice(0, 3).map((b) => ({ id: str((b as Record<string, unknown>)?.id, 64), version: str((b as Record<string, unknown>)?.version, 40) })) : []
-  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial'] as const).find((x) => x === r.reason) ?? 'mismatch'
+  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial', 'confirm'] as const).find((x) => x === r.reason) ?? 'mismatch'
   return addonRebase!.start({ addonId: str(r.addonId), packageId: str(r.packageId, 64), name: str(r.name, 120), version: str(r.version, 40), source: r.source === 'dev' ? 'dev' : 'installed', folder: str(r.folder), bases, reason })
 })
 ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {

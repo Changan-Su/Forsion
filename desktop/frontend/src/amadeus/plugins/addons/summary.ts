@@ -39,6 +39,8 @@ export interface AddonSummaryAddon {
   sampleStalled?: boolean
   /** 声明用到的原插件工具,这一版里没了的那几个(作者写的原名;第 5 期第 6 步)。 */
   toolsMissing?: string[]
+  removedPoints?: string[]
+  countedElsewhere?: boolean
 }
 
 export interface AddonSummaryBase {
@@ -48,11 +50,11 @@ export interface AddonSummaryBase {
   addons: AddonSummaryAddon[]
 }
 
-type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'sampleFailed' | 'sampleChecking' | 'merged' | 'stopped'
+type Bucket = 'confirm' | 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'sampleFailed' | 'sampleChecking' | 'merged' | 'stopped'
 
 const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   running: 'ok', unchecked: 'ok', waiting: 'ok',
-  partial: 'partial',
+  partial: 'partial', confirm: 'confirm',
   mismatch: 'mismatch',
   'data-changed': 'dataChanged',
   'sample-failed': 'sampleFailed',
@@ -66,7 +68,7 @@ export function addonSummaryBucket(a: AddonSummaryAddon): Bucket | undefined {
 }
 
 /** 一段里各类的先后:先好消息(方案里那句「2 个照常，1 个少一处，1 个没对上已暂停」的顺序),再要你做事的,最后没在跑的。 */
-const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'sampleFailed', 'sampleChecking', 'merged', 'stopped']
+const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'confirm', 'dataChanged', 'sampleFailed', 'sampleChecking', 'merged', 'stopped']
 /** 每类最多点几个名字。 */
 export const ADDON_SUMMARY_NAMES = 3
 
@@ -82,24 +84,28 @@ function paragraph(b: AddonSummaryBase): string | null {
   const ui: string[] = []
   const similar: string[] = []
   const tools: string[] = []
+  const removed = new Map<string, number>()
   let uiCount = 0
   for (const a of b.addons) {
     if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
     if (a.similar) similar.push(a.name)
     const bucket = addonSummaryBucket(a)
+    if (bucket || a.state === 'not-shown') for (const name of new Set(a.removedPoints)) removed.set(name, (removed.get(name) ?? 0) + 1)
+    if (a.countedElsewhere) continue
     // 用到的工具没了:有字的这几类和「还没出现」(也在跑)都说
     if ((bucket || a.state === 'not-shown') && a.toolsMissing?.length) tools.push(translate('pluginhost.addonSummary.toolsMissing', { name: a.name, tools: toolNames(a.toolsMissing) }))
     if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
     if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
   }
   const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
-  if (!parts.length && !uiCount && !tools.length) return null
+  if (!parts.length && !uiCount && !tools.length && !removed.size) return null
   const head = parts.length
     ? translate('pluginhost.addonSummary.base', { base: b.name, from: b.from, to: b.to, list: parts.join(translate('pluginhost.addonSummary.sep')) })
     : translate('pluginhost.addonSummary.baseOnlyUi', { base: b.name, from: b.from, to: b.to })
   const withUi = uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
   const withSimilar = similar.length ? `${withUi}${translate('pluginhost.addonSummary.similar', { n: similar.length, names: names(similar) })}` : withUi
-  return tools.length ? `${withSimilar}${tools.join('')}` : withSimilar
+  const points = [...removed].map(([point, n]) => translate(n === 1 ? 'pluginhost.addonSummary.pointGoneOne' : 'pluginhost.addonSummary.pointGone', { point, n }))
+  return [withSimilar, ...points, ...tools].join('')
 }
 
 /** 工具名全列(作者要知道换哪几个;清单里最多 32 个)。 */

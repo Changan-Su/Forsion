@@ -195,6 +195,11 @@ export function addonRebaseIdentity(installed: Record<string, unknown> | null, c
 
 // ── 宿主发给 Tangu 的那段话 ─────────────────────────────────────────────
 
+export type AddonRebasePoint =
+  | { name: string; kind: 'menu' | 'mount' | 'collection' }
+  | { name: string; kind: 'data'; version: number }
+type NameChanges = { added: string[]; removed: string[] }
+
 export interface AddonRebasePromptBase {
   /** 包名(extends 里写的 id)。 */
   id: string
@@ -205,7 +210,15 @@ export interface AddonRebasePromptBase {
   /** 新版装在哪(Home 下的路径,宿主算好给;只读)。 */
   dir: string
   /** 新旧两版「拓展面」的差别(第 1 步存的;只记名字)。 */
-  surface?: { commands?: { added: string[]; removed: string[] }; views?: { added: string[]; removed: string[] }; events?: { added: string[]; removed: string[] } } | null
+  surface?: {
+    commands?: NameChanges
+    views?: NameChanges
+    events?: NameChanges
+    points?: { added: AddonRebasePoint[]; removed: AddonRebasePoint[]; changed: { from: AddonRebasePoint; to: AddonRebasePoint }[] }
+    replace?: NameChanges
+  } | null
+  replaceCommands?: string[]
+  entryHash?: string
   /** 作者的更新说明(拿得到才给;别人写的,按资料对待)。 */
   changelog?: string | null
 }
@@ -216,7 +229,8 @@ export interface AddonRebasePromptInput {
   copyDir: string
   bases: AddonRebasePromptBase[]
   /** 为什么要适配:没对上 / 数据格式变了 / 样例没过。 */
-  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial'
+  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial' | 'confirm'
+  deep?: boolean
   /** 没对上的挂接逐条。 */
   mismatched: AddonRebaseHook[]
   /** 数据格式变了涉及的字段。 */
@@ -236,6 +250,8 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
     reason: i.reason,
     bases: i.bases.map((b) => ({
       id: b.id, name: b.name, oldVersion: b.oldVersion, newVersion: b.newVersion, installedAt: b.dir,
+      ...(b.replaceCommands?.length ? { replaceCommands: b.replaceCommands } : {}),
+      ...(b.entryHash ? { entryHash: b.entryHash } : {}),
       ...(b.surface ? { surfaceChanges: b.surface } : {}),
       ...(b.changelog ? { authorChangelog: b.changelog.slice(0, 4000) } : {}),
     })),
@@ -253,7 +269,12 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
     '',
     'Rules (Forsion checks every one of them itself after you finish, and shows the user what it finds):',
     `- Do not change anything outside the copy. The installed add-on and the base plugin folders are read-only references; Forsion compares their digests before and after.`,
-    '- Fix the hooks so they attach to the new version. Do not delete a hook that no longer matches, do not mark it optional, and do not edit samples.json expectations just to make the checks pass: Forsion counts removed hooks, hooks made optional and changed samples and puts the numbers on the card.',
+    '- Preserve required hooks. Never delete them, make them optional or weaken sample expectations to pass verification.',
+    '- Check extension point names, kinds and data versions on each base separately. Missing evidence or an unopened view does not prove removal. Keep command replacements aligned with uses.replace and leave the choice of handler to the user.',
+    ...(i.deep ? [
+      '- Recheck the deep rule in the copy against the installed base entry, its unique target and the original samples. Keep the calculation and sample expectations intact. If you cannot verify the target, report cannot adapt.',
+      '- Never confirm a deep change or reuse a store review. Forsion checks the copy independently and only the user can confirm the installed pair.',
+    ] : []),
     '- Keep manifest.json "id", "version" and the plugin ids in "extends" exactly as they are (a higher "minVersion" is fine). Do not add tangu-plugins/, skills/ or agents/ folders.',
     '- Do not call plugin_sandbox. Forsion runs the copy against the installed new version in its own sandbox when you are done (hook check and the add-on\'s samples).',
     '- This session runs in the background and nobody is there to approve anything. Do not run shell commands at all (no run_bash, no python or node to check or print files, no git): read, search and edit with the file tools only. Do not ask questions either.',
