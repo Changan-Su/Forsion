@@ -8,6 +8,7 @@
 import type { StoredDesktopConfig } from '../types'
 import { synthesizeTts } from './backendService'
 import type { EngineTarget } from './engine/targets'
+import { speakableText } from './speechChunker'
 
 export type TtsState = { key: string; /** @deprecated 同 key */ msgId: string; phase: 'loading' | 'playing' } | null
 
@@ -34,22 +35,8 @@ export function ttsState(): TtsState {
   return state
 }
 
-/** markdown → 可朗读纯文本:代码块整块跳过,链接/图片留文字,剥常见记号;上限 4000 字。 */
-export function speakableText(md: string): string {
-  return md
-    .replace(/```[\s\S]*?(```|$)/g, ' ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/`([^`\n]+)`/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/(\*\*|__|~~)/g, '')
-    .replace(/\|/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 4000)
-}
+// markdown → 可朗读纯文本的清洗放在叶子模块 speechChunker.ts(通话切句器与 live 台架共用同一份),这里转出。
+export { speakableText }
 
 function releaseAudio(): void {
   if (audioEl) {
