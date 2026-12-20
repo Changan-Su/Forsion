@@ -14,6 +14,7 @@ import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
 import { IPC } from '@amadeus-shared/ipc'
+import { memberFiles } from './memberFiles'
 import { memberDataAccess } from '../../desktop/shared/memberData'
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
@@ -28,6 +29,7 @@ interface MemberPage {
   modelAutomation?: boolean
   releases?: boolean
   uiAdmin?: boolean
+  uiFiles?: Map<string, boolean>
   uiGenerations?: Map<string, number>
   userId: string
   account: PluginAccount
@@ -333,6 +335,11 @@ export async function installUnitShim(): Promise<boolean> {
       browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
       memberNotes: member?.notes ? operation : undefined,
+      memberPluginFiles: member?.uiFiles ? id => {
+        if (!member.uiFiles?.has(id)) return
+        const generation = member.uiGenerations?.get(id)
+        return memberFiles(id, generation ?? 0, !!member.notes && !!generation && member.uiFiles.get(id) === true, operation)
+      } : undefined,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
         token: fixedToken,

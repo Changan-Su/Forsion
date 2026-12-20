@@ -239,6 +239,15 @@ it('isolates device member data, rejects stale or revoked saves and never resets
   const device = open('one')
   try {
     await expect(assertMemberWorkspace(dir, join(dir, 'accounts'))).rejects.toThrow()
+    const noSpaces = memberData(join(dir, 'headless'), 'headless', async ticket => ({ spaces: [],
+      memberUi: ticket === 'expired' ? [] : [{ plugin: 'library', generation: 1 }] }), () => undefined)
+    const state = await noSpaces(read, signal)
+    expect(state.status).toBe(200)
+    const patch = { ...read, channel: 'preferences.patch', args: [{ notesDailyFolder: 'Weekly' }],
+      revision: (state.body as { revision: string }).revision }
+    expect((await noSpaces({ ...patch, commit: 'expired' }, signal)).status).toBe(403)
+    expect((await noSpaces({ ...patch, commit: 'fresh' }, signal)).status).toBe(200)
+    expect((await noSpaces(read, signal)).body).toMatchObject({ result: { notesDailyFolder: 'Weekly' } })
     const first = await device(read, signal)
     expect(first.body).toMatchObject({ exists: false, result: {} })
     const save = { ...read, channel: 'preferences.patch', commit: 'fresh', ticket: 'write',
@@ -534,3 +543,130 @@ it('switches approved UI pairs, preserving personal data, receipts and generatio
     expect(await readFile(state, 'utf8')).toBe('{')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+it('projects approved packages independently of the navigation list and preserves their original entry', async () => {
+  const { projectWebCatalog } = await import('../shared/unitProduct')
+  const { packageMemberUi } = await import('../../unit/memberPackage')
+  const { readPackage } = await import('../../unit/packages')
+  const dir = await mkdtemp(join(tmpdir(), 'package-ui-'))
+  const plugin = { id: 'reader', version: '1.0.0', packagedSetup: () => undefined }
+  const code = 'throw Error("only the renderer calls this")'
+  try {
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify({ ...plugin, apiVersion: 1, main: 'main.js' }))
+    await writeFile(join(dir, 'main.js'), code)
+    const pack = await readPackage(dir)
+    const first = packageMemberUi(pack)
+    expect(first.source).toContain(code)
+    expect(first.webDigest).not.toEqual(packageMemberUi(pack, true).webDigest)
+    const approved = [{ plugin: plugin.id, version: plugin.version, profile: first.profile }]
+    const catalog = { spaces: [], memberUi: approved, activeSpace: null }
+    expect(projectWebCatalog(catalog, [{ plugin, spaces: [] }]).plugins).toEqual([plugin])
+    expect(() => projectWebCatalog({ ...catalog, memberUi: [] }, [{ plugin, spaces: [] }])).toThrow()
+    for (const name of ['reader-list', 'reader-page']) {
+      await mkdir(join(dir, 'spaces', name), { recursive: true })
+      await writeFile(join(dir, 'spaces', name, 'space.json'), JSON.stringify({ id: name }))
+    }
+    const multi = await readPackage(dir)
+    const next = packageMemberUi(multi)
+    expect(next.profile.spaces).toEqual(['reader-list', 'reader-page'])
+    const rows = next.profile.spaces.map(id => ({ id, plugin: plugin.id, version: plugin.version }))
+    const bundle = { plugin, spaces: multi.spaces }
+    const both = { spaces: rows, activeSpace: 'reader-page', memberUi: [{ ...approved[0], profile: next.profile }] }
+    expect(projectWebCatalog(both, [bundle], 'reader-page').plugins).toEqual([plugin])
+    expect(() => projectWebCatalog({ ...both, spaces: rows.slice(1) }, [bundle])).toThrow()
+    for (const id of ['amadeus', 'forsion-extend', 'home']) {
+      expect(() => packageMemberUi({ ...multi, manifest: { ...multi.manifest, id } })).toThrow()
+      expect(() => packageMemberUi({ ...multi, spaceIds: new Set([id]) })).toThrow()
+    }
+    expect(() => packageMemberUi({ ...multi, entitlement: 'private' })).toThrow()
+    expect(() => packageMemberUi({ ...multi, manifest: { ...multi.manifest, requires: ['missing'] } })).toThrow()
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('checks package provenance, work file baselines, seat permissions and old pages against the real notes runtime', async () => {
+  const { createRuntime } = await import('../../unit/plugins/amadeus/runtime')
+  const { memberUi } = await import('../../unit/memberUi')
+  const { packageMemberUi } = await import('../../unit/memberPackage')
+  const { memberFiles } = await import('../../web/src/memberFiles')
+  const { WORK_READ, WORK_WRITE } = await import('../shared/memberData')
+  const { createManagement } = await import('../../unit/management')
+  const { readPackage } = await import('../../unit/packages')
+  const { stageRelease } = await import('../../unit/releases')
+  const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+  const { randomUUID } = await import('node:crypto')
+  const { symlink } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'member-work-'))
+  const keys = testKeyPair(), plugin = 'library', version = '1.0.0', signal = new AbortController().signal
+  const notes = await createRuntime({ dataDir: join(dir, 'state'), workspaceDir: join(dir, 'owner'), packageDir: dir, log() {}, config: {} })
+  try {
+    const source = join(dir, 'source')
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: plugin, apiVersion: 1, version, main: 'main.js' }))
+    await writeFile(join(source, 'main.js'), 'return () => {}')
+    await signDir(source, keys.privateKey)
+    const { profile, webDigest } = packageMemberUi(await readPackage(source), true)
+    const staged = await stageRelease(dir, source, '2.15.0')
+    const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
+      provider: () => undefined, status: () => ({ plugins: [] }) })
+    const grant = { item: 'book', plugin, version, unitDigest: staged.sha256, profile, webDigest, format: 'v1', latest: true, rollback: false }
+    let ready = false
+    const ui = memberUi({ dir, unit: 'one', workFilesAvailable: () => ready, items: { book: { plugin, digests: { [version]: staged.sha256 } } },
+      version: '2.15.0', releases: management.releases, available: () => true, authorize: async () => [grant] })
+    const plan = async () => (await ui.handle('market.plan', [], 'admin', 'yes', undefined, signal)).body as { result: { releaseId: string }[] }
+    expect((await plan()).result).toEqual([])
+    ready = true
+    grant.webDigest = 'a'.repeat(64)
+    expect((await plan()).result).toEqual([])
+    grant.webDigest = webDigest
+    const change = async () => ui.handle('market.change', [plugin, randomUUID(), (await plan()).result[0].releaseId], 'admin', 'yes', 'yes', signal)
+    expect((await change()).status).toBe(200)
+    let enabled = true
+    const data = memberData(dir, 'one', async ticket => ticket !== 'yes' ? null : {
+      spaces: [{ plugin: 'amadeus', id: 'amadeus' }],
+      memberUi: await ui.catalog(enabled ? [grant] : [], { packages: 'published', entitlements: [] }),
+    }, () => notes, signal, undefined, ui)
+    const call = (channel: string, args: unknown[], user = 'alice', commit = 'yes') =>
+      data({ channel, args, user, ticket: 'yes', commit }, signal)
+    const view = () => memberFiles(plugin, 1, true, async (channel, args) => {
+      const result = await call(channel, args)
+      if (result.status !== 200) throw Error('conflict')
+      return (result.body as { result: unknown }).result
+    })
+    const a = view(), b = view(), path = 'Plugins/library/.index.json'
+    const raw = (file: string) => [plugin, 1, file]
+    expect((await call(IPC.pluginDataRead, [plugin, 1])).status).toBe(200)
+    expect(await a.write(path, '[1]', true)).toBe(true)
+    expect(await a.write(path, '[]', true)).toBe(false)
+    expect((await call(WORK_READ, raw(path), 'bob')).body).toEqual({ result: null })
+    expect(await a.read(path)).toBe('[1]')
+    expect(await a.read(path)).toBe('[1]')
+    expect(await b.read(path)).toBe('[1]')
+    await a.write(path, '[2]', false)
+    await expect(a.write(path, '[3]', false)).rejects.toThrow()
+    await expect(b.write(path, '[4]', false)).rejects.toThrow()
+    expect(await view().read(path)).toBe('[2]')
+    const page = 'Plugins/library/Note.md'
+    expect((await call(WORK_WRITE, [...raw(page), '# text', null], 'alice', 'revoked')).status).not.toBe(200)
+    expect(await view().read(page)).toBeNull()
+    expect(await a.write(page, '# text', true)).toBe(true)
+    expect((await call(IPC.listPages, [])).body).toMatchObject({ result: [page] })
+    for (const bad of ['../outside.md', 'Plugins/library/../file.md', 'Plugins/other/a.md', 'Plugins/library/bin.js']) {
+      expect((await call(WORK_WRITE, [...raw(bad), 'x', null])).status).not.toBe(200)
+    }
+    const base = join(dir, 'accounts', 'members')
+    const files = (await readdir(base)).map(name => join(base, name, 'notes', 'Plugins', plugin))
+    const folder = (await Promise.all(files.map(async f => (await readFile(join(f, '.index.json'), 'utf8').catch(() => '')) ? f : undefined))).find(Boolean)!
+    await writeFile(join(folder, '.index.json'), '{')
+    await expect(view().read(path)).rejects.toThrow()
+    expect(await readFile(join(folder, '.index.json'), 'utf8')).toBe('{')
+    if (process.platform !== 'win32') {
+      await symlink(dir, join(folder, 'link'))
+      expect((await call(WORK_WRITE, [...raw('Plugins/library/link/file.md'), 'no', null])).status).not.toBe(200)
+    }
+    enabled = false
+    expect((await call(WORK_READ, raw(page))).status).toBe(403)
+    enabled = true
+    expect((await change()).status).toBe(200)
+    expect((await call(WORK_READ, raw(page))).status).toBe(409)
+  } finally { await notes.close(); await rm(dir, { recursive: true, force: true }) }
+}, 20000)

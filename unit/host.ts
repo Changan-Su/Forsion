@@ -414,6 +414,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   const ui = config.management?.enabled && config.management.memberUi && members && unitId && spaceProvider
     ? memberUi({ dir: dataDir, unit: unitId, version: config.version, items: config.management.memberUi,
       releases: management.releases,
+      workFilesAvailable: () => published().some(r => r.package.manifest.id === 'amadeus' && r.runtime?.memberWorkFiles === true),
       available: plugin => ![...records.values()].some(r => r.package.manifest.id === plugin || r.package.spaceIds.has(plugin)) &&
         !Object.values(config.management?.memberPlugins ?? {}).some(entry => entry.plugin === plugin),
       authorize: async (ticket, user, write, signal) => {
@@ -442,10 +443,13 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
         if (ui && identity.uiGrants) {
           const policy = spaceProvider(unitId, identity.userId)
           if (!policy) return null
-          const visible = await ui.catalog(identity.uiGrants, policy)
-          for (const row of visible) catalog.spaces.push({ id: row.plugin, plugin: row.plugin, version: row.version })
+          const files = memberNotes()?.memberWorkFiles && catalog.spaces.some(row => row.plugin === 'amadeus' && row.id === 'amadeus')
+          const visible = (await ui.catalog(identity.uiGrants, policy)).filter(row => !row.profile?.workFolder || files)
+          for (const row of visible) for (const id of row.profile?.spaces ?? [row.plugin]) {
+            catalog.spaces.push({ id, plugin: row.plugin, version: row.version })
+          }
           const desired = requested ?? (policy.preferredSpace === undefined ? policy.defaultSpace : policy.preferredSpace)
-          if (visible.some(row => row.plugin === desired)) {
+          if (desired && visible.some(row => (row.profile?.spaces ?? [row.plugin]).includes(desired))) {
             catalog.activeSpace = desired!
             catalog.unavailable = false
           }

@@ -1,5 +1,5 @@
 import { memberRuntime } from './memberRuntime'
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +11,8 @@ import { installPackage } from './install'
 import { migrateBackend } from './backendRunner'
 import { sendControl, startControl, unitIsOffline, type ControlCommand } from './control'
 import desktop from '../desktop/package.json'
-import { stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
+import { packageMemberUi } from './memberPackage'
+import { packageDigest, stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
 import type { ManagementCommand } from './management'
 import { OperationError } from './errors'
 import { acquireRunLock, releaseRunLock } from './runLock'
@@ -21,7 +22,7 @@ const args = process.argv.slice(2)
 const referenceFlag = args.indexOf('--reference')
 const reference = referenceFlag >= 0
 if (reference) args.splice(referenceFlag, 1)
-const commands = ['init', 'install', 'stage', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
+const commands = ['init', 'install', 'stage', 'package-ui', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
 const action = commands.includes(args[0]) ? args.shift()! : 'run'
 const configArgument = args.shift()
 const file = resolve(configArgument || (action === 'init' ? 'forsion-unit' : 'unit.json'))
@@ -33,6 +34,18 @@ async function findInstallation(config: UnitConfig, id?: string) {
 }
 async function run() {
   if (reference && action !== 'install' && action !== 'update') throw new Error('--reference applies to install and update')
+  if (action === 'package-ui') {
+    if (!configArgument?.trim() || !args[0]?.trim() || args.length > 2 || (args.length === 2 && args[1] !== '--work-folder'))
+      throw Error('Usage: node main.mjs package-ui <signed-package> <output-dir> [--work-folder]')
+    const pack = await readPackage(file, desktop.version)
+    const { source, profile, webDigest } = packageMemberUi(pack, args[1] === '--work-folder')
+    const unitDigest = await packageDigest(file)
+    const dest = resolve(args[0])
+    await mkdir(dest, { recursive: true })
+    await writeFile(resolve(dest, webDigest + '.js'), source, { flag: 'wx' })
+    print({ plugin: pack.manifest.id, version: pack.manifest.version, unitDigest, webDigest, profile })
+    return
+  }
   if (action === 'update') {
     if (!configArgument?.trim() || args.length !== 2 || args.some((arg) => !arg.trim())) {
       throw new Error('Usage: node main.mjs update <unit.json> <plugin-id> <package-path> [--reference]')

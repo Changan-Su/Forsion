@@ -331,6 +331,20 @@ entries, paths that differ only in case or Unicode form, a file and a folder of 
 entries or more than 1 GiB expanded; the result is staged exactly like CLI `stage`. 201 `{ releaseId, pluginId, version, sha256, signature }`,
 where `signature` is the verdict `GET /releases` reports. Nothing is kept when a step fails. Installing it is a separate operation.
 
+### 从原包生成成员网页模块 / Package a member module
+
+```sh
+node main.mjs package-ui /path/to/signed-package /path/to/output --work-folder
+```
+
+发布者用同一份已签名的目录分别执行 `stage` 和 `package-ui`。后者输出以网页摘要命名的脚本和描述网页接口、完整 Space 集合及目录权限的 `profile`。两次输出的包摘要须一致。将脚本交给受信网页分发服务，经逐版审核后在版本记录中保留原始 `profile`、包摘要和网页摘要。生成文件不会授予执行权限。安装时 Unit 验证暂存包签名，按原入口和布局重新生成网页摘要并核对批准记录。
+
+省略 `--work-folder` 时不授予目录权限。启用该选项需要已发布且支持成员文件操作的 Amadeus 运行时，成员还须能访问 Amadeus 空间。成员页使用固定目录，保留桌面端自定义设置。此接口只读写成员本人 `Plugins/<id>/` 下的 Markdown、JSON 和纯文本，单文件上限 1 MiB，请求另受传输大小限制。更新已有文件前须先读取，成功写入会消耗这次读取的版本。发生文件冲突、切换版本或停用后，请先复制草稿，再重新加载页面。含后端、特权能力或未支持依赖的包不能通过此命令启用。
+
+Publishers run `stage` and `package-ui` on the same signed directory. The latter writes a digest-named script and prints a `profile` with the API version, complete Space set and folder access. Match the package digests. Give the script to the trusted Web distributor and retain the profile and both digests in the approved release record. Packaging grants no execution rights. At installation the Unit checks the staged signature and reproduces the approved module digest from the entry and layouts.
+
+Omitting `--work-folder` grants no directory access. Enabling it requires a published Amadeus runtime with member file support and member access to the Amadeus Space. The member page uses a fixed folder and leaves desktop preferences intact. The interface covers Markdown, JSON and plain text under the member’s own `Plugins/<id>/` directory, up to 1 MiB per file, subject to transport limits. Read existing files before updating them. Each successful write consumes the read revision. Copy any drafts and reload after file conflicts, version changes or deactivation. Packages with backends, privileged capabilities or unsupported dependencies are ineligible.
+
 ### 远程安装 / 卸载与签名
 
 `POST /api/admin/unit/operations` 另有两个动作（`GET /status` 的 `management.actions` 会列出，面板据此探测）：

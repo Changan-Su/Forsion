@@ -2,17 +2,20 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { compareMarketVersions } from '../desktop/shared/marketPluginUpdates'
+import { WORK_READ, WORK_WRITE } from '../desktop/shared/memberData'
 import { IPC } from '../desktop/shared/amadeus/ipc'
+import { externalId, packageMemberUi, validProfile, type MemberProfile } from './memberPackage'
 import { readPackage } from './packages'
 import type { createManagement } from './management'
 import type { MemberSpacePolicy } from './memberSpaces'
 
 export type Grant = {
   item: string; plugin: string; version: string; unitDigest: string; webDigest: string
+  profile?: MemberProfile
   format: string; rollback: boolean; latest: boolean
 }
 type Action = 'install' | 'update' | 'rollback' | 'disable' | 'enable'
-type Pin = Pick<Grant, 'version' | 'unitDigest' | 'webDigest' | 'format'>
+type Pin = Pick<Grant, 'version' | 'unitDigest' | 'webDigest' | 'format' | 'profile'>
 type Receipt = { user: string; request: string; choice: string; action: Action; at: string; generation: number }
 type State = {
   plugin: string; unit: string; generation: number; enabled: boolean; current: Pin; previous?: Pin
@@ -23,14 +26,15 @@ type Options = {
   items: Record<string, { plugin: string; digests: Record<string, string> }>
   releases: Awaited<ReturnType<typeof createManagement>>['releases']
   available: (plugin: string) => boolean
+  workFilesAvailable?: () => boolean
   authorize: (ticket: string, user: string, write: boolean, signal: AbortSignal) => Promise<Grant[] | undefined>
 }
 const hex = (s: string) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
-const id = (s: string) => typeof s === 'string' && /^member-[a-z0-9-]{1,56}$/.test(s)
-const valid = (p: Pin) => p && hex(p.unitDigest) && hex(p.webDigest) && typeof p.version === 'string' &&
+const legacyId = (s: string) => typeof s === 'string' && /^member-[a-z0-9-]{1,56}$/.test(s)
+const valid = (p: Pin) => p && (p.profile === undefined || validProfile(p.profile)) && hex(p.unitDigest) && hex(p.webDigest) && typeof p.version === 'string' &&
   /^\d+\.\d+\.\d+$/.test(p.version) && typeof p.format === 'string' && /^[\w.-]{1,64}$/.test(p.format)
-const same = (a: Pin, b: Pin) => a.unitDigest === b.unitDigest && a.webDigest === b.webDigest && a.version === b.version && a.format === b.format
-const pin = ({ version, unitDigest, webDigest, format }: Pin): Pin => ({ version, unitDigest, webDigest, format })
+const same = (a: Pin, b: Pin) => a.unitDigest === b.unitDigest && a.webDigest === b.webDigest && a.version === b.version && a.format === b.format && JSON.stringify(a.profile) === JSON.stringify(b.profile)
+const pin = ({ version, unitDigest, webDigest, format, profile }: Pin): Pin => ({ version, unitDigest, webDigest, format, profile })
 const failed = (status: number) => ({ status, body: { error: 'Member UI unavailable' } })
 
 // Only UI contributions are activated here. The platform serves the compiled module. Nothing from
@@ -39,7 +43,7 @@ export function memberUi(o: Options) {
   const dir = join(o.dir, 'member-ui')
   const entries = Object.entries(o.items)
   const ids = new Set(entries.map(([, v]) => v.plugin))
-  if (entries.length > 16 || ids.size !== entries.length || entries.some(([, v]) => !id(v.plugin) || !o.available(v.plugin)))
+  if (entries.length > 16 || ids.size !== entries.length || entries.some(([, v]) => !externalId(v.plugin) || !o.available(v.plugin)))
     throw Error('Invalid member UI allowlist')
   const file = (plugin: string) => join(dir, plugin + '.json')
   const read = async (plugin: string): Promise<State | undefined> => {
@@ -54,10 +58,14 @@ export function memberUi(o: Options) {
           !r.at || r.generation !== s.generation - i || !['install', 'update', 'enable', 'disable', 'rollback'].includes(r.action))) throw Error('Invalid member UI state')
     return s
   }
+  const compatible = (g: Grant, grants: Grant[]) => g.profile
+    ? (!g.profile.workFolder || o.workFilesAvailable?.() === true) && g.profile.spaces.every(space => o.available(space) && (space === g.plugin || !ids.has(space)) &&
+      !grants.some(other => other.plugin !== g.plugin && other.profile?.spaces?.includes(space)))
+    : legacyId(g.plugin)
   const approved = (grants: Grant[], item: string) => {
     const entry = o.items[item]
     return grants.filter(g => g.item === item && g.plugin === entry.plugin && valid(g) &&
-      entry.digests[g.version] === g.unitDigest && o.available(g.plugin))
+      entry.digests[g.version] === g.unitDigest && o.available(g.plugin) && compatible(g, grants))
   }
   const queue = new Map<string, Promise<unknown>>()
   function locked<T>(plugin: string, task: () => Promise<T>) {
@@ -94,7 +102,11 @@ export function memberUi(o: Options) {
           try {
             const release = await o.releases.inspect(found.releaseId, plugin)
             const pack = await readPackage(release.path, o.version)
-            if (release.item.sha256 !== target.unitDigest || pack.manifest.backend || pack.manifest.runtime ||
+            if (release.item.sha256 !== target.unitDigest || pack.manifest.id !== plugin || pack.manifest.version !== target.version) continue
+            if (target.profile) {
+              const built = packageMemberUi(pack, target.profile.workFolder)
+              if (built.webDigest !== target.webDigest || JSON.stringify(built.profile.spaces) !== JSON.stringify(target.profile.spaces)) continue
+            } else if (pack.manifest.backend || pack.manifest.runtime ||
                 pack.manifest.frontend || pack.manifest.requires?.length || pack.entitlement || !pack.ui ||
                 pack.spaceIds.size !== 1 || !pack.spaceIds.has(plugin)) continue
           } catch { continue }
@@ -108,18 +120,18 @@ export function memberUi(o: Options) {
   return {
     owns: (plugin: string) => ids.has(plugin),
     async catalog(grants: Grant[], policy: MemberSpacePolicy) {
-      const result: Array<{ plugin: string; version: string; digest: string; webDigest: string; generation: number }> = []
+      const result: Array<{ plugin: string; version: string; digest: string; webDigest: string; generation: number; profile?: MemberProfile }> = []
       if (policy.packages !== 'published') return result
       for (const [item, { plugin }] of entries) {
         const state = await read(plugin).catch(() => undefined)
         if (state?.enabled && approved(grants, item).some(g => same(g, state.current))) result.push({
-          plugin, version: state.current.version, digest: state.current.unitDigest, webDigest: state.current.webDigest, generation: state.generation })
+          plugin, version: state.current.version, digest: state.current.unitDigest, webDigest: state.current.webDigest, generation: state.generation, ...(state.current.profile && { profile: state.current.profile }) })
       }
       return result
     },
     guard<T>(channel: string, args: unknown[], run: () => Promise<T>) {
       const plugin = args[0]
-      if ((channel !== IPC.pluginDataWrite && channel !== IPC.pluginDataRead) || typeof plugin !== 'string' || !ids.has(plugin)) return run()
+      if ((channel !== IPC.pluginDataWrite && channel !== IPC.pluginDataRead && channel !== WORK_READ && channel !== WORK_WRITE) || typeof plugin !== 'string' || !ids.has(plugin)) return run()
       return locked(plugin, async () => {
         const state = await read(plugin)
         if (!state?.enabled || args[channel === IPC.pluginDataWrite ? 2 : 1] !== state.generation) return failed(409)
