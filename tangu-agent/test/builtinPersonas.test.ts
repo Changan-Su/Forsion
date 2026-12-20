@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { utimesSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as v211 from './fixtures/personas211.js';
 import { LEGACY_PERSONAS } from '../src/agents/legacyPersonas.js';
 
 let home: string;
@@ -32,6 +33,58 @@ async function restart() {
   registry = await import('../src/agents/agentRegistry.js');
   return registry.listAgents();
 }
+
+const historical = [
+  { slug: 'xyra', name: 'Arioso', version: '1.1.0', systemPrompt: v211.ARIOSO_SYSTEM_PROMPT, soul: v211.ARIOSO_SOUL,
+    description: 'Quiet warmth and clear judgment, with memory of what matters to you' },
+  { slug: 'aria', name: 'Aria', version: '1.0.0', systemPrompt: v211.ARIA_SYSTEM_PROMPT, soul: v211.ARIA_SOUL,
+    description: 'Emotional insight, expressive writing, and imaginative collaboration' },
+  { slug: 'recita', name: 'Recita', version: '1.0.0', systemPrompt: v211.RECITA_SYSTEM_PROMPT, soul: v211.RECITA_SOUL,
+    description: 'Critical thinking, grounded decisions, and practical next steps' },
+];
+
+function seedHistorical(bilingual: boolean, edited?: string) {
+  for (const old of historical) {
+    const dir = join(home, 'agents', old.slug);
+    mkdirSync(dir, { recursive: true });
+    const stock = registry.builtinAgentDef(old.slug)!;
+    const prompt = bilingual ? old.systemPrompt.replace(/^You are (Tangu Arioso|Aria|Recita), /, 'You are ')
+      .replace('Your name draws on recitative', 'Your manner draws on recitative') : old.systemPrompt;
+    const def = { ...stock, ...old, nameZh: bilingual ? stock.nameZh : undefined, nameEn: bilingual ? stock.nameEn : undefined,
+      systemPrompt: prompt + (edited === old.slug ? '!' : ''), model: 'chosen', approvalMode: 'readonly' as const, avatar: 'avatar.jpg' };
+    writeFileSync(join(dir, 'config.toml'), registry.serializeAgentConfig(def));
+    writeFileSync(join(dir, 'SOUL.md'), old.soul);
+    writeFileSync(join(dir, 'MEMORY.md'), 'memory');
+  }
+  writeFileSync(join(home, 'agents', '.seeded-personas-v1'), 'installed');
+}
+
+describe('automatic updates from historical presets', { timeout: 30_000 }, () => {
+  it.each([false, true])('updates untouched agents once without asking (bilingual names %s)', async bilingual => {
+    seedHistorical(bilingual);
+    for (let launch = 0; launch < 2; launch++) {
+      if (launch === 0) await registry.listAgents();
+      else await restart();
+      const { personaPlan } = await import('../src/agents/personaMigration.js');
+      expect(await personaPlan()).toBeNull();
+      for (const { slug } of historical) {
+        const { systemPrompt, soul, description, version } = registry.builtinAgentDef(slug)!;
+        expect(await registry.getAgent(slug)).toMatchObject({ systemPrompt, soul, description, version,
+          model: 'chosen', approvalMode: 'readonly' });
+        expect(readFileSync(join(home, 'agents', slug, 'MEMORY.md'), 'utf8')).toBe('memory');
+        expect(existsSync(join(home, 'agents', slug + '-personal'))).toBe(false);
+      }
+    }
+  });
+
+  it.each(historical)('asks only for $slug after a one-character edit', async old => {
+    seedHistorical(false, old.slug);
+    await registry.listAgents();
+    const { personaPlan } = await import('../src/agents/personaMigration.js');
+    expect((await personaPlan())?.items).toMatchObject([{ slug: old.slug, changed: ['systemPrompt'] }]);
+    expect(await registry.getAgent(old.slug)).toMatchObject({ systemPrompt: old.systemPrompt + '!', soul: old.soul });
+  });
+});
 
 describe('built-in roster and non-destructive upgrades', () => {
   it('seeds exactly four agents in order, four portraits, and keeps Arioso as default', async () => {
