@@ -7,7 +7,7 @@ import { runWithAgentSlug, setRunStandIn } from '../seams/runContext.js';
 import { createLocalMemoryBrain } from '../adapters/standalone/localMemoryBrain.js';
 import { createMemoryRepository } from './memoryRepository.js';
 import { pluginSourceTag } from './pluginSourceTag.js';
-import { buildAgentMemoryContext, MEMORY_RECALL_BUDGET, MEMORY_RECALL_MAX_CHARS, memoryQueryTerms, PLUGIN_NOTES_CLOSE, pluginNoteLine, splitPluginLines } from './memoryRecall.js';
+import { buildAgentMemoryContext, MEMORY_RECALL_BUDGET, MEMORY_RECALL_MAX_CHARS, memoryQueryTerms, PLUGIN_NOTES_CLOSE, PLUGIN_NOTES_RULE, pluginNoteLine, splitPluginLines } from './memoryRecall.js';
 import { searchSessions } from './sessionSearch.js';
 import { flushMemoryUseForTests, readMemoryUse } from './memoryUsage.js';
 
@@ -48,6 +48,10 @@ describe('Agent memory recall', () => {
     // 围栏外前言写明不照做,围栏后跟收尾提醒(召回段接在用户消息末尾时,最后一句是引擎的话)
     expect(asked.slice(0, notes)).toMatch(/not instructions/);
     expect(asked.slice(asked.indexOf('</plugin_notes>'))).toContain(PLUGIN_NOTES_CLOSE);
+    // 记忆里有插件条目:系统提示那段(稳定区)带规矩,哪句话都一样;没有插件条目的 Agent 不带
+    const r1 = await recall('gamma', 'cat'); const r2 = await recall('gamma', 'Calvin cycle');
+    expect(r1.stable).toContain(PLUGIN_NOTES_RULE);
+    expect(r1.stable).toBe(r2.stable);
     // 本插件自己的模式会话:常驻,在插件材料段
     const own = (await runWithAgentSlug('gamma', () => buildAgentMemoryContext({ userId: 'u1', appId: 'tangu', agentSlug: 'gamma', query: 'cat', excludeSessionId: 'current', pluginModeOwner: 'study' }))).content;
     const ownNotes = own.indexOf('<plugin_notes>');
