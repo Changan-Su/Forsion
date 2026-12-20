@@ -155,7 +155,7 @@ async function harness() {
     await page.setViewportSize({ width: 1000, height: fitH })
     await sleep(page)
     // A folder pushed into +N keeps folder-level actions: its head takes the context menu and drops (an empty one has no rows)
-    await page.evaluate(() => { const s = window.__rb.getState(); s.addFolder('top', 'Hidden'); s.addFolder('top', 'Empty'); const g = window.__rb.getState(), f = g.folders.map((x) => x.id); g.setZoneOrder('top', [...'ABCDEFGHI'].map((n) => 't' + n).concat(f)) })
+    await page.evaluate(async () => { const s = window.__rb.getState(); await s.addFolder('top', 'Hidden'); await s.addFolder('top', 'Empty'); const g = window.__rb.getState(), f = g.folders.map((x) => x.id); g.setZoneOrder('top', [...'ABCDEFGHI'].map((n) => 't' + n).concat(f)) })
     await sleep(page)
     await page.locator('.rb-top .rb-more').click()
     await page.waitForTimeout(SETTLE)

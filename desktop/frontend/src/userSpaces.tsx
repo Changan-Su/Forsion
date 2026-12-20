@@ -491,18 +491,19 @@ export async function createBlankSpace(name: string): Promise<void> {
   app().toast(app().tr('spaces.saved', { name }))
 }
 
-/** 删除用户 Space:先删磁盘目录(按 id→目录映射),成功后再 活动中则切回 tangu + 注销 + 撤 ribbon + 清命名布局。
- *  磁盘先行:删失败(权限 / 占用)时 Space 原样留着、可以重试 —— 反过来先撤界面的话,目录还在、
- *  入口却没了,要重启才冒回来(Codex 评审)。返回是否删成,设置页据此决定报不报「已卸载」。 */
+/** 锁内先记录原档和待删目录,再执行删除。未完成的写入交给启动恢复。目录删除成功后才注销视图和命名布局。 */
 export async function deleteUserSpace(id: string): Promise<boolean> {
   const dirSlug = userIds.get(id)
-  if (!dirSlug) return false
-  try { await window.tangu?.spacesDelete?.(dirSlug) } catch (e) { panelToast(ipcErrorText(e), true); return false }
+  if (!dirSlug || !window.tangu?.spacesDelete) return false
+  const failed = currentLocale() === 'zh' ? '无法保存侧栏设置，请重试。' : 'Could not save sidebar settings. Please retry.'
+  try {
+    const deleted = await useRibbonStore.getState().deleteWithRibbonCleanup(`space:${id}`, dirSlug, async () => {
+      const result = await window.tangu!.spacesDelete!(dirSlug)
+      if (!result?.ok) throw Error(currentLocale() === 'zh' ? '删除空间失败' : 'Could not delete the space')
+    })
+    if (!deleted) { panelToast(failed, true); return false }
+  } catch (e) { panelToast(ipcErrorText(e), true); return false }
   forgetUserSpace(id)
-  // 确认删掉了才摘置顶(只是暂时注销的不摘,装回来还在原位);置顶是全窗共享的持久键,这里写一次即可
-  const pinKey = `space:${id}`
-  const rs = useRibbonStore.getState()
-  if (rs.pinnedTop.includes(pinKey)) rs.setPinnedTop(rs.pinnedTop.filter((x) => x !== pinKey))
   // 设置是独立浮窗(每窗一份注册表 / ribbon):主窗那份由主窗自己撤。主窗自己删时这条会回到自己,forget 幂等。
   window.tangu?.requestMainAction?.('space-removed', id)
   return true

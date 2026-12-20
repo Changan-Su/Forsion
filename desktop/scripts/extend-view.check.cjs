@@ -128,7 +128,7 @@ async function main() {
       if (await b.count()) { await b.click(); break }
     }
     await win.waitForFunction(() => !!window.__serverExtend && !!window.__extendProbe, { timeout: 30000 })
-    await win.evaluate(() => localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(['space:server-admin'])))
+    await win.evaluate(() => localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ ...JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3')), order: ['space:server-admin'], pinnedTop: [] })))
     await win.reload()
     await win.waitForSelector('[data-id="space:server-admin"] button', { timeout: 30000 })
     await win.locator('[data-id="space:server-admin"] button').click()

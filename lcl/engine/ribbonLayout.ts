@@ -1,5 +1,4 @@
-/** Ribbon 两区排布(纯函数;12-18 方案 C,参考实现 docs/ToBeImproved/Ribbon置顶与自适应方案_2026-12-18/instrument/model.js 的 plan())。
- *  Ribbon.tsx 用实测高度算出 slots 再调这里;单测用 model.js 的常数换算高度。 */
+/** Ribbon 两区可见槽分配与滑动窗口。Ribbon.tsx 测量可用高度后调用这些纯函数。 */
 
 /** 起点:上区 / 命令区各露 5 个(窗口矮到放不下时按高度对半分)。 */
 export const RIBBON_TOP_BASE = 5
@@ -9,16 +8,12 @@ export const RIBBON_TOP_MAX = 9
 export const RIBBON_BOTTOM_MAX = 7
 /** 中间至少空几格(最近使用另算,最多算 3 个)。 */
 export const RIBBON_BREATH = 2
-/** 置顶组与其余之间的分隔线占的高度:线 1px + 上下各 4px(组内 gap)。 */
-export const RIBBON_SEP_H = 9
-
 /** `len ≤ max ? len : max + 1`:cut 留一格给「+N」后正好露 max 个。 */
 const capOf = (len: number, max: number): number => (len <= max ? len : max + 1)
 
-/** 两区能用的槽数。availPx = 去掉固定件后的可用高度;sepH = 置顶组和非置顶组**都非空**就扣(不看露不露得出来,
- *  按可见性扣会和 slots 循环、在临界高度来回跳)。 */
-export function ribbonSlots(availPx: number, slotH: number, sepH: number): number {
-  return Math.max(2, Math.floor((availPx - sepH) / slotH))
+/** 两区能用的槽数。availPx 是扣除固定件、控件及预留间距后的可用高度;分隔线画在既有的槽间距里。 */
+export function ribbonSlots(availPx: number, slotH: number): number {
+  return Math.max(2, Math.floor(availPx / slotH))
 }
 
 export interface RibbonCaps {
@@ -35,7 +30,7 @@ export interface RibbonCaps {
  *  recent = 此刻能列的最近使用个数(已受设置上限约束、切片前的数,别用切完的,会和 capT / capB 循环)。 */
 export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins: number; recent: number }): RibbonCaps {
   const { slots, lenT, lenB, pins } = a
-  // 置顶也算在上区 9 格硬顶里:置顶超过 9 个时上区只露 9 个,多出的置顶排进「+N」最前(cutZone 的 n < pins 分支)
+  // 置顶也算在上区 9 格硬顶里:置顶超过 9 个时上区只露 9 个,多出的置顶排进「+N」最前
   const floorT = Math.min(RIBBON_TOP_MAX, Math.max(RIBBON_TOP_BASE, pins))
   const baseT = capOf(lenT, floorT)
   const baseB = capOf(lenB, RIBBON_BOTTOM_BASE)
@@ -63,24 +58,20 @@ export function ribbonCaps(a: { slots: number; lenT: number; lenB: number; pins:
   return { capT, capB, limT: RIBBON_TOP_MAX, limB: RIBBON_BOTTOM_MAX }
 }
 
-/** 一个区切出来的样子:露出的一窗 + 其余(进「+N」)。
- *  fixed = shown 最前面不随滚轮平移的个数(上区的置顶);start / max = 非置顶那段的窗口起点与滚轮最多挪几格。 */
-export interface ZoneCut<T> { shown: T[]; tail: T[]; start: number; max: number; fixed: number }
+/** 一个区的可见窗口与溢出项。visiblePins 是窗口开头的置顶项数。 */
+export interface ZoneCut<T> { shown: T[]; tail: T[]; start: number; max: number; visiblePins: number }
 
-/** 溢出从「+N」那一端吃起 —— 上区「+N」在下,吃列表尾;命令区「+N」在上,吃列表头(fromFront)。
- *  pins = list 最前面几个是置顶的:永远露出、不进「+N」、不随滚轮平移;只有窄到连置顶的都放不下时,
- *  置顶组末尾的才进「+N」(在浮层里仍排最前)。off = 滚轮挪过的格数(只对非置顶那段)。 */
+/** 上区从列表头开始,命令区从列表尾开始。置顶影响排序,整列一起滑动。 */
 export function cutZone<T>(list: T[], cap: number, fromFront: boolean, off: number, limit: number, pins = 0): ZoneCut<T> {
-  // cap 包含「+N」的槽,刚好 N+1 项时也必须收纳,不能把该槽当第 N+1 个图标。
-  if (list.length <= cap && list.length <= limit) return { shown: list, tail: [], start: 0, max: 0, fixed: pins }
-  const n = Math.max(0, Math.min(cap - 1, limit)) // 留一格给「+N」;露出的永远不超过 limit
-  if (n < pins) return { shown: list.slice(0, n), tail: list.slice(n), start: 0, max: 0, fixed: n }
-  const head = list.slice(0, pins)
-  const rest = list.slice(pins)
-  const m = n - pins
-  if (m === 0) return { shown: head, tail: rest, start: 0, max: 0, fixed: pins } // 非置顶一格不露:全进「+N」,原序,无可滚
-  const max = rest.length - m
+  if (list.length <= cap && list.length <= limit) return { shown: list, tail: [], start: 0, max: 0, visiblePins: pins }
+  const n = Math.max(0, Math.min(cap - 1, limit)) // 留一格给「+N」
+  if (n === 0) return { shown: [], tail: list, start: 0, max: 0, visiblePins: 0 }
+  const max = list.length - n
   const o = Math.min(Math.max(0, off), max)
-  const start = fromFront ? rest.length - m - o : o
-  return { shown: [...head, ...rest.slice(start, start + m)], tail: [...rest.slice(0, start), ...rest.slice(start + m)], start, max, fixed: pins }
+  const start = fromFront ? max - o : o
+  return {
+    shown: list.slice(start, start + n),
+    tail: [...list.slice(0, start), ...list.slice(start + n)],
+    start, max, visiblePins: Math.max(0, Math.min(n, pins - start)),
+  }
 }

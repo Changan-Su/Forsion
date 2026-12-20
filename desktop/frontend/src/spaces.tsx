@@ -324,7 +324,7 @@ const builtInSpaces = (): SpaceDefinition[] => isDelegatedAdmin() ? (hasNativeFe
   // 与旧 Forsion Desktop 的「先看到桌面首页」一致;插件页关掉后下次启动即整条不出现。
   ...(homepageAvailable() && builtinEnabled('home') ? [homepageSpace] : []),
   // 默认序:Tangu → 笔记 → 日历 → 收件箱 → 编码 → 图像 → 其余。
-  // 没拖过图标的用户盘上没有顺序存档(forsion_tangu_ribbon_order 只由拖拽 / 收纳夹写),直接跟这里走;拖过的保留自己的。
+  // 没有自定义上区排序的用户,直接跟这里走;拖过的保留自己的。
   ...(hasNativeFeature('tangu') ? [tanguSpace] : []),
   ...(hasNativeFeature('amadeus') && amadeusAvailable() && AMADEUS_ENABLED ? [amadeusSpace] : []),
   // Calendar 已是**内置插件**(builtins/calendar:Space + 三个视图随插件启停)。这里仍按槽位声明式带上,

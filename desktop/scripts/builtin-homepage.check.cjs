@@ -114,7 +114,7 @@ const SNAP = `(() => {
     ribbonFolders: document.querySelectorAll('.rb-top .rb-folder').length,
     brand: (document.querySelector('.hp-brand')?.textContent || '').trim(),
     flyRows: [...document.querySelectorAll('.hp-folder-app')].map((e) => (e.textContent || '').trim()),
-    ribbonOrder: JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'),
+    ribbonOrder: (JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3') || '{}').order ?? JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')),
     totalTiles: Number(document.querySelector('.hp-spaces')?.getAttribute('data-total') || 0),
     more: vis('.hp-more'),
     cards: [...document.querySelectorAll('.hp-status-card')].map((e) => e.getAttribute('data-space-id') || ''),
@@ -207,10 +207,10 @@ async function reload(win) {
 
 /** 写一份 ribbon 上区存档(顺序 + 收纳夹);`folders` 为空则只写顺序。清空两键传 null。 */
 const ribbonFixture = (order, folders) => order === null
-  ? `(() => { localStorage.removeItem('forsion_tangu_ribbon_order'); localStorage.removeItem('forsion_tangu_ribbon_v2') })()`
+  ? `(() => { localStorage.removeItem('forsion_tangu_ribbon_order'); localStorage.removeItem('forsion_tangu_ribbon_v3') })()`
   : `(() => {
     localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(${JSON.stringify(order)}))
-    localStorage.setItem('forsion_tangu_ribbon_v2', JSON.stringify({ bottomOrder: [], commandItems: [], commandIcons: {}, folders: ${JSON.stringify(folders)} }))
+    localStorage.setItem('forsion_tangu_ribbon_v3', JSON.stringify({ seeded: true, pinnedTop: [], order: JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'), bottomOrder: [], commandItems: [], commandIcons: {}, folders: ${JSON.stringify(folders)} }))
   })()`
 
 async function openOrganizer(win, fromMenu = false) {
@@ -629,7 +629,7 @@ async function main() {
     ))
     await reload(win)
     await enterHome(win)
-    const readOrder = async () => win.evaluate(`JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]')`)
+    const readOrder = async () => win.evaluate(`(JSON.parse(localStorage.getItem('forsion_tangu_ribbon_v3') || '{}').order ?? JSON.parse(localStorage.getItem('forsion_tangu_ribbon_order') || '[]'))`)
     const dup = (a) => a.filter((x, i) => a.indexOf(x) !== i)
     const MEMBERS = ['space:calendar', 'space:luoshu']
 
