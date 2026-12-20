@@ -23,6 +23,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AddonManifestOverlay, ExternalPluginSource } from '@amadeus-shared/ipc'
 import type { PluginContext } from '../types'
+import type { AddonCommandControl, AddonReplaceStep } from './commands'
 
 const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
@@ -51,7 +52,8 @@ const { installSandboxHook } = await import('../../../sandbox/sandboxWindow')
 const { addonFaults, resetAddonFaultsForTest } = await import('./attribution')
 const { addonHooks, createAddonHookTable } = await import('./hookTable')
 const { checkHookTarget } = await import('./presence')
-const { ADDON_STEP_TIMEOUT_MS, AddonCommandCancelledError, resetAddonCommandsForTest } = await import('./commands')
+const { ADDON_STEP_TIMEOUT_MS, ADDON_REPLACE_TIMEOUT_MS, AddonCommandCancelledError, composeCommandRun, resetAddonCommandsForTest } = await import('./commands')
+const { listCommandOwners, getCommandOwner, selectCommandOwner, clearCommandOwner } = await import('./commandOwners')
 const { sanitizeAddonOverlay } = await import('@amadeus-shared/ipc')
 const { addonOverlayOf } = await import('@amadeus-shared/pluginSource')
 const { createEffectScope } = await import('../effectScope')
@@ -639,5 +641,445 @@ describe('H 评审后补的边界', () => {
     await st().reloadExternal()
     await flush()
     expect(setups).toBe(1)
+  })
+})
+
+describe('commands.replace', () => {
+  const other = 'second-addon'
+  const declared = (replace: string[] = [CMD, 'open', 'outer']) => ({
+    minAppVersion: '2.15.3', extends: [{ id: EXT, uses: { replace } }],
+  })
+  const source = (id: string) => id === ADDON ? addonSrc(declared())
+    : src(id, 'globalThis.__ctx["second-addon"] = ctx', { ...declared(), apiVersion: 2 })
+  const api = (id = ADDON) => g.__ctx[id].base!.commands
+  const item = () => st().commands.find(o => o.pluginId === EXT && o.item.id === CMD)!.item
+  const choose = (id = ADDON, command = CMD) => expect(selectCommandOwner(EXT, command, id)).toBe(true)
+  const ownerKeys = () => Object.keys(localStorage).filter(k => k.startsWith('forsion.pluginAddons.commandOwner.'))
+  async function setup(ids = [ADDON], enabled = true) {
+    Object.assign(window.tangu!, { pluginAddonReplaceEnabled: () => enabled })
+    env.sources = [src(EXT, BASE_BODY, { locked: true }), ...ids.map(source)]
+    await st().loadExternal()
+    await flush()
+  }
+  async function selected(step: AddonReplaceStep, agent = false) {
+    await setup()
+    api().replace(CMD, step, { agent })
+    choose()
+  }
+
+  it('开关关着时保留原命令对象、函数、同步派发和 before / after，接管不能登记或写选择', async () => {
+    await setup([ADDON], false)
+    const command = item(), run = command.run, invoke = command.invoke
+    expect(() => api().replace(CMD, vi.fn())).toThrow(expect.objectContaining({ code: 'addon-not-implemented' }))
+    expect(selectCommandOwner(EXT, CMD, ADDON)).toBe(false)
+    expect(clearCommandOwner(EXT, CMD)).toBe(false)
+    expect(ownerKeys()).toEqual([])
+    expect(item()).toBe(command)
+    expect(command.run).toBe(run)
+    expect(command.invoke).toBe(invoke)
+    expect(command.run()).toBe('ran')
+    const after = vi.fn()
+    api().before(CMD, () => true)
+    api().after(CMD, after)
+    expect(await command.run()).toBe('ran')
+    expect(after).toHaveBeenCalledWith(undefined, 'ran')
+  })
+
+  it.each([[ADDON, other], [other, ADDON]])('候选 %s、%s 按选择派发，未选、改选、撤销都不按先后抢', async (a, b) => {
+    await setup([a, b])
+    const command = item(), run = command.run
+    const first = vi.fn(() => 'first'), second = vi.fn(() => 'second')
+    api(a).replace(CMD, a === ADDON ? first : second)
+    api(b).replace(CMD, b === ADDON ? first : second)
+    expect(listCommandOwners(EXT, CMD).map(c => c.addonId).sort()).toEqual([ADDON, other].sort())
+    expect(selectCommandOwner(EXT, CMD, 'not-installed')).toBe(false)
+    expect(getCommandOwner(EXT, CMD)).toBeNull()
+    expect(command.run()).toBe('ran')
+    expect(first).not.toHaveBeenCalled()
+    expect(second).not.toHaveBeenCalled()
+    choose()
+    expect(await command.run()).toBe('first')
+    expect(second).not.toHaveBeenCalled()
+    choose(other)
+    expect(await command.run()).toBe('second')
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(clearCommandOwner(EXT, CMD)).toBe(true)
+    expect(command.run()).toBe('ran')
+    expect(item()).toBe(command)
+    expect(item().run).toBe(run)
+    expect(g.__ran).toHaveLength(2)
+  })
+
+  it('停用时不换候选，恢复装载后仍认原来的运行身份', async () => {
+    g.__onAddon = ctx => { ctx.base!.commands.replace(CMD, () => 'chosen') }
+    await setup([ADDON, other])
+    const second = vi.fn()
+    api(other).replace(CMD, second)
+    choose()
+    const first = addonHooks.byAddon(ADDON, 'replace')[0]
+    st().disable(ADDON)
+    expect(getCommandOwner(EXT, CMD)).toBe(ADDON)
+    expect(listCommandOwners(EXT, CMD)).toEqual([{ addonId: other, agent: false }])
+    expect(item().run()).toBe('ran')
+    st().enable(ADDON)
+    await flush()
+    expect(addonHooks.byAddon(ADDON, 'replace')[0]).not.toBe(first)
+    expect(await item().run()).toBe('chosen')
+    expect(second).not.toHaveBeenCalled()
+  })
+
+  it('拒绝未声明、重复和非函数登记，撤销后可重登。去掉声明后旧登记一起撤下', async () => {
+    await setup()
+    expect(() => api().replace('write', vi.fn())).toThrow(/uses.replace/)
+    expect(() => api().replace(CMD, null as never)).toThrow(TypeError)
+    const off = api().replace(CMD, () => 'first')
+    expect(() => api().replace(CMD, vi.fn())).toThrow(/already registered/)
+    choose()
+    off()
+    expect(item().run()).toBe('ran')
+    api().replace(CMD, () => 'second', { agent: true, optional: true })
+    expect(addonHooks.byAddon(ADDON, 'replace')[0]).toMatchObject({ agent: true, optional: true })
+    env.sources[1] = addonSrc(declared(['outer', 'open', CMD]))
+    await st().reloadExternal()
+    expect(await item().run()).toBe('second')
+    env.sources[1] = addonSrc(declared(['open']))
+    await st().reloadExternal()
+    expect(listCommandOwners(EXT, CMD)).toEqual([])
+    expect(item().run()).toBe('ran')
+    expect(() => api().replace(CMD, vi.fn())).toThrow(/uses.replace/)
+  })
+
+  it('按原插件和命令分键，另一个窗口改选或清除后，下次派发读新值', async () => {
+    await setup([ADDON, other])
+    api().replace(CMD, () => 'one')
+    api(other).replace(CMD, () => 'two')
+    api().replace('open', () => 'three')
+    choose()
+    const [key] = ownerKeys()
+    const initial = localStorage.getItem(key)!
+    choose(other)
+    const next = localStorage.getItem(key)!
+    choose(ADDON, 'open')
+    expect(ownerKeys()).toHaveLength(2)
+    expect(getCommandOwner('work', CMD)).toBeNull()
+    expect(await item().run()).toBe('two')
+    localStorage.setItem(key, initial)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue: next, newValue: initial }))
+    expect(await item().run()).toBe('one')
+    localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue: initial }))
+    expect(item().run()).toBe('ran')
+    expect(await row(OPEN)!.run()).toBe('three')
+  })
+
+  it.each(['{', '{"addonId":false}', '{"addonId":" "}', '{"addonId":"publish-backup","other":1}'])('选择损坏 %s 不覆盖，明确重选前另存原文', async raw => {
+    const step = vi.fn()
+    await selected(step)
+    const [key] = ownerKeys()
+    localStorage.setItem(key, raw)
+    expect(getCommandOwner(EXT, CMD)).toBeUndefined()
+    expect(item().run()).toBe('ran')
+    expect(step).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(raw)
+    expect(ownerKeys()).toEqual([key])
+    choose()
+    const backup = ownerKeys().find(k => k.startsWith(key + '.unreadable.'))!
+    expect(localStorage.getItem(backup)).toBe(raw)
+    expect(getCommandOwner(EXT, CMD)).toBe(ADDON)
+  })
+
+  it('读存储抛错时不改选择，备份失败也不覆盖或清除原文', async () => {
+    await selected(() => 'chosen')
+    const [key] = ownerKeys()
+    const saved = localStorage.getItem(key)
+    const read = localStorage.getItem.bind(localStorage)
+    const broken = vi.spyOn(localStorage, 'getItem').mockImplementation(k => {
+      if (k === key) throw Error('unavailable')
+      return read(k)
+    })
+    try {
+      expect(item().run()).toBe('ran')
+      expect(selectCommandOwner(EXT, CMD, ADDON)).toBe(false)
+      expect(clearCommandOwner(EXT, CMD)).toBe(false)
+    } finally { broken.mockRestore() }
+    expect(localStorage.getItem(key)).toBe(saved)
+    localStorage.setItem(key, '{')
+    const full = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw Error('full') })
+    try {
+      expect(selectCommandOwner(EXT, CMD, ADDON)).toBe(false)
+      expect(clearCommandOwner(EXT, CMD)).toBe(false)
+    } finally { full.mockRestore() }
+    expect(localStorage.getItem(key)).toBe('{')
+    expect(clearCommandOwner(EXT, CMD)).toBe(true)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem(ownerKeys()[0])).toBe('{')
+  })
+
+  it('before 取消后，人点和 Agent 都不进接管、原动作或 after', async () => {
+    const owner = vi.fn(), after = vi.fn()
+    await selected(owner, true)
+    api().before(CMD, async () => false, { agent: true })
+    api().after(CMD, after, { agent: true })
+    expect(await item().run()).toBeUndefined()
+    expect(await runAgentCommand(EID)).toMatchObject({ ok: false, error: expect.stringContaining('cancelled') })
+    expect(owner).not.toHaveBeenCalled()
+    expect(after).not.toHaveBeenCalled()
+    expect(g.__ran).toEqual([])
+  })
+
+  it('交给接管者之前撤销选择，等 before 放行后直接走原版', async () => {
+    const owner = vi.fn()
+    await selected(owner)
+    let allow!: () => void
+    api().before(CMD, () => new Promise<void>(resolve => { allow = resolve }))
+    const pending = item().run()
+    expect(clearCommandOwner(EXT, CMD)).toBe(true)
+    allow()
+    expect(await pending).toBe('ran')
+    expect(owner).not.toHaveBeenCalled()
+  })
+
+  it('before 自己出错仍继续派发给所选拓展', async () => {
+    await selected(() => 'replacement')
+    api().before(CMD, () => { throw Error('before failed') })
+    expect(await item().run()).toBe('replacement')
+    expect(g.__ran).toEqual([])
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual(['before failed'])
+  })
+
+  it('人点和沙箱都能拿到接管者自己的结果，参数冻结，原命令的 after 不跑', async () => {
+    const value = { state: 'saved' }
+    const owner = vi.fn((args: unknown) => {
+      expect(Object.isFrozen(args)).toBe(true)
+      return value
+    })
+    await selected(owner)
+    const after = vi.fn()
+    api().after(CMD, after)
+    const args = { target: 'notes' }
+    expect(await item().run(args)).toBe(value)
+    expect(owner.mock.calls[0][0]).not.toBe(args)
+    installSandboxHook()
+    expect(await sandbox().command(CMD, args)).toEqual({ ok: true, result: { kind: 'value', value } })
+    expect(owner).toHaveBeenCalledTimes(2)
+    expect(after).not.toHaveBeenCalled()
+    expect(g.__ran).toEqual([])
+  })
+
+  it.each(['original', 'yieldBack'] as const)('%s 直接调用本次原动作，before、接管和 after 各一次', async method => {
+    const owner = vi.fn<AddonReplaceStep>(async (_a, control) => {
+      const receipt = await control[method]()
+      return method === 'original' ? { receipt } : undefined
+    })
+    await selected(owner)
+    const before = vi.fn(() => true), after = vi.fn()
+    api().before(CMD, before)
+    api().after(CMD, after)
+    const args = { target: 'notes' }
+    expect(await item().run(args)).toEqual(method === 'original' ? { receipt: 'ran' } : 'ran')
+    expect(before).toHaveBeenCalledTimes(1)
+    expect(owner).toHaveBeenCalledTimes(1)
+    expect(g.__ran).toHaveLength(1)
+    expect(g.__ran[0].a).toBe(args)
+    expect(after.mock.calls).toEqual([[args, 'ran']])
+  })
+
+  it.each(['original', 'yieldBack'] as const)('%s 在原动作开始前就占用机会，同步重入、等待中和结束后都不能再用', async method => {
+    let handle!: AddonCommandControl
+    let finish!: () => void
+    await selected((_args, control) => {
+      handle = control
+      return control[method]()
+    })
+    const original = vi.fn(() => {
+      expect(() => handle.original()).toThrow(/already been used/)
+      return new Promise<void>(r => { finish = r })
+    })
+    const pending = composeCommandRun(EXT, CMD, 'human', original, undefined)
+    expect(() => handle.original()).toThrow(/already been used/)
+    expect(() => handle.yieldBack()).toThrow(/already been used/)
+    finish()
+    await pending
+    expect(() => handle.original()).toThrow(/already been used/)
+    expect(() => handle.yieldBack()).toThrow(/already been used/)
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('什么都没交代，返回当下收回机会，下一次派发有自己的机会', async () => {
+    let handle!: AddonCommandControl
+    const late = vi.fn()
+    await selected((_args, control) => {
+      if (handle) return control.original()
+      handle = control
+      queueMicrotask(() => { try { void control.original() } catch (error) { late(error) } })
+    })
+    expect(await item().run()).toBeUndefined()
+    expect(late).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('expired') }))
+    expect(() => handle.yieldBack()).toThrow(/expired/)
+    expect(g.__ran).toEqual([])
+    expect(await item().run()).toBe('ran')
+    expect(g.__ran).toHaveLength(1)
+  })
+
+  it.each(['同步', '异步'])('接管失败不补跑，%s写文件后报错仍然只有一笔', async mode => {
+    let writes = 0
+    const fail = () => { writes++; throw new Error('save failed') }
+    await selected(mode === '同步' ? fail : async () => { await null; fail() })
+    const after = vi.fn()
+    api().after(CMD, after)
+    await composeCommandRun(EXT, CMD, 'human', () => { writes++ }, undefined)
+    expect(writes).toBe(1)
+    expect(after).not.toHaveBeenCalled()
+    expect(addonFaults(ADDON)).toMatchObject([{ hookId: addonHooks.byAddon(ADDON, 'replace')[0].id, message: 'save failed' }])
+  })
+
+  it.each(['同步', '异步'])('原动作%s失败，原错交给调用方，不记到接管者头上，不跑 after', async mode => {
+    await selected((_a, control) => control.original())
+    const after = vi.fn()
+    api().after(CMD, after)
+    const error = Error('base failed')
+    const original = vi.fn(() => { if (mode === '同步') throw error; return Promise.reject(error) })
+    await expect(composeCommandRun(EXT, CMD, 'human', original, undefined)).rejects.toBe(error)
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(addonFaults(ADDON)).toEqual([])
+    expect(after).not.toHaveBeenCalled()
+  })
+
+  it('接管者不等原动作就抛错，原动作稍后失败，两边各归各', async () => {
+    await selected((_a, control) => { void control.original(); throw Error('owner failed') })
+    const original = vi.fn(async () => { await null; throw Error('base failed') })
+    await expect(composeCommandRun(EXT, CMD, 'human', original, undefined)).rejects.toThrow('base failed')
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual(['owner failed'])
+  })
+
+  it('原动作耗时不算接管超时，原动作成功后重新计时，接管超时不再写第二笔', async () => {
+    const value = { items: ['notes'] }
+    let received: unknown
+    await selected(async (_a, control) => {
+      received = await control.original()
+      return new Promise(() => {})
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const original = vi.fn(() => new Promise(resolve => setTimeout(() => resolve(value), ADDON_REPLACE_TIMEOUT_MS + 1)))
+    const pending = composeCommandRun(EXT, CMD, 'human', original, undefined)
+    await vi.advanceTimersByTimeAsync(2 * ADDON_REPLACE_TIMEOUT_MS)
+    expect(received).toEqual(value)
+    expect(received).not.toBe(value)
+    expect(Object.isFrozen(received)).toBe(true)
+    expect(addonFaults(ADDON)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toBeUndefined()
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(addonFaults(ADDON)).toHaveLength(1)
+  })
+
+  it('接管者等原动作时被暂停，原动作完成后只通知 after，恢复也不能收下迟到结果', async () => {
+    await selected(async (_a, control) => { await control.original(); return 'late' })
+    const after = vi.fn()
+    api().after(CMD, after)
+    const hook = addonHooks.byAddon(ADDON, 'replace')[0]
+    let finish!: (v: string) => void
+    const original = vi.fn(() => new Promise<string>(r => { finish = r }))
+    const pending = composeCommandRun(EXT, CMD, 'human', original, undefined)
+    addonHooks.setStatus(hook.id, 'paused')
+    addonHooks.setStatus(hook.id, 'ok')
+    finish('saved')
+    expect(await pending).toBeUndefined()
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(after.mock.calls).toEqual([[undefined, 'saved']])
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('接管者先报错，原动作晚于接管期限成功，after 仍恰好一次', async () => {
+    await selected((_a, control) => { void control.original(); throw Error('owner failed') })
+    const after = vi.fn()
+    api().after(CMD, after)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const original = vi.fn(() => new Promise(resolve => setTimeout(() => resolve('done'), ADDON_REPLACE_TIMEOUT_MS + 1)))
+    const pending = composeCommandRun(EXT, CMD, 'human', original, undefined)
+    await vi.advanceTimersByTimeAsync(ADDON_REPLACE_TIMEOUT_MS + 1)
+    await pending
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(after.mock.calls).toEqual([[undefined, 'done']])
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual(['owner failed'])
+  })
+
+  it('超时不补跑，迟到的交还和错误都作废，超时只记一次', async () => {
+    let handle!: AddonCommandControl, reject!: (e: Error) => void
+    await selected((_a, control) => {
+      handle = control
+      return new Promise((_r, fail) => { reject = fail })
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = item().run()
+    await vi.advanceTimersByTimeAsync(ADDON_REPLACE_TIMEOUT_MS - 1)
+    expect(addonFaults(ADDON)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toBeUndefined()
+    expect(() => handle.yieldBack()).toThrow(/expired/)
+    expect(() => handle.original()).toThrow(/expired/)
+    reject(Error('too late'))
+    await flush()
+    expect(addonFaults(ADDON).map(f => f.message)).toEqual([expect.stringContaining('within 20s')])
+    expect(g.__ran).toEqual([])
+  })
+
+  it('停用当下结束派发，迟到的调用和结果都作废，即使后来重新启用', async () => {
+    let handle!: AddonCommandControl, resolve!: (v: string) => void
+    await selected((_a, control) => {
+      handle = control
+      return new Promise(r => { resolve = r })
+    })
+    const pending = item().run()
+    st().disable(ADDON)
+    expect(await pending).toBeUndefined()
+    st().enable(ADDON)
+    await flush()
+    expect(() => handle.original()).toThrow(/expired/)
+    expect(() => handle.yieldBack()).toThrow(/expired/)
+    resolve('late')
+    await flush()
+    expect(g.__ran).toEqual([])
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('Agent 显式与回落调用都要单独授权，显式保留回执，回落原动作保留 Agent 标记', async () => {
+    await setup()
+    const human = vi.fn()
+    const dispose = [CMD, 'open'].map(id => api().replace(id, human))
+    choose()
+    choose(ADDON, 'open')
+    expect(await runAgentCommand(EID)).toEqual({ ok: true, state: 'published' })
+    expect(await runAgentCommand(OPEN)).toEqual({ ok: true })
+    expect(human).not.toHaveBeenCalled()
+    dispose.forEach(off => off())
+    const agent = vi.fn<AddonReplaceStep>(async (_a, control) => {
+      await null
+      await control.original()
+      return { state: 'saved' }
+    })
+    for (const id of [CMD, 'open', 'outer']) api().replace(id, agent, { agent: true })
+    choose(ADDON, 'outer')
+    expect(listCommandOwners(EXT, CMD)).toEqual([{ addonId: ADDON, agent: true }])
+    const humanOnly = vi.fn()
+    api().before('inner', humanOnly)
+    expect(await runAgentCommand(EID, { target: 'notes' })).toEqual({ ok: true, state: 'saved' })
+    expect(await runAgentCommand(OPEN)).toEqual({ ok: true })
+    expect(await runAgentCommand('amadeus:' + EXT + ':outer')).toEqual({ ok: true })
+    expect(humanOnly).not.toHaveBeenCalled()
+    expect(agent).toHaveBeenCalledTimes(3)
+    expect(g.__ran.map(r => r.via)).toEqual(['invoke', 'open', 'invoke', 'open', 'outer', 'inner'])
+    expect(g.__ran[2].a).toEqual({ target: 'notes' })
+    expect(g.__ran[3].a).toBeUndefined()
+  })
+
+  it('Agent 接管失败不能报成成功', async () => {
+    await selected(() => { throw Error('failed') }, true)
+    expect(await runAgentCommand(EID)).toMatchObject({ ok: false, error: expect.stringContaining(ADDON) })
+    expect(g.__ran).toEqual([])
+    expect(addonFaults(ADDON)).toHaveLength(1)
   })
 })

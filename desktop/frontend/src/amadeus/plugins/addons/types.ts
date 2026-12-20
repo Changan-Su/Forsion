@@ -26,7 +26,7 @@
  * 真 Electron 冒烟(开关关着 / 开着两半,第 7 步的总检查在它上面接着加):`npm run build && npm run check:addons`;
  * 加 `-- --baseline <main 检出>/desktop`(那边先 build)把关着那半和主线逐项比。见 scripts/addon-smoke.electron.cjs。
  */
-import type { AddonCommandsMembers } from './commands'
+import type { AddonCommandsMembers, AddonCommandStepOptions, AddonReplaceStep } from './commands'
 import type { AddonSignalsMembers } from './signals'
 import type { AddonDataMembers } from './data'
 import type { AddonViewMembers } from './view'
@@ -156,7 +156,7 @@ export interface AddonHookInput {
   target: AddonHookTarget
   /** 拓展自己给的名字(view.insert 的 `{ id }`、菜单项 id),详情页「它碰了什么」用。 */
   label?: string
-  /** 命令前后那一步在 Agent 调用时也生效(方案 4.3:缺省 Agent 调用只跑原动作)。 */
+  /** 命令前后步骤或接管在 Agent 调用时也生效。 */
   agent?: boolean
   /** 可有可无:没对上时只跳过这一条(4.5「少一处」),不停整个拓展。代码那扇门:各成员的 `{ optional: true }`
    *  (命令前后 / 改样子、听事、界面锚点、菜单);清单那扇门:manifest `overlay.commands.<id>.optional: true`。 */
@@ -195,7 +195,8 @@ export interface AddonPointMembers {
 }
 
 export interface AddonReplaceMembers {
-  replace(commandId: string, ...args: unknown[]): never
+  /** 登记清单 uses.replace 里的命令，返回撤销函数。只有用户选中的拓展可以接管。 */
+  replace(commandId: string, step: AddonReplaceStep, opts?: AddonCommandStepOptions): () => void
 }
 
 /** 挂接表的变化(订阅者据此重算:命令表重新同步、详情页刷新、体检)。 */
@@ -226,7 +227,7 @@ export type AddonBases = Readonly<Record<string, AddonBase>>
 /** 各门面工厂拿到的环境(context.ts 组装)。 */
 export interface AddonFacadeEnv {
   addonId: string
-  base: AddonBaseInfo
+  base: AddonBaseInfo & { readonly replaceCommands?: readonly string[] }
   /** 按原插件分开记的记录用哪把 key(数据格式的基线 / 放行、读过的字段):单原插件 = 拓展的运行身份;适配拓展 =
    *  `<拓展>~<原插件运行身份>`(adapter.ts addonPairKey)。没给 = addonId。 */
   recordKey?: string

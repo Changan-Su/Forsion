@@ -9,15 +9,16 @@
  * 派发一次(`composeCommandRun`):
  *  · 这条命令上没有生效的挂接 → 原样调原函数(同步返回、同步抛错都和没装拓展一样)。
  *  · 前面问一句(各拓展依次):只有明确返回 `false` 才取消这一次(后面接的那些也不跑)。出错、超过 5 秒没回
- *    (拓展开着宿主确认框时停表,框关了再给 5 秒)、拓展中途被停 → 当它没装,原动作照跑;出错和超时记到这个拓展头上
+ *    (拓展开着宿主确认框时停表,框关了再给 5 秒)、拓展中途被停 → 跳过这一步，继续派发。出错和超时记到这个拓展头上
  *    (同一步只记一次:超时之后它再抛错不再记)。取消时:人点的回 `undefined`;Agent 调的抛 `AddonCommandCancelledError`
  *    (回执写明被谁取消,不能让 Agent 以为做成了)。
- *  · 原动作最多跑一次,出错不重放,错原样交给调用方,后面那一步不跑。
+ *  · 选中的拓展接管后，只有 original() 或 yieldBack() 能启动原动作，两者共用一次机会。
+ *    原动作最多跑一次，出错不重放，错原样交给调用方，后面那一步不跑。
  *  · 原插件在等「前面问一句」期间停了 / 重载了(这条命令跟着没了):不再调它(人点的回 undefined,Agent 的报「命令没了」)。
  *  · 后面接一步(各拓展依次):只在原动作成功之后跑,拿到原动作的回执;**调用方不等它**(回执在原动作做完那一刻就交回),
  *    它出错只记账。一步超过 5 秒不再等它(不看确认框)、接着跑下一个拓展的那一步(慢不算错;它之后真出错照样记)。
- *  · 拓展拿到的参数和回执是冻结的副本(普通对象和数组逐层复制,认得出环;getter 不调):问一句不是改一句
- *    (改参数 / 接管原动作不在第 1 期)。复制失败算宿主的事:这一次跳过拓展那几步,不记到拓展头上。
+ *  · 拓展拿到的参数和回执是冻结的副本(普通对象和数组逐层复制,认得出环;getter 不调)。
+ *    复制失败算宿主的事:这一次跳过拓展那几步,不记到拓展头上。
  *  · Agent 发起的派发,原动作在「Agent」标记下调:它里面再经 runCommand 跑的命令也按 Agent 算(哪怕前面问了一句、隔了一拍)。
  *  · Agent 调用(`invoke.run`,或没给 `invoke.run` 时经 `addonAgentFallback` 回落到 `run`):只跑声明了 `{ agent: true }`
  *    的那几步 —— 原作者同意 Agent 调原命令,不等于同意拓展那一步也跟着跑。沙箱 / 台架按人点算。
@@ -33,15 +34,26 @@ import type { EffectScope } from '../effectScope'
 import type { CommandContribution, PluginContext, PluginText } from '../types'
 import { isPluginText, pluginText } from '../pluginText'
 import { pluginDefaultHotkey } from '../../../shortcutUsage'
-import { recordAddonFault, runAddonStep, type AddonStepRef } from './attribution'
+import { recordAddonFault, runAddonStep, type AddonStepRef, type AddonStepResult } from './attribution'
+import { selectedCommandHook } from './commandOwners'
+import { addonReplaceEnabled } from './flag'
 import { addonHooks } from './hookTable'
 import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookKind, type AddonHookRecord, type AddonHookStatus, type AddonPresence, type AddonReplaceMembers } from './types'
 
-/** 前面问一句。返回 `false`(或 resolve 成 false)= 取消这一次,后面接的那些也不跑;其它情况原动作照跑。
- *  出错 / 超过 5 秒没回(没在等宿主确认框)按没装处理:原动作照跑一次,记一次错。参数是冻结的副本。 */
+/** 前面问一句。返回 `false`(或 resolve 成 false)会取消这一次，包括接管和后续步骤。
+ *  出错或超过 5 秒没回(没在等宿主确认框)记一次错，继续派发。参数是冻结的副本。 */
 export type AddonBeforeStep = (args: Record<string, unknown> | undefined) => boolean | void | Promise<boolean | void>
 /** 后面接一步:只在原动作成功做完之后跑,拿到原动作的回执(冻结的副本);调用方不等它,出错不影响原动作的结果和回执。 */
 export type AddonAfterStep = (args: Record<string, unknown> | undefined, receipt: unknown) => void | Promise<void>
+
+/** 两个入口共用一次机会。重复调用、接管结束或停用后再调用均同步抛错。 */
+export interface AddonCommandControl {
+  /** 用本次参数执行原动作，接管者可以处理结果再返回。 */
+  original(): Promise<unknown>
+  /** 交还本次命令，调用方收到原动作的结果。 */
+  yieldBack(): Promise<unknown>
+}
+export type AddonReplaceStep = (args: Readonly<Record<string, unknown>> | undefined, control: AddonCommandControl) => unknown
 
 export interface AddonCommandStepOptions {
   /** Agent 调用这条命令时也跑这一步(缺省只在人点的时候跑:原作者同意 Agent 调原命令,不等于同意拓展那一步)。 */
@@ -73,6 +85,8 @@ export interface AddonCommandsMembers {
 
 /** 前面问一句等多久、后面接一步等多久再接着往下走(拓展开着宿主确认框时不计)。 */
 export const ADDON_STEP_TIMEOUT_MS = 5000
+/** 与沙箱命令允许的最长等待时间一致。原动作有自己的执行时间，不计入拓展的等待。 */
+export const ADDON_REPLACE_TIMEOUT_MS = 20_000
 
 /** Agent 调的命令被拓展「前面问一句」取消了(人点的取消不抛,回 undefined)。 */
 export class AddonCommandCancelledError extends Error {
@@ -88,6 +102,7 @@ export class AddonCommandCancelledError extends Error {
 type StepPayload =
   | { kind: 'before'; step: AddonBeforeStep }
   | { kind: 'after'; step: AddonAfterStep }
+  | { kind: 'replace'; step: AddonReplaceStep }
   | { kind: 'overlay'; patch: AddonCommandOverlay }
 /** 每条挂接带的东西(函数、改法)。挂接表只记「谁对哪条命令做了哪一类」,函数不进表;记录撤了这份跟着被回收。 */
 const payloads = new WeakMap<AddonHookRecord, StepPayload>()
@@ -130,7 +145,17 @@ export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers
     if (typeof step !== 'function') throw new TypeError(`ctx.base.commands.${name} needs a function`)
   }
   const commands: AddonCommandsApi = {
-    replace(): never { throw new AddonNotImplementedError('commands.replace') },
+    replace(commandId, step, opts) {
+      if (!addonReplaceEnabled()) throw new AddonNotImplementedError('commands.replace')
+      fn('replace', step)
+      if (!Array.isArray(env.base.replaceCommands) || !env.base.replaceCommands.includes(commandId)) {
+        throw new TypeError(`ctx.base.commands.replace: declare "${commandId}" in uses.replace for "${env.base.packageId}"`)
+      }
+      if (addonHooks.byAddon(env.addonId, 'replace').some(h => h.baseId === env.base.id && h.target.name === commandId)) {
+        throw new TypeError(`ctx.base.commands.replace: "${commandId}" already registered for "${env.base.packageId}"`)
+      }
+      return register(env, 'replace', commandId, opts, { kind: 'replace', step })
+    },
     before(commandId, step, opts) {
       fn('before', step)
       return register(env, 'command-before', commandId, opts, { kind: 'before', step })
@@ -348,7 +373,84 @@ function runThenAfter<A extends Record<string, unknown> | undefined, R>(original
   }) as unknown as R
 }
 
-/** 派发那一刻的合成:前面问一句 → 原动作最多一次 → 后面接一步。没有生效的挂接 → 就是 `original(args)`
+/** 交给接管者之后，任何失败都不能再启动原动作。已经启动的原动作独立完成，错误仍交回命令调用方。 */
+async function runReplacement(
+  h: AddonHookRecord, step: AddonReplaceStep, args: Record<string, unknown> | undefined,
+  source: CommandDispatchSource, runOriginal: () => unknown, baseAlive?: () => boolean,
+): Promise<unknown> {
+  let state: 'unused' | 'calling' | 'yielded' | 'finished' | 'expired' = 'unused'
+  let original: Promise<unknown> | undefined
+  let originalFailure: { error: unknown } | undefined
+  let yielded = false
+  const result = await new Promise<AddonStepResult<unknown>>((resolve) => {
+    let done = false
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (outcome: AddonStepResult<unknown>): void => {
+      if (done) return
+      done = true
+      if (state === 'unused') state = 'expired'
+      clearTimeout(timer)
+      off()
+      resolve(outcome)
+    }
+    const off = addonHooks.subscribe(c => {
+      if (c.hook === h && (c.type === 'remove' || !active(h))) finish({ ok: false, reason: 'stale' })
+    })
+    const arm = (): void => {
+      timer = setTimeout(() => {
+        const error = new Error(`replacement for "${h.target.name}" did not finish within ${ADDON_REPLACE_TIMEOUT_MS / 1000}s`)
+        finish({ ok: false, reason: 'error', error })
+        recordAddonFault({ addonId: h.addonId, hookId: h.id }, error)
+      }, ADDON_REPLACE_TIMEOUT_MS)
+    }
+    const settled = (): void => {
+      state = 'finished'
+      if (!done) arm()
+    }
+    const start = (mode: 'calling' | 'yielded'): Promise<unknown> => {
+      if (state === 'expired' || !live(h) || (baseAlive && !baseAlive())) {
+        throw new Error(`original action for "${h.target.name}" has expired`)
+      }
+      if (state !== 'unused') throw new Error(`original action for "${h.target.name}" has already been used`)
+      // 原动作可能同步回调拓展，必须先占用再调用。
+      state = mode
+      yielded = mode === 'yielded'
+      clearTimeout(timer)
+      original = (async () => runOriginal())()
+      const receipt = original.then(value => {
+        const copy = snapshot(value, 'command result')
+        return copy.ok ? copy.value : undefined
+      })
+      // 即使接管者不等原动作，也要接住它的拒绝。先于接管者的 await 标出错误来源。
+      void receipt.then(settled, error => { originalFailure = { error }; settled() })
+      return receipt
+    }
+    const control: AddonCommandControl = Object.freeze({
+      original: () => start('calling'),
+      yieldBack: () => start('yielded'),
+    })
+    arm()
+    void runAddonStep(stepRef(h, () => !done), async () => {
+      try {
+        const value = source === 'agent' ? asAgentDispatch(() => step(args, control)) : step(args, control)
+        return isThenable(value) ? await value : value
+      } catch (error) {
+        // 接管者透传的原动作错误由下面的 await original 交给调用方，只给拓展记它自己的错。
+        if (!originalFailure || !Object.is(originalFailure.error, error)) throw error
+      } finally {
+        // 同步返回时就收回句柄，不能等到下一轮微任务。
+        if (state === 'unused') state = 'expired'
+      }
+    }).then(finish)
+  })
+  const receipt = await original
+  if (yielded) return receipt
+  if (result.ok) return result.value
+  if (source === 'agent') throw new Error(`command "${h.target.name}" was not completed by add-on "${h.addonId}"`)
+  return undefined
+}
+
+/** 派发那一刻的合成:前面问一句 → 接管或原动作 → 原动作成功后接一步。没有生效的挂接 → 就是 `original(args)`
  *  (Agent 发起的照旧在「Agent」标记下调)。`baseAlive` = 登记这条命令的那次装载还在不在(等问一句期间原插件停了就不再调)。 */
 export function composeCommandRun<A extends Record<string, unknown> | undefined, R>(
   pluginId: string, commandId: string, source: CommandDispatchSource,
@@ -357,8 +459,9 @@ export function composeCommandRun<A extends Record<string, unknown> | undefined,
   const call = (a: A): R => (source === 'agent' ? asAgentDispatch(() => original(a)) : original(a))
   const before = hooksFor(pluginId, commandId, 'command-before', source)
   const after = hooksFor(pluginId, commandId, 'command-after', source)
-  if (!before.length && !after.length) return call(args)
-  if (!before.length) return runThenAfter(call, args, after)
+  const owner = selectedCommandHook(pluginId, commandId)
+  const replace = owner && (source === 'human' || owner.agent === true) ? owner : undefined
+  if (!before.length && !replace) return after.length ? runThenAfter(call, args, after) : call(args)
   const copy = snapshot(args, 'command arguments')
   if (!copy.ok) return call(args) // 参数复制不了:这一次当拓展没装
   return (async () => {
@@ -372,6 +475,13 @@ export function composeCommandRun<A extends Record<string, unknown> | undefined,
       // 原插件在等的这段时间里停了 / 重载了:它登记的这条命令已经撤了,不再调它的旧处理函数
       if (source === 'agent') throw new Error(`command "${commandId}" is no longer available: its plugin stopped`)
       return undefined
+    }
+    // 等待 before 期间用户可能已经撤销选择。派发中途不改投新接管者。
+    if (replace && live(replace) && (!before.length || selectedCommandHook(pluginId, commandId) === replace)) {
+      const payload = payloads.get(replace)
+      if (payload?.kind === 'replace') {
+        return runReplacement(replace, payload.step, copy.value, source, () => runThenAfter(call, args, after), baseAlive)
+      }
     }
     return runThenAfter(call, args, after)
   })() as unknown as R
