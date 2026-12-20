@@ -92,3 +92,48 @@ describe('propose_muse_cloud', () => {
     expect(h.cards).toHaveLength(0);
   });
 });
+
+describe('propose_muse_routine', () => {
+  const routine = (museSettingsProvider.tools() as any[]).find(t => t.name === 'propose_muse_routine');
+  const ctx = { userId: 'u', agentSlug: 'aria', runOrigin: 'local' };
+  it.each(['aria', 'xyra', 'custom'])('attributes an overnight proposal to %s without changing any preference', async agentSlug => {
+    const local = { ...ctx, agentSlug };
+    expect(routine.isEnabledFor(profile, local)).toBe(true);
+    const before = structuredClone(h.muse);
+    await routine.execute({ heartbeat_minutes: 60, active_hours: { start: 22, end: 6 }, notify: 'digest' }, local);
+    expect(h.muse).toEqual(before);
+    expect(h.cards).toHaveLength(1);
+    expect(h.cards[0].payload.routineProposal.source).toBe(agentSlug);
+    expect(h.cards[0].payload.changes).toEqual([
+      { field: 'heartbeatMinutes', from: 120, to: 60 },
+      { field: 'activeHours', from: null, to: { start: 22, end: 6 } },
+      { field: 'notify', from: 'immediate', to: 'digest' },
+    ]);
+  });
+  it.each([{ runOrigin: undefined }, { runOrigin: 'remote' }, { runOrigin: 'unattended' }, { runOrigin: 'channel' },
+    { agentSlug: 'muse' }, { agentSlug: '' }, { subAgentDepth: 1 }, { remote: {} }, { standIn: {} },
+    { automationOrigin: 'job' }, { inDiscussion: true }, { planMode: true }])('excludes %j', async extra => {
+    const origin = { ...ctx, ...extra };
+    expect(routine.isEnabledFor(profile, origin)).toBe(false);
+    expect(await routine.execute({ notify: 'digest' }, origin)).toMatch(/^Error/);
+    expect(h.cards).toHaveLength(0);
+  });
+  it('excludes permission, private message limits, disabled heartbeats and malformed or conflicting requests', async () => {
+    expect(routine.isEnabledFor({ capabilities: {} }, ctx)).toBe(false);
+    expect(await tool.execute({ max_messages_per_day: 1 }, ctx)).toMatch(/^Error/);
+    for (const input of [{ max_messages_per_day: 1 }, { mode: 'auto' }, { allowedFolders: [] }, { cache_mode: 'off' },
+      { heartbeat_minutes: 0 }, { heartbeat_minutes: 1.5 }, { heartbeat_minutes: 10081 }, { active_hours: { start: 0, end: 24 } },
+      { active_hours: { start: 10, end: 10 } }, { active_hours: { start: 2, end: 6, mode: 'auto' } },
+      { all_day: true, active_hours: { start: 2, end: 6 } }, { notify: 'loud' }, { all_day: 'true' }])
+      expect(await routine.execute({ notify: 'digest', ...input }, ctx)).toMatch(/^Error/);
+    expect(await routine.execute({ heartbeat_minutes: 120, all_day: true }, ctx)).toMatch(/^Error/);
+    expect(h.cards).toHaveLength(0);
+  });
+  it('preserves cloud control while allowing all-day hours', async () => {
+    Object.assign(h.muse, { heartbeatMode: 'cloud', heartbeatOwner: h.owner, activeHours: { start: 8, end: 22 } });
+    expect(await routine.execute({ heartbeat_minutes: 60, all_day: true }, ctx)).toMatch(/^Error/);
+    expect(h.cards).toHaveLength(0);
+    await routine.execute({ all_day: true }, ctx);
+    expect(h.cards[0].payload.changes).toEqual([{ field: 'activeHours', from: { start: 8, end: 22 }, to: null }]);
+  });
+});

@@ -2,8 +2,9 @@
  * propose_muse_settings —— 用户在私聊里说「晚上 11 点以后别找我」,Muse 回一张设置变更卡,点「改」才写进设置。
  * 只出卡,不写配置:写配置走用户点的那一下(services/museCards.ts decideMuseCard)。
  * 原设置卡只支持四项。权限档、能读的文件夹、预算不在这里,也加不进来:放权不该由它提议、用户点一下就成。
- * 作息卡只给卜算子的周期和手聊，排除子代理。云端偏好另用独立工具，允许本机主 Agent 发起。
+ * 卜算子的周期和手聊保留原工具，排除子代理。其他本机主 Agent 的作息工具不含私信上限。云端提议仅限本机主 Agent。
  */
+import { routineProposal } from '../../services/museRoutineProposal.js';
 import { cloudProposal } from '../../services/museCloudProposal.js';
 import { effectiveRemote } from '../../services/remoteOrigin.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -15,7 +16,7 @@ import { postMuseCard, pickMuseSettings } from '../../services/museCards.js';
 const KNOWN = new Set(['heartbeat_minutes', 'active_hours', 'all_day', 'notify', 'max_messages_per_day']);
 const int = (v: unknown, lo: number, hi: number): boolean => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 
-const canSuggestCloud = (ctx: ToolContext) => !!ctx.agentSlug && !ctx.subAgentDepth && !ctx.standIn &&
+const canSuggestLocally = (ctx: ToolContext) => !!ctx.agentSlug && !ctx.subAgentDepth && !ctx.standIn &&
   !ctx.automationOrigin && !ctx.inDiscussion && !ctx.planMode &&
   ctx.runOrigin === 'local' && !effectiveRemote(ctx);
 
@@ -47,6 +48,7 @@ export const museSettingsProvider: ToolProvider = {
         },
       },
       execute: async (args, ctx) => {
+        if (ctx.agentSlug !== MUSE_AGENT_SLUG || ctx.subAgentDepth) return 'Error: this tool is only available to Muse.';
         const other = Object.keys(args || {}).filter((k) => !KNOWN.has(k));
         if (other.length) return `Error: ${other.join(', ')} can't be changed from here. Your permission tier, folders and budget change only when the user does it in Settings.`;
         const h = args.active_hours;
@@ -71,7 +73,7 @@ export const museSettingsProvider: ToolProvider = {
     {
       name: 'propose_muse_cloud',
       mode: 'both',
-      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && canSuggestCloud(ctx),
+      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && canSuggestLocally(ctx),
       definition: {
         type: 'function',
         function: {
@@ -90,11 +92,42 @@ export const museSettingsProvider: ToolProvider = {
         },
       },
       execute: async (args, ctx) => {
-        if (!canSuggestCloud(ctx)) return 'Error: only a local primary agent may propose these settings.';
+        if (!canSuggestLocally(ctx)) return 'Error: only a local primary agent may propose these settings.';
         const result = cloudProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
         if (!result.payload) return 'Error: ' + result.error;
         const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
         return r.ok ? 'A proposal is in the user’s private chat with Muse. No setting changed. Ask the user to review and confirm the card there.' : r.error;
+      },
+    },
+    {
+      name: 'propose_muse_routine',
+      mode: 'both',
+      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && ctx.agentSlug !== MUSE_AGENT_SLUG && canSuggestLocally(ctx),
+      definition: {
+        type: 'function',
+        function: {
+          name: 'propose_muse_routine',
+          description: 'Only when the user asks to change Muse (卜算子) settings, send a proposal to their private chat with Muse. ' +
+            'Include only explicitly requested changes. Only local user confirmation saves them. Never use this for your own settings. ' +
+            'For cloud heartbeat or cache refresh use propose_muse_cloud.',
+          parameters: {
+            type: 'object',
+            properties: {
+              heartbeat_minutes: { type: 'integer', minimum: 1, maximum: 10080, description: 'Fixed heartbeat interval in minutes. Cannot override cloud mode.' },
+              active_hours: { type: 'object', properties: { start: { type: 'integer', minimum: 0, maximum: 23 }, end: { type: 'integer', minimum: 0, maximum: 23 } }, required: ['start', 'end'], additionalProperties: false, description: 'Local hours. May span midnight.' },
+              all_day: { type: 'boolean', description: 'True removes the active hours limit. Omit active_hours.' },
+              notify: { type: 'string', enum: ['immediate', 'digest'], description: 'Notify immediately or in the daily digest.' },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      execute: async (args, ctx) => {
+        if (!canSuggestLocally(ctx) || ctx.agentSlug === MUSE_AGENT_SLUG) return 'Error: only other local primary agents may use this tool.';
+        const result = routineProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
+        if (!result.payload) return 'Error: ' + result.error;
+        const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
+        return r.ok ? 'No setting changed. Ask the user to review and confirm the proposal in their private chat with Muse.' : r.error;
       },
     },
   ],

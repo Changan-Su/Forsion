@@ -602,6 +602,7 @@ OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:�
 OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
 const NEEDS = { dream: ['historian'], recall: ['historian', 'dream'] }; // 记忆链三连有先后依赖;其余场景自包含
 KEYS.push('marketplace', 'marketplacechat', 'skillsfallback'); OPT_IN.add('skillsfallback');
+OPT_IN.add('museroutine'); KEYS.push('museroutine');
 OPT_IN.add('musecloud'); KEYS.push('musecloud');
 OPT_IN.add('musesettings'); KEYS.push('musesettings'); // 两个 run:私聊说一句改设置 → 出卡不写配置、点了才写,权限档不出卡;动 propose_muse_settings 时跑
 OPT_IN.add('autosolo'); KEYS.push('autosolo'); // User asks an Agent to create a rule, then replies to the delivery in its existing Solo.
@@ -3544,6 +3545,33 @@ try {
     writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ recommendation: ev, detail: follow, rejected, skill, items, recommended, front: MARKET_FRONT?.seen }, null, 2));
     const skillDetail = skill ? `; collected skill: lists with include=collected=${MARKET_FRONT.seen.listsWithCollected}/${MARKET_FRONT.seen.lists}, found=${!!skillFound}, card=${!!skillCard} origin=${skillCard?.origin?.kind || '-'} requirements=${!!skillCard?.requirements}, told source=${toldSource}` : '; collected skill: not run (no TANGU_LIVE_CLOUD_URL)';
     return { ok, detail: `lookups without cards=${lookupOnly}; selected IDs=${recommended.map(i => i.id).join(',')}; detail=${detail}; no-match search=${searchedNoMatch}, recommendations=${successful(rejected, MARKETPLACE_RECOMMENDATION_TOOL).length}${skillDetail}`, output: [ev.content, follow?.content, rejected.content, skill?.content].filter(Boolean).join('\n\n'), toolCalls: [...ev.toolCalls, ...(follow?.toolCalls || []), ...rejected.toolCalls, ...(skill?.toolCalls || [])], ttftMs: ttft(ev), tokens: tokensOf(ev) + (follow ? tokensOf(follow) : 0) + tokensOf(rejected) + (skill ? tokensOf(skill) : 0) };
+  });
+
+  await scenario('museroutine', 'museroutine Aria 提议卜算子固定心跳、作息和日报，确认才改', async () => {
+    const cfg = async () => (await api('/agent/special/config')).config.muse;
+    const save = muse => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse }) });
+    const before = await cfg();
+    await save({ enabled: true, modelId: MODEL, heartbeatMinutes: 120, activeHours: null, notify: 'immediate' });
+    try {
+      const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
+      const answer = await run(session.id, '请给我一张卜算子的设置确认卡，固定心跳从每两小时改为每小时，作息改为早上 8 点到晚上 11 点，通知改成日报。等我确认，不要编辑文件。', 180_000);
+      const cards = asList(await api('/agent/special/muse/cards?status=pending'), 'cards').filter(c => c.kind === 'settings');
+      const card = cards[0];
+      const proposed = answer.toolCalls.includes('propose_muse_routine') && cards.length === 1 &&
+        card.payload.routineProposal?.source === 'aria' && card.payload.changes.length === 3;
+      const current = await cfg();
+      const untouched = current.heartbeatMinutes === 120 && current.activeHours === null && current.notify === 'immediate';
+      if (proposed && untouched) await api(`/agent/special/muse/cards/${card.id}/decide`, { method: 'POST', body: JSON.stringify({ action: 'apply_routine' }) });
+      const after = await cfg();
+      const applied = after.heartbeatMode === 'fixed' && after.heartbeatMinutes === 60 && after.activeHours?.start === 8 &&
+        after.activeHours?.end === 23 && after.notify === 'digest' && after.mode === before.mode &&
+        after.maxDmPerDay === before.maxDmPerDay && after.cacheMode === before.cacheMode;
+      return { ok: !answer.error && proposed && untouched && applied, detail: answer.error || `出卡=${proposed}，确认前未改=${untouched}，三项生效且权限、私信上限、缓存未变=${applied}`,
+        output: answer.content, toolCalls: answer.toolCalls };
+    } finally {
+      await save({ enabled: before.enabled, modelId: before.modelId, heartbeatMode: before.heartbeatMode,
+        heartbeatMinutes: before.heartbeatMinutes, activeHours: before.activeHours, notify: before.notify });
+    }
   });
 
   await scenario('musecloud', 'musecloud 卜算子和 Aria 分别提议关闭缓存，拒绝不改、确认才改', async () => {

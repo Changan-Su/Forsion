@@ -10,6 +10,7 @@
 import { automationSenderError } from './automationMessage.js';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
+import { confirmedRoutinePatch } from './museRoutineProposal.js';
 import { confirmedCloudPatch, ProposalChanged } from './museCloudProposal.js';
 import { deps } from '../seams/runtime.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
@@ -447,7 +448,7 @@ export async function decideMuseCard(userId: string, id: string, action: string,
 function noteCardDecision(card: MuseCardInfo, action: string, opts: DecideOpts): void {
   if (!isCardKind(card.kind)) return;
   const dim = card.kind;
-  const field = card.result === 'gone' ? 'gone' : action === 'apply_cloud' ? 'apply' : action;
+  const field = card.result === 'gone' ? 'gone' : (action === 'apply_cloud' || action === 'apply_routine') ? 'apply' : action;
   if (isLedgerField('daily_muse_card', field) && field !== 'created' && !isGaugeField(field) && field !== 'decideSecTotal' && field !== 'decidedRemote') {
     ledger.inc('daily_muse_card', field as 'accept', { dim });
   }
@@ -561,8 +562,9 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
     }
     case 'settings': {
       const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
-      if (card.payload.cloudProposal && action !== 'dismiss') {
-        if (action !== 'apply_cloud') return bad;
+      const routine = card.payload.routineProposal;
+      if ((card.payload.cloudProposal || routine) && action !== 'dismiss') {
+        if (action !== (routine ? 'apply_routine' : 'apply_cloud')) return bad;
         if (opts.remote) return { ok: false, status: 403, error: 'local_only', detail: 'Confirm on this computer.' };
         try {
           // Never commit a success receipt before the preference write returns. A crash
@@ -576,7 +578,8 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
               [Date.now(), id, userId, JSON.stringify(card.payload)],
             );
             if (!rows.length) return false;
-            updateMuseConfig(cur => confirmedCloudPatch(cur, card.payload));
+            const confirm = routine ? confirmedRoutinePatch : confirmedCloudPatch;
+            updateMuseConfig(cur => confirm(cur, card.payload));
             return true;
           });
           if (!applied) return gone;
@@ -584,7 +587,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
           if (!(e instanceof ProposalChanged)) throw e;
           return changed;
         }
-        await appendMuseFeedback(userId, '[feedback] user confirmed the cloud preferences card for Muse.');
+        await appendMuseFeedback(userId, routine ? '[feedback] user confirmed the routine settings card for Muse.' : '[feedback] user confirmed the cloud preferences card for Muse.');
       } else if (action === 'apply') {
         // 再过一遍名单:payload 是这张卡发出时存的,配置可能已经变了,也别信它里面只有这几个键
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});

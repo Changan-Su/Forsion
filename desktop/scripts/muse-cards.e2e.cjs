@@ -57,9 +57,15 @@ async function main() {
     card('rule-observed', 'rule-observed', { triggerId: 'w-paper', desc: '新论文入库后写摘要', hits: 4, days: 7 }),
     card('rule', 'rule', { rule: RULE }),
   ]
+  const routine = process.env.ROUTINE_CARD_ONLY === '1'
   const cloudOnly = process.env.CLOUD_CARD_ONLY === '1'
-  if (cloudOnly) {
-    cards.splice(0, cards.length, card('settings', 'settings', {
+  if (cloudOnly || routine) {
+    cards.splice(0, cards.length, card('settings', 'settings', routine ? {
+      routineProposal: { source: 'aria' },
+      changes: [{ field: 'heartbeatMinutes', from: 120, to: 60 },
+        { field: 'activeHours', from: null, to: { start: 8, end: 23 } },
+        { field: 'notify', from: 'immediate', to: 'digest' }],
+    } : {
       cloudProposal: { source: 'aria', heartbeat_mode: 'cloud', cache_mode: 'cloud' },
       changes: [{ field: 'heartbeatMode', from: 120, to: 'cloud' }, { field: 'cacheMode', from: 'off', to: 'cloud' }],
     }))
@@ -73,7 +79,7 @@ async function main() {
       if (p === '/agent/sessions' && method === 'GET') return { sessions: [sess] }
       if (p === '/agent/sessions/attention') return { sessions: [] }
       if (p === `/agent/sessions/${MUSE}/config`) return { agent_config: sess.agent_config }
-      if (p === `/agent/sessions/${MUSE}/messages` && method === 'GET') return { messages: cloudOnly ? MSGS.filter(m => m.id === 'c-settings') : MSGS }
+      if (p === `/agent/sessions/${MUSE}/messages` && method === 'GET') return { messages: cloudOnly || routine ? MSGS.filter(m => m.id === 'c-settings') : MSGS }
       if (p === `/agent/sessions/${MUSE}/read`) return { ok: true }
       if (p === '/agent/runs') return { runs: [] }
       if (p === '/agent/solo/agent/muse/open') return { session: sess, created: false }
@@ -146,19 +152,31 @@ async function main() {
     const row = win.locator('.t2o-row', { has: win.locator('.t2o-name', { hasText: /^Muse$/ }) }).first()
     await row.waitFor({ timeout: 20_000 })
     await row.click()
-    if (cloudOnly) {
+    if (cloudOnly || routine) {
+      if (routine) {
+        const bw = await ctx.app.browserWindow(win)
+        await bw.evaluate(w => w.webContents.setZoomFactor(1.1))
+      }
       const item = win.locator(inCard('settings'))
       await item.waitFor({ timeout: 15000 })
       await win.waitForTimeout(500)
       const text = await item.innerText()
-      r.check('提议者、两项变化和确认动作', text.includes('aria') && (text.match(/跟随云端|Follow cloud/g) || []).length === 2 &&
+      const expected = process.env.LANG_EN
+        ? [['Heartbeat', 'Every 2 h → Every 1 h'], ['Active hours', 'All day → 8:00–23:00'], ['Notifications', 'Right away → Daily digest']]
+        : [['心跳间隔', '每 2 小时 → 每 1 小时'], ['作息时段', '全天 → 8–23 点'], ['通知方式', '即时 → 日报']]
+      const rows = await item.locator('.t2-musecard-row > div').evaluateAll(nodes =>
+        nodes.map(row => [row.querySelector('b')?.textContent, row.querySelector('span')?.textContent]))
+      const fields = routine ? JSON.stringify(rows) === JSON.stringify(expected) : (text.match(/跟随云端|Follow cloud/g) || []).length === 2
+      r.check('提议者、设置变化和确认动作', text.includes('aria') && fields &&
         /确认修改|Confirm changes/.test(text) && !seen.decide.length, text)
-      await win.screenshot({ path: path.join(dir, 'cloud-card.png') })
+      await win.screenshot({ path: path.join(dir, routine ? 'routine-card.png' : 'cloud-card.png') })
       await item.locator('button.primary').click()
       const receipt = win.locator('#tocmsg-c-settings [data-muse-card-line="done"]')
       await receipt.waitFor({ timeout: 8000 })
-      r.check('确认只发送专用动作，回执区分心跳与续期', JSON.stringify(seen.decide) === JSON.stringify([{id:'settings',action:'apply_cloud'}]) &&
-        /缓存续期|Cache refresh/.test(await receipt.innerText()), await receipt.innerText())
+      const line = await receipt.innerText()
+      const receiptFields = routine ? /作息时段|Active hours/.test(line) && /通知方式|Notifications/.test(line) : /缓存续期|Cache refresh/.test(line)
+      r.check('确认只发送专用动作，回执区分设置项', JSON.stringify(seen.decide) === JSON.stringify([{id:'settings',action:routine ? 'apply_routine' : 'apply_cloud'}]) &&
+        receiptFields && /心跳|Heartbeat/.test(line), line)
       process.exitCode = r.summary() ? 1 : 0
       return
     }

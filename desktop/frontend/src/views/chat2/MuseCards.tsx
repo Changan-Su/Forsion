@@ -319,7 +319,8 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
   if (card.kind === 'summary') return <SummaryCard card={card} sessionId={sessionId} />
   if (card.kind === 'settings') {
     const changes: SettingChange[] = card.payload.changes || []
-    const proposal = card.payload.cloudProposal
+    const proposal = card.payload.cloudProposal ?? card.payload.routineProposal
+    const action = card.payload.routineProposal ? 'apply_routine' : proposal ? 'apply_cloud' : 'apply'
     const ref = sessionId && targetForSession(sessionId).ref
     const local = !!ref && sameRef(ref, HOME_REF) && !capsForRef(ref).remoteApprover
     const cloud = changes.some(c => c.to === 'cloud')
@@ -332,7 +333,7 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
         ))}
         {proposal && (!local || cloud) && <div className="t2-musecard-row"><span>{t(local ? 'museCard.cloudNotice' : 'museCard.cloudLocal')}</span></div>}
         {asking ? reasons : <div className="t2-taskcard-actions">
-          {(!proposal || local) && <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, proposal ? 'apply_cloud' : 'apply')}>{t(proposal ? 'museCard.cloudConfirm' : 'museCard.change')}</button>}
+          {(!proposal || local) && <button type="button" className="primary" disabled={busy} onClick={() => void decide(card, action)}>{t(proposal ? 'museCard.cloudConfirm' : 'museCard.change')}</button>}
           <button type="button" disabled={busy} onClick={() => setAsking(true)}>{t('museCard.noThanks')}</button>
         </div>}
       </div></div>
@@ -518,7 +519,7 @@ function receipt(card: MuseCardInfo, t: Tr): { ok: boolean; text: string } {
     if (card.status === 'dismissed') return { ok: false, text: t('museCard.settingsKept') }
     const list = ((card.payload.changes || []) as SettingChange[]).map((c) => {
       const value = settingValue(c.field, c.to, t)
-      return card.payload.cloudProposal ? `${t(`museCard.field.${c.field}`)} · ${value}` : value
+      return (card.payload.cloudProposal || card.payload.routineProposal) ? `${t(`museCard.field.${c.field}`)} · ${value}` : value
     }).join(t('common.listSep'))
     return { ok: true, text: t('museCard.settingsDone', { list }) }
   }
