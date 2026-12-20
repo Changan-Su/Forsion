@@ -9,7 +9,7 @@ import type { ChildProcess } from 'node:child_process'
 import { createAddonSampleRunner } from './addonSamples'
 import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
 import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
-import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxAddonConfig, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -260,6 +260,15 @@ describe('控制通道', () => {
     writeFileSync(join(d, 'manifest.json'), '{ broken')
     expect(await sandboxRequiredPlugins(d)).toEqual(new Set())
     expect(await sandboxRequiredPlugins(join(d, 'missing'))).toEqual(new Set())
+  })
+
+  it('builds a sandbox config from the add-on snapshot without changing ordinary launches', () => {
+    const features = { pluginAddonPointsEnabled: true, pluginAddonReplaceEnabled: true }
+    const deps = { addonFeatures: () => features, addonEngineEnabled: () => true }
+    expect(sandboxAddonConfig(false, deps)).toEqual({})
+    expect(sandboxAddonConfig(true, {})).toEqual({ pluginAddonsEnabled: true })
+    expect(sandboxAddonConfig(true, deps)).toEqual({ pluginAddonsEnabled: true, pluginAddonEngineEnabled: true, ...features })
+    expect(sandboxAddonConfig(true, { addonFeatures: () => { throw Error('unavailable') } })).toEqual({ pluginAddonsEnabled: true })
   })
 
   it('拓展(12-05):原插件从用户那份拷进沙箱(商店目录名原样、只拷包不带数据),沙箱的「插件拓展」开关写开,状态带 addon 与用户那份的开关', async () => {

@@ -8,7 +8,7 @@ import type { SyncSnapshot } from '../../services/syncSetup'
 import type { InboxChannel } from '../../services/inboxChannel'
 import type { ComponentType } from 'react'
 import type { PropertyTypeDef } from '../blocks/database/propertyTypes'
-import type { PluginOnboardingSpec } from '@amadeus-shared/ipc'
+import type { PluginExtensionFields, PluginOnboardingSpec } from '@amadeus-shared/ipc'
 import type { ExtendViewController } from '@lcl/engine/extendView'
 import type { CommandInvoke } from '@lcl/engine/types'
 import type { FloatingTocOptions } from '@lcl/engine/FloatingToc'
@@ -2390,6 +2390,20 @@ export interface PluginContextMenuItem {
 }
 /** A menu entry: a row, a divider line, or a small section heading above the rows that follow it. */
 export type PluginContextMenuEntry = PluginContextMenuItem | { separator: true } | { section: PluginText }
+
+export interface PluginContextMenuOptions {
+  keepOpen?: boolean
+  onClose?(): void
+  point?: string
+  subject?: unknown
+}
+
+/** Optional on older hosts. Registrations are inert and return a disposer. */
+export interface PluginExtensionApi {
+  mount(name: string, element: HTMLElement, subject?: unknown): () => void
+  collection(name: string): () => void
+  data(name: string, read: () => unknown): () => void
+}
 /** Open a menu (or popover) under a button instead of at a point: the host measures the element, keeps the menu on
  *  screen and accounts for UI zoom. `align: 'end'` lines the menu's right edge up with the element's; `side: 'top'`
  *  opens above it (flips when there is no room). */
@@ -3096,8 +3110,8 @@ export interface PluginContext {
      *  native bottom sheet (sections become its groups; `keepOpen` / `update` don't apply there). `opts.onClose` runs
      *  once when the menu closes, however it closed. Older hosts drop the new fields — feature-detect with
      *  `ctx.ui.icon`, which arrived in the same version. */
-    contextMenu?(x: number, y: number, items: PluginContextMenuEntry[], opts?: { keepOpen?: boolean; onClose?(): void }): PluginMenuHandle
-    contextMenu?(at: PluginAnchor, items: PluginContextMenuEntry[], opts?: { keepOpen?: boolean; onClose?(): void }): PluginMenuHandle
+    contextMenu?(x: number, y: number, items: PluginContextMenuEntry[], opts?: PluginContextMenuOptions): PluginMenuHandle
+    contextMenu?(at: PluginAnchor, items: PluginContextMenuEntry[], opts?: PluginContextMenuOptions): PluginMenuHandle
     /** Shared prompt input + live model catalog. Local draft; the plugin owns submission.
      *  Feature-detect on older hosts. The host disposes mounts on disable/reload/setup failure.
      *  `modelPicker` / `toolbar` / `suggest` / `insertText` arrived together: older hosts ignore the options, so check
@@ -3836,6 +3850,8 @@ export interface PluginContext {
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
   stage?: PluginStageApi
+  /** Named positions on the base plugin. Check for `ctx.ext` before use. */
+  ext?: PluginExtensionApi
   /** Present on an add-on's ctx (manifest `extends` + `apiVersion: 2`) on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
    *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
@@ -4164,7 +4180,7 @@ export interface PluginHomeApi {
   track(event: 'home.edit' | (string & {})): void
 }
 
-export interface AmadeusPlugin {
+export interface AmadeusPlugin extends PluginExtensionFields {
   id: string
   /** 安装目录名(外置插件,主进程扫出来的;见 ExternalPluginSource.dir)。 */
   dir?: string

@@ -739,6 +739,14 @@ Forsion 2.15.1 起，桌面版默认启用插件拓展。设置 › 插件 › �
 
 **从源码起步**　[两个可以直接运行的桌面项目](../../examples/addons/README.md#中文)附测试卡组、本地加载步骤、打包脚本和投稿检查。商店没有开放投稿时也可以做本地验证。
 
+### 原插件的拓展声明
+
+原插件可以省略这些字段。清单写 `"extensible": false` 会停用挂在它上面的拓展，用户的开关保持原值。写 `"extensible": { "data": false }` 会让 `ctx.base.data.read()` 和 `ctx.base.storage` 的读取报错，即使用户已授权也一样。库里的文件仍照常读取。`{ "deep": false }` 只声明禁止深改。开关和作者声明属于宿主策略，和安装、启停插件的接口同级，不构成安全边界。
+
+可用 `extensionPoints` 数组声明稳定位置，例如 `[{"name":"cards","kind":"data","version":1}]`。名字在包内唯一，匹配 `[a-z0-9][a-z0-9._-]{0,63}`。`kind` 可选 `menu`、`mount`、`collection`、`data`。只有数据用正整数版本号，缺省为 1。宿主跳过坏项，在 `extensionPointProblems` 里保留原因。
+
+先检查 `ctx.ext` 是否存在。`ctx.ext.mount(name, element, subject)`、`ctx.ext.collection(name)` 和 `ctx.ext.data(name, read)` 目前只返回撤销函数，不调用回调。`ctx.ui.contextMenu(at, items, { point, subject })` 仍打开原菜单。拓展按原插件在 `extends[].uses.points` 和 `extends[].uses.replace` 里列出位置名和命令名，每组最多 32 个。使用任一项须在清单顶层写 `minAppVersion`。调用 `ctx.base.point(name)` 和 `ctx.base.commands.replace(id, …)` 仍会抛出 `addon-not-implemented`。
+
 ### 让 Tangu 写一个拓展
 
 最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：

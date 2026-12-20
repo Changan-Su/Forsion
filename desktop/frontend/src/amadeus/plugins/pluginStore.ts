@@ -172,6 +172,7 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
+import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
 import { addonEngineEnabled } from './addons/flag'
@@ -1209,6 +1210,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     bundle: src.bundle,
     ...(src.automations ? { automations: true as const } : {}),
     events: src.events,
+    ...pluginExtensionFields(src),
     dev: src.dev,
     devRoot: src.devRoot,
     devProductId: src.devProductId,

@@ -38,3 +38,37 @@ export function initPluginAddonEngine(value: unknown): void {
 export function pluginAddonEngineEnabled(): boolean {
   return bootValue && engineBootValue
 }
+
+export const ADDON_FEATURE_KEYS = [
+  'pluginAddonPointsEnabled', 'pluginAddonPointSuggestionsEnabled', 'pluginAddonReplaceEnabled', 'pluginAddonDeepEnabled',
+] as const
+export type AddonFeatures = Record<typeof ADDON_FEATURE_KEYS[number], boolean>
+
+/** Stored preferences stay independent, so turning a prerequisite off never overwrites a choice. */
+export function readAddonFeatures(config?: Partial<AddonFeatures> | null): AddonFeatures {
+  return {
+    pluginAddonPointsEnabled: config?.pluginAddonPointsEnabled === true,
+    pluginAddonPointSuggestionsEnabled: config?.pluginAddonPointSuggestionsEnabled === true,
+    pluginAddonReplaceEnabled: config?.pluginAddonReplaceEnabled === true,
+    pluginAddonDeepEnabled: config?.pluginAddonDeepEnabled === true,
+  }
+}
+
+let features = readAddonFeatures()
+export function initPluginAddonFeatures(config: Partial<AddonFeatures> | null): void {
+  features = readAddonFeatures(config)
+}
+export const pluginAddonPointsEnabled = (): boolean => bootValue && features.pluginAddonPointsEnabled
+export const pluginAddonPointSuggestionsEnabled = (): boolean => pluginAddonPointsEnabled() && features.pluginAddonPointSuggestionsEnabled
+export const pluginAddonReplaceEnabled = (): boolean => bootValue && features.pluginAddonReplaceEnabled
+export const pluginAddonDeepEnabled = (): boolean => bootValue && features.pluginAddonDeepEnabled
+
+/** Only enabled features travel to the add-on sandbox. */
+export function sandboxAddonFeatures(): Partial<AddonFeatures> {
+  return {
+    ...(pluginAddonPointsEnabled() && { pluginAddonPointsEnabled: true }),
+    ...(pluginAddonPointSuggestionsEnabled() && { pluginAddonPointSuggestionsEnabled: true }),
+    ...(pluginAddonReplaceEnabled() && { pluginAddonReplaceEnabled: true }),
+    ...(pluginAddonDeepEnabled() && { pluginAddonDeepEnabled: true }),
+  }
+}

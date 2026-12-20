@@ -33,7 +33,7 @@ import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { resolveAddonBases } from './adapter'
-import { addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
+import { addonClosedByAuthor, addonHoldReason, addonStatus, attachAddonStoreHost, basesOfAddon, startAddonControl, subscribeAddonControl, type AddonStoreHost } from './control'
 import { addonEngineFolders, attachAddonEngineHost, scheduleAddonEngineSync, type AddonEngineCandidate, type AddonEngineHost } from './engineHalf'
 import { attachAddonBaseToolsDeps } from './engineTools'
 import { addonHooks } from './hookTable'
@@ -42,6 +42,8 @@ import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
 
 const NOOP = (): void => {}
+const inertRegistration = () => NOOP
+const inertExtensions = Object.freeze({ mount: inertRegistration, collection: inertRegistration, data: inertRegistration })
 
 /** registerCommand 存进 store 之前。关着:原样返回 `command`(同一个对象)。 */
 export function addonCommandEntry<T extends CommandContribution>(pluginId: string, command: T): T {
@@ -58,7 +60,11 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
-  if (!self || !self.extends?.length || self.blocked) return
+  if (!self || self.blocked) return
+  if (!self.extends?.length) {
+    ctx.ext = inertExtensions
+    return
+  }
   // 每个原插件一份门面(适配拓展两份,第 2 期第 5 步;两边都装着、都在跑它才起得来,这里按别名表对到运行身份)
   const bases = resolveAddonBases(self, plugins).map(({ ext, base }) => ({ id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }))
   decorateAddonContext(ctx, pluginId, bases, scope)
@@ -109,7 +115,7 @@ export function attachAddonHost(host: AddonStoreHost): void {
 }
 
 /** desiredIds:这个拓展此刻被宿主停住了吗(熔断 / 原插件开着「只跑原版」)。停住不拨用户的开关。
- *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。出错当没停住。 */
+ *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。体检出错时仍遵守作者声明。 */
 export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
   if (!addonsEnabled() || !p.extends?.length) return false
   try {
@@ -117,7 +123,7 @@ export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 
     return addonHoldReason(p, plugins) !== null
   } catch (e) {
     console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
-    return false
+    return addonClosedByAuthor(p, plugins)
   }
 }
 
@@ -163,7 +169,7 @@ export function addonEngineCandidates(all: readonly AmadeusPlugin[], wanted: (p:
 function explicitlyStopped(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[], wanted: (p: AmadeusPlugin) => boolean): boolean {
   try {
     const hold = addonHoldReason(p, plugins)
-    return !wanted(p) || hold === 'original-only' || hold === 'faulted' || hold === 'merged' || basesOfAddon(p, plugins).some((b) => !wanted(b))
+    return !wanted(p) || hold === 'original-only' || hold === 'author-closed' || hold === 'faulted' || hold === 'merged' || basesOfAddon(p, plugins).some((b) => !wanted(b))
   } catch (e) {
     console.error(`[amadeus] add-on stop check failed (${p.id})`, e)
     return false

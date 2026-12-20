@@ -750,6 +750,14 @@ Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The P
 
 **Prefer to start from source?** [Two runnable desktop projects](../../examples/addons/README.md#english) include a sample deck, local setup, a ZIP builder and submission checks. You can test them before the store accepts submissions.
 
+### Base plugin declarations
+
+All fields are optional. Set `"extensible": false` in the base manifest to stop its add-ons without changing the user's switches. With `"extensible": { "data": false }`, reads through `ctx.base.data.read()` and `ctx.base.storage` reject even if the user granted access. Vault file access stays unchanged. The host records `{ "deep": false }` as an opt-out of deep changes. Switches and declarations are host policy at the same level as installing and enabling plugins. They provide no security isolation.
+
+Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
+
+Check for `ctx.ext` first. Currently `ctx.ext.mount(name, element, subject)`, `ctx.ext.collection(name)` and `ctx.ext.data(name, read)` only return disposers. They never invoke callbacks. The options in `ctx.ui.contextMenu(at, items, { point, subject })` leave the original menu unchanged. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Both `ctx.base.point(name)` and `ctx.base.commands.replace(id, …)` still throw `addon-not-implemented`.
+
 ### Have Tangu write an add-on
 
 The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):

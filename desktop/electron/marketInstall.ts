@@ -9,7 +9,7 @@ import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { ADDON_AGENTS_REASON, ADDON_ENGINE_ALLOWED_DIRS, ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, addonEngineHalfProblem, declaresExtends, engineHalfDirs, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
+import { ADDON_AGENTS_REASON, ADDON_ENGINE_ALLOWED_DIRS, ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, addonEngineHalfProblem, addonUsesVersionProblem, declaresExtends, engineHalfDirs, gateDesktopPlugin, hasEngineHalf, type PluginBundleInfo } from '../shared/amadeus/ipc'
 import type { FolderLock, StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
 import type { KeepBeforeResult } from './marketPluginUpdates'
 import { compareMarketVersions } from '../shared/marketPluginUpdates'
@@ -139,6 +139,10 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
     const manifest = JSON.parse(content)
     if (type === 'theme' && manifest.id === 'lovable') throw new Error('install: builtin')
     if (protectedIds.has(manifest.id)) throw new Error('install: builtin')
+    if (type === 'amadeus-plugin' && file.rel === 'manifest.json') {
+      const problem = addonUsesVersionProblem(manifest)
+      if (problem) throw new Error(`install: ${problem}`)
+    }
     assertMarketplaceRequirements(manifest, appVersion, platform)
     // 插件拓展(manifest extends,2026-12-05+)第 1 期不带引擎那一半:解包之前拒 —— 已发布的旧引擎扫包不看 extends,
     // 文件一落进插件目录它就会照跑(Tangu CLI / TUI 的引擎可以比桌面旧)。方案 4.10、检查第 9 条。

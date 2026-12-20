@@ -148,6 +148,12 @@ it('⑨ 要求先另存 → 现有那份另存成 .replaced-<时间> 再写;没�
   expect(await read('demo')).toBe('{"from":"cloud"}')
 })
 
+async function installBase(id: string) {
+  const dir = path.join(env.root, 'app-data', 'plugins', id)
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ id }))
+}
+
 // 插件拓展读原插件那份(2026-12-05,addons/data.ts):只读口 plugins:data-peek 和 read 回的一样,但读到坏内容不记账 ——
 // 原插件之后那次写照常、不另存(记了账的话另存不成就会拒写)。负对照:peek 改成走 read 的记账 → 这条红。
 it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、坏内容原文照回、符号链接拒;读到坏内容不记账,原插件之后的写不另存', async () => {
@@ -156,6 +162,9 @@ it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、�
   const peek = (id: string) => invoke('plugins:data-peek', id, 'demo-addon') as Promise<string | null>
   await expect(peek('demo')).rejects.toThrow(/turned off/) // 「插件拓展」关着(启动快照缺省关)
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
+  await installBase('demo')
+  await installBase('open')
+  await installBase('dir')
   expect(await peek('demo')).toBeNull()
   // 不说代哪个拓展读 → 拒(没有别的调用方);封存的原插件 → 拒
   await expect(invoke('plugins:data-peek', 'demo')).rejects.toThrow(/addon-data-denied: no-addon/)
@@ -177,6 +186,7 @@ it('⑩ 只读口 peek:开关关着拒;不存在 → null、读出错照抛、�
 // id / op / path 重建。负对照:去掉拒 vault 那一行 → 当前库那一例读回 'vault secret'(红)。
 it('⑪ 代拓展读原插件的数据:只给跟应用那层;带 vault(库那层,哪怕就是当前库)拒,不读', async () => {
   ;(await import('../pluginAddonsFlag')).initPluginAddons(true)
+  await installBase('demo')
   const { storageVaultKey } = await import('@amadeus-shared/pluginStorage')
   const local = path.join(env.root, 'notes')
   const opened = await invoke('vault:restore') as { root?: string } | null // 打开上次的库(= 当前库)
