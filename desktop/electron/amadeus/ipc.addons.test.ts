@@ -392,6 +392,37 @@ it('③d agent 自建 Space 声明了 extends:开关开不开都拒(apiVersion 1
   expect(p['agent-muse-c']).toMatchObject({ code: 'ctx.space = 1' })
 })
 
+it('reads JSON and storage for a loaded Agent Space base and rejects unreadable or blocked sources', async () => {
+  env.addons = true
+  const id = 'agent-sample'
+  const addon = 'sample-addon'
+  const home = path.join(env.root, 'app-data')
+  const space = path.join(home, 'tangu', 'agents', 'sample', 'Space')
+  const manifest = { name: 'Sample', version: '1.0.0', apiVersion: 1 }
+  await write(space, { 'manifest.json': JSON.stringify(manifest), 'main.js': 'void 0' })
+  await installed(addon, { ...ADDON, id: addon, extends: { id } })
+  await write(path.join(home, 'plugins-data'), { [`${id}.json`]: '{"count":2}' })
+  await write(path.join(home, 'tangu', 'plugin-data', id), { 'note.txt': 'sample text' })
+
+  const sources = await list()
+  expect(sources[id]).toMatchObject({ agent: 'sample', code: 'void 0' })
+  expect(sources[addon].blocked).toBeUndefined()
+  const peek = () => invoke('plugins:data-peek', id, addon)
+  const read = () => invoke('plugins:storage', { id, addon, op: 'readText', path: 'note.txt' })
+  await expect(peek()).resolves.toBe('{"count":2}')
+  await expect(read()).resolves.toBe('sample text')
+
+  const file = path.join(space, 'manifest.json')
+  await fs.writeFile(file, JSON.stringify({ ...manifest, extensible: { data: false } }))
+  await expect(read()).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(file, '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+
+  await fs.writeFile(file, JSON.stringify({ ...manifest, main: 'missing.js' }))
+  expect(await invoke('plugins:list')).toContainEqual(expect.objectContaining({ id, blocked: 'invalid' }))
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+})
+
 it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎那一半的拒', async () => {
   env.addons = true
   const { main: _main, ...noMain } = ADDON

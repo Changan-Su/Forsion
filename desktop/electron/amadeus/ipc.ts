@@ -727,7 +727,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
    *    引擎也只认一个 bundle 根(子目录放了也不生效);不可卸载,想不用关开关;
    *  · 目录空 / 无 Space → 不列;有 main.js 但 manifest 缺失或坏 → 列出为 blocked:'invalid' 带原因,让桌面把失败回写给 agent
    *    (agentSpaceSync),而不是静默消失。只有桌面 IPC 路径带它(unit 设备页不带:Space 主槽在桌面)。 */
-  const readAgentSpacePlugins = async (seen: Set<string>): Promise<ExternalPluginSource[]> => {
+  const readAgentSpacePlugins = async (seen: Set<string>, addonBaseDirs?: Map<string, string>): Promise<ExternalPluginSource[]> => {
     const out: ExternalPluginSource[] = []
     const root = path.join(tanguDataDir(), 'agents')
     let entries: import('node:fs').Dirent[]
@@ -773,6 +773,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         readPluginIconDataUrl(sdir),
       ])
       seen.add(id)
+      if (!invalid && !blocked) addonBaseDirs?.set(id, sdir)
       out.push({
         id,
         name: str(m?.name, 120) || `${e.name} Space`,
@@ -946,6 +947,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** ctx.net 的白名单和拓展代读数据时的作者声明从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
    *  插件 id → 目录。渲染层每次重载插件都会经 listPlugins 重算它;agent 自建 Space 不在其中(没有「用户点安装」这一步授权)。 */
   let pluginSourceDirs: Map<string, string> | null = null
+  // Agent Space 也能作原插件。单独记录目录供拓展代读，ctx.net 仍只查 pluginSourceDirs。
+  let agentSpaceDirs: Map<string, string> | undefined
 
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
@@ -1143,12 +1146,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
     if (!opts.inspect) refreshPluginExts()
     if (opts.assets) setPluginAssetRoots(assetRoots)
+    const spaceDirs = opts.agents && addonsOn ? new Map<string, string>() : undefined
+    const spaces = opts.agents ? await readAgentSpacePlugins(seen, spaceDirs) : [] // 主根之后:同 id 主根先赢
     if (opts.dev && !opts.inspect) {
       pluginSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
           : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
+      agentSpaceDirs = spaceDirs
     }
-    if (opts.agents) out.push(...(await readAgentSpacePlugins(seen))) // 主根之后:同 id 主根先赢
+    out.push(...spaces)
     if (addonsOn && inventoryIncomplete) {
       // Keep the array IPC contract. The context bridge copies elements, not custom properties on an array.
       if (!out.length) throw new Error(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)
@@ -1202,7 +1208,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const assertAddonMayRead = async (addonId: unknown, baseId: string): Promise<void> => {
     const gate = await addonReadAllowed({
       home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant,
-      baseDir: pluginSourceDirs ? pluginSourceDirs.get(baseId) ?? null : undefined,
+      baseDir: pluginSourceDirs ? pluginSourceDirs.get(baseId) ?? agentSpaceDirs?.get(baseId) ?? null : undefined,
     })
     if (!gate.ok) throw new Error(`addon-data-denied: ${gate.reason}`)
   }
