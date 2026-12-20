@@ -1,5 +1,5 @@
 import { protectedPersona } from '../contracts/personaMigration.js';
-import { identity } from './personaIdentity.js';
+import { exists as personaFileExists, hasCurrentPersona, identity } from './personaIdentity.js';
 import { publishFolders } from './personaJournal.js';
 import { keepLocalScaffold } from './unusedAgentScaffold.js';
 /**
@@ -29,7 +29,7 @@ import { moveToTrash, type TrashEntry } from '../services/trash.js';
 import { credentialReadTarget } from '../sandbox/hostSandboxProtection.js';
 import { isStandInSlugShape, RETIRED_BUILTIN_AGENT_SLUGS } from '../contracts/agentSyncRules.js';
 import { isLibraryMemoryRel } from '../contracts/memoryLayers.js';
-import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, hasBuiltinAgentAvatar, isLegacyBuiltinAvatar, uploadedAvatarName } from './builtinAvatars.js';
+import { BUILTIN_AVATAR_FILENAME, builtinAgentAvatar, hasBuiltinAgentAvatar, isLegacyBuiltinAvatar, legacyAgentAvatar, uploadedAvatarName } from './builtinAvatars.js';
 import { agentEngineLabel, isKnownAgentEngine } from '../contracts/agentEngine.js';
 import { LEGACY_PERSONAS } from './legacyPersonas.js';
 import { acknowledgedBaseline, atomicWriteText, pendingBuiltinUpdate, planBuiltinRefresh, readBuiltinBaseline, readBuiltinCurrent, writeBuiltinBaseline, type BuiltinBaseline, type BuiltinDefaults, type BuiltinUpdate } from './builtinBaseline.js';
@@ -362,14 +362,9 @@ export async function parseAgentFolder(slug: string, dir: string): Promise<Norma
   const tomlRaw = await fs.readFile(path.join(dir, 'config.toml'), 'utf-8').catch(() => '');
   const soul = await fs.readFile(path.join(dir, 'SOUL.md'), 'utf-8').catch(() => '');
   const def = parseAgentConfig(slug, tomlRaw, soul);
-  // Muse shipped without a photo, so a system Muse with no avatar setting
-  // shows the built-in one at read time (nothing is written). Only the removal
-  // marker opts out. Don't tie this to the config being untouched: engine
-  // migrations, preset upgrades, sync and any settings save rewrite config.toml,
-  // and that used to leave almost every upgraded install without a photo.
-  // Uploads and removals from before Muse had a photo left no trace; showing
-  // the default to those few is cosmetic, and removing it again sets the marker.
-  if (slug === MUSE_AGENT_SLUG && !def.avatar && tomlRaw && def.createdBy === 'system') {
+  // Old Muse had no portrait. Keep that absence until the persona updates.
+  // Before the removal marker, a deleted upload left the same blank setting.
+  if (slug === MUSE_AGENT_SLUG && !def.avatar && def.createdBy === 'system' && hasCurrentPersona(def, builtinAgentDef(slug)!)) {
     try {
       if (!(await fs.readdir(dir)).includes('.avatar-removed')) def.avatar = BUILTIN_AVATAR_FILENAME;
     } catch { /* Unreadable folder: keep the blank setting. */ }
@@ -641,8 +636,8 @@ async function recordScaffoldBaseline(slug: string, wrote: { config: boolean; so
 }
 
 /**
- * 内置 Agent(Coding / Muse)升级:没改过的(== 基线或历届出厂文本)换成新默认,改过的一个字节都不写,
- * 留给配置页提示(判定见 builtinBaseline.planBuiltinRefresh)。名字、工具、头像、同步这些用户配置原样保留。
+ * 内置 Agent 升级时，原装头像随人格更新。保留用户选过的头像、名字、工具和同步设置。
+ * 文本判定见 builtinBaseline.planBuiltinRefresh，有改动的人格交给用户确认。
  * 先写内容、最后写基线,每个文件原子写:中途断电,下次看到「当前 == 新默认」只补基线;反过来会把旧默认当成用户改过的。
  * 读-判-写整段在该 slug 的写锁里,和配置页保存、「保留 / 换新」串行(首访播种可能还没跑完,保存就先到了)。
  * 能进锁:所有拿锁的入口都先在锁外跑完 ensureAgentsReady,播种因此不会发生在别人的锁里(同 slug = 自己等自己)。
@@ -660,24 +655,42 @@ async function refreshBuiltinTexts(slug: string): Promise<void> {
     if (!plan) return;
     // Preserve the complete pre-update personality for a personal copy,
     // even when only the portrait or one field was edited.
-    if (protectedPersona(slug) && cur.current.soul !== null) {
-      const a = parseAgentConfig(slug,cur.raw,cur.current.soul);
-      const state = await identity(a,builtinAgentDef(slug)!).catch(() => null);
-      if (!state || state.custom) return;
-    }
     const { replace } = plan;
+    let updatePortrait = false;
+    if (protectedPersona(slug)) {
+      if (cur.current.soul === null) return;
+      const a = parseAgentConfig(slug, cur.raw, cur.current.soul);
+      const stock = builtinAgentDef(slug)!;
+      const state = await identity(a, stock).catch(() => null);
+      if (!state || state.custom) return;
+      // Keep the new reference after subsequent edits. A file already using
+      // the reserved name may belong to the user.
+      // Earlier automatic upgrades can leave avatar.jpg on an already current persona.
+      const upgradingMuse = slug === MUSE_AGENT_SLUG && a.createdBy === 'system' && !a.avatar && Object.keys(replace).length > 0;
+      if ((a.avatar === 'avatar.jpg' || upgradingMuse) && hasCurrentPersona({ ...a, ...replace }, stock)) {
+        const lib = path.join(adir, 'Library');
+        try {
+          await personaFileExists(lib);
+          if (await personaFileExists(path.join(lib, BUILTIN_AVATAR_FILENAME))) return;
+        } catch { return; }
+        updatePortrait = true;
+      }
+    }
+    if (replace.soul !== undefined) await atomicWriteText(path.join(adir, 'SOUL.md'), replace.soul);
     if (replace.systemPrompt !== undefined || replace.description !== undefined) {
       await atomicWriteText(path.join(adir, 'config.toml'), serializeAgentConfig({
-        ...parseAgentConfig(slug, cur.raw, ''), // 白名单只换维护字段,用户配置(含名字)原样
+        ...parseAgentConfig(slug, cur.raw, ''),
+        ...(updatePortrait ? { avatar: BUILTIN_AVATAR_FILENAME } : {}),
         // 没换的指令 / 描述照原文写回(parseAgentConfig 会 trim):只换描述那次不许顺手改了用户的指令
         systemPrompt: replace.systemPrompt ?? cur.current.systemPrompt,
         description: replace.description ?? cur.current.description,
         ...(plan.version ? { version: plan.version } : { version: cur.current.version }),
       }));
+    } else if (updatePortrait) {
+      await atomicWriteText(path.join(adir, 'config.toml'), stringifyToml({ ...parseToml(cur.raw), avatar: BUILTIN_AVATAR_FILENAME }));
     }
-    if (replace.soul !== undefined) await atomicWriteText(path.join(adir, 'SOUL.md'), replace.soul);
     if (plan.baseline) await writeBuiltinBaseline(adir, plan.baseline);
-    if (Object.keys(replace).length || plan.baseline) cacheSlot().v = null;
+    if (updatePortrait || Object.keys(replace).length || plan.baseline) cacheSlot().v = null;
   });
 }
 
@@ -1592,21 +1605,29 @@ function keepAgentFields(cur: NormalAgentDef): SaveAgentInput {
   };
 }
 
+// A missing file can represent a virtual preset. An unreadable file cannot.
+export async function resolveAgentAvatar(cur: NormalAgentDef, data: Buffer | null) {
+  if (!cur.avatar) return null;
+  if (cur.avatar === 'avatar.jpg' && (!data || isLegacyBuiltinAvatar(cur.slug, data))) {
+    const stock = builtinAgentDef(cur.slug);
+    if (stock && hasCurrentPersona(cur, stock)) return builtinAgentAvatar(cur.slug);
+    if (!data) return legacyAgentAvatar(cur.slug).catch(() => null);
+  }
+  if (!data) return cur.avatar === BUILTIN_AVATAR_FILENAME ? builtinAgentAvatar(cur.slug) : null;
+  const ext = (cur.avatar.split('.').pop() || '').toLowerCase();
+  return { data, mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
+}
+
 /** 读头像二进制 + mime;无则 null。 */
 export async function readAgentAvatar(slug: string): Promise<{ data: Buffer; mimeType: string } | null> {
   if (!isValidSlug(slug)) return null;
   const cur = await getAgent(slug);
   if (!cur?.avatar) return null;
   const rel = cur.avatar.includes('/') ? cur.avatar : path.join('Library', cur.avatar);
-  const ext = (cur.avatar.split('.').pop() || '').toLowerCase();
   try {
-    const data = await fs.readFile(path.join(agentsDir(), slug, rel));
-    if (cur.avatar === 'avatar.jpg' && isLegacyBuiltinAvatar(slug, data)) return builtinAgentAvatar(slug);
-    return { data, mimeType: AVATAR_EXT_MIME[ext] || 'application/octet-stream' };
+    return resolveAgentAvatar(cur, await fs.readFile(path.join(agentsDir(), slug, rel)));
   } catch (err) {
-    // Old virtual cloud presets used avatar.jpg without a corresponding file.
-    const stockReference = cur.avatar === BUILTIN_AVATAR_FILENAME || cur.avatar === 'avatar.jpg';
-    return stockReference && (err as NodeJS.ErrnoException).code === 'ENOENT' ? builtinAgentAvatar(slug) : null;
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? resolveAgentAvatar(cur, null) : null;
   }
 }
 

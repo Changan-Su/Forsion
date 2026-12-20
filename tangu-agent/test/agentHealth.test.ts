@@ -3,15 +3,14 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, chmodSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collectAgentHealth } from '../src/agents/agentHealth.js';
-import { builtinAgentAvatar } from '../src/agents/builtinAvatars.js';
+import { builtinAgentDef, serializeAgentConfig } from '../src/agents/agentRegistry.js';
+import { builtinAgentAvatar, legacyAgentAvatar } from '../src/agents/builtinAvatars.js';
 import { PUBLIC_AGENT_SLUG_RE } from '../src/contracts/agentHealth.js';
 
 const prevHome = process.env.TANGU_HOME;
 let home: string;
 let agents: string;
 
-// The legacy stock JPEGs are only known by hash (not in the repo), so 'legacy-stock' is
-// checked against a real install by hand; current portraits are in the repo.
 const current = builtinAgentAvatar('xyra')!.data;
 
 function agent(slug: string, toml: string, files: Record<string, Buffer | string> = {}) {
@@ -76,7 +75,24 @@ describe('collectAgentHealth', () => {
     writeFileSync(join(agents, '.persona-v2'), JSON.stringify({ version: 2, items: [{ slug: 'aria', id: 'aria-personal' }, { slug: 'recita', id: 'recita-personal' }] }));
     const r = await collectAgentHealth();
     const by = Object.fromEntries(r.agents.map((a) => [a.slug, a.portrait]));
-    expect(by).toEqual({ aria: 'builtin-new', 'aria-personal': 'builtin-new', 'recita-personal': 'file-missing', muse: 'builtin-new', coding: 'removed' });
+    expect(by).toEqual({ aria: 'builtin-new', 'aria-personal': 'builtin-new', 'recita-personal': 'file-missing', muse: 'none', coding: 'removed' });
+  });
+
+  it('reports the old portrait until the matching persona is in use', async () => {
+    const jpeg = (await legacyAgentAvatar('aria'))!.data;
+    for (const edited of [true, false]) {
+      for (const slug of ['aria', 'xyra', 'muse']) {
+        const stock = builtinAgentDef(slug)!;
+        agent(slug, serializeAgentConfig({ ...stock, avatar: slug === 'muse' ? undefined : 'avatar.jpg' }), {
+          'SOUL.md': edited ? 'Custom soul' : stock.soul!,
+          ...(slug === 'aria' ? { 'Library/avatar.jpg': jpeg } : {}),
+        });
+      }
+      const report = await collectAgentHealth();
+      expect(Object.fromEntries(report.agents.map(a => [a.slug, a.portrait]))).toEqual(edited
+        ? { aria: 'legacy-stock', xyra: 'legacy-stock', muse: 'none' }
+        : { aria: 'builtin-new', xyra: 'builtin-new', muse: 'builtin-new' });
+    }
   });
 
   it('reports a default that points nowhere, without falling back like the registry does', async () => {
