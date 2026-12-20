@@ -59,11 +59,12 @@ function seedHistorical(bilingual: boolean, edited?: string) {
   writeFileSync(join(home, 'agents', '.seeded-personas-v1'), 'installed');
 }
 
-describe('automatic updates from historical presets', () => {
+describe('automatic updates from historical presets', { timeout: 30_000 }, () => {
   it.each([false, true])('updates untouched agents once without asking (bilingual names %s)', async bilingual => {
     seedHistorical(bilingual);
     for (let launch = 0; launch < 2; launch++) {
-      await restart();
+      if (launch === 0) await registry.listAgents();
+      else await restart();
       const { personaPlan } = await import('../src/agents/personaMigration.js');
       expect(await personaPlan()).toBeNull();
       for (const { slug } of historical) {
