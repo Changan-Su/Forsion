@@ -136,17 +136,25 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
       await openProfile('Research', 'research')
       const detached = mode === 'newWindow' ? app.waitForEvent('window', { timeout: 15000 }) : null
       const sourceId = await win.locator('.wb-view--main:has(.t2-chat-view[data-session-id="pc-group"]):visible').first().getAttribute('data-leaf-id')
-      const tabCount = await win.locator('.dv-tab').count()
+      const mainTabs = win.locator('.dv-tab .wb-tab:not(.wb-tab--icon)')
+      const tabCount = await mainTabs.count()
+      const soleChat = await win.locator('.wb-tab[data-view-type="chat"]:not(.wb-tab--icon)').count() === 1
       const groups = await win.locator('.dv-groupview').count()
       await panel.locator(`[data-mode="${mode}"]`).click()
       const target = detached ? await detached : win
       await target.locator('[data-agents-space] [data-agent-profile="research"]:visible').first().waitFor({ timeout: 15000 })
       const targetId = await target.locator('[data-agents-space] [data-agent-profile="research"]:visible').first().evaluate(el => el.closest('.wb-view')?.dataset.leafId)
-      const placed = mode === 'split' ? await win.locator('.dv-groupview').count() > groups
-        : mode === 'newTab' ? await win.locator('.dv-tab').count() > tabCount
-        : mode === 'current' ? !!sourceId && sourceId === targetId && await win.locator('.dv-tab').count() === tabCount
-        : target !== win
-      rep.check(`统一预览 ${mode} 打开 Research`, placed && await panelGone())
+      const after = await mainTabs.count()
+      // Tangu protects the last chat. Current opens beside it only in that case.
+      const originalKept = await win.locator('.wb-tab[data-view-type="chat"]:not(.wb-tab--icon)').filter({ hasText: 'Interview notes' }).count() === 1
+      const placed = {
+        newWindow: target !== win,
+        newTab: after === tabCount + 1 && targetId !== sourceId,
+        split: await win.locator('.dv-groupview').count() > groups,
+        current: soleChat ? originalKept && after === tabCount + 1 && targetId !== sourceId
+          : !!sourceId && sourceId === targetId && after === tabCount,
+      }
+      rep.check(`统一预览 ${mode} 打开 Research`, placed[mode] && await panelGone(), JSON.stringify({ sourceId, targetId, tabCount, after, soleChat, originalKept }))
       if (detached) await target.close()
       else if (mode !== 'current') {
         const tab = win.locator('.dv-active-tab .wb-tab[data-view-type="agent-profile"]:visible').last()
