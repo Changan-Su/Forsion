@@ -14,7 +14,9 @@ import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { addonOverlayOf, addonSamplesOf, extendsOf, extensionFieldsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
-import { pluginAddonEngineEnabled, pluginAddonsEnabled } from '../pluginAddonsFlag'
+import { pluginAddonEngineEnabled, pluginAddonsEnabled, pluginAddonPointsEnabled, pluginAddonDeepEnabled } from '../pluginAddonsFlag'
+import { addonFolderDigest, projectTreeDigest } from '../addonDigest'
+import { createHash } from 'node:crypto'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
 import { VaultManager } from './fs/vaultManager'
@@ -196,7 +198,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
   stopSync: () => Promise<void>
-  readExternalPlugins: () => Promise<ExternalPluginSource[]>
+  readExternalPlugins: (opts?: { dev: true; addons: true; inspect: true }) => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
@@ -879,11 +881,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         ? 'invalid'
         : gate?.blocked ?? (declaresExts ? 'dev-fileext' : null)
       let code = ''
+      let entryHash: string | undefined
       if (!blocked) {
         const mainName = str(m?.main, 120) || 'main.js'
         const rel = !mainName.includes('..') && !path.isAbsolute(mainName) ? mainName : 'main.js'
         try {
-          code = await fs.readFile(path.join(pdir, rel), 'utf8')
+          const bytes = await fs.readFile(path.join(pdir, rel))
+          code = bytes.toString('utf8')
+          if (addonsOn && !isAddon && pluginAddonDeepEnabled()) entryHash = createHash('sha256').update(bytes).digest('hex')
         } catch (err) {
           // 只做纯数据调整的拓展(没写 main、也没有 main.js)照样装:代码为空,setup 什么都不做(方案 4.3 门一)
           if (!(isAddon && !str(m?.main, 120) && missingFile(err))) {
@@ -928,6 +933,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         widgets,
         events: sanitizeEvents(m?.events),
         ...extensionFieldsOf(m ?? {}),
+        ...(entryHash && { entryHash }),
+        ...(!blocked && isAddon && addonsOn && (pluginAddonPointsEnabled() || pluginAddonDeepEnabled()) && {
+          addonDigest: await projectTreeDigest(pdir, ['.git', 'node_modules', '.forsion']) ?? null,
+        }),
         // fileExtensions 刻意不透出:声明了就已经 blocked,再把它传下去只会让下游误以为这套后缀受保护。
         blocked: blocked ?? undefined,
         ...(manifestUnreadable ? { manifestUnreadable: true } : {}),
@@ -1118,6 +1127,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           // fileExtensions、isDesktopOnly)与 Android App 的插件宿主同一份映射(shared/amadeus/pluginSource.ts)。
           // isDesktopOnly 在桌面只是信息位,照常装载。
           ...installedPluginFields(m, e.name, id),
+          ...(!blocked && addonsOn && declaresExtends(m) && (pluginAddonPointsEnabled() || pluginAddonDeepEnabled()) && {
+            addonDigest: await addonFolderDigest(pdir) ?? null,
+          }),
+          ...(entryBytes && addonsOn && pluginAddonDeepEnabled() && !declaresExtends(m) && {
+            entryHash: createHash('sha256').update(entryBytes).digest('hex'),
+          }),
           iconUrl,
           code,
           readme,

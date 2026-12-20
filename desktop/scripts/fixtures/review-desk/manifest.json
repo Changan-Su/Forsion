@@ -1,0 +1,10 @@
+{
+  "id": "review-desk",
+  "name": "复习卡",
+  "nameEn": "Review cards",
+  "version": "1.3.1",
+  "apiVersion": 1,
+  "main": "main.js",
+  "views": [{ "id": "review", "title": { "zh": "复习台", "en": "Review desk" } }],
+  "extensionPoints": [{ "name": "toolbar", "kind": "mount" }]
+}

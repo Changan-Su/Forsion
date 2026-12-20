@@ -8,9 +8,10 @@ import { callAddonStep } from './attribution'
 import { ADDON_STEP_TIMEOUT_MS } from './commands'
 import { AddonDataError, pointReadGuard } from './data'
 import { addonPointsEnabled } from './flag'
+import { pointChange } from './surface'
 import { addonHooks } from './hookTable'
 import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookRecord, type AddonPointContribution, type AddonPointMembers, type AddonPointMenuItem } from './types'
-import { checkInsertElement, liveAnchorTargets, onPointError, pointViewOf } from './view'
+import { addonPassFinished, checkInsertElement, liveAnchorTargets, onPointError, pointViewOf } from './view'
 import { createViewAnchors, type ViewAnchors } from './viewAnchors'
 
 type Kind = PluginExtensionPoint['kind']
@@ -37,6 +38,8 @@ interface Mount {
 interface Owner {
   scope: EffectScope
   kinds: Map<string, Kind>
+  declared?: PluginExtensionPoint[]
+  seen: Set<string>
   mounts: Set<Mount>
   collections: Map<string, () => void>
   data: Map<string, { read(): unknown; dispose(): void; hits: WeakSet<AddonHookRecord> }>
@@ -44,6 +47,35 @@ interface Owner {
 
 // Each renderer owns its registry. Runtime names never change the manifest used by the update checker.
 const owners = new Map<string, Owner>()
+const listeners = new Set<() => void>()
+export function subscribePointRuntime(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+function observed(owner: Owner, name: string, kind: Kind): void {
+  if (owner.seen.has(name) && (kind === 'mount' || kind === 'menu')) return
+  owner.kinds.set(name, kind)
+  owner.seen.add(name)
+  for (const listener of listeners) listener()
+}
+export function runtimePoints(baseId: string) {
+  const owner = owners.get(baseId)
+  if (!owner || !live(owner)) return []
+  return [...owner.seen].map(name => ({ name, kind: owner.kinds.get(name)! }))
+}
+export function pointRegistered(baseId: string, name: string, kind: Kind): boolean {
+  const owner = owners.get(baseId)
+  if (!owner || !live(owner)) return false
+  if (kind === 'data') return owner.data.has(name)
+  if (kind === 'collection') return owner.collections.has(name)
+  return owner.kinds.get(name) === kind && owner.seen.has(name)
+}
+
+/** Keep an existing contribution in the hook table when the author changes its target. */
+function incompatible(owner: Owner, env: AddonFacadeEnv, name: string, kind: Kind): boolean {
+  const before = env.base.previousPoints?.find(p => p.name === name && p.kind === kind)
+  return !!before && !!owner.declared && !!pointChange(before, owner.declared.find(p => p.name === name))
+}
 const registrations = new Map<string, Registration>()
 const elements = new WeakMap<Element, string>()
 const noop = (): void => {}
@@ -126,13 +158,14 @@ function fill(owner: Owner, mount: Mount): void {
 
 function bindMount(owner: Owner, name: string, root: HTMLElement, viewId: string, target: HTMLElement, subject: unknown, engine?: ViewAnchors): () => void {
   checkKind(owner, name, 'mount')
-  owner.kinds.set(name, 'mount')
+  observed(owner, name, 'mount')
   for (const old of owner.mounts) if (old.name === name && old.root === root) old.dispose()
   const mount: Mount = {
     name, root, viewId, target, subject, attached: new Map(), dispose: noop,
-    engine: engine ?? createViewAnchors(target, { onError: onPointError }),
+    engine: engine ?? createViewAnchors(target, { onError: onPointError, onPass: () => addonPassFinished(owner.scope.pluginId) }),
   }
   owner.mounts.add(mount)
+  addonPassFinished(owner.scope.pluginId)
   mount.dispose = owner.scope.own('point-mount', () => {
     owner.mounts.delete(mount)
     for (const detach of mount.attached.values()) detach()
@@ -171,7 +204,7 @@ export function pointViewMounted(baseId: string, viewId: string, root: HTMLEleme
 
 export function createExtensionApi(plugin: AmadeusPlugin, scope: EffectScope): PluginExtensionApi {
   const owner: Owner = {
-    scope, kinds: new Map(plugin.extensionPoints?.map(p => [p.name, p.kind])),
+    scope, seen: new Set(), declared: plugin.extensionPointProblems?.length ? undefined : plugin.extensionPoints, kinds: new Map(plugin.extensionPoints?.map(p => [p.name, p.kind])),
     mounts: new Set(), collections: new Map(), data: new Map(),
   }
   owners.set(plugin.id, owner)
@@ -188,7 +221,7 @@ export function createExtensionApi(plugin: AmadeusPlugin, scope: EffectScope): P
     collection(name) {
       if (!live(owner)) return noop
       checkKind(owner, name, 'collection')
-      owner.kinds.set(name, 'collection')
+      observed(owner, name, 'collection')
       owner.collections.get(name)?.()
       const dispose = scope.own('point-collection', () => owner.collections.delete(name), name)
       owner.collections.set(name, dispose)
@@ -201,7 +234,7 @@ export function createExtensionApi(plugin: AmadeusPlugin, scope: EffectScope): P
       if (!live(owner)) return noop
       checkKind(owner, name, 'data')
       if (typeof read !== 'function') throw new TypeError('ctx.ext.data() needs a provider')
-      owner.kinds.set(name, 'data')
+      observed(owner, name, 'data')
       owner.data.get(name)?.dispose()
       const dispose = scope.own('point-data', () => owner.data.delete(name), name)
       owner.data.set(name, { read, dispose, hits: new WeakSet() })
@@ -272,12 +305,14 @@ async function readPoint<T>(env: AddonFacadeEnv, name: string): Promise<Readonly
   const { base, addonId, scope } = env
   if (!scope.alive()) throw new AddonDataError('disposed', 'The add-on was turned off')
   const owner = owners.get(base.id)
-  if (owner) checkKind(owner, name, 'data')
+  const mismatch = owner && incompatible(owner, env, name, 'data')
+  if (owner && !mismatch) checkKind(owner, name, 'data')
   const provider = owner?.data.get(name)
   const paused = addonHooks.byAddon(addonId, 'point').some(h =>
     h.baseId === base.id && h.target.name === name && h.target.pointKind === 'data' && !active(h))
   if (paused) throw new AddonDataError('paused', `Reading "${name}" is paused`)
   const { hook } = addonHooks.register({ addonId, baseId: base.id, kind: 'point', target: { name, pointKind: 'data' } }, scope)
+  if (mismatch && provider) throw new AddonDataError('paused', `Reading "${name}" is paused`)
   if (!owner || !live(owner) || !provider) throw new AddonDataError('unavailable', `No provider for "${name}"`)
   const guard = await pointReadGuard(env)
   const check = (): number => {
@@ -317,7 +352,7 @@ export function createPointMembers(env: AddonFacadeEnv): AddonPointMembers {
           const owner = owners.get(env.base.id)
           if (!owner || !live(owner)) throw new Error('The base plugin is unavailable')
           const c = contributionOf(env.addonId, item)
-          checkKind(owner, name, c.kind)
+          if (!incompatible(owner, env, name, c.kind)) checkKind(owner, name, c.kind)
           const id = c.kind === 'mount' ? opts?.id ?? name : c.item.id
           if (typeof id !== 'string' || !id.trim()) throw new TypeError('point().add() needs a non-empty id')
           const duplicate = addonHooks.byAddon(env.addonId, 'point').some(h =>
@@ -350,7 +385,7 @@ export function capturePointMenu(scope: EffectScope, at: PluginMenuAt, opts?: Pl
   const owner = owners.get(scope.pluginId)
   if (!owner || owner.scope !== scope || !live(owner)) return
   checkKind(owner, name, 'menu')
-  owner.kinds.set(name, 'menu')
+  observed(owner, name, 'menu')
   const anchor = 'anchor' in at ? at.anchor : document.elementFromPoint?.(at.x, at.y)
   const viewId = anchor ? pointViewOf(scope.pluginId, anchor)?.viewId : undefined
   let subject: unknown
@@ -405,6 +440,17 @@ export function addonPointInfo(addonId: string) {
   return addonHooks.byAddon(addonId, 'point').map(h => ({
     hookId: h.id, baseId: h.baseId, name: h.target.name, kind: h.target.pointKind,
   }))
+}
+
+// An author may have registered a mount without listing it in the manifest, or under a different name.
+export function hasAuthorMount(baseId: string, name: string, target?: Element): boolean {
+  const owner = owners.get(baseId)
+  if (!owner || !live(owner)) return true
+  for (const m of owner.mounts) {
+    if (m.name !== name && m.target !== target) continue
+    if (m.name !== viewActionsPoint(m.viewId) || m.target !== (pluginViewHeadOf(m.root) ?? pluginViewModesOf(m.root))?.actions) return true
+  }
+  return false
 }
 
 export interface AddonHit {

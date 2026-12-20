@@ -85,7 +85,7 @@ export type AddonHookStatus =
 /**
  * 一个拓展整体此刻的状态(方案 4.4「每一种没在跑都有一句话」+ 4.5 体检的状态表)。第 2 期第 1 步起由 state.ts 的
  * `deriveAddonState` 按一张优先级表算(那里写着先后和理由),设置页、提示、体检的信、上次体检的记录都读它。
- * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked' / 'data-changed'。'confirm' 在类型里留位,还不计算;'merged' 第 3 期 C5 起计算。
+ * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked' / 'data-changed'。'confirm' 只用于深改的整体状态。'merged' 第 3 期 C5 起计算。
  */
 export type AddonState =
   /** 读不到拓展或原插件的声明、或判断要用的记录:当「不知道」,不启用、不改记录。 */
@@ -129,7 +129,7 @@ export type AddonState =
   | 'running'
   /** 数据格式变了 · 等你确认(第 2 期第 2 步):只停它读原插件 JSON 的那几条,别的照跑;用户点「仍然启用」放行。 */
   | 'data-changed'
-  /** (留位,第 4 期)已暂停 · 用了不稳定改法,等你确认。 */
+  /** 已暂停 · 等你确认深改。 */
   | 'confirm'
   /** 已并入原版(第 3 期 C5,absorbs.ts):原插件这一版声明已含这个拓展、本机这份没改过,宿主停着它(不卸载、不拨用户的开关)。 */
   | 'merged'
@@ -227,7 +227,7 @@ export type AddonBases = Readonly<Record<string, AddonBase>>
 /** 各门面工厂拿到的环境(context.ts 组装)。 */
 export interface AddonFacadeEnv {
   addonId: string
-  base: AddonBaseInfo & { readonly replaceCommands?: readonly string[] }
+  base: AddonBaseInfo & { readonly replaceCommands?: readonly string[]; readonly previousPoints?: readonly import('@amadeus-shared/ipc').PluginExtensionPoint[] }
   /** 按原插件分开记的记录用哪把 key(数据格式的基线 / 放行、读过的字段):单原插件 = 拓展的运行身份;适配拓展 =
    *  `<拓展>~<原插件运行身份>`(adapter.ts addonPairKey)。没给 = addonId。 */
   recordKey?: string

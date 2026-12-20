@@ -9,6 +9,8 @@ import { parseManifestRequires } from './manifestRequires'
 import { declaredSourcesOf } from '../storeSources'
 import { sanitizeNetworkPatterns } from '../pluginNetwork'
 import { sanitizeAddonSamplesPath } from '../addonSamples'
+import { parseAddonDeep } from '../addonDeep'
+import { publicViewId } from '../../../tangu-agent/src/contracts/addonPointSuggestion'
 
 const storeSourcesOf = (pluginId: string, raw: unknown) => { const list = declaredSourcesOf(pluginId, raw); return list.length ? list : undefined }
 /** 列表展示用;主进程每次代请求时另从磁盘重读,不信这份。 */
@@ -29,6 +31,7 @@ export interface InstalledPluginManifest {
   requiresPlugins?: unknown
   /** 拓展包(2026-12-05+):叠在哪个原插件上。只和 apiVersion 2 一起才算数,见 ipc.ts 的 sanitizeExtends / gatePluginManifest。 */
   extends?: unknown
+  deep?: unknown
   /** 拓展包不写代码就能做的改动(2026-12-05+,第 2 步:`commands` 改标题 / 默认键 / 隐藏),见 ipc.ts 的 sanitizeAddonOverlay。 */
   overlay?: unknown
   /** 拓展自带的样例文件(2026-12-09+,第 2 期第 4 步):包里的相对路径,见 shared/addonSamples.ts。 */
@@ -40,6 +43,7 @@ export interface InstalledPluginManifest {
   guide?: unknown
   fileExtensions?: unknown
   events?: unknown
+  views?: unknown
   extensionPoints?: unknown
   extensible?: unknown
   /** Obsidian 式平台旗标:true = 只能在桌面端运行(Android 列出但不装载、市场拒装)。 */
@@ -79,13 +83,29 @@ export function addonSamplesOf(m: { apiVersion?: unknown; extends?: unknown; sam
 
 export function extensionFieldsOf(m: InstalledPluginManifest): PluginExtensionFields {
   const extensible = sanitizeExtensible(m.extensible)
-  return { ...sanitizeExtensionPoints(m.extensionPoints), ...(extensible !== undefined && { extensible }) }
+  const declaredViewIds = Array.isArray(m.views)
+    ? [...new Set(m.views.map(entry => typeof entry === 'string' ? entry : entry?.id).filter(publicViewId))]
+    : undefined
+  const fields: PluginExtensionFields = {
+    ...sanitizeExtensionPoints(m.extensionPoints),
+    ...(extensible !== undefined && { extensible }),
+    ...(declaredViewIds && { declaredViewIds }),
+  }
+  if (m.deep !== undefined && declaresExtends(m) && m.apiVersion === AMADEUS_ADDON_API) {
+    const parsed = parseAddonDeep(m)
+    if (parsed.ok) fields.deep = parsed.deep
+    else fields.deepProblem = parsed.reason
+  }
+  return fields
 }
 
 /** Forward only sanitized fields. Keep manifests without declarations unchanged. */
 export function pluginExtensionFields(src: PluginExtensionFields): PluginExtensionFields {
-  const { extensionPoints, extensionPointProblems, extensible } = src
+  const { declaredViewIds, extensionPoints, extensionPointProblems, extensible, deep, deepProblem } = src
   return {
+    ...(declaredViewIds && { declaredViewIds }),
+    ...(deep && { deep }),
+    ...(deepProblem && { deepProblem }),
     ...(extensionPoints && { extensionPoints }),
     ...(extensionPointProblems && { extensionPointProblems }),
     ...(extensible !== undefined && { extensible }),

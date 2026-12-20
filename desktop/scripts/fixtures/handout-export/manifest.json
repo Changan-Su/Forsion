@@ -1,0 +1,9 @@
+{
+  "id": "handout-export",
+  "name": "导出讲义",
+  "nameEn": "Handout",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "minAppVersion": "2.15.3",
+  "extends": { "id": "review-desk", "uses": { "replace": ["export"] } }
+}

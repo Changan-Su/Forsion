@@ -6,6 +6,9 @@
  * 点名的活动信号 → 这一版声明了或真记过 = 在,没声明、没记过、以前声明过 = 没了,其余判不了(见 signals.ts checkSignalTarget);
  * 数据、界面锚点、菜单 → 这一刻判不了('unknown');样式 → 没法自动检查('unknown',状态记 'unchecked')。
  */
+import type { PluginExtensionPoint } from '@amadeus-shared/ipc'
+import { pointRegistered, runtimePoints } from './points'
+import { pointChange } from './surface'
 import { checkCommandTarget } from './commands'
 import { checkDataTarget } from './data'
 import { checkMenuTarget } from './menu'
@@ -26,6 +29,22 @@ export interface AddonPresenceEnv {
   /** 这次起来已经落定的原插件(运行身份;第 2 步加,可选):在里面的原插件此刻没登记的命令算「没了」('absent'),
    *  不在里面 / 不给 = 还没出现('not-yet',运行中才登记的命令先不算错)。第 5 步的体检在「这次启动结束」时给。 */
   settledBases?: readonly string[]
+  points?: readonly PluginExtensionPoint[]
+  priorPoint?(h: AddonHookRecord): PluginExtensionPoint | undefined
+  pointsUnreadable?: boolean
+}
+
+export function checkPointTarget(h: AddonHookRecord, env: AddonPresenceEnv): AddonPresence {
+  const { name, pointKind: kind } = h.target
+  if (!kind || env.pointsUnreadable) return 'unknown'
+  const before = env.priorPoint?.(h)
+  const declared = env.points?.find(p => p.name === name)
+  if (before?.kind === kind && env.points && pointChange(before, declared)) return 'absent'
+  if (declared && declared.kind !== kind) return 'unknown'
+  if (pointRegistered(h.baseId, name, kind)) return 'present'
+  if (!declared || runtimePoints(h.baseId).some(p => p.name === name)) return 'unknown'
+  if (kind === 'mount' || kind === 'menu' || !env.settledBases?.includes(h.baseId)) return 'not-yet'
+  return 'absent'
 }
 
 type Check = (hook: AddonHookRecord, env: AddonPresenceEnv) => AddonPresence
@@ -41,8 +60,8 @@ const CHECKS: Record<AddonHookKind, Check> = {
   'view-text': (h) => checkViewTarget(h),
   'menu-add': (h) => checkMenuTarget(h),
   style: () => 'unknown',
-  point: () => 'unknown',
-  replace: () => 'unknown',
+  point: checkPointTarget,
+  replace: (h, env) => checkCommandTarget(h, env.commands, !!env.settledBases?.includes(h.baseId)),
 }
 
 /** 这一条挂接指的东西此刻还在不在。核对本身出错当 'unknown'(读不到 ≠ 没有)。 */

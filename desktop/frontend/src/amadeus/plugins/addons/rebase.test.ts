@@ -13,7 +13,7 @@ import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../types'
 import { addonRebaseReason, parseAddonRebaseRequest, useAddonRebase, type RebaseJobView } from './rebaseState'
-import { addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoteText, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
+import { rebaseSurface, addonRebaseSessionConfig, addonSetupUnsettled, notifyAll, postCheckAddon, rebaseNotice, rebaseNoteText, rebaseNoticeKind, resetAddonRebaseForTest, type PostCheckIo } from './rebase'
 import { postInboxMessage } from '../../../services/backendService'
 import { useApp } from '../../../stores/appStore'
 
@@ -497,4 +497,24 @@ it('G2 B registers both recovery probes and the update fault suite', () => {
   const table = require('../../../../../scripts/lib/addon-final-table.cjs')
   expect.soft(table.REBASE_IDS).toEqual(expect.arrayContaining(['RBG1', 'RBG2']))
   expect(Object.values(table.UNIT_FILES)).toContainEqual(['desktop', 'electron/marketPluginUpdates.faults.test.ts'])
+})
+
+it('offers a deep recheck for a paused rule and sends only the affected replacement commands', async () => {
+  expect(addonRebaseReason(addon({ deep: {} as never }), st('confirm'))).toBe('confirm')
+  expect(addonRebaseReason(addon(), st('confirm'))).toBeNull()
+  const { setAddonsEnabledForTest } = await import('./flag')
+  setAddonsEnabledForTest(true)
+  window.tangu = { pluginAddonPointsEnabled: () => true } as typeof window.tangu
+  const { noteAddonSurface } = await import('./surface')
+  const obs = { packageId: 'notes', baseId: 'notes', events: [], views: [], logged: [] }
+  const from = { name: 'records', kind: 'data' as const, version: 1 }
+  const to = { ...from, version: 2 }
+  noteAddonSurface({ ...obs, version: '1', commands: ['export', 'other'], points: [from] }, { transition: true })
+  noteAddonSurface({ ...obs, version: '2', commands: ['new'], points: [to] }, { transition: true })
+  const result = rebaseSurface(addon({ id: 'notes', version: '2' }), ['export'])
+  setAddonsEnabledForTest(undefined)
+  delete window.tangu
+  expect(result).toMatchObject({
+    oldVersion: '1', surface: { points: { changed: [{ from, to }] }, replace: { added: [], removed: ['export'] } },
+  })
 })

@@ -22,6 +22,7 @@ import { desktopActivityAvailable } from '../../features/runtime'
 import { InboxBody } from './InboxBody'
 import { SenderGlyph } from './SenderGlyph'
 import { FeedbackThread, feedbackThreadAvailable } from './FeedbackThread'
+import { AddonPointSuggestionCard } from './AddonPointSuggestionCard'
 import { AddonProposalCard } from './AddonProposalCard'
 import { inboxThreadOf } from './feedbackThreadLib'
 import { approvalThreadOf } from './approvalThreadLib'
@@ -192,6 +193,7 @@ export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; let
         )}
         <MarketCommentNotice message={msg} />
         <AddonProposalCard msg={msg} />
+        <AddonPointSuggestionCard key={msg.id} msg={msg} onNavigate={onNavigate} />
         {thread && <FeedbackThread key={thread.ticketId} ticketId={thread.ticketId} event={thread.event} />}
       </div>
     </div>

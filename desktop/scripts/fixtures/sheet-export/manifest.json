@@ -1,0 +1,9 @@
+{
+  "id": "sheet-export",
+  "name": "导出表格",
+  "nameEn": "Spreadsheet",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "minAppVersion": "2.15.3",
+  "extends": { "id": "review-desk", "uses": { "replace": ["export"], "points": ["toolbar"] } }
+}

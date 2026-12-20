@@ -742,3 +742,109 @@ it('基线记在 forsion.pluginAddons.data.v1.<拓展>', async () => {
   await startOn142()
   expect(localStorage.getItem(`${ADDON_DATA_PREFIX}anki`)).toContain('"allowed":"1.4.2"')
 })
+
+describe('declared points and command replacements after installation', () => {
+  const menu = { name: 'tools', kind: 'menu' as const }
+  const base = (version: string, extensionPoints?: ExternalPluginSource['extensionPoints']) =>
+    BASE('notes', version, ['export'], { extensionPoints })
+  const add = (optional = false) => ADDON('extra', 'notes',
+    `ctx.base.point('tools').add({ id: 'copy', label: 'Copy', run() {} }, { optional: ${optional} })`)
+  beforeEach(() => {
+    window.tangu = { pluginAddonPointsEnabled: () => true, pluginAddonReplaceEnabled: () => true } as typeof window.tangu
+  })
+  afterEach(() => { delete window.tangu })
+
+  it('reports an unopened menu, detects a manual overwrite, and only resumes on a matching declaration', async () => {
+    await relaunch([base('1', [menu]), add()])
+    expect(state('extra')).toBe('not-shown')
+    await relaunch([base('2', []), add()])
+    expect(state('extra')).toBe('mismatch')
+    expect(control.addonHookStates('extra').map(h => h.status)).toEqual(['paused', 'mismatch'])
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('稳定位置「tools」被新版撤了，影响 1 个拓展')
+    await relaunch([base('2', []), add()])
+    expect(state('extra')).toBe('mismatch')
+    expect(env.inbox).toHaveLength(1)
+    await relaunch([base('1', [menu]), add()])
+    expect(state('extra')).toBe('not-shown')
+  })
+  it('keeps the other side of an adapter running on a kind change', async () => {
+    const adapter = src('bridge', `
+      ctx.bases.notes.point('tools').add({ id: 'copy', label: 'Copy', run() {} })
+      ctx.bases.work.commands.after('export', () => {})
+    `, { apiVersion: 2, extends: [{ id: 'notes' }, { id: 'work' }] })
+    const work = BASE('work', '1')
+    await relaunch([base('1', [menu]), work, adapter])
+    await relaunch([base('2', [{ name: menu.name, kind: 'collection' }]), work, adapter])
+    expect(state('bridge')).toBe('partial')
+    expect(control.addonStatus(plugin('bridge'), 'notes').state).toBe('mismatch')
+    expect(control.addonStatus(plugin('bridge'), 'work').state).toBe('running')
+  })
+  it('reports removed points on both upgraded bases but counts the adapter only once', async () => {
+    const adapter = src('bridge', `
+      ctx.bases.notes.point('tools').add({ id: 'copy', label: 'Copy', run() {} })
+      ctx.bases.work.point('edit').add({ id: 'paste', label: 'Paste', run() {} })
+    `, { apiVersion: 2, extends: [{ id: 'notes' }, { id: 'work' }] })
+    const work = (v: string) => BASE('work', v, [], { extensionPoints: v === '1' ? [{ ...menu, name: 'edit' }] : [] })
+    await relaunch([base('1', [menu]), work('1'), adapter])
+    await relaunch([base('2', []), work('2'), adapter])
+    expect(env.inbox).toHaveLength(1)
+    const body = env.inbox[0].body
+    expect(body).toContain('稳定位置「tools」被新版撤了，影响 1 个拓展')
+    expect(body).toContain('稳定位置「edit」被新版撤了，影响 1 个拓展')
+    expect(body.match(/bridge/gi)).toHaveLength(1)
+  })
+  it('does not infer removal from an omitted declaration, or update records on a broken one', async () => {
+    const { ADDON_SURFACE_PREFIX, ADDON_CHECKED_PREFIX } = await import('./surface')
+    await relaunch([base('1', [menu]), add()])
+    await relaunch([base('2'), add()])
+    expect(state('extra')).not.toBe('mismatch')
+    const saved = () => [localStorage.getItem(ADDON_SURFACE_PREFIX + 'notes'), localStorage.getItem(ADDON_CHECKED_PREFIX + 'extra')]
+    const before = saved()
+    await relaunch([{ ...base('3', []), extensionPointProblems: ['invalid'] }, add()])
+    expect(state('extra')).toBe('unreadable')
+    expect(st().activeIds).not.toContain('extra')
+    expect(saved()).toEqual(before)
+  })
+  it('replaces declarations on a same-version reinstall, pausing only an optional hook', async () => {
+    await relaunch([base('1', [menu]), add(true)])
+    env.sources = [base('1', []), add(true)]
+    await st().loadExternal()
+    await settle()
+    expect(state('extra')).toBe('partial')
+    expect(control.addonHookStates('extra').map(h => h.status)).toEqual(['ok', 'mismatch'])
+  })
+  it('rejects a changed data version before the provider can return content', async () => {
+    const provider = (version: number) => src('notes', `
+      ctx.registerCommand({ id: 'export', title: 'Export', run() {} })
+      ctx.ext.data('items', () => { globalThis.__after.push('provider'); return [] })
+    `, { version: String(version), extensionPoints: [{ name: 'items', kind: 'data', version }] })
+    const reader = ADDON('reader', 'notes', "ctx.base.point('items').read().catch(() => {})")
+    await relaunch([provider(1), reader])
+    expect(g.__after).toEqual(['provider'])
+    await relaunch([provider(2), reader])
+    expect(state('reader')).toBe('mismatch')
+    expect(g.__after).toEqual(['provider'])
+  })
+  it('checks a replacement after base setup settles, like command hooks', async () => {
+    const replace = ADDON('owner', 'notes', "ctx.base.commands.replace('save', () => {})",
+      { extends: [{ id: 'notes', uses: { replace: ['save'] } }] })
+    await relaunch([BASE('notes', '1', ['export', 'save']), replace])
+    expect(state('owner')).toBe('running')
+    await relaunch([base('2'), replace])
+    expect(control.addonStatus(plugin('owner')).mismatched.required.map(h => h.kind)).toEqual(['replace'])
+  })
+})
+
+it('keeps command checkups and snapshots with points off and a malformed declaration', async () => {
+  const { addonSurface, addonLastCheckup } = await import('./surface')
+  const invalid = { extensionPointProblems: ['bad declaration'], extensionPoints: [] }
+  const extra = ADDON('extra', 'notes')
+  await relaunch([BASE('notes', '1', ['export'], invalid), extra])
+  expect(state('extra')).toBe('running')
+  expect(addonSurface('notes', '1')).toMatchObject({ kind: 'ok', value: { commands: ['export'] } })
+  await relaunch([BASE('notes', '2', [], invalid), extra])
+  expect(state('extra')).toBe('mismatch')
+  expect(addonLastCheckup('extra')).toMatchObject({ kind: 'ok', value: { baseVersion: '2', state: 'mismatch' } })
+  expect(env.inbox).toHaveLength(1)
+})

@@ -169,6 +169,9 @@ const textRegs = new Map<string, { hookId: string; addonId: string; baseId: stri
 const styles = new Map<string, HTMLStyleElement>()
 /** 开着的视图,按挂上的先后。 */
 const mounts: Mount[] = []
+
+/** Include surfaces outside the workspace panels, such as a floating plugin view. */
+export const mountedPluginViews = (id: string) => mounts.filter(m => !m.closed && m.pluginId === id).map(({ viewId, seq }) => ({ viewId, seq }))
 /** 同一位置上几个拓展的先后:按挂接表 `byBase` 的先后(第 5 步设了详情页里的用户排序就跟着它),
  *  在视图这一次打开、这个拓展第一次挂上时定下,不随重画变;改了顺序下次打开生效。 */
 const rankOf = (baseId: string, addonId: string): number | undefined => {
@@ -260,13 +263,18 @@ const stepRef = (reg: { addonId: string; hookId: string }): AddonStepRef => ({
   alive: () => addonHooks.get(reg.hookId) !== undefined,
 })
 
+// A redraw can change the actual target without changing the hook's status.
+let afterPass: ((baseId: string) => void) | undefined
+export function setAddonPassListener(fn?: typeof afterPass): void { afterPass = fn }
+export function addonPassFinished(baseId: string): void { afterPass?.(baseId) }
+
 function engineOf(m: Mount): ViewAnchors {
   if (m.va) return m.va
   m.va = createViewAnchors(m.root, {
     history: scopedHistory(m.pluginId, m.viewId),
     missLimit: ANCHOR_MISS_LIMIT,
     onError: (e) => onEngineError(m, e),
-    onPass: () => refreshStatuses(m.pluginId, m.viewId),
+    onPass: () => { refreshStatuses(m.pluginId, m.viewId); addonPassFinished(m.pluginId) },
   })
   return m.va
 }

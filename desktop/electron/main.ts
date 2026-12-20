@@ -40,7 +40,10 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { applyDeepChange, deepHostWindows, deepPages, installedDeepEvidence, type DeepWindow } from './addonDeepHost'
+import { deepFailure, DeepReason, sameDeepPair, type DeepChange, type DeepCheckEvidence, type DeepPair } from '../shared/addonDeep'
 import { createAddonSampleRunner } from './addonSamples'
+import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebase'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { pluginHostIdentity } from './pluginHostIdentity'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
@@ -55,14 +58,14 @@ import { parseStageCalendar, parseStageScript, startStageEngine } from './stageE
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
-import { normalizeFloatingPanelOpenOptions, normalizeMainAction, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
+import { normalizeFloatingPanelOpenOptions, normalizeMainAction, pointSuggestionRecipient, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
 import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync'
 /**
  * Tangu 桌面 GUI — Electron 主进程。
  * 负责:建窗 + 配置持久化(IPC)+ 托管内置 tangu-server(managed 模式,backendManager)。
  * agent 调用由 renderer 直连 HTTP/SSE(localhost),不经主进程代理。
  */
-import { app, BaseWindow, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, MessageChannelMain, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
 import { basename, dirname, isAbsolute, join, relative, toNamespacedPath } from 'path'
 import { pathToFileURL } from 'url'
 import { readFile, writeFile, mkdir, readdir, stat, lstat, rename, cp, rm } from 'fs/promises'
@@ -161,6 +164,7 @@ import { ComputerHistory, readSelfBundleId, registerComputerHistoryIpc, stopComp
 import { createWindowsRecorderResolver, launchWindowsRecorder, recorderBinDir, windowsRecorderSource } from './computerHistoryWin'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 // Amadeus Space:vendored 笔记后端(vault IPC + 资产协议)。renderImport 别名后保持 verbatim。
+import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
 import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
@@ -1379,7 +1383,7 @@ const clipEntrancePorts = (): readonly number[] => {
 const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
-let amadeusReadPlugins: (() => Promise<ExternalPluginSource[]>) | null = null // registerAmadeusIpc 返回时赋上
+let amadeusReadPlugins: (ReturnType<typeof registerAmadeusIpc>['readExternalPlugins']) | null = null // registerAmadeusIpc 返回时赋上
 let amadeusDevPluginRoots: (() => Promise<Array<{ id: string; dir: string }>>) | null = null
 let amadeusVaultFace: import('./amadeus/ipc').VaultFace | null = null // 同上;unitWeb /vault/* 的本地库面
 // 登录成功后踢一次 Amadeus 云同步引擎(值由 registerAmadeusIpc 返回时赋上)。否则引擎状态卡在
@@ -4206,7 +4210,10 @@ app.whenReady().then(async () => {
   // 原插件本身是随包内置包:先用同一个播种器只播它(随包更新才替换、不降级、验签,规则不变),读胜出那份点名的(Codex 12-06 第 6 条,
   // seedOneBundle);下面整批播种再碰到它就是「已是这一版」不动
   const seedSandboxBase = (id: string): Promise<string | null> => seedOneBundle(join(forsionHomeDir(), 'plugins'), allBundleSources, id, { appVersion: app.getVersion() })
-  const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })) : null
+  const sandboxNeeds = !SANDBOX ? null
+    : SANDBOX.deepTrial ? new Set<string>()
+    : SANDBOX.stage ? new Set(SANDBOX.stage.plugins)
+    : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })
   if (sandboxNeeds && /[\\/](sandbox|stages)[\\/][a-z0-9-]+[\\/]home$/.test(forsionHomeDir())) for (const s of allBundleSources) if (!sandboxNeeds.has(s.id)) await rm(join(forsionHomeDir(), 'plugins', s.id), { recursive: true, force: true }).catch(() => {})
   const bundleSources = sandboxNeeds ? allBundleSources.filter((s) => sandboxNeeds.has(s.id)) : allBundleSources
   // 源码内置包(小洛书)也走同一个 npm 更新器:随包那份从本仓出,新版从 npm 暂存、下次启动换上(见 sourceBundles)
@@ -6877,6 +6884,14 @@ app.whenReady().then(async () => {
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {
     const req = isTrustedSender(e) ? normalizeMainAction(rawAction, rawPayload) : undefined
     if (!req) return
+    if (req.action === 'addon-point-suggestion') {
+      if (!pluginAddonPointSuggestionsEnabled()) return
+      const settings = floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') : undefined
+      if (!mainWindow || mainWindow.isDestroyed() || !settings || settings.isDestroyed()) return
+      const recipient = pointSuggestionRecipient(e.sender, mainWindow.webContents, settings.webContents)
+      if (recipient && !recipient.isDestroyed()) recipient.send('window:mainAction', req.action, req.payload)
+      return
+    }
     // 用户那份的插件变了(商店装 / 卸、设置里卸):沙箱的「已安装」跟着重算,别拿卸载之前的结论挡按钮
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
@@ -7125,7 +7140,7 @@ app.whenReady().then(async () => {
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
   }
   startupWindowGate = false
-  hideMainOnLaunch = (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
+  hideMainOnLaunch = !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(startupMainPresentation)
   startupMainPresentation = undefined
   if (MACHINE_OWNER) restoreMiniWindows()
@@ -7138,6 +7153,10 @@ app.whenReady().then(async () => {
       quit: () => { isQuitting = true; app.quit() },
       log: (m) => console.log(m),
     })
+    if (SANDBOX.deepTrial) {
+      registerDeepTrialData(ipcMain, SANDBOX.root, SANDBOX.pluginId)
+      return // No vault, sync, external plug-in discovery or restored windows in a disposable trial.
+    }
   }
   // 恢复上次退出时的独立窗(位置/尺寸 + 各窗自恢复布局);之后再开排着的 Space 快捷方式窗 —— 上次没关的同一扇
   // 已经按原位置恢复了,createDetachedWindow 按 sp_<id> 去重,只是叫到前面。
@@ -7506,6 +7525,65 @@ const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
   copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
   log: (m) => console.log(m),
 }) : null
+function deepWindow(win: BrowserWindow): DeepWindow {
+  return {
+    id: win.id,
+    ask: request => new Promise(resolve => {
+      const { port1, port2 } = new MessageChannelMain()
+      const finish = (value: unknown) => { clearTimeout(timeout); port1.close(); resolve(value) }
+      // Page enumeration is synchronous. A commit also waits for both asynchronous setups.
+      const timeout = setTimeout(() => finish(null), typeof request === 'string' ? 5000 : 60000)
+      port1.once('message', e => finish(e.data))
+      port1.start()
+      try { win.webContents.postMessage('addons:deep:request', request, [port2]) } catch { finish(null) }
+    }),
+  }
+}
+const deepWindows = () => deepHostWindows<BrowserWindow>({
+  main: mainWindow, detached: detachedWindows.values(), mini: miniWindows(), autoMini: autoMiniWindow,
+  floating: floatingWindows.values(), pip: pipWindow,
+})
+const deepUi = (e: Electron.IpcMainInvokeEvent) => isTrustedSender(e) && !SANDBOX && pluginAddonDeepEnabled() &&
+  !!mainWindow && !mainWindow.isDestroyed() && (e.sender === mainWindow.webContents ||
+    (floatingTargets.get('settings')?.builtin === 'settings' && e.sender === floatingWindows.get('settings')?.webContents))
+const pendingDeep = new Map<string, Promise<DeepCheckEvidence>>()
+ipcMain.handle('addons:deep:check', (e, addon: unknown, base: unknown) => {
+  if (!isTrustedSender(e) || !pluginAddonDeepEnabled() || !sampleSandbox || !addonSampleRunner || !amadeusReadPlugins ||
+      typeof addon !== 'string' || typeof base !== 'string' || !deepWindows().some(w => w.webContents === e.sender)) {
+    return deepFailure(DeepReason.Disabled)
+  }
+  return verifyInstalledDeep(addon, base)
+})
+function verifyInstalledDeep(addon: string, base: string): Promise<DeepCheckEvidence> {
+  if (!sampleSandbox || !addonSampleRunner || !amadeusReadPlugins) return Promise.resolve(deepFailure(DeepReason.Disabled))
+  const key = JSON.stringify([addon, base])
+  const pending = pendingDeep.get(key)
+  if (pending) return pending
+  const run = addonSampleRunner.enqueue(() => installedDeepEvidence(forsionHomeDir(),
+    () => amadeusReadPlugins!({ dev: true, addons: true, inspect: true }), sampleSandbox, addon, base))
+    .finally(() => pendingDeep.delete(key))
+  pendingDeep.set(key, run)
+  return run
+}
+ipcMain.handle('addons:deep:failed', async (e, pair: DeepPair) => {
+  if (!isTrustedSender(e) || !pluginAddonDeepEnabled() || !mainWindow || mainWindow.isDestroyed() ||
+      !deepWindows().some(w => w.webContents === e.sender)) return false
+  return await deepWindow(mainWindow).ask({ op: 'failed', pair }) === true
+})
+ipcMain.handle('addons:deep:pages', (e, base: unknown) => deepUi(e) && typeof base === 'string'
+  ? deepPages(deepWindows().map(deepWindow), base) : null)
+ipcMain.handle('addons:deep:change', async (e, change: DeepChange) => {
+  if (!deepUi(e) || typeof change?.addonId !== 'string' || typeof change.baseId !== 'string') return false
+  // The package may have changed while the dialog was open. Recount pages after the trial.
+  if (change.op === 'enable' || change.op === 'resume') {
+    if (!change.pair) return false
+    const fresh = await verifyInstalledDeep(change.addonId, change.baseId)
+    if (!fresh.ok || fresh.source !== 'local' || !sameDeepPair(fresh.pair, change.pair) || !deepUi(e)) return false
+  }
+  const caller = deepWindows().find(w => w.webContents === e.sender)
+  return !!caller && applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change, deepWindow(caller))
+})
+
 // 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
 // 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
 ipcMain.handle('addons:runSamples', (e, req: unknown) => {
@@ -7559,7 +7637,7 @@ ipcMain.handle('addons:rebase:start', (e, req: unknown) => {
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown, n = 200): string => (typeof v === 'string' ? v.slice(0, n) : '')
   const bases = Array.isArray(r.bases) ? r.bases.slice(0, 3).map((b) => ({ id: str((b as Record<string, unknown>)?.id, 64), version: str((b as Record<string, unknown>)?.version, 40) })) : []
-  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial'] as const).find((x) => x === r.reason) ?? 'mismatch'
+  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial', 'confirm'] as const).find((x) => x === r.reason) ?? 'mismatch'
   return addonRebase!.start({ addonId: str(r.addonId), packageId: str(r.packageId, 64), name: str(r.name, 120), version: str(r.version, 40), source: r.source === 'dev' ? 'dev' : 'installed', folder: str(r.folder), bases, reason })
 })
 ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
@@ -7567,14 +7645,16 @@ ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
   const list = Array.isArray(hooks) ? hooks.slice(0, 400).flatMap((x) => {
     const h = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
     return h && typeof h.kind === 'string' && typeof h.base === 'string' && typeof h.target === 'string'
-      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
+      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.stableId === 'string' && { stableId: h.stableId.slice(0, 300) }), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
   }) : null
-  return addonRebase!.verify(rebaseId(id), list)
+  return addonRebase!.verify(rebaseId(id), list ?? requiredHookBaseline(hooks))
 })
 ipcMain.handle('addons:rebase:swap', async (e, id: unknown, records: unknown) => {
   if (!rebaseMain(e) || !rebaseId(id)) return { ok: false, code: 'off', error: 'not available here' }
   const job = (await addonRebase!.list()).find((j) => j.id === rebaseId(id))
-  return addonRebase!.swap(rebaseId(id), job ? sanitizeRebaseRecords(records, job.addon.id) : null)
+  const snapshot = job ? sanitizeRebaseRecords(records, job.addon.id) : null
+  if (!snapshot && records != null) return { ok: false, code: 'io', error: 'The previous add-on records could not be kept.' }
+  return addonRebase!.swap(rebaseId(id), snapshot)
 })
 ipcMain.handle('addons:rebase:restore', (e, id: unknown, why: unknown, detail: unknown) => (rebaseMain(e) && rebaseId(id)
   ? addonRebase!.restore(rebaseId(id), why === 'post-check' ? 'post-check' : 'user', typeof detail === 'string' ? detail.slice(0, 400) : undefined) : { ok: false, code: 'off' }))

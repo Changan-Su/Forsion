@@ -664,6 +664,7 @@ export interface PluginSandboxApi {
   onReport(cb: (r: PluginSandboxReport) => void): () => void
 }
 export interface PluginSandboxSelf {
+  deepTrial?: true
   pluginId: string
   name: string
   version: string
@@ -699,6 +700,7 @@ declare global {
       /** 本进程就是插件沙箱:自身信息 + 沙箱条上的按钮(报告问题 / 安装 / 重置)转给父进程。普通实例没有这个键。 */
       sandbox?: {
         self: PluginSandboxSelf
+        onDeepTrial?(run: import('../../shared/addonDeepSource').DeepTrialRunner): void
         /** install 带 note 'force' = 回执卡上的「重新安装」;openHost = 在我的 Forsion 打开;close = 关闭沙箱;keepAlive = 闲置提示上的「继续用」。 */
         action(a: 'report' | 'install' | 'reset' | 'openHost' | 'close' | 'keepAlive', note?: string): Promise<boolean>
         changed(): void
@@ -986,6 +988,7 @@ declare global {
       pluginAddonPointSuggestionsEnabled?(): boolean
       pluginAddonReplaceEnabled?(): boolean
       pluginAddonDeepEnabled?(): boolean
+      addonDeep?: import('../../shared/addonDeep').DeepBridge
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>

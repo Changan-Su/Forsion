@@ -31,7 +31,7 @@ vi.mock('../forsionHome', () => ({
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
 vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
-vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine }))
+vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine, pluginAddonPointsEnabled: () => false, pluginAddonDeepEnabled: () => false }))
 
 const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
 let stop: (() => Promise<void>) | undefined

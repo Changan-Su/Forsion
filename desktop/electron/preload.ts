@@ -13,6 +13,7 @@ import type { AppearancePatch, StartupAppearance } from '../shared/startupAppear
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -407,6 +408,22 @@ const api = {
   pluginAddonPointsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointsEnabled') === true } catch { return false } },
   pluginAddonPointSuggestionsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointSuggestionsEnabled') === true } catch { return false } },
   pluginAddonReplaceEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonReplaceEnabled') === true } catch { return false } },
+  addonDeep: {
+    failed: pair => ipcRenderer.invoke('addons:deep:failed', pair),
+    check: (id, base) => ipcRenderer.invoke('addons:deep:check', id, base),
+    pages: base => ipcRenderer.invoke('addons:deep:pages', base),
+    change: change => ipcRenderer.invoke('addons:deep:change', change),
+    listen: handler => {
+      const receive = async (event: Electron.IpcRendererEvent, request: import('../shared/addonDeep').DeepRequest) => {
+        const port = event.ports[0]
+        if (!port) return
+        try { port.postMessage(await handler(request)) } catch { port.postMessage(null) }
+        finally { port.close() }
+      }
+      ipcRenderer.on('addons:deep:request', receive)
+      return () => { ipcRenderer.removeListener('addons:deep:request', receive) }
+    },
+  } satisfies import('../shared/addonDeep').DeepBridge,
   pluginAddonDeepEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonDeepEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
@@ -1157,9 +1174,24 @@ const on = <T,>(channel: string) => (cb: (v: T) => void): (() => void) => {
   return () => { ipcRenderer.removeListener(channel, listener) }
 }
 if (sandboxSelf) {
+  // The sample host registers once at bootstrap, before any plug-in setup. Keep the port in preload.
+  let trialRegistered = false
+  const onDeepTrial = (run: DeepTrialRunner) => {
+    if (trialRegistered) return
+    trialRegistered = true
+    ipcRenderer.once('pluginSandbox:deepTrial', async (event, request) => {
+      const port = event.ports[0]
+      if (!port) return
+      try { port.postMessage(await run(request)) }
+      catch { port.postMessage(null) }
+      finally { port.close() }
+    })
+    ipcRenderer.send('pluginSandbox:deepReady')
+  }
   delete (api as Record<string, unknown>).localUnits // 沙箱里不管本机 Unit
   ;(api as Record<string, unknown>).sandbox = {
     self: sandboxSelf,
+    ...((sandboxSelf as { deepTrial?: unknown }).deepTrial === true ? { onDeepTrial } : {}),
     action: (a: string, note?: string) => ipcRenderer.invoke('pluginSandbox:childAction', a, note),
     changed: () => ipcRenderer.send('pluginSandbox:changed'),
     // 用户那份 Forsion 里装没装这一份(父进程算、推过来);装的结果(顶条的回执卡 / 报错)

@@ -481,6 +481,8 @@ export function readTanguPrefs(): TanguPrefs | null {
  *  只有文字和长粘贴 —— 附件是 base64,读不出这道缝(attach 只往里放)。key 同 Composer2 的草稿键(会话 id / 'new')。没交 → 不还原草稿。 */
 export interface TanguDraftText { text: string; pastes: string[] }
 export interface TanguDrafts {
+  /** For isolated handoffs, reject drafts containing attachments, references or other user input. */
+  fillBlank?(key: string, text: string, account: string): boolean
   read(): Record<string, TanguDraftText>
   /** 只填空着的那份:那个会话里已经有字 / 长粘贴就不动。 */
   fill(key: string, d: TanguDraftText): void

@@ -107,24 +107,26 @@ describe('G-ui 12 结局信的收件箱期限', () => {
     post.mockResolvedValue({ ok: true, id: 'letter' } as never)
     try {
       setLocaleGlobal(locale)
-      for (const code of ['checks', 'cannot', 'error', 'unknown', 'post-check']) {
+      for (const code of ['checks', 'required-baseline', 'cannot', 'error', 'unknown', 'post-check']) {
         const detail = `raw diagnostic for ${code}`
-        const failure = code === 'cannot' ? { code, tangu: detail } : { code, detail }
+        const failure = code === 'cannot' ? { code, tangu: detail } : { code: code === 'required-baseline' ? 'checks' : code, detail }
         const j = job({ phase: code === 'post-check' ? 'restored' : 'failed', failure, inbox: ['letter'] })
         if (code === 'checks') j.verify = { pass: false, problems: [{ key: 'hook', detail: 'raw hook mismatch' }] } as RebaseJobView['verify']
+        if (code === 'required-baseline') j.verify = { pass: false, problems: [{ key: code, detail }] } as RebaseJobView['verify']
         await act(async () => {
           useAddonRebase.setState({ jobs: [j] })
           root.render(React.createElement(HostLocaleProvider, null, React.createElement(AddonRebaseCard, { msgId: 'letter' })))
         })
         await notifyAll()
         const body = post.mock.calls.at(-1)![1].body!
+        if (code === 'required-baseline') expect(body).toContain(locale === 'zh' ? '必需挂接清单' : 'list of required hooks')
         expect.soft(body).toMatch(locale === 'zh' ? /[一-龥]/ : /^[A-Z]/)
         expect.soft(body).not.toContain('raw')
         expect.soft(el.textContent).toContain(body)
         expect.soft(el.textContent).not.toContain('raw')
         expect.soft(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain(detail)
       }
-      expect(post).toHaveBeenCalledTimes(5)
+      expect(post).toHaveBeenCalledTimes(6)
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain('raw hook mismatch')
     } finally {
       await act(async () => root.unmount())

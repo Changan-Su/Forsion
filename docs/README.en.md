@@ -84,6 +84,7 @@ Forsion is a **local-first AI second brain**: your material, ideas and results s
 ## Developers
 
 - [Plugin development](customization/plugin-development.md) — getting started, layout and panels, list sources, approvals, host parts, cards and other extension points
+- [Plugin add-on guide](customization/addon-ecosystem.md) — stable points, command handlers, internal changes and update checks
 - [Local plugin task SDK](customization/plugin-tasks.md) — local tasks, read-only external engines, isolated Git workspaces, schedules and Desktop MCP
 - [Reusable UI components](customization/ui-components.md) — mounting the Chat Box and Markdown editor in views and plugins
 - [Mini Panel development](customization/mini-panel-development.md) — plugin adapters, handing over entity parameters, the automatic foreground panel

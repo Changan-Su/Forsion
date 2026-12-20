@@ -458,12 +458,18 @@ describe('desktop add-on features', () => {
     expect(g.__setups.flashcards).toBe(1)
   })
 
-  it.each(['point', 'replace'] as const)('reserves %s in the shared hook table without claiming a match', (kind) => {
+  it.each(['point', 'replace'] as const)('checks %s against its declared target in the shared hook table', (kind) => {
     const scope = createEffectScope('sample-addon')
     const table = createAddonHookTable()
     const { hook } = table.register({ kind, addonId: 'sample-addon', baseId: 'sample-base', target: { name: 'export' } }, scope)
     expect(table.byBase('sample-base', kind)).toEqual([hook])
-    expect(checkHookTarget(hook, { commands: [] })).toBe('unknown')
+    if (kind === 'replace') {
+      expect(checkHookTarget(hook, { commands: [] })).toBe('not-yet')
+      expect(checkHookTarget(hook, { commands: [], settledBases: ['sample-base'] })).toBe('absent')
+      expect(checkHookTarget(hook, { commands: [{ pluginId: 'sample-base', item: { id: 'export' } }] })).toBe('present')
+    } else {
+      expect(checkHookTarget(hook, { commands: [] })).toBe('unknown')
+    }
     scope.close()
     expect(table.byBase('sample-base', kind)).toEqual([])
   })
