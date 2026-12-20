@@ -19,6 +19,7 @@
 import { FONT_UI_KEY, FONT_BODY_KEY, FONT_MONO_KEY } from './types'
 import { getFont, migrateLegacyValue, subscribeFonts } from './fontPresets'
 import { broadcastPrefs } from './uiPrefsBus'
+import { productBrand } from './buildProduct'
 import { applyWindowsType } from './windowsType'
 
 export type FontSlot = 'ui' | 'body' | 'mono'
@@ -52,7 +53,11 @@ export function resolveFontStack(id: string | null | undefined): string {
 /** 读当前档位存的**预设 id**。老版本存的字面值在这里顺手迁移成 id。 */
 export function readFont(slot: FontSlot): string {
   let raw = ''
-  try { raw = String(localStorage.getItem(STORAGE_KEY[slot]) ?? '').trim() } catch { return '' }
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY[slot])
+    if (saved === null && slot === 'ui' && productBrand) return productBrand.font
+    raw = String(saved ?? '').trim()
+  } catch { return '' }
   if (!raw) return ''
   if (getFont(raw)) return raw
   const migrated = migrateLegacyValue(raw)

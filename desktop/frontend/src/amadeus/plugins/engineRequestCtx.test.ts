@@ -12,7 +12,7 @@ vi.mock('../../services/backendService', () => ({
 }))
 
 const { usePluginStore } = await import('./pluginStore')
-const { setTanguProbe } = await import('./tanguSeam')
+const { setPluginRouteHost, setTanguProbe } = await import('./tanguSeam')
 type Ctx = import('./types').PluginContext
 
 const CFG: TanguDesktopConfig = { backendUrl: 'http://t', token: 'tok', modelId: '' }
@@ -32,7 +32,63 @@ beforeEach(() => {
     localPortrait: (slug: string | null) => slug ?? 'self',
   } as never)
 })
-afterEach(() => setTanguProbe(null))
+afterEach(() => { setTanguProbe(null); setPluginRouteHost(null) })
+
+it('isolated local routes work without registering a chat or model provider', async () => {
+  setTanguProbe(null)
+  const bundle = { dir: 'widget', enginePlugins: ['worker'] }
+  expect(ctxOf('widget', bundle).tangu).toBeUndefined()
+  let local = true
+  setPluginRouteHost({
+    hostExecution: () => local, hostExecutionBlock: () => local ? null : 'external-engine',
+    waitBackend: async () => CFG, activeSpace: () => 'example', subscribe: () => () => {},
+  })
+  const ctx = ctxOf('widget', bundle)
+  expect(ctx.tangu?.activeModel()).toBeNull()
+  expect(ctx.tangu?.models()).toEqual([])
+  expect(ctx.tangu?.activeSpace()).toBe('example')
+  expect(ctx.tangu?.startChat).toBeUndefined()
+  expect(ctx.tangu?.askInChat).toBeUndefined()
+  expect(ctx.tangu?.connectChannel).toBeUndefined()
+  await ctx.tangu!.request!('worker', '/job', { method: 'POST' })
+  await expect(ctx.tangu!.request!('other', '/job')).rejects.toThrow()
+  local = false
+  await expect(ctx.tangu!.request!('worker', '/status')).rejects.toThrow('local engine')
+  expect(routes).toEqual(['/extensions/widget/worker/job'])
+})
+
+it('refuses a stale isolated context when the engine changes or the request is cancelled', async () => {
+  setTanguProbe(null)
+  const host = {
+    hostExecution: () => true, hostExecutionBlock: () => null, waitBackend: async () => CFG,
+    activeSpace: () => null, subscribe: () => () => {},
+  }
+  setPluginRouteHost(host)
+  const ctx = ctxOf('sample', { enginePlugins: ['worker'] })
+  const signal = AbortSignal.abort()
+  await expect(ctx.tangu!.request!('worker', '/status', { signal })).rejects.toThrow('cancelled')
+  const pending = ctx.tangu!.request!('worker', '/status')
+  setPluginRouteHost({ ...host })
+  await expect(pending).rejects.toThrow('unavailable')
+  await expect(ctx.tangu!.request!('worker', '/status')).rejects.toThrow('local engine')
+  setPluginRouteHost(null)
+  await expect(ctx.tangu!.request!('worker', '/status')).rejects.toThrow('local engine')
+  expect(routes).toEqual([])
+})
+
+it('checks the host again after the engine finishes starting', async () => {
+  setTanguProbe(null)
+  let pending = true
+  setPluginRouteHost({
+    hostExecution: () => false, hostExecutionBlock: () => pending ? 'pending' : 'external-engine',
+    waitBackend: async () => { pending = false; return CFG },
+    activeSpace: () => null, subscribe: () => () => {},
+  })
+  const ctx = ctxOf('sample', { enginePlugins: ['worker'] })
+  await expect(ctx.tangu!.request!('worker', '/status')).rejects.toThrow('unavailable')
+  expect(pending).toBe(false)
+  expect(routes).toEqual([])
+})
 
 describe('ctx.tangu.request 的路由', () => {
   it('安装目录名和插件 id 不一样:按目录名拼', async () => {

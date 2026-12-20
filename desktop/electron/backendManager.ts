@@ -31,7 +31,7 @@ import { COMPUTER_HISTORY_DESKTOP_CONFIG_ENV, COMPUTER_HISTORY_DESKTOP_CONFIG_FI
 import { REMOTE_LOCK_FILE, REMOTE_LOCK_FILE_ENV } from '../shared/remoteSafety' // P1-K2
 import { composeEnginePath, pathKeyOf, withBundledGit } from './envPath'
 import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-agent/src/contracts/shutdownIntent'
-import { isFolderUnit } from './hostRole'
+import { hostRole, isFolderUnit } from './hostRole'
 import { FOLDER_UNIT_PATH_ENV } from './localUnits'
 import { pathRelation } from './pathOverlap'
 
@@ -504,7 +504,7 @@ export class BackendManager {
       env.TANGU_BROWSER_EXTENSION_PORT = app.isPackaged ? '47654' : (process.env.TANGU_BROWSER_EXTENSION_PORT || '47655')
       // 扩展本体是 Forsion Clip(npm @forsion/clip):安装包里在 tangu-server/browser-extension(引擎自己找得到),dev 指到依赖里那份
       if (!app.isPackaged) env.TANGU_BROWSER_EXTENSION_DIR = clipSourceDir()
-      engineRoleEnv(env, isFolderUnit() ? dirname(forsionHomeDir()) : null) // 文件夹 Unit 的 home = <文件夹>/home
+      engineRoleEnv(env, isFolderUnit() || hostRole().isolatedProduct ? dirname(forsionHomeDir()) : null) // 文件夹 Unit 的 home = <文件夹>/home
       // 通道(微信/Telegram/QQ)配置改由引擎直接读 config.json channels/wechat 段,不再经 env 注入
       //(旧 TANGU_WECHAT_* env 会压过 config,新设置页写 /agent/channels 后热生效,无需重启后端)。
       // 让后端的微信远程会话落到桌面默认工作区(host 执行 cwd);兜底 ~/Tangu。

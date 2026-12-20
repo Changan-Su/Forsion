@@ -22,7 +22,7 @@ function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const file = path.join(dir, e.name)
     if (e.isDirectory()) { walk(file); continue }
-    if (!file.endsWith('.css') || skipFile.test(file)) continue
+    if (!file.endsWith('.css') || skipFile.test(file.split(path.sep).join('/'))) continue
     postcss.parse(fs.readFileSync(file, 'utf8')).walkDecls((d) => {
       if (d.prop !== 'font-size' && d.prop !== 'font') return
       if (content.test(d.parent.selector || '')) { preserved++; return }

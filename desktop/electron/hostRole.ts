@@ -11,6 +11,7 @@
  */
 export interface HostRole {
   pluginSandbox: boolean
+  isolatedProduct?: boolean
   /** 文件夹 Unit 的 id;默认那台 / 插件沙箱 = null。 */
   folderUnitId: string | null
 }
@@ -19,10 +20,10 @@ let role: HostRole = { pluginSandbox: false, folderUnitId: null }
 
 /** main.ts 在决定 userData / home 的同一段里调一次。 */
 export function setHostRole(next: HostRole): void {
-  role = { pluginSandbox: next.pluginSandbox, folderUnitId: next.folderUnitId }
+  role = { ...next }
 }
 
 export const hostRole = (): Readonly<HostRole> => role
 export const isFolderUnit = (): boolean => role.folderUnitId !== null
-/** 这台电脑的主人 = 既不是插件沙箱、也不是文件夹 Unit。 */
-export const isMachineOwner = (): boolean => !role.pluginSandbox && role.folderUnitId === null
+/** Ordinary catalog apps own machine-wide registrations. Sandboxes, folder Units and isolated products opt out. */
+export const isMachineOwner = (): boolean => !role.pluginSandbox && !role.isolatedProduct && role.folderUnitId === null

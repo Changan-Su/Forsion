@@ -83,7 +83,7 @@ import { notifyApp } from '../../stores/notificationStore'
 import { panelToast } from '../../components/PanelNotice'
 import { currentLocale, registerMessages, subscribeLocale, translate } from '../../i18n'
 import { isStaleBuildError } from '../../staleBuild'
-import { idleAgentStatus, readTangu, type TanguAgentStatus, type TanguSessionTarget, type TanguCompleteRequest, type TanguStartChatResult } from './tanguSeam'
+import { idleAgentStatus, readPluginRouteHost, readTangu, type TanguAgentStatus, type TanguSessionTarget, type TanguCompleteRequest, type TanguStartChatResult } from './tanguSeam'
 import { registerDeskCompanion, revokeDeskCompanions, type DeskCompanionContribution, type DeskCompanionHandle } from './deskCompanion'
 import { registerSummaryCard, revokeSummaryCards, type SummaryCardContribution, type SummaryCardHandle } from './summaryCards'
 // ctx.desk 的宿主闸:端判定单源(currentPlatform)+ UI 模式(叶子模块,不经 @lcl/engine barrel)。
@@ -1964,7 +1964,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     /** 只有本机托管引擎才放行的接口被拒:报错原样抛给插件(插件可能按这串字判断),宿主另外留一条开发者看得到的记录
      *  (控制台 + 插件诊断,同一原因只记一次,见 hostDenials.ts)。原因按 tanguProbe 的同一套判定说;等引擎超时另算。 */
     const hostRefusal = (api: HostDenialApi, message: string, timedOut = false): Error => {
-      const block = readTangu()?.hostExecutionBlock?.()
+      const block = (readTangu() ?? readPluginRouteHost())?.hostExecutionBlock?.()
       // 'pending' = 启动早期配置还没读到就被拒:一会儿就有答案,不记(记成「引擎没及时就绪」会在托管模式就绪后还挂着,Codex 11-23)
       const code: HostDenialCode | null = timedOut || !block ? 'engine-unavailable' : block === 'pending' ? null : block
       if (code && ctxAlive()) noteHostDenial(pluginId, api, code)
@@ -2508,6 +2508,42 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const release = scope.own('subscription', () => { if (ownEngines.get(id) === token) ownEngines.delete(id); off() }, 'translationEngine')
       return release
     } : undefined
+    // A route-only context must never inherit a replacement host's capabilities.
+    const routeHost = readTangu() ? null : readPluginRouteHost()
+    const requestHost = () => {
+      if (!routeHost) return readTangu()
+      return !readTangu() && routeHost === readPluginRouteHost() ? routeHost : null
+    }
+    const pluginRequest = async (engineId: string, path: string, opts: PluginRequestOptions = {}): Promise<unknown> => {
+      if (!ctxAlive()) throw new Error('plugin disabled')
+      // 引擎按**安装目录名**挂路由,目录名可以和插件 id 不同(商店按 install_slug 落目录)。拿插件 id 去拼,
+      // 两者不一样时就是 404、运行那一半整个不通。旧主进程不报目录名时退回 id(= 从前的行为)。
+      const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
+      const route = pluginRequestPath(bundle?.dir ?? pluginId, engineId, path, bundle?.enginePlugins ?? [])
+      const method = opts.method ?? 'GET'
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Invalid request method')
+      const host = requestHost()
+      if (!host || (!host.hostExecution?.() && !(routeHost && host.hostExecutionBlock?.() === 'pending'))) {
+        throw hostRefusal('ctx.tangu.request', 'A local engine is required')
+      }
+      const ac = new AbortController()
+      const stop = scope.own('request', () => ac.abort(), 'plugin route')
+      const onAbort = (): void => ac.abort()
+      opts.signal?.addEventListener('abort', onAbort)
+      if (opts.signal?.aborted) ac.abort()
+      try {
+        const cfg = await host.waitBackend?.(15_000)
+        if (!ctxAlive() || ac.signal.aborted) throw new Error('plugin disabled or request cancelled')
+        if (!cfg || !requestHost()?.hostExecution?.()) throw hostRefusal('ctx.tangu.request', 'Local engine is unavailable', !cfg)
+        const result = await engineJsonRequest(connectionTarget(cfg), route, {
+          method, signal: ac.signal,
+          ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+        })
+        if (!ctxAlive()) throw new Error('plugin disabled')
+        if (ctxAlive()) clearHostDenials(pluginId, 'ctx.tangu.request') // 旧一次激活在途的请求成功了,别撤新一次激活的记录
+        return result
+      } finally { opts.signal?.removeEventListener('abort', onAbort); stop.forget() }
+    }
     const ctx: PluginContext = {
     app: appApi,
     account: scopedAccount,
@@ -3547,40 +3583,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
         else void waitVaultRoot(ENSURE_WAIT_MS).then((v) => { if (v) apply(v) })
       },
     },
-    // Tangu 只读探针:**探针装了才注入**(纯 Amadeus 壳 / unit 设备页上 ctx.tangu 整个不存在,
-    // 插件据此判断宿主形态)。不是权限闸 —— 模型名不敏感,不进 manifest capabilities 白名单。
+    // Plugins detect the host by the presence of ctx.tangu. Omit it entirely without a full probe
+    // or a local route host. Its presence alone grants no permissions. An isolated desktop exposes
+    // the local route and read-only fields. Chat, agents and automation require their own features.
     ...(readTangu()
       ? {
           tangu: {
-            ...(readTangu()?.waitBackend ? {
-              request: async (engineId: string, path: string, opts: PluginRequestOptions = {}): Promise<unknown> => {
-                if (!ctxAlive()) throw new Error('plugin disabled')
-                // 引擎按**安装目录名**挂路由,目录名可以和插件 id 不同(商店按 install_slug 落目录)。拿插件 id 去拼,
-                // 两者不一样时就是 404、运行那一半整个不通。旧主进程不报目录名时退回 id(= 从前的行为)。
-                const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
-                const route = pluginRequestPath(bundle?.dir ?? pluginId, engineId, path, bundle?.enginePlugins ?? [])
-                const method = opts.method ?? 'GET'
-                if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Invalid request method')
-                if (!readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.request', 'A local engine is required')
-                const ac = new AbortController()
-                const stop = scope.own('request', () => ac.abort(), 'plugin route')
-                const onAbort = (): void => ac.abort()
-                opts.signal?.addEventListener('abort', onAbort)
-                if (opts.signal?.aborted) ac.abort()
-                try {
-                  const cfg = await readTangu()?.waitBackend?.(15_000)
-                  if (!ctxAlive() || ac.signal.aborted) throw new Error('plugin disabled or request cancelled')
-                  if (!cfg || !readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.request', 'Local engine is unavailable', !cfg)
-                  const result = await engineJsonRequest(connectionTarget(cfg), route, {
-                    method, signal: ac.signal,
-                    ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
-                  })
-                  if (!ctxAlive()) throw new Error('plugin disabled')
-                  if (ctxAlive()) clearHostDenials(pluginId, 'ctx.tangu.request') // 旧一次激活在途的请求成功了,别撤新一次激活的记录
-                  return result
-                } finally { opts.signal?.removeEventListener('abort', onAbort); stop.forget() }
-              },
-            } : {}),
+            ...(readTangu()?.waitBackend ? { request: pluginRequest } : {}),
             ...(automationHost() && !hostTangu()?.mobile ? {
               connectChannel: async (kind: string, fields: Partial<Record<'appId' | 'appSecret' | 'botToken', string>>, options?: { modelId?: string }) => {
                 try {
@@ -3905,7 +3914,15 @@ export const usePluginStore = create<PluginState>((set, get) => {
               : {}),
           },
         }
-      : {}),
+      : routeHost ? {
+          tangu: {
+            request: pluginRequest,
+            activeModel: () => null,
+            models: () => [],
+            activeSpace: routeHost.activeSpace,
+            subscribe: cb => scope.own('subscription', routeHost.subscribe(cb), 'space'),
+          },
+        } : {}),
     // 朗读(2026-11-21,ctx.tts):和 ctx.tangu 同一道门(Tangu 宿主)。这个宿主配不了朗读(网页端)→ 探针没有 tts,speak 回
     // tts_unavailable。插件只停得了自己起的那段;停用 / 重载时中止它在飞的合成、停掉它在放的那段。
     ...(readTangu()

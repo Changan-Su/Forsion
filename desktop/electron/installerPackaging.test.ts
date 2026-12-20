@@ -194,9 +194,9 @@ describe('file associations', () => {
     expect(extsOf(sharedAssociationsFor('forsion'))).toEqual(['pdf', 'md', 'markdown'])
     expect(extsOf(officeAssociationsFor('forsion'))).toEqual(['docx', 'xlsx', 'pptx'])
     const src = readFileSync(resolve(__dirname, '../electron-builder.config.cjs'), 'utf8')
-    expect(src).toMatch(/^  fileAssociations: sharedAssociationsFor\(product\.id\),$/m)
-    expect(src).toMatch(/^  mac: \{[\s\S]*?^    fileAssociations: officeAssociationsFor\(product\.id\),$/m)
-    expect(src).toMatch(/^  win: \{[^\n]*fileAssociations: officeAssociationsFor\(product\.id\)/m)
+    expect(src).toMatch(/^  fileAssociations: isolated \? \[\] : sharedAssociationsFor\(product\.id\),$/m)
+    expect(src).toMatch(/^  mac: \{[\s\S]*?^    fileAssociations: isolated \? \[\] : officeAssociationsFor\(product\.id\),$/m)
+    expect(src).toMatch(/^  win: \{[^\n]*fileAssociations: isolated \? \[\] : officeAssociationsFor\(product\.id\)/m)
     expect(src).not.toMatch(/^  linux: \{[^\n]*fileAssociations/m)
   })
 

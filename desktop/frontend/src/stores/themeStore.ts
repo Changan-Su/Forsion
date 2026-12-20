@@ -22,6 +22,7 @@ import { resolveSpaceAppearance } from '../theme/spaceAppearance'
 import { adoptMigratedLanguage, markLanguageChosen } from '../theme/migratedLanguage'
 import { retiredLanguageTarget } from '../theme/retiredLanguage'
 import { paletteForLanguageSwitch } from '../theme/languagePalette'
+import { productBrand } from '../buildProduct'
 import { glassDefaultFor, hostPlatform, resolveGlass } from '../theme/glassDefault'
 import '../theme/calm' // 「呼吸感」三个外观开关:落 <html data-calm-*>,每个窗口加载一次(见该文件)
 import { suggestMotionTheme } from '../theme/motionTheme' // 动效主题:落 <html data-motion-theme>,每个窗口加载一次(见该文件)
@@ -143,7 +144,10 @@ function readGlass(): boolean {
   try { return resolveGlass(localStorage.getItem('forsion_glass'), hostPlatform()) } catch { return glassDefaultFor(hostPlatform()) }
 }
 function readFlat(): boolean {
-  try { return localStorage.getItem('forsion_theme_flat') === '1' } catch { return false }
+  try {
+    const raw = localStorage.getItem('forsion_theme_flat')
+    return raw === '1' || (raw === null && productBrand?.material === 'flat')
+  } catch { return false }
 }
 /**
  * 2.13–2.15.0 的跨窗广播每次换外观都带着 ambient=false,收方又会存盘:没碰过开关的老用户也被写成 'off'。
@@ -182,21 +186,24 @@ export const useTheme = create<ThemeState>((set, get) => {
     const mode: Mode = eff === 'system' ? systemMode() : eff
     // Persist the global axes without rendering an intermediate global frame.
     // The visual projection below applies the current Space exactly once.
+    // A product preset is not a preference. Loading it or changing mode must not pin the other axes.
     try {
-      localStorage.setItem('forsion_theme_lang', lang)
-      localStorage.setItem('forsion_theme_skin', skin)
-      localStorage.setItem('forsion_theme_bg', bg)
-      localStorage.setItem('forsion_theme', mode)
-      if (skin === 'custom') localStorage.setItem('forsion_theme_seed', seed)
-      if (customBg !== undefined) {
+      if (!productBrand || get().lang !== lang) localStorage.setItem('forsion_theme_lang', lang)
+      if (!productBrand || get().skin !== skin) localStorage.setItem('forsion_theme_skin', skin)
+      if (!productBrand || get().bg !== bg) localStorage.setItem('forsion_theme_bg', bg)
+      if (!productBrand || get().mode !== mode) localStorage.setItem('forsion_theme', mode)
+      if (skin === 'custom' && (!productBrand || get().seed !== seed)) localStorage.setItem('forsion_theme_seed', seed)
+      if (customBg !== undefined && (!productBrand || get().bgSeed !== customBg)) {
         if (customBg) localStorage.setItem('forsion_theme_bg_seed', customBg)
         else localStorage.removeItem('forsion_theme_bg_seed')
       }
     } catch { /* private mode */ }
-    try {
-      if (forced) localStorage.setItem('forsion_theme_forced_scheme', forced)
-      else localStorage.removeItem('forsion_theme_forced_scheme')
-    } catch { /* private mode */ }
+    if (!productBrand || get().lang !== lang) {
+      try {
+        if (forced) localStorage.setItem('forsion_theme_forced_scheme', forced)
+        else localStorage.removeItem('forsion_theme_forced_scheme')
+      } catch { /* private mode */ }
+    }
     set({ lang, skin, bg, mode, modePref: userPref, modeLocked: forced !== undefined, seed })
     // 全局设计语言建议的动效主题(用户从没选过时才生效;Space 外观不参与)
     suggestMotionTheme(getLanguage(lang)?.manifest.motionTheme)

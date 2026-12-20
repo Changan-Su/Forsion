@@ -9,6 +9,7 @@
  */
 import type { ThemeManifest, ThemeEntry } from './manifest';
 import { guardThemeCss, verifyGuardedCss } from './motionGuard';
+import { productBrand } from '../buildProduct';
 import { migrateRetiredLanguages } from './retiredLanguage';
 
 export type { ThemeManifest, ThemeEntry, ThemePreview } from './manifest';
@@ -249,6 +250,7 @@ export function resolveInitialSkin(): string {
   } catch { /* private mode */ }
   const migrated = legacyPreset();
   if (migrated && hasSkin(migrated.skin)) return migrated.skin;
+  if (productBrand && raw === null) return productBrand.skin;
   // 语言也没选过(全新配置)→ 落进缺省语言自带的配色,和用户手动选 Genesis 2.0 一样;
   // 同时把经典配色种成「换语言前的配色」,之后换到 Genesis 时还原成经典,而不是带着 2.0 配色过去。
   // 存过配色的人(哪怕语言没存)照旧用自己的。
@@ -272,6 +274,9 @@ export function resolveInitialBg(): string {
   try {
     const raw = localStorage.getItem('forsion_theme_bg');
     if (raw && hasSkin(raw)) return raw;
+    if (productBrand && raw === null && !legacyPreset()) {
+      return productBrand.background;
+    }
   } catch { /* private mode */ }
   return resolveInitialSkin();
 }

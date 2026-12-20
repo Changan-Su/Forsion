@@ -1160,7 +1160,8 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 // 文件夹 Unit 不录电脑历史(整机一份,归默认那台)。主进程对应的处理器也不注册,留着键只会 reject "No handler registered"。
 const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean } | null
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
-if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
+if (hostRole?.folderUnit === true || PRODUCT.isolated) delete (api as Record<string, unknown>).computerHistory
+if (PRODUCT.isolated) delete (api as Record<string, unknown>).localUnits
 if (process.platform === 'win32' && hostRole?.folderUnit === true && api.localUnits) {
   const localUnits: LocalUnitsApi = api.localUnits
   localUnits.setTaskbarIcon = (glyph, png) => ipcRenderer.invoke('localUnits:setTaskbarIcon', glyph, png)

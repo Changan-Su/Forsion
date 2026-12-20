@@ -2,7 +2,7 @@
  *  FORSION_PRODUCT 选 products/<id>.json(缺省 forsion=全家桶,值与迁出前一致,零行为变化);
  *  agentBackend=false 的单品变体不捆 tangu-server 与内置 Python(约 -265MB),
  *  beforeBuild(fetch-python)/afterPack(better-sqlite3 重建)按同一档案短路。 */
-const { readFileSync } = require('fs')
+const { selectProduct } = require('./build/product.cjs')
 const { join } = require('path')
 const { backendDependencyFilter } = require('./build/backend-dependencies.cjs')
 const { sharedAssociationsFor, officeAssociationsFor, createNsisInclude } = require('./build/file-associations.cjs')
@@ -23,15 +23,14 @@ const macDeveloperId = Boolean(
       process.env.APPLE_KEYCHAIN_PROFILE),
 )
 
-const id = process.env.FORSION_PRODUCT || 'forsion'
-const product = JSON.parse(readFileSync(join(__dirname, 'products', `${id}.json`), 'utf8'))
-if (product.id !== id) throw new Error(`products/${id}.json 的 id 与文件名不一致`)
+const { product, icon, digest, pluginDir, logo } = selectProduct()
+const isolated = product.isolated === true
 
 // 设备互联的「设备页」web 构建(unitWeb 静态壳):agent 变体必捆。缺产物直接失败而不是静默跳过 ——
 // 装机版出「本机未捆构建」提示页是死路(用户没有仓库脚本可跑)。dist/pack 链已前置 build:unitweb;
 // 其他入口(手敲 electron-builder)由这里兜底。
 const { existsSync } = require('fs')
-if (product.agentBackend && !existsSync(join(__dirname, 'unit-web-dist', 'index.html'))) {
+if (product.agentBackend && !isolated && !existsSync(join(__dirname, 'unit-web-dist', 'index.html'))) {
   throw new Error('缺 unit-web-dist(设备页 web 构建):先跑 node scripts/build-unit-web.mjs')
 }
 
@@ -70,7 +69,7 @@ module.exports = {
   // forsion:// deep link:mac 写进 Info.plist CFBundleURLTypes;win 由运行时 setAsDefaultProtocolClient
   // 写注册表(NSIS 装机即生效);linux AppImage 无自动 .desktop 安装,用户需自行集成(appimaged 等)——
   // electron-builder 会把 protocols 合入生成的 .desktop 的 MimeType(x-scheme-handler/forsion)。
-  protocols: [{ name: 'Forsion', schemes: ['forsion'] }],
+  protocols: isolated ? [] : [{ name: 'Forsion', schemes: ['forsion'] }],
   // 外部文件打开(Finder 打开方式 / 拖到 Dock / 双击):文件进 wsfile 临时标签页,不导入笔记库(main.ts deliverOpenFile)。
   // mac:.pdf 只登记成 Alternate(出现在「打开方式」里,不顶掉 Preview);.md 给 Default,没别的应用认领时 Forsion 就是默认。
   // .docx/.xlsx/.pptx 同 .pdf:Viewer + Alternate,只进「打开方式」,由认领这些后缀的插件只读打开;宏后缀与 .csv 不登记。
@@ -78,9 +77,12 @@ module.exports = {
   // 如 Edge 打 PDF)不受影响,.md 这种没人认领的会直接归 Forsion。name 即 ProgID,卸载时整键删除 → 必须带 Forsion 前缀免得撞别家,
   // 还得按产品分开(全家桶 / Amadeus / Basic 可同装,共用一个 ProgID 会互相覆盖命令、卸一个删掉另一个的)。
   // Office 三项只挂在 mac / win 上(Linux .desktop 的 MimeType 没有 rank,会成为无人认领时的兜底默认)。
-  fileAssociations: sharedAssociationsFor(product.id),
+  fileAssociations: isolated ? [] : sharedAssociationsFor(product.id),
   artifactName: product.artifactPrefix + artifactSuffix + '-${version}-${arch}.${ext}',
-  extraMetadata: { forsionBundleExtend: bundleExtend },
+  extraMetadata: {
+    forsionBundleExtend: bundleExtend,
+    ...(isolated ? { name: 'isolated-' + product.id, productName: product.productName, isolatedProduct: digest } : {}),
+  },
   files: [
     'out/**/*',
     'node_modules/**/*',
@@ -120,17 +122,23 @@ module.exports = {
   ],
   // ⚠️extraResources 只能有这一处(对象字面量重复键=后者静默覆盖前者,v2.6.8 曾因此丢 LICENSE)。
   extraResources: [
+    ...(isolated ? [
+      { from: pluginDir, to: 'product-plugin' },
+      { from: '../LICENSE', to: 'licenses/host/LICENSE' },
+      { from: '../NOTICE', to: 'licenses/host/NOTICE' },
+      { from: '../tangu-agent/LICENSE', to: 'licenses/engine/LICENSE' },
+    ] : []),
     // remotesync 层含 Apache-2.0 改编代码(remotely-save):分发包必须携带其 LICENSE/NOTICE(License 4(a)/4(d))
     { from: 'electron/remotesync/LICENSE', to: 'licenses/remotesync/LICENSE' },
     { from: 'electron/remotesync/NOTICE.md', to: 'licenses/remotesync/NOTICE.md' },
     // 托盘/菜单栏图标:运行时主进程读 resources/tray.png(build/ 不进包,故显式复制)。
-    { from: 'build/icon.png', to: 'tray.png' },
+    { from: logo || 'build/icon.png', to: 'tray.png' },
     // 内置插件捆绑包(electron/builtinPlugins.ts 启动时播种进 <home>/plugins/):来源是 package.json 钉死的 npm
     // 精确版本装进 node_modules 的包;放 resources 而非 asar —— 引擎是独立 node 进程,原地读 asar 里的目录读不到。
     // 落点目录名 = 包名去 scope(builtinPlugins.bundledDirName),两边同一约定;清单里每个包都要在,少了
     // release-content.check 会红(不再静默漏包)。清单 requires: 'agentBackend' 的(电脑操作)只进带 agent 后端的档案;
     // Forsion Extend 缺省全档案都带;FORSION_BUNDLE_EXTEND=0 另出不捆云插件的安装包。
-    ...builtinBundles.filter((b) => (!b.requires || product[b.requires]) && (!b.requiresSpace || product.spaces.includes(b.requiresSpace)) && (bundleExtend || b.id !== 'forsion-extend')).map((b) => ({
+    ...builtinBundles.filter((b) => !isolated && (!b.requires || product[b.requires]) && (!b.requiresSpace || product.spaces.includes(b.requiresSpace)) && (bundleExtend || b.id !== 'forsion-extend')).map((b) => ({
       from: `node_modules/${b.pkg}`,
       to: `bundled-plugins/${bundledDirName(b.pkg)}`,
       // 电脑操作的 CI 原生编译会留下数百 MB 的 Rust 中间文件;只交付 prebuilt 和源码。别的包没有这个目录,过滤器无副作用。
@@ -138,7 +146,6 @@ module.exports = {
     })),
     ...(product.agentBackend
       ? [
-          { from: '../extensions/forsion-luoshu', to: 'bundled-plugins/forsion-luoshu' },
           { from: '../tangu-agent/dist', to: 'tangu-server/dist' },
           {
             from: '../tangu-agent/node_modules',
@@ -146,6 +153,9 @@ module.exports = {
             filter: backendDependencyFilter(require('../tangu-agent/package-lock.json')),
           },
           { from: '../tangu-agent/package.json', to: 'tangu-server/package.json' },
+          // The isolated target only needs the managed engine for local plugins.
+          ...(isolated ? [] : [
+          { from: '../extensions/forsion-luoshu', to: 'bundled-plugins/forsion-luoshu' },
           { from: '../tangu-agent/skills', to: 'tangu-server/skills' },
           { from: '../tangu-agent/agent-skills', to: 'tangu-server/agent-skills' },
           // Tangu 界面半身(scripts/build-tangu-ui.mjs 打的;界面热更新 4b):打包版的界面从这里求值
@@ -170,6 +180,7 @@ module.exports = {
           { from: 'build/office/node_modules', to: 'office/node_modules' },
           // 设备页 web 构建(unitWeb 静态壳;webDistDir 读 resourcesPath/unit-web)
           { from: 'unit-web-dist', to: 'unit-web' },
+          ]),
         ]
       : []),
   ],
@@ -179,7 +190,7 @@ module.exports = {
     // 架构跟 CLI(CI 是 --mac --arm64),两个目标同一个架构;zip 里的 .app 与 dmg 里的是同一份已签名、已公证、钉了票据的包。
     target: reuseNotaryZip ? ['dmg'] : ['dmg', 'zip'],
     icon: 'build/icon.icns',
-    fileAssociations: officeAssociationsFor(product.id),
+    fileAssociations: isolated ? [] : officeAssociationsFor(product.id),
     // Developer ID signing + notarization only when macDeveloperId (certificate: CSC_KEYCHAIN prepared by CI from the
     // MAC_CSC_LINK secret, or CSC_LINK / CSC_NAME locally; notarization: APPLE_API_KEY / _KEY_ID / _ISSUER or APPLE_KEYCHAIN_PROFILE).
     // Otherwise identity stays null and afterPack's ad-hoc signature is what ships, exactly as before.
@@ -201,12 +212,13 @@ module.exports = {
   // 安装窗口的背景图与图标位置(含「窗口大小跟着背景图走」那条坑)见 build/dmg-layout.cjs。
   // 背景图和说明文件里写的是「Forsion」:单品变体(目前都不出 mac 安装包)用 dmg-builder 的缺省窗口,要发时各配一套。
   ...(product.id === 'forsion' ? { dmg: { ...require('./build/dmg-layout.cjs'), ...(reuseNotaryZip ? {format: 'ULFO', writeUpdateInfo: false} : {}) } } : {}),
-  win: { target: 'nsis', icon: 'build/icon.ico', fileAssociations: officeAssociationsFor(product.id) },
+  win: { target: 'nsis', icon: icon || 'build/icon.ico', fileAssociations: isolated ? [] : officeAssociationsFor(product.id) },
   // 卸载时询问是否清除用户数据(~/.forsion、~/Forsion、%APPDATA%\Forsion);见 build/installer.nsh。
   nsis: {
-    include: createNsisInclude(product.id),
-    oneClick: false,
+    // Undefined auto-discovers build/installer.nsh, including the shared data cleanup prompt.
+    ...(isolated ? { include: null, deleteAppDataOnUninstall: false } : { include: createNsisInclude(product.id) }),
+    oneClick: isolated,
     installerLanguages: ['en_US', 'zh_CN'],
-    runAfterFinish: true,
+    runAfterFinish: !isolated,
   },
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +24,39 @@ const folder = (dir: string, extra: Partial<ClearDataInput> = {}): ClearDataInpu
 })
 
 describe('app:clearData 要删的路径', () => {
+  it('distinguishes adjacent 64-bit directory IDs and refuses a changed cleanup target', async () => {
+    const dir = mkUnit(join(H, 'Sample'))
+    const target = join(dir, 'home')
+    const protectedDir = join(dir, 'app-data')
+    const input = folder(dir, { protectedRoots: [protectedDir] })
+    const base = 2n ** 54n
+    const ids = new Map([[target, base], [protectedDir, base + 1n]])
+    expect(Number(base)).toBe(Number(base + 1n))
+    vi.resetModules()
+    vi.doMock('node:fs', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs')>()
+      const read = (key: 'statSync' | 'lstatSync') => (path: string, opts?: { bigint?: boolean }) => {
+        const st = fs[key](path, opts)
+        const ino = ids.get(path)
+        return !st || ino === undefined ? st : Object.assign(st, { ino: opts?.bigint ? ino : Number(ino) })
+      }
+      return { ...fs, statSync: read('statSync'), lstatSync: read('lstatSync') }
+    })
+    try {
+      const rules = await import('./clearDataPaths')
+      const plan = rules.clearDataPaths(input)
+      expect(plan.refused).toEqual([])
+      expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('rmdir')
+      ids.set(target, base + 2n)
+      expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('changed')
+      ids.set(target, base + 1n)
+      expect(rules.clearDataPaths(input).refused).toContainEqual({ path: target, reason: 'overlap', with: protectedDir })
+    } finally {
+      vi.doUnmock('node:fs')
+      vi.resetModules()
+    }
+  })
+
   it('默认那台:引擎 home + 工作区 + ~/.tangu、~/Tangu 软链 + 三份壳层文件', () => {
     const forsionHome = join(H, '.forsion')
     const workspace = join(H, 'Forsion')
