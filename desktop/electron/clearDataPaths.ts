@@ -13,10 +13,10 @@
  *     文件夹 Unit 的 userData 就是本文件夹的 app-data/)。
  * 计划只算一次;真删前每条只核它自己(verifyClearTarget):已经没了不算失败、软链只删链接、目录要还是原来那一个。
  */
-import { lstatSync } from 'node:fs'
+import { lstatSync, type BigIntStats } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { LOCAL_UNIT_DIRS } from '../shared/localUnits'
-import { dirIdentity, sameDevIno, type DirIdentity } from './dirIdentity'
+import { dirIdentity, dirIdentityFromStat, sameDevIno, type DirIdentity } from './dirIdentity'
 import { guardConflict, pathRelation, realPathLoose, type PathGuard } from './pathOverlap'
 
 export interface ClearDataInput {
@@ -47,7 +47,7 @@ export interface ClearRefusal { path: string; reason: 'not_absolute' | 'link' | 
  * 要删的一条,连同算计划那一刻它在盘上是什么:dir(带 dev + ino)/ link(软链,只删链接本身,绝不跟进去)/ file / absent(那时还没有)。
  * scope 决定真删前要不要再核沾边:folder = 文件夹 Unit 的 home / Forsion;owner = 默认那台的 home / 工作区;plain = 不核(沙箱、壳层文件)。
  */
-export interface ClearTarget { path: string; kind: 'dir' | 'link' | 'file' | 'absent'; id?: { dev: number; ino: number }; scope: 'folder' | 'owner' | 'plain' }
+export interface ClearTarget { path: string; kind: 'dir' | 'link' | 'file' | 'absent'; id?: DirIdentity; scope: 'folder' | 'owner' | 'plain' }
 export interface ClearPlan { remove: string[]; targets: ClearTarget[]; refused: ClearRefusal[] }
 
 /** 默认那台的数据根:文件夹 Unit 的清理绝不碰到它们(含它们里面的任何东西)。 */
@@ -60,10 +60,10 @@ export const legacyDevUnitsParent = (home: string): string => join(home, '.forsi
 const missing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
 /** 盘上此刻是什么(不跟软链);读不出(没权限之类)→ null。 */
 function snapshot(path: string, scope: ClearTarget['scope']): ClearTarget | null {
-  let st: ReturnType<typeof lstatSync>
-  try { st = lstatSync(path) } catch (e) { return missing(e) ? { path, kind: 'absent', scope } : null }
+  let st: BigIntStats
+  try { st = lstatSync(path, { bigint: true }) } catch (e) { return missing(e) ? { path, kind: 'absent', scope } : null }
   if (st.isSymbolicLink()) return { path, kind: 'link', scope }
-  if (st.isDirectory()) return { path, kind: 'dir', id: { dev: st.dev, ino: st.ino }, scope }
+  if (st.isDirectory()) return { path, kind: 'dir', id: dirIdentityFromStat(st), scope }
   return { path, kind: 'file', scope }
 }
 
@@ -156,10 +156,11 @@ export function clearDataPaths(i: ClearDataInput): ClearPlan {
  * i 传删之前现读的输入(名册可能变了)。
  */
 export function verifyClearTarget(t: ClearTarget, i: ClearDataInput): 'gone' | 'unlink' | 'rmdir' | 'changed' {
-  let st: ReturnType<typeof lstatSync>
-  try { st = lstatSync(t.path) } catch (e) { return missing(e) ? 'gone' : 'changed' }
+  let st: BigIntStats
+  try { st = lstatSync(t.path, { bigint: true }) } catch (e) { return missing(e) ? 'gone' : 'changed' }
   if (st.isSymbolicLink() || !st.isDirectory()) return t.kind === 'dir' ? 'changed' : 'unlink'
-  if (t.kind === 'dir' ? !t.id || st.dev !== t.id.dev || st.ino !== t.id.ino : t.kind !== 'absent') return 'changed'
+  // The preflight and the last check must compare the same full-width directory IDs.
+  if (t.kind === 'dir' ? !t.id || !sameDevIno(t.id, dirIdentityFromStat(st)) : t.kind !== 'absent') return 'changed'
   if (t.scope === 'folder') {
     const self = folderSelf(i)
     if (isRefusal(self) || folderDirProblem(t.path, self, i)) return 'changed'
