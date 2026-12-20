@@ -16,6 +16,7 @@ import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
 import { markPluginSurface } from './pluginSurfaces'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
+import { memberAccent } from './memberAccent'
 import { registerAppearance, clearPluginAppearance, useAppearance } from '../../appearance/store'
 
 // Trust model: external plugins run with the curated `ctx.app` API (and, like Obsidian,
@@ -223,6 +224,8 @@ registerMessages({
     zh: '无法确认上次保存结果。请先另存草稿，再核对工作文件。',
     en: 'Could not confirm the last save. Back up your draft before checking the work files.',
   },
+  'pluginhost.previewAccent': { zh: '本页试用主题色 · {name}', en: 'Preview accent in this tab · {name}' },
+  'pluginhost.restoreAccent': { zh: '恢复本页原配色 · {name}', en: 'Restore tab colors · {name}' },
   'pluginhost.workFolder.label': { zh: '工作文件夹', en: 'Working folder' },
   'pluginhost.ttsNoModel': { zh: '还没选朗读模型：在「设置 → 模型 → 语音」里选一个', en: 'No read-aloud model yet: pick one in Settings → Models → Voice' },
   'pluginhost.ttsNoModel.action': { zh: '去设置', en: 'Open settings' },
@@ -2581,8 +2584,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
       return () => set((s) => (s.commands.includes(entry) ? { commands: s.commands.filter((o) => o !== entry) } : s))
     },
     registerTheme: (theme) => {
-      injectThemeStyle(theme.id, theme.css)
-      scope.own('theme', () => removeThemeStyle(theme.id), theme.id) // <style> 在 store 外:只删切片会留孤儿
+      if (!ctxAlive()) return
+      if (contributions?.has(pluginId)) {
+        const accent = memberAccent(theme)
+        if (!accent) return
+        scope.own('theme', accent.clear, theme.id)
+        ctx.registerCommand({
+          id: 'member-accent-' + theme.id,
+          title: () => translate(accent.active() ? 'pluginhost.restoreAccent' : 'pluginhost.previewAccent', { name: theme.label }),
+          keywords: 'theme accent ' + theme.id,
+          run: () => { if (ctxAlive()) accent.toggle() },
+        })
+      } else {
+        injectThemeStyle(theme.id, theme.css)
+        scope.own('theme', () => removeThemeStyle(theme.id), theme.id)
+      }
       set((s) => ({ themes: [...s.themes, { pluginId, item: theme }] }))
     },
     registerAppearance: (preset) => {
@@ -4431,7 +4447,24 @@ export const usePluginStore = create<PluginState>((set, get) => {
   /** 上一次对齐时被判「拓展的拓展」拒载的 id。这个判断看整张来源表(原插件变成了拓展、或变回来),所以只重载一个 id 时,
    *  判断跟着变了的那些拓展也要一起对齐 —— 否则旧记录还在,对齐那轮又把它起起来(12-05 评审)。 */
   let addonChainBlocked = new Set<string>()
+  // A retiring contribution must not write a local disable preference or reload an unsaved page.
+  const unit = typeof window === 'undefined' ? undefined : (window as unknown as {
+    __FORSION_UNIT_PAGE__?: { member?: { contributionSignals?: Map<string, AbortSignal> } }
+  }).__FORSION_UNIT_PAGE__
+  const contributions = unit?.member?.contributionSignals
+  contributions?.forEach((signal, id) => {
+    signal.addEventListener('abort', () => {
+      if (!get().plugins.some(p => !p.builtin && p.id === id)) return
+      stopWithDependents([id])
+      loadedCode.delete(id)
+      set(s => ({ plugins: s.plugins.filter(p => p.id !== id || p.builtin) }))
+      reconcile()
+    }, { once: true })
+  })
+
   const applySources = (sources: ExternalPluginSource[], bind: Awaited<ReturnType<typeof prepareDeepLoads>>, only?: string, force = false): void => {
+    // An inventory read can finish after revocation.
+    if (contributions) sources = sources.filter(src => !contributions.get(src.id)?.aborted)
     if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
       sources = [...sources.filter(p => p.id !== XUAN_ID), packagedXuan]
     }

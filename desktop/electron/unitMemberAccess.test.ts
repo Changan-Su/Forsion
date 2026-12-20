@@ -603,18 +603,26 @@ it('checks package provenance, work file baselines, seat permissions and old pag
     await mkdir(source)
     await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: plugin, apiVersion: 1, version, main: 'main.js' }))
     await writeFile(join(source, 'main.js'), 'return () => {}')
+    const { addonFolderDigest } = await import('./addonDigest')
+    const packageDigest = await addonFolderDigest(source)
+    expect(packageDigest).toMatch(/^ft1:/)
     await signDir(source, keys.privateKey)
     const { profile, webDigest } = packageMemberUi(await readPackage(source), true)
     const staged = await stageRelease(dir, source, '2.15.0')
     const management = await createManagement({ enabled: true, dataDir: dir, version: '2.15.0', trustedKeys: [keys.publicKeyPem],
       provider: () => undefined, status: () => ({ plugins: [] }) })
-    const grant = { item: 'book', plugin, version, unitDigest: staged.sha256, profile, webDigest, format: 'v1', latest: true, rollback: false }
+    const grant = { item: 'book', plugin, version, unitDigest: staged.sha256, profile, webDigest, packageDigest, format: 'v1', latest: true, rollback: false }
     let ready = false
     const ui = memberUi({ dir, unit: 'one', workFilesAvailable: () => ready, items: { book: { plugin, digests: { [version]: staged.sha256 } } },
       version: '2.15.0', releases: management.releases, available: () => true, authorize: async () => [grant] })
     const plan = async () => (await ui.handle('market.plan', [], 'admin', 'yes', undefined, signal)).body as { result: { releaseId: string }[] }
     expect((await plan()).result).toEqual([])
     ready = true
+    grant.packageDigest = undefined
+    expect((await plan()).result).toEqual([])
+    grant.packageDigest = 'ft1:' + '0'.repeat(64)
+    expect((await plan()).result).toEqual([])
+    grant.packageDigest = packageDigest
     grant.webDigest = 'a'.repeat(64)
     expect((await plan()).result).toEqual([])
     grant.webDigest = webDigest
@@ -670,7 +678,15 @@ it('checks package provenance, work file baselines, seat permissions and old pag
     enabled = false
     expect((await call(WORK_READ, raw(page))).status).toBe(403)
     enabled = true
+    // An existing pin predating store digests remains usable and reversible.
+    grant.packageDigest = undefined
+    grant.latest = false
+    expect(await ui.catalog([grant], { packages: 'published', entitlements: [] })).toHaveLength(1)
     expect((await change()).status).toBe(200)
+    expect((await call(WORK_READ, raw(page))).status).toBe(409)
+    expect((await plan()).result).toMatchObject([{ action: 'enable' }])
+    expect((await change()).status).toBe(200)
+    expect(await ui.catalog([grant], { packages: 'published', entitlements: [] })).toHaveLength(1)
     expect((await call(WORK_READ, raw(page))).status).toBe(409)
   } finally { await notes.close(); await rm(dir, { recursive: true, force: true }) }
 }, 20000)
