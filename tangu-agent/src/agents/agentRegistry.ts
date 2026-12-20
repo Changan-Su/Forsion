@@ -657,8 +657,12 @@ async function refreshBuiltinTexts(slug: string): Promise<void> {
     // even when only the portrait or one field was edited.
     const { replace } = plan;
     let updatePortrait = false;
-    if (protectedPersona(slug)) {
-      if (cur.current.soul === null) return;
+    // Early Muse installs can have only config.toml. Keep their text upgrade
+    // without assigning a photo. A present but unreadable SOUL.md blocks writes.
+    if (protectedPersona(slug) && cur.current.soul === null) {
+      if (slug !== MUSE_AGENT_SLUG || await personaFileExists(path.join(adir, 'SOUL.md')).catch(() => true)) return;
+    }
+    if (protectedPersona(slug) && cur.current.soul !== null) {
       const a = parseAgentConfig(slug, cur.raw, cur.current.soul);
       const stock = builtinAgentDef(slug)!;
       const state = await identity(a, stock).catch(() => null);
