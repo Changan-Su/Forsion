@@ -93,6 +93,115 @@ ctx.addStyle(`
 .fh-table{overflow-x:auto}.fh-table table{width:100%;font-variant-numeric:tabular-nums}.fh-table td,.fh-table th{text-align:end;white-space:nowrap}.fh-table td:first-child,.fh-table th:first-child{text-align:start}
 .fh-settings{border-top:1px solid var(--border);padding-top:16px}.fh-content input[type=checkbox]{width:auto}.fh-error{color:var(--text)}
 `);
+// One JSON file holds all accounts. Web Locks cover same-origin windows, the queue only this plugin instance.
+let pendingKeys = Promise.resolve();
+function withKeyStore(current, task) {
+  const run = () => (current() ? task() : undefined);
+  if (typeof navigator !== 'undefined' && navigator.locks?.request)
+    return navigator.locks.request('forsion-health:space-keys', run);
+  const result = pendingKeys.then(run);
+  pendingKeys = result.then(() => {}, () => {});
+  return result;
+}
+
+async function secretName(accountId) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(accountId));
+  return 'space.' + Array.from(new Uint8Array(hash, 0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const hasValue = (value) => typeof value === 'string' && value.trim().length > 0;
+const entry = (data, accountId) => (Object.hasOwn(data, accountId) ? data[accountId] : undefined);
+
+async function readKeyData() {
+  const data = await ctx.loadData();
+  if (data === null) return {};
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+  return data;
+}
+
+async function clearLegacyKey(accountId, previous, current) {
+  if (!current() || !hasValue(previous)) return;
+  try {
+    // A writer outside the lock can still race the final read and save. The host has no conditional write.
+    const latest = await readKeyData();
+    if (!current() || entry(latest, accountId) !== previous) return;
+    const remaining = { ...latest };
+    delete remaining[accountId];
+    await ctx.saveData(remaining);
+  } catch {
+    console.warn('[health] Could not remove the old device key from plugin data.');
+  }
+}
+
+async function setSecret(name, value, current) {
+  await ctx.secrets.set(name, value);
+  if (!current()) return false;
+  // A fulfilled write with an inconclusive read-back must not trigger another write.
+  try {
+    if ((await ctx.secrets.get(name)) === value) return true;
+  } catch {}
+  console.warn('[health] Could not verify the device key in the keychain.');
+  return false;
+}
+
+async function readSpaceKey(accountId, current) {
+  let name, secret;
+  if (ctx.secrets) {
+    try {
+      name = await secretName(accountId);
+      if (!current()) return;
+      secret = await ctx.secrets.get(name);
+    } catch {}
+  }
+  if (!current()) return;
+  let stored;
+  try {
+    stored = entry(await readKeyData(), accountId);
+  } catch (error) {
+    if (!hasValue(secret)) throw error;
+    console.warn('[health] Could not read plugin data. Skipping device key cleanup.');
+    return secret;
+  }
+  if (!current()) return;
+  const legacy = hasValue(stored) ? stored : '';
+  if (secret !== null && !hasValue(secret)) {
+    console.warn('[health] Keychain unavailable. Leaving device keys in plugin data unchanged.');
+    return legacy;
+  }
+  if (!legacy) return secret ?? '';
+  if (secret === null) {
+    try {
+      if (!(await setSecret(name, legacy, current))) return legacy;
+    } catch {
+      console.warn('[health] Could not migrate the device key. Keeping it in plugin data.');
+      return legacy;
+    }
+  } else if (secret !== legacy) {
+    console.warn('[health] Device keys differ. Using the keychain and keeping both copies.');
+    return secret;
+  }
+  await clearLegacyKey(accountId, legacy, current);
+  return legacy;
+}
+
+async function saveSpaceKey(accountId, value, previous, current) {
+  if (ctx.secrets) {
+    try {
+      const name = await secretName(accountId);
+      if (!current()) return;
+      if (await setSecret(name, value, current)) await clearLegacyKey(accountId, previous, current);
+      return;
+    } catch {
+      if (!current()) return;
+      console.warn('[health] Could not save the new device key in the keychain. Using plugin data.');
+    }
+  }
+  const latest = await readKeyData();
+  if (!current() || entry(latest, accountId) !== previous) return;
+  if (previous != null && typeof previous !== 'string') return;
+  await ctx.saveData({ ...latest, [accountId]: value });
+}
+
 ctx.registerView({
   id: 'overview',
   title: () => t('title'),
@@ -178,20 +287,27 @@ ctx.registerView({
         }
       }
     }
-    async function load(current) {
+    async function load(current, confirmed) {
       if (!account) return;
       const identity = await account.status();
       if (!current()) return;
       signed = identity.loggedIn;
       data = null;
       status = null;
+      spaceKey = '';
       if (!signed) return;
       const s = await api('status');
       if (!current()) return;
+      if (!hasValue(s.accountId) || (identity.userId != null && identity.userId !== s.accountId))
+        throw new Error('access_changed');
       status = s;
-      const stored = (await ctx.loadData()) || {};
+      // Use the confirmation only for this refresh and only for the grant that issued it.
+      const sameGrant = confirmed?.accountId === s.accountId && confirmed.grantId && confirmed.grantId === s.grantId;
+      const key = sameGrant
+        ? confirmed.spaceKey
+        : await withKeyStore(current, () => readSpaceKey(s.accountId, current));
       if (!current()) return;
-      spaceKey = stored[s.accountId] || '';
+      spaceKey = key;
       if (s.connected && s.configured && spaceKey) {
         const result = await api('summary', 'POST', {
           endDate: date,
@@ -249,15 +365,18 @@ ctx.registerView({
         input.autocomplete = 'one-time-code';
         input.value = proof;
         const confirm = action(controls, 'confirm', async (current) => {
+          const accountId = status.accountId;
+          const previous = entry(await readKeyData(), accountId);
+          if (!current()) return;
           const confirmed = await api('xiaomi/confirm', 'POST', { proof, grantId: status.grantId, spaceKey });
           if (!current()) return;
-          const stored = (await ctx.loadData()) || {};
-          if (!current()) return;
-          await ctx.saveData({ ...stored, [confirmed.accountId]: confirmed.spaceKey });
+          if (confirmed.accountId !== accountId || !hasValue(confirmed.spaceKey))
+            throw new Error('access_changed');
+          await withKeyStore(current, () => saveSpaceKey(accountId, confirmed.spaceKey, previous, current));
           if (!current()) return;
           url = '';
           proof = '';
-          await load(current);
+          await load(current, confirmed);
         });
         input.oninput = () => {
           proof = input.value;
