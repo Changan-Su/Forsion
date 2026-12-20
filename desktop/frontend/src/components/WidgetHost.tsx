@@ -4,7 +4,7 @@
 // 原生界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
 import { useEffect, useState } from 'react'
 import { SketchCards } from './SketchCard'
-import { reportSketchReceipt, sketchReceiptKey } from './sketchReceipts'
+import { reportSketchReceipt, sketchReceiptKey, watchSketchEdit } from './sketchReceipts'
 import { currentPlatform } from '../services/platform'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
 import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
@@ -238,6 +238,9 @@ export function ChatSketch({ item, event, sessionId, ...props }: ChatSketchProps
   const knownRev = useKnownWidgetRevision(saved?.id, saved?.rev)
   const slug = useSessionAgentSlug(saved ? sessionId : undefined)
   const latest = state.status === 'ok' && state.widget.id === saved?.id ? state.widget : null
+  const superseded = !!saved && Math.max(knownRev, latest?.rev ?? 0) > saved.rev
+  const editKey = saved && !item.html && props.stateScope ? sketchReceiptKey(props.stateScope, item.callId) : null
+  useEffect(() => editKey ? watchSketchEdit(editKey, superseded) : undefined, [editKey, superseded])
   useEffect(() => {
     if (!saved || knownRev > saved.rev || item.html || !props.stateScope || state.status === 'loading' || !isSettledWidget(saved.id, state)) return
     if (latest && (latest.rev > saved.rev || (latest.rev === saved.rev && !latest.deletedAt && latest.entry === 'widget.html' && latest.content?.trim()))) return
@@ -245,7 +248,7 @@ export function ChatSketch({ item, event, sessionId, ...props }: ChatSketchProps
       stage: 'unsupported', message: 'Could not load the saved widget revision.',
     })
   }, [saved, knownRev, state, latest, props.stateScope, item.callId, item.html])
-  if (saved && Math.max(knownRev, latest?.rev ?? 0) > saved.rev) return <OlderWidget saved={saved} latest={latest} />
+  if (saved && superseded) return <OlderWidget saved={saved} latest={latest} />
   if (saved && latest?.deletedAt) return <WidgetPlaceholder id={saved.id} kind="deleted" />
   // Keep the streaming iframe mounted. Only edits lack an inline document.
   if (!item.html) {

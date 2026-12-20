@@ -130,7 +130,7 @@ const suites = {
     'frontend/src/components/OnboardingWizard.test.ts',
     'electron/updater.test.ts', 'frontend/src/components/WhatsNewDialog.autoDownload.test.ts', 'shared/websiteReleases.test.ts', 'frontend/src/components/sketchWrapper.test.ts', 'frontend/src/components/sketchState.test.ts',
     'frontend/src/views/chat2/insertToNote.test.ts',
-    'frontend/src/views/chat2/editorialSketch.test.ts',
+    'frontend/src/views/chat2/editorialSketch.test.ts', 'frontend/src/components/sketchReceipts.test.ts',
     'frontend/src/components/intelligentUiCarry.test.ts', 'frontend/src/components/intelligentUiReplay.test.ts',
     'frontend/src/components/intelligentUiCommands.test.ts', 'frontend/src/components/intelligentUiCloudTodos.test.ts',
     'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',

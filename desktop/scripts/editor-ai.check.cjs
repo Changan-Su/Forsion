@@ -1149,10 +1149,16 @@ async function groupG(browser) {
     const page = await openF(browser, '# Notes\n')
     const id = 'w_123456789abc'
     let rev = 2
-    await page.route('**/agent/widgets/' + id + '**', route => rev === 4 ? route.fulfill({ status: 503 }) : route.fulfill({ json: { widget: {
-      id, scope: 'project', entry: 'widget.html', rev, title: '随机编码', name: 'sample', records: { status: 'none' },
-      content: '<button onclick="this.textContent=42">Generate ' + rev + '</button>',
-    } } }))
+    let release
+    const blocked = new Promise(resolve => { release = resolve })
+    await page.route('**/agent/widgets/' + id + '**', async route => {
+      if (rev === 4) return route.fulfill({ status: 503 })
+      if (rev >= 5) await blocked
+      return route.fulfill({ json: { widget: {
+        id, scope: 'project', entry: 'widget.html', rev, title: '随机编码', name: 'sample', records: { status: 'none' },
+        content: '<button onclick="this.textContent=42">Generate ' + rev + '</button>',
+      } } })
+    })
     await page.evaluate(async ({ MOD, id }) => {
       const imp = eval(MOD)
       const dep = (re) => performance.getEntriesByType('resource').map((e) => e.name).find((n) => re.test(n))
@@ -1174,6 +1180,10 @@ async function groupG(browser) {
       const root = (RD.createRoot ?? RD.default.createRoot)(host)
       const ref = { current: 'msg' }
       useApp.setState({ runningBySession: { chat: 'run' }, messagesBySession: { chat: [{ id: 'msg', role: 'assistant', status: 'streaming', timestamp: 2, content: '' }] } })
+      window.__showChat = sid => {
+        const msg = useApp.getState().messagesBySession[sid]?.[0] ?? { id: 'other', role: 'assistant', status: 'done', content: '另一段会话', timestamp: 3 }
+        root.render(h(EditorialMessage, { key: sid, msg, fileCtx: { sessionId: sid }, handlers: { onCopy() {}, onInsertNote() {} } }))
+      }
       window.__update = rev => {
         const name = rev === 1 ? 'sketch' : 'intelligent_ui_html'
         const call = 'html' + rev
@@ -1183,9 +1193,8 @@ async function groupG(browser) {
         const emit = (seq, type, data) => useApp.getState().reduceEvent('chat', 'run', ref, { seq, type, payload: { id: call, name, ...data } })
         emit(2 * rev - 1, 'tool_call', { arguments: JSON.stringify(args) })
         emit(2 * rev, 'tool_result', { result })
-        receipts.markLiveSketch(receipts.sketchReceiptKey('chat:msg', call), { runId: 'run', sessionId: 'chat', callId: call })
-        const msg = useApp.getState().messagesBySession.chat[0]
-        root.render(h(EditorialMessage, { msg, fileCtx: { sessionId: 'chat' }, handlers: { onCopy() {}, onInsertNote() {} } }))
+        receipts.markLiveSketch(receipts.sketchReceiptKey('chat:msg', call), { runId: 'run', sessionId: 'chat', callId: call }, rev > 1)
+        window.__showChat('chat')
       }
       window.__update(1)
       window.__update(2)
@@ -1210,6 +1219,26 @@ async function groupG(browser) {
     await reported('html4', 'error')
     check('G2c 已保存的新版读不到时回报错误，不把旧版画成新版', await page.locator('.wgt-old').count() === 3 &&
       await page.locator('[data-widget-live], .wgt-meta, .sketch-frame').count() === 0)
+    // Keep the widget read in flight until both cancellations have arrived.
+    rev = 5
+    const reading = page.waitForRequest(r => r.url().includes('/agent/widgets/' + id), { timeout: 4000 })
+    await page.evaluate(() => window.__update(5))
+    await reading
+    await page.waitForFunction(() => document.querySelectorAll('.wgt-old').length === 4)
+    rev = 6
+    await page.evaluate(() => window.__update(6))
+    const cancelled = call => page.waitForFunction(c => window.__reports.some(([id, p]) => id === c && p === 'cancelled'), call, { timeout: 1500 })
+    await cancelled('html5')
+    await page.evaluate(() => window.__showChat('other'))
+    await cancelled('html6')
+    release()
+    await page.evaluate(() => window.__showChat('chat'))
+    await page.waitForSelector('[data-sketch-call-id="html6"] .sketch-frame', { timeout: 5000 })
+    if (process.argv.includes('--shot')) await page.screenshot({ path: '/tmp/forsion-widget-return.png' })
+    const terminal = await page.evaluate(() => window.__reports.filter(([id, phase]) => ['html5', 'html6'].includes(id) && phase !== 'first-visible'))
+    check('G2d 读取期间被新版取代或切走会话，及时取消且返回后仍能显示最新内容',
+      JSON.stringify(terminal) === JSON.stringify([['html5', 'cancelled'], ['html6', 'cancelled']]) &&
+      (await source('html6')).includes('Generate 6'), JSON.stringify(terminal))
     await page.close()
   }
   // G3 整段对话整理成笔记:complete 收到 custom + 对话记录;新笔记以一级标题命名、标题剥出正文;再来一次重名 → -2
