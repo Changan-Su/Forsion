@@ -170,7 +170,7 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
-    /** 只进这一轮模型上下文的一次性提示(语音通话「主模型语音」的说话方式);不落库,引擎只收本机来源。 */
+    /** 只进这一轮模型上下文的一次性提示(语音通话「主模型语音」的说话方式):不写进对话消息,引擎只收本机来源。 */
     ephemeralHint?: string
   },
 ): Promise<StartRunResult> {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('../i18n', () => ({ registerMessages: () => {}, translate: (k: string) => k }))
 vi.mock('./agentRunService', () => ({}))
 vi.mock('./backendService', () => ({}))
-vi.mock('./realtimeCall', () => ({}))
+vi.mock('./realtimeCall', () => ({ onCallEvent: () => () => {} }))
 vi.mock('./callVoice', () => ({}))
 import { createTurnRouter, type TurnPort } from './cascadeCall'
 
@@ -13,9 +13,9 @@ function port(active: string | null, steerOk = true) {
     calls, active,
     activeRun: async () => p.active,
     start: async (text) => { calls.push(`start:${text}`); return `r${++n}` },
-    steer: async (id, text) => { calls.push(`steer:${id}:${text}`); return steerOk },
+    steer: async (id, text) => { calls.push(`steer:${id}:${text}`); return steerOk ? `m${calls.length}` : null },
     expedite: async (id) => { calls.push(`expedite:${id}`) },
-    abort: async (id) => { calls.push(`abort:${id}`) },
+    abort: async (id) => { calls.push(`abort:${id}`); return true },
   }
   return p
 }
@@ -29,7 +29,7 @@ describe('TurnRouter', () => {
 
   it('在跑 → steer 再 expedite', async () => {
     const p = port('A')
-    expect(await createTurnRouter(p).final('改成周四')).toEqual({ kind: 'steered', runId: 'A' })
+    expect(await createTurnRouter(p).final('改成周四')).toEqual({ kind: 'steered', runId: 'A', messageId: 'm1' })
     expect(p.calls).toEqual(['steer:A:改成周四', 'expedite:A'])
   })
 
@@ -40,17 +40,17 @@ describe('TurnRouter', () => {
     expect(await r.final('下午三点')).toEqual({ kind: 'deferred', runId: 'A' })
     expect(p.calls).toEqual(['steer:A:改成周四']) // 第二句不再撞 steer
     p.active = null
-    expect(await r.runEnded('A')).toBe('r1')
+    expect(await r.runEnded('A')).toEqual({ kind: 'started', runId: 'r1' })
     expect(p.calls.at(-1)).toBe('start:改成周四\n下午三点')
     expect(await r.runEnded('A')).toBeNull() // 只发一次
   })
 
   it('整句停止词 → abort,不经模型;没在跑就什么都不发', async () => {
     const p = port('A')
-    expect(await createTurnRouter(p).final('停！')).toEqual({ kind: 'stopped', runId: 'A' })
+    expect(await createTurnRouter(p).final('停！')).toEqual({ kind: 'stopped', runId: 'A', confirmed: true })
     expect(p.calls).toEqual(['abort:A'])
     const idle = port(null)
-    expect(await createTurnRouter(idle).final('stop')).toEqual({ kind: 'stopped', runId: null })
+    expect(await createTurnRouter(idle).final('stop')).toEqual({ kind: 'stopped', runId: null, confirmed: true })
     expect(idle.calls).toEqual([])
   })
 
@@ -81,6 +81,37 @@ describe('TurnRouter', () => {
     await Promise.resolve(); await Promise.resolve()
     release()
     expect(await a).toEqual({ kind: 'started', runId: 'r1' })
-    expect(await b).toEqual({ kind: 'steered', runId: 'r1' })
+    expect(await b).toEqual({ kind: 'steered', runId: 'r1', messageId: 'm2' })
+  })
+
+  it('停止词不排在卡住的请求后面', async () => {
+    const p = port('A')
+    p.steer = () => new Promise(() => {}) // 永远不回
+    const r = createTurnRouter(p)
+    void r.final('改成周四')
+    expect(await r.final('停')).toEqual({ kind: 'stopped', runId: 'A', confirmed: true })
+    expect(p.calls).toEqual(['abort:A'])
+  })
+
+  it('补发失败 → 话留着,下次再发', async () => {
+    const p = port('A', false)
+    const r = createTurnRouter(p)
+    await r.final('改成周四')
+    p.active = null
+    const start = p.start
+    p.start = async () => { throw new Error('offline') }
+    await expect(r.runEnded('A')).rejects.toThrow('offline')
+    p.start = start
+    expect(await r.runEnded('A')).toEqual({ kind: 'started', runId: 'r1' })
+    expect(p.calls.at(-1)).toBe('start:改成周四')
+  })
+
+  it('补发时另有一轮在跑 → 插进那一轮', async () => {
+    const p = port('A', false)
+    const r = createTurnRouter(p)
+    await r.final('改成周四')
+    p.active = 'B'
+    p.steer = async (id, text) => { p.calls.push(`steer:${id}:${text}`); return 'mB' }
+    expect(await r.runEnded('A')).toEqual({ kind: 'steered', runId: 'B', messageId: 'mB' })
   })
 })

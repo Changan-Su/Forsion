@@ -11,7 +11,7 @@ import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
   Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
-import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { CALL_TEXT_MAX, getCallPresence, getCallPresenceMode, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { effectiveTtsConfig } from '../../services/ttsService'
 import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
@@ -784,7 +784,9 @@ export const Composer2: React.FC<{
   const phoneCall = !!window.tangu?.mobile // 手机:通话走云网关,通话卡是页面顶上的一条(mini/VoiceCallView 的 VoiceCallBar)
   // 这个会话正在 Mini 里通话 → 纯文字送进电话(见 sendMessage)
   const callSessionId = useSyncExternalStore(subscribeCallPresence, getCallPresence)
-  const inCall = !!activeSessionId && callSessionId === activeSessionId
+  // 主模型语音通话:打的字照常发给 Tangu(通话窗会接上那一轮念出回复),不送进电话
+  const callPresenceMode = useSyncExternalStore(subscribeCallPresence, getCallPresenceMode)
+  const inCall = !!activeSessionId && callSessionId === activeSessionId && callPresenceMode !== 'chat'
   // 输入建议(promptSuggest.ts,默认开):一轮结束后猜的下一句,空输入框里显示,Tab 填入。
   // 只认明确给了 sessionId 的输入框(聊天视图)。和占位文字一样常驻:只有新一轮起跑才作废(appStore subscribeRun),
   // 打字 / Tab 采用都只是因为输入框不空而藏起来,删空了还在。
@@ -824,6 +826,12 @@ export const Composer2: React.FC<{
     const { modelId, agentConfig } = useApp.getState().voiceRunParams(activeSessionId)
     postCallEvent({ kind: 'run', sessionId: activeSessionId, run: { model_id: modelId, agent_config: agentConfig } })
   }, [liveOwnerResolved, activeSessionId, callSessionModel, callSessionCfg, phoneCall])
+  // 主窗起了这个会话的一轮(打的字、重试等)→ 告诉主模型语音的通话窗当场接上并念;它另有轮询兜底。
+  const activeRunId = useApp((s) => (activeSessionId ? s.runningBySession[activeSessionId] : undefined))
+  useEffect(() => {
+    if (!liveOwnerResolved || !activeSessionId || !activeRunId || phoneCall || callSessionId !== activeSessionId) return
+    postCallEvent({ kind: 'run-started', sessionId: activeSessionId, runId: activeRunId })
+  }, [liveOwnerResolved, activeSessionId, activeRunId, phoneCall, callSessionId])
   const startVoiceCall = async () => {
     if (callStarting) return
     track('chat.voiceCall') // 打过一通 = 通话键首次提示「会了」(宿主 amadeus/plugins/hostTips.ts)
@@ -844,11 +852,13 @@ export const Composer2: React.FC<{
       const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid)
       // 谁来说话(桌面才有):记住的是主模型时,通话窗要知道听写和朗读能不能用、药丸上是哪个模型;开不了就由通话窗退回实时语音
       const cfg = phoneCall ? null : await window.tangu?.getConfig?.().catch(() => null)
+      // 本机听写要模型已下载才算能用
+      const localAsrReady = cfg?.asrBackend === 'local' ? !!(await window.tangu?.asrLocalStatus?.().catch(() => null))?.ready : false
       const st = useApp.getState()
       const ttsCfg = cfg ? effectiveTtsConfig(cfg, st.modelsResp, forsionSignedIn) : null
       const chat: ChatCallParams | undefined = cfg ? {
         tts: ttsCfg?.ttsModelId?.trim() ? { model: ttsCfg.ttsModelId.trim(), ...(ttsCfg.ttsVoice ? { voice: ttsCfg.ttsVoice } : {}), ...(ttsCfg.ttsSpeed && ttsCfg.ttsSpeed !== 1 ? { speed: ttsCfg.ttsSpeed } : {}) } : null,
-        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
+        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, localReady: localAsrReady, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
         modelName: st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop() || '',
       } : undefined
       const view = { type: 'voice-call', params: { sessionId: sid, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),

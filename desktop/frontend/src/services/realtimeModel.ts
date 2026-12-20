@@ -99,10 +99,10 @@ export function chatCallReady(p: ChatCallParams | null | undefined): p is ChatCa
  */
 export function dictationStreamable(
   cfg: { asrBackend?: string; asrModelId?: string } | null | undefined,
-  o: { bridge: boolean; signedIn: boolean; directProviderIds: readonly string[] },
+  o: { bridge: boolean; localReady?: boolean; signedIn: boolean; directProviderIds: readonly string[] },
 ): boolean {
   if (!o.bridge || !cfg) return false
-  if (cfg.asrBackend === 'local') return true
+  if (cfg.asrBackend === 'local') return !!o.localReady
   const id = (cfg.asrModelId || '').trim()
   const i = id.indexOf('/')
   if (i > 0 && o.directProviderIds.includes(id.slice(0, i))) return /^qwen3-asr-flash-realtime(?:-\d{4}-\d{2}-\d{2})?$/.test(id.slice(i + 1))

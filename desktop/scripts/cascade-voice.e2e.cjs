@@ -13,6 +13,7 @@
  *   C6 主窗打字照常发出(不进电话),这边发现那一轮并念;那一轮在收尾时插话(steer 409)→ 等它结束作新一轮发出,不丢
  *   C7 通话中切到实时语音再切回:换连接、计时不断、选择记进 config.json(tts.callMode)
  *   C8 挂断:听写连接关掉,Mini 关窗;在跑的 run 不停
+ *   C9 主窗对话里有:说的话、念的回复、插的话(引擎落库的样子由假引擎照搬:POST 插用户行、turn_boundary 插插话行)
  * 要 macOS(say 合成假麦克风)。需先 npm run build。用法:npm run e2e:cascadevoice   截图落在输出目录。
  */
 const fs = require('fs')
@@ -135,7 +136,10 @@ async function main() {
         const b = await body()
         const id = `r${runs.size + 1}`
         log.posts.push({ id, at: Date.now(), message: b.message, hint: b.ephemeral_hint, userMessageId: b.user_message_id, model: b.model_id })
-        runs.set(id, { events: [], subs: new Set(), ended: false })
+        runs.set(id, { events: [], subs: new Set(), ended: false, assistant: `a-${id}` })
+        const ts = Date.now()
+        stub.state.messages.push({ id: `u-${id}`, session_id: 's1', role: 'user', content: b.message, timestamp: ts },
+          { id: `a-${id}`, session_id: 's1', role: 'model', content: '', timestamp: ts + 1 })
         active.add(id)
         return { runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}` }
       }
@@ -175,6 +179,14 @@ async function main() {
     if (!r || r.ended) return false
     for (const e of events) {
       const f = { seq: r.events.length + 1, type: e.type, payload: e.payload || {} }
+      // 落库的样子跟真引擎一致:token 累进助手行,turn_boundary 插进插话的用户行、另起一条助手行
+      if (e.type === 'token') { const m = stub.state.messages.find((x) => x.id === r.assistant); if (m) m.content += f.payload.delta }
+      if (e.type === 'turn_boundary') {
+        const ts = Date.now()
+        for (const u of f.payload.userMessages || []) stub.state.messages.push({ id: u.id, session_id: 's1', role: 'user', content: u.content, timestamp: ts })
+        r.assistant = f.payload.newAssistantId
+        stub.state.messages.push({ id: r.assistant, session_id: 's1', role: 'model', content: '', timestamp: ts + 1 })
+      }
       r.events.push(f)
       for (const res of r.subs) res.write(`data: ${JSON.stringify(f)}\n\n`)
     }
@@ -293,6 +305,24 @@ async function main() {
     finishRun(p1.id)
     const after = log.tts.slice(ttsBefore).map((x) => x.text)
     check('C3b 引擎读到插话之前的旧话不念,之后的念', !after.some((x) => /旧话/.test(x)) && after.some((x) => /English/.test(x)), after.join(' | '))
+    // 主窗的对话正文:逐个 frame 读(面板可能不在顶层文档里)
+    const mainText = async () => (await Promise.all(win.frames().map((f) => f.evaluate(() => document.body?.innerText || '').catch(() => '')))).join('\n')
+    const mainHas = (texts) => until(async () => {
+      const body = await mainText()
+      return texts.every((x) => body.includes(x)) ? true : null
+    }, 10_000, 300)
+    // 主窗停在主页:先关掉同步提示,到 Tangu 的「无项目会话」里点开这个会话
+    { const b = win.locator('button:has-text("稍后")').first(); if (await b.count().catch(() => 0)) await b.click().catch(() => {}) }
+    await win.locator('text=通话测试').first().click().catch(() => {})
+    await win.waitForTimeout(800)
+    if (!(await mainText()).includes(LINES[1])) {
+      await win.locator('text=无项目会话').first().click().catch(() => {})
+      await win.waitForTimeout(800)
+      await win.locator('text=通话测试').first().click().catch(() => {})
+    }
+    const transcript = await mainHas([LINES[0], '很高兴和你聊天', LINES[1], 'Sure, I will speak English now.'])
+    check('C9 主窗对话里有说的话、回复、插的话', !!transcript, transcript ? '' : (await mainText()).slice(-600))
+    await shot(win, 'c9-main')
 
     // C4 交任务 → 进度句 + 审批
     await sleep(1500)
@@ -351,6 +381,7 @@ async function main() {
     const liveRow = await mini.locator('.vc-live').count()
     await sleep(1200)
     const at1 = await mini.locator('.vc-timer').first().textContent().catch(() => '')
+    await shot(mini, 'c7-realtime')
     await mini.locator('.vc-mode-seg button', { hasText: '主模型' }).click()
     const savedChat = await until(() => cfgMode() === 'chat', 4000, 100)
     const toSec = (s) => { const [m, x] = String(s || '0:0').split(':').map(Number); return m * 60 + x }
@@ -358,13 +389,19 @@ async function main() {
       !!rtUp && !!savedRt && liveRow === 1 && toSec(at1) >= toSec(at0) && !!savedChat, JSON.stringify({ rt: log.rtStarts, at0, at1, liveRow }))
     await shot(mini, 'c7-switched')
 
-    // C8 挂断
+    // C8 挂断:在跑的那一轮不停
+    await until(async () => /正在听/.test(await status()), 10_000, 100)
+    await asr.say('再说一句')
+    const p5 = await until(() => log.posts.find((x) => x.message === '再说一句'), 10_000, 100)
+    if (p5) emit(p5.id, tokens('好的，'))
     const asrClosedBefore = asr.closed
     const closed = mini.waitForEvent('close').catch(() => {})
     await mini.locator('.vc-hangup').click()
     await Promise.race([closed, sleep(5000)])
     const asrClosed = await until(() => asr.closed > asrClosedBefore, 5000, 100)
-    check('C8 挂断:听写连接关掉、Mini 关窗', !!asrClosed && mini.isClosed(), `asr closed ${asr.closed}`)
+    await sleep(800)
+    check('C8 挂断:听写连接关掉、Mini 关窗、在跑的那一轮不停', !!asrClosed && mini.isClosed() && !!p5 && !log.aborts.includes(p5.id), `asr closed ${asr.closed};p5 ${p5?.id};aborts ${JSON.stringify(log.aborts)}`)
+    if (p5) finishRun(p5.id)
   } catch (e) {
     console.error('台架中断:', e?.message || e)
     results.push(false)

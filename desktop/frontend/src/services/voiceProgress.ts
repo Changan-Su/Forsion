@@ -1,6 +1,6 @@
 /**
  * 「主模型语音」通话里干活时念的进度短句:工具名 → 文案 key(中英文案登记在 cascadeCall.ts 的 registerMessages)。
- * 电脑操作那几条照抄 Freefall 的 describeStep(tangu-computer-use src/assist.ts),其余工具补一张同样的小表。
+ * 电脑操作那几条与电脑操作插件原生浮条上的进度说法一致(插件 tangu-computer-use 的 describeStep),其余工具补一张同样的小表。
  * 只认工具名和 act_ui 第一步的动作,不读其他参数:念出来的永远是固定的十来句,接通时就能全部预合成。
  */
 
@@ -49,7 +49,7 @@ export function voiceProgressKey(name: string, rawArgs?: unknown): VoiceProgress
   return 'livecall.progress.working'
 }
 
-/** 进度句节流(方案页第 1 节):工具开跑 1.5 s 还没结束、且 2.5 s 内没念过任何东西才念;同一句不连念;最多 4 s 一句。 */
+/** 进度句节流:工具开跑 1.5 s 还没结束、且 2.5 s 内没念过任何东西才念;同一句不连念;最多 4 s 一句。每一轮一份。 */
 export const PROGRESS_TOOL_MS = 1500
 export const PROGRESS_QUIET_MS = 2500
 export const PROGRESS_GAP_MS = 4000

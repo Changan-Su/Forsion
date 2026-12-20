@@ -90,3 +90,34 @@ describe('isUnspeakableLine / cleanSentence', () => {
     expect(cleanSentence('**好**。')).toBe('好。')
   })
 })
+
+describe('speechChunker review fixes', () => {
+  it('首句早切和 token 怎么分批无关', () => {
+    const text = '下午两点到四点都是空的，我建了一个会。'
+    expect(feed(text, 1)).toEqual(feed(text, text.length))
+    expect(feed(text, text.length)).toEqual(['下午两点到四点都是空的，', '我建了一个会。'])
+  })
+  it('网址里的 ? 和 . 不切,网址不念', () => {
+    const text = '在这里看： https://example.com/very/long/path?q=123&x=456 。然后告诉我。'
+    for (const step of [1, 3, text.length]) {
+      const out = feed(text, step)
+      expect(out.join(' ')).not.toMatch(/https|example|q=123/)
+      expect(out.at(-1)).toBe('然后告诉我。')
+    }
+  })
+  it('长的相对路径整行不念,逐字喂也不会被 60 字切开念出来', () => {
+    const p = 'src/' + 'abc/'.repeat(20) + 'x.ts'
+    expect(feed(`看这个文件。\n${p}\n好了。`, 1)).toEqual(['看这个文件。', '好了。'])
+  })
+  it('代码块要同种、够长的记号才收', () => {
+    expect(feed('如下。\n```js\n~~~\nsecret_code();\n```\n完了。')).toEqual(['如下。', '完了。'])
+  })
+  it('首句逗号早切也守 60 字上限', () => {
+    const out = feed('字'.repeat(90) + '，后面。', 200)
+    expect(out.every((x) => x.length <= 61)).toBe(true)
+  })
+  it('数字开头的普通句子不压到行尾', () => {
+    const c = createSpeechChunker()
+    expect(c.push('2026 年的计划是先做语音。接着', 0)).toEqual(['2026 年的计划是先做语音。'])
+  })
+})

@@ -12,7 +12,7 @@ import { THINKING_LEVELS, type AgentConfig, type ThinkingLevel } from '../types'
 import { thinkingLabel } from '../components/thinkingLabel'
 import { AgentAvatar } from '../components/AgentAvatar'
 import { homeTarget } from '../services/engine/targets'
-import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, checkCallLive, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallLive, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type CallMode, type StartCallOptions } from '../services/realtimeCall'
+import { CALL_ENDED_BACKGROUND, CALL_TEXT_FRESH_MS, checkCallLive, endCall, getCall, getCallError, getCallPresence, onCallEvent, postCallEvent, sendCallText, setCallLive, setCallMic, setCallPresence, setCallSpeaker, startCall, subscribeCall, toggleMute, updateCallRun, type CallMode, type StartCallOptions, REALTIME_CFG_BUMP_KEY } from '../services/realtimeCall'
 import { startCascadeCall } from '../services/cascadeCall'
 import { chatCallReady, type ChatCallParams } from '../services/realtimeModel'
 import { SettingsSwitch } from '../components/SettingsPrimitives'
@@ -53,7 +53,7 @@ registerMessages({
   'livecall.modeChat': { zh: '主模型', en: 'Chat model' },
   'livecall.whoSpeaksHint': { zh: '实时语音：通话模型听和说，办事交给 Tangu。主模型：这段对话输入框上的模型直接听你说、办事，回复边写边念。', en: 'Realtime voice: a call model listens and talks, and hands tasks to Tangu. Chat model: the model on this chat\'s input box listens, does the work, and reads its reply aloud as it writes.' },
   'livecall.doing': { zh: '正在做', en: 'Working' },
-  'livecall.waitingYou': { zh: '等你确认', en: 'Waiting for you' },
+  'livecall.waitingYou': { zh: '等你确认', en: 'Waiting for confirmation' },
   'livecall.effortChat': { zh: 'Effort（主模型的思考档位；档位越高，开口越慢）', en: 'Effort (thinking level of the chat model; higher levels take longer to start talking)' },
 })
 
@@ -115,7 +115,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   const name = agentName(agent) || 'Tangu'
   const effLevel = level || agent?.thinkingLevel || 'medium'
 
-  // 谁来说话(界面 A):电脑上的通话小窗才有这一行;手机那一条只打实时语音。
+  // 谁来说话:电脑上的通话小窗才有这一行;手机那一条只打实时语音。
   const chat = (bar ? null : (params.chat as ChatCallParams | undefined)) ?? null
   const chatReady = chatCallReady(chat)
   const realtimeReady = typeof params.model === 'string' && !!params.model
@@ -124,7 +124,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     const run = runRef.current
     if (!sessionId || !run) return
     const onActivity = (): void => postCallEvent({ kind: 'activity', sessionId })
-    const common = { target: homeTarget(), sessionId, run, micId: devices.mic, speakerId: devices.speaker, locale: locale === 'en' ? 'en' as const : 'zh' as const, onActivity, connectedAt }
+    const common = { target: homeTarget(), sessionId, run, micId: devices.mic, speakerId: devices.speaker, locale: locale === 'en' ? 'en' as const : 'zh' as const, onActivity, connectedAt, muted: !!getCall()?.muted }
     if (m === 'chat') {
       if (chat?.tts) void startCascadeCall({ ...common, tts: chat.tts })
       return
@@ -140,13 +140,16 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
     dial(mode, null)
     return () => endCall()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- 一张卡一通电话;设备 / 档位 / 模式走各自的通话中接口
-  // 通话中切换:当场停放音、换一条连接,计时接着算;记住这次选的(全局一项,存桌面配置)。
-  // 实时语音那边已交给 Tangu、还在跑的任务照常做完,结果落主窗,不再念。
+  // 通话中切换:当场停放音、换一条连接,计时接着算、静音跟着走;记住这次选的(全局一项,存桌面配置)。
+  // 实时语音那边已交给 Tangu、还在跑的普通任务照常做完,结果落主窗,不再念;实时操控正在做的那件随实时连接一起停。
+  // 上一种连接报错收线了也能切:切过去就是重新拨。
   const switchMode = (m: CallMode): void => {
     if (m === mode || (m === 'chat' ? !chatReady : !realtimeReady)) return
     setMode(m)
-    void window.tangu?.setConfig?.({ voiceCallMode: m })
-    if (getCall()) dial(m, getCall()?.connectedAt ?? null)
+    void window.tangu?.setConfig?.({ voiceCallMode: m }).then(() => {
+      try { localStorage.setItem(REALTIME_CFG_BUMP_KEY, String(Date.now())) } catch { /* ignore */ } // 设置窗 / 主窗当场重读
+    }).catch((e: unknown) => console.warn('[voice-call] save mode failed:', e))
+    dial(m, getCall()?.connectedAt ?? null)
   }
 
   // 对方正常收线(没报错)就收起卡片;报错的留着,让人看清原因再关。
@@ -179,17 +182,21 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
 
   // 接通后登记「这个会话在通话」,主窗输入框据此把打的字送进来;收线 / 关窗撤销(崩了没撤,主窗等不到确认会自己清)。
   // 重连中收不下打的字:撤掉登记让主窗直接发 Tangu(不用等 2s 超时),接回来再登记 —— 超时那条路会把登记清掉且再也不补(Codex 10-02)。
-  const live0 = !!call?.connectedAt && call.phase !== 'reconnecting' && call.mode !== 'chat'
+  // 主模型语音也登记(更新守卫靠它判断「正在通话」),只是登记的模式是 chat:主窗据此照常发打的字,不送进电话。
+  // 实时语音要真连上(不是换连接时接过来的计时)才登记,不然主窗送来的字没人收。
+  const live0 = !!call?.connectedAt && call.phase !== 'reconnecting' && call.phase !== 'connecting'
+  const callMode = call?.mode === 'chat' ? 'chat' : 'realtime'
   useEffect(() => {
     if (!live0) return
-    setCallPresence(sessionId)
+    setCallPresence(sessionId, callMode)
     const clear = (): void => { if (getCallPresence() === sessionId) setCallPresence(null) }
     window.addEventListener('pagehide', clear)
     const off = onCallEvent((e) => {
+      if (callMode === 'chat') return
       if (e.kind === 'text' && e.sessionId === sessionId && Date.now() - e.at < CALL_TEXT_FRESH_MS && sendCallText(e.text)) postCallEvent({ kind: 'text-ack', id: e.id })
     })
     return () => { off(); window.removeEventListener('pagehide', clear); clear() }
-  }, [live0, sessionId])
+  }, [live0, sessionId, callMode])
 
   // 实时操控(只在电脑上的 Mini 小窗里,手机那一条没有):操控开始小窗收起(不挂断),状态交给 Freefall 的原生浮条;
   // 做完安静 LIVE_RETURN_MS 再回来,停 / 失败 / 通话结束(包括报错,要让人看得到原因)立刻回来。
@@ -208,10 +215,10 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   }, [bar, acting, justDone, inCall])
   // 插件 / 桌面助手可能在通话中途才开:接通期间隔一会儿再问一次能不能开。
   useEffect(() => {
-    if (bar || !live0) return // 主模型语音没有实时操控:主模型自己就有电脑操作工具
+    if (bar || !live0 || callMode === 'chat') return // 主模型语音没有实时操控:主模型自己就有电脑操作工具
     const id = window.setInterval(checkCallLive, 5000)
     return () => window.clearInterval(id)
-  }, [bar, live0])
+  }, [bar, live0, callMode])
 
   // 头像光环跟着真实声音动:说话时读模型输出,其余读麦克风。直接写 CSS 变量,不走 React 渲染。
   const ringRef = useRef<HTMLDivElement>(null)
@@ -340,7 +347,7 @@ function CallCard({ sessionId, params, onClose }: { sessionId: string; params: V
   }
 
   return (
-    <div className="mini-native voice-call" data-phase={activity}>
+    <div className={`mini-native voice-call${mode === 'chat' ? '' : ' vc-dense'}`} data-phase={activity}>
       <div className="vc-stage">
         {portrait}
         <div className="vc-name">{name}</div>

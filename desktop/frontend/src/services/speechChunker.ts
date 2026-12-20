@@ -34,12 +34,15 @@ export const MAX_SENTENCE_CHARS = 60
 export const MAX_SPOKEN_LIST_ITEMS = 6
 
 /** 句末:中文句号问号叹号分号、英文的 . ! ? ; 后面跟空白或到头(「3.5」「a.b」不算)。 */
-const SENTENCE_END = /[。！？；!?;]|\.(?=\s|$)/
+const SENTENCE_END = /[。！？；!?;]|\.(?=\s|$)/g
 /** 首句早切认的逗号。 */
-const COMMA = /[，,、：:]/
+const COMMA = /[，,、：:]/g
+/** 行内网址:里面的「?」「.」不当句末,也不从中间切开(网址本身清洗时去掉)。 */
+const URL_SPAN = /(?:https?:\/\/|www\.)\S*/gi
+const URL_PREFIX_TAIL = /(?:^|[\s(（：:，,])(h(?:t(?:t(?:ps?)?)?)?(?::\/{0,2})?|w{1,3})$/i
 /** 一行开头还看不出是不是块(列表 / 表格 / 代码 / 路径 / 网址)时先压着,等整行到齐再定。 */
-const AMBIGUOUS_OPEN = /^\s*(?:`{1,3}|\||[-*+](?:\s|$)|\d+[.)]?(?:\s|$)|#|>|\/|~|\.{1,2}\/|[A-Za-z]:\\|https?:|h(?:t(?:t(?:ps?)?)?)?$)/
-const FENCE = /^\s*(`{3,}|~{3,})/
+const AMBIGUOUS_OPEN = /^\s*(?:`{1,3}|\||[-*+](?:\s|$)|\d+(?:[.)](?:\s|$)|[.)]?$)|#|>|\/|~|\.{1,2}\/|[A-Za-z]:\\|https?:|h(?:t(?:t(?:ps?)?)?)?$|[\w.@-]+\/\S*$)/
+const FENCE = /^\s*(`{3,}|~{3,})(.*)$/
 const TABLE = /^\s*\|/
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -83,14 +86,14 @@ export interface SpeechChunker {
   tick(now: number): string[]
   /** 这一段说完了(run 收尾 / 换段):剩下的全交出来。 */
   flush(): string[]
-  /** 这一轮还没交出过任何一句(首句早切的规则只对它生效)。 */
+  /** 已经交出过至少一句(交出第一句之前,首句早切的规则生效)。 */
   readonly started: boolean
 }
 
 export function createSpeechChunker(): SpeechChunker {
   let line = '' // 当前还没换行的那一行
   let para = '' // 正在切的这段普通文字(只在一次处理里用,处理完总是清空)
-  let inCode = false
+  let fence = '' // 正在里面的代码块开头那串(``` 或 ~~~ 及其长度);空 = 不在代码块里
   let list: string[] | null = null // 正在收的列表项(清洗前)
   let emitted = 0
   let firstTokenAt: number | null = null
@@ -106,25 +109,40 @@ export function createSpeechChunker(): SpeechChunker {
   const cutPara = (final: boolean): void => {
     for (;;) {
       if (!para) return
-      const m = SENTENCE_END.exec(para)
-      if (m) {
-        const end = m.index + m[0].length
-        // 还在流的行里,末尾的「.」可能是「3.5」的前半:等下一个字
+      const spans = [...para.matchAll(URL_SPAN)].map((m) => [m.index!, m.index! + m[0].length] as const)
+      const inUrl = (i: number): boolean => spans.some(([a, b]) => i >= a && i < b)
+      // 还在流的行里,伸到末尾的网址可能还没写完:它之后的都不看
+      const open = !final ? spans.find(([, b]) => b === para.length) : undefined
+      // 末尾一段可能是网址的开头(h / http / https: / ww…),还看不出来:也先不看
+      const prefix = !final && !open ? URL_PREFIX_TAIL.exec(para) : null
+      const limit = open ? open[0] : prefix ? prefix.index + prefix[0].length - prefix[1].length : para.length
+      let cut = -1
+      for (const m of para.matchAll(SENTENCE_END)) {
+        if (m.index! >= limit) break
+        if (inUrl(m.index!)) continue
+        const end = m.index! + m[0].length
+        // 末尾的「.」可能是「3.5」的前半:等下一个字
         if (!final && m[0] === '.' && end === para.length) return
-        if (end > MAX_SENTENCE_CHARS + 1) { cutLong(); continue }
-        say(para.slice(0, end))
-        para = para.slice(end).replace(/^\s+/, '')
+        cut = end
+        break
+      }
+      // 首句早切:≥ 8 字后的第一个逗号,比句末早就在逗号切(和 token 怎么分批无关)
+      if (emitted === 0) {
+        for (const c of para.matchAll(COMMA)) {
+          if (cut > 0 && c.index! >= cut) break
+          if (c.index! >= limit) break
+          if (inUrl(c.index!) || visibleLength(para.slice(0, c.index!)) < FIRST_MIN_CHARS) continue
+          cut = c.index! + 1
+          break
+        }
+      }
+      if (cut > 0) {
+        if (cut > MAX_SENTENCE_CHARS + 1) { cutLong(); continue }
+        say(para.slice(0, cut))
+        para = para.slice(cut).replace(/^\s+/, '')
         continue
       }
-      // 首句早切:≥ 8 字且碰到逗号
-      if (emitted === 0) {
-        const re = new RegExp(COMMA.source, 'g')
-        let c: RegExpExecArray | null
-        let cut = -1
-        while ((c = re.exec(para))) { if (visibleLength(para.slice(0, c.index)) >= FIRST_MIN_CHARS) { cut = c.index + 1; break } }
-        if (cut > 0) { say(para.slice(0, cut)); para = para.slice(cut).replace(/^\s+/, ''); continue }
-      }
-      if (para.length > MAX_SENTENCE_CHARS) { cutLong(); continue }
+      if (limit > MAX_SENTENCE_CHARS) { cutLong(); continue }
       if (final) { say(para); para = '' }
       return
     }
@@ -153,8 +171,15 @@ export function createSpeechChunker(): SpeechChunker {
   /** 一整行到齐了:按块类型处理。mid = 这一行前半已经当普通段落念过了,不再按块认。 */
   const takeLine = (raw: string, mid: boolean): void => {
     if (mid) { para = raw.trim(); cutPara(true); return }
-    if (FENCE.test(raw)) { endList(); inCode = !inCode; return }
-    if (inCode) return
+    const f = FENCE.exec(raw)
+    if (f) {
+      endList()
+      if (!fence) fence = f[1]
+      // 收尾要同一种记号、不短于开头那串,后面不带别的字
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = ''
+      return
+    }
+    if (fence) return
     if (!raw.trim()) { endList(); return }
     if (TABLE.test(raw)) { endList(); return }
     const item = LIST_ITEM.exec(raw)
@@ -176,7 +201,7 @@ export function createSpeechChunker(): SpeechChunker {
   /** 还没换行的这一行若明确是普通段落,先把里面已经完整的句子交出去,余下的留在 line。 */
   let lineMid = false
   const takeOpenLine = (): void => {
-    if (inCode || list || !line.trim() || (!lineMid && AMBIGUOUS_OPEN.test(line))) return
+    if (fence || list || !line.trim() || (!lineMid && AMBIGUOUS_OPEN.test(line))) return
     para = line.replace(/^\s+/, '')
     const before = para.length
     cutPara(false)
@@ -202,7 +227,7 @@ export function createSpeechChunker(): SpeechChunker {
     },
     tick(now) {
       if (emitted > 0 || firstTokenAt == null || now - firstTokenAt < FIRST_WAIT_MS) return []
-      if (inCode || list) return []
+      if (fence || list) return []
       // 首句等满了:已完整的行 + 还没换行的这一行(看得出是普通段落时)一起交出
       if (!line.trim() || (!lineMid && AMBIGUOUS_OPEN.test(line))) return []
       para = line.trim()
@@ -214,7 +239,7 @@ export function createSpeechChunker(): SpeechChunker {
     flush() {
       if (line) { const l = line; line = ''; takeLine(l, lineMid); lineMid = false }
       endList()
-      inCode = false
+      fence = ''
       return drain()
     },
   }

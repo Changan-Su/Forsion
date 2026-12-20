@@ -109,7 +109,8 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
     const r = { runId, sid, tPost, tAccepted, firstEvent: 0, firstToken: 0, firstChunk: 0, firstChunkText: '', firstStop: 0, chunks: [], chunksAfterSteer: [], text: '', textAfterSteer: '', tools: [], steeredAt: 0, steerOk: null, boundary: 0, done: false, error: null };
     let chunker = createSpeechChunker();
     let raw = '';
-    const take = (list) => { for (const s of list) { if (!r.firstChunk) { r.firstChunk = Date.now(); r.firstChunkText = s; } (r.boundary ? r.chunksAfterSteer : r.chunks).push(s); } };
+    // 第一句一交出就送合成(产品里也是这样),合成到手的时刻才是用户听到第一个字的时刻
+    const take = (list) => { for (const s of list) { if (!r.firstChunk) { r.firstChunk = Date.now(); r.firstChunkText = s; r.firstSynth = synth(s).then((x) => ({ ...x, at: Date.now() }), (err) => ({ ok: false, ms: null, at: 0, error: String(err?.message || err) })); } (r.boundary ? r.chunksAfterSteer : r.chunks).push(s); } };
     const tick = setInterval(() => take(chunker.tick(Date.now())), 50);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 240_000);
@@ -162,7 +163,8 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
     const t0 = Date.now();
     const res = await fetch(`${base}/agent/tts`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text, model: tts.model, ...(tts.voice ? { voice: tts.voice } : {}) }) });
     const bytes = res.ok ? (await res.arrayBuffer()).byteLength : 0;
-    return { ms: Date.now() - t0, ok: res.ok && bytes > 0, bytes, status: res.status };
+    const detail = res.ok ? '' : (await res.text().catch(() => '')).slice(0, 200);
+    return { ms: Date.now() - t0, ok: res.ok && bytes > 0, bytes, status: res.status, detail };
   };
 
   const rows = [];
@@ -176,6 +178,7 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
         row.finalize = a.committed ? a.completed - a.committed : null;
         row.finalizeFromStop = a.speechStopped ? a.completed - a.speechStopped : null;
         row.asrTotal = a.completed - a.spokeEnd;
+        row.asrEmpty = !a.text?.trim(); // 听写没出字算失败(下面仍用原句跑完这一轮,好看后面几段)
         const t = await runTurn(a.text || u.text);
         row.runId = t.runId; row.thinking = t.thinking; row.error = t.error;
         row.runStart = t.tAccepted - t.tPost;
@@ -187,12 +190,12 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
         row.reply = t.text;
         row.tools = t.tools;
         row.hintOk = t.hint === HINT.trim();
-        if (t.firstChunkText) {
-          const s = await synth(t.firstChunkText);
-          row.tts = s.ms; row.ttsOk = s.ok;
-          // 合计:话音送完 → 第一句合成到手(第一句一交出就送合成,所以 = 第一句时刻 + 合成往返)
-          row.total = (t.firstChunk - a.spokeEnd) + s.ms;
-          row.totalNoEarlyCut = t.firstStop ? (t.firstStop - a.spokeEnd) + s.ms : null;
+        if (t.firstSynth) {
+          const s = await t.firstSynth;
+          row.tts = s.ms; row.ttsOk = s.ok; row.ttsStatus = s.status; row.ttsDetail = s.detail || s.error;
+          // 合计:话音送完 → 第一句合成到手(第一句交出时就已送去合成)
+          row.total = s.ok ? s.at - a.spokeEnd : null;
+          row.totalNoEarlyCut = s.ok && t.firstStop ? (t.firstStop - a.spokeEnd) + s.ms : null; // 估算:不提前切时第一句的时刻 + 同样的合成往返
         }
         const spokenText = t.chunks.join('');
         row.firstShort = !!t.firstChunkText && t.firstChunkText.replace(/\s+/g, '').length <= 30;
@@ -207,10 +210,10 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
   const corrections = [];
   for (let round = 1; round <= rounds; round++) {
     const t = await runTurn('先列一下工作目录里有哪些文件，然后给我写一首关于春天的四行短诗', { steerAfterTool: '不对，改成写冬天的' });
-    const after = t.chunksAfterSteer.join('') || t.textAfterSteer;
+    const after = t.chunksAfterSteer.join(''); // 只认插话之后真念出来的;正文兜底会把没念的也算成通过
     corrections.push({ round, runId: t.runId, steerOk: t.steerOk, boundary: !!t.boundary, tools: t.tools, spokenAfter: t.chunksAfterSteer, textAfter: t.textAfterSteer, error: t.error,
       // 写的是冬天:插话之后念出来的有「冬」,没有写春天的词(诗里「报春迟」这类单字不算,只认春天 / 春风 / 春雨 / 春光 / 春日)
-      ok: !!t.steerOk && /冬/.test(after) && !/春天|春风|春雨|春光|春日/.test(after) });
+      ok: !!t.steerOk && !!t.boundary && /冬/.test(after) && !/春天|春风|春雨|春光|春日/.test(after) });
   }
 
   const pick = (kind, k) => rows.filter((r) => r.kind === kind).map((r) => r[k]);
@@ -227,14 +230,16 @@ export async function cascadeVoiceLive({ base, token, api, OUT, MODEL, AGENT_CON
     firstShort: rows.filter((r) => r.firstShort).length,
     noPath: rows.filter((r) => r.noPath).length,
     correction: corrections.filter((c) => c.ok).length,
+    asr: rows.filter((r) => !r.asrEmpty).length,
+    tts: rows.filter((r) => r.ttsOk).length,
     errors: rows.filter((r) => r.error).length + corrections.filter((c) => c.error).length,
   };
   const n = rows.length;
-  const ok = checks.hint && checks.errors === 0 && checks.firstShort === n && checks.noPath === n && checks.correction === corrections.length;
+  const ok = checks.hint && checks.errors === 0 && checks.firstShort === n && checks.noPath === n && checks.asr === n && checks.tts === n && checks.correction === corrections.length;
   const line = (kind) => segs.map((k) => `${k} ${sec(summary[kind][k].median)}`).join(' / ');
   return {
     ok,
-    detail: `提示到位 ${checks.hint ? '✓' : '✗'} | 首句短 ${checks.firstShort}/${n} | 不念路径 ${checks.noPath}/${n} | 改口跟最新 ${checks.correction}/${corrections.length} | 报错 ${checks.errors}`
+    detail: `提示到位 ${checks.hint ? '✓' : '✗'} | 首句短 ${checks.firstShort}/${n} | 不念路径 ${checks.noPath}/${n} | 听写出字 ${checks.asr}/${n} | 合成成功 ${checks.tts}/${n} | 改口跟最新 ${checks.correction}/${corrections.length} | 报错 ${checks.errors}`
       + ` | 合计中值 ${sec(gate.totalMedian)}s、合成中值 ${sec(gate.ttsMedian)}s${gate.farOff ? ' ⚠️超出时延门' : ''}`,
     output: [`问候:${line('greeting')}`, `交任务:${line('task')}`,
       ...rows.map((r) => `#${r.round} ${r.kind} 听到「${r.heard || ''}」 思考档 ${r.thinking ?? '缺省'} 首句「${r.first || ''}」 念:${(r.spoken || []).join(' | ').slice(0, 300)}`),
