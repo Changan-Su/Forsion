@@ -238,7 +238,7 @@ async function shoot(app, fx, options) {
   stage = '3 首次启用深改，核对改动、试算和将关闭的页面'
   assert.equal(await toggle.getAttribute('aria-checked'), 'false', '深改必须尚未启用')
   await toggle.click()
-  const dialog = fl.locator('[data-addon-deep="shorter-intervals"] [role=dialog]')
+  const dialog = fl.locator('[data-addon-deep="shorter-intervals"] dialog')
   const confirm = dialog.locator('[data-primary]:enabled')
   await confirm.waitFor()
   const samples = await dialog.locator('.trial tbody tr').evaluateAll(rows =>
