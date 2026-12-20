@@ -234,6 +234,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 插件的 Tangu 只读探针(ctx.tangu)已由上面的 activateTangu 装好(必须早于这里)。见 amadeus/plugins/tanguSeam.ts。
   // 委托管理员不装插件:插件前端自己发请求、自己加入口,全在那台设备的白名单外(unit/plugins 放行只为老壳启动不报错)。
   const delegatedAdmin = isDelegatedAdmin()
+  // 置顶迁移只依赖本地存档,在异步插件与用户 Space 装载前先请求写锁。
+  if (!delegatedAdmin) void ensurePinnedTopSeed(window.tangu?.spacesUserExists)
   if ((window.amadeus || window.tangu?.unitPage) && !delegatedAdmin) installAmadeusPlugins()
   // 插件的 ctx.app.openSettings(插件层发窗口事件,这里转给应用层;口径同宿主深链)
   window.addEventListener('forsion:open-settings', (e) => {
@@ -258,11 +260,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   //  · 上次退出的 Space:布局键里本来就是它的现场(tryRestoreLayout 已吃下),只是 registerSpaces() 把
   //    活动 id 归一成了产品默认 → **冷**定位回去(setActiveSpace 会把这份现场 saveNamed 进产品默认的槽
   //    = 归档到别人名下),顺手补该 Space 的侧栏默认/可拖宽画像。
-  const userSpacesSettled = window.tangu?.spacesList && !delegatedAdmin ? loadUserSpaces().then(settleAsyncStartupSpace) : Promise.resolve()
-  // Ribbon 缺省置顶只播种一次(lcl ribbonRegistry.ensurePinnedTopSeed):等 Space 都注册完再种。装插件宿主的,由
-  // installAmadeusPlugins 在插件 Space 补注册之后种(那一遍会让带 ribbon.after 的新 Space 插进持久顺序);
-  // 委托管理员只有一个 Space、Ribbon 只读,不种。
-  if (!delegatedAdmin && !(window.amadeus || window.tangu?.unitPage)) void userSpacesSettled.catch(() => {}).then(ensurePinnedTopSeed)
+  if (window.tangu?.spacesList && !delegatedAdmin) void loadUserSpaces().then(settleAsyncStartupSpace).catch(() => {})
 
   // 「当前会话」按 Space 分账(2026-08-23):切 Space 时把老 Space 那条存进账本、还原新 Space 上次那条。
   // 不分账的话所有跟随档 chat leaf 共用一个 activeId —— Tangu 主 tab 开的会话会原样出现在 Amadeus 侧栏

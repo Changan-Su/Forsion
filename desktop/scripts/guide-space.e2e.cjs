@@ -87,15 +87,18 @@ async function main() {
     const ids = await win.locator('.rb-space:visible').evaluateAll(nodes => nodes.map(n => n.dataset.spaceId))
     check('主页和五个默认入口', ids.slice(0, 6).join() === 'home,tangu,amadeus,calendar,luoshu,forsion-penzor', ids.join())
     await win.screenshot({ path: path.join(SHOTS, 'spaces.png') })
-    await win.evaluate(() => localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(
-      ['public','forsion-guide','forsion-todo','calendar','tangu'].map(id => 'space:' + id))))
+    await win.evaluate(() => {
+      localStorage.removeItem('forsion_tangu_ribbon_v3')
+      localStorage.setItem('forsion_tangu_ribbon_order', JSON.stringify(
+        ['public','forsion-guide','forsion-todo','calendar','tangu'].map(id => 'space:' + id)))
+    })
     await win.reload()
     await win.waitForSelector('.rb-space[data-space-id="calendar"]')
     await win.locator('#tangu-splash').waitFor({ state: 'hidden' })
     await win.waitForSelector('.rb-space[data-space-id="forsion-penzor"]')
     check('旧指南未启动版本提醒', await win.evaluate(() => !localStorage.getItem('forsion-extend.guide.seenVersion')))
     const upgraded = await win.locator('.rb-space:visible').evaluateAll(nodes => nodes.map(n => n.dataset.spaceId))
-    check('旧排序不恢复退役入口，保留自定义顺序', upgraded.slice(0, 3).join() === 'home,calendar,tangu', upgraded.join())
+    check('旧排序不恢复退役入口，补齐默认置顶', upgraded.slice(0, 5).join() === 'home,tangu,amadeus,calendar,luoshu' && !upgraded.includes('forsion-guide'), upgraded.join())
     for (const [id, selector] of [['public', '.pv-title'], ['forsion-todo', '.fc-view-todo .amx-todo']]) {
       await win.evaluate(id => {
         const a = document.createElement('a')
