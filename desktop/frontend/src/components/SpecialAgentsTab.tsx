@@ -14,6 +14,7 @@ import { MuseRuntimeLog } from './MuseRuntimeLog'
 import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { agentName } from '../agentName'
+import { formatDateTime } from '../format/time'
 
 registerMessages({
   'musePref.every':{zh:'每 {n} 分钟',en:'Every {n} min'},
@@ -300,7 +301,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
             const i=(options.indexOf(key)+(e.key==='ArrowRight'?1:-1)+options.length)%options.length
             ;(e.currentTarget.parentElement?.children[i] as HTMLButtonElement)?.focus()
           }
-        }}>{t('musePref.'+key)}</button>)}</div>
+        }}>{t(`musePref.${key}`)}</button>)}</div>
   const cadence=<>
     {enabled===false&&<p className="agent-profile-muted">{t('musePref.disabledAgent')}</p>}
     <section className="profile-config-group" data-muse-heartbeat>
@@ -315,14 +316,14 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
         {mode==='cloud'&&<>
           <div className="muse-pref-row" role="status">
             <span><strong>{actual?t('musePref.every',{n:actual}):t('musePref.paused')}</strong>
-              {a?.tier&&<> · {a.tier.toUpperCase()}</>} · {t('musePref.'+showReason)}</span>
+              {a?.tier&&<> · {a.tier.toUpperCase()}</>} · {t(`musePref.${showReason}`)}</span>
             {showReason==='account'&&<button className="agent-profile-link" type="button" onClick={()=>void saveNow({heartbeatMode:'cloud'})}>{t('musePref.bind')}</button>}
           </div>
           <details className="super-study"><summary>{t('musePref.why')}</summary>
             <p>{t('musePref.history')}　{a?.history?.length===2?a.history.map(percent).join(' · '):t('musePref.unknown')}</p>
             <p>{t('musePref.used')}　{a?.limit?Number(a.used?.toFixed(2))+' / '+a.limit:'—'}　{t('musePref.guard')} {percent(a?.reserve)}</p>
             <p>{t('musePref.projectedWeek')}　{percent(a?.forecast)}　{t('musePref.after')} {percent(a?.candidatePct)}</p>
-            {a && <p>{t('musePref.checked')}　{new Date(a.checkedAt).toLocaleString()} · {t('musePref.recheck')}</p>}
+            {a && <p>{t('musePref.checked')}　{formatDateTime(a.checkedAt)} · {t('musePref.recheck')}</p>}
             <p>{t('musePref.onlyBg')}</p>
           </details>
         </>}

@@ -1297,7 +1297,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       {muse&&MusePreferences&&<>
         <div className="muse-options muse-group-nav" data-muse-groups role="group" aria-label={t('settings.special.muse')}>
           {(['heart','activity','permissions','records'] as const).map(k=>
-            <button type="button" data-group={k} key={k} aria-pressed={group===k} onClick={()=>selectGroup(k)}>{t('musePref.'+k)}</button>)}
+            <button type="button" data-group={k} key={k} aria-pressed={group===k} onClick={()=>selectGroup(k)}>{t(`musePref.${k}`)}</button>)}
         </div>
         <MusePreferences cfg={cfg} enabled={data.enabled} group={group} modelId={data.model} localHost={homeKind()==='local'} onOpenMemory={()=>useApp.getState().openSettings('memory')} />
       </>}
