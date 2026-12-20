@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 
-import { Check, ChevronRight, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { getMuseStatus, getSpecialConfig, saveSpecialConfig, listModels, listAgents } from '../services/backendService'
 import { museSettingTelemetry, quotaPromptTelemetry } from '../telemetrySend'
@@ -17,7 +17,9 @@ import { agentName } from '../agentName'
 import { formatDateTime } from '../format/time'
 
 registerMessages({
-  'musePref.every':{zh:'每 {n} 分钟',en:'Every {n} min'},
+  'musePref.every': { zh: '每 {n} 分钟一次', en: 'Every {n} min' },
+  'musePref.hourly': { zh: '每小时一次', en: 'Hourly' },
+  'musePref.hours': { zh: '每 {n} 小时一次', en: 'Every {n} hours' },
   'musePref.disabledAgent':{zh:'已关闭 Super Agent，以下偏好会保留。',en:'Super Agent is off. These preferences are saved for later.'},
   'musePref.heart': {"zh": "心跳与缓存", "en": "Heartbeats and cache"},
   'musePref.activity': {"zh": "自主活动", "en": "Autonomous activity"},
@@ -31,16 +33,17 @@ registerMessages({
   'musePref.manual': {"zh": "手动", "en": "Manual"},
   'musePref.off': {"zh": "关闭", "en": "Off"},
   'musePref.paused': {"zh": "暂缓心跳", "en": "Heartbeat paused"},
-  'musePref.why': {"zh": "调整依据", "en": "How it works"},
-  'musePref.history': {"zh": "过去两周用量", "en": "Last two weeks"},
-  'musePref.unknown': {"zh": "数据不足", "en": "Not enough data"},
-  'musePref.used': {"zh": "本周已用", "en": "Used this week"},
-  'musePref.guard': {"zh": "预留", "en": "Reserve"},
-  'musePref.projectedWeek': {"zh": "本周预计", "en": "Projected this week"},
-  'musePref.after': {"zh": "提速后", "en": "After speedup"},
-  'musePref.checked': {"zh": "上次检查", "en": "Last checked"},
-  'musePref.recheck': {"zh": "执行前重新检查", "en": "Checked again before each run"},
-  'musePref.onlyBg': {"zh": "只用后台额度。间隔随用量调整，日程和规则独立运行。", "en": "Only background quota is used. Timing follows usage. Schedules and rules run separately."},
+  'musePref.why': { zh: '调整依据', en: 'How it works' },
+  'musePref.quota': { zh: '后台周额度', en: 'Weekly background quota' },
+  'musePref.points': { zh: '{used} / {limit} 点', en: '{used} / {limit} pts' },
+  'musePref.used': { zh: '本周已用 {pct}', en: '{pct} used this week' },
+  'musePref.guard': { zh: '预留 {pct}', en: '{pct} reserved' },
+  'musePref.twoWeeksAgo': { zh: '上上周', en: 'Two weeks ago' },
+  'musePref.lastWeek': { zh: '上周', en: 'Last week' },
+  'musePref.projectedWeek': { zh: '本周预计', en: 'Projected this week' },
+  'musePref.after': { zh: '提速后预计', en: 'If sped up' },
+  'musePref.checked': { zh: '{at} 已检查，执行前会再次确认额度。', en: 'Checked {at}. Quota is checked again before each run.' },
+  'musePref.onlyBg': { zh: '心跳只用后台额度，间隔随用量调整。日程和规则独立运行。', en: 'Heartbeats use only background quota. The interval adapts to usage. Schedules and rules run separately.' },
   'musePref.scheduleKept': {"zh": "仍可手动叫醒，日程和规则继续运行。", "en": "Manual wake, schedules and rules remain available."},
   'musePref.cache': {"zh": "缓存续期", "en": "Refresh"},
   'musePref.needsCloud': {"zh": "心跳跟随云端时才能参与缓存试用。", "en": "Set the heartbeat to Cloud to participate in the cache trial."},
@@ -159,6 +162,67 @@ function BackgroundQuotaSection({ quota, museModelId, modelLabel }: { quota: Acc
   </>
 }
 
+const percent = (n: number) => Number(n.toFixed(1)) + '%'
+
+function HeartbeatAdvice({ advice, minutes, busy, onBind }: {
+  advice?: MuseStatusInfo['heartbeatAdvice']
+  minutes: number
+  busy: boolean
+  onBind: () => void
+}) {
+  const { t } = useI18n()
+  const reason = advice?.reason ?? 'offline'
+  const showReason = ['account','model','disabled','offline','learning','reserve','projected','slow','recovering','cooldown','faster','cost','reset','steady','resumed'].includes(reason) ? reason : 'offline'
+
+  const frequency = !minutes ? t('musePref.paused') : minutes === 60 ? t('musePref.hourly')
+    : minutes % 60 === 0 ? t('musePref.hours', { n: minutes / 60 }) : t('musePref.every', { n: minutes })
+  const status = <span className="muse-cadence" role="status">
+    <strong>{frequency}</strong><span>{t(`musePref.${showReason}`)}</span>
+  </span>
+  if (!advice) return status
+  const { used, limit, reserve, history, forecast, candidatePct, tier } = advice
+  const usage = typeof used === 'number' && Number.isFinite(used) && used >= 0 &&
+    typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+    ? { used, limit, pct: used / limit * 100 } : null
+  const plan = tier && tier.charAt(0).toUpperCase() + tier.slice(1).toLowerCase()
+  // A single sample has no week label. Only show historical comparisons for a complete pair.
+  const metric = (label: string, value?: number | null) => typeof value === 'number' && Number.isFinite(value)
+    ? <div><dt>{label}</dt><dd>{percent(value)}</dd></div> : null
+  const guard = typeof reserve === 'number' && Number.isFinite(reserve) && reserve >= 0 && reserve <= 100
+    ? <span>{t('musePref.guard', { pct: percent(reserve) })}</span> : null
+  const quota = <strong>{plan && plan + ' '}{t('musePref.quota')}</strong>
+  return <>
+    <details className="muse-advice">
+      <summary>{status}<span className="muse-why">{t('musePref.why')}<ChevronDown size={14} aria-hidden="true" /></span></summary>
+      <div className="muse-evidence">
+        {usage ? <div className="muse-week">
+          <div>{quota}<span>{t('musePref.points', { used: Number(usage.used.toFixed(2)), limit: usage.limit })}</span></div>
+          <div className="muse-meter" aria-hidden="true">
+            <span style={{ width: Math.min(100, usage.pct) + '%' }} />
+            {guard && reserve && reserve > 0 ? <i style={{ width: reserve + '%' }} /> : null}
+          </div>
+          <div className="muse-meter-labels"><span>{t('musePref.used', { pct: percent(usage.pct) })}</span>{guard}</div>
+        </div> : guard && <div className="muse-week"><div>{quota}{guard}</div></div>}
+        <dl className="muse-metrics">
+          {history?.length === 2 && <>
+            {metric(t('musePref.twoWeeksAgo'), history[0])}
+            {metric(t('musePref.lastWeek'), history[1])}
+          </>}
+          {metric(t('musePref.projectedWeek'), forecast)}
+          {metric(t('musePref.after'), candidatePct)}
+        </dl>
+        <div className="muse-check">
+          {t('musePref.onlyBg')}
+          <div>{t('musePref.checked', { at: formatDateTime(advice.checkedAt) })}</div>
+        </div>
+      </div>
+    </details>
+    {showReason === 'account' && <div className="muse-pref-row">
+      <button className="agent-profile-link" type="button" disabled={busy} onClick={onBind}>{t('musePref.bind')}</button>
+    </div>}
+  </>
+}
+
 type SpecialDraft = { conf: SpecialAgentsConfig; baseline: SpecialAgentsConfig; folders: string }
 const specialDrafts = new Map<string, SpecialDraft>()
 
@@ -273,9 +337,6 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   const cache=m.cacheMode??(m.cacheKeepalive?'manual':'off')
   const a=status?.heartbeatAdvice
   const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):heartbeat
-  const percent=(n?:number|null)=>typeof n==='number'?Number(n.toFixed(1))+'%':'—'
-  const reason=a?.reason??'offline'
-  const showReason=['account','model','disabled','offline','learning','reserve','projected','slow','recovering','cooldown','faster','cost','reset','steady','resumed'].includes(reason)?reason:'offline'
   const saveNow=async(patch:Partial<MuseConfig>)=>{
     if(!conf||!baseline||busy)return
     setBusy(true);setError('');setNotice('')
@@ -313,20 +374,8 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
         {mode==='fixed'&&<div className="muse-pref-row"><span>{t('musePref.interval')}</span>
           <NumberInput label={t('musePref.interval')} min={1} max={10080} value={heartbeat}
             onChange={n=>{if(n!==heartbeat)void saveNow({heartbeatMinutes:n,heartbeatMode:'fixed'})}}/></div>}
-        {mode==='cloud'&&<>
-          <div className="muse-pref-row" role="status">
-            <span><strong>{actual?t('musePref.every',{n:actual}):t('musePref.paused')}</strong>
-              {a?.tier&&<> · {a.tier.toUpperCase()}</>} · {t(`musePref.${showReason}`)}</span>
-            {showReason==='account'&&<button className="agent-profile-link" type="button" onClick={()=>void saveNow({heartbeatMode:'cloud'})}>{t('musePref.bind')}</button>}
-          </div>
-          <details className="super-study"><summary>{t('musePref.why')}</summary>
-            <p>{t('musePref.history')}　{a?.history?.length===2?a.history.map(percent).join(' · '):t('musePref.unknown')}</p>
-            <p>{t('musePref.used')}　{a?.limit?Number(a.used?.toFixed(2))+' / '+a.limit:'—'}　{t('musePref.guard')} {percent(a?.reserve)}</p>
-            <p>{t('musePref.projectedWeek')}　{percent(a?.forecast)}　{t('musePref.after')} {percent(a?.candidatePct)}</p>
-            {a && <p>{t('musePref.checked')}　{formatDateTime(a.checkedAt)} · {t('musePref.recheck')}</p>}
-            <p>{t('musePref.onlyBg')}</p>
-          </details>
-        </>}
+        {mode==='cloud' && <HeartbeatAdvice advice={a} minutes={actual} busy={busy}
+          onBind={() => void saveNow({heartbeatMode:'cloud'})} />}
         {mode==='off'&&<p className="agent-profile-muted">{t('musePref.scheduleKept')}</p>}
                   <Field label={t('settings.special.m.activeHours')}>{choice(t('settings.special.m.activeHours'), m.activeHours ? 'custom' : 'all', [{ id: 'all', label: t('settings.special.m.activeAllDay') }, { id: 'custom', label: t('settings.special.custom') }], (id) => changeMuse({ activeHours: id === 'custom' ? { start: 9, end: 22 } : null }))}
             {m.activeHours && <div className="special-hours"><NumberField label={t('specialUi.startHour')} value={m.activeHours.start} min={0} max={23} onChange={(start) => changeMuse({ activeHours: { ...m.activeHours!, start } })} /><NumberField label={t('specialUi.endHour')} value={m.activeHours.end} min={0} max={23} onChange={(end) => changeMuse({ activeHours: { ...m.activeHours!, end } })} /></div>}

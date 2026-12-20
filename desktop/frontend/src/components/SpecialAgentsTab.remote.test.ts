@@ -110,6 +110,55 @@ describe('SpecialAgentsTab · 远程来源的摘要', () => {
     expect(api.saveSpecialConfig).not.toHaveBeenCalled()
   })
 
+  it('跟随云端时先给出频率和原因，展开后区分实际与预测用量', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: true, minutes: 60, cacheMinutes: 20, tier: 'pro', reason: 'faster', checkedAt: 1,
+      used: 48, limit: 300, reserve: 20, history: [26, 30], forecast: 28, candidatePct: 42.4,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    const summary = host.querySelector<HTMLElement>('[data-muse-heartbeat] summary')!
+    expect(summary.textContent).toContain('musePref.hourly')
+    expect(summary.textContent).toContain('musePref.faster')
+    expect(summary.textContent).not.toContain('Pro')
+    const details = summary.closest('details')!
+    expect(details.open).toBe(false)
+    await act(async () => summary.click())
+    expect(details.open).toBe(true)
+    expect([...host.querySelectorAll('.muse-metrics dt')].map(n => n.textContent)).toEqual([
+      'musePref.twoWeeksAgo', 'musePref.lastWeek', 'musePref.projectedWeek', 'musePref.after',
+    ])
+    expect(host.querySelector<HTMLElement>('.muse-meter span')?.style.width).toBe('16%')
+    expect(host.querySelector<HTMLElement>('.muse-meter i')?.style.width).toBe('20%')
+    expect([...host.querySelectorAll('.muse-metrics dd')].map(n => n.textContent)).toEqual(['26%', '30%', '28%', '42.4%'])
+    expect(api.saveSpecialConfig).not.toHaveBeenCalled()
+  })
+
+  it('仅一周样本不猜测日期，未知预测不显示为零', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: true, minutes: 120, cacheMinutes: 0, reason: 'learning', checkedAt: 1,
+      used: 0, limit: 300, history: [53], forecast: null, candidatePct: null,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    expect(host.querySelector('.muse-cadence')?.textContent).toContain('musePref.hours')
+    expect(host.querySelector<HTMLElement>('.muse-meter span')?.style.width).toBe('0%')
+    expect(host.querySelector('.muse-metrics dd')).toBeNull()
+    expect(api.saveSpecialConfig).not.toHaveBeenCalled()
+  })
+
+  it('云端未返回用量时仍保留检查时间和已知的预留比例', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...FULL, muse: { ...FULL.muse, enabled: true, heartbeatMode: 'cloud' } } })
+    vi.mocked(api.getMuseStatus).mockResolvedValue({ heartbeatAdvice: {
+      active: false, minutes: 0, cacheMinutes: 0, reason: 'offline', checkedAt: 1, reserve: 20,
+    } } as any)
+    await act(async () => root.render(React.createElement(MusePreferences, { group: 'heart', modelId: '', cfg: { backendUrl: 'http://engine', token: 't' } as any })))
+    expect(host.querySelector('.muse-cadence')?.textContent).toContain('musePref.offline')
+    expect(host.querySelector('.muse-check')?.textContent).toContain('musePref.checked')
+    expect(host.querySelector('.muse-week')?.textContent).toContain('musePref.guard')
+    expect(host.querySelector('.muse-meter')).toBeNull()
+  })
+
   it('点「去设置」跳到 设置 › 记忆', async () => {
     vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
     const onOpenMemory = vi.fn()
