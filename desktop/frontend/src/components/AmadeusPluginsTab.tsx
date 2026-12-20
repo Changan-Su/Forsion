@@ -61,7 +61,9 @@ import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
-import { adapterUninstallPlan, addonUserEnabled } from '../amadeus/plugins/addons/control'
+import { DeepControls } from './PluginAddonDeep'
+import { addonDeepEnabled } from '../amadeus/plugins/addons/flag'
+import { adapterUninstallPlan, addonUserEnabled, baseOfAddon } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -296,6 +298,10 @@ const PluginSwitch: React.FC<{ p: AmadeusPlugin; onFlip: (reason?: LifecycleReas
   const wanted = pluginWanted(p, disabledIds)
   const unmet = wanted ? [] : unmetPluginDeps(p, { plugins, activeIds, disabledIds })
   const stuck = !!p.blocked || unmet.length > 0
+  if (p.deep && addonDeepEnabled()) {
+    const base = baseOfAddon(p, plugins)
+    if (base) return <span onClick={e => e.stopPropagation()}><DeepControls addon={p} base={base} stuck={stuck} /></span>
+  }
   return (
     <span title={unmet.length ? t('settings.amadeusPlugins.needsDepsToEnable', { list: unmet.map((u) => depName(u.dep, plugins, locale)).join(t('common.listSep')) }) : undefined} onClick={(e) => e.stopPropagation()}>
       <ReasonSwitch data-plugin-switch="" checked={wanted && !p.blocked} disabled={stuck} label={pluginDisplayName(p, locale)} onChange={(on, reason) => onFlip(reason, on)} />

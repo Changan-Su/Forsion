@@ -764,7 +764,8 @@ describe('deep consent is specific to the installed pair', () => {
     const pair = { baseId: 'flashcards', baseVersion: '2.0.0', addonId: 'anki', addonVersion: '0.1.0',
       entryHash: rule.target.sha256, addonDigest: SAME,
       declarationHash: createHash('sha256').update(deepDeclarationJson(rule)).digest('hex'), ...change }
-    await control.recheckAddonDeep(plugin('anki'), async () => ({ ok: true, pair, source: 'local', rows: rule.samples }))
+    await control.recheckAddonDeep(plugin('anki'), async () => ({ ok: true, pair, source: 'local', rows: rule.samples,
+      entry: { original: BASE().code, patched: BASE().code + '\n// checked' } }))
     return pair
   }
   const approve = async () => {

@@ -40,6 +40,7 @@ export interface AddonSummaryAddon {
   /** 声明用到的原插件工具,这一版里没了的那几个(作者写的原名;第 5 期第 6 步)。 */
   toolsMissing?: string[]
   removedPoints?: string[]
+  deepUnreviewed?: boolean
   countedElsewhere?: boolean
 }
 
@@ -105,7 +106,8 @@ function paragraph(b: AddonSummaryBase): string | null {
   const withUi = uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
   const withSimilar = similar.length ? `${withUi}${translate('pluginhost.addonSummary.similar', { n: similar.length, names: names(similar) })}` : withUi
   const points = [...removed].map(([point, n]) => translate(n === 1 ? 'pluginhost.addonSummary.pointGoneOne' : 'pluginhost.addonSummary.pointGone', { point, n }))
-  return [withSimilar, ...points, ...tools].join('')
+  const deep = b.addons.some(a => a.deepUnreviewed) ? translate('pluginhost.addonSummary.deepUnreviewed') : ''
+  return [withSimilar, ...points, ...tools, deep].join('')
 }
 
 /** 工具名全列(作者要知道换哪几个;清单里最多 32 个)。 */

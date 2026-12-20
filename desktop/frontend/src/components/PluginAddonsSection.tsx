@@ -28,11 +28,15 @@ import { AlertCircle, GripVertical, Layers } from 'lucide-react'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { AddonPointSuggestionNotice } from './AddonPointSuggestionNotice'
-import { addonPointSuggestionsEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { pluginText } from '@amadeus/plugins/pluginText'
+import { actualAddonHits } from '../amadeus/plugins/addons/points'
+import { commandStopped, clearCommandOwner, getCommandOwner, listCommandOwners, ownerRevision, selectCommandOwner, subscribeOwners } from '../amadeus/plugins/addons/commandOwners'
+import { DeepControls, DeepOriginalSwitch, deepPaused } from './PluginAddonDeep'
+import { addonDeepEnabled, addonPointSuggestionsEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, editAddonRecords, originalOnly,
-  reenableAddon, sampleBaseOf, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
+  reenableAddon, sampleBaseOf, setAddonOrder, subscribeAddonControl, waiveAddonMerged, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
 import { useAddonEngine } from '../amadeus/plugins/addons/engineHalf'
 import { addonEngineRowView, addonEngineShown, cleanDisplayName, type AddonEngineGroup, type AddonEngineNames, type AddonEngineRowView } from '../amadeus/plugins/addons/engineView'
@@ -42,7 +46,7 @@ import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
 import { addonRebaseActive, addonRebaseJob, addonRebaseReason, addonRebaseSwapped, requestAddonRebase, startAddonRebaseSync, useAddonRebase, type RebaseJobView } from '../amadeus/plugins/addons/rebaseState'
-import { setActiveSpace } from '@lcl/engine'
+import { setActiveSpace, ViewModeSwitch } from '@lcl/engine'
 import { floatingId, windowKind } from '../windowKind'
 import { useInbox } from '../stores/inboxStore'
 import '../amadeus/plugins/addons/rebaseMessages'
@@ -72,7 +76,7 @@ function useAddonRevisions(): void {
   useAddonEngine((s) => s.byId) // 拓展的引擎那一半装没装上(第 5 期第 3 步)
 }
 
-const titleOf = (x: unknown): string => (typeof x === 'function' ? String((x as () => unknown)()) : typeof x === 'string' ? x : '')
+const titleOf = (x: unknown): string => pluginText(x)
 
 /** 一条信号挂接怎么说:按 `ctx.base.on` 的四路(`activity` / `achievement` / `data` / `file`)各一句;活动名有原插件
  *  manifest `events` 里的说明就用说明。认不出的路照旧原样写名字。 */
@@ -100,6 +104,15 @@ function touchedLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[
   for (const h of hooks) {
     const name = h.target.name
     switch (h.kind) {
+      case 'replace':
+        add(plain, t(h.agent ? 'addon.owner.agent' : 'addon.owner.manual', { name: command(name) }))
+        break
+      case 'point': {
+        const ids = new Set(actualAddonHits(h.addonId).filter(hit => hit.hookId === h.id && hit.viewId).map(hit => hit.viewId!))
+        const id = ids.size === 1 ? [...ids][0] : /^view\.(.+)\.actions$/.exec(name)?.[1]
+        add(plain, id ? t('addon.point.view', { name, view: view(id) }) : t('addon.point.name', { name }))
+        break
+      }
       case 'command-before': add(plain, t('settings.amadeusPlugins.addons.touch.before', { name: command(name) })); break
       case 'command-after': add(plain, t('settings.amadeusPlugins.addons.touch.after', { name: command(name) })); break
       case 'command-overlay': add(plain, t('settings.amadeusPlugins.addons.touch.overlay', { name: command(name) })); break
@@ -345,7 +358,9 @@ function rebaseAction(t: T, a: AmadeusPlugin): ReactNode {
     <button type="button" className="btn ghost sm" data-addon-rebase-undo-reinstall={a.id} title={t('addonRebase.undoReinstallHint')}
       onClick={() => requestAddonRebase({ op: 'restore', jobId: reinstalled.jobId })}>{t('addonRebase.undoReinstall')}</button>
   ) : null
-  const reason = addonRebaseReason(a, addonStatus(a))
+  const status = addonStatus(a)
+  if (a.deep && addonDeepEnabled() && status.state === 'confirm') return restore
+  const reason = addonRebaseReason(a, status)
   if (!reason) return restore
   // 适配好了、那封「适配好了」已经进了收件箱:换上 / 不要都在卡上,这一行先指过去(#1203 走查);
   // 「重新适配」照样留着(信被删了、卡找不到时还有路,独立评审 12-11)
@@ -532,6 +547,41 @@ export function AddonDataSwitch({ addon, pkg, baseName, grantAccount }: {
   )
 }
 
+function commandRows(base: AmadeusPlugin, plugins: AmadeusPlugin[], locale: 'zh' | 'en', t: T) {
+  const stopped = new Set<string>()
+  const rows = usePluginStore.getState().commands.flatMap(({ pluginId, item }) => {
+    if (pluginId !== base.id) return []
+    const owners = listCommandOwners(base.id, item.id)
+    if (!owners.length) return []
+    const selected = getCommandOwner(base.id, item.id)
+    const name = titleOf(item.title) || item.id
+    const label = t('addon.owner.label', { name })
+    const choices = owners.map(o => {
+      const a = plugins.find(p => p.id === o.addonId)
+      return { ...o, value: o.addonId, label: a ? pluginDisplayName(a, locale) : o.addonId }
+    })
+    const owner = choices.find(o => o.value === selected)
+    const failed = owner && commandStopped(base.id, item.id, owner.value)
+    if (failed) stopped.add(owner.value)
+    const choose = (id: string) => {
+      if (selected === undefined) return
+      if (id) selectCommandOwner(base.id, item.id, id)
+      else clearCommandOwner(base.id, item.id)
+    }
+    return [<SettingsRow key={item.id} anchor={`command:${item.id}`} fit="inline" label={label}
+      className={failed ? 'choose-row choose-error' : 'choose-row'}
+      description={selected === undefined ? t('addon.owner.unknown') : owner
+        ? t(owner.agent ? 'addon.owner.chosenAgent' : 'addon.owner.chosen', { addon: owner.label }) : t('addon.owner.hint')}
+      control={<span className="settings-seg"><ViewModeSwitch spec={{
+        ariaLabel: label, radio: true, value: owner?.value ?? '', onChange: choose,
+        modes: [{ value: '', label: t('addon.original') }, ...choices].map(o => ({ ...o, disabled: selected === undefined })),
+      }} /></span>}>
+      {failed && <span className="stop-note"><AlertCircle size={14} aria-hidden />{t('addon.owner.failed', { addon: owner.label, name })}</span>}
+    </SettingsRow>]
+  })
+  return { rows, stopped }
+}
+
 type SectionProps = {
   base: AmadeusPlugin
   grantAccount?: string | null
@@ -550,6 +600,8 @@ const whenOn = <P extends object>(Inner: React.FC<P>): React.FC<P> => {
 export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, renderSwitch, blockedLabel }) => {
   const { t, locale } = useI18n()
   useAddonRevisions()
+  useSyncExternalStore(subscribeOwners, ownerRevision)
+  usePluginStore((s) => s.views)
   usePluginStore((s) => s.plugins)
   usePluginStore((s) => s.activeIds)
   usePluginStore((s) => s.disabledIds)
@@ -567,6 +619,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
   const addons = addonsOf(base.id, plugins)
   const baseName = pluginDisplayName(base, locale)
   const only = originalOnly(base.id)
+  const owners = commandRows(base, plugins, locale, t)
   // 商店更新器里的那一项(商店装的才有):换版前的提示和「先别更新」开关都挂在它上面
   const item = addons.length ? marketItemOfBase(base, market) : undefined
   const preswap = addonPreswapNotice(base, item)
@@ -656,12 +709,23 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
               control={(
                 <span className="plugin-addons-only">
                   <span>{t('settings.amadeusPlugins.addons.originalOnly')}</span>
-                  <SettingsSwitch data-addon-original-only="" checked={only} label={t('settings.amadeusPlugins.addons.originalOnly')} onChange={(on) => setOriginalOnly(base.id, on)} />
+                  <DeepOriginalSwitch base={base} addons={addons} only={only} />
                 </span>
               )} />
+            {owners.rows}
             {addons.map((a) => {
               const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale)
+              const deep = !!a.deep && addonDeepEnabled()
+              const status = deep ? addonStatus(a) : undefined
+              const paused = status && deepPaused(a)
+              if (status && ['confirm', 'off', 'running'].includes(status.state)) {
+                const target = a.deep!.target
+                view.line = t(paused ? 'addon.deep.pausedLine' : status.state === 'running' ? 'addon.deep.active' : 'addon.deep.line',
+                  { base: baseName, version: paused ? base.version : target.version, name: target.selector.name })
+                if (paused) view.note = { text: t(status.deep?.reason === 'unreviewed' ? 'addon.deep.store' :
+                  status.deep?.pair ? 'addon.deep.recheck' : 'addon.deep.unchecked') }
+              }
               const engine = engineViewOf(a, plugins, locale)
               const name = pluginDisplayName(a, locale)
               const withText = withOther(t, a, base, locale)
@@ -681,6 +745,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                       )}
                       <span>{name}</span>
                       <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
+                      {paused && <Badge tone="warn" state="confirm">{t('addon.deep.paused')}</Badge>}
                       {addonRebaseSwapped(a.id) && <span title={t('addonRebase.adaptedHint')} data-addon-rebase-adapted={a.id}><Badge>{t('addonRebase.adapted')}</Badge></span>}
                     </span>
                   )}
@@ -703,9 +768,10 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
                         <button type="button" className="btn sm" data-addon-engine-restart={a.id} onClick={() => void window.tangu!.relaunchApp!()}>{t('settings.amadeusPlugins.restartNow')}</button>
                       )}
                       {engine?.badges.map((b) => <Badge key={b} tone="warn" state="engine">{b}</Badge>)}
+                      {owners.stopped.has(a.id) && <Badge tone="danger" state="stopped">{t('addon.owner.stopped')}</Badge>}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {isMarketInstall(a) && <AddonDataSwitch addon={a} pkg={addonExtendsEntryFor(a, base.id, usePluginStore.getState().plugins)?.id ?? base.packageId ?? base.id} baseName={baseName} grantAccount={grantAccount} />}
-                      {renderSwitch(a)}
+                      {deep ? <DeepControls addon={a} base={base} details stuck={!!stuck} /> : renderSwitch(a)}
                     </span>
                   )} />
               )

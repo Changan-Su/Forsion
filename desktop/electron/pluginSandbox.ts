@@ -1347,6 +1347,14 @@ export function createPluginSandbox(deps: SandboxDeps) {
     /** 样例的一步(见 stepIn)。和起停排同一队。 */
     step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
+    checkInstalledDeep: (addon: Parameters<typeof import('./addonDeepTrial').checkInstalledDeep>[0], baseDir: string) =>
+      serial(async () => {
+        const config = sandboxAddonConfig(true, deps)
+        if (folder !== 'samples' || disposed || !('pluginAddonDeepEnabled' in config) || !config.pluginAddonDeepEnabled) {
+          return deepFailure(DeepReason.Disabled)
+        }
+        return (await import('./addonDeepTrial')).checkInstalledDeep(addon, baseDir, runTrialSide)
+      }),
     /** Explicit diagnostics only. The feature switch never turns a passing trial into permission to load code. */
     deepTrial: (dir?: string) => serial(async (): Promise<DeepTrialReport & { active: false; blocked?: DeepReason.Disabled }> => {
       const config = sandboxAddonConfig(true, deps)

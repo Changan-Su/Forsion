@@ -408,6 +408,21 @@ const api = {
   pluginAddonPointsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointsEnabled') === true } catch { return false } },
   pluginAddonPointSuggestionsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointSuggestionsEnabled') === true } catch { return false } },
   pluginAddonReplaceEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonReplaceEnabled') === true } catch { return false } },
+  addonDeep: {
+    check: (id, base) => ipcRenderer.invoke('addons:deep:check', id, base),
+    pages: base => ipcRenderer.invoke('addons:deep:pages', base),
+    change: change => ipcRenderer.invoke('addons:deep:change', change),
+    listen: handler => {
+      const receive = async (event: Electron.IpcRendererEvent, request: string | import('../shared/addonDeep').DeepChange) => {
+        const port = event.ports[0]
+        if (!port) return
+        try { port.postMessage(await handler(request)) } catch { port.postMessage(null) }
+        finally { port.close() }
+      }
+      ipcRenderer.on('addons:deep:request', receive)
+      return () => { ipcRenderer.removeListener('addons:deep:request', receive) }
+    },
+  } satisfies import('../shared/addonDeep').DeepBridge,
   pluginAddonDeepEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonDeepEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
   addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),

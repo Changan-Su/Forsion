@@ -1,4 +1,4 @@
-/** A deep declaration is data. Only the desktop sample sandbox evaluates a checked calculation. */
+/** A deep declaration is data. The host generates the entry and runs samples before requesting consent. */
 export type DeepExpression =
   | 'originalDays' | number
   | ['round' | 'floor' | 'ceil', DeepExpression]
@@ -135,4 +135,21 @@ export interface DeepPair {
   addonDigest: string
   declarationHash: string
 }
-export type DeepCheckEvidence = DeepResult<{ pair: DeepPair; source: 'local' | 'store' | 'unknown'; rows: DeepSample[] }>
+export type DeepCheckEvidence = DeepResult<{ pair: DeepPair; source: 'local' | 'store' | 'unknown'; rows: DeepSample[]; entry?: { original: string; patched: string } }>
+
+export type DeepChange = {
+  op: 'enable' | 'disable' | 'original-only' | 'resume'
+  baseId: string
+  addonId: string
+  pair?: DeepPair
+  pages: string[]
+}
+export interface DeepBridge {
+  check(addonId: string, baseId: string): Promise<DeepCheckEvidence>
+  pages(baseId: string): Promise<string[] | null>
+  change(change: DeepChange): Promise<boolean>
+  listen(handler: (request: string | DeepChange) => string[] | boolean | null | Promise<boolean>): () => void
+}
+
+export const sameDeepPair = (a: DeepPair, b: DeepPair) => a.baseId === b.baseId && a.baseVersion === b.baseVersion && a.entryHash === b.entryHash
+  && a.addonId === b.addonId && a.addonVersion === b.addonVersion && a.addonDigest === b.addonDigest && a.declarationHash === b.declarationHash

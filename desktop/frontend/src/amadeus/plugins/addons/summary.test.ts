@@ -110,12 +110,14 @@ it('counts affected add-ons once per removed point and separates paused deep cha
     { ...A('One', 'mismatch'), removedPoints: ['tools', 'tools'] },
     { ...A('Two', 'partial'), removedPoints: ['tools', 'edit'] },
     { ...A('Three', 'off'), removedPoints: ['tools'] },
-    A('Four', 'confirm'),
+    { ...A('Four', 'confirm'), deepUnreviewed: true },
   ] }])!.body
   expect(summary()).toContain('稳定位置「tools」被新版撤了，影响 2 个拓展。')
   expect(summary()).toContain('等你确认深改')
+  expect(summary()).toContain('商店深改审核尚未上线')
   setLocale('en')
   expect(summary()).toContain('removed extension point “tools”, affecting 2 add-ons.')
   expect(summary()).toContain('removed extension point “edit”, affecting 1 add-on.')
   expect(summary()).toContain('paused until you confirm')
+  expect(summary()).toContain('. Store review for internal changes is not available yet.')
 })

@@ -93,7 +93,7 @@ import { MARKET_ITEM_ID } from '../../../../../shared/products'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
 import { requiredHookBaseline } from '../../../../../../tangu-agent/src/contracts/addonRebase'
 import type { DeepCheckEvidence, DeepPair } from '../../../../../shared/addonDeep'
-import { acceptDeepTrial, deepCheck, forgetDeepTrial, resetDeepTrialsForTest, setDeepDecision, type DeepCheck } from './deepCheck'
+import { prepareDeepEvidence, deepCheck, forgetDeepTrial, installedTrial, resetDeepTrialsForTest, setDeepDecision, type DeepCheck } from './deepCheck'
 import { addonHooks } from './hookTable'
 import { runtimePoints, subscribePointRuntime } from './points'
 import { checkHookTarget, checkPointTarget, type AddonPresenceEnv } from './presence'
@@ -536,14 +536,30 @@ export function originalOnly(baseId: string): boolean {
 
 // ── 用户在设置里做的 ───────────────────────────────────────────────────────────
 
+/** Deep changes need a readable current preference, even before a different window's storage event arrives. */
+export function deepPreferences(id: string, baseId: string): { only: boolean; held: boolean } | null {
+  try {
+    const raw = localStorage.getItem(ADDON_CONTROL_KEY)
+    const prefs = raw === null ? emptyPrefs() : JSON.parse(raw)
+    if (!Array.isArray(prefs?.originalOnly) || !prefs.originalOnly.every(isStr) || !prefs.order ||
+        typeof prefs.order !== 'object' || Array.isArray(prefs.order) ||
+        !Object.values(prefs.order).every(v => Array.isArray(v) && v.every(isStr))) return null
+    const hold = localStorage.getItem(ADDON_HOLD_PREFIX + id)
+    if (hold !== null && !parseHold(hold)) return null
+    return { only: prefs.originalOnly.includes(baseId), held: hold !== null }
+  } catch { return null }
+}
+
 /** 「只跑原版」:开 = 停住 `baseId` 上的全部拓展;关 = 各自回到原来的开关状态。 */
-export function setOriginalOnly(baseId: string, on: boolean): void {
-  updateJson(ADDON_CONTROL_KEY, parsePrefs, emptyPrefs, (s) => {
+export function setOriginalOnly(baseId: string, on: boolean): boolean {
+  if (addonsOf(baseId, host?.snapshot().plugins ?? []).some(a => a.deep && !deepPreferences(a.id, baseId))) return false
+  const saved = updateJson(ADDON_CONTROL_KEY, parsePrefs, emptyPrefs, (s) => {
     s.originalOnly = s.originalOnly.filter((x) => x !== baseId)
     if (on) s.originalOnly.push(baseId)
   })
   changed()
   host?.reconcile()
+  return saved
 }
 
 /** 只锁本机记录的比较和写回。商店下载、磁盘换包和重载在锁外。 */
@@ -947,7 +963,8 @@ export function addonSwapStaleForTest(): string[] {
  *  用户在「数据格式变了」那张卡上点了「换上」只确认这一版的数据。深改保留熔断，换上后另行核对和确认。 */
 export function applyAddonRebaseSwap(a: AmadeusPlugin, o: { samples?: AddonSampleRun; confirmData: boolean }): void {
   checkingDeep.delete(a.setup)
-  forgetDeepTrial(a)
+  // The desktop reload has already checked the installed bytes. Never carry over a trial of the draft.
+  if (!installedTrial(a) || !deepCheck(a, baseOfAddon(a, host?.snapshot().plugins ?? [])).pair) forgetDeepTrial(a)
   if (!a.deep && addonControlState().holds[a.id]) reconcileAddonEnable(a.id, clearAddonPause(a.id), true)
   const plugins = host?.snapshot().plugins ?? []
   // 同版本换了代码:「已并入」的旧结论立刻失效、在问的那一次不作数,下一轮按换上的这份重新判(第 3 期 C5;Codex 12-12)
@@ -1112,7 +1129,8 @@ export async function recheckAddonDeep(a: AmadeusPlugin, run: (base: AmadeusPlug
   try {
     const result = await run(base)
     if (!live()) return
-    await acceptDeepTrial(a, base, result)
+    const bind = await prepareDeepEvidence(a.deep, result)
+    if (live()) bind(a, base)
   } catch { if (live()) forgetDeepTrial(a) }
   if (!live()) return
   refreshDeep()
@@ -2004,6 +2022,7 @@ function sendSummary(): void {
           ? [{ name: '', state: st.state, notShown: 0, removedPoints, countedElsewhere: true }]
           : []
         const row: AddonSummaryAddon = {
+          ...(st.state === 'confirm' && st.deep?.reason === 'unreviewed' && { deepUnreviewed: true }),
           removedPoints,
           name: pluginDisplayName(a, locale), state: st.state, notShown: ADDON_RUNNING_STATES.has(st.state) ? st.counts['not-shown'] ?? 0 : 0,
           ...(into && into.id !== base.id ? { mergedElsewhere: true } : {}),
@@ -2018,6 +2037,7 @@ function sendSummary(): void {
         if (bucket || row.notShown) visibleFrom.set(base.id, from)
         // 「用到的工具没了」只在这一类有字的拓展上说;进补发的签名(新结论不被旧回包核销,同一结论补发不另起一封)
         const toldTools = (bucket || st.state === 'not-shown') && row.toolsMissing?.length ? [[...row.toolsMissing].sort()] : []
+        if (row.deepUnreviewed) scopeParts.push(JSON.stringify([base.id, a.id, 'deepUnreviewed']))
         if (bucket || row.notShown || row.similar || toldTools.length) scopeParts.push(JSON.stringify([base.id, a.id, a.version, bucket, row.notShown, !!row.similar, ...toldTools]))
         if (toldTools.length) visibleFrom.set(base.id, from)
         return [row]

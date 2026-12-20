@@ -40,6 +40,8 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { applyDeepChange, deepPages, installedDeepEvidence, type DeepWindow } from './addonDeepHost'
+import { deepFailure, DeepReason, sameDeepPair, type DeepChange, type DeepCheckEvidence } from '../shared/addonDeep'
 import { createAddonSampleRunner } from './addonSamples'
 import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebase'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
@@ -63,7 +65,7 @@ import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCAL
  * 负责:建窗 + 配置持久化(IPC)+ 托管内置 tangu-server(managed 模式,backendManager)。
  * agent 调用由 renderer 直连 HTTP/SSE(localhost),不经主进程代理。
  */
-import { app, BaseWindow, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, MessageChannelMain, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
 import { basename, dirname, isAbsolute, join, relative, toNamespacedPath } from 'path'
 import { pathToFileURL } from 'url'
 import { readFile, writeFile, mkdir, readdir, stat, lstat, rename, cp, rm } from 'fs/promises'
@@ -1381,7 +1383,7 @@ const clipEntrancePorts = (): readonly number[] => {
 const clipEntranceOn = (): boolean => process.env.FORSION_CLIP_ENTRANCE !== '0'
 /** 配对在途表:门铃收下的请求,打开互联后由正式服务交出令牌(两者共用这一份)。 */
 const unitPairStore = newPairStore()
-let amadeusReadPlugins: (() => Promise<ExternalPluginSource[]>) | null = null // registerAmadeusIpc 返回时赋上
+let amadeusReadPlugins: (ReturnType<typeof registerAmadeusIpc>['readExternalPlugins']) | null = null // registerAmadeusIpc 返回时赋上
 let amadeusDevPluginRoots: (() => Promise<Array<{ id: string; dir: string }>>) | null = null
 let amadeusVaultFace: import('./amadeus/ipc').VaultFace | null = null // 同上;unitWeb /vault/* 的本地库面
 // 登录成功后踢一次 Amadeus 云同步引擎(值由 registerAmadeusIpc 返回时赋上)。否则引擎状态卡在
@@ -7523,6 +7525,56 @@ const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
   copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
   log: (m) => console.log(m),
 }) : null
+function deepWindow(win: BrowserWindow): DeepWindow {
+  return {
+    id: win.id,
+    ask: request => new Promise(resolve => {
+      const { port1, port2 } = new MessageChannelMain()
+      const finish = (value: unknown) => { clearTimeout(timeout); port1.close(); resolve(value) }
+      const timeout = setTimeout(() => finish(null), 5000)
+      port1.once('message', e => finish(e.data))
+      port1.start()
+      try { win.webContents.postMessage('addons:deep:request', request, [port2]) } catch { finish(null) }
+    }),
+  }
+}
+const deepWindows = () => [mainWindow, ...detachedWindows.values(), ...miniWindows(), ...floatingWindows.values(), pipWindow]
+  .filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
+const deepUi = (e: Electron.IpcMainInvokeEvent) => isTrustedSender(e) && !SANDBOX && pluginAddonDeepEnabled() &&
+  !!mainWindow && !mainWindow.isDestroyed() && (e.sender === mainWindow.webContents ||
+    (floatingTargets.get('settings')?.builtin === 'settings' && e.sender === floatingWindows.get('settings')?.webContents))
+const pendingDeep = new Map<string, Promise<DeepCheckEvidence>>()
+ipcMain.handle('addons:deep:check', (e, addon: unknown, base: unknown) => {
+  if (!isTrustedSender(e) || !pluginAddonDeepEnabled() || !sampleSandbox || !addonSampleRunner || !amadeusReadPlugins ||
+      typeof addon !== 'string' || typeof base !== 'string' || !deepWindows().some(w => w.webContents === e.sender)) {
+    return deepFailure(DeepReason.Disabled)
+  }
+  return verifyInstalledDeep(addon, base)
+})
+function verifyInstalledDeep(addon: string, base: string): Promise<DeepCheckEvidence> {
+  if (!sampleSandbox || !addonSampleRunner || !amadeusReadPlugins) return Promise.resolve(deepFailure(DeepReason.Disabled))
+  const key = JSON.stringify([addon, base])
+  const pending = pendingDeep.get(key)
+  if (pending) return pending
+  const run = addonSampleRunner.enqueue(() => installedDeepEvidence(forsionHomeDir(),
+    () => amadeusReadPlugins!({ dev: true, addons: true, inspect: true }), sampleSandbox, addon, base))
+    .finally(() => pendingDeep.delete(key))
+  pendingDeep.set(key, run)
+  return run
+}
+ipcMain.handle('addons:deep:pages', (e, base: unknown) => deepUi(e) && typeof base === 'string'
+  ? deepPages(deepWindows().map(deepWindow), base) : null)
+ipcMain.handle('addons:deep:change', async (e, change: DeepChange) => {
+  if (!deepUi(e) || typeof change?.addonId !== 'string' || typeof change.baseId !== 'string') return false
+  // The package may have changed while the dialog was open. Recount pages after the trial.
+  if (change.op === 'enable' || change.op === 'resume') {
+    if (!change.pair) return false
+    const fresh = await verifyInstalledDeep(change.addonId, change.baseId)
+    if (!fresh.ok || fresh.source !== 'local' || !sameDeepPair(fresh.pair, change.pair) || !deepUi(e)) return false
+  }
+  return applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change)
+})
+
 // 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
 // 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
 ipcMain.handle('addons:runSamples', (e, req: unknown) => {
