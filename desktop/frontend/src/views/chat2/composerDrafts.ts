@@ -59,6 +59,24 @@ export function clearDraft(key: string, keepText = false, sentText?: string, sen
 const isBlank = (d: ComposerDraft | undefined): boolean =>
   !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
+export function fillBlankDraft(key: string, text: string): boolean {
+  const draft = useComposerDrafts.getState()[key]
+  if (!isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
+  // An untouched inbox handoff belongs to this account. Once edited it is the user's draft.
+  const inserted = { ...(draft ?? EMPTY), text }
+  useComposerDrafts.setState({ [key]: inserted })
+  if (useComposerDrafts.getState()[key] !== inserted) return false
+  const off = window.tangu?.onAuthChanged?.(event => {
+    if (event?.committed !== false && useComposerDrafts.getState()[key] === inserted) clearDraft(key)
+  })
+  if (off) {
+    const stop = useComposerDrafts.subscribe(all => {
+      if (all[key] !== inserted) { off(); stop() }
+    })
+  }
+  return true
+}
+
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
 export function moveDraft(from: string, to: string): void {
   useComposerDrafts.setState((all) => {

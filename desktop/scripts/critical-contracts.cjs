@@ -43,7 +43,7 @@ const suites = {
     'src/contracts/intelligentUiSnapshot.test.ts',
     'src/tools/builtin/pluginSandbox.test.ts',
     // Plugin add-ons: rebase request / reason contract shared with the renderer.
-    'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/db/migrate.inbox.test.ts',
+    'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)
@@ -144,7 +144,7 @@ const suites = {
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',
-    'frontend/src/amadeus/plugins/addons/points.test.ts',
+    'frontend/src/amadeus/plugins/addons/points.test.ts', 'frontend/src/amadeus/plugins/addons/pointSuggestions.test.ts',
     'frontend/src/amadeus/plugins/addons/commands.test.ts',
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
@@ -155,7 +155,7 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
     'electron/addonDeepTrial.test.ts', 'electron/pluginSandbox.test.ts', 'electron/sandboxChild.test.ts', 'frontend/src/sandbox/sandboxSampleStep.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
-    'frontend/src/views/inbox/AddonProposalCard.test.ts',
+    'frontend/src/views/inbox/AddonProposalCard.test.ts', 'frontend/src/views/inbox/AddonPointSuggestionCard.test.ts',
     // Plugin add-ons (G-ui): no main-process English original in a toast, letters with an inbox deadline and a retry,
     // a thrown read of the noted data choices is not "nothing noted", an untouched "Your call" row stays undecided.
     'frontend/src/amadeus/plugins/addons/failureText.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.notify.test.ts',

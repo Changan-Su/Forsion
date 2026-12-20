@@ -331,13 +331,21 @@ export const useInbox = create<InboxState>((set, get) => ({
     }
     pollTimer = window.setInterval(tickBody, 15_000)
     // 连接从非 ok → ok 立即首拉(角标零等待);boot 已 ok 时下一 tick 也只有 15s。
-    let prev = useApp.getState().connState
-    let prevToken = useApp.getState().cfg.token
-    unsubConn = useApp.subscribe((s) => {
-      if (s.connState === 'ok' && prev !== 'ok') void get().refreshUnread()
-      if ((s.connState === 'ok' && prev !== 'ok') || s.cfg.token !== prevToken) void pull()
-      prev = s.connState
-      prevToken = s.cfg.token
+    // The account can change before the cloud channel is replaced. Discard pending reads as well as visible mail.
+    const clearMailbox = () => {
+      inboxGeneration++
+      referencedLetter = undefined
+      lastLatestId = undefined
+      lastRevision = undefined
+      set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
+      setBadge(0)
+    }
+    unsubConn = useApp.subscribe((s, prev) => {
+      const previousAccount = prev.authInfo?.loggedIn && prev.authInfo.accountId
+      if (previousAccount && (!s.authInfo?.loggedIn || previousAccount !== s.authInfo.accountId)) clearMailbox()
+      const connected = s.connState === 'ok' && prev.connState !== 'ok'
+      if (connected) void get().refreshUnread()
+      if (connected || s.cfg.token !== prev.cfg.token) void pull()
     })
     // 广播的中英文在 listInbox 里挑:切界面语言时重拉一遍已载入的列表
     unsubLocale = subscribeLocale(() => {
@@ -345,12 +353,7 @@ export const useInbox = create<InboxState>((set, get) => ({
       if (get().archivedLoaded) void get().refreshArchived()
     })
     unsubChannel = subscribeInboxChannel(() => {
-      inboxGeneration++
-      referencedLetter = undefined
-      lastLatestId = undefined
-      lastRevision = undefined
-      set({ messages: [], archived: [], archivedLoaded: false, listLoaded: false, selectedId: null, unreadCount: 0 })
-      setBadge(0)
+      clearMailbox()
       void get().refreshList()
       void get().refreshUnread()
     })

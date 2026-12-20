@@ -88,3 +88,16 @@
 .plugin-addon-engine-inline { font-family: var(--font-mono); font-size: inherit; }
 .plugin-addon-engine-more { padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-caption); line-height: 1.6; cursor: pointer; }
 .plugin-addon-engine-more:hover { background: var(--overlay-light); color: var(--text); }
+
+.addon-point-ask { display: grid; gap: 7px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.addon-point-ask b { font-size: var(--ui-font-body); font-weight: 600; }
+.addon-point-ask p { margin: 0; color: var(--text-muted); }
+.addon-point-ask dl {
+  display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; gap: 10px 18px;
+  margin: 0; padding: 9px 12px; background: var(--overlay-light); border-radius: var(--radius-sm);
+}
+.addon-point-ask dt, .addon-point-actions { font-size: var(--ui-font-caption); color: var(--text-faint); }
+.addon-point-ask dd { margin: 0; font-weight: 550; }
+.addon-point-actions { align-items: center; }
+.addon-point-actions > span { flex: 1 1 235px; }
+.addon-point-actions > div { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }

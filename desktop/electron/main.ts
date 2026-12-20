@@ -55,7 +55,7 @@ import { parseStageCalendar, parseStageScript, startStageEngine } from './stageE
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
-import { normalizeFloatingPanelOpenOptions, normalizeMainAction, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
+import { normalizeFloatingPanelOpenOptions, normalizeMainAction, pointSuggestionRecipient, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
 import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync'
 /**
  * Tangu 桌面 GUI — Electron 主进程。
@@ -6881,6 +6881,14 @@ app.whenReady().then(async () => {
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {
     const req = isTrustedSender(e) ? normalizeMainAction(rawAction, rawPayload) : undefined
     if (!req) return
+    if (req.action === 'addon-point-suggestion') {
+      if (!pluginAddonPointSuggestionsEnabled()) return
+      const settings = floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') : undefined
+      if (!mainWindow || mainWindow.isDestroyed() || !settings || settings.isDestroyed()) return
+      const recipient = pointSuggestionRecipient(e.sender, mainWindow.webContents, settings.webContents)
+      if (recipient && !recipient.isDestroyed()) recipient.send('window:mainAction', req.action, req.payload)
+      return
+    }
     // 用户那份的插件变了(商店装 / 卸、设置里卸):沙箱的「已安装」跟着重算,别拿卸载之前的结论挡按钮
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、

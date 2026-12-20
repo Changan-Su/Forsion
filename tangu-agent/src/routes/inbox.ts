@@ -16,6 +16,7 @@
  * `deliver_at IS NULL OR <= now` 过滤兜历史行——存量未到期定时消息按原时刻优雅日落,不提前冒出。
  * DELETE=软删,理由见 migrate.ts。
  */
+import { parseAddonPointSuggestion, type AddonPointSuggestion } from '../contracts/addonPointSuggestion.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { localMail } from '../services/agentMailbox.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
@@ -73,7 +74,8 @@ export interface AddonProposalThread {
 type Thread =
   | { kind: 'feedback'; ticketId: string; event?: string }
   | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
-  | AddonProposalThread;
+  | AddonProposalThread
+  | AddonPointSuggestion;
 
 /** 上限照服务端(proposals.ts / addons.ts):说明 4000、作者的话 1000、拓展名 100(一行)、插件名 255(商店条目名)、版本号 64、提议人附的挂接清单 256 项 × 16 个字段。 */
 export const ADDON_PROPOSAL_MESSAGE_MAX = 4000;
@@ -178,7 +180,7 @@ export function parseAddonProposalThread(p: unknown): AddonProposalThread | null
 
 /** thread 只认服务端广播落下来的行(sender_kind='server'):本地 POST /agent/inbox 与 agent 信永远没有它;
  *  形状只认 {kind:'feedback', ticketId:<uuid>}(客户端据此挂回复框、按 ticketId 打反馈 API)、market-comment、
- *  addon-proposal(逐项核,parseAddonProposalThread),别的一律当无线程。 */
+ *  addon-proposal、addon-point-suggestion(逐项核),别的一律当无线程。 */
 function parseThread(r: any): Thread | null {
   if (r.sender_kind !== 'server' || !r.thread) return null;
   try {
@@ -187,6 +189,7 @@ function parseThread(r: any): Thread | null {
     if (p?.kind === 'feedback' && typeof p.ticketId === 'string' && /^[0-9a-fA-F-]{36}$/.test(p.ticketId)) {
       return { kind: 'feedback', ticketId: p.ticketId, ...(typeof p.event === 'string' ? { event: p.event } : {}) };
     }
+    if (p?.kind === 'addon-point-suggestion') return parseAddonPointSuggestion(p);
     if (p?.kind === 'addon-proposal') return parseAddonProposalThread(p);
   } catch { /* 脏行按无线程 */ }
   return null;

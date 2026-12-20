@@ -85,6 +85,7 @@ import { readTangu } from '../tanguSeam'
 import type { AmadeusPlugin } from '../types'
 import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './attribution'
 import { addonsEnabled } from './flag'
+import { startPointSuggestions, refreshPointSuggestions } from './pointSuggestions'
 import { checkCommandTarget } from './commands'
 import { addonBaseDataAllowed, addonDataFieldsAt, baseSealed } from './data'
 import { addonDataChoicesState, loadAddonDataChoices, subscribeAddonDataChoices } from './dataAccess'
@@ -2091,7 +2092,8 @@ export function startAddonControl(): void {
     () => addonHooks.setOrder(null),
     () => setActivityProbe(null),
     onAddonDataJudged((id) => { probedAt.delete(id); bumpViews(); scheduleCheckup() }), // 记录在这个窗口变了:这一版该探的再探
-    startAddonPreswap(() => scheduleCheckup()), // 商店更新器的状态变了(暂存了新版 / 开关 / 挡住的)→ 再核一遍换版前的结论
+    startPointSuggestions(host),
+    startAddonPreswap(() => { scheduleCheckup(); refreshPointSuggestions() }), // 商店更新器的状态变了(暂存了新版 / 开关 / 挡住的)→ 再核一遍换版前的结论
     // 读数据的选择变了(读到了 / 用户改了 / 别的窗口改了):设置页重画、再体检(在等的样例发出去;照另一档跑出来的样例结果不再作数,R2 P1-5)
     subscribeAddonDataChoices(() => { if (addonDataChoicesState().status === 'ok') choicesRetryFails = 0; bumpViews(); scheduleCheckup() }),
   ]
