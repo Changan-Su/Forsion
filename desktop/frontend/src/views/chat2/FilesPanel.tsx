@@ -602,7 +602,7 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
     if (canWrite()) items.push({ separatorBefore: true, label: t('panel.action.moveToTrash'), icon: <Trash2 size={13} />, danger: true, run: () => void trashPaths([e.path]) })
     setMenu({ ...menuPos(ev, items.length), items })
   }
-  const onWsMenu = (ev: React.MouseEvent, ws: WorkspaceDescriptor): void => {
+  const onWsMenu = (ev: React.MouseEvent, ws: WorkspaceDescriptor, blank = false): void => {
     if (!ws.path) return
     ev.preventDefault(); ev.stopPropagation()
     const path = ws.path
@@ -611,7 +611,13 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
       items.push({ label: t('panel.action.newFile'), icon: <FilePlus2 size={13} />, run: () => { onEnterWorkspace?.(ws.key); setCreating({ dir: path, kind: 'file' }) } })
       items.push({ label: t('panel.action.newFolder'), icon: <FolderPlus size={13} />, run: () => { onEnterWorkspace?.(ws.key); setCreating({ dir: path, kind: 'folder' }) } })
     }
-    items.push(...transferRows([], path))
+    // Only blank space can inherit a selection. Never borrow rows from another project.
+    const group = blank && scrollRef.current?.querySelector('[data-workspace-key="' + CSS.escape(ws.key) + '"]')
+    const selected = group ? sel.ids.filter(id => {
+      const el = group.querySelector('[data-sel-id="' + CSS.escape(id) + '"]')
+      return el && el.getBoundingClientRect().height > 0
+    }) : []
+    items.push(...transferRows(selected.length === sel.ids.length ? selected : [], path))
     if (canReveal()) items.push({ label: t('panel.action.revealInFileManager'), icon: <FolderSearch size={13} />, run: () => void window.tangu?.revealHostPath?.(path) })
     items.push({ label: t('panel.files.refresh'), icon: <RefreshCw size={13} />, run: () => bumpDir(path) })
     setMenu({ ...menuPos(ev, items.length), items })
@@ -750,7 +756,7 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
                 <button className="t2s-group-add" title={t('panel.files.refresh')} onClick={() => { if (ws.path) loadRoot(ws.key, ws.path) }}><RefreshCw size={13} /></button>
               </div>
               <AnimatedCollapse open={open}>
-                <div className="t2sf-tree" onContextMenu={ev => { if (ev.target === ev.currentTarget || (ev.target as Element).closest('.t2sf-empty')) onWsMenu(ev, ws) }}>
+                <div className="t2sf-tree" onContextMenu={ev => { if (ev.target === ev.currentTarget || (ev.target as Element).closest('.t2sf-empty')) onWsMenu(ev, ws, true) }}>
                   {creating && ws.path && creating.dir === ws.path && (
                     <NameInput initial="" depth={1} onCommit={(n) => commitCreate(ws.path!, creating.kind, n)} onCancel={() => setCreating(null)} />
                   )}
@@ -782,10 +788,10 @@ export function FilesPanel({ workspaces, onOpenPreview, activeWorkspaceKey, onEn
           setMenu({ ...at, items: [
             { kind: 'head', label: t('panel.files.chooseRoot'), run: () => {} },
             ...locals.map(project => ({
-              label: project.name, detail: project.path ?? undefined, icon: <Folder size={13} />, run: () => onWsMenu(ev, project),
+              label: project.name, detail: project.path ?? undefined, icon: <Folder size={13} />, run: () => onWsMenu(ev, project, true),
             })),
           ] })
-        } else if (ws) onWsMenu(ev, ws)
+        } else if (ws) onWsMenu(ev, ws, true)
       }} onClick={(e) => { if (e.target === e.currentTarget) sel.clear() }}>
         {sessionGroup}
         {ordered.filter((w) => w.key === pinKey).map(renderWs)}

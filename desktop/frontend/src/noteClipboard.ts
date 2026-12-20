@@ -23,13 +23,13 @@ registerMessages({
   'treeClip.recursive': { zh: '不能放入自身或子目录', en: 'Cannot paste inside itself or its descendants' },
   'treeClip.unsupported': { zh: '包含隐藏文件或不支持的类型', en: 'Contains hidden files or unsupported entries' },
   'treeClip.empty': { zh: '没有可粘贴的文件', en: 'No files to paste' },
-  'treeClip.local': { zh: '仅支持同一桌面本地库', en: 'Requires the same local desktop vault' },
+  'treeClip.local': { zh: '仅支持桌面端同一份本机智库', en: 'Requires the same local desktop vault' },
   'treeClip.select': { zh: '请先选择文件', en: 'Select files first' },
   'treeClip.target': { zh: '请选择目标目录', en: 'Choose a destination folder' },
   'treeClip.conflict': { zh: '存在同名项目。确定保留两份，取消跳过同名项。', en: 'Name conflict. Choose OK to keep both or Cancel to skip conflicts.' },
   'treeClip.failed': { zh: '未完成，请检查来源、目标和权限：{names}', en: 'Incomplete. Check sources, destination and permissions: {names}' },
   'treeClip.warning': { zh: '已写入，请检查子目录及引用：{names}', en: 'Written. Check child folders and references: {names}' },
-  'treeClip.db': { zh: '数据库无法安全复制', en: 'Databases cannot be safely duplicated' },
+  'treeClip.db': { zh: '无法安全复制多维表', en: 'Databases cannot be safely duplicated' },
   'treeClip.done': { zh: '已粘贴：{names}', en: 'Pasted: {names}' },
 })
 type Item = EntryReceipt & { source: string }
@@ -42,6 +42,12 @@ let generation = 0
 export function clearNoteClip() {
   generation++
   if (get()) useNoteClipboard.setState({ clip: null })
+}
+// A pending cut must expire even while the tree is unmounted.
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  window.addEventListener('forsion:file-clipboard', clearNoteClip)
+  document.addEventListener('copy', clearNoteClip, true)
+  document.addEventListener('cut', clearNoteClip, true)
 }
 function reason(error: unknown) {
   const message = String(error)

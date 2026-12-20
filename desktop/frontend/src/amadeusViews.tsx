@@ -1477,17 +1477,6 @@ export function AmadeusPagesView() {
     })
   }
   const clip = useNoteClipboard(s => s.clip)
-  useEffect(() => {
-    if (!clip) return
-    window.addEventListener('forsion:file-clipboard', clearNoteClip)
-    document.addEventListener('copy', clearNoteClip)
-    document.addEventListener('cut', clearNoteClip)
-    return () => {
-      window.removeEventListener('forsion:file-clipboard', clearNoteClip)
-      document.removeEventListener('copy', clearNoteClip)
-      document.removeEventListener('cut', clearNoteClip)
-    }
-  }, [clip])
   const cutting = (p: string) => clip?.mode === 'cut' && clip.root === vaultRoot && clip.items.some(i => i.source === p)
   const ambiguous = !!q || flatList || tagsTab || inListSearch
   const selected = () => sel.ids.filter(p => scrollRef.current?.querySelector('[data-sel-id="' + CSS.escape(p) + '"]'))
@@ -1598,6 +1587,9 @@ export function AmadeusPagesView() {
         id: 'reveal', label: t('objects.file.reveal'), icon: <FolderOpen size={13} />, run: () => window.tangu?.revealHostPath?.(vaultRoot),
       })
       tools.push({ id: 'refresh', label: t('treeMenu.refresh'), icon: <RefreshCw size={13} />, run: () => ps().refreshStructure() })
+      // The phone's + and long-press are creation shortcuts. Keep all creators
+      // one tap away and omit desktop-only file transfer actions.
+      if (phone) return { title: t('amxv.phone.new'), sections: [{ items: creationItems(f) }, { items: [...importRows, ...tools] }] }
       return { title: t('amxv.phone.new'), sections: [{ items: [create, ...importRows] }, { items: edits }, { items: tools }] }
     }
     const blocked = protectedFolder(f)
