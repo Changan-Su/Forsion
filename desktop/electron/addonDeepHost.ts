@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { deepFailure, DeepReason, type DeepChange, type DeepCheckEvidence } from '../shared/addonDeep'
+import { deepFailure, DeepReason, type DeepChange, type DeepCheckEvidence, type DeepRequest, type DeepSurface, type DeepWindowPages } from '../shared/addonDeep'
 import type { ExternalPluginSource } from '../shared/amadeus/ipc'
 import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 import { readPluginInstallRecord } from './pluginInstallRecord'
@@ -42,22 +42,37 @@ export async function installedDeepEvidence(
   } catch { return unknown }
 }
 
-export type DeepWindow = { id: number; ask(request: string | DeepChange): Promise<unknown> }
+export type DeepWindow = { id: number; ask(request: DeepRequest): Promise<unknown> }
 
-/** A missing window reply is not an empty page list. Recount immediately before handing the change to the main renderer. */
-export async function deepPages(windows: DeepWindow[], id: string): Promise<string[] | null> {
+export function deepHostWindows<T extends { id: number; isDestroyed(): boolean }>(hosts: {
+  main: T | null; detached: Iterable<T>; mini: Iterable<T>; autoMini: T | null; floating: Iterable<T>; pip: T | null
+}): T[] {
+  const all = [hosts.main, ...hosts.detached, ...hosts.mini, hosts.autoMini, ...hosts.floating, hosts.pip]
+  return [...new Set(all.filter((w): w is T => !!w && !w.isDestroyed()))].sort((a, b) => a.id - b.id)
+}
+
+function surface(x: unknown): x is DeepSurface {
+  const s = x as DeepSurface
+  return !!s && (s.running === null || typeof s.running === 'string') && Array.isArray(s.pages) &&
+    s.pages.every(p => typeof p?.id === 'string' && p.id && typeof p.title === 'string' && p.title.trim())
+}
+
+/** Keep window and instance identities even when the visible page titles happen to be identical. */
+export async function deepPages(windows: DeepWindow[], id: string): Promise<DeepWindowPages[] | null> {
   if (!windows.length) return null
   const replies = await Promise.all(windows.map(w => w.ask(id).catch(() => null)))
-  if (!replies.every((r): r is string[] => Array.isArray(r) && r.every(t => typeof t === 'string' && !!t.trim()))) return null
-  return replies.flat().sort()
+  if (!replies.every(surface)) return null
+  return replies.map((reply, i) => ({ windowId: windows[i].id, running: reply.running, pages: reply.pages }))
 }
 
 export async function applyDeepChange(windows: () => DeepWindow[], main: DeepWindow, change: DeepChange): Promise<boolean> {
   if (!change || !['enable', 'disable', 'original-only', 'resume'].includes(change.op) ||
-      typeof change.baseId !== 'string' || typeof change.addonId !== 'string' || !Array.isArray(change.pages)) return false
+      typeof change.baseId !== 'string' || typeof change.addonId !== 'string') return false
   const before = windows()
   const pages = await deepPages(before, change.baseId)
-  if (!pages || JSON.stringify(pages) !== JSON.stringify(change.pages) ||
-      before.map(w => w.id).join() !== windows().map(w => w.id).join()) return false
+  if (!pages || !before.some(w => w.id === main.id) || before.map(w => w.id).join() !== windows().map(w => w.id).join()) return false
+  if (change.pages === null) {
+    if (change.op !== 'disable' || pages.some(w => w.running === change.addonId)) return false
+  } else if (JSON.stringify(pages) !== JSON.stringify(change.pages)) return false
   return await main.ask(change) === true
 }

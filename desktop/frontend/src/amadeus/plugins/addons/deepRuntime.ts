@@ -5,7 +5,10 @@ import type { AmadeusPlugin } from '../types'
 import { readDisabledPreference } from '../pluginDisabled'
 import { addonDeepEnabled } from './flag'
 import { checkedEntry, deepCheck, forgetDeepTrial, installedTrial, prepareDeepEvidence } from './deepCheck'
-import { addonsOf, baseOfAddon, confirmAddonDeep, deepPreferences, revokeAddonDeep, setOriginalOnly } from './control'
+import {
+  addonHold, addonStatus, addonsOf, baseOfAddon, confirmAddonDeep, deepPreferences, releaseDeepHold,
+  saveDeepSwitch, setOriginalOnly, waiveAddonMerged, waiveAddonSampleFailure,
+} from './control'
 
 type Plugin = AmadeusPlugin
 export type DeepLoad = NonNullable<ReturnType<typeof checkedEntry>>
@@ -83,31 +86,41 @@ export function planDeepLoads(plugins: Plugin[], want: Set<string>, code: Map<st
 
 export function commitDeepChange(change: DeepChange, state: {
   plugins: Plugin[]; activeIds: string[]; disabledIds: string[]
-  enable(id: string): void; disable(id: string): void
-}): boolean {
+  enable(id: string, save: () => boolean): boolean; disable(id: string, save: () => boolean): boolean
+}, retry: (id: string) => void, refresh: () => void): boolean {
   const a = state.plugins.find(p => p.id === change.addonId)
   const b = a && baseOfAddon(a, state.plugins)
-  if (!a?.deep || !b || b.id !== change.baseId || !state.activeIds.includes(b.id)) return false
+  if (!a?.deep || !b || b.id !== change.baseId) return false
   const prefs = deepPreferences(a.id, b.id)
   const off = readDisabledPreference()
-  if (!prefs || !off || JSON.stringify(off) !== JSON.stringify(state.disabledIds)) return false
+  if (!prefs || !off || [a.id, b.id].some(id => off.includes(id) !== state.disabledIds.includes(id))) return false
   const current = deepCheck(a, b)
   const shown = change.pair
   if (shown ? !current.pair || !sameDeepPair(current.pair, shown) : !!current.pair) return false
-  if (change.op === 'original-only' || change.op === 'resume') {
-    if (prefs.only !== (change.op === 'resume') || !shown || !current.confirmed || off.includes(a.id)) return false
-    return setOriginalOnly(b.id, !prefs.only)
-  }
   if (change.op === 'disable') {
-    if (off.includes(a.id)) return false
-    state.disable(a.id)
-    return readDisabledPreference()?.includes(a.id) === true && (!current.confirmed || revokeAddonDeep(a, shown!))
+    return !off.includes(a.id) && state.disable(a.id, () =>
+      !shown || (!current.confirmed && !current.failed) || saveDeepSwitch(a, shown, false))
   }
-  if (change.op !== 'enable' || prefs.only || prefs.held || !shown || !current.pair ||
+  if (!shown || off.includes(b.id) || (!state.activeIds.includes(b.id) && !current.failed)) return false
+  if (change.op === 'original-only' || change.op === 'resume') {
+    if (prefs.only !== (change.op === 'resume') || !current.confirmed || off.includes(a.id)) return false
+    return setOriginalOnly(b.id, !prefs.only, shown)
+  }
+  if (change.op !== 'enable' || prefs.only || !current.pair ||
       addonsOf(b.id, state.plugins).some(other => other !== a && other.deep && !off.includes(other.id) && deepCheck(other, b).confirmed)) return false
-  if (off.includes(a.id)) {
-    state.enable(a.id)
-    if (readDisabledPreference()?.includes(a.id) !== false) return false
+  if (change.recovery) {
+    if (!current.confirmed || off.includes(a.id) || addonStatus(a).holdReason !== change.recovery) return false
+    return change.recovery === 'merged' ? waiveAddonMerged(a) : change.recovery === 'sample-failed' && waiveAddonSampleFailure(a)
   }
-  return current.confirmed || confirmAddonDeep(a, shown)
+  const paused = prefs.held || !!addonHold(a)
+  if (off.includes(a.id)) return state.enable(a.id, () => {
+    if (!current.confirmed && !saveDeepSwitch(a, shown, true)) return false
+    return !paused || releaseDeepHold(a, shown)
+  })
+  if (paused && !releaseDeepHold(a, shown)) return false
+  if (!current.confirmed) return confirmAddonDeep(a, shown, () => {
+    if (current.failed) { retry(b.id); retry(a.id) }
+  })
+  if (paused) refresh()
+  return true
 }

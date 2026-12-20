@@ -2,21 +2,26 @@ import React, { useEffect, useId, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { PanelsTopLeft, ShieldCheck, Undo2 } from 'lucide-react'
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
-import { pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginWanted, runningDeepAddon, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonControlRevision, addonStatus, originalOnly, setOriginalOnly, subscribeAddonControl } from '@amadeus/plugins/addons/control'
 import { deepCheck, hasDeepHistory } from '@amadeus/plugins/addons/deepCheck'
 import { addonDeepEnabled } from '@amadeus/plugins/addons/flag'
 import { addonRebaseActive, requestAddonRebase } from '@amadeus/plugins/addons/rebaseState'
-import { DeepReason, sameDeepPair, type DeepChange, type DeepExpression } from '../../../shared/addonDeep'
+import { DeepReason, sameDeepPair, type DeepChange, type DeepExpression, type DeepWindowPages } from '../../../shared/addonDeep'
 import { useI18n } from '../i18n'
+import { panelToast } from './PanelNotice'
 import { SettingsSwitch } from './SettingsPrimitives'
 import './MarketAddons.css'
 
 type Plugin = AmadeusPlugin
 type Operation = DeepChange['op']
-export const deepPaused = (a: Plugin) => addonStatus(a).state === 'confirm' && hasDeepHistory(a.id)
+export function deepPaused(a: Plugin) {
+  const status = addonStatus(a)
+  return (status.state === 'confirm' && hasDeepHistory(a.id)) ||
+    (!!status.deep?.failed && status.holdReason === 'confirm' && status.state !== 'off')
+}
 
 function formula(expr: DeepExpression, original: string): string {
   if (expr === 'originalDays') return original
@@ -29,10 +34,13 @@ function formula(expr: DeepExpression, original: string): string {
   return `(${left} ${{ add: '+', sub: '−', mul: '×', div: '÷' }[op]} ${right})`
 }
 
-function DeepDialog({ addon, base, op, close }: { addon: Plugin; base: Plugin; op: Operation; close(): void }) {
+export function DeepDialog({ addon, base, op, recovery, close }: {
+  addon: Plugin; base: Plugin; op: Operation; recovery?: DeepChange['recovery']; close(): void
+}) {
   const { t, locale } = useI18n()
   const title = useId()
-  const [pages, setPages] = useState<string[] | null>(null)
+  const [pages, setPages] = useState<DeepWindowPages[] | null>(null)
+  const titles = pages?.flatMap(w => w.pages.map(p => p.title))
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const [shown] = useState(() => deepCheck(addon, base))
@@ -53,7 +61,7 @@ function DeepDialog({ addon, base, op, close }: { addon: Plugin; base: Plugin; o
     if (!allowed || !pages || !api) return
     setBusy(true)
     try {
-      if (await api.change({ op, addonId: addon.id, baseId: base.id, pair: shown.pair, pages })) { close(); return }
+      if (await api.change({ op, recovery, addonId: addon.id, baseId: base.id, pair: shown.pair, pages })) { close(); return }
     } catch { /* Unknown outcome: never replay this action. */ }
     setBusy(false)
     setFailed(true)
@@ -79,8 +87,8 @@ function DeepDialog({ addon, base, op, close }: { addon: Plugin; base: Plugin; o
         </table> : null}
         <div className="un-list">
           <div className="un-row"><PanelsTopLeft size={15} aria-hidden /><div className="un-tx">
-            <span className="warn">{!pages ? t('addon.deep.unknownPages') : pages.length ?
-              t('addon.deep.pages', { base: baseName, n: pages.length, list: pages.join(t('common.listSep')) }) :
+            <span className="warn">{!titles ? t('addon.deep.unknownPages') : titles.length ?
+              t('addon.deep.pages', { base: baseName, n: titles.length, list: titles.join(t('common.listSep')) }) :
               t('addon.deep.noPages', { base: baseName })}</span><small>{t('addon.deep.save')}</small>
           </div></div>
           <div className="un-row"><ShieldCheck size={16} aria-hidden /><div className="un-tx">
@@ -108,20 +116,34 @@ export function DeepControls({ addon, base, details, stuck }: { addon: Plugin; b
   const [op, setOp] = useState<Operation>()
   useSyncExternalStore(subscribeAddonControl, addonControlRevision)
   const active = usePluginStore(s => s.activeIds)
-  const wanted = pluginWanted(addon, usePluginStore(s => s.disabledIds))
+  const disabled = usePluginStore(s => s.disabledIds)
+  const wanted = pluginWanted(addon, disabled)
+  const check = deepCheck(addon, base)
+  const [saving, setSaving] = useState(false)
   const paused = deepPaused(addon)
   const on = wanted && (active.includes(addon.id) || hasDeepHistory(addon.id))
-  const blocked = !!stuck || !!addon.blocked || originalOnly(base.id) || !active.includes(base.id)
+  const blocked = !!stuck || !!addon.blocked || originalOnly(base.id) ||
+    (!active.includes(base.id) && !(check.failed && pluginWanted(base, disabled)))
+  const toggle = async (next: boolean) => {
+    if (next || runningDeepAddon(base.id) === addon.id) { setOp(next ? 'enable' : 'disable'); return }
+    // Only save a preference when no window is running this entry. The main process rechecks every host.
+    setSaving(true)
+    try {
+      const ok = await window.tangu?.addonDeep?.change({ op: 'disable', addonId: addon.id, baseId: base.id, pair: check.pair, pages: null })
+      if (!ok) panelToast(t('addon.deep.failed'), true)
+    } catch { panelToast(t('addon.deep.failed'), true) }
+    finally { setSaving(false) }
+  }
   return <>
     {details && (paused ? <>
       <button type="button" className="btn ghost sm" data-addon-deep-enable={addon.id}
-        disabled={blocked || !deepCheck(addon, base).pair} onClick={() => setOp('enable')}>{t('addon.deep.again')}</button>
+        disabled={blocked || !check.pair || saving} onClick={() => setOp('enable')}>{t('addon.deep.again')}</button>
       {!addonRebaseActive(addon.id) && !stuck && <button type="button" className="btn ghost sm" data-addon-rebase={addon.id} data-addon-rebase-reason="confirm"
         onClick={() => requestAddonRebase({ op: 'start', addonId: addon.id })}>{t('addon.deep.ask')}</button>}
     </> : <button type="button" className="btn ghost sm" data-addon-review={addon.id} disabled={blocked}
-      onClick={() => setOp(on ? 'disable' : 'enable')}>{t('addon.deep.review')}</button>)}
-    <SettingsSwitch data-plugin-switch="" checked={on} disabled={blocked} label={pluginDisplayName(addon, locale)}
-      onChange={next => setOp(next ? 'enable' : 'disable')} />
+      onClick={() => setOp(runningDeepAddon(base.id) === addon.id ? 'disable' : 'enable')}>{t('addon.deep.review')}</button>)}
+    <SettingsSwitch data-plugin-switch="" checked={on} disabled={saving || (!on && blocked)} label={pluginDisplayName(addon, locale)}
+      onChange={next => void toggle(next)} />
     {op && <DeepDialog addon={addon} base={base} op={op} close={() => setOp(undefined)} />}
   </>
 }
@@ -137,7 +159,7 @@ export function DeepOriginalSwitch({ base, addons, only }: { base: Plugin; addon
   const toggle = (next: boolean) => {
     const active = deep.find(a => deepCheck(a, base).confirmed)
     if (active) setChange({ addon: active, op: next ? 'original-only' : 'resume' })
-    else setOriginalOnly(base.id, next)
+    else if (!setOriginalOnly(base.id, next)) panelToast(t('pluginhost.preferenceFailed'), true)
   }
   return <>
     <SettingsSwitch data-addon-original-only="" checked={only} disabled={unknown} label={t('settings.amadeusPlugins.addons.originalOnly')} onChange={toggle} />

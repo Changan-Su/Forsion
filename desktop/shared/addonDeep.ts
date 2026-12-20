@@ -137,18 +137,25 @@ export interface DeepPair {
 }
 export type DeepCheckEvidence = DeepResult<{ pair: DeepPair; source: 'local' | 'store' | 'unknown'; rows: DeepSample[]; entry?: { original: string; patched: string } }>
 
+export type DeepPage = { id: string; title: string }
+export type DeepSurface = { running: string | null; pages: DeepPage[] }
+export type DeepWindowPages = DeepSurface & { windowId: number }
 export type DeepChange = {
   op: 'enable' | 'disable' | 'original-only' | 'resume'
+  recovery?: 'merged' | 'sample-failed'
   baseId: string
   addonId: string
   pair?: DeepPair
-  pages: string[]
+  /** null is only valid for switching off an inactive add-on without a restart. */
+  pages: DeepWindowPages[] | null
 }
+export type DeepRequest = string | DeepChange | { op: 'failed'; pair: DeepPair }
 export interface DeepBridge {
+  failed(pair: DeepPair): Promise<boolean>
   check(addonId: string, baseId: string): Promise<DeepCheckEvidence>
-  pages(baseId: string): Promise<string[] | null>
+  pages(baseId: string): Promise<DeepWindowPages[] | null>
   change(change: DeepChange): Promise<boolean>
-  listen(handler: (request: string | DeepChange) => string[] | boolean | null | Promise<boolean>): () => void
+  listen(handler: (request: DeepRequest) => DeepSurface | boolean | null | Promise<boolean>): () => void
 }
 
 export const sameDeepPair = (a: DeepPair, b: DeepPair) => a.baseId === b.baseId && a.baseVersion === b.baseVersion && a.entryHash === b.entryHash

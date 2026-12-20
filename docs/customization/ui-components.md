@@ -474,6 +474,8 @@ useViewModes(leaf.id, { modes, value, onChange })
 <ViewModeSwitch spec={{ modes, value, onChange }} />
 ```
 
+原生组件直接传 `spec` 时，可用 `onReselect(value)` 处理用户再次选择当前项的操作。此时不会调用 `onChange`。
+
 插件视图用 `ctx.ui?.setViewModes?.(el, spec)`：`el` 是 `mount()` 收到的那个元素，`spec` 的形状见下，`icon` 用插件图标词表里的名字（新增 `audio-lines` / `notebook-pen` / `list-checks`）。句柄 `{ set(id), update(patch), actions, dispose() }`：`set` 只改胶囊、不回调 `onChange`；`actions` 是同一行右边的空位，把自己栏里的按钮放进去，整个视图只剩一条头行。同一视图再调一次 = 覆盖；插件禁用 / 重载 / 视图关闭时宿主收回。少于 2 或多于 4 种同步抛错。旧宿主没有这个方法：保留自己的标签。
 
 ```js

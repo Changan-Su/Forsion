@@ -9,10 +9,15 @@ export function readDisabledPreference(): string[] | null {
   } catch { return null }
 }
 
-export function writeDisabled(ids: string[]): boolean {
-  if (!readDisabledPreference()) return false
+// Merge only the requested change. Storage events can lag behind another window's write.
+export function editDisabled(id: string | readonly string[], disabled: boolean): string[] | null {
+  const latest = readDisabledPreference()
+  if (!latest) return null
+  const ids = typeof id === 'string' ? [id] : id
+  const next = disabled ? [...latest, ...ids.filter(x => !latest.includes(x))] : latest.filter(x => !ids.includes(x))
+  if (next.length === latest.length) return latest
   try {
-    localStorage.setItem(DISABLED_KEY, JSON.stringify(ids))
-    return true
-  } catch { return false }
+    localStorage.setItem(DISABLED_KEY, JSON.stringify(next))
+    return next
+  } catch { return null }
 }

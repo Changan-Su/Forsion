@@ -409,11 +409,12 @@ const api = {
   pluginAddonPointSuggestionsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonPointSuggestionsEnabled') === true } catch { return false } },
   pluginAddonReplaceEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonReplaceEnabled') === true } catch { return false } },
   addonDeep: {
+    failed: pair => ipcRenderer.invoke('addons:deep:failed', pair),
     check: (id, base) => ipcRenderer.invoke('addons:deep:check', id, base),
     pages: base => ipcRenderer.invoke('addons:deep:pages', base),
     change: change => ipcRenderer.invoke('addons:deep:change', change),
     listen: handler => {
-      const receive = async (event: Electron.IpcRendererEvent, request: string | import('../shared/addonDeep').DeepChange) => {
+      const receive = async (event: Electron.IpcRendererEvent, request: import('../shared/addonDeep').DeepRequest) => {
         const port = event.ports[0]
         if (!port) return
         try { port.postMessage(await handler(request)) } catch { port.postMessage(null) }

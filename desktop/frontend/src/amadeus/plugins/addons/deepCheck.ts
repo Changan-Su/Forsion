@@ -6,9 +6,10 @@ import { addonDeepEnabled } from './flag'
 import { readAddonRecord, setRaw } from './surface'
 
 export const ADDON_DEEP_OK_PREFIX = 'forsion.pluginAddons.deepOk.v1.'
-type Decisions = { v: 1; pairs: DeepPair[] }
+type Decisions = { v: 1; pairs: DeepPair[]; failed?: DeepPair }
 export type DeepCheck = {
   confirmed: boolean
+  failed?: boolean
   pair?: DeepPair
   rows?: DeepSample[]
   reason?: DeepReason | 'unreviewed' | 'unchecked' | 'unreadable-confirmation'
@@ -27,7 +28,8 @@ function validPair(x: unknown): x is DeepPair {
 function decisions(id: string) {
   return readAddonRecord<Decisions>(ADDON_DEEP_OK_PREFIX + id, raw => {
     const d = raw as Decisions
-    return d?.v === 1 && Array.isArray(d.pairs) && d.pairs.every(p => validPair(p) && p.addonId === id) ? d : null
+    return d?.v === 1 && Array.isArray(d.pairs) && d.pairs.every(p => validPair(p) && p.addonId === id)
+      && (d.failed === undefined || (validPair(d.failed) && d.failed.addonId === id)) ? d : null
   })
 }
 
@@ -37,6 +39,8 @@ type Trial = { installed: boolean; entry?: { original: string; patched: string }
 const trialKey = (p: DeepPair) => JSON.stringify([p.addonId, p.baseId, p.entryHash, p.addonDigest, p.declarationHash])
 const trials = new Map<string, Trial>()
 const current = new Map<string, string>()
+// A failed save must never turn into permission to retry in this process.
+const unsavedFailures = new Map<string, DeepPair>()
 export function forgetDeepTrial(a: AmadeusPlugin): void {
   const key = current.get(a.id)
   if (key) trials.delete(key)
@@ -46,11 +50,11 @@ export function installedTrial(a: AmadeusPlugin): boolean {
   const key = current.get(a.id)
   return !!key && trials.get(key)?.installed === true
 }
-export function resetDeepTrialsForTest(): void { current.clear(); trials.clear() }
+export function resetDeepTrialsForTest(): void { current.clear(); trials.clear(); unsavedFailures.clear() }
 
 export function hasDeepHistory(id: string): boolean {
   const stored = decisions(id)
-  return stored.kind === 'unknown' || (stored.kind === 'ok' && stored.value.pairs.length > 0)
+  return unsavedFailures.has(id) || stored.kind === 'unknown' || (stored.kind === 'ok' && (!!stored.value.failed || stored.value.pairs.length > 0))
 }
 
 export async function prepareDeepEvidence(deep: NonNullable<AmadeusPlugin['deep']>, evidence: DeepCheckEvidence, installed = false) {
@@ -87,7 +91,7 @@ export function checkedEntry(a: AmadeusPlugin, base: AmadeusPlugin, original: st
   const key = trialKey(check.pair)
   const entry = trials.get(key)?.entry
   if (!entry || entry.original !== original || !entry.patched || entry.patched === original) return
-  return { key, addonId: a.id, code: entry.patched }
+  return { key, pair: check.pair, addonId: a.id, code: entry.patched }
 }
 
 export function deepCheck(a: AmadeusPlugin, base?: AmadeusPlugin): DeepCheck {
@@ -117,7 +121,23 @@ export function deepCheck(a: AmadeusPlugin, base?: AmadeusPlugin): DeepCheck {
   if (trial.rule !== deepDeclarationJson(a.deep)) return stop(DeepReason.DeclarationChanged)
   const stored = decisions(a.id)
   if (stored.kind === 'unknown') return stop('unreadable-confirmation')
-  return { confirmed: stored.kind === 'ok' && stored.value.pairs.some(p => sameDeepPair(p, pair)), pair: { ...pair }, rows: trial.rows }
+  const failure = unsavedFailures.get(a.id) ?? (stored.kind === 'ok' ? stored.value.failed : undefined)
+  const failed = !!failure && sameDeepPair(failure, pair)
+  return { confirmed: !failed && stored.kind === 'ok' && stored.value.pairs.some(p => sameDeepPair(p, pair)),
+    failed, pair: { ...pair }, rows: trial.rows }
+}
+
+/** Only the exact pair that failed loses approval. Do not tear down or retry during setup's error handler. */
+export function pauseFailedDeep(pair: DeepPair): boolean {
+  if (!validPair(pair)) return false
+  const prev = decisions(pair.addonId)
+  if (prev.kind === 'ok') {
+    const pairs = prev.value.pairs.filter(p => !sameDeepPair(p, pair))
+    if (pairs.length === prev.value.pairs.length) return true
+    if (setRaw(ADDON_DEEP_OK_PREFIX + pair.addonId, JSON.stringify({ ...prev.value, pairs, failed: pair }))) return true
+  }
+  unsavedFailures.set(pair.addonId, pair)
+  return false
 }
 
 /** Only the main window writes choices. Revocation also works when the trial can no longer run. */
@@ -131,8 +151,12 @@ export function setDeepDecision(a: AmadeusPlugin, base: AmadeusPlugin | undefine
   if (prev.kind === 'unknown') return false
   const d: Decisions = prev.kind === 'ok' ? prev.value : { v: 1, pairs: [] }
   const found = d.pairs.findIndex(p => sameDeepPair(p, shown))
-  if (allow === (found >= 0)) return true
-  if (allow) d.pairs.push(shown)
-  else d.pairs.splice(found, 1)
-  return setRaw(ADDON_DEEP_OK_PREFIX + a.id, JSON.stringify(d))
+  const failed = d.failed && sameDeepPair(d.failed, shown)
+  if (allow === (found >= 0) && !failed && !unsavedFailures.has(a.id)) return true
+  if (allow && found < 0) d.pairs.push(shown)
+  if (!allow && found >= 0) d.pairs.splice(found, 1)
+  if (failed) delete d.failed
+  if (!setRaw(ADDON_DEEP_OK_PREFIX + a.id, JSON.stringify(d))) return false
+  unsavedFailures.delete(a.id)
+  return true
 }

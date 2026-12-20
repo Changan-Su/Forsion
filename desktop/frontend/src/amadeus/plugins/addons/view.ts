@@ -171,7 +171,7 @@ const styles = new Map<string, HTMLStyleElement>()
 const mounts: Mount[] = []
 
 /** Include surfaces outside the workspace panels, such as a floating plugin view. */
-export const mountedPluginViews = (id: string): string[] => mounts.filter(m => !m.closed && m.pluginId === id).map(m => m.viewId)
+export const mountedPluginViews = (id: string) => mounts.filter(m => !m.closed && m.pluginId === id).map(({ viewId, seq }) => ({ viewId, seq }))
 /** 同一位置上几个拓展的先后:按挂接表 `byBase` 的先后(第 5 步设了详情页里的用户排序就跟着它),
  *  在视图这一次打开、这个拓展第一次挂上时定下,不随重画变;改了顺序下次打开生效。 */
 const rankOf = (baseId: string, addonId: string): number | undefined => {

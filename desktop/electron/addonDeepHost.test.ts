@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
 import { addonFolderDigest } from './addonDigest'
-import { applyDeepChange, deepPages, installedDeepEvidence } from './addonDeepHost'
+import { applyDeepChange, deepHostWindows, deepPages, installedDeepEvidence } from './addonDeepHost'
 import { checkInstalledDeep } from './addonDeepTrial'
 import { runTrialEntry } from '../frontend/src/sandbox/deepTrial'
 import type { PluginContext } from '../frontend/src/amadeus/plugins/types'
@@ -48,20 +48,40 @@ it('resolves the installed fixtures, checks both real entries and refuses store 
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
+const surface = (title?: string, id = '1', running: string | null = null) =>
+  ({ running, pages: title ? [{ title, id }] : [] })
+
 it('counts every window and forwards only an unchanged list to the main window once', async () => {
-  const main = { id: 1, ask: vi.fn(async (q: unknown) => typeof q === 'string' ? ['Desk'] : true) }
-  const settings = { id: 2, ask: vi.fn(async (): Promise<unknown> => []) }
-  const detached = { id: 3, ask: vi.fn(async () => ['List']) }
+  const main = { id: 1, ask: vi.fn(async (q: unknown) => typeof q === 'string' ? surface('Desk') : true) }
+  const settings = { id: 2, ask: vi.fn(async (): Promise<unknown> => surface()) }
+  const detached = { id: 3, ask: vi.fn(async () => surface('List')) }
   const windows = () => [main, settings, detached]
-  const change = { op: 'enable' as const, addonId: 'sample', baseId: 'review', pages: ['Desk', 'List'] }
-  expect(await deepPages(windows(), 'review')).toEqual(change.pages)
+  const change = { op: 'enable' as const, addonId: 'sample', baseId: 'review', pages: await deepPages(windows(), 'review') }
+  expect(change.pages?.flatMap(w => w.pages.map(p => p.title))).toEqual(['Desk', 'List'])
   expect(await applyDeepChange(windows, main, change)).toBe(true)
   settings.ask.mockResolvedValueOnce(null)
   expect(await applyDeepChange(windows, main, change)).toBe(false)
-  detached.ask.mockResolvedValueOnce(['New'])
+  detached.ask.mockResolvedValueOnce(surface('New'))
+  expect(await applyDeepChange(windows, main, change)).toBe(false)
+  detached.ask.mockResolvedValueOnce(surface('List', 'reopened'))
   expect(await applyDeepChange(windows, main, change)).toBe(false)
   const changed = vi.fn(windows).mockReturnValueOnce([main, detached])
   expect(await applyDeepChange(changed, main, change)).toBe(false)
   expect(main.ask.mock.calls.filter(([v]) => v === change)).toHaveLength(1)
   expect(settings.ask).toHaveBeenCalledWith('review')
+})
+
+it('includes automatic Mini in the trusted host list and checks its running change and pages', async () => {
+  const main = { id: 1, isDestroyed: () => false, ask: vi.fn(async (q: unknown) => typeof q === 'string' ? surface() : true) }
+  const autoMini = { id: 2, isDestroyed: () => false, ask: vi.fn(async () => surface('Draft', '2', 'sample')) }
+  const windows = () => deepHostWindows({ main, mini: [], autoMini, detached: [], floating: [], pip: null })
+  expect(windows()).toContain(autoMini)
+  const change = { op: 'disable' as const, addonId: 'sample', baseId: 'review', pages: null }
+  expect(await applyDeepChange(windows, main, change)).toBe(false)
+  const pages = await deepPages(windows(), 'review')
+  expect(pages?.[1].pages[0].title).toBe('Draft')
+  expect(await applyDeepChange(windows, main, { ...change, pages })).toBe(true)
+  autoMini.ask.mockResolvedValueOnce(surface())
+  expect(await applyDeepChange(windows, main, change)).toBe(true)
+  expect(await applyDeepChange(windows, main, { ...change, op: 'enable' })).toBe(false)
 })

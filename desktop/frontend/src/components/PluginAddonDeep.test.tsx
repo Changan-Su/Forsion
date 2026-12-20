@@ -21,7 +21,7 @@ const { resetAddonControlForTest, setOriginalOnly, addonStatus, confirmAddonDeep
 const { ADDON_DEEP_OK_PREFIX } = await import('@amadeus/plugins/addons/deepCheck')
 const { addonViewMounted } = await import('@amadeus/plugins/addons/host')
 const { PLUGIN_VIEW_HOST_ATTR } = await import('@amadeus/plugins/pluginViewModes')
-const { PluginAddonsSection } = await import('./PluginAddonsSection')
+const { PluginAddonsSection, PluginAddonsNotice } = await import('./PluginAddonsSection')
 const { LocaleProvider, setLocaleGlobal } = await import('../i18n')
 const st = () => usePluginStore.getState()
 const baseId = 'review-desk', addonId = 'shorter-intervals', key = ADDON_DEEP_OK_PREFIX + addonId
@@ -49,7 +49,7 @@ const save = () => localStorage.setItem(key, JSON.stringify({ v: 1, pairs: [pair
 async function render() {
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
-  await act(async () => { root!.render(<LocaleProvider><PluginAddonsSection base={base()} renderSwitch={() => null} blockedLabel={() => ''} /></LocaleProvider>) })
+  await act(async () => { root!.render(<LocaleProvider><PluginAddonsNotice base={base()} /><PluginAddonsSection base={base()} renderSwitch={() => null} blockedLabel={() => ''} /></LocaleProvider>) })
 }
 beforeEach(async () => {
   globals.IS_REACT_ACT_ENVIRONMENT = true
@@ -69,8 +69,9 @@ beforeEach(async () => {
   patched = plan.patched
   pair = { addonId, baseId, baseVersion: b.version, addonVersion: a.version, entryHash: b.entryHash, addonDigest: a.addonDigest, declarationHash: sha(deepDeclarationJson(a.deep)) }
   bridge = {
+    failed: async pair => await listener({ op: 'failed', pair }) === true,
     check: vi.fn(async () => ({ ok: true as const, source: 'local' as const, pair, rows: plan.samples, entry: { original: b.code, patched } })),
-    pages: vi.fn(async () => ['复习台']),
+    pages: vi.fn(async () => [{ windowId: 1, running: null, pages: [{ id: 'review', title: '复习台' }] }]),
     change: vi.fn(async change => await listener(change) === true),
     listen: handler => { listener = handler; return () => {} },
   }
@@ -84,6 +85,7 @@ beforeEach(async () => {
   st().init([])
 })
 afterEach(async () => {
+  vi.restoreAllMocks()
   if (root) await act(async () => root!.unmount())
   root = undefined
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -91,6 +93,7 @@ afterEach(async () => {
   setAddonsEnabledForTest(undefined)
   delete window.tangu
   document.body.replaceChildren()
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
   vi.restoreAllMocks()
 })
@@ -125,11 +128,13 @@ it('loads the approved entry on the first evaluation, then restarts in dependenc
   st().enable(plain.id)
   expect(globals.__starts).toEqual(['stop:plain', 'start:plain'])
   globals.__starts = []
-  setOriginalOnly(baseId, true)
+  expect(setOriginalOnly(baseId, true)).toBe(false)
+  expect(await listener({ op: 'original-only', baseId, addonId, pair, pages: [] })).toBe(true)
   expect(run('interval')).toBe(14)
   expect(globals.__starts).toEqual(['stop:plain', 'stop:deep', 'stop:base', 'start:base'])
   globals.__starts = []
-  setOriginalOnly(baseId, false)
+  expect(setOriginalOnly(baseId, false)).toBe(false)
+  expect(await listener({ op: 'resume', baseId, addonId, pair, pages: [] })).toBe(true)
   expect(run('interval')).toBe(11)
   expect(globals.__starts).toEqual(['stop:base', 'start:base', 'start:deep', 'start:plain'])
   globals.__starts = []
@@ -344,7 +349,7 @@ it('cannot approve a store change or a missing window list', async () => {
   await st().loadExternal()
   await render()
   await click(toggle)
-  expect(q('[role=dialog]').textContent).toContain('商店深改审核尚未上线')
+  expect(q('[role=dialog]').textContent).toContain('此版本的桌面端无法核实商店的深改审核结果')
   expect(q('[role=dialog]').textContent).toContain('尚未核清')
   expect(q(confirm).disabled).toBe(true)
   expect(confirmAddonDeep(addon(), pair)).toBe(false)
@@ -366,7 +371,7 @@ it('shows the named point separately from the selector, picks either owner and r
   const off = addonViewMounted(baseId, 'review', el)
   const view = st().views.find(v => v.pluginId === baseId)!
   const unmount = view.item.mount(el, {} as never)
-  expect(await listener(baseId)).toEqual(['复习台'])
+  expect(await listener(baseId)).toMatchObject({ pages: [{ title: '复习台' }] })
   await render()
   expect(q('[data-addon-touched="sheet-export"]').textContent).toContain('稳定位置 toolbar')
   expect(q('[data-addon-touched="handout-export"]').textContent).toContain('跟着界面走')
@@ -396,4 +401,265 @@ it('shows the named point separately from the selector, picks either owner and r
     if (typeof unmount === 'function') unmount()
     off()
   })
+})
+
+const disabled = 'amadeus.plugins.disabled'
+it('preserves another window’s disabled IDs before storage events arrive', async () => {
+  await st().loadExternal()
+  localStorage.setItem(disabled, JSON.stringify(['other']))
+  st().disable(baseId)
+  expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(['other', baseId])
+  localStorage.setItem(disabled, JSON.stringify(['third', baseId]))
+  st().enable(baseId)
+  expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(['third'])
+  expect(st().disabledIds).toEqual(['third'])
+})
+
+it('seeds new defaults on the latest preferences without dropping another choice', () => {
+  localStorage.setItem(disabled, JSON.stringify(['other']))
+  const seeded = seedDefaultOff([{ id: 'sample', name: 'Sample', version: '1', builtin: true, defaultOff: true, setup() {} }], [])
+  expect(seeded).toEqual(['other', 'sample'])
+  expect(JSON.parse(localStorage.getItem(disabled)!)).toEqual(seeded)
+})
+
+it.each(['enable', 'disable'] as const)('does not run %s effects when saving the preference fails', async op => {
+  save()
+  if (op === 'enable') localStorage.setItem(disabled, JSON.stringify([addonId]))
+  st().syncDisabledPreferences()
+  await st().loadExternal()
+  const prev = st()
+  globals.__starts = []
+  const write = localStorage.setItem.bind(localStorage)
+  vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+    if (k === disabled) throw Error('disk full')
+    write(k, value)
+  })
+  expect(await listener({ op, baseId, addonId, pages: [], pair })).toBe(false)
+  expect(globals.__starts).toEqual([])
+  expect(st().activeIds).toEqual(prev.activeIds)
+  expect(st().disabledIds).toEqual(prev.disabledIds)
+  expect(localStorage.getItem('amadeus.plugins.enableStamp')).toBeNull()
+  expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([pair])
+})
+
+function deferred() {
+  let resolve!: () => void, reject!: (error: Error) => void
+  const pending = new Promise<void>((ok, fail) => { resolve = ok; reject = fail })
+  return { pending, resolve, reject }
+}
+it.each(['success', 'base failure', 'addon failure'])('waits for both setups and handles %s', async mode => {
+  const baseTask = deferred(), addonTask = deferred()
+  vi.stubGlobal('__baseTask', baseTask.pending)
+  vi.stubGlobal('__addonTask', addonTask.pending)
+  patched = patched.replace(starts('base'), 'return globalThis.__baseTask')
+  env.sources[1].code = 'return globalThis.__addonTask'
+  await st().loadExternal()
+  let result: boolean | undefined
+  const done = bridge.change({ op: 'enable', baseId, addonId, pair, pages: [] }).then(ok => { result = ok })
+  await Promise.resolve()
+  await Promise.resolve()
+  const early = result
+  if (mode === 'base failure') baseTask.reject(Error('base failed'))
+  else baseTask.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  const beforeAddon = result
+  if (mode === 'addon failure') addonTask.reject(Error('addon failed'))
+  else addonTask.resolve()
+  await done
+  expect(early).toBeUndefined()
+  if (mode !== 'base failure') expect(beforeAddon).toBeUndefined()
+  expect(result).toBe(mode === 'success')
+  if (mode === 'success') return
+  expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([])
+  expect(st().activeIds).not.toContain(addonId)
+  await render()
+  expect(q('[data-addon-deep-enable]')?.disabled).toBe(false)
+  await click('[data-addon-deep-enable]')
+  expect(q(confirm)?.disabled).toBe(false)
+  await click('.dialog-btn:not([data-primary])')
+  await act(async () => st().reloadExternal())
+  expect(run('interval')).toBe(14)
+})
+
+it('asks before clearing a deep fault and restarting the base', async () => {
+  save()
+  const { ADDON_HOLD_PREFIX } = await import('@amadeus/plugins/addons/control')
+  const hold = ADDON_HOLD_PREFIX + addonId
+  localStorage.setItem(hold, JSON.stringify({ reason: 'faulted', version: pair.addonVersion, at: Date.now(), errors: [] }))
+  await st().loadExternal()
+  await render()
+  await click('[data-addon-reenable]')
+  expect(run('interval')).toBe(14)
+  expect(q(confirm)).toBeTruthy()
+  await click('.dialog-btn:not([data-primary])')
+  expect(localStorage.getItem(hold)).not.toBeNull()
+  await click('[data-addon-reenable]')
+  await click(confirm)
+  expect(localStorage.getItem(hold)).toBeNull()
+  expect(run('interval')).toBe(11)
+})
+
+it('includes dependent pages and distinguishes same-title replacement instances', async () => {
+  const child = source('sheet-export')
+  child.code = "ctx.registerView({ id: 'draft', title: 'Draft', mount() {} })"
+  env.sources.push(child)
+  await st().loadExternal()
+  const el = document.body.appendChild(document.createElement('div'))
+  el.setAttribute(PLUGIN_VIEW_HOST_ATTR, '')
+  const open = () => addonViewMounted(child.id, 'draft', el)
+  let close = open()
+  try {
+    const before = await listener(baseId)
+    expect(JSON.stringify(before)).toContain('Draft')
+    close()
+    close = open()
+    expect(await listener(baseId)).not.toEqual(before)
+  } finally { close() }
+})
+
+it.each(['only', 'base off'])('saves an inactive deep switch directly when %s', async mode => {
+  save()
+  await st().loadExternal()
+  if (mode === 'only') expect(await listener({ op: 'original-only', baseId, addonId, pair, pages: [] })).toBe(true)
+  else st().disable(baseId)
+  globals.__starts = []
+  await render()
+  expect(q(toggle).disabled).toBe(false)
+  await click(toggle)
+  expect(q('[role=dialog]')).toBeNull()
+  expect(st().disabledIds).toContain(addonId)
+  expect(globals.__starts).toEqual([])
+  await act(async () => {
+    if (mode === 'only') setOriginalOnly(baseId, false)
+    else st().enable(baseId)
+  })
+  expect(run('interval')).toBe(14)
+})
+
+it.each(['unconfirmed', 'disabled'])('does not delay ordinary dependents for an %s change', async mode => {
+  if (mode === 'disabled') {
+    save()
+    localStorage.setItem(disabled, JSON.stringify([addonId]))
+    st().syncDisabledPreferences()
+  }
+  const ready = deferred()
+  vi.stubGlobal('__ready', ready.pending)
+  env.sources[0].code = env.sources[0].code.replace(starts('base'), 'return globalThis.__ready')
+  const plain = source('sheet-export')
+  plain.code = starts('plain')
+  env.sources.push(plain)
+  await st().loadExternal()
+  const before = [...globals.__starts]
+  ready.resolve()
+  await Promise.resolve()
+  expect(before).toEqual(['start:plain'])
+})
+
+it('clears a selection made in another window before the original radio refreshes', async () => {
+  env.sources = [env.sources[0], source('sheet-export')]
+  await st().loadExternal()
+  await render()
+  const selection = 'forsion.pluginAddons.commandOwner.v1.' + JSON.stringify([baseId, 'export'])
+  localStorage.setItem(selection, JSON.stringify({ addonId: 'sheet-export' }))
+  await click('.choose-row [role=radio]')
+  expect(localStorage.getItem(selection)).toBeNull()
+  expect(await run('export')).toBe('original')
+})
+
+it('clears an unavailable command owner even though the original is running', async () => {
+  env.sources = [env.sources[0], source('sheet-export'), source('handout-export')]
+  await st().loadExternal()
+  await render()
+  const radios = () => [...document.querySelectorAll<HTMLButtonElement>('.choose-row [role=radio]')]
+  await act(async () => radios()[1].click())
+  await act(async () => { st().disable('sheet-export') })
+  const hint = q('.choose-row').textContent
+  await act(async () => radios()[0].click())
+  await act(async () => { st().enable('sheet-export') })
+  expect(await run('export')).toBe('original')
+  expect(hint).toContain('暂时不可用')
+})
+
+it.each(['enable', 'disable'] as const)('keeps both the switch and the setup when the %s decision cannot be written', async op => {
+  if (op === 'enable') {
+    localStorage.setItem(disabled, JSON.stringify([addonId]))
+    st().syncDisabledPreferences()
+  } else save()
+  await st().loadExternal()
+  const before = st()
+  globals.__starts = []
+  const write = localStorage.setItem.bind(localStorage)
+  vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+    if (k === key) throw Error('no room for the decision')
+    write(k, value)
+  })
+  expect(await listener({ op, baseId, addonId, pair, pages: [] })).toBe(false)
+  expect(globals.__starts).toEqual([])
+  expect(st().disabledIds).toEqual(before.disabledIds)
+  expect(JSON.parse(localStorage.getItem(disabled) ?? '[]')).toEqual(before.disabledIds)
+  expect(st().activeIds).toEqual(before.activeIds)
+})
+
+it('retries a failed setup only after explicit approval and shares a later failure with other hosts', async () => {
+  vi.stubGlobal('__failOnce', true)
+  patched = 'if (globalThis.__failOnce) { globalThis.__failOnce = false; throw Error("stop") }\n' + patched
+  await st().loadExternal()
+  const request = { op: 'enable' as const, baseId, addonId, pair, pages: [] }
+  expect(await listener(request)).toBe(false)
+  expect(st().activeIds).toEqual([])
+  expect(await listener(request)).toBe(true)
+  expect(run('interval')).toBe(11)
+  expect(await bridge.failed(pair)).toBe(true)
+  expect(run('interval')).toBe(14)
+  expect(JSON.parse(localStorage.getItem(key)!).pairs).toEqual([])
+  expect(await bridge.failed({ ...pair, baseVersion: 'stale' })).toBe(true)
+  expect(run('interval')).toBe(14)
+})
+
+it('does not let a generic enable restore a disabled deep add-on', async () => {
+  save()
+  localStorage.setItem(disabled, JSON.stringify([addonId]))
+  st().syncDisabledPreferences()
+  await st().loadExternal()
+  expect(st().enable(addonId)).toBe(false)
+  expect(run('interval')).toBe(14)
+  expect(await listener({ op: 'enable', baseId, addonId, pair, pages: [] })).toBe(true)
+  expect(run('interval')).toBe(11)
+})
+
+it('does not seed or overwrite when the first boot read fails and later reads work', () => {
+  localStorage.setItem(disabled, JSON.stringify(['other']))
+  const read = localStorage.getItem.bind(localStorage)
+  let broken = true
+  vi.spyOn(localStorage, 'getItem').mockImplementation(k => {
+    if (k === disabled && broken) { broken = false; throw Error('busy') }
+    return read(k)
+  })
+  usePluginStore.setState({ initialized: false })
+  st().init([{ id: 'sample', name: 'Sample', version: '1', builtin: true, defaultOff: true, setup() {} }])
+  expect(localStorage.getItem(disabled)).toBe('["other"]')
+  expect(localStorage.getItem('amadeus.plugins.defaultOffSeen')).toBeNull()
+  expect(st().activeIds).toEqual([])
+})
+
+it.each(['settings', 'dependency'])('confirms a deep change from the %s enable action', async entry => {
+  const { ForsionPluginSettingsPage } = await import('./PluginSettingsHost')
+  const { RequiredPlugins } = await import('./AmadeusPluginsTab')
+  localStorage.setItem(disabled, JSON.stringify([addonId]))
+  st().syncDisabledPreferences()
+  await st().loadExternal()
+  const host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  await act(async () => root!.render(<LocaleProvider>{entry === 'settings'
+    ? <ForsionPluginSettingsPage plugin={addon()} />
+    : <RequiredPlugins p={{ ...base(), id: 'reader', requiresPlugins: [{ id: addonId }] }} />
+  }</LocaleProvider>))
+  const enable = [...host.querySelectorAll('button')].find(b => b.textContent === '启用')
+  expect(enable).toBeTruthy()
+  await act(async () => enable!.click())
+  expect(run('interval')).toBe(14)
+  expect(q(confirm)).toBeTruthy()
+  await click(confirm)
+  expect(run('interval')).toBe(11)
 })

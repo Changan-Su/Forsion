@@ -40,8 +40,8 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
-import { applyDeepChange, deepPages, installedDeepEvidence, type DeepWindow } from './addonDeepHost'
-import { deepFailure, DeepReason, sameDeepPair, type DeepChange, type DeepCheckEvidence } from '../shared/addonDeep'
+import { applyDeepChange, deepHostWindows, deepPages, installedDeepEvidence, type DeepWindow } from './addonDeepHost'
+import { deepFailure, DeepReason, sameDeepPair, type DeepChange, type DeepCheckEvidence, type DeepPair } from '../shared/addonDeep'
 import { createAddonSampleRunner } from './addonSamples'
 import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebase'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
@@ -7531,15 +7531,18 @@ function deepWindow(win: BrowserWindow): DeepWindow {
     ask: request => new Promise(resolve => {
       const { port1, port2 } = new MessageChannelMain()
       const finish = (value: unknown) => { clearTimeout(timeout); port1.close(); resolve(value) }
-      const timeout = setTimeout(() => finish(null), 5000)
+      // Page enumeration is synchronous. A commit also waits for both asynchronous setups.
+      const timeout = setTimeout(() => finish(null), typeof request === 'string' ? 5000 : 60000)
       port1.once('message', e => finish(e.data))
       port1.start()
       try { win.webContents.postMessage('addons:deep:request', request, [port2]) } catch { finish(null) }
     }),
   }
 }
-const deepWindows = () => [mainWindow, ...detachedWindows.values(), ...miniWindows(), ...floatingWindows.values(), pipWindow]
-  .filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
+const deepWindows = () => deepHostWindows<BrowserWindow>({
+  main: mainWindow, detached: detachedWindows.values(), mini: miniWindows(), autoMini: autoMiniWindow,
+  floating: floatingWindows.values(), pip: pipWindow,
+})
 const deepUi = (e: Electron.IpcMainInvokeEvent) => isTrustedSender(e) && !SANDBOX && pluginAddonDeepEnabled() &&
   !!mainWindow && !mainWindow.isDestroyed() && (e.sender === mainWindow.webContents ||
     (floatingTargets.get('settings')?.builtin === 'settings' && e.sender === floatingWindows.get('settings')?.webContents))
@@ -7562,6 +7565,11 @@ function verifyInstalledDeep(addon: string, base: string): Promise<DeepCheckEvid
   pendingDeep.set(key, run)
   return run
 }
+ipcMain.handle('addons:deep:failed', async (e, pair: DeepPair) => {
+  if (!isTrustedSender(e) || !pluginAddonDeepEnabled() || !mainWindow || mainWindow.isDestroyed() ||
+      !deepWindows().some(w => w.webContents === e.sender)) return false
+  return await deepWindow(mainWindow).ask({ op: 'failed', pair }) === true
+})
 ipcMain.handle('addons:deep:pages', (e, base: unknown) => deepUi(e) && typeof base === 'string'
   ? deepPages(deepWindows().map(deepWindow), base) : null)
 ipcMain.handle('addons:deep:change', async (e, change: DeepChange) => {

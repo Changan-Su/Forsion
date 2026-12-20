@@ -31,7 +31,7 @@ import { AddonPointSuggestionNotice } from './AddonPointSuggestionNotice'
 import { pluginText } from '@amadeus/plugins/pluginText'
 import { actualAddonHits } from '../amadeus/plugins/addons/points'
 import { commandStopped, clearCommandOwner, getCommandOwner, listCommandOwners, ownerRevision, selectCommandOwner, subscribeOwners } from '../amadeus/plugins/addons/commandOwners'
-import { DeepControls, DeepOriginalSwitch, deepPaused } from './PluginAddonDeep'
+import { DeepControls, DeepDialog, DeepOriginalSwitch, deepPaused } from './PluginAddonDeep'
 import { addonDeepEnabled, addonPointSuggestionsEnabled, addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
@@ -65,6 +65,7 @@ import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import './pluginManagement.css'
 
+type Recover = (addon: AmadeusPlugin, recovery: 'merged' | 'sample-failed') => void
 type T = (k: string, vars?: Record<string, string | number>) => string
 
 const isMarketInstall = (p: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(p.id)
@@ -202,8 +203,8 @@ export function absorbedNote(t: T, s: Pick<AddonStatus, 'absorbed'>, locale: 'zh
   return t(`settings.amadeusPlugins.addons.note.${key}`, { base: pluginDisplayName(v.base, locale), version: v.base.version })
 }
 
-function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
-  const view = rowViewOf(t, a, base, baseName, blockedLabel, locale)
+function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en', recover: Recover): RowView {
+  const view = rowViewOf(t, a, base, baseName, blockedLabel, locale, recover)
   const s = addonStatus(a)
   const absorbed = absorbedNote(t, s, locale)
   if (!absorbed) return view
@@ -222,7 +223,7 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
   return { ...view, absorbed }
 }
 
-function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en'): RowView {
+function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string, locale: 'zh' | 'en', recover: Recover): RowView {
   const s = addonStatus(a)
   const plugins = usePluginStore.getState().plugins
   const adapter = isAdapterAddon(a)
@@ -274,7 +275,7 @@ function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string
               {t('settings.amadeusPlugins.addons.remove')}
             </button>
             <button type="button" className="btn ghost sm" data-addon-keep-merged={a.id} title={t('settings.amadeusPlugins.addons.keepMergedHint')}
-              onClick={() => { waiveAddonMerged(a) }}>
+              onClick={() => a.deep ? recover(a, 'merged') : waiveAddonMerged(a)}>
               {t('settings.amadeusPlugins.addons.confirmData')}
             </button>
           </>
@@ -296,7 +297,7 @@ function rowViewOf(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string
         line: f ? t('settings.amadeusPlugins.addons.touch.sampleFailed', { base: pair.name, version: pair.version, case: f.case, expected: f.expected, got: f.got }) : '',
         action: (
           <button type="button" className="btn ghost sm" data-addon-confirm-samples={a.id} title={t('settings.amadeusPlugins.addons.confirmSamplesHint')}
-            onClick={() => editAddonRecords(a.id, () => { waiveAddonSampleFailure(a) })}>
+            onClick={() => a.deep ? recover(a, 'sample-failed') : editAddonRecords(a.id, () => { waiveAddonSampleFailure(a) })}>
             {t('settings.amadeusPlugins.addons.confirmData')}
           </button>
         ),
@@ -552,8 +553,8 @@ function commandRows(base: AmadeusPlugin, plugins: AmadeusPlugin[], locale: 'zh'
   const rows = usePluginStore.getState().commands.flatMap(({ pluginId, item }) => {
     if (pluginId !== base.id) return []
     const owners = listCommandOwners(base.id, item.id)
-    if (!owners.length) return []
     const selected = getCommandOwner(base.id, item.id)
+    if (!owners.length && !selected) return []
     const name = titleOf(item.title) || item.id
     const label = t('addon.owner.label', { name })
     const choices = owners.map(o => {
@@ -571,9 +572,9 @@ function commandRows(base: AmadeusPlugin, plugins: AmadeusPlugin[], locale: 'zh'
     return [<SettingsRow key={item.id} anchor={`command:${item.id}`} fit="inline" label={label}
       className={failed ? 'choose-row choose-error' : 'choose-row'}
       description={selected === undefined ? t('addon.owner.unknown') : owner
-        ? t(owner.agent ? 'addon.owner.chosenAgent' : 'addon.owner.chosen', { addon: owner.label }) : t('addon.owner.hint')}
-      control={<span className="settings-seg"><ViewModeSwitch spec={{
-        ariaLabel: label, radio: true, value: owner?.value ?? '', onChange: choose,
+        ? t(owner.agent ? 'addon.owner.chosenAgent' : 'addon.owner.chosen', { addon: owner.label }) : selected ? t('addon.owner.unavailable') : t('addon.owner.hint')}
+      control={<span className="settings-seg"><ViewModeSwitch onReselect={id => { if (!id) choose(id) }} spec={{
+        ariaLabel: label, radio: true, value: selected ?? '', onChange: choose,
         modes: [{ value: '', label: t('addon.original') }, ...choices].map(o => ({ ...o, disabled: selected === undefined })),
       }} /></span>}>
       {failed && <span className="stop-note"><AlertCircle size={14} aria-hidden />{t('addon.owner.failed', { addon: owner.label, name })}</span>}
@@ -607,6 +608,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
   usePluginStore((s) => s.disabledIds)
   usePluginStore((s) => s.lastSetupError)
   usePluginStore((s) => s.commands)
+  const [pending, setPending] = useState<{ addon: AmadeusPlugin; recovery: 'merged' | 'sample-failed' }>()
   const [drag, setDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null)
   const market = useMarketPluginUpdates()
   useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
@@ -675,6 +677,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
 
   return (
     <>
+      {pending && <DeepDialog {...pending} base={base} op="enable" close={() => setPending(undefined)} />}
       <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>
       {item && addonPointSuggestionsEnabled() && (windowKind() === 'main' || (windowKind() === 'floating' && floatingId() === 'settings')) &&
         <AddonPointSuggestionNotice base={base} item={item} />}
@@ -715,7 +718,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
             {owners.rows}
             {addons.map((a) => {
               const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
-              const view = rowView(t, a, base, baseName, blockedLabel, locale)
+              const view = rowView(t, a, base, baseName, blockedLabel, locale, (addon, recovery) => setPending({ addon, recovery }))
               const deep = !!a.deep && addonDeepEnabled()
               const status = deep ? addonStatus(a) : undefined
               const paused = status && deepPaused(a)
@@ -796,6 +799,7 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
   usePluginStore((s) => s.plugins)
   usePluginStore((s) => s.activeIds)
   const [open, setOpen] = useState<string | null>(null)
+  const [recover, setRecover] = useState<AmadeusPlugin>()
   if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const activeIds = usePluginStore.getState().activeIds
@@ -821,9 +825,10 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
     else if (state === 'data-changed') items.push(t('settings.amadeusPlugins.addons.notice.itemDataChanged', { name }))
     else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
   }
-  if (!faulted.length && !items.length) return null
+  if (!faulted.length && !items.length && !recover) return null
   return (
     <div className="plugin-card plugin-addons-notice" data-plugin-addons-notice={base.id}>
+      {recover && <DeepDialog addon={recover} base={base} op="enable" close={() => setRecover(undefined)} />}
       {faulted.map((a) => {
         const hold = status.get(a.id)!.hold
         return (
@@ -840,7 +845,7 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
                   {t(open === a.id ? 'settings.amadeusPlugins.addons.notice.hideErrors' : 'settings.amadeusPlugins.addons.notice.showErrors')}
                 </button>
               )}
-              <button type="button" className="btn primary sm" data-addon-reenable={a.id} onClick={() => reenableAddon(a.id)}>{t('settings.amadeusPlugins.addons.notice.reenable')}</button>
+              <button type="button" className="btn primary sm" data-addon-reenable={a.id} onClick={() => a.deep ? setRecover(a) : reenableAddon(a.id)}>{t('settings.amadeusPlugins.addons.notice.reenable')}</button>
             </div>
           </div>
         )

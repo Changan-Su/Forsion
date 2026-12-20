@@ -177,8 +177,10 @@ import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi,
 import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
 import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
-import { readDisabledPreference, writeDisabled } from './pluginDisabled'
+import { editDisabled, readDisabledPreference } from './pluginDisabled'
 import { commitDeepChange, dropDeepEvidence, planDeepLoads, prepareDeepLoads, type DeepLoad } from './addons/deepRuntime'
+import type { DeepChange, DeepSurface } from '../../../../shared/addonDeep'
+import { pauseFailedDeep } from './addons/deepCheck'
 import { mountedPluginViews } from './addons/view'
 import { addonDeepEnabled, addonEngineEnabled, addonPointsEnabled, addonReplaceEnabled } from './addons/flag'
 import { capturePointMenu } from './addons/points'
@@ -220,6 +222,7 @@ registerMessages({
     zh: '本插件替你存笔记的文件夹（相对库根；留空恢复默认 = Plugins/<英文插件 ID>）。插件自己的缓存和草稿不放这里',
     en: 'Folder in your vault where this plugin saves notes for you (relative to the vault root; leave empty to fall back to Plugins/<plugin ID>). The plugin’s own caches and drafts don’t go here',
   },
+  'pluginhost.preferenceFailed': { zh: '无法保存插件开关，已保留原来的状态。', en: 'Could not save the plug-in setting. Its previous state is unchanged.' },
   'pluginhost.setupFailed': { zh: '插件「{name}」加载失败', en: 'Plugin "{name}" failed to load' },
   'pluginhost.internalsFaulted.title': { zh: '已停用插件「{name}」', en: 'Turned off "{name}"' },
   'pluginhost.internalsFaulted': {
@@ -235,7 +238,8 @@ registerMessages({
 })
 
 const runningDeep = new Map<string, DeepLoad>()
-/** 「用户在某个窗口明确打开了 X」的一次性戳,写在偏好之前。别的窗口收到 → 清本窗记着的加载失败(重开 = 重试;
+export const runningDeepAddon = (baseId: string) => runningDeep.get(baseId)?.addonId
+/** 「用户在某个窗口明确打开了 X」的一次性戳,偏好保存成功后写。别的窗口收到 → 清本窗记着的加载失败(重开 = 重试;
  *  偏好没变、或关了马上又开被合并成没变时也照样到达);主窗再记下欠它内嵌引擎插件的 true。 */
 export const PLUGIN_ENABLE_STAMP_KEY = 'amadeus.plugins.enableStamp'
 /** 主窗欠这些捆绑包内嵌引擎插件一个 true:宿主自己关掉的(父插件被关 / 在等前置),或用户明确开了捆绑包。
@@ -345,9 +349,9 @@ interface PluginState {
   /** 注册并按偏好启用一组插件;缺省 = 全部 builtins(独立版);桌面壳传自己的选择性子集。 */
   init(plugins?: AmadeusPlugin[]): void
   /** opts.quiet:调用方自己报了 plugin_lifecycle(带主进程半身的内置包开关),这里不再报。 */
-  enable(id: string, opts?: { quiet?: boolean }): void
+  enable(id: string, opts?: { quiet?: boolean }): boolean
   /** opts.reason:用户手拨停用时选的理由(遥测 v3,可不选);opts.quiet 同上。熔断等自动停用不带。 */
-  disable(id: string, opts?: { reason?: string; quiet?: boolean }): void
+  disable(id: string, opts?: { reason?: string; quiet?: boolean }): boolean
   toggle(id: string): void
   /** Reconcile another window's persisted preference without replaying user-side automation effects. */
   syncDisabledPreferences(): void
@@ -1096,9 +1100,10 @@ export function seedDefaultOff(plugins: readonly AmadeusPlugin[], disabled: stri
   const fresh = candidates.filter((id) => !seen.includes(id))
   if (!fresh.length) return disabled
   const next = [...disabled, ...fresh.filter((id) => !disabled.includes(id))]
-  if (!writeDisabled(next)) return next
+  const saved = editDisabled(fresh, true)
+  if (!saved) return next
   try { localStorage.setItem(DEFAULT_OFF_SEEN_KEY, JSON.stringify([...seen, ...fresh])) } catch { /* ignore */ }
-  return next
+  return saved
 }
 
 /** 读持久化的禁用插件 id(直读 localStorage,不依赖 store 是否已 init)。
@@ -1247,28 +1252,37 @@ function extendsKey(x: AmadeusPlugin['extends'] | null | undefined): unknown {
     ? { ...rest, replace: [...uses.replace].sort() } : rest) : null
 }
 
-export function deepPageTitles(id: string, state: Pick<PluginState, 'views'>): string[] | null {
-  const prefix = `plugin:${id}:`
-  const titles: string[] = []
-  const mounted = mountedPluginViews(id)
+function affectedPlugins(ids: string[], plugins: AmadeusPlugin[]) {
+  return new Set(ids.flatMap(id => [id, ...dependentsOf(id, plugins).map(p => p.id)]))
+}
+
+export function deepPageTitles(baseId: string, state: Pick<PluginState, 'views' | 'plugins' | 'activeIds'>): DeepSurface | null {
   const ws = useWorkspace.getState()
-  const panels = ws.api ? ws.api.panels.map(p => ({ type: p.params?.__type, title: p.title }))
+  const panels = ws.api ? ws.api.panels.map(p => ({ id: p.id, type: p.params?.__type, title: p.title }))
     : [...ws.mainTabs, ...ws.leftTabs, ...ws.rightTabs]
-  for (const panel of panels) {
-    if (typeof panel.type !== 'string' || !panel.type.startsWith(prefix)) continue
-    const key = panel.type.slice(prefix.length)
-    const index = mounted.indexOf(key)
-    if (index !== -1) mounted.splice(index, 1)
-    if (panel.title) titles.push(panel.title)
-    else mounted.push(key)
+  const pages: DeepSurface['pages'] = []
+  for (const id of affectedPlugins([baseId], state.plugins)) {
+    if (!state.activeIds.includes(id)) continue
+    const prefix = `plugin:${id}:`
+    const mounted = mountedPluginViews(id)
+    const viewTitle = (key: string) => pluginText(state.views.find(v => v.pluginId === id && v.item.id === key)?.item.title)
+    for (const panel of panels) {
+      if (typeof panel.type !== 'string' || !panel.type.startsWith(prefix)) continue
+      const key = panel.type.slice(prefix.length)
+      const index = mounted.findIndex(m => m.viewId === key)
+      const seq = index === -1 ? undefined : mounted.splice(index, 1)[0].seq
+      const leaf = 'id' in panel ? panel.id : undefined
+      const title = panel.title || viewTitle(key)
+      if ((!leaf && !seq) || !title) return null
+      pages.push({ id: JSON.stringify([id, key, leaf, seq]), title })
+    }
+    for (const { viewId, seq } of mounted) {
+      const title = viewTitle(viewId)
+      if (!title) return null
+      pages.push({ id: JSON.stringify([id, viewId, null, seq]), title })
+    }
   }
-  for (const key of mounted) {
-    const title = state.views.find(v => v.pluginId === id && v.item.id === key)?.item.title
-    const text = pluginText(title)
-    if (!text) return null
-    titles.push(text)
-  }
-  return titles
+  return { running: runningDeep.get(baseId)?.addonId ?? null, pages: pages.sort((a, b) => a.id.localeCompare(b.id)) }
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */
@@ -4041,9 +4055,26 @@ export const usePluginStore = create<PluginState>((set, get) => {
     return attachHost(ctx)
   }
 
+  const waits = new Map<string, Set<(ok: boolean) => void>>()
+  function finishSetup(id: string, ok: boolean) {
+    const waiting = waits.get(id)
+    waits.delete(id)
+    waiting?.forEach(resolve => resolve(ok))
+  }
+  function waitForSetup(id: string): Promise<boolean> {
+    if (!get().activeIds.includes(id)) return Promise.resolve(false)
+    if (settledSetups.has(id)) return Promise.resolve(true)
+    return new Promise(resolve => {
+      const waiting = waits.get(id) ?? new Set()
+      waiting.add(resolve)
+      waits.set(id, waiting)
+    })
+  }
+
   /** 拆一个插件(不碰偏好):先跑它自己的 disposer(此时 ctx 还活着,收尾要用),再关账 —— 判死、杀 facade、
    *  后进先出逐条撤宿主环境里的副作用、每条各自 try/catch —— 最后一次 set 摘掉它在各切片里的贡献。 */
   const teardown = (id: string): void => {
+    finishSetup(id, false)
     runningDeep.delete(id)
     settledSetups.delete(id)
     agentLive.delete(id) // 拆掉了就不再是「正在运行的那一版」(agentSpaceSourceUrl)
@@ -4085,7 +4116,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
    *  前置离场的每条路(停用 / 消失 / 换代 / 异步失败 / 来源读不到)都走这里,别再单拆前置。 */
   const stopWithDependents = (ids: string[]): void => {
     const s = get()
-    const drop = new Set(ids.flatMap((id) => [id, ...dependentsOf(id, s.plugins).map((d) => d.id)]))
+    const drop = affectedPlugins(ids, s.plugins)
     for (const p of topoOrder(s.plugins).reverse()) if (drop.has(p.id) && get().activeIds.includes(p.id)) teardown(p.id)
   }
 
@@ -4127,11 +4158,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const scope = liveScopes.get(id)!
     registerGuideTips(id, plugin.guide?.tips, plugin) // 上手提示(manifest guide):teardown 里撤
     const patched = runningDeep.get(id)
-    const deepBase = !!patched || (addonDeepEnabled() && get().plugins.some(a => a.deep?.target.id === (plugin.packageId ?? id)))
+    const deepBase = !!patched || awaitingOriginal.has(id)
+    const deepLoad = patched ?? (plugin.deep ? [...runningDeep.values()].find(load => load.addonId === id) : undefined)
     const fail = (e: unknown): void => {
       // Never replay a failed setup. If only the add-on failed, report recovery once the original settles.
-      if (plugin.deep) {
-        for (const [base, load] of runningDeep) if (load.addonId === id) awaitingOriginal.add(base)
+      if (deepLoad) {
+        if (!patched) awaitingOriginal.add(deepLoad.pair.baseId)
+        const report = () => panelToast(translate('pluginhost.deep.pauseFailed'), true)
+        if (windowKind() === 'main') {
+          if (!pauseFailedDeep(deepLoad.pair)) report()
+        } else {
+          void window.tangu?.addonDeep?.failed(deepLoad.pair).then(ok => { if (!ok) report() }, report)
+        }
       }
       if (deepBase) notifyApp({ level: 'warning', text: translate(patched ? 'pluginhost.deep.startFailed' : 'pluginhost.deep.originalFailed', { name: plugin.name }) })
       settleNoteRendererReload(id, false)
@@ -4160,6 +4198,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           else try { d() } catch (e) { console.error(`[amadeus] plugin "${id}" stale disposer failed`, e) }
         }
         if (deepBase && scope.alive()) reconcile()
+        if (scope.alive()) finishSetup(id, true)
       }, (e: unknown) => {
         if (!scope.alive()) return // 上一代迟到的失败,不许把已经装好的下一代标成失败
         stopWithDependents([id]) // 同步那段一返回就算激活,依赖方可能已经起来了
@@ -4176,8 +4215,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(plugin, scope)
     // locked 包:旧开关拨下的「关」留在 localStorage 里没意义(它跟主进程开关走),跑起来就顺手擦掉。
     if (plugin.locked && get().disabledIds.includes(id)) {
-      set((s) => ({ disabledIds: s.disabledIds.filter((x) => x !== id) }))
-      writeDisabled(get().disabledIds)
+      const disabledIds = editDisabled(id, false)
+      if (disabledIds) set({ disabledIds })
     }
     // 上一轮停用留下的「待停用」欠账作废:插件又跑起来了,再让边沿去关它的规则就是倒着走。
     pendingDisable.delete(id)
@@ -4209,8 +4248,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const order = topoOrder(get().plugins)
       const want = desiredIds(order)
       const planned = planDeepLoads(order, want, loadedCode)
-      const deepBases = new Set(addonDeepEnabled() ? order.flatMap(a => a.deep ? [a.deep.target.id] : []) : [])
-      const waitFor = new Set(deepBases.size ? order.filter(p => deepBases.has(p.packageId ?? p.id)).map(p => p.id) : [])
+
       // A change to an entry invalidates all dependents, even when their own switches did not change.
       for (const p of order) {
         if (get().activeIds.includes(p.id) && planned.get(p.id)?.key !== runningDeep.get(p.id)?.key) {
@@ -4223,8 +4261,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       for (const p of order) {
         if (!want.has(p.id) || get().activeIds.includes(p.id)) continue
-        if (waitFor.size && unmetDependencies(p, order, id =>
-          get().activeIds.includes(id) && (!waitFor.has(id) || settledSetups.has(id)), () => true).length) continue
+        if (runningDeep.size && unmetDependencies(p, order, id =>
+          get().activeIds.includes(id) && (!runningDeep.has(id) || settledSetups.has(id)), () => true).length) continue
         const entry = planned.get(p.id)
         if (entry) {
           // A disposer or an earlier setup may have revoked consent since the initial plan.
@@ -4238,6 +4276,73 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (!changed) break
     }
     afterReconcile()
+  }
+
+  function saveSwitch(id: string, off: boolean, saveDecision?: () => boolean): string[] | null {
+    const ids = editDisabled(id, off)
+    if (ids && (!saveDecision || saveDecision())) return ids
+    // The main window has not touched the running setup yet. Undo just this ID on the latest list.
+    const restored = !ids || editDisabled(id, !off)
+    panelToast(translate(restored ? 'pluginhost.preferenceFailed' : 'addon.deep.failed'), true)
+    return null
+  }
+
+  function disablePlugin(id: string, opts?: { reason?: string; quiet?: boolean }, saveDecision?: () => boolean): boolean {
+    const disabledIds = saveSwitch(id, true, saveDecision)
+    if (!disabledIds) return false
+    clearNoteRendererReload(id)
+    const plugin = get().plugins.find((p) => p.id === id)
+    const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
+    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
+    set({ disabledIds })
+    const before = get().activeIds
+    reconcile() // 依赖它的先停,再停它
+    // 连带停掉的依赖方也要收:它们的预设已撤,选中的图标 / 开屏不能留着。
+    for (const stopped of new Set([id, ...before])) if (!get().activeIds.includes(stopped)) { clearPluginAppearance(stopped); clearNoteRendererReload(stopped) }
+    // 用户明确禁用 → 它种下的自动化规则一并停(卸载走 applySources 那条;非 Tangu 宿主没有探针就没有规则可关)。
+    if (wasOn && automationHost()) {
+      void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
+    }
+    return true
+  }
+
+  function enablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: () => boolean): boolean {
+    const plugin = get().plugins.find((p) => p.id === id)
+    if (!plugin || plugin.blocked) return false // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
+    if (plugin.deep && addonDeepEnabled() && !saveDecision) return false
+    if (unmetPluginDeps(plugin).length) return false // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
+    // 注:禁用偏好是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
+    const disabledIds = saveSwitch(id, false, saveDecision)
+    if (!disabledIds) return false
+    noteExplicitEnable(id) // 用户重开 = 重试
+    if (!opts?.quiet && get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
+    try {
+      localStorage.setItem(PLUGIN_ENABLE_STAMP_KEY, JSON.stringify({ id, t: Date.now() }))
+    } catch {
+      /* ignore */
+    }
+    set({ disabledIds })
+    reconcile()
+    return true
+  }
+
+  async function changeDeep(request: DeepChange): Promise<boolean> {
+    const { baseId, addonId, op } = request
+    const direct = request.pages === null
+    if (direct && (op !== 'disable' || runningDeep.get(baseId)?.addonId === addonId)) return false
+    const state = get()
+    if (!commitDeepChange(request, {
+      plugins: state.plugins, activeIds: state.activeIds, disabledIds: state.disabledIds,
+      enable: (id, save) => enablePlugin(id, undefined, save),
+      disable: (id, save) => disablePlugin(id, undefined, save),
+    }, noteExplicitEnable, reconcile)) return false
+    if (direct) return runningDeep.get(baseId)?.addonId !== addonId
+    const scope = liveScopes.get(baseId)
+    if (!scope || !await waitForSetup(baseId) || !scope.alive()) return false
+    if (op === 'disable' || op === 'original-only') return !runningDeep.has(baseId)
+    const addonScope = liveScopes.get(addonId)
+    return !!addonScope && await waitForSetup(addonId) && scope.alive() && addonScope.alive()
+      && runningDeep.get(baseId)?.addonId === addonId
   }
 
   // A dedicated renderer starts with an empty store. Never stop or reconcile a resident activation.
@@ -4354,6 +4459,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
       if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
     }),
+    clearDeepFailure: noteExplicitEnable,
     onSettled: onPluginSetupSettled,
     settled: pluginSetupSettled,
     isMain: () => windowKind() === 'main',
@@ -4429,51 +4535,23 @@ export const usePluginStore = create<PluginState>((set, get) => {
         window.tangu?.addonDeep?.listen(request => {
           if (typeof request === 'string') return deepPageTitles(request, get())
           if (windowKind() !== 'main') return false
-          if (!commitDeepChange(request, get())) return false
-          const state = get()
-          const enable = request.op === 'enable' || request.op === 'resume'
-          return state.activeIds.includes(request.baseId) && (enable
-            ? runningDeep.get(request.baseId)?.addonId === request.addonId && !state.lastSetupError[request.addonId]
-            : !runningDeep.has(request.baseId))
+          if (request.op === 'failed') {
+            if (!pauseFailedDeep(request.pair)) return false
+            reconcile()
+            return true
+          }
+          return changeDeep(request)
         })
       }
-      set({ plugins: [...plugins], disabledIds: seedDefaultOff(plugins, readDisabled()), initialized: true })
+      const saved = readDisabledPreference()
+      const disabledIds = saved ? seedDefaultOff(plugins, saved) : plugins.filter(p => p.builtin && p.defaultOff).map(p => p.id)
+      set({ plugins: [...plugins], disabledIds, initialized: true })
       reconcile()
     },
 
-    enable(id, opts) {
-      const plugin = get().plugins.find((p) => p.id === id)
-      if (!plugin || plugin.blocked) return // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
-      if (unmetPluginDeps(plugin).length) return // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
-      // 注:禁用偏好是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
-      noteExplicitEnable(id) // 用户重开 = 重试
-      if (!opts?.quiet && get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
-      try {
-        localStorage.setItem(PLUGIN_ENABLE_STAMP_KEY, JSON.stringify({ id, t: Date.now() })) // 先于偏好:别的窗口先收到戳
-      } catch {
-        /* ignore */
-      }
-      set((s) => ({ disabledIds: s.disabledIds.filter((x) => x !== id) }))
-      writeDisabled(get().disabledIds)
-      reconcile()
-    },
+    enable(id, opts) { return enablePlugin(id, opts) },
 
-    disable(id, opts) {
-      clearNoteRendererReload(id)
-      const plugin = get().plugins.find((p) => p.id === id)
-      const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
-      if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
-      if (!get().disabledIds.includes(id)) set((s) => ({ disabledIds: [...s.disabledIds, id] }))
-      writeDisabled(get().disabledIds)
-      const before = get().activeIds
-      reconcile() // 依赖它的先停,再停它
-      // 连带停掉的依赖方也要收:它们的预设已撤,选中的图标 / 开屏不能留着。
-      for (const stopped of new Set([id, ...before])) if (!get().activeIds.includes(stopped)) { clearPluginAppearance(stopped); clearNoteRendererReload(stopped) }
-      // 用户明确禁用 → 它种下的自动化规则一并停(卸载走 applySources 那条;非 Tangu 宿主没有探针就没有规则可关)。
-      if (wasOn && automationHost()) {
-        void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
-      }
-    },
+    disable(id, opts) { return disablePlugin(id, opts) },
 
     syncDisabledPreferences() {
       // 别的窗口拨了开关:只对齐本窗的实例,不重放用户侧的自动化动作(那边已经做过)。

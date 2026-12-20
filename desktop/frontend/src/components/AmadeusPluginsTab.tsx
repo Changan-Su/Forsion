@@ -61,7 +61,7 @@ import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
-import { DeepControls } from './PluginAddonDeep'
+import { DeepControls, DeepDialog } from './PluginAddonDeep'
 import { addonDeepEnabled } from '../amadeus/plugins/addons/flag'
 import { adapterUninstallPlan, addonUserEnabled, baseOfAddon } from '../amadeus/plugins/addons/control'
 
@@ -278,10 +278,11 @@ function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void, re
     if (deps.length && !window.confirm(t('settings.amadeusPlugins.disableDependents', { name, list: deps.join(t('common.listSep')) }))) return
   }
   // 同 toggle(按意图翻),停用时带上用户选的理由(遥测 v3 plugin_lifecycle.reason)
-  if (wasOn) usePluginStore.getState().disable(p.id, reason ? { reason } : undefined)
-  else {
+  if (wasOn) {
+    if (!usePluginStore.getState().disable(p.id, reason ? { reason } : undefined)) return
+  } else {
+    if (!usePluginStore.getState().enable(p.id)) return
     addonUserEnabled(p) // 被熔断停住的拓展:用户亲手打开 = 想让它跑,一并解开(插件拓展;开关关着 / 不是拓展什么都不做)
-    usePluginStore.getState().enable(p.id)
   }
   const st = usePluginStore.getState()
   if (!wasOn && !st.isActive(p.id) && st.lastSetupError[p.id]) panelToast(t('pluginhost.setupFailed', { name }), true)
@@ -397,6 +398,7 @@ export const RequiredPlugins: React.FC<{ p: AmadeusPlugin; store?: RequiredPlugi
   const plugins = usePluginStore((s) => s.plugins)
   const activeIds = usePluginStore((s) => s.activeIds)
   const disabledIds = usePluginStore((s) => s.disabledIds)
+  const [deep, setDeep] = useState<{ addon: AmadeusPlugin; base: AmadeusPlugin }>()
   const direct = p.requiresPlugins ?? []
   // 商店那边要补全整条链:前置自己缺的也列出来,否则按钮的数字和行对不上
   const deps = store ? [...direct, ...store.unmet.map((u) => u.dep).filter((d) => !direct.some((x) => x.id === d.id))] : direct
@@ -409,6 +411,7 @@ export const RequiredPlugins: React.FC<{ p: AmadeusPlugin; store?: RequiredPlugi
     const installed = plugins.find((x) => x.id === d.id)
     // 前置自己也缺前置时「启用」点了没反应 —— 那就不给按钮,状态行已经说了它关着
     const canEnable = u?.reason === 'off' && !!installed && !unmetPluginDeps(installed, { plugins, activeIds, disabledIds }).length
+    const deepBase = installed?.deep && addonDeepEnabled() ? baseOfAddon(installed, plugins) : undefined
     const row = store?.row(d)
     const canFind = store ? !!row?.find : market && (u?.reason === 'missing' || u?.reason === 'version')
     return (
@@ -428,7 +431,11 @@ export const RequiredPlugins: React.FC<{ p: AmadeusPlugin; store?: RequiredPlugi
         {canFind && (
           <button className="btn ghost sm" onClick={() => (store ? store.find(d.name || d.id) : useApp.getState().openMarket(d.market || d.name || d.id))}>{t('settings.amadeusPlugins.dep.findInMarket')}</button>
         )}
-        {canEnable && <button className="btn ghost sm" onClick={() => usePluginStore.getState().enable(d.id)}>{t('settings.amadeusPlugins.dep.enable')}</button>}
+        {canEnable && <button className="btn ghost sm" onClick={() => {
+          if (installed?.deep && deepBase) setDeep({ addon: installed, base: deepBase })
+          else usePluginStore.getState().enable(d.id)
+        }}>{t('settings.amadeusPlugins.dep.enable')}</button>}
+        {deep?.addon.id === d.id && <DeepDialog {...deep} op="enable" close={() => setDeep(undefined)} />}
       </div>
     )
   })

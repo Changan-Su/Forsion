@@ -92,8 +92,8 @@ import { addonDataChoicesState, loadAddonDataChoices, subscribeAddonDataChoices 
 import { MARKET_ITEM_ID } from '../../../../../shared/products'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
 import { requiredHookBaseline } from '../../../../../../tangu-agent/src/contracts/addonRebase'
-import type { DeepCheckEvidence, DeepPair } from '../../../../../shared/addonDeep'
-import { prepareDeepEvidence, deepCheck, forgetDeepTrial, installedTrial, resetDeepTrialsForTest, setDeepDecision, type DeepCheck } from './deepCheck'
+import { sameDeepPair, type DeepCheckEvidence, type DeepPair } from '../../../../../shared/addonDeep'
+import { ADDON_DEEP_OK_PREFIX, prepareDeepEvidence, deepCheck, forgetDeepTrial, installedTrial, resetDeepTrialsForTest, setDeepDecision, type DeepCheck } from './deepCheck'
 import { addonHooks } from './hookTable'
 import { runtimePoints, subscribePointRuntime } from './points'
 import { checkHookTarget, checkPointTarget, type AddonPresenceEnv } from './presence'
@@ -189,6 +189,8 @@ export interface AddonStoreHost {
   reconcile(): void
   /** 插件表 / 在跑的 / 命令表变了。返回退订。 */
   subscribe(listener: () => void): () => void
+  /** 只在另一个窗口重新确认同一份深改时允许重试。 */
+  clearDeepFailure?(id: string): void
   /** 某个插件这一代的 setup 落定了。返回退订。 */
   onSettled(listener: (id: string) => void): () => void
   settled(id: string): boolean
@@ -551,14 +553,20 @@ export function deepPreferences(id: string, baseId: string): { only: boolean; he
 }
 
 /** 「只跑原版」:开 = 停住 `baseId` 上的全部拓展;关 = 各自回到原来的开关状态。 */
-export function setOriginalOnly(baseId: string, on: boolean): boolean {
-  if (addonsOf(baseId, host?.snapshot().plugins ?? []).some(a => a.deep && !deepPreferences(a.id, baseId))) return false
+export function setOriginalOnly(baseId: string, on: boolean, shown?: DeepPair): boolean {
+  const plugins = host?.snapshot().plugins ?? []
+  for (const a of addonsOf(baseId, plugins)) {
+    if (!a.deep) continue
+    if (!deepPreferences(a.id, baseId)) return false
+    if (!installedTrial(a) || !host?.wanted(a)) continue
+    const check = deepCheck(a, baseOfAddon(a, plugins))
+    if (check.confirmed && (!shown || !check.pair || !sameDeepPair(check.pair, shown))) return false
+  }
   const saved = updateJson(ADDON_CONTROL_KEY, parsePrefs, emptyPrefs, (s) => {
     s.originalOnly = s.originalOnly.filter((x) => x !== baseId)
     if (on) s.originalOnly.push(baseId)
   })
-  changed()
-  host?.reconcile()
+  if (saved) { changed(); host?.reconcile() }
   return saved
 }
 
@@ -595,6 +603,7 @@ function reconcileAddonEnable(addonId: string, changedHold: boolean, retry: bool
 
 /** 即使当前没有暂停，显式启用也能挡住另一个窗口正在退回的旧暂停。 */
 function enableAddonFromSettings(id: string, retry: boolean): void {
+  if (host?.snapshot().plugins.find(p => p.id === id)?.deep) return
   const write = withAddonRecordWrite(id, () => {
     if (!addonsEnabled()) return null
     cache = null
@@ -607,6 +616,21 @@ function enableAddonFromSettings(id: string, retry: boolean): void {
   else finish(write)
 }
 
+// Clear only the pause the main window has just checked. Reconciliation belongs to the confirmed operation.
+export function releaseDeepHold(a: AmadeusPlugin, pair: DeepPair): boolean {
+  if (!host?.isMain() || !a.deep || swapInProgress(a.id)) return false
+  const plugins = host.snapshot().plugins
+  const current = deepCheck(a, baseOfAddon(a, plugins))
+  if (!current.pair || !sameDeepPair(current.pair, pair)) return false
+  try { localStorage.setItem(ADDON_ENABLE_INTENT_PREFIX + a.id, crypto.randomUUID()) } catch { return false }
+  if (!setHold(a.id, null)) return false
+  memHolds.delete(a.id)
+  cache = null
+  forgetFaults(a.id)
+  changed()
+  return true
+}
+
 export function reenableAddon(addonId: string): void {
   enableAddonFromSettings(addonId, true)
 }
@@ -614,7 +638,7 @@ export function reenableAddon(addonId: string): void {
 /** 用户亲手打开一个插件(插件卡、详情页、「拓展」一节的开关都走 flipPlugin):是被熔断停住的拓展就一并解开。
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
-  if (!addonsEnabled() || !p.extends?.length) return
+  if (!addonsEnabled() || !p.extends?.length || p.deep) return
   if (p.dev) { forgetFaults(p.id); return } // 开发副本不替同 id 的安装版解开暂停
   enableAddonFromSettings(p.id, false)
 }
@@ -1139,16 +1163,25 @@ export async function recheckAddonDeep(a: AmadeusPlugin, run: (base: AmadeusPlug
   return deepCheck(now, baseOfAddon(now, plugins))
 }
 
-function decideDeep(a: AmadeusPlugin, shown: DeepPair, allow: boolean): boolean {
+// A switch also has a disabled-list write. Leave reconciliation to the caller until both saves succeed.
+export function saveDeepSwitch(a: AmadeusPlugin, shown: DeepPair, allow: boolean): boolean {
   if (!host?.isMain() || swapInProgress(a.id)) return false
   const plugins = host.snapshot().plugins
-  if (!plugins.includes(a) || (allow && addonStatus(a).state !== 'confirm')) return false
-  if (!setDeepDecision(a, baseOfAddon(a, plugins), shown, allow)) return false
+  return plugins.includes(a) && setDeepDecision(a, baseOfAddon(a, plugins), shown, allow)
+}
+
+function decideDeep(a: AmadeusPlugin, shown: DeepPair, allow: boolean, onSaved?: () => void): boolean {
+  if (allow) {
+    const status = addonStatus(a)
+    if (status.state !== 'confirm' && !(status.deep?.failed && status.holdReason === 'confirm')) return false
+  }
+  if (!saveDeepSwitch(a, shown, allow)) return false
+  onSaved?.()
   refreshDeep()
   return true
 }
 
-export function confirmAddonDeep(a: AmadeusPlugin, shown: DeepPair): boolean { return decideDeep(a, shown, true) }
+export function confirmAddonDeep(a: AmadeusPlugin, shown: DeepPair, onSaved?: () => void): boolean { return decideDeep(a, shown, true, onSaved) }
 export function revokeAddonDeep(a: AmadeusPlugin, shown: DeepPair): boolean { return decideDeep(a, shown, false) }
 
 /** setup 里读数据被停而加载失败的拓展:用户确认之后重跑一次 setup(各窗口各有各的插件实例:点的那个窗口在这里,别的窗口在 storage 事件里)。
@@ -1157,7 +1190,7 @@ function retryIfFailed(addonId: string): void {
   if (!host?.snapshot().lastSetupError[addonId]) return
   const a = host.snapshot().plugins.find((p) => p.id === addonId)
   const bases = a ? basesOfAddon(a, host.snapshot().plugins) : []
-  if (!a || !bases.length || bases.some((b) => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused)) return
+  if (!a || (a.deep && !deepCheck(a, bases[0]).confirmed) || !bases.length || bases.some((b) => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused)) return
   host.retry(addonId)
 }
 
@@ -2214,6 +2247,20 @@ function onStorage(e: StorageEvent): void {
     host?.reconcile()
     scheduleCheckup()
     return
+  }
+  if (e.key?.startsWith(ADDON_DEEP_OK_PREFIX) && host) {
+    const id = e.key.slice(ADDON_DEEP_OK_PREFIX.length)
+    const { plugins } = host.snapshot()
+    const a = plugins.find(p => p.id === id)
+    const b = a && baseOfAddon(a, plugins)
+    if (a && b) {
+      const old = record(parseJson(e.oldValue ?? '')).failed
+      const check = deepCheck(a, b)
+      if (old && check.confirmed && check.pair && sameDeepPair(check.pair, old as DeepPair)) {
+        host.clearDeepFailure?.(b.id)
+        host.clearDeepFailure?.(a.id)
+      }
+    }
   }
   if (e.key?.startsWith(ADDON_ENABLE_INTENT_PREFIX)) return // 此键只供写回时比较，界面仍按暂停记录重画
   if (e.key === ADDON_UPGRADES_KEY || e.key?.startsWith(`${ADDON_UPGRADES_KEY}.`)) return // 汇总信待写的:只主窗写、只主窗读

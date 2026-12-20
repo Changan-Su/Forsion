@@ -29,6 +29,9 @@ import type { NormalAgentDef, TanguDesktopConfig } from '../types'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import type { PluginSettingsPageSchema, PluginSettingsState } from '../../../shared/settingsPage'
 import { PluginEnableSwitch, canTurnOnPlugin, turnOnPlugin } from './AmadeusPluginsTab'
+import { addonDeepEnabled } from '@amadeus/plugins/addons/flag'
+import { baseOfAddon } from '@amadeus/plugins/addons/control'
+import { DeepDialog } from './PluginAddonDeep'
 import { PluginLogo } from './PluginLogo'
 import { PluginFeatureCheck } from './LocalPluginCheck'
 import { PluginAutomationGroup } from './PluginAutomationGroup'
@@ -186,6 +189,9 @@ const mountView = (pluginId: string, def: SettingsViewContribution) => (el: HTML
 /** Forsion 插件的设置页(`fplugin:<id>`)。 */
 export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }: { plugin: AmadeusPlugin; onEngineReload?: () => void; onClose?: () => void }) {
   const { t, locale } = useI18n()
+  const [confirmDeep, setConfirmDeep] = useState<string>()
+  const deep = !!p.deep && addonDeepEnabled()
+  const base = usePluginStore(s => deep ? baseOfAddon(p, s.plugins) : undefined)
   const activeIds = usePluginStore((s) => s.activeIds)
   const disabledIds = usePluginStore((s) => s.disabledIds)
   const allSettings = usePluginStore((s) => s.settings)
@@ -199,10 +205,13 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   const space = active ? spaces.find((s) => pluginOfSpace(s.id) === p.id) : undefined
 
   const identity = (
-    <PluginIdentityCard pluginId={p.id} logo={<PluginLogo url={p.iconUrl} size={40} />} name={name}
-      meta={pluginMetaLine(t, p.version, forsionPluginSource(p))}
-      onOpen={space ? () => openPluginSpace(space.id, onClose) : undefined}
-      toggle={<PluginEnableSwitch p={p} onEngineReload={onEngineReload} />} />
+    <>
+      <PluginIdentityCard pluginId={p.id} logo={<PluginLogo url={p.iconUrl} size={40} />} name={name}
+        meta={pluginMetaLine(t, p.version, forsionPluginSource(p))}
+        onOpen={space ? () => openPluginSpace(space.id, onClose) : undefined}
+        toggle={<PluginEnableSwitch p={p} onEngineReload={onEngineReload} />} />
+      {confirmDeep === p.id && base && <DeepDialog addon={p} base={base} op="enable" close={() => setConfirmDeep(undefined)} />}
+    </>
   )
   if (!wanted) {
     return (
@@ -210,7 +219,10 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
         {identity}
         <StateCard kind="disabled" state={{
           kind: 'empty', icon: 'lock', title: t('plugsettings.disabled.title'), desc: t('plugsettings.disabled.desc'),
-          ...(canTurnOnPlugin(p) ? { action: { label: t('plugsettings.enable'), kind: 'primary' as const, onClick: () => turnOnPlugin(p, t, locale, onEngineReload) } } : {}),
+          ...(canTurnOnPlugin(p) && (!deep || base) ? { action: {
+            label: t('plugsettings.enable'), kind: 'primary' as const,
+            onClick: () => deep ? setConfirmDeep(p.id) : turnOnPlugin(p, t, locale, onEngineReload),
+          } } : {}),
         }} />
       </div>
     )
