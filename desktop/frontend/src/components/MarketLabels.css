@@ -76,9 +76,9 @@
 .mk-chat-confirm .mk-src-confirm .mk-src-acts .btn { flex: none; }
 
 .mk-detail-actions > [data-mode-slot]:not(.mk-mode-review),
-.mk-detail-actions:has(> .mk-mode-review) > :not(.mk-mode-review) { display: none; }
+.mk-detail-actions > [data-mode-slot].mk-mode-review ~ * { display: none; }
 .mk-mode-review { min-width: 0; overflow-wrap: anywhere; }
-dialog.mk-mode-review { width: min(540px, 92vw); max-height: 82vh; padding: 16px; border: 1px solid var(--border); background: var(--surface-float, var(--bg)); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
+dialog.mk-mode-review { width: min(540px, 92vw); max-height: 82vh; padding: 16px; border: 1px solid var(--border); background: var(--surface-float, var(--bg)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 dialog.mk-mode-review::backdrop { background: var(--overlay-scrim); }
 .mk-mode-review section { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--overlay-medium); }
 .mk-mode-review strong { font-weight: 600; }
