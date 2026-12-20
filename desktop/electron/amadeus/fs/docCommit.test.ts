@@ -532,3 +532,28 @@ describe('document id', () => {
     expect(await h.disk('a.docx')).toBe('v1')
   })
 })
+
+it('reads the committed version when a read follows an in-flight save', async () => {
+  const h = await setup()
+  await h.put('a.docx', 'old')
+  const commit = h.commit('a.docx', 'new', sha('old'))
+  const read = h.read('./a.docx')
+  expect(await commit).toMatchObject({ ok: true })
+  expect(await read).toMatchObject({ ok: true, version: sha('new') })
+})
+
+it('does not resolve a queued document read against the next vault', async () => {
+  const h = await setup()
+  await h.put('a.docx', 'old')
+  const other = await tmp('next-vault-')
+  await fs.writeFile(path.join(other, 'a.docx'), 'other')
+  const read = h.read('a.docx')
+  h.vault.setRoot(other)
+  expect(await read).toMatchObject({ ok: false })
+})
+
+it('returns unreadable if a document parent is a file', async () => {
+  const h = await setup()
+  await h.put('file', 'data')
+  expect(await h.read('file/a.docx')).toMatchObject({ ok: false, reason: 'unreadable' })
+})
