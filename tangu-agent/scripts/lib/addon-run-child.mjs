@@ -137,16 +137,39 @@ const picksAddButton = (sel) => String(sel).split(',').some((part) => {
   if (/#/.test(bare)) return false;
   return (!tag || tag === '*' || tag === BUTTON.tag) && classes.every((c) => BUTTON.classes.has(c)) && (tag || classes.length > 0);
 });
+const authorButton = drive === 'addonpoint' || drive === 'addonmarker';
+if (authorButton) Object.assign(out.hooks, { points: [], buttons: [] });
+const recordButton = (el, where) => {
+  if (el?.tagName === 'BUTTON' && !el.parentNode) out.hooks.buttons.push(where);
+};
 const view = (id) => {
   out.hooks.views.push(String(id));
   return withLoose({
-    insert: (sel, el) => { out.hooks.inserts.push(String(sel)); if (el && typeof el === 'object') attached += 1; return () => {}; },
+    insert: (sel, el, opts) => {
+      out.hooks.inserts.push(String(sel));
+      if (authorButton && typeof opts?.id === 'string' && opts.id.trim()) recordButton(el, { view: String(id), selector: String(sel) });
+      if (el && typeof el === 'object') attached += 1;
+      return () => {};
+    },
     on: (sel, type, fn) => { out.hooks.clicks.push(`${sel} ${type}`); if (typeof fn === 'function') { attached += 1; if (String(type) === 'click') clicks.push([String(id), String(sel), fn]); } return () => {}; },
     text: (sel) => { out.hooks.texts.push(String(sel)); if (/btn|button|primary/.test(String(sel))) return '加一'; return saved?.counts?.daily ? String(saved.counts.daily) : null; },
   }, `view(${id})`);
 };
 const base = withLoose({
-  id: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', packageId: 'daily-kit', version: '1.2.0',
+  ...(authorButton ? {
+    id: 'market-b46aca81-971f-42ba-a141-2b95c61e1155', packageId: 'study-board', version: '1.0.0',
+    point(name) {
+      out.hooks.points.push(String(name));
+      return { add(item) {
+        const el = typeof item === 'function' ? item(undefined) : item;
+        recordButton(el, { point: String(name) });
+        if (el?.nodeType === 1) attached++;
+        return () => {};
+      } };
+    },
+  } : {
+    id: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', packageId: 'daily-kit', version: '1.2.0',
+  }),
   on: (route, fn) => { out.hooks.routes.push(String(route)); if (typeof fn === 'function') { attached += 1; routes.push([String(route), fn]); } return () => {}; },
   view,
   data: withLoose({ read: async () => { out.hooks.reads += 1; attached += 1; return saved == null ? null : JSON.parse(JSON.stringify(saved)); } }, 'base.data'),
@@ -296,8 +319,29 @@ if (REBASE) {
 }
 
 let ownData = null;
+const newViews = [], mounts = [];
+const markerOf = el => el.dataset.ext ?? el.getAttribute('data-ext');
+function surface(root) {
+  const markers = [], classes = [], nodes = new Set();
+  function collect(el) {
+    if (nodes.has(el) || el?.nodeType !== 1) return;
+    nodes.add(el);
+    if (markerOf(el)) markers.push(markerOf(el));
+    classes.push(...(el.className + ' ' + (el.getAttribute('class') || '')).split(/\s+/).filter(Boolean));
+    for (const m of el.innerHTML.matchAll(/\bdata-ext=["']([^"']+)["']/g)) markers.push(m[1]);
+    for (const m of el.innerHTML.matchAll(/\bclass=["']([^"']+)["']/g)) classes.push(...m[1].split(/\s+/));
+    el.children.forEach(collect);
+  }
+  collect(root);
+  return { markers, classes, mounts: mounts.filter(m => nodes.has(m.el)).map(m => ({ name: m.name, marker: markerOf(m.el) })) };
+}
 const ctx = withLoose({
   base,
+  ...(drive === 'addonnew' ? { ext: { mount(name, el) {
+    if (!el?.parentNode) throw Error('Mount target must be inside the view');
+    mounts.push({ name, el });
+    return () => {};
+  } } } : {}),
   ...(adapterCtx || {}),
   ...(rebaseCtx || {}),
   notify: (...a) => note('ctx.notify', a),
@@ -307,7 +351,7 @@ const ctx = withLoose({
   saveData: async (d) => { ownData = d == null ? null : JSON.parse(JSON.stringify(d)); },
   getLocale: () => 'zh',
   registerCommand: (c) => { out.own.commands.push(String(c?.id)); if (typeof c?.run === 'function') ownRuns.set(String(c.id), c.run); return () => {}; },
-  registerView: (v) => { out.own.views.push(String(v?.id)); return () => {}; },
+  registerView: (v) => { out.own.views.push(String(v?.id)); if (drive === 'addonnew') newViews.push(v); return () => {}; },
 }, 'ctx');
 const fakeConsole = { log() {}, info() {}, debug() {}, warn: (...a) => err('console.warn', a.map(String).join(' ')), error: (...a) => err('console.error', a.map(String).join(' ')) };
 
@@ -326,6 +370,19 @@ try {
   out.setupError = String(e?.stack || e).split('\n').slice(0, 2).join(' | ').slice(0, 300);
 }
 await settle(30);
+
+if (!out.setupError && drive === 'addonnew') {
+  out.surfaces = [];
+  for (const v of newViews) {
+    try {
+      const root = makeEl('div');
+      const off = await v.mount(root, withLoose({ getParams: () => ({}) }, 'view'));
+      await settle(30);
+      out.surfaces.push(surface(root));
+      if (typeof off === 'function') off();
+    } catch (e) { err('view', e); }
+  }
+}
 
 if (!out.setupError && drive === 'counter') {
   const button = makeEl('button');

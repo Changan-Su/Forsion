@@ -16,7 +16,7 @@ An add-on is an ordinary Forsion plugin that sits on top of another installed pl
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and
 styles**, **listen** to what the base tells the host and **read** its data (sections below); the user sees, switches,
 reorders and pauses add-ons in Settings (last sections). It can also bring you (Tangu) a tool or a skill for the base
-("Tools and skills for Tangu"). Still experimental: off by default (see "Where it runs").
+("Tools and skills for Tangu"). Check each desktop feature separately (see "Where it runs").
 In Chinese the app calls an add-on **拓展** (the switch: **插件拓展**; the Sandbox panel button **Load into Forsion** is **在 Forsion 中加载**): use those words with users, as they will see them on screen, and name that button when you tell them how to load it.
 
 When the user asks you to change a plugin they installed, the workflow (find the base, read it, where the project goes,
@@ -45,16 +45,26 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
   "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
 
-It is **not** an add-on only when what the base already computes or saves must come out different: how it calculates
-(a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new after its
-events or next to its views (a notice, a badge, an export) is an add-on however it is worded: plan it, no options.
-Otherwise (SKILL.md step 7):
+For a change to existing behavior, read the installed manifest and entry first. Respect `extensible: false`
+(no add-ons), `extensible.data: false` (no saved-data reads) and `extensible.deep: false` (no deep trials).
+Named positions, command replacement and deep changes each need separate desktop support and default off.
+Use explicit evidence from this running host or the user's confirmed setup. Missing support, an unreadable state
+or an unknown switch means unavailable. A method can exist and still throw `addon-not-implemented`.
+Never change settings, grant access, select a candidate or use raw modules to bypass a refusal.
+
+- If the base hands the **command** to the host, see "Command replacement". Registration alone changes nothing.
+  For a selection question, explain the default and the user's next step. Don't create a project for a question.
+- For **one independent numeric calculation**, see "Desktop sandbox calculation trials". A trial never activates it.
+  Only prepare a trial when requested. Do not promise an active change without a supported enable flow and user confirmation.
+- For a change that cannot run here (disabled feature, missing choice or confirmation UI, bundled or minified entry
+  for a deep change, ineligible target or arbitrary internal rewrite), follow SKILL.md step 7:
 
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
    in this version (it can add to, react to and read the plugin, not rewrite it).
 2. **What an add-on can do instead**: one concrete approximation built from the list above, and what it won't do. For a
    rule the base computes: the add-on computes the user's rule itself after each event and shows it next to the base's
-   own result, while the base keeps working by its rule.
+   own result, while the base keeps working by its rule. If the author disabled add-ons entirely, suggest a
+   separate plugin using only public inputs instead.
 3. **The other option**: the user's own copy of the plugin under a new id, changed as they like; it no longer gets the
    original's updates.
 4. Ask which they want, and stop there: no files, no project card, no sandbox until they choose. Never edit the
@@ -109,12 +119,80 @@ them in place, even when a sample has the same name as the plugin the user insta
 - `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
   "Samples: checking meaning after the base changes version" below.
 
+### Named positions
+
+For a new base, keep stable `<manifest-id>-` classes and literal `data-ext` markers on the toolbar, list and
+detail area through bundling. Keep public classes such as `.btn`. Register only positions you intend to support.
+Use the view's own attached toolbar, since `head.actions` lives outside the view. Release the handle on unmount.
+For the host's actual header use its automatic `view.<viewId>.actions` position when present.
+
+```js
+const release = ctx.ext?.mount('toolbar', toolbar)
+```
+
+In the skill folder run `node tools/extension-points.mjs <build-dir> --write` on your own build before packing.
+It uses TypeScript from the build tools to parse `main.js`. Without the compiler declare and check names manually.
+With `--check` (default) it only reports differences. With `--write` it appends missing literal names without deleting
+manual entries or changing data versions. Resolve reported dynamic names or indirect calls yourself. Keep literal
+registrations so packaging can check them. Check the final manifest and markers with `tools/check-plugin.mjs`.
+Each `extensionPoints` name is unique and matches `[a-z0-9][a-z0-9._-]{0,63}`, e.g. `[{"name":"toolbar","kind":"mount"}]`.
+
+For an add-on, use the first applicable option below. Never attach twice.
+
+1. Read `extensionPoints`, verify the matching registration and kind, then use the name when supported.
+   List actual names in that base's `uses.points`, e.g. `"extends": {"id":"board","uses":{"points":["toolbar"]}}`.
+   For an adapter use `ctx.bases[packageId].point(name)`. The four kinds are:
+   - `mount` — `ctx.ext.mount(name, element, subject)` inside the view. Use
+     `ctx.base.point('toolbar').add(() => makeButton(), { id: 'pin' })`. Return a fresh element per view.
+     The host restores it after redraw. Register again if the base replaces the target element.
+   - `menu` — `ctx.ui.contextMenu(at, items, { point: 'row.menu', subject })` and
+     `ctx.base.point('row.menu').add({ id: 'pin', label: { zh: '置顶', en: 'Pin' }, run(subject) {} })`.
+     Mount and menu receive frozen subject copies. Both work across label changes.
+   - `collection` — `const formats = ctx.ext?.collection('formats')`, then `formats?.items?.()` for the read-only
+     list of `{ addonId, id, value }`. Append plain data with `ctx.base.point('formats').add({ id: 'csv', value: 'csv' })`.
+   - `data` — `ctx.ext?.data('cards', readLocalSnapshot)`. Only data uses a positive integer manifest `version`
+     (default 1). `await ctx.base.point('cards').read()` returns frozen `{ version, data }`. Check the version.
+     Respect sealing, author policy and user grants. On denial, timeout or failure treat data as unknown.
+     Never write or sync from the provider. The three `ctx.ext` calls and `.add` return disposers.
+2. If no usable name exists, use a verified marker, e.g.
+   `ctx.base.view('board').insert('[data-ext="toolbar"]', makeButton(), { id: 'pin' })`.
+   A marker alone never justifies `point` or `uses.points`. When positions are off the base's registrations are inert.
+3. Only then use other verified selectors or menu text. Explain the adaptation risk. Never guess from a label.
+
+For `uses.points` or `uses.replace` (up to 32 names each per base) or a top-level `deep`, set a top-level
+`minAppVersion` to the lowest verified compatible desktop version (major.minor.patch). Never infer it from the
+base's version or the add-on tools minimum. A version number alone cannot turn on a feature.
+
+### Command replacement
+
+Only host-dispatched commands qualify. Private button handlers and internal calls stay unchanged.
+Declare the short registered command id in the matching base's `uses.replace`. When enabled, register once:
+
+```js
+ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) => {
+  if (!canHandle(args)) return yieldBack()
+  return formatResult(await original())
+}, { agent: false })
+```
+
+Return your own result, call `original()` to process the base result or `return yieldBack()` to hand back this call.
+They share **one** use. Late or repeated calls throw. `before` can still cancel. Only a successful original runs
+`after`. Errors, timeouts, disabling or returning nothing never trigger a fallback run. Opt into Agent calls only
+with `{ agent: true }`. No candidate is selected by default. Until the user selects one for the command on this
+device in the base plugin's details, the base runs. If this version lacks that control, say takeover is unavailable.
+Never claim registration, installation or load order selects a winner.
+
 ### Desktop sandbox calculation trials
 
-For a trial only, one external base in `extends` may have a sibling `deep` object. Declare `internals` and
+For an active change, first verify the deep switch and a confirmation flow on this device. If missing or off,
+use step 7. An explicitly requested check or isolated trial may still be available with the switch off.
+Reject signed, sealed, bundled or minified targets, missing permissions, author opt-outs and ambiguous functions.
+Put `deep` alongside `extends` with exactly one external base. Declare `internals` and
 `internals-raw` in both `capabilities` and `deep.requires`. Pin `target.id`, `version`, `main`, the full entry
 `sha256` and `selector` (`kind` = `topLevelConstArrow` or `topLevelFunction`, `name`, `parameter`, `bodySha256`).
-Hash the exact UTF-8 return expression including parentheses. Choose a single numeric parameter.
+Use lowercase SHA-256 hex of the full entry bytes and the exact UTF-8 return expression including parentheses,
+respectively. Select a top-level const arrow expression or a function declaration with one return and a single
+numeric parameter. Recheck both hashes after any change, even at the same version.
 The expression runs once in its original scope and may use top-level constants and helpers. Reassigned bindings
 and redeclared helpers block the trial (`mutable-closure`). The sandbox loads both complete entries and privately
 probes the target. Failed setup or an unreachable probe gives `samples-not-callable`. No test export is needed.
@@ -123,7 +201,16 @@ vault writes fail. A change to the full `deep` declaration invalidates the resul
 `replace` takes `originalDays`, finite numbers, unary `round`, `floor`, `ceil` or binary `add`, `sub`, `mul`, `div`,
 `min`, `max`, for example `["round", ["mul", "originalDays", 0.8]]`. Include numeric `deep.samples` with `input`,
 `before` (original return value) and `after` (edited return value). All must match and at least one result must change. Never edit either package or claim a
-trial activates a change. Signed or sealed bases and `extensible.deep: false` block trials.
+trial activates a change. Use at most 64 expression nodes and 12 levels, and 1–64 cases. For a base that rounds
+its input, the following fields inside `deep` reduce the result by 20 percent and round it again. These samples
+are separate from any top-level `samples` file.
+
+```json
+{
+  "replace": ["round", ["mul", "originalDays", 0.8]],
+  "samples": [{ "input": 10.6, "before": 11, "after": 9 }]
+}
+```
 
 ## Lifecycle
 
@@ -155,7 +242,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   plugin's own files only when it is the user's own project (a Creations project or a folder they develop). If they
   still want the base itself changed, that is step 7 (an add-on approximation, or their own copy under a new id), never
   the installed folder.
-- **Step 2, read it before planning.** `manifest.json`: `id` (what `extends.id` must say), `version`, `events`.
+- **Step 2, read it before planning.** `manifest.json`: `id` (what `extends.id` must say), `version`, `events`, `extensible`, `extensionPoints`.
   `main.js`: the `registerCommand` ids, the `registerView` ids, what it reports to the host (`ctx.activity.log`,
   `ctx.achievements.track`, `ctx.saveData`, `ctx.app.writeFile`), the class names and texts its views draw, and its
   data (vault files, the JSON it saves, `ctx.storage`). A bundled `main.js` (long minified lines) still carries these
@@ -197,12 +284,14 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   - If no workflow qualifies (including UI-only changes or actions triggered only by clicks or timers), omit
     both the file and the manifest entry. Explain why in step 6. Never ship an empty `cases` array.
 - **Step 6, what to tell the user, in full.**
+  - For a command replacement, explain selection in plugin details and the default original action. For a deep
+    trial, state which samples passed or were not run. Never describe a trial as active or ask the user to load it as a regular add-on.
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
   - Its samples: what each case checks, and that Forsion runs them when the base changes version; or why it has none
     (it only adds UI, none of the base's commands produces what it reads, or it only gets it from the base's saved data).
-  - If Plugin add-ons is off, turn it on in Settings › Plugins › Installed plugins and restart Forsion. Then use
+  - For ordinary add-ons, if Plugin add-ons is off, turn it on in Settings › Plugins › Installed plugins and restart Forsion. Then use
     **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
     Don't point them at "Install in my Forsion" for an add-on. That copy doesn't qualify for local development access.
@@ -215,11 +304,12 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
 
 ## Choosing hooks
 
-Start from what the user wants to happen, then take the first row that does it. The first five rows talk to the host and
-keep working when the base redraws or restyles its UI; the last three follow the base's UI (say so to the user).
+Use named positions first for matching contributions. Explain which fallback hooks follow the UI.
 
 | The user wants… | Hook | Follows the base's UI? |
 |---|---|---|
+| a declared position | `ctx.base.point(name).add(…)` or `.read()` | no |
+| a different implementation of a host command | `ctx.base.commands.replace` with user selection | no |
 | something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
 | a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
 | to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
@@ -242,9 +332,7 @@ keep working when the base redraws or restyles its UI; the last three follow the
   declared is not judged at all: if the base stops logging it, the hook just goes quiet and nobody is told.
 - Pass `{ optional: true }` for a hook the add-on can live without, so a later base version that drops it pauses just
   that hook.
-- Not an add-on only when what the base already computes or saves must come out different (how it calculates, an
-  action's own steps, or replacing an action): see "Can an add-on do it?" at the top and SKILL.md step 7. Anything new
-  after the base's events or by its views (a notice, a badge, an export) is an add-on: take the rows above.
+- For changes to the base's own result, follow "Can an add-on do it?" before taking action.
 
 ## Commands: `ctx.base.commands` (step 2)
 
@@ -271,7 +359,7 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
   receipt on an Agent call). The caller does not wait for it; a throw is booked, the action's result is unchanged.
   After 5 seconds the host moves on to the next add-on's step (slow is not a fault). Not run when the action failed.
 - Order: add-ons run in the order they registered (started). The action runs at most once and is never replayed. `args` and `receipt` are
-  frozen copies: you can't change what the action receives. No "replace the action" in this phase.
+  frozen copies: you can't change what the action receives. Replacement has its own switch and selection rules above.
 - Agent: your steps do **not** inherit the base's Agent opt-in. Default = only when a person starts the command.
   `{ agent: true }` also runs it on Agent calls. `{ optional: true }` = if a later base version drops this command,
   skip just this hook instead of pausing the add-on.
@@ -309,8 +397,8 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })     // or an a
   .add({ id: 'anki', label: { zh: '导出到 Anki', en: 'Export to Anki' }, run() {} })
 ```
 
-How to pick anchors: read the base's source (or, for a bundled `main.js`, the class names and strings in it) and anchor
-on the base's own stable classes (`.fc-hdr`, `.lb-view`), not on positions or generated names. `:scope` is the view root.
+Use selectors only after checking named positions. Prefer `data-ext`, then verified stable classes such as
+`.fc-hdr` in source or bundled output. `:scope` is the view root.
 
 Rules the host enforces (don't fight them):
 - Selectors only match inside the base's view root; the host re-attaches after every redraw, so each anchor exists once.
@@ -566,7 +654,9 @@ read and edit with the file tools.
    version is usually a rename) and the changelog, then confirm it in the new version's files under `installedAt`: the
    `registerCommand` and `registerView` ids, manifest `events`, `ctx.activity.log` names, and the class names its views
    draw (`className`, `classList.add`, `class="…"`, the CSS it injects). A view anchor whose class was renamed keeps
-   its view id: change the selector only.
+   its view id. Check the new `extensionPoints` and `data-ext` before other selectors. Keep the same hook kind.
+   If a required position vanished without a verified equivalent, report that the copy cannot be adapted.
+   Never invent a position, change a user selection or activate a deep change.
 3. **Fix the hooks in place.** Point each hook in `notMatching` (in the code, or its manifest `overlay` entry) at the
    new name. Keep its kind, and keep it required or `{ optional: true }` as it was. Never delete a hook that no longer
    matches, never add `{ optional: true }` to make it pass, and never edit a sample's `expect`: Forsion counts removed

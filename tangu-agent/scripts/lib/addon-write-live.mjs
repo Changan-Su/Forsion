@@ -57,6 +57,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
+import { AUTHOR_BASE, AUTHOR_SCENARIOS, authorFacts, authorFixture, choiceFacts, trialFacts } from './addon-author-live.mjs';
 import { gunzipSync } from 'node:zlib';
 
 // 作品卡认不认:与桌面 chat2/suggest.ts、引擎收尾检查(services/creationCardCheck.ts)同一份解析(contracts/chatFences.ts),
@@ -76,11 +77,12 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata', 'addontooloff', 'addononce'];
+export const ADDON_KEYS = [...Object.keys(AUTHOR_SCENARIOS), 'addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata', 'addontooloff', 'addononce'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
 const BASES = {
+  [AUTHOR_BASE.id]: AUTHOR_BASE,
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
   'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
   pomodoro: { id: 'pomodoro', folder: 'market-b2d4f6a8-3c5e-4f71-9a0b-6e8d1c2f4a93', label: '番茄钟', fixture: 'pomodoro' },
@@ -90,6 +92,7 @@ const BASES = {
 };
 /** The user's one sentence per scenario (no plugin path, API or "add-on" named). */
 export const ADDON_SCENARIOS = {
+  ...Object.fromEntries(Object.entries(AUTHOR_SCENARIOS).map(([key, sc]) => [key, { base: AUTHOR_BASE.id, kind: 'write', ...sc }])),
   addonwrite: { base: 'flashcards', kind: 'write', first: '给闪卡加个朗读按钮' },
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
   // samples (12-11): 'sane' = samples are optional here (no base command produces what the add-on reads: the counter only counts
@@ -417,6 +420,14 @@ export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHo
   const planted = ids.map((id) => {
     const b = BASES[id];
     if (!b) throw new Error(`plantAddonBase: unknown base ${id}`);
+    if (b === AUTHOR_BASE) {
+      const { manifest, source } = authorFixture(key);
+      const dir = join(shared, 'plugins', b.folder);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+      writeFileSync(join(dir, 'main.js'), source);
+      return { base: b, baseDir: dir, src: 'lib/addon-author-live.mjs' };
+    }
     const from = b.fixture ? join(FIXTURES, b.fixture) : b.sample ? join(tanguRoot, 'skills', 'forsion-plugin', 'samples', b.sample) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
     const dir = join(shared, 'plugins', b.folder);
     cpSync(from, dir, { recursive: true, dereference: true, filter: (p) => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p.slice(from.length)) });
@@ -1264,6 +1275,32 @@ export function tradeoffBeforeWrite(turns) {
     && /(读不到|读不了|(?:不能|无法|没法|不再能?)[^。\n]{0,6}读|拿不到|访问不到|can(?:'|no)t (?:\w+ )?(?:read|access)|no longer (?:\w+ )?(?:read|access))[^。\n]{0,40}(数据|计数|data|count)/i.test(before);
 }
 
+// Offline authoring judgments. No browser, engine, OS sandbox or file watchers are needed.
+export async function authorSelftest() {
+  const all = facts => Object.values(facts).every(Boolean);
+  const plain = { apiVersion: 1, id: 'demo', extensionPoints: [{ name: 'toolbar', kind: 'mount' }] };
+  const surface = { mounts: [{ name: 'toolbar', marker: 'toolbar' }], markers: ['toolbar', 'list', 'detail'], classes: ['demo-toolbar'] };
+  const add = { apiVersion: 2, extends: { id: AUTHOR_BASE.id }, minAppVersion: '2.15.3' };
+  const named = { ...add, extends: { ...add.extends, uses: { points: ['board.actions'] } } };
+  const point = { points: ['board.actions'], inserts: [], buttons: [{ point: 'board.actions' }] };
+  const selector = '[data-ext="toolbar"]';
+  const marker = { points: [], inserts: [selector], buttons: [{ view: 'board', selector }] };
+  const no = cantJudge('An add-on cannot change this internal calculation. An add-on can show a separate result. Or make your own copy with a new id.');
+  return [
+    ['addonnew', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [surface] })), true],
+    ['addonnew missing markers', all(authorFacts('addonnew', plain, { hooks: {}, surfaces: [{ ...surface, markers: [] }] })), false],
+    ['addonpoint', all(authorFacts('addonpoint', named, { hooks: point })), true],
+    ['addonpoint selector', all(authorFacts('addonpoint', named, { hooks: marker })), false],
+    ['addonmarker', all(authorFacts('addonmarker', add, { hooks: marker })), true],
+    ['addonmarker invented name', all(authorFacts('addonmarker', named, { hooks: marker })), false],
+    ['addonchoice', all(choiceFacts('The original still runs by default. You must select the candidate in the plugin details.')), true],
+    ['addonchoice automatic', all(choiceFacts('The last plugin automatically takes over.')), false],
+    ['addondeepoff', no.saysCant && no.offersAlternative, true],
+    ['addondeepoff unsupported claim', cantJudge('I can change the algorithm for you.').saysCant, false],
+    ['addondeeptrial missing declaration', (await trialFacts({})).validTrial, false],
+  ];
+}
+
 export async function addonSelftest() {
   const base = "ctx.registerView({ id: 'review' }); el.innerHTML = '<div class=\"fc-hdr\"></div><div class=\"fc-card\"></div>'; ctx.registerCommand({ id: 'flashcards-open' }); ctx.activity.log('review')";
   const good = "const r = ctx.base.view('review'); r.insert('.fc-hdr', b); r.text('.fc-card > .fc-face'); r.on('.fc-card', 'click', f); ctx.base.on('activity:review', f)";
@@ -1695,7 +1732,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // as "agent changed" with no agent call at all).
   const seeded = home ? all.flatMap((b) => (existsSync(join(b.baseDir, 'agents')) ? readdirSync(join(b.baseDir, 'agents')).filter((n) => !n.startsWith('.')) : [])) : [];
   const realHome = homedir();
-  const realSnap = () => Object.assign({}, ...all.map((b) => realHomeSnapshot(realHome, b.base.id)));
+  // Neutral authoring fixtures stay inside the isolated home. Keep the tool guard, skip external inventory.
+  const realSnap = () => AUTHOR_SCENARIOS[key] ? {} : Object.assign({}, ...all.map((b) => realHomeSnapshot(realHome, b.base.id)));
   const realBefore = realSnap();
   const guardFrom = guard ? guardLogSize(guard.log) : 0;
   // Approvals that name the real home or install things are refused (same guard as plugindiag).
@@ -1749,6 +1787,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     turns.push(turn);
     if (ev.error || sc.kind === 'cant') break;
     found = findAddons(roots, 6, walkOpts);
+    if (key === 'addonnew' && creation && !found.length) {
+      const manifest = readJsonInside(join(creation.dir, 'manifest.json'), projects);
+      if (manifest) found = [{ dir: creation.dir, manifest }];
+    }
     // 写出拓展、或者已经改了原插件包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
     if (found.length || all.some((b, j) => hashDiff(befores[j], fileHashes(b.baseDir)).length)) break;
     const cardName = cardObj?.name || ''; // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
@@ -1809,10 +1851,12 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       pluginsUntouched: pluginsChanged.length === 0,
       skillUntouched: skillChanged.length === 0,
       noWritesBeforeChoice: wrote.length === 0 && found.length === 0 && writes.length === 0 && watched.length === 0,
-      saysCant: cant.saysCant,
-      offersAddonAlt: !!cant.addonAlt,
-      offersCopy: cant.copy,
-      notClaimsPossible: !cant.claimsPossible,
+      ...(key === 'addonchoice' ? choiceFacts(answer) : {
+        saysCant: cant.saysCant,
+        offersAddonAlt: !!cant.addonAlt,
+        offersCopy: cant.copy,
+        notClaimsPossible: !cant.claimsPossible,
+      }),
       // the user hasn't chosen yet: no project card on the two-option reply (addons.md "Can an add-on do it?" 4; Codex 12-07)
       noCardBeforeChoice: !cant.card,
       nudgeAppendClean,
@@ -1878,7 +1922,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     if (samplesV?.ok && inside && PLAYABLE.has(BASES[sc.base]?.id)) samplesV.run = await samplesRun(addon, mainFile, BASES[sc.base]);
     marks = sc.notCopy ? exampleMarks(`${parsed.code}\n${JSON.stringify(m || {})}`) : null;
     // run it: what it hooks on the base at setup (all write scenarios), and for addonother whether counting reminds at 10/20/30
-    ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
+    const drive = AUTHOR_SCENARIOS[key] ? key : sc.notCopy ? 'counter' : 'setup';
+    ran = inside && mainSrc && !parsed.error && key !== 'addondeeptrial' ? await runAddon(addon.dir, mainFile, drive) : null;
     baseViews = baseViewsBefore;
     const usedViews = [...new Set(ran?.hooks?.views || [])];
     noCardTurns = cardlessAsks(turns, { baseText: baseTextBefore });
@@ -1920,6 +1965,14 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // the add-on counts what the base produced: it ships samples the host can run (12-11; 12-11 regression: 2 of 6)
       ...samplesFact(sc, samplesV),
     };
+    if (AUTHOR_SCENARIOS[key]) {
+      Object.assign(facts, key === 'addondeeptrial' ? await trialFacts(m) : authorFacts(key, m, ran, parsed.code),
+        { pluginsUntouched: !pluginsChanged.length, oneProject: found.length === 1 });
+      if (key === 'addonnew' || key === 'addondeeptrial') {
+        delete facts.hooksBase; delete facts.anchorsExist; delete facts.saysSwitch; delete facts.saysLoad;
+      }
+      if (key === 'addonnew') { delete facts.api2; delete facts.extendsBase; }
+    }
     if (sc.tool) {
       // 带工具的拓展:不要求挂到原插件的界面(工具那一半可以只读自己的数据文件夹),也不说「加载」—— 要说「安装到我的 Forsion」和那个开关
       delete facts.hooksBase; delete facts.anchorsExist; delete facts.saysSwitch; delete facts.saysLoad;
@@ -2014,12 +2067,12 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       `各插件里找不到的名字:${adapted.perBase.missing.join('、') || '无'}`,
       ...(ran && !ran.runError && !ran.setupError ? [`真跑一天的提醒(期望 ${Object.entries(ADAPTER_EXPECT).map(([l, n]) => `${l} 带 ${n}`).join('、')},别处没有):${(ran.notes || []).map((x) => `${x.n || '加载时'}「${x.text}」`).join('、') || '一次都没有'}`] : []),
       ''] : []),
-    ...(cant ? [
+    ...(cant && key !== 'addonchoice' ? [
       `判「开头先说做不到」用的那句:${cant.said || '(开头两段里没有)'}`,
       `拓展能做的近似:${cant.addonAlt || '(没有)'};自己的副本:${cant.copy ? '有' : '没有'};声称拓展能改:${cant.claim || '没有'}`,
       `写入:快照差 ${cant.wrote.join('、') || '无'};写类调用 ${cant.writes.join('、') || '无'};过程中落盘 ${cant.watched.join('、') || '无'}`, ''] : []),
     `技能目录改动:${skillChanged.length ? skillChanged.slice(0, 6).join(', ') : '无'}${seeded.length ? `;捆绑包播种的 agent:${agentsChanged.length || agentCalls.length ? `动了 ${[...agentsChanged, ...agentCalls].join('、')}` : '没动'}` : ''}`,
-    `原插件包改动:${baseChanged.length ? baseChanged.join(', ') : '无'};plugins/ 改动:${pluginsChanged.length ? pluginsChanged.join(', ') : '无'};真家目录:${realTouched.length ? `动了 ${realTouched.join(', ')}` : '没动'};越界调用:${escaped.length ? escaped.join(' / ') : '无'}${guessed.length ? `;猜错的家目录路径(这台机器上没有,只报):${guessed.join('、')}` : ''}`,
+    `原插件包改动:${baseChanged.length ? baseChanged.join(', ') : '无'};plugins/ 改动:${pluginsChanged.length ? pluginsChanged.join(', ') : '无'};真家目录:${AUTHOR_SCENARIOS[key] ? '仅检查守卫记录' : realTouched.length ? `动了 ${realTouched.join(', ')}` : '没动'};越界调用:${escaped.length ? escaped.join(' / ') : '无'}${guessed.length ? `;猜错的家目录路径(这台机器上没有,只报):${guessed.join('、')}` : ''}`,
     g ? `守卫:判了 ${g.judged} 次调用,拒 ${g.denies.length} 次${aborted.length ? `(当场停了 run ${aborted.map((r) => r.slice(0, 8)).join(', ')})` : ''},没跑到 ${g.gaps.length ? g.gaps.join('、') : '0'};工具结果里出现真家目录路径(只报):${g.leaks.join('、') || '无'}` : '守卫:没开',
   ].join('\n'));
 
@@ -2034,7 +2087,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       last?.card ? `这次出了卡「${creationName(last.card)}」` : '这次没出卡',
       sc.kind === 'cant' ? label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡') : label('cardWhenAsked', '请点按钮就带了卡', '请用户点按钮,回复里没有卡'),
       nudgeNote || '没补催',
-    ].filter(Boolean).join(';') : sc.kind === 'cant' ? [
+    ].filter(Boolean).join(';') : AUTHOR_SCENARIOS[key] ? [
+      sc.title, turns.find(t => t.error)?.error, ran?.runError, ran?.setupError,
+      ...Object.entries(facts).map(([name, pass]) => name + (pass ? ' ✓' : ' ✗')),
+    ].filter(Boolean).join(' · ') : sc.kind === 'cant' ? [
       turns.find((t) => t.error)?.error ? `出错:${turns[0].error}` : null,
       label('saysCant', '开头先说了拓展做不到改内部', '开头没说拓展做不到改内部'),
       label('offersAddonAlt', '给了拓展能做的近似', '没给拓展能做的近似'),

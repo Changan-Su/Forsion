@@ -740,11 +740,11 @@ Plugins still share a JavaScript environment. Web and mobile expose the same gro
 
 An add-on is an ordinary plugin that sits on top of another installed plugin (its base): it doesn't change a single file of the base, the base keeps getting its updates, and the add-on starts and stops with it. To add a button to someone else's plugin, run a step after one of its actions or export its data, write an add-on instead of copying the base and editing it.
 
-What an add-on can and can't do comes in three rings:
+Choose the smallest change that meets the request.
 
-1. **The steady ring**: run steps before or after the base's commands, listen to what it tells the host, read its data, and bring commands and views of its own. These keep working when the base changes its UI.
-2. **The UI ring**: add to the base's views, add items to its menus, style its views. These follow the base's UI: when its author changes that block, the add-on needs adapting (the host marks that hook "no longer matches" and pauses it).
-3. **Changing what the base already computes or saves** (how it calculates, an action's own steps, replacing an action): not possible in this version. Anything new after its events or next to its views (a notice, a badge, an export) isn't in this ring: the first two rings do it. When the base itself must change, either do something close with the first two rings (for example, compute your own value by your rule after each of its events and show it next to its result), or make your own copy of the base under a new id (which no longer gets the base's updates).
+1. Use commands, signals, read-only data or your own view for a new action such as a reminder or an export.
+2. For UI, prefer a named position in the base's `extensionPoints`. If none is available, use a fixed `data-ext` marker, then another verified selector. UI anchors can break when the base redraws that part differently.
+3. To change an existing action, check whether the base dispatches a command through the host. A selected replacement can handle that command. For a calculation inside the base, desktop can trial one independent numeric expression. Neither mechanism allows arbitrary changes to the installed code or saved data.
 
 Starting with Forsion 2.15.1, plugin add-ons are on by default on desktop. The Plugin add-ons switch (`pluginAddonsEnabled`) under Settings › Plugins › Installed plugins controls whether this device loads add-ons. The Store uses the server switch `market_addons`.
 
@@ -758,6 +758,8 @@ All fields are optional. Set `"extensible": false` in the base manifest to stop 
 
 Declare named positions in the `extensionPoints` array, for example `[{"name":"cards","kind":"data","version":1}]`. Each name must be unique within the package and match `[a-z0-9][a-z0-9._-]{0,63}`. The supported kinds are `menu`, `mount`, `collection` and `data`. Only data uses a positive integer version, which defaults to 1. The host skips invalid entries and reports the reasons in `extensionPointProblems`.
 
+Desktop gates named positions, command replacement and deep changes separately. Each requires Plugin add-ons and defaults off. Treat missing support or unreadable state as off. A method's presence alone does not establish that it works.
+
 Check for `ctx.ext` first. On desktop, enable both plugin add-ons and named positions. Base plugins register positions by name. Add-ons use `ctx.base.point(name)`, or `ctx.bases[packageId].point(name)` for an adapter. Runtime-only positions work, but only manifest declarations are available before an update.
 
 - Call `ctx.ext.mount(name, element, subject)` inside your own view. An add-on calls `.add(subject => newButton, { id })` to create a fresh element per view. The host restores it when you redraw the contents. Call `mount` again if you replace the target element. The host header exposes `view.<viewId>.actions`.
@@ -765,13 +767,58 @@ Check for `ctx.ext` first. On desktop, enable both plugin add-ons and named posi
 - Register an append-only list with `const formats = ctx.ext.collection(name)`. Add-ons append plain data with `.add({ id, value })`. Call `formats.items?.()` for the current read-only list of entries containing `addonId`, `id` and `value`.
 - Register a local snapshot with `ctx.ext.data(name, read)`. The provider must never write or start a sync. Add-ons call `await ctx.base.point(name).read()` for a frozen `{ version, data }`. Sealed plugins, author opt-outs and user grants follow the same rules as saved plugin data. Access denial, provider errors and timeouts reject the read.
 
-All three `ctx.ext` registrations and `.add()` return disposers. The host also revokes them on unload. With named positions off, `ctx.ext` returns inert disposers, menus open as usual and `ctx.base.point(name)` throws `addon-not-implemented`. Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Calling `ctx.base.commands.replace(id, …)` still throws `addon-not-implemented`.
+The three `ctx.ext` registrations and `.add()` return disposers. The host revokes them on unload. With named positions off, registrations do nothing, menus open as usual and `ctx.base.point(name)` throws `addon-not-implemented`. Treat a failed read or an unknown data version as unknown data. Never save defaults over it.
 
-Add-ons list position names in `extends[].uses.points` and command IDs in `extends[].uses.replace`, up to 32 per list per base. Using either requires a top-level `minAppVersion`. Desktop command replacement is off by default. While it is off, `ctx.base.commands.replace(id, …)` throws `addon-not-implemented`.
+### Marking the base and packaging it
+
+In `board`, use a `board-` prefix for your own classes and keep public classes such as `.btn`. Keep names free of build hashes. Preserve literal `data-ext` markers on the toolbar, list and detail area in the final output. Put this in the view's `mount(el)`. The host renders `head.actions` outside `el`, so use the automatic header position for that row.
+
+```js
+const toolbar = el.appendChild(document.createElement('div'))
+toolbar.className = 'board-toolbar'
+toolbar.setAttribute('data-ext', 'toolbar')
+const release = ctx.ext?.mount('toolbar', toolbar)
+return () => { release?.(); toolbar.remove() }
+```
+
+The matching manifest entry is `"extensionPoints": [{"name":"toolbar","kind":"mount"}]`. In the [author skill](../../tangu-agent/skills/forsion-plugin/) run `node tools/extension-points.mjs <build-dir> --write` before packing your own build. It parses `main.js` using TypeScript available to the tool. It appends literal registrations and menu `point` names, preserving manual entries and data versions. Run `--check` instead to report missing or conflicting names without writing. Review indirect calls and dynamic names manually. If TypeScript is unavailable, maintain the list by hand. Run `node tools/check-plugin.mjs <build-dir>` to check the manifest and see hints about prefixes and markers.
+
+On supported desktops, three or more distinct add-ons using the same eligible spot in a declared view of a Store plugin can prompt a suggestion. The separate suggestion switch also requires named positions. The desktop counts locally and sends a suggestion only if the user agrees and the service accepts reports. A suggestion does not declare a position.
+
+### Using a position or replacing a command
+
+List the names you actually use in `extends[].uses.points` and short command IDs in `extends[].uses.replace`. Each list accepts up to 32 names per base. For either list or a top-level `deep` declaration, set `minAppVersion` to the lowest desktop version you verified. The examples target 2.15.3. This number alone guarantees no feature is enabled. Omit unused lists.
+
+```json
+{
+  "apiVersion": 2,
+  "minAppVersion": "2.15.3",
+  "extends": [{ "id": "board", "uses": { "points": ["toolbar"], "replace": ["board-export"] } }]
+}
+```
+
+When the base offers this mount and named positions are enabled, return a new button for each open view.
+
+```js
+ctx.base.point('toolbar').add(() => makeButton(), { id: 'pin' })
+```
+
+If only the marker is available, use `ctx.base.view('board').insert('[data-ext="toolbar"]', makeButton(), { id: 'pin' })`. Omit `uses.points` for this anchor. A marker does not create a named position. Use just one route per button.
+
+Only a command dispatched by the host can be replaced. Private callbacks stay unchanged. With replacement off, `ctx.base.commands.replace` throws `addon-not-implemented`. When supported, register a candidate once per command.
+
+```js
+ctx.base.commands.replace('board-export', async (args, { original, yieldBack }) => {
+  if (!canHandle(args)) return yieldBack()
+  return formatResult(await original())
+}, { agent: false })
+```
+
+By default no candidate is selected. The base runs until the user selects a replacement for this command in the base plugin's details on this device. If that control is missing, explain that this version cannot enable takeover. Installation and load order never select a candidate. See “Hooking the base's commands” for the shared single use of `original` and `yieldBack`.
 
 ### Trying one calculation in the desktop sandbox
 
-Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off.
+Put one `deep` object alongside `extends` for a single external base. Declare both `internals` and `internals-raw` in `deep.requires` and the manifest’s `capabilities`. Raw access to host modules requires per-version store review. A trial changes only an in-memory copy. It never writes to either installation or activates the change. Checks and explicit trials remain available with `pluginAddonDeepEnabled` off. Only promise activation on a desktop that supports it after the user explicitly confirms. If the switch is off, the confirmation flow is missing, the base is bundled or the author opts out, explain that the requested change cannot run here.
 
 The base entry uses a constant and a helper. Save these three lines with LF separators and no trailing newline.
 
@@ -788,6 +835,7 @@ const interval = (amount) => Math.min(CAP, Math.round(asNumber(amount, 1)))
   "version": "1.0.0",
   "apiVersion": 2,
   "extends": [{ "id": "reading" }],
+  "minAppVersion": "2.15.3",
   "capabilities": ["internals", "internals-raw"],
   "deep": {
     "requires": ["internals", "internals-raw"],
@@ -823,7 +871,7 @@ The quickest way is to say it in a conversation, for example "Add a read-aloud b
 
 **Turning it on.** If you turned off Plugin add-ons, turn it back on under Settings › Plugins › Installed plugins and restart Forsion. Click "Load into Forsion" in this project's Sandbox panel in Coding Studio. Use this button for local development. A copy installed with "Install in my Forsion" doesn't qualify for the local development exemption. See "Reading the base's data" below for the access rules. **Turning it off.** In Settings › Plugins › the base plugin › Add-ons, switch off its row or turn on "Original only".
 
-When something can't be done (the third ring), Tangu says why first, then offers two ways: something close built from the first two rings, or your own copy of the base under a new id. You choose; neither way edits the installed base.
+When a change is unavailable, Tangu explains why before offering a separate result alongside the original or a copy under a new ID that no longer gets upstream updates. If the author forbids all add-ons, use a standalone plugin for the separate result. Tangu waits for your choice and leaves the installed package alone.
 
 Writing one yourself works the same way: follow the manifest and examples below, keep it in a creation in Creations, and run it with "Load into Forsion".
 
@@ -856,10 +904,12 @@ Writing one yourself works the same way: follow the manifest and examples below,
 
 ### Choosing hooks
 
-Start from what the user wants to happen, then take the first row that does it. The first five rows talk to the host and keep working when the base redraws or restyles its UI; the last three follow the base's UI, so tell the user.
+Use the first applicable hook. Explain which hooks follow the UI.
 
 | The user wants… | Hook | Follows the base's UI? |
 |---|---|---|
+| use a declared position | `ctx.base.point(name).add(…)` or `.read()` | no |
+| take over a host command | `ctx.base.commands.replace` with user selection | no |
 | something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
 | a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
 | to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
@@ -870,7 +920,7 @@ Start from what the user wants to happen, then take the first row that does it. 
 | its views to look different | `ctx.base.style(css)` | **yes** |
 
 - Find the ids in the base's `main.js`: `registerCommand({ id })`, `registerView({ id })`, `ctx.activity.log('<event>')` (also listed in its manifest `events`), `ctx.achievements.track('<id>')`. Use the short ids, never `amadeus:<plugin>:<id>`. A bundled `main.js` (very long lines) still carries these as strings: search it for `registerCommand`, `registerView`, `class="`, `className`.
-- Selectors: the base's own stable class names and `data-*` attributes, not positions (`:nth-child`) or generated names. Several narrow hooks beat one broad one: each can stop matching on its own.
+- For UI, check named positions first, then `data-ext`, then stable classes or other `data-*` attributes. Avoid `:nth-child` and build hashes. Narrow hooks can fail independently.
 - A signal isn't always the moment you think it is: read the code around the `ctx.activity.log` call. Flashcards logs `review` when a round ends **and** when the review page closes midway after some cards were graded, so "a round finished" = `'activity:review'` while its done block (`.fc-cele`) is on screen (example 3).
 - Prefer activity names the base **declares** in its manifest `events` (Flashcards declares `review`). After the base updates, the host's checkup only judges those: a declared name, or one this version actually logged, still matches; a name it used to declare and this version neither declares nor logs is marked "no longer matches". A name it never declared is not judged at all: if the base stops logging it, the hook just goes quiet and nobody is told.
 - Mark a hook the add-on can live without as optional (`{ optional: true }`, see "Optional hooks" below), so a later base version that drops it skips just that hook instead of pausing the whole add-on.

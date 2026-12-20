@@ -12,6 +12,7 @@ sample-bundle/
 ├── manifest.json                 ← bundle 标志 = 普通 Forsion 插件 manifest(无新增字段)
 ├── main.js                       ← UI 部分(可省:纯捆绑包无 UI 也合法,宿主按 no-op 处理)
 ├── check.mjs                     ← 宿主同构自检(node check.mjs)
+├── extension-check.mjs           ← 和 check.mjs 一起复制 / Copy with check.mjs
 ├── tangu-plugins/                ← 内嵌引擎插件(标志:tangu-plugin.json)
 │   └── sample-bundle-tool/
 │       ├── tangu-plugin.json

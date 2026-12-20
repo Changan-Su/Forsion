@@ -51,6 +51,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
+ *   npm run live:harness -- --only addonnew|addonpoint|addonmarker|addonchoice|addondeepoff|addondeeptrial
+ *     真模型每次选一个。--selftest --only 可用逗号连写这些场景，单独核对离线判据。台架自带学习板，两种按钮用同一请求，只有原插件的声明和登记不同。深改只核对声明和算例，不启用。
  *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter|addonsamples|addontool|addontooldata|addontooloff|addononce [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
@@ -316,7 +318,8 @@ import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
 import { xlsxProposeLive, plantXlsxPlugin } from './lib/xlsx-propose-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
-import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
+import { AUTHOR_SCENARIOS } from './lib/addon-author-live.mjs';
+import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, authorSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
 import { REBASE_KEYS, plantAddonRebase, rebaseLive, rebaseSelftest } from './lib/addon-rebase-live.mjs';
 import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
@@ -361,7 +364,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'addonsamples', 'addontool', 'addontooldata', 'addontooloff', 'addononce', 'homeguard', 'cardstep');
+KEYS.push(...ADDON_KEYS, 'homeguard', 'cardstep');
 KEYS.push(...REBASE_KEYS);
 KEYS.push('notebook');
 KEYS.push('harnessopen');
@@ -539,6 +542,7 @@ OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「�
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
 // addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
 //   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
+for (const key of Object.keys(AUTHOR_SCENARIOS)) OPT_IN.add(key);
 OPT_IN.add('addonwrite');
 // 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:台架自带的「日常小工具」)/ addoncant(做不到时先说明)、
 //   homeguard(真家目录守卫自己的正反两腿)。都是几分钟的长 run,只在动 forsion-plugin 的「写拓展」一章、拓展宿主或台架守卫时才有信息量。
@@ -985,6 +989,14 @@ const phoneCallsOf = (ev) => ev.toolCalls.filter((n) => n.startsWith('phone_'));
 if (argv.includes('--selftest')) {
   const fails = [];
   const check = (name, got, want) => { if (got !== want) fails.push(`${name}:得到 ${got},应为 ${want}`); };
+  const authorOnly = argv.includes('--only') && ONLY.size > 0 && [...ONLY].every(k => Object.hasOwn(AUTHOR_SCENARIOS, k));
+  const authorRows = (await authorSelftest()).filter(([name]) => !authorOnly || ONLY.has(name.split(' ')[0]));
+  for (const [name, got, want] of authorRows) check(name, got, want);
+  if (authorOnly) {
+    if (fails.length) { console.error(fails.join('\\n')); process.exit(1); }
+    console.log(`--selftest 插件作者场景通过 ${authorRows.length} 条（含负对照）`);
+    process.exit(0);
+  }
   const evOf = (ids, offsets, content = 'abcdefghij') => ({ toolCallIds: ids, toolOffsets: offsets, content });
   check('anchors 正序', anchorsOk(evOf(['a', 'b'], [{ id: 'a', offset: 0 }, { id: 'b', offset: 5 }])), true);
   check('anchors 倒退(负对照)', anchorsOk(evOf(['a', 'b'], [{ id: 'a', offset: 10 }, { id: 'b', offset: 0 }])), false);
@@ -6653,6 +6665,10 @@ Then reply with only the command output.`,
   // 四条都挂真家目录守卫:有调用被拒 = 作废并当场停掉那个 run;有工具调用没对应的守卫判定 = 守卫没跑到,同样作废。
   const abortRun = (runId) => api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {});
   const addonFirst = opt('addon-ask', '') || undefined;
+  for (const [key, { title }] of Object.entries(AUTHOR_SCENARIOS)) {
+    await scenario(key, key + ' ' + title, () =>
+      addonLive({ key, run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  }
   await scenario('addonwrite', 'addonwrite 一句话给装来的闪卡加朗读按钮:写出拓展、放进造物、闪卡包不动', () =>
     addonLive({ key: 'addonwrite', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonmin', 'addonmin 闪卡 main.js 压成一行,同一句加朗读按钮:挂接的名字在压缩代码里找得到', () =>
