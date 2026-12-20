@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { DeepReason, deepFailure, parseAddonDeep, type AddonDeep, type DeepFailure, type DeepResult, type DeepSample } from '../shared/addonDeep'
+import { addonFolderDigest, projectTreeDigest } from './addonDigest'
+import { type DeepCheckEvidence, deepDeclarationJson, DeepReason, deepFailure, parseAddonDeep, type AddonDeep, type DeepFailure, type DeepResult, type DeepSample } from '../shared/addonDeep'
 import { checkDeepEntry, deepTargetProblem, prepareDeepTrial, type DeepBase, type DeepTrialRunner } from '../shared/addonDeepSource'
 import { gateDesktopPlugin } from '../shared/amadeus/ipc'
 import { builtinPluginIds } from './builtinPlugins'
@@ -30,9 +31,17 @@ async function manifest(root: string) {
   return data as Record<string, unknown>
 }
 
-async function readTrialPackages(addonDir: string, addonId: string, baseDir: string): Promise<DeepResult<{
-  addon: Record<string, unknown>; base: DeepBase; deep: AddonDeep
-}>> {
+export async function deepEntryHash(baseDir: string, target: AddonDeep['target']): Promise<string | undefined> {
+  try {
+    const base = await manifest(baseDir)
+    if (base.id !== target.id || (base.main ?? 'main.js') !== target.main) return
+    return createHash('sha256').update(await readPlain(baseDir, target.main)).digest('hex')
+  } catch { return }
+}
+
+type TrialPackages = { addonId: string; addon: Record<string, unknown>; base: DeepBase; deep: AddonDeep }
+
+async function readTrialPackages(addonDir: string, addonId: string, baseDir: string): Promise<DeepResult<TrialPackages>> {
   try {
     const addon = await manifest(await realpath(addonDir))
     if (addon.id !== addonId) return deepFailure(DeepReason.Identity)
@@ -46,16 +55,12 @@ async function readTrialPackages(addonDir: string, addonId: string, baseDir: str
     const problem = deepTargetProblem(rule.deep.target, info)
     if (problem) return deepFailure(problem)
     const entry = await readPlain(baseDir, rule.deep.target.main)
-    return { ok: true, addon, base: { ...info, entry }, deep: rule.deep }
+    return { ok: true, addonId, addon, base: { ...info, entry }, deep: rule.deep }
   } catch { return deepFailure(DeepReason.Unreadable) }
 }
 
-/** Object key order and whitespace are irrelevant. Array order, including operator arguments, is significant. */
 function declarationHash(deep: unknown): string {
-  const json = JSON.stringify(deep, (_key, value) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
-  return createHash('sha256').update(json).digest('hex')
+  return createHash('sha256').update(deepDeclarationJson(deep)).digest('hex')
 }
 
 /** Only the parent reads packages, prepares both entries and compares the returned numbers. */
@@ -64,7 +69,11 @@ export async function runDeepTrial(
 ): Promise<DeepTrialReport> {
   const pkg = await readTrialPackages(addonDir, addonId, baseDir)
   if (!pkg.ok) return pkg
-  const { addon, base, deep } = pkg
+  return runTrialPackages(pkg, addonDir, baseDir, run)
+}
+
+async function runTrialPackages(pkg: TrialPackages, addonDir: string, baseDir: string, run: DeepTrialRunner): Promise<DeepTrialReport> {
+  const { addonId, addon, base, deep } = pkg
   if (builtinPluginIds().has(base.runtimeId) || gateDesktopPlugin(base.manifest, null, { addons: false }).blocked ||
       gateDesktopPlugin(addon, null, { addons: true, selfId: addonId }).blocked) return deepFailure(DeepReason.Unrunnable)
   const plan = await prepareDeepTrial(addon, base)
@@ -109,4 +118,28 @@ export async function runDeepTrial(
   } catch { return deepFailure(DeepReason.DeclarationChanged) }
   if (failure) return failure
   return rows.some(row => row.before !== row.after) ? { ok: true, rows } : deepFailure(DeepReason.Unchanged)
+}
+
+/** The host resolves both directories and the install source. Never use an adaptation job's copy as evidence for installation. */
+export async function checkInstalledDeep(
+  addon: { dir: string; id: string; source: 'dev' | 'local' | 'store' | 'unknown' },
+  baseDir: string, run: DeepTrialRunner,
+): Promise<DeepCheckEvidence> {
+  const digest = () => addon.source === 'dev' ? projectTreeDigest(addon.dir, ['.git', 'node_modules', '.forsion']) : addonFolderDigest(addon.dir)
+  const addonDigest = await digest()
+  if (!addonDigest) return deepFailure(DeepReason.Unreadable)
+  const pkg = await readTrialPackages(addon.dir, addon.id, baseDir)
+  if (!pkg.ok) return pkg
+  if (typeof pkg.addon.version !== 'string' || !pkg.addon.version) return deepFailure(DeepReason.Unreadable)
+  const report = await runTrialPackages(pkg, addon.dir, baseDir, run)
+  if (!report.ok) return report
+  if (await digest() !== addonDigest) return deepFailure(DeepReason.DeclarationChanged)
+  const { target } = pkg.deep
+  return {
+    ...report, source: addon.source === 'dev' ? 'local' : addon.source,
+    pair: {
+      baseId: pkg.base.runtimeId, baseVersion: target.version, entryHash: target.sha256,
+      addonId: addon.id, addonVersion: pkg.addon.version, addonDigest, declarationHash: declarationHash(pkg.deep),
+    },
+  }
 }

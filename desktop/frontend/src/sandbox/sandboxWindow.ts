@@ -22,6 +22,7 @@ import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
+import { pointRegistered } from '../amadeus/plugins/addons/points'
 import { addonHookStates, addonStatus, basesOfAddon, runAddonCheckup } from '../amadeus/plugins/addons/control'
 import { pluginDependencyIndex } from '../../../shared/pluginAliases'
 import { addonBaseMissingText } from './sandboxInstall'
@@ -527,7 +528,13 @@ async function addonCheck(pluginId: string, views: readonly string[]): Promise<{
   const snapshot = () => {
     const s = usePluginStore.getState()
     const pkg = (rid: string): string => { const b = s.plugins.find((x) => x.id === rid); return b ? (b.packageId ?? b.id) : rid }
-    return addonHookStates(pluginId).map(({ record: h, status }) => ({ id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name, ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional, status: String(status) }))
+    return addonHookStates(pluginId).map(({ record: h, status }) => {
+      // An unobserved hook stays usable in the app, but cannot certify a copy for installation.
+      const unverified = h.kind === 'point' && status === 'ok' &&
+        (!h.target.pointKind || !pointRegistered(h.baseId, h.target.name, h.target.pointKind))
+      return { id: h.id, kind: h.kind, base: pkg(h.baseId), target: h.target.name, ...(h.label && { stableId: h.label }),
+        ...(h.target.selector ? { selector: h.target.selector } : {}), optional: !!h.optional, status: unverified ? 'unknown' : String(status) }
+    })
   }
   // 读之前让体检的结论落定:拓展和原插件的 setup 都落定(命令登记完),当场跑一遍体检;还有「等它登记」的再等一会儿(≤ 6 秒)。
   // 不等的话挂接表里还是登记时的缺省 'ok' —— 一份没改的副本也会被读成「都对上了」(冒烟 RB 的负对照钉这一条)。

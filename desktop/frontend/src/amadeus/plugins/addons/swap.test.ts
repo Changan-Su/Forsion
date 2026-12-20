@@ -744,3 +744,219 @@ describe('换上适配副本:别的窗口(G-ui ⑪)', () => {
     expect(g.__ups['anki-new']).toBe(1)
   })
 })
+
+describe('deep consent is specific to the installed pair', () => {
+  const rule: NonNullable<ExternalPluginSource['deep']> = {
+    requires: ['internals', 'internals-raw'],
+    target: { id: 'flashcards', version: '2.0.0', main: 'main.js', sha256: 'a'.repeat(64),
+      selector: { kind: 'topLevelFunction', name: 'days', parameter: 'x', bodySha256: 'b'.repeat(64) } },
+    replace: ['add', 'originalDays', 1], samples: [{ input: 3, before: 3, after: 4 }],
+  }
+  const addon = (over: Partial<ExternalPluginSource> = {}) => ({ ...OLD(), deep: rule, addonDigest: SAME, addonEngineHalf: true, ...over })
+  const load = async (b = BASE(), a = addon()) => {
+    env.sources = [{ ...b, entryHash: b.code === BASE().code ? rule.target.sha256 : 'c'.repeat(64) }, a]
+    await st().loadExternal()
+    await settle()
+  }
+  const check = async (change: Partial<import('../../../../../shared/addonDeep').DeepPair> = {}) => {
+    const { createHash } = await import('node:crypto')
+    const { deepDeclarationJson } = await import('../../../../../shared/addonDeep')
+    const pair = { baseId: 'flashcards', baseVersion: '2.0.0', addonId: 'anki', addonVersion: '0.1.0',
+      entryHash: rule.target.sha256, addonDigest: SAME,
+      declarationHash: createHash('sha256').update(deepDeclarationJson(rule)).digest('hex'), ...change }
+    await control.recheckAddonDeep(plugin('anki'), async () => ({ ok: true, pair, source: 'local', rows: rule.samples }))
+    return pair
+  }
+  const approve = async () => {
+    await load()
+    expect(status('anki').state).toBe('confirm')
+    expect(active('anki')).toBe(false)
+    const shown = await check()
+    expect(control.confirmAddonDeep(plugin('anki'), shown)).toBe(true)
+    await settle()
+    expect(active('anki')).toBe(true)
+    return shown
+  }
+  beforeEach(() => { Object.assign(window.tangu!, { pluginAddonDeepEnabled: () => true }) })
+
+  it('keeps a verified trial across metadata refresh and drops it on a package digest change', async () => {
+    await approve()
+    const old = plugin('anki')
+    await load({ ...BASE(), name: 'New name' }, addon({ name: 'Updated name' }))
+    expect(plugin('anki')).not.toBe(old)
+    expect(status('anki').state).toBe('running')
+    expect(g.__ups.anki).toBe(1)
+    await load(BASE(), addon({ addonDigest: OTHER }))
+    expect(status('anki').state).toBe('confirm')
+    expect(active('anki')).toBe(false)
+  })
+  it('invalidates cached evidence if only the entry digest changes', async () => {
+    await approve()
+    env.sources = [{ ...BASE(), entryHash: 'd'.repeat(64) }, addon()]
+    await st().loadExternal(); await settle()
+    expect(status('anki').state).toBe('confirm')
+    expect(active('anki')).toBe(false)
+  })
+  it.each(['original-only', 'faulted', 'off'] as const)('honors current %s over a pinned confirm during a swap', async reason => {
+    await load()
+    expect(status('anki').state).toBe('confirm')
+    control.beginAddonRebaseSwap(plugin('anki'))
+    try {
+      if (reason === 'original-only') control.setOriginalOnly('flashcards', true)
+      else if (reason === 'off') st().disable('anki')
+      else fromOtherWindow(control.ADDON_HOLD_PREFIX + 'anki', JSON.stringify({ reason, version: '0.1.0', at: Date.now(), errors: ['failed'] }))
+      expect(status('anki').state).toBe(reason)
+      expect(active('anki')).toBe(false)
+    } finally { control.endAddonRebaseSwap('anki', true) }
+  })
+  it('keeps required hooks from the last confirmed setup while paused after upgrade', async () => {
+    await approve()
+    await load({ ...BASE(), version: '2.1.0' })
+    expect(control.addonHookStates('anki')).toHaveLength(0)
+    const { installedHooks } = await import('./rebase')
+    expect(installedHooks(plugin('anki'))).toMatchObject({
+      digest: SAME, hooks: [{ kind: 'command-after', base: 'flashcards', target: 'export', optional: false }],
+    })
+  })
+  it('pauses deep changes on upgrade and removes the engine nomination until a verified rollback', async () => {
+    const { addonEngineCandidates } = await import('./host')
+    const { planAddonEngines, mergeAddonEngineList } = await import('./engineHalf')
+    const named = () => mergeAddonEngineList(planAddonEngines(addonEngineCandidates(st().plugins, () => true)), ['anki'])
+    const shown = await approve()
+    expect(named()).toEqual(['anki'])
+    await load({ ...BASE(), version: '2.1.0' })
+    expect(status('anki').state).toBe('confirm')
+    expect(active('anki')).toBe(false)
+    expect(named()).toEqual([])
+    expect(control.confirmAddonDeep(plugin('anki'), shown)).toBe(false)
+    await load()
+    expect(stateOfDeep()).toBe('confirm')
+    await check()
+    expect(active('anki')).toBe(true)
+    st().disable('anki')
+    await load()
+    await check()
+    expect(status('anki').state).toBe('off')
+    expect(active('anki')).toBe(false)
+  })
+  const stateOfDeep = () => status('anki').state
+  it('pauses deep changes after a same-version overwrite and rejects stale evidence', async () => {
+    const shown = await approve()
+    await load({ ...BASE(), code: BASE().code + '\n// changed entry' })
+    expect(stateOfDeep()).toBe('confirm')
+    await check({ entryHash: 'c'.repeat(64) })
+    expect(status('anki').deep?.reason).toBe('entry-hash-mismatch')
+    expect(control.confirmAddonDeep(plugin('anki'), shown)).toBe(false)
+    expect(active('anki')).toBe(false)
+  })
+  it('does not inherit consent on an adapted copy or accept a stale dialog', async () => {
+    const shown = await approve()
+    await load(BASE(), addon({ ...ADAPTED(), addonDigest: OTHER }))
+    const next = await check({ addonDigest: OTHER })
+    expect(stateOfDeep()).toBe('confirm')
+    expect(control.confirmAddonDeep(plugin('anki'), shown)).toBe(false)
+    expect(control.confirmAddonDeep(plugin('anki'), next)).toBe(true)
+    control.applyAddonRebaseSwap(plugin('anki'), { confirmData: true })
+    expect(stateOfDeep()).toBe('confirm')
+    expect(control.confirmAddonDeep(plugin('anki'), next)).toBe(false)
+  })
+  it('fails closed on a damaged record without overwriting it or using a data waiver', async () => {
+    const { ADDON_DEEP_OK_PREFIX } = await import('./deepCheck')
+    const { ADDON_DATA_OK_PREFIX } = await import('./dataCheck')
+    const shown = await approve()
+    const key = ADDON_DEEP_OK_PREFIX + 'anki'
+    localStorage.setItem(ADDON_DATA_OK_PREFIX + 'anki', localStorage.getItem(key)!)
+    const damaged = JSON.stringify({ v: 1, pairs: [shown, {}] })
+    fromOtherWindow(key, damaged)
+    expect(stateOfDeep()).toBe('confirm')
+    expect(active('anki')).toBe(false)
+    expect(control.confirmAddonDeep(plugin('anki'), shown)).toBe(false)
+    expect(control.revokeAddonDeep(plugin('anki'), shown)).toBe(false)
+    expect(localStorage.getItem(key)).toBe(damaged)
+  })
+  it('ignores a late successful trial after a newer check failed', async () => {
+    const pair = await approve()
+    const { DeepReason } = await import('../../../../../shared/addonDeep')
+    let finish!: () => void
+    const ready = new Promise<void>(resolve => { finish = resolve })
+    const late = control.recheckAddonDeep(plugin('anki'), async () => {
+      await ready
+      return { ok: true, pair, source: 'local', rows: rule.samples }
+    })
+    expect(active('anki')).toBe(false)
+    await control.recheckAddonDeep(plugin('anki'), async () => ({ ok: false, reason: DeepReason.Ambiguous }))
+    finish()
+    expect(await late).toBeUndefined()
+    expect(status('anki').deep?.reason).toBe(DeepReason.Ambiguous)
+    expect(active('anki')).toBe(false)
+  })
+  it('revokes only the displayed pair and stays paused across restart', async () => {
+    const shown = await approve()
+    expect(control.revokeAddonDeep(plugin('anki'), shown)).toBe(true)
+    expect(active('anki')).toBe(false)
+    await relaunch()
+    await check()
+    expect(stateOfDeep()).toBe('confirm')
+  })
+  it.each(['author', 'store', 'samples', 'target', 'declaration', 'identity'] as const)('does not waive %s checks', async why => {
+    const { DeepReason } = await import('../../../../../shared/addonDeep')
+    await load(why === 'author' ? { ...BASE(), extensible: { deep: false } } : BASE(),
+      addon(why === 'store' ? { installedFrom: 'store' } : {}))
+    const pair = await check(why === 'declaration' ? { declarationHash: 'e'.repeat(64) } : why === 'identity' ? { baseId: 'other' } : {})
+    if (why === 'samples' || why === 'target') await control.recheckAddonDeep(plugin('anki'), async () =>
+      ({ ok: false, reason: why === 'samples' ? DeepReason.After : DeepReason.Ambiguous }))
+    expect(control.confirmAddonDeep(plugin('anki'), pair)).toBe(false)
+    expect(active('anki')).toBe(false)
+  })
+  it('keeps store-origin deep copies paused after a real swap through the renderer bridge', async () => {
+    await load(BASE(), addon({ installedFrom: 'store' }))
+    newCode = () => addon({ ...ADAPTED(), installedFrom: 'store' })
+    expect(await swapAddonRebase(JOB.id)).toMatchObject({ ok: true })
+    const pair = await check({ addonDigest: OTHER })
+    expect(status('anki').deep?.reason).toBe('unreviewed')
+    expect(control.confirmAddonDeep(plugin('anki'), pair)).toBe(false)
+    expect(g.__ups['anki-new']).toBeUndefined()
+  })
+})
+
+it('adopts the verified point version before setup and restores the original baseline on undo', async () => {
+  Object.assign(window.tangu!, { pluginAddonPointsEnabled: () => true })
+  const { ADDON_CHECKED_PREFIX } = await import('./surface')
+  const key = ADDON_CHECKED_PREFIX + 'anki'
+  const base = (version: number) => src('flashcards', `ctx.ext.data('items', () => ${version})`, {
+    version: String(version), dir: 'flashcards', extensionPoints: [{ kind: 'data', name: 'items', version }],
+  })
+  const reader = (digest: string) => ({ ...OLD(), dev: true, addonDigest: digest, code: `
+    const record = JSON.parse(localStorage.getItem('${key}') || '{}')
+    globalThis.__ups.beforeSetup = record.points?.[0]?.version || 0
+    ctx.base.point('items').read().then(r => { globalThis.__ups.read = r.version }, () => {})
+  ` })
+  env.sources = [base(1), reader(SAME)]
+  await st().loadExternal(); await settle()
+  expect(g.__ups.read).toBe(1)
+  env.sources = [base(2), reader(SAME)]
+  await st().loadExternal(); await settle()
+  expect(status('anki').state).toBe('mismatch')
+  const verified = { ...JOB, installedDigest: SAME, verify: { ...JOB.verify, copyDigest: OTHER,
+    check: { hooks: [{ kind: 'point', base: 'flashcards', target: 'items', status: 'ok', optional: false }] } } }
+  const bridge = window.tangu!.addonsRebase!
+  bridge.swap = async (_, records) => {
+    kept = records as typeof kept
+    env.sources = [base(2), reader(OTHER)]
+    return { ok: true, job: verified }
+  }
+  bridge.restore = async () => {
+    env.sources = [base(2), reader(SAME)]
+    return { ok: true, records: kept }
+  }
+  useAddonRebase.setState({ jobs: [verified as never] })
+  expect(await swapAddonRebase(JOB.id)).toMatchObject({ ok: true })
+  expect(g.__ups.beforeSetup).toBe(2)
+  expect(g.__ups.read).toBe(2)
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ pointDigest: OTHER, points: [{ version: 2 }] })
+  expect(await restoreAddonRebase(JOB.id)).toBe(true)
+  await settle()
+  expect(g.__ups.beforeSetup).toBe(1)
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ pointDigest: SAME, points: [{ version: 1 }] })
+  expect(status('anki').state).toBe('mismatch')
+})

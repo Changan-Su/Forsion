@@ -23,7 +23,29 @@ export interface AddonRebaseHook {
   target: string
   /** 界面锚点的选择器。 */
   selector?: string
+  /** Author-provided identity, never the runtime registration counter. */
+  stableId?: string
   optional: boolean
+}
+
+export interface AddonRebaseBaseline {
+  digest: string
+  count: number
+  hooks: AddonRebaseHook[]
+}
+
+/** A partial list, including one truncated by IPC, cannot certify a deep copy. */
+export function requiredHookBaseline(value: unknown): AddonRebaseBaseline | null {
+  if (!value || typeof value !== 'object') return null
+  const { digest, count, hooks } = value as AddonRebaseBaseline
+  if (typeof digest !== 'string' || !/^(ft1|pt1):[a-f0-9]{64}$/.test(digest) ||
+      !Array.isArray(hooks) || !hooks.length || hooks.length > 400 || count !== hooks.length) return null
+  const text = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max
+  if (!hooks.every(h => h && text(h.kind, 40) && text(h.base, 64) && text(h.target, 300) && h.optional === false
+    && (h.selector === undefined || text(h.selector, 300)) && (h.stableId === undefined || text(h.stableId, 300)))) return null
+  return { digest, count, hooks: hooks.map(({ kind, base, target, selector, stableId }) => ({
+    kind, base, target, optional: false, ...(selector && { selector }), ...(stableId && { stableId }),
+  })) }
 }
 
 /** 比对的一边。hooks = null:这一边的挂接清单不知道(装着的那份这次没跑起来);不知道不能当「一条都没有」。 */
@@ -134,12 +156,26 @@ export function compareAddonRebase(installed: AddonRebaseSide, copy: AddonRebase
       const a = [...(A.get(g) ?? [])]
       const b = [...(B.get(g) ?? [])]
       const pairs: [AddonRebaseHook, AddonRebaseHook][] = []
-      // 先按目标精确配对,剩下的按出现顺序配成「换了目标」,还剩的就是少了 / 多了
-      for (let i = a.length - 1; i >= 0; i--) {
-        const j = b.findIndex((y) => KEY(y) === KEY(a[i]))
-        if (j >= 0) { pairs.push([a[i], b[j]]); a.splice(i, 1); b.splice(j, 1) }
+      // Match the author's identity first. For indistinguishable hooks, pair equal requirements
+      // before counting demotions. Registration order can differ between the two sandboxes.
+      const match = (same: (x: AddonRebaseHook, y: AddonRebaseHook) => boolean) => {
+        for (let i = 0; i < a.length;) {
+          const j = b.findIndex(y => same(a[i], y))
+          if (j < 0) { i++; continue }
+          const [from] = a.splice(i, 1)
+          const [to] = b.splice(j, 1)
+          pairs.push([from, to])
+          if (KEY(from) !== KEY(to)) retargeted.push({ from, to })
+        }
       }
-      while (a.length && b.length) { const x = a.shift()!; const y = b.shift()!; pairs.push([x, y]); retargeted.push({ from: x, to: y }) }
+      const identity = (x: AddonRebaseHook, y: AddonRebaseHook) => !!x.stableId && x.stableId === y.stableId
+      match((x, y) => identity(x, y) && KEY(x) === KEY(y) && x.optional === y.optional)
+      match((x, y) => identity(x, y) && KEY(x) === KEY(y))
+      match(identity)
+      match((x, y) => KEY(x) === KEY(y) && x.optional === y.optional)
+      match((x, y) => KEY(x) === KEY(y))
+      match((x, y) => x.optional === y.optional)
+      match(() => true)
       lost.push(...a)
       added.push(...b)
       for (const [x, y] of pairs) if (!x.optional && y.optional) demoted.push(y)
@@ -195,6 +231,11 @@ export function addonRebaseIdentity(installed: Record<string, unknown> | null, c
 
 // ── 宿主发给 Tangu 的那段话 ─────────────────────────────────────────────
 
+export type AddonRebasePoint =
+  | { name: string; kind: 'menu' | 'mount' | 'collection' }
+  | { name: string; kind: 'data'; version: number }
+type NameChanges = { added: string[]; removed: string[] }
+
 export interface AddonRebasePromptBase {
   /** 包名(extends 里写的 id)。 */
   id: string
@@ -205,7 +246,15 @@ export interface AddonRebasePromptBase {
   /** 新版装在哪(Home 下的路径,宿主算好给;只读)。 */
   dir: string
   /** 新旧两版「拓展面」的差别(第 1 步存的;只记名字)。 */
-  surface?: { commands?: { added: string[]; removed: string[] }; views?: { added: string[]; removed: string[] }; events?: { added: string[]; removed: string[] } } | null
+  surface?: {
+    commands?: NameChanges
+    views?: NameChanges
+    events?: NameChanges
+    points?: { added: AddonRebasePoint[]; removed: AddonRebasePoint[]; changed: { from: AddonRebasePoint; to: AddonRebasePoint }[] }
+    replace?: NameChanges
+  } | null
+  replaceCommands?: string[]
+  entryHash?: string
   /** 作者的更新说明(拿得到才给;别人写的,按资料对待)。 */
   changelog?: string | null
 }
@@ -216,7 +265,8 @@ export interface AddonRebasePromptInput {
   copyDir: string
   bases: AddonRebasePromptBase[]
   /** 为什么要适配:没对上 / 数据格式变了 / 样例没过。 */
-  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial'
+  reason: 'mismatch' | 'data-changed' | 'sample-failed' | 'partial' | 'confirm'
+  deep?: boolean
   /** 没对上的挂接逐条。 */
   mismatched: AddonRebaseHook[]
   /** 数据格式变了涉及的字段。 */
@@ -236,6 +286,8 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
     reason: i.reason,
     bases: i.bases.map((b) => ({
       id: b.id, name: b.name, oldVersion: b.oldVersion, newVersion: b.newVersion, installedAt: b.dir,
+      ...(b.replaceCommands?.length ? { replaceCommands: b.replaceCommands } : {}),
+      ...(b.entryHash ? { entryHash: b.entryHash } : {}),
       ...(b.surface ? { surfaceChanges: b.surface } : {}),
       ...(b.changelog ? { authorChangelog: b.changelog.slice(0, 4000) } : {}),
     })),
@@ -253,7 +305,12 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
     '',
     'Rules (Forsion checks every one of them itself after you finish, and shows the user what it finds):',
     `- Do not change anything outside the copy. The installed add-on and the base plugin folders are read-only references; Forsion compares their digests before and after.`,
-    '- Fix the hooks so they attach to the new version. Do not delete a hook that no longer matches, do not mark it optional, and do not edit samples.json expectations just to make the checks pass: Forsion counts removed hooks, hooks made optional and changed samples and puts the numbers on the card.',
+    '- Preserve required hooks. Never delete them, make them optional or weaken sample expectations to pass verification.',
+    '- Check extension point names, kinds and data versions on each base separately. Missing evidence or an unopened view does not prove removal. Keep command replacements aligned with uses.replace and leave the choice of handler to the user.',
+    ...(i.deep ? [
+      '- Recheck the deep rule in the copy against the installed base entry, its unique target and the original samples. Keep the calculation and sample expectations intact. If you cannot verify the target, report cannot adapt.',
+      '- Never confirm a deep change or reuse a store review. Forsion checks the copy independently and only the user can confirm the installed pair.',
+    ] : []),
     '- Keep manifest.json "id", "version" and the plugin ids in "extends" exactly as they are (a higher "minVersion" is fine). Do not add tangu-plugins/, skills/ or agents/ folders.',
     '- Do not call plugin_sandbox. Forsion runs the copy against the installed new version in its own sandbox when you are done (hook check and the add-on\'s samples).',
     '- This session runs in the background and nobody is there to approve anything. Do not run shell commands at all (no run_bash, no python or node to check or print files, no git): read, search and edit with the file tools only. Do not ask questions either.',

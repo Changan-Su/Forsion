@@ -41,6 +41,7 @@ import { installLocalPluginZip, matchesLocalZip } from './localPluginZip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
+import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebase'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { pluginHostIdentity } from './pluginHostIdentity'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
@@ -7575,7 +7576,7 @@ ipcMain.handle('addons:rebase:start', (e, req: unknown) => {
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown, n = 200): string => (typeof v === 'string' ? v.slice(0, n) : '')
   const bases = Array.isArray(r.bases) ? r.bases.slice(0, 3).map((b) => ({ id: str((b as Record<string, unknown>)?.id, 64), version: str((b as Record<string, unknown>)?.version, 40) })) : []
-  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial'] as const).find((x) => x === r.reason) ?? 'mismatch'
+  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial', 'confirm'] as const).find((x) => x === r.reason) ?? 'mismatch'
   return addonRebase!.start({ addonId: str(r.addonId), packageId: str(r.packageId, 64), name: str(r.name, 120), version: str(r.version, 40), source: r.source === 'dev' ? 'dev' : 'installed', folder: str(r.folder), bases, reason })
 })
 ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
@@ -7583,14 +7584,16 @@ ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
   const list = Array.isArray(hooks) ? hooks.slice(0, 400).flatMap((x) => {
     const h = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
     return h && typeof h.kind === 'string' && typeof h.base === 'string' && typeof h.target === 'string'
-      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
+      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.stableId === 'string' && { stableId: h.stableId.slice(0, 300) }), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
   }) : null
-  return addonRebase!.verify(rebaseId(id), list)
+  return addonRebase!.verify(rebaseId(id), list ?? requiredHookBaseline(hooks))
 })
 ipcMain.handle('addons:rebase:swap', async (e, id: unknown, records: unknown) => {
   if (!rebaseMain(e) || !rebaseId(id)) return { ok: false, code: 'off', error: 'not available here' }
   const job = (await addonRebase!.list()).find((j) => j.id === rebaseId(id))
-  return addonRebase!.swap(rebaseId(id), job ? sanitizeRebaseRecords(records, job.addon.id) : null)
+  const snapshot = job ? sanitizeRebaseRecords(records, job.addon.id) : null
+  if (!snapshot && records != null) return { ok: false, code: 'io', error: 'The previous add-on records could not be kept.' }
+  return addonRebase!.swap(rebaseId(id), snapshot)
 })
 ipcMain.handle('addons:rebase:restore', (e, id: unknown, why: unknown, detail: unknown) => (rebaseMain(e) && rebaseId(id)
   ? addonRebase!.restore(rebaseId(id), why === 'post-check' ? 'post-check' : 'user', typeof detail === 'string' ? detail.slice(0, 400) : undefined) : { ok: false, code: 'off' }))

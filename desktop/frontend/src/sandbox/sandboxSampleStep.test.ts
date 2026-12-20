@@ -247,3 +247,22 @@ describe('宿主核对:setup 没落定不往下读', () => {
     } finally { setAddonCheckSettleMsForTest(null) }
   })
 })
+
+it('reports an unopened point and never certifies an unseen runtime point in a copy', async () => {
+  Object.assign(window.tangu!, { pluginAddonPointsEnabled: () => true })
+  try {
+    env.sources = [
+      { ...BASE, extensionPoints: [{ name: 'menu', kind: 'menu' }], code: BASE.code + "\nctx.ext.collection('formats')" },
+      src('next', `
+        ctx.base.point('menu').add({ id: 'edit', label: 'Edit', run() {} })
+        ctx.base.point('other').add({ id: 'copy', label: 'Copy', run() {} })
+        ctx.base.point('formats').add({ id: 'text', value: 'text' })
+      `, { apiVersion: 2, extends: [{ id: 'flashcards' }] }),
+    ]
+    await st().loadExternal()
+    const result = await (hook() as unknown as { addonCheck(v: string[]): Promise<unknown> }).addonCheck([])
+    expect(result).toMatchObject({ hooks: [
+      { target: 'menu', status: 'not-shown' }, { target: 'other', status: 'unknown' }, { target: 'formats', status: 'ok' },
+    ] })
+  } finally { Reflect.deleteProperty(window.tangu!, 'pluginAddonPointsEnabled') }
+})

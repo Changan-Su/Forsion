@@ -507,6 +507,9 @@ export type PluginExtensionPoint =
 
 export type PluginExtensible = false | { data?: false; deep?: false }
 export interface PluginExtensionFields {
+  /** Host observations only. A failed package read must not reuse a previous digest. */
+  addonDigest?: string | null
+  entryHash?: string
   /** Trial metadata only. Neither field authorizes changing the base at load time. */
   deep?: AddonDeep
   deepProblem?: DeepReason

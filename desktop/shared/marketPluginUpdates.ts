@@ -37,11 +37,11 @@ export function marketItemAddonHeld(x: Pick<MarketPluginUpdate, 'holdOnAddonMism
 }
 
 /** Why an add-on will stop once the staged version swaps in (the only conclusions a manifest can support before the swap). */
-export type MarketAddonHoldReason = 'event-gone' | 'base-gate' | 'too-old'
+export type MarketAddonHoldReason = 'event-gone' | 'point-gone' | 'point-kind' | 'point-version' | 'base-gate' | 'too-old'
 export interface MarketAddonHoldEntry { id: string; name: string; reason: MarketAddonHoldReason; detail?: string }
 export interface MarketAddonHold { version: string; at: number; addons: MarketAddonHoldEntry[] }
 export const MARKET_ADDON_HOLD_MAX = 20
-const HOLD_REASONS: readonly MarketAddonHoldReason[] = ['event-gone', 'base-gate', 'too-old']
+const HOLD_REASONS: readonly MarketAddonHoldReason[] = ['event-gone', 'point-gone', 'point-kind', 'point-version', 'base-gate', 'too-old']
 const holdText = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v && v.length <= max ? v : undefined)
 /** A hold as stored / sent over IPC; anything malformed is "no hold" (old builds ignore the field entirely). */
 export function parseMarketAddonHold(raw: unknown): MarketAddonHold | undefined {

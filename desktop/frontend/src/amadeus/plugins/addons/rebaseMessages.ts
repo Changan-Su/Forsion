@@ -74,6 +74,7 @@ registerMessages({
   'addonRebase.title.failed': { zh: '「{name}」没适配成', en: 'Couldn’t adapt "{name}"' },
   'addonRebase.why.cannot': { zh: 'Tangu 没能适配这个拓展。可以去会话里查看原因。', en: 'Tangu couldn’t adapt this add-on. Open the session to see why.' },
   'addonRebase.why.checks': { zh: '适配后的拓展没通过核对，装着的那份没动。可以重新适配。', en: 'The adapted add-on failed verification. The installed copy is unchanged. You can try adapting it again.' },
+  'addonRebase.why.requiredBaseline': { zh: '缺少换版前完整的必需挂接清单，无法核对深改副本。装着的那份没动。', en: 'The full list of required hooks from before the update is unavailable. We could not verify the adapted copy. The installed copy is unchanged.' },
   'addonRebase.why.error': { zh: '会话出错，适配没能完成。可以稍后再试。', en: 'A session error interrupted the adaptation. Try again later.' },
   'addonRebase.why.stopped': { zh: '会话被停下了。', en: 'The session was stopped.' },
   'addonRebase.why.timeout': { zh: '超过 {min} 分钟没做完。', en: 'It didn’t finish within {min} minutes.' },

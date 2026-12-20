@@ -117,3 +117,22 @@ export function parseAddonDeep(m: unknown): DeepResult<{ deep: AddonDeep }> {
     replace, samples,
   } }
 }
+
+/** Object order has no meaning in a rule. Operator arguments and sample order do. */
+export function deepDeclarationJson(rule: unknown): string {
+  return JSON.stringify(rule, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
+}
+
+/** Only a fresh host trial of the installed pair supplies this evidence. */
+export interface DeepPair {
+  baseId: string
+  baseVersion: string
+  entryHash: string
+  addonId: string
+  addonVersion: string
+  addonDigest: string
+  declarationHash: string
+}
+export type DeepCheckEvidence = DeepResult<{ pair: DeepPair; source: 'local' | 'store' | 'unknown'; rows: DeepSample[] }>

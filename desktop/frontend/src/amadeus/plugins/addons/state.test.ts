@@ -4,7 +4,7 @@
  *  ② 和第 1 期设置页(PluginAddonsSection 原来的 rowView、详情页提示、拓展卡上的「已暂停」)逐项相同:输入叉乘下,
  *     原来的判法(照抄在下面的 legacy*)和新状态映射出来的行、提示、卡上标签一样 —— 界面观感不变;
  *  ③ 推出来的事实:让它成立的那几条挂接、必需 / 可有可无的没对上、各状态的条数;没在跑时不报没对上;
- *     单条挂接被硬闸标 faulted 不改整体状态(同第 1 期);留位的两种状态(确认 / 合并)不计算;
+ *     单条挂接被硬闸标 faulted 不改整体状态(同第 1 期);
  *     数据格式变了只看拓展整体的输入(dataCheck.ts 的判定),不看挂接表。
  * 负对照(实跑,见 PR):把表里 mismatch 和 partial 两格对调 → ① 顺序那条和「mismatch 赢 partial」那一对红、② 叉乘红、③ 第一条红。
  */
@@ -30,6 +30,7 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
   'base-missing': { active: false, deps: 'missing' },
   'base-waiting': { active: false, deps: 'waiting' },
   'base-off': { active: false, deps: 'off' },
+  confirm: { confirm: true },
   'sample-failed': { active: false, samples: 'failed' },
   'sample-checking': { active: false, samples: 'checking' },
   mismatch: { hooks: [hook('mismatch')] },
@@ -55,16 +56,13 @@ describe('① 优先级表', () => {
   /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
   const order: AddonState[] = [
     'unreadable', 'blocked', 'off', 'author-closed', 'original-only', 'merged', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
-    'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
+    'confirm', 'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
   ]
 
   it('表的顺序就是方案定的这一串(改顺序 = 改产品口径)', () => {
     expect(ADDON_STATE_RULES.map((r) => r.state)).toEqual(order)
-    // 留位的那种在类型里、读记录时认得,但没有规则(还不计算);数据格式变了第 2 期第 2 步起有规则,排在没对上之后、少一处之前;
-    // 已并入原版第 3 期 C5 起有规则,排在「只跑原版」之后、熔断之前(也必须在「原插件没在跑」之前,不然被它吞掉)
     expect(ADDON_STATES).toEqual(expect.arrayContaining(['data-changed', 'confirm', 'merged']))
     expect(new Set(ADDON_STATES).size).toBe(ADDON_STATES.length)
-    for (const s of ['confirm'] as AddonState[]) expect(order).not.toContain(s)
   })
 
   it.each(order)('单独成立:%s', (state) => {
