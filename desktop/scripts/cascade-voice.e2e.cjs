@@ -40,7 +40,9 @@ const RT_MODEL = 'bailian/qwen3.8-omni-flash-realtime'
 // 假麦克风从通话接通开始放。第 2 句落在第一轮回复放音中途(= 插话);第 4 句「停」落在第 3 句那轮等审批时;
 // 第 5 句落在主窗打字起的那一轮收尾时。
 const LINES = ['你好', '等一下，用英文说', '帮我整理一下桌面', '停', '再查一下明天的天气']
-const GAPS = [2.0, 1.6, 7.0, 6.5, 9.0, 8.0]
+// 假麦克风只放一句、循环用不着:证明麦克风帧真经主进程送到了听写;转写由 asr.say 点播
+const MIC_LINES = ['你好']
+const MIC_GAPS = [1.0, 60.0]
 
 /** 24 kHz 单声道 16-bit WAV 的正弦音:假合成结果,每句 1 秒。 */
 function toneWav(sec = 1) {
@@ -52,9 +54,13 @@ function toneWav(sec = 1) {
   return Buffer.concat([h, d])
 }
 
-/** 假云端听写(/api/brain/realtime?mode=transcription):按电平做 VAD,一条连接连续出多段。 */
+/**
+ * 假云端听写(/api/brain/realtime?mode=transcription):麦克风帧照常收(核实真在送),转写由剧本点播 ——
+ * say(text) 依次发 speech_started → 部分转写 → committed → completed,和百炼 server_vad 的事件同序。
+ * 不按假麦克风的电平判断开口:假麦克风按固定时间放,台架等事件的时长不定,两者对不齐(首版就栽在这)。
+ */
 function fakeCloudAsr() {
-  const asr = { connections: 0, closed: 0, utterances: 0, events: [], frames: 0 }
+  const asr = { connections: 0, closed: 0, frames: 0, ws: null, n: 0 }
   const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); req.resume(); res.end('{}') })
   const wss = new WebSocketServer({ noServer: true })
   server.on('upgrade', (req, socket, head) => {
@@ -63,33 +69,25 @@ function fakeCloudAsr() {
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       asr.connections++
-      const send = (type, f = {}) => { asr.events.push({ type, at: Date.now(), ...f }); ws.send(JSON.stringify({ type, ...f })) }
-      send('dictation.supported')
-      send('session.updated')
-      let speaking = false, lastLoud = 0, item = '', partialSent = false, loudFrames = 0
-      ws.on('message', (data, binary) => {
-        if (!binary) return
-        asr.frames++
-        const pcm = new Int16Array(data.buffer, data.byteOffset, data.byteLength >> 1)
-        let sum = 0
-        for (let i = 0; i < pcm.length; i++) sum += (pcm[i] / 32768) ** 2
-        const loud = Math.sqrt(sum / (pcm.length || 1)) > 0.02
-        const now = Date.now()
-        if (loud) {
-          lastLoud = now
-          if (!speaking) { speaking = true; partialSent = false; loudFrames = 0; item = `i${asr.utterances + 1}`; send('input_audio_buffer.speech_started', { item_id: item }) }
-          if (++loudFrames === 5 && !partialSent) { partialSent = true; send('conversation.item.input_audio_transcription.text', { item_id: item, text: '', stash: LINES[asr.utterances].slice(0, 3) }) }
-        } else if (speaking && now - lastLoud > 600) {
-          speaking = false
-          const said = LINES[asr.utterances++] || '……'
-          send('input_audio_buffer.speech_stopped', { item_id: item })
-          send('input_audio_buffer.committed', { item_id: item })
-          send('conversation.item.input_audio_transcription.completed', { item_id: item, transcript: said })
-        }
-      })
-      ws.on('close', () => { asr.closed++ })
+      asr.ws = ws
+      ws.send(JSON.stringify({ type: 'dictation.supported' }))
+      ws.send(JSON.stringify({ type: 'session.updated' }))
+      ws.on('message', (_data, binary) => { if (binary) asr.frames++ })
+      ws.on('close', () => { asr.closed++; if (asr.ws === ws) asr.ws = null })
     })
   })
+  const send = (type, f = {}) => asr.ws?.send(JSON.stringify({ type, ...f }))
+  /** 说一句:开口 →(partialMs)部分转写 →(finalMs)定稿。 */
+  asr.say = async (text, { partialMs = 300, finalMs = 900 } = {}) => {
+    const item = `i${++asr.n}`
+    send('input_audio_buffer.speech_started', { item_id: item })
+    await sleep(partialMs)
+    send('conversation.item.input_audio_transcription.text', { item_id: item, text: '', stash: text.slice(0, 3) })
+    await sleep(finalMs - partialMs)
+    send('input_audio_buffer.speech_stopped', { item_id: item })
+    send('input_audio_buffer.committed', { item_id: item })
+    send('conversation.item.input_audio_transcription.completed', { item_id: item, transcript: text })
+  }
   asr.server = server
   return asr
 }
@@ -108,7 +106,7 @@ async function main() {
     tts: { realtimeModel: RT_MODEL, modelId: 'bailian/qwen3-tts-flash', voice: 'Cherry', callMode: 'chat' },
     asr: { backend: 'cloud', modelId: '' },
   }))
-  const mic = synthMic(home, LINES, GAPS)
+  const mic = synthMic(home, MIC_LINES, MIC_GAPS)
   console.log(`假麦克风 ${mic.file}(${mic.seconds.toFixed(1)}s)`)
 
   // ── 假引擎 ──
@@ -259,22 +257,34 @@ async function main() {
     await shot(mini, 'c1-connected')
 
     // C2 第一句
-    const p1 = await until(() => log.posts[0], 20_000, 100)
+    await until(async () => /正在听/.test(await status()), 10_000, 100)
+    const framesAt = asr.frames
+    await sleep(600)
+    check('C2a 麦克风帧经主进程送到听写', asr.frames > framesAt, `帧 ${asr.frames}`)
+    await asr.say(LINES[0])
+    const p1 = await until(() => log.posts[0], 10_000, 100)
     check('C2 说完第一句 → 起一轮:带语音提示原文、不带 user_message_id、用药丸上的模型',
       !!p1 && p1.message === LINES[0] && p1.hint === HINT && p1.userMessageId === undefined && p1.model === 'm1', JSON.stringify(p1 && { ...p1, hint: p1.hint?.slice(0, 40) }))
     if (!p1) throw new Error('没起 run')
-    emit(p1.id, tokens('你好！很高兴和你聊天。今天想做点什么？我可以帮你查资料、整理文件。'))
+    emit(p1.id, tokens('你好！很高兴和你聊天。今天想做点什么？我可以帮你查资料。也可以整理文件。还能帮你写点东西。'))
     const said1 = await until(async () => log.tts.some((x) => x.text === '你好！') && (await line()) ? await line() : null, 10_000, 100)
     check('C2b 回复按句合成(首句「你好！」先送)、放出来时显示正在念的那句', !!said1 && log.tts.find((x) => x.text === '你好！')?.voice === 'Cherry', `念:${said1};合成 ${log.tts.map((x) => x.text).filter((x) => !/…|确认|停了/.test(x)).join(' | ')}`)
     const evts = await win.evaluate(() => window.__callEvts.filter((e) => e.kind === 'activity').length)
     check('C2c 起了一轮就叫主窗拉(activity)', evts > 0, `activity ${evts}`)
     await shot(mini, 'c2-speaking')
 
-    // C3 插话
-    const steer = await until(() => log.steers.find((s) => s.message), 20_000, 100)
+    // C3 插话:念到第二句时开口
+    await until(async () => (await line()) === '很高兴和你聊天。', 10_000, 50)
+    const stop0 = await mini.evaluate(() => window.__srcStop)
+    const saying = asr.say(LINES[1], { partialMs: 400, finalMs: 1200 })
+    await sleep(200)
+    const duckedEarly = await mini.evaluate((s0) => ({ ducked: window.__gains.some((g) => g > 0.2 && g < 0.4), stoppedYet: window.__srcStop > s0 }), stop0)
+    await saying
+    const steer = await until(() => log.steers.find((s) => s.message), 8000, 100)
     const flush = await until(() => log.steers.find((s) => s.flush), 5000, 100)
     const stops = await mini.evaluate(() => ({ stop: window.__srcStop, start: window.__srcStart, ducked: window.__gains.some((g) => g > 0.2 && g < 0.4) }))
-    check('C3 放音中开口:先压音量、出字后停放音;改口 → steer + expedite(run 不停)', !!steer && steer.message === LINES[1] && !!flush && stops.stop > 0 && stops.ducked && !log.steers.some((s) => s.abort), JSON.stringify({ steer, flush: !!flush, stops }))
+    check('C3 放音中开口:先压音量(还没停)、出字后停放音;改口 → steer + expedite,run 不停',
+      !!steer && steer.message === LINES[1] && !!flush && duckedEarly.ducked && !duckedEarly.stoppedYet && stops.stop > stop0 && !log.aborts.includes(p1.id), JSON.stringify({ steer, flush: !!flush, duckedEarly, stops }))
     const ttsBefore = log.tts.length
     emit(p1.id, tokens('这是插话之前的旧话。'))
     await sleep(800)
@@ -285,7 +295,9 @@ async function main() {
     check('C3b 引擎读到插话之前的旧话不念,之后的念', !after.some((x) => /旧话/.test(x)) && after.some((x) => /English/.test(x)), after.join(' | '))
 
     // C4 交任务 → 进度句 + 审批
-    const p2 = await until(() => log.posts[1], 25_000, 100)
+    await sleep(1500)
+    await asr.say(LINES[2])
+    const p2 = await until(() => log.posts[1], 10_000, 100)
     check('C4 第三句起新一轮', !!p2 && p2.message === LINES[2], JSON.stringify(p2))
     if (p2) {
       emit(p2.id, tokens('好，我去整理。'))
@@ -295,12 +307,14 @@ async function main() {
       check('C4b 工具跑满 1.5 s:状态「正在做」、念进度句「正在点击…」', !!doing && (await until(async () => (await line()) === '正在点击…', 4000, 100)) !== null, JSON.stringify(doing))
       await shot(mini, 'c4-working')
       emit(p2.id, [{ type: 'approval_request', payload: { approvalId: 'ap1', name: 'act_ui', arguments: '{}' } }])
-      const waiting = await until(async () => /等你确认/.test(await status()) && (await line()) === '有一步要你在屏幕上确认。', 8000, 100)
-      check('C4c 要审批:状态「等你确认」、念「有一步要你在屏幕上确认。」(不做语音批准)', !!waiting, `${await status()} / ${await line()}`)
+      const saidApproval = await until(async () => (await line()) === '有一步要你在屏幕上确认。', 8000, 100)
+      const waiting = await until(async () => /^等你确认/.test(await status()), 8000, 100)
+      check('C4c 要审批:念「有一步要你在屏幕上确认。」,念完状态「等你确认」(不做语音批准)', !!saidApproval && !!waiting, `${await status()} / ${await line()}`)
       await shot(mini, 'c4-approval')
     }
 
     // C5 停
+    await asr.say(LINES[3], { partialMs: 200, finalMs: 600 })
     const aborted = await until(() => log.aborts.includes(p2?.id), 20_000, 100)
     const stopped = await until(async () => (await line()) === '好，停了。', 6000, 100)
     check('C5 整句「停」→ abort 这一轮,念「好，停了。」', !!aborted && !!stopped, `aborts ${JSON.stringify(log.aborts)};念 ${await line()}`)
@@ -318,7 +332,8 @@ async function main() {
       const read = await until(() => log.tts.some((x) => x.text === '今天的总结放在屏幕上了。'), 8000, 100)
       check('C6b 主窗打字起的那一轮也念出来', !!read)
       closing.add(p3.id)
-      const deferred = await until(() => log.steers.find((s) => s.runId === p3.id && s.message === LINES[4]), 25_000, 100)
+      await asr.say(LINES[4])
+      const deferred = await until(() => log.steers.find((s) => s.runId === p3.id && s.message === LINES[4]), 8000, 100)
       await sleep(500)
       const early = log.posts.find((x) => x.message === LINES[4])
       finishRun(p3.id)
