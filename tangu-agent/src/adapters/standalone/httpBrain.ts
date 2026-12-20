@@ -1,3 +1,4 @@
+import { heartbeatCall, heartbeatLease } from '../../core/heartbeatContext.js';
 import { readFile } from 'node:fs/promises';
 import { fetchCloudRoute, type ServiceRouteState } from '../../contracts/cloudServiceRoutes.js';
 import { bindHttpAmadeusLibrary } from './httpAmadeusLibrary.js';
@@ -304,6 +305,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   async function streamProviderCompletion(opts: StreamOpts): Promise<StreamResult> {
     const lazy = (opts.payload as any)?.[LAZY_MARK] ? (opts.payload as LazyBuild) : null;
     if (lazy) assertToolDefinitions(lazy.tools, 'managed request');
+    if (heartbeatLease()) {
+      if (!lazy) throw new Error('heartbeat_payload_required');
+      const { [LAZY_MARK]: _mark,...body } = lazy;
+      const permit=heartbeatCall(body.modelId,bindingOf(bindingToken()));
+      return await brainStream('/api/brain/llm/heartbeat-stream',{...body,permit},opts,false) as StreamResult;
+    }
     if (lazy && !combinedUnsupported.has(base)) {
       const { [LAZY_MARK]: _mark, ...body } = lazy;
       const r = await brainStream('/api/brain/llm/build-and-stream', body, opts, true);

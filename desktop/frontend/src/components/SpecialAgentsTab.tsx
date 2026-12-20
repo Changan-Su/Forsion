@@ -1,24 +1,67 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { tooltipProps } from '@lcl/components'
-import { Check, ChevronRight, CircleAlert, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
+
+import { Check, ChevronRight, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { getSpecialConfig, saveSpecialConfig, listModels, listAgents } from '../services/backendService'
+import { getMuseStatus, getSpecialConfig, saveSpecialConfig, listModels, listAgents } from '../services/backendService'
 import { museSettingTelemetry, quotaPromptTelemetry } from '../telemetrySend'
-import type { ModelInfo, MuseConfig, NormalAgentDef, SpecialAgentsConfig, SpecialAgentsSummary, TanguDesktopConfig } from '../types'
+import type { MuseStatusInfo, ModelInfo, MuseConfig, NormalAgentDef, SpecialAgentsConfig, SpecialAgentsSummary, TanguDesktopConfig } from '../types'
 import { registerMessages, useI18n } from '../i18n'
 import { track } from '../achievements/store'
 import { CapabilityMenu } from './CapabilityMenu'
 import type { AccountQuotaView } from '../services/accountQuota'
 import { useAccountQuota } from '../services/useAccountQuota'
 import { MuseRuntimeLog } from './MuseRuntimeLog'
-import { ModelSelect } from './ModelSelect'
-import { catalogStatusOf, type CatalogStatus } from './modelDisplayName'
-import { BackgroundQuotaTag } from './BackgroundQuotaTag'
 import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { agentName } from '../agentName'
 
 registerMessages({
+  'musePref.every':{zh:'每 {n} 分钟',en:'Every {n} min'},
+  'musePref.disabledAgent':{zh:'已关闭 Super Agent，以下偏好会保留。',en:'Super Agent is off. These preferences are saved for later.'},
+  'musePref.heart': {"zh": "心跳与缓存", "en": "Heartbeats and cache"},
+  'musePref.activity': {"zh": "自主活动", "en": "Autonomous activity"},
+  'musePref.permissions': {"zh": "权限与通知", "en": "Permissions and alerts"},
+  'musePref.records': {"zh": "记录", "en": "History"},
+  'musePref.scheduled': {"zh": "定时心跳", "en": "Scheduled heartbeat"},
+  'musePref.frequency': {"zh": "心跳频率", "en": "Frequency"},
+  'musePref.interval': {"zh": "间隔（分钟）", "en": "Interval (minutes)"},
+  'musePref.cloud': {"zh": "跟随云端", "en": "Cloud"},
+  'musePref.fixed': {"zh": "固定间隔", "en": "Fixed"},
+  'musePref.manual': {"zh": "手动", "en": "Manual"},
+  'musePref.off': {"zh": "关闭", "en": "Off"},
+  'musePref.paused': {"zh": "暂缓心跳", "en": "Heartbeat paused"},
+  'musePref.why': {"zh": "调整依据", "en": "How it works"},
+  'musePref.history': {"zh": "过去两周用量", "en": "Last two weeks"},
+  'musePref.unknown': {"zh": "数据不足", "en": "Not enough data"},
+  'musePref.used': {"zh": "本周已用", "en": "Used this week"},
+  'musePref.guard': {"zh": "预留", "en": "Reserve"},
+  'musePref.projectedWeek': {"zh": "本周预计", "en": "Projected this week"},
+  'musePref.after': {"zh": "提速后", "en": "After speedup"},
+  'musePref.checked': {"zh": "上次检查", "en": "Last checked"},
+  'musePref.recheck': {"zh": "执行前重新检查", "en": "Checked again before each run"},
+  'musePref.onlyBg': {"zh": "只用后台额度。间隔随用量调整，日程和规则独立运行。", "en": "Only background quota is used. Timing follows usage. Schedules and rules run separately."},
+  'musePref.scheduleKept': {"zh": "仍可手动叫醒，日程和规则继续运行。", "en": "Manual wake, schedules and rules remain available."},
+  'musePref.cache': {"zh": "缓存续期", "en": "Refresh"},
+  'musePref.needsCloud': {"zh": "心跳跟随云端时才能参与缓存试用。", "en": "Set the heartbeat to Cloud to participate in the cache trial."},
+  'musePref.trial': {"zh": "已加入云端试用，每 {n} 分钟续期一次。只使用后台额度。", "en": "In the cloud trial. Refresh every {n} minutes using background quota only."},
+  'musePref.noTrial': {"zh": "当前没有可用的云端续期计划。", "en": "Cloud refresh is currently unavailable."},
+  'musePref.bind': {"zh": "使用当前账号", "en": "Use current account"},
+  'musePref.account': {"zh": "请登录或确认当前账号", "en": "Sign in or confirm the current account"},
+  'musePref.model': {"zh": "请使用云端后台模型", "en": "Requires the cloud background model"},
+  'musePref.disabled': {"zh": "云端尚未开放", "en": "Cloud rollout unavailable"},
+  'musePref.offline': {"zh": "等待最新额度", "en": "Waiting for updated quota"},
+  'musePref.learning': {"zh": "正在积累用量记录", "en": "Collecting usage history"},
+  'musePref.reserve': {"zh": "为其他任务预留额度", "en": "Saving quota for other work"},
+  'musePref.projected': {"zh": "预计用量较高", "en": "High projected usage"},
+  'musePref.slow': {"zh": "预计用量较高，已降频", "en": "Slowed due to projected usage"},
+  'musePref.recovering': {"zh": "等待用量稳定", "en": "Waiting for usage to stabilize"},
+  'musePref.cooldown': {"zh": "观察上次调整的影响", "en": "Monitoring the last change"},
+  'musePref.faster': {"zh": "连续两周用量较低", "en": "Low usage over two weeks"},
+  'musePref.cost': {"zh": "提速后预留不足", "en": "Faster runs would leave too little quota"},
+  'musePref.reset': {"zh": "本周额度或计价有变化", "en": "Quota or pricing changed this week"},
+  'musePref.steady': {"zh": "维持当前频率", "en": "Keeping the current interval"},
+  'musePref.resumed': {"zh": "已恢复定时心跳", "en": "Scheduled heartbeat resumed"},
+
   'specialUi.followLocal': { zh: '跟随本机后台任务', en: 'Follow local background tasks' },
   'specialUi.museSummary': { zh: '按节奏主动工作', en: 'Works proactively on a schedule' },
   // 12-05 史官退场第 2 步:记忆补记归卜算子,开关和轮数在 设置 › 记忆(一项设置只在一处,这里只放链接行)
@@ -118,13 +161,11 @@ function BackgroundQuotaSection({ quota, museModelId, modelLabel }: { quota: Acc
 type SpecialDraft = { conf: SpecialAgentsConfig; baseline: SpecialAgentsConfig; folders: string }
 const specialDrafts = new Map<string, SpecialDraft>()
 
-/**
- * 设置 › Agent › 卜算子(原「后台 Agent」子页,12-05 史官退场第 2 步):只剩卜算子一张卡,子页 id `ag-special` 不改(深链、搜索照旧)。
- * 记忆补记归卜算子,但开关和轮数在「设置 › 记忆」—— 这里标题下只放一行链接(一项设置只在一处);卜算子关着时那行写明补记照跑。
- * ⚠️ 保存只发 muse 段:引擎收到 historian 的开关键会镜像成 memory 段(mirrorLegacyHistorian),盖掉「记忆」页的值。
- * Explicit, field-level saves keep text editing stable and preserve unrelated backend changes.
- */
-export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg: TanguDesktopConfig; localHost?: boolean; onOpenMemory?: () => void }) {
+export type MuseGroup = 'heart'|'activity'|'permissions'|'records'
+export function MusePreferences({ cfg, group, modelId, enabled, localHost = false, onOpenMemory }: {
+  cfg:TanguDesktopConfig; group:MuseGroup; modelId:string; enabled?:boolean; localHost?:boolean; onOpenMemory?:()=>void
+}) {
+  const [status,setStatus]=useState<MuseStatusInfo>()
   const { t } = useI18n()
   const draftKey = connectionKey(cfg)
   const [conf, setConf] = useState<SpecialAgentsConfig | null>(null)
@@ -132,9 +173,7 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const [logOpen, setLogOpen] = useState(false)
   const [folders, setFolders] = useState('')
   const [models, setModels] = useState<ModelInfo[]>([])
-  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>('loading')
   const [agents, setAgents] = useState<NormalAgentDef[]>([])
-  const [slotDefault, setSlotDefault] = useState('')
   // 本机「设置 → 模型 → 后台任务」槽:Muse 跟随时先落到它,再落到云端的后台模型(引擎同一顺序)
   const [localBg, setLocalBg] = useState('')
   const quota = useAccountQuota()
@@ -147,12 +186,35 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  useEffect(()=>{
+    if(!notice)return
+    const timer=setTimeout(()=>setNotice(''),1800)
+    return ()=>clearTimeout(timer)
+  },[notice,group])
   const [retry, setRetry] = useState(0)
+  useEffect(()=>{
+    let alive=true
+    if(group!=='heart'||busy||loading||cloud||remoteView)return
+    const check=()=>void getMuseStatus(homeTarget()).then(async s=>{
+      if(!alive)return
+      setStatus(s)
+      if(!s.heartbeatAdvice||baseline?.muse.heartbeatMode==='cloud')return
+      const r=await getSpecialConfig(homeTarget())
+      if(!alive||r.remote||r.config.muse.heartbeatMode!=='cloud')return
+      const {heartbeatMode,heartbeatMinutes,heartbeatFirstRun,cacheMode,cacheKeepalive,cacheKeepaliveMinutes}=r.config.muse
+      const refresh=(v:SpecialAgentsConfig|null)=>v&&({...v,muse:{...v.muse,heartbeatMode,heartbeatMinutes,heartbeatFirstRun,cacheMode,cacheKeepalive,cacheKeepaliveMinutes}})
+      setBaseline(refresh)
+      setConf(refresh)
+    }).catch(()=>{if(alive)setStatus(undefined)})
+    check()
+    const timer=setInterval(check,60000)
+    return ()=>{alive=false;clearInterval(timer)}
+  },[group,busy,loading,cloud,remoteView,draftKey,modelId,baseline?.muse.heartbeatMode])
   useEffect(() => {
     let alive = true
-    setLoading(true); setError(''); setCatalogStatus('loading')
+    setLoading(true); setError('')
     getSpecialConfig(homeTarget()).then((r) => { if (!alive) return; if (r.remote) { setRemoteView(r.config); return } setRemoteView(null); setCloud(!!r.cloud); const cached = specialDrafts.get(draftKey); setConf(cached?.conf || r.config); setBaseline(cached?.baseline || r.config); setFolders(cached?.folders ?? r.config.muse.allowedFolders.join('\n')) }).catch(() => { if (alive) setError(t('specialUi.loadFailed')) }).finally(() => { if (alive) setLoading(false) })
-    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setCatalogStatus(catalogStatusOf(r)); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => { if (alive) setCatalogStatus('failed') })
+    listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models) } }).catch(() => { if (alive) setModels([]) })
     listAgents(homeTarget()).then((r) => { if (alive) setAgents(r) }).catch(() => {})
     return () => { alive = false }
   }, [cfg, retry]) // Locale changes must not replace unsaved text.
@@ -200,27 +262,96 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
   const cacheMinutes = m.cacheKeepaliveMinutes ?? 20
   const museMode = m.mode || 'ask'
   const choice = (label: string, value: string, options: { id: string; label: string }[], onChange: (v: string) => void, searchLabel?: string) => <CapabilityMenu label={label} selection searchLabel={searchLabel} items={options.map((o) => ({ ...o, selected: o.id === value, onSelect: () => onChange(o.id) }))}><span>{options.find((o) => o.id === value)?.label || value}</span><ChevronRight size={13} /></CapabilityMenu>
-  // 和引导、「设置 → 模型」同一个分组选择器(11-09 方案 A);计入后台额度的模型贴标签,读不到额度 = 不贴
-  // 不选 = 跟随:引擎 resolveBackgroundModelId —— 本机后台任务那格 → 云端后台模型 → 默认模型。显示、标签、下面的说明用同一个
-  const bgQuotaModel = quota?.background?.modelId || ''
   const localPick = localBg && models.some((item) => item.id === localBg) ? localBg : ''
-  const followTarget = localPick || slotDefault
-  const museTag = (id: string) => bgQuotaModel && (id || followTarget) === bgQuotaModel ? <BackgroundQuotaTag /> : null
-  // 不传 ariaLabel:按钮的可读名就是当前模型,「模型」二字由外面 Field 的 group 标签给
-  const model = (value: string, onChange: (v: string) => void, tagFor?: (id: string) => ReactNode) => <ModelSelect models={models} value={value} onChange={onChange} catalogStatus={catalogStatus}
-    cloudDefaultId={followTarget || null} defaultLabel={localPick ? t('specialUi.followLocal') : slotDefault ? undefined : t('agentProfile.default')} tagFor={tagFor} />
-  // 「当前模型不计入后台额度」只对 Forsion 的模型说;自己接的 Key 费用算在那家,不扣 AI 额度
-  const museEffective = m.modelId || localPick
+  const museEffective = modelId || localPick
   const museQuotaModel = museEffective && models.find((item) => item.id === museEffective)?.source !== 'direct' ? museEffective : ''
   const toggleRow = (label: string, value: boolean, onChange: (v: boolean) => void, hint?: string) => <div className="special-toggle-row"><div><strong>{label}</strong>{hint && <p>{hint}</p>}</div><Toggle label={label} value={value} onChange={onChange} /></div>
   const escalation = agents.filter((a) => a.slug !== 'muse').map((a) => ({ id: a.slug, label: agentName(a) }))
   if (m.escalateTo && !escalation.some((a) => a.id === m.escalateTo)) escalation.push({ id: m.escalateTo, label: m.escalateTo })
+  const mode=m.heartbeatMode??(heartbeat===0?'off':'fixed')
+  const cache=m.cacheMode??(m.cacheKeepalive?'manual':'off')
+  const a=status?.heartbeatAdvice
+  const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):heartbeat
+  const percent=(n?:number|null)=>typeof n==='number'?Number(n.toFixed(1))+'%':'—'
+  const reason=a?.reason??'offline'
+  const showReason=['account','model','disabled','offline','learning','reserve','projected','slow','recovering','cooldown','faster','cost','reset','steady','resumed'].includes(reason)?reason:'offline'
+  const saveNow=async(patch:Partial<MuseConfig>)=>{
+    if(!conf||!baseline||busy)return
+    setBusy(true);setError('');setNotice('')
+    try {
+      const saved=await saveSpecialConfig(homeTarget(),{muse:patch})
+      if(Object.entries(patch).some(([k,v])=>saved.muse[k as keyof MuseConfig]!==v)){
+        setError(t('specialUi.cacheUnsupported'));return
+      }
+      const edits=Object.fromEntries(Object.entries(conf.muse).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(baseline.muse[k as keyof MuseConfig])))
+      if(folders===baseline.muse.allowedFolders.join('\n'))setFolders(saved.muse.allowedFolders.join('\n'))
+      setConf({...saved,muse:{...saved.muse,...edits}})
+      setBaseline(saved);setNotice(t('specialUi.saved'));setStatus(undefined)
+      museSettingTelemetry(patch)
+    } catch(e:any){setError(t('settings.special.saveFail',{e:e?.message||e}))}
+    finally{setBusy(false)}
+  }
+  const selected=(label:string,value:string,options:string[],change:(key:string)=>void)=>
+    <div className="muse-options" role="group" aria-label={label}>{options.map(key=>
+      <button key={key} type="button" data-choice={key} aria-pressed={value===key} disabled={busy}
+        onClick={()=>{if(value!==key||m.heartbeatFirstRun)change(key)}} onKeyDown={e=>{
+          if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+            e.preventDefault()
+            const i=(options.indexOf(key)+(e.key==='ArrowRight'?1:-1)+options.length)%options.length
+            ;(e.currentTarget.parentElement?.children[i] as HTMLButtonElement)?.focus()
+          }
+        }}>{t('musePref.'+key)}</button>)}</div>
+  const cadence=<>
+    {enabled===false&&<p className="agent-profile-muted">{t('musePref.disabledAgent')}</p>}
+    <section className="profile-config-group" data-muse-heartbeat>
+      <h2>{t('musePref.scheduled')}</h2>
+      <div className="agent-config-fields">
+        <div className="muse-pref-row"><span>{t('musePref.frequency')}</span>
+          {selected(t('musePref.frequency'),mode,['cloud','fixed','off'],key=>void saveNow({heartbeatMode:key as MuseConfig['heartbeatMode']}))}
+        </div>
+        {mode==='fixed'&&<div className="muse-pref-row"><span>{t('musePref.interval')}</span>
+          <NumberInput label={t('musePref.interval')} min={1} max={10080} value={heartbeat}
+            onChange={n=>{if(n!==heartbeat)void saveNow({heartbeatMinutes:n,heartbeatMode:'fixed'})}}/></div>}
+        {mode==='cloud'&&<>
+          <div className="muse-pref-row" role="status">
+            <span><strong>{actual?t('musePref.every',{n:actual}):t('musePref.paused')}</strong>
+              {a?.tier&&<> · {a.tier.toUpperCase()}</>} · {t('musePref.'+showReason)}</span>
+            {showReason==='account'&&<button className="agent-profile-link" type="button" onClick={()=>void saveNow({heartbeatMode:'cloud'})}>{t('musePref.bind')}</button>}
+          </div>
+          <details className="super-study"><summary>{t('musePref.why')}</summary>
+            <p>{t('musePref.history')}　{a?.history?.length===2?a.history.map(percent).join(' · '):t('musePref.unknown')}</p>
+            <p>{t('musePref.used')}　{a?.limit?Number(a.used?.toFixed(2))+' / '+a.limit:'—'}　{t('musePref.guard')} {percent(a?.reserve)}</p>
+            <p>{t('musePref.projectedWeek')}　{percent(a?.forecast)}　{t('musePref.after')} {percent(a?.candidatePct)}</p>
+            {a && <p>{t('musePref.checked')}　{new Date(a.checkedAt).toLocaleString()} · {t('musePref.recheck')}</p>}
+            <p>{t('musePref.onlyBg')}</p>
+          </details>
+        </>}
+        {mode==='off'&&<p className="agent-profile-muted">{t('musePref.scheduleKept')}</p>}
+                  <Field label={t('settings.special.m.activeHours')}>{choice(t('settings.special.m.activeHours'), m.activeHours ? 'custom' : 'all', [{ id: 'all', label: t('settings.special.m.activeAllDay') }, { id: 'custom', label: t('settings.special.custom') }], (id) => changeMuse({ activeHours: id === 'custom' ? { start: 9, end: 22 } : null }))}
+            {m.activeHours && <div className="special-hours"><NumberField label={t('specialUi.startHour')} value={m.activeHours.start} min={0} max={23} onChange={(start) => changeMuse({ activeHours: { ...m.activeHours!, start } })} /><NumberField label={t('specialUi.endHour')} value={m.activeHours.end} min={0} max={23} onChange={(end) => changeMuse({ activeHours: { ...m.activeHours!, end } })} /></div>}
+          </Field>
+      </div>
+    </section>
+    <section className="profile-config-group" data-setting-anchor="muse-cache-keepalive">
+      <h2>{t('specialUi.cacheKeepalive')}</h2>
+      <div className="agent-config-fields">
+        <div className="muse-pref-row"><span>{t('musePref.cache')}</span>
+          {selected(t('musePref.cache'),cache,['cloud','manual','off'],key=>void saveNow({cacheMode:key as MuseConfig['cacheMode']}))}
+        </div>
+        {cache==='manual'&&<div className="muse-pref-row"><span>{t('specialUi.cacheInterval')}</span>
+          <NumberInput label={t('specialUi.cacheInterval')} min={1} max={10080} value={cacheMinutes}
+            onChange={n=>{if(n!==cacheMinutes)void saveNow({cacheKeepaliveMinutes:n,cacheMode:'manual'})}}/></div>}
+        <p className="agent-profile-muted">{cache==='cloud'?(mode!=='cloud'?t('musePref.needsCloud'):a?.cacheMinutes&&actual?
+          t('musePref.trial',{n:a.cacheMinutes}):t('musePref.noTrial')):cache==='manual'&&cacheMinutes>=actual?t('specialUi.cachePaused'):t('specialUi.cacheHint')}</p>
+      </div>
+    </section>
+            <BackgroundQuotaSection quota={quota} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />
+  </>
   return <div className="special-agents">
     <fieldset className="special-editor" disabled={busy}>
       <section id="special-muse" className="special-agent-content">
-        <header className="special-agent-heading"><div><h3>{t('settings.special.muse')}</h3><p>{t('settings.special.museDesc')}</p></div><Toggle label={t('settings.special.muse')} value={m.enabled} onChange={(enabled) => changeMuse({ enabled })} /></header>
-        {fillInRow(!m.enabled)}
-        <Field label={t('settings.special.model')}>{model(m.modelId, (modelId) => changeMuse({ modelId }), museTag)}</Field>
+        {group==='heart'&&cadence}
+        {group==='permissions'&&<>
         <Field label={t('settings.special.m.mode')} hint={`${t('settings.special.m.modeDesc')} ${t(museMode === 'auto' ? 'settings.special.m.modeHintAuto' : museMode === 'agent' ? 'settings.special.m.modeHintAgent' : 'settings.special.m.modeHintAsk')}`}>{choice(t('settings.special.m.mode'), museMode, [
           { id: 'ask', label: t('settings.special.m.modeAsk') }, { id: 'agent', label: t('settings.special.m.modeAgent') }, { id: 'auto', label: t('settings.special.m.modeAuto') },
         ], (mode) => changeMuse({ mode: mode as MuseConfig['mode'] }))}</Field>
@@ -228,40 +359,28 @@ export function SpecialAgentsTab({ cfg, localHost = false, onOpenMemory }: { cfg
           <textarea aria-label={t('settings.special.m.folders')} rows={3} value={folders} onChange={(e) => { setFolders(e.target.value); setNotice('') }} />
           {localHost && window.tangu?.pickDirectory && <button type="button" className="special-text-action" onClick={() => void window.tangu!.pickDirectory!().then((path) => { if (path) setFolders((text) => text.trim() ? `${text.trim()}\n${path}` : path) })}><FolderPlus size={14} />{t('specialUi.addFolder')}</button>}
         </Field>
-        <div className="special-section-title">{t('settings.special.m.secRhythm')}</div>
-        <div className="special-field-grid"><NumberField label={t('settings.special.m.heartbeat')} value={heartbeat} min={0} max={10080} onChange={(heartbeatMinutes) => changeMuse({ heartbeatMinutes })} hint={t('settings.special.m.heartbeatHint')} />
-          <Field label={t('settings.special.m.activeHours')}>{choice(t('settings.special.m.activeHours'), m.activeHours ? 'custom' : 'all', [{ id: 'all', label: t('settings.special.m.activeAllDay') }, { id: 'custom', label: t('settings.special.custom') }], (id) => changeMuse({ activeHours: id === 'custom' ? { start: 9, end: 22 } : null }))}
-            {m.activeHours && <div className="special-hours"><NumberField label={t('specialUi.startHour')} value={m.activeHours.start} min={0} max={23} onChange={(start) => changeMuse({ activeHours: { ...m.activeHours!, start } })} /><NumberField label={t('specialUi.endHour')} value={m.activeHours.end} min={0} max={23} onChange={(end) => changeMuse({ activeHours: { ...m.activeHours!, end } })} /></div>}
-          </Field></div>
-        <div className="special-toggle-row special-cache" data-setting-anchor="muse-cache-keepalive">
-          <div>
-            <strong>{t('specialUi.cacheKeepalive')}</strong>
-            <button type="button" className="special-cache-help" aria-label={t('specialUi.cacheHint')} {...tooltipProps(t('specialUi.cacheHint'), { className: 'special-cache-tip' })}><CircleAlert size={15} aria-hidden="true" /></button>
-            {m.cacheKeepalive && cacheMinutes >= heartbeat && <p>{t('specialUi.cachePaused')}</p>}
-          </div>
-          <span className="special-cache-interval">
-            {t('specialUi.cacheEvery')}
-            <NumberInput label={t('specialUi.cacheInterval')} value={cacheMinutes} min={1} max={10080} disabled={!m.cacheKeepalive} onChange={(cacheKeepaliveMinutes) => changeMuse({ cacheKeepaliveMinutes })} />
-            {t('specialUi.cacheMinutes')}
-          </span>
-          <Toggle label={t('specialUi.cacheKeepalive')} value={!!m.cacheKeepalive} onChange={(cacheKeepalive) => changeMuse({ cacheKeepalive })} />
-        </div>
-        <details className="special-disclosure" data-muse-log onToggle={(e) => setLogOpen(e.currentTarget.open)}>
+        </>}
+        {group==='records'&&        <details className="special-disclosure" data-muse-log onToggle={(e) => setLogOpen(e.currentTarget.open)}>
           <summary>{t('museLog.title')}</summary>
           {logOpen && <MuseRuntimeLog />}
-        </details>
+        </details>}
+        {group==='activity'&&<>
+        {fillInRow(!(enabled??m.enabled))}
         {toggleRow(t('settings.special.m.chatStarters'), m.chatStarters !== false, (chatStarters) => changeMuse({ chatStarters }), t('settings.special.m.chatStartersHint'))}
         {toggleRow(t('settings.special.m.autoSuggestions'), m.automationSuggestions !== false, (automationSuggestions) => changeMuse({ automationSuggestions }), t('settings.special.m.autoSuggestionsHint'))}
-        <BackgroundQuotaSection quota={quota} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />
-        <details className="special-disclosure"><summary>{t('settings.special.m.notify')}</summary><div className="special-field-grid"><Field label={t('settings.special.m.notifyMode')}>{choice(t('settings.special.m.notifyMode'), m.notify || 'immediate', [{ id: 'digest', label: t('settings.special.m.notifyDigest') }, { id: 'immediate', label: t('settings.special.m.notifyImmediate') }], (notify) => changeMuse({ notify: notify as MuseConfig['notify'] }))}</Field><Field label={t('settings.special.m.escalateTo')}>{choice(t('settings.special.m.escalateTo'), m.escalateTo || '', [{ id: '', label: t('settings.special.m.escalateNone') }, ...escalation], (escalateTo) => changeMuse({ escalateTo }))}</Field><NumberField label={t('specialUi.maxDm')} value={m.maxDmPerDay ?? 0} min={0} max={24} onChange={(maxDmPerDay) => changeMuse({ maxDmPerDay })} /></div>{!!m.inboxAutoRead?.length && <Field label={t('specialUi.inboxAuto')} hint={t('specialUi.inboxAutoHint')}><div className="special-inbox-auto">{m.inboxAutoRead.map((c) => <button type="button" key={c} data-inbox-auto={c} onClick={() => changeMuse({ inboxAutoRead: m.inboxAutoRead!.filter((x) => x !== c) })}>{t(`specialUi.inboxCat.${c}`)}<X size={12} aria-hidden="true" /></button>)}</div></Field>}</details>
-        <details className="special-disclosure"><summary>{t('settings.special.m.budget')}</summary><div className="special-field-grid">
+
+        </>}
+        {group==='permissions'&&<details className="special-disclosure"><summary>{t('settings.special.m.notify')}</summary><div className="special-field-grid"><Field label={t('settings.special.m.notifyMode')}>{choice(t('settings.special.m.notifyMode'), m.notify || 'immediate', [{ id: 'digest', label: t('settings.special.m.notifyDigest') }, { id: 'immediate', label: t('settings.special.m.notifyImmediate') }], (notify) => changeMuse({ notify: notify as MuseConfig['notify'] }))}</Field><Field label={t('settings.special.m.escalateTo')}>{choice(t('settings.special.m.escalateTo'), m.escalateTo || '', [{ id: '', label: t('settings.special.m.escalateNone') }, ...escalation], (escalateTo) => changeMuse({ escalateTo }))}</Field><NumberField label={t('specialUi.maxDm')} value={m.maxDmPerDay ?? 0} min={0} max={24} onChange={(maxDmPerDay) => changeMuse({ maxDmPerDay })} /></div>{!!m.inboxAutoRead?.length && <Field label={t('specialUi.inboxAuto')} hint={t('specialUi.inboxAutoHint')}><div className="special-inbox-auto">{m.inboxAutoRead.map((c) => <button type="button" key={c} data-inbox-auto={c} onClick={() => changeMuse({ inboxAutoRead: m.inboxAutoRead!.filter((x) => x !== c) })}>{t(`specialUi.inboxCat.${c}`)}<X size={12} aria-hidden="true" /></button>)}</div></Field>}</details>
+        }
+        {group==='activity'&&<><details className="special-disclosure"><summary>{t('settings.special.m.budget')}</summary><div className="special-field-grid">
           <NumberField label={t('settings.special.m.budgetWindow')} value={m.restartWindowHours} min={1} max={24} onChange={(restartWindowHours) => changeMuse({ restartWindowHours })} />
           <NumberField label={t('settings.special.m.maxCycles')} value={m.maxRestartsPerWindow} min={0} max={100} onChange={(maxRestartsPerWindow) => changeMuse({ maxRestartsPerWindow })} />
           <NumberField label={t('settings.special.m.maxTodos')} value={m.maxTodosPerWindow} min={0} max={100} onChange={(maxTodosPerWindow) => changeMuse({ maxTodosPerWindow })} />
           <NumberField label={t('settings.special.m.maxIter')} value={m.maxIterationsPerCycle} min={1} max={500} onChange={(maxIterationsPerCycle) => changeMuse({ maxIterationsPerCycle })} />
-        </div></details><p className="special-footnote">{t('settings.special.m.persona')}</p>
+        </div></details><p className="special-footnote">{t('settings.special.m.persona')}</p></>}
       </section>
     </fieldset>
-    <footer className="special-save"><div role="status">{error ? <p className="special-error" role="alert">{error}</p> : notice ? <span><Check size={14} />{notice}</span> : <span>{t(dirty ? 'specialUi.draft' : 'specialUi.saveHint')}</span>}</div>{dirty && <><button type="button" className="btn" disabled={busy} onClick={() => { setConf(baseline); setFolders(baseline.muse.allowedFolders.join('\n')); setError(''); setNotice('') }}>{t('specialUi.discard')}</button><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{t('specialUi.save')}</button></>}</footer>
+    {notice&&!dirty&&!error&&<span role="status" className="agent-profile-muted">{notice}</span>}
+    {(dirty||error)&&<footer className="special-save"><div role="status">{error ? <p className="special-error" role="alert">{error}</p> : notice ? <span><Check size={14} />{notice}</span> : <span>{t(dirty ? 'specialUi.draft' : 'specialUi.saveHint')}</span>}</div>{dirty && <><button type="button" className="btn" disabled={busy} onClick={() => { setConf(baseline); setFolders(baseline.muse.allowedFolders.join('\n')); setError(''); setNotice('') }}>{t('specialUi.discard')}</button><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{t('specialUi.save')}</button></>}</footer>}
   </div>
 }

@@ -91,3 +91,24 @@
 .special-inbox-auto > button:hover { background: var(--overlay-light, rgba(127,127,127,.1)); }
 /* 12-05 卜算子页只剩一张卡:设备页的只读状态卡占一列 */
 .special-agent-nav--single { grid-template-columns: minmax(0, 1fr); }
+
+.super-panel .special-agents { max-width: none; }
+.super-panel .special-agent-content { display: flex; flex-direction: column; gap: 14px; }
+.muse-pref-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.muse-pref-row strong { color:var(--signal); font-weight:600; }
+.muse-pref-row input[type=number] { width:96px; }
+.muse-options { display:inline-flex; flex-wrap:wrap; max-width:100%; padding:3px; gap:2px; background:var(--overlay-light); border-radius:var(--radius-md); }
+.muse-options button { font:inherit; font-size:var(--ui-font-meta); font-weight:500; padding:5px 10px; background:transparent; color:var(--text-muted); border:0; border-radius:var(--radius-sm); cursor:pointer; }
+.muse-options button[aria-pressed=true] { color:var(--text); background:var(--bg-card); box-shadow:0 0 0 var(--border-width) var(--overlay-medium); }
+.muse-options button:hover { color:var(--text); }
+.muse-options button:focus-visible { outline:2px solid var(--signal); outline-offset:1px; }
+.muse-options button:disabled { cursor:default; opacity:0.65; }
+.muse-group-nav { align-self:flex-start; }
+@container special-settings (max-width:440px) {
+  .muse-pref-row { align-items:flex-start; }
+  .muse-pref-row:has(.muse-options) { flex-direction:column; }
+}
+
+.super-panel .special-agent-content .agent-config-fields { gap: 12px; }
+.super-panel .special-agent-content .profile-config-group { gap: 8px; }
+.super-panel .muse-group-nav { margin-bottom: 10px; }

@@ -119,7 +119,9 @@ const splitChat = (): void => {
  *  **无条件调用、按段门控**:探针的门比 Tangu 宽 —— automation-only / 老档案没有 Tangu 界面,插件照样要 ctx.tangu
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
+import { installMusePreferences } from '../tangu/musePreferences'
 export function activateTangu(host: TanguHost): void {
+  installMusePreferences(host)
   // store 半身先装(不看档案:宿主的连接 / 换号流程也读写会话字段,automation-only 档案同样要)
   host.installSlice(TANGU_SLICE)
   // 宿主外壳用的界面件(旁聊、文件树、特殊视图;3d):以前是宿主静态 import 的,任何档案都有 —— 同样不看档案

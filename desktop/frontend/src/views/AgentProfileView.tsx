@@ -1,3 +1,4 @@
+import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
 import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
@@ -1149,6 +1150,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   const { t, locale } = useI18n()
   const nav = useNavOut() // 资料浮动面板(卫星窗)里没有主窗动作能开 Super 总览,链接不出
   const number = new Intl.NumberFormat(locale).format
+  const cfg=useApp(s=>s.cfg)
+  const muse=!!MusePreferences && slug==='muse' && homeKind()!=='cloud' && !!window.tangu?.backendStatus && !window.tangu?.mobile && !window.tangu?.unitPage
+  const [group,selectGroup]=useState<MuseGroup>('heart')
   const [data, set] = useState<SuperSettings>()
   const [template, preview] = useState<SuperSettings['portable']>()
   const localDefault = useApp(s => s.desktopConfig?.backgroundModelId)
@@ -1285,12 +1289,24 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             {t(`super.status.${current.status}`)}{current.wake && <> · {t('super.check', { at: formatDateTime(current.wake) })}</>}
           </span>}
         </div>
-        <p className="agent-profile-muted">{t('super.hint')}</p>
+        <p className="agent-profile-muted">{t(muse?'super.museHint':'super.hint')}</p>
         {retryAt && <p role="status">{t('super.staleUsage')}</p>}
         {error && <p className="agent-profile-error" role="alert">{t('super.error')}</p>}
-        {!data.enabled && schedule}
+        {!data.enabled && (!muse||group==='activity') && schedule}
       </section>
-      {data.enabled && <>
+      {muse&&MusePreferences&&<>
+        <div className="muse-options muse-group-nav" data-muse-groups role="group" aria-label={t('settings.special.muse')}>
+          {(['heart','activity','permissions','records'] as const).map(k=>
+            <button type="button" data-group={k} key={k} aria-pressed={group===k} onClick={()=>selectGroup(k)}>{t('musePref.'+k)}</button>)}
+        </div>
+        <MusePreferences cfg={cfg} enabled={data.enabled} group={group} modelId={data.model} localHost={homeKind()==='local'} onOpenMemory={()=>useApp.getState().openSettings('memory')} />
+      </>}
+      {muse && !data.enabled && group==='activity' &&
+        <ProfileGroup title={t('super.group.use')}>
+          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models}
+            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />
+        </ProfileGroup>}
+      {data.enabled && (!muse||group==='activity') && <>
         <ProfileGroup title={t('super.group.what')}>
           {field('focus')}
           <ProfileSelectField
@@ -1321,6 +1337,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {field('cap')}
           {nav.can() && <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => nav.go(openSuperCenter)}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>}
         </ProfileGroup>
+      </>}
+      {data.enabled && (!muse||group==='permissions') && <>
         <ProfileGroup title={t('super.group.can')}>
           <details className="super-study">
             <summary>{t('super.project')}</summary>
@@ -1389,7 +1407,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           )}
         </ProfileGroup>
       </>}
-      <ProfileGroup title={t('super.group.records')}>
+      {(!muse||group==='records')&&<ProfileGroup title={t('super.group.records')}>
         {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
         <details className="super-study" data-records="activity" onToggle={(e) => { if (e.currentTarget.open) void save() }}>
           <summary>{t('super.activity', { tokens: data.spent })}</summary>
@@ -1467,7 +1485,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </article>)}
           {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
         </details>
-      </ProfileGroup>
+      </ProfileGroup>}
     </div>
   )
 }

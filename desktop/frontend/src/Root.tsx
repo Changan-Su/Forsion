@@ -110,6 +110,7 @@ export function Root() {
     if (action === 'open-agent-solo' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openSolo('agent', payload)
     // 设置 › 记忆 的三行「管理」(浮窗里点的,工作台在主窗)
     if (action === 'open-me') openHumanProfile({ at: Date.now(), section: 'portrait' })
+    if (action === 'open-muse-super') openAgentProfile('muse','super')
     if (action === 'open-agent-memory') openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')
     if (action === 'open-project-memory' && payload) readTanguShell()?.openProjectMemory?.(payload)
     // 设置 › 设备(浮窗)里选了去处:远程面 / vaultSide 在主窗,由主窗执行。

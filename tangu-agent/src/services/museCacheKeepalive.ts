@@ -1,3 +1,4 @@
+import { runWithHeartbeat } from '../core/heartbeatContext.js';
 /** 实验性 Muse 缓存延续。只留最近一个主动周期的固定前缀，进程退出就丢弃。
  *  定时器只能催一次常规巡检，不能自行越过时段、休眠、让位、急停和预算检查。 */
 import type { LlmError, ResolvedModel, ThinkingLevel, Tool } from '../core/types.js';
@@ -145,9 +146,18 @@ export async function refreshMuseCache(cfg: MuseConfig, scope: string, poll: () 
         // 订阅协议可能不接受 max_tokens。超出简短应答或模型试图调工具时即中断流。
         let chars = 0;
         const limit = (delta: string) => { if ((chars += delta.length) > 64) c.request?.abort(); };
-        const res = await llm.streamProviderCompletion({
-          apiKey, baseUrl, payload, provider: model.provider, signal, maskScope: sessionId,
-          onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),
+        const lease=cfg.cacheMode==='cloud'?await (await import('./museHeartbeat.js')).claimHeartbeat(cfg,'cache'):undefined;
+        const res = await runWithHeartbeat(lease,async()=>{
+          let complete=false;
+          try{
+            if(cfg.cacheMode==='cloud'&&(!lease||!lease.valid()||!await allowed()))throw new Error('heartbeat_changed');
+            const result=await llm.streamProviderCompletion({
+              apiKey, baseUrl, payload, provider: model.provider, signal, maskScope: sessionId,
+              onToken: limit, onReasoning: limit, onToolCallDelta: () => c.request?.abort(),
+            });
+            complete=true;
+            return result;
+          }finally{await lease?.finish(complete);}
         });
         meter.finish(res.usage);
         assess(res.usage);

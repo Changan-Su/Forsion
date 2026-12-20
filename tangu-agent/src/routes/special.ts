@@ -194,6 +194,7 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if(patch.muse) (await import('../services/museHeartbeat.js')).resetHeartbeat();
     if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
       const {state}=await import('../services/superAgent.js');
       if(state().profiles.muse) state(s=>{
@@ -584,7 +585,10 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
           ...(total !== undefined ? { maxTokensPerWindow: total } : {}),
         },
       });
-    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) clearMuseCache();
+    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) {
+      clearMuseCache();
+      (await import('../services/museHeartbeat.js')).resetHeartbeat();
+    }
     (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
     kickMuse();
     res.json(await superView(req,slug));

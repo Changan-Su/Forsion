@@ -1,3 +1,4 @@
+import { heartbeatLease, runWithHeartbeat, takeHeartbeat } from '../core/heartbeatContext.js';
 import { validZone } from '../contracts/requestZone.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
@@ -561,7 +562,7 @@ function startRunInAccount(runId: string): void {
     : Promise.resolve();
   const task = admitted.then(() => withTaskProjectQueue(runId, ac.signal, async () => {
     await waitMcpAdmission(mcpReady, ac.signal);
-    return dispatchRun(runId, ac);
+    return runWithHeartbeat(undefined,()=>dispatchRun(runId, ac));
   })).catch(async (err) => {
     // Preparation precedes the main loop's resource setup. It must publish a real terminal
     // outcome too; otherwise a hydration failure releases the queue but leaves the UI hanging.
@@ -782,12 +783,24 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       });
       await onChildRunStart(run.session_id, input, runId).catch(() => {}); // 清「等你」;记下待送的回报;用户自己发的一轮归零自动接着做的计数
       if (lockedOut(input, runId)) {
+        if(input.cloudHeartbeat===true)void takeHeartbeat(runId)?.finish(false);
         abortReasons.set(runId, 'remote_locked');
         await publish(runId, 'error', { error: 'remote_locked', aborted: true, reason: 'remote_locked', detail: remoteLockedBody.detail }).catch(() => {});
         await drain(runId).catch(() => {});
         await updateRunStatus(runId, 'aborted', { error: 'remote_locked' }).catch(() => {});
         releaseRefusedRun(runId, run.session_id);
         return;
+      }
+      if(input.background==='muse' && input.cloudHeartbeat===true) {
+        const lease=takeHeartbeat(runId);
+        // Return the promise without awaiting inside the legacy dispatch fallback.
+        return runWithHeartbeat(lease,async()=>{
+          try { await runLoop(runId,ac); }
+          finally {
+            const settled=await getRun(runId).catch(()=>null);
+            await lease?.finish(settled?.status==='done'&&!ac.signal.aborted);
+          }
+        });
       }
       if (phoneHumanSyncEnabled()) await syncPhoneHumanWithinBudget(run.user_id, ac.signal, true);
       // 存值为准:私聊外部引擎会话恒走该引擎;私聊 Agent / 独立团队会话恒不走外部引擎(run 带 engineId 也不算)。
@@ -1971,6 +1984,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     : undefined;
   const modelId = run.model_id || '';
   const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
+  if(input.background==='muse' && input.museTrigger==='heartbeat' &&
+     (input.cloudHeartbeat===true ? !heartbeatLease()?.valid() :
+       !(await import('./museHeartbeat.js')).fixedStillAllowed(input.museSettings?.heartbeatMinutes))) {
+    await updateRunStatus(runId,'aborted',{error:'heartbeat_unavailable'}).catch(()=>{});
+    releaseRefusedRun(runId,sessionId);
+    return;
+  }
   // Only a dedicated calendar run with this run's committed occurrences may
   // bypass local autonomy protection. It still pays the ordinary Token budget.
   const museScheduledOnly = input.background === 'muse' && input.museScheduleOnly === true &&

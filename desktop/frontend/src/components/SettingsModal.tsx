@@ -75,7 +75,7 @@ import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
 import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
-import { SpecialAgentsTab } from './SpecialAgentsTab'
+
 import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
@@ -1414,7 +1414,7 @@ export const SettingsModal: React.FC<{
     // 委托管理员:后台 Agent(special/config)与本机 Agent CLI(engines)都在那台设备的白名单外,只留名册
     agents: isDelegatedAdmin() ? [['ag-roster', t('agentSettings.rosterTitle')]] : [
       ['ag-roster', t('agentSettings.rosterTitle')],
-      ['ag-special', t('settings.sub.specialAgents')],
+
       ['ag-clis', t('settings.tab.agentClis')],
     ],
     'amadeus-plugins': [
@@ -1491,6 +1491,7 @@ export const SettingsModal: React.FC<{
     setSub(k)
   }
   const openSubPage = (id: Tab, key: string): void => {
+    if (id === 'agents' && key === 'ag-special') { openMuseProfile(); return }
     if (id === 'forsion' && key === 'f-sync') setCloudAdvancedOpen(false)
     if (id === 'model' && key === 'm-websearch') setLibKind('websearch')
     if (id === tab) pickSub(key)
@@ -1502,17 +1503,27 @@ export const SettingsModal: React.FC<{
 
   // 「设置 › 记忆」的去处:桌面设置是浮窗,工作台上的跳转由主窗代办(requestMainAction);网页 / 手机设置在窗里,直接跳。
   // 画像、项目记忆只在本机引擎有(云端 404),设备页那台的资料页也不在这里 → 只给桌面宿主本机。
-  const viaMain = (action: 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
+  const viaMain = (action: 'open-muse-super' | 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
     if (window.tangu?.requestMainAction) window.tangu.requestMainAction(action, payload)
     else here()
     p.onClose()
   }
   const hostLocal = isDesktop && !unitPage
+  const openMuseProfile=()=>{
+    if(hostLocal && !isDelegatedAdmin()) viaMain('open-muse-super',undefined,()=>openAgentProfile('muse','super'))
+  }
+  const redirectedMuse=useRef(false)
+  useEffect(()=>{
+    if(!redirectedMuse.current && initialTarget.tab==='agents' && initialTarget.sub==='ag-special'){
+      redirectedMuse.current=true
+      openMuseProfile()
+    }
+  },[initialTarget])
   const memoryNav: MemorySettingsNav = {
     openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
     openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
     openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => readTanguShell()?.openProjectMemory?.(path)) : undefined,
-    openMuse: isDesktop && !isDelegatedAdmin() ? () => openSubPage('agents', 'ag-special') : undefined,
+    openMuse: hostLocal && !isDelegatedAdmin() ? openMuseProfile : undefined,
   }
 
   // 一级入口一个不少,但按用户目标而不是技术归属分组:先找工作区与外观,再找 AI 能力和扩展。
@@ -1647,6 +1658,7 @@ export const SettingsModal: React.FC<{
     if (initialComputerUseAnchor) setFlashAnchor({ id: initialComputerUseAnchor, seq: Date.now() })
   }, [initialComputerUseAnchor])
   const jumpToSearchEntry = (e: SettingsSearchEntry): void => {
+    if(e.id==='muse-cache-keepalive'){openMuseProfile();return}
     if (e.sub) openSubPage(e.tab as Tab, e.sub)
     else goTab(e.tab as Tab)
     if (e.anchor) setFlashAnchor({ id: e.anchor, seq: Date.now() })
@@ -2956,7 +2968,6 @@ export const SettingsModal: React.FC<{
                   </div>
                 )}
                 {tab === 'memory' && <MemorySettings cfg={p.cfg} nav={memoryNav} activeSession={p.activeSession} />}
-                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} onOpenMemory={() => goTab('memory')} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包
