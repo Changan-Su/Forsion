@@ -46,7 +46,7 @@ const STATE = `(() => {
   const bottomGroups = groupsOf('.wb-view--bottom')
   return {
     loads: st.loads, detaches: st.detaches, mark,
-    bottomOn: !!document.querySelector('.dv-edge-bottom.is-on'),
+    bottomOn: !!document.querySelector('.dv-edge-more[data-bottom-open="true"]'),
     mainH: Math.round(f?.closest('.dv-groupview')?.getBoundingClientRect().height ?? -1),
     bottomH: Math.round(bottomGroups[0]?.getBoundingClientRect().height ?? 0),
     bottomTabs: bottomGroups.flatMap((g) => [...g.querySelectorAll('.wb-tab-name')].map((t) => t.textContent)),
@@ -125,7 +125,8 @@ async function main() {
 
     // 7 恢复默认布局 → 撤销:撤销快照(信封)里带着藏起来的空组,经 applyLayout 还原后 ⌘J 照样开回原内容、不重挂
     const parkedBefore = (await state()).parked
-    await win.locator('.dv-edge-reset').first().click()
+    await win.locator('.dv-edge-more').click()
+    await win.locator('[data-act="edge-reset"]').first().click()
     await sleep(700)
     await win.getByRole('button', { name: /^(撤销|Undo)$/ }).first().click()
     await sleep(SETTLE)

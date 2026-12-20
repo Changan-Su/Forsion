@@ -116,8 +116,9 @@ async function checkParkedInput(app, page) {
   await page.locator('.rb [data-space-id="tangu"]').first().click()
   await page.locator('.dv-prefix').waitFor()
   await pause(800)
-  if (await page.locator('.dv-edge-bottom.is-on').count()) {
-    await page.locator('.dv-edge-bottom').click()
+  if (await page.locator('.dv-edge-more[data-bottom-open="true"]').count()) {
+    await page.locator('.dv-edge-more').click()
+    await page.locator('[data-act="edge-bottom"]').click()
     await pause(700)
   }
   await page.locator('.dv-new-tab').first().click()
@@ -134,7 +135,8 @@ async function checkParkedInput(app, page) {
     check(`parked ${label}: all tab/navigation controls are native client input`, names.every(name => n.hits.some(h => h.name === name && h.hit === 1)), n)
   }
   const toggle = async (open) => {
-    await page.locator('.dv-edge-bottom').click()
+    await page.locator('.dv-edge-more').click()
+    await page.locator('[data-act="edge-bottom"]').click()
     await pause(750)
     check(`parked: bottom panel ${open ? 'opens' : 'closes'}`, ((await page.locator('.wb-view--bottom').count()) > 0) === open)
   }

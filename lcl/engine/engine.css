@@ -837,8 +837,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 .dv-edge-toggle:hover,
 .dv-nav-btn:hover:not(:disabled) { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
 .dv-nav-btn:disabled { opacity: 0.32; cursor: default; }
-/* 右上角浮钮组(恢复布局 / 小窗 / 底部面板 / 右栏):浮在工作区右上角(=右panel最右缘),侧栏收起后仍在原处。
- * flex 排队而非逐枚写死 right 偏移 —— 小窗钮只在桌面有,web 少一枚也不留空洞。 */
+/* 更多和右栏开关固定在窗口右缘。 */
 .dv-edge-actions,
 .dv-edge-actions-left {
   position: absolute;
@@ -859,8 +858,15 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 }
 /* 宿主的窗口级附件(edgeAccessory.ts,如插件沙箱):排在浮钮组最前,和浮钮之间空出一截;高度跟浮钮对齐。 */
 .dv-edge-accessory { display: flex; align-items: center; gap: 4px; height: 26px; margin-right: 8px; }
-/* 展开态高亮:底部面板不像左右栏那样一眼可见「有没有开」(它可能被拖得很矮),故钮自己表达开合。 */
-.dv-edge-bottom.is-on { color: var(--accent-ink, var(--accent, var(--text))); }
+.dv-edge-more[aria-expanded="true"] { background: var(--overlay-light); }
+.ctx-menu.dv-edge-menu { min-width: min(220px, 90vw); }
+.ctx-menu.dv-edge-menu button { white-space: nowrap; }
+
+/* BasePanelView sets overflow:hidden inline. Release only the extended title row. */
+.dockview-theme-lcl .dv-view:has(> .dv-groupview > .dv-edge-extended),
+.dockview-theme-lcl .dv-groupview:has(> .dv-edge-extended) { overflow: visible !important; }
+.dockview-theme-lcl .dv-edge-extended > .dv-scrollable { position: relative; z-index: var(--z-space-float, 100); }
+.dockview-theme-lcl .dv-edge-extended + .dv-content-container { overflow: clip; }
 
 /* 侧栏图标-only tab:仅图标(名入 tooltip),贴合 Obsidian 侧栏,免文字 tab 溢出 */
 .wb-tab--icon { gap: 0; padding: 0 5px; }
@@ -939,7 +945,7 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
 
 /* ===== uiux-c(09-25 UI/UX 评审)追加块:放文件末尾,同特异性覆盖在前面规则之后生效 ===== */
 /* U-06:右上角浮钮组压着的那条标签头(WorkspaceHost 按几何打 .dv-under-edge)让出浮钮组的宽度,
-   否则右栏第一个 tab 的点击会被「恢复默认布局」钮截走。 */
+   避免浮钮挡住右栏标签。 */
 .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-edge { padding-right: var(--dv-edge-actions-w, 0px); }
 /* U-06:左右栏折叠钮与底部面板钮一样用颜色表达开合(aria-pressed 同步给读屏)。 */
 .dv-edge-toggle.is-on { color: var(--accent-ink, var(--accent, var(--text))); }

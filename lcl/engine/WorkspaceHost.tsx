@@ -16,7 +16,7 @@ import {
   type DockviewTheme,
 } from 'dockview-react'
 import { SpaceFloatLayer } from './SpaceFloatLayer'
-import { X, Plus, PanelLeft, PanelRight, PanelBottom, RotateCcwSquare, AppWindow, PictureInPicture2, Columns2, Rows2, ListX, ArrowRightToLine, CopyX, SquareArrowOutUpRight } from 'lucide-react'
+import { X, Plus, Ellipsis, PanelLeft, PanelRight, PanelBottom, RotateCcwSquare, AppWindow, PictureInPicture2, Columns2, Rows2, ListX, ArrowRightToLine, CopyX, SquareArrowOutUpRight } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import 'dockview-react/dist/styles/dockview.css'
 import type { Leaf, ViewDefinition } from './types'
@@ -28,6 +28,7 @@ import { allViews, getView, subscribeViews } from './viewRegistry'
 import { useWorkspace, tryRestoreLayout, liveLayoutOwner, scheduleWorkspaceSave, activeMainPanel, captureSideWidths, presentDockedExtension, attachLayoutCoordinator, markSelfTitled, dropAllowed, keepMainOnly, withoutLeafClose } from './dockviewStore'
 import { IS_VIEW_WINDOW } from './uiMode'
 import { useNav } from './navStore'
+import { MenuSurface } from './objectMenu'
 import { useEdgeAccessory } from './edgeAccessory'
 import { useCommandStore, commandHotkeyText } from './commandRegistry'
 import { useEngineI18n } from './i18nSeam'
@@ -594,7 +595,7 @@ export const WorkspaceHost: React.FC<{
   soft: boolean
   buildDefault?: () => void
 }> = ({ dark, soft, buildDefault }) => {
-  // 底部面板展开态:只用来给折叠钮上高亮(底部可能被拖得很矮,不像左右栏一眼看得出开合)。
+  // 底部面板展开态:用来标记菜单项(底部可能被拖得很矮,不像左右栏一眼看得出开合)。
   // ⚠️曾经还拿它给 dockview 根打 .wb-has-bottom,好把状态栏让位从主区移交给底部组(省掉主区
   // 那 18px 的 --sb-h 空当)。**已撤**:那个类是随 panel 增删翻转的**阶跃**,而收起是 200ms 补间 ——
   // 补间平滑走完之后类才掉,主区纸卡底边在收尾那一帧瞬跳 19px = 用户实报的「收起时还是会闪一下」。
@@ -606,6 +607,8 @@ export const WorkspaceHost: React.FC<{
   const rightVisible = useWorkspace((s) => s.rightVisible)
   const { t } = useEngineI18n()
   useShortcuts((s) => s.overrides) // 浮钮 tooltip 里的快捷键跟着设置走
+  const [more, setMore] = useState<HTMLButtonElement | null>(null)
+  const moreRect = more?.getBoundingClientRect()
   const edgeRef = useRef<HTMLDivElement>(null)
   const leftEdgeRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -632,7 +635,36 @@ export const WorkspaceHost: React.FC<{
         }
         const leftRect = leftEdge?.getBoundingClientRect()
         let stackingChanged = false
-        host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container').forEach((el) => {
+        const headers = [...host.querySelectorAll<HTMLElement>('.dv-tabs-and-actions-container')]
+        const top = headers.filter(h => {
+          const r = h.parentElement!.getBoundingClientRect()
+          return r.width && r.top < er.bottom && r.bottom > er.top
+        }).sort((a, b) => b.parentElement!.getBoundingClientRect().left - a.parentElement!.getBoundingClientRect().left)
+        const [side, main] = top
+        // Measure the unchanged group boundaries, never the extended header. Borrow only
+        // unused space after the adjacent group's last action, leaving its tabs intact.
+        let borrow = 0
+        if (side && main && side.querySelector('.wb-tab--icon:not(.wb-tab--left)') && main.querySelector('.dv-new-tab')) {
+          const sr = side.parentElement!.getBoundingClientRect()
+          const mr = main.parentElement!.getBoundingClientRect()
+          const z = zoomOf(side)
+          const tabs = [...side.querySelectorAll<HTMLElement>('.dv-tab')]
+          // 4 px leading padding, 20 px between the last icon and More. Soft groups have an 8 px seam.
+          const needed = tabs.reduce((w, tab) => w + tab.offsetWidth, 0) + 24
+          const deficit = Math.ceil(needed - (er.left - sr.left) / z)
+          const used = [...main.children].reduce((w, node) => node.classList.contains('dv-void-container') ? w : w + node.scrollWidth, 0)
+            + (parseFloat(getComputedStyle(main).paddingLeft) || 0)
+          if (Math.abs(mr.right - sr.left) <= 8 * z + 1 && sr.right <= er.right + 6 * z + 1 && deficit > 0
+              && used + deficit + 12 <= mr.width / z && !main.querySelector('.dv-tabs-overflow-dropdown-root')) {
+            borrow = deficit
+          }
+        }
+        headers.forEach((el) => {
+          const extend = borrow && el === side ? borrow : 0
+          const reserve = borrow && el === main ? borrow + 10 : 0
+          el.classList.toggle('dv-edge-extended', !!extend)
+          el.style.marginLeft = extend ? `-${extend}px` : ''
+          el.style.paddingRight = reserve ? `${reserve}px` : ''
           // 标签头自己也盯着:侧栏开合是补间出来的,store 变的那一帧量到的还是旧位置(实测:左栏展开后主区标签头仍带着让位)。
           if (!watched.has(el)) { watched.add(el); ro.observe(el) }
           // Dockview 在下一帧才加溢出菜单，标签头大小可能没变。
@@ -652,14 +684,15 @@ export const WorkspaceHost: React.FC<{
           if (under) {
             const width = el.offsetWidth
             const zoom = width > 0 ? r.width / width : 1
-            const rightInset = `${(r.right - er.left) / zoom + 4}px`
+            const gap = el === side && el.querySelector('.wb-tab--icon') ? 20 : 4
+            const rightInset = `${(r.right - er.left) / zoom + gap}px`
             if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
             const dropdown = el.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
             const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
               + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
             const available = (er.left - r.left) / zoom
-            stacked = available < need + 8
-            if (!stacked) {
+            stacked = !extend && available < need + gap + 4
+            if (!stacked && !extend) {
               const forcedAt = Number(el.dataset.edgeForcedAt)
               const tabs = el.querySelector<HTMLElement>('.dv-tabs-container')
               const firstTab = tabs?.querySelector<HTMLElement>('.dv-tab')
@@ -928,29 +961,37 @@ export const WorkspaceHost: React.FC<{
           </button>
         </div>
       )}
-      {/* 右上角浮钮组:恢复默认布局 → 小窗(仅桌面)→ 底部面板 → 右栏(用户指定的次序);折叠钮收起后都仍在原处,可重开。 */}
       <div className="dv-edge-actions" ref={edgeRef}>
         {edgeAccessory && <div className="dv-edge-accessory">{edgeAccessory}</div>}
         <button
-          className="dv-edge-toggle dv-edge-reset"
-          title={t('lcl.edge.reset')}
-          onClick={() => useWorkspace.getState().resetLayout({ undoable: true })}
+          type="button"
+          className="dv-edge-toggle dv-edge-more"
+          aria-haspopup="menu"
+          aria-expanded={!!more}
+          data-bottom-open={bottomVisible}
+          title={t('lcl.edge.more')}
+          onClick={(e) => setMore(more ? null : e.currentTarget)}
         >
-          <RotateCcwSquare size={15} />
+          <Ellipsis size={15} />
         </button>
-        {miniCmd && (
-          <button className="dv-edge-toggle dv-edge-mini" title={t('lcl.withHotkey', { label: label(miniCmd.title), key: formatHotkey('mod+shift+m', isMacPlatform()) }) /* 全局快捷键(主进程注册),不在命令表里 */} onClick={() => void miniCmd.run()}>
-            <PictureInPicture2 size={15} />
-          </button>
+        {more && moreRect && createPortal(
+          <MenuSurface
+            className="dv-edge-menu"
+            x={moreRect.right} y={moreRect.bottom + 4}
+            trigger={more} returnFocus={more}
+            onClose={() => { setMore(null); more.focus({ preventScroll: true }) }}
+            menu={{ sections: [{ items: [
+              { id: 'reset', act: 'edge-reset', label: t('lcl.edge.reset'), icon: <RotateCcwSquare size={13} />,
+                run: () => useWorkspace.getState().resetLayout({ undoable: true }) },
+              ...(miniCmd ? [{ id: 'mini', act: 'edge-mini', icon: <PictureInPicture2 size={13} />,
+                label: t('lcl.withHotkey', { label: label(miniCmd.title), key: formatHotkey('mod+shift+m', isMacPlatform()) }),
+                run: () => void miniCmd.run() }] : []),
+              { id: 'bottom', act: 'edge-bottom', checked: bottomVisible, icon: <PanelBottom size={13} />,
+                label: withHotkey(t, t('lcl.edge.bottom'), 'toggle-bottom'),
+                run: () => useWorkspace.getState().toggleSidebar('bottom') },
+            ] }] }}
+          />, document.body
         )}
-        <button
-          className={`dv-edge-toggle dv-edge-bottom${bottomVisible ? ' is-on' : ''}`}
-          aria-pressed={bottomVisible}
-          title={withHotkey(t, t('lcl.edge.bottom'), 'toggle-bottom')}
-          onClick={() => useWorkspace.getState().toggleSidebar('bottom')}
-        >
-          <PanelBottom size={15} />
-        </button>
         {!IS_VIEW_WINDOW && (
           <button
             className={`dv-edge-toggle dv-edge-right${rightVisible ? ' is-on' : ''}`}
