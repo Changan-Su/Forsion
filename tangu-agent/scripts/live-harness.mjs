@@ -314,6 +314,7 @@ import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
+import { xlsxProposeLive, plantXlsxPlugin } from './lib/xlsx-propose-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
 import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
 import { REBASE_KEYS, plantAddonRebase, rebaseLive, rebaseSelftest } from './lib/addon-rebase-live.mjs';
@@ -413,6 +414,7 @@ KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
 KEYS.push('docxpropose'); OPT_IN.add('docxpropose'); // --only docxpropose --docx-plugin <签过名的 word/dist>(12-19):Better Docs 的 word_propose_edits 只交提案、不碰原文件。见 lib/docx-propose-live.mjs
+KEYS.push('xlsxpropose'); OPT_IN.add('xlsxpropose'); // --only xlsxpropose --xlsx-plugin <签过名的 excel/dist>:Better Sheets 的 sheet_propose_edits 只交提案、不碰原文件。见 lib/xlsx-propose-live.mjs
 KEYS.push('subresume'); OPT_IN.add('subresume'); // --only subresume:改 delegate.resume / 子代理续用后跑(两条腿共五个 run)
 KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: actual hashes / approval identity / duplicate writes, classified separately from model narration.
 OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
@@ -1333,6 +1335,7 @@ const SELF_SCHED_CAL = join(SELF_SCHED_VAULT, 'Calendar.db');
 // 带 --calendar-plugin <Calendar 插件检出> 时把它的 manifest + skills/ 放进隔离共享域的 plugins/forsion-calendar(= 桌面装了插件的样子)。
 if (ONLY.has('caltodo')) mkdirSync(SELF_SCHED_VAULT, { recursive: true });
 const DOCX_PLUGIN = ONLY.has('docxpropose') ? plantDocxPlugin({ src: opt('docx-plugin', ''), shared }) : null;
+const XLSX_PLUGIN = ONLY.has('xlsxpropose') ? plantXlsxPlugin({ src: opt('xlsx-plugin', ''), shared }) : null;
 const CALTODO_SKILL = ONLY.has('caltodo') ? plantCalendarSkill({ src: opt('calendar-plugin', ''), shared }) : null;
 // caltodo 的「今天晚一点」那条腿:随手填的晚上八点只有在夜里才算「已经过去」,白天跑这条腿在旧代码上也过。所以把引擎进程的本地时钟
 // 钉到晚上(缺省 22 点档,--later-hour <0-23> 换一档,--later-hour off 不钉):只换 TZ,日期、get_datetime、过去时间的判断都跟着走。
@@ -11828,6 +11831,8 @@ Then reply with only the command output.`,
       tzOffsetMin: LATER_OFFSET_H == null ? -new Date().getTimezoneOffset() : LATER_OFFSET_H * 60, laterOnly: argv.includes('--caltodo-later-only'), ...(opt('later-msg', '') ? { laterMsg: opt('later-msg', '') } : {}) }));
   await scenario('docxpropose', 'docxpropose 改库里的 .docx 只交提案:word_propose_edits、原文件不动、无副本;表格里的字不进提案', async () =>
     docxProposeLive({ run, rounds: Number(opt('rounds', 1)), home, workspace, plugin: DOCX_PLUGIN }));
+  await scenario('xlsxpropose', 'xlsxpropose 改库里的 .xlsx 只交提案:sheet_propose_edits、原文件不动、无副本;插行不进提案', async () =>
+    xlsxProposeLive({ run, rounds: Number(opt('rounds', 1)), home, workspace, plugin: XLSX_PLUGIN }));
   await scenario('cloudtodo', 'cloudtodo 用户的待办(云端 run):加两条无日期待办 → 新会话列出 → 勾掉', async () => {
     const cloud = process.env.TANGU_LIVE_CLOUD_URL;
     if (!cloud) return { ok: false, detail: '要 TANGU_LIVE_CLOUD_URL / TANGU_LIVE_CLOUD_TOKEN 指向 server scripts/calendar-local.mts(打印的 url 与 token)' };
