@@ -5,7 +5,7 @@
  *
  * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
  *
- *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 已并入原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 等〈另一个〉装上 > 原插件没在跑
+ *   读不到 > 门禁挡下 > 用户关了 > 作者关闭拓展 > 只跑原版 > 已并入原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 等〈另一个〉装上 > 原插件没在跑
  *   > 已暂停 · 样例没过 > 正在核对样例
  *   > 已暂停 · 没对上 > 数据格式变了 · 等你确认 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
  *
@@ -61,6 +61,7 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   blocked?: boolean
   /** 用户的开关开着。 */
   enabled: boolean
+  authorClosed?: boolean
   /** 原插件开着「只跑原版」。 */
   originalOnly?: boolean
   /** 已并入原版(第 3 期 C5):原插件这一版声明已含它、本机这份没改过、用户没点「仍然启用」,宿主停着它。 */
@@ -117,6 +118,7 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'unreadable', when: (i) => !!i.unreadable },
   { state: 'blocked', when: (i) => !!i.blocked },
   { state: 'off', when: (i) => !i.enabled },
+  { state: 'author-closed', when: (i) => !!i.authorClosed },
   { state: 'original-only', when: (i) => !!i.originalOnly },
   { state: 'merged', when: (i) => !!i.merged },
   { state: 'faulted', when: (i) => !!i.faulted },

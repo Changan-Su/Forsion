@@ -26,6 +26,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'n
 import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
 import { declaresExtends, sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
+import type { AddonFeatures } from './pluginAddonsFlag'
 import { SANDBOX_ADDON_INSTALL_OFF } from './sandboxAddonInstall'
 import { sanitizeNetworkPatterns } from '../shared/pluginNetwork'
 import { parseSandboxCommandValue, parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
@@ -518,12 +519,22 @@ export interface SandboxDeps {
   /** 用户这份 Forsion 的「拓展的工具和技能」开关(启动快照,pluginAddonEngineEnabled):开着时带工具 / 技能的拓展可以在沙箱里跑、
    *  可以「安装到我的 Forsion」(状态 addonInstall)。没给 = 关,和以前一样。 */
   addonEngineEnabled?(): boolean
+  addonFeatures?(): Partial<AddonFeatures>
   /** 安装时对拓展的那道闸(sandboxAddonInstall.ts;main.ts 接上开关和 app 版本)。没给 = 拓展一律不装。 */
   addonInstallGate?: {
     /** selfId = 要装进去的那个身份(判拷到旁边的临时目录时,目录名不是它)。 */
     source(dir: string, selfId?: string): Promise<{ ok: true; addon: boolean } | { ok: false; error: string }>
     target(dest: string): Promise<{ ok: true; addon: boolean } | { ok: false; error: string }>
   }
+}
+
+export function sandboxAddonConfig(addon: boolean, deps: Pick<SandboxDeps, 'addonFeatures' | 'addonEngineEnabled'>) {
+  if (!addon) return {}
+  let engine = false
+  try { engine = deps.addonEngineEnabled?.() === true } catch { /* Unavailable on this host. */ }
+  let features: Partial<AddonFeatures> = {}
+  try { features = deps.addonFeatures?.() ?? {} } catch { /* Keep the defaults. */ }
+  return { pluginAddonsEnabled: true, ...features, ...(engine && { pluginAddonEngineEnabled: true }) }
 }
 
 /** 演示舞台(pluginStage.ts)起子进程时额外带的:写进 FORSION_SANDBOX_INFO 的 stage 段、起进程前的准备(拷演示库 / 插件包)、
@@ -804,8 +815,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const put = async (f: string, data: unknown): Promise<void> => { await rm(f, { force: true }); await writeFile(f, JSON.stringify(data)) }
     // 两份 userData 都写:dev 态的 Electron 会给 --user-data-dir 再挂一个 -dev(main.ts)
     // 「插件拓展」开关(启动快照):只在被测的是拓展时写开;普通插件的配置和以前逐项相同(不写这个键 = 缺省关)
+    const addonConfig = sandboxAddonConfig(!!addon, deps)
     for (const d of [paths.userData, `${paths.userData}-dev`]) {
-      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox', ...(addon ? { pluginAddonsEnabled: true, ...(addonEngineOn() ? { pluginAddonEngineEnabled: true } : {}) } : {}) })
+      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox', ...addonConfig })
       for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) await put(join(d, f), { localVault: paths.vault, lastVault: paths.vault })
       // 不放开屏:沙箱窗口压在普通窗口之下,开屏等不到「窗口已显示」会一直盖到 10 秒上限,第一张截图拍到的全是它
       await put(join(d, 'startup-appearance.json'), { ...DEFAULT_APPEARANCE, showSplash: false })

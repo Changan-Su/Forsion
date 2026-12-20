@@ -97,6 +97,17 @@ describe('主进程读闸', () => {
     const s = createAddonDataAccess({ home: () => h })
     return addonReadAllowed({ home: h, addonId: ADDON, baseRuntimeId: 'flashcards', sandbox: null, grant: s.grant, ...over })
   }
+  it('denies author-closed data even with a grant or sandbox approval, and ignores deep-only restrictions', async () => {
+    const h = world()
+    await createAddonDataAccess({ home: () => h }).update(ADAPTER, { 'reading-log': true })
+    for (const extensible of [false, { data: false }, { deep: false }] as const) {
+      plugin(h, BASE_STORE, { id: 'reading-log', extensible })
+      const expected = extensible && 'deep' in extensible ? { ok: true } : { ok: false, reason: 'author-closed' }
+      for (const sandbox of [null, { pluginId: ADAPTER, samples: { baseData: true } }]) {
+        expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: BASE_STORE, sandbox })).toEqual(expected)
+      }
+    }
+  })
   it('原插件的运行身份 → 包名(手装的按目录 / 清单,商店装的读它的清单)', async () => {
     const h = world()
     expect(await installedPackageOf(h, 'flashcards')).toBe('flashcards')

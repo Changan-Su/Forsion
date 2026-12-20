@@ -58,7 +58,7 @@ const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   'sample-failed': 'sampleFailed',
   'sample-checking': 'sampleChecking',
   merged: 'merged',
-  faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', blocked: 'stopped', unreadable: 'stopped',
+  faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', 'author-closed': 'stopped', blocked: 'stopped', unreadable: 'stopped',
 }
 // 补发时使用和正文相同的分类，避免等价状态或切换语言产生第二封。
 export function addonSummaryBucket(a: AddonSummaryAddon): Bucket | undefined {

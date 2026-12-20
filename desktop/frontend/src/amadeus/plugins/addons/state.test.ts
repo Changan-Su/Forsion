@@ -20,6 +20,7 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
   unreadable: { unreadable: true },
   blocked: { blocked: true },
   off: { enabled: false },
+  'author-closed': { authorClosed: true },
   'original-only': { originalOnly: true },
   // 第 3 期 C5:已并入原版(宿主停着它)
   merged: { active: false, merged: true },
@@ -53,7 +54,7 @@ function merge(a: Partial<AddonStateInput>, b: Partial<AddonStateInput>): AddonS
 describe('① 优先级表', () => {
   /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
   const order: AddonState[] = [
-    'unreadable', 'blocked', 'off', 'original-only', 'merged', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
+    'unreadable', 'blocked', 'off', 'author-closed', 'original-only', 'merged', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
     'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
   ]
 

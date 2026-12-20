@@ -37,6 +37,7 @@ export const ADDON_ENGINE_NOMINATE: Readonly<Record<AddonState, boolean>> = {
   'base-too-old': false,
   'base-missing': false,
   'base-waiting': false,
+  'author-closed': false,
   'base-off': false,
   'sample-failed': false,
   'sample-checking': false,

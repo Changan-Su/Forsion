@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { extendsEntries } from '../../tangu-agent/src/contracts/addonRebase'
 import { MARKET_ITEM_ID } from '../shared/products'
+import { authorAllowsAddonData, sanitizeExtensible } from '../shared/amadeus/ipc'
 import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration as generation, isLegacyGrantNote, legacyGrantBase, parseAddonDataChoices, validAddonId, validBasePackage, type AddonDataChoices, type AddonDataExpect, type AddonDataSetResult } from '../shared/addonDataAccess'
 
 import { addonFolderDigest } from './addonDigest'
@@ -413,11 +414,13 @@ export interface AddonReadGateInput {
   addonId: unknown
   /** 要读哪个原插件(它的运行身份,和 pluginDataFile / pluginStorage 的 id 同一个)。 */
   baseRuntimeId: string
+  /** Directory selected by the desktop loader, including a development copy that shadows an install. */
+  baseDir?: string | null
   /** 这是样例 / 适配核对的沙箱实例时:被测的拓展和启动参数里的结论(main.ts 的 SANDBOX)。用户那份 = null。 */
   sandbox: { pluginId: string; samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> } } | null
   grant(addonId: string, basePackage: string): Promise<boolean | undefined>
 }
-export type AddonReadGate = { ok: true } | { ok: false; reason: 'no-addon' | 'sealed' | 'sandbox' | 'not-extended' | 'not-allowed' }
+export type AddonReadGate = { ok: true } | { ok: false; reason: 'no-addon' | 'sealed' | 'author-closed' | 'sandbox' | 'not-extended' | 'not-allowed' }
 
 const hasOwn = Object.prototype.hasOwnProperty
 
@@ -425,19 +428,21 @@ const hasOwn = Object.prototype.hasOwnProperty
 export async function addonReadAllowed(o: AddonReadGateInput): Promise<AddonReadGate> {
   if (!validAddonId(o.addonId)) return { ok: false, reason: 'no-addon' }
   const addonId = o.addonId
-  const basePkg = await installedPackageOf(o.home, o.baseRuntimeId)
-  // 商店装的原插件读不出包名 = 不知道它是不是封存的那几个:不给
-  if (!basePkg && MARKET_ITEM_ID.test(o.baseRuntimeId)) return { ok: false, reason: 'sealed' }
-  if (SEALED_BASES.has(o.baseRuntimeId) || (basePkg && SEALED_BASES.has(basePkg))) return { ok: false, reason: 'sealed' }
+  if (!validBasePackage(o.baseRuntimeId) || SEALED_BASES.has(o.baseRuntimeId)) return { ok: false, reason: 'sealed' }
+  const dir = o.baseDir === undefined ? join(o.home, 'plugins', o.baseRuntimeId) : o.baseDir
+  const base = dir && await manifestOf(dir)
+  if (!base) return { ok: false, reason: 'sealed' }
+  const basePkg = MARKET_ITEM_ID.test(o.baseRuntimeId) ? base.id : o.baseRuntimeId
+  if (!validBasePackage(basePkg) || SEALED_BASES.has(basePkg)) return { ok: false, reason: 'sealed' }
+  if (!authorAllowsAddonData(sanitizeExtensible(base.extensible))) return { ok: false, reason: 'author-closed' }
   const samples = o.sandbox?.samples
   if (o.sandbox && samples) {
     if (addonId !== o.sandbox.pluginId) return { ok: false, reason: 'sandbox' }
     const by = samples.baseDataBy
-    if (by && typeof by === 'object') return basePkg && hasOwn.call(by, basePkg) && by[basePkg] === true ? { ok: true } : { ok: false, reason: 'sandbox' }
+    if (by && typeof by === 'object') return hasOwn.call(by, basePkg) && by[basePkg] === true ? { ok: true } : { ok: false, reason: 'sandbox' }
     return samples.baseData === true ? { ok: true } : { ok: false, reason: 'sandbox' }
   }
   if (!MARKET_ITEM_ID.test(addonId)) return { ok: true } // 不是商店来的:这份选择不管,照以前(渲染层按「本机做的」判)
-  if (!basePkg) return { ok: false, reason: 'not-extended' }
   const m = await manifestOf(join(o.home, 'plugins', addonId))
   if (!m || !extendsEntries(m).some((x) => x.id === basePkg)) return { ok: false, reason: 'not-extended' }
   return (await o.grant(addonId, basePkg)) === true ? { ok: true } : { ok: false, reason: 'not-allowed' }

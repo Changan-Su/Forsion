@@ -38,7 +38,7 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { ADDON_ENGINE_ALLOWED_DIRS, declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
+import { ADDON_ENGINE_ALLOWED_DIRS, ADDON_USES_MIN_APP_REASON, declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { recordedPackageId } from './pluginInstallRecord'
 import { checkHealthStoreDirectory, detectMarketType, engineHalfDirsIn, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
@@ -46,7 +46,7 @@ import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
   type MarketPluginUpdates, type PluginRollbackResult, type StagedPluginInfo,
 } from '../shared/marketPluginUpdates'
-import { installedPluginFields } from '../shared/amadeus/pluginSource'
+import { installedPluginFields, pluginExtensionFields } from '../shared/amadeus/pluginSource'
 
 export interface MarketUpdateItem {
   id: string; name: string; type: string; installSlug: string; latestVersion?: string | null
@@ -208,8 +208,10 @@ export function createMarketPluginUpdater(o: {
   const assertCompatible = async (type: MarketPluginType, m: Manifest, dir: string, recovering = false) => {
     const on = recovering || (addonsRead && addonsOn)
     if (type === 'amadeus-plugin' && gatePluginManifest(m, o.appVersion, on ? { addons: true } : undefined)) throw new Error('install: incompatible plugin')
-    if (type === 'amadeus-plugin' && on && declaresExtends(m as { extends?: unknown })
-      && (await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering, ...(recovering || engineOn ? { addonEngine: true } : {}) })).blocked) throw new Error('install: incompatible plugin')
+    if (type === 'amadeus-plugin' && on && declaresExtends(m as { extends?: unknown })) {
+      const gate = await gateInstalledPlugin(dir, m, o.appVersion, { addons: true, selfId: m.id, strict: recovering, ...(recovering || engineOn ? { addonEngine: true } : {}) })
+      if (gate.blocked) throw new Error(gate.reason === ADDON_USES_MIN_APP_REASON ? `install: ${gate.reason}` : 'install: incompatible plugin')
+    }
     assertMarketplaceRequirements(m, o.appVersion, platform)
   }
   // The package this folder was installed as: the host's install record (pluginInstallRecord.ts) when there is one, else the
@@ -1053,7 +1055,7 @@ export function createMarketPluginUpdater(o: {
         id: x.id, slug: x.slug, version, rollback: x.pendingRollback === true,
         ...(typeof m.id === 'string' && isSafeSlug(m.id) ? { manifestId: m.id } : {}),
         gate,
-        manifest: { apiVersion: f.apiVersion, minAppVersion: f.minAppVersion, requiresPlugins: f.requiresPlugins, events: f.events, fileExtensions: f.fileExtensions, capabilities: f.capabilities },
+        manifest: { ...pluginExtensionFields(f), apiVersion: f.apiVersion, minAppVersion: f.minAppVersion, requiresPlugins: f.requiresPlugins, events: f.events, fileExtensions: f.fileExtensions, capabilities: f.capabilities },
         ...(changelog ? { changelog: changelog.slice(0, 8000) } : {}),
       }
     } catch { return null }

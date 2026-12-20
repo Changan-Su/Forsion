@@ -41,6 +41,8 @@ const CHECKS: Record<AddonHookKind, Check> = {
   'view-text': (h) => checkViewTarget(h),
   'menu-add': (h) => checkMenuTarget(h),
   style: () => 'unknown',
+  point: () => 'unknown',
+  replace: () => 'unknown',
 }
 
 /** 这一条挂接指的东西此刻还在不在。核对本身出错当 'unknown'(读不到 ≠ 没有)。 */
