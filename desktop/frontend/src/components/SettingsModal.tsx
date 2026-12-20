@@ -141,7 +141,7 @@ import { SecretStorageNotice } from './SecretStorageNotice' // P1-K5
 import { MaskingSettingsSection } from './MaskingSettingsSection'
 import './settingsModal.css'
 import { LocalProviderImport } from './LocalProviderImport'
-import { connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
+import { connectionKey, connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
 import { countTelemetry } from '../telemetrySend'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
@@ -569,6 +569,19 @@ export const SettingsModal: React.FC<{
   const [models, setModels] = useState<ModelsResponse | null>(null)
   const catalogGeneration = useRef(0)
   const catalogRequest = useRef(0)
+  const catalogPending = useRef(false)
+  const [checking, setChecking] = useState(false)
+  const [verified, setVerified] = useState<{ at: number; id: string | null; name: string; previous?: string }>()
+  const forgetCatalog = () => {
+    ++catalogGeneration.current
+    ++catalogRequest.current
+    catalogPending.current = false
+    setModels(null)
+    setVerified(undefined)
+    setModelsFailed(false)
+    setModelsLoading(false)
+    setChecking(false)
+  }
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsFailed, setModelsFailed] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
@@ -1129,10 +1142,8 @@ export const SettingsModal: React.FC<{
       ++authRequest.current
       ++syncRequest.current
       ++syncStatusRequest.current
-      const generation = ++catalogGeneration.current
-      ++catalogRequest.current
-      setModels(null)
-      setModelsLoading(false)
+      forgetCatalog()
+      const generation = catalogGeneration.current
       setAuthSt(null)
       setStored(null)
       setSyncSt(null)
@@ -1277,23 +1288,50 @@ export const SettingsModal: React.FC<{
   }
 
   // cfg 缺省取实时 store 值(homeTarget 活目标)而非 draft:draft 是挂载时快照,后端一重启(换端口)就成死地址。
-  const loadModels = async (cfg?: TanguDesktopConfig) => {
+  // 进入页面和展开菜单可共用一次读取。配置写入之后的重读必须取代在途请求。
+  const loadModels = async (cfg?: TanguDesktopConfig, check = false) => {
+    if (check && catalogPending.current) return
     const request = ++catalogRequest.current
-    setModelsLoading(true)
+    catalogPending.current = true
+    setChecking(true)
+    setModelsLoading(!check || (!models && !modelsFailed))
     try {
       const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
-      if (request === catalogRequest.current) { setModels(response); setModelsFailed(false) } // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      if (request !== catalogRequest.current) return
+      if (!Array.isArray(response?.models)) throw new Error(t('settings.model.loadFailed'))
+      setModels(response)
+      setModelsFailed(false)
+      if (response.forsion?.status !== 'error') {
+        const id = response.backgroundModelId || null
+        const name = response.models.find(m => m.id === id && m.source === 'forsion')?.name || ''
+        const at = Date.now()
+        setVerified(last => ({ at, id, name, previous: last && (id !== last.id || name !== last.name) ? last.name : undefined }))
+      }
+      return response
     } catch (e: any) {
       if (request !== catalogRequest.current) return
-      setModels(null); setModelsFailed(true)
+      setModelsFailed(true)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
-      if (request === catalogRequest.current) setModelsLoading(false)
+      if (request === catalogRequest.current) {
+        catalogPending.current = false
+        setChecking(false)
+        setModelsLoading(false)
+      }
     }
   }
 
+  const catalogConnection = connectionKey(p.cfg)
+  React.useLayoutEffect(() => {
+    forgetCatalog()
+  }, [catalogConnection, p.open])
+
   useEffect(() => {
-    if (p.open && (tab === 'model' || tab === 'mcp') && !models && !modelsLoading) void loadModels() // mcp:页头合计要默认模型的窗口
+    if (p.open && (tab === 'model' || tab === 'mcp')) void loadModels(undefined, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.open, catalogConnection, tab, sub])
+
+  useEffect(() => {
     if (p.open && tab === 'mcp') refreshMcp()
     // appVersion 一打开就取(不只 about tab):高级→导出日志也要带版本号,否则导出里恒为 null。
     if (p.open && !appVersion) void window.tangu?.appVersion?.().then((v) => setAppVersion(v || '')).catch(() => {})
@@ -2584,7 +2622,8 @@ export const SettingsModal: React.FC<{
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
-                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels()}
+                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels(undefined, true)}
+                    checking={checking} verified={verified} version={appVersion || APP_VERSION}
                     chatModelId={draft.modelId || ''} imageModelId={draft.imageModelId || ''}
                     onChat={(modelId) => { setDraft((d) => ({ ...d, modelId })); p.onConfigChange({ modelId }) }}
                     onImage={(imageModelId) => { setDraft((d) => ({ ...d, imageModelId })); p.onConfigChange({ imageModelId }) }}
@@ -2682,9 +2721,9 @@ export const SettingsModal: React.FC<{
                         // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
                         const generation = catalogGeneration.current
                         await setModelContextWindow(homeTarget(), modelId, tokens)
-                        const next = await listModels(homeTarget())
                         if (generation !== catalogGeneration.current) return
-                        setModels(next)
+                        const next = await loadModels()
+                        if (!next || generation !== catalogGeneration.current) return
                         // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
                         // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
                         useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
