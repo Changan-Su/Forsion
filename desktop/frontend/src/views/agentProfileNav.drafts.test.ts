@@ -58,6 +58,17 @@ describe('agent profile draft handoff (floating panel → main window)', () => {
     expect(profileDrafts.has(key)).toBe(false)
   })
 
+  it('keeps a split tab save separate from subsequent edits in the preview', () => {
+    const key = inlineProfileDraftKey('account-a', 'writer')
+    const tab = 'tab:split:account-a:writer'
+    const original = entry('first edit')
+    profileDrafts.set(key, original)
+    handoffInlineProfileDraft('account-a', 'writer', tab)
+    profileDrafts.set(key, entry('later preview edit'))
+    expect(clearSavedProfileDraft(tab, original)).toBe(true)
+    expect(profileDrafts.get(key)?.draft.description).toBe('later preview edit')
+  })
+
   it('isolates inline drafts by account and connection', () => {
     profileDrafts.set(inlineProfileDraftKey('account-a', 'writer'), entry('private edit'))
     handoffInlineProfileDraft('account-b', 'writer')

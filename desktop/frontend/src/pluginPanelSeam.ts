@@ -8,12 +8,6 @@ export function openWebFloatingPanel(target: FloatingPanelOpenOptions): void {
   listeners.forEach((listener) => listener())
 }
 
-export function setWebFloatingPanelTitle(target: FloatingPanelOpenOptions['view'], title: string): void {
-  if (!webFloating || webFloating.view !== target || webFloating.title === title) return
-  webFloating = { ...webFloating, title }
-  listeners.forEach((listener) => listener())
-}
-
 export function closeWebFloatingPanel(): void {
   webFloating = null
   listeners.forEach((listener) => listener())

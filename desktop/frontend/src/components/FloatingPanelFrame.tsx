@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { X } from 'lucide-react'
 
-/** Centered panel within the current workbench window. */
+/** Web fallback for Floating Panel. Deliberately fixed/non-draggable; desktop uses an OS window. */
 export function FloatingPanelFrame({ title, onClose, children, compact = false, narrow = false }: {
   title: string
   onClose: () => void

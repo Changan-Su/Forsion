@@ -71,7 +71,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
       title: document.title,
     }))
     const nativePanelCount = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().includes('window=floating')).length)
-    const panel = win.locator('.floating-panel-window').filter({ has: win.locator('[data-agent-peek]') })
+    const panel = win.locator('.lcl-preview').filter({ has: win.locator('[data-agent-peek]') })
     const panelGone = () => panel.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false)
     const openProfile = async (name, slug) => {
       const av = avatarOf(name)
@@ -103,7 +103,9 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     rep.check('开面板后主窗 Space、激活标签及标题不变', JSON.stringify(await mainState()) === JSON.stringify(before))
     await sleep(500)
     await U.captureWindow(app, path.join(SHOTS, 'peek-panel.png'))
-    await panel.locator('.floating-panel-chrome button').click()
+    const modes = await panel.locator('.lcl-preview-head button[data-mode]').evaluateAll(buttons => buttons.map(b => b.dataset.mode))
+    rep.check('统一预览工具栏提供四个打开位置', modes.join() === 'current,newTab,split,newWindow', modes.join())
+    await panel.locator('.lcl-preview-head button').last().click()
     rep.check('关闭面板回到原对话', await panelGone() && JSON.stringify(await mainState()) === JSON.stringify(before))
 
     // 关了 Xyra 的面板再打开 Research,内容正确且不另起窗口。
@@ -129,6 +131,29 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     let solo = false
     for (let i = 0; i < 60 && !solo; i++) { solo = await win.evaluate(() => [...document.querySelectorAll('.t2-chat-view[data-session-id="pc-solo-xyra"]')].some((el) => el.getClientRects().length > 0)).catch(() => false); if (!solo) await sleep(150) }
     rep.check('面板里「发消息」→ 当前工作台打开 Xyra 私聊', solo && await panelGone())
+    for (const mode of ['newWindow', 'newTab', 'split', 'current']) {
+      await returnToChat()
+      await openProfile('Research', 'research')
+      const detached = mode === 'newWindow' ? app.waitForEvent('window', { timeout: 15000 }) : null
+      const sourceId = await win.locator('.wb-view--main:has(.t2-chat-view[data-session-id="pc-group"]):visible').first().getAttribute('data-leaf-id')
+      const tabCount = await win.locator('.dv-tab').count()
+      const groups = await win.locator('.dv-groupview').count()
+      await panel.locator(`[data-mode="${mode}"]`).click()
+      const target = detached ? await detached : win
+      await target.locator('[data-agents-space] [data-agent-profile="research"]:visible').first().waitFor({ timeout: 15000 })
+      const targetId = await target.locator('[data-agents-space] [data-agent-profile="research"]:visible').first().evaluate(el => el.closest('.wb-view')?.dataset.leafId)
+      const placed = mode === 'split' ? await win.locator('.dv-groupview').count() > groups
+        : mode === 'newTab' ? await win.locator('.dv-tab').count() > tabCount
+        : mode === 'current' ? !!sourceId && sourceId === targetId && await win.locator('.dv-tab').count() === tabCount
+        : target !== win
+      rep.check(`统一预览 ${mode} 打开 Research`, placed && await panelGone())
+      if (detached) await target.close()
+      else if (mode !== 'current') {
+        const tab = win.locator('.dv-active-tab').filter({ hasText: /Agents|资料/ }).last()
+        await tab.locator('.wb-tab-close').click({ timeout: 5000 })
+      }
+    }
+
   }
   const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7)
   try {

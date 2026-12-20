@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { closeWebFloatingPanel, getWebFloatingPanel } from '../pluginPanelSeam'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { backToChats, openAgentCreation, openAgentProfile, openAgentsSpace, openHumanProfile, openSuperCenter, peekAgentProfile, setAgentCardHost, showAgentCard } from './agentProfileNav'
 
@@ -21,7 +20,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   nav.mainTabs = [{ id: 'first', type: 'chat' }, { id: 'recent', type: 'chat' }]
 })
-afterEach(() => { vi.unstubAllGlobals(); closeWebFloatingPanel(); window.history.replaceState(null, '', '/') })
+afterEach(() => { vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
 
 describe('Agents navigation', () => {
   it('opens a separate tab without replacing either chat, then reuses the profile without resetting its fields', () => {
@@ -103,11 +102,8 @@ describe('Agents navigation', () => {
     const openFloatingPanel = vi.fn()
     vi.stubGlobal('tangu', { openFloatingPanel, requestMainAction: vi.fn() })
     peekAgentProfile('writer', 'Writer')
-    expect(getWebFloatingPanel()).toEqual({ id: 'agent-peek#current', title: 'Writer', view: { type: 'agent-peek', params: { agentSlug: 'writer' } } })
-    peekAgentProfile('research')
-    expect(getWebFloatingPanel()).toMatchObject({ id: 'agent-peek#current', title: 'research', view: { params: { agentSlug: 'research' } } })
+    expect(nav.hostOpen).toHaveBeenCalledWith({ type: 'agent-profile', params: { agentSlug: 'writer', fromAgentCard: true } }, { mode: 'preview', title: 'Writer' })
     expect(openFloatingPanel).not.toHaveBeenCalled()
-    expect(nav.hostOpen).not.toHaveBeenCalled()
     expect(nav.space).not.toHaveBeenCalled()
     expect(nav.openView).not.toHaveBeenCalled()
   })
@@ -119,7 +115,6 @@ describe('Agents navigation', () => {
     vi.stubGlobal('tangu', { unitPage: true, delegatedAdmin: {} })
     peekAgentProfile('writer')
     expect(nav.openView).toHaveBeenCalledTimes(2)
-    expect(getWebFloatingPanel()).toBeNull()
     expect(nav.hostOpen).not.toHaveBeenCalled()
   })
 

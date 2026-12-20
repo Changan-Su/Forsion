@@ -6,7 +6,6 @@ import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
 import { hostWorkspaceOpen } from '../workspaceOpenHost'
-import { openWebFloatingPanel } from '../pluginPanelSeam'
 import { windowKind } from '../windowKind'
 
 /** 资料卡「资料」开的浮动面板视图(views/AgentProfileView.tsx 的 AgentPeekView)。 */
@@ -21,7 +20,7 @@ function openProfile(params?: Record<string, unknown>): void {
   setActiveSpace(delegated ? 'agents' : 'tangu')
   if (delegated && !params) return // 独立 Space 自带固定的资料页
   const ws = useWorkspace.getState()
-  const target = { reuseKey: 'primary', ...(params ? { superCenter: false } : {}), ...params }
+  const target = { reuseKey: 'primary', fromAgentCard: undefined, ...(params ? { superCenter: false } : {}), ...params }
   if (!delegated && !mainOpensBeside() && !ws.mainTabs.some((tab) => tab.type === 'agent-profile')) {
     ws.openView('agent-profile', target, 'main', { newTab: true })
   } else {
@@ -93,7 +92,8 @@ export function peekAgentProfile(slug: string, name?: string): void {
   const view = { type: AGENT_PEEK_VIEW, params: { agentSlug: slug } }
   const title = name || slug
   if (windowKind() === 'main') {
-    openWebFloatingPanel({ id: `${AGENT_PEEK_VIEW}#current`, title, view })
+    void hostWorkspaceOpen({ type: 'agent-profile', params: { agentSlug: slug, fromAgentCard: true } }, { mode: 'preview', title })
+      .then((result) => { if (!result.ok) openAgentProfile(slug) }, () => openAgentProfile(slug))
     return
   }
   // Mini and detached windows have no workbench panel host. Explicit main form avoids the default mini form.
@@ -181,7 +181,6 @@ export function useNavOut(): {
 export type StoredProfileDraft = { draft: NormalAgentDef; base: NormalAgentDef; fields: Array<keyof NormalAgentDef> }
 export const profileDrafts = new Map<string, StoredProfileDraft>()
 
-/** Move an in-window panel draft to the full page, preserving an existing page draft. */
 export function inlineProfileDraftKey(scope: string, slug: string): string {
   return `peek:${scope}:${slug}`
 }
@@ -192,14 +191,14 @@ export function clearSavedProfileDraft(key: string, saved: StoredProfileDraft | 
   return true
 }
 
-export function handoffInlineProfileDraft(scope: string, slug: string): void {
+/** Move a preview draft only if its destination has no independent edits. */
+export function handoffInlineProfileDraft(scope: string, slug: string, to = `space:${slug}`): void {
   const from = inlineProfileDraftKey(scope, slug)
-  const to = `space:${slug}`
   const entry = profileDrafts.get(from)
   if (!entry || profileDrafts.has(to)) return
   profileDrafts.set(to, entry)
   profileDrafts.delete(from)
-  window.dispatchEvent(new Event(DRAFT_HANDOFF_EVENT))
+  if (to === `space:${slug}`) window.dispatchEvent(new Event(DRAFT_HANDOFF_EVENT))
 }
 
 const HANDOFF_KEY = 'forsion_agent_profile_draft_handoff'

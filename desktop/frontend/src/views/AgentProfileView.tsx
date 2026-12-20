@@ -130,18 +130,15 @@ export function TanguDetailsView({ extendView }: Pick<ViewProps, 'extendView'>) 
   </div>
 }
 
-/** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的完整资料(同 Agents 页主区,可编辑;不带名册 / 新建 / Super 中心),
- *  头部动作旁的「在 Agents 中打开」回完整页。跳走的入口都经 views/agentProfileNav.ts 的 useNavOut 的出口:主窗能接的交主窗,接不了的面板里不显示。
- *  只认 params.agentSlug,不回落到别的 Agent。名册先看 store;store 里没有时自己读一次兜底 —— 兜底结果绑在当时的账号 + 连接上,
- *  换号 / 换连接就作废重读;同一 slug 的旧请求晚到不覆盖新的(序号)。读失败 ≠ 找不到:读失败给重试。
- *  只在浮动面板里活:被深链 / Space 配方 / 插件当成普通标签开出来时自己关掉(FloatingViewSurface 的 leaf id 带 floating: 前缀)。 */
 function profileConnectionScope(cfg: ReturnType<typeof useApp.getState>['cfg']): string {
   return `${currentAuthGeneration()}|${cfg ? connectionKey(cfg) : ''}`
 }
 
+/** The card uses the shared preview in the workbench and a floating leaf in satellite windows.
+ * Resolve only the requested agent, and discard stale results after connection changes. */
 export function AgentPeekView({ leaf, params }: ViewProps) {
   const { t } = useI18n()
-  const floating = leaf.id.startsWith('floating:')
+  const floating = !!leaf.preview || leaf.id.startsWith('floating:')
   useEffect(() => { if (!floating) leaf.close() }, [floating, leaf])
   const slug = floating && typeof params?.agentSlug === 'string' ? params.agentSlug : ''
   const stored = useApp((a) => a.agentDefs.find((x) => x.slug === slug))
@@ -189,7 +186,8 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   // 草稿态的起点:空白,或「复制已有 Agent」带上它的指令和人格。按 slug 记住,名册刷新换了对象也不重置输入
   const createSeed = useMemo<NormalAgentDef>(() => ({ ...BLANK_AGENT, description: copyFrom?.description || '', systemPrompt: copyFrom?.systemPrompt || '', soul: copyFrom?.soul || '' }), [copyFrom?.slug]) // eslint-disable-line react-hooks/exhaustive-deps
   const slug = typeof params.agentSlug === 'string' ? params.agentSlug : agents[0]?.slug
-  const agent = agents.find((a) => a.slug === slug) || agents[0]
+  const agent = agents.find((a) => a.slug === slug) || (params.fromAgentCard ? undefined : agents[0])
+  const previewScope = useApp((a) => params.fromAgentCard ? profileConnectionScope(a.cfg) : undefined)
   // 资料浮动面板「在 Agents 中打开」带过来的草稿(agentProfileNav 的 profileDrafts):已开着同一个 Agent 时重挂一次才读得到,草稿都在 profileDrafts 里,重挂不丢
   const [handoff, setHandoff] = useState(0)
   useEffect(() => { const on = () => setHandoff((n) => n + 1); window.addEventListener(DRAFT_HANDOFF_EVENT, on); return () => window.removeEventListener(DRAFT_HANDOFF_EVENT, on) }, [])
@@ -217,7 +215,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   return <div className="agents-space" data-agents-space>
     <main className="agents-character">{creating ? <AgentProfile key={`create:${copyFrom?.slug || ''}`} agent={createSeed} extendView={extendView}
       create={{ draftKey: `create:${copyFrom?.slug || ''}`, copiedFrom: copyFrom, onDone: (created) => leaf.setParams({ creating: false, copyFrom: undefined, agentSlug: created }), onCancel: () => leaf.setParams({ creating: false, copyFrom: undefined }) }} />
-      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}`} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}:${previewScope ?? ''}`} agent={agent} inlineDraftScope={previewScope} draftLeaf={previewScope ? leaf.id : undefined} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -348,15 +346,24 @@ const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
 const CREATE_LOCKED: Section[] = ['mcp', 'human', 'growth', 'schedule']
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope }: { inlineDraftScope?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
   const { t, locale } = useI18n()
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
   const creating = !!create
-  const draftKey = create ? create.draftKey : inlineDraftScope !== undefined ? inlineProfileDraftKey(inlineDraftScope, agent.slug) : `${compact ? 'details' : 'space'}:${agent.slug}`
+  const draftSurface = draftLeaf ? `tab:${draftLeaf}` : 'peek'
+  const draftKey = inlineDraftScope !== undefined
+    ? `${draftSurface}:${inlineDraftScope}:${agent.slug}`
+    : create?.draftKey ?? `${compact ? 'details' : 'space'}:${agent.slug}`
   const inlineScopeCurrent = () => inlineDraftScope === undefined || inlineDraftScope === profileConnectionScope(useApp.getState().cfg)
   const fixed = protectedPersona(agent.slug)
-  const storedDraft = profileDrafts.get(draftKey)
+  const [storedDraft] = useState(() => profileDrafts.get(draftKey) ?? (draftLeaf && inlineDraftScope
+    ? profileDrafts.get(inlineProfileDraftKey(inlineDraftScope, agent.slug)) : undefined))
+  useEffect(() => {
+    if (draftLeaf && inlineDraftScope && storedDraft && profileDrafts.get(inlineProfileDraftKey(inlineDraftScope, agent.slug)) === storedDraft) {
+      handoffInlineProfileDraft(inlineDraftScope, agent.slug, draftKey)
+    }
+  }, [agent.slug, draftKey, draftLeaf, inlineDraftScope, storedDraft])
   const s = useApp(useShallow((a) => ({ cfg: a.cfg, avatar: a.agentAvatars[agent.slug], models: a.modelsResp?.models,
     config: sessionId ? a.configBySession[sessionId] : undefined, session: a.sessions.find((x) => x.id === sessionId),
     running: sessionId ? !!a.runningBySession[sessionId] : Object.entries(a.runningBySession).some(([id, run]) => !!run && a.configBySession[id]?.agentSlug === agent.slug),
@@ -601,7 +608,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
           archivedSessions: a.archivedSessions.map((x) => ({ ...x, agent_config: fix(x.agent_config) })),
         }
       })
-      for (const surface of ['space', 'details', `peek:${profileConnectionScope(useApp.getState().cfg)}`]) {
+      for (const surface of ['space', 'details', `peek:${profileConnectionScope(useApp.getState().cfg)}`, ...(draftLeaf ? [`tab:${draftLeaf}:${inlineDraftScope}`] : [])]) {
         const oldKey = `${surface}:${old}`, nextKey = `${surface}:${next}`
         const otherDraft = profileDrafts.get(oldKey)
         if (otherDraft) {
@@ -655,7 +662,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       if ('toolsMode' in changes && changes.toolsMode === undefined) changes.toolsMode = null
       if ('toolsList' in changes && !draft.toolsMode) changes.toolsList = null
       const updated = await saveAgentDef(homeTarget(), changes, agent.slug)
-      const cleared = inlineDraftScope === undefined ? (profileDrafts.delete(draftKey), true) : clearSavedProfileDraft(draftKey, savingDraft)
+      const cleared = inlineDraftScope === undefined || clearSavedProfileDraft(draftKey, savingDraft)
+      if (inlineDraftScope === undefined) profileDrafts.delete(draftKey)
       if (!inlineScopeCurrent()) return
       useApp.setState((a) => ({ agentDefs: a.agentDefs.map((v) => v.slug === agent.slug ? updated : v) }))
       window.dispatchEvent(new Event('forsion:agents-changed'))
