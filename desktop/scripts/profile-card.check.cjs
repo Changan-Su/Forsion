@@ -102,7 +102,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     rep.check('面板可见且居中', acts.rect.width > 0 && acts.rect.height > 0 && Math.abs(acts.rect.x + acts.rect.width / 2 - acts.viewport.width / 2) < 24 && Math.abs(acts.rect.y + acts.rect.height / 2 - acts.viewport.height / 2) < 24 && acts.rect.y >= 0 && acts.rect.bottom <= acts.viewport.height + 1, JSON.stringify(acts))
     rep.check('开面板后主窗 Space、激活标签及标题不变', JSON.stringify(await mainState()) === JSON.stringify(before))
     await sleep(500)
-    await win.screenshot({ path: path.join(SHOTS, 'peek-panel.png') })
+    await U.captureWindow(app, path.join(SHOTS, 'peek-panel.png'))
     await panel.locator('.floating-panel-chrome button').click()
     rep.check('关闭面板回到原对话', await panelGone() && JSON.stringify(await mainState()) === JSON.stringify(before))
 
