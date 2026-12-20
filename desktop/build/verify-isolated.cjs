@@ -14,6 +14,12 @@ module.exports = function verifyIsolated({ product, digest, plugin }, resources,
   const read = name => JSON.parse(asar.extractFile(archive, normalize(name)).toString('utf8'))
   const html = asar.extractFile(archive, normalize('out/renderer/index.html')).toString('utf8')
   assert(html.includes('<title>' + product.displayName + '</title>'))
+  if (product.branding) {
+    const { logo, motion } = product.branding
+    assert(html.includes('data-product-motion="' + motion + '"') && html.includes(logo))
+    assert(!html.includes('id="tree-mark"'))
+    assert.equal('data:image/png;base64,' + readFileSync(join(resources, 'tray.png')).toString('base64'), logo)
+  }
   for (const [part, source] of [['host/LICENSE', 'LICENSE'], ['host/NOTICE', 'NOTICE'], ['engine/LICENSE', 'tangu-agent/LICENSE']]) {
     assert.deepEqual(readFileSync(join(resources, 'licenses', part)), readFileSync(join(__dirname, '../..', source)))
   }

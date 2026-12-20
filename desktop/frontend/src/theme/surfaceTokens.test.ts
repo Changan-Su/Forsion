@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 const REPO = join(__dirname, '../../../..')
 const ROOTS = [join(REPO, 'desktop/frontend/src'), join(REPO, 'lcl')]
@@ -111,7 +111,7 @@ function rules(): Rule[] {
       for (const part of m[1].split(',')) {
         const selector = part.trim().replace(/\s+/g, ' ')
         const cls = (selector.match(/\.[a-zA-Z][\w-]*/g) || []).pop()
-        if (cls) out.push({ selector, cls, file: relative(REPO, file), floating, painted, tokens, glassy, blurred, softFallback, mixed })
+        if (cls) out.push({ selector, cls, file: relative(REPO, file).split(sep).join('/'), floating, painted, tokens, glassy, blurred, softFallback, mixed })
       }
     }
   }

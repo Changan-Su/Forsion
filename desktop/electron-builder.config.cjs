@@ -23,7 +23,7 @@ const macDeveloperId = Boolean(
       process.env.APPLE_KEYCHAIN_PROFILE),
 )
 
-const { product, icon, digest, pluginDir } = selectProduct()
+const { product, icon, digest, pluginDir, logo } = selectProduct()
 const isolated = product.isolated === true
 
 // 设备互联的「设备页」web 构建(unitWeb 静态壳):agent 变体必捆。缺产物直接失败而不是静默跳过 ——
@@ -132,7 +132,7 @@ module.exports = {
     { from: 'electron/remotesync/LICENSE', to: 'licenses/remotesync/LICENSE' },
     { from: 'electron/remotesync/NOTICE.md', to: 'licenses/remotesync/NOTICE.md' },
     // 托盘/菜单栏图标:运行时主进程读 resources/tray.png(build/ 不进包,故显式复制)。
-    { from: 'build/icon.png', to: 'tray.png' },
+    { from: logo || 'build/icon.png', to: 'tray.png' },
     // 内置插件捆绑包(electron/builtinPlugins.ts 启动时播种进 <home>/plugins/):来源是 package.json 钉死的 npm
     // 精确版本装进 node_modules 的包;放 resources 而非 asar —— 引擎是独立 node 进程,原地读 asar 里的目录读不到。
     // 落点目录名 = 包名去 scope(builtinPlugins.bundledDirName),两边同一约定;清单里每个包都要在,少了

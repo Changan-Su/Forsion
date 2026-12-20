@@ -16,7 +16,7 @@ import { installTraySessionsReport } from '../trayReport'
 // P1-K6 S2:带上是哪台引擎回的 —— 经 hub 的「我的电脑」回 401 绝不重启本机引擎 / 误登出(appStore.handleAuthExpired)。
 setUnauthorizedHandler((target) => useApp.getState().handleAuthExpired(target))
 
-export function useBootstrap(): void {
+export function useEngineBootstrap(): void {
   const { t } = useI18n()
 
   // 把 hook 版 t 注入 store(store 在 React 外)。locale 变即更新。
@@ -28,6 +28,11 @@ export function useBootstrap(): void {
   useEffect(() => {
     void useApp.getState().boot()
   }, [])
+}
+
+export function useBootstrap(): void {
+  useEngineBootstrap()
+  const { t } = useI18n()
 
   // 启动静默检查更新:检测到新版(或已下载)→ 弹出 What's new(两栏:版本列表 + 官网更新文章)。
   // 主进程之后每 6 小时 / 睡眠唤醒再查;弹不弹由 maybeAutoOpenWhatsNew 定(只在主窗、跳过的版本不弹、一次运行每版本一次)。

@@ -16,7 +16,9 @@ app.on('gpu-info-update', () => { gpuReported = true })
 /** Initialized before any windows/preloads. One serialized writer for every app window. */
 export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<(win: BrowserWindow, icon: Electron.NativeImage) => void> {
   const file = join(app.getPath('userData'), 'startup-appearance.json')
-  const defaultIcon = nativeImage.createFromPath(app.isPackaged ? join(process.resourcesPath, 'tray.png') : join(__dirname, '../../build/icon.png'))
+  const defaultIcon = PRODUCT.isolated && PRODUCT.branding
+    ? nativeImage.createFromDataURL(PRODUCT.branding.logo)
+    : nativeImage.createFromPath(app.isPackaged ? join(process.resourcesPath, 'tray.png') : join(__dirname, '../../build/icon.png'))
   let state: StartupAppearance = { ...DEFAULT_APPEARANCE }
   try { state = readAppearance(JSON.parse(await readFile(file, 'utf8'))) } catch { /* first launch / damaged preference */ }
   const decode = (value: StartupAppearance): Electron.NativeImage => {

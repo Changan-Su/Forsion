@@ -6,7 +6,7 @@ const { dirname, isAbsolute, join } = require('node:path')
 const catalog = join(__dirname, '..', 'products')
 const stamp = 'isolated-product.json'
 const fields = ['id', 'productName', 'appId', 'artifactPrefix', 'defaultSpace']
-const windowsDevice = /^(con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i
+const windowsDevice = /^(con|prn|aux|nul|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i
 
 // The build input is a reviewed, unpacked distribution, never a live plugins directory.
 // Bind the exact file list to the shell. Only main needs these relative paths and hashes.
@@ -35,6 +35,14 @@ function readProductPlugin(dir, defaultSpace) {
   const json = name => JSON.parse(readFileSync(join(dir, name), 'utf8'))
   const manifest = json('manifest.json')
   const { id } = manifest
+  if ('minAppVersion' in manifest) {
+    const min = manifest.minAppVersion
+    const host = require('../package.json').version.split('.').map(Number)
+    if (typeof min !== 'string' || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(min) ||
+        !host.every(Number.isInteger) || (min.split('.').map((part, i) => Number(part) - host[i]).find(n => n !== 0) ?? 0) > 0) {
+      throw new Error('Unsupported product plugin minAppVersion')
+    }
+  }
   const space = json('spaces/' + defaultSpace + '/space.json')
   // Only the entry plugin is present. A layout referring to a hidden panel can fail at startup.
   const prefix = 'plugin:' + id + ':'
@@ -86,6 +94,8 @@ function selectProduct(env = process.env) {
     }
   }
   const icon = join(dirname(file), 'icon.ico')
+  const stat = lstatSync(icon)
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) throw new Error('Invalid Windows product icon')
   const bytes = readFileSync(icon)
   if (bytes.length < 22 || bytes.readUInt32LE() !== 65536 || !bytes.readUInt16LE(4)) throw new Error('Invalid Windows product icon')
   // Only the constructed profile reaches Vite. Paths and arbitrary properties never enter the renderer.
@@ -97,8 +107,10 @@ function selectProduct(env = process.env) {
   }
   const pluginDir = join(dirname(file), 'plugin')
   const plugin = readProductPlugin(pluginDir, defaultSpace)
+  const branding = require('./branding.cjs').readBranding(dirname(file), bytes, plugin, defaultSpace)
+  if (branding) product.branding = branding
   const digest = createHash('sha256').update(JSON.stringify({ product, plugin })).update(bytes).digest('hex')
-  return { product, icon, digest, pluginDir, plugin }
+  return { product, icon, digest, pluginDir, plugin, logo: branding && join(dirname(file), 'logo.png') }
 }
 
 // Check all three Vite outputs. Switching a profile only at packaging time must never

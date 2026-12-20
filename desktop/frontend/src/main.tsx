@@ -5,6 +5,8 @@ import './spaceWindowLanding'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
+import { productBrand } from './buildProduct'
+import { ProductFrame } from './ProductFrame'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
@@ -94,7 +96,7 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
   // 主题/引擎初始化是模块级副作用,跑在 React 挂载之前 —— 任一处抛错都会让 React 永不挂载 = 白屏。
   // 包 try/catch:即便初始化失败也继续挂载(退化样式总好过白屏)。
   try {
-    applyTheme(resolveInitialLang(), resolveInitialSkin(), resolveInitialBg(), resolveInitialEffectiveMode(), { customColor: initSeed })
+    applyTheme(resolveInitialLang(), resolveInitialSkin(), resolveInitialBg(), resolveInitialEffectiveMode(), { customColor: initSeed, persist: !productBrand })
     preloadAllThemes()
     document.documentElement.style.removeProperty('background') // 交还给主题 CSS
     // 合并 <home>/themes 的磁盘主题,并把首屏被回退的磁盘语言接回来(迁移出来的 soft-custom 也在这里接管一次)。
@@ -133,8 +135,8 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
     <LocaleProvider>
       <HostMotionConfig>
         <ErrorBoundary>
-          {!isPreview && kind === 'main' && <SyncFocusCapability />}
-          {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : <Root />}
+          {!isPreview && !productBrand && kind === 'main' && <SyncFocusCapability />}
+          {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : productBrand ? <ProductFrame brand={productBrand} /> : <Root />}
         </ErrorBoundary>
       </HostMotionConfig>
     </LocaleProvider>,

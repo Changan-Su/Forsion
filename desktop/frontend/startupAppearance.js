@@ -256,7 +256,13 @@
   if (!classic && reduce && asset && !asset.poster && !/^data:image\/(png|jpeg);/.test(asset.image)) asset = null;
   var usesIcon = asset && asset === value.icon;
   if ((animation === 'none' || (reduce && !classic)) && asset && asset.poster) asset = { image: asset.poster };
-  if (!classic && !usable(asset) && builtIn(original)) { /* default scene mounted */ }
+  var productMotion = original && original.dataset && original.dataset.productMotion;
+  if (productMotion && !value.scene && !usable(asset)) {
+    splash.dataset.scene = 'product';
+    splash.style.background = document.documentElement.style.backgroundColor || 'var(--bg)';
+    splash.dataset.customMotion = reduce || softwareRendering ? 'none' :
+      animation !== 'default' ? animation : productMotion === 'pulse' ? 'pulse' : 'none';
+  } else if (!classic && !usable(asset) && builtIn(original)) { /* default scene mounted */ }
   else if (usable(asset)) {
     var img = document.createElement('img');
     img.className = 'forsion-startup-image';

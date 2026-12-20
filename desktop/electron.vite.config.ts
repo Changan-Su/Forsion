@@ -1,3 +1,4 @@
+import { productHtml } from './frontend/productHtml'
 import { startupAppearanceHtml } from './frontend/startupAppearancePlugin'
 import { astryxHasFix } from './frontend/astryxHasPlugin'
 import { resolve } from 'path'
@@ -11,9 +12,9 @@ const profiles = createRequire(import.meta.url)('./build/product.cjs')
 const { product: PRODUCT, digest, plugin } = profiles.selectProduct()
 const profileStamp = () => ({
   name: 'isolated-product',
-  transformIndexHtml(html: string) {
-    // Product names are validated before interpolation.
-    return digest ? html.replace('<title>Forsion</title>', '<title>' + PRODUCT.displayName + '</title>') : html
+  transformIndexHtml: {
+    order: 'pre' as const,
+    handler: (html: string) => productHtml(html, PRODUCT),
   },
   generateBundle(this: import('rollup').PluginContext) {
     if (digest) this.emitFile({ type: 'asset', fileName: profiles.stamp, source: JSON.stringify(digest) })

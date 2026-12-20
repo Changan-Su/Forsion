@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,7 @@ import { mtFor } from '../electron/mainI18n'
 import { isMachineOwner, setHostRole } from '../electron/hostRole'
 import { clearDataPaths, verifyClearTarget } from '../electron/clearDataPaths'
 import { dirIdentity } from '../electron/dirIdentity'
+import { productHtml } from '../frontend/productHtml'
 
 const desktop = join(__dirname, '..')
 const { selectProduct, verifyProductBuild, stamp } = createRequire(import.meta.url)('../build/product.cjs')
@@ -60,6 +62,7 @@ describe('Windows product build', () => {
     for (const bad of [
       { id: 'basic' }, { id: '../sample' }, { appId: 'com.forsion.tangu-desktop2' },
       { appId: 'dev.abc/def' }, { productName: 'fOrSiOn' }, { productName: 'CON' },
+      { productName: 'LPT².txt' }, { productName: 'com¹ .txt' },
       { artifactPrefix: 'Forsion' }, { defaultSpace: '' }, { defaultSpace: 'home' }, { productName: 'Sub/App' },
       { market: true }, { nativeFeatures: ['tangu'] }, { extra: 'unused' },
     ]) {
@@ -119,6 +122,111 @@ describe('Windows product build', () => {
   })
 })
 
+const label = { en: 'Sample text', zh: '测试说明' }
+const branding = {
+  version: 1, skin: 'zhi', background: 'cream', font: 'inter', material: 'flat',
+  motion: 'pulse', navigation: 'top', appearance: true, attribution: 'splash',
+  about: label, guide: [label], support: label,
+}
+const approvedBrand = {
+  ...branding,
+  iconSha256: createHash('sha256').update(readFileSync(join(desktop, 'build', 'icon.ico'))).digest('hex'),
+}
+function brandFixture() {
+  const icon = readFileSync(join(home, 'icon.ico'))
+  const rows = Array.from({ length: icon.readUInt16LE(4) }, (_, i) => 6 + 16 * i)
+  const frame = rows.find(row => icon.readUInt16LE(row) === 0)!
+  const start = icon.readUInt32LE(frame + 12)
+  const png = icon.subarray(start, start + icon.readUInt32LE(frame + 8))
+  writeFileSync(join(home, 'logo.png'), png)
+  writeFileSync(join(home, 'branding.json'), JSON.stringify(approvedBrand))
+  return png
+}
+
+describe('Optional single-view desktop branding', () => {
+  const template = readFileSync(join(desktop, 'frontend/index.html'), 'utf8')
+  it('keeps ordinary and unbranded starts intact and binds local art to build outputs', () => {
+    expect(productHtml(template, selectProduct({}).product)).toBe(template)
+    const previous = select()
+    expect(productHtml(template, previous.product)).toBe(template.replace('<title>Forsion</title>', '<title>Sample App</title>'))
+    const png = brandFixture()
+    const { product, plugin: files, digest } = select()
+    expect(files).toEqual(previous.plugin)
+    expect(digest).not.toBe(previous.digest)
+    expect(product.branding).toEqual({ ...branding, view: 'plugin:sample-plugin:view', logo: 'data:image/png;base64,' + png.toString('base64') })
+    const html = productHtml(template, product)
+    expect(html).toContain('data-product-motion="pulse"')
+    expect(html).toContain('<strong>Sample App</strong>')
+    expect(html).toContain('Powered by Forsion')
+    expect(html).not.toContain('id="tree-mark"')
+    expect(html).not.toContain('Forsion-LOGO3.svg')
+    expect(html).not.toContain(label.en)
+    expect(html.split(product.branding.logo)).toHaveLength(3)
+    expect(productHtml('<html>other window</html>', product)).toBe('<html>other window</html>')
+    expect(() => productHtml(template.replace('tangu-splash-logo" xmlns', 'other" xmlns'), product)).toThrow()
+    writeFileSync(join(home, 'branding.json'), JSON.stringify({ ...approvedBrand, attribution: 'about', navigation: 'side' }))
+    const other = select()
+    expect(other.digest).not.toBe(digest)
+    expect(productHtml(template, other.product)).not.toContain('Powered by Forsion')
+    for (const part of ['main', 'preload', 'renderer']) {
+      mkdirSync(join(home, part))
+      writeFileSync(join(home, part, stamp), JSON.stringify(digest))
+    }
+    expect(() => verifyProductBuild(other, home, 'win32')).toThrow(/mismatch/)
+  })
+
+  it('rejects incomplete, executable, unknown and unbounded fields', () => {
+    brandFixture()
+    const path = join(home, 'branding.json')
+    for (const patch of [
+      { skin: 'custom' }, { font: 'system; color:red' }, { logo: 'https://example.invalid/image.png' },
+      { appearance: 'false' }, { motion: 'unknown' }, { guide: [] }, { support: { en: 'incomplete' } },
+      { about: { ...label, en: '<b>html</b>' } }, { guide: Array(7).fill(label) }, { version: 2 },
+    ]) {
+      writeFileSync(path, JSON.stringify({ ...approvedBrand, ...patch }))
+      expect(select).toThrow()
+    }
+    for (const bad of ['', '{', ' '.repeat(32769)]) {
+      writeFileSync(path, bad)
+      expect(select).toThrow()
+    }
+  })
+
+  it('rejects a stale small icon even with an unchanged 256 px logo', () => {
+    brandFixture()
+    const path = join(home, 'icon.ico')
+    const icon = readFileSync(path)
+    expect(icon[6]).toBe(16)
+    icon[icon.readUInt32LE(18) + 40] ^= 1
+    writeFileSync(path, icon)
+    expect(select).toThrow(/icon digest/)
+  })
+
+  it('rejects mismatched images and layouts which would drop views or parameters', () => {
+    const png = brandFixture()
+    const logo = join(home, 'logo.png')
+    const wrong = Buffer.from(png)
+    wrong[40] ^= 1
+    writeFileSync(logo, wrong)
+    expect(select).toThrow(/differ/)
+    writeFileSync(logo, png.subarray(0, 40))
+    expect(select).toThrow(/PNG/)
+    writeFileSync(logo, png)
+    const view = { type: 'plugin:sample-plugin:view' }
+    for (const patch of [{ left: [view] }, { main: [view, view] }, { main: [{ ...view, params: {} }] }]) {
+      writeFileSync(join(home, 'plugin/spaces/example/space.json'), JSON.stringify({
+        id: 'example', layout: { main: [view], ...patch },
+      }))
+      expect(select).toThrow(/one plain plugin view/)
+    }
+  })
+
+  it('distinguishes a read failure from an absent profile', () => {
+    mkdirSync(join(home, 'branding.json'))
+    expect(select).toThrow(/branding file/)
+  })
+})
+
 describe('Bundled product plugin', () => {
   it('binds the entry bytes to the shell and rejects invalid manifests, links and runtime data', () => {
     const dir = join(home, 'plugin')
@@ -127,7 +235,7 @@ describe('Bundled product plugin', () => {
     writeFileSync(join(dir, plugin.main), 'updated')
     expect(select().digest).not.toBe(previous.digest)
     for (const patch of [{ id: 'forsion-extend' }, { id: '../bad' }, { id: 'different-id' }, { desktop: {} },
-      { main: '../main.js' }, { apiVersion: 2 }]) {
+      { main: '../main.js' }, { apiVersion: 2 }, { minAppVersion: '999.1.0' }, { minAppVersion: 2 }]) {
       writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...plugin, ...patch }))
       expect(select).toThrow()
     }
