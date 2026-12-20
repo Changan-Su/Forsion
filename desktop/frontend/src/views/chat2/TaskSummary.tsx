@@ -32,7 +32,7 @@ import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, use
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
-import { railPluginCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
+import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
 import { useWidgets } from '../../services/widgetClient'
@@ -405,11 +405,12 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
   }, [running])
   useProcessFeed(messages) // 轮询 + 起 / 停进程后立刻刷(和输入卡上方的后台胶囊共用一份)
   const procs = useSessionProcesses(sessionId)
-  // 插件卡按会话的模式筛:内置模式只拿掉被点名为课题条 / 空会话卡的,插件模式按它的声明筛(规则见 useModeRender.railPluginCards)
+  // 插件卡按会话的模式筛:内置模式只拿掉被点名为课题条 / 空会话卡的,插件模式按它的声明筛;声明点名、模式还没登记上(闸关着或还在问引擎)的卡不出(规则见 useModeRender.railPluginCards)
   const allPlugins = useSummaryCards()
   const railModeId = useSessionModeId(sessionId)
   const knownModes = useKnownModeRenders(railModeId)
-  const plugins = useMemo(() => railPluginCards(allPlugins, railModeId, knownModes), [allPlugins, railModeId, knownModes])
+  const heldCards = useHeldModeCards()
+  const plugins = useMemo(() => railPluginCards(allPlugins, railModeId, knownModes, heldCards), [allPlugins, railModeId, knownModes, heldCards])
   const [pluginState, setPluginState] = useState<Record<string, { count?: number | null; hidden?: boolean }>>({})
   const patchPlugin = useMemo(() => (key: string, patch: { count?: number | null; hidden?: boolean }) =>
     setPluginState((s) => ({ ...s, [key]: { ...s[key], ...patch } })), [])

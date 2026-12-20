@@ -160,6 +160,37 @@ export function installChatModeRenders(items: ReadonlyArray<ChatModeRender & { p
   }
 }
 
+// ── 模式点名、但模式还没登记的卡(闸关着,或还在等引擎回话) ──
+// 课题条、空会话卡、小结栏卡是插件专为自己的模式画的;模式不在时它们哪里都不出,内置模式的小结栏也不出。
+// 插件一调 registerChatMode 就当场扣下(不等引擎),闸开了登记上模式再放开:闸关着不出,开着也不会先闪一下。
+// 按插件记:同一插件调几次 registerChatMode 就有几笔,任何一次登记上模式时这个插件的全部扣留一起放开(不然闸关着时那一笔永远放不掉)
+const held = new Map<symbol, { owner: string; keys: ReadonlySet<string> }>()
+
+/** 替插件 `owner` 扣下这几份声明点名的卡;返回放开这一笔的函数。 */
+export function holdModeCards(owner: string, items: ReadonlyArray<ChatModeRender>): () => void {
+  const keys = new Set<string>()
+  for (const it of items) for (const k of [it.surround?.head?.card, it.empty?.card, ...(it.surround?.rail?.cards ?? [])]) if (k && k.startsWith('plugin:')) keys.add(k)
+  if (!keys.size) return () => {}
+  const id = Symbol('held')
+  held.set(id, { owner, keys })
+  emit()
+  return () => { if (held.delete(id)) emit() }
+}
+
+/** 放开插件 `owner` 的全部扣留(它的模式登记上了)。 */
+export function releaseModeCards(owner: string): void {
+  let changed = false
+  for (const [id, h] of held) if (h.owner === owner) { held.delete(id); changed = true }
+  if (changed) emit()
+}
+
+/** 此刻被扣下的卡 key(快照)。 */
+export function heldModeCards(): Set<string> {
+  const out = new Set<string>()
+  for (const { keys } of held.values()) for (const k of keys) out.add(k)
+  return out
+}
+
 /** 校验并收下一份渲染声明;不合格的字段丢掉(不报错整份拒,宿主照缺省画)。返回撤销函数。 */
 export function registerChatModeRender(owners: string | readonly string[], def: unknown, cardOwner?: string): () => void {
   return installChatModeRenders(parseChatModeRender(owners, def, cardOwner))

@@ -3479,6 +3479,9 @@ export interface PluginContext {
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
      *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
+     *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
+     *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
+     *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
      *  no session handle. Hosts before 2.15.4 do not have this method. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void

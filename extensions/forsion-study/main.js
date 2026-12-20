@@ -69,8 +69,9 @@ ctx.tangu?.registerChatMode?.({
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
   },
   empty: { card: 'plugin:forsion-study:start' },
+  // 读失败照抛:宿主记下这条会话没取到、下一条消息后再试,不当成没有术语
   terms: async (sessionId) => {
-    const s = await subjectOf(sessionId).catch(() => null);
+    const s = await subjectOf(sessionId);
     return s ? s.topics.map((t) => ({ term: t.name, def: `${levelText(t.level)}${t.next ? ' · ' + tr('下次 ', 'next ') + short(t.next) : ''}` })) : [];
   },
 });
@@ -81,11 +82,19 @@ function levelDots(parent, topics) {
   return dots;
 }
 
+// 课题条、进度卡读学习本失败时:读失败不等于没记过题,不画错误字、不收起也不画成空的;
+// 留着上次画好的(从没读成过就一直不出),下一跳再读。坏文件的说明在学习本视图里给。
 function mountSubject(host, card) {
   let alive = true;
   const box = el(host, 'div', 'st-subject');
+  card.update({ hidden: true });
   const paint = async () => {
-    const s = await subjectOf(card.sessionId).catch(() => null);
+    let s;
+    try {
+      s = await subjectOf(card.sessionId);
+    } catch {
+      return;
+    }
     if (!alive) return;
     box.textContent = '';
     if (!s) return void card.update({ hidden: true });
@@ -105,14 +114,12 @@ function mountSubject(host, card) {
 function mountProgress(host, card) {
   let alive = true;
   const box = el(host, 'div', 'st-progress');
+  card.update({ hidden: true });
   const paint = async () => {
     let s;
     try {
       s = await subjectOf(card.sessionId);
-    } catch (e) {
-      if (!alive) return;
-      box.textContent = '';
-      el(box, 'p', 'st-muted', errorText(e));
+    } catch {
       return;
     }
     if (!alive) return;
