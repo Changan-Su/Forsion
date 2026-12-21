@@ -4444,7 +4444,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 没带 = 用户在审批卡或通道里点了拒绝(中止在上一行已抛 AbortLikeError,不会走到这里)。
         return mkRejected(call, startedAt, parallelGroup, decision.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
       }
-      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, step, decision, ptc, reservationSignal);
+      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, step, decision, ptc);
     };
     // 审批时用户改了参数（如修订 bash 命令）→ 用覆盖后的参数执行。
     const withArgsOverride = (effCall: ToolCall, d: ApprovalDecision): ToolCall => (d.argsOverride
@@ -4452,12 +4452,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       : effCall);
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
-    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, request: ToolStep, decision: ApprovalDecision, ptc?: { parentCallId: string; signal: AbortSignal }, reservationSignal?: AbortSignal): Promise<ExecutedToolCall> => {
+    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, request: ToolStep, decision: ApprovalDecision, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
       const { writeProtect, expectSite, userConfirmed } = decision;
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
-      (reservationSignal ?? ptc?.signal ?? ac.signal).throwIfAborted();
+      (request.signal ?? ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
       const effect = ptc ? 'read' : String(getToolCapabilities(execCall.function.name, toolCtx).sideEffect || 'unknown');
@@ -4480,7 +4480,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       if (!ptc) {
         const started = await markCallStarted(call.id, effect);
-        (reservationSignal ?? ac.signal).throwIfAborted();
+        (request.signal ?? ac.signal).throwIfAborted();
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
