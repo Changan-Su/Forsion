@@ -218,7 +218,7 @@ const VERIFY_MAX_ROUNDS = 2;
 interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean }
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
-interface UserTurnScope { id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
+interface UserTurnScope { brakeId?: string; input?: AbortController; id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
 const userTurnScopes = new WeakMap<AbortController, UserTurnScope>();
 function userTurnScope(ac: AbortController): UserTurnScope {
   let scope = userTurnScopes.get(ac);
@@ -281,6 +281,22 @@ export const NEW_TOPIC_NOTE = '<new_topic>The user sent the message above as a N
   + 'If the task you were working on is not finished, first call hand_off_task to move it — with a brief of what is done and what is left — into its own session, '
   + 'then answer this message here. Do not continue the old task in this conversation. If nothing was left unfinished, just answer the message.</new_topic>';
 
+// An unrecognized interruption must not re-enable input on a timer. Only a
+// subsequent accepted user turn replaces the revoked signal.
+export function interruptComputerInput(runId: string): string | undefined {
+  if (foreignRun(runId)) return;
+  const ac = abortControllers.get(runId);
+  if (!ac || ac.signal.aborted) return;
+  const scope = userTurnScope(ac);
+  (scope.input ??= new AbortController()).abort();
+  return scope.brakeId = uuidv4();
+}
+
+export function currentInputBrake(runId: string, id: unknown): boolean {
+  const ac = abortControllers.get(runId);
+  return !!ac && !foreignRun(runId) && !ac.signal.aborted && typeof id === 'string' && userTurnScope(ac).brakeId === id;
+}
+
 /** 入队一条转向消息；run 非活跃返回 false（前端据此回退 startRun）。 */
 export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
   if (foreignRun(runId)) return false;
@@ -289,6 +305,8 @@ export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
   if (!msg.machine) {
     const scope = userTurnScope(ac);
     scope.lifetime.abort();
+    scope.input = undefined;
+    scope.brakeId = undefined;
     // Preserve a decision arriving in this same turn of the event loop. Unanswered
     // cards must not keep either blocking clients or the tray finish gate waiting.
     const obsolete = scope.approvals;
@@ -1458,7 +1476,9 @@ export async function recoverQueuedRuns(): Promise<number> {
         continue;
       }
       const row = await getRun(r.id).catch(() => null) as any;
-      if (row?.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
+      // Do not claim a queued run whose call lifetime cannot be checked.
+      if (!row) continue;
+      if (row.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
       if (row && accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
       // 语音通话「实时操控」的任务:那通电话已经没了(引擎重启),不替它接着在电脑上动手
       if (row && runInput(row).liveControl === true) { await updateRunStatus(r.id, 'aborted', { error: 'live control task: its call ended (engine restart)' }).catch(() => {}); continue; }
@@ -4263,7 +4283,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
-      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, ...(decision.preauthHolds ? { stillPreauthorized: decision.preauthHolds } : {}), ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const inputSignal = ['act_ui', 'ensure_app', 'jev_ui', 'launch_browser', 'navigate_browser', 'evaluate_browser'].includes(canonicalToolName(execCall.function.name))
+        ? (scope.input ??= new AbortController()).signal : undefined;
+      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: inputSignal && request.signal ? AbortSignal.any([request.signal, inputSignal]) : inputSignal ?? request.signal, userConfirmedCall: !!userConfirmed, ...(decision.preauthHolds ? { stillPreauthorized: decision.preauthHolds } : {}), ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;

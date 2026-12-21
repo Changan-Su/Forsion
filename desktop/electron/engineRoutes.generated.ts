@@ -253,6 +253,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/runs/:id/steer', access: 'allow', src: 'routes/runs.ts', why: 'steer a running run' },
   { method: 'DELETE', path: '/agent/runs/:id/steer/:messageId', access: 'allow', src: 'routes/runs.ts', why: 'withdraw a queued steer message' },
   { method: 'GET', path: '/agent/runs/receipt', access: 'allow', src: 'routes/runs.ts', why: 'check acceptance for an owned session and request' },
+  { method: 'POST', path: '/agent/voice-starts', access: 'deny-remote', src: 'routes/runs.ts', why: 'only the local voice client may reserve a task' },
+  { method: 'DELETE', path: '/agent/voice-starts/:id', access: 'deny-remote', src: 'routes/runs.ts', why: 'only the local voice client may cancel its reservation' },
   { method: 'GET', path: '/agent/compaction', access: 'allow', src: 'routes/sessions.ts', why: 'read compaction settings' },
   { method: 'PUT', path: '/agent/compaction', access: 'deny-remote', src: 'routes/sessions.ts', why: 'global compaction config' },
   { method: 'GET', path: '/agent/sessions', access: 'allow', src: 'routes/sessions.ts', why: 'session list' },

@@ -42,8 +42,10 @@ const suites = {
     'src/services/pluginRunPreauth.test.ts', 'src/services/pluginRunPreauth.mode.test.ts', 'src/plugins/runs.preauth.test.ts', 'src/routes/approvals.pluginOnly.test.ts',
     // Voice call live control: off path unchanged, one run per engine-minted grant in the call's session, corrections / stops / switch-off.
     'src/services/realtimeVoice.call.test.ts', 'src/plugins/runs.voiceGrant.test.ts', 'src/services/voiceStopWords.test.ts',
+    'src/routes/runs.sessionOwner.test.ts',
   ],
   desktop: [
+    'frontend/src/services/cascadeCall.test.ts', 'frontend/src/services/voiceStopWords.test.ts',
     'frontend/src/services/backendService.memberEngine.test.ts',
     'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
     'frontend/src/components/ApprovalCard.plugin.test.ts', // plugin-only / consent approval cards

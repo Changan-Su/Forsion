@@ -52,6 +52,8 @@ export const CLASSIFICATION = {
   'PUT /agent/phone/human-sync': [D, 'phone-owned human sync preference; only the local Android launcher can apply it'],
 
   // ── runs.ts:远程会话的主干 ──
+  'POST /agent/voice-starts': [D, 'only the local voice client may reserve a task'],
+  'DELETE /agent/voice-starts/:id': [D, 'only the local voice client may cancel its reservation'],
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
   'GET /agent/runs': [A, 'list runs'],
   'GET /agent/runs/receipt': [A, 'check acceptance for an owned session and request'],

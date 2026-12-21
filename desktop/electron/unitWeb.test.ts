@@ -661,6 +661,7 @@ describe('unitWeb', () => {
       'GET /agent/special/config', // 渲染层的鉴权探针(AUTH_PROBE_PATH),拒了设备页连接判定会走样
     ]) expect(access(k), k).toBe('allow')
     for (const k of [
+      'POST /agent/voice-starts', 'DELETE /agent/voice-starts/:id',
       'GET /agent/plugins/:id/runtime', 'POST /agent/plugins/install', 'PUT /agent/engines/:id', 'PUT /agent/channels/:kind/config', 'POST /agent/channels/:kind/connect',
       'POST /agent/wechat/login/start', 'PUT /agent/approval-rules', 'PUT /agent/hooks', 'PUT /agent/websearch', 'POST /agent/providers/fetch-models',
       'GET /agent/persona-migration', 'POST /agent/persona-migration',
@@ -727,6 +728,8 @@ describe('unitWeb', () => {
       const h = { Authorization: `Bearer ${token}` }
       const before = b.engine.seen.length
       for (const [method, path] of [
+        ['POST', '/engine/agent/voice-starts'],
+        ['DELETE', '/engine/agent/voice-starts/reservation'],
         ['POST', '/engine/agent/plugins/install'],
         ['POST', '/engine/Agent/Plugins/Install/'], // 大小写 + 尾斜杠绕不过去
         ['POST', '/engine/agent//plugins//install'], // 重复斜杠绕不过去

@@ -17,8 +17,8 @@ import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
-import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
-import { enqueueRun, abortRun, enqueueSteer, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
+import { type AgentRun, createRun, updateRunStatus, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
+import { enqueueRun, abortRun, currentInputBrake, interruptComputerInput, enqueueSteer, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
 import { isInterruptReason } from '../contracts/turnResume.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { skipRunCompaction } from '../services/runCompaction.js';
@@ -256,6 +256,31 @@ router.get('/agent/runs/receipt', authMiddleware, async (req: AuthRequest, res) 
 });
 
 // 起一个 run
+// Reserve an opaque, one-use local start before sending a voice message. Losing
+// this table (restart, expiry or cancellation) must reject a delayed submission.
+interface VoiceStart { user: string; session: string; used: boolean; submitted: boolean }
+const voiceStarts = new Map<string, VoiceStart>();
+const localVoice = (req: AuthRequest) => !parseRemoteOrigin(req.headers)
+  && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+
+router.post('/agent/voice-starts', authMiddleware, (req: AuthRequest, res) => {
+  const session = req.body?.session_id;
+  if (!localVoice(req) || typeof session !== 'string' || !session || session.length > 256) return res.sendStatus(400);
+  if (voiceStarts.size >= 1024) return res.sendStatus(429);
+  const id = uuidv4();
+  voiceStarts.set(id, { user: req.user!.userId, session, used: false, submitted: false });
+  setTimeout(() => voiceStarts.delete(id), 60_000).unref();
+  res.json({ id });
+});
+
+router.delete('/agent/voice-starts/:id', authMiddleware, (req: AuthRequest, res) => {
+  const slot = voiceStarts.get(req.params.id);
+  if (!localVoice(req) || !slot || slot.user !== req.user!.userId) return res.sendStatus(404);
+  voiceStarts.delete(req.params.id);
+  if (slot.submitted) abortRun(req.params.id, { byUser: true });
+  res.sendStatus(204);
+});
+
 router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -345,7 +370,15 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     }
     const retryOf = req.body.retry_of;
     if (retryOf !== undefined && (!validRequestId(retryOf) || !requestId || voiceRow)) return res.sendStatus(400);
-    const runId = requestId ? requestRunId(userId, session_id, requestId, retryOf) : uuidv4();
+    const voiceStart = req.body.voice_start;
+    const slot = typeof voiceStart === 'string' ? voiceStarts.get(voiceStart) : undefined;
+    if (voiceStart !== undefined) {
+      if (!localVoice(req) || requestId || !slot || slot.used || slot.session !== session_id || slot.user !== userId) {
+        return res.status(409).json({ detail: 'Voice start expired' });
+      }
+      slot.used = true;
+    }
+    const runId = slot ? voiceStart as string : requestId ? requestRunId(userId, session_id, requestId, retryOf) : uuidv4();
     const fingerprint = requestId ? createHash('sha256').update(JSON.stringify([req.body, remote])).digest('hex') : undefined;
     const receipt = (existing: AgentRun) => {
       const stored = typeof existing.input === 'string' ? JSON.parse(existing.input) : existing.input;
@@ -409,6 +442,9 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 客户端原生能力(phone.intents 等):只从本路由进 —— 派生 run(团队 / 讨论 / 子代理)自建 input,不继承。
         ...(clientCapsNorm ? { clientCapabilities: clientCapsNorm } : {}),
         ...(voiceHint ? { ephemeralHint: voiceHint } : {}),
+        // Never recover a cancelled reservation, even after a crash between
+        // inserting the queued row and recording its terminal status.
+        ...(slot ? { liveControl: true, hostRecovery: false } : {}),
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
         ...(quota_fallback === true ? { quotaFallbackNow: true } : {}),
         ...(clientCapsNorm?.includes('intelligent-ui.v1') ? { uiCards: normalizeUIAppCards(ui_cards) } : {}),
@@ -418,6 +454,13 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const existing = requestId ? await acceptRequest(run) : await createRun(run);
     if (existing) return receipt(existing);
 
+    if (slot) {
+      if (voiceStarts.get(runId) !== slot) {
+        await updateRunStatus(runId, 'aborted', { error: 'aborted' });
+        return res.status(409).json({ detail: 'Voice start cancelled' });
+      }
+      slot.submitted = true;
+    }
     if (!remote) setRunSecretEnv(runId, secretEnv);
     enqueueRun(session_id, runId); // 同会话已有在飞 run 则排队，否则立刻起；均不 await
 
@@ -585,6 +628,11 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     // flush 复用 steer 路由(不另开端点)。⚠️ 云端网关不在本进程跑 loop:它必须按 run 亲和把 steer
     // 代理到 worker(server/microserver/agent-core/fleetDispatch.ts,2026-09-27 前漏了 → 恒 409 not_active)。
     // A flush only wakes already queued input. It never cancels the task or resends text.
+    if (req.body?.interrupt_input === true) {
+      if (!localVoice(req) || !(await getRunForUser(req.params.id, userId))) return res.sendStatus(404);
+      const brake = interruptComputerInput(req.params.id);
+      return brake ? res.json({ brake }) : res.sendStatus(409);
+    }
     if (req.body?.flush === true) {
       const run = await getRunForUser(req.params.id, userId);
       if (!run) return res.status(404).json({ detail: 'Run not found' });
@@ -602,6 +650,10 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const userMessageId = uuidv4();
     const remote = parseRemoteOrigin(req.headers);
+    // No await between checking this one-use brake and consuming it.
+    if (req.body.voice_brake !== undefined && (!localVoice(req) || !currentInputBrake(req.params.id, req.body.voice_brake))) {
+      return res.status(412).json({ detail: 'Superseded voice correction' });
+    }
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,

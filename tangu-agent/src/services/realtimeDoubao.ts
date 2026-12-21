@@ -99,10 +99,10 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
     return next;
   };
 
-  const beginResponse = (out: any[]): void => {
+  const beginResponse = (out: any[], id?: string): void => {
     if (inResponse) return;
     inResponse = true; replyText = ''; calls = [];
-    out.push({ type: 'response.created' });
+    out.push({ type: 'response.created', ...(id ? { response: { id } } : {}) });
   };
   const finishResponse = (out: any[], status: 'completed' | 'cancelled'): void => {
     if (!inResponse) return;
@@ -180,10 +180,10 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
       const out: any[] = [];
       switch (m?.type) {
         case 'response.output_audio.started':
-          beginResponse(out);
+          beginResponse(out, m.response_id);
           break;
         case 'response.output_audio.delta':
-          beginResponse(out);
+          beginResponse(out, m.response_id);
           if (typeof m.delta === 'string') out.push({ type: 'response.audio.delta', delta: m.delta });
           break;
         case 'response.output_audio.done':
@@ -191,26 +191,28 @@ export function createDoubaoDialect(o: { model: string; /** 不经上游、直�
           if (inResponse && speaking !== null && !replyText) { replyText = speaking; out.push({ type: 'response.audio_transcript.done', transcript: speaking }); }
           break;
         case 'response.output_text.delta': {
-          beginResponse(out);
+          beginResponse(out, m.response_id);
           const d = typeof m.delta === 'string' ? m.delta : '';
           replyText += d;
           out.push({ type: 'response.audio_transcript.delta', delta: d });
           break;
         }
         case 'response.output_text.done': {
-          beginResponse(out);
+          beginResponse(out, m.response_id);
           const text = typeof m.text === 'string' && m.text ? m.text : replyText;
           replyText = text;
           out.push({ type: 'response.audio_transcript.done', transcript: text });
           break;
         }
         case 'response.function_call_arguments.done': {
-          beginResponse(out);
+          beginResponse(out, m.response_id);
           const items: any[] = Array.isArray(m.items) ? m.items : [m];
           for (const it of items) {
             const call = { type: 'function_call' as const, name: String(it?.name || ''), call_id: String(it?.call_id || ''), arguments: typeof it?.arguments === 'string' ? it.arguments : JSON.stringify(it?.arguments ?? {}) };
             calls.push(call);
-            out.push({ type: 'response.function_call_arguments.done', name: call.name, call_id: call.call_id, arguments: call.arguments });
+            const responseId = it?.response_id ?? m.response_id;
+            out.push({ type: 'response.function_call_arguments.done', name: call.name, call_id: call.call_id, arguments: call.arguments,
+              ...(typeof responseId === 'string' ? { response_id: responseId } : {}) });
           }
           break;
         }

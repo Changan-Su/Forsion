@@ -11,13 +11,14 @@ import type { Server } from 'node:http';
 // 路由起完 run 就把它交给 agent loop(不等结果)。这里只看路由自己的判断,不跑 loop。
 const enqueueRun = vi.hoisted(() => vi.fn());
 vi.mock('../services/agentLoop.js', () => ({
-  enqueueRun, abortRun: vi.fn(), enqueueSteer: vi.fn(), expediteSteer: vi.fn(), cancelSteer: vi.fn(), waitForRunSettlement: vi.fn(),
+  enqueueRun, abortRun: vi.fn(), interruptComputerInput: () => 'b', currentInputBrake: (_: string, id: string) => id === 'b', enqueueSteer: vi.fn(() => true), expediteSteer: vi.fn(), cancelSteer: vi.fn(), waitForRunSettlement: vi.fn(),
 }));
 
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import runsRouter from './runs.js';
 
+let withinCreate: (() => Promise<void>) | undefined;
 const sessions = new Map<string, string>(); // 会话 id → 归属
 const runs: Array<{ sessionId: string; userId: string }> = [];
 const accepted = new Map<string, any>();
@@ -57,7 +58,9 @@ beforeAll(() => {
       },
       listSteps: async (id: string) => accepted.get(id)?.steps || [],
       getRunForUser: async (id: string, user: string) => accepted.get(id)?.userId === user ? accepted.get(id) : null,
+      updateRunStatus: async (id: string, status: string) => { accepted.get(id).status = status; },
       createRun: async (r: any) => {
+        await withinCreate?.();
         if (accepted.has(r.id)) throw new Error('duplicate primary key');
         accepted.set(r.id, { ...r, session_id: r.sessionId, assistant_message_id: r.assistantMessageId });
         runs.push({ sessionId: r.sessionId, userId: r.userId });
@@ -211,4 +214,34 @@ it('replays a lost retry response after the tail changes and allows a new retry 
   first.answer = { id: third.assistantMessageId, role: 'assistant', content: 'done' };
   expect(await retry(second.runId, 'window-a-123456780')).toEqual(third);
   expect(enqueueRun).toHaveBeenCalledTimes(3);
+});
+
+it('only the reserving user and session can submit once, including cancellation during persistence', async () => {
+  const post = (path: string, body: object, user = 'u1') => fetch(base + path, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + user, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const reserve = async () => (await (await post('/agent/voice-starts', { session_id: 'mine' })).json()).id;
+  const cancel = async (id: string) => {
+    expect((await fetch(base + '/agent/voice-starts/' + id, { method: 'DELETE', headers: { Authorization: 'Bearer u1' } })).status).toBe(204);
+  };
+  const submit = (id: string, session_id = 'mine', user = 'u1') => post('/agent/runs', { voice_start: id, session_id, model_id: 'm1', message: 'play' }, user);
+  const first = await reserve();
+  await cancel(first);
+  expect((await submit(first)).status).toBe(409);
+  const second = await reserve();
+  withinCreate = () => cancel(second);
+  try { expect((await submit(second)).status).toBe(409); } finally { withinCreate = undefined; }
+  expect(accepted.get(second).status).toBe('aborted');
+  expect(accepted.get(second).input).toMatchObject({ liveControl: true, hostRecovery: false });
+  expect(enqueueRun).not.toHaveBeenCalled();
+  const third = await reserve();
+  expect((await submit(third, 'other')).status).toBe(409);
+  expect((await submit(third, 'mine', 'u2')).status).toBe(404);
+  expect((await submit(third)).status).toBe(200);
+  expect((await submit(third)).status).toBe(409);
+  const path = '/agent/runs/' + third + '/steer';
+  const brake = await (await post(path, { interrupt_input: true })).json();
+  expect((await post(path, { message: 'old', voice_brake: 'expired' })).status).toBe(412);
+  expect((await post(path, { message: 'new', voice_brake: brake.brake })).status).toBe(200);
+  expect(enqueueRun).toHaveBeenCalledTimes(1);
 });
