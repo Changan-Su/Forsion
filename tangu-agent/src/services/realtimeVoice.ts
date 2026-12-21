@@ -357,8 +357,13 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let switchSeq = 0;
   let lastProgressAt = 0;
   let userSpeaking = false;
-  const activity = voiceActivity();
+  let activity = voiceActivity(400);
   let waitingForSpeech = false;
+  // Once a local brake has fired, a commit alone cannot re-authorize
+  // input. Keep checking each later utterance, including after a correction.
+  let requireSpeechStart = false;
+  let startedItem: string | undefined;
+  const seenStarts = new Set<string>();
   let interrupted: Promise<boolean> | undefined;
   let stoppedItem: string | null = null;
   let responseId: string | undefined;
@@ -419,6 +424,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     const s = start!;
     const key = `typed:${uuidv4()}`;
     if (live && liveRun) interruptLive();
+    startedItem = undefined;
     lastUserItem = key;
     waitingForSpeech = false;
     if (live && isStopUtterance(text)) {
@@ -580,6 +586,12 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     waitingForSpeech = true;
     if (liveRun) interrupted = stopLive();
   };
+  const interruptFromMic = (): void => {
+    if (!live || !liveHost) return;
+    requireSpeechStart = true;
+    startedItem = undefined;
+    interruptLive();
+  };
   const stopByWords = (): void => {
     const done = interrupted && !liveRun && !stopUnconfirmed ? interrupted : stopLive();
     interrupted = done;
@@ -686,6 +698,9 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       case 'input_audio_buffer.speech_started':
         // 用户开口:模型还在生成就掐掉(客户端那边同时清空播放队列)。
         userSpeaking = true;
+        startedItem = typeof m.item_id === 'string' && m.item_id && !seenStarts.has(m.item_id) && !userRows.has(m.item_id)
+          ? m.item_id : undefined;
+        if (startedItem) seenStarts.add(startedItem);
         interruptLive();
         if (responding) toUpstream({ type: 'response.cancel' });
         break;
@@ -727,6 +742,12 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       case 'input_audio_buffer.committed':
         userSpeaking = false;
         if (typeof m.item_id === 'string' && !userRows.has(m.item_id)) {
+          if (requireSpeechStart && startedItem !== m.item_id) {
+            userRow(m.item_id);
+            break;
+          }
+          startedItem = undefined;
+          activity = voiceActivity(400);
           lastUserItem = m.item_id;
           userRow(m.item_id);
           commitSeq.set(m.item_id, liveSeq);
@@ -943,7 +964,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
       if (live && liveHost && buf.length >= 2) {
         const pcm = buf.byteOffset % 2 ? Uint8Array.from(buf) : buf;
-        if (activity(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1))) interruptLive();
+        if (activity(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1))) interruptFromMic();
       }
       if (upstream?.readyState === WebSocket.OPEN) {
         toUpstream({ type: 'input_audio_buffer.append', audio: buf.toString('base64') });
@@ -956,6 +977,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       try { m = JSON.parse(data.toString()); } catch { return; }
       if (m?.type === 'run' && validRun(m.run)) start.run = { ...m.run, app_id: start.run.app_id };
       else if (m?.type === 'live' && typeof m.on === 'boolean') void setLive(m.on).catch((e) => console.warn('[realtime] live control switch failed:', e?.message || e));
+      else if (m?.type === 'live.interrupt') interruptFromMic();
       else if (m?.type === 'live.check' && liveHost) {
         const mine = switchSeq;
         void availability().then(({ availability: a, owner }) => {
