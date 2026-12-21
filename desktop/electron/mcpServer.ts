@@ -57,7 +57,7 @@ const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text 
 
 type CreoJobRecord = {
   jobId: string
-  state: 'succeeded' | 'failed'
+  state: 'queued' | 'running' | 'succeeded' | 'failed'
   result?: Record<string, unknown>
   error?: string
   idempotencyKey?: string
@@ -77,7 +77,7 @@ function createCreoJobStore(homeDir: string): CreoJobStore {
   try {
     const rows = JSON.parse(readFileSync(file, 'utf8'))
     if (Array.isArray(rows)) for (const row of rows) {
-      if (row && typeof row.jobId === 'string' && (row.state === 'succeeded' || row.state === 'failed')) {
+      if (row && typeof row.jobId === 'string' && ['queued', 'running', 'succeeded', 'failed'].includes(row.state)) {
         byJobId.set(row.jobId, row as CreoJobRecord)
         if (typeof row.idempotencyKey === 'string' && row.idempotencyKey) byIdempotency.set(row.idempotencyKey, row as CreoJobRecord)
       }
@@ -143,8 +143,9 @@ async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, ar
     const result = (out.data && typeof out.data === 'object' ? out.data : { result: out.data }) as Record<string, unknown>
     const jobId = typeof result.jobId === 'string' ? result.jobId : ''
     if (!jobId) return structured({ state: 'failed', error: 'Creo returned no jobId', errorCode: 'CREO_JOB_ID_MISSING' }, true)
-    const failed = result.state === 'failed' || typeof result.error === 'string'
-    const row: CreoJobRecord = { jobId, state: failed ? 'failed' : 'succeeded', result, ...(failed && typeof result.error === 'string' ? { error: result.error } : {}), ...(key ? { idempotencyKey: key } : {}), updatedAt: new Date().toISOString() }
+    const state = result.state === 'queued' || result.state === 'running' || result.state === 'failed' ? result.state : 'succeeded'
+    const failed = state === 'failed' || typeof result.error === 'string'
+    const row: CreoJobRecord = { jobId, state: failed ? 'failed' : state, result, ...(failed && typeof result.error === 'string' ? { error: result.error } : {}), ...(key ? { idempotencyKey: key } : {}), updatedAt: new Date().toISOString() }
     store.byJobId.set(jobId, row)
     if (key) store.byIdempotency.set(key, row)
     store.save()
@@ -153,6 +154,21 @@ async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, ar
   if (name === 'creo_result') {
     const jobId = String(args.jobId || '')
     const cached = store.byJobId.get(jobId)
+    if (cached && (cached.state === 'succeeded' || cached.state === 'failed')) {
+      return structured({ ...(cached.result || {}), jobId, state: cached.state, ...(cached.error ? { error: cached.error } : {}) }, cached.state === 'failed')
+    }
+    if (cached && (cached.state === 'queued' || cached.state === 'running')) {
+      const refreshed = await callPluginRaw(deps, 'creo_result', { jobId })
+      if (!refreshed.isError && refreshed.data && typeof refreshed.data === 'object') {
+        const result = refreshed.data as Record<string, unknown>
+        const state = result.state === 'queued' || result.state === 'running' || result.state === 'failed' ? result.state : 'succeeded'
+        const updated: CreoJobRecord = { ...cached, result, state, ...(typeof result.error === 'string' ? { error: result.error } : {}), updatedAt: new Date().toISOString() }
+        store.byJobId.set(jobId, updated)
+        if (updated.idempotencyKey) store.byIdempotency.set(updated.idempotencyKey, updated)
+        store.save()
+        return structured({ ...result, jobId, state, ...(updated.error ? { error: updated.error } : {}) }, state === 'failed')
+      }
+    }
     if (cached) return structured({ ...(cached.result || {}), jobId, state: cached.state, ...(cached.error ? { error: cached.error } : {}) }, cached.state === 'failed')
   }
   const out = await callPluginRaw(deps, name, args)
