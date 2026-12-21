@@ -446,4 +446,38 @@ describe('typed Creo jobs', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it('refreshes a queued or running job through creo_result', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'creo-mcp-progress-'))
+    let nativeCalls = 0
+    const engine = createServer(async (req, res) => {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const body = raw ? JSON.parse(raw) as { name?: string } : {}
+      res.setHeader('Content-Type', 'application/json')
+      const result = body.name === 'creo_native'
+        ? (++nativeCalls, { jobId: 'job-progress-1', state: 'running', checks: { reopened: false } })
+        : { jobId: 'job-progress-1', state: 'succeeded', checks: { reopened: true }, files: ['drawing.pdf'] }
+      res.end(JSON.stringify({ result: JSON.stringify(result) }))
+    })
+    const enginePort = await listen(engine)
+    const mcp = await startForsionMcp(deps({
+      homeDir: home,
+      getEngine: () => ({ url: `http://127.0.0.1:${enginePort}`, token: 'ENGINE' }),
+    }), { port: 0, tries: 1 })
+    const client = new Client({ name: 'typed-creo-progress-test', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url), { requestInit: { headers: { Authorization: 'Bearer bridge' } } }))
+    try {
+      const queued = await client.callTool({ name: 'creo_drawing_job', arguments: { path: '/models/progress.prt' } })
+      expect(queued.structuredContent).toMatchObject({ jobId: 'job-progress-1', state: 'running' })
+      const refreshed = await client.callTool({ name: 'creo_result', arguments: { jobId: 'job-progress-1' } })
+      expect(refreshed.structuredContent).toMatchObject({ jobId: 'job-progress-1', state: 'succeeded', checks: { reopened: true }, files: ['drawing.pdf'] })
+      expect(nativeCalls).toBe(1)
+    } finally {
+      await client.close()
+      mcp.close()
+      engine.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })
