@@ -4235,6 +4235,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const realtimeReservations = new Map<string, RealtimeReservationEntry>();
     const realtimeConsumedCallIds = new Set<string>();
     const ordinaryCallIds = new Set<string>();
+    // Keep the extra abort signal out of the ordinary approval call shape and
+    // ordinary loop semantics. Only the copied ToolStep used by a realtime
+    // reservation is keyed here.
+    const reservationSignals = new WeakMap<ToolStep, AbortSignal>();
     // 挂起的调用(托盘 run):tool_call id → 待兑现项。decided 兑现时记下决定与先后(seq),迭代边界按拍板先后执行。
     // preCtxText:PreToolUse 在挂起前注入的上下文 —— 占位里带着它,兑现后写回的真结果也要带,否则原位替换时就丢了(Codex 09-27 第二轮)。
     // answer:挂起的 ask_user(托盘 run)拿到的答案;preview 存问题原文。decision / answer 有一个就算「可以兑现了」。
@@ -4457,7 +4461,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
-      (request.signal ?? ptc?.signal ?? ac.signal).throwIfAborted();
+      (reservationSignals.get(request) ?? ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
       const effect = ptc ? 'read' : String(getToolCapabilities(execCall.function.name, toolCtx).sideEffect || 'unknown');
@@ -4480,7 +4484,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       if (!ptc) {
         const started = await markCallStarted(call.id, effect);
-        (request.signal ?? ac.signal).throwIfAborted();
+        (reservationSignals.get(request) ?? ac.signal).throwIfAborted();
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
@@ -4712,6 +4716,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const call: ToolCall = { id: callId, type: 'function', function: { name: 'act_ui', arguments: encoded } };
       const controller = new AbortController();
       const reservationStep = { ...currentStep, signal: AbortSignal.any([ac.signal, controller.signal, ...(currentStep.signal ? [currentStep.signal] : [])]) };
+      reservationSignals.set(reservationStep, controller.signal);
       const entry = { call, controller, claimed: false } as RealtimeReservationEntry;
       const cancel = (reason: string): void => { if (!entry.claimed && !entry.cancelled) entry.cancelled = reason; };
       const onRunAbort = (): void => { cancel('The run was stopped before the realtime action completed.'); controller.abort(); };
@@ -4726,6 +4731,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         callProgress.delete(callId);
         return done;
       }).finally(() => {
+        reservationSignals.delete(reservationStep);
         ac.signal.removeEventListener('abort', onRunAbort);
         currentStep.signal?.removeEventListener('abort', onTurnAbort);
       });
