@@ -1,5 +1,11 @@
 # Forsion changelog
 
+## 2.15.8 (2026-12-21)
+
+- **Chat sending** — Prevent duplicate sends from the same draft. The composer shows an in-progress state and temporarily hides the send menu while a send is pending.
+- **Wait states** — Show clear status when a message is queued or waiting for its first response, including the correct in-progress prompt after an interrupted run is resumed.
+- **Desktop layout** — On Windows, crowded right-side tabs use the existing scroll and overflow menu before adding another title-bar row, keeping the sidebar entry usable.
+
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
 ## 2.15.7 (2026-12-21)
