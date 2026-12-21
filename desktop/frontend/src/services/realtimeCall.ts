@@ -6,6 +6,8 @@
  * 模块级单例(不是组件状态):通话要跨视图活着 —— 主页开打会建会话、切到会话视图,输入框实例会换。
  * 双方的话、代跑的 Tangu run 都由引擎写进会话;onActivity 让调用方当场拉一次(否则等常规轮询)。
  */
+import { createInputBrake } from './inputBrake'
+import { createLocalBrakeGate } from './localBrakeGate'
 import { useSyncExternalStore } from 'react'
 import type { EngineTarget } from './engine/target'
 import type { StoredDesktopConfig } from '../types'
@@ -292,7 +294,8 @@ export async function startCall(o: StartCallOptions): Promise<void> {
   const outCtx = new AudioContext({ sampleRate: OUT_RATE })
   const micAnalyser = inCtx.createAnalyser()
   const outAnalyser = outCtx.createAnalyser()
-  outAnalyser.connect(outCtx.destination)
+  const input = createInputBrake(outCtx, outAnalyser)
+  const localBrake = createLocalBrakeGate()
   const sources = new Set<AudioBufferSourceNode>()
   let playHead = 0
   let ended = false
@@ -303,6 +306,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
   })
   // 麦克风源接到电平表 + 上传节点;换麦时整个换掉,proc 与 analyser 不动。
   const attachMic = (): void => {
+    input.reset()
     micSrc = inCtx.createMediaStreamSource(stream!)
     micSrc.connect(micAnalyser)
     if (proc) micSrc.connect(proc)
@@ -316,6 +320,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
   const ping = (delay = 500): void => { if (o.onActivity) window.setTimeout(o.onActivity, delay) }
 
   const flush = (): void => {
+    localBrake.cancel()
     sources.forEach((s) => { try { s.stop() } catch { /* 已停 */ } })
     sources.clear()
     playHead = 0
@@ -385,6 +390,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
     const current = teardown === finish
     if (current) teardown = null
     window.clearInterval(voiceTimer)
+    localBrake.cancel()
     window.removeEventListener('pagehide', voiceBye)
     document.removeEventListener('visibilitychange', onHidden)
     void wake?.release().catch(() => {})
@@ -461,20 +467,26 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         proc = inCtx.createScriptProcessor(1024, 1, 1)
         proc.connect(inCtx.destination) // 不接到 destination 就不回调;输出缓冲不写 = 静音
         proc.onaudioprocess = (e) => {
-          if (ended || !state || state.muted || sock.readyState !== WebSocket.OPEN) return
+          if (ended || !state || sock.readyState !== WebSocket.OPEN) return
+          if (state.muted) { localBrake.cancel(); input.reset(); return }
           const f = e.inputBuffer.getChannelData(0)
-          let sum = 0
-          for (let i = 0; i < f.length; i++) sum += f[i] * f[i]
-          const gated = sources.size > 0 && Math.sqrt(sum / f.length) < BARGE_IN_RMS
-          const pcm = new Int16Array(f.length)
-          if (!gated) for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767)))
+          const { pcm, onset } = input.read(f, sources.size > 0, BARGE_IN_RMS)
+          if (onset && state.live.on) localBrake.arm(() => {
+            if (!ended && state?.live.on && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: 'live.interrupt' }))
+          })
           sock.send(pcm.buffer)
         }
         attachMic()
         own({ phase: 'listening', analyser: micAnalyser, connectedAt: state?.connectedAt ?? Date.now() })
         break
       }
+      case 'input_audio_buffer.committed':
+        input.reset()
+        break
       case 'input_audio_buffer.speech_started':
+        // Provider VAD is the stronger corroboration. Cancel the renderer's
+        // delayed acoustic hint so this utterance interrupts exactly once.
+        localBrake.cancel()
         flush() // 打断:模型的话立刻停,不等服务端
         own({ phase: 'hearing', analyser: micAnalyser })
         break

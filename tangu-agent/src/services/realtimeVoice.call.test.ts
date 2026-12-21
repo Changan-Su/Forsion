@@ -591,7 +591,50 @@ describe('voice call on the Doubao dialect', () => {
   });
 });
 
+// A periodic fundamental with higher harmonics exercises the local speech
+// detector without needing a device or a recorded voice in the repository.
+function voicedPacket(length: number) {
+  return Int16Array.from({ length }, (_, i) => {
+    const t = (i + 0.00006 * i * i) * Math.PI / 40;
+    return 1250 * (Math.sin(t) + 0.35 * Math.sin(8 * t) + 0.18 * Math.sin(13 * t));
+  });
+}
+
 describe('local live interruption', () => {
+  it('a renderer brake revokes only the current live task without audio or a transcript', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    spokenTask(c, 'play third');
+    await c.until(() => live.calls.some(x => x.op === 'start'), 'started');
+    c.client.send(JSON.stringify({ type: 'live.interrupt' }));
+    await c.until(() => live.calls.some(x => x.op === 'stop'), 'local stop');
+    c.client.send(JSON.stringify({ type: 'live.interrupt' }));
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'stale' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'stale', transcript: 'late' });
+    c.up(askTangu('late', 'again'));
+    await c.until(() => c.clientSeen.some(m => m.call_id === 'again'), 'late event processed');
+    expect(live.calls.filter(x => x.op === 'stop')).toHaveLength(1);
+    expect(live.calls.filter(x => x.op === 'start')).toHaveLength(1);
+    expect(c.upstreamSeen.some(m => m.type === 'live.interrupt' || m.type === 'input_audio_buffer.append' || m.item?.call_id === 'again')).toBe(false);
+    c.up({ type: 'input_audio_buffer.speech_started', item_id: 'utterance-fresh' });
+    spokenTask(c, 'play fifth', 'fresh');
+    await c.until(() => live.calls.filter(x => x.op === 'start').length === 2, 'fresh request');
+  });
+
+  it('preserves a single spoken request across a short mid-sentence pause', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.client.send(Buffer.from(voicedPacket(1120).buffer));
+    await c.until(() => c.upstreamSeen.some(m => m.type === 'input_audio_buffer.append'), 'first word');
+    c.up({ type: 'input_audio_buffer.speech_started', item_id: 'utterance-c1' });
+    await c.until(() => c.clientSeen.some(m => m.type === 'input_audio_buffer.speech_started'), 'onset');
+    c.client.send(Buffer.alloc(9600));
+    c.client.send(Buffer.from(voicedPacket(1120).buffer));
+    await c.until(() => c.upstreamSeen.filter(m => m.type === 'input_audio_buffer.append').length === 3, 'second word');
+    spokenTask(c, 'play third');
+    await c.until(() => live.calls.some(x => x.op === 'start'), 'one task');
+  });
+
   it('revokes on PCM even if speech_started and the final transcript never arrive', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
@@ -600,7 +643,7 @@ describe('local live interruption', () => {
     c.up({ type: 'response.created', response: { id: 'old' } });
     c.up(askTangu('play third'));
     await c.until(() => live.calls.some(x => x.op === 'start'), 'started');
-    c.client.send(Buffer.from(Int16Array.from({ length: 1120 }, (_, i) => 2500 * Math.sin(i / 10)).buffer));
+    c.client.send(Buffer.from(voicedPacket(1120).buffer));
     c.up({ ...askTangu('late', 'again'), response_id: 'old' });
     await new Promise(r => setTimeout(r, 120));
     expect(live.calls.filter(x => x.op === 'stop')).toHaveLength(1);
@@ -640,13 +683,15 @@ it('a response id from the prior request cannot stop or replace the next task', 
 it('the local brake handles packet boundaries, rejects DC and waits for silence before another onset', async () => {
   const { voiceActivity } = await import('../contracts/voiceActivity.js');
   const detect = voiceActivity();
-  const tone = Int16Array.from({ length: 640 }, (_, i) => 1200 * Math.sin(i / 12));
-  expect(detect(new Int16Array(640).fill(3000))).toBe(false);
-  expect(detect(tone.subarray(0, 500))).toBe(false);
-  expect(detect(tone.subarray(500))).toBe(true);
+  const tone = Int16Array.from({ length: 3200 }, (_, i) => 2200 * Math.sin(i / 12));
   expect(detect(tone)).toBe(false);
+  const packet = voicedPacket(640);
+  expect(detect(new Int16Array(640).fill(3000))).toBe(false);
+  expect(detect(packet.subarray(0, 500))).toBe(false);
+  expect(detect(packet.subarray(500))).toBe(true);
+  expect(detect(packet)).toBe(false);
   expect(detect(new Int16Array(3200))).toBe(false);
-  expect(detect(tone)).toBe(true);
+  expect(detect(packet)).toBe(true);
 });
 
 it('Doubao drops an old response and unbound tools after a correction', async () => {

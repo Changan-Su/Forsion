@@ -16,7 +16,7 @@
  *   定稿是真话 → 清掉队列,run 不停。插进去的话在引擎读到它(turn_boundary 里带着它的 id)之前,这一轮的 token 是旧话,不念。
  * - 挂断 / 关窗:停放音、关听写、退订;撤销未完成的启动并制动本机会话的电脑输入，已有任务的结果仍留在主窗。
  */
-import { voiceActivity } from '../../../../tangu-agent/src/contracts/voiceActivity'
+import { createInputBrake } from './inputBrake'
 import type { EngineTarget } from './engine/target'
 import type { AgentConfig, AgentRunEvent } from '../types'
 import type { OpenVoiceInput, VoiceInputConnection } from '../../../shared/voiceInputStream'
@@ -272,7 +272,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const outGain = outCtx.createGain()
   const outAnalyser = outCtx.createAnalyser()
   outGain.connect(outAnalyser)
-  outAnalyser.connect(outCtx.destination)
+  const input = createInputBrake(outCtx, outAnalyser)
   let stream: MediaStream | null = null
   let micSrc: MediaStreamAudioSourceNode | null = null
   let capture: ScriptProcessorNode | null = null
@@ -281,6 +281,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   })
   const attachMic = (): void => {
     if (!stream) return
+    input.reset()
     micSrc = inCtx.createMediaStreamSource(stream)
     micSrc.connect(micAnalyser)
     if (capture) micSrc.connect(capture)
@@ -551,8 +552,10 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     if (ended) return
     own({ phase: watched ? 'thinking' : 'listening', line: text ? translate('livecall.sendFailed', { text }) : t('livecall.sendFailedPlain') })
   }
-  const activity = voiceActivity()
   let braking = false
+  // The recognizer can report the beginning of a word before its first
+  // voiced vowel. Only coalesce the next onset on that same audio stream.
+  let asrLead = 0
   let brake: { runId: string; receipt: Promise<string | null | undefined> } | undefined
   // A run that predates the call is deliberately not read aloud. It still
   // owns computer input until the engine acknowledges the interruption.
@@ -575,7 +578,9 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     brakeSession()
   }
   const onFinal = (text: string): void => {
+    input.reset()
     braking = false
+    asrLead = 0
     heardChars = 0
     userSpeaking = false
     window.clearTimeout(utteranceTimer)
@@ -693,12 +698,13 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
           if (doneItems.has(m.item_id)) return
           supersede(m.item_id)
           partials.set(m.item_id, '')
+          asrLead = 0.2 * VOICE_INPUT_RATE
         }
         onSpeechStarted()
       } else if (m.type === 'conversation.item.input_audio_transcription.text' && typeof m.item_id === 'string') {
         if (doneItems.has(m.item_id)) return
         const text = String(m.text || '') + (typeof m.stash === 'string' ? m.stash : '')
-        if (!partials.has(m.item_id)) { supersede(m.item_id); freeze(true) }
+        if (!partials.has(m.item_id)) { supersede(m.item_id); freeze(true); asrLead = 0.2 * VOICE_INPUT_RATE }
         partials.set(m.item_id, text)
         onPartial(text)
       } else if (m.type === 'conversation.item.input_audio_transcription.completed' && typeof m.item_id === 'string') {
@@ -777,16 +783,16 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       const s = getState()
       if (ended || !s) return
       const f = e.inputBuffer.getChannelData(0)
-      let sum = 0
-      for (let i = 0; i < f.length; i++) sum += f[i] * f[i]
-      // 静音 / 放音时低于打断门槛的回声:送静音(保持听写的断句节奏,不让自己的声音被当成用户说话)
-      const gated = s.muted || (!!playing && Math.sqrt(sum / f.length) < BARGE_IN_RMS)
-      const pcm = new Int16Array(f.length)
-      if (!gated) for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767)))
-      if (activity(pcm)) {
-        if (braking) supersede()
+      if (s.muted) input.reset()
+      const { pcm, onset } = s.muted
+        ? { pcm: new Int16Array(f.length), onset: false }
+        : input.read(f, !!playing, BARGE_IN_RMS)
+      if (onset) {
+        if (braking && !asrLead) supersede()
+        asrLead = 0
         freeze(true)
       }
+      asrLead = s.muted ? 0 : Math.max(0, asrLead - f.length)
       if (asr && asrReady) { try { asr.write(pcm.buffer) } catch { /* 连接正断,lost 会重连 */ } }
       else if (asrBuffered.length < 256) asrBuffered.push(pcm.buffer) // 约 16 s:本机模型加载慢时开头的话也留着
     }

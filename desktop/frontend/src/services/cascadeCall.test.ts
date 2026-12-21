@@ -160,3 +160,77 @@ it('卡住的旧插话不再阻挡停止后的新请求', async () => {
   p.active = null
   expect(await r.final('新的指令')).toEqual({ kind: 'started', runId: 'r1' })
 })
+
+describe('local input brake shared by chat and live calls', () => {
+  async function fixture() {
+    const { createInputBrake } = await import('./inputBrake')
+    const reference = new Float32Array(32768)
+    const tap = { connect() {}, getFloatTimeDomainData: (buf: Float32Array) => buf.set(reference) }
+    const input = createInputBrake({ sampleRate: 16000, createAnalyser: () => tap } as unknown as AudioContext, tap as unknown as AnalyserNode)
+    const voiced = Float32Array.from({ length: 1024 }, (_, i) => {
+      const t = Math.PI * (i + 0.00006 * i * i) / 40
+      return 0.01 * (Math.sin(t) + 0.35 * Math.sin(8 * t) + 0.18 * Math.sin(13 * t))
+    })
+    return { input, reference, voiced }
+  }
+
+  it('revokes on quiet speech during playback, without transmitting it', async () => {
+    const { input, voiced } = await fixture()
+    const first = input.read(voiced, true, 0.04)
+    expect(first.onset).toBe(true)
+    expect(first.pcm.every(x => !x)).toBe(true)
+    expect(input.read(voiced, true, 0.04).onset).toBe(false)
+    input.reset()
+    const next = input.read(voiced, false, 0.04)
+    expect(next.onset).toBe(true)
+    expect(next.pcm.some(x => x)).toBe(true)
+  })
+
+  it('ignores a delayed copy of the speaker, including its tail', async () => {
+    const { input, voiced, reference } = await fixture()
+    const loud = voiced.map(x => x * 10)
+    reference.set(loud, reference.length - loud.length - 1344)
+    for (const playing of [true, false]) {
+      const r = input.read(loud, playing, 0.04)
+      expect(r.onset).toBe(false)
+      expect(r.pcm.every(x => !x)).toBe(true)
+    }
+  })
+
+  it('keeps quiet speech mixed with the playback tail and rejects a sustained harmonic tone', async () => {
+    const { input, reference, voiced } = await fixture()
+    const tone = Float32Array.from(voiced, (_, i) => {
+      const t = Math.PI * i / 40
+      return 0.01 * (Math.sin(t) + 0.35 * Math.sin(8 * t) + 0.18 * Math.sin(13 * t))
+    })
+    expect(input.read(tone, true, 0.04).onset).toBe(false)
+    const speaker = tone.map(x => 4 * x)
+    reference.set(speaker, reference.length - speaker.length - 1344)
+    const mixed = voiced.map((x, i) => x + speaker[i])
+    const tail = input.read(mixed, false, 0.04)
+    expect(tail.pcm).toEqual(Int16Array.from(mixed, x => Math.round(x * 32767)))
+  })
+
+  it('keeps isolated marginal beats out of the recognizer during playback', async () => {
+    const { input } = await fixture()
+    const beat = Float32Array.from({ length: 1024 }, (_, i) => 0.07 * Math.sin(i * Math.PI / 20))
+    for (let i = 0; i < 5; i++) {
+      expect(input.read(beat, true, 0.04).pcm.some(x => x)).toBe(false)
+      input.read(new Float32Array(1024), true, 0.04)
+    }
+    expect(input.read(beat, false, 0.04).pcm.some(x => x)).toBe(true)
+  })
+
+  it('does not issue a local brake on chords or broadband noise', async () => {
+    const { input } = await fixture()
+    let seed = 1
+    for (const noise of [false, true]) for (let packet = 0; packet < 8; packet++) {
+      const f = Float32Array.from({ length: 1024 }, (_, i) => {
+        const t = Math.PI * 2 * (packet * 1024 + i) / 16000
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        return noise ? 0.2 * (seed / 2 ** 32 - 0.5) : 0.06 * (Math.sin(262 * t) + Math.sin(330 * t) + Math.sin(392 * t))
+      })
+      expect(input.read(f, true, 0.04).onset).toBe(false)
+    }
+  })
+})
