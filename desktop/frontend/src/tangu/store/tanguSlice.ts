@@ -4667,6 +4667,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const t = get().tr
     try {
       const loc = focusRef()
+      // 私聊行对应的活动会话已经在本地列表时，直接复用它。
+      // 之前每次点击都先请求 solo/open，即使会话已存在也要等网络返回后才导航，
+      // 私聊切换因此表现成卡住几秒。焦点目标不同的会话不能复用，仍走引擎解析。
+      const key = kind === 'agent' ? 'soloAgentSlug' : 'soloEngineId'
+      const existing = get().sessions.find((candidate) => {
+        if (!sameRef(refForSession(candidate.id), loc)) return false
+        const cfg = get().configBySession[candidate.id] ?? candidate.agent_config
+        return cfg?.[key] === id
+      })
+      if (existing) return existing
       const { session, created } = await api.soloOpen(targetForRef(loc) ?? focusTarget(), kind, id)
       if (!session?.id) throw new Error(t('solo.engineTooOld')) // 老引擎对未知路由回 200 空对象:别把 undefined 并进列表
       if (bindSession(session.id, loc) === 'conflict') throw new Error(t('app.cannotCreateSession')) // S4:私聊会话在焦点那台上

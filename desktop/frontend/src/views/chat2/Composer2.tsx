@@ -2097,21 +2097,6 @@ export const Composer2: React.FC<{
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
-  // Reserve space at the live edge only. ChatView owns following and releasing the tail.
-  const aboveCard = showContext && !layout.compact && openMenu === 'ctx'
-  useLayoutEffect(() => {
-    const panel = ctxPopFix.ref.current
-    const col = cardRef.current?.closest<HTMLElement>('.t2-chat-col')
-    if (!aboveCard || !panel || !col) return
-    const measure = () => col.style.setProperty('--t2-context-space', `${Math.max(0, panel.offsetHeight + 9 - ctxPopFix.shiftY)}px`)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(panel)
-    return () => {
-      observer.disconnect()
-      col.style.removeProperty('--t2-context-space')
-    }
-  }, [aboveCard, ctxPopFix.ref, ctxPopFix.shiftY])
   const contextUsage = (
     <ContextUsagePop
       open={openMenu === 'ctx'}
