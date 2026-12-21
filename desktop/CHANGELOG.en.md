@@ -1,5 +1,10 @@
 # Forsion changelog
 
+## 2.15.9 (2026-12-21)
+
+- **Phone control T2** — Add the Android accessibility companion with real screen reading, taps, scrolling, text input and system keys. High-risk order and payment actions stop before user confirmation, and third-party screen content is marked untrusted.
+- **Phone updates** — Publish the app APK together with the same-signed `Forsion-Hands` companion, while update checks always select the app APK.
+
 ## 2.15.8 (2026-12-21)
 
 - **Chat sending** — Prevent duplicate sends from the same draft. The composer shows an in-progress state and temporarily hides the send menu while a send is pending.

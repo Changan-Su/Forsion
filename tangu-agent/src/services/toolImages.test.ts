@@ -21,11 +21,11 @@ describe('toolImageMessages', () => {
     ] }]);
   });
 
-  it('可信图 × 转写 / 转写失败:原文案不变,失败退回直接送图(不静默丢内容)', async () => {
+  it('可信图 × 转写 / 明确允许回退:原文案不变,失败才退回直接送图', async () => {
     expect(await toolImageMessages([{ url: A }], async () => 'a cat')).toEqual([{ role: 'user',
       content: '(The images read by the tools above were transcribed by the vision assistant model, because the current model has no native image input. Description follows.)\n\na cat' }]);
     const errs: unknown[] = [];
-    const out = await toolImageMessages([{ url: A }], async () => { throw new Error('no vision model'); }, (e) => errs.push(e));
+    const out = await toolImageMessages([{ url: A }], async () => { throw new Error('no vision model'); }, (e) => errs.push(e), true);
     expect(errs).toHaveLength(1);
     expect((out[0].content as any[])[1]).toEqual({ type: 'image_url', image_url: { url: A, detail: 'high' } });
   });
