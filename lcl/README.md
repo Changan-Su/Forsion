@@ -162,3 +162,9 @@ Native Views can subscribe to `ViewProps.layout`; DOM plugins receive `view.getL
 The group header's New tab passes its `groupId`. Space `newPage(target)` callbacks should use `target.open(type, params)` after asynchronous creation: it captures the originating group and revalidates it at open time. Global commands fall back to the last focused main group. Old callbacks remain callable.
 
 Validation: `cd desktop && npm run check:lcl-layout` mounts the real WorkspaceHost/Dockview in a browser; `vitest run ../lcl/engine/layoutCoordinator.test.ts ../lcl/engine/layoutGeometry.test.ts` covers native allocation and persistence. The stable content adapter targets Dockview 7.0.2's `dv-render-overlay` / content reference geometry; run the browser instrument when upgrading Dockview, especially at 110% / 125% zoom.
+
+## 媒体会话
+
+内置 View 从 `@lcl/engine` 使用 `mediaCapabilities` 与 `mediaForOwner`。应用启动时通过 `setMediaHost` 装配实现，未装配时查询返回空数组，获取客户端返回 null。使用每次挂载独有的所有者对象，`client.open(request, element)` 将一个会话交给显示元素，`client.release()` 关闭该所有者的全部会话。再次使用同一元素会先关闭旧会话。订阅时先收到当前状态，时间以毫秒计。能力查询只反映候选，解码和定位还要检查实际状态及可定位区间。
+
+共享运行时和驱动见 `desktop/frontend/src/media`。内置文件引用沿用宿主已解析的资源 URL，不能持久化到布局或作为插件权限。笔记中的 HTTPS MP4、WebM 和 m3u8 嵌入在点击后加载。远程 MP4 与 WebM 要求允许跨域且不跳转，完整读取后播放，单个文件上限 64 MiB。HLS 使用按需载入的 hls.js 与平台媒体源，要求清单及子资源同源、无需凭据、允许跨域读取且没有跳转。没有可用驱动时保留原链接。普通插件没有驱动注册权。本阶段不提供插件 API 或跨设备历史。

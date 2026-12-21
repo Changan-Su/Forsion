@@ -43,6 +43,7 @@ import { PRODUCT } from './product'
 import { useTheme, useVisualTheme, toggleVisibleMode } from './stores/themeStore'
 import { notifyApp, useNotifications } from './stores/notificationStore'
 import { cycleLocale, registerMessages, subscribeLocale, translate, useI18n } from './i18n'
+import { installMediaLayer } from './media/browser'
 import { installObjectLayer } from './objects/install'
 import { WorkspaceView, OutlineView } from './views/WorkspaceView'
 import { NewTabView } from './views/NewTabView'
@@ -132,6 +133,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerMessages(LCL_MESSAGES)
   setEngineI18n(useI18n, translate)
   // 对象层(LCL 对象统一):能力 / 确认 / 失败上报 + Space 等对象类型与动作。三端都经这里装,不另补。
+  installMediaLayer()
   installObjectLayer()
   installFileTabMenu()
   // 标签页标题是建面板那一刻快照进布局的:切语言后没被视图改过名的面板(「主页」等)按新语言重取(W-10)

@@ -47,6 +47,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'frontend/src/media/runtime.test.ts',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',

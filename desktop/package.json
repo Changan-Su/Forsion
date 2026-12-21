@@ -655,6 +655,7 @@
     "docx-preview": "^0.3.5",
     "electron-updater": "^6.3.9",
     "framer-motion": "^12.40.0",
+    "hls.js": "1.7.5",
     "jszip": "^3.10.1",
     "katex": "^0.16.27",
     "lowlight": "^3.3.0",

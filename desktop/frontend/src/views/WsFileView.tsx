@@ -9,6 +9,7 @@ import {
   Download, FileWarning, RefreshCw, WrapText, Code2, Eye, Columns2, AlignJustify,
   ZoomIn, ZoomOut, Maximize, ExternalLink, FolderSearch, Pencil, Clock, NotebookPen,
 } from 'lucide-react'
+import { useMediaSurface } from '../media/useMediaSurface'
 import type { ViewProps } from '@lcl/engine'
 import { useViewModes, ViewModeSwitch } from '@lcl/engine'
 import { Markdown } from '../components/Markdown'
@@ -60,6 +61,7 @@ async function salvageDraft(path: string, content: string): Promise<boolean> {
  *  goto 会 play —— 那是笔记里点链接的语义,两边不必一致。 */
 const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ src, kind, seek }) => {
   const ref = useRef<HTMLMediaElement | null>(null)
+  useMediaSurface(ref, 'file', src, undefined, kind)
   useEffect(() => {
     const el = ref.current
     if (!el || !seek) return
@@ -78,7 +80,7 @@ const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: num
     el.addEventListener('timeupdate', onTime)
     return () => el.removeEventListener('timeupdate', onTime)
   }, [seek?.to])
-  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, src, controls: true, preload: 'metadata' as const }
+  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, controls: true, preload: 'metadata' as const }
   return kind === 'video' ? <video {...common} /> : <audio {...common} />
 }
 

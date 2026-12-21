@@ -1,3 +1,4 @@
+import { useMediaSurface } from '../../media/useMediaSurface'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { buildMediaLink, mediaLabel, type MediaLoc } from '@amadeus-shared/pdfLink'
 import { usePageStore } from '../store/pageStore'
@@ -72,14 +73,8 @@ export function MediaPlayer({ kind, url, name, pagePath, loc, insertAfter, memor
   // 加载失败(R-21):第二次失败(已退到无跨源模式仍失败)= 文件真没了 / 格式放不了 → 占位说明,不留一个空播放器。
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [url])
-  // 退到无跨源模式后要**重新加载**:只摘 crossorigin 属性不会重走资源选择(HTML 规范),元素停在第一次的错误上,
-  // 第二次失败永远不来 —— 缺失的视频于是一直是个空播放器。
-  const retrying = useRef(false)
-  useEffect(() => {
-    if (anon || !retrying.current) return
-    retrying.current = false
-    ref.current?.load()
-  }, [anon])
+  // Removing crossOrigin alone does not restart a failed media load. Rebind on the anonymous retry.
+  useMediaSurface(ref, 'file', url, undefined, kind + String(anon))
 
   /** 就位即 seek;元数据还没到就押后一次。返回撤销函数(押后的监听必须能撤 —— 否则 loc 连变
    *  几次会堆叠出好几个 once 监听,元数据一到按注册序依次赋值,中间那些是**过期时刻**)。 */
@@ -169,11 +164,14 @@ export function MediaPlayer({ kind, url, name, pagePath, loc, insertAfter, memor
 
   const common = {
     ref: ref as never,
-    src: url,
     controls: true,
     preload: 'metadata' as const,
     ...(anon ? { crossOrigin: 'anonymous' as const } : {}),
-    onError: () => { if (anon) { retrying.current = true; setAnon(false) } else setFailed(true) }, // 见上:丢截帧也不能丢播放;无跨源也失败 = 放不了
+    onError: () => {
+      if (!ref.current?.error) return
+      if (anon) setAnon(false)
+      else setFailed(true)
+    }, // 见上:丢截帧也不能丢播放;无跨源也失败 = 放不了
   }
   // 失败时播放器只是藏起来、不卸载:ref 与挂在它身上的 seek / 停点监听都得留着 —— 路径改对(url 变)后
   // 同一个元素重新加载,锚点照样生效(卸载重挂的话,押后的 seek 早已挂在旧元素上,起播停在 0 秒)。
