@@ -2,7 +2,8 @@
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard } from './HomeWorkspace'
+import { returnToHome } from './homeSelection'
+import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard, selectMuseHome } from './HomeWorkspace'
 import { homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { boardEvent } from './HomeMaintenance'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
@@ -807,4 +808,28 @@ describe('signed-in cold start', () => {
     await act(async () => root.render(<Slot/>))
     expect(localStorage.getItem('forsion.home.lastAccount')).toBe(JSON.stringify('u1'))
   })
+})
+
+it('returns from a temporary Muse page to the saved dashboard after remount without rewriting the preference', async () => {
+  Object.assign(state, {root: 'test', account: 'person', connState: 'ok', muse: true, file: true})
+  const pref = 'forsion.home.default.["person","test"]'
+  const dest = { owner: 'human', name: 'Two.dashboard.md' }
+  localStorage.setItem(pref, JSON.stringify(dest))
+  const page = document.createElement('div')
+  const main = createRoot(page)
+  const render = () => act(async () => main.render(<HomeWorkspace account="person">classic</HomeWorkspace>))
+  try {
+    await render()
+    expect(page.textContent).toContain('/Two.dashboard.md')
+    await act(async () => selectMuseHome())
+    await act(async () => main.render(null))
+    await render()
+    expect(page.textContent).toContain('/Brief.dashboard.md')
+    await act(async () => page.querySelector<HTMLButtonElement>('.home-return')!.click())
+    expect(page.textContent).toContain('/Two.dashboard.md')
+    await act(async () => selectMuseHome())
+    await act(async () => returnToHome())
+    expect(page.textContent).toContain('/Two.dashboard.md')
+    expect(JSON.parse(localStorage.getItem(pref)!)).toEqual(dest)
+  } finally { await act(async () => main.unmount()) }
 })

@@ -1081,6 +1081,8 @@ export const uploadAgentAvatar = (t: EngineTarget, slug: string, data: string, m
 export const deleteAgentAvatar = (t: EngineTarget, slug: string) =>
   request<{ ok: boolean }>(t, `/agent/agents/${encodeURIComponent(slug)}/avatar`, { method: 'DELETE' })
 
+export { canChoosePortrait, displayAvatar, displayAccountOf, portraitKey, portraitPreference } from './musePortrait'
+
 /** 拉头像为 object URL(带鉴权;无/失败返回 null)。调用方负责 URL.revokeObjectURL。 */
 export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<string | null> {
   try {
