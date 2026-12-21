@@ -68,7 +68,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -540,6 +540,7 @@ export const Composer2: React.FC<{
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
   const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
+  const draftSending = useDraftSending(draftKey)
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -1708,9 +1709,7 @@ export const Composer2: React.FC<{
     })
   }
   const submitDraft = (opts?: { newTopic: boolean }) => {
-    const submit = () => sendMessage(undefined, opts)
-    if (activityReply) void sendReplyOnce(draftKey, submit)
-    else void submit()
+    void sendReplyOnce(draftKey, () => sendMessage(undefined, opts))
   }
   const send = () => submitDraft()
   const sendNewTopic = () => submitDraft({ newTopic: true })
@@ -1728,7 +1727,7 @@ export const Composer2: React.FC<{
   const inDm = !!dm
   useEffect(() => { if (inDm) { clearLongPress(); setSendMenu(null) } }, [inDm]) // 换进私聊:开着的「另起话题」菜单不能带进来
   const openSendMenu = (el: HTMLElement): void => {
-    if (disabled || uploadGate) return // 发送键灰着(附件在读 / 传)时不出菜单,同点击
+    if (disabled || uploadGate || draftSending) return // 发送键灰着时不出菜单
     const r = el.getBoundingClientRect()
     setSendMenu({
       x: r.right, y: r.bottom + 6, anchorTop: r.top - 6, prefer: 'above', alignEnd: true, className: 't2c-send-menu', source: el,
@@ -2053,14 +2052,20 @@ export const Composer2: React.FC<{
 
   // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
+  const sendingLabel = t('inbox.feedback.sending')
+  const sendingButton = draftSending ? (
+    <ChatBoxSubmit disabled aria-busy="true" title={sendingLabel} aria-label={sendingLabel}>
+      <Loader2 size={16} className="spin" />
+    </ChatBoxSubmit>
+  ) : null
   const submitKeys = running ? (
     <>
-      {(!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
+      {sendingButton ?? ((!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
         <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup={dm ? undefined : 'menu'} />
-      )}
+      ))}
       <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
     </>
-  ) : dm && phoneCard && inputEmpty ? (
+  ) : sendingButton ? sendingButton : dm && phoneCard && inputEmpty ? (
     // 私聊 · 手机:右端只有一颗 —— 空着是话筒,打了字变发送(私聊聊天化方案 A)
     <ChatBoxSubmit
       className={`t2c-mic-control t2c-dm-mic${voice.recording ? ' recording' : ''}`}
