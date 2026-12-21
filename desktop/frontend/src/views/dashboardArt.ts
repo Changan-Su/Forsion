@@ -9,7 +9,8 @@ const pct = (n: unknown, fallback: number, min = 0, max = 100) =>
 /** 页面背景必须有自己的 v1 配置，普通笔记的 cover 只是 Banner。 */
 export function hasExplicitBackground(extra: string): boolean {
   const value = parseFmObject(extra).dashboard_background
-  return !!value && typeof value === 'object' && !Array.isArray(value) && value.version === 1
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return (value as Record<string, unknown>).version === 1
 }
 
 export function readBackground(extra: string) {
