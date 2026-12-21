@@ -2,6 +2,16 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.15.7 (2026-12-21)
+
+- **Folder sync** — If folders share a sync ID, review their paths on the Sync page and choose which folder keeps the ID. Once you confirm, Forsion backs up the IDs and assigns new ones to the copies. Your notes and manual pauses stay intact.
+- **Home** — After visiting Muse Space, click Home to return to your default page. Forsion keeps your choice of the classic home page or a plugin home page.
+- **Agent roster** — Choose “Hide on this device” in the sidebar or roster to tuck an agent away without disabling it. To bring it back, select “Show hidden agents” in the roster, then “Unhide”.
+- **Muse** — If Muse still shows initials after the update, choose “Use new portrait only” in the profile to keep the existing personality and memory.
+- **Agent brief** — Choose an active Super Agent under “Brief source” on Home. If you disable Muse and have just one eligible Super Agent left, the brief shows that agent’s public updates unless you already selected a source.
+- **Chat** — Desk and side questions open in the right panel. Collapse them to restore the overview width.
+- **Store** — Ultra ×20 now supports recurring monthly payments through Alipay.
+
 ## 2.15.6 (2026-12-20)
 
 - **Muse** — Manage heartbeats, cache, autonomous activity, permissions and notifications in groups under the Super Agent tab in the Agent roster. Muse and other local primary agents can suggest changes in the Muse chat for you to confirm individually.
