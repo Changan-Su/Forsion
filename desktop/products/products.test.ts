@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { resolveProduct, type ProductProfile } from '../shared/product'
+import { resolveProduct } from '../shared/product'
 import { nativeFeatureEnabled } from '../shared/nativeFeatures'
 
 const load = (id: string): Record<string, unknown> => JSON.parse(readFileSync(join(__dirname, `${id}.json`), 'utf8'))
@@ -40,15 +40,18 @@ describe('产品档案', () => {
     expect(p.defaultSpace).toBe('amadeus')
   })
 
-  it('定制档案可只安装 Tangu 入口，同时保留 Provider 设置所需的后端能力', () => {
-    // Basic 仍然不带本机 Agent。定制版使用独立档案，避免把引擎和模型入口带入 Basic。
-    const custom = load('custom') as ProductProfile
-    expect(custom.spaces).toEqual(['tangu'])
-    expect(custom.nativeFeatures).toEqual(['tangu'])
-    const profile = resolveProduct(custom)
+  it('单独启用 Tangu 时保留模型设置所需的后端能力', () => {
+    const profile = resolveProduct({
+      id: 'fixture', displayName: 'Fixture', defaultSpace: 'tangu',
+      spaces: ['tangu'], nativeFeatures: ['tangu'], agentBackend: true, market: false, unit: false,
+    })
     expect(nativeFeatureEnabled(profile, 'tangu')).toBe(true)
     expect(profile.agentBackend).toBe(true)
     expect(profile.unit).toBe(false)
+  })
+
+  it('不再提供独立的 custom 打包档案', () => {
+    expect(readdirSync(__dirname)).not.toContain('custom.json')
   })
 
   it('全部档案:id=文件名 / defaultSpace ∈ spaces / 打包身份字段齐全', () => {
