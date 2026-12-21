@@ -277,10 +277,12 @@ describe('built-in roster and non-destructive upgrades', () => {
     writeFileSync(join(dir, 'config.toml'), raw);
     await restart();
     expect((await registry.getAgent('muse'))?.avatar).toBeUndefined();
+    expect((await registry.getAgent('muse'))?.legacyMusePortrait).toBe(true);
     expect(await registry.readAgentAvatar('muse')).toBeNull();
     expect(readFileSync(join(dir, 'config.toml'), 'utf8')).toBe(raw);
     await registry.deleteAgentAvatar('muse');
     await restart();
+    expect((await registry.getAgent('muse'))?.legacyMusePortrait).toBeUndefined();
     expect(await registry.readAgentAvatar('muse')).toBeNull();
   });
 

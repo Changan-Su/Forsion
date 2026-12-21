@@ -1,3 +1,4 @@
+import { displayAvatar, displayAccountOf } from '../../services/backendService'
 /**
  * Tangu 的 store 半身:会话 / 消息 / run / 输入框 / Desk / 插话排队 / 工作区导航这一侧的状态与动作。
  * 核心插件化第 2a 步从 stores/appStore.ts 原样搬来(方案 docs/ToBeImproved/Tangu核心插件化方案_2026-10-17.md 第 9 节)。
@@ -2934,9 +2935,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (generation !== host.catalogToken()) return
       set({ agentDefs: defs })
       host.rememberCatalog(key, { agents: defs })
-      void Promise.all(defs.filter((a) => a.avatar).map(async (a) => [a.slug, await api.fetchAgentAvatar(c, a.slug)] as const))
+      const account = key === 'home' ? displayAccountOf(get().authInfo) : undefined
+      void Promise.all(defs.filter(a => a.avatar || a.legacyMusePortrait).map(async a =>
+        [a.slug, await displayAvatar(a, account, () => api.fetchAgentAvatar(c, a.slug))] as const))
         .then((pairs) => set((s) => {
-          if (generation !== host.catalogToken()) {
+          if (generation !== host.catalogToken() || s.agentDefs !== defs) {
             pairs.forEach(([, url]) => { if (url) URL.revokeObjectURL(url) })
             return {}
           }

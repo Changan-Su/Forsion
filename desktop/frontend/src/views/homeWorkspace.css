@@ -31,6 +31,7 @@
 .home-nav [aria-current] { font-weight: 550; }
 .home-nav [aria-current] svg { color: var(--accent-ink); }
 .home-workspace [role=alert], .home-nav [role=alert] { padding: 8px; color: var(--warning); overflow-wrap: anywhere; }
+.home-return { align-self: flex-start; margin: 6px 12px; }
 .home-detached > summary { cursor: pointer; padding: 6px 12px; font-size: var(--ui-font-body); }
 .home-detached .home-nav { height: 36vh; }
 .home-nav .home-nav-item:has([aria-current]) { position: relative; }

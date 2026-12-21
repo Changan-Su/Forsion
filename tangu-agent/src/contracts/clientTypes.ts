@@ -388,6 +388,7 @@ export interface NormalAgentDef {
   soul?: string
   /** 头像文件名(该 agent 的 Library 内);有则选择器显示头像,否则显示首字母。 */
   avatar?: string
+  legacyMusePortrait?: true
   /** 共用默认 Agent 的记忆/日志(默认 false=该 agent 有专属记忆/日志)。 */
   shareDefaultMemory?: boolean
   /** 开启云同步:该 agent 全部文件跨设备完全镜像(默认 false=纯本地)。 */
