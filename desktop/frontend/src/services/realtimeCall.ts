@@ -7,6 +7,7 @@
  * 双方的话、代跑的 Tangu run 都由引擎写进会话;onActivity 让调用方当场拉一次(否则等常规轮询)。
  */
 import { createInputBrake } from './inputBrake'
+import { createLocalBrakeGate } from './localBrakeGate'
 import { useSyncExternalStore } from 'react'
 import type { EngineTarget } from './engine/target'
 import type { StoredDesktopConfig } from '../types'
@@ -294,6 +295,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
   const micAnalyser = inCtx.createAnalyser()
   const outAnalyser = outCtx.createAnalyser()
   const input = createInputBrake(outCtx, outAnalyser)
+  const localBrake = createLocalBrakeGate()
   const sources = new Set<AudioBufferSourceNode>()
   let playHead = 0
   let ended = false
@@ -318,6 +320,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
   const ping = (delay = 500): void => { if (o.onActivity) window.setTimeout(o.onActivity, delay) }
 
   const flush = (): void => {
+    localBrake.cancel()
     sources.forEach((s) => { try { s.stop() } catch { /* 已停 */ } })
     sources.clear()
     playHead = 0
@@ -387,6 +390,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
     const current = teardown === finish
     if (current) teardown = null
     window.clearInterval(voiceTimer)
+    localBrake.cancel()
     window.removeEventListener('pagehide', voiceBye)
     document.removeEventListener('visibilitychange', onHidden)
     void wake?.release().catch(() => {})
@@ -464,10 +468,12 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         proc.connect(inCtx.destination) // 不接到 destination 就不回调;输出缓冲不写 = 静音
         proc.onaudioprocess = (e) => {
           if (ended || !state || sock.readyState !== WebSocket.OPEN) return
-          if (state.muted) { input.reset(); return }
+          if (state.muted) { localBrake.cancel(); input.reset(); return }
           const f = e.inputBuffer.getChannelData(0)
           const { pcm, onset } = input.read(f, sources.size > 0, BARGE_IN_RMS)
-          if (onset && state.live.on) sock.send(JSON.stringify({ type: 'live.interrupt' }))
+          if (onset && state.live.on) localBrake.arm(() => {
+            if (!ended && state?.live.on && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: 'live.interrupt' }))
+          })
           sock.send(pcm.buffer)
         }
         attachMic()
@@ -478,6 +484,9 @@ export async function startCall(o: StartCallOptions): Promise<void> {
         input.reset()
         break
       case 'input_audio_buffer.speech_started':
+        // Provider VAD is the stronger corroboration. Cancel the renderer's
+        // delayed acoustic hint so this utterance interrupts exactly once.
+        localBrake.cancel()
         flush() // 打断:模型的话立刻停,不等服务端
         own({ phase: 'hearing', analyser: micAnalyser })
         break
