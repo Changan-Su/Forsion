@@ -30,7 +30,7 @@ function expectedFiles(version, android) {
     const channel = flavor ? 'latest-no-extend' : 'latest'
     for (const platform of ['', '-mac', '-linux']) files.add(channel + platform + '.yml')
   }
-  if (android) files.add(android)
+  for (const apk of Array.isArray(android) ? android : (android ? [android] : [])) files.add(apk)
   return files
 }
 
@@ -43,12 +43,15 @@ function collect(inDir, outDir, version, commit, run, promoted) {
     throw new Error('Build evidence does not match the selected commit and run')
   }
   const apks = (manifest.platforms.android?.artifacts || []).filter(a => a.name.endsWith('.apk'))
-  const apkName = apks[0]?.name
-  if (apks.length > 1 || (promoted && !apkName) ||
-      (apkName && ![`Forsion-Tangu-${version}-android.apk`, `Forsion-Tangu-${version}-android-debug.apk`].includes(apkName))) {
+  const apkNames = apks.map(a => a.name)
+  const allowedApks = new Set([
+    `Forsion-Tangu-${version}-android.apk`, `Forsion-Tangu-${version}-android-debug.apk`,
+    `Forsion-Hands-${version}.apk`, `Forsion-Hands-${version}-debug.apk`,
+  ])
+  if (apkNames.some(name => !allowedApks.has(name)) || (promoted && apkNames.length !== 2)) {
     throw new Error('Unexpected APK inventory for ' + version)
   }
-  const files = expectedFiles(version, apkName)
+  const files = expectedFiles(version, apkNames)
   files.add('build-materials.json')
   if (!manifest.sbom.identical) for (const s of manifest.sbom.files) files.add(s.name)
   fs.mkdirSync(outDir)

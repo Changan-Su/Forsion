@@ -103,11 +103,12 @@ test('release collects the exact unique installer set and validates its origin',
   fs.mkdirSync(meta, {recursive:true})
   fs.mkdirSync(payload)
   const apk = 'Forsion-Tangu-1.2.3-android.apk'
-  const manifest = {commit:'abc', sbom:{identical:true}, platforms:{android:{run:'123', commit:'abc', artifacts:[{name:apk}]}}}
+  const hands = 'Forsion-Hands-1.2.3.apk'
+  const manifest = {commit:'abc', sbom:{identical:true}, platforms:{android:{run:'123', commit:'abc', artifacts:[{name:apk},{name:hands}]}}}
   fs.writeFileSync(path.join(meta,'build-materials.json'), JSON.stringify(manifest))
   const fill = () => {
     fs.writeFileSync(path.join(meta,'build-materials.json'), JSON.stringify(manifest))
-    for (const name of expectedFiles('1.2.3', apk)) fs.writeFileSync(path.join(payload, name), '')
+    for (const name of expectedFiles('1.2.3', [apk, hands])) fs.writeFileSync(path.join(payload, name), '')
   }
   let attempt = 0
   const run = (id = '123') => collect(dir, path.join(root, 'out'+(++attempt)), '1.2.3', 'abc', id, true)
