@@ -15,7 +15,7 @@
  * ponytail: 工具 = inbox_send + transcribe_audio,无状态每请求一套 server+transport。日历/笔记/Space 按需加。
  */
 import { createServer as createHttpServer, type IncomingMessage, type Server } from 'node:http'
-import { writeFileSync, mkdirSync, chmodSync, rmSync } from 'node:fs'
+import { writeFileSync, mkdirSync, chmodSync, rmSync, readFileSync, renameSync } from 'node:fs'
 import { join, dirname, isAbsolute } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -54,6 +54,110 @@ export interface McpDeps {
 
 const ok = (text: string): CallToolResult => ({ content: [{ type: 'text', text }] })
 const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true })
+
+type CreoJobRecord = {
+  jobId: string
+  state: 'succeeded' | 'failed'
+  result?: Record<string, unknown>
+  error?: string
+  idempotencyKey?: string
+  updatedAt: string
+}
+
+type CreoJobStore = {
+  byJobId: Map<string, CreoJobRecord>
+  byIdempotency: Map<string, CreoJobRecord>
+  save: () => void
+}
+
+function createCreoJobStore(homeDir: string): CreoJobStore {
+  const byJobId = new Map<string, CreoJobRecord>()
+  const byIdempotency = new Map<string, CreoJobRecord>()
+  const file = join(homeDir, 'creo-mcp-jobs.json')
+  try {
+    const rows = JSON.parse(readFileSync(file, 'utf8'))
+    if (Array.isArray(rows)) for (const row of rows) {
+      if (row && typeof row.jobId === 'string' && (row.state === 'succeeded' || row.state === 'failed')) {
+        byJobId.set(row.jobId, row as CreoJobRecord)
+        if (typeof row.idempotencyKey === 'string' && row.idempotencyKey) byIdempotency.set(row.idempotencyKey, row as CreoJobRecord)
+      }
+    }
+  } catch { /* missing or damaged cache does not block the MCP bridge */ }
+  return {
+    byJobId,
+    byIdempotency,
+    save() {
+      try {
+        mkdirSync(homeDir, { recursive: true })
+        const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+        writeFileSync(tmp, JSON.stringify([...byJobId.values()].slice(-100), null, 2), { mode: 0o600 })
+        renameSync(tmp, file)
+        chmodSync(file, 0o600)
+      } catch { /* the engine result remains available in this process */ }
+    },
+  }
+}
+
+const parseStructured = (value: unknown): unknown => {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+type RawPluginResult = { data: unknown; isError: boolean; message: string }
+
+async function callPluginRaw(deps: McpDeps, name: string, args: Record<string, unknown> = {}): Promise<RawPluginResult> {
+  if (!deps.externalEnabled()) return { data: null, isError: true, message: 'External Desktop MCP tools are disabled' }
+  const { url, token } = deps.getEngine()
+  if (!url) return { data: null, isError: true, message: 'Forsion engine not ready' }
+  try {
+    const response = await fetch(`${url}/agent/plugins/external-tools/call`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, arguments: args }),
+    })
+    const value = await response.json() as { result?: unknown; isError?: boolean; detail?: string }
+    if (!response.ok) return { data: null, isError: true, message: String(value.detail || `Plugin request failed: ${response.status}`) }
+    const data = parseStructured(value.result)
+    return { data, isError: value.isError === true, message: typeof data === 'string' ? data : JSON.stringify(data) }
+  } catch (e) {
+    return { data: null, isError: true, message: (e as Error).message }
+  }
+}
+
+function structured(data: unknown, isError = false): CallToolResult {
+  const text = typeof data === 'string' ? data : JSON.stringify(data)
+  return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}), ...(data && typeof data === 'object' && !Array.isArray(data) ? { structuredContent: data as Record<string, unknown> } : {}) }
+}
+
+async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
+  if (name === 'creo_drawing_job') {
+    const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : ''
+    if (key) {
+      const prior = store.byIdempotency.get(key)
+      if (prior) return structured({ ...prior.result, jobId: prior.jobId, state: prior.state, ...(prior.error ? { error: prior.error } : {}) }, prior.state === 'failed')
+    }
+    const nativeArgs = { ...args }
+    delete nativeArgs.idempotencyKey
+    const out = await callPluginRaw(deps, 'creo_native', nativeArgs)
+    if (out.isError) return structured({ state: 'failed', error: out.message, errorCode: 'CREO_JOB_FAILED' }, true)
+    const result = (out.data && typeof out.data === 'object' ? out.data : { result: out.data }) as Record<string, unknown>
+    const jobId = typeof result.jobId === 'string' ? result.jobId : ''
+    if (!jobId) return structured({ state: 'failed', error: 'Creo returned no jobId', errorCode: 'CREO_JOB_ID_MISSING' }, true)
+    const failed = result.state === 'failed' || typeof result.error === 'string'
+    const row: CreoJobRecord = { jobId, state: failed ? 'failed' : 'succeeded', result, ...(failed && typeof result.error === 'string' ? { error: result.error } : {}), ...(key ? { idempotencyKey: key } : {}), updatedAt: new Date().toISOString() }
+    store.byJobId.set(jobId, row)
+    if (key) store.byIdempotency.set(key, row)
+    store.save()
+    return structured({ ...result, jobId, state: row.state, ...(row.error ? { error: row.error } : {}) }, failed)
+  }
+  if (name === 'creo_result') {
+    const jobId = String(args.jobId || '')
+    const cached = store.byJobId.get(jobId)
+    if (cached) return structured({ ...(cached.result || {}), jobId, state: cached.state, ...(cached.error ? { error: cached.error } : {}) }, cached.state === 'failed')
+  }
+  const out = await callPluginRaw(deps, name, args)
+  return structured(out.isError ? { error: out.message, errorCode: 'CREO_TOOL_FAILED' } : out.data, out.isError)
+}
 
 /** inbox_send 的实体:代理引擎 POST /agent/inbox。导出供单测直打(不经 MCP transport 仪式)。 */
 export async function callInboxSend(
@@ -113,7 +217,7 @@ export async function callPluginTool(deps: McpDeps, name?: string, args?: Record
   }catch(e){return err((e as Error).message);}
 }
 
-function buildServer(deps: McpDeps): McpServer {
+function buildServer(deps: McpDeps, creoStore: CreoJobStore): McpServer {
   const server = new McpServer({ name: 'forsion-desktop', version: '0.1.0' })
   server.registerTool(
     'inbox_send',
@@ -142,6 +246,29 @@ function buildServer(deps: McpDeps): McpServer {
   )
   server.registerTool('plugin_tools',{description:'List tools explicitly exposed by enabled Forsion plugins. Use their returned schemas with plugin_call.',inputSchema:{}},()=>callPluginTool(deps));
   server.registerTool('plugin_call',{description:'Call an opt-in Forsion plugin tool. Writes wait for a native desktop approval; no filesystem or shell tools are implicitly exposed.',inputSchema:{name:z.string().max(150),arguments:z.record(z.string(),z.unknown()).optional()}},args=>callPluginTool(deps,args.name,args.arguments));
+  const creoPath = z.string().min(1).refine(isAbsolute, 'path must be an absolute local file path').describe('Absolute local path to the Creo PRT or ASM file.')
+  const creoWrite = {
+    path: creoPath,
+    flangeViews: z.enum(['main', 'main-left']).optional(),
+    coneHalfAngle: z.number().optional(),
+    profile: z.enum(['linked']).optional(),
+    allowance: z.union([z.literal(5), z.literal(6)]).optional(),
+    length: z.number().optional(),
+    radius: z.number().optional(),
+    wall: z.number().optional(),
+    angle: z.number().optional(),
+    od: z.number().optional(),
+    format: z.string().optional(),
+    idempotencyKey: z.string().max(200).optional().describe('Stable caller key used to avoid duplicate drawing jobs.'),
+  }
+  server.registerTool('creo_space_status',{description:'Read Creo Space readiness. Does not open a model or check out a license.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_space_status'));
+  server.registerTool('creo_status',{description:'Read local Creo and SDK installation status.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_status'));
+  server.registerTool('creo_inspect',{description:'Inspect an unfamiliar local Creo PRT or ASM and return a geometry-based drawing strategy. Does not create a drawing.',inputSchema:{path:creoPath}},args=>callCreoTool(deps,creoStore,'creo_inspect',args));
+  server.registerTool('creo_drawing_job',{description:'Create one native Creo drawing job from an absolute PRT or ASM path. Returns a stable jobId, structured checks, files and audit fields. Use creo_result to query a completed job.',inputSchema:creoWrite},args=>callCreoTool(deps,creoStore,'creo_drawing_job',args));
+  server.registerTool('creo_result',{description:'Read a Creo drawing result by jobId. Use this after a timeout or MCP reconnect instead of repeating a write.',inputSchema:{jobId:z.string().min(1)}},args=>callCreoTool(deps,creoStore,'creo_result',args));
+  server.registerTool('creo_history',{description:'List recent Creo drawing jobs and paths.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_history'));
+  server.registerTool('creo_preview',{description:'Generate a parametric Creo preview. This is not a native DRW.',inputSchema:{kind:z.enum(['bend','straight','flange','assembly']),od:z.number().optional(),id:z.number().optional(),radius:z.number().optional(),angle:z.number().optional(),length:z.number().optional(),holes:z.number().int().optional(),locale:z.enum(['zh','en']).optional()}},args=>callCreoTool(deps,creoStore,'creo_preview',args));
+  server.registerTool('creo_bend',{description:'Read or update the shared elbow draft in Creo Space.',inputSchema:{radius:z.number().optional(),od:z.number().optional(),wall:z.number().optional(),angle:z.number().optional()}},args=>callCreoTool(deps,creoStore,'creo_bend',args));
   return server
 }
 
@@ -200,6 +327,7 @@ export async function startForsionMcp(
   { port: firstPort = DEFAULT_PORT, tries = 20 } = {},
 ): Promise<{ url: string; port: number; close: () => void }> {
   const log = deps.log ?? (() => {})
+  const creoStore = createCreoJobStore(deps.homeDir)
   let allowedHosts: string[] = [] // 绑定成功后按实际端口填(请求只可能在那之后到)
 
   const httpServer = createHttpServer(async (req, res) => {
@@ -222,7 +350,7 @@ export async function startForsionMcp(
       }
       const body = await readBody(req)
       // 无状态:每请求一套 server+transport(避免并发客户端的 request-id 撞车)。
-      const server = buildServer(deps)
+      const server = buildServer(deps, creoStore)
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableDnsRebindingProtection: true,

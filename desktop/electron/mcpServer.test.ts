@@ -379,3 +379,66 @@ describe('opt-in plugin tools',()=>{
   try{const list=await client.callTool({name:'plugin_tools',arguments:{}});expect(JSON.stringify(list)).toContain('dispatch_task_list');const result=await client.callTool({name:'plugin_call',arguments:{name:'dispatch_task_list',arguments:{cursor:4}}});expect(JSON.stringify(result)).toContain('PLUGIN_OK');expect(calls[1]).toMatchObject({url:'/agent/plugins/external-tools/call',auth:'Bearer ENGINE',body:{name:'dispatch_task_list',arguments:{cursor:4}}});enabled=false;expect((await client.callTool({name:'plugin_call',arguments:{name:'dispatch_task_list'}})).isError).toBe(true);expect(calls).toHaveLength(2);}finally{await client.close();mcp.close();engine.close();rmSync(home,{recursive:true,force:true});}
  });
 });
+
+describe('typed Creo jobs', () => {
+  it('returns structured job results, deduplicates idempotency keys, and restores result cache after restart', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'creo-mcp-jobs-'))
+    const engine = createServer(async (req, res) => {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const body = raw ? JSON.parse(raw) as { name?: string; arguments?: Record<string, unknown> } : {}
+      res.setHeader('Content-Type', 'application/json')
+      if (body.name === 'creo_native') {
+        res.end(JSON.stringify({ result: JSON.stringify({
+          action: 'native',
+          jobId: 'job-prt-1',
+          checks: { reopened: true, pdf: true },
+          ruleSummary: { passed: 28, pending: 9 },
+          audit: { pending: ['surface_finish'] },
+          files: ['drawing.drw', 'drawing.pdf'],
+        }) }))
+        return
+      }
+      res.end(JSON.stringify({ result: JSON.stringify({ jobId: 'unexpected', state: 'succeeded' }) }))
+    })
+    const enginePort = await listen(engine)
+    const first = await startForsionMcp(deps({
+      homeDir: home,
+      getEngine: () => ({ url: `http://127.0.0.1:${enginePort}`, token: 'ENGINE' }),
+    }), { port: 0, tries: 1 })
+    const client = new Client({ name: 'typed-creo-test', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(first.url), { requestInit: { headers: { Authorization: 'Bearer bridge' } } }))
+    try {
+      const names = (await client.listTools()).tools.map((tool) => tool.name)
+      expect(names).toEqual(expect.arrayContaining(['creo_drawing_job', 'creo_result', 'creo_inspect']))
+      const created = await client.callTool({ name: 'creo_drawing_job', arguments: { path: '/models/2lya24-10-14.prt.1', idempotencyKey: 'prt-1' } })
+      expect(created.isError).toBeFalsy()
+      expect(created.structuredContent).toMatchObject({ jobId: 'job-prt-1', state: 'succeeded', checks: { reopened: true } })
+      expect(JSON.parse((created.content[0] as { text: string }).text).files).toContain('drawing.pdf')
+      const duplicate = await client.callTool({ name: 'creo_drawing_job', arguments: { path: '/models/2lya24-10-14.prt.1', idempotencyKey: 'prt-1' } })
+      expect(duplicate.structuredContent).toMatchObject({ jobId: 'job-prt-1', state: 'succeeded' })
+      const queried = await client.callTool({ name: 'creo_result', arguments: { jobId: 'job-prt-1' } })
+      expect(queried.structuredContent).toMatchObject({ jobId: 'job-prt-1', checks: { reopened: true }, audit: { pending: ['surface_finish'] } })
+    } finally {
+      await client.close()
+      first.close()
+    }
+
+    const restarted = await startForsionMcp(deps({
+      homeDir: home,
+      getEngine: () => ({ url: `http://127.0.0.1:${enginePort}`, token: 'ENGINE' }),
+    }), { port: 0, tries: 1 })
+    const afterRestart = new Client({ name: 'typed-creo-restart-test', version: '1' })
+    await afterRestart.connect(new StreamableHTTPClientTransport(new URL(restarted.url), { requestInit: { headers: { Authorization: 'Bearer bridge' } } }))
+    try {
+      const queried = await afterRestart.callTool({ name: 'creo_result', arguments: { jobId: 'job-prt-1' } })
+      expect(queried.structuredContent).toMatchObject({ jobId: 'job-prt-1', state: 'succeeded', files: ['drawing.drw', 'drawing.pdf'] })
+      expect(existsSync(join(home, 'creo-mcp-jobs.json'))).toBe(true)
+    } finally {
+      await afterRestart.close()
+      restarted.close()
+      engine.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
