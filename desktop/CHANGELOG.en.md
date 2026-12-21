@@ -1,5 +1,10 @@
 # Forsion changelog
 
+## 2.15.10 (2026-12-21)
+
+- **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.
+- **Context window** — Opening the context details popover no longer shifts the chat transcript, keeping the current text in place.
+
 ## 2.15.9 (2026-12-21)
 
 - **Phone control T2** — Add the Android accessibility companion with real screen reading, taps, scrolling, text input and system keys. High-risk order and payment actions stop before user confirmation, and third-party screen content is marked untrusted.
