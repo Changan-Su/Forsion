@@ -239,6 +239,14 @@ const WbTab: React.FC<IDockviewPanelHeaderProps> = ({ api, params }) => {
     const ref = viewRefFromParams(params as Record<string, unknown> | undefined, (api as { component?: string }).component)
     const d = getDetachApi()
     if (!ref || !d) return
+    const handingOff = move && d.move?.(api.id, ref, false)
+    if (handingOff) {
+      const panel = useWorkspace.getState().api?.getPanel(api.id)
+      void handingOff.then(ok => {
+        if (ok && panel && useWorkspace.getState().api?.getPanel(api.id) === panel) releaseLeaf(api.id)
+      }).catch(() => {})
+      return
+    }
     d.detach([copy && !move ? { type: ref.type, params: copy } : ref])
     if (move) releaseLeaf(api.id)
   }
@@ -828,7 +836,7 @@ export const WorkspaceHost: React.FC<{
       if (id && view && d?.drop && outside && getView(view.type)) {
         const api = useWorkspace.getState().api
         const params = api?.getPanel(id)?.params
-        void d.drop(view).then((routed) => {
+        void (d.move?.(id, view, true) ?? d.drop(view)).then((routed) => {
           if (routed && api?.getPanel(id)?.params === params) releaseLeaf(id)
         }).catch(() => {})
       }

@@ -48,6 +48,8 @@ const suites = {
   ],
   desktop: [
     'frontend/src/media/runtime.test.ts',
+    'frontend/src/media/resilience.test.ts',
+    'frontend/src/media/playerView.test.tsx',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',

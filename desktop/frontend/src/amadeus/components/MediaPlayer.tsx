@@ -1,3 +1,4 @@
+import type { WindowBinding } from '../../media/windowMove'
 import { useMediaSurface } from '../../media/useMediaSurface'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { buildMediaLink, mediaLabel, type MediaLoc } from '@amadeus-shared/pdfLink'
@@ -27,13 +28,14 @@ registerMessages({
  *     同名视频,而时间码看着还挺合理。纪律与聊天引用条一致 —— 宁可不认领,让派发方走回落。
  *  3. **连点同一条引用要能再跳**:goto 处理器无条件 seek,**不做「和上次一样就跳过」的去重** ——
  *     去重会让「读了一半往回跳同一条引用」失灵。 */
-export function MediaPlayer({ kind, url, name, pagePath, loc, insertAfter, memoryKey = '', onLocationConsumed }: {
+export function MediaPlayer({ kind, url, name, pagePath, loc, insertAfter, memoryKey = '', binding, onLocationConsumed }: {
   kind: 'video' | 'audio'
   url: string
   name: string
   pagePath: string
   loc: MediaLoc | null
   insertAfter?: (md: string) => void
+  binding?: WindowBinding
   memoryKey?: string
   onLocationConsumed?: () => void
 }): ReactElement {
@@ -74,7 +76,7 @@ export function MediaPlayer({ kind, url, name, pagePath, loc, insertAfter, memor
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [url])
   // Removing crossOrigin alone does not restart a failed media load. Rebind on the anonymous retry.
-  useMediaSurface(ref, 'file', url, undefined, kind + String(anon))
+  useMediaSurface(ref, 'file', url, undefined, kind + String(anon), binding)
 
   /** 就位即 seek;元数据还没到就押后一次。返回撤销函数(押后的监听必须能撤 —— 否则 loc 连变
    *  几次会堆叠出好几个 once 监听,元数据一到按注册序依次赋值,中间那些是**过期时刻**)。 */

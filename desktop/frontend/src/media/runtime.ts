@@ -1,8 +1,14 @@
-import type { MediaFailure, MediaFeature, MediaHost, MediaRef, MediaRequest, MediaSession, MediaState } from '@lcl/engine/media'
+import { attachCaptions } from './captions'
+import type { MediaFailure, MediaFeature, MediaHost, MediaRef, MediaRequest, MediaSession, MediaState, MediaSelection, MediaTracks } from '@lcl/engine/media'
 
 export interface MediaInput {
   format: 'file' | 'hls' | 'direct'
   url: string
+  /** Only trusted host resolvers can issue and renew a versioned resource. */
+  version?: string
+  expiresAt?: number
+  renew?: (signal: AbortSignal) => Promise<MediaInput>
+  captions?: { url: string; lang: string; label: string }
 }
 
 export interface Driver {
@@ -12,13 +18,39 @@ export interface Driver {
   /** Load code before touching the surface. Only the current session may attach. */
   prepare(input: MediaInput, signal: AbortSignal): Promise<Attach> | Attach
 }
-type Attach = (el: HTMLMediaElement, fail: (reason: MediaFailure) => void) => () => void
+type SelectTrack = (kind: MediaSelection, index: number) => void
+export type Attach = (
+  el: HTMLMediaElement,
+  fail: (reason: MediaFailure, status?: number) => void,
+  controls: (tracks: MediaTracks, select: SelectTrack) => void,
+) => () => void
 
 export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null) {
   const drivers = new Map<string, Driver>()
   const surfaces = new Map<HTMLMediaElement, { session: MediaSession; owner: object }>()
   let audible: HTMLMediaElement | undefined
   let disposed = false
+  let teardown: (() => void) | undefined
+  let claim: (() => void) | undefined
+  function observeWindow() {
+    if (teardown) return
+    const life = new AbortController()
+    const { signal } = life
+    const pause = () => {
+      for (const el of surfaces.keys()) {
+        if (!el.paused && el !== document.pictureInPictureElement) el.pause()
+      }
+    }
+    window.addEventListener('pagehide', pause, { signal })
+    window.addEventListener('forsion:media-interruption', pause, { signal })
+    let focus: BroadcastChannel | undefined
+    try {
+      focus = new BroadcastChannel('forsion-media-focus')
+      focus.onmessage = () => { if (audible && !audible.paused && !audible.muted) audible.pause() }
+      claim = () => focus?.postMessage('playing')
+    } catch { /* Some embedded environments disable same-origin channels. */ }
+    teardown = () => { life.abort(); focus?.close(); claim = undefined }
+  }
 
   function register(driver: Driver) {
     if (disposed || driver.apiMajor !== 1 || !driver.id || drivers.has(driver.id)) throw new Error('Invalid media driver')
@@ -54,6 +86,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
     },
     dispose() {
       disposed = true
+      teardown?.()
       drivers.clear()
       for (const { session } of [...surfaces.values()]) session.close()
     },
@@ -67,13 +100,16 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
       const listeners = new Set<(state: MediaState) => void>()
       let phase: MediaState['phase'] = 'opening'
       let error: MediaFailure | undefined
+      let tracks: MediaTracks | undefined
+      let selectTrack: SelectTrack | undefined
+      let attempt: AbortController | undefined
       let detach: (() => void) | undefined
       let features: readonly MediaFeature[] = []
       function state(): MediaState {
         if (finalState) return finalState
         const rangesMs: [number, number][] = []
         for (let i = 0; i < el.seekable.length; i++) rangesMs.push([el.seekable.start(i) * 1000, el.seekable.end(i) * 1000])
-        return { phase, positionMs: el.currentTime * 1000, durationMs: Number.isFinite(el.duration) ? el.duration * 1000 : null, rangesMs, error }
+        return { phase, tracks, positionMs: el.currentTime * 1000, durationMs: Number.isFinite(el.duration) ? el.duration * 1000 : null, rangesMs, error }
       }
       function notify() {
         if (!listeners.size) return
@@ -86,14 +122,20 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         if (signal.aborted || error) return
         error = reason
         phase = 'failed'
+        el.pause()
         notify()
+        // Abort outstanding siblings after hls.js finishes the current callback.
+        queueMicrotask(() => { if (!signal.aborted) stopAttempt() })
       }
       function listen(event: string, next?: MediaState['phase']) {
         el.addEventListener(event, () => {
-          if (signal.aborted || error) return
+          if (signal.aborted || error || renewing || attempt?.signal.aborted) return
           if (next) phase = next
+          if (event === 'timeupdate' && !el.seeking && el.readyState >= 1) confirmed = el.currentTime
+          if (event === 'volumechange' && el.muted && audible === el) audible = undefined
           if ((event === 'playing' || (event === 'volumechange' && !el.paused)) && !el.muted) {
             if (audible && audible !== el) audible.pause()
+            if (audible !== el || event === 'playing') claim?.()
             audible = el
           }
           notify()
@@ -108,10 +150,18 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         async command(action) {
           if (signal.aborted || error || !detach) throw new Error('Media unavailable')
           switch (action.type) {
+            case 'select': {
+              if (!tracks || !selectTrack) throw new Error('No tracks')
+              const list = action.kind === 'level' ? tracks.levels : action.kind === 'audioTrack' ? tracks.audio : tracks.subtitles
+              if (!Number.isInteger(action.index) || action.index >= list.length || action.index < (action.kind === 'audioTrack' ? 0 : -1)) throw new Error('Invalid track')
+              selectTrack(action.kind, action.index)
+              return
+            }
             case 'play': return el.play()
             case 'pause': el.pause(); return
             case 'seek':
               if (!features.includes('seek') || !Number.isFinite(action.atMs) || action.atMs < 0 || el.readyState < 1) throw new Error('Cannot seek')
+              if (el.seekable.length && !state().rangesMs.some(([a, b]) => action.atMs >= a && action.atMs <= b)) throw new Error('Outside seekable range')
               el.currentTime = action.atMs / 1000
               return
             case 'rate':
@@ -126,6 +176,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
           phase = 'closed'
           finalState = state()
           controller.abort()
+          attempt?.abort()
           try { detach?.() } finally { notify(); listeners.clear() }
         },
       }
@@ -135,39 +186,109 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         return session
       }
       surfaces.set(el, { session, owner })
-      async function start() {
-        if (!input) return fail('denied')
-        if (!matches.length) return fail('unsupported')
-        for (const match of matches.slice(0, 2)) {
-          let attach: Attach
-          try { attach = await match.driver.prepare(input, signal) }
-          catch { if (signal.aborted) return; continue }
-          if (signal.aborted) return
-          features = match.features
-          listen('loadedmetadata', 'ready')
-          listen('playing', 'playing')
-          listen('volumechange')
-          listen('waiting', 'buffering')
-          listen('pause', 'paused')
-          listen('ended', 'ended')
-          listen('timeupdate')
-          listen('seeked')
-          el.addEventListener('error', () => {
-            // Android WebView can emit an error for its default poster while the stream is healthy.
-            if (el.error) fail(el.error.code === 3 ? 'decode' : 'load')
-          }, { signal })
-          try {
-            const cleanup = attach(el, fail)
-            if (signal.aborted) cleanup()
-            else detach = cleanup
-          } catch { fail('load') }
+      let confirmed = 0
+      let renewing = false
+      let renewed = false
+      let fallbackUsed = false
+      const recover = (source: MediaInput, reason: MediaFailure, status?: number) => {
+        if (signal.aborted || error || renewing) return
+        const expired = source.expiresAt != null && source.expiresAt <= Date.now()
+        if (!renewed && expired && source.version && source.renew && (reason === 'expired' || status === 401 || status === 403)) {
+          renewing = renewed = true
+          const resume = !el.paused && !el.ended
+          const at = confirmed
+          stopAttempt()
+          phase = 'opening'
+          notify()
+          void Promise.resolve().then(() => {
+            if (signal.aborted) throw signal.reason
+            return source.renew!(signal)
+          }).then(next => {
+            if (signal.aborted) return
+            renewing = false
+            if (next.version !== source.version || next.format !== source.format || new URL(next.url).origin !== new URL(source.url).origin
+              || next.expiresAt != null && next.expiresAt <= Date.now()) return fail('expired')
+            void start(next, 0, at, resume)
+          }).catch(() => fail('expired'))
           return
         }
-        fail('load')
+        if (reason === 'decode' && matches.length > 1 && !fallbackUsed) {
+          fallbackUsed = true
+          const resume = !el.paused
+          stopAttempt()
+          void start(source, 1, confirmed, resume)
+          return
+        }
+        fail(reason)
       }
-      void start()
+      function stopAttempt() {
+        attempt?.abort()
+        const cleanup = detach
+        detach = undefined
+        tracks = undefined
+        selectTrack = undefined
+        cleanup?.()
+      }
+      async function start(source: MediaInput, index = 0, at = 0, resume = false) {
+        if (signal.aborted) return
+        const match = matches[index]
+        if (!match) return fail('unsupported')
+        attempt = new AbortController()
+        const current = attempt.signal
+        const failed = (reason: MediaFailure, status?: number) => {
+          if (!current.aborted) recover(source, reason, status)
+        }
+        let attach: Attach
+        try { attach = await match.driver.prepare(source, current) }
+        catch {
+          if (current.aborted) return
+          if (!index && !fallbackUsed && matches.length > 1) {
+            fallbackUsed = true
+            stopAttempt()
+            return void start(source, 1, at, resume)
+          }
+          return fail('load')
+        }
+        if (current.aborted) return
+        features = match.features
+        el.addEventListener('error', () => {
+          // A WebView poster error has no media error. Let the HLS driver try one decoder recovery.
+          if (!el.error) return
+          if (el.error.code === 3 && source.format === 'hls') {
+            const timer = setTimeout(() => { if (!current.aborted && el.error) failed('decode') }, 1000)
+            current.addEventListener('abort', () => clearTimeout(timer), { once: true })
+          } else failed(el.error.code === 3 ? 'decode' : 'load')
+        }, { signal: current })
+        if (at || resume) el.addEventListener('loadedmetadata', () => {
+          if (current.aborted) return
+          if (at && (!Number.isFinite(el.duration) || at < el.duration)) el.currentTime = at
+          if (resume) void el.play().catch(() => {})
+        }, { once: true, signal: current })
+        try {
+          const cleanup = attach(el, failed, (available, choose) => {
+            if (!current.aborted) { tracks = available; selectTrack = choose; notify() }
+          })
+          if (current.aborted) cleanup()
+          else {
+            detach = cleanup
+            if (source.captions) attachCaptions(source, el, current)
+          }
+        } catch { failed('load') }
+      }
+      listen('loadedmetadata', 'ready')
+      listen('playing', 'playing')
+      listen('volumechange')
+      listen('waiting', 'buffering')
+      listen('pause', 'paused')
+      listen('ended', 'ended')
+      listen('timeupdate')
+      listen('seeked')
+      if (!input) fail('denied')
+      else if (!matches.length) fail('unsupported')
+      else if (input.expiresAt != null && input.expiresAt <= Date.now()) recover(input, 'expired')
+      else void start(input)
       return session
     },
   }
-  return { host, register }
+  return { host, register, observeWindow }
 }

@@ -1030,6 +1030,18 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: var(--ui-font-meta, 12px);
   background: var(--overlay-light, rgba(127, 127, 127, 0.05));
 }
+.am-app.media-player-view .amx-web-foot, .am-app .media-player-view .amx-web-foot {
+  flex-wrap: wrap; max-width: 100%; box-sizing: border-box;
+}
+.am-app.media-player-view .amx-mediaview-box { width: 100%; height: 100%; justify-content: center; }
+.am-app.media-player-view .amx-web-foot { width: 100%; border-radius: var(--radius-sm); }
+.am-app.media-player-view .media-viewport { min-height: 0; width: 100%; flex: 1; }
+.am-app.media-player-view .embed-video { min-height: 0; width: 100%; }
+.am-app.media-player-view input[type="url"] {
+  flex: 1 1 180px; min-width: 0; color: var(--text); background: transparent;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; font: inherit;
+}
+.am-app.media-player-view select, .am-app .media-player-view select { max-width: 16ch; }
 .am-app .amx-web-foot { border-top: 1px solid var(--border); }
 .am-app .amx-web-bar { border-bottom: 1px solid var(--border); }
 .am-app .amx-web-bar .amx-web-host { flex: 1 1 auto; color: var(--text-muted); }

@@ -9,6 +9,7 @@ import {
   Download, FileWarning, RefreshCw, WrapText, Code2, Eye, Columns2, AlignJustify,
   ZoomIn, ZoomOut, Maximize, ExternalLink, FolderSearch, Pencil, Clock, NotebookPen,
 } from 'lucide-react'
+import type { WindowBinding } from '../media/windowMove'
 import { useMediaSurface } from '../media/useMediaSurface'
 import type { ViewProps } from '@lcl/engine'
 import { useViewModes, ViewModeSwitch } from '@lcl/engine'
@@ -59,9 +60,9 @@ async function salvageDraft(path: string, content: string): Promise<boolean> {
  *  中间那些都是**过期时刻**(MediaPlayer 里同款,那份是库内媒体的实现)。
  *  刻意不自动 play:引用条是「带我去那一秒」,不是「开始放」;库内那条走 MediaPlayer 的
  *  goto 会 play —— 那是笔记里点链接的语义,两边不必一致。 */
-const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ src, kind, seek }) => {
+const MediaSeek: React.FC<{ binding: WindowBinding; src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ binding, src, kind, seek }) => {
   const ref = useRef<HTMLMediaElement | null>(null)
-  useMediaSurface(ref, 'file', src, undefined, kind)
+  useMediaSurface(ref, 'file', src, undefined, kind, binding)
   useEffect(() => {
     const el = ref.current
     if (!el || !seek) return
@@ -489,8 +490,8 @@ function WsFileContent({ leaf }: ViewProps) {
   )
   else if (kind === 'image') body = blobUrl ? <ImageView src={blobUrl} alt={name} view={imgView} setView={setImgView} /> : null
   else if (kind === 'pdf') body = <PdfView bytes={data.bytes} download={target.download} />
-  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek src={blobUrl} kind="video" seek={seek} />}</div>
-  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek src={blobUrl} kind="audio" seek={seek} />}</div>
+  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="video" seek={seek} />}</div>
+  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="audio" seek={seek} />}</div>
   else if (kind === 'markdown') {
     if (mdEditable) body = (
       <MdFileEditor

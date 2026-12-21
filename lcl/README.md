@@ -167,4 +167,9 @@ Validation: `cd desktop && npm run check:lcl-layout` mounts the real WorkspaceHo
 
 内置 View 从 `@lcl/engine` 使用 `mediaCapabilities` 与 `mediaForOwner`。应用启动时通过 `setMediaHost` 装配实现，未装配时查询返回空数组，获取客户端返回 null。使用每次挂载独有的所有者对象，`client.open(request, element)` 将一个会话交给显示元素，`client.release()` 关闭该所有者的全部会话。再次使用同一元素会先关闭旧会话。订阅时先收到当前状态，时间以毫秒计。能力查询只反映候选，解码和定位还要检查实际状态及可定位区间。
 
-共享运行时和驱动见 `desktop/frontend/src/media`。内置文件引用沿用宿主已解析的资源 URL，不能持久化到布局或作为插件权限。笔记中的 HTTPS MP4、WebM 和 m3u8 嵌入在点击后加载。远程 MP4 与 WebM 要求允许跨域且不跳转，完整读取后播放，单个文件上限 64 MiB。HLS 使用按需载入的 hls.js 与平台媒体源，要求清单及子资源同源、无需凭据、允许跨域读取且没有跳转。没有可用驱动时保留原链接。普通插件没有驱动注册权。本阶段不提供插件 API 或跨设备历史。
+共享运行时和驱动见 `desktop/frontend/src/media`。内置文件引用沿用宿主已解析的资源 URL，不能持久化到布局或作为插件权限。笔记中的 HTTPS MP4、WebM 和 m3u8 嵌入在点击后加载。三类来源都需允许跨域读取，无需凭据且禁止重定向。远程 MP4 在支持 MediaSource 的环境优先按 1 MiB 读取。服务端需支持 Range，允许跨域并暴露 Content-Range。不支持重新分段的 MP4 可以回退到整文件预览。整文件预览和 WebM 限 64 MiB。HLS 使用按需载入的 hls.js 与平台媒体源，要求清单及子资源同源。没有可用驱动时保留原链接。普通插件没有驱动注册权。本阶段不提供插件 API 或跨设备历史。
+
+
+在命令面板选择「打开媒体播放器」可在同一 View 打开本地文件或 HTTPS 视频。清晰度、音轨和字幕以会话状态的 `tracks` 为准。通过 `command({ type: 'select', kind, index })` 切换，`level` 的 -1 恢复自动，`subtitleTrack` 的 -1 关闭字幕。授权拒绝不切驱动。只有宿主提供了同源、带版本和到期时间的解析器时才允许续期，普通链接的 403 直接报告拒绝。
+
+切 Space 时，独立播放器在内存短暂保留会话，最多 3 个，最长两分钟。移动到其他桌面窗口时先准备目标、暂停原播放，再允许目标继续。窗口之间的临时消息不进布局，布局中只包含一次性移交标识。Android 离开前台时暂停，返回后由用户继续。

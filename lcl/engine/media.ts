@@ -3,20 +3,30 @@ export interface MediaRef {
   source: string
   resourceId: string
 }
-export type MediaFeature = 'play' | 'seek' | 'rate' | 'live' | 'adaptive'
-export type MediaFailure = 'unavailable' | 'denied' | 'unsupported' | 'load' | 'decode'
+export type MediaFeature = 'play' | 'seek' | 'rate' | 'live' | 'adaptive' | 'audioTracks' | 'subtitles'
+export type MediaFailure = 'unavailable' | 'denied' | 'unsupported' | 'load' | 'decode' | 'network' | 'range' | 'size' | 'expired'
 export interface MediaRequest {
   ref: MediaRef
   require?: readonly MediaFeature[]
 }
+export type MediaSelection = 'level' | 'audioTrack' | 'subtitleTrack'
+export interface MediaTracks {
+  levels: readonly string[]
+  audio: readonly string[]
+  subtitles: readonly string[]
+  level: number
+  audioTrack: number
+  subtitleTrack: number
+}
 export interface MediaState {
+  tracks?: MediaTracks
   phase: 'opening' | 'ready' | 'playing' | 'buffering' | 'paused' | 'ended' | 'failed' | 'closed'
   positionMs: number
   durationMs: number | null
   rangesMs: ReadonlyArray<readonly [number, number]>
   error?: MediaFailure
 }
-export type MediaCommand = { type: 'play' | 'pause' } | { type: 'seek'; atMs: number } | { type: 'rate'; value: number }
+export type MediaCommand = { type: 'select'; kind: MediaSelection; index: number } | { type: 'play' | 'pause' } | { type: 'seek'; atMs: number } | { type: 'rate'; value: number }
 export interface MediaSession {
   state(): MediaState
   subscribe(listener: (state: MediaState) => void): () => void
