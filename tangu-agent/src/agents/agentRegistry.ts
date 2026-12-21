@@ -93,6 +93,8 @@ export interface NormalAgentDef {
   libraryOrder?: string[];
   /** 头像文件名(位于该 agent 的 Library/ 下,来自 config.toml avatar)。 */
   avatar?: string;
+  /** Display hint only. Never serialized to config.toml. */
+  legacyMusePortrait?: true;
   /** 共用默认 Agent 的记忆/日志:true=记忆/日志读写默认 agent 文件夹;默认/false=该 agent 有专属。 */
   shareDefaultMemory?: boolean;
   /** 开启云同步:该 agent 的全部文件(定义/记忆/日志/Library)跨设备完全镜像(newest-wins);默认/false=纯本地。 */
@@ -364,9 +366,12 @@ export async function parseAgentFolder(slug: string, dir: string): Promise<Norma
   const def = parseAgentConfig(slug, tomlRaw, soul);
   // Old Muse had no portrait. Keep that absence until the persona updates.
   // Before the removal marker, a deleted upload left the same blank setting.
-  if (slug === MUSE_AGENT_SLUG && !def.avatar && def.createdBy === 'system' && hasCurrentPersona(def, builtinAgentDef(slug)!)) {
+  if (slug === MUSE_AGENT_SLUG && !def.avatar && def.createdBy === 'system') {
     try {
-      if (!(await fs.readdir(dir)).includes('.avatar-removed')) def.avatar = BUILTIN_AVATAR_FILENAME;
+      if (!(await fs.readdir(dir)).includes('.avatar-removed')) {
+        if (hasCurrentPersona(def, builtinAgentDef(slug)!)) def.avatar = BUILTIN_AVATAR_FILENAME;
+        else if (tomlRaw && soul && def.systemPrompt) def.legacyMusePortrait = true;
+      }
     } catch { /* Unreadable folder: keep the blank setting. */ }
   }
   return def;

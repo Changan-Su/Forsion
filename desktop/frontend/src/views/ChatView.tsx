@@ -1,3 +1,4 @@
+import { useAgentVisibility } from '../tangu/agentVisibility'
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { AnimatePresence } from 'framer-motion'
@@ -414,6 +415,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 否则 appStore 本身没变化时 React 不会重渲染选择器。
   const amadeusRoot = usePageStore((state) => state.vaultRoot)
   // 会话在别的电脑上(桌面作为调用方):这台电脑的笔记库 / 文件夹都不属于它的工作范围,也不许把本机路径写进那台的会话配置
+  const { hidden } = useAgentVisibility(s.agentDefs, activeId)
   const sessionRef = useComposerRef(activeId)
   const sessionElsewhere = sessionRef.kind === 'unit'
 
@@ -1164,7 +1166,7 @@ export function ChatView({ leaf, params }: ViewProps) {
       onPointerDownCapture={(e) => { if (!canvasOn && (e.target as Element).closest?.('[data-testid="chat-canvas-seg"]')) segAnchor.current = { at: performance.now(), a: chatAnchor(chatViewRef.current) } }}
     >
       {raiseTeam && mvCfg.soloAgentSlug && activeId && <TeamEditor
-        agents={s.agentDefs.filter((a) => a.createdBy !== 'system' && !!a.libraryDir && (!a.disabled || a.slug === mvCfg.soloAgentSlug))} team={null} initialMembers={[mvCfg.soloAgentSlug]}
+        agents={s.agentDefs.filter((a) => a.createdBy !== 'system' && !!a.libraryDir && ((!a.disabled && !hidden.has(a.slug)) || a.slug === mvCfg.soloAgentSlug))} team={null} initialMembers={[mvCfg.soloAgentSlug]}
         onClose={() => setRaiseTeam(false)} onSaved={(saved) => {
           setRaiseTeam(false)
           const parentId = activeId

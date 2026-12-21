@@ -1,6 +1,7 @@
 import { formatTime, formatLongDate } from '../format/time'
 import { useEffect, useRef, useState } from 'react'
 import { HomeDialog, HomeOption } from './HomeDialog'
+import { hasBriefSource } from './briefSource'
 import { homeTemplate, projectVaultTag, type HomeTemplate } from './homeFile'
 import { FolderOpen, FileText, LayoutTemplate, PanelsTopLeft, Archive } from 'lucide-react'
 import { getView } from '@lcl/engine'
@@ -212,7 +213,7 @@ function Preview({ rows, portable }: { rows: Row[]; portable: boolean }) {
   const captions: Record<string, string> = {
     'home-welcome': formatLongDate(Date.now()),
     'home-clock': formatTime(Date.now()),
-    'home-brief': t('space.muse'),
+    'home-brief': t('homeCard.brief'),
     'home-resume': t('homeTransfer.LastDocument'),
     'home-recent': t('homeTransfer.RecentFiles'),
     'home-week': t('homeTransfer.ThisWeek'),
@@ -315,7 +316,7 @@ export function HomeTransfer({
     suggestion = seed + ' ' + i
   const title = (edited ?? suggestion).trim()
   const calendar = !!getView('home-tasks')
-  const brief = muse && !!getView('home-brief')
+  const brief = !!getView('home-brief')
   const project = template === 'project'
   const ready =
     (!project || databases.includes(dbPath)) && (!builtin || blank || templates.some((item) => item.id === template))
@@ -344,7 +345,7 @@ export function HomeTransfer({
       else
         text = homeTemplate(template, undefined, {
           calendar,
-          muse: brief,
+          muse: brief && !blank && await hasBriefSource(muse),
           dbPath,
           vaultTag: project ? await projectVaultTag(vault) : undefined,
         })
@@ -363,7 +364,7 @@ export function HomeTransfer({
     return () => {
       active = false
     }
-  }, [file, name, restore, json, template, calendar, brief, dbPath, vault, project, ready, exporting, revision])
+  }, [file, name, restore, json, template, calendar, brief, muse, dbPath, vault, project, ready, exporting, revision])
   const save = async () => {
     if (exporting || saving.current || !rows || !available(title) || !ready) return
     rename(title)
@@ -395,7 +396,7 @@ export function HomeTransfer({
           project
             ? homeTemplate('project', undefined, {
                 calendar,
-                muse: brief,
+                muse: raw.includes('type: home-brief'),
                 dbPath,
                 project: title,
                 vaultTag: await projectVaultTag(vault),

@@ -1,3 +1,4 @@
+import { useAgentVisibility } from '../tangu/agentVisibility'
 import { businessSections, useBusinessMenu } from './CtxMenuButtons'
 /**
  * 新对话「Agent 选择条」(轨道方案 §4 / §11 拍板 ⑦):把原来的两条选择器(EnginePicker + AgentPicker)
@@ -102,6 +103,7 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
   })))
   // 新对话:发送那一刻会按项目默认项补 Agent / 团队(appStore.send → newChatProjectPath + projectDefaultsForNewSession,
   // 只补草稿里缺席的键)。状态句得说同一个人:项目落点与发送链同一个解析(含未显式选项目时的隐式默认工作区)。
+  const { hidden } = useAgentVisibility(s.agentDefs, sessionId)
   const draftProjectPath = useApp((st) => (sessionId ? null : newChatProjectPath(st, currentPlatform())))
   const draftProject = useApp((st) => (draftProjectPath ? st.projectSettingsByPath[draftProjectPath] ?? null : null))
   const draftProjectKnown = useApp((st) => !draftProjectPath || draftProjectPath in st.projectSettingsByPath)
@@ -118,7 +120,7 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
 
   const items = useMemo<Candidate[]>(() => {
     // Keep disabled agents visible when the current session still uses them.
-    const roster: Candidate[] = s.agentDefs.filter((a) => !a.disabled || a.slug === cfg.agentSlug || !!cfg.groupAgents?.includes(a.slug)).map((a) => ({
+    const roster: Candidate[] = s.agentDefs.filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === cfg.agentSlug || !!cfg.groupAgents?.includes(a.slug)).map((a) => ({
       id: agentId(a.slug), kind: 'agent', slug: a.slug, name: agentName(a), names: agentNames(a), description: agentDescription(a, t), system: a.createdBy === 'system',
       ...(agentEngineOf(a) ? { engine: agentEngineOf(a) } : {}),
     }))
@@ -146,7 +148,7 @@ export function AgentSelectStrip({ sessionId, cfg }: { sessionId: string | null;
       list.push({ id: engineKey(engineId), kind: 'engine', engineId, name: s.engines.find((e) => e.id === engineId)?.name || engineId })
     }
     return list
-  }, [s.agentDefs, s.engines, engineId, cfg.execMode, cfg.groupAgents, cfg.groupTempAgents, cfg.agentSlug, t])
+  }, [hidden, s.agentDefs, s.engines, engineId, cfg.execMode, cfg.groupAgents, cfg.groupTempAgents, cfg.agentSlug, t])
 
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const siblingNames = useMemo(() => items.filter((i) => i.kind === 'agent').map((i) => i.name), [items])

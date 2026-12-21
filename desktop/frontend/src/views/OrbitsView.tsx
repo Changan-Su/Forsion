@@ -1,3 +1,4 @@
+import { useAgentVisibility } from '../tangu/agentVisibility'
 import { agentActions } from './chat2/agentMenu'
 import { businessSections, menuKey, useBusinessMenu } from '../components/CtxMenuButtons'
 import { PersonaMigration } from '../tangu/PersonaMigration'
@@ -18,7 +19,7 @@ import { PersonaMigration } from '../tangu/PersonaMigration'
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { isRosterEngine } from '../tangu/agentEngine'
-import { Archive, ArrowLeft, Blocks, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
+import { Archive, ArrowLeft, Blocks, MoreHorizontal, EyeOff, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus, Workflow } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { museAvailable } from '../features/runtime'
 import { useCommandStore, useListFirst, useNativeChromeExtras, useSegDir, useSpaceStore, useSegFlow, useWorkspace, activeMainPanel, type SheetMenuItem } from '@lcl/engine'
@@ -315,8 +316,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   // 顺序照 agentDefs 已有的顺序(= agents/.meta.json 的 order),不在这里另排一遍。
   // 云端(web)的 agent 定义没有 libraryDir ⇒ 开不了私聊(引擎 solo 端点 404),但照样列出,点击改为「用该 Agent 开新对话」
   // (09-27 用户报 web 看不到默认 Agent)。卜算子需本地 Library 或已启用的主页视图。
+  const { hidden, toggle } = useAgentVisibility(s.agentDefs)
   const hasMuseDashboard = useBuiltins(s => s.enabled.muse) && museAvailable()
-  const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && (a.slug === 'muse' ? (hasMuseDashboard || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseDashboard])
+  const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && !hidden.has(a.slug) && (a.slug === 'muse' ? (hasMuseDashboard || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseDashboard, hidden])
   // One local read per catalog generation. Neither private activity nor
   // previously fetched badges may follow a user to another account or Unit.
   const account = React.useSyncExternalStore(onAccountStorageChanged, accountStorageId, () => null)
@@ -601,6 +603,11 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     if (m.kind === 'team' && !teams.some(team => team.slug === m.slug)) return []
     if (m.kind === 'engine' && !installedEngines.some(e => e.id === m.slug)) return []
     if (m.kind === 'agent') {
+      items.push({ id: 'hide-agent', label: t('agentVisibility.hide'), icon: <EyeOff size={13} />, run: () => {
+        setRowMenu(null)
+        const ok = toggle(m.slug)
+        s.toast(t(ok ? 'agentVisibility.hint' : 'agentVisibility.failed'), !ok)
+      } })
       items.push(...agentActions(t, m.slug === 'muse' ? undefined : m.slug,
         cloudAgent(m.slug) ? undefined : () => openSolo('agent', m.slug)))
     }
@@ -794,7 +801,8 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
       )}
       {teamEditor && (
         <TeamEditor
-          agents={agents.filter((a) => a.slug !== 'muse')}
+          agents={s.agentDefs.filter(a => a.createdBy !== 'system' && !a.disabled && a.slug !== 'muse' &&
+            (!hidden.has(a.slug) || teamEditor.team?.members.some(member => member.slug === a.slug)))}
           team={teamEditor.team}
           onClose={() => setTeamEditor(null)}
           onSaved={(saved) => { const isNew = !teamEditor.team; setTeamEditor(null); if (isNew) openTeam(saved.slug) }}

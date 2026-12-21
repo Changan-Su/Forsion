@@ -10,7 +10,8 @@ const api = vi.hoisted(() => {
   const agent = { slug: 'writer', name: 'Writer', systemPrompt: 'Write well', shareDefaultMemory: false, cloudSync: true, activityAccess: false }
   return { agent, openView: vi.fn(), save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
 })
-vi.mock('../services/backendService', () => ({
+vi.mock('../services/backendService', async () => ({
+  ...await import('../services/musePortrait'),
   listAgents: async () => [api.agent], saveAgentDef: api.save,
   superSettings: async () => ({ enabled: false, entries: [], impressions: {}, spent: 0 }),
   listSkills: async () => [], listTools: async () => ({}), fetchToolCatalog: async () => [],
@@ -26,7 +27,7 @@ vi.mock('@lcl/engine', () => ({
   useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
   reducedMotion: () => true,
 }))
-vi.mock('../services/engine/targets', () => ({ homeKind: () => 'local', homeTarget: () => ({}), focusRef: () => ({ kind: 'home' }), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
+vi.mock('../services/engine/targets', () => ({ useComposerRef: () => ({ kind: 'home' }), targetKeyOf: () => 'home', homeKind: () => 'local', homeTarget: () => ({}), focusRef: () => ({ kind: 'home' }), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
 // Keep unrelated profile panels and their stores out of this test.
 vi.mock('./ProjectProfile', () => ({}))

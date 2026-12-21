@@ -1,3 +1,5 @@
+import { canChoosePortrait, displayAccountOf, portraitKey, portraitPreference } from '../services/backendService'
+import { useAgentVisibility } from '../tangu/agentVisibility'
 import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
 import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
@@ -245,8 +247,9 @@ export function AgentsRosterView() {
   const viewing = (slug: string) => !creating && !selected.me && !inCenter && agent?.slug === slug
   const setCreating = openAgentCreation
   const selectAgent = (slug: string) => { setRosterError(''); openAgentProfile(slug) }
-  const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
-  const filtered = useMemo(() => agents.filter((a) => `${a.name} ${agentDescription(a, t)} ${a.slug}`.toLowerCase().includes(query.toLowerCase())), [agents, query, t])
+  const { hidden, toggle } = useAgentVisibility(agents)
+  const [reveal, setReveal] = useState(false)
+  const filtered = useMemo(() => agents.filter((a) => (reveal || !hidden.has(a.slug)) && `${a.name} ${agentDescription(a, t)} ${a.slug}`.toLowerCase().includes(query.toLowerCase())), [agents, query, t, reveal, hidden])
   const rosterNames = useMemo(() => agents.map((a) => agentName(a)), [agents])
   const setDefault = async (next: string) => {
     setRosterBusy(true); setRosterError('')
@@ -294,13 +297,14 @@ export function AgentsRosterView() {
         onClick={() => { setRosterError(''); openSuperCenter() }}>
         <Activity size={18} /><strong>Super Agent</strong><small>{superMembers?.size ?? '—'}</small>
       </button>}
+      {hidden.size > 0 && <label className="agents-reveal"><input type="checkbox" checked={reveal} onChange={e => setReveal(e.target.checked)}/>{t('agentVisibility.reveal')} ({hidden.size})</label>}
       <label className="agents-search"><Search size={14} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('agentProfile.search')} aria-label={t('agentProfile.search')} /></label>
       <div className={`agents-roster-list${phone ? ' pl-fab-room' : ''}`}>{filtered.map((a) => <Fragment key={a.slug}><div className={`agents-roster-row${dragSlug === a.slug ? ' dragging' : ''}`} draggable={!rosterBusy && !query && !delegated}
         onDragStart={(e) => { setDragSlug(a.slug); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.slug); startOpenDrag(e.dataTransfer, { open: () => selectAgent(a.slug) }) }} onDragEnd={() => setDragSlug(null)}
         onDragOver={(e) => { if (dragSlug && dragSlug !== a.slug) e.preventDefault() }} onDrop={(e) => { e.preventDefault(); if (dragSlug) void reorder(dragSlug, a.slug) }}>
         <button type="button" className={`agents-roster-item${viewing(a.slug) ? ' selected' : ''}`} onClick={() => selectAgent(a.slug)} aria-pressed={viewing(a.slug)}>
           <span className="agent-portrait small"><AgentAvatar name={agentName(a)} url={avatars[a.slug]} siblings={rosterNames} fill /></span><span>{(() => {
-            const name = <strong>{agentName(a)}{superMembers?.has(a.slug) && <span className="super-roster-tag">{t('orbits.badge.super')}</span>}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
+            const name = <strong>{agentName(a)}{hidden.has(a.slug) && <em className="agents-roster-off">{t('agentVisibility.hidden')}</em>}{superMembers?.has(a.slug) && <span className="super-roster-tag">{t('orbits.badge.super')}</span>}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
             const engine = agentEngineOf(a)
             // 跑在别的 harness 上的行尾小标(Tangu 上的不标);这台电脑上没装的再标「未安装」
             return engine ? <span className="agents-roster-name">{name}{agentEngineState(engine, engines) === 'not-installed' && <em className="agents-roster-off" data-engine-missing>{t('agentEngine.notInstalled')}</em>}<em className="agents-roster-off agents-roster-engine" data-agent-engine={engine}>{agentEngineLabel(engine)}</em></span> : name
@@ -312,6 +316,7 @@ export function AgentsRosterView() {
           { id: 'down', label: t('agentProfile.moveDown'), icon: <ArrowDown size={14} />, disabled: rosterBusy || agents.at(-1)?.slug === a.slug, onSelect: () => void reorder(a.slug, agents[agents.indexOf(a) + 1]?.slug || a.slug, true) },
           { id: 'default', label: t('agentProfile.makeDefault'), icon: <Star size={14} />, disabled: rosterBusy || a.slug === defaultSlug || !!a.disabled, onSelect: () => void setDefault(a.slug) },
           ]),
+          { id: 'visibility', label: t(hidden.has(a.slug) ? 'agentVisibility.show' : 'agentVisibility.hide'), icon: hidden.has(a.slug) ? <Eye size={14} /> : <EyeOff size={14} />, onSelect: () => setRosterError(toggle(a.slug) ? '' : t('agentVisibility.failed')) },
           { id: 'disable', label: t(a.disabled ? 'agentProfile.enable' : 'agentProfile.disable'), icon: a.disabled ? <Eye size={14} /> : <EyeOff size={14} />, disabled: rosterBusy || (!a.disabled && (a.slug === defaultSlug || a.slug === 'muse')), onSelect: () => void toggleDisabled(a) },
           { id: 'delete', label: t('agentProfile.delete'), icon: <Trash2 size={14} />, danger: true, disabled: rosterBusy || a.slug === 'xyra' || a.slug === defaultSlug, onSelect: () => { setRosterError(''); setRemoving(a) } },
         ]}><MoreHorizontal size={15} /></CapabilityMenu>
@@ -346,6 +351,8 @@ const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
 const CREATE_LOCKED: Section[] = ['mcp', 'human', 'growth', 'schedule']
+const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
+
 function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
   const { t, locale } = useI18n()
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
@@ -357,6 +364,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     : create?.draftKey ?? `${compact ? 'details' : 'space'}:${agent.slug}`
   const inlineScopeCurrent = () => inlineDraftScope === undefined || inlineDraftScope === profileConnectionScope(useApp.getState().cfg)
   const fixed = protectedPersona(agent.slug)
+  const portraitAccount = useApp(a => displayAccountOf(a.authInfo))
+  const portrait = !creating && portraitAccount != null && focusRef().kind === 'home' && canChoosePortrait(agent)
+    ? portraitPreference(portraitAccount) : undefined
   const [storedDraft] = useState(() => profileDrafts.get(draftKey) ?? (draftLeaf && inlineDraftScope
     ? profileDrafts.get(inlineProfileDraftKey(inlineDraftScope, agent.slug)) : undefined))
   useEffect(() => {
@@ -995,6 +1005,20 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         </div>
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         {slugError && <p className="agent-profile-error" role="alert">{t(slugError)}</p>}
+        {(portrait === null || portrait === 'builtin') && <div className="agent-profile-muted">
+          {portrait === null && t('agentProfile.legacyPortrait')}{' '}
+          <button type="button" className="profile-text-action" onClick={() => {
+            const state = useApp.getState()
+            if (portraitAccount == null || displayAccountOf(state.authInfo) !== portraitAccount || focusRef().kind !== 'home' ||
+              !state.agentDefs.some(canChoosePortrait) || portraitPreference(portraitAccount) !== portrait) return
+            try {
+              if (portrait === null) localStorage.setItem(portraitKey(portraitAccount), 'builtin')
+              else localStorage.removeItem(portraitKey(portraitAccount))
+              state.refreshAgents()
+              emitAgentsChange()
+            } catch { state.toast(t('agentVisibility.failed'), true) }
+          }}>{t(portrait === null ? 'agentProfile.usePortrait' : 'agentProfile.undoPortrait')}</button>
+        </div>}
         <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} maxLength={creating ? 300 : undefined} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
       {canMessage && nav.can({ action: 'open-agent-solo', payload: agent.slug }) && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}

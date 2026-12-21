@@ -1,3 +1,4 @@
+import { useAgentVisibility } from '../tangu/agentVisibility'
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, ImageUp, Loader2, Plus, Search, Settings2, Smile, Trash2, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
@@ -32,6 +33,7 @@ export function TeamProfile({ session, config, renderMember }: Props) {
     work: session ? a.teamWorkBySession[session.id] : undefined,
     running: session ? !!a.runningBySession[session.id] : false, connected: a.connState === 'ok',
   })))
+  const { hidden } = useAgentVisibility(s.agents)
   const [team, setTeam] = useState<TeamDef>()
   const [loaded, setLoaded] = useState(!config.teamSlug)
   const [loadError, setLoadError] = useState('')
@@ -110,7 +112,7 @@ export function TeamProfile({ session, config, renderMember }: Props) {
       setNotice(t('teamProfile.avatarRemoved'))
     } catch (e: any) { setError(String(e.message || e)) } finally { setAvatarBusy(false) }
   }
-  const candidates = s.agents.filter((a) => a.createdBy !== 'system' && !a.disabled && !draft.members.some((m) => m.slug === a.slug) && `${agentNames(a).join(' ')} ${a.description} ${a.slug}`.toLowerCase().includes(query.toLowerCase()))
+  const candidates = s.agents.filter((a) => a.createdBy !== 'system' && !a.disabled && !hidden.has(a.slug) && !draft.members.some((m) => m.slug === a.slug) && `${agentNames(a).join(' ')} ${a.description} ${a.slug}`.toLowerCase().includes(query.toLowerCase()))
   const teamAvatar = s.teamAvatarUrl && isTeamImageAvatar(draft.avatar) ? <img src={s.teamAvatarUrl} alt="" /> : (!isTeamImageAvatar(draft.avatar) && draft.avatar) || (draft.members.length
     ? <AvatarStack size={42} items={draft.members.map((member) => {
         const definition = agentFor(member.slug)

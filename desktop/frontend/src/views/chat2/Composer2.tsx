@@ -1,3 +1,4 @@
+import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { chatModeRender, isPluginModeId } from '../chatModes'
 import { useModeRender } from './useModeRender'
@@ -1292,14 +1293,15 @@ export const Composer2: React.FC<{
   const inGroup = !!groupChat && (groupAgents?.length || 0) >= 2
   const [mentionedProjects, setMentionedProjects] = useDraftField(draftKey, 'mentionedProjects')
   const projectMode = !!mentionProjects?.length
+  const { hidden } = useAgentVisibility(agents, activeSessionId)
   const mentionPool = useMemo<NormalAgentDef[]>(() => {
     // 私聊:候选 = 项目(借 NormalAgentDef 的 slug/name/description 三个字段承载,slug = 路径;不进 delegate 池)。
     if (projectMode) return (mentionProjects || []).map((p) => ({ slug: p.path, name: p.name, description: p.path } as NormalAgentDef))
-    if (!inGroup) return (agents || []).filter((a) => !a.disabled) // 停用的不进 @ 候选
+    if (!inGroup) return (agents || []).filter((a) => !a.disabled && !hidden.has(a.slug)) // 停用的不进 @ 候选
     const saved = (agents || []).filter((a) => groupAgents!.includes(a.slug))
     const seen = new Set(saved.map((a) => a.slug))
     return [...saved, ...(groupTempAgents || []).filter((a) => !seen.has(a.slug))]
-  }, [inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
+  }, [hidden, inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
   const mention = useMemo(() => {
     if (disabled || slashOpen || mentionDismissed) return null
     const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursorPos))
@@ -1987,7 +1989,7 @@ export const Composer2: React.FC<{
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
     active: !planMode && !groupActive && activePluginMode === undefined,
     disabled: running,
-    agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
+    agents: (agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === currentAgentSlug),
     currentAgentSlug,
     onNormalWork: onNormalWork || (() => {}),
     onAgentSwitch: !isEngine && !groupActive ? onAgentSwitch : undefined,
@@ -2125,7 +2127,7 @@ export const Composer2: React.FC<{
     <div className="t2c">
       {groupSetupOpen && (
         <GroupChatSetup
-          agents={(agents || []).filter((a) => !a.disabled || !!groupAgents?.includes(a.slug))}
+          agents={(agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || !!groupAgents?.includes(a.slug))}
           models={models}
           initialAgents={groupAgents || []}
           initialTempAgents={groupTempAgents}
