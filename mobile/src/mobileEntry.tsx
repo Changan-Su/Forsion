@@ -67,7 +67,7 @@ try {
   // ⚠️check:parity 抓不到这条(`setTr(translate)` 不是「导入名直接调用」那种形态,属它已登记的假阴性)。
   useApp.getState().setTr(translate)
   seedSingleColumnSpaceWindow()
-  installEngine(activateTangu)
+  installEngine(activateTangu, { explicitMediaResume: Capacitor.getPlatform() === 'android' })
   // Preserve the position on interruptions. Resuming the Activity must never start audio on its own.
   const interruptMedia = () => window.dispatchEvent(new Event('forsion:media-interruption'))
   if (Capacitor.isNativePlatform()) void CapApp.addListener('pause', interruptMedia).catch(() => {})

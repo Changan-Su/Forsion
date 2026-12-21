@@ -1,3 +1,4 @@
+import { playbackGate, watchHlsStartup, type PlaybackPolicy } from './playback'
 import { attachCaptions } from './captions'
 import type { MediaFailure, MediaFeature, MediaHost, MediaRef, MediaRequest, MediaSession, MediaState, MediaSelection, MediaTracks } from '@lcl/engine/media'
 
@@ -25,9 +26,9 @@ export type Attach = (
   controls: (tracks: MediaTracks, select: SelectTrack) => void,
 ) => () => void
 
-export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null) {
+export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null, policy: PlaybackPolicy = {}) {
   const drivers = new Map<string, Driver>()
-  const surfaces = new Map<HTMLMediaElement, { session: MediaSession; owner: object }>()
+  const surfaces = new Map<HTMLMediaElement, { session: MediaSession; owner: object; pause: () => void }>()
   let audible: HTMLMediaElement | undefined
   let disposed = false
   let teardown: (() => void) | undefined
@@ -37,8 +38,8 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
     const life = new AbortController()
     const { signal } = life
     const pause = () => {
-      for (const el of surfaces.keys()) {
-        if (!el.paused && el !== document.pictureInPictureElement) el.pause()
+      for (const [el, entry] of surfaces) {
+        if (el !== document.pictureInPictureElement) entry.pause()
       }
     }
     window.addEventListener('pagehide', pause, { signal })
@@ -96,6 +97,13 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
       const { input, matches } = select(request)
       const controller = new AbortController()
       const { signal } = controller
+      const gate = playbackGate(el, signal, policy)
+      // Pause also cancels recovery while the old source is detached.
+      let resumePending = false
+      function pause() {
+        resumePending = false
+        gate.pause()
+      }
       let finalState: MediaState | undefined
       const listeners = new Set<(state: MediaState) => void>()
       let phase: MediaState['phase'] = 'opening'
@@ -130,6 +138,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
       function listen(event: string, next?: MediaState['phase']) {
         el.addEventListener(event, () => {
           if (signal.aborted || error || renewing || attempt?.signal.aborted) return
+          if (event === 'playing' && gate.blocked()) { el.pause(); return }
           if (next) phase = next
           if (event === 'timeupdate' && !el.seeking && el.readyState >= 1) confirmed = el.currentTime
           if (event === 'volumechange' && el.muted && audible === el) audible = undefined
@@ -148,7 +157,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
           return () => { listeners.delete(listener) }
         },
         async command(action) {
-          if (signal.aborted || error || !detach) throw new Error('Media unavailable')
+          if (signal.aborted || error || (!detach && action.type !== 'pause')) throw new Error('Media unavailable')
           switch (action.type) {
             case 'select': {
               if (!tracks || !selectTrack) throw new Error('No tracks')
@@ -157,8 +166,8 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
               selectTrack(action.kind, action.index)
               return
             }
-            case 'play': return el.play()
-            case 'pause': el.pause(); return
+            case 'play': return gate.play(attempt!.signal, input?.format === 'hls', true)
+            case 'pause': pause(); return
             case 'seek':
               if (!features.includes('seek') || !Number.isFinite(action.atMs) || action.atMs < 0 || el.readyState < 1) throw new Error('Cannot seek')
               if (el.seekable.length && !state().rangesMs.some(([a, b]) => action.atMs >= a && action.atMs <= b)) throw new Error('Outside seekable range')
@@ -185,7 +194,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         session.close()
         return session
       }
-      surfaces.set(el, { session, owner })
+      surfaces.set(el, { session, owner, pause })
       let confirmed = 0
       let renewing = false
       let renewed = false
@@ -195,7 +204,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         const expired = source.expiresAt != null && source.expiresAt <= Date.now()
         if (!renewed && expired && source.version && source.renew && (reason === 'expired' || status === 401 || status === 403)) {
           renewing = renewed = true
-          const resume = !el.paused && !el.ended
+          resumePending = !el.paused && !el.ended
           const at = confirmed
           stopAttempt()
           phase = 'opening'
@@ -208,15 +217,15 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
             renewing = false
             if (next.version !== source.version || next.format !== source.format || new URL(next.url).origin !== new URL(source.url).origin
               || next.expiresAt != null && next.expiresAt <= Date.now()) return fail('expired')
-            void start(next, 0, at, resume)
+            void start(next, 0, at)
           }).catch(() => fail('expired'))
           return
         }
         if (reason === 'decode' && matches.length > 1 && !fallbackUsed) {
           fallbackUsed = true
-          const resume = !el.paused
+          resumePending = !el.paused
           stopAttempt()
-          void start(source, 1, confirmed, resume)
+          void start(source, 1, confirmed)
           return
         }
         fail(reason)
@@ -229,7 +238,7 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
         selectTrack = undefined
         cleanup?.()
       }
-      async function start(source: MediaInput, index = 0, at = 0, resume = false) {
+      async function start(source: MediaInput, index = 0, at = 0) {
         if (signal.aborted) return
         const match = matches[index]
         if (!match) return fail('unsupported')
@@ -245,12 +254,13 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
           if (!index && !fallbackUsed && matches.length > 1) {
             fallbackUsed = true
             stopAttempt()
-            return void start(source, 1, at, resume)
+            return void start(source, 1, at)
           }
           return fail('load')
         }
         if (current.aborted) return
         features = match.features
+        if (policy.webKit && source.format === 'hls') watchHlsStartup(el, current)
         el.addEventListener('error', () => {
           // A WebView poster error has no media error. Let the HLS driver try one decoder recovery.
           if (!el.error) return
@@ -259,10 +269,13 @@ export function createMediaRuntime(resolve: (ref: MediaRef) => MediaInput | null
             current.addEventListener('abort', () => clearTimeout(timer), { once: true })
           } else failed(el.error.code === 3 ? 'decode' : 'load')
         }, { signal: current })
-        if (at || resume) el.addEventListener('loadedmetadata', () => {
+        if (at || resumePending) el.addEventListener('loadedmetadata', () => {
           if (current.aborted) return
           if (at && (!Number.isFinite(el.duration) || at < el.duration)) el.currentTime = at
-          if (resume) void el.play().catch(() => {})
+          if (resumePending) {
+            resumePending = false
+            void gate.play(current, source.format === 'hls', false).catch(() => {})
+          }
         }, { once: true, signal: current })
         try {
           const cleanup = attach(el, failed, (available, choose) => {

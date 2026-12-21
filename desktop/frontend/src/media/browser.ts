@@ -99,13 +99,13 @@ export const hlsDriver: Driver = {
   prepare: prepareHls,
 }
 
-export function installMediaLayer(resolveVersioned?: (ref: MediaRef) => MediaInput | null) {
+export function installMediaLayer(resolveVersioned?: (ref: MediaRef) => MediaInput | null, requireExplicitResume = false) {
   const runtime = createMediaRuntime(ref => {
     if (ref.source !== 'versioned') return resolve(ref)
     const input = resolveVersioned?.(ref)
     if (!input?.version || streamInput(input.url)?.format !== input.format) return null
     return input
-  })
+  }, { requireExplicitResume, webKit: typeof navigator !== 'undefined' && navigator.vendor?.startsWith('Apple') })
   if (typeof window !== 'undefined') runtime.observeWindow()
   runtime.register(elementDriver)
   runtime.register(previewDriver)

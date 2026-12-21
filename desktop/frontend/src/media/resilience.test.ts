@@ -253,3 +253,159 @@ it('falls back to a bounded whole MP4 only when segmentation is unsupported', as
     expect(fail).not.toHaveBeenCalled()
   } finally { life.abort(); close(); vi.doUnmock('./mp4') }
 })
+
+it('waits for buffered WebKit HLS data, and cancels stale starts on pause or replacement', async () => {
+  const r = createMediaRuntime(() => ({ format: 'hls', url }), { webKit: true })
+  r.register(backend('a', () => () => {}))
+  const el = document.createElement('video')
+  el.muted = true
+  let ready = 1
+  Object.defineProperty(el, 'readyState', { get: () => ready })
+  const play = vi.spyOn(el, 'play').mockResolvedValue(undefined)
+  const s = r.host.open(request, el, {})
+  await tick()
+  const pending = s.command({ type: 'play' })
+  expect(play).not.toHaveBeenCalled()
+  el.dispatchEvent(new Event('canplay'))
+  expect(play).not.toHaveBeenCalled()
+  await s.command({ type: 'pause' })
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  const second = s.command({ type: 'play' })
+  const next = r.host.open(request, el, {})
+  await expect(second).rejects.toMatchObject({ name: 'AbortError' })
+  await tick()
+  const third = next.command({ type: 'play' })
+  ready = 3
+  el.dispatchEvent(new Event('canplay'))
+  await third
+  expect(play).toHaveBeenCalledTimes(1)
+  r.host.dispose()
+})
+
+it('nudges only a stationary buffered WebKit start and never a pause, normal playback or new source', async () => {
+  vi.useFakeTimers()
+  const r = createMediaRuntime(() => ({ format: 'hls', url }), { webKit: true })
+  r.register(backend('a', () => () => {}))
+  const el = document.createElement('video')
+  let pos = 0.123
+  const move = vi.fn((t: number) => { pos = t })
+  Object.defineProperties(el, {
+    currentTime: { get: () => pos, set: move },
+    paused: { value: false }, readyState: { value: 4 }, playbackRate: { value: 1 },
+    buffered: { value: { length: 1, start: () => 0.023, end: () => 10 } },
+  })
+  r.host.open(request, el, {})
+  await Promise.resolve()
+  el.dispatchEvent(new Event('playing'))
+  pos += 0.2
+  vi.advanceTimersByTime(1000)
+  el.dispatchEvent(new Event('playing'))
+  el.dispatchEvent(new Event('pause'))
+  vi.advanceTimersByTime(1000)
+  expect(move).not.toHaveBeenCalled()
+  pos = 0.123
+  el.dispatchEvent(new Event('playing'))
+  vi.advanceTimersByTime(1000)
+  expect(move).toHaveBeenCalledWith(0.133)
+  el.dispatchEvent(new Event('playing'))
+  vi.advanceTimersByTime(1000)
+  r.host.open(request, el, {})
+  await Promise.resolve()
+  el.dispatchEvent(new Event('playing'))
+  r.host.dispose()
+  vi.advanceTimersByTime(1000)
+  expect(move).toHaveBeenCalledTimes(1)
+})
+
+it('holds Android playback through unsolicited focus gain, then lets the user resume', async () => {
+  const r = createMediaRuntime(() => ({ format: 'file', url }), { requireExplicitResume: true })
+  r.register(backend('a', () => () => {}))
+  r.observeWindow()
+  const el = document.createElement('video')
+  let paused = true
+  Object.defineProperties(el, {
+    paused: { get: () => paused },
+    readyState: { value: 4 },
+    seekable: { value: { length: 1, start: () => 0, end: () => 12 } },
+  })
+  vi.spyOn(el, 'pause').mockImplementation(() => { paused = true })
+  const start = () => {
+    paused = false
+    el.dispatchEvent(new Event('play'))
+    el.dispatchEvent(new Event('playing'))
+  }
+  vi.spyOn(el, 'play').mockImplementation(async () => start())
+  const s = r.host.open(request, el, {})
+  await tick()
+  start()
+  expect(s.state().phase).toBe('playing')
+  el.pause()
+  el.dispatchEvent(new Event('pause'))
+  el.dispatchEvent(new Event('pointerdown'))
+  el.currentTime = 3
+  el.dispatchEvent(new Event('seeked'))
+  el.currentTime = 3.23
+  start()
+  expect(el.currentTime).toBe(3)
+  expect(paused).toBe(true)
+  expect(s.state().phase).toBe('paused')
+  await s.command({ type: 'play' })
+  expect(paused).toBe(false)
+  window.dispatchEvent(new Event('forsion:media-interruption'))
+  start()
+  expect(paused).toBe(true)
+  r.host.dispose()
+})
+
+it('limits Android native control touches to the paused player that received them', async () => {
+  const r = createMediaRuntime(() => ({ format: 'file', url }), { requireExplicitResume: true })
+  r.register(backend('a', () => () => {}))
+  const a = document.createElement('video')
+  const b = document.createElement('video')
+  const pauseA = vi.spyOn(a, 'pause')
+  const pauseB = vi.spyOn(b, 'pause')
+  document.body.append(a, b)
+  try {
+    r.host.open(request, a, {})
+    r.host.open(request, b, {})
+    await tick()
+    a.dispatchEvent(new Event('pause'))
+    b.dispatchEvent(new Event('pause'))
+    const touch = new Event('pointerover', { bubbles: true })
+    Object.defineProperties(touch, { isTrusted: { value: true }, pointerType: { value: 'touch' } })
+    b.dispatchEvent(touch)
+    a.dispatchEvent(new Event('play'))
+    b.dispatchEvent(new Event('play'))
+    expect(pauseA).toHaveBeenCalledTimes(1)
+    expect(pauseB).not.toHaveBeenCalled()
+    b.dispatchEvent(new Event('pause'))
+    b.dispatchEvent(new Event('play'))
+    expect(pauseB).toHaveBeenCalledTimes(1)
+  } finally {
+    r.host.dispose()
+    a.remove()
+    b.remove()
+  }
+})
+
+it.each(['pause', 'interrupt', 'continue'])('respects %s while renewing a playing WebKit stream', async mode => {
+  const source: MediaInput = { url, format: 'hls', version: 'v1', renew: async () => ({ ...source, expiresAt: undefined }) }
+  const r = createMediaRuntime(() => source, { webKit: true })
+  r.observeWindow()
+  const errors: Parameters<Attach>[1][] = []
+  r.register(backend('a', (_, fail) => { errors.push(fail); return () => {} }))
+  const el = document.createElement('video')
+  Object.defineProperties(el, { paused: { value: false }, readyState: { value: 3 } })
+  const play = vi.spyOn(el, 'play').mockResolvedValue(undefined)
+  const session = r.host.open(request, el, {})
+  await tick()
+  source.expiresAt = 1
+  errors[0]('denied', 403)
+  if (mode === 'pause') await session.command({ type: 'pause' })
+  await tick()
+  expect(errors).toHaveLength(2)
+  if (mode === 'interrupt') window.dispatchEvent(new Event('forsion:media-interruption'))
+  el.dispatchEvent(new Event('loadedmetadata'))
+  expect(play).toHaveBeenCalledTimes(mode === 'continue' ? 1 : 0)
+  r.host.dispose()
+})

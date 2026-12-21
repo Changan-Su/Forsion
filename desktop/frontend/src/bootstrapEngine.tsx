@@ -126,7 +126,7 @@ const DELEGATED_COMMANDS = new Set(['toggle-left', 'toggle-right', 'theme-mode',
 /** activateTangu = Tangu 唯一的入口(features/tangu.tsx 导出的那个):静态 import 进来的(dev / 网页 / 手机),
  *  或者打包版从界面包里取出来的(coreTangu/load.ts,界面热更新 4b)。这里不静态引它:一引,打包版的主产物里
  *  就多了一份 Tangu 的模块状态,和运行时加载的那份各管各的。 */
-export function installEngine(activateTangu: (host: TanguHost) => void): void {
+export function installEngine(activateTangu: (host: TanguHost) => void, options: { explicitMediaResume?: boolean } = {}): void {
   if (installed) return
   installed = true
 
@@ -135,7 +135,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerMessages(LCL_MESSAGES)
   setEngineI18n(useI18n, translate)
   // 对象层(LCL 对象统一):能力 / 确认 / 失败上报 + Space 等对象类型与动作。三端都经这里装,不另补。
-  installMediaLayer()
+  installMediaLayer(undefined, options.explicitMediaResume)
   installObjectLayer()
   installFileTabMenu()
   // 标签页标题是建面板那一刻快照进布局的:切语言后没被视图改过名的面板(「主页」等)按新语言重取(W-10)
