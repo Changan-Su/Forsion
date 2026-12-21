@@ -23,6 +23,7 @@
  * 自己不跑 loop)—— 它经 handleRealtimeUpgrade 接手 Upgrade,把「连哪个上游」「委派的 run 交给谁跑」换成自己的,其余(人设、
  * 转写落库、改正、重连)是同一份代码。网关上人设从云端取(cloudAgentStore / brain.memory),不读本机文件。
  */
+import { voiceActivity } from '../contracts/voiceActivity.js';
 import { getAgentForRun } from '../agents/standIn.js';
 import type { IncomingMessage, Server } from 'node:http';
 import { channelHub } from '../channels/hub.js';
@@ -356,6 +357,14 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   let switchSeq = 0;
   let lastProgressAt = 0;
   let userSpeaking = false;
+  const activity = voiceActivity();
+  let waitingForSpeech = false;
+  let interrupted: Promise<boolean> | undefined;
+  let stoppedItem: string | null = null;
+  let responseId: string | undefined;
+  const liveCalls = new Set<string>();
+  const responseItems = new Map<string, string | null>();
+  const bare = (x = ''): string => x.replace(/[\s\p{P}]/gu, '');
   // 念进度那一轮:我们为进度要的回复不落库,里面要是调了 ask_tangu 也不认(屏上的字不是用户的请求)。
   let progressPending = false;
   let respondingForProgress = false;
@@ -409,7 +418,13 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   const sendText = (text: string): void => {
     const s = start!;
     const key = `typed:${uuidv4()}`;
+    if (live && liveRun) interruptLive();
     lastUserItem = key;
+    waitingForSpeech = false;
+    if (live && isStopUtterance(text)) {
+      stoppedItem = key;
+      if (liveRun || stopUnconfirmed || interrupted) stopByWords();
+    }
     const entry = userRow(key);
     entry.text = text;
     entry.typed = true;
@@ -443,15 +458,29 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     const s = start!;
     const item = lastUserItem;
     const entry = item ? userRow(item) : null;
-    // 等触发这次委派的那段话落库(转写可能比工具调用晚到);等不到就退回「任务原文当本轮用户消息」。
+    // 普通委派拿不到转写可用任务原文。实时操控要等这一句落库，超时就不动。
     const reuse = entry ? await Promise.race([entry.row, new Promise<null>((r) => setTimeout(() => r(null), 3000))]) : null;
     await persist;
     if (closed) return;
+    if (liveSeqAtCall !== undefined) {
+      const ok = !interrupted || await interrupted;
+      if (closed || !live || liveSeq !== liveSeqAtCall) return;
+      if (!ok || !reuse || item !== lastUserItem || waitingForSpeech || (item && item === stoppedItem)) {
+        // A prior provider job can outlive a failed correction. Never drop
+        // the stop handle merely because the new transcript was lost.
+        interrupted = stopLive();
+        const stopped = await interrupted;
+        if (closed || !live || liveSeq !== liveSeqAtCall + 1) return;
+        stopUnconfirmed = !stopped;
+        report(stopped ? 'The latest request was not confirmed. Ask the user to repeat it.' : 'The previous task may still be running. Ask the user to check the screen.', liveSeq, stopped ? undefined : lines().unconfirmed);
+        return;
+      }
+      interrupted = undefined;
+    }
     // 屏上那行来自旁路语音识别(qwen3-asr),会听错(10-02 实报:「贪吃蛇」落成「看知识」),而实时模型自己听对了。
     // 用它交来的原话改正那一行 —— 委派 run 的输入按这行从库里拼,不改正 Tangu 就照错字办事。打字那行本来就准,不动。
     const voiced = !!entry && !entry.typed;
     // 只差标点 / 空白不算听错(实测实时模型常把句末句号省掉),不改,省得把原话的标点抹掉。
-    const bare = (x = ''): string => x.replace(/[\s\p{P}]/gu, '');
     if (reuse && voiced && bare(heard) && bare(heard) !== bare(entry!.text) && deps().state.correctUserMessage) {
       try {
         if (await deps().state.correctUserMessage!({ id: reuse, sessionId: s.session_id, content: heard })) {
@@ -544,8 +573,16 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
 
   /** 喊停保险(12-19 用户定,不靠模型):开着实时操控、有在做的事时,这一轮转写整句是停止词 → 直接停,停没停照实告诉模型。 */
   let wordStop: { at: number; done: Promise<boolean> } | null = null;
+  // Revoke the old provider task before ASR or a second model call. Silence,
+  // timeouts and failed transcription never resume that task.
+  const interruptLive = (): void => {
+    if (!live || !liveHost) return;
+    waitingForSpeech = true;
+    if (liveRun) interrupted = stopLive();
+  };
   const stopByWords = (): void => {
-    const done = stopLive();
+    const done = interrupted && !liveRun && !stopUnconfirmed ? interrupted : stopLive();
+    interrupted = done;
     const mine = liveSeq; // stopLive 同步就占了号
     wordStop = { at: Date.now(), done };
     void done.then((ok) => {
@@ -613,7 +650,9 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
   const liveOff = (): void => {
     if (!live) return;
     live = false;
-    void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task on the computer stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
+    waitingForSpeech = true;
+    interrupted = stopLive();
+    void interrupted.then((ok) => { if (!ok) report('Tangu could not confirm the task on the computer stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
     void pushLiveSession(false).catch((e) => console.warn('[realtime] live control update failed:', e?.message || e));
   };
 
@@ -647,6 +686,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       case 'input_audio_buffer.speech_started':
         // 用户开口:模型还在生成就掐掉(客户端那边同时清空播放队列)。
         userSpeaking = true;
+        interruptLive();
         if (responding) toUpstream({ type: 'response.cancel' });
         break;
       case 'input_audio_buffer.speech_stopped':
@@ -657,6 +697,8 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         respondingForProgress = progressPending;
         progressPending = false;
         respondingTo = lastUserItem;
+        responseId = m.response?.id;
+        if (responseId && !responseItems.has(responseId)) responseItems.set(responseId, respondingTo);
         pendingReply = '';
         break;
       case 'response.done': {
@@ -684,7 +726,12 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
       }
       case 'input_audio_buffer.committed':
         userSpeaking = false;
-        if (typeof m.item_id === 'string') { lastUserItem = m.item_id; userRow(m.item_id); commitSeq.set(m.item_id, liveSeq); }
+        if (typeof m.item_id === 'string' && !userRows.has(m.item_id)) {
+          lastUserItem = m.item_id;
+          userRow(m.item_id);
+          commitSeq.set(m.item_id, liveSeq);
+          waitingForSpeech = false;
+        }
         break;
       case 'conversation.item.input_audio_transcription.completed': {
         const text = String(m.transcript || '').trim();
@@ -696,7 +743,10 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         if (dialect) respondingForProgress = false;
         const atCommit = typeof m.item_id === 'string' ? commitSeq.get(m.item_id) : undefined;
         if (typeof m.item_id === 'string') commitSeq.delete(m.item_id);
-        if (live && liveHost && (liveRun || stopUnconfirmed) && atCommit === liveSeq && isStopUtterance(text)) stopByWords();
+        if (live && liveHost && m.item_id === lastUserItem && atCommit !== undefined && isStopUtterance(text)) {
+          stoppedItem = m.item_id;
+          if (liveRun || stopUnconfirmed || interrupted) stopByWords();
+        }
         const id = uuidv4();
         if (entry) entry.text = text;
         save(async () => {
@@ -712,23 +762,53 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
         pendingReply += String(m.transcript || '');
         break;
       case 'response.function_call_arguments.done': {
+        // Responses can finish after a stop, a correction, or switching live
+        // control off. Never let an old call fall back to ordinary delegation.
+        if (liveEver && (m.name === 'ask_tangu' || m.name === 'stop_tangu')) {
+          const stale = (responseId && m.response_id && responseId !== m.response_id)
+            || (m.response_id && responseItems.has(m.response_id) && responseItems.get(m.response_id) !== lastUserItem)
+            || (responding && respondingTo && respondingTo !== lastUserItem)
+            || (m.call_id && liveCalls.has(m.call_id));
+          // Some duplex events have no response id. For an unbound action
+          // require the provider's verbatim heard field to match this final.
+          let unbound = false;
+          if (dialect && lastUserItem && !m.response_id) {
+            const text = userRows.get(lastUserItem)?.text;
+            if (m.name === 'ask_tangu') {
+              let heard = '';
+              try { heard = String(JSON.parse(m.arguments || '{}').heard || ''); } catch { /* reject */ }
+              unbound = !bare(text) || bare(heard) !== bare(text);
+            } else unbound = !text || !isStopUtterance(text);
+          }
+          if (stale || unbound || waitingForSpeech || (m.name === 'ask_tangu' && !lastUserItem) || (m.name === 'ask_tangu' && lastUserItem && stoppedItem === lastUserItem)) {
+            ignoreCall(m.call_id);
+            break;
+          }
+          if (m.call_id) liveCalls.add(m.call_id);
+        }
         // 只有开着实时操控时才给了这个工具;关着时模型凭空调来的照「没在做」答,什么也不停。
         // 关着时照旧不理(和以前一样);开着时交给提供者停(它知道这通电话在做什么,哪怕这边已当它结束)。
         if (m.name === 'stop_tangu' && live && liveHost) {
           // 喊停保险刚停过(这期间没起新的):照实答停没停,不再叫插件停第二次
           const ws = wordStop;
+          const stoppingSeq = liveSeq;
           if (ws && !liveRun && !stopUnconfirmed && Date.now() - ws.at < 15_000) {
             const callId = m.call_id;
             void ws.done.then((ok) => {
+              if (liveSeq !== stoppingSeq || !live || closed) { ignoreCall(callId); return; }
               if (ok) { toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopped', note: 'Tangu already stopped the task because the user said stop.' }) } }); return; }
               // 没确认停:这次照常再叫插件停一次
               toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'stopping' }) } });
-              void stopLive().then((ok2) => { if (!ok2) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
+              interrupted = stopLive();
+              void interrupted.then((ok2) => { if (!ok2) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
             });
             break;
           }
           toUpstream({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: m.call_id, output: JSON.stringify({ status: 'stopping' }) } });
-          void stopLive().then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
+          if (lastUserItem) stoppedItem = lastUserItem;
+          else waitingForSpeech = true;
+          interrupted = stopLive();
+          void interrupted.then((ok) => { if (!ok) report('Tangu could not confirm the task stopped. Tell the user to check the screen.', undefined, lines().unconfirmed); });
           break;
         }
         if (m.name !== 'ask_tangu') { ignoreCall(m.call_id); break; }
@@ -835,6 +915,7 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
     up.on('close', (code, reason) => {
       const why = reason.toString() || `upstream closed (${code})`;
       if (closed || reconnects >= MAX_RECONNECTS || !retryableUpstream(code, why)) return end(why);
+      interruptLive();
       reconnects++;
       console.warn(`[realtime] upstream dropped (${why}); reconnecting ${reconnects}/${MAX_RECONNECTS}`);
       // 豆包:文字条目模型不读,重答不了(别让客户端掐掉半句等一个不会来的重答);还没念的话带到新连接上念
@@ -859,8 +940,12 @@ function handleCall(client: WebSocket, caller: RealtimeCaller, host: RealtimeVoi
 
   client.on('message', (data, isBinary) => {
     if (isBinary) {
+      const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+      if (live && liveHost && buf.length >= 2) {
+        const pcm = buf.byteOffset % 2 ? Uint8Array.from(buf) : buf;
+        if (activity(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1))) interruptLive();
+      }
       if (upstream?.readyState === WebSocket.OPEN) {
-        const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
         toUpstream({ type: 'input_audio_buffer.append', audio: buf.toString('base64') });
       }
       return;

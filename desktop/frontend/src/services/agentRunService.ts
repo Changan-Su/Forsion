@@ -156,10 +156,41 @@ export async function checkRunReceipt(t: EngineTarget, sessionId: string, reques
   } catch { return null }
 }
 
+export async function interruptComputerInput(t: EngineTarget, id: string): Promise<string | null> {
+  const r = await engineRequest(t, '/agent/runs/' + encodeURIComponent(id) + '/steer', {
+    method: 'POST', body: JSON.stringify({ interrupt_input: true }), signal: AbortSignal.timeout(2000),
+  })
+  if (r.status === 409) return null
+  if (!r.ok) throw new Error('Input interruption was not confirmed')
+  const { brake } = await r.json()
+  if (!brake || typeof brake !== 'string') throw new Error('Invalid input interruption receipt')
+  return brake
+}
+
+export async function startVoiceRun(t: EngineTarget, params: Parameters<typeof startRun>[1], signal: AbortSignal): Promise<StartRunResult> {
+  if (t.via !== 'local') return startRun(t, params)
+  const response = await engineRequest(t, '/agent/voice-starts', {
+    method: 'POST', body: JSON.stringify({ session_id: params.sessionId }), signal,
+  })
+  if (!response.ok) throw new Error('Could not reserve local voice task')
+  const { id } = await response.json()
+  if (typeof id !== 'string' || !id) throw new Error('Missing voice reservation')
+  const cancel = () => { void engineRequest(t, '/agent/voice-starts/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}) }
+  if (signal.aborted) { cancel(); signal.throwIfAborted() }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    return await startRun(t, { ...params, voiceStart: id })
+  } catch (error) {
+    if (!signal.aborted) cancel()
+    throw error
+  } finally { signal.removeEventListener('abort', cancel) }
+}
+
 export async function startRun(
   t: EngineTarget,
   params: {
     sessionId: string
+    voiceStart?: string
     requestId?: string
     retryOf?: string
     message: string
@@ -185,6 +216,7 @@ export async function startRun(
     body: JSON.stringify({
       session_id: params.sessionId,
       client_request_id: params.requestId,
+      voice_start: params.voiceStart,
       retry_of: params.retryOf,
       model_id: params.modelId || undefined,
       app_id: AGENT_APP_ID,
@@ -276,11 +308,11 @@ export async function abortRunAndWait(t: EngineTarget, runId: string, sessionId:
 export async function steerRun(
   t: EngineTarget,
   runId: string,
-  params: { message: string; attachments?: Attachment[]; newTopic?: boolean },
+  params: { message: string; attachments?: Attachment[]; newTopic?: boolean; voiceBrake?: string },
 ): Promise<{ ok: boolean; reason?: string; userMessageId?: string }> {
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
     method: 'POST',
-    body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}) }),
+    body: JSON.stringify({ message: params.message, voice_brake: params.voiceBrake, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}) }),
   })
   if (r.status === 409) return { ok: false, reason: 'not_active' }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)

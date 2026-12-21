@@ -74,7 +74,7 @@ describe('TurnRouter', () => {
     let release!: () => void
     const p = port(null)
     const slowStart = p.start
-    p.start = async (text) => { await new Promise<void>((r) => { release = r }); const id = await slowStart(text); p.active = id; return id }
+    p.start = async (text, signal) => { await new Promise<void>((r) => { release = r }); const id = await slowStart(text, signal); p.active = id; return id }
     const r = createTurnRouter(p)
     const a = r.final('第一句')
     const b = r.final('第二句')
@@ -114,4 +114,49 @@ describe('TurnRouter', () => {
     p.steer = async (id, text) => { p.calls.push(`steer:${id}:${text}`); return 'mB' }
     expect(await r.runEnded('A')).toEqual({ kind: 'steered', runId: 'B', messageId: 'mB' })
   })
+})
+
+describe('停止边界', () => {
+  it('建任务中停，不能假确认或留下迟到的任务', async () => {
+    const p = port(null)
+    let release!: (id: string) => void
+    p.start = () => new Promise(resolve => { release = resolve })
+    const router = createTurnRouter(p)
+    const pending = router.final('播放第三首')
+    await vi.waitFor(() => expect(release).toBeDefined())
+    const stopped = await router.final('停下')
+    release('late')
+    expect(await pending).toEqual({ kind: 'ignored' })
+    expect(stopped).toMatchObject({ confirmed: false })
+    expect(p.calls).toEqual(['abort:late'])
+  })
+
+  it('插话迟到的拒收和排队的下一句都不能越过停止', async () => {
+    const p = port('old')
+    let release!: (id: null) => void
+    p.steer = () => new Promise(resolve => { release = resolve })
+    const router = createTurnRouter(p)
+    const pending = router.final('换第五首')
+    const queued = router.final('大声点')
+    await vi.waitFor(() => expect(release).toBeDefined())
+    await router.final('停')
+    p.active = null
+    release(null)
+    expect(await pending).toEqual({ kind: 'ignored' })
+    expect(await queued).toEqual({ kind: 'ignored' })
+    expect(await router.runEnded('old')).toBeNull()
+    expect(p.calls).toEqual(['abort:old'])
+  })
+})
+
+it('卡住的旧插话不再阻挡停止后的新请求', async () => {
+  const p = port('old')
+  const caught = vi.fn()
+  p.steer = async () => { caught(); return new Promise(() => {}) }
+  const r = createTurnRouter(p)
+  void r.final('转向')
+  await vi.waitFor(() => expect(caught).toHaveBeenCalled())
+  await r.final('停下')
+  p.active = null
+  expect(await r.final('新的指令')).toEqual({ kind: 'started', runId: 'r1' })
 })

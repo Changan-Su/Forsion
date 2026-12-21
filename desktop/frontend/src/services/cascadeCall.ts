@@ -14,13 +14,14 @@
  *   单例 <audio>:麦克风回声消除认 WebAudio 外放,口型 / 光环也读这里的电平)。进度句、审批句、「好，停了」接通时预合成。
  * - 打断:speech_started → 音量压到三成;听写出了 ≥ 2 个字 → 停当前这句(队里的留着);定稿只有语气词 → 恢复,从下一句接着念;
  *   定稿是真话 → 清掉队列,run 不停。插进去的话在引擎读到它(turn_boundary 里带着它的 id)之前,这一轮的 token 是旧话,不念。
- * - 挂断 / 关窗:停放音、关听写、退订;正在跑的 run 不停,结果照常落主窗。
+ * - 挂断 / 关窗:停放音、关听写、退订;撤销未完成的启动并制动本机会话的电脑输入，已有任务的结果仍留在主窗。
  */
+import { voiceActivity } from '../../../../tangu-agent/src/contracts/voiceActivity'
 import type { EngineTarget } from './engine/target'
 import type { AgentConfig, AgentRunEvent } from '../types'
 import type { OpenVoiceInput, VoiceInputConnection } from '../../../shared/voiceInputStream'
 import { VOICE_INPUT_RATE } from '../../../shared/voiceInputStream'
-import { abortRunAndWait, expediteSteer, listActiveRuns, startRun, steerRun, subscribeRunEvents } from './agentRunService'
+import { abortRunAndWait, expediteSteer, listActiveRuns, interruptComputerInput, startVoiceRun, steerRun, subscribeRunEvents } from './agentRunService'
 import { synthesizeTts } from './backendService'
 import { BARGE_IN_RMS, claimCall, getCall as currentState, onCallEvent, type CallState } from './realtimeCall'
 import { CALL_VOICE_BEAT_MS, CALL_VOICE_TICK_MS, postCallVoice } from './callVoice'
@@ -62,9 +63,9 @@ registerMessages({
 export interface TurnPort {
   /** 这个会话此刻在跑的 run(running / queued);读失败抛错。 */
   activeRun(): Promise<string | null>
-  start(text: string): Promise<string>
+  start(text: string, signal: AbortSignal): Promise<string>
   /** 收下了 → 引擎给的这条用户消息 id(老引擎不给时是 '');null = 这一轮已经在收尾,收不下插话。 */
-  steer(runId: string, text: string): Promise<string | null>
+  steer(runId: string, text: string, signal: AbortSignal): Promise<string | null>
   expedite(runId: string): Promise<void>
   /** true = 引擎确认这一轮停下了。 */
   abort(runId: string): Promise<boolean>
@@ -79,6 +80,8 @@ export type TurnOutcome =
   | { kind: 'deferred'; runId: string }
 
 export interface TurnRouter {
+  /** 撤销在途请求，清空旧指令及等待补发的话。已接收的任务另行制动。 */
+  interrupt(): void
   /** 一段听写定稿。串行处理:上一段还没路由完,这一段排在它后面(不并发起两轮)。整句停止词不排队,当场停。 */
   final(text: string): Promise<TurnOutcome>
   /** 某一轮确实结束了:之前因为它在收尾而没插进去的话,现在照常路由(那时又有别的在跑就插进那一轮)。
@@ -94,46 +97,76 @@ export function createTurnRouter(port: TurnPort): TurnRouter {
     chain = next.catch(() => {})
     return next
   }
-  const route = async (text: string): Promise<TurnOutcome> => {
-    const active = await port.activeRun()
-    if (active) {
-      const queued = deferred.get(active)
-      if (queued) { queued.push(text); return { kind: 'deferred', runId: active } }
-      const id = await port.steer(active, text)
-      if (id !== null) {
-        await port.expedite(active).catch(() => {})
-        return { kind: 'steered', runId: active, messageId: id }
+  let turn = new AbortController()
+  const starting = new Set<AbortSignal>()
+  const ignored = { kind: 'ignored' } as const
+  const interrupt = () => {
+    turn.abort()
+    turn = new AbortController()
+    deferred.clear()
+  }
+  const route = async (text: string, signal: AbortSignal): Promise<TurnOutcome> => {
+    if (signal.aborted) return ignored
+    try {
+      const active = await port.activeRun()
+      if (signal.aborted) return ignored
+      if (active) {
+        const queued = deferred.get(active)
+        if (queued) { queued.push(text); return { kind: 'deferred', runId: active } }
+        const id = await port.steer(active, text, signal)
+        if (signal.aborted) return ignored
+        if (id !== null) {
+          await port.expedite(active).catch(() => {})
+          return signal.aborted ? ignored : { kind: 'steered', runId: active, messageId: id }
+        }
+        deferred.set(active, [text])
+        return { kind: 'deferred', runId: active }
       }
-      deferred.set(active, [text])
-      return { kind: 'deferred', runId: active }
+      starting.add(signal)
+      try {
+        const runId = await port.start(text, signal)
+        if (!signal.aborted) return { kind: 'started', runId }
+        await port.abort(runId)
+        return ignored
+      } finally { starting.delete(signal) }
+    } catch (error) {
+      if (signal.aborted) return ignored
+      throw error
     }
-    return { kind: 'started', runId: await port.start(text) }
   }
   return {
+    interrupt,
     final: (raw) => {
       const text = raw.trim()
-      if (!text || isFillerUtterance(text)) return Promise.resolve({ kind: 'ignored' })
+      if (!text || isFillerUtterance(text)) return Promise.resolve(ignored)
       if (isStopUtterance(text)) {
-        // 不排在前面那句后面:前一句的请求卡住时,喊停也要当场生效
-        deferred.clear() // 喊停也作废等着发的话
-        return (async (): Promise<TurnOutcome> => {
+        interrupt()
+        const pending = starting.size > 0
+        const stop = (async (): Promise<TurnOutcome> => {
           const active = await port.activeRun()
-          return { kind: 'stopped', runId: active, confirmed: active ? await port.abort(active) : true }
+          const aborted = active ? await port.abort(active) : true
+          return { kind: 'stopped', runId: active, confirmed: !pending && aborted }
         })()
+        // New speech cannot overtake the active-run lookup for this stop.
+        chain = stop.catch(() => {})
+        return stop
       }
-      return serial(() => route(text))
+      const { signal } = turn
+      return serial(() => route(text, signal))
     },
-    runEnded: (runId) => serial(async () => {
-      const queued = deferred.get(runId)
-      if (!queued) return null
-      deferred.delete(runId)
-      try {
-        return await route(queued.join('\n'))
-      } catch (e) {
-        deferred.set(runId, queued) // 没发出去:留着,不丢
-        throw e
-      }
-    }),
+    runEnded: (runId) => {
+      const { signal } = turn
+      return serial(async () => {
+        const queued = deferred.get(runId)
+        if (signal.aborted || !queued) return null
+        deferred.delete(runId)
+        try { return await route(queued.join('\n'), signal) }
+        catch (e) {
+          if (!signal.aborted) deferred.set(runId, queued)
+          throw e
+        }
+      })
+    },
   }
 }
 
@@ -177,6 +210,8 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const finish = (error?: string): void => {
     if (ended) return
     ended = true
+    router.interrupt()
+    if (o.target.via === 'local') brakeSession()
     window.clearInterval(tickTimer)
     window.clearInterval(voiceTimer)
     window.clearInterval(discoverTimer)
@@ -485,15 +520,25 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       const list = await listActiveRuns(o.target, o.sessionId)
       return list.find((r) => r.status === 'running' || r.status === 'queued')?.id ?? null
     },
-    start: async (text) => {
+    start: async (text, signal) => {
       if (ended) throw new Error('call ended') // 挂断之后排着的话不再发
-      const r = await startRun(o.target, { sessionId: o.sessionId, message: text, modelId: run.model_id || undefined, agentConfig: run.agent_config as AgentConfig, ephemeralHint: CASCADE_VOICE_HINT })
-      watch(r.runId)
+      const r = await startVoiceRun(o.target, { sessionId: o.sessionId, message: text, modelId: run.model_id || undefined, agentConfig: run.agent_config as AgentConfig, ephemeralHint: CASCADE_VOICE_HINT }, signal)
+      if (!signal.aborted) watch(r.runId)
       return r.runId
     },
-    steer: async (runId, text) => {
+    steer: async (runId, text, signal) => {
+      let voiceBrake: string | undefined
+      if (o.target.via === 'local') {
+        const pending = brake?.runId === runId ? brake.receipt : interruptComputerInput(o.target, runId)
+        brake = undefined
+        const receipt = await pending
+        signal.throwIfAborted()
+        if (receipt === null) return null
+        if (!receipt) throw new Error('Input interruption was not confirmed')
+        voiceBrake = receipt
+      }
       if (ended) throw new Error('call ended')
-      const r = await steerRun(o.target, runId, { message: text })
+      const r = await steerRun(o.target, runId, { message: text, voiceBrake })
       return r.ok ? r.userMessageId || '' : null
     },
     expedite: async (runId) => { await expediteSteer(o.target, runId) },
@@ -506,7 +551,31 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     if (ended) return
     own({ phase: watched ? 'thinking' : 'listening', line: text ? translate('livecall.sendFailed', { text }) : t('livecall.sendFailedPlain') })
   }
+  const activity = voiceActivity()
+  let braking = false
+  let brake: { runId: string; receipt: Promise<string | null | undefined> } | undefined
+  // A run that predates the call is deliberately not read aloud. It still
+  // owns computer input until the engine acknowledges the interruption.
+  const preexisting = new Set<string>()
+  const brakeSession = (): void => {
+    const ids = new Set([...preexisting, ...subs.keys()])
+    if (watched) ids.add(watched.runId)
+    for (const id of ids) {
+      const receipt = interruptComputerInput(o.target, id).catch(() => {
+        if (!ended) own({ line: t('livecall.stopUnconfirmed') })
+        return undefined
+      })
+      if (watched?.runId === id || !watched) brake = { runId: id, receipt }
+    }
+  }
+  const freeze = (newSpeech = false): void => {
+    if ((braking && !newSpeech) || ended || o.target.via !== 'local') return
+    braking = true
+    router.interrupt()
+    brakeSession()
+  }
   const onFinal = (text: string): void => {
+    braking = false
     heardChars = 0
     userSpeaking = false
     window.clearTimeout(utteranceTimer)
@@ -541,6 +610,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   let unduck = 0
   let utteranceTimer = 0
   const onSpeechStarted = (): void => {
+    freeze(true)
     userSpeaking = true
     if (playing || queue.length) {
       outGain.gain.value = DUCK_GAIN
@@ -552,6 +622,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   }
   const onPartial = (text: string): void => {
     heardChars = interruptChars(text)
+    if (heardChars) freeze()
     if (heardChars >= 2 && !isFillerUtterance(text) && (playing || queue.length) && !paused) {
       paused = true
       stopPlayback(false) // 停当前这句,队里的等定稿再定
@@ -578,6 +649,12 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   const asrBuffered: ArrayBuffer[] = []
   const partials = new Map<string, string>()
   const doneItems = new Set<string>() // 已定稿的听写段:同一段的定稿重复来不再发第二遍
+  const supersede = (current?: string): void => {
+    for (const id of partials.keys()) if (id !== current) {
+      doneItems.add(id)
+      partials.delete(id)
+    }
+  }
   const connectAsr = (): void => {
     if (ended || !open) return
     asrReady = false
@@ -586,6 +663,7 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
     const lost = (): void => {
       if (ended || asr !== conn) return
       window.clearTimeout(readyTimer)
+      freeze()
       asr?.close()
       asr = null
       resetHearing()
@@ -610,9 +688,17 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
           const ph = getState()?.phase
           if (ph === 'connecting' || ph === 'reconnecting') { own({ phase: 'listening', analyser: micAnalyser }); settleIdle() }
         }
-      } else if (m.type === 'input_audio_buffer.speech_started') onSpeechStarted()
-      else if (m.type === 'conversation.item.input_audio_transcription.text' && typeof m.item_id === 'string') {
+      } else if (m.type === 'input_audio_buffer.speech_started') {
+        if (typeof m.item_id === 'string') {
+          if (doneItems.has(m.item_id)) return
+          supersede(m.item_id)
+          partials.set(m.item_id, '')
+        }
+        onSpeechStarted()
+      } else if (m.type === 'conversation.item.input_audio_transcription.text' && typeof m.item_id === 'string') {
+        if (doneItems.has(m.item_id)) return
         const text = String(m.text || '') + (typeof m.stash === 'string' ? m.stash : '')
+        if (!partials.has(m.item_id)) { supersede(m.item_id); freeze(true) }
         partials.set(m.item_id, text)
         onPartial(text)
       } else if (m.type === 'conversation.item.input_audio_transcription.completed' && typeof m.item_id === 'string') {
@@ -620,9 +706,16 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
         doneItems.add(m.item_id)
         asrFails = 0
         partials.delete(m.item_id)
-        onFinal(String(m.transcript || ''))
+        const transcript = String(m.transcript || '')
+        if (isStopUtterance(transcript)) {
+          for (const id of partials.keys()) doneItems.add(id)
+          partials.clear()
+        }
+        onFinal(transcript)
       } else if (m.type === 'conversation.item.input_audio_transcription.failed') {
+        if (doneItems.has(m.item_id)) return
         // 这一段没听出来:和「只有语气词」分开 —— 写明没听清,朗读照常接着
+        if (typeof m.item_id === 'string') { doneItems.add(m.item_id); partials.delete(m.item_id) }
         console.warn('[cascade] dictation failed:', m.error?.message || m.type)
         onFinal('')
         own({ line: t('livecall.notHeard') })
@@ -669,7 +762,12 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
   try {
     if (!open) throw new Error(t('livecall.chatNeedsSetup'))
     // 接通前就在跑的 run 不从头念(那是打电话之前的事)
-    try { for (const r of await listActiveRuns(o.target, o.sessionId)) seen.add(r.id) } catch { /* 读不到就当没有 */ }
+    try {
+      for (const r of await listActiveRuns(o.target, o.sessionId)) {
+        seen.add(r.id)
+        if (r.status === 'running' || r.status === 'queued') preexisting.add(r.id)
+      }
+    } catch { /* discovery retries while connected */ }
     stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(o.micId) })
     if (ended) { stream.getTracks().forEach((tr) => tr.stop()); return }
     if (o.speakerId) await setSink(o.speakerId)
@@ -685,6 +783,10 @@ export async function startCascadeCall(o: CascadeCallOptions): Promise<void> {
       const gated = s.muted || (!!playing && Math.sqrt(sum / f.length) < BARGE_IN_RMS)
       const pcm = new Int16Array(f.length)
       if (!gated) for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767)))
+      if (activity(pcm)) {
+        if (braking) supersede()
+        freeze(true)
+      }
       if (asr && asrReady) { try { asr.write(pcm.buffer) } catch { /* 连接正断,lost 会重连 */ } }
       else if (asrBuffered.length < 256) asrBuffered.push(pcm.buffer) // 约 16 s:本机模型加载慢时开头的话也留着
     }

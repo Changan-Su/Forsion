@@ -78,6 +78,13 @@ async function dial(host: Omit<Host, 'endpoint'>, start: Record<string, unknown>
 
 const askTangu = (task: string, callId = 'c1') => ({ type: 'response.function_call_arguments.done', name: 'ask_tangu', call_id: callId, arguments: JSON.stringify({ task, heard: task }) });
 
+function spokenTask(c: { up: (m: unknown) => void }, task: string, callId = 'c1') {
+  const item_id = 'utterance-' + callId;
+  c.up({ type: 'input_audio_buffer.committed', item_id });
+  c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript: task });
+  c.up(askTangu(task, callId));
+}
+
 function fakeLive(availability: 'ready' | 'companion-off' | 'unavailable' = 'ready', owner = 'cu') {
   const calls: any[] = [];
   let n = 0;
@@ -165,7 +172,7 @@ describe('voice call with live control on', () => {
     const su = c.upstreamSeen.find((m) => m.type === 'session.update');
     expect(su.session.tools.map((t: any) => t.name)).toEqual(['ask_tangu', 'stop_tangu']);
     expect(su.session.instructions).toContain(LIVE_CONTROL_INSTRUCTIONS);
-    c.up(askTangu('open music and play the third song'));
+    spokenTask(c, 'open music and play the third song');
     await c.until(() => live.calls.some((x) => x.op === 'start'), 'provider start');
     expect(started).toEqual([]);
     const call = live.calls.find((x) => x.op === 'start');
@@ -182,10 +189,10 @@ describe('voice call with live control on', () => {
   it('a correction replaces the running task; the old result is never read out', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('play the third song', 'c1'));
+    spokenTask(c, 'play the third song', 'c1');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting 1');
     c.up({ type: 'response.done', response: { status: 'completed', output: [{ type: 'function_call' }, { type: 'message' }] } });
-    c.up(askTangu('play the second song instead', 'c2'));
+    spokenTask(c, 'play the second song instead', 'c2');
     await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'second start');
     expect(live.calls.filter((x) => x.op === 'start')[0].run.callId).toBe(live.calls.filter((x) => x.op === 'start')[1].run.callId);
     runStatus.set('live-run-1', { status: 'aborted', error: 'aborted' });
@@ -199,14 +206,16 @@ describe('voice call with live control on', () => {
   it('stop_tangu stops the running task; a hang-up on the native bar ends the call', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('send the file'));
+    spokenTask(c, 'send the file');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'c5', arguments: '{}' });
     await c.until(() => live.calls.some((x) => x.op === 'stop'), 'provider stop');
     expect(live.calls.find((x) => x.op === 'stop').owner).toBe('cu');
     expect(JSON.parse(c.upstreamSeen.find((m) => m.item?.call_id === 'c5').item.output)).toEqual({ status: 'stopping' });
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'stopped'), 'stopped after confirmation');
-    c.up(askTangu('open notes'));
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'notes' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'notes', transcript: '打开备忘录' });
+    c.up(askTangu('open notes', 'c6'));
     await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'next start');
     live.sink().hangUp();
     await c.until(() => c.clientSeen.some((m) => m.type === 'end'), 'end');
@@ -218,7 +227,7 @@ describe('voice call with live control on', () => {
     process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '6000';
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     live.sink().progress('Clicking…');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.line === 'Clicking…'), 'progress to client');
@@ -234,7 +243,7 @@ describe('voice call with live control on', () => {
     const su = c.upstreamSeen.filter((m) => m.type === 'session.update')[1];
     expect(su.session.tools.map((t: any) => t.name)).toEqual(['ask_tangu', 'stop_tangu']);
     expect(su.session.instructions).toContain(LIVE_CONTROL_INSTRUCTIONS);
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     c.toEngine({ type: 'live', on: false });
     await c.until(() => live.calls.some((x) => x.op === 'stop'), 'stop on switch off');
@@ -276,7 +285,7 @@ describe('live control: races and refusals (review round)', () => {
   it('switching off is immediate and stops the task; an unconfirmed stop is said, not hidden', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     live.stopOk = false;
     live.availability = () => new Promise(() => {}); // a provider that never answers does not hold the switch-off
@@ -297,7 +306,7 @@ describe('live control: races and refusals (review round)', () => {
     try {
       const live = fakeLive();
       const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-      c.up(askTangu('open music'));
+      spokenTask(c, 'open music');
       await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
       await new Promise((r) => setTimeout(r, 20));
       live.sink().progress('Clicking…');
@@ -335,7 +344,7 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
   it('stops the running task at once and tells the model it stopped; a late stop_tangu does not stop twice', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     say(c, '停下。');
     await c.until(() => live.calls.some((x) => x.op === 'stop'), 'provider stop');
@@ -356,7 +365,7 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     const live = fakeLive();
     live.stopOk = false;
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     say(c, 'Stop!');
     await c.until(() => statusNotes(c).length === 1, 'status note');
@@ -370,6 +379,7 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     say(c, '停下');
     await new Promise((r) => setTimeout(r, 80));
     expect(live.calls.some((x) => x.op === 'stop')).toBe(false); // 没有在做的事
+    say(c, '打开音乐');
     c.up(askTangu('open music'));
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     for (const t of ['别停', '不要停', '停车场', '停下吧，先别放了。']) say(c, t);
@@ -395,7 +405,7 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     const live = fakeLive();
     live.stopOk = false;
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     say(c, '停下');
     await c.until(() => statusNotes(c).length === 1, 'first note');
@@ -411,7 +421,7 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     const live = fakeLive();
     live.stopOk = false;
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting');
     say(c, 'stop');
     await c.until(() => statusNotes(c).length === 1, 'note');
@@ -424,10 +434,11 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
   it('a late or repeated final transcript never stops a task started after that sentence', async () => {
     const live = fakeLive();
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting A');
     // 「停」收了音,转写还没回;这时改口起了 B
     c.up({ type: 'input_audio_buffer.committed', item_id: 'late' });
+    say(c, '打开备忘录');
     c.up(askTangu('open notes', 'c2'));
     await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'B started');
     c.up(final('停', 'late'));
@@ -442,14 +453,17 @@ describe('stop safety net: a whole-sentence stop word stops the task without the
     let release!: (ok: boolean) => void;
     live.stop = async (o, userId, callId) => { live.calls.push({ op: 'stop', owner: o, userId, callId }); return new Promise<boolean>((r) => { release = r; }); };
     const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
-    c.up(askTangu('open music'));
+    spokenTask(c, 'open music');
     await c.until(() => c.clientSeen.some((m) => m.type === 'tangu.live' && m.state === 'acting'), 'acting A');
     say(c, '停下');
     await c.until(() => live.calls.some((x) => x.op === 'stop'), 'stop pending');
+    say(c, '打开备忘录');
     c.up(askTangu('open notes', 'c2'));
-    await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'B started');
+    await c.until(() => c.upstreamSeen.some(m => m.item?.call_id === 'c2'), 'new request');
+    expect(live.calls.filter(x => x.op === 'start')).toHaveLength(1);
     const before = c.clientSeen.length;
     release(true);
+    await c.until(() => live.calls.filter((x) => x.op === 'start').length === 2, 'B started');
     await new Promise((r) => setTimeout(r, 120));
     expect(c.clientSeen.slice(before).some((m) => m.type === 'tangu.live' && (m.state === 'stopped' || m.state === 'unconfirmed'))).toBe(false);
     expect(statusNotes(c)).toEqual([]);
@@ -470,7 +484,7 @@ describe('Qwen wire format stays byte-for-byte (pinned before the Doubao dialect
     c.toEngine({ type: 'live', on: true });
     await c.until(() => c.upstreamSeen.filter((m) => m.type === 'session.update').length >= 2, 'mid-call session.update');
     expect(JSON.stringify(c.upstreamSeen.filter((m) => m.type === 'session.update')[1])).toMatchInlineSnapshot(`"{"type":"session.update","session":{"instructions":"You are Tangu, the user's assistant, now in a live voice call with them.\\n\\nTalk like a person on the phone: in the user's language, one to three short sentences, no markdown, lists, code or emoji. Never say you are Qwen, Tongyi or an Alibaba model; you are Tangu.\\n\\nYou cannot see the user's screen, files, notes, apps or the web yourself. Whenever the user wants something that needs them (looking something up, current information, reading or changing files, running a task), call ask_tangu with a complete, self-contained task and say in a few words that you're on it. Never make up results.\\n\\nWhen a \\"[Tangu result]\\" system message arrives, tell the user the gist conversationally. Summarize long output; never read out paths, code or long lists verbatim. If the user interrupts you, stop and listen.\\n\\nThe user may also type messages during the call; answer those by voice in the same way.\\n\\nLive control is on: Tangu can operate the user's computer right now (open apps, click, type, send things). Hand each such request to ask_tangu with a complete task and say in a few words that you're on it; only an ask_tangu call makes Tangu act, saying so does nothing by itself. While Tangu works you may get short \\"[Tangu progress]\\" notes: say each in a few words, or stay silent if it adds nothing. A \\"[Tangu result]\\" is different: that task is over, so tell the user the outcome right away and never say it is still in progress. If the user corrects the request while Tangu is working, call ask_tangu again with the full corrected task; if they say stop, call stop_tangu. Steps that need the user's approval are confirmed on screen: when a note says a step needs their OK, tell them to check the screen.","tools":[{"type":"function","name":"ask_tangu","description":"Hand a task to Tangu, the agent that can use the user's computer, files, notes, apps, the web and tools. Live control is on: Tangu can also operate this computer directly (open apps, click, type, send things in any app on the screen). While a task is running, calling this again replaces it with the new complete task. Returns later with the result.","parameters":{"type":"object","properties":{"task":{"type":"string","description":"The complete, self-contained task, written in the user's language."},"heard":{"type":"string","description":"The user's latest words, verbatim, exactly as you heard them, in their language. The on-screen transcript comes from a separate speech recognizer that can mishear; this corrects it."}},"required":["task","heard"]}},{"type":"function","name":"stop_tangu","description":"Stop the task Tangu is doing on the computer right now. Call it whenever the user tells you to stop, cancel or not go on (in any language), even if you are not sure a task is still running. Only this call stops Tangu; saying you stopped does nothing by itself.","parameters":{"type":"object","properties":{},"required":[]}}]}}"`);
-    c.up(askTangu('open music', 'p2'));
+    spokenTask(c, 'open music', 'p2');
     await c.until(() => c.upstreamSeen.some((m) => m.item?.call_id === 'p2'), 'tool reply on');
     expect(JSON.stringify(c.upstreamSeen.find((m) => m.item?.call_id === 'p2'))).toMatchInlineSnapshot(`"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"p2","output":"{\\"status\\":\\"started\\",\\"note\\":\\"Tangu is working on it; the result will arrive as a [Tangu result] message. If the user changes or corrects this request, call ask_tangu again with the full corrected task (saying so does nothing by itself); if they say stop, call stop_tangu.\\"}"}}"`);
     c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', call_id: 'p3', arguments: '{}' });
@@ -575,4 +589,99 @@ describe('voice call on the Doubao dialect', () => {
     expect(live.calls.filter((x) => x.op === 'start')[1].run.task).toBe('raise brightness');
     process.env.TANGU_REALTIME_PROGRESS_GAP_MS = '6000';
   });
+});
+
+describe('local live interruption', () => {
+  it('revokes on PCM even if speech_started and the final transcript never arrive', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    c.up({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: '第三首' });
+    c.up({ type: 'response.created', response: { id: 'old' } });
+    c.up(askTangu('play third'));
+    await c.until(() => live.calls.some(x => x.op === 'start'), 'started');
+    c.client.send(Buffer.from(Int16Array.from({ length: 1120 }, (_, i) => 2500 * Math.sin(i / 10)).buffer));
+    c.up({ ...askTangu('late', 'again'), response_id: 'old' });
+    await new Promise(r => setTimeout(r, 120));
+    expect(live.calls.filter(x => x.op === 'stop')).toHaveLength(1);
+    expect(live.calls.filter(x => x.op === 'start')).toHaveLength(1);
+  });
+
+  it('rejects a late ask from the same utterance as a direct stop', async () => {
+    const live = fakeLive();
+    const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+    spokenTask(c, 'play third');
+    await c.until(() => live.calls.some(x => x.op === 'start'), 'started');
+    c.up({ type: 'input_audio_buffer.committed', item_id: 's' });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 's', transcript: '停下' });
+    c.up(askTangu('late', 'again'));
+    await new Promise(r => setTimeout(r, 120));
+    expect(live.calls.filter(x => x.op === 'start')).toHaveLength(1);
+  });
+});
+
+it('a response id from the prior request cannot stop or replace the next task', async () => {
+  const live = fakeLive();
+  const c = await dial({ startRun: async () => 'x', liveControl: live }, { live_control: true });
+  for (const id of ['first', 'second']) {
+    c.up({ type: 'input_audio_buffer.committed', item_id: id });
+    c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: id });
+    c.up({ type: 'response.created', response: { id } });
+    c.up({ ...askTangu(id, id), response_id: id });
+    await c.until(() => live.calls.some(x => x.op === 'start' && x.run.task === id), 'start ' + id);
+  }
+  c.up({ ...askTangu('old', 'late'), response_id: 'first' });
+  c.up({ type: 'response.function_call_arguments.done', name: 'stop_tangu', response_id: 'first', call_id: 'stale', arguments: '{}' });
+  await new Promise(r => setTimeout(r, 120));
+  expect(live.calls.filter(x => x.op === 'start')).toHaveLength(2);
+  expect(live.calls.filter(x => x.op === 'stop')).toHaveLength(0);
+});
+
+it('the local brake handles packet boundaries, rejects DC and waits for silence before another onset', async () => {
+  const { voiceActivity } = await import('../contracts/voiceActivity.js');
+  const detect = voiceActivity();
+  const tone = Int16Array.from({ length: 640 }, (_, i) => 1200 * Math.sin(i / 12));
+  expect(detect(new Int16Array(640).fill(3000))).toBe(false);
+  expect(detect(tone.subarray(0, 500))).toBe(false);
+  expect(detect(tone.subarray(500))).toBe(true);
+  expect(detect(tone)).toBe(false);
+  expect(detect(new Int16Array(3200))).toBe(false);
+  expect(detect(tone)).toBe(true);
+});
+
+it('Doubao drops an old response and unbound tools after a correction', async () => {
+  const live = fakeLive();
+  const c = await dial({ startRun: async () => 'x', liveControl: live }, { model: 'volcengine/seeduplex', live_control: true }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+  const say = (id: string) => c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, text: id });
+  const ask = (id: string, text: string, response_id?: string) => c.up({ type: 'response.function_call_arguments.done', response_id, items: [askTangu(text, id)] });
+  say('third');
+  ask('call1', 'third', 'old');
+  await c.until(() => live.calls.some(x => x.op === 'start'), 'first');
+  c.up({ type: 'response.done' });
+  say('fifth');
+  ask('call2', 'fifth', 'new');
+  await c.until(() => live.calls.filter(x => x.op === 'start').length === 2, 'second');
+  ask('late', 'third', 'old');
+  ask('unbound', 'third');
+  c.up({ type: 'response.function_call_arguments.done', items: [{ call_id: 'late-stop', name: 'stop_tangu', arguments: '{}' }] });
+  await c.until(() => c.upstreamSeen.some(m => m.items?.[0]?.call_id === 'late-stop'), 'late answer');
+  expect(live.calls.filter(x => x.op === 'start')).toHaveLength(2);
+  expect(live.calls.filter(x => x.op === 'stop')).toHaveLength(0);
+});
+
+it('requires a user utterance before a live action and keeps checking ownership after switch-off', async () => {
+  const live = fakeLive();
+  const ordinary: string[] = [];
+  const c = await dial({ startRun: async () => { ordinary.push('run'); return 'x'; }, liveControl: live }, { model: 'volcengine/seeduplex', live_control: true }, { dialect: 'doubao', apiModel: '1.2.6.1' });
+  const late = (id: string) => c.up({ type: 'response.function_call_arguments.done', items: [askTangu('third', id)] });
+  late('orphan');
+  await c.until(() => c.upstreamSeen.some(m => m.items?.[0]?.call_id === 'orphan'), 'orphan reply');
+  c.toEngine({ type: 'live', on: false });
+  await c.until(() => c.clientSeen.some(m => m.type === 'live.state' && !m.on), 'off');
+  c.up({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'new', text: 'fifth' });
+  late('old');
+  await c.until(() => c.upstreamSeen.some(m => m.items?.[0]?.call_id === 'old'), 'late reply');
+  expect(JSON.parse(c.upstreamSeen.find(m => m.items?.[0]?.call_id === 'old').items[0].content[0].text).status).toBe('ignored');
+  expect(live.calls.filter(x => x.op === 'start')).toHaveLength(0);
+  expect(ordinary).toEqual([]);
 });
