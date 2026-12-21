@@ -2,7 +2,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { resolveProduct } from '../shared/product'
+import { resolveProduct, type ProductProfile } from '../shared/product'
+import { nativeFeatureEnabled } from '../shared/nativeFeatures'
 
 const load = (id: string): Record<string, unknown> => JSON.parse(readFileSync(join(__dirname, `${id}.json`), 'utf8'))
 
@@ -37,6 +38,19 @@ describe('产品档案', () => {
     expect(p.market).toBe(false)
     expect(p.spaces).toEqual(['amadeus', 'calendar'])
     expect(p.defaultSpace).toBe('amadeus')
+  })
+
+  it('定制档案可只安装 Tangu 入口，同时保留 Provider 设置所需的后端能力', () => {
+    // 定制构建由发布流水线注入 ProductProfile。不要把这组能力写进 basic.json，
+    // 否则会让不带 Tangu 的 Basic 发行版获得本机引擎和模型密钥入口。
+    const custom: ProductProfile = {
+      id: 'custom', displayName: 'Custom', defaultSpace: 'home', spaces: [],
+      nativeFeatures: ['tangu'], agentBackend: true, market: false,
+    }
+    const profile = resolveProduct(custom)
+    expect(nativeFeatureEnabled(profile, 'tangu')).toBe(true)
+    expect(profile.agentBackend).toBe(true)
+    expect(profile.unit).toBe(true)
   })
 
   it('全部档案:id=文件名 / defaultSpace ∈ spaces / 打包身份字段齐全', () => {
