@@ -439,7 +439,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
   path: string
   pageDir: string
   body: string
@@ -451,6 +451,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   skipFinalFlush: () => boolean
   /** 编辑器此刻被藏着(源码模式,C-06):textarea 才是真源,异步回来的结果不许写进隐藏的 doc(Codex 复核 inst P1-3)。 */
   hidden?: () => boolean
+  deferSlashRestore: (restore: () => boolean) => void
   apiRef: { current: HostApi | null }
   probe?: Record<string, unknown>
   extraPlugins?: MilkdownPlugin[]
@@ -883,10 +884,9 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
    *  登记必须跟着焦点走,而焦点信号在宿主的 `.unified-body` 上。这里只负责把 applySlash
    *  经 HostApi 交出去,并保持 ref 型身份 —— apiRef 是挂载期一次性组装的,直接放 applySlash
    *  会把闭包钉死在首帧。 */
-  const deferredSlashRestores = useRef<Array<() => boolean>>([])
   const restoreConsumedSlash = (restore: () => boolean): void => {
     if (hidden?.()) {
-      deferredSlashRestores.current.push(restore)
+      deferSlashRestore(restore)
       return
     }
     restore()
@@ -1516,6 +1516,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 卸载时同一套语义(同步 / 插入 / 大纲 / 跳转 / 移动端撤销都认 textarea 为唯一真源,隐藏的旧 doc 不许写回 pipe)。
   // 只有回灌与恢复草稿、以及回可视那一下会直接用 hostRaw 去喂隐藏的编辑器。
   const hostRaw = useRef<HostApi | null>(null)
+  const deferredSlashRestores = useRef<Array<() => boolean>>([])
   const srcRef = useRef(mode === 'source')
   const hostApi = useMemo<{ readonly current: HostApi | null }>(() => ({ get current() { return srcRef.current ? null : hostRaw.current } }), [])
   if (srcRef.current !== (mode === 'source')) {
@@ -4439,6 +4440,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 }}
                 skipFinalFlush={() => pipe.reconcileBusy > 0 || srcRef.current}
                 hidden={() => srcRef.current || readingRef.current}
+                deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
                 extraPlugins={editorPlugins}
