@@ -481,6 +481,39 @@ describe('typed Creo jobs', () => {
     }
   })
 
+  it('reports an interrupted wrapper job after restart instead of leaving it queued forever', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'creo-mcp-restart-queued-'))
+    writeFileSync(join(home, 'creo-mcp-jobs.json'), JSON.stringify([{
+      jobId: 'wrapper-restart-1',
+      state: 'queued',
+      updatedAt: new Date().toISOString(),
+    }]))
+    const engine = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ result: JSON.stringify({ state: 'succeeded' }) }))
+    })
+    const enginePort = await listen(engine)
+    const mcp = await startForsionMcp(deps({
+      homeDir: home,
+      getEngine: () => ({ url: `http://127.0.0.1:${enginePort}`, token: 'ENGINE' }),
+    }), { port: 0, tries: 1 })
+    const client = new Client({ name: 'typed-creo-restart-queued-test', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url), { requestInit: { headers: { Authorization: 'Bearer bridge' } } }))
+    try {
+      const result = await client.callTool({ name: 'creo_result', arguments: { jobId: 'wrapper-restart-1' } })
+      expect(result.structuredContent).toMatchObject({
+        jobId: 'wrapper-restart-1',
+        state: 'failed',
+        errorCode: 'CREO_JOB_INTERRUPTED',
+      })
+    } finally {
+      await client.close()
+      mcp.close()
+      engine.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('returns a stable queued job before a slow approval response and resumes through creo_result', async () => {
     const home = mkdtempSync(join(tmpdir(), 'creo-mcp-approval-'))
     const engine = createServer(async (req, res) => {
@@ -505,7 +538,7 @@ describe('typed Creo jobs', () => {
     try {
       const started = Date.now()
       const queued = await client.callTool({ name: 'creo_drawing_job', arguments: { path: '/models/approval.prt' } })
-      expect(Date.now() - started).toBeLessThan(1_000)
+      expect(Date.now() - started).toBeLessThan(750)
       expect(queued.structuredContent).toMatchObject({ state: 'queued' })
       const jobId = (queued.structuredContent as Record<string, unknown>).jobId
       expect(typeof jobId).toBe('string')

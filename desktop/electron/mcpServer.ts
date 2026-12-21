@@ -29,7 +29,9 @@ const HOST = '127.0.0.1'
 // Native Creo calls can wait for a user approval card. Keep the MCP request
 // short enough to avoid the transport's 60s request timeout, while preserving
 // the old synchronous response for fast read/execute paths and tests.
-const CREO_JOB_ACK_MS = 750
+// Leave room for the MCP transport round trip so callers observe the ack
+// within the 750ms confirmation budget.
+const CREO_JOB_ACK_MS = 600
 
 export interface EngineAccess {
   /** 引擎就绪时 http://127.0.0.1:<port>,否则 null(App 未起/后端崩) */
@@ -113,7 +115,7 @@ const parseStructured = (value: unknown): unknown => {
 
 type RawPluginResult = { data: unknown; isError: boolean; message: string }
 
-async function callPluginRaw(deps: McpDeps, name: string, args: Record<string, unknown> = {}): Promise<RawPluginResult> {
+async function callPluginRaw(deps: McpDeps, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<RawPluginResult> {
   if (!deps.externalEnabled()) return { data: null, isError: true, message: 'External Desktop MCP tools are disabled' }
   const { url, token } = deps.getEngine()
   if (!url) return { data: null, isError: true, message: 'Forsion engine not ready' }
@@ -122,6 +124,7 @@ async function callPluginRaw(deps: McpDeps, name: string, args: Record<string, u
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, arguments: args }),
+      signal,
     })
     const value = await response.json() as { result?: unknown; isError?: boolean; detail?: string }
     if (!response.ok) return { data: null, isError: true, message: String(value.detail || `Plugin request failed: ${response.status}`) }
@@ -182,6 +185,7 @@ function startCreoNativeJob(
   store: CreoJobStore,
   nativeArgs: Record<string, unknown>,
   idempotencyKey: string,
+  signal?: AbortSignal,
 ): { record: CreoJobRecord; work: Promise<void> } {
   const record: CreoJobRecord = {
     jobId: randomUUID(),
@@ -190,7 +194,7 @@ function startCreoNativeJob(
     updatedAt: new Date().toISOString(),
   }
   setCreoJob(store, record)
-  const work = callPluginRaw(deps, 'creo_native', nativeArgs)
+  const work = callPluginRaw(deps, 'creo_native', nativeArgs, signal)
     .then((out) => updateCreoJobFromPlugin(store, record, out))
     .catch((error: unknown) => updateCreoJobFromPlugin(store, record, {
       data: null,
@@ -202,7 +206,7 @@ function startCreoNativeJob(
   return { record, work }
 }
 
-async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
+async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<CallToolResult> {
   if (name === 'creo_drawing_job') {
     const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : ''
     if (key) {
@@ -211,7 +215,7 @@ async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, ar
     }
     const nativeArgs = { ...args }
     delete nativeArgs.idempotencyKey
-    const { record, work } = startCreoNativeJob(deps, store, nativeArgs, key)
+    const { record, work } = startCreoNativeJob(deps, store, nativeArgs, key, signal)
     const settled = await Promise.race([
       work.then(() => true),
       new Promise<false>((resolve) => setTimeout(() => resolve(false), CREO_JOB_ACK_MS)),
@@ -235,7 +239,7 @@ async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, ar
     }
     if (cached && (cached.state === 'queued' || cached.state === 'running')) {
       const refreshed = cached.engineJobId
-        ? await callPluginRaw(deps, 'creo_result', { jobId: cached.engineJobId })
+        ? await callPluginRaw(deps, 'creo_result', { jobId: cached.engineJobId }, signal)
         : null
       if (refreshed && !refreshed.isError && refreshed.data && typeof refreshed.data === 'object') {
         const result = refreshed.data as Record<string, unknown>
@@ -244,6 +248,12 @@ async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, ar
         setCreoJob(store, updated)
         return structured(publicCreoJob(updated), state === 'failed')
       }
+    }
+    if (cached && !cached.engineJobId && !store.pending.has(cached.jobId)) {
+      cached.state = 'failed'
+      cached.error = 'Creo job was interrupted before the engine job id was received'
+      cached.result = { state: 'failed', error: cached.error, errorCode: 'CREO_JOB_INTERRUPTED' }
+      setCreoJob(store, cached)
     }
     if (cached) return structured(publicCreoJob(cached), cached.state === 'failed')
   }
@@ -309,7 +319,7 @@ export async function callPluginTool(deps: McpDeps, name?: string, args?: Record
   }catch(e){return err((e as Error).message);}
 }
 
-function buildServer(deps: McpDeps, creoStore: CreoJobStore): McpServer {
+function buildServer(deps: McpDeps, creoStore: CreoJobStore, requestSignal?: AbortSignal): McpServer {
   const server = new McpServer({ name: 'forsion-desktop', version: '0.1.0' })
   server.registerTool(
     'inbox_send',
@@ -353,14 +363,14 @@ function buildServer(deps: McpDeps, creoStore: CreoJobStore): McpServer {
     format: z.string().optional(),
     idempotencyKey: z.string().max(200).optional().describe('Stable caller key used to avoid duplicate drawing jobs.'),
   }
-  server.registerTool('creo_space_status',{description:'Read Creo Space readiness. Does not open a model or check out a license.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_space_status'));
-  server.registerTool('creo_status',{description:'Read local Creo and SDK installation status.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_status'));
-  server.registerTool('creo_inspect',{description:'Inspect an unfamiliar local Creo PRT or ASM and return a geometry-based drawing strategy. Does not create a drawing.',inputSchema:{path:creoPath}},args=>callCreoTool(deps,creoStore,'creo_inspect',args));
-  server.registerTool('creo_drawing_job',{description:'Create one native Creo drawing job from an absolute PRT or ASM path. Returns a stable jobId, structured checks, files and audit fields. Use creo_result to query a completed job.',inputSchema:creoWrite},args=>callCreoTool(deps,creoStore,'creo_drawing_job',args));
-  server.registerTool('creo_result',{description:'Read a Creo drawing result by jobId. Use this after a timeout or MCP reconnect instead of repeating a write.',inputSchema:{jobId:z.string().min(1)}},args=>callCreoTool(deps,creoStore,'creo_result',args));
-  server.registerTool('creo_history',{description:'List recent Creo drawing jobs and paths.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_history'));
-  server.registerTool('creo_preview',{description:'Generate a parametric Creo preview. This is not a native DRW.',inputSchema:{kind:z.enum(['bend','straight','flange','assembly']),od:z.number().optional(),id:z.number().optional(),radius:z.number().optional(),angle:z.number().optional(),length:z.number().optional(),holes:z.number().int().optional(),locale:z.enum(['zh','en']).optional()}},args=>callCreoTool(deps,creoStore,'creo_preview',args));
-  server.registerTool('creo_bend',{description:'Read or update the shared elbow draft in Creo Space.',inputSchema:{radius:z.number().optional(),od:z.number().optional(),wall:z.number().optional(),angle:z.number().optional()}},args=>callCreoTool(deps,creoStore,'creo_bend',args));
+  server.registerTool('creo_space_status',{description:'Read Creo Space readiness. Does not open a model or check out a license.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_space_status',{},requestSignal));
+  server.registerTool('creo_status',{description:'Read local Creo and SDK installation status.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_status',{},requestSignal));
+  server.registerTool('creo_inspect',{description:'Inspect an unfamiliar local Creo PRT or ASM and return a geometry-based drawing strategy. Does not create a drawing.',inputSchema:{path:creoPath}},args=>callCreoTool(deps,creoStore,'creo_inspect',args,requestSignal));
+  server.registerTool('creo_drawing_job',{description:'Create one native Creo drawing job from an absolute PRT or ASM path. Returns a stable jobId, structured checks, files and audit fields. Use creo_result to query a completed job.',inputSchema:creoWrite},args=>callCreoTool(deps,creoStore,'creo_drawing_job',args,requestSignal));
+  server.registerTool('creo_result',{description:'Read a Creo drawing result by jobId. Use this after a timeout or MCP reconnect instead of repeating a write.',inputSchema:{jobId:z.string().min(1)}},args=>callCreoTool(deps,creoStore,'creo_result',args,requestSignal));
+  server.registerTool('creo_history',{description:'List recent Creo drawing jobs and paths.',inputSchema:{}},()=>callCreoTool(deps,creoStore,'creo_history',{},requestSignal));
+  server.registerTool('creo_preview',{description:'Generate a parametric Creo preview. This is not a native DRW.',inputSchema:{kind:z.enum(['bend','straight','flange','assembly']),od:z.number().optional(),id:z.number().optional(),radius:z.number().optional(),angle:z.number().optional(),length:z.number().optional(),holes:z.number().int().optional(),locale:z.enum(['zh','en']).optional()}},args=>callCreoTool(deps,creoStore,'creo_preview',args,requestSignal));
+  server.registerTool('creo_bend',{description:'Read or update the shared elbow draft in Creo Space.',inputSchema:{radius:z.number().optional(),od:z.number().optional(),wall:z.number().optional(),angle:z.number().optional()}},args=>callCreoTool(deps,creoStore,'creo_bend',args,requestSignal));
   return server
 }
 
@@ -441,14 +451,17 @@ export async function startForsionMcp(
         return
       }
       const body = await readBody(req)
+      const requestAbort = new AbortController()
+      req.once('aborted', () => requestAbort.abort())
       // 无状态:每请求一套 server+transport(避免并发客户端的 request-id 撞车)。
-      const server = buildServer(deps, creoStore)
+      const server = buildServer(deps, creoStore, requestAbort.signal)
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableDnsRebindingProtection: true,
         allowedHosts,
       })
       res.on('close', () => {
+        if (!res.writableFinished) requestAbort.abort()
         void transport.close()
         void server.close()
       })
