@@ -97,10 +97,12 @@ async function readOnce(o: MediaRead) {
 
 /** One retry budget per read. hls.js must not compound these retries. */
 export async function readMedia(o: MediaRead) {
+  // Re-read after asynchronous I/O. Connectivity can change while a response is in flight.
+  const isOffline = () => navigator.onLine === false
   let retries = 0
   for (;;) {
     if (o.signal.aborted) throw o.signal.reason
-    if (navigator.onLine === false) {
+    if (isOffline()) {
       await wait(o.signal)
       continue
     }
@@ -108,7 +110,7 @@ export async function readMedia(o: MediaRead) {
     catch (error) {
       if (o.signal.aborted) throw o.signal.reason
       if (error instanceof MediaError && error.reason !== 'network') throw error
-      if (navigator.onLine === false) continue
+      if (isOffline()) continue
       if (retries >= 3) throw new MediaError('network')
       const delay = (900 + Math.random() * 200) * 2 ** retries++
       o.onRetry?.(retries)
