@@ -15,6 +15,7 @@
  * ponytail: 工具 = inbox_send + transcribe_audio,无状态每请求一套 server+transport。日历/笔记/Space 按需加。
  */
 import { createServer as createHttpServer, type IncomingMessage, type Server } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { writeFileSync, mkdirSync, chmodSync, rmSync, readFileSync, renameSync } from 'node:fs'
 import { join, dirname, isAbsolute } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -25,6 +26,10 @@ import { createSerialQueue } from './configWrite'
 
 const DEFAULT_PORT = 3591
 const HOST = '127.0.0.1'
+// Native Creo calls can wait for a user approval card. Keep the MCP request
+// short enough to avoid the transport's 60s request timeout, while preserving
+// the old synchronous response for fast read/execute paths and tests.
+const CREO_JOB_ACK_MS = 750
 
 export interface EngineAccess {
   /** 引擎就绪时 http://127.0.0.1:<port>,否则 null(App 未起/后端崩) */
@@ -57,6 +62,7 @@ const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text 
 
 type CreoJobRecord = {
   jobId: string
+  engineJobId?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed'
   result?: Record<string, unknown>
   error?: string
@@ -67,6 +73,7 @@ type CreoJobRecord = {
 type CreoJobStore = {
   byJobId: Map<string, CreoJobRecord>
   byIdempotency: Map<string, CreoJobRecord>
+  pending: Map<string, Promise<void>>
   save: () => void
 }
 
@@ -86,6 +93,7 @@ function createCreoJobStore(homeDir: string): CreoJobStore {
   return {
     byJobId,
     byIdempotency,
+    pending: new Map(),
     save() {
       try {
         mkdirSync(homeDir, { recursive: true })
@@ -129,47 +137,115 @@ function structured(data: unknown, isError = false): CallToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}), ...(data && typeof data === 'object' && !Array.isArray(data) ? { structuredContent: data as Record<string, unknown> } : {}) }
 }
 
+function publicCreoJob(record: CreoJobRecord): Record<string, unknown> {
+  return {
+    ...(record.result || {}),
+    jobId: record.jobId,
+    state: record.state,
+    ...(record.error ? { error: record.error } : {}),
+  }
+}
+
+function setCreoJob(store: CreoJobStore, record: CreoJobRecord): void {
+  store.byJobId.set(record.jobId, record)
+  if (record.idempotencyKey) store.byIdempotency.set(record.idempotencyKey, record)
+  store.save()
+}
+
+function updateCreoJobFromPlugin(store: CreoJobStore, record: CreoJobRecord, out: RawPluginResult): void {
+  if (out.isError) {
+    record.state = 'failed'
+    record.error = out.message
+    record.result = { state: 'failed', error: out.message, errorCode: 'CREO_JOB_FAILED' }
+    setCreoJob(store, record)
+    return
+  }
+  const result = (out.data && typeof out.data === 'object' ? out.data : { result: out.data }) as Record<string, unknown>
+  const engineJobId = typeof result.jobId === 'string' ? result.jobId : ''
+  if (!engineJobId) {
+    record.state = 'failed'
+    record.error = 'Creo returned no jobId'
+    record.result = { ...result, state: 'failed', error: record.error, errorCode: 'CREO_JOB_ID_MISSING' }
+    setCreoJob(store, record)
+    return
+  }
+  record.engineJobId = engineJobId
+  const state = result.state === 'queued' || result.state === 'running' || result.state === 'failed' ? result.state : 'succeeded'
+  record.state = state === 'failed' || typeof result.error === 'string' ? 'failed' : state
+  record.error = typeof result.error === 'string' ? result.error : undefined
+  record.result = result
+  setCreoJob(store, record)
+}
+
+function startCreoNativeJob(
+  deps: McpDeps,
+  store: CreoJobStore,
+  nativeArgs: Record<string, unknown>,
+  idempotencyKey: string,
+): { record: CreoJobRecord; work: Promise<void> } {
+  const record: CreoJobRecord = {
+    jobId: randomUUID(),
+    state: 'queued',
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+    updatedAt: new Date().toISOString(),
+  }
+  setCreoJob(store, record)
+  const work = callPluginRaw(deps, 'creo_native', nativeArgs)
+    .then((out) => updateCreoJobFromPlugin(store, record, out))
+    .catch((error: unknown) => updateCreoJobFromPlugin(store, record, {
+      data: null,
+      isError: true,
+      message: error instanceof Error ? error.message : String(error),
+    }))
+  store.pending.set(record.jobId, work)
+  void work.finally(() => store.pending.delete(record.jobId)).catch(() => {})
+  return { record, work }
+}
+
 async function callCreoTool(deps: McpDeps, store: CreoJobStore, name: string, args: Record<string, unknown> = {}): Promise<CallToolResult> {
   if (name === 'creo_drawing_job') {
     const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : ''
     if (key) {
       const prior = store.byIdempotency.get(key)
-      if (prior) return structured({ ...prior.result, jobId: prior.jobId, state: prior.state, ...(prior.error ? { error: prior.error } : {}) }, prior.state === 'failed')
+      if (prior) return structured(publicCreoJob(prior), prior.state === 'failed')
     }
     const nativeArgs = { ...args }
     delete nativeArgs.idempotencyKey
-    const out = await callPluginRaw(deps, 'creo_native', nativeArgs)
-    if (out.isError) return structured({ state: 'failed', error: out.message, errorCode: 'CREO_JOB_FAILED' }, true)
-    const result = (out.data && typeof out.data === 'object' ? out.data : { result: out.data }) as Record<string, unknown>
-    const jobId = typeof result.jobId === 'string' ? result.jobId : ''
-    if (!jobId) return structured({ state: 'failed', error: 'Creo returned no jobId', errorCode: 'CREO_JOB_ID_MISSING' }, true)
-    const state = result.state === 'queued' || result.state === 'running' || result.state === 'failed' ? result.state : 'succeeded'
-    const failed = state === 'failed' || typeof result.error === 'string'
-    const row: CreoJobRecord = { jobId, state: failed ? 'failed' : state, result, ...(failed && typeof result.error === 'string' ? { error: result.error } : {}), ...(key ? { idempotencyKey: key } : {}), updatedAt: new Date().toISOString() }
-    store.byJobId.set(jobId, row)
-    if (key) store.byIdempotency.set(key, row)
-    store.save()
-    return structured({ ...result, jobId, state: row.state, ...(row.error ? { error: row.error } : {}) }, failed)
+    const { record, work } = startCreoNativeJob(deps, store, nativeArgs, key)
+    const settled = await Promise.race([
+      work.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), CREO_JOB_ACK_MS)),
+    ])
+    if (!settled) return structured(publicCreoJob(record))
+    // Fast calls keep the engine's job id for backwards compatibility. Once a
+    // queued response has been returned, the wrapper id remains stable and the
+    // engine id is kept internally for subsequent creo_result polling.
+    if (record.state !== 'failed' && record.engineJobId && record.jobId !== record.engineJobId) {
+      store.byJobId.delete(record.jobId)
+      record.jobId = record.engineJobId
+      setCreoJob(store, record)
+    }
+    return structured(publicCreoJob(record), record.state === 'failed')
   }
   if (name === 'creo_result') {
     const jobId = String(args.jobId || '')
     const cached = store.byJobId.get(jobId)
     if (cached && (cached.state === 'succeeded' || cached.state === 'failed')) {
-      return structured({ ...(cached.result || {}), jobId, state: cached.state, ...(cached.error ? { error: cached.error } : {}) }, cached.state === 'failed')
+      return structured(publicCreoJob(cached), cached.state === 'failed')
     }
     if (cached && (cached.state === 'queued' || cached.state === 'running')) {
-      const refreshed = await callPluginRaw(deps, 'creo_result', { jobId })
-      if (!refreshed.isError && refreshed.data && typeof refreshed.data === 'object') {
+      const refreshed = cached.engineJobId
+        ? await callPluginRaw(deps, 'creo_result', { jobId: cached.engineJobId })
+        : null
+      if (refreshed && !refreshed.isError && refreshed.data && typeof refreshed.data === 'object') {
         const result = refreshed.data as Record<string, unknown>
         const state = result.state === 'queued' || result.state === 'running' || result.state === 'failed' ? result.state : 'succeeded'
         const updated: CreoJobRecord = { ...cached, result, state, ...(typeof result.error === 'string' ? { error: result.error } : {}), updatedAt: new Date().toISOString() }
-        store.byJobId.set(jobId, updated)
-        if (updated.idempotencyKey) store.byIdempotency.set(updated.idempotencyKey, updated)
-        store.save()
-        return structured({ ...result, jobId, state, ...(updated.error ? { error: updated.error } : {}) }, state === 'failed')
+        setCreoJob(store, updated)
+        return structured(publicCreoJob(updated), state === 'failed')
       }
     }
-    if (cached) return structured({ ...(cached.result || {}), jobId, state: cached.state, ...(cached.error ? { error: cached.error } : {}) }, cached.state === 'failed')
+    if (cached) return structured(publicCreoJob(cached), cached.state === 'failed')
   }
   const out = await callPluginRaw(deps, name, args)
   return structured(out.isError ? { error: out.message, errorCode: 'CREO_TOOL_FAILED' } : out.data, out.isError)

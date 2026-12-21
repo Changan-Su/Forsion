@@ -480,4 +480,43 @@ describe('typed Creo jobs', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it('returns a stable queued job before a slow approval response and resumes through creo_result', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'creo-mcp-approval-'))
+    const engine = createServer(async (req, res) => {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const body = raw ? JSON.parse(raw) as { name?: string; arguments?: Record<string, unknown> } : {}
+      res.setHeader('Content-Type', 'application/json')
+      if (body.name === 'creo_native') {
+        await new Promise((resolve) => setTimeout(resolve, 1_200))
+        res.end(JSON.stringify({ result: JSON.stringify({ jobId: 'job-approval-1', state: 'succeeded', checks: { reopened: true }, files: ['drawing.pdf'] }) }))
+        return
+      }
+      res.end(JSON.stringify({ result: JSON.stringify({ jobId: 'job-approval-1', state: 'succeeded', checks: { reopened: true }, files: ['drawing.pdf'] }) }))
+    })
+    const enginePort = await listen(engine)
+    const mcp = await startForsionMcp(deps({
+      homeDir: home,
+      getEngine: () => ({ url: `http://127.0.0.1:${enginePort}`, token: 'ENGINE' }),
+    }), { port: 0, tries: 1 })
+    const client = new Client({ name: 'typed-creo-approval-test', version: '1' })
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcp.url), { requestInit: { headers: { Authorization: 'Bearer bridge' } } }))
+    try {
+      const started = Date.now()
+      const queued = await client.callTool({ name: 'creo_drawing_job', arguments: { path: '/models/approval.prt' } })
+      expect(Date.now() - started).toBeLessThan(1_000)
+      expect(queued.structuredContent).toMatchObject({ state: 'queued' })
+      const jobId = (queued.structuredContent as Record<string, unknown>).jobId
+      expect(typeof jobId).toBe('string')
+      await new Promise((resolve) => setTimeout(resolve, 1_350))
+      const result = await client.callTool({ name: 'creo_result', arguments: { jobId } })
+      expect(result.structuredContent).toMatchObject({ jobId, state: 'succeeded', checks: { reopened: true }, files: ['drawing.pdf'] })
+    } finally {
+      await client.close()
+      mcp.close()
+      engine.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

@@ -41,12 +41,10 @@ describe('产品档案', () => {
   })
 
   it('定制档案可只安装 Tangu 入口，同时保留 Provider 设置所需的后端能力', () => {
-    // 定制构建由发布流水线注入 ProductProfile。不要把这组能力写进 basic.json，
-    // 否则会让不带 Tangu 的 Basic 发行版获得本机引擎和模型密钥入口。
-    const custom: ProductProfile = {
-      id: 'custom', displayName: 'Custom', defaultSpace: 'home', spaces: [],
-      nativeFeatures: ['tangu'], agentBackend: true, market: false,
-    }
+    // Basic 仍然不带本机 Agent。定制版使用独立档案，避免把引擎和模型入口带入 Basic。
+    const custom = load('custom') as ProductProfile
+    expect(custom.spaces).toEqual(['home', 'tangu'])
+    expect(custom.nativeFeatures).toEqual(['tangu'])
     const profile = resolveProduct(custom)
     expect(nativeFeatureEnabled(profile, 'tangu')).toBe(true)
     expect(profile.agentBackend).toBe(true)

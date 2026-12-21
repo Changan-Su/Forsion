@@ -59,9 +59,15 @@ router.get('/agent/plugins/external-tools',authMiddleware,async(req:AuthRequest,
 });
 router.post('/agent/plugins/external-tools/call',authMiddleware,async(req:AuthRequest,res)=>{
   if(!ensureLocal(res))return;if(req.headers['x-forsion-remote'])return res.status(403).json({detail:'Local Desktop MCP only'});
-  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),90000);res.on('close',()=>ac.abort());
+  // Desktop MCP turns slow write tools into a queued wrapper job after its short
+  // acknowledgement window. Keep this engine request alive while the native
+  // approval card is open. A fixed request deadline here aborts the real tool
+  // at 90 seconds even though the caller has already detached and will poll the
+  // result by jobId. The response close remains the cancellation boundary for
+  // callers that explicitly disconnect before the tool settles.
+  const ac=new AbortController();res.on('close',()=>ac.abort());
   try{const {callPluginExternalTool}=await import('../plugins/externalTools.js');const result=await callPluginExternalTool(req.user!.userId,String(req.body?.name||''),req.body?.arguments||{},ac.signal);res.json(result);}
-  catch(e:any){if(!res.headersSent)res.status(400).json({detail:e.message});}finally{clearTimeout(timer);}
+  catch(e:any){if(!res.headersSent)res.status(400).json({detail:e.message});}
 });
 
 router.get('/agent/plugins', authMiddleware, async (_req: AuthRequest, res) => {
