@@ -826,12 +826,12 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     flashCiteTip(el.getBoundingClientRect(), el)
   }
 
-  /** 异步 slash 项的锚(评审 G3-06,见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
+  /** 异步 slash 项的锚(见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
    *  不插在完成那一刻的光标处、不抢别的输入框的焦点、不在唤起处留空段。编辑器已拆 = null。
    *  visible=false:只记位置不画占位(弹对话框问地址的那几项,对话框开着时画「进行中」是噪音)。 */
-  const pinPending = (label: string, visible = true, widget?: PendingWidget): PendingAnchor | null => {
+  const pinPending = (label: string, visible = true, widget?: PendingWidget, afterCancel?: () => void): PendingAnchor | null => {
     let a: PendingAnchor | null = null
-    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget) })
+    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget, afterCancel) })
     return a
   }
   const dropPending = (a: PendingAnchor | null): void => {
@@ -883,6 +883,14 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
    *  登记必须跟着焦点走,而焦点信号在宿主的 `.unified-body` 上。这里只负责把 applySlash
    *  经 HostApi 交出去,并保持 ref 型身份 —— apiRef 是挂载期一次性组装的,直接放 applySlash
    *  会把闭包钉死在首帧。 */
+  const deferredSlashRestores = useRef<Array<() => boolean>>([])
+  const restoreConsumedSlash = (restore: () => boolean): void => {
+    if (hidden?.()) {
+      deferredSlashRestores.current.push(restore)
+      return
+    }
+    restore()
+  }
   const applySlashRef = useRef<(it: SlashItem) => void>(() => {})
 
   /** slash 选中项 → 统一实例的落地(v3 MarkdownBlock.applySlash 的对位实现)。
@@ -934,7 +942,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
       })
       return
     }
-    ops.consume() // 返回值是「整篇是否空」,统一实例用不着:空块判定在 insertMd 里按当前顶层块算
+    const consumed = ops.consume() // 还带受保护的恢复操作,异步插件失败或取消时恢复原 slash
     if (item.scaffold === S.event) {
       typeAt()
       return
@@ -963,12 +971,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (item.run) {
       // 插件注册的「先干活再插入」项。插件是 new Function 装载的第三方 JS,返回值一律当外部输入校验
       // (与 v3 同一套闸:非字符串会毒化文档,NUL/控制字符会污染笔记文件)。
-      const a = pinPending(item.label) // 「进行中…」占位 + 取消(G3-06)
+      const a = pinPending(item.label, true, undefined, () => restoreConsumedSlash(consumed.restore)) // 「进行中…」占位
       void (async () => {
         try {
           const md = await item.run!({ pagePath: path, folder: fdDirOf(path) })
           if (md === '' || md == null) {
             dropPending(a)
+            restoreConsumedSlash(consumed.restore)
             return
           }
           if (typeof md !== 'string') throw new Error(translate('unipage.plugin.notString', { type: typeof md }))
@@ -981,6 +990,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
           void store.getState().syncFdChildren(path)
         } catch (e) {
           dropPending(a)
+          restoreConsumedSlash(consumed.restore)
           if (a?.cancelled()) return // 用户已取消:结果与失败一并不提
           console.error('[plugin] slash item failed', e)
           window.dispatchEvent(new CustomEvent('amadeus:toast', {
@@ -4158,6 +4168,18 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try { host.scrollTop += v.coordsAtPos(sel.head).top - hostTop(host) - r.y } catch { /* 量不出就不校准 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
+  useLayoutEffect(() => {
+    if (mode === 'source') return
+    const restores = deferredSlashRestores.current.splice(0)
+    if (!restores.length) return
+    requestAnimationFrame(() => {
+      if (srcRef.current) {
+        deferredSlashRestores.current.unshift(...restores)
+        return
+      }
+      for (const restore of restores) restore()
+    })
+  }, [mode, reading])
   // 源码 textarea 自动撑高(v3 SourceEditor 的 grow 同款):.amx-source 是 overflow:hidden,
   // 滚动交给外层容器 —— unified 首版漏带这一手,超过 min-height(60vh) 的尾部被整段裁掉且
   // 滚不到(真机第5振「粘贴图片后源码后面的内容不显示」,文件本身完好)。
