@@ -4,10 +4,10 @@
   "appId": "com.forsion.custom",
   "productName": "Forsion Custom",
   "artifactPrefix": "ForsionCustom",
-  "defaultSpace": "home",
-  "spaces": ["home", "tangu"],
+  "defaultSpace": "tangu",
+  "spaces": ["tangu"],
   "nativeFeatures": ["tangu"],
   "agentBackend": true,
   "market": false,
-  "unit": true
+  "unit": false
 }
