@@ -224,6 +224,45 @@ describe('history restore: the answer right before a reasoned interrupted notice
 })
 
 describe('after the engine restarts', () => {
+  it('keeps queued replies distinct from model work until the run starts', () => {
+    emit('status', { state: 'queued' })
+    const since = Date.now()
+    expect(msg().live).toEqual({ phase: 'queued', since })
+    vi.advanceTimersByTime(2000)
+    emit('status', { state: 'queued' })
+    expect(msg().live?.since).toBe(since)
+    emit('status', { state: 'running' })
+    expect(msg().live).toBeUndefined()
+    emit('status', { phase: 'llm_call', stage: 'sending' })
+    expect(msg().live).toMatchObject({ phase: 'sending', since: since + 2000 })
+  })
+
+  it.each([true, false])('a queued run cannot displace the active stream (queue first: %s)', async queueFirst => {
+    emit('error', { aborted: true, error: 'aborted' })
+    const runs = [
+      { id: 'waiting', status: 'queued', assistant_message_id: 'next' },
+      { id: 'active', status: 'running', assistant_message_id: 'current' },
+    ]
+    service.active.mockResolvedValue(queueFirst ? runs : runs.reverse())
+    await useApp.getState().pollSession(SID)
+    expect(useApp.getState().runningBySession[SID]).toBe('active')
+    expect(receivers.has('waiting')).toBe(false)
+    emit('tool_call', { id: 'c', name: 'run_bash', arguments: '{}' }, 'active')
+    expect(msg('current').toolEvents?.[0].name).toBe('run_bash')
+  })
+
+  it('keeps polling after a queue-only snapshot and subscribes when execution starts', async () => {
+    emit('error', { aborted: true, error: 'aborted' })
+    const run = { id: 'waiting', assistant_message_id: 'next' }
+    service.active.mockResolvedValueOnce([{ ...run, status: 'queued' }])
+      .mockResolvedValueOnce([{ ...run, status: 'running' }])
+    await useApp.getState().pollSession(SID)
+    expect(receivers.has('waiting')).toBe(false)
+    await useApp.getState().pollSession(SID)
+    expect(useApp.getState().runningBySession[SID]).toBe('waiting')
+    expect(receivers.has('waiting')).toBe(true)
+  })
+
   it('pollSession picks up the interrupted-notice row and attaches to the recovery run', async () => {
     emit('error', { error: 'interrupted', aborted: true, interrupted: 'engine_restart', content: 'half of the answer' })
     const notice = '<turn_resume>\n[auto-resume: engine_restart]\nThe agent engine was restarted… </turn_resume>'
