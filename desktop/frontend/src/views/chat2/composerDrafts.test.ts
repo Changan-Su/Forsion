@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
+import { Composer2 } from './Composer2'
+import '../../tangu/store/standalone'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
@@ -24,6 +26,39 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(async () => { await act(async () => { root.unmount() }); host.remove() })
+
+it('普通消息等待确认时重复点击和回车只提交一次，失败可重试，成功后可再发相同内容', async () => {
+  const sent: string[] = []
+  let finish!: (ok: boolean) => void
+  setDraftField('A', 'text', 'hello')
+  await act(async () => {
+    root.render(React.createElement(Composer2, {
+      sessionId: 'A', disabled: false, running: false, execConfig: { execMode: 'host', approvalMode: 'auto-edit' },
+      onExecConfigChange() {}, onStop() {},
+      onSend(text) {
+        sent.push(text)
+        return new Promise<boolean>(resolve => { finish = resolve })
+      },
+    }))
+  })
+  const button = () => host.querySelector<HTMLButtonElement>('.t2c-send')!
+  await act(async () => { button().click() })
+  await act(async () => {
+    button().click()
+    host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(sent).toEqual(['hello'])
+  expect(button().disabled).toBe(true)
+  await act(async () => { finish(false) })
+  expect(shown()).toBe('hello')
+  await act(async () => { button().click() })
+  await act(async () => { finish(true) })
+  expect(shown()).toBe('')
+  await act(async () => { setDraftField('A', 'text', 'hello') })
+  await act(async () => { button().click() })
+  await act(async () => { finish(true) })
+  expect(sent).toEqual(['hello', 'hello', 'hello'])
+})
 
 describe('草稿按会话存', () => {
   it('切到别的会话不带过去,切回来还在;新对话同理', async () => {
