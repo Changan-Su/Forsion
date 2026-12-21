@@ -15,6 +15,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 
 import { homedir } from 'os'
 import { dirname, join, posix, win32 } from 'path'
 import { forsionHomeDir } from './forsionHome'
+import { PRODUCT } from './product'
 
 export type ClipBrowser = 'chrome' | 'edge'
 export const EXTENSIONS_URL: Record<ClipBrowser, string> = { chrome: 'chrome://extensions', edge: 'edge://extensions' }
@@ -52,7 +53,7 @@ export function clipSourceDir(): string {
 
 /** 复制出来的位置:mac ~/Library/Application Support/Forsion/Forsion Clip,Windows %APPDATA%\Forsion\Forsion Clip;dev 落 ~/.forsion-dev。 */
 export function clipCopyDir(): string {
-  return app.isPackaged ? join(app.getPath('appData'), 'Forsion', 'Forsion Clip') : join(forsionHomeDir(), 'Forsion Clip')
+  return app.isPackaged ? join(app.getPath('appData'), PRODUCT.id === 'forsion' ? 'Forsion' : `Forsion-${PRODUCT.id}`, 'Forsion Clip') : join(forsionHomeDir(), 'Forsion Clip')
 }
 
 const versionOf = (dir: string): string | null => {

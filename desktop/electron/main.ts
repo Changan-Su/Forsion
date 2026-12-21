@@ -50,7 +50,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import { ensureCliInstalled } from './cliInstall'
 import { PRODUCT } from './product'
 import { readSpaceIconDataUrl } from './spaceIcon'
-import { bindDevTanguHome, bindFolderUnitWorkspace, forsionHomeDir, tanguDataDir, migrateForsionHome, migrateEngineData, migratePair, setDevMode, defaultWorkspaceDir as forsionWorkspaceDir } from './forsionHome'
+import { bindDevTanguHome, bindFolderUnitWorkspace, forsionHomeDir, tanguDataDir, migrateForsionHome, migrateEngineData, migratePair, setDevMode, defaultWorkspaceDir as forsionWorkspaceDir, productDataDirName } from './forsionHome'
 import { moveToDesktopTrash } from './trashWriter'
 import { privateHostReason } from './netGuard'
 import { execFile, execFileSync, spawn } from 'child_process'
@@ -180,7 +180,8 @@ import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearD
 import { dirIdentity } from './dirIdentity'
 
 /** ~/.tangu(与包内 core/tanguHome.ts 同约定;TANGU_HOME 可整体重定向)。 */
-setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,与正式版隔离(模块装载即定,先于一切路径解析)
+process.env.FORSION_PRODUCT_ID = PRODUCT.id
+setDevMode(!app.isPackaged) // dev 数据目录 ~/.forsion-dev,安装版按产品 ID 隔离(模块装载即定,先于一切路径解析)
 /** 本进程是插件沙箱(用户那份 Forsion 按需另起的,见 pluginSandbox.ts)。沙箱不碰整机共享的东西:协议注册、托盘、全局快捷键、
  *  CLI、MCP 固定端口、更新检查、自动 Mini;关窗即退出。数据目录由父进程经 --user-data-dir / TANGU_HOME / FORSION_WORKSPACE_DIR 指进去。 */
 const SANDBOX = sandboxSelf()
@@ -234,6 +235,8 @@ if (LOCAL_UNIT) {
   // 电脑操作助手是整机的:socket 指到不存在的地方(主进程与引擎都读这个变量),这一份绝不连上默认那台的助手
   process.env.PI_CU_SOCKET_PATH = join(LOCAL_UNIT.paths.appData, 'no-computer-use.sock')
 }
+// Each installed product owns a separate Electron profile. Keep the formal Forsion path unchanged.
+if (app.isPackaged && !LOCAL_UNIT) app.setPath('userData', join(app.getPath('appData'), productDataDirName()))
 // Chromium 开关:只给插件沙箱(它平时压在别的窗口底下还要截图)。文件夹 Unit 是用户正常在用的窗口,不加 —— 加了只会让它在后台照样耗电。
 if (SANDBOX) for (const sw of SANDBOX_SWITCHES) app.commandLine.appendSwitch(sw) // 压在底下的沙箱窗口照样出新帧(截图不截到旧画面)
 // 演示舞台:像素密度按参数定,和本机屏幕无关(1440×900 @2 截出来就是 2880×1800,11-20 探针实测)
@@ -244,7 +247,7 @@ if (SANDBOX?.stage) app.commandLine.appendSwitch('force-device-scale-factor', St
 // 「安装版在跑时 npm run dev 静默退出」)。dev 重定向 userData 到独立目录,彻底隔离(锁 + 壳层配置 + 窗口状态)→ 可同开。
 if (!app.isPackaged && !LOCAL_UNIT) app.setPath('userData', app.getPath('userData') + '-dev')
 // productName 改名(Tangu Agent 2.0 → Forsion)→ userData 目录随名走:一次性迁移壳层配置(打包态才有产品名目录)。
-if (app.isPackaged && !LOCAL_UNIT) migratePair(join(app.getPath('appData'), 'Tangu Agent 2.0'), join(app.getPath('appData'), 'Forsion'))
+if (app.isPackaged && !LOCAL_UNIT && PRODUCT.id === 'forsion') migratePair(join(app.getPath('appData'), 'Tangu Agent 2.0'), join(app.getPath('appData'), productDataDirName()))
 const tanguHomeDir = forsionHomeDir // 品牌迁移后真身在 ~/.forsion(名字保留,少动 20+ 调用点)
 /** ~/.tangu/themes:拖入式主题目录(每主题一子目录:theme.json + theme.css)。 */
 const themesDir = (): string => join(tanguHomeDir(), 'themes')

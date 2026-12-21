@@ -17,6 +17,11 @@ import { homedir } from 'os'
 let devMode = false
 export function setDevMode(v: boolean): void { devMode = v }
 export const isDevMode = (): boolean => devMode
+/** Installed products get separate roots. The default Forsion names stay compatible with existing installs. */
+const productId = (): string => (process.env.FORSION_PRODUCT_ID || 'forsion').trim().toLowerCase() || 'forsion'
+export const productDataDirName = (): string => productId() === 'forsion' ? 'Forsion' : `Forsion-${productId()}`
+export const productHomeDirName = (): string => productId() === 'forsion' ? '.forsion' : `.forsion-${productId()}`
+export const productWorkspaceDirName = (): string => productId() === 'forsion' ? 'Forsion' : `Forsion-${productId()}`
 /** 插件沙箱子进程:父进程 spawn 时带 FORSION_SANDBOX=1,TANGU_HOME / FORSION_WORKSPACE_DIR 都指进沙箱目录(pluginSandbox.ts)。
  *  只用于「沙箱的工作区可被环境变量挪走」这一件事;「是不是整机的主人」看 hostRole.ts 的 isMachineOwner()。 */
 export const isSandboxMode = (): boolean => process.env.FORSION_SANDBOX === '1'
@@ -28,7 +33,7 @@ export const isSandboxMode = (): boolean => process.env.FORSION_SANDBOX === '1'
  *  TANGU_HOME=/x/tangu 时桌面写 /x/tangu/config.json、CLI 写 /x/config.json)。未设 TANGU_HOME 不走此规则。 */
 export const forsionHomeDir = (): string => {
   const h = process.env.TANGU_HOME
-  if (!h) return join(homedir(), devMode ? '.forsion-dev' : '.forsion')
+  if (!h) return join(homedir(), devMode ? '.forsion-dev' : productHomeDirName())
   let real = h
   try { real = realpathSync(h) } catch { /* 尚不存在:按字面路径判断 */ }
   return basename(real) === 'tangu' ? dirname(real) : h
@@ -62,7 +67,7 @@ export const defaultWorkspaceDir = (): string =>
   folderUnitWorkspace
   ?? (((devMode || isSandboxMode()) && process.env.FORSION_WORKSPACE_DIR?.trim()) || machineWorkspaceDir())
 /** 默认那台的工作区(~/Forsion,dev ~/Forsion-Dev):不管当前进程是谁。 */
-export const machineWorkspaceDir = (): string => join(homedir(), devMode ? 'Forsion-Dev' : 'Forsion')
+export const machineWorkspaceDir = (): string => join(homedir(), devMode ? 'Forsion-Dev' : productWorkspaceDirName())
 
 const lstatOrNull = (p: string): ReturnType<typeof lstatSync> | null => {
   try { return lstatSync(p) } catch { return null }
@@ -99,9 +104,10 @@ export function migratePair(oldPath: string, newPath: string, opts: { ensureNew?
 export function migrateForsionHome(log: (m: string) => void = console.log): void {
   if (process.env.TANGU_HOME) return // 显式重定向 → 不迁
   if (devMode) { log('[forsion-home] dev 模式:数据目录 ~/.forsion-dev(与正式版隔离),跳过迁移'); return }
+  if (productId() !== 'forsion') { log(`[forsion-home] 产品 ${productId()} 使用独立数据根 ${productHomeDirName()},跳过正式版迁移`); return }
   const home = homedir()
-  migratePair(join(home, '.tangu'), join(home, '.forsion'), { ensureNew: true, log })
-  migratePair(join(home, 'Tangu'), join(home, 'Forsion'), { log })
+  migratePair(join(home, '.tangu'), join(home, productHomeDirName()), { ensureNew: true, log })
+  migratePair(join(home, 'Tangu'), join(home, productWorkspaceDirName()), { log })
 }
 
 /** 顶层 → tangu/ 的引擎私有条目(2026-07-12 两层布局)。共享域(auth.json/provider-auth.json/

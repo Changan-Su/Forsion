@@ -177,3 +177,14 @@ describe('dev 态目录隔离', () => {
     expect(join(forsionHomeDir(), 'provider-auth.json')).toBe(providerAuthFile())
   })
 })
+
+describe('installed product roots', () => {
+  afterEach(() => { vi.unstubAllEnvs(); setDevMode(false) })
+
+  it('custom product uses product-id-specific home and workspace without touching Forsion roots', () => {
+    vi.stubEnv('FORSION_PRODUCT_ID', 'custom')
+    setDevMode(false)
+    expect(forsionHomeDir().endsWith('.forsion-custom')).toBe(true)
+    expect(defaultWorkspaceDir().endsWith('Forsion-custom')).toBe(true)
+  })
+})
