@@ -137,7 +137,7 @@ export function ArtificialView() {
           aria-label={row.canLaunch ? t('artificial.action.open', { name: p.name }) : `${t('artificial.action.edit')} · ${p.name}`}
           onClick={() => (row.canLaunch ? openProduct(p) : continueEditing(p))}
         >
-          <span className="newtab-card-ic"><Icon size={18} /></span>
+          {p.cover?.dataUrl ? <img className="art-card-cover" src={p.cover.dataUrl} alt="" aria-hidden /> : <span className="newtab-card-ic"><Icon size={18} /></span>}
           {!unified && <span className="art-card-name" title={p.name}>{p.name}</span>}
           {!mainDisabled && <ArrowUpRight size={14} className="art-card-go" aria-hidden />}
         </button>

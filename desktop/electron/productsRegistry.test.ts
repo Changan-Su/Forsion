@@ -241,6 +241,49 @@ describe('判型', () => {
     expect(await sidecarOf(web)).not.toHaveProperty('kind')
     expect((await getProduct(root, w.id))?.kind).toBe('web')
   })
+
+  it('封面元数据原子更新,恢复自动封面保留自定义图片备份', async () => {
+    const dir = await project('cover', { 'index.html': 'x' })
+    const product = await ensureProduct(root, dir)
+    const dataUrl = 'data:image/webp;base64,UklGRg=='
+    const saved = await updateProduct(root, product.id, { cover: { source: 'upload', dataUrl, updatedAt: Date.now() } })
+    expect(saved.cover).toMatchObject({ source: 'upload', dataUrl })
+    expect((await sidecarOf(dir)).cover).toMatchObject({ source: 'upload', dataUrl })
+    expect((await getProduct(root, product.id))?.cover).toMatchObject({ source: 'upload', dataUrl })
+    const restored = await updateProduct(root, product.id, { cover: { source: 'auto' } })
+    expect(restored.cover).toMatchObject({ source: 'auto', custom: { source: 'upload', dataUrl } })
+    expect((await sidecarOf(dir)).cover).toMatchObject({ source: 'auto', custom: { source: 'upload', dataUrl } })
+  })
+
+  it('自动图和自定义备份同时存在时仍能写回 sidecar', async () => {
+    const dir = await project('cover-pair', { 'index.html': 'x' })
+    const product = await ensureProduct(root, dir)
+    const image = `data:image/webp;base64,${'A'.repeat(280 * 1024)}`
+    await updateProduct(root, product.id, { cover: { source: 'upload', dataUrl: image, updatedAt: Date.now() } })
+    const restored = await updateProduct(root, product.id, { cover: { source: 'auto', dataUrl: image, updatedAt: Date.now(), sourceUpdatedAt: 1 } })
+    expect(restored.cover).toMatchObject({ source: 'auto', dataUrl: image, custom: { dataUrl: image } })
+    expect((await getProduct(root, product.id))?.cover).toMatchObject({ source: 'auto', custom: { dataUrl: image } })
+  })
+
+  it('入口源码更新后,自动封面版本会随之更新', async () => {
+    const dir = await project('cover-version', { 'index.html': 'x' })
+    const product = await ensureProduct(root, dir)
+    const firstVersion = (await getProduct(root, product.id))!.sourceUpdatedAt!
+    const saved = await updateProduct(root, product.id, { cover: { source: 'auto', dataUrl: 'data:image/webp;base64,UklGRg==', sourceUpdatedAt: firstVersion } })
+    expect(saved.cover?.sourceUpdatedAt).toBe(firstVersion)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await fs.writeFile(path.join(dir, 'index.html'), 'updated')
+    const next = await getProduct(root, product.id)
+    expect(next!.sourceUpdatedAt).toBeGreaterThan(firstVersion)
+    expect(next!.cover?.sourceUpdatedAt).toBe(firstVersion)
+  })
+
+  it('拒绝不受信的封面数据,不改 sidecar', async () => {
+    const dir = await project('bad-cover', { 'index.html': 'x' })
+    const product = await ensureProduct(root, dir)
+    await expect(updateProduct(root, product.id, { cover: { source: 'upload', dataUrl: 'https://example.com/cover.png' } })).rejects.toThrow(/Invalid product cover/)
+    expect((await sidecarOf(dir)).cover).toBeUndefined()
+  })
 })
 
 describe('containment', () => {

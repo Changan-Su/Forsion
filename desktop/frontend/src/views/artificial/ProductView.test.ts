@@ -173,3 +173,18 @@ describe('造物 / 产物视图:永久性拒绝 vs 可重试失败', () => {
     expect(productsServe).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('造物 / 封面自动版本', () => {
+  it('入口源码版本变化时重新生成自动封面', async () => {
+    const pageThumb = vi.fn(async () => ({ dataUrl: 'data:image/webp;base64,UklGRg==', title: 'updated' }))
+    const coverProduct = { ...productOf('Versioned'), sourceUpdatedAt: 20, cover: { source: 'auto' as const, dataUrl: 'data:image/webp;base64,UklGRg==', sourceUpdatedAt: 10 } }
+    const productsUpdate = vi.fn(async (_id: string, patch: { cover?: ProductSummary['cover'] }) => ({ ...coverProduct, cover: patch.cover }))
+    window.tangu = { productsServe, productsGet, pageThumb, productsUpdate } as unknown as typeof window.tangu
+    await mount()
+    await act(async () => { serves[0].resolve({ origin: 'http://host', url: 'http://host/index.html', product: coverProduct }) })
+    await act(async () => { await Promise.resolve() })
+
+    expect(pageThumb).toHaveBeenCalledWith('http://host/index.html', '20')
+    expect(productsUpdate).toHaveBeenCalledWith(ID, expect.objectContaining({ cover: expect.objectContaining({ source: 'auto', sourceUpdatedAt: 20 }) }))
+  })
+})

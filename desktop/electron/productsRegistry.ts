@@ -10,7 +10,7 @@
 import { existsSync, promises as fs, type Dirent } from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { PRODUCT_SIDECAR_NEW, PRODUCT_SIDECAR_PATHS, effectivePluginId, type ProductKind, type ProductSummary } from '../shared/products'
+import { PRODUCT_SIDECAR_NEW, PRODUCT_SIDECAR_PATHS, effectivePluginId, type ProductCover, type ProductCoverBackup, type ProductCoverPatch, type ProductCoverSource, type ProductKind, type ProductSummary } from '../shared/products'
 import { dirIdToken, dirIdentity, dirIdentityFromStat, sameDirIdentity, statTimeMs, type DirIdentity } from './dirIdentity'
 
 /** 本机登记过的外部造物(调用方从 productTrust 取:真实路径 + 登记时的目录身份)。 */
@@ -20,6 +20,8 @@ export interface ExternalRoot { root: string; dir: DirIdentity }
 const CONNECT_MARKER = '.forsion-connect.json'
 /** 身份文件 / 插件清单就几百字节;更大的当作没有,别在每次扫描里 slurp 一坨东西。 */
 const MAX_JSON_BYTES = 1024 * 1024
+// auto + custom backup 会同时落在 sidecar,单张限制留出双图和未知字段的空间。
+const MAX_COVER_DATA_URL_BYTES = 320 * 1024
 const MAX_NAME = 100
 /**
  * 找入口 html 的浅搜预算:深度(根的直接子项算 1)、**读过的目录数**、以及目录项总数的硬顶。
@@ -85,6 +87,38 @@ async function insideProject(root: string, entry: string): Promise<boolean> {
 // ── sidecar 读写 ───────────────────────────────────────────────────────────────
 
 interface Sidecar { [key: string]: unknown; version: number; id: string; createdAt: number }
+
+const COVER_SOURCES: readonly ProductCoverSource[] = ['auto', 'snapshot', 'upload']
+const isCoverSource = (value: unknown): value is ProductCoverSource => COVER_SOURCES.includes(value as ProductCoverSource)
+
+function readCover(value: unknown): ProductCover | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (!isCoverSource(raw.source)) return undefined
+  const dataUrl = raw.dataUrl
+  if (dataUrl !== undefined && (typeof dataUrl !== 'string' || dataUrl.length > MAX_COVER_DATA_URL_BYTES || !/^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl))) return undefined
+  const updatedAt = raw.updatedAt
+  if (updatedAt !== undefined && (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0)) return undefined
+  const sourceUpdatedAt = raw.sourceUpdatedAt
+  if (sourceUpdatedAt !== undefined && (typeof sourceUpdatedAt !== 'number' || !Number.isFinite(sourceUpdatedAt) || sourceUpdatedAt <= 0)) return undefined
+  let custom: ProductCoverBackup | undefined
+  if (raw.custom !== undefined) {
+    if (!raw.custom || typeof raw.custom !== 'object' || Array.isArray(raw.custom)) return undefined
+    const backup = raw.custom as Record<string, unknown>
+    if ((backup.source !== 'upload' && backup.source !== 'snapshot') || typeof backup.dataUrl !== 'string' || backup.dataUrl.length > MAX_COVER_DATA_URL_BYTES || !/^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(backup.dataUrl)) return undefined
+    if (backup.updatedAt !== undefined && (typeof backup.updatedAt !== 'number' || !Number.isFinite(backup.updatedAt) || backup.updatedAt <= 0)) return undefined
+    custom = { source: backup.source, dataUrl: backup.dataUrl, ...(backup.updatedAt ? { updatedAt: backup.updatedAt } : {}) }
+  }
+  return { source: raw.source, ...(dataUrl ? { dataUrl } : {}), ...(updatedAt ? { updatedAt } : {}), ...(sourceUpdatedAt ? { sourceUpdatedAt } : {}), ...(custom ? { custom } : {}) }
+}
+
+function validateCover(value: ProductCoverPatch): ProductCover | undefined {
+  if (value === null) return undefined
+  const cover = readCover(value)
+  if (!cover) throw new Error('Invalid product cover')
+  if (cover.source !== 'auto' && !cover.dataUrl) throw new Error('Product cover image is required')
+  return cover
+}
 
 /** 读一个 JSON 对象;读不到 / 不是对象 / 太大 → null。绝不抛,更不删用户文件。 */
 async function readJsonObject(file: string): Promise<Record<string, unknown> | null> {
@@ -155,7 +189,9 @@ async function writeSidecar(dir: string, sidecar: Sidecar, at: string): Promise<
   const target = path.join(dir, ...parts)
   const tmp = `${target}.${randomBytes(3).toString('hex')}.tmp`
   try {
-    await fs.writeFile(tmp, `${JSON.stringify(sidecar, null, 2)}\n`, { flag: 'wx' })
+    const serialized = `${JSON.stringify(sidecar, null, 2)}\n`
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_JSON_BYTES) throw new Error('Product sidecar is too large')
+    await fs.writeFile(tmp, serialized, { flag: 'wx' })
     await fs.rename(tmp, target)
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {})
@@ -392,6 +428,7 @@ async function summarize(record: Indexed): Promise<ProductSummary> {
   const sidecar = record.sidecar
   const detected = await detectKind(record.root)
   const kind = isKind(sidecar.kind) ? sidecar.kind : detected.kind
+  const cover = readCover(sidecar.cover)
   // 显式存下的 entry 赢过判型;但它要是被删了 / 改了名 / 靠软链指到了项目外面,就退回判型 ——
   // 别让产物永远打不开,也别把项目外的文件当成入口交出去。
   const stored = typeof sidecar.entry === 'string' && safeEntry(sidecar.entry)
@@ -399,15 +436,19 @@ async function summarize(record: Indexed): Promise<ProductSummary> {
     && await insideProject(record.root, sidecar.entry)
     ? sidecar.entry
     : null
+  const resolvedEntry = stored ?? (kind === 'web' ? detected.entry : null)
+  const sourceUpdatedAt = resolvedEntry ? await fs.stat(path.join(record.root, resolvedEntry)).then((st) => st.mtimeMs).catch(() => undefined) : undefined
   return {
     id: sidecar.id,
     kind,
     name: readName(sidecar.name, record.name),
     root: record.root,
-    entry: stored ?? (kind === 'web' ? detected.entry : null),
+    entry: resolvedEntry,
     createdAt: sidecar.createdAt,
     updatedAt: record.updatedAt,
+    ...(sourceUpdatedAt !== undefined ? { sourceUpdatedAt } : {}),
     published: existsSync(path.join(record.root, CONNECT_MARKER)),
+    ...(cover ? { cover } : {}),
     ...(record.external ? { external: true } : {}),
     dirId: dirIdToken(record.dir),
     // pluginId 跟**生效后的** kind 走:sidecar 把 kind 改成 web 就不该再挂着插件 id,
@@ -471,7 +512,7 @@ export async function ensureProduct(projectsRoot: string, dir: string, externals
 export async function updateProduct(
   projectsRoot: string,
   id: string,
-  patch: { name?: string; entry?: string | null; kind?: ProductKind },
+  patch: { name?: string; entry?: string | null; kind?: ProductKind; cover?: ProductCoverPatch },
   externals: readonly ExternalRoot[] = [],
 ): Promise<ProductSummary> {
   if (!isProductId(id)) throw new Error('Invalid product id')
@@ -491,6 +532,19 @@ export async function updateProduct(
         throw new Error('Product kind must not be plugin without a plugin manifest')
       }
       next.kind = patch.kind
+    }
+    if (patch.cover !== undefined) {
+      const cover = validateCover(patch.cover)
+      if (cover) {
+        const currentCover = readCover(next.cover)
+        if (cover.source === 'auto' && currentCover && currentCover.source !== 'auto' && currentCover.dataUrl) {
+          cover.custom = { source: currentCover.source, dataUrl: currentCover.dataUrl, ...(currentCover.updatedAt ? { updatedAt: currentCover.updatedAt } : {}) }
+        } else if (cover.source === 'auto' && currentCover?.custom) {
+          cover.custom = currentCover.custom
+        }
+        next.cover = cover
+      }
+      else delete next.cover
     }
     // 一个字段都没变(空 patch = 渲染层一次没带字段的往返)就别写:原子写会换掉 inode、顶起目录 mtime,
     // 于是这一行在 updatedAt 倒序的栅格里凭空跳到最前面 —— 什么都没改,位置却动了。
