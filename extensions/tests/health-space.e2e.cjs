@@ -1,6 +1,6 @@
 /** Exercise the shipped Space in a disposable desktop plugin sandbox, using a synthetic account. */
 const { strict: assert } = require('node:assert');
-const { mkdtempSync, mkdirSync, cpSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, cpSync, writeFileSync, readFileSync, existsSync, realpathSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -42,7 +42,7 @@ const electron = require(join(desktop, 'scripts/lib/launch-electron.cjs'));
         FORSION_SANDBOX_INFO: JSON.stringify({
           pluginId,
           name: '健康',
-          version: '0.1.0',
+          version: JSON.parse(readFileSync(join(bundle, 'manifest.json'), 'utf8')).version,
           root: tmp,
           vault,
           ui: { locale: 'zh', storage: {} },
@@ -128,6 +128,16 @@ const electron = require(join(desktop, 'scripts/lib/launch-electron.cjs'));
     await win.locator('.fh-table tbody tr').first().waitFor();
     assert.equal(await win.locator('.fh-table tbody tr').count(), 7);
     assert.match(await win.locator('.fh-table tbody tr').first().innerText(), /7,?283/);
+    const userData = await app.evaluate(({ app }) => app.getPath('userData'));
+    assert.ok([join(tmp, 'config'), join(tmp, 'config-dev')].map((dir) => realpathSync(dir)).includes(realpathSync(userData)));
+    const legacy = join(tmp, 'plugins-data', pluginId + '.json');
+    assert.ok(!existsSync(legacy) || !readFileSync(legacy, 'utf8').includes('device-fixture'));
+    const encrypted = readFileSync(join(userData, 'plugin-secrets.json'), 'utf8');
+    assert.ok(!encrypted.includes('device-fixture'));
+    assert.equal(Object.keys(JSON.parse(encrypted).plugins[pluginId]).length, 1);
+    await win.reload();
+    await win.locator('.fh-table tbody tr').first().waitFor();
+    assert.equal(await win.locator('.fh-table tbody tr').count(), 7);
     const toggle = win.locator('.fh-content input[type=checkbox]');
     assert.equal(await toggle.isChecked(), false);
     await toggle.check();
@@ -143,7 +153,7 @@ const electron = require(join(desktop, 'scripts/lib/launch-electron.cjs'));
       .filter({ hasText: /^(解除绑定|Disconnect)$/ })
       .click();
     await button(/^(绑定小米运动健康|Connect Mi Fitness)$/).waitFor();
-    console.log('PASS: link, seven rows, historical dates, permission persistence, disconnect');
+    console.log('PASS: secure link, reload, seven rows, historical dates, permission persistence, disconnect');
   } catch (e) {
     if (win)
       console.error(

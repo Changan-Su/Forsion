@@ -2,6 +2,8 @@ const t = ctx.i18n.define({
   zh: {
     title: '健康',
     pairDevice: '此设备需要小米授权才能查看或管理这份健康数据。',
+    secureStorage: '无法使用系统钥匙串。请解锁钥匙串或换用支持安全存储的设备，再完成绑定。',
+    sessionOnly: '无法确认系统钥匙串已保存本次授权。关闭此页面或切换账号后，可能需要重新授权。',
     changed: '绑定已更新，请刷新后重试。',
     source: '小米运动健康',
     unavailable: '此宿主暂未提供 Forsion 账号连接。',
@@ -45,6 +47,8 @@ const t = ctx.i18n.define({
   en: {
     title: 'Health',
     pairDevice: 'Authorize Mi Fitness on this device to view or manage this connection.',
+    secureStorage: 'Secure storage is unavailable. Unlock your keychain or use a device with secure storage to finish linking.',
+    sessionOnly: 'Could not verify that this authorization was saved securely. You may need to authorize again after closing this view or switching accounts.',
     changed: 'This connection has changed. Refresh and try again.',
     source: 'Mi Fitness',
     unavailable: 'Account connections are unavailable on this host.',
@@ -93,6 +97,103 @@ ctx.addStyle(`
 .fh-table{overflow-x:auto}.fh-table table{width:100%;font-variant-numeric:tabular-nums}.fh-table td,.fh-table th{text-align:end;white-space:nowrap}.fh-table td:first-child,.fh-table th:first-child{text-align:start}
 .fh-settings{border-top:1px solid var(--border);padding-top:16px}.fh-content input[type=checkbox]{width:auto}.fh-error{color:var(--text)}
 `);
+// Without a cross-window lock, existing keys remain readable but neither store is changed.
+const locks = typeof navigator !== 'undefined' && navigator.locks;
+async function withKeyStore(current, task) {
+  let entered = false;
+  if (locks?.request) {
+    try {
+      return await locks.request('forsion-health:space-keys', () => {
+        entered = true;
+        if (current()) return task(true);
+      });
+    } catch (error) {
+      if (entered) throw error;
+    }
+  }
+  if (current()) return task(false);
+}
+
+async function secretName(accountId) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(accountId));
+  return 'space.' + Array.from(new Uint8Array(hash, 0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const hasValue = (value) => typeof value === 'string' && value.trim().length > 0;
+const entry = (data, accountId) => (Object.hasOwn(data, accountId) ? data[accountId] : undefined);
+
+async function readKeyData() {
+  const data = await ctx.loadData();
+  if (data === null) return {};
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+  return data;
+}
+
+async function clearLegacyKey(accountId, previous, current) {
+  if (!current() || !hasValue(previous)) return;
+  try {
+    // A writer outside the lock can still race the final read and save. The host has no conditional write.
+    const latest = await readKeyData();
+    if (!current() || entry(latest, accountId) !== previous) return;
+    const remaining = { ...latest };
+    delete remaining[accountId];
+    await ctx.saveData(remaining);
+  } catch {
+    console.warn('[health] Could not remove the old device key from plugin data.');
+  }
+}
+
+async function setSecret(name, value, current) {
+  await ctx.secrets.set(name, value);
+  if (!current()) return false;
+  // Do not retry an unverified write during this operation.
+  try {
+    if ((await ctx.secrets.get(name)) === value) return true;
+  } catch {}
+  console.warn('[health] Could not verify the device key in the keychain.');
+  return false;
+}
+
+async function readSpaceKey(accountId, current, locked) {
+  let name, secret;
+  if (ctx.secrets) {
+    try {
+      name = await secretName(accountId);
+      if (!current()) return;
+      secret = await ctx.secrets.get(name);
+    } catch {}
+  }
+  if (!current()) return;
+  let stored;
+  try {
+    stored = entry(await readKeyData(), accountId);
+  } catch (error) {
+    if (!hasValue(secret)) throw error;
+    console.warn('[health] Could not read plugin data. Skipping device key cleanup.');
+    return secret;
+  }
+  if (!current()) return;
+  const legacy = hasValue(stored) ? stored : '';
+  if (secret !== null && !hasValue(secret)) {
+    console.warn('[health] Keychain unavailable. Leaving device keys in plugin data unchanged.');
+    return legacy;
+  }
+  if (!legacy || !locked) return secret ?? legacy;
+  if (secret === null) {
+    try {
+      if (!(await setSecret(name, legacy, current))) return legacy;
+    } catch {
+      console.warn('[health] Could not migrate the device key. Keeping it in plugin data.');
+      return legacy;
+    }
+  } else if (secret !== legacy) {
+    console.warn('[health] Device keys differ. Using the keychain and keeping both copies.');
+    return secret;
+  }
+  await clearLegacyKey(accountId, stored, current);
+  return legacy;
+}
+
 ctx.registerView({
   id: 'overview',
   title: () => t('title'),
@@ -117,6 +218,7 @@ ctx.registerView({
       url = '',
       proof = '',
       status = null,
+      temporary = null,
       spaceKey = '',
       data = null,
       note = '',
@@ -158,9 +260,15 @@ ctx.registerView({
       try {
         await task(current);
       } catch (e) {
-        if (current())
+        if (current()) {
+          if (e.message === 'device_pairing_required') {
+            temporary = null;
+            spaceKey = '';
+            data = null;
+          }
           error =
             {
+              secure_storage: 'secureStorage',
               invalid_code: 'invalid',
               link_expired: 'invalid',
               account_already_linked: 'linked',
@@ -171,6 +279,7 @@ ctx.registerView({
               invalid_date: 'noDate',
               not_configured: 'offline',
             }[e.message] || 'error';
+        }
       } finally {
         if (current()) {
           busy = false;
@@ -178,20 +287,29 @@ ctx.registerView({
         }
       }
     }
-    async function load(current) {
+    async function load(current, confirmed) {
       if (!account) return;
       const identity = await account.status();
       if (!current()) return;
       signed = identity.loggedIn;
       data = null;
       status = null;
-      if (!signed) return;
+      spaceKey = '';
+      if (!signed) {
+        temporary = null;
+        return;
+      }
       const s = await api('status');
       if (!current()) return;
+      if (!hasValue(s.accountId) || (identity.userId != null && identity.userId !== s.accountId))
+        throw new Error('access_changed');
       status = s;
-      const stored = (await ctx.loadData()) || {};
+      const matches = (grant) => s.connected && grant?.accountId === s.accountId && grant.grantId === s.grantId;
+      if (!matches(temporary)) temporary = null;
+      const active = matches(confirmed) ? confirmed : temporary;
+      const key = active?.spaceKey ?? await withKeyStore(current, (locked) => readSpaceKey(s.accountId, current, locked));
       if (!current()) return;
-      spaceKey = stored[s.accountId] || '';
+      spaceKey = key;
       if (s.connected && s.configured && spaceKey) {
         const result = await api('summary', 'POST', {
           endDate: date,
@@ -222,7 +340,8 @@ ctx.registerView({
       header?.update({ title: t('title') });
       const group = node(body, 'div', undefined, 'fh-group');
       node(group, 'h2', t(status?.connected && !url ? 'week' : 'source'));
-      if (error) node(group, 'p', t(error), 'fh-error').setAttribute('role', 'alert');
+      if (temporary) node(group, 'p', t('sessionOnly'), 'fh-error').setAttribute('role', 'alert');
+      if (error && !(error === 'pairDevice' && status?.connected && !url)) node(group, 'p', t(error), 'fh-error').setAttribute('role', 'alert');
       if (note) node(group, 'p', t(note));
       if (!account) {
         node(group, 'p', t('unavailable'));
@@ -249,15 +368,52 @@ ctx.registerView({
         input.autocomplete = 'one-time-code';
         input.value = proof;
         const confirm = action(controls, 'confirm', async (current) => {
-          const confirmed = await api('xiaomi/confirm', 'POST', { proof, grantId: status.grantId, spaceKey });
-          if (!current()) return;
-          const stored = (await ctx.loadData()) || {};
-          if (!current()) return;
-          await ctx.saveData({ ...stored, [confirmed.accountId]: confirmed.spaceKey });
+          const { accountId, grantId } = status;
+          if (!locks?.request || !ctx.secrets?.get || !ctx.secrets?.set) throw new Error('secure_storage');
+          const confirmed = await withKeyStore(current, async (locked) => {
+            if (!locked) throw new Error('secure_storage');
+            const previous = entry(await readKeyData(), accountId);
+            if (!current()) return;
+            let name, existing;
+            try {
+              name = await secretName(accountId);
+              if (!current()) return;
+              existing = await ctx.secrets.get(name);
+              if (existing !== null && !hasValue(existing)) throw new Error();
+            } catch {
+              throw new Error('secure_storage');
+            }
+            if (!current()) return;
+            const latest = await api('status');
+            if (!current()) return;
+            if (latest.accountId !== accountId || latest.grantId !== grantId) return null;
+            let grant;
+            try {
+              grant = await api('xiaomi/confirm', 'POST', { proof, grantId, spaceKey });
+            } catch (error) {
+              if (error.message === 'access_changed') return null;
+              throw error;
+            }
+            if (!current()) return;
+            if (grant.accountId !== accountId || !hasValue(grant.grantId) || !hasValue(grant.spaceKey))
+              throw new Error('access_changed');
+            // Confirmation consumes the code. A storage failure must not send the user back to it.
+            temporary = grant;
+            try {
+              if (await setSecret(name, grant.spaceKey, current) && current()) {
+                temporary = null;
+                if (existing === null || existing === previous) await clearLegacyKey(accountId, previous, current);
+              }
+            } catch {
+              console.warn('[health] Could not save the device key in the keychain.');
+            }
+            return grant;
+          });
           if (!current()) return;
           url = '';
           proof = '';
-          await load(current);
+          await load(current, confirmed);
+          if (current() && !confirmed) note = 'changed';
         });
         input.oninput = () => {
           proof = input.value;
@@ -336,6 +492,7 @@ ctx.registerView({
           if (!yes || !current()) return;
           await api('xiaomi', 'DELETE', { grantId: status.grantId, spaceKey });
           if (!current()) return;
+          temporary = null;
           await load(current);
           if (current()) note = 'disconnected';
         });
@@ -347,6 +504,7 @@ ctx.registerView({
     }
     const change = () => {
       epoch++;
+      temporary = null;
       url = '';
       proof = '';
       signed = false;
@@ -361,6 +519,8 @@ ctx.registerView({
     run(load);
     return () => {
       live = false;
+      temporary = null;
+      spaceKey = '';
       epoch++;
       unsub?.();
       locale?.();
