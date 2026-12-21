@@ -419,6 +419,11 @@ describe('typed Creo jobs', () => {
       expect(duplicate.structuredContent).toMatchObject({ jobId: 'job-prt-1', state: 'succeeded' })
       const queried = await client.callTool({ name: 'creo_result', arguments: { jobId: 'job-prt-1' } })
       expect(queried.structuredContent).toMatchObject({ jobId: 'job-prt-1', checks: { reopened: true }, audit: { pending: ['surface_finish'] } })
+      const tangu = await client.callTool({ name: 'plugin_call', arguments: { name: 'creo_native', arguments: { path: '/models/2lya24-10-14.prt.1' } } })
+      const tanguResult = JSON.parse((tangu.content[0] as { text: string }).text)
+      expect(tanguResult).toMatchObject({ jobId: 'job-prt-1', checks: { reopened: true }, files: ['drawing.drw', 'drawing.pdf'] })
+      expect((created.structuredContent as Record<string, unknown>).checks).toEqual(tanguResult.checks)
+      expect((created.structuredContent as Record<string, unknown>).files).toEqual(tanguResult.files)
     } finally {
       await client.close()
       first.close()
