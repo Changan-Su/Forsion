@@ -57,6 +57,8 @@ import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSource
 import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'chat.wait.queued': { zh: '排队中，尚未开始', en: 'Queued, waiting to start' },
+  'chat.wait.response': { zh: '等待响应', en: 'Waiting for a response' },
   'study.progressLine': { zh: '学习 · 已记录 {topic} · 下次复习 {next}', en: 'Study · Recorded {topic} · Review {next}' },
   'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
   'delivery.fileMissing': { zh: '未记录文件展示，请确认交付位置。', en: 'No file display recorded. Check the delivery location.' },
@@ -1149,6 +1151,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
 
   // 自动化建议围栏不属于正文:渲染/复制/朗读都用摘干净的 body,芯片单独摆一排。
   const streaming = msg.status === 'streaming'
+  const queued = msg.live?.phase === 'queued'
+  const showLive = !!msg.live && (queued || showWaitDetails || msg.live.phase === 'describing')
+  const foldedTool = folded && !dm && streaming && !msg.work && !showLive
+    ? msg.toolEvents?.slice().reverse().find(ev => !ev.done) : undefined
   // 作品卡的按钮要宿主 IPC:只有桌面端认这种围栏,网页 / 手机端原样留在正文(不吞字)
   // Muse 私聊里它自己开口的那条(origin 只有引擎写得出,10-18 方案 B):待办卡的 `todo:` 头生效、审批围栏收成一行(MuseDm.tsx)。
   const museTodo = msg.origin === 'proactive:todo'
@@ -1343,12 +1349,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           <PlanCard key={planInq?.inquiryId || 'plan'} plan={msg.planProposal} req={planInq} />
         )}
         {!!msg.todos?.length && !todoInTail && <TodoList todos={msg.todos} live={todoLive} stopped={msg.status === 'stopped' || msg.status === 'error'} folded={!!handlers?.onJumpDeck} />}
-        {/* 判空看 body 不看 msg.content:刚开始打建议围栏时 content 非空但正文为空,
-            看 content 会让整条消息只剩一个署名圆点,连「思考中」都不显示。 */}
-        {/* 测试性等待详情:开启时每次调用(含工具轮之后)画「发送 N KB / 等首帧 + 已等秒数」。
-            默认关闭时仍保留通用「思考中」反馈，不能因 msg.live 存在而把两行一起吞掉。 */}
-        {/* 图在转成文字(describing)不归这个开关管:那是一步几十秒的真实工作,默认设置下不画就是「界面不动」。 */}
-        {msg.status === 'streaming' && msg.live && (showWaitDetails || msg.live.phase === 'describing') && <LiveWaitLine live={msg.live} />}
+        {/* 排队和图片转写不受等待详情开关影响。建议围栏可能让 content 非空但正文仍为空，等待提示按 body 判空。 */}
+        {streaming && msg.live && showLive && <LiveWaitLine live={msg.live} />}
         {/* 并行团队:成员在自己的工作会话里干活,这条是它本次激活的占位 —— 一行动态(当前工具 / 等审批),发言到达才有正文;详情在 Team Desk。 */}
         {msg.status === 'streaming' && msg.work && (
           <div className="t2-dim chat-thinking-live" role="status" aria-live="polite" data-team-work={msg.work.waiting ? 'waiting' : 'working'}>
@@ -1360,18 +1362,16 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             </span>
           </div>
         )}
-        {/* 插件模式过程收起:已经说了话、又在跑工具时,补一行「正在做什么」(过程组件都藏着,不然长工具期间看不出在干嘛) */}
-        {folded && !dm && body && msg.status === 'streaming' && (() => {
-          const cur = [...(msg.toolEvents || [])].reverse().find((ev) => !ev.done)
-          if (!cur) return null
+        {foldedTool && (() => {
+          const cur = foldedTool
           const d = describeTool(cur)
           return <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite" data-mode-current-tool="">{toolVerb(d, cur, t)}{d.target ? ` ${d.target}` : ''}</div>
         })()}
         {/* 私聊:过程收着,还没开口时画一个「正在输入」的气泡 —— 不然几分钟里线上什么都不动 */}
-        {dm && !body && msg.status === 'streaming' && !msg.work && <div className="t2-dm-typing" role="status" aria-label={t('chat.thinking')} data-dm-typing=""><i /><i /><i /></div>}
-        {!dm && !body && msg.status === 'streaming' && !msg.work && (folded || (!msg.toolEvents?.length && !msg.reasoning)) && (!msg.live || (!showWaitDetails && msg.live.phase !== 'describing')) && (
+        {dm && !body && streaming && !msg.work && !showLive && <div className="t2-dm-typing" role="status" aria-label={t('chat.wait.response')} data-dm-typing=""><i /><i /><i /></div>}
+        {!dm && !body && streaming && !msg.work && !showLive && !foldedTool && (folded || (!msg.toolEvents?.length && !msg.reasoning)) && (
           <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite">
-            {t('chat.thinking')}
+            {t(msg.reasoning && msg.reasoningSince != null ? 'chat.thinking' : 'chat.wait.response')}
           </div>
         )}
         {/* 并行团队:发言以 DONE 收尾 → 正文里的 DONE 已剥掉,这里一枚小标记(成员表态「我这边完了」)。 */}
@@ -1483,7 +1483,8 @@ function LiveWaitLine({ live }: { live: LiveWait }) {
   const { t } = useI18n()
   const sec = useElapsedSec(live.since)
   const kb = Math.max(1, Math.round((live.bytes || 0) / 1024))
-  const label = live.phase === 'describing' ? t('chat.wait.describing', { n: live.images || 1 })
+  const label = live.phase === 'queued' ? t('chat.wait.queued')
+    : live.phase === 'describing' ? t('chat.wait.describing', { n: live.images || 1 })
     : live.phase === 'sending' && live.bytes ? t('chat.wait.sending', { kb }) : t('chat.wait.firstToken')
   return (
     <div className="t2-dim chat-thinking-live" role="status" aria-live="polite">
