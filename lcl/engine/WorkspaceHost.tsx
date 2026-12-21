@@ -638,22 +638,42 @@ export const WorkspaceHost: React.FC<{
           return r.width && r.top < er.bottom && r.bottom > er.top
         }).sort((a, b) => b.parentElement!.getBoundingClientRect().left - a.parentElement!.getBoundingClientRect().left)
         const [side, main] = top
-        // Measure the unchanged group boundaries, never the extended header. Borrow only
-        // unused space after the adjacent group's last action, leaving its tabs intact.
+        const nativeCaption = document.documentElement.hasAttribute('data-tab-titlebar')
+        // Measure the unchanged group boundaries, never the extended header.
         let borrow = 0
+        let compact = false
         if (side && main && side.querySelector('.wb-tab--icon:not(.wb-tab--left)') && main.querySelector('.dv-new-tab')) {
           const sr = side.parentElement!.getBoundingClientRect()
           const mr = main.parentElement!.getBoundingClientRect()
           const z = zoomOf(side)
           const tabs = [...side.querySelectorAll<HTMLElement>('.dv-tab')]
-          // 4 px leading padding, 20 px between the last icon and More. Soft groups have an 8 px seam.
-          const needed = tabs.reduce((w, tab) => w + tab.offsetWidth, 0) + 24
-          const deficit = Math.ceil(needed - (er.left - sr.left) / z)
+          // Leave 4 px leading padding, 20 px before More and rounding room at fractional zoom.
+          const needed = tabs.reduce((w, tab) => w + tab.offsetWidth, 0) + 24 + (nativeCaption ? 2 : 0)
+          const free = (er.left - sr.left) / z
+          const deficit = Math.ceil(needed - free)
           const used = [...main.children].reduce((w, node) => node.classList.contains('dv-void-container') ? w : w + node.scrollWidth, 0)
             + (parseFloat(getComputedStyle(main).paddingLeft) || 0)
-          if (Math.abs(mr.right - sr.left) <= 8 * z + 1 && sr.right <= er.right + 6 * z + 1 && deficit > 0
-              && used + deficit + 12 <= mr.width / z && !main.querySelector('.dv-tabs-overflow-dropdown-root')) {
-            borrow = deficit
+          if (Math.abs(mr.right - sr.left) <= 8 * z + 1 && sr.right <= er.right + 6 * z + 1 && deficit > 0) {
+            const room = mr.width / z - deficit - 12
+            const dropdown = main.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
+            if (!dropdown && used <= room) borrow = deficit
+            else if (nativeCaption) {
+              // Let Dockview scroll crowded main tabs before adding a second Windows title row.
+              // Budget for the overflow button even before it mounts so it cannot flip the layout back.
+              const strip = main.querySelector<HTMLElement>(':scope > .dv-scrollable')
+              const widest = Math.max(0, ...Array.from(main.querySelectorAll<HTMLElement>('.dv-tab'), tab => tab.offsetWidth))
+              const fixed = used - (strip?.scrollWidth ?? 0) - (dropdown?.offsetWidth ?? 0)
+              const overflowWidth = Math.max(48, dropdown?.offsetWidth ?? 0)
+              if (strip && widest) {
+                const available = Math.floor(mr.width / z - fixed - widest - overflowWidth - 12)
+                if (available >= deficit) borrow = deficit
+                else if (available > 0 && free + available >= 4 + tabs[0].offsetWidth + overflowWidth + 8 + 2) {
+                  // Keep at least one icon and let the sidebar's own menu expose the rest.
+                  borrow = available
+                  compact = true
+                }
+              }
+            }
           }
         }
         headers.forEach((el) => {
@@ -681,10 +701,13 @@ export const WorkspaceHost: React.FC<{
           if (under) {
             const width = el.offsetWidth
             const zoom = width > 0 ? r.width / width : 1
-            const gap = el === side && el.querySelector('.wb-tab--icon') ? 20 : 4
-            const rightInset = `${(r.right - er.left) / zoom + gap}px`
-            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
+            // The compact menu has its own padding. Keep its hit target clear of the resize sash.
+            const gap = el === side && el.querySelector('.wb-tab--icon') ? (compact ? 8 : 20) : 4
             const dropdown = el.querySelector<HTMLElement>('.dv-tabs-overflow-dropdown-root')
+            // A transient overflow button must not keep the fully extended strip clipped.
+            const overflowCredit = nativeCaption && extend && !compact ? dropdown?.offsetWidth ?? 0 : 0
+            const rightInset = `${(r.right - er.left) / zoom + gap - overflowCredit}px`
+            if (previousInset !== rightInset) el.style.setProperty('--dv-edge-actions-w', rightInset)
             const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
               + (parseFloat(getComputedStyle(el).paddingLeft) || 0) - (dropdown?.offsetWidth ?? 0)
             const available = (er.left - r.left) / zoom

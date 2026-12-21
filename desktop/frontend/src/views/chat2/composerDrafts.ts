@@ -148,11 +148,18 @@ export function appendReviewDraft(key: string, text: string) {
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
 }
 
-// A pending Activity send outlives its popover and can overlap a second view of the same draft.
-const pendingReplies = new Set<string>()
+// A pending send can outlive its composer or overlap another view of the same draft.
+const pendingReplies = create<ReadonlySet<string>>(() => new Set<string>())
+export const useDraftSending = (key: string) => pendingReplies(keys => keys.has(key))
 export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
-  if (pendingReplies.has(key)) return false
-  pendingReplies.add(key)
+  if (pendingReplies.getState().has(key)) return false
+  pendingReplies.setState(keys => new Set(keys).add(key), true)
   try { return (await send()) ?? false }
-  finally { pendingReplies.delete(key) }
+  finally {
+    pendingReplies.setState(keys => {
+      const next = new Set(keys)
+      next.delete(key)
+      return next
+    }, true)
+  }
 }

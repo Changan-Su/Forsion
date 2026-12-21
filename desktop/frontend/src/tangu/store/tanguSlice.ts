@@ -1317,9 +1317,10 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage,
 function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listActiveRuns>>): void {
   const state = store.get()
   const stamp = agentStamp(state, state.configBySession[sid])
-  for (const run of active) {
-    const id = run.assistant_message_id
-    if (!id || subscribedRuns.has(run.id) || (run.status !== 'running' && run.status !== 'queued')) continue
+  // reduceEvent accepts one run per session. Poll again when only queued runs are visible.
+  const run = active.find(r => r.status === 'running' && r.assistant_message_id)
+  const id = run?.assistant_message_id
+  if (run && id && !state.runningBySession[sid] && !subscribedRuns.has(run.id)) {
     store.set(s => {
       const list = s.messagesBySession[sid] || []
       const messages: UiMessage[] = list.some(m => m.id === id)
@@ -2496,6 +2497,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'status':
+        if (pl.state === 'queued' || pl.state === 'running') {
+          patchMessage(sessionId, assistantId, m => {
+            if (pl.state === 'running') return m.live?.phase === 'queued' ? { ...m, live: undefined } : m
+            return m.live?.phase === 'queued' ? m : { ...m, live: { phase: 'queued', since: Date.now() } }
+          })
+        }
         // 外部引擎的提示(融合插件:DSH 的审批在工作台里等着):进审批托盘;clear 撤掉。事件会回放,入口再洗一遍
         if (pl.phase === 'engine_notice') {
           const notice = pl.notice && typeof pl.notice.id === 'string' ? pl.notice : null
@@ -2611,7 +2618,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             ...m,
             live: {
               phase: pl.stage === 'accepted' ? ('accepted' as const) : ('sending' as const),
-              since: m.live?.since ?? Date.now(),
+              since: m.live?.phase === 'queued' ? Date.now() : m.live?.since ?? Date.now(),
               ...(Number(pl.bytes) > 0 ? { bytes: Number(pl.bytes) } : {}),
               ...(pl.uploadMs != null && Number(pl.uploadMs) >= 0 ? { uploadMs: Number(pl.uploadMs) } : {}),
             },
