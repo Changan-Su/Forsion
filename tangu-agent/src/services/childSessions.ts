@@ -579,10 +579,10 @@ function directNext(stopped: 'user' | 'other' | null): string {
 const RELAY_CONTAINS_MIN = 40;
 
 /** 任务在这一轮里已经用 send_to_session 把最终回复整段发给私聊、私聊也已据此答过用户 → 返回答用户的那一轮;否则 null(照常叫醒)。
- *  只认「最终回复整段在那条消息里」(忽略空白):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
+ *  只认「最终回复整段在那条消息里」(忽略空白和零宽、U+FFFC 这类看不见的字符,模型会随手混进去):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
  *  短回复要和消息正文完全一样:「2」也出现在「检查了 20 个文件」里,按包含算会漏掉结果。 */
 async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; at: any; reply: string } | null> {
-  const squash = (s: string): string => s.replace(/\s+/g, '');
+  const squash = (s: string): string => s.replace(/[\s\p{Cf}\uFFFC]+/gu, '');
   const want = squash(finalText);
   if (!want || !run?.created_at) return null;
   const rows = await query<any[]>(
