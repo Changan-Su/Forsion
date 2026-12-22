@@ -23,6 +23,11 @@ import {
 } from './promptSections.js';
 
 describe('Task Persistence · 按用户要求的结果收尾', () => {
+  it('核验一次就够，互不依赖的查看合并成一步，但不取消核验', () => {
+    expect(PERSISTENCE_SECTION).toMatch(/verify its effect before claiming success\. One check that shows the effect is enough\. Do not check again what a tool result already confirmed/);
+    expect(PERSISTENCE_SECTION).toContain('Make independent lookups together in one step');
+  });
+
   it('keeps progress narration out of exact replies and silent surfaces', () => {
     expect(responseStyleSection()).toContain('omit all progress text');
     expect(responseStyleSection(true)).not.toContain('announce long work');
