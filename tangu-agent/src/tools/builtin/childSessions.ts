@@ -68,9 +68,13 @@ const START_SESSION_IN_CHAT: Tool = {
 const NOT_STARTED = ' No task was started, so nothing is being done. If the error names another way or something to correct, do that now. '
   + 'Otherwise tell the user plainly that it did not start and why, in everyday words, and take back anything you said about being on it.';
 
-/** 私聊里派出去 / 转过去成功之后跟一句:这时活还没做,只能说在做。送修改时真模型会接着就说「已经改成红色了」。 */
+/** 同上,转给已有任务的话没送到:「在改了」也得收回来。 */
+const NOT_SENT = ' The message was not delivered, so nothing is being done about it. If the error names another way or something to correct, do that now. '
+  + 'Otherwise tell the user plainly that it did not get through and why, in everyday words, and take back anything you said about being on it or changing it.';
+
+/** 私聊里派出去 / 转过去成功之后跟一句:调用成功只代表请求送到了,结果要等任务回报,在那之前只能说在做。查资料、改文件都一样,所以措辞不提活的种类。 */
 const notDoneYet = (ctx: ToolContext): string => (ctx.directChat
-  ? ' Nothing is made or changed yet: the task has only received the request. Until it reports back, you may only say that you are working on it or changing it, never that it is done, changed or ready.' : '');
+  ? ' The task has only received the request; no result is back yet. Until it reports back, you may only say that you are working on it, never that it is done, changed or answered.' : '');
 
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
 const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
@@ -104,7 +108,7 @@ export const childSessionsProvider: ToolProvider = {
           });
           // 侧栏刷新(同 start_project_session 的 session_created;nested = 子会话,不弹「已派往项目」提示)
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId: r.sessionId, runId: r.runId, nested: true, parentSessionId: ctx.sessionId, title: r.title });
-          return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself.${notDoneYet(ctx)} `
+          return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself.${r.finished ? '' : notDoneYet(ctx)} `
             + (ctx.directChat && !ctx.directChatInline
               ? `They can follow, open or stop it from this chat (do not call it a session). Only if you wrote nothing before this call, say in one sentence that you are doing it in the background.${saidOnce(ctx)}`
               : ctx.directChat
@@ -200,7 +204,7 @@ export const childSessionsProvider: ToolProvider = {
           if (r.rowOnly) return `Added to "${r.title}", but it will not start a turn there now (too many messages back and forth without the user). They will see it on their next turn. Do not send it again.`;
           return `Sent to "${r.title}"${r.queued ? ' (queued behind its current turn)' : ''}. Carry on with your own work; a reply, if any, arrives as a <session_message>.`;
         } catch (e: any) {
-          return `Error: ${e?.message || e}`;
+          return `Error: ${e?.message || e}${ctx.directChat && !ctx.directChatInline ? NOT_SENT : ''}`;
         }
       },
     },

@@ -271,13 +271,13 @@ describe('child sessions', () => {
   it('私聊里派出去 / 转过去成功:回话写明还没做完;普通会话的回话不带这句', async () => {
     await setup();
     const dm = { ...ctx(), directChat: true };
-    const NOT_YET = 'Nothing is made or changed yet';
+    const NOT_YET = 'no result is back yet';
     const started = String(await tool('start_session').execute({ title: 'A', message: 'a' }, dm));
     expect(started).toContain(NOT_YET);
     await idle();
     const sent = String(await tool('send_to_session').execute({ session_id: idOf(started), message: 'make it red' }, dm));
     expect(sent).toContain(NOT_YET);
-    expect(sent).toContain('never that it is done, changed or ready');
+    expect(sent).toContain('never that it is done, changed or answered');
     expect(sent).toContain('write nothing more about this job');
     await idle();
     const plain = String(await tool('start_session').execute({ title: 'B', message: 'b' }, ctx()));
@@ -285,6 +285,30 @@ describe('child sessions', () => {
     await idle();
     expect(String(await tool('send_to_session').execute({ session_id: idOf(plain), message: 'x' }, ctx()))).not.toContain(NOT_YET);
     await idle();
+  });
+
+  it('只派活的私聊里没送到:要求收回「在改了」;普通会话和自己做的私聊不带', async () => {
+    await setup();
+    const send = async (c: any) => String(await tool('send_to_session').execute({ session_id: 'nope', message: 'make it red' }, c));
+    const missed = await send({ ...ctx(), directChat: true });
+    expect(missed).toMatch(/^Error: No such session/);
+    expect(missed).toContain('The message was not delivered');
+    expect(missed).toContain('take back anything you said about being on it or changing it');
+    for (const c of [ctx(), { ...ctx(), directChat: true, directChatInline: true }]) expect(await send(c)).not.toContain('not delivered');
+  });
+
+  it('私聊重试认回已经结束的任务:不说「结果还没回来」', async () => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config=? WHERE id=?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    await query("INSERT INTO agent_runs (id,session_id,user_id,status,input) VALUES ('D1',?,'u1','done',?)", [P, JSON.stringify({ userMessageId: 'request' })]);
+    const dm = { ...ctx(), directChat: true, runId: 'D1' };
+    const start = async () => String(await tool('start_session').execute({ title: 'A', message: 'a' }, dm));
+    const first = await start();
+    expect(first).toContain('no result is back yet');
+    await idle();
+    const again = await start();
+    expect(idOf(again)).toBe(idOf(first));
+    expect(again).not.toContain('no result is back yet');
   });
 
   it('用户自己在子会话里聊的轮次不回报;send_to_session 的那一轮回报', async () => {

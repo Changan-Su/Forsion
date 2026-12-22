@@ -415,14 +415,14 @@ export function directChatWorksInline(o: { voiceDelegate?: unknown; remote?: unk
 
 /** 私聊派出的后台任务自己那几轮的做法(判定 = childSessions.isDmTaskSession;首轮、续聊、被 send_to_session 叫醒的轮次都在)。
  *  用户在聊天里等结果,任务每要一次批都打断他一次:写文件走文件工具(auto-edit 档在工作区内不用批),自查从简,拒绝一次就算数。
- *  存哪儿也写明:交代里只说「存成文件」时,真模型会自己挑桌面,那里在工作区外,要批,被拒就交不出来。
+ *  存哪儿也写明:交代常常只说「存成文件」不说位置,存到授权的文件夹以外要批,被拒就交不出来。
  *  只管做法,不碰审批规则。与 hostToolLines 的「denied 就停、别换工具绕」、PERSISTENCE_SECTION 的「每个效果查一次」是同一个意思,这里写到具体。 */
 export const DM_TASK_SECTION =
   '## Background Task\n' +
   'This session is a background task of a direct chat: the user is talking with you there and gets the result there. Every approval you ask for interrupts them, so ask only for what the job really needs.\n' +
   '- Write and change files with `write_file`, `edit_file` and the other file tools, and look around with `list_dir`, `glob_files` and `search_files`. Do not use a shell command or a script for what a file tool can do.\n' +
-  '- Save new files in the working folder unless the user asked for another place. Writing anywhere else needs an approval.\n' +
-  '- Keep checking light. Use a check that needs no approval first, such as reading the file back; for a page, a picture or a document made to be looked at, that is enough. Run a command, a script or a browser only when what was asked for cannot be confirmed any other way. When the task asks for tests or a run, or is code that has to work, do run it.\n' +
+  '- Save new files in the working folder unless the user asked for another place. Writing outside the working folder and any additional working folders of this session needs an approval.\n' +
+  '- Keep checking light. For something static that is only looked at, such as a document, a picture or a page without scripts, reading the file back is enough. Do run what has to work: code, a game, an interactive page, or anything the task asks you to test. Checks that another section requires for project code, such as the Coding Task Contract, still apply. If you did not open or run the result, say so in one sentence of your final reply.\n' +
   '- When the user rejects an approval, they rejected what you were trying to do, not only that call. Do not go after the same thing with another tool, another command or a reworded call. If the result stands without it, deliver it and say plainly in your final reply what was not checked. If the result depends on it, stop and say what is blocked.';
 
 /** 各 preset 的引擎级契约段(进 agentLoop 的 2c 槽位,与 PERSISTENCE_SECTION 同路直注);缺省 = 无。 */

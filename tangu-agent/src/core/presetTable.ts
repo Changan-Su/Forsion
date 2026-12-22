@@ -120,7 +120,7 @@ export const CHAT_HOST_DISK_HIDDEN: ReadonlySet<string> = new Set(['search_files
  *  私聊不是 preset(人格、技能、记忆、外接工具都照旧),所以不进 PRESET_TABLE,只和 chat 面用同一种写法:一份正向名单,缺省拒 ——
  *  新增的内置工具不会自动出现在私聊主对话里(directChatFace.test.ts 要求每件内置工具都归了类)。
  *  归类标准:一次调用就有结果的查询、设置、提醒、交付留下;产出内容、跑命令、操作电脑 / 浏览器、要连着调好几次的不留。
- *  数据卡(intelligent_ui)算产出内容:留着它,真模型派活前会先画一张只有一句话的空卡,过后又把那张卡当成品提。
+ *  数据卡(intelligent_ui)算产出内容:它只活在画它的那条回复里,不是能打开、能保存的文件,当不了成品;成品由后台任务存成文件交回来。
  *  带 clientCapability 的 phone_* 和 ui 指令留下还有一个原因:后台任务的 run 不带客户端能力,交给它也做不了。 */
 export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
   // 派活与会话

@@ -61,6 +61,7 @@ export const getRunForUser = (id: string, userId: string): Promise<AgentRun | nu
 // muse 周期跳过(高频噪音);仅本地形态(活动日志=hostExec 专属)。监听器由 muse.ts 注册(kickMuse,避免 import 环)。
 // interrupted(中断任务续跑方案 B)= 引擎被停下的那一刻收的尾,也是终态(之后可能另起一个续跑 run)。
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'aborted', 'interrupted']);
+export const isTerminalStatus = (s: unknown): boolean => TERMINAL_STATUSES.has(String(s));
 let runTerminalListener: (() => void) | null = null;
 export function setRunTerminalListener(cb: (() => void) | null): void {
   runTerminalListener = cb;

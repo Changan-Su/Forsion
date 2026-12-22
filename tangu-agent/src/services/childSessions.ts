@@ -32,7 +32,7 @@ import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { getDbType, query } from '../core/db.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
-import { createRun, getRun } from './runStore.js';
+import { createRun, getRun, isTerminalStatus } from './runStore.js';
 import { clampApprovalMode, minCapMode, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
 import { notRemoteTaintedSql, sessionRemoteTainted } from './remoteTaint.js';
 import { buildTranscript } from './compaction.js';
@@ -45,7 +45,7 @@ import type { CapMode } from './remoteOrigin.js';
 import { chatModels, listModelCatalog, resolveModelQuery } from './modelCatalog.js';
 import { THINKING_LEVELS, normalizeThinkingLevel } from '../llm/modelCapabilities.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
-import { isAgentDm, isDmTaskRow } from '../contracts/dmTasks.js';
+import { dmTaskParent, isDmTaskRow } from '../contracts/dmTasks.js';
 
 export const CHILD_UPDATE_OPEN = '<child_sessions_update>';
 export const CHILD_UPDATE_CLOSE = '</child_sessions_update>';
@@ -100,13 +100,16 @@ export async function ruledOutNewTask(message:string,parentId:string,userId:stri
 }
 
 /** 这个会话是不是私聊派出的后台任务(工作方法段 promptSections.DM_TASK_SECTION 看它)。每一轮按库里的父子关系现判,不在会话存值里另记标记:
- *  存值客户端能改,已有的任务也没有标记。分支、hand_off_task 挪出去的不算,口径同 contracts/dmTasks。查不到按不是算:只少一段做法提示。 */
+ *  存值客户端能改,已有的任务也没有标记。口径用 contracts/dmTasks 的 dmTaskParent(分支、hand_off_task 挪出去的、放在别的项目里的不算),只有一处不同:父私聊归档了仍算,任务还在替它干活。
+ *  查不到按不是算:只少一段做法提示。 */
 export async function isDmTaskSession(sessionId: string, userId: string): Promise<boolean> {
   try {
-    const [row] = await query<any[]>('SELECT kind, parent_session_id, fork_message_id, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
-    if (row?.kind !== 'user' || !isDmTaskRow({ ...row, agent_config: decode(row.agent_config) })) return false;
-    const [parent] = await query<any[]>('SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [row.parent_session_id, userId]);
-    return isAgentDm(decode(parent?.agent_config));
+    const [row] = await query<any[]>('SELECT id, kind, parent_session_id, fork_message_id, project_path, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    if (row?.kind !== 'user') return false;
+    const task = { ...row, agent_config: decode(row.agent_config) };
+    if (!isDmTaskRow(task)) return false; // 普通会话在这里就走了,不查父会话
+    const [parent] = await query<any[]>('SELECT id, project_path, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [row.parent_session_id, userId]);
+    return dmTaskParent(task, () => parent && { ...parent, archived: false, agent_config: decode(parent.agent_config) }, (s) => s.agent_config) !== null;
   } catch (e: any) {
     console.warn(`[child-sessions] could not tell whether ${sessionId} is a direct chat task:`, e?.message || e);
     return false;
@@ -132,7 +135,7 @@ export async function startChildSession(p: {
   handoff?: { fromId: string; fromTitle: string };
   /** 起这个子会话的那一轮带着的审批上限(会话互发的那一轮,runApprovalCap):子会话存的档钳到它,派生出去也不比这一轮松。 */
   approvalCap?: CapMode;
-}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean }> {
+}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean; /** 重试认回了已有的任务,而且它那一轮已经结束。 */ finished?: boolean }> {
   const [parent] = await query<any[]>(
     `SELECT id, user_id, app_id, kind, parent_session_id, fork_message_id, project_path, project_name, projectless, agent_config, model_id, title FROM chat_sessions WHERE id = ?`,
     [p.parentId],
@@ -168,9 +171,9 @@ export async function startChildSession(p: {
   const source=original.resumeSourceId||original.userMessageId||p.dispatchRun;
   const sessionId = replayable ? uuidv5(JSON.stringify([p.parentId,source,p.title.trim(),p.message.trim(),p.model,p.fork]),uuidv5.URL) : uuidv4();
   if(replayable){
-    const [prior]=await query<any[]>(`SELECT r.id,s.title FROM agent_runs r JOIN chat_sessions s ON r.session_id=s.id
+    const [prior]=await query<any[]>(`SELECT r.id,r.status,s.title FROM agent_runs r JOIN chat_sessions s ON r.session_id=s.id
       WHERE s.id=? AND s.user_id=? AND s.parent_session_id=? ORDER BY r.created_at LIMIT 1`,[sessionId,p.userId,p.parentId]);
-    if(prior)return {sessionId,runId:prior.id,title:prior.title,forked:false};
+    if(prior)return {sessionId,runId:prior.id,title:prior.title,forked:false,finished:isTerminalStatus(prior.status)};
   }
   const title = p.title.replace(/\s+/g, ' ').trim().slice(0, 80) || p.message.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New Chat';
   const modelId = p.model || p.modelId || parent.model_id || deps().profile.defaultModelId || '';

@@ -3187,7 +3187,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 私聊主对话只派活时也不注入:「自己做完、自己核对」与它的契约相反。
     if (!planMode && ps.persistence && !dmDelegates && !modeSpec?.off.has('delivery')) systemParts.push(PERSISTENCE_SECTION);
     // 私聊派出的后台任务:写文件、自查、被拒之后的做法。放稳定段,这个会话每一轮都在。
-    if (!planMode && !dmContract && profile.capabilities.hostExec && await isDmTaskSession(sessionId, userId)) systemParts.push(DM_TASK_SECTION);
+    if (!planMode && !dmContract && profile.capabilities.hostExec && await isDmTaskSession(sessionId, userId)) { segAt('system:dmTask'); systemParts.push(DM_TASK_SECTION); }
     // 3c) 可视化卡片段:与 sketch 工具**同一个判定源**(sketchEnabledFor),CLI/TUI run 两者一起缺席。
     //     常驻段管「什么时候该画 + 怎么画到下限之上」;本轮信号对比较/流程/数据形状再加一次定向提醒,
     //     不等用户必须说「画」。子代理走 subAgent.ts 自己的提示装配,天然不经过这里。
