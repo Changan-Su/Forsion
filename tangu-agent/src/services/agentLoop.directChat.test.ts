@@ -139,7 +139,7 @@ async function sendAgain(id: string, direct: boolean, agentConfig: Record<string
 it('私聊派出的后台任务:第一轮就有做法段,写明文件工具、从简自查、被拒不换办法', async () => {
   const s = await childSystem({ dm: true });
   expect(s).toContain(TASK_HOW);
-  for (const t of ['`write_file`', 'reading the file back', 'tests or a run', 'not only that call']) expect(s, t).toContain(t);
+  for (const t of ['`write_file`', '`list_dir`', 'in the working folder', 'reading the file back', 'tests or a run', 'not only that call']) expect(s, t).toContain(t);
 }, 20_000);
 
 it('send_to_session 叫醒的那一轮也有', async () => {

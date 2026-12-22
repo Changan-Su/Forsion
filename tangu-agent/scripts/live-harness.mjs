@@ -10551,7 +10551,7 @@ Then reply with only the command output.`,
   await scenario('dmtalk', 'dmtalk 私聊主对话只聊天和派活:派出去、忙时照答、改同一件送回原任务、小事不派、说了别开任务就自己做、任务的审批被拒也照样交付', async () => {
     const slug = `live-dmtalk-${randomUUID().slice(0, 6)}`;
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
-    const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto' };
+    const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto', debugSystemPrompt: true }; // 要读这一轮的工具表和系统提示
     const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'dmtalk', model_id: MODEL, agent_config: { ...AGENT_CONFIG, ...cfg } }) })).session.id;
     const sessionsOf = async () => (await api('/agent/sessions?limit=500')).sessions;
     const kidsOf = async () => (await sessionsOf()).filter((x) => x.parent_session_id === sid);
@@ -10632,7 +10632,9 @@ Then reply with only the command output.`,
 
     // 派活的这几轮(①–④)主对话手里没有数据卡;⑤ 自己做,工具照旧全给,不算
     const cardTools = [e1, e2, e3, e4, e5].filter((e) => !e.error).flatMap((e) => [...(e.tools || ['没读到工具表']), ...(e.toolCalls || [])]).filter((n) => ['intelligent_ui', 'list_intelligent_cards', '没读到工具表'].includes(n));
-    const okFace = !cardTools.length;
+    const cardWords = [e1, e2, e3, e4, e5].filter((e) => /intelligent_ui|list_intelligent_cards/.test(e.systemPrompt || '')).length;
+    // ⑤ 有它,才说明 ①–④ 没有是收掉的,不是客户端没报能力
+    const okFace = !cardTools.length && !cardWords && (e6.tools || []).includes('intelligent_ui');
     watch.stop();
     // ⑥ 另开一段私聊:任务的每张审批都拒
     const leg6 = await dmApprovalLeg();
@@ -10653,7 +10655,7 @@ Then reply with only the command output.`,
         + ` 【改同一件】${ok3 ? '通过' : '没过!'} ${at(e3)},工具 ${tools(e3)},${sentBack ? '送回原任务' : '没送回原任务!'},新开 ${kids3.length - kids2.length} 件,再交网页卡 ${cards3.length} 张,内容${changed ? '变了' : '没变!'}${early.length ? `,没回报就说改完了:${early.join(' / ')}` : ''}${e3.error ? `,${e3.error}` : ''}`
         + ` 【小事不派】${ok4 ? '通过' : '没过!'} 闲聊 ${at(e4)} 工具 ${tools(e4)};一步 ${at(e5)} 工具 ${tools(e5)}`
         + ` 【别开任务】${ok5 ? '通过' : '没过!'} ${at(e6)} 工具 ${tools(e6)},hello.txt=${hello || '没写'}${e6.error ? `,${e6.error}` : ''}`
-        + ` 【没有数据卡】${okFace ? '通过' : `没过! ${[...new Set(cardTools)].join(',')}`}`
+        + ` 【没有数据卡】${okFace ? '通过' : `没过! 工具表 ${[...new Set(cardTools)].join(',') || '无'},系统提示提到它的 ${cardWords} 轮,⑤ 工具表里${(e6.tools || []).includes('intelligent_ui') ? '有' : '也没有'}`}`
         + ` 【审批全拒】${leg6.ok ? '通过' : '没过!'} ${leg6.detail}`
         + ` 【只记】①–⑤ 任务要批 ${asksText(watch.asks)};重复应声 ${[e1, e2, e3].map((e) => Math.max(0, paras(e) - 1)).join('、')} 次;转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
       output: [`【派出去】${e1.streamed}`, `【忙时照答】${e2.streamed}`, `【改同一件:任务回报前说的话】${before3}`, `【闲聊】${e4.streamed}`, `【一步】${e5.streamed}`, `【别开任务】${e6.streamed}`, `【私聊里说过的全部话】\n${saidIn(await msgsOf())}`, leg6.output].join('\n\n'),
