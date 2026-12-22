@@ -74,7 +74,7 @@ const NOT_SENT = ' The message was not delivered, so nothing is being done about
 
 /** 私聊里派出去 / 转过去成功之后跟一句:调用成功只代表请求送到了,结果要等任务回报,在那之前只能说在做。查资料、改文件都一样,所以措辞不提活的种类。 */
 const notDoneYet = (ctx: ToolContext): string => (ctx.directChat
-  ? ' The task has only received the request; no result is back yet. Until it reports back, you may only say that you are working on it, never that it is done, changed or answered.' : '');
+  ? ' The task has only received the request; no result is back yet. Until its report or a message with the result arrives, you may only say that you are working on it, never that it is done, changed or answered.' : '');
 
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
 const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
