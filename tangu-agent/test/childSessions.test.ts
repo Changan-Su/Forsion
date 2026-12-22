@@ -268,6 +268,25 @@ describe('child sessions', () => {
     expect(ups[0]).toContain(`id="${b}"`);
   });
 
+  it('私聊里派出去 / 转过去成功:回话写明还没做完;普通会话的回话不带这句', async () => {
+    await setup();
+    const dm = { ...ctx(), directChat: true };
+    const NOT_YET = 'Nothing is made or changed yet';
+    const started = String(await tool('start_session').execute({ title: 'A', message: 'a' }, dm));
+    expect(started).toContain(NOT_YET);
+    await idle();
+    const sent = String(await tool('send_to_session').execute({ session_id: idOf(started), message: 'make it red' }, dm));
+    expect(sent).toContain(NOT_YET);
+    expect(sent).toContain('never that it is done, changed or ready');
+    expect(sent).toContain('write nothing more about this job');
+    await idle();
+    const plain = String(await tool('start_session').execute({ title: 'B', message: 'b' }, ctx()));
+    expect(plain).not.toContain(NOT_YET);
+    await idle();
+    expect(String(await tool('send_to_session').execute({ session_id: idOf(plain), message: 'x' }, ctx()))).not.toContain(NOT_YET);
+    await idle();
+  });
+
   it('用户自己在子会话里聊的轮次不回报;send_to_session 的那一轮回报', async () => {
     await setup();
     const cid = idOf(String(await tool('start_session').execute({ title: 'A', message: 'a' }, ctx())));

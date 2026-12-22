@@ -100,7 +100,7 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, directChatTasksSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -182,7 +182,7 @@ import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remote
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { channelHub } from '../channels/hub.js';
-import { markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
+import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
 import { onHandoffClosed } from '../tools/processRegistry.js';
 
@@ -3084,7 +3084,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 不逐轮变,进稳定前缀不打断缓存。
     const dmDelegates = directChatDelegates(gate, promptTools.tools);
     const skillLoadout = await loadSkillLoadout(userId, appId, { ...agentConfig, execMode, planMode }, shelved.skills, promptTools,
-      dmDelegates ? resolvePromptTools(profile, { ...gate, directChat: undefined } as ToolContext) : undefined);
+      dmDelegates ? resolvePromptTools(profile, { ...gate, directChat: undefined, client: undefined, clientCapabilities: undefined } as ToolContext) : undefined); // 任务的 run 不带客户端能力,画卡这类它也没有
     const toolGateCtx = { ...gate, enabledSkillIds: skillLoadout.enabledSkillIds, userInvokedSkillIds: skillLoadout.requested.map(s => s.id) };
     const slots = promptSlots<PromptTools>(systemParts, promptTools);
     const promptSections = profile.promptSections({ ...{ promptTools }, execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox,
@@ -3186,6 +3186,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // chat 不注入(PRESET_TABLE.persistence=false:一轮=一次发言,Conversation Contract 反向要求「答完就停」)。
     // 私聊主对话只派活时也不注入:「自己做完、自己核对」与它的契约相反。
     if (!planMode && ps.persistence && !dmDelegates && !modeSpec?.off.has('delivery')) systemParts.push(PERSISTENCE_SECTION);
+    // 私聊派出的后台任务:写文件、自查、被拒之后的做法。放稳定段,这个会话每一轮都在。
+    if (!planMode && !dmContract && profile.capabilities.hostExec && await isDmTaskSession(sessionId, userId)) systemParts.push(DM_TASK_SECTION);
     // 3c) 可视化卡片段:与 sketch 工具**同一个判定源**(sketchEnabledFor),CLI/TUI run 两者一起缺席。
     //     常驻段管「什么时候该画 + 怎么画到下限之上」;本轮信号对比较/流程/数据形状再加一次定向提醒,
     //     不等用户必须说「画」。子代理走 subAgent.ts 自己的提示装配,天然不经过这里。

@@ -19,12 +19,14 @@ import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
 const TASKS = 'background tasks do the work'; // 只派活那份契约独有的一句
 const runId = 'dm-1';
 let home: string;
+/** 每次带正文的模型请求的 messages,按发出次序。 */
+let all: any[][];
 let sent: { messages: any[]; tools: any[] } | undefined;
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-dm-'));
   process.env.TANGU_HOME = home;
-  sent = undefined;
+  sent = undefined; all = [];
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none' }),
@@ -33,7 +35,7 @@ beforeEach(async () => {
         resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
         buildProviderPayload: async (o: any) => ({ messages: structuredClone(o.messages), tools: o.tools }),
         streamProviderCompletion: async (o: any) => {
-          if (o.onToken) sent ??= o.payload;
+          if (o.onToken) { sent ??= o.payload; all.push(o.payload.messages); }
           o.onToken?.('Done.');
           return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
         },
@@ -50,14 +52,14 @@ afterEach(async () => {
   delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
-async function firstRequest(message: string, dm = true) {
+async function firstRequest(message: string, dm = true, cfg: Record<string, unknown> = {}) {
   // 是不是私聊由会话存值定(bindSessionFacts),run 自己带的不算
   if (dm) {
     await saveAgent({ slug: 'heron', name: 'Heron', systemPrompt: 'Be brief.' } as any);
     await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'S'`, [JSON.stringify({ soloAgentSlug: 'heron', agentSlug: 'heron' })]);
   }
   await createRun({ id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: 'a1',
-    input: { message, origin: 'client', userMessageId: 'u1', attachments: [], agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', compaction: { enabled: false } } } });
+    input: { message, origin: 'client', userMessageId: 'u1', attachments: [], client: 'desktop/2.14.4', clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', compaction: { enabled: false }, ...cfg } } });
   const done = new Promise<void>((resolve, reject) => {
     const off = subscribe(runId, (event) => {
       if (event.type === 'error') { off(); reject(new Error(JSON.stringify(event.payload))); }
@@ -92,4 +94,70 @@ it('普通会话:没有私聊契约,工具照旧', async () => {
   const r = await firstRequest('做一个网页', false);
   expect(r.system).not.toContain('## Direct Chat');
   expect(r.tools).toContain('write_file');
+}, 15_000);
+
+// 用户点名要图时,本轮提醒最容易提到画卡工具
+it('私聊派得了任务:整份请求都不提数据卡;会话设了不开子会话时照旧有', async () => {
+  const r = await firstRequest('给我画一张对比图,用卡片展示');
+  expect(r.tools).not.toContain('intelligent_ui');
+  expect(JSON.stringify(sent)).not.toMatch(/intelligent_ui|list_intelligent_cards|local:intelligent-ui/);
+}, 15_000);
+
+it('私聊派不了任务:数据卡和它的提示段都在', async () => {
+  const r = await firstRequest('给我画一张对比图,用卡片展示', true, { noChildSessions: true });
+  expect(r.tools).toContain('intelligent_ui');
+  expect(r.system).toContain('intelligent_ui');
+}, 15_000);
+
+const TASK_HOW = '## Background Task';
+/** 会话 K 挂在 S 下面;返回它这一轮的 system。wake = 主会话用 send_to_session 叫醒。 */
+async function childSystem(o: { dm: boolean; wake?: boolean; row?: Record<string, unknown>; config?: Record<string, unknown> }) {
+  if (o.dm) await saveAgent({ slug: 'heron', name: 'Heron', systemPrompt: 'Be brief.' } as any);
+  await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'S'`, [JSON.stringify(o.dm ? { soloAgentSlug: 'heron', agentSlug: 'heron' } : {})]);
+  const config = { execMode: 'host', cwd: home, approvalMode: 'auto-edit', compaction: { enabled: false }, ...o.config };
+  const { startChildSession, sendToChildSession } = await import('./childSessions.js');
+  const settled = async (id: string) => { await waitForRunSettlement(id, 5000); for (let i = 0; i < 200 && !['done', 'error'].includes((await query<any[]>('SELECT status FROM agent_runs WHERE id = ?', [id]))[0]?.status); i++) await new Promise((r) => setTimeout(r, 25)); };
+  const kid = await startChildSession({ parentId: 'S', userId: 'u1', modelId: 'm1', title: 'k', message: 'KIDTASK make a page', inherit: config });
+  await settled(kid.runId);
+  if (o.row) for (const [k, v] of Object.entries(o.row)) await query(`UPDATE chat_sessions SET ${k} = ? WHERE id = ?`, [v, kid.sessionId]);
+  if (o.wake || o.row) {
+    sent = undefined;
+    const r = await sendAgain(kid.sessionId, !!o.row, config, sendToChildSession);
+    await settled(r);
+  }
+  const system = all.filter((m) => JSON.stringify(m).includes(o.wake || o.row ? 'KIDAGAIN' : 'KIDTASK')).at(-1);
+  return JSON.stringify(system!.filter((m: any) => m.role === 'system'));
+}
+/** 分支收不到 sendToChildSession,就当用户自己在里面续聊。 */
+async function sendAgain(id: string, direct: boolean, agentConfig: Record<string, unknown>, send: any): Promise<string> {
+  if (!direct) return (await send({ parentId: 'S', userId: 'u1', childId: id, message: 'KIDAGAIN make it red' })).runId;
+  await createRun({ id: 'again', sessionId: id, userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: 'again-a', input: { message: 'KIDAGAIN', origin: 'client', userMessageId: 'again-u', attachments: [], agentConfig } });
+  enqueueRun(id, 'again');
+  return 'again';
+}
+
+it('私聊派出的后台任务:第一轮就有做法段,写明文件工具、从简自查、被拒不换办法', async () => {
+  const s = await childSystem({ dm: true });
+  expect(s).toContain(TASK_HOW);
+  for (const t of ['`write_file`', 'reading the file back', 'tests or a run', 'not only that call']) expect(s, t).toContain(t);
+}, 20_000);
+
+it('send_to_session 叫醒的那一轮也有', async () => {
+  expect(await childSystem({ dm: true, wake: true })).toContain(TASK_HOW);
+}, 20_000);
+
+it.each([
+  ['普通会话开的子会话', { dm: false }],
+  ['普通会话开的子会话,被叫醒的那一轮', { dm: false, wake: true }],
+  ['私聊的分支', { dm: true, row: { fork_message_id: 'm0' } }],
+  ['从私聊挪出去的会话', { dm: true, row: { agent_config: JSON.stringify({ handoffFrom: 'S' }) } }],
+] as Array<[string, any]>)('%s:没有做法段', async (_label, o) => {
+  expect(await childSystem(o)).not.toContain(TASK_HOW);
+}, 20_000);
+
+it('私聊主对话和普通会话:没有做法段', async () => {
+  expect((await firstRequest('你好')).system).not.toContain(TASK_HOW);
+}, 15_000);
+it('普通会话自己:没有做法段', async () => {
+  expect((await firstRequest('你好', false)).system).not.toContain(TASK_HOW);
 }, 15_000);

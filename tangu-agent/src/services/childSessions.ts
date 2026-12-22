@@ -45,6 +45,7 @@ import type { CapMode } from './remoteOrigin.js';
 import { chatModels, listModelCatalog, resolveModelQuery } from './modelCatalog.js';
 import { THINKING_LEVELS, normalizeThinkingLevel } from '../llm/modelCapabilities.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
+import { isAgentDm, isDmTaskRow } from '../contracts/dmTasks.js';
 
 export const CHILD_UPDATE_OPEN = '<child_sessions_update>';
 export const CHILD_UPDATE_CLOSE = '</child_sessions_update>';
@@ -96,6 +97,20 @@ export function existingTopic(message:string,topics:{id:string;title:string}[]) 
 export async function ruledOutNewTask(message:string,parentId:string,userId:string):Promise<boolean> {
   if(existingTopic(message,[])===undefined)return false; // 绝大多数消息在这里就走了,不查库
   return existingTopic(message,await directTopics(parentId,userId).catch(()=>[]))===null;
+}
+
+/** 这个会话是不是私聊派出的后台任务(工作方法段 promptSections.DM_TASK_SECTION 看它)。每一轮按库里的父子关系现判,不在会话存值里另记标记:
+ *  存值客户端能改,已有的任务也没有标记。分支、hand_off_task 挪出去的不算,口径同 contracts/dmTasks。查不到按不是算:只少一段做法提示。 */
+export async function isDmTaskSession(sessionId: string, userId: string): Promise<boolean> {
+  try {
+    const [row] = await query<any[]>('SELECT kind, parent_session_id, fork_message_id, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    if (row?.kind !== 'user' || !isDmTaskRow({ ...row, agent_config: decode(row.agent_config) })) return false;
+    const [parent] = await query<any[]>('SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [row.parent_session_id, userId]);
+    return isAgentDm(decode(parent?.agent_config));
+  } catch (e: any) {
+    console.warn(`[child-sessions] could not tell whether ${sessionId} is a direct chat task:`, e?.message || e);
+    return false;
+  }
 }
 
 export async function startChildSession(p: {

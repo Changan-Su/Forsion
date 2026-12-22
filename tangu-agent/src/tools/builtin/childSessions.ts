@@ -68,6 +68,10 @@ const START_SESSION_IN_CHAT: Tool = {
 const NOT_STARTED = ' No task was started, so nothing is being done. If the error names another way or something to correct, do that now. '
   + 'Otherwise tell the user plainly that it did not start and why, in everyday words, and take back anything you said about being on it.';
 
+/** 私聊里派出去 / 转过去成功之后跟一句:这时活还没做,只能说在做。送修改时真模型会接着就说「已经改成红色了」。 */
+const notDoneYet = (ctx: ToolContext): string => (ctx.directChat
+  ? ' Nothing is made or changed yet: the task has only received the request. Until it reports back, you may only say that you are working on it or changing it, never that it is done, changed or ready.' : '');
+
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
 const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
   ? ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.' : '');
@@ -100,7 +104,7 @@ export const childSessionsProvider: ToolProvider = {
           });
           // 侧栏刷新(同 start_project_session 的 session_created;nested = 子会话,不弹「已派往项目」提示)
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId: r.sessionId, runId: r.runId, nested: true, parentSessionId: ctx.sessionId, title: r.title });
-          return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself. `
+          return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself.${notDoneYet(ctx)} `
             + (ctx.directChat && !ctx.directChatInline
               ? `They can follow, open or stop it from this chat (do not call it a session). Only if you wrote nothing before this call, say in one sentence that you are doing it in the background.${saidOnce(ctx)}`
               : ctx.directChat
@@ -192,7 +196,7 @@ export const childSessionsProvider: ToolProvider = {
         if (message.length > 20_000) return 'Error: message is too long (max 20000 characters).';
         try {
           const r = await sendSessionMessage({ fromId: ctx.sessionId, userId: ctx.userId, toId: childId, message, remote: effectiveRemote(ctx), senderMode: ctx.approvalMode, senderCap: runCap(ctx) });
-          if (r.relation === 'child') return `Sent to "${r.title}"${r.queued ? ' (queued behind its current turn)' : ''}. Its reply will come back to you automatically.${saidOnce(ctx)}`;
+          if (r.relation === 'child') return `Sent to "${r.title}"${r.queued ? ' (queued behind its current turn)' : ''}. Its reply will come back to you automatically.${notDoneYet(ctx)}${saidOnce(ctx)}`;
           if (r.rowOnly) return `Added to "${r.title}", but it will not start a turn there now (too many messages back and forth without the user). They will see it on their next turn. Do not send it again.`;
           return `Sent to "${r.title}"${r.queued ? ' (queued behind its current turn)' : ''}. Carry on with your own work; a reply, if any, arrives as a <session_message>.`;
         } catch (e: any) {
