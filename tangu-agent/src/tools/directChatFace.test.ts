@@ -22,7 +22,7 @@ const WITHHELD = [
   'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'copy_path', 'move_path', 'delete_path',
   'preview_document_revision', 'save_document_revision', 'git_commit', 'git_push', 'git_pull', 'git_publish',
   // 产出内容
-  'intelligent_ui_html', 'generate_image', 'edit_image', 'recover_image', 'publish_web_page', 'board_create', 'board_edit',
+  'intelligent_ui', 'list_intelligent_cards', 'intelligent_ui_html', 'generate_image', 'edit_image', 'recover_image', 'publish_web_page', 'board_create', 'board_edit',
   'amadeus_write_note', 'manage_widget', 'home_dashboard', 'muse_space', 'plugin_sandbox', 'plugin_sandbox_inspect',
   // 操作浏览器
   'browser_search', 'browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_back',
@@ -135,7 +135,7 @@ describe('私聊主对话的工具面', () => {
     const text = (n: string) => String(defs.find((d) => d.function.name === n)?.function.description);
     expect(text('start_session')).not.toContain('delegate');
     expect(text('start_session')).toContain('report its absolute path');
-    expect(text('intelligent_ui')).not.toContain('intelligent_ui_html');
+    expect(defs.map((d) => d.function.name)).not.toContain('intelligent_ui');
     const inline = getToolDefinitions({ ...ctx, directChatInline: true });
     expect(inline.find((d) => d.function.name === 'start_session')).toEqual(getToolDefinitions({ ...ctx, directChat: undefined }).find((d) => d.function.name === 'start_session'));
     for (const prompt of [directChatTasksSection(), directChatTasksSection({ phone: true }), DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS]) {
@@ -143,9 +143,20 @@ describe('私聊主对话的工具面', () => {
     }
   });
 
+  it('数据卡:派得了任务的私聊没有,派不了的和当场做完的照旧有', () => {
+    const cards = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], uiCards: [{ id: 'c', title: 'c' }] } as any;
+    const got = (extra: any) => names(host({ ...cards, ...extra })).filter((n) => /^(?:intelligent_ui|list_intelligent_cards)$/.test(n)).sort();
+    expect(got({ directChat: true })).toEqual([]);
+    for (const extra of [{}, { directChat: true, noChildSessions: true }, { directChat: true, directChatInline: true }]) expect(got(extra)).toContain('intelligent_ui');
+    const ctx = host({ ...cards, directChat: true });
+    expect(listDeferredTools(ctx).map((t) => t.name).filter((n) => /intelligent/.test(n))).toEqual([]);
+    expect(JSON.stringify(getToolDefinitions(ctx))).not.toMatch(/intelligent_ui|list_intelligent_cards/);
+  });
+
   it('手机上的操作当场做:只在有手机工具时写进契约', () => {
     expect(directChatTasksSection({ phone: true })).toContain('`phone_*`');
     expect(directChatTasksSection()).not.toContain('phone');
+    expect(directChatTasksSection()).toContain('never that it is changed');
   });
 
   it('start_session 没派出去:回给模型的话写明没有任务在做', async () => {

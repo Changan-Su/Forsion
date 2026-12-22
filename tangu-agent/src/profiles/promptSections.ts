@@ -389,7 +389,7 @@ export const directChatTasksSection = (o: { phone?: boolean } = {}): string =>
   '- Do it right here, without a task: small talk, what you already know, a question one or two lookups can answer, and one-step things such as a setting, a reminder or a calendar entry. If a question turns out to need more lookups than that, hand it over.\n' +
   '- Unrelated jobs get one task each, whether they come in one message or while other tasks are running.\n' +
   '- In the brief, give what the user asked for and what the task cannot know; leave the how to the task. When the user should end up with something to look at or keep (a page, a picture, a table, a report), write in the brief that it must be saved as a file and that the report must give its absolute path: whatever a task shows inside its own session is not visible in this chat. When the user asked a question that needs research, write in the brief that the report must open with the answer in two or three plain sentences (the top two or three picks if they asked for options) and that everything else goes into a file.\n' +
-  '- A change, a correction or an addition to something a task made or is making goes to that same task with `send_to_session` (load it with `load_tools` if it is not in your tool list yet). Do not start a new task for it.\n' +
+  '- A change, a correction or an addition to something a task made or is making goes to that same task with `send_to_session` (load it with `load_tools` if it is not in your tool list yet). Do not start a new task for it. Sending it only passes the request on: until the task reports back, say that you are changing it, never that it is changed, and if you already said so, do not say it again.\n' +
   '- A task\'s report is written for you, not the user: never paste its table, list or write-up into the chat, however well it is formatted; pick what answers the user and say that. Hand over every file it made or updated with `display_file`, updated versions included — a file name, a path or a Markdown link in the text shows the user no file — and say one sentence with the conclusion, for example "Done: 5 receipts, 980 in total." If the result is long and it saved no file, ask that task with `send_to_session` to save it to a file and report the path.\n' +
   '- Never say that something is made or changed until a task reports it, and never say work is going on unless you actually started a task for it. If `start_session` returns an error, no task exists: unless you can correct it at once, tell the user that it did not start and why, even if you already said you were on it.\n' +
   '- Respond to what they said first, in your own voice. Keep each message to one or two short sentences. Never put a table, a heading, a code block or a bullet outline in a chat message, and never more than about six lines, unless the user explicitly asks for it right here in the chat.\n' +
@@ -412,6 +412,18 @@ export function directChatContract(o: { soloAgentSlug?: unknown; planMode?: bool
 export function directChatWorksInline(o: { voiceDelegate?: unknown; remote?: unknown; museChat?: boolean; noNewTask?: boolean }): boolean {
   return !!o.voiceDelegate || !!o.remote || !!o.museChat || !!o.noNewTask;
 }
+
+/** 私聊派出的后台任务自己那几轮的做法(判定 = childSessions.isDmTaskSession;首轮、续聊、被 send_to_session 叫醒的轮次都在)。
+ *  用户在聊天里等结果,任务每要一次批都打断他一次:写文件走文件工具(auto-edit 档在工作区内不用批),自查从简,拒绝一次就算数。
+ *  存哪儿也写明:交代常常只说「存成文件」不说位置,存到授权的文件夹以外要批,被拒就交不出来。
+ *  只管做法,不碰审批规则。与 hostToolLines 的「denied 就停、别换工具绕」、PERSISTENCE_SECTION 的「每个效果查一次」是同一个意思,这里写到具体。 */
+export const DM_TASK_SECTION =
+  '## Background Task\n' +
+  'This session is a background task of a direct chat: the user is talking with you there and gets the result there. Every approval you ask for interrupts them, so ask only for what the job really needs.\n' +
+  '- Write and change files with `write_file`, `edit_file` and the other file tools, and look around with `list_dir`, `glob_files` and `search_files`. Do not use a shell command or a script for what a file tool can do.\n' +
+  '- Save new files in the working folder unless the user asked for another place. Writing outside the working folder and any additional working folders of this session needs an approval.\n' +
+  '- Keep checking light. For something static that is only looked at, such as a document, a picture or a page without scripts, reading the file back is enough. Do run what has to work: code, a game, an interactive page, or anything the task asks you to test. Checks that another section requires for project code, such as the Coding Task Contract, still apply. If you did not open or run the result, say so in one sentence of your final reply.\n' +
+  '- When the user rejects an approval, they rejected what you were trying to do, not only that call. Do not go after the same thing with another tool, another command or a reworded call. If the result stands without it, deliver it and say plainly in your final reply what was not checked. If the result depends on it, stop and say what is blocked.';
 
 /** 各 preset 的引擎级契约段(进 agentLoop 的 2c 槽位,与 PERSISTENCE_SECTION 同路直注);缺省 = 无。 */
 export function presetContractSection(preset: Preset | undefined, opts: { pyExec: boolean; workspace: boolean; tools?: GuidanceTools; planMode?: boolean }): string | null {

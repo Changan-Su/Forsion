@@ -615,7 +615,7 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
   if (directChatDelegates(ctx, out)) {
     for (const [name, t] of out) {
       if (keepInDirectChat(t, external.has(name))) {
-        // 留下的工具里,说明随工具面变的(start_session、intelligent_ui)要知道 delegate、HTML 卡这些不在了
+        // 留下的工具里,说明随工具面变的(start_session)要知道 delegate 这些不在了
         const describe = external.has(name) ? undefined : t.definitionFor;
         if (describe) out.set(name, { ...t, definitionFor: (c) => describe({ ...c, directChatNarrowed: true }) });
         continue;

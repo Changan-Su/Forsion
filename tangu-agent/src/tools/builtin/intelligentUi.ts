@@ -201,8 +201,8 @@ const withoutHtml = (d: Tool, from: string, to: string): Tool => {
 const INTELLIGENT_UI_NATIVE_DEFINITION = withoutHtml(INTELLIGENT_UI_DEFINITION, 'Use intelligent_ui_html for simulations and Markdown for', 'Use Markdown for')
 const INTELLIGENT_UI_V2_NATIVE_DEFINITION = withoutHtml(INTELLIGENT_UI_V2_DEFINITION, 'Use intelligent_ui_html for charts, diagrams and animations, and Markdown for', 'Use Markdown for')
 /** 工具描述按这一发的能力挑:v2 / 小组件 / 有没有 HTML 卡。小组件只在桌面(widget.v1),桌面恒有 HTML 卡。 */
-function intelligentUiDefinitionFor(ctx: Parameters<typeof intelligentUiEnabledFor>[0] & Pick<ToolContext, 'execMode' | 'directChatNarrowed'>): Tool {
-  const html = sketchEnabledFor(ctx) && !ctx.directChatNarrowed
+function intelligentUiDefinitionFor(ctx: Parameters<typeof intelligentUiEnabledFor>[0] & Pick<ToolContext, 'execMode'>): Tool {
+  const html = sketchEnabledFor(ctx)
   if (!computedUiEnabledFor(ctx)) return html ? INTELLIGENT_UI_DEFINITION : uiLayersAnnounced(ctx) ? withLayers(INTELLIGENT_UI_NATIVE_DEFINITION) : INTELLIGENT_UI_NATIVE_DEFINITION
   const base = html && widgetsEnabledFor(ctx) ? INTELLIGENT_UI_WIDGET_DEFINITION : html ? INTELLIGENT_UI_V2_DEFINITION : INTELLIGENT_UI_V2_NATIVE_DEFINITION
   const withCharts = uiDataAnnounced(ctx) ? withData(base, html) : base
