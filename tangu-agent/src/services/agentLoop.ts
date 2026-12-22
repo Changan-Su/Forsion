@@ -2624,6 +2624,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 私聊文件卡兜底(services/dmTurnGates.ts):这一 run 成功写过的文件、交没交过卡(display_file / 图片卡都算)
   const dmFileWrites: Array<{ path: string; cwd?: string }> = [];
   let dmCardShown = false;
+  // 处理后台任务回报的这一轮:任务写的「没检查什么」挂到 display_file 交出的文件卡上;图片工具和表情包的卡、主对话这一轮自己写的文件不带。
+  // 同一段里的几张都带(界面每条消息只显示一次),换了段不再带;用户插过话之后,只认回报里提到名字的文件
+  let uncheckedNote = typeof input.uncheckedNote === 'string' ? input.uncheckedNote : '';
+  let uncheckedNoteOn = '';
+  let uncheckedNamedOnly = false;
   // Segment flushes drain display cards even when the same turn resumes.
   // Keep only this turn's generated outputs, never the persisted session.
   const turnImages: DisplayFileItem[] = [];
@@ -3952,11 +3957,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
+      if (firstUser >= 0) uncheckedNamedOnly = true;
       // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
       const dmWorking = !!dmContract && allToolCalls.length > 0;
       // 收尾闸要用:清空 allToolCalls 之前记下被跳过的动作,和之前还欠着的合在一起(连着插话几次不丢账)。
       // 「另起话题」:那句本来就是叫它把手上的挪走 —— 欠账和这一 run 写过的文件都清掉(旧活的稿子不挂到新话题的回答上)。
-      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; }
+      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; uncheckedNote = ''; }
       else if (dmWorking && firstUser >= 0) {
         const skips = steeredSkips(allToolCalls, allToolResults);
         dmSteer = { left: [...(dmSteer?.left ?? []), ...skips], hadSkips: !!dmSteer?.hadSkips || skips.length > 0, callsSince: 0 };
@@ -4153,6 +4159,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           dmCardShown = true;
+          delete item.note; // 只由引擎填:工具(含插件的)自己带来的不算
+          // 同一批里先写后交的,写入还没记进 dmFileWrites,从这一批的调用里认
+          const own = () => [...dmFileWrites, ...fileWritesOf(allToolCalls, allToolCalls.map((c) => ({ tool_call_id: c.id }))).map((p) => ({ path: p, cwd }))];
+          if (uncheckedNote && item.path && !item.source && (!uncheckedNoteOn || uncheckedNoteOn === currentAssistantId)
+            && (!uncheckedNamedOnly || String(input.message || '').includes(item.name))
+            && !own().some((w) => path.resolve(w.cwd || '/', w.path) === item.path)) {
+            uncheckedNoteOn = currentAssistantId;
+            item.note = uncheckedNote; // 改原对象:trackCard 按对象引用找凭证
+          }
           trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
           rememberImages([item]);

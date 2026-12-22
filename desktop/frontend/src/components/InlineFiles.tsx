@@ -24,7 +24,7 @@ import * as api from '../services/backendService'
 import { hostFsForSession } from '../services/engine/hostFs'
 import { notifyApp } from '../stores/notificationStore'
 import { targetForSession } from '../services/engine/targets'
-import { registerMessages, translate } from '../i18n'
+import { registerMessages, translate, useI18n } from '../i18n'
 import { continueWithImage, openImageViewer, viewableProps } from './ImageViewer'
 import { useApp } from '../stores/appStore'
 import { saveResponseAs } from '../services/nativeDownload'
@@ -44,6 +44,7 @@ registerMessages({
   'inlineSet.more': { zh: '再来 {count} 张', en: '{count} more' },
   'inlineSet.moreMsg': { zh: '照 {name} 这组再来 {count} 张。', en: 'Make {count} more like the set with {name}.' },
   'inlineSet.pick': { zh: '看第 {n} 张', en: 'Show image {n}' },
+  'fileNote.unchecked': { zh: '没检查：{note}', en: 'Not checked: {note}' },
 })
 
 function decodeDataUrl(u: string): PreviewData {
@@ -261,6 +262,13 @@ const ImageSet: React.FC<{ files: DisplayFile[]; cfg: TanguDesktopConfig; sessio
       {files.map((x) => (bad[fileKey(x)] ? <FileCard key={fileKey(x)} f={x} onClick={() => open(x)} /> : null))}
     </div>
   )
+}
+
+/** 一条消息的文件卡下面那行「没检查：…」。几张卡带的是同一句,只画一次;文字是后台任务写的,按纯文本画。 */
+export function FileNote({ files }: { files: DisplayFile[] }) {
+  const { t } = useI18n()
+  const note = files.find((f) => typeof f.note === 'string' && f.note.trim())?.note
+  return note ? <div className="inline-file-note" data-file-note="">{t('fileNote.unchecked', { note })}</div> : null
 }
 
 export const InlineFiles: React.FC<{

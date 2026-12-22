@@ -223,6 +223,151 @@ describe('child sessions', () => {
     expect((await query<any[]>('SELECT report_run_id FROM chat_sessions WHERE id = ?', [kid]))[0].report_run_id).toBeNull();
   });
 
+  // 真跑一遍:任务写文件、写最终回复,私聊那一轮交文件;看落库的 display_files 和发出的 display_file 事件
+  const NOTE = '没有在浏览器里打开看过';
+  const usage = { prompt_tokens: 5, completion_tokens: 5 };
+  const say = (content: string) => ({ content, usage, toolCalls: [], finishReason: 'stop' });
+  const act = (name: string, ...args: Array<Record<string, unknown>>) => ({ content: '', usage, finishReason: 'tool_calls',
+    toolCalls: args.map((a, i) => ({ id: `${name}-${payloads.length}-${i}`, type: 'function', function: { name, arguments: JSON.stringify(a) } })) });
+  const directSetup = async (cfg: Record<string, unknown> = { soloAgentSlug: 'aria', agentSlug: 'aria' }): Promise<void> => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ execMode: 'host', cwd: home, extraRoots: [home], approvalMode: 'auto-edit', groupChat: false, ...cfg }), P]);
+    await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'x' });
+  };
+  const cardsIn = async (sid: string): Promise<any[]> => (await query<any[]>(`SELECT display_files FROM chat_messages WHERE session_id = ? AND display_files IS NOT NULL ORDER BY timestamp`, [sid]))
+    .flatMap((r) => (typeof r.display_files === 'string' ? JSON.parse(r.display_files) : r.display_files));
+  const cardEvents = async (): Promise<any[]> => (await query<any[]>(`SELECT e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id WHERE r.session_id = ? AND e.type = 'display_file' ORDER BY e.seq`, [P]))
+    .map((r) => (typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload));
+
+  it('任务写了「Not checked:」:私聊这一轮交出的每张文件卡都带上,落库也在;改完再交、全检查过的那次不沿用', async () => {
+    await directSetup();
+    for (const f of ['a.html', 'b.md']) writeFileSync(join(home!, f), 'x');
+    let final = `做好了。\n\n**Not checked：** ${NOTE}`;
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(final);
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') }, { path: join(home!, 'b.md') });
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    await until(async () => (await cardsIn(P)).length === 2);
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['a.html', NOTE], ['b.md', NOTE]]);
+    expect((await cardEvents()).map((f) => f.note)).toEqual([NOTE, NOTE]);
+    expect((await updatesIn(P))[0]).toContain('The app then shows the `Not checked:` line beside the file');
+
+    handed = false; final = '改好了,都检查过了。';
+    await tool('send_to_session').execute({ session_id: kid, message: 'SID:kid change it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 4);
+    await idle();
+    expect((await cardsIn(P)).slice(2).map((f) => 'note' in f)).toEqual([false, false]);
+    expect((await updatesIn(P))[1]).not.toContain('The app then shows the `Not checked:` line beside the file');
+  });
+
+  it('主对话同一步里自己写、自己交的文件不带;任务的文件照带', async () => {
+    await directSetup({ soloAgentSlug: 'aria', agentSlug: 'aria', noChildSessions: true });
+    writeFileSync(join(home!, 'a.html'), 'x');
+    const own = join(home!, 'agents/aria/Library/own.md');
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(`做好了。\nNot checked: ${NOTE}`);
+      if (handed) return say('做好了。');
+      handed = true;
+      const write = act('write_file', { path: own, content: 'x' });
+      return { ...write, toolCalls: [...write.toolCalls, ...act('display_file', { path: own }, { path: join(home!, 'a.html') }).toolCalls] };
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await runsOf(P)).some((r) => r.input.childReport && r.status === 'done'));
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['own.md', undefined], ['a.html', NOTE]]);
+  });
+
+  it('任务那一轮被插话拆成几条:读最后一条的「没检查」,并补进摘要', async () => {
+    await directSetup();
+    const kid = `${P}-split`;
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Split', 'm1', 'user', ?, ?)`, [kid, P, `${kid}-r`]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, assistant_message_id) VALUES (?, ?, 'u1', 'done', '{}', ?)`, [`${kid}-r`, kid, `${kid}-1`]);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 1, 'turn_boundary', ?)`, [`${kid}-r`, JSON.stringify({ newAssistantId: `${kid}-2` })]);
+    for (const [id, content] of [[`${kid}-1`, '先写了一半'], [`${kid}-2`, `都写好了。\nNot checked: ${NOTE}`]]) {
+      await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'model', ?, 1)`, [id, kid, content]);
+    }
+    await deliverPendingChildReports();
+    await idle();
+    expect((await updatesIn(P))[0]).toContain(`先写了一半\nNot checked: ${NOTE}\n</child>`);
+  });
+
+  it('私聊漏交文件,引擎补的卡也带「没检查」', async () => {
+    // 私聊的工作目录是 Agent 自己的 Library,任务写在 home:不授权这个目录,补卡会当成工作区外的跳过
+    await directSetup();
+    let wrote = false;
+    hook = (sid) => {
+      if (sid !== 'kid') return say('做好了。');
+      if (wrote) return say(`做好了。\nNot checked: ${NOTE}`);
+      wrote = true;
+      return act('write_file', { path: 'page.html', content: '<html></html>' });
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 1);
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['page.html', NOTE]]);
+  });
+
+  it('任务先用 send_to_session 把结果发来:处理那条消息的一轮带上,之后的回报只写行', async () => {
+    await directSetup();
+    writeFileSync(join(home!, 'a.html'), 'x');
+    const final = `${LONG}\nNot checked: ${NOTE}`;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false; let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') { held = true; return gate.then(() => say(final)); }
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') });
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    try {
+      await until(async () => held);
+      await tool('send_to_session').execute({ session_id: 'parent', message: final }, ctx(kid));
+      await until(async () => (await cardsIn(P)).length === 1 && !activeSessionIds().has(P));
+    } finally { release(); await idle(); }
+    expect((await cardsIn(P)).map((f) => f.note)).toEqual([NOTE]);
+    expect((await runsOf(P)).filter((r) => r.input.childReport)).toHaveLength(0);
+    expect((await updatesIn(P))[0]).toContain('already passed this result');
+  });
+
+  it('普通会话的子会话写了这一行:文件卡不带,指示也不提', async () => {
+    await directSetup({});
+    writeFileSync(join(home!, 'a.html'), 'x');
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(`做好了。\nNot checked: ${NOTE}`);
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') });
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 1);
+    await idle();
+    expect('note' in (await cardsIn(P))[0]).toBe(false);
+    expect((await updatesIn(P))[0]).not.toContain('The app then shows the `Not checked:` line beside the file');
+  });
+
+  it('长回报截断后仍留着「没检查」一行;只写行不起轮时要求主对话自己说', async () => {
+    await directSetup();
+    reply = `${'长'.repeat(3000)}\nNot checked: ${NOTE}`;
+    writeFileSync(join(home!, 'config.json'), JSON.stringify({ childSessions: { autoContinue: false } }));
+    try {
+      await tool('start_session').execute({ title: 'T', message: 'x' }, ctx());
+      const report = await until(async () => (await updatesIn(P))[0]);
+      await idle();
+      expect(report).toContain(`read_session for the rest]\nNot checked: ${NOTE}\n</child>`);
+      expect(report).not.toContain('The app then shows the `Not checked:` line beside the file');
+      expect(report).toContain('tell them that too');
+    } finally { reply = 'child result'; }
+  });
+
   it('delivers a completed direct-chat topic while a sibling is still running', async () => {
     await setup();
     await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);

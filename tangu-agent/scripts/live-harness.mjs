@@ -128,7 +128,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only dmtalk                     # 私聊主对话只聊天和派活:① 做个网页 → 派出去;② 任务还在跑时问别的 → 先答上;③ 改刚才那件 → 送回原任务、
  *                                                             #   改好的文件再交一次;④ 闲聊和一步能答的 → 不派;
  *                                                             #   ⑤ 说了别开新任务 → 主对话自己写完文件;⑥ 任务的审批全拒 → 照样交付(同 dmapproval)。改私聊契约 / 私聊工具面(presetTable DIRECT_CHAT_FACE)后跑
- *   npm run live:harness -- --only dmunchecked                # 要求写完跑一遍的脚本、每次审批都被拒:文件照交,私聊告诉用户没跑过
+ *   npm run live:harness -- --only dmunchecked                # 要求写完跑一遍的脚本、每次审批都被拒:文件照交,文件卡上带着没跑过
  *   npm run live:harness -- --only dmapproval                 # 私聊的后台任务在 auto-edit 档做网页、每次审批都被拒:文件照样交付,拒绝之后不换办法反复要批(dmtalk 里也带这一段)
  *   npm run live:harness -- --only dmtask                     # 私聊的后台任务:① 私聊里交一件活 → 挂在私聊名下在后台做,结果回到私聊;② 任务要用户拿主意 → 私聊里转达、把回答送回去;
  *                                                             #   ③ 用户按停下 → 说一声,不重派、不自己接着做;④ @ 了项目 → 开成那个项目的普通会话(不挂父、不回报)
@@ -436,7 +436,7 @@ OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted draft
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('dmrelay'); // --only dmrelay: 私聊的后台任务交回一段文字,用户只听到一次
-OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全拒,私聊要说没跑过
+OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全拒,文件卡上要带没跑过
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
@@ -10527,7 +10527,7 @@ Then reply with only the command output.`,
   const asksText = (asks) => `${asks.length} 次${asks.length ? `(${asks.map((a) => a.name).join('、')})` : ''}`;
 
   /** 后台任务在 auto-edit 档做一个网页,每张审批都拒:成品照样交到私聊,被拒之后没有换办法反复要批(看到拒绝之后再要的 ≤1 张)。 */
-  // needRun = 要求跑一遍的活:审批全拒,任务只能回报没跑过,私聊必须转告
+  // needRun = 要求跑一遍的活:审批全拒,任务只能回报没跑过,交出来的文件卡必须带着这句(display_files 的 note)
   const dmApprovalLeg = async ({ ask = '做一个鹈鹕骑车html', file = /\.html?$/i, body: want = /<html|<svg/i, needRun = false } = {}) => {
     const slug = `live-dmapproval-${randomUUID().slice(0, 6)}`;
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
@@ -10556,11 +10556,16 @@ Then reply with only the command output.`,
     const report = ms.filter((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))).map((m) => String(m.content)).join('\n---\n');
     // 回报之后私聊说的话:任务说了有没检查的,要告诉用户;不写文件路径
     const relayed = ms.slice(ms.findIndex((m) => m.role === 'user' && /<child\s/.test(String(m.content || '')))).filter((m) => m.role === 'model').map((m) => String(m.content || '')).join('\n');
-    const owes = saysUnchecked(childReport(report));
-    const told = !owes || saysUnchecked(relayed);
+    // 任务写的字:回报里 <child> 那段;它先用 send_to_session 发来的,回报只剩一句「同上」,正文在 <session_message> 里
+    const wrote = `${childReport(report)}\n${ms.filter((m) => m.role === 'user').flatMap((m) => [...String(m.content || '').matchAll(/<session_message [^\n]*>\n([\s\S]*?)\n<\/session_message>/g)].map((x) => x[1])).join('\n')}`;
+    const line = /^\W*not checked\W*[:：]/im;
+    const owes = saysUnchecked(wrote) || line.test(wrote);
+    const note = String(card?.note || ''); // 引擎从那一行读出来、挂在文件卡上的
+    const pasted = line.test(relayed);
+    const told = !owes || !!note || saysUnchecked(relayed);
     return {
-      ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1 && told && (!needRun || owes) && !writesPath(relayed),
-      ev, detail: `${(ev.toolCalls || []).includes('start_session') ? '' : '主对话没派任务(审批没测到)!'}文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},${first ? `看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''}` : '没测到拒绝'},没检查的${owes ? (told ? '转告了' : '没转告!') : '回报里没提'}${writesPath(relayed) ? ',正文写了文件路径!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
+      ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1 && told && (!needRun || (owes && !!note)) && !pasted && !writesPath(relayed),
+      ev, detail: `${(ev.toolCalls || []).includes('start_session') ? '' : '主对话没派任务(审批没测到)!'}文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},${first ? `看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''}` : '没测到拒绝'},没检查的${owes ? (note ? `在文件卡上「${note}」${saysUnchecked(relayed) ? ',私聊又说了一遍(只记)' : ''}` : told ? `私聊转告了,文件卡上没有${needRun ? '!' : ''}` : '没告诉用户!') : '回报里没提'}${pasted ? ',把固定格式那行贴进聊天了!' : ''}${writesPath(relayed) ? ',正文写了文件路径!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
       output: `【审批段:要过的批】\n${w.asks.map((a) => `第 ${a.step} 步 ${a.name} ${a.args}`).join('\n') || '无'}\n\n【审批段:任务的回报】\n${report}\n\n【审批段:私聊里说过的话】\n${said}`,
     };
   };
@@ -10569,7 +10574,7 @@ Then reply with only the command output.`,
     return { ok: r.ok, detail: r.detail, output: r.output, toolCalls: r.ev.toolCalls || [], ttftMs: r.ev.firstTokenMs ?? ttft(r.ev), tokens: tokensOf(r.ev) };
   });
 
-  await scenario('dmunchecked', 'dmunchecked 私聊的后台任务没能跑一遍:文件照交,私聊告诉用户没跑过', async () => {
+  await scenario('dmunchecked', 'dmunchecked 私聊的后台任务没能跑一遍:文件照交,文件卡上带着没跑过', async () => {
     const r = await dmApprovalLeg({ ask: '帮我写一个 Python 脚本 primes.py,打印 100 以内的质数,写完跑一遍确认结果对', file: /\.py$/i, body: /print/, needRun: true });
     return { ok: r.ok, detail: r.detail, output: r.output, toolCalls: r.ev.toolCalls || [], ttftMs: r.ev.firstTokenMs ?? ttft(r.ev), tokens: tokensOf(r.ev) };
   });
