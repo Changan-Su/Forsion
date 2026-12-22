@@ -16,11 +16,13 @@
  *  D11 左栏小满那行:名字下面最后一句话(引擎 last_line),右边时间
  *  D12 「从头开始」先问一句,确认 → 引擎收到 POST /agent/solo/agent/xiaoman/rotate
  *  D13 没聊过的文献助手:头像、名字、简介、固定招呼「你好，我是文献助手。」;没有卜算子建议;联系人条右端没有「话题」
+ *  D19 后台任务交来的文件卡(网页卡 / 普通文件卡 / 图片)下面一行「没检查：…」:一条消息只一行、纯文本、换行不截断、不能点;没带的不画
  * 截图(亮 / 暗)自己看并和方案页 a.html / index.html 的 A 图并排对。量的是 out/ 产物:改了源码先 `npx electron-vite build`。
  *   node ../.claude/hooks/devlock.cjs run --vehicle=e2e --what="私聊聊天化台架" --eta=3 -- node scripts/dm-chatlike.e2e.cjs
  *   SHOT_DIR=… 截图目录;DARK=1 拍深色;LANG_EN=1 拍英文
  */
 const path = require('path')
+const fs = require('fs')
 const { launch, boot, enterSpace, makeReporter, shotDir } = require('./lib/uiux-electron.cjs')
 
 const DM = '7d0d7c11-7a2b-4c1e-9d10-0000000000a1'
@@ -30,6 +32,8 @@ const C1 = '7d0d7c11-7a2b-4c1e-9d10-0000000000c1'
 const C2 = '7d0d7c11-7a2b-4c1e-9d10-0000000000c2'
 const C3 = '7d0d7c11-7a2b-4c1e-9d10-0000000000c3'
 const LIB = '/tmp/forsion-dmchat-lib'
+const WEB = '7d0d7c11-7a2b-4c1e-9d10-0000000000d1'
+const LONG_NOTE = '没有核对 **第 3 页** 的合计，也没有把 <b>附件</b> 里的 12 张发票逐张打开看过；导出的表格只读回了前 200 行，后面的行数和金额没有和原始记录比对'
 const iso = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
 const ago = (m) => iso(Date.now() - m * 60_000)
 const solo = (id, slug, mins, extra = {}) => ({
@@ -44,6 +48,7 @@ const child = (id, title, mins, extra = {}) => ({
 const AGENTS = [
   { slug: 'xiaoman', name: '小满', description: '私人助理', createdBy: 'user', libraryDir: LIB, approvalMode: '' },
   { slug: 'wenxian', name: '文献助手', description: '帮你读论文、记笔记', createdBy: 'user', libraryDir: LIB },
+  { slug: 'wangye', name: '网页助手', description: '做网页和文档', createdBy: 'user', libraryDir: LIB },
 ]
 // 今天(至少比现在早 30 分钟)的几段话:14:02 报销 → 14:05 组会 → 14:09 报销做完
 const T0 = Math.max(new Date().setHours(0, 30, 0, 0), Date.now() - 40 * 60_000)
@@ -66,8 +71,20 @@ const MSGS = [
   { id: 'a5', role: 'model', agent_slug: 'xiaoman', timestamp: M(20), content: '报销理好了：14 笔，一共 ¥3,280。有 2 张发票抬头不对，我标黄了。' },
 ]
 
+// 三种卡各一条(display_files 带 note),最后一条不带
+const CARD_MSGS = [
+  { id: 'w0', role: 'user', timestamp: M(0), content: '做一个倒计时网页，再把清单整理成文档' },
+  { id: 'w1', role: 'model', agent_slug: 'wangye', timestamp: M(1), content: '倒计时网页做好了。', display_files: [{ name: 'countdown.html', mime: 'text/html', path: `${LIB}/countdown.html`, note: '没有在浏览器里打开看过' }] },
+  { id: 'w2', role: 'model', agent_slug: 'wangye', timestamp: M(2), content: '清单和汇总表也好了。', display_files: [{ name: '清单.md', mime: 'text/markdown', path: `${LIB}/清单.md`, note: LONG_NOTE }, { name: '汇总.csv', mime: 'text/csv', path: `${LIB}/汇总.csv`, note: LONG_NOTE }] },
+  { id: 'w3', role: 'model', agent_slug: 'wangye', timestamp: M(3), content: '封面图在这。', display_files: [{ name: 'cover.svg', mime: 'image/svg+xml', path: `${LIB}/cover.svg`, note: '没有确认打印出来的颜色' }] },
+  { id: 'w4', role: 'model', agent_slug: 'wangye', timestamp: M(4), content: '说明改好了。', display_files: [{ name: '说明.md', mime: 'text/markdown', path: `${LIB}/说明.md` }] },
+]
+
 async function main() {
   const r = makeReporter()
+  fs.mkdirSync(LIB, { recursive: true })
+  for (const [name, body] of [['countdown.html', '<!doctype html><title>倒计时</title><body style="font:600 64px system-ui;display:grid;place-items:center;height:90vh;background:#f4efe6">02:59</body>'],
+    ['清单.md', '- 一'], ['汇总.csv', 'a,b'], ['说明.md', '说明'], ['cover.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7a9e87"/></svg>']]) fs.writeFileSync(path.join(LIB, name), body)
   const dir = shotDir('dm-chatlike')
   const seen = { approval: [], rotate: 0, rename: [], abort: [] }
   let approval = ''
@@ -79,6 +96,7 @@ async function main() {
         { ...solo(DM, 'xiaoman', 1, approval ? { approvalMode: approval } : {}), archived: seen.rotate > 0, last_line: { role: 'assistant', text: '报销理好了：14 笔，一共 ¥3,280。', at: M(20) } },
         ...(seen.rotate ? [solo(DM2, 'xiaoman', 0)] : []),
         solo(LIT, 'wenxian', 300),
+        solo(WEB, 'wangye', 200),
         child(C1, '整理上周报销', 20, { created_at: iso(M(0) + 5_000) }),
         child(C2, '读书笔记整理', 6, { created_at: iso(M(14) + 5_000), awaiting_user: true }),
         child(C3, '准备组会材料', 3, { created_at: iso(M(8) + 10_000), ...(seen.abort.length ? {} : { busy: true }) }),
@@ -86,7 +104,7 @@ async function main() {
       ].map((x) => (seen.rotate && x.parent_session_id === DM ? { ...x, parent_session_id: DM2 } : x)) }
       if (p === '/agent/sessions/attention') return { sessions: [] }
       let m = /^\/agent\/sessions\/([^/]+)\/config$/.exec(p)
-      if (m && method === 'GET') return { agent_config: m[1] === DM ? solo(DM, 'xiaoman', 0, approval ? { approvalMode: approval } : {}).agent_config : m[1] === LIT ? solo(LIT, 'wenxian', 0).agent_config : {} }
+      if (m && method === 'GET') return { agent_config: m[1] === DM ? solo(DM, 'xiaoman', 0, approval ? { approvalMode: approval } : {}).agent_config : m[1] === LIT ? solo(LIT, 'wenxian', 0).agent_config : m[1] === WEB ? solo(WEB, 'wangye', 0).agent_config : {} }
       if (m && (method === 'PUT' || method === 'PATCH' || method === 'POST')) {
         const b = await body()
         const mode = b?.approvalMode ?? b?.agent_config?.approvalMode
@@ -94,7 +112,7 @@ async function main() {
         return { ok: true, agent_config: solo(DM, 'xiaoman', 0, approval ? { approvalMode: approval } : {}).agent_config }
       }
       m = /^\/agent\/sessions\/([^/]+)\/messages$/.exec(p)
-      if (m && method === 'GET') return { messages: m[1] === DM ? MSGS : [] }
+      if (m && method === 'GET') return { messages: m[1] === DM ? MSGS : m[1] === WEB ? CARD_MSGS : [] }
       m = /^\/agent\/sessions\/([^/]+)\/dm-topics$/.exec(p)
       if (m && method === 'GET') return { topics: m[1] === DM ? TAGS.map(([id, topic]) => ({ messageId: id, topic, manual: false, at: MSGS.find((x) => x.id === id).timestamp })) : [] }
       if (p === `/agent/sessions/${DM}/dm-topics/rename` && method === 'POST') { seen.rename.push(await body()); return { ok: true, changed: 5 } }
@@ -103,6 +121,7 @@ async function main() {
       if (m && method === 'POST') { seen.abort.push(m[1]); return { settled: true, status: 'aborted' } }
       if (p === '/agent/solo/agent/xiaoman/open') return { session: solo(DM, 'xiaoman', 1), created: false }
       if (p === '/agent/solo/agent/wenxian/open') return { session: solo(LIT, 'wenxian', 300), created: false }
+      if (p === '/agent/solo/agent/wangye/open') return { session: solo(WEB, 'wangye', 200), created: false }
       if (p === '/agent/solo/agent/xiaoman/rotate' && method === 'POST') { seen.rotate++; return { session: solo(DM2, 'xiaoman', 0), memory: 'queued' } }
       if (p === '/agent/special/config') return { config: { historian: { enabled: false }, muse: { enabled: true, mode: 'ask' } } }
       return undefined
@@ -303,6 +322,30 @@ async function main() {
     }))
     r.check('D13 空状态:简介、固定招呼;没有卜算子建议、没有「话题」、没有模式药丸', /你好，我是文献助手。|Hi, I’m 文献助手\./.test(empty.greet || '') && /论文/.test(empty.about || '') && !empty.starters && !empty.topics && !empty.mode, JSON.stringify(empty))
     await win.screenshot({ path: path.join(dir, `empty${process.env.DARK ? '-dark' : ''}.png`) })
+
+    // ── D19 文件卡下面的「没检查」 ──
+    await orbit('网页助手').click()
+    await win.waitForSelector('#tocmsg-w1 .wc', { timeout: 20_000 })
+    await win.waitForSelector('#tocmsg-w3 .inline-file-img, #tocmsg-w3 .inline-file-card', { timeout: 10_000 })
+    await win.waitForTimeout(1500)
+    const readNotes = () => win.evaluate(() => Object.fromEntries(['w1', 'w2', 'w3', 'w4'].map((id) => {
+      const m = document.getElementById(`tocmsg-${id}`)
+      const all = [...(m?.querySelectorAll('[data-file-note]') || [])]
+      const n = all[0]
+      const card = m?.querySelector('.wc, .inline-file-card, .inline-file-img')
+      const cs = n && getComputedStyle(n)
+      return [id, { count: all.length, text: n?.textContent || '', kids: n?.childElementCount ?? 0, card: !!card, below: !!n && !!card && n.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1,
+        cut: !!n && n.scrollWidth > n.clientWidth + 1, border: cs?.borderTopWidth || '', cursor: cs?.cursor || '', lines: n ? Math.round(n.getBoundingClientRect().height / parseFloat(cs.lineHeight) || 1) : 0 }]
+    })))
+    const notes = await readNotes()
+    r.check('D19 三种文件卡下面各一行「没检查」:在卡片下面、一条消息只一行、没带的不画', ['w1', 'w2', 'w3'].every((id) => notes[id].count === 1 && notes[id].card && notes[id].below && /^(没检查：|Not checked: )/.test(notes[id].text)) && notes.w4.card && notes.w4.count === 0, JSON.stringify(notes))
+    r.check('D19b 纯文本、不截断、没有描边', notes.w2.text.endsWith(LONG_NOTE) && notes.w2.kids === 0 && ['w1', 'w2', 'w3'].every((id) => !notes[id].cut && notes[id].border === '0px' && notes[id].cursor !== 'pointer'), JSON.stringify(notes.w2))
+    await win.locator('#tocmsg-w1').evaluate((e) => e.scrollIntoView({ block: 'center' }))
+    await win.waitForTimeout(400)
+    await win.screenshot({ path: path.join(dir, `file-note-web${process.env.DARK ? '-dark' : ''}.png`) })
+    await win.locator('#tocmsg-w2').evaluate((e) => e.scrollIntoView({ block: 'center' }))
+    await win.waitForTimeout(400)
+    await win.screenshot({ path: path.join(dir, `file-note${process.env.DARK ? '-dark' : ''}.png`) })
     console.log(`截图:${dir}`)
   } finally {
     await ctx.close()

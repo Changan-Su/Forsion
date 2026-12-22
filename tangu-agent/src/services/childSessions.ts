@@ -360,7 +360,7 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
     '</session_message>',
     `A message from ${who}. `
       + `It is not from the user. Act on it if it fits your task; if they need an answer, reply with send_to_session (session_id "${String(from.id)}"). Do not reply just to acknowledge.`
-      + (cardNote ? ' The app shows its last line, `Not checked:`, beside the file you hand over with `display_file`: do not repeat it and do not paste that line. If you hand over no file, tell the user in a few plain words what was not checked.' : ''),
+      + (cardNote ? ` ${NOTE_ON_CARD}` : ''),
   ].join('\n');
   // 树外发来的那一轮:审批档不比发方松(发方被网页里的话骗去指挥一个完全放行的会话,也只能拿到发方自己的档)
   // 发方这一轮自己被钳过(它也是被别的会话叫起来的,senderCap)→ 转发出去也不比它松,不能经第二跳放大(Codex 11-08)
@@ -589,6 +589,9 @@ function reportReady(run: any): boolean {
   return !!STATUS[String(run.status)];
 }
 
+/** 任务写了「没检查什么」、这一轮又交得出文件卡时给主对话的话(回报和 send_to_session 两条路共用)。 */
+const NOTE_ON_CARD = 'Hand the file over with `display_file`. The app then shows the `Not checked:` line beside the file, so the user already sees it: leave it out of your message, in any wording, and do not mention that something was not run, opened or checked. Only if there is no file to hand over, tell the user in a few plain words what was not checked.';
+
 /** 私聊回报的收尾指示。被停下的也走回报这条路，不写明的话模型会当成失败去重派。
  *  只有 cancel_requested = 'user' 才说是用户停的;超时、急停和没记下原因的一律说中性的。 */
 function directNext(stopped: 'user' | 'other' | null, noteOnCard: boolean): string {
@@ -596,7 +599,7 @@ function directNext(stopped: 'user' | 'other' | null, noteOnCard: boolean): stri
     ? `Next: ${stopped === 'user' ? 'the user stopped it' : 'it was stopped'} before it finished. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.`
     : 'Next: tell the user the outcome in this chat. '
       + (noteOnCard
-        ? 'The report ends with a `Not checked:` line, and the app shows it beside the file you hand over with `display_file`: do not repeat it and do not paste that line. If you hand over no file, tell the user in a few plain words what was not checked. If something was not finished, tell them that in either case. '
+        ? `${NOTE_ON_CARD} If something was not finished, tell them that in either case. `
         : 'If the report says that something was not checked, not opened or not finished, tell them that too, in a few plain words; do not paste a `Not checked:` line as it stands. ')
       + 'If the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }

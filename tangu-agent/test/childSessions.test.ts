@@ -255,14 +255,14 @@ describe('child sessions', () => {
     await idle();
     expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['a.html', NOTE], ['b.md', NOTE]]);
     expect((await cardEvents()).map((f) => f.note)).toEqual([NOTE, NOTE]);
-    expect((await updatesIn(P))[0]).toContain('the app shows it beside the file');
+    expect((await updatesIn(P))[0]).toContain('The app then shows the `Not checked:` line beside the file');
 
     handed = false; final = '改好了,都检查过了。';
     await tool('send_to_session').execute({ session_id: kid, message: 'SID:kid change it' }, ctx());
     await until(async () => (await cardsIn(P)).length === 4);
     await idle();
     expect((await cardsIn(P)).slice(2).map((f) => 'note' in f)).toEqual([false, false]);
-    expect((await updatesIn(P))[1]).not.toContain('the app shows it beside the file');
+    expect((await updatesIn(P))[1]).not.toContain('The app then shows the `Not checked:` line beside the file');
   });
 
   it('私聊漏交文件,引擎补的卡也带「没检查」', async () => {
@@ -319,7 +319,7 @@ describe('child sessions', () => {
     await until(async () => (await cardsIn(P)).length === 1);
     await idle();
     expect('note' in (await cardsIn(P))[0]).toBe(false);
-    expect((await updatesIn(P))[0]).not.toContain('the app shows it beside the file');
+    expect((await updatesIn(P))[0]).not.toContain('The app then shows the `Not checked:` line beside the file');
   });
 
   it('长回报截断后仍留着「没检查」一行;只写行不起轮时要求主对话自己说', async () => {
@@ -331,7 +331,7 @@ describe('child sessions', () => {
       const report = await until(async () => (await updatesIn(P))[0]);
       await idle();
       expect(report).toContain(`read_session for the rest]\nNot checked: ${NOTE}\n</child>`);
-      expect(report).not.toContain('the app shows it beside the file');
+      expect(report).not.toContain('The app then shows the `Not checked:` line beside the file');
       expect(report).toContain('tell them that too');
     } finally { reply = 'child result'; }
   });
