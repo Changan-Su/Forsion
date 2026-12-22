@@ -116,7 +116,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
           const tag = `${lang} ${Math.round(z * 100)}% 窗宽 ${w}`
           console.log(`      ${tag}  ${JSON.stringify(m)}`)
           check(`① ${tag}:贴着卡片上沿,不压文字,不出列`, !!m && Math.abs(m.ground) <= 1.5 && !Object.keys(m.hits).length && m.inCol && m.inside && m.openLines <= 2, m)
-          check(`① ${tag}:小人的大小和那一栏的让位同一档`, !!m && m.pad === (m.k > 1.5 ? 290 : 136) && (w < 1400 || z > 1 || m.k === 2), m)
+          check(`① ${tag}:小人固定一格 1px,那一栏让出 136px`, !!m && m.k === 1 && m.pad === 136, m)
           if (w === 1400 || w === 860 || w === 1160) await shot(`${lang}-${Math.round(z * 100)}-${w}`)
         }
       }
@@ -129,7 +129,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
       await sleep(400)
       const m = await measure(win, rows)
       console.log(`      en 对话列 ${cw}  ${JSON.stringify(m)}`)
-      check(`① en 对话列 ${cw}:不压文字`, !!m && m.col <= cw && m.col > cw - 40 && Math.abs(m.ground) <= 1.5 && !Object.keys(m.hits).length && m.inside && m.openLines <= 2, m)
+      check(`① en 对话列 ${cw}:大小不变,不压文字`, !!m && m.k === 1 && m.col <= cw && m.col > cw - 40 && Math.abs(m.ground) <= 1.5 && !Object.keys(m.hits).length && m.inside && m.openLines <= 2, m)
       await shot(`en-col-${cw}`)
     }
     await reload({ tangu_locale: 'zh' })
