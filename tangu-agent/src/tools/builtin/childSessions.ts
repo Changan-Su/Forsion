@@ -64,6 +64,10 @@ const START_SESSION_IN_CHAT: Tool = {
       + 'If the user should get something to look at or keep, the message must tell the child to save it as a file and report its absolute path. ') },
 };
 
+/** 主对话只派活的私聊里没派出去:它多半已经先说了「在做了」,得收回来,不能让用户以为有人在做。 */
+const NOT_STARTED = ' No task was started, so nothing is being done. If the error names another way or something to correct, do that now. '
+  + 'Otherwise tell the user plainly that it did not start and why, in everyday words, and take back anything you said about being on it.';
+
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
 const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
   ? ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.' : '');
@@ -103,7 +107,7 @@ export const childSessionsProvider: ToolProvider = {
               ? 'Tell the user in a sentence that you are doing it in the background (do not call it a session); they can follow, open or stop it from this chat. Then end your turn or carry on with other work that is not delegated.'
               : 'Tell the user in a sentence what you started, then end your turn or carry on with other work that is not delegated.');
         } catch (e: any) {
-          return `Error: ${e?.message || e}`;
+          return `Error: ${e?.message || e}${ctx.directChat && !ctx.directChatInline ? NOT_STARTED : ''}`;
         }
       },
     },

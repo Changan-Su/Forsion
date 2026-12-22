@@ -69,4 +69,8 @@ describe('主对话只派活时', () => {
     expect(fileWritesOf(calls, results, true)).toEqual(['a.html', 'b.html', 'c.md']);
     expect(fileWritesOf(calls, results)).toEqual(['c.md']);
   });
+  it('补丁里改了名的文件算新路径', () => {
+    const calls = [mk('apply_patch', { patch: '*** Begin Patch\n*** Update File: old.html\n*** Move to: new.html\n@@\n-x\n+y\n*** Update File: keep.md\n@@\n-x\n+y\n*** End Patch' }, '1')];
+    expect(fileWritesOf(calls, [{ tool_call_id: '1', content: 'ok' }] as any, true)).toEqual(['new.html', 'keep.md']);
+  });
 });

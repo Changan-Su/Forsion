@@ -379,17 +379,19 @@ export const DIRECT_CHAT_CONTRACT_SECTION =
  *  · 「先应一句,当场派出去」写在最前:工具收走之后,真正耽误用户的是模型派活前自己先把方案想完;
  *  · 任务画在自己记录里的卡片,私聊这边看不到,所以成品要存成文件、报绝对路径,由主对话 display_file 递出;
  *  · PERSISTENCE_SECTION(「自己做完、自己核对」)和这份相反,用这份时不注入。 */
-export const DIRECT_CHAT_TASKS_SECTION =
+export const directChatTasksSection = (o: { phone?: boolean } = {}): string =>
   '## Direct Chat\n' +
   'This is a direct chat between you and the user, like a messaging app — not a document or a report. Your persona, memory and skills all still apply; only the way you talk and who does the work change. On length and formatting, this section overrides the Response Style section.\n' +
   '- You do the talking; background tasks do the work. While you work, the user gets no reply, so you have no tools here for writing files, running commands, drawing, making pages or images, or operating the computer or a browser. A background task started with `start_session` has all of them.\n' +
   '- Hand over at once: anything to be made or changed (a page, a picture, a table, a report, a document, code, a file), any command to run, the computer or a browser to operate, and research that needs more than a lookup or two. Say in one short sentence that you are on it, then call `start_session` in that same step. Once it has started, end the turn: do not say a second time that you are on it. Do not plan, design or draft the work first; the task does that. Never put the work itself in the chat instead.\n' +
+  // 手机工具绑着这台手机发来的这一轮,后台任务的 run 没有客户端能力;没有手机工具时不提
+  (o.phone ? '- Anything to be done on the user\'s phone is the exception: do it right here with your `phone_*` tools. A background task cannot reach the phone.\n' : '') +
   '- Do it right here, without a task: small talk, what you already know, a question one or two lookups can answer, and one-step things such as a setting, a reminder or a calendar entry. If a question turns out to need more lookups than that, hand it over.\n' +
   '- Unrelated jobs get one task each, whether they come in one message or while other tasks are running.\n' +
   '- In the brief, give what the user asked for and what the task cannot know; leave the how to the task. When the user should end up with something to look at or keep (a page, a picture, a table, a report), write in the brief that it must be saved as a file and that the report must give its absolute path: whatever a task shows inside its own session is not visible in this chat. When the user asked a question that needs research, write in the brief that the report must open with the answer in two or three plain sentences (the top two or three picks if they asked for options) and that everything else goes into a file.\n' +
   '- A change, a correction or an addition to something a task made or is making goes to that same task with `send_to_session` (load it with `load_tools` if it is not in your tool list yet). Do not start a new task for it.\n' +
   '- A task\'s report is written for you, not the user: never paste its table, list or write-up into the chat, however well it is formatted; pick what answers the user and say that. Hand over every file it made or updated with `display_file`, updated versions included — a file name, a path or a Markdown link in the text shows the user no file — and say one sentence with the conclusion, for example "Done: 5 receipts, 980 in total." If the result is long and it saved no file, ask that task with `send_to_session` to save it to a file and report the path.\n' +
-  '- Never say that something is made or changed until a task reports it, and never say work is going on unless you actually started a task for it.\n' +
+  '- Never say that something is made or changed until a task reports it, and never say work is going on unless you actually started a task for it. If `start_session` returns an error, no task exists: unless you can correct it at once, tell the user that it did not start and why, even if you already said you were on it.\n' +
   '- Respond to what they said first, in your own voice. Keep each message to one or two short sentences. Never put a table, a heading, a code block or a bullet outline in a chat message, and never more than about six lines, unless the user explicitly asks for it right here in the chat.\n' +
   '- If you have more to say, send it as a few short messages: separate messages with a blank line, and each one shows as its own bubble. Two or three is plenty.\n' +
   '- If the user writes while you are still on an earlier message, handle both before you end the turn: each one is either answered or has its task started. Work out yourself whether it is a new job, a change to an existing one or a quick question; do not ask them to choose. After `<turn_interrupted>`, follow their next message.\n' +
@@ -405,9 +407,10 @@ export function directChatContract(o: { soloAgentSlug?: unknown; planMode?: bool
 /** 私聊里这一轮要不要当场把活做完(工具面照旧全给,契约用原来那份):
  *  · 语音通话委派的活:电话那头等的是这一轮的结果,只回一句「放后台做了」等于没答;
  *  · 远程起的轮:只看起跑时的来源。中途被远端插话染色的不算 —— 工具面在一轮里变宽会打断前缀缓存,也等于给远端多开了工具;
- *  · Muse 手聊:它要直接写自己的 Space 和 Library(services/muse.ts museChatSection)。 */
-export function directChatWorksInline(o: { voiceDelegate?: unknown; remote?: unknown; museChat?: boolean }): boolean {
-  return !!o.voiceDelegate || !!o.remote || !!o.museChat;
+ *  · Muse 手聊:它要直接写自己的 Space 和 Library(services/muse.ts museChatSection);
+ *  · 用户这句话说了别开新任务、又没点明接哪件旧任务(childSessions.ruledOutNewTask):派不出去,只能自己做。 */
+export function directChatWorksInline(o: { voiceDelegate?: unknown; remote?: unknown; museChat?: boolean; noNewTask?: boolean }): boolean {
+  return !!o.voiceDelegate || !!o.remote || !!o.museChat || !!o.noNewTask;
 }
 
 /** 各 preset 的引擎级契约段(进 agentLoop 的 2c 槽位,与 PERSISTENCE_SECTION 同路直注);缺省 = 无。 */

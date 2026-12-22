@@ -106,6 +106,8 @@ describe('child sessions', () => {
     expect(existingTopic('继续「Report B」，不要新开任务',rows)).toBe('2');
     expect(existingTopic('Edit “budget”, do not create a new task',rows)).toBeNull();
     expect(existingTopic('新开一个「Report B」',rows)).toBeUndefined();
+    for(const said of ['别开新任务,就在这里写','不要再开后台任务了','不用起新任务','别新开会话'])expect(existingTopic(said,rows),said).toBeNull();
+    for(const said of ['开个新任务','不要忘了那个任务','别开玩笑,任务呢'])expect(existingTopic(said,rows),said).toBeUndefined();
   });
 
   it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{

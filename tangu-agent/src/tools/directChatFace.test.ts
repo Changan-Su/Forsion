@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { DIRECT_CHAT_FACE } from '../core/presetTable.js';
-import { DIRECT_CHAT_TASKS_SECTION, directChatWorksInline } from '../profiles/promptSections.js';
+import { directChatTasksSection, directChatWorksInline } from '../profiles/promptSections.js';
 import { DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS } from '../services/agentLoop.js';
 import { captureToolStep, executeTool, getToolDefinitions, listDeferredTools, type ToolContext } from './registry.js';
 import { COMPUTER_USE_CONCURRENCY_KEY, directChatDelegates, listToolProviders, registerToolProvider, resolveTools, unregisterToolProvider } from './toolRegistry.js';
@@ -95,7 +95,8 @@ describe('私聊主对话的工具面', () => {
     expect(directChatWorksInline({ voiceDelegate: true })).toBe(true);
     expect(directChatWorksInline({ remote: { deviceId: 'd' } })).toBe(true);
     expect(directChatWorksInline({ museChat: true })).toBe(true);
-    expect(directChatWorksInline({ museChat: false })).toBe(false);
+    expect(directChatWorksInline({ noNewTask: true })).toBe(true);
+    expect(directChatWorksInline({ museChat: false, noNewTask: false })).toBe(false);
     // start_session 自己不看远程:远程起的轮要靠上面这条判定留住工具面
     expect(names(host({ remote: { deviceId: 'd' } as any }))).toContain('start_session');
   });
@@ -137,8 +138,21 @@ describe('私聊主对话的工具面', () => {
     expect(text('intelligent_ui')).not.toContain('intelligent_ui_html');
     const inline = getToolDefinitions({ ...ctx, directChatInline: true });
     expect(inline.find((d) => d.function.name === 'start_session')).toEqual(getToolDefinitions({ ...ctx, directChat: undefined }).find((d) => d.function.name === 'start_session'));
-    for (const prompt of [DIRECT_CHAT_TASKS_SECTION, DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS]) {
+    for (const prompt of [directChatTasksSection(), directChatTasksSection({ phone: true }), DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS]) {
       for (const n of WITHHELD) expect(prompt, n).not.toMatch(new RegExp(`\\b${n}\\b`));
     }
+  });
+
+  it('手机上的操作当场做:只在有手机工具时写进契约', () => {
+    expect(directChatTasksSection({ phone: true })).toContain('`phone_*`');
+    expect(directChatTasksSection()).not.toContain('phone');
+  });
+
+  it('start_session 没派出去:回给模型的话写明没有任务在做', async () => {
+    const start = (ctx: ToolContext) => executeTool({ id: 'c', type: 'function', function: { name: 'start_session', arguments: JSON.stringify({ title: 't', message: 'm', model: 'no/such-model' }) } }, ctx);
+    const dm = await start(host({ directChat: true }));
+    expect(dm.result).toMatch(/^Error: /);
+    expect(dm.result).toContain('No task was started');
+    expect((await start(host({}))).result).not.toContain('No task was started');
   });
 });

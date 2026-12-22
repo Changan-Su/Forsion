@@ -89,7 +89,8 @@ export function fileWritesOf(calls: ToolCall[], results: Result[], edits = false
     const name = c.function.name;
     if (!(name === 'write_file' || (edits && /^(edit_file|multi_edit|apply_patch)$/.test(name))) || !byId.has(c.id) || !succeeded(byId.get(c.id))) continue;
     if (name === 'apply_patch') {
-      for (const m of String(argsOf(c).patch ?? '').matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)) out.push(m[1].trim());
+      // 改了名的(Update File 紧跟 Move to)算新路径,旧路径已经不在了
+      for (const m of String(argsOf(c).patch ?? '').matchAll(/^\*\*\* (?:Add|Update) File: (.+)$(?:\r?\n\*\*\* Move to: (.+)$)?/gm)) out.push((m[2] ?? m[1]).trim());
       continue;
     }
     const p = argsOf(c).path;

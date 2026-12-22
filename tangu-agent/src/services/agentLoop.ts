@@ -100,7 +100,7 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DIRECT_CHAT_TASKS_SECTION } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, directChatTasksSection } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -3064,6 +3064,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const memoryOff = !memUse.remember;
     const pastSessionsOff = !memUse.pastSessions;
     const visualsPref = visualsPrefOf(uiSettings);
+    // 用户说了别开新任务:startChildSession 会按同一个判定拒掉,工具面得在算之前就知道(只看起跑时这句话,一轮里不再变)
+    const noNewTask = !!dmContract && input.origin === 'client'
+      && await (await import('./childSessions.js')).ruledOutNewTask(recallQuery, sessionId, userId);
     const gate = await prepareToolGate();
     let promptTools = resolvePromptTools(profile, gate as ToolContext);
     // 这一 run 里确有 Computer Use 工具才等上面那次判定(没有就无事可做,不为它多等)。
@@ -3080,7 +3083,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 私聊主对话这一轮是不是只聊天和派活:契约段、尾部提示、插话与收尾的提醒都看这一个值。它只取决于会话设置和这一轮的来源,
     // 不逐轮变,进稳定前缀不打断缓存。
     const dmDelegates = directChatDelegates(gate, promptTools.tools);
-    const skillLoadout = await loadSkillLoadout(userId, appId, { ...agentConfig, execMode, planMode }, shelved.skills, promptTools);
+    const skillLoadout = await loadSkillLoadout(userId, appId, { ...agentConfig, execMode, planMode }, shelved.skills, promptTools,
+      dmDelegates ? resolvePromptTools(profile, { ...gate, directChat: undefined } as ToolContext) : undefined);
     const toolGateCtx = { ...gate, enabledSkillIds: skillLoadout.enabledSkillIds, userInvokedSkillIds: skillLoadout.requested.map(s => s.id) };
     const slots = promptSlots<PromptTools>(systemParts, promptTools);
     const promptSections = profile.promptSections({ ...{ promptTools }, execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox,
@@ -3165,7 +3169,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 3b') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。紧跟在输出风格段后面:它在长短和格式上盖过输出风格段
     //      (放在 2c 时真模型仍照输出风格段贴表格,live 12-19)。静态文本,不碎前缀缓存。
     // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
-    if (dmContract) systemParts.push(dmDelegates ? DIRECT_CHAT_TASKS_SECTION : dmContract);
+    if (dmContract) systemParts.push(dmDelegates ? directChatTasksSection({ phone: [...promptTools.tools.keys()].some((n) => n.startsWith('phone_')) }) : dmContract);
     // 3b'') 插件模式的契约段:固定在引擎契约之后,前后由宿主标明来源;它不能改身份、安全、审批、记忆这几段,也不给工具。
     if (modeSpec) systemParts.push(pluginModeContractSection(modeSpec));
     // 私聊收尾两道闸(services/dmTurnGates.ts)只管:用户在这台电脑上的私聊这一轮,或子会话回报那一轮;远程起的 / 被远端插过话的、后台续报的不管
@@ -3421,7 +3425,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
         directChat: dmContract ? true : undefined,
-        directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat }) ? true : undefined,
+        directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat, noNewTask }) ? true : undefined,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
@@ -3747,11 +3751,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         '). Report the gap. A read failure leaves installation status unknown. Do not change settings.');
     }
     if (skillLoadout.requested.length) {
+      // 私聊主对话只派活:照技能动手要的工具多半在后台任务那边,由任务自己装;装不了的,主对话读了把要点写进 brief
+      const how = (s: (typeof skillLoadout.requested)[number]): string => !dmDelegates ? '' : s.taskLoads
+        ? ` [${s.taskOnly ? 'needs a background task' : 'if it needs a tool you do not have here, use a background task'}: the brief must tell it to call \`use_skill\` with this id first]`
+        : ` [${s.taskOnly ? 'needs a background task, which' : 'if it needs a tool you do not have here, use a background task, which'} cannot load this skill: call \`use_skill\` here and copy the instructions it needs into the brief]`;
       const directive =
         '## Designated Skills for This Turn (must use)\n' +
-        'The user has named the following skills for this message via /skill. Before answering, **first** call `use_skill` (passing its id) for each one to obtain the full instructions, then act accordingly; other skills can still be loaded on demand via use_skill:\n' +
+        (dmDelegates
+          ? 'The user has named the following skills for this message via /skill. Follow each one: if talking and the tools you have here are enough, call `use_skill` (passing its id) first and act on it; otherwise start a background task with `start_session` as noted on its line. Do not tell the user the skill is unavailable:\n'
+          : 'The user has named the following skills for this message via /skill. Before answering, **first** call `use_skill` (passing its id) for each one to obtain the full instructions, then act accordingly; other skills can still be loaded on demand via use_skill:\n') +
         skillLoadout.requested
-          .map((s) => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}`)
+          .map((s) => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}${how(s)}`)
           .join('\n');
       appendToLastUserMessage(directive);
     }
@@ -3802,8 +3812,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const DELEGATE_WAY = '- `delegate` with the matching `agentSlug` — a quick subtask (the subagent runs with that agent\'s persona and returns a report). Use for fetch/search/analysis you just need an answer to.\n';
         const directive =
           '## Mentioned Agents for This Turn\n' +
-          'The user @-mentioned the following agents for this message. When their expertise fits the request, involve them and then synthesize the result into your reply. ' +
-          (dmDelegates ? 'You cannot call them from this chat: start a background task with `start_session` and tell it in the brief to use:\n' + DELEGATE_WAY : agentConfig.noChildSessions === true ? 'Use:\n' : 'Two ways, pick per the task:\n' +
+          (dmDelegates
+            ? 'The user @-mentioned the following agents for this message. You cannot involve them from this chat: neither tool below is yours here. When their expertise fits the request, start a background task with `start_session`, and write in its brief which agent to involve, by slug, and which of these two tools the task should use:\n'
+            : 'The user @-mentioned the following agents for this message. When their expertise fits the request, involve them and then synthesize the result into your reply. ') +
+          (dmDelegates ? DELEGATE_WAY : agentConfig.noChildSessions === true ? 'Use:\n' : 'Two ways, pick per the task:\n' +
           // 「不开子会话」开着时 delegate 不在工具表里,这一条不说
           DELEGATE_WAY) +
           '- `start_discussion` with `peer` = the matching slug — a genuine back-and-forth deliberation (a fork of you debates them until both sides are done; collect it with `wait_discussion`). Use when the question benefits from real discussion/disagreement.\n' +
@@ -3881,7 +3893,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       appendToLastUserMessage((dmDelegates
         ? 'Direct chat: answer here, and hand every new job (something to make, change, run or research) to start_session right away'
         : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug) + topicHint +
-        (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.':''));
+        (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.'
+          :exactTopic===null?' The user ruled out a new task: never call start_session for this message. If it clearly continues one of the recent topics, use send_to_session; otherwise do the work yourself right here in this turn.':''));
 
     }
     // C-3 一次性 hint(Muse 每周期的 kickoff 摘要走这条):只进本 run 上下文,**不落 chat_messages、
