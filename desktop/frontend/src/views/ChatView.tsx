@@ -117,6 +117,8 @@ import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
 import { speakerOf } from './chat2/profileCardModel'
 import { mentionAgentIn } from './chat2/mentionAgent'
+import { XyraSnowman } from './chat2/XyraSnowman'
+import { snowmanOn } from './chat2/xyraSnowmanClock'
 import type { ProfileOpener } from './chat2/EditorialMessage'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
@@ -964,6 +966,11 @@ export function ChatView({ leaf, params }: ViewProps) {
     && !mvCfg.groupChat && !mvCfg.teamSlug && !mvCfg.teamMember && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.engineId
   const [canvasPref, setCanvasPref] = useChatCanvasPref(treeRoot)
   const canvasOn = canvasAllowed && canvasPref.on
+  // 会话列表里带着最后一句话的不是没聊过，是历史没读到：不出场
+  const snowman = snowmanOn({
+    slug: chatAgentSlug, empty: !hasMessages && !historyLoading && !activeSession?.last_line, mini: !!params.miniSurface, child: !!params.childSurface,
+    dm, studio: !!studioChat, canvas: canvasOn, modeCard: !!modeRender.empty, cfg: mvCfg,
+  })
   const [canvasExit, setCanvasExit] = useState(false) // 刚切回对话:画布留一会儿播退场
   // 按下「对话 / 画布」胶囊那一刻就量好对齐哪条:松手时胶囊先激活这个视图,那一下对话流的滚动位置会短暂归零(台架实测),再量就歪了
   const segAnchor = useRef<{ at: number; a: CanvasAnchor | null } | null>(null)
@@ -1398,7 +1405,7 @@ export function ChatView({ leaf, params }: ViewProps) {
             开场不再单占一行排在这一栏下面 —— 那样它夹在项目胶囊和输入卡之间(用户 10-13 报丑);一行放不下时整栏朝上折,胶囊始终贴着输入卡。
             ⚠️ 两半在同一个父节点下的固定位置:项目那半随建会话消失时,开场那一行不重挂(重挂 = 当成「看过了」)。 */}
         {(projectBarOn || openingOn) && (
-          <div className="newchat-projectbar">
+          <div className="newchat-projectbar" data-perch={snowman || undefined}>
             <div className="newchat-projectbar-inner">
               {/* Chat 无项目:不露项目选择器，否则会悄悄建成 Work 会话。Coding Studio 另要求先选定项目。
                   P1-K7a:手机上另有「在哪运行」药丸(Chat 模式也要有 —— 聊天会话同样可以建在电脑上),排在项目药丸之前。 */}
@@ -1448,6 +1455,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
           )}
+          perch={snowman ? <XyraSnowman /> : undefined}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
           draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
