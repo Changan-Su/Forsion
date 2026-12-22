@@ -156,6 +156,7 @@ import { acquireChannel, channelKeyOf, type ChannelSlot } from '../llm/channelGa
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
 import { RepeatedToolFailureGuard, MAX_REPEATED_TOOL_FAILURES } from './repeatedToolFailure.js';
+import { LoopNudgeGuard } from './loopNudge.js';
 import { CORRECTION_SIGNAL, NUDGE_SIGNAL, correctionVerdict, looksLikeCorrection, noteRunSignals, noteUserStop, takePendingStop, toolLoopSignal, verdictLine } from './judgeSignals.js';
 import { loadSpecialAgentsConfig, memoryUse, MEMORY_USE_ALL_ON } from './specialAgentsConfig.js';
 import { runGroupChat, sanitizeTempAgents, teamMemberSection } from './groupChat.js';
@@ -2461,6 +2462,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let columns = new ColumnRead();
   const machineInput = input.backgroundUpdate || input.childReport || input.fromSession || agentConfig.muse || agentConfig.automationOrigin || input.background || input.trigger === 'recovery';
   let taskProgress = progressFor(machineInput ? '' : String(input.message || ''));
+  const loopNudge = new LoopNudgeGuard(!planMode && !machineInput);
 
   // —— Lifecycle Hooks 派发上下文（host-only；云端因 hostExec:false 在 runHooks 顶部即空判定，绝不 spawn）——
   let runHostSandbox: ToolContext['hostSandbox'];
@@ -3942,7 +3944,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       if (firstUser >= 0) taskProgress = progressFor(humanSteers.map(m => m.content).join('\n'));
       else if (msgs.length) taskProgress.resetReads();
-      toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
+      toolFailureGuard.reset(); loopNudge.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       finalRedoUsed = false; finalRedoPending = false; finalRedoProse = '';
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
@@ -4000,6 +4002,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // user 图像消息追加到对话尾部(尾部追加 → 不动前缀,缓存安全;复用 toImageParts)。
     // phone_observe 的截图带 `untrusted` 前言(别的 App 的屏幕),物化时单独成条、标不可信(toolImages.ts)。
     const pendingToolImages: ToolImage[] = [];
+    const imageCallIds = new Set<string>(); // Calls in this step that returned an image.
     let untrustedImageTail = false;
     const MAX_TOOL_IMAGES_PER_ROUND = 8;
     // 仍带着图上 wire 的工具图消息(最近几条;更早的已换成占位,见 toolImageWindow.ts)。
@@ -4434,6 +4437,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       };
       const result = await executeTool(execCall, {
         ...executionContext,
+        collectImage: (img) => { imageCallIds.add(ptc?.parentCallId ?? call.id); return toolCtx.collectImage!(img); },
         ...(eligible() && {
           [deliveryHooks]: { digest: provider === displayFileProvider,
             ...(observeCapture && { capture: (value: Capture) => { if (eligible()) frame = value; } }) },
@@ -4914,6 +4918,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (fileChanges) {
           // The user or a shell command may have changed the target. Allow fresh verification.
           taskProgress = progressFor('');
+          loopNudge.reset();
           workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
         }
       }
@@ -4986,7 +4991,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
       // Keep the MCP image / transcript as the sole data turn after its tool result.
-      const progressHint = [taskProgress.notice, continuation.notice, !untrustedImageTail && tracker.notice].filter(Boolean).join('\n');
+      const nudge = lastIter || untrustedImageTail || taskProgress.notice ? undefined : loopNudge.notice;
+      if (nudge) await publish(runId, 'status', { phase: 'loop_nudge', iteration, kind: nudge.kind, count: nudge.count, ...(nudge.tool && { tool: nudge.tool }) });
+      const progressHint = [taskProgress.notice, nudge?.text, continuation.notice, !untrustedImageTail && tracker.notice].filter(Boolean).join('\n');
       // attachments 恒传空:图片已由 hydrateHistory 物化进最新 user 消息的 parts(每轮字节一致,
       // 缓存稳定且多轮可见;旧链路只在第 0 轮注入,前缀分叉还会让模型第 1 轮起丢图)。
       // 有界重试 + 接 run signal:build-payload 是一次真实上传(带图时 body 数 MB),此前在下面的
@@ -5866,6 +5873,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           verifyRounds++;
           void publish(runId, 'status', { phase: 'verifying', iteration, command: verifyCommand });
           const v = await runVerifyCommand(verifyCommand, cwd, ac.signal, toolCtx);
+          loopNudge.reset(); // The command may have changed files.
           // 验证期间用户打断:命令已被 signal 杀掉,这里必须走 abort 路径(落 <turn_interrupted> +
           // 状态 aborted),否则 run 会带着「验证结果」假 done,与客户端已显示的「已停止」打架。
           if (ac.signal.aborted) throw new AbortLikeError();
@@ -6139,6 +6147,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
       taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content }))
         .filter(r => !r.deliveryEffect?.unchanged));
+      loopNudge.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content, hasImage: imageCallIds.has(r.tool_call_id) })));
+      imageCallIds.clear();
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));
