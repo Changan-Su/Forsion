@@ -12,6 +12,7 @@ import { getSessionDir } from '../../sandbox/sessionSandbox.js';
 import { readConfined } from '../../sandbox/confinedFs.js';
 import { readWorkspaceFileRaw, scopeOf, splitPath } from '../fileWorkspace.js';
 import type { ToolProvider } from '../toolRegistry.js';
+import type { ToolContext } from '../toolTypes.js';
 import { checkReadPath } from '../fsPolicy.js';
 
 const IMAGE_MIME: Record<string, string> = {
@@ -23,6 +24,10 @@ function mimeForName(name: string): string | undefined {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   return IMAGE_MIME[ext]; // 只标图片(供前端决定内联缩略图);其它类型由前端按文件名后缀自行判定
 }
+
+/** 私聊里卡片就是打开文件的入口,正文再写一遍路径只会多出一长串字。 */
+const cardOnly = (ctx: ToolContext): string => (ctx.directChat
+  ? ' The user opens the file from this card. In your message, do not write its path or a link to it unless they ask where it is.' : '');
 
 export const displayFileProvider: ToolProvider = {
   id: 'builtin:display-file',
@@ -80,7 +85,7 @@ export const displayFileProvider: ToolProvider = {
           ctx.signal?.throwIfAborted();
           const name = path.basename(abs);
           ctx.displayFile({ name, mime: mimeForName(name), path: abs, ...(sha256 && { sha256 }) });
-          return `Local file opened for reading. Card requested for ${JSON.stringify(name)}. Download unconfirmed.`;
+          return `Local file opened for reading. Card requested for ${JSON.stringify(name)}. Download unconfirmed.${cardOnly(ctx)}`;
         }
 
         // Use the same workspace and aliases as read_file. A failed local read must never
@@ -107,7 +112,7 @@ export const displayFileProvider: ToolProvider = {
         ctx.signal?.throwIfAborted();
         if (bytes === undefined) return 'Error: workspace file missing or unreadable. No card requested.';
         ctx.displayFile({ name, mime: mimeForName(name), path: rel, ...(sha256 && { sha256 }) });
-        return `Workspace readback: ${bytes} bytes. Card requested for ${JSON.stringify(rel)}. Client access and download unconfirmed.`;
+        return `Workspace readback: ${bytes} bytes. Card requested for ${JSON.stringify(rel)}. Client access and download unconfirmed.${cardOnly(ctx)}`;
       },
     },
   ],

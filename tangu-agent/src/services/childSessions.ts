@@ -590,7 +590,7 @@ function reportReady(run: any): boolean {
 function directNext(stopped: 'user' | 'other' | null): string {
   return stopped
     ? `Next: ${stopped === 'user' ? 'the user stopped it' : 'it was stopped'} before it finished. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.`
-    : 'Next: tell the user the outcome in this chat; if the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
+    : 'Next: tell the user the outcome in this chat. If the report says that something was not checked, not opened or not finished, tell them that too, in a few plain words. If the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }
 
 /** 最终回复(去掉空白)至少这么长,才按「包含在消息里」认。 */
