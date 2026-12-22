@@ -60,7 +60,7 @@ const waitRun = async (runId: string): Promise<string> => {
 };
 
 describe('start_project_session', () => {
-  it('建可见项目会话(形状)+ 首个 run 跑完;parent_session_id 指回私聊', async () => {
+  it('建可见项目会话(形状)+ 首个 run 跑完;普通会话派出的 parent_session_id 指回来源会话', async () => {
     const { project } = await setup();
     const ctx: any = { userId: 'u1', sessionId: 'solo-1', appId: 'tangu', modelId: 'm1', agentSlug: DEFAULT_AGENT_SLUG, profile: createTanguProfile({ sandboxMode: 'none' }), execMode: 'host', dispatchTargets: [realpathSync(project)] };
     const out = String(await tool().execute({ project_path: project, message: 'Write README', project_name: 'Proj A' }, ctx));
@@ -85,6 +85,16 @@ describe('start_project_session', () => {
     const remoteRun = remoteOut.match(/run (\S+)\)/)![1];
     expect((await inputOf(remoteRun)).remote).toEqual({ via: 'tunnel', marked: true });
     await waitRun(remoteRun);
+  });
+
+  it('私聊派往项目的是普通会话:不挂在私聊下,回执说明结果不会回到这里', async () => {
+    const { project } = await setup();
+    const ctx: any = { userId: 'u1', sessionId: 'solo-1', appId: 'tangu', modelId: 'm1', agentSlug: DEFAULT_AGENT_SLUG, profile: createTanguProfile({ sandboxMode: 'none' }), execMode: 'host', directChat: true, dispatchTargets: [realpathSync(project)] };
+    const out = String(await tool().execute({ project_path: project, message: 'Write README' }, ctx));
+    expect(out).toContain('will not come back here');
+    const row = (await query<any[]>(`SELECT parent_session_id, project_path, kind FROM chat_sessions WHERE id = ?`, [out.match(/Started session (\S+)/)![1]]))[0];
+    expect(row).toEqual({ parent_session_id: null, project_path: realpathSync(project), kind: 'user' });
+    expect(await waitRun(out.match(/run (\S+)\)/)![1])).toBe('done');
   });
 
   it('远程污点(C5):远程 run 派遣的项目会话首个 run 带 input.remote(项目默认档可能是完全通行);负对照:本机派遣不带', async () => {
@@ -138,6 +148,7 @@ describe('start_project_session', () => {
     expect(lastUser).toContain('## Mentioned Projects for This Turn');
     expect(lastUser).toContain('start_project_session');
     expect(lastUser).toContain(project);
+    expect(lastUser).toContain('not a background task of this chat'); // S 是私聊(soloAgentSlug)
     const rows = await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = 'S' AND role = 'user'`);
     expect(rows.map((r) => r.content)).toEqual(['去 @Proj A 把 README 写了']);
   });

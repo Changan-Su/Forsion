@@ -560,6 +560,13 @@ function reportReady(run: any): boolean {
   return !!STATUS[String(run.status)];
 }
 
+/** 私聊回报的收尾指示。用户在界面上按「停下」也走回报这条路，不写明的话模型会当成失败去重派。 */
+function directNext(stopped: boolean): string {
+  return stopped
+    ? 'Next: it was stopped before finishing, normally by the user. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.'
+    : 'Next: tell the user the outcome in this chat; if the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
+}
+
 async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promise<void> {
   const { activeSessionIds, enqueueRun } = await loop();
   const busy = activeSessionIds();
@@ -581,6 +588,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const parts: string[] = [];
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
+  let stopped = false;
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
     if (!k.report_run_id || busy.has(String(k.id))) continue;
@@ -605,6 +613,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     // 那一轮里 ask_user 短路掉的问题(inquiries.INQUIRY_CHILD_ANSWER):模型之后失败 / 被停 / 没把问题写进收尾,也照样送回(Codex P2)
     const asked = peekChildQuestions(String(k.report_run_id));
     const status = run?.status === 'done' && (k.awaiting_user || asked.length) ? 'waiting_for_user' : STATUS[String(run?.status)] || 'stopped';
+    stopped ||= status === 'stopped';
     // 只取挂起那一轮自己的回答:之后用户在子会话里(可能从手机)接着聊的不算(Codex 10-17 #1)。
     // ponytail: 那一轮被 steer 拆成几条时只取第一条;要全量得按时间窗取。
     const [msg] = run?.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [run.assistant_message_id]) : [];
@@ -628,9 +637,11 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   };
   const text = [
     CHILD_UPDATE_OPEN,
-    'Child sessions you started have reported back. The user can see and open them in their session list.',
+    direct
+      ? 'A background task you started in this chat has reported back. The user can open it from this chat.'
+      : 'Child sessions you started have reported back. The user can see and open them in their session list.',
     ...parts,
-    'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
+    direct ? directNext(stopped) : 'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
     CHILD_UPDATE_CLOSE,
   ].join('\n');
   // Direct chats can select a model per turn without persisting it on the session.

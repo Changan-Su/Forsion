@@ -35,7 +35,7 @@ export const childSessionsProvider: ToolProvider = {
         function: {
           name: 'start_session',
           description:
-            'Start a child session: a separate, user-visible conversation (listed under this one in the session list) that works on one self-contained task on its own, '
+            'Start a child session: a separate, user-visible conversation (listed under this one in the session list; in a direct chat it is a background task the user follows from the chat itself) that works on one self-contained task on its own, '
             + 'in the same project and with your settings, while this conversation stays free. When it finishes or stops to ask something, its result comes back to you '
             + 'automatically in a <child_sessions_update> message (once no other child is still running) — you never need to poll or wait. '
             + 'Use it for independent pieces of work that take a while (research one option each, try an approach, do a separate change); '
@@ -79,8 +79,10 @@ export const childSessionsProvider: ToolProvider = {
           });
           // 侧栏刷新(同 start_project_session 的 session_created;nested = 子会话,不弹「已派往项目」提示)
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId: r.sessionId, runId: r.runId, nested: true, parentSessionId: ctx.sessionId, title: r.title });
-          return `Started child session "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself. `
-            + 'Tell the user in a sentence what you started, then end your turn or carry on with other work that is not delegated.';
+          return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself. `
+            + (ctx.directChat
+              ? 'Tell the user in a sentence that you are doing it in the background (do not call it a session); they can follow, open or stop it from this chat. Then end your turn or carry on with other work that is not delegated.'
+              : 'Tell the user in a sentence what you started, then end your turn or carry on with other work that is not delegated.');
         } catch (e: any) {
           return `Error: ${e?.message || e}`;
         }
