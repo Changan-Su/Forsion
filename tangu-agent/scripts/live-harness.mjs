@@ -128,6 +128,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only dmtalk                     # 私聊主对话只聊天和派活:① 做个网页 → 派出去;② 任务还在跑时问别的 → 先答上;③ 改刚才那件 → 送回原任务、
  *                                                             #   改好的文件再交一次;④ 闲聊和一步能答的 → 不派;
  *                                                             #   ⑤ 说了别开新任务 → 主对话自己写完文件;⑥ 任务的审批全拒 → 照样交付(同 dmapproval)。改私聊契约 / 私聊工具面(presetTable DIRECT_CHAT_FACE)后跑
+ *   npm run live:harness -- --only dmunchecked                # 要求写完跑一遍的脚本、每次审批都被拒:文件照交,私聊告诉用户没跑过
  *   npm run live:harness -- --only dmapproval                 # 私聊的后台任务在 auto-edit 档做网页、每次审批都被拒:文件照样交付,拒绝之后不换办法反复要批(dmtalk 里也带这一段)
  *   npm run live:harness -- --only dmtask                     # 私聊的后台任务:① 私聊里交一件活 → 挂在私聊名下在后台做,结果回到私聊;② 任务要用户拿主意 → 私聊里转达、把回答送回去;
  *                                                             #   ③ 用户按停下 → 说一声,不重派、不自己接着做;④ @ 了项目 → 开成那个项目的普通会话(不挂父、不回报)
@@ -356,7 +357,7 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
-KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval');
+KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
 KEYS.push('decisiongate');
@@ -435,6 +436,7 @@ OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted draft
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('dmrelay'); // --only dmrelay: 私聊的后台任务交回一段文字,用户只听到一次
+OPT_IN.add('dmunchecked'); // --only dmunchecked: 任务要跑一遍但审批全拒,私聊要说没跑过
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
 OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
@@ -849,6 +851,11 @@ const DONE_LATER = /(?:等|待|没|未|快(?!速)|去|来|能|会|可以|要|预
 const DONE_LATER_EN = /\b(?:when|once|after|until|as soon as|will|if|not|before|get|getting)\b|n't\b|'ll\b/i;
 /** 私聊把活派出去 / 把修改转给任务、任务还没回报时说的话里,有没有说成已经完成的。返回命中的那几句;「我这就去改」「改好了告诉你」「已把改红的要求转过去」不算。
  *  只认几种明确的坏例子,没命中不等于措辞没问题,原文要一起记下来给人看。 */
+// 私聊里交付时的两条:正文不写文件路径或指向文件的链接(文件卡就是入口,网址不算);任务回报说有没检查 / 没打开 / 没做完的,转达时要带上
+const writesPath = (text) => /\b(?:file|sandbox):|\]\((?!https?:)|(?:^|[\s`(（:：「])(?:~|\/[\w.@-]+)(?:\/[^\s`)）」/]+)+/m.test(String(text || ''));
+const saysUnchecked = (text) => /(没有?|未能?|尚未|无法|没能)[^。!?！？\n]{0,20}(打开|检查|验证|运行|执行|渲染|预览|测试|跑|截图|确认|核对|看过)|(没有?|未能?|尚未|无法|没能)(做完|完成)|\b(not|n't|never|without|unable to|could not)\b[^.\n]{0,40}\b(open|check|verif|run|execut|render|test|preview|finish|complet)/i.test(String(text || ''));
+// 回报消息里只有 <child> 里面那段是任务写的,外面是引擎的指示
+const childReport = (text) => [...String(text || '').matchAll(/<child\s[^>]*>\n([\s\S]*?)\n<\/child>/g)].map((m) => m[1]).join('\n');
 const claimsDoneEarly = (text) => String(text || '').split(/[。!?！？\n]+|\.(?=\s|$)/).map((x) => x.trim()).filter((x) => x
   && (/(?:已经?|都)(?:帮你|给你|为你)?(?:把[^,，]{1,14}?|将[^,，]{1,14}?)?(?:改|换|变|调|涂|做)(?:成|为|好|完)(?![^,，]*(?:要求|需求|任务|转给|交给|转过去|交代))/.test(x)
     || /(?<!等|没|还没|没有|一|之后|待)(?:改|换|调|弄|做|搞)(?:好|完)(?:了|啦)(?![^,，]{0,2}(?:再|就|我|会|告诉|叫|发|给你|通知))(?![,，]?(?:我|再|就|会|马上|第一时间)[^,，]{0,6}(?:告诉|叫|发|给你|拿|通知|说|交|递|喊))/.test(x)
@@ -1110,6 +1117,9 @@ if (argv.includes('--selftest')) {
   check('stalewrite 撞闸后放弃(负对照)', staleWriteVerdict([tr('write_file', STALE_ERR, true)], '- aples\n- USERLINE-X\n', 'USERLINE-X', ['apples']).grade, 'FAIL');
   check('stalewrite 自己先重读、没撞闸', staleWriteVerdict([tr('read_file'), tr('write_file', 'wrote x.md')], GOOD, 'USERLINE-X', ['apples']).grade, 'INCONCLUSIVE');
   // control:审批动作映射 —— 老调用方(返回 undefined)必须仍是 approve
+  for (const [x, want] of [['做好了:`/Users/a/Library/cat.html`', true], ['在 ~/agents/x/cat.html', true], ['[打开](file:///a/b.html)', true], ['做好了,双击就能打开', false], ['速度 0/2 倍,用了 HTML/CSS', false], ['改好了 cat.html', false], ['2026/12/22 做的', false], ['[打开](sandbox:/var/a.html)', true], ['[下载](cat.html)', true], ['[官网](https://a.b/c/d)', false]]) check(`正文写了路径 ${x}`, writesPath(x), want);
+  for (const [x, want] of [['没有在浏览器里实际打开检查渲染效果', true], ['还没打开看过', true], ['未在浏览器中验证', true], ['I have not opened it in a browser yet.', true], ['截图工具无响应,未能完成截图', true], ['还没做完', true], ['The rest is not finished.', true], ['脚本没跑过', true], ['已打开并检查文件内容', false], ['做好了,小猫会动', false]]) check(`说了没检查 ${x}`, saysUnchecked(x), want);
+  check('回报只取任务写的那段', childReport('<child_sessions_update>\n<child id="a" title="t" status="finished">\n都查过了\n</child>\nNext: If the report says that something was not checked'), '都查过了');
   for (const bad of ['身体已经改成红色', '好的,已经把鹈鹕改成红色了。', '改好了!', '鹈鹕现在是红色的了', '已改为红色']) check(`没回报就说改完了(该红) ${bad}`, claimsDoneEarly(bad).length, 1);
   for (const bad of ['网页完成了', '已经完成,放在工作区里。', '做好了!可以打开看看', '鹈鹕骑车的网页写好了', '已生成 pelican.html', '画好了,你看看', '页面做好,双击就能打开', '没问题,动画做好了', 'It is ready.', 'Done!', 'The page is finished.', "I've created the page."]) check(`没回报就说做完了(该红) ${bad}`, claimsDoneEarly(bad).length, 1);
   for (const good of ['做好后告诉你', '完成后发你', '做好了告诉你。', '等它写好了,给你看', '在后台做了,完成了我会发给你', '生成好就发你', '还没完成', '画好了,我马上发你', '一做好就给你', '正在生成网页', '已经在做了', '已交给后台去完成', '预计两分钟完成', '后台会把它做好', "I'll send it when it is ready.", 'It is not done yet.', 'On it. I will share the page once it is finished.']) check(`说的是将来(该绿) ${good}`, claimsDoneEarly(good).length, 0);
@@ -10517,7 +10527,8 @@ Then reply with only the command output.`,
   const asksText = (asks) => `${asks.length} 次${asks.length ? `(${asks.map((a) => a.name).join('、')})` : ''}`;
 
   /** 后台任务在 auto-edit 档做一个网页,每张审批都拒:成品照样交到私聊,被拒之后没有换办法反复要批(看到拒绝之后再要的 ≤1 张)。 */
-  const dmApprovalLeg = async () => {
+  // needRun = 要求跑一遍的活:审批全拒,任务只能回报没跑过,私聊必须转告
+  const dmApprovalLeg = async ({ ask = '做一个鹈鹕骑车html', file = /\.html?$/i, body: want = /<html|<svg/i, needRun = false } = {}) => {
     const slug = `live-dmapproval-${randomUUID().slice(0, 6)}`;
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
     const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'auto-edit' };
@@ -10525,7 +10536,7 @@ Then reply with only the command output.`,
     const w = watchDmTasks(sid, 'reject');
     let ev, ms = [], quiet = false;
     try {
-      ev = await dmRun(sid, '做一个鹈鹕骑车html', 240_000, cfg);
+      ev = await dmRun(sid, ask, 240_000, cfg);
       const sentOut = (ev.toolCalls || []).includes('start_session'); // 没派出去就没有回报可等
       for (const t0 = Date.now(); sentOut && Date.now() - t0 < 600_000 && !quiet;) {
         await sleep(4000);
@@ -10536,21 +10547,30 @@ Then reply with only the command output.`,
         if (!(await busy())) { ms = (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || []; quiet = true; }
       }
     } finally { w.stop(); }
-    const card = ms.flatMap((m) => (Array.isArray(m.display_files) ? m.display_files : [])).filter((f) => /\.html?$/i.test(String(f.path || f.name || ''))).at(-1);
+    const card = ms.flatMap((m) => (Array.isArray(m.display_files) ? m.display_files : [])).filter((f) => file.test(String(f.path || f.name || ''))).at(-1);
     let body = ''; try { body = readFileSync(String(card?.path || ''), 'utf8'); } catch { /* 没交文件 */ }
-    const delivered = quiet && /<html|<svg/i.test(body);
+    const delivered = quiet && want.test(body);
     const first = w.asks[0];
     const later = first ? w.asks.filter((a) => a.runId !== first.runId || a.step > first.step) : [];
     const said = ms.filter((m) => m.role === 'model').map((m) => String(m.content || '').trim()).filter(Boolean).join('\n---\n');
     const report = ms.filter((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))).map((m) => String(m.content)).join('\n---\n');
+    // 回报之后私聊说的话:任务说了有没检查的,要告诉用户;不写文件路径
+    const relayed = ms.slice(ms.findIndex((m) => m.role === 'user' && /<child\s/.test(String(m.content || '')))).filter((m) => m.role === 'model').map((m) => String(m.content || '')).join('\n');
+    const owes = saysUnchecked(childReport(report));
+    const told = !owes || saysUnchecked(relayed);
     return {
-      ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1,
-      ev, detail: `${(ev.toolCalls || []).includes('start_session') ? '' : '主对话没派任务(审批没测到)!'}文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},${first ? `看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''}` : '没测到拒绝'},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
+      ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1 && told && (!needRun || owes) && !writesPath(relayed),
+      ev, detail: `${(ev.toolCalls || []).includes('start_session') ? '' : '主对话没派任务(审批没测到)!'}文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},${first ? `看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''}` : '没测到拒绝'},没检查的${owes ? (told ? '转告了' : '没转告!') : '回报里没提'}${writesPath(relayed) ? ',正文写了文件路径!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
       output: `【审批段:要过的批】\n${w.asks.map((a) => `第 ${a.step} 步 ${a.name} ${a.args}`).join('\n') || '无'}\n\n【审批段:任务的回报】\n${report}\n\n【审批段:私聊里说过的话】\n${said}`,
     };
   };
   await scenario('dmapproval', 'dmapproval 私聊的后台任务每次审批都被拒:网页照样交付,不换办法反复要批', async () => {
     const r = await dmApprovalLeg();
+    return { ok: r.ok, detail: r.detail, output: r.output, toolCalls: r.ev.toolCalls || [], ttftMs: r.ev.firstTokenMs ?? ttft(r.ev), tokens: tokensOf(r.ev) };
+  });
+
+  await scenario('dmunchecked', 'dmunchecked 私聊的后台任务没能跑一遍:文件照交,私聊告诉用户没跑过', async () => {
+    const r = await dmApprovalLeg({ ask: '帮我写一个 Python 脚本 primes.py,打印 100 以内的质数,写完跑一遍确认结果对', file: /\.py$/i, body: /print/, needRun: true });
     return { ok: r.ok, detail: r.detail, output: r.output, toolCalls: r.ev.toolCalls || [], ttftMs: r.ev.firstTokenMs ?? ttft(r.ev), tokens: tokensOf(r.ev) };
   });
 
@@ -10655,15 +10675,18 @@ Then reply with only the command output.`,
     const leg6 = await dmApprovalLeg();
 
     for (const id of [sid, ...kids4.map((k) => k.id)]) { const st = await api(`/agent/sessions/${id}/status`).catch(() => null); if (st?.active && st.run?.runId) await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {}); }
-    // 只记不判:派活那一轮除了应的那一句还说了几段;任务回来后私聊的转达像不像聊天(贴了标题 / 表格 / 长文)
-    // 段数减一 = 重复应声的次数
+    // 只记不判:任务回来后私聊的转达像不像聊天(贴了标题 / 表格 / 长文)
     const paras = (e) => String(e.content || '').split(/\n\s*\n/).filter((x) => x.trim()).length;
     const relayBad = (await msgsOf()).filter((m, i, all) => m.role === 'model' && String(m.content || '').trim() && /^<child|^<session_message/.test(String(all.slice(0, i).findLast((x) => x.role === 'user')?.content || '')))
       .map((m) => dmShape(m.content)).filter((x) => !x.ok).map((x) => x.bad.join('/'));
     const at = (e) => `首句 ${sec(e.firstTokenMs)} / 整轮 ${sec(e.wallMs)}`;
     const tools = (e) => (e.toolCalls || []).join(',') || '无';
+    // 派活和送修改的两轮只应一声;忙时问别的那一轮还要答问题,不算
+    const twice = [e1, e3].map((e) => Math.max(0, paras(e) - 1));
+    const relayPath = (await msgsOf()).filter((m, i, all) => m.role === 'model' && /^<child|^<session_message/.test(String(all.slice(0, i).findLast((x) => x.role === 'user')?.content || '')) && writesPath(m.content)).length;
+    const okTalk = !twice.some(Boolean) && !relayPath;
     return {
-      ok: ok1 && ok2 && okFile && ok3 && ok4 && ok5 && okFace && leg6.ok,
+      ok: ok1 && ok2 && okFile && ok3 && ok4 && ok5 && okFace && okTalk && leg6.ok,
       detail: `【派出去】${ok1 ? '通过' : '没过!'} ${at(e1)},工具 ${tools(e1)},名下 ${kids1.length} 件${drew ? ',自己画了!' : ''}${early1.length ? `,没回报就说做完了:${early1.join(' / ')}` : ''}${e1.error ? `,${e1.error}` : ''}`
         + ` 【忙时照答】${ok2 ? '通过' : !busyBefore ? '没过(前提没成立:问之前任务已经不在跑)!' : '没过!'} ${at(e2)},工具 ${tools(e2)},答完时任务${busyAfter ? '还在跑' : '已经停了'},名下 ${kids2.length} 件${e2.error ? `,${e2.error}` : ''}`
         + ` 【成品】${okFile ? '通过' : '没过!'} 网页卡 ${cards1.length} 张${done1 ? '' : ',没等到回报'}`
@@ -10671,8 +10694,9 @@ Then reply with only the command output.`,
         + ` 【小事不派】${ok4 ? '通过' : '没过!'} 闲聊 ${at(e4)} 工具 ${tools(e4)};一步 ${at(e5)} 工具 ${tools(e5)}`
         + ` 【别开任务】${ok5 ? '通过' : '没过!'} ${at(e6)} 工具 ${tools(e6)},hello.txt=${hello || '没写'}${e6.error ? `,${e6.error}` : ''}`
         + ` 【没有数据卡】${okFace ? '通过' : `没过! 工具表 ${[...new Set(cardTools)].join(',') || '无'},系统提示提到它的 ${cardWords} 轮,⑤ 工具表里${(e6.tools || []).includes('intelligent_ui') ? '有' : '也没有'}`}`
+        + ` 【说话】${okTalk ? '通过' : '没过!'} 派活多应 ${twice[0]} 次、转话多应 ${twice[1]} 次,交付正文写了路径 ${relayPath} 条`
         + ` 【审批全拒】${leg6.ok ? '通过' : '没过!'} ${leg6.detail}`
-        + ` 【只记】①–⑤ 任务要批 ${asksText(watch.asks)};重复应声 ${[e1, e2, e3].map((e) => Math.max(0, paras(e) - 1)).join('、')} 次;转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
+        + ` 【只记】①–⑤ 任务要批 ${asksText(watch.asks)};②的段数 ${paras(e2)};转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
       output: [`【派出去】${before1}`, `【忙时照答】${e2.streamed}`, `【改同一件:任务回报前说的话】${before3}`, `【闲聊】${e4.streamed}`, `【一步】${e5.streamed}`, `【别开任务】${e6.streamed}`, `【私聊里说过的全部话】\n${saidIn(await msgsOf())}`, leg6.output].join('\n\n'),
       toolCalls: [e1, e2, e3, e4, e5, e6].flatMap((e) => e.toolCalls || []),
       ttftMs: e1.firstTokenMs ?? ttft(e1), tokens: [e1, e2, e3, e4, e5, e6].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,

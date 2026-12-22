@@ -287,6 +287,26 @@ describe('child sessions', () => {
     await idle();
   });
 
+  it('只派活的私聊里派活 / 转话:这一步已经应过,就把原话摆出来并要求不再应;没应过才让补一句', async () => {
+    await setup();
+    const step = (content: string) => () => [{ role: 'user', content: 'q' }, { role: 'assistant', content, tool_calls: [{ id: 'c' }] }, { role: 'tool', content: 'other result' }];
+    const start = async (extra: any) => { const r = String(await tool('start_session').execute({ title: 'A', message: 'a' }, { ...ctx(), directChat: true, ...extra })); await idle(); return r; };
+    const said = await start({ getWorkingMessages: step('On it,\nback soon.') });
+    expect(said).toContain('"On it, back soon."');
+    expect(said).toContain('with an empty reply');
+    expect(said).not.toContain('Only if you wrote nothing');
+    const again = String(await tool('send_to_session').execute({ session_id: idOf(said), message: 'red' }, { ...ctx(), directChat: true, getWorkingMessages: step('Changing it.') }));
+    expect(again).toContain('"Changing it."');
+    await idle();
+    // 这次调用没带正文,或拿不到工作消息:由模型自己判断
+    for (const extra of [{ getWorkingMessages: step('') }, {}]) {
+      const silent = await start(extra);
+      expect(silent).toContain('Only if you wrote nothing before this call');
+      expect(silent).not.toContain('with an empty reply');
+    }
+    expect(await start({ directChatInline: true, getWorkingMessages: step('On it.') })).not.toContain('with an empty reply');
+  });
+
   it('只派活的私聊里没送到:要求收回「在改了」;普通会话和自己做的私聊不带', async () => {
     await setup();
     const send = async (c: any) => String(await tool('send_to_session').execute({ session_id: 'nope', message: 'make it red' }, c));

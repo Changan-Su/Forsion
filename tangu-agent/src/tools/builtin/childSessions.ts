@@ -76,9 +76,21 @@ const NOT_SENT = ' The message was not delivered, so nothing is being done about
 const notDoneYet = (ctx: ToolContext): string => (ctx.directChat
   ? ' The task has only received the request; no result is back yet. Until its report or a message with the result arrives, you may only say that you are working on it, never that it is done, changed or answered.' : '');
 
-/** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
-const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
-  ? ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.' : '');
+/** 和这次调用同一步写出来的正文(它已经作为一条消息在私聊里);没写、或拿不到工作消息时回空串。 */
+function saidWithCall(ctx: ToolContext): string {
+  const last = [...(ctx.getWorkingMessages?.() ?? [])].reverse().find((m: any) => m.role === 'assistant');
+  return last?.tool_calls?.length && typeof last.content === 'string' ? last.content.trim().replace(/\s+/g, ' ') : '';
+}
+
+/** 主对话只派活的私聊里,派完 / 送回之后跟一句:每一步的正文都会留在回复里,应过的话不能再说一遍。
+ *  同一步有正文就引出来(压掉换行,最多 160 字)并要求不再应;没有时由模型自己判断。 */
+const saidOnce = (ctx: ToolContext): string => {
+  if (!ctx.directChat || ctx.directChatInline) return '';
+  const said = saidWithCall(ctx);
+  return said
+    ? ` This message from you, written together with this call, is already in the chat: ${JSON.stringify(said.length > 160 ? `${said.slice(0, 160)}…` : said)}. Do not tell them again, in these or other words, that it has started or that you will bring the result. If nothing else they said still needs an answer, end your turn now with an empty reply.`
+    : ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.';
+};
 
 export const childSessionsProvider: ToolProvider = {
   id: 'builtin:child_sessions',
@@ -110,7 +122,7 @@ export const childSessionsProvider: ToolProvider = {
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId: r.sessionId, runId: r.runId, nested: true, parentSessionId: ctx.sessionId, title: r.title });
           return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself.${r.finished ? '' : notDoneYet(ctx)} `
             + (ctx.directChat && !ctx.directChatInline
-              ? `They can follow, open or stop it from this chat (do not call it a session). Only if you wrote nothing before this call, say in one sentence that you are doing it in the background.${saidOnce(ctx)}`
+              ? `They can follow, open or stop it from this chat (do not call it a session).${saidWithCall(ctx) ? '' : ' Only if you wrote nothing before this call, say in one sentence that you are doing it in the background.'}${saidOnce(ctx)}`
               : ctx.directChat
               ? 'Tell the user in a sentence that you are doing it in the background (do not call it a session); they can follow, open or stop it from this chat. Then end your turn or carry on with other work that is not delegated.'
               : 'Tell the user in a sentence what you started, then end your turn or carry on with other work that is not delegated.');
