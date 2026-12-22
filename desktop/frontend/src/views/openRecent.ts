@@ -2,7 +2,7 @@
 import { useWorkspace } from '@lcl/engine'
 import { readTanguShell } from '../amadeus/plugins/tanguSeam'
 import { openNote, openDb, openDrawing, openDashboard, openImage, openFile } from '../amadeusNav'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import type { RecentView } from '../recentViews'
 
 export function openRecent(r: Pick<RecentView, 'kind' | 'id' | 'viewType' | 'title'>): void {
@@ -10,7 +10,7 @@ export function openRecent(r: Pick<RecentView, 'kind' | 'id' | 'viewType' | 'tit
   if (r.kind === 'note') { void openNote(r.id); return }
   // 会话走门面(认领已开的标签 / 落进当前这张空白页 / 冻结老聊天),别在这儿另写一套 —— 另写的
   // 那套恒复用主聊天 = 在新标签里点最近会话,内容跑到老标签里去了。
-  if (r.kind === 'chat') { openSession(r.id); return }
+  if (r.kind === 'chat') { openSessionHome(r.id); return }
   if (r.kind === 'file') {
     switch (r.viewType) {
       case 'amadeus-db': openDb(r.id); break

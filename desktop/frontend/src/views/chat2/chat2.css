@@ -2314,7 +2314,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-dm-bar-name { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t2-dm-bar-status { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t2-dm-bar-status[data-dm-status='waiting'] { color: var(--warning); }
-.t2-dm-bar-avatar:focus-visible, .t2-dm-bar-name:focus-visible { outline: var(--focus-ring, 2px) solid var(--accent-line); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
+/* 有后台任务在做或在等用户时,状态小字是按钮,点开看是哪几件 */
+button.t2-dm-bar-status { max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; cursor: pointer; }
+button.t2-dm-bar-status:not([data-dm-status='waiting']):hover, button.t2-dm-bar-status:not([data-dm-status='waiting'])[aria-expanded='true'] { color: var(--text); }
+.t2-dm-bar-avatar:focus-visible, .t2-dm-bar-name:focus-visible, button.t2-dm-bar-status:focus-visible { outline: var(--focus-ring, 2px) solid var(--accent-line); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
 .t2-dm-bar-topics {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 0; border-radius: var(--radius-pill, 999px);
   background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
@@ -2391,6 +2394,16 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
   min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
+.t2-dm-tasks-pop { width: 280px; box-sizing: border-box; }
+.t2-dm-task { display: flex; align-items: center; gap: 8px; padding-right: 8px; border-radius: var(--radius-sm, 8px); }
+.t2-dm-task:hover { background: var(--overlay-light); }
+.t2-dm-task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer; }
+.t2-dm-task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2-dm-task-state { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.t2-dm-task[data-status='wait'] .t2-dm-task-state { color: var(--warning); }
+.t2-dm-task-stop { flex: none; padding: 2px 8px; border: 0; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; }
+.t2-dm-task-stop:hover:not(:disabled) { background: var(--overlay-medium, var(--overlay-light)); }
+.t2-dm-task-stop:disabled { opacity: .5; cursor: default; }
 .t2-dm-topics-head { cursor: pointer; }
 .t2-dm-time-topic { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
 button.t2-dm-time-topic { cursor: pointer; }

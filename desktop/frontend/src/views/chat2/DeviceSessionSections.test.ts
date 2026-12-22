@@ -8,7 +8,7 @@ import type { SessionRecord, UnitInfo } from '../../types'
 
 const fakeApp = create(() => ({ sessions: [] as SessionRecord[], archivedSessions: [] as SessionRecord[], connState: 'ok', activeId: null as string | null, configBySession: {}, cfg: { token: 't' }, setActiveId: () => {}, toast: () => {}, tr: (k: string) => k }))
 vi.mock('../../stores/appStore', () => ({ useApp: fakeApp }))
-vi.mock('../../sessionNav', () => ({ openSession: vi.fn() }))
+vi.mock('../../sessionNav', () => ({ openSession: vi.fn(), openSessionHome: vi.fn() }))
 vi.mock('../../features/runtime', () => ({ runLocationsAvailable: () => true, rosterAvailable: () => true }))
 vi.mock('../../components/AnimatedUI', () => ({ AnimatedCollapse: ({ open, children }: { open: boolean; children: React.ReactNode }) => (open ? React.createElement(React.Fragment, null, children) : null) }))
 
