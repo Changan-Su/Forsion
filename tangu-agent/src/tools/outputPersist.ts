@@ -12,9 +12,14 @@ import { webContentNote } from './webFence.js';
 
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const MAX_PAGE_CHARS = 8000;
+/** One tool result in tokens: 5% of the window. Applies per result; parallel calls add up.
+ * The ceiling fits a full read_tool_output page of CJK text (about one token per character)
+ * plus its JSON envelope. Pages use the same budget, so a page is never spilled again;
+ * inside read_only_code neither is limited, and its own result is budgeted instead. */
 export function toolOutputTokenBudget(ctx: Pick<ToolContext, 'contextWindow'>): number {
   const window = Number(ctx.contextWindow);
-  return Math.max(512, Math.min(2000, Math.floor((Number.isFinite(window) && window > 0 ? window : 200_000) * 0.01)));
+  return Math.max(512, Math.min(8500, Math.floor((Number.isFinite(window) && window > 0 ? window : 200_000) * 0.05)));
 }
 function takeTokens(text: string, budget: number, tail = false): string {
   let lo = 0, hi = text.length;
@@ -86,7 +91,7 @@ export async function formatToolOutput(ctx: ToolContext, label: string, fullText
   if (!result.path) return result.preview;
   // 网页内容(webFence.ts)只截出头尾时,前言可能被挤出预览:外面另加一句(12-07)
   const web = webContentNote(fullText);
-  return `${web ? `[${web}]\n` : ''}${result.preview}\n\n[Full output: ${result.id}. Use read_tool_output({id:"${result.id}", offset:0, limit:4000, contains:"optional literal"}) to retrieve a range or matching lines.]`;
+  return `${web ? `[${web}]\n` : ''}${result.preview}\n\n[Full output: ${result.id}. Use read_tool_output({id:"${result.id}", offset:0, limit:8000, contains:"optional literal"}) to retrieve a range or matching lines.]`;
 }
 export async function readToolOutput(ctx: ToolContext, args: Record<string, any>): Promise<string> {
   const id = String(args.id || '');
@@ -98,11 +103,11 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
   // 存下的是网页内容(webFence.ts):按段读出来的那段多半不带围栏,每次都附上这句(12-07)
   const web = webContentNote(full);
   const note = web ? { note: web } : {};
-  const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? 4000);
-  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 8000) throw new Error('offset must be a nonnegative character index; limit must be 1–8000 characters');
-  const pageLimit = ctx.ptcRead ? limit : Math.min(limit, Math.max(128, toolOutputTokenBudget(ctx) - 250));
+  const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? MAX_PAGE_CHARS);
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_CHARS) throw new Error('offset must be a nonnegative character index; limit must be 1–8000 characters');
   // Budget the wire representation: JSON escaping and per-match metadata can
   // exceed the raw text size, otherwise the loop would spill this page again.
+  // `limit` counts characters and this budget counts tokens: never cap one by the other.
   const budget = ctx.ptcRead ? Infinity : toolOutputTokenBudget(ctx) - 8;
   function fitLength(max: number, render: (length: number) => string): number {
     let lo = 0, hi = max;
@@ -123,20 +128,20 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
       const line = full.slice(cursor, stop);
       const lineStart = cursor > 0 ? full.lastIndexOf('\n', cursor - 1) + 1 : 0;
       if (full.slice(lineStart, stop).includes(contains)) {
-        if (chars + line.length > pageLimit && matches.length) break;
-        const length = fitLength(Math.min(line.length, pageLimit - chars), n => JSON.stringify({
+        if (chars + line.length > limit && matches.length) break;
+        const length = fitLength(Math.min(line.length, limit - chars), n => JSON.stringify({
           id, totalChars: full.length, ...note, matches: [...matches, { offset: cursor, text: line.slice(0, n) }], nextOffset: cursor + n,
         }));
         if (!length) break;
         matches.push({ offset: cursor, text: line.slice(0, length) });
         chars += length;
-        if (length < line.length || chars >= pageLimit) { cursor += length; break; }
+        if (length < line.length || chars >= limit) { cursor += length; break; }
       }
       cursor = stop + (end < 0 ? 0 : 1);
     }
     return JSON.stringify({ id, totalChars: full.length, ...note, matches, nextOffset: cursor < full.length ? cursor : null });
   }
-  const length = fitLength(Math.min(pageLimit, Math.max(0, full.length - offset)), n => JSON.stringify({
+  const length = fitLength(Math.min(limit, Math.max(0, full.length - offset)), n => JSON.stringify({
     id, totalChars: full.length, ...note, offset, nextOffset: offset + n, text: full.slice(offset, offset + n),
   }));
   const text = full.slice(offset, offset + length);

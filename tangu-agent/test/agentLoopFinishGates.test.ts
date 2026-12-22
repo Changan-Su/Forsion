@@ -194,7 +194,7 @@ describe('商店卡片之后不再重画(10-17 live:6 次里 2 次 sketch 把插
   }, 20_000);
 
   it('keeps recommendation JSON intact in events and history when the model gets a preview', async () => {
-    const long = { ...entry('a1', 'Alice'), description: '阅读笔记保存原文位置'.repeat(155).slice(0, 1500), readme: 'Long listing README'.repeat(500) };
+    const long = { ...entry('a1', 'Alice'), name: '阅读笔记'.repeat(60), summary: '保存原文位置'.repeat(60), description: '阅读笔记保存原文位置'.repeat(155).slice(0, 1500), readme: 'Long listing README'.repeat(500) };
     const llm = {
       ...configured.brain.llm,
       resolveModelAndKey: async (id: string) => {

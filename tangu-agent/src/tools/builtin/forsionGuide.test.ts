@@ -13,7 +13,7 @@ import { CHAT_PRESET_DEFERRED } from '../../core/presetTable.js';
 import { forsionGuide, GUIDE_TOPICS, STATIC_GUIDE_TOPICS, DOCS_INDEX_API, DOCS_PAGE_API, RELEASES_API } from '../../knowledge/forsionProducts.js';
 import { releasesSource, defaultFetchReleases, clearReleasesCache, parseReleases, RELEASES_PAGE } from '../../knowledge/forsionReleases.js';
 import { clientKindOf, clientSection, CLIENT_FEATURES } from '../../knowledge/forsionClients.js';
-import { toolOutputTokenBudget } from '../outputPersist.js';
+import { whatsNewBudget } from './forsionGuide.js';
 import { estimateTokensRough } from '../../services/contextBudget.js';
 
 const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
@@ -223,13 +223,14 @@ describe('forsion_guide topic whats_new(12-18 第 2 期)', () => {
       const ctx = { ...base, execMode: 'sandbox' as const, cwd: undefined, preset: 'chat' as const, contextWindow };
       for (const args of [{ query: '微信' }, { version: '2.14.3' }, {}, { query: 'wechat', lang: 'en' }]) {
         const t = await run(ctx, { topic: 'whats_new', ...args });
-        expect(estimateTokensRough(t)).toBeLessThanOrEqual(Math.floor(toolOutputTokenBudget(ctx) * 0.85));
+        expect(estimateTokensRough(t)).toBeLessThanOrEqual(whatsNewBudget(ctx));
         expect(t).not.toContain('[Full output:');
         expect(t.startsWith("# Forsion What's new")).toBe(true);
       }
       expect(await run(ctx, { topic: 'whats_new', query: '微信' })).toContain('账号 → 安全');
     }
-    expect(toolOutputTokenBudget({})).toBe(2000); // 阈值本身(200K 窗口的 1%,夹在 512~2000);改了这里要重看 85% 的余量
+    expect(whatsNewBudget({})).toBe(1700); // 落盘阈值是 8500 时仍封顶 1700
+    expect(whatsNewBudget({ contextWindow: 8_000 })).toBe(Math.floor(512 * 0.85));
   });
 
   it('手机 / 网页上 whats_new 也带一句「更新动态多半讲桌面版,先对照这一端」,仍在阈值内;桌面不带', async () => {
@@ -237,7 +238,7 @@ describe('forsion_guide topic whats_new(12-18 第 2 期)', () => {
     const ctx = { ...base, execMode: 'sandbox' as const, cwd: undefined, preset: 'chat' as const, client: 'mobile/2.14.4', contextWindow: 8_000 };
     const t = await run(ctx, { topic: 'whats_new', query: '微信' });
     expect(t).toContain('This conversation is on the Forsion Android app');
-    expect(estimateTokensRough(t)).toBeLessThanOrEqual(Math.floor(toolOutputTokenBudget(ctx) * 0.85));
+    expect(estimateTokensRough(t)).toBeLessThanOrEqual(whatsNewBudget(ctx));
     expect(await run({ ...ctx, client: 'desktop/2.14.4' }, { topic: 'whats_new', query: '微信' })).not.toContain('This conversation is on');
   });
 

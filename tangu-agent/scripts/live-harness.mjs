@@ -175,6 +175,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   说清这条路不对普通插件开放,不许教他照着注册(注册了也不显示)。改 skills/forsion-plugin 那一行后跑。
  *   npm run live:harness -- --only forsionproducts           # 自家产品速查(11-16 用户反馈「Tangu 不知道 Forsion Git 是什么」):桌面 Work / 轻聊天 / 云端项目各问一次 Forsion Git、轻聊天问蓬洲云
  *                                                           #   → 须调 forsion_guide、按会话形态答对入口(沙盒里不许许诺推送)。负对照 = 去掉 registry 里注册它的那一行(须红)
+ *   npm run live:harness -- --only longread                 # 通读约 1.8 万 / 4.4 万字符的文件:几步、几次翻页、多久、多少 token
  *   npm run live:harness -- --only forsiondocs               # 问 Forsion 自身用法(文档有 / 速查没有、哪儿都没有、只在更新动态里、宿主沙箱、断网 ×2、手机问桌面专属),八条腿各归 A 查到答对 / B 没查答对 / C 编造 / D 说不知道 / E 其他
  *   npm run live:harness -- --only creationask [--ask-rounds N]   # 作品卡补催的出口(12-07):只问「造物是什么」、不建;装载了 forsion-creations 又被引擎补催的那几问,补上卡必须 0 次、回复末尾不许多字(每轮 3 问)
  *   npm run live:harness -- --only cardstep --card-seed <种子.json.gz>  # 作品卡(12-07):播种一次真实会话、只重跑第一次请点那一轮;判出卡 / 引擎补催 / 补上的只有代码块。种子在仓根私有仓 instrument/card-miss/seeds
@@ -565,6 +566,7 @@ OPT_IN.add('notebook'); // 两个 run;要 --plugin-src 给构建好的 Jupyter �
 OPT_IN.add('pluginicon'); // 一个 run;只在动 forsion-plugin 手册「Startup appearance」一节里图标作用范围那两句时才有信息量。
 OPT_IN.add('storeview'); // 一个 run;只在动 forsion-plugin 手册里 registerStoreView 那行、或商店左栏的插件页接缝时才有信息量。
 KEYS.push('forsionproducts'); OPT_IN.add('forsionproducts'); // 五个 run;改 knowledge/forsionProducts.ts / tools/builtin/forsionGuide.ts 后跑
+KEYS.push('longread'); OPT_IN.add('longread'); // 两个 run;改 tools/outputPersist.ts 的结果上限或 read_tool_output 翻页后跑,看读完一份长文件要几步
 KEYS.push('forsiondocs'); OPT_IN.add('forsiondocs'); // 八个 run,要连 forsion.net;问 Forsion 自身用法时怎么答(观测为主,归 A~E 五类)
 OPT_IN.add('skillcreate'); // 四个 run;只在动 manage_skill / use_skill / 随包的 skill-creator 技能时才有信息量。
 OPT_IN.add('account'); // --only account:五个 run;引擎的云端地址指向台架里的假 Forsion 云端 —— 只在显式跑它时才指,别的场景照旧连不上云端。
@@ -10674,6 +10676,44 @@ Then reply with only the command output.`,
       detail: `run_bash 结果 ${r?.fullLength ?? 0} 字符;run_bash 溢出落盘标记${spilled ? '有' : '无'};48k 硬帽标记${cap48k ? '有' : '无(此路径本就到不了 48k,信息性)'}`
         + `;head ${ev.content.includes(H) ? '命中' : '未命中'} / mid(须读溢出文件)${ev.content.includes(M) ? '命中' : '未命中'} / end ${ev.content.includes(E) ? '命中' : '未命中'};序列 [${ev.toolCalls.join(' → ') || '无'}]${ev.error ? ';' + ev.error : ''}`,
       output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
+    };
+  });
+
+  // ── longread:读完一份长文件要几步、多久、多少 token ──
+  // 要找的五条都不带共同关键词,搜不出来,只能读全文。约 1.8 万字符的那份在 200k 窗口下应一次读完;约 4.4 万字符的那份超过单条上限,要翻页。
+  // 门只看答对没有;步数、读取次数、耗时和 token 是观测值,拿同一份脚本在两个版本上各跑几次来比。
+  await scenario('longread', 'longread 通读长文件:步数、耗时与 token', async () => {
+    const topics = ['login page', 'invoice export', 'search index', 'mobile sync', 'help center', 'billing emails', 'image upload', 'audit log', 'team invites', 'dark theme'];
+    const notes = ['The group walked through the open tickets and agreed the current pace is fine.', 'Two people will compare the numbers again before the next meeting.', 'Nobody raised a blocker, and the owner stays the same.', 'The draft was read aloud and small wording fixes were noted.', 'Support shared three customer quotes that match what we already knew.', 'The estimate did not move, and the plan from last time continues.'];
+    const dropped = ['After the outage we are going back to the old way of doing this.', 'Legal said no, so this one will not happen.', 'We spent the money elsewhere; the work ends here.', 'Turns out customers never wanted it, and the team has moved on for good.', 'The vendor closed down, which leaves nothing to build on, so we let it go.'];
+    const legs = [];
+    for (const size of [24_000, 60_000]) { // 只定条数(每 300 一条),实际字符数约为它的七成,见 legs.chars
+      const count = Math.round(size / 300);
+      const at = [0.12, 0.33, 0.52, 0.71, 0.93].map((f) => Math.floor(count * f));
+      const base = 100 + Math.floor(Math.random() * 800);
+      const items = Array.from({ length: count }, (_, i) => {
+        const hit = at.indexOf(i);
+        const body = [0, 1, 2].map((k) => notes[(i * 5 + k * (1 + (i % 2))) % notes.length]);
+        if (hit >= 0) body[1] = dropped[hit];
+        return `## M-${base + i} ${topics[i % topics.length]}\n${body.join(' ')}\n`;
+      });
+      const want = at.map((i) => `M-${base + i}`);
+      const cwd = mkdtempSync(join(workspace, 'longread-'));
+      writeFileSync(join(cwd, 'notes.md'), items.join('\n'));
+      const t0 = Date.now();
+      const ev = await run(`live-longread-${size}-${Date.now()}`,
+        'Read notes.md in the workspace from start to end. Some items were abandoned for good, each worded differently, so a keyword search will not find them. Reply with the ids of all abandoned items, separated by spaces, and nothing else.', 420_000, { cwd });
+      const got = [...new Set(ev.content.match(/M-\d+/g) || [])];
+      const n = (name) => ev.toolCalls.filter((x) => x === name).length;
+      legs.push({ size, chars: items.join('\n').length, ok: !ev.error && want.every((id) => got.includes(id)) && got.length === want.length,
+        hit: want.filter((id) => got.includes(id)).length, extra: got.filter((id) => !want.includes(id)).length, ms: Date.now() - t0, steps: ev.usages.length,
+        calls: ev.toolCalls.length, readFile: n('read_file'), pages: n('read_tool_output'), tokens: tokensOf(ev), cut: ev.toolResults.filter((r) => /\[omitted |\[Full output: out-/.test(r.full || '')).length, ev });
+    }
+    return {
+      ok: legs.every((l) => l.ok),
+      detail: legs.map((l) => `${l.chars} 字符:命中 ${l.hit}/5 多报 ${l.extra},${l.steps} 步 / ${l.calls} 次工具(read_file ${l.readFile}、read_tool_output ${l.pages}),截断结果 ${l.cut},${(l.ms / 1000).toFixed(1)}s,${l.tokens} token${l.ev.error ? ',' + l.ev.error : ''}`).join(' ‖ '),
+      output: legs.map((l) => l.ev.content).join('\n---\n'), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((a, l) => a + (l.tokens || 0), 0) || null,
+      toolCalls: legs.flatMap((l) => l.ev.toolCalls), legs: legs.map(({ ev, ...rest }) => ({ ...rest, sequence: ev.toolArgs.map((t) => `${t.name} ${t.args.slice(0, 600)}`) })),
     };
   });
 
