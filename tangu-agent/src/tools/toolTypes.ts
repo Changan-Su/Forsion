@@ -115,6 +115,8 @@ export interface ToolContext {
   planMode?: boolean;
   /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
   noChildSessions?: boolean;
+  /** 私聊 run（会话配了 soloAgentSlug）：开出去的子会话对用户叫「后台任务」；派往项目的会话不挂在私聊下。 */
+  directChat?: boolean;
   /** 插件模式的工具面(services/pluginModes.ts modeToolFace):只留宿主核心工具里点名的 + 这个插件自己登记、点名的。
    *  在 toolRegistry 的 add() 里和其他闸取交集;MCP、自定义工具、别的插件一律不进。 */
   modeFace?: { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> };

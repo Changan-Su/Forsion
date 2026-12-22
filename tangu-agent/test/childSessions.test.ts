@@ -138,6 +138,50 @@ describe('child sessions', () => {
     expect(await directTopics(P, 'u1')).toEqual([]);
   });
 
+  it('words receipts and reports as background tasks only in a direct chat', async () => {
+    await setup();
+    const plain = String(await tool('start_session').execute({ title: 'Plain', message: 'x' }, ctx()));
+    expect(plain).toMatch(/^Started child session /);
+    await idle();
+    expect(String((await updatesIn(P))[0])).not.toContain('background task');
+
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    // Rows only: this case is about the wording, not about the turn a report starts.
+    writeFileSync(join(home!, "config.json"), JSON.stringify({ childSessions: { autoContinue: false } }));
+    const direct = String(await tool('start_session').execute({ title: 'Direct', message: 'x' }, { ...ctx(), directChat: true }));
+    expect(direct).toMatch(/^Started background task /);
+    expect(direct).not.toContain('child session');
+    const cid = idOf(direct); // the id stays readable for send_to_session
+    const report = await until(async () => (await updatesIn(P)).find((u) => u.includes(cid)));
+    await idle();
+    expect(report).toContain(`<child id="${cid}" title="Direct" status="finished">`);
+    expect(report).toContain('A background task you started in this chat has reported back');
+    expect(report).not.toContain('Child sessions you started');
+    expect(report).not.toContain('session list');
+    expect(report).not.toContain('not a failure');
+  });
+
+  it.each([
+    ['user', 'the user stopped it', null],
+    ['time_limit', 'it was stopped before it finished', 'the user stopped it'],
+    [null, 'it was stopped before it finished', 'the user stopped it'],
+  ])('tells a direct chat how a task stopped (cancel_requested=%s) and not to start it again', async (reason, said, notSaid) => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    const kid = P + '-stopped';
+    await query(`DELETE FROM agent_runs WHERE id = 'RS'`);
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Stopped', 'm1', 'user', ?, 'RS')`, [kid, P]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, cancel_requested) VALUES ('RS', ?, 'u1', 'aborted', '{}', ?)`, [kid, reason]);
+    await deliverPendingChildReports();
+    await idle();
+    const [report] = await updatesIn(P);
+    expect(report).toContain(`<child id="${kid}" title="Stopped" status="stopped">`);
+    expect(report).toContain('not a failure');
+    expect(report).toContain('do not start it again');
+    expect(report).toContain(said);
+    if (notSaid) expect(report).not.toContain(notSaid);
+  });
+
   it('delivers a completed direct-chat topic while a sibling is still running', async () => {
     await setup();
     await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);

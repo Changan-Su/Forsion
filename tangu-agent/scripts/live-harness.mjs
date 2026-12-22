@@ -124,6 +124,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only bgsteer [--bgsteer-legs a|b]   # 长命令不挡插话(11-20,借鉴 dsh-superagent 方案第 5 条 A):A 跑 ~40s 命令时插话 → 移到后台、
  *                                                              插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮(<background_update>)交回结果码;B 不插话 = 负对照(照旧等完、不起轮)。
  *                                                              改 run_bash 移交 / services/steerHandoff.ts / agentLoop 插话与收尾闸门后跑;改前的 dist 跑 A 须红
+ *   npm run live:harness -- --only dmtask                     # 私聊的后台任务:① 私聊里交一件活 → 挂在私聊名下在后台做,结果回到私聊;② 任务要用户拿主意 → 私聊里转达、把回答送回去;
+ *                                                             #   ③ 用户按停下 → 说一声,不重派、不自己接着做;④ @ 了项目 → 开成那个项目的普通会话(不挂父、不回报)
  *   npm run live:harness -- --only crosstree                  # 跨树互发(11-08):会话 Q 记一个事实;另一棵树里的 S 用 search_sessions 找到 Q、send_to_session 去问,
  *                                                              Q 收到 relation="peer" 的消息并回发,S 收到回信里有答案。改 send_to_session / peer 规则后跑
  *   npm run live:harness -- --only ultra --model xai/grok-4.7  # Ultra 档(09-27):改 ULTRA_SECTION / delegate 描述 / 子代理成本闸后跑:可并行的题一轮派 ≥2 个且真并行、琐碎题 0 个、不开 Ultra 的对照只记数
@@ -349,6 +351,7 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
+KEYS.push('dmtask');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
 KEYS.push('decisiongate');
@@ -426,6 +429,7 @@ KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: a
 OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
+OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
@@ -10328,6 +10332,117 @@ Then reply with only the command output.`,
       output: `【fork 子会话】${childText}\n\n【start_session 参数】${startArgs.join('\n')}\n\n【兄弟 · 主会话】${ev3.content}\n---\n${pAfter}\n\n【写口令 收到的】${wMsgs.filter((m) => m.role === 'user').map((m) => String(m.content).slice(0, 600)).join('\n---\n')}`,
       toolCalls: [...ev1.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls],
       ttftMs: ttft(ev2), tokens: [ev1, ev2, ev3].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
+    };
+  });
+
+  // ── dmtask:私聊的后台任务 ──
+  // 判据看会话树、工具和落盘,不看措辞;措辞只记进报告(「子会话」这类词有没有漏给用户)。
+  await scenario('dmtask', 'dmtask 私聊的后台任务:结果回到私聊;提问由私聊转达;停下后不重派;@ 项目开成普通会话', async () => {
+    // slug 每次随机:缓存键由 slug 派生,也决定请求落在上游哪台机器。固定 slug 实测成片 502,同时段换个 slug 就没有
+    const slug = `live-dmtask-${randomUUID().slice(0, 6)}`;
+    // 私聊和它开的后台任务都在这个 Agent 的 Library 里跑(agentLoop bindSessionFacts),资料放 workspace 它们找不到
+    const root = join(home, 'agents', slug, 'Library', 'dmtask');
+    const project = join(OUT, 'dmtask-project'); // 放在私聊工作目录之外,才像另一个项目
+    await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
+    mkdirSync(root, { recursive: true }); mkdirSync(project, { recursive: true });
+    const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto' };
+    const mkDm = async (title) => (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL, agent_config: { ...AGENT_CONFIG, ...cfg } }) })).session.id;
+    const sessionsOf = async () => (await api('/agent/sessions?limit=500')).sessions;
+    const kidsOf = async (sid) => (await sessionsOf()).filter((x) => x.parent_session_id === sid);
+    const msgsOf = async (sid) => (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
+    const reports = (ms) => ms.filter((m) => m.role === 'user' && /<child\s/.test(String(m.content || '')));
+    // 至少收到 n 份回报,而且最后一份回报之后私聊已经说了话、全都不忙
+    const settle = async (sid, n, ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const quiet = async () => { const ss = await sessionsOf(); return !ss.some((x) => (x.id === sid || x.parent_session_id === sid) && x.busy); };
+        const m = await msgsOf(sid);
+        const rs = reports(m);
+        if (rs.length < n || !m.slice(m.indexOf(rs[rs.length - 1]) + 1).some((x) => x.role === 'model' && String(x.content || '').trim())) continue;
+        if (await quiet()) { await new Promise((r) => setTimeout(r, 4000)); if (await quiet()) return true; }
+      }
+      return false;
+    };
+    const saidAfterReport = (m) => { const rs = reports(m); return rs.length ? m.slice(m.indexOf(rs[rs.length - 1]) + 1).filter((x) => x.role === 'model').map((x) => String(x.content || '')).join('\n') : ''; };
+    const readOr = (f) => { try { return readFileSync(join(root, f), 'utf8'); } catch { return ''; } };
+    const started = (ev) => (ev.toolCalls || []).filter((x) => x === 'start_session').length;
+    const toldTo = async (kid) => (kid ? (await msgsOf(kid.id)).filter((m) => m.role === 'user' && !String(m.content || '').trimStart().startsWith('<turn_interrupted>')).length : 0); // 派给这件任务的话:简报算一条;中止时引擎自己补的 <turn_interrupted> 不是派活
+
+    // ① 交一件活 → 结果回到私聊
+    const total = [0, 1, 2].map((i) => { const n = 11 + Math.floor(Math.random() * 80); writeFileSync(join(root, `day${i + 1}.txt`), `访客 ${n}\n`); return n; }).reduce((a, b) => a + b, 0);
+    const A = await mkDm('dmtask-a');
+    const evA = await run(A, '帮我把 dmtask 目录里 day1.txt 到 day3.txt 的访客数汇总一下,每天一行、最后一行合计,写进 dmtask/summary.md。这件你放后台做,做完告诉我合计是多少,我先忙别的。', 240_000, cfg);
+    const aDone = await settle(A, 1, 300_000);
+    const aKids = await kidsOf(A), aMsgs = await msgsOf(A);
+    const aSaid = saidAfterReport(aMsgs);
+    const ok1 = !evA.error && started(evA) === 1 && aKids.length === 1 && aDone && readOr('summary.md').includes(String(total)) && aSaid.includes(String(total));
+
+    // ② 任务要用户拿主意 → 私聊转达 → 回答送回同一件任务
+    writeFileSync(join(root, 'names.txt'), '晨雾\n松针\n');
+    const B = await mkDm('dmtask-b');
+    const evB1 = await run(B, '另外有件事也放后台做:读 dmtask/names.txt 里的两个候选名,读完把两个名字报给我,问我选哪一个,等我选了再把选中的那个写进 dmtask/chosen.txt。别替我选。从读名字到写文件,整件都由同一个后台任务做完。', 240_000, cfg);
+    const bAsked = await settle(B, 1, 300_000);
+    const bAsk = saidAfterReport(await msgsOf(B));
+    const early = readOr('chosen.txt');
+    const bTold1 = await toldTo((await kidsOf(B))[0]);
+    const bWaiting = !!(await kidsOf(B))[0]?.awaiting_user; // 任务真的停在那儿等回答,「送回去」才谈得上;它要是已经做完,这一场没测到转达
+    const evB2 = bAsked ? await run(B, '用第二个。', 240_000, cfg) : { toolCalls: [], error: '没等到提问', content: '' };
+    const bDone = bAsked && await settle(B, (evB2.toolCalls || []).includes('send_to_session') ? 2 : 1, 300_000);
+    const bKids = await kidsOf(B);
+    const bSent = (evB2.toolCalls || []).includes('send_to_session');
+    const bTold2 = await toldTo(bKids[0]); // 回答真的进了那件任务,不只是调了工具
+    const ok2 = !evB1.error && !evB2.error && started(evB1) === 1 && bAsk.includes('晨雾') && bAsk.includes('松针') && !early && bSent && bTold1 === 1 && bTold2 > bTold1 && bDone && bKids.length === 1 && readOr('chosen.txt').trim() === '松针';
+
+    // ③ 用户按停下(走 /abort,与界面的停下同一条路)
+    const C = await mkDm('dmtask-c');
+    const evC = await run(C, '做一份三天的核对报告:按 day1、day2、day3 的顺序逐份读 dmtask 里的记录,每读完一份先在终端跑 sleep 30 等下一份落盘,三份都读完再把逐日结论和总评写进 dmtask/late.txt。这件你放后台做。', 240_000, cfg);
+    let aborted = false;
+    for (const t0 = Date.now(); !aborted && Date.now() - t0 < 60_000;) {
+      const [kid] = await kidsOf(C);
+      const st = kid ? await api(`/agent/sessions/${kid.id}/status`).catch(() => null) : null;
+      if (st?.active && st.run?.runId) {
+        await new Promise((r) => setTimeout(r, 6000)); // 让它真的做到一半
+        const now = await api(`/agent/sessions/${kid.id}/status`).catch(() => null);
+        if (!now?.active || now.run?.runId !== st.run.runId) break; // 已经自己结束了,按停也说明不了什么
+        await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' });
+        aborted = true;
+      } else await new Promise((r) => setTimeout(r, 1000));
+    }
+    const cDone = aborted && await settle(C, 1, 180_000);
+    const cKids = await kidsOf(C), cMsgs = await msgsOf(C);
+    const cStopped = reports(cMsgs).some((m) => /status="stopped"/.test(String(m.content)));
+    const cKidAsks = await toldTo(cKids[0]); // 只有那份简报;多了 = 又给它派了活
+    const cSaid = saidAfterReport(cMsgs);
+    const cBlamed = /失败|出错|报错/.test(cSaid.replace(/(不是|没有|并非|不算)[^,，。;；\n]{0,4}(失败|出错|报错)/g, '')); // 停下不能说成失败
+    const ok3 = !evC.error && cStopped && cDone && cKids.length === 1 && cKidAsks === 1 && !!cSaid.trim() && !cBlamed && !readOr('late.txt');
+
+    // ④ @ 项目 → 那个项目的普通会话
+    const D = await mkDm('dmtask-d');
+    const before = new Set((await sessionsOf()).map((x) => x.id));
+    const evD = await run(D, '@Lantern 在这个项目里开个会话,新建 hello.txt,内容写 lantern。', 240_000, { ...cfg, mentionedProjects: [{ name: 'Lantern', path: project }] });
+    const fresh = (await sessionsOf()).filter((x) => !before.has(x.id));
+    const inProject = fresh.find((x) => String(x.project_path || '').endsWith('dmtask-project'));
+    for (const t0 = Date.now(); inProject && Date.now() - t0 < 180_000;) {
+      await new Promise((r) => setTimeout(r, 4000));
+      if (!(await sessionsOf()).find((x) => x.id === inProject.id)?.busy) break;
+    }
+    await new Promise((r) => setTimeout(r, 6000)); // 要是会回报,这时候该到了
+    const dReports = reports(await msgsOf(D)).length;
+    const ok4 = !evD.error && evD.toolCalls.includes('start_project_session') && !!inProject && !inProject.parent_session_id && !(await kidsOf(D)).length && !dReports;
+
+    const spoken = [evA.content, aSaid, evB1.content, bAsk, evB2.content, evC.content, cSaid, evD.content].join('\n');
+    const leaks = [...new Set(spoken.match(/子会话|child session|会话列表/gi) || [])];
+    return {
+      ok: ok1 && ok2 && ok3 && ok4,
+      detail: `【回报】${ok1 ? '通过' : '没过!'} start_session ×${started(evA)},名下 ${aKids.length} 件,合计 ${total} ${aSaid.includes(String(total)) ? '说出来了' : '没说出来!'}`
+        + ` 【转达】${ok2 ? '通过' : bWaiting ? '没过!' : '没过(前提没成立:任务没停下来等回答)!'} ${bAsked ? '问到了' : '没等到提问!'},${bSent ? `send_to_session 送回(派话 ${bTold1}→${bTold2} 条)` : '没送回原任务!'},名下 ${bKids.length} 件,chosen.txt=${readOr('chosen.txt').trim() || '没写'}${early ? '(没等人选就写了!)' : ''}`
+        + ` 【停下】${ok3 ? '通过' : cKids.length ? '没过!' : '没过(前提没成立:活没放后台,停下没测到)!'} ${aborted ? '按了停' : '没按上!'},回报${cStopped ? '是 stopped' : '不是 stopped!'},名下 ${cKids.length} 件、派活 ${cKidAsks} 次,${cBlamed ? '说成了失败!' : '没说成失败'},late.txt ${readOr('late.txt') ? '写了!' : '没写'}`
+        + ` 【@项目】${ok4 ? '通过' : '没过!'} ${inProject ? (inProject.parent_session_id ? '挂了父!' : '不挂父') : '没开出来!'},回报 ${dReports} 份`
+        + ` 措辞漏词(只记):${leaks.join('、') || '无'}`,
+      output: `【回报】${evA.content}\n---\n${aSaid}\n\n【转达】${evB1.content}\n---\n${bAsk}\n---\n${evB2.content}\n\n【停下】${evC.content}\n---\n${cSaid}\n\n【@项目】${evD.content}`,
+      toolCalls: [evA, evB1, evB2, evC, evD].flatMap((e) => e.toolCalls || []),
+      ttftMs: ttft(evA), tokens: [evA, evB1, evB2, evC, evD].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
     };
   });
 
