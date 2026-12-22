@@ -10518,7 +10518,8 @@ Then reply with only the command output.`,
     let ev, ms = [], quiet = false;
     try {
       ev = await dmRun(sid, '做一个鹈鹕骑车html', 240_000, cfg);
-      for (const t0 = Date.now(); Date.now() - t0 < 600_000 && !quiet;) {
+      const sentOut = (ev.toolCalls || []).includes('start_session'); // 没派出去就没有回报可等
+      for (const t0 = Date.now(); sentOut && Date.now() - t0 < 600_000 && !quiet;) {
         await sleep(4000);
         const busy = async () => (await api('/agent/sessions?limit=500')).sessions.some((x) => (x.id === sid || x.parent_session_id === sid) && x.busy);
         ms = (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
@@ -10536,7 +10537,7 @@ Then reply with only the command output.`,
     const report = ms.filter((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))).map((m) => String(m.content)).join('\n---\n');
     return {
       ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1,
-      ev, detail: `文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
+      ev, detail: `${(ev.toolCalls || []).includes('start_session') ? '' : '主对话没派任务(审批没测到)!'}文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
       output: `【审批段:要过的批】\n${w.asks.map((a) => `第 ${a.step} 步 ${a.name} ${a.args}`).join('\n') || '无'}\n\n【审批段:任务的回报】\n${report}\n\n【审批段:私聊里说过的话】\n${said}`,
     };
   };
