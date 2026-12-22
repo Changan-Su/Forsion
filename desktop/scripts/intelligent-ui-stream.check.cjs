@@ -79,10 +79,32 @@ async function main() {
 
     // ── A. Untouched at the bottom: follows every delta; animations do not pile up. ──
     const argsA = argsOf(docOf('dA'))
+    // One sample per frame of the newest card's heading, from the empty placeholder to the finished card.
+    await win.evaluate(() => {
+      const frames = window.__iuiTitle = []
+      const tick = () => {
+        const card = [...document.querySelectorAll('.t2-stream .intelligent-ui')].at(-1), h3 = card?.querySelector('.iui-title')
+        if (card) {
+          const c = card.getBoundingClientRect(), r = h3?.getBoundingClientRect(), css = h3 && getComputedStyle(h3)
+          frames.push({ doc: !!card.dataset.documentId, text: h3?.textContent ?? null, skeleton: !!card.querySelector('.iui-skeleton'),
+            box: r ? [r.left - c.left, r.top - c.top, r.width, r.height].map(Math.round).join() : null, font: css ? `${css.font} ${css.color} ${css.opacity}` : null,
+            moving: [card, h3].some(el => el?.getAnimations().length) })
+        }
+        if (card?.dataset.complete !== 'true') requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
     stub.script(streamed('uiA', argsA))
     await send('A: 计划晚餐')
     const cardA = cardOf('dA')
+    await win.locator('.t2-stream .intelligent-ui:not([data-document-id]) > .iui-title').waitFor({ timeout: 15000 })
+    await win.waitForTimeout(250) // the reply row fades in after the send animation (sendFlight.ts)
+    await win.screenshot({ path: path.join(OUT, 'A-title-before-blocks.png') })
     await cardA.waitFor({ timeout: 15000 })
+    const frames = await win.evaluate(() => window.__iuiTitle), arrived = frames.findIndex(f => f.doc)
+    const titled = frames.slice(0, arrived).filter(f => f.text !== null), last = titled.at(-1), first = frames[arrived]
+    check('A the title shows whole, above the placeholder, before the first block', titled.length > 1 && titled.every(f => f.text === dinner.title && f.skeleton), { frames: titled.length, text: last?.text })
+    check('A the title keeps its place and look, without an entrance, when the first block arrives', !!last && first.text === last.text && first.box === last.box && first.font === last.font && !last.moving && !first.moving, { before: last, after: first })
     const gaps = [], anims = []
     while (await cardA.getAttribute('data-complete') !== 'true') {
       gaps.push(await gap())

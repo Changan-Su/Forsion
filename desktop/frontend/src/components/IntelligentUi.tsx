@@ -97,7 +97,7 @@ export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, o
   const arrival = !live && current.complete && sessionId && messageId && carry?.version?.changed?.length
     ? uiArrivalKey(sessionId, messageId, event.id) : undefined
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
-  if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
+  if (!doc) return live && !event.done ? <section className="intelligent-ui" aria-label={current.title}>{current.title && <h3 className="iui-title">{current.title}</h3>}<Skeleton /></section> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
   const key = stateKey ?? chatKey
   // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
