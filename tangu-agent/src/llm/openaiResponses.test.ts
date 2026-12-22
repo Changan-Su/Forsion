@@ -591,6 +591,50 @@ describe('过载换路由(Codex 订阅端点的 session_id)', () => {
     }
   });
 
+  it('换路由按账号分开:一个账号过载不改另一个账号同名键的 session_id', async () => {
+    const seen: Array<Record<string, string>> = [];
+    stubFetch(seen, [OVERLOADED, OK, OK]);
+    const key = 'agent:reroute-i:gpt-6-luna';
+    await expect(call(key, 'acct_A')).rejects.toThrow();
+    await call(key, 'acct_B');
+    await call(key, 'acct_A');
+    expect(seen[1].session_id).toBe(stableSessionUuid(key));
+    expect(seen[2].session_id).not.toBe(stableSessionUuid(key));
+  });
+
+  it('换路由后迟到的成功响应不把旧路由的 turn-state 写回', async () => {
+    const OLD = process.env.TANGU_CODEX_TURN_STATE;
+    process.env.TANGU_CODEX_TURN_STATE = '1';
+    try {
+      const seen: Array<Record<string, string>> = [];
+      const pending: Array<(sse: string) => void> = [];
+      vi.stubGlobal('fetch', (_u: any, init: any) => {
+        seen.push(init.headers);
+        return new Promise((resolve) => pending.push((sse) => resolve({ ok: true, headers: new Headers({ 'x-codex-turn-state': 'TS-old' }), body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(sse)); c.close(); } }) })));
+      });
+      const run = () => streamOpenAiResponses({
+        apiKey: 'x', baseUrl: 'https://chatgpt.com/backend-api/codex',
+        payload: { model: 'gpt-6-luna', messages: [], prompt_cache_key: 'agent:reroute-j:gpt-6-luna', [ACCOUNT_MARK]: 'acct_1', [RUN_MARK]: 'run-reroute-j' },
+      } as any);
+      const a = run();
+      const b = run(); // 和 a 一起用原键发出
+      await vi.waitFor(() => expect(pending.length).toBe(2));
+      pending[0](OVERLOADED);
+      await expect(a).rejects.toThrow();
+      pending[1](OK);
+      await b; // 迟到的成功:带回的是旧路由的 turn-state
+      const c = run();
+      await vi.waitFor(() => expect(pending.length).toBe(3));
+      pending[2](OK);
+      await c;
+      expect(seen[2].session_id).not.toBe(seen[0].session_id);
+      expect(seen[2]['x-codex-turn-state']).toBeUndefined();
+    } finally {
+      if (OLD === undefined) delete process.env.TANGU_CODEX_TURN_STATE;
+      else process.env.TANGU_CODEX_TURN_STATE = OLD;
+    }
+  });
+
   it('HTTP 503 也算过载', async () => {
     const seen: Array<Record<string, string>> = [];
     let i = 0;

@@ -54,31 +54,33 @@ export function stableSessionUuid(cacheKey?: unknown): string {
 }
 
 /**
- * 过载换路由(只管 Codex 订阅端点):session_id 决定请求落到哪一组后端。那组过载时,同一把键原样重发多半还会撞上它,
- * 每次要等 15–27 秒才失败;换一把新键通常 1 秒内成功(对照数据:harness-runs/2026-12-22/072749-overload-routing-base)。
- * 于是过载一次就给这把键换一个随机后缀,本进程内此后用这把键的请求(本次重试、后续轮次、同 Agent 的别的会话)都走新路由;
- * 新路由的前缀缓存从这次起重新积累。没过载的键照旧用原值,缓存不受影响。
- * 进程内 Map,超过上限丢最早的一条(丢了就回到原键,再过载再换)。
+ * 过载换路由(只管带账号的订阅请求,即发 session_id 的那条路):session_id 决定请求落到哪一组后端。
+ * 那组过载时,同一把键原样重发多半还会撞上它,每次要等十几到二十几秒才失败;换一把新键通常一秒内成功。
+ * 于是过载一次就给这把键换一个随机后缀,之后用这把键的请求(本次重试、后续轮次、同 Agent 的别的会话)都走新路由,
+ * 新路由的前缀缓存从这次起重新积累;没过载的键照旧用原值。映射按「端点 + 账号 + 键」分开,只存在本进程内存里:
+ * 进程重启,或映射超过 OVERLOAD_REROUTE_MAX 条被挤掉最早的一条,这把键就回到原值,再过载再换。
  */
 const overloadReroutes = new Map<string, string>();
 const OVERLOAD_REROUTE_MAX = 200;
 
 const baseRoutingKey = (cacheKey: unknown): string => (typeof cacheKey === 'string' ? cacheKey.trim() : '');
+const rerouteScope = (baseUrl: string, payload: any, k: string): string => `${baseUrl}\n${String(payload?.[ACCOUNT_MARK] ?? '')}\n${k}`;
 
-/** 这次请求实际用的路由键:原键过载过就用换过的那把。 */
-export function routedSessionKey(cacheKey: unknown): string | undefined {
-  const k = baseRoutingKey(cacheKey);
+/** 这次请求实际用的路由键:这把键在这个端点、这个账号下过载过,就用换过的那把。 */
+export function routedSessionKey(baseUrl: string, payload: any): string | undefined {
+  const k = baseRoutingKey(payload?.prompt_cache_key);
   if (!k) return undefined;
-  return overloadReroutes.get(k) ?? k;
+  return overloadReroutes.get(rerouteScope(baseUrl, payload, k)) ?? k;
 }
 
 /** sentKey = 这次请求发出时用的路由键。并发的请求各自过载时只换一次:映射已经被别人换过(当前值 ≠ sentKey),迟到的失败不再动它。 */
-function rerouteAfterOverload(payload: any, sentKey: string | undefined, runId: string | undefined, err: unknown): void {
+function rerouteAfterOverload(baseUrl: string, payload: any, sentKey: string | undefined, runId: string | undefined, err: unknown): void {
   if (!payload?.[ACCOUNT_MARK] || !sentKey || !isOverloadedLlmError(err)) return;
+  if (routedSessionKey(baseUrl, payload) !== sentKey) return;
   const k = baseRoutingKey(payload.prompt_cache_key);
-  if (!k || routedSessionKey(k) !== sentKey) return;
-  overloadReroutes.delete(k);
-  overloadReroutes.set(k, `${k}#overload-${randomUUID().slice(0, 8)}`);
+  const scope = rerouteScope(baseUrl, payload, k);
+  overloadReroutes.delete(scope);
+  overloadReroutes.set(scope, `${k}#overload-${randomUUID().slice(0, 8)}`);
   if (overloadReroutes.size > OVERLOAD_REROUTE_MAX) {
     const oldest = overloadReroutes.keys().next().value;
     if (oldest !== undefined) overloadReroutes.delete(oldest);
@@ -185,12 +187,12 @@ export function openaiToResponsesBody(payload: any): any {
 
 /** Codex 订阅流式调用(OAuth Bearer + chatgpt-account-id);归一回 OpenAI 形态。 */
 export async function streamOpenAiResponses(opts: StreamOpts): Promise<StreamResult> {
-  const sentKey = routedSessionKey((opts.payload as any)?.prompt_cache_key);
+  const sentKey = routedSessionKey(opts.baseUrl, opts.payload);
   try {
     return await withStreamIdle(opts.signal, (guard) => runOpenAiResponsesStream(opts, guard, sentKey));
   } catch (err) {
     const runId = (opts.payload as any)?.[RUN_MARK];
-    rerouteAfterOverload(opts.payload, sentKey, typeof runId === 'string' && runId ? runId : undefined, err);
+    rerouteAfterOverload(opts.baseUrl, opts.payload, sentKey, typeof runId === 'string' && runId ? runId : undefined, err);
     throw err;
   }
 }
@@ -240,7 +242,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         ` run=${runId || 'n/a'} echo=${turnStateOn ? 'on' : 'off'}`,
     );
   }
-  if (turnStateOn) rememberTurnState(runId, turnState);
+  // 请求在路上时这把键已被换路由(并发的另一次过载了):它带回的 turn-state 属于旧路由,不记
+  if (turnStateOn && routedSessionKey(baseUrl, payload) === sentKey) rememberTurnState(runId, turnState);
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {

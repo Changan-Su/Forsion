@@ -3,13 +3,13 @@
  * Codex 订阅端点「过载 502 是否跟着 session_id 走」探针。
  *
  * 引擎在订阅端点上把缓存路由键(缺省 `agent:<agentSlug>:<apiModelId>`,见 src/llm/openaiCompat.ts resolveCacheKey)
- * 经 stableSessionUuid 变成请求头 session_id;过载重试(src/llm/retry.ts)不换键。本脚本在同一时间段里
- * 交替发同一份请求体,只换 session_id,看 502 是否集中在某一把键上:
+ * 经 stableSessionUuid 变成请求头 session_id。本脚本直接打订阅端点(不经引擎),在同一时间段里
+ * 交替发同一份请求体,只换 session_id,看过载是否集中在某一把键上:
  *   bad    出事那把键:stableSessionUuid('agent:live-dmtask:<model>')
  *   ctl    换名后不出事的那把固定键:stableSessionUuid('agent:live-dmtask-e9ea49:<model>')
  *   rand   每次一个随机 UUID
  *   sess   按会话取键:每 SESSION_LEN 次换一个随机 UUID
- * 每轮四组随机顺序、串行发;任何一次过载后立刻成对追发「原键」和「新键」(顺序交替),直接比恢复率。
+ * 缺省模式每轮四组随机顺序、串行发;任何一次过载后立刻成对追发「原键」和「新键」(顺序交替),直接比恢复率。
  * 每次尝试单独计数,不经引擎重试层;429 单列、照 Retry-After 等(≤60s),不算 502。
  *
  * 凭据只读 ~/.forsion-dev/provider-auth.json 的 codex 条目(不续期、不写回、不打印)。
@@ -53,7 +53,7 @@ const cred = JSON.parse(readFileSync(AUTH, 'utf8')).codex;
 if (!cred?.access_token || !cred?.account_id) { console.error('no codex credential'); process.exit(2); }
 if (cred.expires_at && cred.expires_at < Date.now() + 30 * 60_000) { console.error('codex token expires within 30 min; refresh via the app first'); process.exit(2); }
 
-// 请求体:所有组完全相同(含 instructions、tools、思考档),只换 session_id。
+// 请求体:缺省模式下所有组完全相同(含 instructions、tools、思考档),只换 session_id;--mode body 按轮换 instructions 末尾一行。
 const filler = Array.from({ length: 120 }, (_, i) =>
   `Rule ${i + 1}: When the user asks about item ${i + 1}, answer briefly, cite the file path you read, and never invent tool results.`).join('\n');
 const body = {
@@ -79,7 +79,7 @@ const bodyFor = () => (MODE === 'body' ? { ...body, instructions: `${body.instru
 
 async function attempt(group, sessionId, tag) {
   const t0 = Date.now();
-  const rec = { at: new Date(t0).toISOString(), group, tag, ...(MODE === 'body' ? { variant } : {}), session: sessionId, status: 0, outcome: 'ok', source: '', ms: 0, ttfbMs: 0, turnState: false, cached: null, prompt: null, err: '' };
+  const rec = { at: new Date(t0).toISOString(), group, tag, ...(MODE === 'body' ? { variant } : {}), session: sessionId, status: 0, outcome: 'incomplete', source: '', ms: 0, ttfbMs: 0, turnState: false, cached: null, prompt: null, err: '' };
   try {
     const res = await fetch(`${BASE}/responses`, {
       method: 'POST',
@@ -121,6 +121,7 @@ async function attempt(group, sessionId, tag) {
           let ev;
           try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
           if (ev.type === 'response.completed') {
+            rec.outcome = 'ok';
             const u = ev.response?.usage || {};
             rec.prompt = u.input_tokens ?? null;
             rec.cached = u.input_tokens_details?.cached_tokens ?? null;
@@ -195,7 +196,8 @@ if (MODE === 'crossturn') {
       if (ev.type === 'response.output_item.done') items.push(ev.item);
       if (ev.type === 'response.failed' || ev.type === 'error') { const e = ev.response?.error || ev.error || ev; failed = `${e?.code || ''} ${e?.message || ''}`.trim(); }
     }
-    return { status: res.status, items, failed: failed || (res.ok ? '' : text.slice(0, 200)) };
+    const terminal = /"type":"response\.(completed|failed|incomplete)"/.test(text);
+    return { status: res.status, items, failed: failed || (!res.ok ? text.slice(0, 200) : terminal ? '' : 'stream ended without a terminal event') };
   };
   for (let i = 0; i < ROUNDS; i++) {
     const keyA = randomUUID();
@@ -214,7 +216,7 @@ if (MODE === 'crossturn') {
   const tally = (k) => { const rs = ct.filter((r) => r.kind === k); return `${rs.filter((r) => r.ok).length}/${rs.length}`; };
   const rep = [`# 换路由后续轮回灌加密推理`, '', `- 时间:${startedAt} ~ ${new Date().toISOString()}(UTC)`, `- 第 2 轮成功:原键 ${tally('same')},新键 ${tally('fresh')}`, `- 失败原文:${[...new Set(ct.filter((r) => r.failed).map((r) => r.failed))].join(' / ') || '无'}`, ''].join('\n');
   writeFileSync(join(OUT, 'crossturn-evidence.json'), JSON.stringify(ct, null, 2));
-  writeFileSync(join(OUT, 'results.json'), JSON.stringify({ model: `codex/${MODEL}`, engine: 'probe', only: ['overload-routing-crossturn'], startedAt, finishedAt: new Date().toISOString(), results: ['same', 'fresh'].map((k) => ({ key: `crossturn-${k}`, name: `换路由后续轮:${k}`, ok: ct.filter((r) => r.kind === k).every((r) => r.ok), ms: 0, tally: tally(k) })) }, null, 2));
+  writeFileSync(join(OUT, 'results.json'), JSON.stringify({ model: `codex/${MODEL}`, engine: 'probe', only: ['overload-routing-crossturn'], startedAt, finishedAt: new Date().toISOString(), results: ['same', 'fresh'].map((k) => ({ key: `crossturn-${k}`, name: `换路由后续轮:${k}`, ok: ct.some((r) => r.kind === k) && ct.filter((r) => r.kind === k).every((r) => r.ok), ms: 0, tally: tally(k) })) }, null, 2));
   writeFileSync(join(OUT, 'report.md'), rep);
   console.log(rep);
   process.exit(0);
@@ -243,7 +245,7 @@ const main = records.filter((r) => r.tag.startsWith('r'));
 const stat = (rs) => {
   const n = rs.filter((r) => r.outcome !== 'ratelimit').length;
   const ol = rs.filter((r) => r.outcome === 'overload');
-  return { n, overload: ol.length, error: rs.filter((r) => r.outcome === 'error').length, ratelimit: rs.filter((r) => r.outcome === 'ratelimit').length, overloadAt: ol.map((r) => r.at), overloadMsMedian: ol.length ? ol.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(ol.length / 2)] : null };
+  return { n, overload: ol.length, error: rs.filter((r) => r.outcome === 'error' || r.outcome === 'incomplete').length, ratelimit: rs.filter((r) => r.outcome === 'ratelimit').length, overloadAt: ol.map((r) => r.at), overloadMsMedian: ol.length ? ol.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(ol.length / 2)] : null };
 };
 const groups = MODE === 'body' ? ['bad', 'ctl'] : ['bad', 'ctl', 'rand', 'sess'];
 const byGroup = Object.fromEntries(groups.map((g) => [g, stat(main.filter((r) => r.group === g))]));
@@ -251,18 +253,19 @@ const follow = {
   same: stat(records.filter((r) => r.tag === 'follow-same')),
   fresh: stat(records.filter((r) => r.tag === 'follow-fresh')),
 };
-const cachedOf = (g) => main.filter((r) => r.group === g && r.outcome === 'ok' && r.prompt).map((r) => (r.cached || 0) / r.prompt);
+// 上游没报 cached_tokens 的样本不计入(不当 0)
+const cachedOf = (g) => main.filter((r) => r.group === g && r.outcome === 'ok' && r.prompt && r.cached !== null).map((r) => r.cached / r.prompt);
 const avg = (xs) => (xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(3) : null);
 
 writeFileSync(join(OUT, 'probe-evidence.json'), JSON.stringify({ startedAt, finishedAt, model: MODEL, fixedKeys: fixed, records }, null, 2));
 writeFileSync(join(OUT, 'results.json'), JSON.stringify({
   model: `codex/${MODEL}`, engine: 'probe', only: [MODE === 'body' ? 'overload-routing-body' : 'overload-routing'], startedAt, finishedAt,
-  results: groups.map((g) => ({ key: `overload-routing-${g}`, name: `过载 502 对照:${g} 组`, ok: true, ms: 0, ...byGroup[g], cachedRatio: avg(cachedOf(g)) }))
-    .concat([{ key: 'overload-routing-follow', name: '过载后成对追发:原键 vs 新键', ok: true, ms: 0, follow }]),
+  results: groups.map((g) => ({ key: `overload-routing-${g}`, name: `过载 502 对照:${g} 组`, ok: byGroup[g].n > 0 && byGroup[g].error === 0, ms: 0, ...byGroup[g], cachedRatio: avg(cachedOf(g)) }))
+    .concat([{ key: 'overload-routing-follow', name: '过载后成对追发:原键 vs 新键', ok: follow.same.error === 0 && follow.fresh.error === 0, ms: 0, follow }]),
 }, null, 2));
 const lines = [
   `# Codex 订阅端点过载 502 × session_id 对照`, '',
-  `- 时间:${startedAt} ~ ${finishedAt}(UTC)`, `- 模型:codex/${MODEL};每轮四组随机顺序串行,${ROUNDS} 轮`, '',
+  `- 时间:${startedAt} ~ ${finishedAt}(UTC)`, `- 模型:codex/${MODEL};每轮 ${groups.length} 组随机顺序串行,${ROUNDS} 轮;results.json 的 ok 只表示这组样本有效(没有传输错、流都收了尾),过载数看下表`, '',
   `| 组 | 键 | 请求 | 过载 | 其他错 | 429 | 过载耗时中位 | 成功请求缓存命中均值 |`, `|---|---|---|---|---|---|---|---|`,
   ...groups.map((g) => `| ${g} | ${g === 'bad' || g === 'ctl' ? fixed[g] : g === 'rand' ? '每次新' : `每 ${SESSION_LEN} 次新`} | ${byGroup[g].n} | ${byGroup[g].overload} | ${byGroup[g].error} | ${byGroup[g].ratelimit} | ${byGroup[g].overloadMsMedian ?? '-'} | ${avg(cachedOf(g)) ?? '-'} |`),
   ...(MODE === 'body' ? ['', `按 instructions 变体:`, ...groups.flatMap((g) => Array.from({ length: BODY_VARIANTS }, (_, v) => { const rs = main.filter((r) => r.group === g && r.variant === v); return `- ${g} 变体 ${v}:${rs.filter((r) => r.outcome === 'overload').length}/${rs.length} 过载`; })), ''] : []),

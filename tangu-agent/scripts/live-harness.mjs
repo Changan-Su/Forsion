@@ -10339,7 +10339,8 @@ Then reply with only the command output.`,
   // 判据看会话树、工具和落盘,不看措辞;措辞只记进报告(「子会话」这类词有没有漏给用户)。
   await scenario('dmtask', 'dmtask 私聊的后台任务:结果回到私聊;提问由私聊转达;停下后不重派;@ 项目开成普通会话', async () => {
     // slug 每次随机:缓存键由 slug 派生,也决定请求落在上游哪台机器。固定 slug 实测成片 502,同时段换个 slug 就没有
-    const slug = `live-dmtask-${randomUUID().slice(0, 6)}`;
+    // LIVE_DMTASK_SLUG 固定 Agent 名(路由键跟着它):复现某一把键在 Codex 订阅端点上过载用
+    const slug = process.env.LIVE_DMTASK_SLUG || `live-dmtask-${randomUUID().slice(0, 6)}`;
     // 私聊和它开的后台任务都在这个 Agent 的 Library 里跑(agentLoop bindSessionFacts),资料放 workspace 它们找不到
     const root = join(home, 'agents', slug, 'Library', 'dmtask');
     const project = join(OUT, 'dmtask-project'); // 放在私聊工作目录之外,才像另一个项目
