@@ -10,7 +10,7 @@ import type { ViewDefinition } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { openNote } from './amadeusNav'
-import { openSession, openNewChat } from './sessionNav'
+import { openSessionHome, openNewChat } from './sessionNav'
 import { parseDeepLink, isSafeVaultPath, isSafeId, type DeepLinkIntent } from './deepLinkPlan'
 import { fileMatchViewType } from './viewFileMatch'
 import { windowKind } from './windowKind'
@@ -121,7 +121,7 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
     }
     case 'session':
       // ponytail: 不预查会话存在性——冷启动时列表可能还没拉到,误拒比开出「加载失败」的会话更糟。
-      openSession(intent.ref!)
+      openSessionHome(intent.ref!)
       return true
     case 'space':
       return switchSpace(intent.ref!) !== null

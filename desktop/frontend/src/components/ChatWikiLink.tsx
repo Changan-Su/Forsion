@@ -164,7 +164,7 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
       <a className="wikilink" data-session-link={sessionId} onClick={(e) => {
         const nt = newTabOf(e)
         if (peekHost && !beside && !nt) { e.stopPropagation(); void import('../sessionNav').then((m) => m.peekSession(peekHost, sessionId, label)); return }
-        void import('../sessionNav').then((m) => m.openSession(sessionId, nt))
+        void import('../sessionNav').then((m) => m.openSessionHome(sessionId, nt))
       }}>
         {label}
       </a>
