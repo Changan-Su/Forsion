@@ -80,6 +80,8 @@ const runsOf = async (sid: string) => (await query<any[]>(`SELECT id, status, in
 const updatesIn = async (sid: string) => (await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = ? AND role = 'user' ORDER BY timestamp`, [sid]))
   .map((r) => String(r.content)).filter((c) => c.startsWith(CHILD_UPDATE_OPEN));
 
+const LONG = 'the full result of the background task, long enough to be recognised inside a longer message';
+
 describe('child sessions', () => {
   it('start_session:可见子会话继承项目与配置;子会话收尾 → 主会话收到回报并自己接着做一轮', async () => {
     await setup();
@@ -184,10 +186,12 @@ describe('child sessions', () => {
   });
 
   it.each([
-    ['最终回复整段在消息里 → 只写行、不再叫醒', '结果如下:\n\nchild  result', '已完成,结果在上面。', 0, false],
-    ['转达时问了用户 → 只写行,并置「等你」', '结果如下:\nchild result', '做完了,要我再改改吗?', 0, true],
-    ['中途只报进度、最后另有结论 → 照常叫醒', '进度:做完一半了', '收到。', 1, false],
-  ])('私聊的任务自己把话发回来:%s', async (_name, sent, parentReply, wakes, awaiting) => {
+    ['最终回复整段在消息里 → 只写行、不再叫醒', `结果如下:\n\n${LONG.replace(/ /g, '  ')}`, LONG, '已完成,结果在上面。', 0, false],
+    ['短回复和消息一样 → 只写行', '2', '2', '一共 2 个。', 0, false],
+    ['短回复只是碰巧出现在消息里 → 照常叫醒', '检查了 20 个文件', '2', '收到。', 1, false],
+    ['转达时问了用户 → 只写行,并置「等你」', LONG, LONG, '做完了,要我再改改吗?', 0, true],
+    ['中途只报进度、最后另有结论 → 照常叫醒', '进度:做完一半了', LONG, '收到。', 1, false],
+  ])('私聊的任务自己把话发回来:%s', async (_name, sent, final, parentReply, wakes, awaiting) => {
     await setup();
     await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
     await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'x' }); // 没有这个 Agent 的文件,私聊那一轮起不来
@@ -198,7 +202,7 @@ describe('child sessions', () => {
     hook = (sid) => {
       if (sid !== 'kid') return { content: parentReply, usage, toolCalls: [], finishReason: 'stop' };
       held = true;
-      return gate.then(() => ({ content: 'child result', usage, toolCalls: [], finishReason: 'stop' }));
+      return gate.then(() => ({ content: final, usage, toolCalls: [], finishReason: 'stop' }));
     };
     const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
     try {

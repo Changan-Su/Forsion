@@ -568,21 +568,27 @@ function directNext(stopped: 'user' | 'other' | null): string {
     : 'Next: tell the user the outcome in this chat; if the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }
 
+/** 最终回复(去掉空白)至少这么长,才按「包含在消息里」认。 */
+const RELAY_CONTAINS_MIN = 40;
+
 /** 任务在这一轮里已经用 send_to_session 把最终回复整段发给私聊、私聊也已据此答过用户 → 返回答用户的那一轮;否则 null(照常叫醒)。
- *  只认「最终回复整段在那条消息里」(忽略空白):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。 */
-async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; reply: string } | null> {
+ *  只认「最终回复整段在那条消息里」(忽略空白):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
+ *  短回复要和消息正文完全一样:「2」也出现在「检查了 20 个文件」里,按包含算会漏掉结果。 */
+async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; at: any; reply: string } | null> {
   const squash = (s: string): string => s.replace(/\s+/g, '');
   const want = squash(finalText);
   if (!want || !run?.created_at) return null;
   const rows = await query<any[]>(
-    `SELECT id, input, assistant_message_id FROM agent_runs WHERE session_id = ? AND status = 'done' AND created_at >= ? ORDER BY created_at DESC LIMIT 20`,
+    `SELECT id, input, assistant_message_id, created_at FROM agent_runs WHERE session_id = ? AND status = 'done' AND created_at >= ? ORDER BY created_at DESC LIMIT 20`,
     [parentId, run.created_at]);
   for (const r of rows) {
     const input = decode(r.input);
-    if (input.fromSession?.id !== childId || !squash(String(input.message || '')).includes(want)) continue;
+    if (input.fromSession?.id !== childId) continue;
+    const body = squash(/^<session_message [^\n]*>\n([\s\S]*)\n<\/session_message>/.exec(String(input.message || ''))?.[1] || '');
+    if (body !== want && !(want.length >= RELAY_CONTAINS_MIN && body.includes(want))) continue;
     const [msg] = r.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [r.assistant_message_id]) : [];
     const reply = String(msg?.content || '').trim();
-    if (reply) return { id: String(r.id), reply };
+    if (reply) return { id: String(r.id), at: r.created_at, reply };
   }
   return null;
 }
@@ -609,7 +615,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
   let stopped: 'user' | 'other' | null = null;
-  let relayed: { id: string; reply: string } | null = null; // 只在私聊里有值:结果已经转达过,这次只写行
+  let relayed: { id: string; at: any; reply: string } | null = null; // 只在私聊里有值:结果已经转达过,这次只写行
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
     if (!k.report_run_id || busy.has(String(k.id))) continue;
@@ -679,10 +685,10 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     await deps().state.insertUserMessage({ id: receiptId, sessionId: parentId, content: text, modelId, attachments: null });
     await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [parentId]);
     await clear();
-    // 转达那一轮收尾时这条回报还挂着,问句没能置「等你」(markAwaitingUser);清掉之后补上。用户已经又说过话的不补
+    // 转达那一轮收尾时这条回报还挂着,问句没能置「等你」(markAwaitingUser);清掉之后补上。之后(含同一秒)又有别的轮次的不补:用户可能已经答过
     if (relayed && endsWithQuestion(relayed.reply)) {
-      const [last] = await query<any[]>(`SELECT id FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, [parentId]);
-      if (String(last?.id) === relayed.id) await markAwaitingUser(parentId, parent.user_id);
+      const later = await query<any[]>(`SELECT id FROM agent_runs WHERE session_id = ? AND id <> ? AND created_at >= ? LIMIT 1`, [parentId, relayed.id, relayed.at]);
+      if (!later.length) await markAwaitingUser(parentId, parent.user_id);
     }
     if(direct && kids.filter(k=>k.report_run_id).length>1)await deliverNow(parentId,opts);
     return;
