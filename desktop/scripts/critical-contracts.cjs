@@ -67,6 +67,9 @@ const suites = {
     'frontend/src/views/activity/readAll.test.ts',
     // Muse 卡收件箱条目:动态小窗按 id 停在那封信,打不开如实退回整页
     'frontend/src/stores/inboxPeek.test.ts',
+    'frontend/src/views/inbox/approvalExplanation.test.ts',
+    'frontend/src/views/inbox/ApprovalSummary.test.tsx',
+    'frontend/src/components/MuseView.approval.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',

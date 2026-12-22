@@ -21,8 +21,9 @@ import { getMuseApproval, decideMuseApproval, type InboxMessage } from '../../se
 import type { PendingApprovalInfo } from '../../types'
 import { readTanguInboxTasks } from '@amadeus/plugins/tanguSeam'
 import { homeTarget } from '../../services/engine/targets'
-import { previewNeedsScrollHint } from '../../components/approvalText'
 import { inboxCardOf, useInboxCards, type PluginInboxCard } from '@amadeus/plugins/inboxCards'
+import { approvalExplanation } from './approvalExplanation'
+import { ApprovalSummary } from './ApprovalSummary'
 
 const UnifiedPageLazy = lazyRetry(() => import('@amadeus/unified/UnifiedPage').then((m) => ({ default: m.UnifiedPage })))
 
@@ -143,6 +144,7 @@ export function ApprovalCard({ id, onSettled }: { id: string; onSettled?: () => 
   }
 
   const reason = row && row !== 'loading' && row !== 'error' ? approvalReasonLabel(row.reason, t) : ''
+  const explanation = row && row !== 'loading' && row !== 'error' ? approvalExplanation(row) : null
   const status = row === 'loading' ? 'loading' : row === 'error' ? 'error' : row ? row.status : 'missing'
   const doneKey = status === 'rejected' ? 'inbox.approval.rejected' : status === 'executing' ? 'inbox.approval.executing' : status === 'failed' ? 'inbox.approval.failed' : 'inbox.approval.approved'
   const settled = row && row !== 'loading' && row !== 'error' && row.status !== 'pending'
@@ -161,9 +163,8 @@ export function ApprovalCard({ id, onSettled }: { id: string; onSettled?: () => 
         <div className="ibx-approval-meta">{t('inbox.approval.missing')}</div>
       ) : (
         <>
-          <div className="ibx-approval-preview">{row.preview}</div>
-          {previewNeedsScrollHint(row.preview) && <div className="ibx-approval-meta">{t('approval.previewScrollHint')}</div>}
-          <div className="ibx-approval-meta">{row.tool}{row.cwd ? ` · ${row.cwd}` : ''}{reason ? ` · ${reason}` : ''}</div>
+          {explanation && <ApprovalSummary explanation={explanation} boxClassName="ibx-approval-preview" hintClassName="ibx-approval-meta" />}
+          <div className="ibx-approval-meta">{explanation?.tool}{row.cwd ? ` · ${row.cwd}` : ''}{reason ? ` · ${reason}` : ''}</div>
           {/* decided_by='system' = 引擎撤回(如升级前的截断预览不可批),不是默认 Agent 的代批意见 */}
           {row.note && <div className="ibx-approval-meta">{row.decided_by === 'system' ? t('inbox.approval.withdrawnSystem') : t('special.muse.approvalNote', { note: row.note })}</div>}
           {row.status === 'pending' ? (

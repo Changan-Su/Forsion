@@ -28,7 +28,8 @@ import { deleteWithUndo, isPendingDelete } from '../views/automation/automationL
 import { condText as ruleCondText, nextHeartbeatAt, noticeText, onlyText, triggerToUpsert } from '../views/automation/lib'
 import '../views/automation/messages'
 import { homeTarget, targetForSession } from '../services/engine/targets'
-import { previewNeedsScrollHint } from './approvalText'
+import { approvalExplanation } from '../views/inbox/approvalExplanation'
+import { ApprovalSummary } from '../views/inbox/ApprovalSummary'
 import { SelectField } from './SelectField'
 import { colTime, roundDuration, roundOutcome, roundTrigger, trackWhen } from './museViewFormat'
 import './museView.css'
@@ -377,7 +378,8 @@ export const MuseView: React.FC<{
             <div className="mv-sh"><b>{t('musePanel.approvals')}</b><span>{pendingN}</span></div>
             {approvals.length === 0 && <div className="mv-hint">{t('special.muse.approvalsEmpty')}</div>}
             {approvals.map((a) => {
-              const title = WRITE_TOOLS.has(a.tool) ? t('musePanel.apWrite') : t('musePanel.apRun', { tool: a.tool })
+              const explanation = approvalExplanation(a)
+              const title = WRITE_TOOLS.has(explanation.tool) ? t('musePanel.apWrite') : t('musePanel.apRun', { tool: explanation.tool })
               if (a.id !== shownApproval) {
                 return (
                   <button key={a.id} type="button" className="mv-ap-row" data-muse-approval={a.id} onClick={() => setOpenApproval(a.id)}>
@@ -396,10 +398,14 @@ export const MuseView: React.FC<{
                   </div>
                   {why && <div className="approval-why">{why}</div>}
                   {/* 批准 = 引擎按原参数直接执行:预览必须多行原样(`# 注释\nrm` 折成一行会像注释),超长给滚动与提示 */}
-                  <div className="approval-preview" style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>{a.preview}</div>
-                  {previewNeedsScrollHint(a.preview) && <div className="approval-why">{t('approval.previewScrollHint')}</div>}
+                  <ApprovalSummary
+                    explanation={explanation}
+                    boxClassName="approval-preview"
+                    boxStyle={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}
+                    hintClassName="approval-why"
+                  />
                   <div className="approval-why">
-                    {a.tool}{a.cwd ? ` · ${a.cwd}` : ''} · {formatMessageTime(a.created_at)}
+                    {explanation.tool}{a.cwd ? ` · ${a.cwd}` : ''} · {formatMessageTime(a.created_at)}
                     {a.note && <div>{t('special.muse.approvalNote', { note: a.note })}</div>}
                   </div>
                   <div className="approval-actions">
