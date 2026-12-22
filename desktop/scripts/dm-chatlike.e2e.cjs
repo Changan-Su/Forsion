@@ -2,7 +2,7 @@
  * Agent 私聊「像聊天」第一步界面(方案 docs/ToBeImproved/私聊聊天化方案_2026-12-18 · A,12-18 用户选定)的真 Electron 台架。
  * 桩引擎扮一台「和小满聊过报销 / 组会,开出三个话题(一个做完、一个等你回复、一个在做),文献助手还没聊过」的电脑。
  * 断言:
- *  D1 对话列顶上是联系人条:头像、名字、状态小字(有话题在等你 → 等你回复);右端「话题 3」带等待点;没有「⋯」
+ *  D1 对话列顶上是联系人条:头像、名字、状态小字(有话题在等你 → 等你回复);右端「话题 4」带等待点;没有「⋯」
  *  D2 助手消息画成左侧气泡:名字条不画,连续几条只第一条有头像;你那边气泡不动、显示头像、不画名字
  *  D3 时间行:第一行带「今天」,隔 5 分钟以上才有下一行,同一天的只写时刻
  *  D4 过程收着:没有过程行,回答下面「用了 4 分钟 · 看过程」;点了展开这一条的过程行
@@ -10,7 +10,7 @@
  *  D6 输入栏一行:没有模式药丸,有模型药丸;占位「发消息给 小满」;替我批准时没有盾牌
  *  D7 点联系人条头像 → 资料卡:多「审批 · 替我批准」「从头开始」两行,没有「私聊」那颗
  *  D8 卡里把审批改成完全放行 → 引擎收到这条私聊的 approvalMode=full-auto;输入栏模型药丸左边出红盾牌,点它开资料卡
- *  D9 点「话题 3」→ 列表三行,等你回复的排最前;点一行 → 对话滚到那一段(开出它的那条回答闪一下)
+ *  D9 点「话题 4」→ 列表四行,等你回复的排最前;点一行 → 对话滚到那一段(开出它的那条回答闪一下)
  *  D10 右栏「概览」里的话题卡(data-card=topics)在、卡头数字 3;没有「委托与自主任务」
  *  D11 左栏小满那行:名字下面最后一句话(引擎 last_line),右边时间
  *  D12 「从头开始」先问一句,确认 → 引擎收到 POST /agent/solo/agent/xiaoman/rotate
@@ -47,7 +47,7 @@ const AGENTS = [
 // 今天(至少比现在早 30 分钟)的几段话:14:02 报销 → 14:05 组会 → 14:09 报销做完
 const T0 = Math.max(new Date().setHours(0, 30, 0, 0), Date.now() - 40 * 60_000)
 const M = (min) => T0 + min * 60_000
-// 第二步的自动话题:名字和开出去的大活同名(列表里不重复,「话题 3」不变)
+// 自动话题:「整理上周报销」和开出去的任务同名(列表和时间行里不重复),「组会」只是聊到,没有任务
 const TAGS = [['u1', '整理上周报销'], ['a1', '整理上周报销'], ['u2', '组会'], ['a2', '组会'], ['a3', '组会'], ['u3', '组会'], ['a4', '组会']]
 const MSGS = [
   { id: 'u1', role: 'user', timestamp: M(0), content: '帮我把上周的报销整理成表，周五前要交' },
@@ -59,23 +59,29 @@ const MSGS = [
   { id: 'a3', role: 'model', agent_slug: 'xiaoman', timestamp: M(8) + 25_000, content: '要不要我把图先导出来？' },
   { id: 'u3', role: 'user', timestamp: M(9), content: '要' },
   { id: 'a4', role: 'model', agent_slug: 'xiaoman', timestamp: M(9) + 30_000, content: '导好了，放在组会文件夹。' },
+  { id: 'u4', role: 'user', timestamp: M(14), content: '顺便把读书笔记也整理一下' },
+  { id: 'a6', role: 'model', agent_slug: 'xiaoman', timestamp: M(14) + 20_000, content: '好，我在后台弄，有要你定的再问你。' },
   { id: 'a5', role: 'model', agent_slug: 'xiaoman', timestamp: M(20), content: '报销理好了：14 笔，一共 ¥3,280。有 2 张发票抬头不对，我标黄了。' },
 ]
 
 async function main() {
   const r = makeReporter()
   const dir = shotDir('dm-chatlike')
-  const seen = { approval: [], rotate: 0, rename: [] }
+  const seen = { approval: [], rotate: 0, rename: [], abort: [] }
   let approval = ''
   const ctx = await launch({
     tag: 'dm-chatlike',
     fixtures: { agents: AGENTS, sessions: [] },
-    stubOverride: async ({ path: p, method, body }) => {
+    stubOverride: async ({ path: p, method, url, body }) => {
       if (p === '/agent/sessions' && method === 'GET') return { sessions: [
-        { ...solo(DM, 'xiaoman', 1, approval ? { approvalMode: approval } : {}), last_line: { role: 'assistant', text: '报销理好了：14 笔，一共 ¥3,280。', at: M(20) } },
+        { ...solo(DM, 'xiaoman', 1, approval ? { approvalMode: approval } : {}), archived: seen.rotate > 0, last_line: { role: 'assistant', text: '报销理好了：14 笔，一共 ¥3,280。', at: M(20) } },
+        ...(seen.rotate ? [solo(DM2, 'xiaoman', 0)] : []),
         solo(LIT, 'wenxian', 300),
-        child(C1, '整理上周报销', 20), child(C2, '读书笔记整理', 6, { awaiting_user: true }), child(C3, '组会', 3, { busy: true }),
-      ] }
+        child(C1, '整理上周报销', 20, { created_at: iso(M(0) + 5_000) }),
+        child(C2, '读书笔记整理', 6, { created_at: iso(M(14) + 5_000), awaiting_user: true }),
+        child(C3, '准备组会材料', 3, { created_at: iso(M(8) + 10_000), ...(seen.abort.length ? {} : { busy: true }) }),
+      // 引擎在 rotate 里把话题改挂到新私聊;桩不跟着换,停下后的整表刷新会把新私聊的话题清空
+      ].map((x) => (seen.rotate && x.parent_session_id === DM ? { ...x, parent_session_id: DM2 } : x)) }
       if (p === '/agent/sessions/attention') return { sessions: [] }
       let m = /^\/agent\/sessions\/([^/]+)\/config$/.exec(p)
       if (m && method === 'GET') return { agent_config: m[1] === DM ? solo(DM, 'xiaoman', 0, approval ? { approvalMode: approval } : {}).agent_config : m[1] === LIT ? solo(LIT, 'wenxian', 0).agent_config : {} }
@@ -90,7 +96,9 @@ async function main() {
       m = /^\/agent\/sessions\/([^/]+)\/dm-topics$/.exec(p)
       if (m && method === 'GET') return { topics: m[1] === DM ? TAGS.map(([id, topic]) => ({ messageId: id, topic, manual: false, at: MSGS.find((x) => x.id === id).timestamp })) : [] }
       if (p === `/agent/sessions/${DM}/dm-topics/rename` && method === 'POST') { seen.rename.push(await body()); return { ok: true, changed: 5 } }
-      if (p === '/agent/runs') return { runs: [] }
+      if (p === '/agent/runs') return { runs: url.searchParams.get('session_id') === C3 && !seen.abort.length ? [{ id: 'run-c3', status: 'running', assistant_message_id: 'c3-a1' }] : [] }
+      m = /^\/agent\/runs\/([^/]+)\/abort$/.exec(p)
+      if (m && method === 'POST') { seen.abort.push(m[1]); return { settled: true, status: 'aborted' } }
       if (p === '/agent/solo/agent/xiaoman/open') return { session: solo(DM, 'xiaoman', 1), created: false }
       if (p === '/agent/solo/agent/wenxian/open') return { session: solo(LIT, 'wenxian', 300), created: false }
       if (p === '/agent/solo/agent/xiaoman/rotate' && method === 'POST') { seen.rotate++; return { session: solo(DM2, 'xiaoman', 0), memory: 'queued' } }
@@ -116,6 +124,17 @@ async function main() {
     })
     r.check('D11 左栏私聊行:名字下面最后一句话,右边时间', row.dm && /报销理好了/.test(row.preview) && /\d{1,2}:\d{2}/.test(row.time), JSON.stringify(row))
 
+    // ── D16 后台任务不漏进会话列表:「全部」筛选下也只有私聊那一行,任务的状态写在这一行上 ──
+    await win.locator('[data-filter="all"]').first().click()
+    await win.waitForTimeout(500)
+    const list = await win.evaluate(() => {
+      const names = [...document.querySelectorAll('.t2o-row .t2o-name')].map((e) => e.textContent)
+      const el = [...document.querySelectorAll('.t2o-row')].find((e) => e.querySelector('.t2o-name')?.textContent === '小满')
+      return { names, dm: el?.textContent || '' }
+    })
+    r.check('D16 「全部」下没有后台任务的行,小满那行标「等你」', !list.names.some((n) => /整理上周报销|读书笔记整理|准备组会材料/.test(n || '')) && /等你|Waiting|Needs you/.test(list.dm), JSON.stringify(list))
+    await win.screenshot({ path: path.join(dir, `list-all${process.env.DARK ? '-dark' : ''}.png`) })
+
     await orbit('小满').click()
     await win.waitForSelector('.t2-dm-bar[data-dm-bar="xiaoman"]', { timeout: 15_000 })
     await win.waitForSelector('#tocmsg-a5', { timeout: 15_000 })
@@ -130,7 +149,7 @@ async function main() {
         more: !!b?.querySelector('.lucide-ellipsis, .lucide-more-horizontal'),
       }
     })
-    r.check('D1 联系人条:名字、状态「等你回复」、「话题 3」带等待点、没有「⋯」', bar.name === '小满' && /等你回复|Waiting/.test(bar.status || '') && /3/.test(bar.topics || '') && bar.dot && !bar.more, JSON.stringify(bar))
+    r.check('D1 联系人条:名字、状态「等你回复」、「话题 4」带等待点、没有「⋯」', bar.name === '小满' && /等你回复|Waiting/.test(bar.status || '') && /4/.test(bar.topics || '') && bar.dot && !bar.more, JSON.stringify(bar))
 
     // ── D2 / D3 / D4 / D5 ──
     const chat = await win.evaluate(() => {
@@ -152,7 +171,7 @@ async function main() {
     r.check('D2 左侧气泡:名字条不画,连续两条只第一条有头像;你那边不画名字', chat.dm && chat.nameHidden && chat.a2Avatar && !chat.a3Avatar && chat.bubbleBg !== 'rgba(0, 0, 0, 0)' && chat.userAvatar && !chat.userName, JSON.stringify(chat))
     const hero = await win.evaluate(() => { const h = document.querySelector('.t2-stream [data-dm-hero]'); const first = document.querySelector('.t2-stream .t2-userwrap, .t2-stream .t2-asst'); return { hero: !!h, name: h?.textContent || '', above: !!h && !!first && h.getBoundingClientRect().top < first.getBoundingClientRect().top } })
     r.check('D2b 聊过以后头像、名字、简介留在线的最上面', hero.hero && /小满/.test(hero.name) && /私人助理/.test(hero.name) && hero.above, JSON.stringify(hero))
-    r.check('D3 时间行:第一行带「今天」,隔 5 分钟以上才有一行', chat.times.length === 3 && /今天|Today/.test(chat.times[0]) && !/今天|Today/.test(chat.times[1] || ''), JSON.stringify(chat.times))
+    r.check('D3 时间行:第一行带「今天」,隔 5 分钟以上才有一行', chat.times.length === 4 && /今天|Today/.test(chat.times[0]) && !/今天|Today/.test(chat.times[1] || ''), JSON.stringify(chat.times))
     r.check('D4a 过程收着,回答下面「用了 4 分钟 · 看过程」', !chat.toolVisible && /用了 4 分钟|Took 4 min/.test(chat.work) && /看过程|Show work/.test(chat.work), chat.work)
     r.check('D5 子会话块画成任务卡(没有卡头)', chat.task && !chat.taskHead, JSON.stringify({ task: chat.task, head: chat.taskHead }))
     await win.screenshot({ path: path.join(dir, `dm${process.env.DARK ? '-dark' : ''}.png`) })
@@ -209,7 +228,7 @@ async function main() {
     }))
     r.check('D14 换话题的时间行写上话题名;空行分开的两段是两个气泡', tagged.rows[0]?.topic === '整理上周报销' && tagged.rows[1]?.topic === '组会' && !tagged.rows[2]?.topic && tagged.a2 === 2, JSON.stringify(tagged))
     await win.screenshot({ path: path.join(dir, `topics-timeline${process.env.DARK ? '-dark' : ''}.png`) })
-    await win.locator('.t2-dm-time[data-dm-topic="组会"] .t2-dm-time-topic').click()
+    await win.locator('.t2-dm-time[data-dm-topic="组会"] .t2-dm-time-topic:not([data-dm-task])').click()
     await win.waitForSelector('.t2-dm-topic-edit input', { timeout: 4000 })
     await win.waitForTimeout(400) // 浮层有入场动效:等它出完再拍
     const editPop = await win.evaluate(() => { const e = document.querySelector(".t2-dm-topic-edit"); if (!e) return null; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 10); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), op: cs.opacity, vis: cs.visibility, pos: cs.position, z: cs.zIndex, onTop: !!hit && e.contains(hit), vw: innerWidth, vh: innerHeight } })
@@ -226,20 +245,36 @@ async function main() {
     await win.waitForSelector('.t2-dm-topics-pop .t2-dm-topic', { timeout: 5000 })
     await win.waitForTimeout(400) // 浮层有入场动效:等它出完再拍
     const pop = await win.evaluate(() => [...document.querySelectorAll('.t2-dm-topics-pop .t2-dm-topic')].map((e) => ({ id: e.getAttribute('data-topic'), st: e.getAttribute('data-status'), text: e.textContent })))
-    r.check('D9a 「话题 3」点开三行,等你回复的排最前', pop.length === 3 && pop[0].id === '7d0d7c11-7a2b-4c1e-9d10-0000000000c2' && /等你回复|Waiting/.test(pop[0].text), JSON.stringify(pop))
+    r.check('D9a 「话题 4」点开四行,等你回复的排最前', pop.length === 4 && pop[0].id === '7d0d7c11-7a2b-4c1e-9d10-0000000000c2' && /等你回复|Waiting/.test(pop[0].text), JSON.stringify(pop))
     await win.screenshot({ path: path.join(dir, `topics-pop${process.env.DARK ? '-dark' : ''}.png`) })
     await win.evaluate(() => document.querySelector('.t2-stream')?.scrollTo({ top: 99999 }))
     await win.locator('.t2-dm-topics-pop .t2-dm-topic[data-topic="7d0d7c11-7a2b-4c1e-9d10-0000000000c1"]').click()
-    const jumped = await win.waitForFunction(() => document.getElementById('tocmsg-a1')?.classList.contains('t2-jump-flash'), null, { timeout: 4000 }).then(() => true, () => false)
-    r.check('D9b 点「整理上周报销」→ 对话跳到开出它的那条回答', jumped, String(jumped))
+    const jumped = await win.waitForFunction((id) => document.querySelector(`.t2-stream [data-dm-task="${id}"]`)?.closest('.t2-dm-time')?.classList.contains('t2-jump-flash'), C1, { timeout: 4000 }).then(() => true, () => false)
+    r.check('D9b 点「整理上周报销」→ 对话跳到它开始的那条时间行', jumped, String(jumped))
 
     // ── D10 概览话题卡 ──
     const rail = await win.evaluate(() => {
       const c = document.querySelector('[data-card="topics"]')
       return { card: !!c, count: c?.querySelector('.t2-tsum-count')?.textContent || '', rows: c ? c.querySelectorAll('.t2-dm-topic').length : 0, delegated: /委托与自主任务|Delegated and autonomous/.test(document.body.textContent || '') }
     })
-    r.check('D10 概览里有话题卡,卡头 3;没有「委托与自主任务」', rail.card && rail.count === '3' && rail.rows === 3 && !rail.delegated, JSON.stringify(rail))
+    r.check('D10 概览里有话题卡,卡头 4;没有「委托与自主任务」', rail.card && rail.count === '4' && rail.rows === 4 && !rail.delegated, JSON.stringify(rail))
     await win.screenshot({ path: path.join(dir, `dm-rail${process.env.DARK ? '-dark' : ''}.png`) })
+
+    // ── D17 状态小字点开后台任务,能跳到它开始的位置、能直接停 ──
+    const taskRows = () => win.evaluate(() => [...document.querySelectorAll('.t2-dm-tasks-pop .t2-dm-task')].map((e) => ({ id: e.getAttribute('data-dm-task').slice(-2), st: e.getAttribute('data-status'), stop: !!e.querySelector('.t2-dm-task-stop') })))
+    const openTasks = async () => { await win.locator('button.t2-dm-bar-status').click(); await win.waitForSelector('.t2-dm-tasks-pop .t2-dm-task', { timeout: 5000 }); await win.waitForTimeout(400) }
+    await openTasks()
+    const tasks = await taskRows()
+    r.check('D17a 只列等你的和在做的,在做的才有「停下」', JSON.stringify(tasks) === JSON.stringify([{ id: 'c2', st: 'wait', stop: false }, { id: 'c3', st: 'run', stop: true }]), JSON.stringify(tasks))
+    await win.screenshot({ path: path.join(dir, `tasks-pop${process.env.DARK ? '-dark' : ''}.png`) })
+    await win.locator(`.t2-dm-task[data-dm-task="${C3}"] .t2-dm-task-main`).click()
+    const atRow = await win.waitForFunction((id) => !!document.querySelector(`.t2-stream .t2-dm-time.t2-jump-flash [data-dm-task="${id}"]`), C3, { timeout: 4000 }).then(() => true, () => false)
+    r.check('D17b 点任务名 → 聊天跳到它开始的那条时间行', atRow, String(atRow))
+    await openTasks()
+    await win.locator(`.t2-dm-task[data-dm-task="${C3}"] .t2-dm-task-stop`).click()
+    const gone = await win.waitForFunction((id) => !document.querySelector(`.t2-dm-task[data-dm-task="${id}"]`), C3, { timeout: 8000 }).then(() => true, () => false)
+    r.check('D17c 「停下」→ 引擎收到这一轮的中止,任务从浮层里消失', gone && JSON.stringify(seen.abort) === '["run-c3"]', JSON.stringify({ gone, abort: seen.abort }))
+    await win.keyboard.press('Escape')
 
     // ── D12 从头开始 ──
     await win.locator('.t2-dm-bar-avatar').click()
@@ -249,6 +284,7 @@ async function main() {
     await win.waitForTimeout(1200)
     r.check('D12 从头开始先问一句,确认后引擎收到 rotate', asked && seen.rotate === 1, JSON.stringify({ asked, rotate: seen.rotate }))
     // 引擎把话题挂到了新私聊上:新的那条立刻也是「话题 3」(不等整表刷新)
+    await win.waitForFunction((id) => document.querySelector(`.t2-chat-view[data-session-id="${id}"]`) && /3/.test(document.querySelector('.t2-dm-bar-topics')?.textContent || ''), DM2, { timeout: 5000 }).catch(() => {})
     const after = await win.evaluate((id) => ({ view: !!document.querySelector(`.t2-chat-view[data-session-id="${id}"]`), topics: document.querySelector('.t2-dm-bar-topics')?.textContent || '' }), DM2)
     r.check('D12b 从头开始后新私聊上话题还在', after.view && /3/.test(after.topics), JSON.stringify(after))
 
