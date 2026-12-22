@@ -323,6 +323,17 @@ function stubOverride({path:p,method,url,body}){
     await win.waitForSelector('.act-pop',{state:'detached'})
     await sleep(600)
     assert.equal(await win.locator('.lcl-preview').count(),0)
+    // 那段会话压在后台标签页上(还挂在页面里):照样弹卡
+    await bell()
+    await click('.act-pop button[title="展开动态"]')
+    await click('.lcl-preview [data-mode=newTab]')
+    await win.waitForSelector('.lcl-preview',{state:'detached'})
+    await win.waitForSelector('.act-side:visible')
+    assert.equal(await win.evaluate(()=>[...document.querySelectorAll('.t2-chat-view[data-session-id="dm-muse"]')].some(el=>el.getClientRects().length===0)),true)
+    await bell()
+    await answer('Muse')
+    await cardComposer.waitFor()
+    await closeCard()
     assert.deepEqual(errors,[])
     console.log('PASS: reply card, preview, dock, restore, read once, targeted reply')
   }catch(e){await shot('failure'); console.error(errors);throw e}

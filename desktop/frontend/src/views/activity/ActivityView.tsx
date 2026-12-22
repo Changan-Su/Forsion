@@ -363,7 +363,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onPeek, local }: List
     const card = (e?: ReactMouseEvent) => {
       close?.()
       if (e?.metaKey || e?.ctrlKey) { setActiveSpace('tangu'); openSession(s.id) }
-      else openReplyCard(s.id, title)
+      else openReplyCard(s.id)
     }
     const go = (e?: ReactMouseEvent) => {
       if (compact) return card(e)

@@ -192,7 +192,7 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
 const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
 export function ChatView({ leaf, params: leafParams }: ViewProps) {
-  // 动态里点开的回复卡:卡不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来(借浮窗与子会话已有的两档)。
+  // 动态里点开的回复卡:不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来。
   // 只在链接预览层里生效:同一组参数落到主区或分屏时按普通会话走。
   const params = leaf.preview && leafParams.replyCard ? { ...leafParams, miniSurface: true, childSurface: true } : leafParams
   const { t } = useI18n()
@@ -1024,7 +1024,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const tailInSummary = !!tailTodo && !!summaryFacts && summaryMounted && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
     && summaryFacts.todos === tailTodo.todos && summaryFacts.todos.length > 0 && progressOpen
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
-  // Muse 排队的审批和卡片在回复卡里照样能答:卡虽借 childSurface 收入口,它看的仍是这段会话本身
+  // 回复卡也带 childSurface,但它看的是这段会话本身:Muse 排队的审批和卡片照样能在卡里答
   const museInbox = mvCfg.soloAgentSlug === 'muse' && (!params.childSurface || !!params.replyCard)
   const museApprovals = useMusePendingApprovals(museInbox)
   const museCards = useMusePendingCards(museInbox, activeId, `${activeMessages.length}:${running}`)
