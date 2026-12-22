@@ -83,7 +83,7 @@ async function main() {
     await win.evaluate(() => {
       const frames = window.__iuiTitle = []
       const tick = () => {
-        const card = [...document.querySelectorAll('.t2-stream .intelligent-ui')].at(-1), h3 = card?.querySelector(':scope > .iui-title')
+        const card = [...document.querySelectorAll('.t2-stream .intelligent-ui')].at(-1), h3 = card?.querySelector('.iui-title')
         if (card) {
           const c = card.getBoundingClientRect(), r = h3?.getBoundingClientRect(), css = h3 && getComputedStyle(h3)
           frames.push({ doc: !!card.dataset.documentId, text: h3?.textContent ?? null, skeleton: !!card.querySelector('.iui-skeleton'),
@@ -98,6 +98,7 @@ async function main() {
     await send('A: 计划晚餐')
     const cardA = cardOf('dA')
     await win.locator('.t2-stream .intelligent-ui:not([data-document-id]) > .iui-title').waitFor({ timeout: 15000 })
+    await win.waitForTimeout(250) // the reply row fades in after the send animation (sendFlight.ts)
     await win.screenshot({ path: path.join(OUT, 'A-title-before-blocks.png') })
     await cardA.waitFor({ timeout: 15000 })
     const frames = await win.evaluate(() => window.__iuiTitle), arrived = frames.findIndex(f => f.doc)
