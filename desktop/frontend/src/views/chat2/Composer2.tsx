@@ -371,6 +371,8 @@ export const Composer2: React.FC<{
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
+  /** 站在输入卡上沿的装饰：绝对定位、不占高度，自己管尺寸和层级（卡是它的定位与 @container 基准）。 */
+  perch?: React.ReactNode
   /** 审批托盘(ChatView 按本会话的待批审批组装):卡外、紧贴输入卡上沿,与 steer 等待区同列。 */
   approvalTray?: React.ReactNode
   /** Agent 私聊(私聊聊天化方案 A,12-18):没有模式药丸(审批在头像资料卡里),完全放行时模型药丸左边一颗红盾牌(点了开资料卡);
@@ -513,7 +515,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -2166,6 +2168,7 @@ export const Composer2: React.FC<{
           </div>
         )}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
+          {perch}
           {advisory}
           {hint && <div className="t2c-hint">{hint}</div>}
           {allRefChips.length > 0 && (

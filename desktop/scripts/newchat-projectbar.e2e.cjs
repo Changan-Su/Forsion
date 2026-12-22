@@ -107,6 +107,7 @@ async function main() {
     const lead = view.locator('.newchat-projectbar .project-selector > .project-pill').first()
     const card = view.locator('.t2c-card')
     const opening = view.locator('[data-self-opening]')
+    const perch = view.locator('.t2-xyra-snowman')
     await pill.waitFor({ timeout: 20_000 })
     const box = async (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } })
     const near = (a, b) => Math.abs(a - b) <= 1
@@ -115,7 +116,9 @@ async function main() {
     const aligned = async (label) => {
       const [l, p, c] = [await box(lead), await box(pill), await box(card)]
       check(`${label}:这一栏最左的胶囊与输入卡左缘对齐`, near(l.left, c.left), { pill: +l.left.toFixed(1), card: +c.left.toFixed(1), diff: +(l.left - c.left).toFixed(1) })
-      check(`${label}:项目胶囊贴在输入卡上方`, p.bottom <= c.top + 1 && c.top - p.bottom < 24, { gap: +(c.top - p.bottom).toFixed(1) })
+      // 卡沿上站着小人时这一栏右侧要让位,极窄列里两枚胶囊各占一行,贴着卡的是最左那一枚
+      const near1 = await perch.count() ? l : p
+      check(`${label}:项目胶囊贴在输入卡上方`, p.bottom <= c.top + 1 && near1.bottom <= c.top + 1 && c.top - near1.bottom < 24, { gap: +(c.top - near1.bottom).toFixed(1) })
     }
     check('这是默认项目(本机),项目胶囊写着它', /Tangu 默认项目/.test(await pill.innerText()), await pill.innerText())
     await aligned('宽窗 1600')
@@ -125,8 +128,15 @@ async function main() {
     check('开场那一行出现了', await opening.count() === 1, await opening.count() ? await opening.innerText() : '没有')
     if (await opening.count()) {
       const [o, p, c] = [await box(opening), await box(pill), await box(card)]
-      check('宽窗:开场与项目胶囊同一行(不单占一行排在胶囊下面)', o.top < p.bottom && o.bottom > p.top, { opening: [o.top, o.bottom].map(Math.round), pill: [p.top, p.bottom].map(Math.round) })
-      check('宽窗:开场靠右,右缘与输入卡右缘对齐', near(o.right, c.right), { opening: +o.right.toFixed(1), card: +c.right.toFixed(1) })
+      // 卡沿上站着小人时右侧让出 290px,一行放不下就折到胶囊上面;没有小人时必须同一行
+      check('宽窗:开场与项目胶囊同一行(有小人时可折到上面),不排在胶囊下面', o.top < p.bottom && (o.bottom > p.top || await perch.count() === 1), { opening: [o.top, o.bottom].map(Math.round), pill: [p.top, p.bottom].map(Math.round) })
+      // Xyra 的空对话里,输入卡上沿右侧站着堆雪人的小人,这一栏给它留了位:开场靠右靠到留位为止;没有小人时靠到卡片右缘
+      const [reserve, ink] = await view.locator('.newchat-projectbar-inner').evaluate((el) => {
+        const cv = el.closest('.t2-chat-col').querySelector('.t2-xyra-snowman'), b = cv && cv.getBoundingClientRect()
+        return [parseFloat(getComputedStyle(el).paddingRight), b ? b.left + b.width * 18 / 128 : null]
+      })
+      check('宽窗:开场靠右,右缘到输入卡右缘(扣掉给小人留的位)', near(o.right, c.right - reserve), { opening: +o.right.toFixed(1), card: +c.right.toFixed(1), reserve })
+      check('宽窗:开场不压在堆雪人的小人上', ink === null ? reserve === 0 : o.right <= ink, { opening: +o.right.toFixed(1), ink })
     }
     await zoom(1.1)
     await aligned('宽窗 110% 缩放')
