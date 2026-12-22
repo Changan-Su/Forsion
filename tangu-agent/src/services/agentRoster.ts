@@ -9,7 +9,7 @@ import { listSharedAgentSkills, SHARED_SKILL_ID_RE } from '../skills/localSkills
 export const AGENT_ROSTER_HEADER = '## Other Agents';
 
 /** 空串 = 没有别的 agent,不注入。 */
-export async function buildAgentRoster(selfSlug: string): Promise<string> {
+export async function buildAgentRoster(selfSlug: string, opts: { viaTasks?: boolean } = {}): Promise<string> {
   const others = (await listAgents()).filter((a) => a.slug !== selfSlug && a.createdBy !== 'system' && !a.disabled);
   if (!others.length) return '';
   const shared = await listSharedAgentSkills(selfSlug).catch(() => []);
@@ -19,8 +19,9 @@ export async function buildAgentRoster(selfSlug: string): Promise<string> {
   });
   return (
     `${AGENT_ROSTER_HEADER}\n` +
+    (opts.viaTasks ? 'Named agents on this machine. To involve one of them, start a background task with `start_session` whose brief tells it to call `delegate` with that slug as agentSlug, or `start_discussion` with it as peer. ' :
     'Named agents on this machine. For a self-contained subtask that fits one of them, call `delegate` with its slug as agentSlug (it runs in that agent\'s persona with its own tools and skills). ' +
-    'To think something through with one, call `start_discussion` with its slug as peer. ' +
+    'To think something through with one, call `start_discussion` with its slug as peer. ') +
     'Skills they share can be borrowed directly with `use_skill` (listed under "Skills shared by other agents").\n' +
     lines.join('\n')
   );

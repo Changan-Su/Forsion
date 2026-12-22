@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -648,7 +648,9 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
   const binding = step?.bindings.get(name);
   const notStarted = (reason: DispatchBlock): ToolResult => ({
-    toolCallId: call.id, name, result: NOT_STARTED[reason], isError: true, metadata: { notStarted: reason },
+    toolCallId: call.id, name, isError: true, metadata: { notStarted: reason },
+    // 每一步都带工具绑定,模型照旧历史叫一件私聊主对话没有的工具时,走的是这里而不是末尾那句「不可用」
+    result: reason === 'undeclared' && withheldFromDirectChat(currentProfile(ctx), ctx, name) ? directChatRefusal(name) : NOT_STARTED[reason],
   });
   if (step) {
     if (!binding) return notStarted('undeclared');
@@ -823,6 +825,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   if (computerUseHiddenNames(currentProfile(ctx), ctx, [name]).length) {
     return { toolCallId: call.id, name, result: `Tool "${name}" was not run. ${computerUseUnavailableReason(ctx.computerUseUnavailable)}`, isError: true };
   }
+  if (withheldFromDirectChat(currentProfile(ctx), ctx, name)) return { toolCallId: call.id, name, result: directChatRefusal(name), isError: true };
   // 目录提示只在本 ctx 真有可解锁目录时给(delegate 无 unlockTools、Muse/自动化全量豁免,这些场景
   // 没有 load_tools,瞎指会把「出路」变成第二次失败——Codex 评审 #4);plan 模式下 custom/MCP 工具
   // 根本不进 ctx、无法逐名识别 → 补一句模式级说明兜底(Codex 评审 #3)。

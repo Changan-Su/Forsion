@@ -106,6 +106,8 @@ describe('child sessions', () => {
     expect(existingTopic('继续「Report B」，不要新开任务',rows)).toBe('2');
     expect(existingTopic('Edit “budget”, do not create a new task',rows)).toBeNull();
     expect(existingTopic('新开一个「Report B」',rows)).toBeUndefined();
+    for(const said of ['别开新任务,就在这里写','不要再开后台任务了','不用起新任务','别新开会话'])expect(existingTopic(said,rows),said).toBeNull();
+    for(const said of ['开个新任务','不要忘了那个任务','别开玩笑,任务呢'])expect(existingTopic(said,rows),said).toBeUndefined();
   });
 
   it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{
@@ -188,6 +190,7 @@ describe('child sessions', () => {
   it.each([
     ['最终回复整段在消息里 → 只写行、不再叫醒', `结果如下:\n\n${LONG.replace(/ /g, '  ')}`, LONG, '已完成,结果在上面。', 0, false],
     ['短回复和消息一样 → 只写行', '2', '2', '一共 2 个。', 0, false],
+    ['只差看不见的字符 → 只写行', '已核对\uFFFC三份\u200B记录', '已核对三份记录', '三份都核对好了。', 0, false],
     ['短回复只是碰巧出现在消息里 → 照常叫醒', '检查了 20 个文件', '2', '收到。', 1, false],
     ['转达时问了用户 → 只写行,并置「等你」', LONG, LONG, '做完了,要我再改改吗?', 0, true],
     ['中途只报进度、最后另有结论 → 照常叫醒', '进度:做完一半了', LONG, '收到。', 1, false],

@@ -117,6 +117,10 @@ export interface ToolContext {
   noChildSessions?: boolean;
   /** 私聊 run（会话配了 soloAgentSlug）：开出去的子会话对用户叫「后台任务」；派往项目的会话不挂在私聊下。 */
   directChat?: boolean;
+  /** 私聊里这一轮要当场把活做完,主对话的工具面不收窄(promptSections.directChatWorksInline):语音通话委派的活、远程起的轮、Muse 手聊。 */
+  directChatInline?: boolean;
+  /** 这一轮私聊主对话的工具面已收窄(没有画卡、写文件、delegate 等)。只由 resolveTools 在取工具说明(definitionFor)时填,别处不要读。 */
+  directChatNarrowed?: boolean;
   /** 插件模式的工具面(services/pluginModes.ts modeToolFace):只留宿主核心工具里点名的 + 这个插件自己登记、点名的。
    *  在 toolRegistry 的 add() 里和其他闸取交集;MCP、自定义工具、别的插件一律不进。 */
   modeFace?: { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> };

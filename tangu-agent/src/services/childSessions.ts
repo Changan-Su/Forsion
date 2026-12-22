@@ -85,10 +85,17 @@ const autoRuns = new Map<string, number>();
 // A request to edit an existing topic never grants permission to fork it.
 // Only use the user's actual message and local, owner-scoped metadata.
 export function existingTopic(message:string,topics:{id:string;title:string}[]) {
-  if(!/(?:不要|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建)(?:一个)?(?:新)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:task|session|topic)/iu.test(message))return;
+  if(!/(?:不要|不用|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建|开|建|起)(?:一个)?(?:新的?)?(?:后台)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:background )?(?:task|session|topic)/iu.test(message))return;
   const labels=Array.from(message.matchAll(/[「“"《]([^」”"》\n]{2,100})[」”"》]/gu),m=>m[1].trim()).filter(Boolean);
   const matches=topics.filter(t=>labels.some(label=>t.title.includes(label)));
   return matches.length===1?matches[0].id:null;
+}
+
+/** 用户这句话排除了新任务、又没点明接哪件旧任务(existingTopic 给 null):私聊这一轮派不出去,主对话得自己做。
+ *  名下任务读不出来也按「没点明」算 —— startChildSession 反正不会放行,留着工具至少做得成。 */
+export async function ruledOutNewTask(message:string,parentId:string,userId:string):Promise<boolean> {
+  if(existingTopic(message,[])===undefined)return false; // 绝大多数消息在这里就走了,不查库
+  return existingTopic(message,await directTopics(parentId,userId).catch(()=>[]))===null;
 }
 
 export async function startChildSession(p: {
@@ -141,7 +148,7 @@ export async function startChildSession(p: {
     const match=existingTopic(String(original.message||''),await directTopics(p.parentId,p.userId));
     if(match!==undefined)throw Error(match?
       'The user requested an existing task. Load send_to_session and use that exact topic id: '+match:
-      'The user ruled out a new session. Use list_linked_sessions and send_to_session, or clarify the intended topic.');
+      'The user ruled out a new session. Do the work yourself in this conversation, or, if it belongs to an existing task, use list_linked_sessions and send_to_session.');
   }
   const source=original.resumeSourceId||original.userMessageId||p.dispatchRun;
   const sessionId = replayable ? uuidv5(JSON.stringify([p.parentId,source,p.title.trim(),p.message.trim(),p.model,p.fork]),uuidv5.URL) : uuidv4();
@@ -572,10 +579,10 @@ function directNext(stopped: 'user' | 'other' | null): string {
 const RELAY_CONTAINS_MIN = 40;
 
 /** 任务在这一轮里已经用 send_to_session 把最终回复整段发给私聊、私聊也已据此答过用户 → 返回答用户的那一轮;否则 null(照常叫醒)。
- *  只认「最终回复整段在那条消息里」(忽略空白):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
+ *  只认「最终回复整段在那条消息里」(忽略空白和零宽、U+FFFC 这类看不见的字符,模型会随手混进去):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
  *  短回复要和消息正文完全一样:「2」也出现在「检查了 20 个文件」里,按包含算会漏掉结果。 */
 async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; at: any; reply: string } | null> {
-  const squash = (s: string): string => s.replace(/\s+/g, '');
+  const squash = (s: string): string => s.replace(/[\s\p{Cf}\uFFFC]+/gu, '');
   const want = squash(finalText);
   if (!want || !run?.created_at) return null;
   const rows = await query<any[]>(
