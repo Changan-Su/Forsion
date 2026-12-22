@@ -298,7 +298,7 @@ describe('child sessions', () => {
     const again = String(await tool('send_to_session').execute({ session_id: idOf(said), message: 'red' }, { ...ctx(), directChat: true, getWorkingMessages: step('Changing it.') }));
     expect(again).toContain('"Changing it."');
     await idle();
-    // 上一步说过的不算这一步应过;拿不到工作消息时也由模型自己判断
+    // 这次调用没带正文,或拿不到工作消息:由模型自己判断
     for (const extra of [{ getWorkingMessages: step('') }, {}]) {
       const silent = await start(extra);
       expect(silent).toContain('Only if you wrote nothing before this call');

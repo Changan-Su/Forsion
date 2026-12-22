@@ -83,12 +83,12 @@ function saidWithCall(ctx: ToolContext): string {
 }
 
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:每一步的正文都会留在回复里,应过的话不能再说一遍。
- *  应没应过由引擎查,查到就把原话摆出来;查不到才让模型自己判断。 */
+ *  同一步有正文就引出来(压掉换行,最多 160 字)并要求不再应;没有时由模型自己判断。 */
 const saidOnce = (ctx: ToolContext): string => {
   if (!ctx.directChat || ctx.directChatInline) return '';
   const said = saidWithCall(ctx);
   return said
-    ? ` The user has already read this message from you, sent together with this call: ${JSON.stringify(said.length > 160 ? `${said.slice(0, 160)}…` : said)}. Do not tell them again, in these or other words, that it has started or that you will bring the result. If nothing else they said still needs an answer, end your turn now with an empty reply.`
+    ? ` This message from you, written together with this call, is already in the chat: ${JSON.stringify(said.length > 160 ? `${said.slice(0, 160)}…` : said)}. Do not tell them again, in these or other words, that it has started or that you will bring the result. If nothing else they said still needs an answer, end your turn now with an empty reply.`
     : ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.';
 };
 
