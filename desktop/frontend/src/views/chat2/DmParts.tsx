@@ -20,6 +20,7 @@ import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
 import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTaskStart, type DmTopic } from './dm'
+import { stopDmTask } from '../../stores/dmTaskStop'
 import { moveDmTopic, renameDmTopic } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
@@ -28,6 +29,9 @@ registerMessages({
   'dm.topicsN': { zh: '话题 {n}', en: 'Topics {n}' },
   'dm.topicsWaiting': { zh: '有话题在等你回复', en: 'A topic is waiting for you' },
   'dm.topics.older': { zh: '更早', en: 'Earlier' },
+  'dm.topic.stop': { zh: '停下', en: 'Stop' },
+  'dm.topic.open': { zh: '看这件任务', en: 'Open task' },
+  'dm.tasks.now': { zh: '正在进行的任务', en: 'Tasks in progress' },
   'dm.topic.run': { zh: '在做', en: 'In progress' },
   'dm.topic.wait': { zh: '等你回复', en: 'Waiting for you' },
   'dm.topic.done': { zh: '做完了', en: 'Done' },
@@ -286,12 +290,24 @@ function openTopicsNative(topics: DmTopic[], t: T, pick: (x: DmTopic) => void): 
   }).then((out) => {
     if (!out.handled) return false
     const hit = out.value && topics.find((x) => x.id === out.value!.id)
-    if (hit) pick(hit)
-    return true
+    if (!hit) return true
+    if (hit.status !== 'run' || !activeDmTasks([hit]).length) { pick(hit); return true }
+    // 抽屉的一行只有一个点击区,放不下「停下」:在做的任务点了再问一层
+    return presentNativeMenu({
+      title: topicTitle(hit, t),
+      sections: [{ items: [{ id: 'open', label: t('dm.topic.open') }, { id: 'stop', label: t('dm.topic.stop') }] }],
+    }).then((next) => {
+      if (next.handled && next.value?.id === 'stop') void stopDmTask(hit.id)
+      else if (!next.handled || next.value?.id === 'open') pick(hit)
+      return true
+    })
   })
 }
 
-function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; topics: DmTopic[]; onPick: (x: DmTopic) => void; onClose: () => void }): React.ReactElement {
+/** 贴着 `anchor` 的小浮层外壳:点外面、按 Escape 都收起。`align='end'` 右对齐(「话题」按钮),`'start'` 左对齐(状态小字)。 */
+function DmPop({ anchor, align, className, label, onClose, children }: {
+  anchor: HTMLElement; align: 'start' | 'end'; className?: string; label: string; onClose: () => void; children: React.ReactNode
+}): React.ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const down = (e: PointerEvent): void => {
@@ -306,11 +322,43 @@ function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; t
   }, [anchor, onClose])
   const r = anchor.getBoundingClientRect()
   const inside = r.height > 160 // 贴着整列(原生栏的退路)时放在列里面的右上角
+  const end = align === 'end'
+  const x = end ? (inside ? r.right - 8 : r.right) : r.left - 8
   return createPortal(
-    <OverlayAt className="t2-dm-topics-pop" x={inside ? r.right - 8 : r.right} y={inside ? r.top + 8 : r.bottom + 6} alignEnd margin={8} innerRef={(el) => { ref.current = el }}>
-      <DmTopicRows topics={topics} onPick={(x) => { onClose(); onPick(x) }} />
+    <OverlayAt className={className ? `t2-dm-topics-pop ${className}` : 't2-dm-topics-pop'} x={x} y={inside ? r.top + 8 : r.bottom + 6} alignEnd={end} margin={8}
+      role="group" aria-label={label} innerRef={(el) => { ref.current = el }}>
+      {children}
     </OverlayAt>,
     document.body,
+  )
+}
+
+/** 在做或在等用户的后台任务。聊天里自己起的话题(`CHAT_TOPIC_PREFIX`)背后没有会话,不算。 */
+export function activeDmTasks(topics: DmTopic[]): DmTopic[] {
+  return topics.filter((x) => (x.status === 'run' || x.status === 'wait') && !x.id.startsWith(CHAT_TOPIC_PREFIX))
+}
+
+/** 状态小字点开的那几行:点任务名跳到聊天里它开始的位置,在做的可以直接停。 */
+function DmTaskRow({ task, onPick }: { task: DmTopic; onPick: (x: DmTopic) => void }): React.ReactElement {
+  const { t } = useI18n()
+  const [stopping, setStopping] = useState(false)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const stop = (): void => {
+    setStopping(true)
+    // 停成功后这一行等列表刷新才消失,这段时间按钮保持不可点;没停成才放开让用户再点
+    void stopDmTask(task.id).then((ok) => { if (!ok && mounted.current) setStopping(false) })
+  }
+  return (
+    <div className="t2-dm-task" data-dm-task={task.id} data-status={task.status}>
+      <button type="button" className="t2-dm-task-main" onClick={() => onPick(task)}>
+        <span className="t2-dm-task-name">{topicTitle(task, t)}</span>
+        <span className="t2-dm-task-state">{topicState(task, t)}</span>
+      </button>
+      {task.status === 'run' && (
+        <button type="button" className="t2-dm-task-stop" disabled={stopping} aria-label={`${t('dm.topic.stop')} ${topicTitle(task, t)}`} onClick={stop}>{t('dm.topic.stop')}</button>
+      )}
+    </div>
   )
 }
 
@@ -326,7 +374,12 @@ export function useTopicsOpener(sessionId: string, topics: DmTopic[]): { open: (
     if (nativeSheetPresenter()) { void openTopicsNative(topics, t, pick).then((ok) => { if (!ok) setAnchor(el) }); return }
     setAnchor(el)
   }
-  const pop = anchor ? <TopicsPop anchor={anchor} topics={topics} onPick={pick} onClose={() => setAnchor(null)} /> : null
+  const close = (): void => setAnchor(null)
+  const pop = anchor ? (
+    <DmPop anchor={anchor} align="end" label={t('dm.topics')} onClose={close}>
+      <DmTopicRows topics={topics} onPick={(x) => { close(); pick(x) }} />
+    </DmPop>
+  ) : null
   return { open, pop }
 }
 
@@ -364,6 +417,10 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
   const { t } = useI18n()
   const c = useDmContact(sessionId, slug, running)
   const { open, pop } = useTopicsOpener(sessionId || '', c.topics)
+  const tasks = sessionId ? activeDmTasks(c.topics) : []
+  const [statusAt, setStatusAt] = useState<HTMLElement | null>(null)
+  // 最后一件停下 / 做完时按钮变回普通文字,浮层跟着收;不清掉的话下一件任务开始时它会自己弹出来
+  useEffect(() => { if (!tasks.length) setStatusAt(null) }, [tasks.length])
   const hit = (from: 'avatar' | 'name') => ({
     role: 'button' as const, tabIndex: 0, 'aria-label': t('dm.openProfile', { name: c.name }), 'aria-expanded': profileOpen === from, 'data-profile-hit': from,
     onClick: (e: React.MouseEvent<HTMLElement>) => onProfile(e.currentTarget, from),
@@ -374,7 +431,10 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
       <span className="t2-dm-bar-avatar" {...hit('avatar')}><AgentAvatar name={c.name} url={c.url} siblings={c.names} fill /></span>
       <span className="t2-dm-bar-id">
         <span className="t2-dm-bar-name" {...hit('name')}>{c.name}</span>
-        <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>
+        {tasks.length
+          ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-expanded={!!statusAt} title={t('dm.tasks.now')}
+              onClick={(e) => { const el = e.currentTarget; setStatusAt((at) => (at ? null : el)) }}>{c.status}</button>
+          : <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>}
       </span>
       <span className="grow" />
       {sessionId && c.topics.length > 0 && (
@@ -384,6 +444,11 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
         </button>
       )}
       {pop}
+      {statusAt && sessionId && tasks.length > 0 && (
+        <DmPop anchor={statusAt} align="start" className="t2-dm-tasks-pop" label={t('dm.tasks.now')} onClose={() => setStatusAt(null)}>
+          {tasks.map((x) => <DmTaskRow key={x.id} task={x} onPick={(hitTask) => { setStatusAt(null); jumpToTopic(sessionId, hitTask, t, statusAt) }} />)}
+        </DmPop>
+      )}
     </div>
   )
 }
