@@ -323,6 +323,8 @@ export interface DisplayFileItem {
   source?: 'generate_image' | 'edit_image' | 'recover_image';
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
+  /** 这份文件没检查过什么(后台任务自己写的一句话,纯文本)。只有私聊处理任务回报那一轮由引擎填,工具不填。 */
+  note?: string;
 }
 
 export interface ToolResult {

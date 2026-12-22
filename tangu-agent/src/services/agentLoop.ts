@@ -2624,6 +2624,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 私聊文件卡兜底(services/dmTurnGates.ts):这一 run 成功写过的文件、交没交过卡(display_file / 图片卡都算)
   const dmFileWrites: Array<{ path: string; cwd?: string }> = [];
   let dmCardShown = false;
+  // 处理后台任务回报的这一轮:任务写的「没检查什么」挂到交出的文件卡上。同一段里的几张都带(界面每条消息只显示一次),换了段不再带
+  let uncheckedNote = typeof input.uncheckedNote === 'string' ? input.uncheckedNote : '';
+  let uncheckedNoteOn = '';
   // Segment flushes drain display cards even when the same turn resumes.
   // Keep only this turn's generated outputs, never the persisted session.
   const turnImages: DisplayFileItem[] = [];
@@ -3956,7 +3959,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const dmWorking = !!dmContract && allToolCalls.length > 0;
       // 收尾闸要用:清空 allToolCalls 之前记下被跳过的动作,和之前还欠着的合在一起(连着插话几次不丢账)。
       // 「另起话题」:那句本来就是叫它把手上的挪走 —— 欠账和这一 run 写过的文件都清掉(旧活的稿子不挂到新话题的回答上)。
-      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; }
+      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; uncheckedNote = ''; }
       else if (dmWorking && firstUser >= 0) {
         const skips = steeredSkips(allToolCalls, allToolResults);
         dmSteer = { left: [...(dmSteer?.left ?? []), ...skips], hadSkips: !!dmSteer?.hadSkips || skips.length > 0, callsSince: 0 };
@@ -4153,6 +4156,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           dmCardShown = true;
+          // 只认带路径的文件(display_file):表情包、生成的图不是任务交的;主对话这一轮自己写的文件也不是
+          if (uncheckedNote && item.path && !item.source && (!uncheckedNoteOn || uncheckedNoteOn === currentAssistantId)
+            && !dmFileWrites.some((w) => path.resolve(w.cwd || '/', w.path) === item.path)) {
+            uncheckedNoteOn = currentAssistantId;
+            item.note = uncheckedNote; // 改原对象:trackCard 按对象引用找凭证
+          }
           trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
           rememberImages([item]);
