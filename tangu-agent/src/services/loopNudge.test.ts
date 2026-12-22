@@ -32,6 +32,15 @@ describe('repeated identical results', () => {
     for (const content of ['3 failed', '3 failed', '1 failed', '1 failed', '0 failed']) expect(step(guard, bash('npm test', content))).toBeUndefined();
   });
 
+  it('ignores the elapsed time that run_bash appends, but not the exit code or the output', () => {
+    const run = (left: number, code: number, seconds: string) => bash('./drain.sh', `stdout:\n${left} items left\n\nexit_code: ${code} | wall_time: ${seconds}s`);
+    const same = new LoopNudgeGuard();
+    step(same, run(8, 0, '0.1')); step(same, run(8, 0, '0.0'));
+    expect(step(same, run(8, 0, '12.3'))).toMatchObject({ kind: 'repeat', count: 3 });
+    const moving = new LoopNudgeGuard();
+    for (const item of [run(8, 0, '0.1'), run(7, 0, '0.1'), run(7, 1, '0.1'), run(6, 1, '0.1')]) expect(step(moving, item)).toBeUndefined();
+  });
+
   it('counts duplicates inside one step once', () => {
     const guard = new LoopNudgeGuard();
     expect(step(guard, bash('make'), bash('make'), bash('make'))).toBeUndefined();

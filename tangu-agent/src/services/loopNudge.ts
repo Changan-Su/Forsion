@@ -30,6 +30,10 @@ const looks = /^(?:read|list|search|glob|find|view|query|recall)_/;
 const lookCommand = /^(?:cd|ls|grep|rg|find|fd|cat|head|tail|sed|awk|wc|stat|pwd|du|tree|file|which|type|echo|printf|sort|uniq|cut|tr|jq|xargs|sqlite3|true|git\s+(?:log|show|diff|status|grep|blame|branch|ls-files))\b/;
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+// run_bash ends its result with the elapsed time (hostExec.ts), which differs between otherwise identical runs.
+const withoutElapsed = (name: string, content: string) => name === 'run_bash'
+  ? content.replace(/^(exit_code: \S+ \| wall_time: )[\d.]+s/gm, '$1')
+  : content;
 
 function parse(call: ToolCall): unknown {
   try { return JSON.parse(call.function.arguments); } catch { return call.function.arguments; }
@@ -90,7 +94,7 @@ export class LoopNudgeGuard {
       if (/\bsleep\s+\d/.test(command) || typeof result.content !== 'string') continue;
 
       const key = digest(JSON.stringify([name, sortedJson(args)]));
-      const version = digest(result.content);
+      const version = digest(withoutElapsed(name, result.content));
       const prior = this.seen.get(key);
       // Two identical calls in one step are one decision.
       if (prior?.step === this.step && prior.version === version) continue;
