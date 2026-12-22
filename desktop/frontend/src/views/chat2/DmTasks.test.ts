@@ -8,7 +8,7 @@ import { setLocaleGlobal } from '../../i18n'
 import { installNativeSheetPresenter, type NativeSheetPayload } from '@lcl/engine'
 
 const api = vi.hoisted(() => ({ stop: vi.fn() }))
-vi.mock('../../stores/dmTaskStop', () => ({ stopDmTask: (...a: unknown[]) => api.stop(...a) }))
+vi.mock('./dmTaskStop', () => ({ stopDmTask: (...a: unknown[]) => api.stop(...a) }))
 vi.mock('../../services/backendService', async (orig) => ({ ...(await orig<object>()), listDmTopicTags: async () => [] }))
 vi.mock('../../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ kind: 'local' }) }))
 

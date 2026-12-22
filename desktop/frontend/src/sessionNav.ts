@@ -6,20 +6,34 @@
 //    否则 activeId 一变就把它一起拖走,用户明明在新标签里开东西,老标签的内容却被换掉
 //    (2026-08-16 用户实报:「他们都会直接替换 A chatview」)。侧栏的聊天不冻:那份是 Space 配方里的
 //    常驻陪伴视图(Coding/Amadeus 空间),冻了等于把用户的主力聊天锁死。
+import { create } from 'zustand'
 import { useApp } from './stores/appStore'
 import { useWorkspace, activeMainPanel, useSpaceStore, setActiveSpace, isPinned, mainOpensBeside } from '@lcl/engine'
 import { planNewChat, planSessionOpen, type ChatLeaf } from './sessionOpenPlan'
 import { registerMessages, translate } from './i18n'
 import { windowKind } from './windowKind'
 import { useChildChat } from './stores/childChatStore'
-import { useDmTaskJump } from './stores/dmTaskJump'
-import { dmTaskParents } from './stores/dmTasks'
+import { dmTaskParents } from '../../../tangu-agent/src/contracts/dmTasks'
 
 registerMessages({
   'orbits.rotate.queued': { zh: '已开新会话，正在后台总结上一段的记忆', en: 'New session started; summarizing the previous one in the background' },
   'orbits.rotate.skipped': { zh: '已开新会话（这次没有采集记忆：记忆补记没开或正忙）', en: 'New session started (memory was not collected this time: memory fill-in is off or busy)' },
   'orbits.rotate.none': { zh: '已开新会话', en: 'New session started' },
 })
+
+/**
+ * 从私聊外面(通知、搜索、活动页、最近使用)打开后台任务时,落点是父私聊里那件任务的位置。
+ * 私聊这时可能还没挂载、历史还没拉完,所以先把目标记在这里,由 ChatView 等消息画出来再跳(见 jumpToTopic),跳完清掉。
+ */
+export interface DmTaskJump { sessionId: string; taskId: string; title: string; seq: number }
+
+let jumpSeq = 0
+
+export const useDmTaskJump = create<{ target: DmTaskJump | null; set: (x: Omit<DmTaskJump, 'seq'>) => void; clear: () => void }>((set) => ({
+  target: null,
+  set: (x) => set({ target: { ...x, seq: ++jumpSeq } }), // 连点同一件也要再跳一次
+  clear: () => set({ target: null }),
+}))
 
 interface PanelLike { id: string; params?: Record<string, unknown> }
 

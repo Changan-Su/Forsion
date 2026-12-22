@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { useApp } from '../../stores/appStore'
-import { isAgentDm, isDmTaskRow } from '../../stores/dmTasks'
+import { isAgentDm, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { rowStatus, type RowStatus } from './sessionTree'
 import { listDmTopicTags, type DmTopicTag } from '../../services/backendService'

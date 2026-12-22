@@ -2,17 +2,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), abort: vi.fn() }))
-vi.mock('../services/agentRunService', async (orig) => ({
+vi.mock('../../services/agentRunService', async (orig) => ({
   ...(await orig<object>()),
   listActiveRuns: (...a: unknown[]) => api.list(...a),
   abortRunAndWait: (...a: unknown[]) => api.abort(...a),
 }))
-vi.mock('../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ kind: 'local' }) }))
+vi.mock('../../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ kind: 'local' }) }))
 
-import '../i18n.generated'
-import '../tangu/store/tanguSlice'
-import { setLocaleGlobal } from '../i18n'
-import { useApp } from './appStore'
+import '../../i18n.generated'
+import '../../tangu/store/tanguSlice'
+import { setLocaleGlobal } from '../../i18n'
+import { useApp } from '../../stores/appStore'
 import { stopDmTask } from './dmTaskStop'
 
 const stop = vi.fn()

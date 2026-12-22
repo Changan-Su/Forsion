@@ -3,7 +3,7 @@
  * 不变量:左栏收走的每一条,都能在父私聊的话题里点到。所以「话题有哪些」(isDmTaskRow)和「左栏收走哪些」(dmTaskParent)都在这里判,
  * dmTaskParent 只会更严。这里只放纯函数:attentionStore 和 views/chat2/dm.ts 都要用,后者又引用前者。
  */
-import type { AgentConfig, SessionRecord } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { AgentConfig, SessionRecord } from './clientTypes.js'
 
 type SoloIdentity = Pick<AgentConfig, 'soloAgentSlug' | 'soloEngineId'>
 

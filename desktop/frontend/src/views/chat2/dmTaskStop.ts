@@ -1,9 +1,9 @@
 /** 私聊里停下一件后台任务。任务的会话多半没有在这个窗口打开过,本地没有它的运行记录,
  *  `tanguSlice.stop` 对这种会话什么也不做就算成功,所以这里先问引擎它有哪几轮在跑,再逐轮停。 */
-import { useApp } from './appStore'
-import { translate } from '../i18n'
-import { targetForSession } from '../services/engine/targets'
-import { abortRunAndWait, listActiveRuns } from '../services/agentRunService'
+import { useApp } from '../../stores/appStore'
+import { translate } from '../../i18n'
+import { targetForSession } from '../../services/engine/targets'
+import { abortRunAndWait, listActiveRuns } from '../../services/agentRunService'
 
 const SETTLED = new Set(['done', 'failed', 'aborted', 'interrupted'])
 

@@ -20,7 +20,7 @@ import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
 import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTaskStart, type DmTopic } from './dm'
-import { stopDmTask } from '../../stores/dmTaskStop'
+import { stopDmTask } from './dmTaskStop'
 import { moveDmTopic, renameDmTopic } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 

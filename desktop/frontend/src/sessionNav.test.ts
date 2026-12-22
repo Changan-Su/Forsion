@@ -13,8 +13,7 @@ vi.mock('@lcl/engine', () => ({
   setActiveSpace: () => {}, isPinned: () => false, mainOpensBeside: () => false,
 }))
 
-import { openSession, openSessionHome } from './sessionNav'
-import { useDmTaskJump } from './stores/dmTaskJump'
+import { openSession, openSessionHome, useDmTaskJump } from './sessionNav'
 
 const row = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `title ${id}`, project_path: null, parent_session_id: null, fork_message_id: null, agent_config: null, ...over })
 

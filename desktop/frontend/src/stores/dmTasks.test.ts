@@ -10,7 +10,7 @@ import type { SessionRecord } from '../../../../tangu-agent/src/contracts/client
 import { dmTopicsOf } from '../views/chat2/dm'
 import { useApp } from './appStore'
 import { __resetAttentionForTests, useSoloStatus } from './attentionStore'
-import { dmTaskParents } from './dmTasks'
+import { dmTaskParents } from '../../../../tangu-agent/src/contracts/dmTasks'
 
 const row = (id: string, over: Record<string, unknown> = {}): SessionRecord => ({
   id, title: id, project_path: null, parent_session_id: null, fork_message_id: null, agent_config: null,
