@@ -87,6 +87,25 @@ it('scales the budget with the window between 512 and 8500 tokens', () => {
   }
 });
 
+it('pages through the whole artifact in a small window, where a page is shorter than its limit', async () => {
+  const full = '中文 mixed "quoted" text\n'.repeat(1500);
+  for (const contextWindow of [32_000, 8_000]) {
+    const small = { ...ctx, contextWindow };
+    const { id } = await persistLargeOutput(small, 'unit', full);
+    let offset: number | null = 0, reconstructed = '';
+    while (offset !== null) {
+      const raw = await readToolOutput(small, { id, offset, limit: 8000 });
+      expect(estimateTokensRough(raw)).toBeLessThanOrEqual(toolOutputTokenBudget(small));
+      const page = JSON.parse(raw);
+      expect(page.text.length).toBeGreaterThan(0);
+      expect(page.text.length).toBeLessThan(8000);
+      if (page.nextOffset !== null) expect(page.nextOffset).toBeGreaterThan(offset);
+      reconstructed += page.text; offset = page.nextOffset;
+    }
+    expect(reconstructed).toBe(full);
+  }
+});
+
 it('returns every requested character of a page, in ASCII and in CJK, without spilling it again', async () => {
   const wide = { ...ctx, contextWindow: 200_000 };
   const { fenceWebText } = await import('./webFence.js');

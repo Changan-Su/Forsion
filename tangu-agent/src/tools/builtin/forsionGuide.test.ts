@@ -229,7 +229,7 @@ describe('forsion_guide topic whats_new(12-18 第 2 期)', () => {
       }
       expect(await run(ctx, { topic: 'whats_new', query: '微信' })).toContain('账号 → 安全');
     }
-    expect(whatsNewBudget({})).toBe(1700); // 不跟着落盘阈值(8500)变大
+    expect(whatsNewBudget({})).toBe(1700); // 落盘阈值是 8500 时仍封顶 1700
     expect(whatsNewBudget({ contextWindow: 8_000 })).toBe(Math.floor(512 * 0.85));
   });
 

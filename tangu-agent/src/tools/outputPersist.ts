@@ -13,9 +13,10 @@ import { webContentNote } from './webFence.js';
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const MAX_PAGE_CHARS = 8000;
-/** One tool result in tokens: 5% of the window, so a parallel batch cannot fill a small one.
+/** One tool result in tokens: 5% of the window. Applies per result; parallel calls add up.
  * The ceiling fits a full read_tool_output page of CJK text (about one token per character)
- * plus its JSON envelope; the same budget bounds pages, so a page is never spilled again. */
+ * plus its JSON envelope. Pages use the same budget, so a page is never spilled again;
+ * inside read_only_code neither is limited, and its own result is budgeted instead. */
 export function toolOutputTokenBudget(ctx: Pick<ToolContext, 'contextWindow'>): number {
   const window = Number(ctx.contextWindow);
   return Math.max(512, Math.min(8500, Math.floor((Number.isFinite(window) && window > 0 ? window : 200_000) * 0.05)));
