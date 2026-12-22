@@ -10365,7 +10365,7 @@ Then reply with only the command output.`,
     const saidAfterReport = (m) => { const rs = reports(m); return rs.length ? m.slice(m.indexOf(rs[rs.length - 1]) + 1).filter((x) => x.role === 'model').map((x) => String(x.content || '')).join('\n') : ''; };
     const readOr = (f) => { try { return readFileSync(join(root, f), 'utf8'); } catch { return ''; } };
     const started = (ev) => (ev.toolCalls || []).filter((x) => x === 'start_session').length;
-    const toldTo = async (kid) => (kid ? (await msgsOf(kid.id)).filter((m) => m.role === 'user').length : 0); // 派给这件任务的话:简报算一条
+    const toldTo = async (kid) => (kid ? (await msgsOf(kid.id)).filter((m) => m.role === 'user' && !String(m.content || '').trimStart().startsWith('<turn_interrupted>')).length : 0); // 派给这件任务的话:简报算一条;中止时引擎自己补的 <turn_interrupted> 不是派活
 
     // ① 交一件活 → 结果回到私聊
     const total = [0, 1, 2].map((i) => { const n = 11 + Math.floor(Math.random() * 80); writeFileSync(join(root, `day${i + 1}.txt`), `访客 ${n}\n`); return n; }).reduce((a, b) => a + b, 0);
