@@ -6,6 +6,7 @@
  *  「等你」不靠模型声明(live 10-17:GPT 6 Luna 三次都没调专门的工具):收尾问句由引擎兜底(childSessions.markIfAsked),阻塞询问走 ask_user。
  * 只在本机引擎;子代理 / 讨论 / Muse / 团队成员 / 通道 / 无人值守 run 不可见。
  */
+import type { Tool } from '../../core/types.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { AppProfile } from '../../seams/appProfile.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -22,6 +23,47 @@ const guard = (profile: AppProfile, ctx: ToolContext): boolean =>
   !!profile.capabilities.hostExec && !(ctx.subAgentDepth && ctx.subAgentDepth >= 1) && !ctx.inDiscussion
   && !ctx.muse && !ctx.teamSessionId && ctx.runOrigin !== 'channel' && ctx.runOrigin !== 'unattended';
 
+const START_SESSION: Tool = {
+  type: 'function',
+  function: {
+    name: 'start_session',
+    description:
+      'Start a child session: a separate, user-visible conversation (listed under this one in the session list; in a direct chat it is a background task the user follows from the chat itself) that works on one self-contained task on its own, '
+      + 'in the same project and with your settings, while this conversation stays free. When it finishes or stops to ask something, its result comes back to you '
+      + 'automatically in a <child_sessions_update> message (once no other child is still running) — you never need to poll or wait. '
+      + 'Use it for independent pieces of work that take a while (research one option each, try an approach, do a separate change); '
+      + 'use delegate instead for a quick lookup whose answer you need right now. One call per independent piece. '
+      + 'Choose context every time: "fresh" — the child sees only your brief, so the brief must be complete; '
+      + '"fork" — the child also gets this conversation so far as background (the brief still says what to do). '
+      + 'If your brief relies on anything said or read here ("the conversation above", "what we discussed", a file you just read) and does not spell it out, you must use "fork" — a fresh child sees none of it and will guess. '
+      + 'The child can message you back with send_to_session. '
+      + 'Optionally pick a cheaper model for read-only work (research, counting, searching) with model; leave it out to use this session\'s model, and keep this session\'s model for writing code. '
+      + 'This is for pieces of the user\'s request that you split off yourself. Outside direct chats, when the user names a separate job that does not belong in this conversation, do not start it on your own: '
+      + 'offer it with an ask card and let them choose — ```forsion-task\ntitle: <short title>\nask: true\n---\n<complete brief>\n``` (buttons "New session" / "Do it here"; nothing starts until they pick).',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short title shown in the session list, in the user\'s language (max ~60 chars).' },
+        message: { type: 'string', description: 'The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically.' },
+        context: { type: 'string', enum: ['fresh', 'fork'], description: '"fresh": the child sees only the brief. "fork": it also gets this conversation so far. Use "fork" whenever the brief leans on this conversation.' },
+        model: { type: 'string', description: 'Optional model for the child (id or part of a name, e.g. "kimi"). Omit to use this session\'s model.' },
+        thinking_level: { type: 'string', enum: [...THINKING_LEVELS], description: 'Optional thinking level for the child. Omit to use this session\'s.' },
+      },
+      // context 必填(同 Claude 的 start_session):选填时 live 10-28 模型写「根据上面的对话」却不传 fork,子会话照着空气编(2/3)
+      required: ['title', 'message', 'context'],
+    },
+  },
+};
+
+/** 私聊主对话那一份:那里没有 delegate,而且任务画在自己记录里的东西私聊看不到,成品要落成文件。 */
+const START_SESSION_IN_CHAT: Tool = {
+  ...START_SESSION,
+  function: { ...START_SESSION.function, description: START_SESSION.function.description
+    .replace('use delegate instead for a quick lookup whose answer you need right now. One call per independent piece. ',
+      'answer a quick lookup yourself. One call per independent piece. '
+      + 'If the user should get something to look at or keep, the message must tell the child to save it as a file and report its absolute path. ') },
+};
+
 export const childSessionsProvider: ToolProvider = {
   id: 'builtin:child_sessions',
   tools: () => [
@@ -30,37 +72,8 @@ export const childSessionsProvider: ToolProvider = {
       mode: 'both',
       isEnabledFor: guard,
       // 不延迟加载:延迟时「开子会话」常被常驻的 delegate 抢走(live 10-17 两次里一次)。send_to_session 留延迟:回报行里点了它的名。
-      definition: {
-        type: 'function',
-        function: {
-          name: 'start_session',
-          description:
-            'Start a child session: a separate, user-visible conversation (listed under this one in the session list; in a direct chat it is a background task the user follows from the chat itself) that works on one self-contained task on its own, '
-            + 'in the same project and with your settings, while this conversation stays free. When it finishes or stops to ask something, its result comes back to you '
-            + 'automatically in a <child_sessions_update> message (once no other child is still running) — you never need to poll or wait. '
-            + 'Use it for independent pieces of work that take a while (research one option each, try an approach, do a separate change); '
-            + 'use delegate instead for a quick lookup whose answer you need right now. One call per independent piece. '
-            + 'Choose context every time: "fresh" — the child sees only your brief, so the brief must be complete; '
-            + '"fork" — the child also gets this conversation so far as background (the brief still says what to do). '
-            + 'If your brief relies on anything said or read here ("the conversation above", "what we discussed", a file you just read) and does not spell it out, you must use "fork" — a fresh child sees none of it and will guess. '
-            + 'The child can message you back with send_to_session. '
-            + 'Optionally pick a cheaper model for read-only work (research, counting, searching) with model; leave it out to use this session\'s model, and keep this session\'s model for writing code. '
-            + 'This is for pieces of the user\'s request that you split off yourself. Outside direct chats, when the user names a separate job that does not belong in this conversation, do not start it on your own: '
-            + 'offer it with an ask card and let them choose — ```forsion-task\ntitle: <short title>\nask: true\n---\n<complete brief>\n``` (buttons "New session" / "Do it here"; nothing starts until they pick).',
-          parameters: {
-            type: 'object',
-            properties: {
-              title: { type: 'string', description: 'Short title shown in the session list, in the user\'s language (max ~60 chars).' },
-              message: { type: 'string', description: 'The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically.' },
-              context: { type: 'string', enum: ['fresh', 'fork'], description: '"fresh": the child sees only the brief. "fork": it also gets this conversation so far. Use "fork" whenever the brief leans on this conversation.' },
-              model: { type: 'string', description: 'Optional model for the child (id or part of a name, e.g. "kimi"). Omit to use this session\'s model.' },
-              thinking_level: { type: 'string', enum: [...THINKING_LEVELS], description: 'Optional thinking level for the child. Omit to use this session\'s.' },
-            },
-            // context 必填(同 Claude 的 start_session):选填时 live 10-28 模型写「根据上面的对话」却不传 fork,子会话照着空气编(2/3)
-            required: ['title', 'message', 'context'],
-          },
-        },
-      },
+      definition: START_SESSION,
+      definitionFor: (ctx) => (ctx.directChatNarrowed ? START_SESSION_IN_CHAT : START_SESSION),
       execute: async (args, ctx) => {
         const message = String(args.message ?? '').trim();
         if (!message) return 'Error: message is required — write the complete brief for the child session.';

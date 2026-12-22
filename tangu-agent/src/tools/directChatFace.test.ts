@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { DIRECT_CHAT_FACE } from '../core/presetTable.js';
-import { directChatContract, directChatWorksInline } from '../profiles/promptSections.js';
+import { DIRECT_CHAT_TASKS_SECTION, directChatWorksInline } from '../profiles/promptSections.js';
+import { DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS } from '../services/agentLoop.js';
 import { captureToolStep, executeTool, getToolDefinitions, listDeferredTools, type ToolContext } from './registry.js';
 import { COMPUTER_USE_CONCURRENCY_KEY, directChatDelegates, listToolProviders, registerToolProvider, resolveTools, unregisterToolProvider } from './toolRegistry.js';
 
@@ -125,5 +126,19 @@ describe('私聊主对话的工具面', () => {
   it('本来就没有的名字不说成「后台任务有」', async () => {
     const r = await executeTool(call('no_such_tool'), host({ directChat: true }));
     expect(r.result).not.toContain('A background task has this tool');
+  });
+
+  it('常驻的提示和工具说明不点名拿掉的工具', () => {
+    const ctx = host({ directChat: true, clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'] });
+    const defs = getToolDefinitions(ctx);
+    const text = (n: string) => String(defs.find((d) => d.function.name === n)?.function.description);
+    expect(text('start_session')).not.toContain('delegate');
+    expect(text('start_session')).toContain('report its absolute path');
+    expect(text('intelligent_ui')).not.toContain('intelligent_ui_html');
+    const inline = getToolDefinitions({ ...ctx, directChatInline: true });
+    expect(inline.find((d) => d.function.name === 'start_session')).toEqual(getToolDefinitions({ ...ctx, directChat: undefined }).find((d) => d.function.name === 'start_session'));
+    for (const prompt of [DIRECT_CHAT_TASKS_SECTION, DM_STEER_NOTE_TASKS, NEW_TOPIC_NOTE_TASKS]) {
+      for (const n of WITHHELD) expect(prompt, n).not.toMatch(new RegExp(`\\b${n}\\b`));
+    }
   });
 });

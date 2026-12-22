@@ -614,7 +614,12 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
   if (directChatDelegates(ctx, out)) {
     for (const [name, t] of out) {
-      if (keepInDirectChat(t, external.has(name))) continue;
+      if (keepInDirectChat(t, external.has(name))) {
+        // 留下的工具里,说明随工具面变的(start_session、intelligent_ui)要知道 delegate、HTML 卡这些不在了
+        const describe = external.has(name) ? undefined : t.definitionFor;
+        if (describe) out.set(name, { ...t, definitionFor: (c) => describe({ ...c, directChatNarrowed: true }) });
+        continue;
+      }
       out.delete(name);
       sources?.delete(name); origins?.delete(name); owners?.delete(name);
     }
