@@ -26,6 +26,7 @@ import { displaySessionTitle } from '../../sessionTitle'
 import { catalogStatusOf, modelNameById } from '../../components/ModelPill'
 import { StatusMark } from './AttentionDot'
 import { rowStatus, type RowStatus } from './sessionTree'
+import { useIsAgentDm } from './dm'
 import { openBtw, useBtw } from './btwStore'
 import { splitRelay } from './btwRelay'
 
@@ -49,9 +50,11 @@ registerMessages({
   'childs.why.other': { zh: '出错了', en: 'something went wrong' },
   'childs.upd.failedWhy': { zh: '{title} 失败了：{why}', en: '{title} failed: {why}' },
   'childs.reply': { zh: '去回复', en: 'Reply' },
+  'childs.letAnswerMsg.dm': { zh: '后台任务「{title}」在等回答，你替我回答它吧。', en: 'The background task "{title}" is waiting for an answer. Please answer it for me.' },
   'childs.letAnswer': { zh: '让 Tangu 回答', en: 'Let Tangu answer' },
   'childs.letAnswerMsg': { zh: '子会话「{title}」在等回答，你替我回答它吧。', en: 'The child session "{title}" is waiting for an answer. Please answer it for me.' },
   'childs.update': { zh: '子会话回来了', en: 'Child sessions are back' },
+  'childs.update.dm': { zh: '后台任务有消息了', en: 'Background task update' },
   'childs.upd.finished': { zh: '{title} 做完了', en: '{title} finished' },
   'childs.upd.waiting_for_user': { zh: '{title} 在等回答', en: '{title} is waiting for an answer' },
   'childs.upd.failed': { zh: '{title} 出错了', en: '{title} failed' },
@@ -67,6 +70,8 @@ registerMessages({
   'childs.pill.wait': { zh: '{n} 个等你', en: '{n} need you' },
   'childs.pill.waitOne': { zh: '{n} 个等你', en: '{n} needs you' },
   'childs.pill.title': { zh: '回到子会话', en: 'Back to child sessions' },
+  'childs.head.dm': { zh: '后台任务', en: 'Background tasks' },
+  'childs.pill.title.dm': { zh: '回到后台任务', en: 'Back to background tasks' },
   'sessmsg.from': { zh: '{title} 发来消息', en: 'Message from {title}' },
   'sessmsg.fromPeer': { zh: '另一个会话「{title}」发来消息', en: 'Message from another session, “{title}”' },
   'sessmsg.peerNote': { zh: '不是你说的 · 这一轮的审批档不会比发消息那边松', en: 'Not from you · this turn’s approval level is never looser than the sender’s' },
@@ -178,6 +183,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
   const sub = useLastReply(s.id, status, true)
   const title = displaySessionTitle(s.title, t)
   const openerId = fromId || s.parent_session_id || parentId
+  const dm = useIsAgentDm(openerId)
   const openerModel = useApp((st) => (st.sessions.find((x) => x.id === openerId) || st.archivedSessions.find((x) => x.id === openerId))?.model_id)
   // 只在两边都知道、且不一样时画:子会话跟着开它的会话用同一个模型是缺省,不必说
   const ownModel = s.model_id && openerModel && s.model_id !== openerModel ? s.model_id : ''
@@ -213,7 +219,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
       {status === 'wait' && (
         <div className="t2-taskcard-actions t2-child-actions">
           <button type="button" className="primary" onClick={(e) => { e.stopPropagation(); open(e) }}><CornerDownRight size={12} /> {t('childs.reply')}</button>
-          {onSuggest && <button type="button" onClick={(e) => { e.stopPropagation(); onSuggest(t('childs.letAnswerMsg', { title })) }}><Sparkles size={12} /> {t('childs.letAnswer')}</button>}
+          {onSuggest && <button type="button" onClick={(e) => { e.stopPropagation(); onSuggest(t(dm ? 'childs.letAnswerMsg.dm' : 'childs.letAnswerMsg', { title })) }}><Sparkles size={12} /> {t('childs.letAnswer')}</button>}
         </div>
       )}
     </div>
@@ -388,6 +394,7 @@ export function ChildSessionsPill({ rootRef, sessionId, onJump }: {
   const running = useApp((s) => s.runningBySession)
   const unread = useApp((s) => s.unread)
   const attention = useSessionAttention()
+  const dm = useIsAgentDm(sessionId)
   const statusById = new Map<string, RowStatus>()
   const { ids, run, wait } = childPillCounts(sessionId, sessions, (k) => {
     const st = rowStatus(k, !!attention.get(k.id), !!running[k.id], unread.has(k.id))
@@ -434,9 +441,9 @@ export function ChildSessionsPill({ rootRef, sessionId, onJump }: {
     if (target) onJump(target)
   }
   return (
-    <button type="button" className="t2-deckpill t2-childpill" data-child-pill={`${run}:${wait}`} title={t('childs.pill.title')} onClick={jump}>
+    <button type="button" className="t2-deckpill t2-childpill" data-child-pill={`${run}:${wait}`} title={t(dm ? 'childs.pill.title.dm' : 'childs.pill.title')} onClick={jump}>
       <Split size={13} />
-      <span>{t('childs.head')}</span>
+      <span>{t(dm ? 'childs.head.dm' : 'childs.head')}</span>
       {run > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="run" inline /><span>{t('childs.pill.run', { n: run })}</span></>}
       {wait > 0 && <><span className="t2-deckpill-sep">·</span><StatusMark status="wait" inline /><span>{t(wait === 1 ? 'childs.pill.waitOne' : 'childs.pill.wait', { n: wait })}</span></>}
     </button>
@@ -446,10 +453,11 @@ export function ChildSessionsPill({ rootRef, sessionId, onJump }: {
 export function ChildUpdateLine({ content, parentId }: { content: string; parentId?: string }) {
   const { t } = useI18n()
   const rows = parseChildUpdate(content)
+  const dm = useIsAgentDm(parentId)
   return (
     <div className="t2-sys t2-child-update" data-child-update={rows.length}>
       <CornerDownRight size={12} />
-      <span>{t('childs.update')}</span>
+      <span>{t(dm ? 'childs.update.dm' : 'childs.update')}</span>
       {rows.map((r) => r.status === 'failed'
         ? <FailedChildItem key={r.id} parentId={parentId} row={r} />
         : <span key={r.id} className="t2-child-update-item" data-status={r.status}>{t(`childs.upd.${r.status in UPD ? r.status : 'finished'}`, { title: r.title })}</span>)}

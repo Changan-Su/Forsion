@@ -12,6 +12,7 @@
  *  D8 卡里把审批改成完全放行 → 引擎收到这条私聊的 approvalMode=full-auto;输入栏模型药丸左边出红盾牌,点它开资料卡
  *  D9 点「话题 4」→ 列表四行,等你回复的排最前;点一行 → 对话滚到那一段(开出它的那条回答闪一下)
  *  D10 右栏「概览」里的话题卡(data-card=topics)在、卡头数字 4;没有「委托与自主任务」
+ *  D18 任务送回结果的那一行叫「后台任务」,不叫子会话
  *  D11 左栏小满那行:名字下面最后一句话(引擎 last_line),右边时间
  *  D12 「从头开始」先问一句,确认 → 引擎收到 POST /agent/solo/agent/xiaoman/rotate
  *  D13 没聊过的文献助手:头像、名字、简介、固定招呼「你好，我是文献助手。」;没有卜算子建议;联系人条右端没有「话题」
@@ -61,6 +62,7 @@ const MSGS = [
   { id: 'a4', role: 'model', agent_slug: 'xiaoman', timestamp: M(9) + 30_000, content: '导好了，放在组会文件夹。' },
   { id: 'u4', role: 'user', timestamp: M(14), content: '顺便把读书笔记也整理一下' },
   { id: 'a6', role: 'model', agent_slug: 'xiaoman', timestamp: M(14) + 20_000, content: '好，我在后台弄，有要你定的再问你。' },
+  { id: 'r1', role: 'user', timestamp: M(20) - 10_000, content: `<child_sessions_update>\n<child id="${C1}" title="整理上周报销" status="finished">\n14 笔\n</child>\n</child_sessions_update>` },
   { id: 'a5', role: 'model', agent_slug: 'xiaoman', timestamp: M(20), content: '报销理好了：14 笔，一共 ¥3,280。有 2 张发票抬头不对，我标黄了。' },
 ]
 
@@ -174,6 +176,8 @@ async function main() {
     r.check('D3 时间行:第一行带「今天」,隔 5 分钟以上才有一行', chat.times.length === 4 && /今天|Today/.test(chat.times[0]) && !/今天|Today/.test(chat.times[1] || ''), JSON.stringify(chat.times))
     r.check('D4a 过程收着,回答下面「用了 4 分钟 · 看过程」', !chat.toolVisible && /用了 4 分钟|Took 4 min/.test(chat.work) && /看过程|Show work/.test(chat.work), chat.work)
     r.check('D5 子会话块画成任务卡(没有卡头)', chat.task && !chat.taskHead, JSON.stringify({ task: chat.task, head: chat.taskHead }))
+    const upd = await win.evaluate(() => document.querySelector('.t2-child-update')?.textContent || '')
+    r.check('D18 任务送回结果的那一行叫「后台任务」,不叫子会话', /后台任务|Background task/.test(upd) && /整理上周报销/.test(upd) && !/子会话|child session/i.test(upd), upd)
     await win.screenshot({ path: path.join(dir, `dm${process.env.DARK ? '-dark' : ''}.png`) })
     await win.locator('#tocmsg-a1 .t2-dm-work button').click()
     const opened = await win.evaluate(() => { const g = document.querySelector('#tocmsg-a1 .tool-group'); return !!g && g.getBoundingClientRect().height > 0 })
