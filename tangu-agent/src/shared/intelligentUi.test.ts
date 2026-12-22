@@ -85,6 +85,7 @@ describe('Intelligent UI trust boundary and semantic streaming', () => {
       [{ min: 1, max: 5000, step: 100, initial: 1500 }, 1501],
       [{ min: 1, max: 2000, step: 100, initial: 1990 }, 1901],
       [{ min: 0, max: 1, step: 0.1, initial: 0.34 }, 0.3],
+      [{ min: 0, max: 0.9999999, step: 0.1, initial: 0.96 }, 0.9999999],
       [{ min: 0, max: 1, step: 0.1, initial: 0.30000000000000004 }, 0.30000000000000004],
     ] as const) {
       const doc = start(input)

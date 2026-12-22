@@ -189,9 +189,8 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
       const min = num(o.min, `${p}.min`, options.data ? -1e9 : 0), max = num(o.max, `${p}.max`, min), step = num(o.step, `${p}.step`, 0.001)
       const start = num(o.initial, `${p}.initial`, min, max)
       if (step > Math.max(max - min, 1)) fail(`${p}.step`, 'step must fit between min and max')
-      // Models start a slider at a round number off its grid, such as min 1, step 100, initial 1500 (live
-      // 2026-12-22). Move it to the nearest reachable step instead of rejecting the card. A value already
-      // on the grid keeps its exact number.
+      // A start inside the range but off the grid, such as min 1, step 100, initial 1500, moves to the
+      // nearest reachable step. A value already on the grid keeps its exact number.
       const ticks = (start - min) / step
       const initial = Math.abs(ticks - Math.round(ticks)) > 1e-6 ? snapUIValue(start, { min, max, step }) : start
       if (!options.data) return { ...common, kind: 'number', min, max, step, initial }
@@ -347,7 +346,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         return { ...common, kind: 'form', fields }
       }
       case 'controls': {
-        // Models name the list after its block kind (live 2026-12-22). inputIds wins when both are present.
+        // A list named after its block kind reads as inputIds. inputIds wins when both are present.
         const key = o.inputIds === undefined && o.controls !== undefined ? 'controls' : 'inputIds'
         return { ...common, kind: 'controls', inputIds: list(o[key], `${p}.${key}`, 8, (v, q) => {
           const ref = id(v, q)
@@ -485,9 +484,10 @@ export function parseUIDraft(text: string, options: { actions?: boolean; data?: 
   return undefined
 }
 
-/** Keep values on the declared grid without accumulating IEEE-754 error on repeated clicks. */
+/** Keep values on the declared grid without accumulating IEEE-754 error on repeated clicks. The last step
+ *  tolerates a range a hair short of it, so the result is capped at max. */
 export function snapUIValue(value: number, input: { min: number; max: number; step: number }): number {
   const maxTicks = Math.floor((input.max - input.min) / input.step + 1e-6)
   const ticks = Math.max(0, Math.min(maxTicks, Math.round((value - input.min) / input.step)))
-  return Number((input.min + ticks * input.step).toPrecision(15))
+  return Math.min(input.max, Number((input.min + ticks * input.step).toPrecision(15)))
 }
