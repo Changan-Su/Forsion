@@ -627,23 +627,17 @@
   .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 10px; }
 }
 /* ── 站在输入卡上沿的 Xyra(XyraSnowman.tsx,Composer2 的 perch 插槽)──
-   画布 128×80 格,第 68 行是地面,对齐卡片上沿,下面 12 格的薄雪压在卡面上。--px = 一格几 px,只取整数,否则像素糊。
-   对话列窄到她会碰上居中的标题就减半。画布在 .t2c-card 里,而卡片自己也是容器,直接给画布写 @container 查到的是卡宽;
-   所以把一格的大小写在卡片上,查的就是对话列,和下面那一栏的让位在同一个宽度切换。
+   画布 128×80 格,一格固定 1px,不随对话列宽变:列宽会跟着窗口和侧栏变,跟着它换档,人就忽大忽小。
+   第 68 行是地面,对齐卡片上沿,下面 12 格的薄雪压在卡面上。
    层级低于输入卡的菜单和弹层(30)。 */
 .t2-xyra-snowman {
-  --px: var(--xyra-px, 2px);
-  position: absolute; right: var(--xyra-right, 28px); bottom: 100%; z-index: 2;
-  width: calc(var(--px) * 128); height: calc(var(--px) * 80); margin-bottom: calc(var(--px) * -12);
+  position: absolute; right: 18px; bottom: 100%; z-index: 2;
+  width: 128px; height: 80px; margin-bottom: -12px;
   pointer-events: none; image-rendering: pixelated;
 }
 /* 上面那一栏给她让位,放不下的照旧往上折。 */
-.newchat-projectbar[data-perch] > .newchat-projectbar-inner { padding-right: 290px; }
-@container (max-width: 816px) {
-  .t2c-card { --xyra-px: 1px; --xyra-right: 18px; }
-  .newchat-projectbar[data-perch] > .newchat-projectbar-inner { padding-right: 136px; }
-}
-/* 列再窄:开场那一行独占最上面一行、不让位,下边距抬到高过半号的她(高出卡沿 48px),否则会被挤成好几行。
+.newchat-projectbar[data-perch] > .newchat-projectbar-inner { padding-right: 136px; }
+/* 列再窄:开场那一行独占最上面一行、不让位,下边距抬到高过她(高出卡沿 48px),否则会被挤成好几行。
    项目名的上限 = 列宽 - 两侧内边距 20 - 让位 136 - 胶囊自己的图标与内距 56:网格里居中的字不会自己缩,不设上限会压到图标。 */
 @container (max-width: 620px) {
   .newchat-projectbar[data-perch] [data-self-opening] { flex: 0 0 calc(100% + 136px); margin-right: -136px; margin-bottom: 30px; }
