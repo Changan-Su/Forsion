@@ -276,6 +276,7 @@ export async function prepareEngineAgentHandoff(p: EngineAgentHandoffInput) {
     ...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId: p.runId, sessionId: p.sessionId, caps: clientCapabilities, runSignal: p.signal }) } : {}),
     displayFile: (item) => {
       if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && p.displayFiles.length < MAX_HANDOFF_DISPLAY_FILES) {
+        delete item.note; // 只由主循环在处理任务回报时填
         p.displayFiles.push(item);
         p.publish('display_file', item);
       }

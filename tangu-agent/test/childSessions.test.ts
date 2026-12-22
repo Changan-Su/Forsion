@@ -265,6 +265,38 @@ describe('child sessions', () => {
     expect((await updatesIn(P))[1]).not.toContain('The app then shows the `Not checked:` line beside the file');
   });
 
+  it('主对话同一步里自己写、自己交的文件不带;任务的文件照带', async () => {
+    await directSetup({ soloAgentSlug: 'aria', agentSlug: 'aria', noChildSessions: true });
+    writeFileSync(join(home!, 'a.html'), 'x');
+    const own = join(home!, 'agents/aria/Library/own.md');
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(`做好了。\nNot checked: ${NOTE}`);
+      if (handed) return say('做好了。');
+      handed = true;
+      const write = act('write_file', { path: own, content: 'x' });
+      return { ...write, toolCalls: [...write.toolCalls, ...act('display_file', { path: own }, { path: join(home!, 'a.html') }).toolCalls] };
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await runsOf(P)).some((r) => r.input.childReport && r.status === 'done'));
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['own.md', undefined], ['a.html', NOTE]]);
+  });
+
+  it('任务那一轮被插话拆成几条:读最后一条的「没检查」,并补进摘要', async () => {
+    await directSetup();
+    const kid = `${P}-split`;
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Split', 'm1', 'user', ?, ?)`, [kid, P, `${kid}-r`]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, assistant_message_id) VALUES (?, ?, 'u1', 'done', '{}', ?)`, [`${kid}-r`, kid, `${kid}-1`]);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 1, 'turn_boundary', ?)`, [`${kid}-r`, JSON.stringify({ newAssistantId: `${kid}-2` })]);
+    for (const [id, content] of [[`${kid}-1`, '先写了一半'], [`${kid}-2`, `都写好了。\nNot checked: ${NOTE}`]]) {
+      await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'model', ?, 1)`, [id, kid, content]);
+    }
+    await deliverPendingChildReports();
+    await idle();
+    expect((await updatesIn(P))[0]).toContain(`先写了一半\nNot checked: ${NOTE}\n</child>`);
+  });
+
   it('私聊漏交文件,引擎补的卡也带「没检查」', async () => {
     // 私聊的工作目录是 Agent 自己的 Library,任务写在 home:不授权这个目录,补卡会当成工作区外的跳过
     await directSetup();

@@ -590,7 +590,7 @@ function reportReady(run: any): boolean {
 }
 
 /** 任务写了「没检查什么」、这一轮又交得出文件卡时给主对话的话(回报和 send_to_session 两条路共用)。 */
-const NOTE_ON_CARD = 'Hand the file over with `display_file`. The app then shows the `Not checked:` line beside the file, so the user already sees it: leave it out of your message, in any wording, and do not mention that something was not run, opened or checked. Only if there is no file to hand over, tell the user in a few plain words what was not checked.';
+const NOTE_ON_CARD = 'Hand the file over with `display_file`. The app then shows the `Not checked:` line beside the file, so the user already sees it: leave it out of your message, in any wording, and do not mention that something was not run, opened or checked. Only if there is no file to hand over, or `display_file` returns an error, tell the user in a few plain words what was not checked.';
 
 /** 私聊回报的收尾指示。被停下的也走回报这条路，不写明的话模型会当成失败去重派。
  *  只有 cancel_requested = 'user' 才说是用户停的;超时、急停和没记下原因的一律说中性的。 */
@@ -599,7 +599,7 @@ function directNext(stopped: 'user' | 'other' | null, noteOnCard: boolean): stri
     ? `Next: ${stopped === 'user' ? 'the user stopped it' : 'it was stopped'} before it finished. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.`
     : 'Next: tell the user the outcome in this chat. '
       + (noteOnCard
-        ? `${NOTE_ON_CARD} If something was not finished, tell them that in either case. `
+        ? `${NOTE_ON_CARD} If part of the work itself was left undone, say so in either case; a result that was only not run or not checked does not count as undone. `
         : 'If the report says that something was not checked, not opened or not finished, tell them that too, in a few plain words; do not paste a `Not checked:` line as it stands. ')
       + 'If the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }
@@ -627,6 +627,15 @@ async function relayedAlready(parentId: string, childId: string, run: any, final
     if (reply) return { id: String(r.id), at: r.created_at, reply };
   }
   return null;
+}
+
+/** 这一轮被插话拆成几条时,最后那一条的正文(段落切换记在 turn_boundary 事件里);没拆过、读不到返回 undefined。 */
+async function lastSegmentOf(run: any): Promise<string | undefined> {
+  const [ev] = await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'turn_boundary' ORDER BY seq DESC LIMIT 1`, [run.id]).catch(() => []);
+  const id = decode(ev?.payload).newAssistantId;
+  if (!id) return undefined;
+  const [msg] = await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [String(id)]);
+  return msg ? String(msg.content || '') : undefined;
 }
 
 async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promise<void> {
@@ -683,9 +692,10 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     const [msg] = run?.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [run.assistant_message_id]) : [];
     const text = String(msg?.content || (status === 'failed' ? '' : run?.error) || '').trim();
     if (direct && status === 'finished') relayed = await relayedAlready(parentId, String(k.id), run, text);
-    if (direct && run?.status === 'done') uncheckedNote = uncheckedNoteOf(msg?.content);
-    // 那一行在最末尾,截断会丢掉它:补回来,没有文件卡可挂时主对话要照着说
-    const excerpt = relayed ? '(same as the message it already sent to this chat)' : text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]${uncheckedNote ? `\n${UNCHECKED_LABEL} ${uncheckedNote}` : ''}` : text || '(no reply)';
+    if (direct && run?.status === 'done') uncheckedNote = uncheckedNoteOf(await lastSegmentOf(run) ?? msg?.content);
+    // 截断、或那一轮被插话拆成几条时,摘要里没有末尾那一行:补回来,没有文件卡可挂时主对话要照着说
+    const noteLine = uncheckedNote && (text.length > EXCERPT_CHARS || !uncheckedNoteOf(text)) ? `\n${UNCHECKED_LABEL} ${uncheckedNote}` : '';
+    const excerpt = relayed ? '(same as the message it already sent to this chat)' : text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]${noteLine}` : `${text || '(no reply)'}${noteLine}`;
     const askedBlock = asked.length ? `\nIt asked (ask_user, not answered yet):\n${asked.map((q) => `- ${q}`).join('\n')}` : '';
     // 失败的写明原因(类别 + 原文一行),放在元素里第一行:不给 <child> 加属性 —— 旧桌面的解析要求 status 后紧跟 `">`,加了属性整行认不出(界面引擎分开热更新)。
     // 界面据此在主会话那一行写原因、给「重试」(ChildSessions.tsx parseChildUpdate)。

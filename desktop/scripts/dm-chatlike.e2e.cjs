@@ -83,7 +83,7 @@ const CARD_MSGS = [
 async function main() {
   const r = makeReporter()
   fs.mkdirSync(LIB, { recursive: true })
-  for (const [name, body] of [['countdown.html', '<!doctype html><title>倒计时</title><body style="font:600 64px system-ui;display:grid;place-items:center;height:90vh;background:#f4efe6">02:59</body>'],
+  for (const [name, body] of [['countdown.html', '<!doctype html><meta charset="utf-8"><title>倒计时</title><body style="font:600 64px system-ui;display:grid;place-items:center;height:90vh;background:#f4efe6">02:59</body>'],
     ['清单.md', '- 一'], ['汇总.csv', 'a,b'], ['说明.md', '说明'], ['cover.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7a9e87"/></svg>']]) fs.writeFileSync(path.join(LIB, name), body)
   const dir = shotDir('dm-chatlike')
   const seen = { approval: [], rotate: 0, rename: [], abort: [] }
