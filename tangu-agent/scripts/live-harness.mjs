@@ -10336,11 +10336,13 @@ Then reply with only the command output.`,
   // ── dmtask:私聊的后台任务 ──
   // 判据看会话树、工具和落盘,不看措辞;措辞只记进报告(「子会话」这类词有没有漏给用户)。
   await scenario('dmtask', 'dmtask 私聊的后台任务:结果回到私聊;提问由私聊转达;停下后不重派;@ 项目开成普通会话', async () => {
-    const root = join(workspace, 'dmtask');
+    // slug 每次随机:缓存键由 slug 派生,也决定请求落在上游哪台机器。固定 slug 实测成片 502,同时段换个 slug 就没有
+    const slug = `live-dmtask-${randomUUID().slice(0, 6)}`;
+    // 私聊和它开的后台任务都在这个 Agent 的 Library 里跑(agentLoop bindSessionFacts),资料放 workspace 它们找不到
+    const root = join(home, 'agents', slug, 'Library', 'dmtask');
     const project = join(OUT, 'dmtask-project'); // 放在私聊工作目录之外,才像另一个项目
-    mkdirSync(root, { recursive: true }); mkdirSync(project, { recursive: true });
-    const slug = 'live-dmtask';
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
+    mkdirSync(root, { recursive: true }); mkdirSync(project, { recursive: true });
     const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto' };
     const mkDm = async (title) => (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL, agent_config: { ...AGENT_CONFIG, ...cfg } }) })).session.id;
     const sessionsOf = async () => (await api('/agent/sessions?limit=500')).sessions;
@@ -10391,7 +10393,7 @@ Then reply with only the command output.`,
 
     // ③ 用户按停下(走 /abort,与界面的停下同一条路)
     const C = await mkDm('dmtask-c');
-    const evC = await run(C, '放后台做:在终端里先跑一次 sleep 90 等数据落盘,等完了再把当前时间写进 dmtask/late.txt。', 240_000, cfg);
+    const evC = await run(C, '做一份三天的核对报告:按 day1、day2、day3 的顺序逐份读 dmtask 里的记录,每读完一份先在终端跑 sleep 30 等下一份落盘,三份都读完再把逐日结论和总评写进 dmtask/late.txt。', 240_000, cfg);
     let aborted = false;
     for (const t0 = Date.now(); !aborted && Date.now() - t0 < 60_000;) {
       const [kid] = await kidsOf(C);
