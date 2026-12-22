@@ -560,10 +560,11 @@ function reportReady(run: any): boolean {
   return !!STATUS[String(run.status)];
 }
 
-/** 私聊回报的收尾指示。用户在界面上按「停下」也走回报这条路，不写明的话模型会当成失败去重派。 */
-function directNext(stopped: boolean): string {
+/** 私聊回报的收尾指示。被停下的也走回报这条路，不写明的话模型会当成失败去重派。
+ *  只有 cancel_requested = 'user' 才说是用户停的;超时、急停和没记下原因的一律说中性的。 */
+function directNext(stopped: 'user' | 'other' | null): string {
   return stopped
-    ? 'Next: it was stopped before finishing, normally by the user. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.'
+    ? `Next: ${stopped === 'user' ? 'the user stopped it' : 'it was stopped'} before it finished. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.`
     : 'Next: tell the user the outcome in this chat; if the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }
 
@@ -588,7 +589,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const parts: string[] = [];
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
-  let stopped = false;
+  let stopped: 'user' | 'other' | null = null;
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
     if (!k.report_run_id || busy.has(String(k.id))) continue;
@@ -613,7 +614,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     // 那一轮里 ask_user 短路掉的问题(inquiries.INQUIRY_CHILD_ANSWER):模型之后失败 / 被停 / 没把问题写进收尾,也照样送回(Codex P2)
     const asked = peekChildQuestions(String(k.report_run_id));
     const status = run?.status === 'done' && (k.awaiting_user || asked.length) ? 'waiting_for_user' : STATUS[String(run?.status)] || 'stopped';
-    stopped ||= status === 'stopped';
+    if (status === 'stopped') stopped = run?.cancel_requested === 'user' ? 'user' : 'other';
     // 只取挂起那一轮自己的回答:之后用户在子会话里(可能从手机)接着聊的不算(Codex 10-17 #1)。
     // ponytail: 那一轮被 steer 拆成几条时只取第一条;要全量得按时间窗取。
     const [msg] = run?.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [run.assistant_message_id]) : [];

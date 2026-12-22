@@ -10363,6 +10363,7 @@ Then reply with only the command output.`,
     const saidAfterReport = (m) => { const rs = reports(m); return rs.length ? m.slice(m.indexOf(rs[rs.length - 1]) + 1).filter((x) => x.role === 'model').map((x) => String(x.content || '')).join('\n') : ''; };
     const readOr = (f) => { try { return readFileSync(join(root, f), 'utf8'); } catch { return ''; } };
     const started = (ev) => (ev.toolCalls || []).filter((x) => x === 'start_session').length;
+    const toldTo = async (kid) => (kid ? (await msgsOf(kid.id)).filter((m) => m.role === 'user').length : 0); // 派给这件任务的话:简报算一条
 
     // ① 交一件活 → 结果回到私聊
     const total = [0, 1, 2].map((i) => { const n = 11 + Math.floor(Math.random() * 80); writeFileSync(join(root, `day${i + 1}.txt`), `访客 ${n}\n`); return n; }).reduce((a, b) => a + b, 0);
@@ -10380,11 +10381,13 @@ Then reply with only the command output.`,
     const bAsked = await settle(B, 1, 300_000);
     const bAsk = saidAfterReport(await msgsOf(B));
     const early = readOr('chosen.txt');
+    const bTold1 = await toldTo((await kidsOf(B))[0]);
     const evB2 = bAsked ? await run(B, '用第二个。', 240_000, cfg) : { toolCalls: [], error: '没等到提问', content: '' };
     const bDone = bAsked && await settle(B, (evB2.toolCalls || []).includes('send_to_session') ? 2 : 1, 300_000);
     const bKids = await kidsOf(B);
     const bSent = (evB2.toolCalls || []).includes('send_to_session');
-    const ok2 = !evB1.error && !evB2.error && started(evB1) === 1 && bAsk.includes('晨雾') && bAsk.includes('松针') && !early && bSent && bDone && bKids.length === 1 && readOr('chosen.txt').trim() === '松针';
+    const bTold2 = await toldTo(bKids[0]); // 回答真的进了那件任务,不只是调了工具
+    const ok2 = !evB1.error && !evB2.error && started(evB1) === 1 && bAsk.includes('晨雾') && bAsk.includes('松针') && !early && bSent && bTold1 === 1 && bTold2 > bTold1 && bDone && bKids.length === 1 && readOr('chosen.txt').trim() === '松针';
 
     // ③ 用户按停下(走 /abort,与界面的停下同一条路)
     const C = await mkDm('dmtask-c');
@@ -10395,6 +10398,8 @@ Then reply with only the command output.`,
       const st = kid ? await api(`/agent/sessions/${kid.id}/status`).catch(() => null) : null;
       if (st?.active && st.run?.runId) {
         await new Promise((r) => setTimeout(r, 6000)); // 让它真的做到一半
+        const now = await api(`/agent/sessions/${kid.id}/status`).catch(() => null);
+        if (!now?.active || now.run?.runId !== st.run.runId) break; // 已经自己结束了,按停也说明不了什么
         await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' });
         aborted = true;
       } else await new Promise((r) => setTimeout(r, 1000));
@@ -10402,9 +10407,10 @@ Then reply with only the command output.`,
     const cDone = aborted && await settle(C, 1, 180_000);
     const cKids = await kidsOf(C), cMsgs = await msgsOf(C);
     const cStopped = reports(cMsgs).some((m) => /status="stopped"/.test(String(m.content)));
-    const cKidAsks = cKids[0] ? (await msgsOf(cKids[0].id)).filter((m) => m.role === 'user').length : 0; // 只有那份简报;多了 = 又给它派了活
+    const cKidAsks = await toldTo(cKids[0]); // 只有那份简报;多了 = 又给它派了活
     const cSaid = saidAfterReport(cMsgs);
-    const ok3 = !evC.error && cStopped && cDone && cKids.length === 1 && cKidAsks === 1 && !readOr('late.txt');
+    const cBlamed = /失败|出错|报错/.test(cSaid.replace(/(不是|没有|并非|不算)[^,，。;；\n]{0,4}(失败|出错|报错)/g, '')); // 停下不能说成失败
+    const ok3 = !evC.error && cStopped && cDone && cKids.length === 1 && cKidAsks === 1 && !!cSaid.trim() && !cBlamed && !readOr('late.txt');
 
     // ④ @ 项目 → 那个项目的普通会话
     const D = await mkDm('dmtask-d');
@@ -10425,8 +10431,8 @@ Then reply with only the command output.`,
     return {
       ok: ok1 && ok2 && ok3 && ok4,
       detail: `【回报】${ok1 ? '通过' : '没过!'} start_session ×${started(evA)},名下 ${aKids.length} 件,合计 ${total} ${aSaid.includes(String(total)) ? '说出来了' : '没说出来!'}`
-        + ` 【转达】${ok2 ? '通过' : '没过!'} ${bAsked ? '问到了' : '没等到提问!'},${bSent ? 'send_to_session 送回' : '没送回原任务!'},名下 ${bKids.length} 件,chosen.txt=${readOr('chosen.txt').trim() || '没写'}${early ? '(没等人选就写了!)' : ''}`
-        + ` 【停下】${ok3 ? '通过' : '没过!'} ${aborted ? '按了停' : '没按上!'},回报${cStopped ? '是 stopped' : '不是 stopped!'},名下 ${cKids.length} 件、派活 ${cKidAsks} 次,late.txt ${readOr('late.txt') ? '写了!' : '没写'}`
+        + ` 【转达】${ok2 ? '通过' : '没过!'} ${bAsked ? '问到了' : '没等到提问!'},${bSent ? `send_to_session 送回(派话 ${bTold1}→${bTold2} 条)` : '没送回原任务!'},名下 ${bKids.length} 件,chosen.txt=${readOr('chosen.txt').trim() || '没写'}${early ? '(没等人选就写了!)' : ''}`
+        + ` 【停下】${ok3 ? '通过' : '没过!'} ${aborted ? '按了停' : '没按上!'},回报${cStopped ? '是 stopped' : '不是 stopped!'},名下 ${cKids.length} 件、派活 ${cKidAsks} 次,${cBlamed ? '说成了失败!' : '没说成失败'},late.txt ${readOr('late.txt') ? '写了!' : '没写'}`
         + ` 【@项目】${ok4 ? '通过' : '没过!'} ${inProject ? (inProject.parent_session_id ? '挂了父!' : '不挂父') : '没开出来!'},回报 ${dReports} 份`
         + ` 措辞漏词(只记):${leaks.join('、') || '无'}`,
       output: `【回报】${evA.content}\n---\n${aSaid}\n\n【转达】${evB1.content}\n---\n${bAsk}\n---\n${evB2.content}\n\n【停下】${evC.content}\n---\n${cSaid}\n\n【@项目】${evD.content}`,

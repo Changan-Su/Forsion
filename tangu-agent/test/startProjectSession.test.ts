@@ -1,6 +1,6 @@
 /**
  * start_project_session(私聊里 @项目派遣,新工作区 × 轨道体系 P4):
- * 在项目目录里建一条**可见**用户会话(kind='user'、project_path/name、cwd=项目、agentSlug 随发起者、parent_session_id 指回私聊)并起首个 run;
+ * 在项目目录里建一条**可见**用户会话(kind='user'、project_path/name、cwd=项目、agentSlug 随发起者;私聊里开的不挂父会话,别处开的 parent_session_id 指回发起会话)并起首个 run;
  * 参数校验(相对路径 / 不存在 / 非目录 → 文本错误,不建会话);子代理内 / 讨论 run 内 / 云端不可见;
  * agentLoop:run 带 mentionedProjects → 末条 user 消息尾部注入派遣指令(只闸 hostExec,不看 groupChat)。
  */

@@ -161,18 +161,25 @@ describe('child sessions', () => {
     expect(report).not.toContain('not a failure');
   });
 
-  it('tells a direct chat that a task the user stopped is not to be started again', async () => {
+  it.each([
+    ['user', 'the user stopped it', null],
+    ['time_limit', 'it was stopped before it finished', 'the user stopped it'],
+    [null, 'it was stopped before it finished', 'the user stopped it'],
+  ])('tells a direct chat how a task stopped (cancel_requested=%s) and not to start it again', async (reason, said, notSaid) => {
     await setup();
     await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
     const kid = P + '-stopped';
+    await query(`DELETE FROM agent_runs WHERE id = 'RS'`);
     await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Stopped', 'm1', 'user', ?, 'RS')`, [kid, P]);
-    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input) VALUES ('RS', ?, 'u1', 'aborted', '{}')`, [kid]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, cancel_requested) VALUES ('RS', ?, 'u1', 'aborted', '{}', ?)`, [kid, reason]);
     await deliverPendingChildReports();
     await idle();
     const [report] = await updatesIn(P);
     expect(report).toContain(`<child id="${kid}" title="Stopped" status="stopped">`);
     expect(report).toContain('not a failure');
     expect(report).toContain('do not start it again');
+    expect(report).toContain(said);
+    if (notSaid) expect(report).not.toContain(notSaid);
   });
 
   it('delivers a completed direct-chat topic while a sibling is still running', async () => {
