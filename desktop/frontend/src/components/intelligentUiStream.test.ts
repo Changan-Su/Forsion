@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { parseUIDraft, validateUIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
+import { createUIDraftParser, createUITitleReader } from '../../../../tangu-agent/src/contracts/intelligentUiDraft'
+import { intelligentDocumentOf } from './intelligentUiStream'
 import { streamingArgString } from '../views/streamingWrite'
 import { emptyUIState, handOffUIState, noteUITouches, noTouches, overlayUIState, readUIState, touchedAny, writeUIState, type UIUserState } from './intelligentUiState'
 
@@ -36,6 +38,25 @@ describe('streamed Intelligent UI never loses or rewrites what it already shows'
         shown = blocks.length
       }
       expect(shown).toBe(final.length)
+    })
+    it(`${name} shows its whole title before the first block, then hands over to the document`, () => {
+      const args = argsOf(doc), parse = createUIDraftParser(), readTitle = createUITitleReader()
+      const event = (cut: number, done = false) => ({ id: 'c', name: 'intelligent_ui', arguments: args.slice(0, cut), done }) as Parameters<typeof intelligentDocumentOf>[0]
+      let early = 0, handedOver = false
+      for (let cut = 1; cut <= args.length; cut++) {
+        const at = intelligentDocumentOf(event(cut), true, parse, readTitle)
+        if (at.doc) { handedOver = true; expect(at.doc.title).toBe(doc.title); expect(at.title).toBeUndefined() }
+        else {
+          expect(handedOver, `cut ${cut}`).toBe(false)
+          if (at.title === undefined) expect(early, `cut ${cut}`).toBe(0)
+          else { early++; expect(at.title).toBe(doc.title) }
+        }
+      }
+      expect(early).toBeGreaterThan(0)
+      expect(handedOver).toBe(true)
+      const beforeBlocks = args.indexOf('blocks')
+      expect(intelligentDocumentOf(event(beforeBlocks), false, undefined, readTitle)).toEqual({ complete: false })
+      expect(intelligentDocumentOf(event(beforeBlocks, true), true, parse, readTitle).title).toBeUndefined()
     })
   }
 })

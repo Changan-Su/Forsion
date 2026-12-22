@@ -37,6 +37,12 @@
   `document` 是 JSON 字符串，参数完整落库；工具结果只提供短确认或纠错信息。
 - 服务端及客户端使用同一纯 TypeScript 验证器：`src/contracts/intelligentUi.ts`。渲染入口位于
   `desktop/frontend/src/components/IntelligentUi.tsx`，消息顺序由 `EditorialMessage` 保持。
+- 验证器认下两种写法，结果写回规范化后的文档，不报错也不另外告诉模型：`controls` 块把控件 id 列表写在 `controls`
+  键下时当 `inputIds` 用（两个键都在时以 `inputIds` 为准）；数字输入的 `initial` 在范围内但不在 `min + n×step` 上时，
+  取最近的一格。`initial` 越界、`step` 大于 `max − min`、引用没声明的控件仍然报错。已存的消息留着模型的原文，
+  没有这两条规则的旧客户端打开这种卡会显示内容无效。
+- 流式时第一个块到达之前，卡上只有标题和占位条：标题要等 `title` 的字符串写完、且排在 `blocks` 前面才显示
+  （`intelligentUiDraft.ts` 的 `readUIDraftTitle`），不显示半截标题。
 - 声明式内容不接受 HTML、JavaScript、CSS 或任意 API 动作。富文本不执行代码，不内嵌图片。
   外部来源经现有链接路由打开，不是嵌入任意网页的 iframe。
 - v2 表达式（`src/contracts/intelligentUiExpr.ts`，引擎与渲染层同一份）：纯函数、结果确定，只读本文档的输入、state 与
