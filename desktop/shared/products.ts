@@ -3,6 +3,22 @@
 /** 产物种类。新种类在 electron/productsRegistry.ts 的判型表里加一行;未知种类照常列出,只给「继续编辑」。 */
 export type ProductKind = 'web' | 'plugin' | 'unknown'
 
+export type ProductCoverSource = 'auto' | 'snapshot' | 'upload'
+
+export interface ProductCoverBackup {
+  source: 'snapshot' | 'upload'
+  dataUrl: string
+  updatedAt?: number
+}
+
+export interface ProductCover {
+  source: ProductCoverSource
+  dataUrl?: string
+  updatedAt?: number
+  custom?: ProductCoverBackup
+  sourceUpdatedAt?: number
+}
+
 /** 项目目录里的身份文件名。id 在文件里不在路径里 → 改文件夹名 / 挪位置,快捷方式与稳定源都不死。 */
 export const PRODUCT_SIDECAR = '.forsion-product.json'
 /** 新铸的身份写这里 —— 项目里 Forsion 的东西都在 `.tangu/`(AGENTS.md、项目技能、计划、图标)。 */
@@ -62,8 +78,11 @@ export interface ProductSummary {
   createdAt: number
   /** 项目目录 mtime,栅格排序用。 */
   updatedAt: number
+  sourceUpdatedAt?: number
   /** 存在 `.forsion-connect.json` = 经 Forsion Connect 发布过。 */
   published: boolean
+  /** 展示封面只存作品身份文件的元数据,不改作品源码。没有自定义封面时缺省为 auto。 */
+  cover?: ProductCover
   /** 原地加入造物的外部文件夹(不在托管根里):从造物移除 = 取消登记,文件夹不动。 */
   external?: boolean
   /** 列出这一刻产物目录的身份(`dev:ino:创建时间`,见 dirIdentity.dirIdToken)。删除时连同用户确认的动作一起交回宿主:期间目录被换过(同一个 id 落到了别的文件夹)就拒绝。 */
@@ -75,6 +94,8 @@ export interface ProductSummary {
   /** 有「在 Forsion 中加载」的授权、但目录身份对不上了(旧记录没有创建时间 / 文件夹重建或跨卷挪过):授权不生效,Sandbox 提示再点一次加载。 */
   devLoadStale?: boolean
 }
+
+export type ProductCoverPatch = ProductCover | null
 
 /** products:serve 的永久性拒绝(这类产物没有可当网页打开的入口)。渲染层据此判「重试无意义」——
  *  两侧引同一个常量,主进程改措辞不会让渲染层静默退回「通用错误 + 永远点不出结果的重试」。 */

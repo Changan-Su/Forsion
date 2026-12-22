@@ -1,7 +1,7 @@
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
-import type { GitPanelStatus, GitRestoreSummary, GitVersion, ProductKind, ProductSummary, ShortcutResult } from '../../shared/products'
+import type { GitPanelStatus, GitRestoreSummary, GitVersion, ProductCoverPatch, ProductKind, ProductSummary, ShortcutResult } from '../../shared/products'
 /** standalone /agent 契约的前端类型(与包内 routes/eventBus 一致)。 */
 import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
@@ -1082,7 +1082,7 @@ declare global {
       productsList?(): Promise<ProductSummary[]>
       productsGet?(id: string): Promise<ProductSummary | null>
       productsEnsure?(dir: string): Promise<ProductSummary | null>
-      productsUpdate?(id: string, patch: { name?: string; entry?: string | null; kind?: ProductKind; devLoad?: boolean }): Promise<ProductSummary>
+      productsUpdate?(id: string, patch: { name?: string; entry?: string | null; kind?: ProductKind; cover?: ProductCoverPatch; devLoad?: boolean }): Promise<ProductSummary>
       productsServe?(id: string): Promise<{ origin: string; url: string; product: ProductSummary }>
       /** fallbackName:产物名清洗后为空时用的桌面文件名(落盘产物命名,跟随当前语言)。 */
       productsShortcut?(id: string, fallbackName?: string): Promise<ShortcutResult>
@@ -1102,7 +1102,7 @@ declare global {
       /** Forsion Connect:Coding Space 项目发布到云端托管(主进程持 token 转发)。 */
       connectMeta?(dir: string): Promise<{ slug?: string }>
       connectList?(): Promise<{ ok: boolean; code?: string; detail?: string; base?: string; handle?: string | null; apps?: Array<{ slug: string; name: string; entry: string; status: string; total_bytes: number; updated_at?: string; listing_status?: string | null; listing_summary?: string | null; listing_note?: string | null }>; used?: number; limit?: number; tier?: string }>
-      connectPublish?(p: { dir: string; name: string; slug: string; entry: string }): Promise<{ ok: boolean; code?: string; detail?: string; slug?: string; handle?: string; url?: string; used?: number; limit?: number }>
+      connectPublish?(p: { dir: string; name: string; slug: string; entry: string; cover?: ProductCoverPatch }): Promise<{ ok: boolean; code?: string; detail?: string; slug?: string; handle?: string; url?: string; used?: number; limit?: number }>
       connectUnpublish?(slug: string): Promise<{ ok: boolean; code?: string; detail?: string }>
       connectListingApply?(p: { slug: string; summary: string }): Promise<{ ok: boolean; code?: string; detail?: string; status?: string }>
       connectListingWithdraw?(slug: string): Promise<{ ok: boolean; code?: string; detail?: string }>

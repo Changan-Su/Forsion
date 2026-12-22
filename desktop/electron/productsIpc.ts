@@ -8,7 +8,7 @@
 import { promises as fs, realpathSync, readFileSync, writeFileSync, renameSync, mkdirSync, statSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
-import { PRODUCT_NO_WEB_ENTRY, type GitPanelStatus, type ProductKind, type ProductSummary, type ShortcutResult } from '../shared/products'
+import { PRODUCT_NO_WEB_ENTRY, type GitPanelStatus, type ProductCoverPatch, type ProductKind, type ProductSummary, type ShortcutResult } from '../shared/products'
 import { ensureProduct, getProduct, isProductId, scanProducts, updateProduct } from './productsRegistry'
 import { createProductShortcut } from './productShortcut'
 import { isDevLoaded, isDevLoadStale, readDevLoads, setDevLoad } from './devLoadStore'
@@ -137,7 +137,7 @@ export function registerProductsIpc(d: ProductsIpcDeps): void {
   d.ipcMain.handle('products:isCreation', guard(async (dir: unknown) => {
     try { return !!where(await dirArg(dir)) } catch { return false }
   }))
-  d.ipcMain.handle('products:update', guard(async (id: unknown, patch: { name?: string; entry?: string | null; kind?: ProductKind; devLoad?: boolean }) => {
+  d.ipcMain.handle('products:update', guard(async (id: unknown, patch: { name?: string; entry?: string | null; kind?: ProductKind; cover?: ProductCoverPatch; devLoad?: boolean }) => {
     const p = await product(id)
     const { devLoad, ...rest } = patch ?? {}
     const next = await updateProduct(d.projectsRoot(), p.id, rest, externals())

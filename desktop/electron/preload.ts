@@ -544,7 +544,7 @@ const api = {
   // ── Forsion Connect:Coding Space 项目发布到云端托管(token 留主进程) ──
   connectMeta: (dir: string): Promise<{ slug?: string }> => ipcRenderer.invoke('connect:meta', dir),
   connectList: (): Promise<any> => ipcRenderer.invoke('connect:list'),
-  connectPublish: (p: { dir: string; name: string; slug: string; entry: string }): Promise<any> =>
+  connectPublish: (p: { dir: string; name: string; slug: string; entry: string; cover?: unknown }): Promise<any> =>
     ipcRenderer.invoke('connect:publish', p),
   connectUnpublish: (slug: string): Promise<any> => ipcRenderer.invoke('connect:unpublish', slug),
   connectListingApply: (p: { slug: string; summary: string }): Promise<any> => ipcRenderer.invoke('connect:listingApply', p),
