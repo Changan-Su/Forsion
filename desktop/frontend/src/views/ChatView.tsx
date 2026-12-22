@@ -191,7 +191,10 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
 
 const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
-export function ChatView({ leaf, params }: ViewProps) {
+export function ChatView({ leaf, params: leafParams }: ViewProps) {
+  // 动态里点开的回复卡:卡不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来(借浮窗与子会话已有的两档)。
+  // 只在链接预览层里生效:同一组参数落到主区或分屏时按普通会话走。
+  const params = leaf.preview && leafParams.replyCard ? { ...leafParams, miniSurface: true, childSurface: true } : leafParams
   const { t } = useI18n()
   const showWaitDetails = useChatWaitDetailsEnabled()
   const childSelections = useChildChat((state) => state.selected)
@@ -212,6 +215,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   const pendingCountRef = useRef(0)
   const globalActiveId = useApp((state) => state.activeId)
   const activityChat = leaf.type === 'activity-chat'
+  // 回复卡和动态页面里的聊天都是「回一句」:发出去之前草稿留着,引用跟着会话走,关掉再开还在。
+  // 未读不跟这个走:动态页面里不算读过,开卡算读过(下面的 preserveUnread 只看 activityChat)
+  const activityReply = activityChat || !!(leaf.preview && leafParams.replyCard)
   const followActive = params.followActive !== false
   // Saved Coding layouts predate the studio param; the active Space supplies the same scope.
   const inCodingSpace = useSpaceStore(state => state.activeSpaceId === 'coding')
@@ -328,7 +334,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
   const localQuotes = useState(NO_QUOTE_DRAFT)
   const sessionQuotes = useDraftField(activeId ?? NEW_CHAT_DRAFT, 'quoteDraft')
-  const [quoteDraft, setQuoteDraft] = activityChat ? sessionQuotes : localQuotes
+  const [quoteDraft, setQuoteDraft] = activityReply ? sessionQuotes : localQuotes
   const quoteSid = activeId ?? null
   const quotes = quotesFor(quoteDraft, quoteSid)
   const quoteNotes = notesFor(quoteDraft, quoteSid)
@@ -1018,8 +1024,10 @@ export function ChatView({ leaf, params }: ViewProps) {
   const tailInSummary = !!tailTodo && !!summaryFacts && summaryMounted && summaryFits && !canvasOn && !showReview && hasFacts(summaryFacts)
     && summaryFacts.todos === tailTodo.todos && summaryFacts.todos.length > 0 && progressOpen
   // Muse 私聊:它后台排队的审批也进卡片堆(排在本会话的审批 / 提问之后、任务卡之前)
-  const museApprovals = useMusePendingApprovals(mvCfg.soloAgentSlug === 'muse' && !params.childSurface)
-  const museCards = useMusePendingCards(mvCfg.soloAgentSlug === 'muse' && !params.childSurface, activeId, `${activeMessages.length}:${running}`)
+  // Muse 排队的审批和卡片在回复卡里照样能答:卡虽借 childSurface 收入口,它看的仍是这段会话本身
+  const museInbox = mvCfg.soloAgentSlug === 'muse' && (!params.childSurface || !!params.replyCard)
+  const museApprovals = useMusePendingApprovals(museInbox)
+  const museCards = useMusePendingCards(museInbox, activeId, `${activeMessages.length}:${running}`)
   // 外部引擎在别处等你批准(融合插件:DSH 的审批在工作台里等着)——挡着这一轮,排最前
   const engineNotices = useApp((st) => (activeId ? st.engineNoticesBySession[activeId] : undefined))
   // Agent 私聊:分出去的子会话在等你批准 → 它的审批卡也进这叠卡片(12-19 用户选 B,权限不放宽)。卡的内容来自子会话 run 的事件流,
@@ -1439,7 +1447,7 @@ export function ChatView({ leaf, params }: ViewProps) {
         <Composer2
           sessionId={activeId}
           dm={dm ? { name: dmName, approval: dmApproval, onShield: (el) => openDmProfile(chatColRef.current?.querySelector<HTMLElement>('.t2-dm-bar-avatar') ?? el, 'avatar') } : undefined}
-          activityReply={activityChat}
+          activityReply={activityReply}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
           approvalTray={canvasOn ? (deck ?? undefined) : (
@@ -1542,7 +1550,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               if (!target) return false
               return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, target.sessionId, false, true, opts)
             }
-            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityChat, opts)
+            return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityReply, opts)
           }}
           onStop={() => s.stop(activeId)}
           quotes={quotes}

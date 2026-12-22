@@ -26,6 +26,7 @@ import { useItemSelect } from '../itemSelect'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
 import { activityEnabled, chooseLetter, openActivity, useActivity } from './activity'
+import { openReplyCard } from './replyCard'
 import { discussions, refreshFeed, resetFeed, useFeed } from '../../stores/activitySource'
 import { RecipientPicker, InteractionReader, useInteractions } from './Interactions'
 import { dropReadAll, markDiscussionsNow, readChatsNow, planBulk, planReadAll, readAll, undoReadAll, useReadHold, type BulkAction } from './readAll'
@@ -170,14 +171,13 @@ type ListProps = {
   /** 标题栏 × = 倒放缩回;缺省同 close */
   dismiss?: () => void
   onSelect?: () => void
-  onReply?: (id: string) => void
   /** 小窗:点信件 / Agent 来信 / 讨论在小窗里翻页速览 */
   onPeek?: (peek: Mini) => void
   /** 小窗自己的收件人与滚动位置:速览页回来时原样还原(列表在速览时卸载) */
   local?: { uid: string | null; setUid(uid: string | null): void; scroll: MutableRefObject<number> }
 }
 
-function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, local }: ListProps) {
+function ActivityList({ compact, close, dismiss, onSelect, onPeek, local }: ListProps) {
   const { t } = useI18n()
   const filterState = useActivity(s => s.filter)
   const search = useActivity(s => s.query)
@@ -358,16 +358,20 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     const snippet = histories[s.id]?.slice().reverse().find(m => m.role === 'assistant' && m.content && m.status !== 'streaming' && (!dm[s.id]?.unread || m.origin?.startsWith('proactive')))
     const title = s.title || cfg?.soloAgentSlug || cfg?.soloEngineId || t('activity.chats')
     const key = 'session:' + s.id
-    const reply = () => {
-      if (onReply) onReply(s.id)
-      else { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
+    const reply = () => { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
+    // 铃铛弹层里回一段会话:弹出点双链那张卡,在卡里回,关掉就回到原处。⌘ / Ctrl 点 = 直接进 Tangu 的这段会话。
+    const card = (e?: ReactMouseEvent) => {
+      close?.()
+      if (e?.metaKey || e?.ctrlKey) { setActiveSpace('tangu'); openSession(s.id) }
+      else openReplyCard(s.id, title)
     }
     const go = (e?: ReactMouseEvent) => {
-      if (!compact && chat && !n) return reply()
+      if (compact) return card(e)
+      if (chat && !n) return reply()
       close?.(); closePreview()
       // 随用随走(12-19):眼前有一块看得见的聊天,就在它右边的迷你会话小窗里打开这个会话(和聊天里点会话链接同一个小窗),
-      // 小窗头上「进入完整会话」= 原来的整页。⌘ / Ctrl 点(小窗速览里;整页动态里 ⌘ 是多选)、没有可挂的聊天
-      // (别的 Space、Mini、手机)、就是眼前这段对话 → 照旧切到 tangu 整页打开。
+      // 小窗头上「进入完整会话」= 原来的整页。这里只有整页动态会走到(铃铛弹层走上面的卡);
+      // 没有可挂的聊天(别的 Space、Mini、手机)、就是眼前这段对话 → 照旧切到 tangu 整页打开。
       const hosts = e?.metaKey || e?.ctrlKey ? [] : visiblePeekHosts()
       // 它已经在眼前(某块看得见的聊天就是它):收掉那块上开着的小窗再整页聚焦,别让旧小窗挡着它(同 peekSession 指回自己)
       if (hosts.includes(s.id)) useChildChat.getState().close(s.id)
@@ -382,7 +386,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
           <span className="act-text"><b>{title}</b><span>{n ? t('activity.wait',{n}) : snippet?.content.slice(0,100) || t('activity.latest')}</span></span>
           <Tail unread={fresh || n > 0 || waiting}/>
         </button>
-        {compact && chat && !n && <button className="act-answer" onClick={reply}><Reply size={14}/>{t('activity.reply')}</button>}
+        {compact && chat && !n && <button className="act-answer" onClick={card}><Reply size={14}/>{t('activity.reply')}</button>}
       </div> })
   }
   if (!uid && (filter === 'all' || filter === 'unread') && !query) for (const [id, wait] of attention) {
@@ -521,14 +525,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
     }
     const offChannel = subscribeInboxChannel(reset)
     const offAccount = onAccountWillChange(reset)
-    const open = (e: Event) => {
-      const id = (e as CustomEvent<string>).detail
-      if (!ref.current || !useApp.getState().sessions.some(s => s.id === id)) return
-      setMini({ kind: 'chat', id, uid: null })
-      setAnchor(ref.current.getBoundingClientRect())
-    }
-    window.addEventListener('activity-reply', open)
-    return () => { offChannel(); offAccount(); window.removeEventListener('activity-reply', open) }
+    return () => { offChannel(); offAccount() }
   }, [])
   // 外部按 id 停在某封信的速览页(Muse 卡的收件箱条目)。铃铛看不见(Mini 窗口、侧栏收起)或小窗正在收起时不接,调用方退回整页。
   useEffect(() => registerLetterPeek(({ id, title }) => {
@@ -585,7 +582,7 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
           })
         }}/> : mini ? <ActivityPeek key={mini.kind + mini.id} peek={mini} back={() => setMini(null)} close={dismiss}
           expand={() => void expandPeek(mini)} chat={id => setMini({ kind: 'chat', id, uid: null })}/>
-          : <ActivityList compact close={close} dismiss={dismiss} onReply={id => setMini({ kind: 'chat', id, uid: null })} onPeek={setMini}
+          : <ActivityList compact close={close} dismiss={dismiss} onPeek={setMini}
             local={{ uid: recipient, setUid: next => { scroll.current = 0; setRecipient(next) }, scroll }}/>}
       </OverlayAt>
     </div>,document.body)}
