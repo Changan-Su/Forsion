@@ -43,6 +43,7 @@ import { showDetails } from '../stores/detailsSubject'
 import * as api from '../services/backendService'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { sessionsInMode, workspacesInMode } from './sessionMode'
+import { dmTaskParents } from '../stores/dmTasks'
 import { registerMessages, useI18n } from '../i18n'
 import { isHomeSession, isIndependentOrbitConfig, isTeamImageAvatar, sessionWorkspaceKey, type NormalAgentDef, type SessionRecord, type TeamDef } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { amadeusAvailable, runLocationsAvailable } from '../features/runtime'
@@ -278,12 +279,14 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
     const saved = localStorage.getItem('forsion_orbits_filter')
     return saved === 'agent' || saved === 'team' || saved === 'project' ? saved : 'all'
   })
+  const dmTasks = useMemo(() => dmTaskParents(s.sessions, s.configBySession), [s.sessions, s.configBySession])
   /** Agent 轨道的会话(私聊 / 独立团队)不属于任何项目 —— 不剔掉的话 `projectless:true` 会把它们
    *  落进「不在项目中工作」组(§3.5)。未打开过的会话也判得出:refreshSessions 已用列表行自带的
    *  agent_config 预填 configBySession。它们结构上 projectless 但语义上属于各自的工作轨道。 */
   const inOrbit = (x: SessionRecord): boolean => {
     // 列表行的 agent_config 是冷启动真源;configBySession 尚未预填时也必须判得出,否则会闪进 rootless。
-    return isIndependentOrbitConfig(s.configBySession[x.id] || x.agent_config)
+    // 私聊的后台任务跟着私聊走(话题里点得到),同样不进项目 / 无项目列表。
+    return isIndependentOrbitConfig(s.configBySession[x.id] || x.agent_config) || dmTasks.has(x.id)
   }
   useEffect(() => { if (s.sessionMode !== 'work') s.setSessionMode('work') }, [s.sessionMode, s.setSessionMode])
 
@@ -428,7 +431,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const agentNames = useMemo(() => agents.map((a) => agentName(a)), [agents])
 
   // 高亮源 = 当前会话的轨道身份,不另造通道(§3.2)。
-  const activeCfg = selectedSessionId ? s.configBySession[selectedSessionId] : undefined
+  // 正看着后台任务时,选中的是它所属的那段私聊。
+  const activeRowId = selectedSessionId ? dmTasks.get(selectedSessionId) ?? selectedSessionId : null
+  const activeCfg = activeRowId ? s.configBySession[activeRowId] : undefined
   const activeSpaceId = useSpaceStore((st) => st.activeSpaceId)
   // Agent workspaces are local-only; the cloud sidebar does not expose them.
   const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || engineRows.length > 0 || teams.length > 0 || tombstones.length > 0)

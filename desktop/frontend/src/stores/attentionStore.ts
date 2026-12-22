@@ -17,7 +17,8 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import { engineFetch, homeTarget, knownTargets, targetForSession } from '../services/engine/targets'
 import type { UiMessage } from '../types'
-import { rowStatus, type RowStatus } from '../../../../tangu-agent/src/contracts/sessionStatus'
+import { mergeStatus, rowStatus, type RowStatus } from '../../../../tangu-agent/src/contracts/sessionStatus'
+import { dmTaskParents } from './dmTasks'
 import { setActiveSpace } from '@lcl/engine'
 import { useApp } from './appStore'
 import { notifyApp } from './notificationStore'
@@ -332,6 +333,8 @@ const soloOf = (c: { soloAgentSlug?: string; soloEngineId?: string } | null | un
 /**
  * 私聊(Agent / 引擎的单人会话)→ 行尾状态:run 待批 / Muse 后台待批 / 它问了一句 = 等你;在跑;Muse 主动发来没看 / run 跑完没看 = 有新消息。
  * 侧栏 Agent 轨道行与 Tangu Space 角标共用这一份(方案 B:角标数 = 有新消息或在等你的私聊个数)。
+ * 后台任务(dmTasks)的等你 / 在跑并到父私聊上:它们不在左栏露面,私聊行得替它们说。做完没看的不并:引擎会在私聊里发一条消息,
+ * 私聊自己就是未读;并进来的话点开私聊也清不掉。
  * enabled=false 时选择器直接回空串,不为每颗 Space 按钮扫一遍会话。
  */
 export function useSoloStatus(enabled = true): Map<string, RowStatus> {
@@ -340,7 +343,10 @@ export function useSoloStatus(enabled = true): Map<string, RowStatus> {
   const sig = useApp((s) => {
     if (!enabled) return ''
     const parts: string[] = []
+    const tasks = dmTaskParents(s.sessions, s.configBySession)
     for (const x of s.sessions) {
+      const dmId = tasks.get(x.id)
+      if (dmId) { parts.push(`${dmId}>${x.id}:${x.busy ? 1 : 0}${x.awaiting_user ? 1 : 0}${s.runningBySession[x.id] ? 1 : 0}`); continue }
       if (!soloOf(s.configBySession[x.id] ?? x.agent_config)) continue
       parts.push(`${x.id}:${x.busy ? 1 : 0}${x.awaiting_user ? 1 : 0}${s.unread.has(x.id) ? 1 : 0}${s.runningBySession[x.id] ? 1 : 0}`)
     }
@@ -350,11 +356,18 @@ export function useSoloStatus(enabled = true): Map<string, RowStatus> {
     const out = new Map<string, RowStatus>()
     if (!sig) return out
     const st = useApp.getState()
+    const tasks = dmTaskParents(st.sessions, st.configBySession)
+    const fromTasks = new Map<string, RowStatus>()
     for (const x of st.sessions) {
-      if (!soloOf(st.configBySession[x.id] ?? x.agent_config)) continue
+      const dmId = tasks.get(x.id)
+      if (dmId) fromTasks.set(dmId, mergeStatus([fromTasks.get(dmId) ?? '', rowStatus(x, !!attention.get(x.id), !!st.runningBySession[x.id], false)]))
+    }
+    for (const x of st.sessions) {
+      if (tasks.has(x.id) || !soloOf(st.configBySession[x.id] ?? x.agent_config)) continue
       const d = dm[x.id]
       const v = rowStatus({ busy: x.busy, awaiting_user: x.awaiting_user || d?.awaiting }, !!attention.get(x.id), !!st.runningBySession[x.id], st.unread.has(x.id) || !!d?.unread)
-      if (v) out.set(x.id, v)
+      const merged = mergeStatus([v, fromTasks.get(x.id) ?? ''])
+      if (merged) out.set(x.id, merged)
     }
     return out
   }, [sig, dm, attention])

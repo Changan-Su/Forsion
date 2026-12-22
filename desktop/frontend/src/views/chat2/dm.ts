@@ -7,17 +7,15 @@
  * 话题能改名、这一段能挪到别的话题;列表里分出去的大活和聊天里的话题排在一起。
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import type { AgentConfig, SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { SessionRecord, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { useApp } from '../../stores/appStore'
+import { isAgentDm, isDmTaskRow } from '../../stores/dmTasks'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { rowStatus, type RowStatus } from './sessionTree'
 import { listDmTopicTags, type DmTopicTag } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
-/** Agent 私聊(本机 Agent 轨道,含卜算子、Tangu 自己的私聊)。外部引擎私聊 / 项目对话 / 团队 / 编码都不是。 */
-export function isAgentDm(cfg: Pick<AgentConfig, 'soloAgentSlug' | 'soloEngineId'> | null | undefined): boolean {
-  return !!cfg?.soloAgentSlug && !cfg.soloEngineId
-}
+export { isAgentDm }
 
 export function useIsAgentDm(sessionId: string | null | undefined): boolean {
   return useApp((s) => !!sessionId && isAgentDm(s.configBySession[sessionId]))
@@ -172,7 +170,7 @@ const ms = (iso: string | null | undefined): number => { const n = iso ? Date.pa
 export function dmTopicsOf(sessionId: string, sessions: SessionRecord[], status: (s: SessionRecord) => RowStatus, now = Date.now()): DmTopic[] {
   const rank = (s: RowStatus): number => (s === 'wait' ? 0 : 1)
   return sessions
-    .filter((x) => x.parent_session_id === sessionId && !x.fork_message_id && !(x.agent_config as { handoffFrom?: unknown } | null)?.handoffFrom)
+    .filter((x) => x.parent_session_id === sessionId && isDmTaskRow(x))
     .map((x) => {
       const at = ms(x.updated_at) || ms(x.created_at)
       return { id: x.id, title: x.title, status: status(x), at, createdAt: ms(x.created_at), older: now - at > OLDER_MS }
