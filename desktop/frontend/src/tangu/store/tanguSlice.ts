@@ -8,6 +8,7 @@ import { displayAvatar, displayAccountOf } from '../../services/backendService'
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { requestChatRight } from '../chatRight'
+import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
@@ -3214,7 +3215,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const config = get().configBySession[id] || s?.agent_config
       // 独立 Agent / 外部引擎 / TEAM 的 `projectless` 只是运行形态,它们本身就是一级轨道;
       // 不能把焦点副作用映射进 ROOTLESS_WORKSPACE_KEY,否则每次点轨道都会误展开「不在项目中工作」。
-      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config)) {
+      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config) && !dmTaskParents(get().sessions, get().configBySession).has(id)) {
         set(enterWorkspace(get(), sessionWorkspaceKey(s, get().workspaces())))
       }
     }

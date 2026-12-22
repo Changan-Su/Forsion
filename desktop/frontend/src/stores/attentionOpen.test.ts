@@ -19,7 +19,7 @@ vi.mock('@lcl/engine', () => ({
   setActiveSpace: (id: string) => state.setActiveSpace(id),
   useSpaceStore: { getState: () => ({ activeSpaceId: state.space }) },
 }))
-vi.mock('../sessionNav', () => ({ openSession: (sid: string) => state.openSession(sid) }))
+vi.mock('../sessionNav', () => ({ openSessionHome: (sid: string) => state.openSession(sid) }))
 vi.mock('./appStore', () => ({
   useApp: { getState: () => ({ sessions: state.sessions, archivedSessions: state.archived, cfg: { token: 't' }, refreshSessions: state.refresh }) },
 }))

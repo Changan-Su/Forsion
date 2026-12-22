@@ -12,7 +12,7 @@ import { useApp } from '../stores/appStore'
 import { useInbox, senderOf } from '../stores/inboxStore'
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { openNote } from '../amadeusNav'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import { displaySessionTitle } from '../sessionTitle'
 import { agentName } from '../agentName'
 import { formatListTime } from '../format/time'
@@ -222,7 +222,7 @@ function SessionsBody(): React.JSX.Element {
     .map((s) => {
       const name = agentName(defs.find((a) => a.slug === (s.agent_config?.agentSlug || fallback))) || ''
       const ini = s.emoji || (name ? Array.from(name)[0].toUpperCase() : '')
-      return { key: s.id, lead: ini ? <span className="hp-wl-ini">{ini}</span> : <MessagesSquare size={13} />, title: displaySessionTitle(s.title, t), meta: s.updated_at ? formatListTime(s.updated_at) : undefined, onClick: () => openSession(s.id) }
+      return { key: s.id, lead: ini ? <span className="hp-wl-ini">{ini}</span> : <MessagesSquare size={13} />, title: displaySessionTitle(s.title, t), meta: s.updated_at ? formatListTime(s.updated_at) : undefined, onClick: () => openSessionHome(s.id) }
     })
   return <HomeList rows={rows} empty={t('home.w.sessionsEmpty')} />
 }

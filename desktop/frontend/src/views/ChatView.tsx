@@ -22,7 +22,7 @@ import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { WorkspaceFilePreview } from '../components/WorkspaceFilePreview'
 import { CreationContext, targetFor } from '../components/InlineFiles'
 import { openWsFile } from './wsFileNav'
-import { openNewChat, openSession, rotateSolo } from '../sessionNav'
+import { openNewChat, openSession, rotateSolo, taskJumpLeaf, useDmTaskJump } from '../sessionNav'
 import { TeamEditor } from '../components/TeamEditor'
 import { postMuseFeedback, saveAgentScheduleEntry } from '../services/backendService'
 import { runTaskCard } from './chat2/taskLanding'
@@ -112,7 +112,7 @@ import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } fr
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
 import { CHAT_TOPIC_PREFIX, isAgentDm, dmTimeRows, useDmTagSync, useDmTags, useDmTopics } from './chat2/dm'
-import { DmContactBar, DmEmpty, DmHero, DmTimeRow, useDmNativeChrome } from './chat2/DmParts'
+import { DmContactBar, DmEmpty, DmHero, DmTimeRow, jumpToTopic, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
 import { speakerOf } from './chat2/profileCardModel'
@@ -353,6 +353,11 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 数据层的判断仍看活跃尾部。搜索和阅读位置按消息 id 加载附近的一页。
   const readingKey = activeId ? chatReadingKey(ownerSpace, leaf.id, activeId, s.execConfig.engineId) : ''
   const savedReading = useMemo(() => readingKey ? readChatPosition(readingKey) : undefined, [readingKey])
+  const taskJump = useDmTaskJump((x) => {
+    if (!x.target || x.target.sessionId !== activeId) return null
+    const owner = taskJumpLeaf(activeId) // 同一段私聊开在几块聊天里时只让一块去跳
+    return owner && owner !== leaf.id ? null : x.target
+  })
   const jumpId = s.jumpTarget?.sessionId === activeId ? s.jumpTarget?.messageId : undefined
   const restore = useMemo(() => ({ done: false, id: !savedReading?.follow ? savedReading?.messageId?.replace(/^tocmsg-/, '') : undefined }), [readingKey, savedReading])
   const restoreId = restore.done ? undefined : restore.id
@@ -659,8 +664,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   useLayoutEffect(() => {
     const root = chatScrollRef.current
     pendingCountRef.current = activeMessages.reduce((count, message) => count + (message.planProposal ? message.inquiries?.filter(q => q.status === 'pending' && q.kind === 'plan').length || 0 : 0), 0)
-    if (!root || !activeId) { stickToBottom.current = !s.jumpTarget; return }
-    const controller = trackChatReading(readingKey, root, stickToBottom, !!s.jumpTarget)
+    if (!root || !activeId) { stickToBottom.current = !s.jumpTarget && !taskJump; return }
+    const controller = trackChatReading(readingKey, root, stickToBottom, !!s.jumpTarget || !!taskJump)
     readingPosition.current = controller
     setShowJump(!stickToBottom.current)
     controller.restore(historyLoading || transcript.awaiting)
@@ -766,7 +771,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const compactingOn = s.compacting !== undefined
   useLayoutEffect(() => {
     const held = followHold.current.pointer || followHold.current.focus
-    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !readingPosition.current?.restoring && !held) scrollToBottom()
+    if (!waitingForTail && stickToBottom.current && !s.jumpTarget && !taskJump && !readingPosition.current?.restoring && !held) scrollToBottom()
   }, [activeMessages, historyLoading, waitingForTail, scrollToBottom, compactingOn])
 
   // 新计划待拍板时强制定位到底部:拍板区在输入框上方的托盘里,但计划正文在流里,得让人看得到。
@@ -877,15 +882,30 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 自动话题(第二步):打开私聊时拉、每轮跑完后过一会儿再拉(Historian 在后台打标);没分的消息不算换话题
   useDmTagSync(dm ? activeId : null, !!running)
   const dmTags = useDmTags(dm ? activeId : null)
+  const dmTopicList = useDmTopics(dm ? activeId : null)
+  // 时间行只用后台任务的名字和建立时刻;任务状态一变列表就换新数组,按内容记住,免得整段时间行跟着重算
+  const dmStartsKey = dm ? JSON.stringify(dmTopicList.filter((x) => !x.id.startsWith(CHAT_TOPIC_PREFIX)).map(({ id, title, createdAt }) => ({ id, title, createdAt }))) : '[]'
+  const dmStarts = useMemo(() => JSON.parse(dmStartsKey) as Array<{ id: string; title: string; createdAt: number }>, [dmStartsKey])
   const { dmTimes, dmCont } = useMemo(() => {
     if (!dm) return { dmTimes: undefined, dmCont: new Set<string>() }
     const visible = shownMessages.filter((m) => !isHiddenInList(m) && (m.role === 'user' || m.role === 'assistant'))
     const tagOf = new Map(dmTags.map((x) => [x.messageId, x.topic]))
-    const times = dmTimeRows(visible, (id) => tagOf.get(id))
+    const times = dmTimeRows(visible, (id) => tagOf.get(id), dmStarts)
     const cont = new Set<string>()
     visible.forEach((m, i) => { if (i && m.role === 'assistant' && visible[i - 1].role === 'assistant' && !times.has(m.id)) cont.add(m.id) })
     return { dmTimes: times, dmCont: cont }
-  }, [dm, shownMessages, dmTags])
+  }, [dm, shownMessages, dmTags, dmStarts])
+
+  // 从私聊外面点开一件后台任务:等这段私聊的消息画出来,跳到任务开始的地方;那里不在当前页上就直接打开任务(jumpToTopic 自己退)
+  useEffect(() => {
+    if (!taskJump || !dm || taskJump.sessionId !== activeId || historyLoading || transcript.awaiting || !shownMessages.length) return
+    readingPosition.current?.cancel()
+    stickToBottom.current = false
+    const now = dmTopicList.find((x) => x.id === taskJump.taskId)
+    jumpToTopic(activeId, { id: taskJump.taskId, title: now?.title || taskJump.title, status: now?.status }, t, chatScrollRef.current)
+    useDmTaskJump.getState().clear()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskJump?.seq, dm, activeId, historyLoading, transcript.awaiting, shownMessages])
   // 输入卡上方那一栏的两半(JSX 在 .composer-anchor 里):项目那半只在空白新对话上;开场那半还包括已建好但没发过消息的会话。
   const projectBarOn = !activeId && (!studioChat || !!studioRoot) && (mvCfg.preset !== 'chat' || (runPickerOn && !studioChat))
   const openingOn = !hasMessages && !historyLoading && !params.miniSurface && !params.childSurface && !mvCfg.teamSlug && !mvCfg.groupChat && !mvCfg.teamMember && !mvCfg.soloEngineId && !mvCfg.engineId && s.connState === 'ok'
@@ -1031,7 +1051,6 @@ export function ChatView({ leaf, params }: ViewProps) {
   const engineNotices = useApp((st) => (activeId ? st.engineNoticesBySession[activeId] : undefined))
   // Agent 私聊:分出去的子会话在等你批准 → 它的审批卡也进这叠卡片(12-19 用户选 B,权限不放宽)。卡的内容来自子会话 run 的事件流,
   // 所以先替它补加载历史、接上还在跑的 run;审批照旧挂在子会话的消息上、按子会话兑现。
-  const dmTopicList = useDmTopics(dm ? activeId : null)
   const waitingKids = useMemo(() => dmTopicList.filter((x) => x.status === 'wait' && !x.id.startsWith(CHAT_TOPIC_PREFIX)), [dmTopicList])
   const waitingKey = waitingKids.map((x) => x.id).join(',')
   // 连上 / 重连后再接一次(断线时那次读失败了)
@@ -1275,7 +1294,7 @@ export function ChatView({ leaf, params }: ViewProps) {
                 )
                 })()
                 // 私聊里每行都包同一个 Fragment(key 不变),时间行出现 / 消失时消息本身不重挂载(展开的过程、朗读不丢)
-                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} topic={tr.topic} segment={tr.ids} sessionId={activeId} />}{row}</Fragment> : row
+                return dm && row ? <Fragment key={m.id}>{tr && <DmTimeRow key="t" at={tr.at} withDay={tr.withDay} topic={tr.topic} tasks={tr.tasks} segment={tr.ids} sessionId={activeId} />}{row}</Fragment> : row
               })
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
