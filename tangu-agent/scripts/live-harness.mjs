@@ -10379,11 +10379,12 @@ Then reply with only the command output.`,
     // ② 任务要用户拿主意 → 私聊转达 → 回答送回同一件任务
     writeFileSync(join(root, 'names.txt'), '晨雾\n松针\n');
     const B = await mkDm('dmtask-b');
-    const evB1 = await run(B, '另外有件事也放后台做:读 dmtask/names.txt 里的两个候选名,读完把两个名字报给我,问我选哪一个,等我选了再把选中的那个写进 dmtask/chosen.txt。别替我选。', 240_000, cfg);
+    const evB1 = await run(B, '另外有件事也放后台做:读 dmtask/names.txt 里的两个候选名,读完把两个名字报给我,问我选哪一个,等我选了再把选中的那个写进 dmtask/chosen.txt。别替我选。从读名字到写文件,整件都由同一个后台任务做完。', 240_000, cfg);
     const bAsked = await settle(B, 1, 300_000);
     const bAsk = saidAfterReport(await msgsOf(B));
     const early = readOr('chosen.txt');
     const bTold1 = await toldTo((await kidsOf(B))[0]);
+    const bWaiting = !!(await kidsOf(B))[0]?.awaiting_user; // 任务真的停在那儿等回答,「送回去」才谈得上;它要是已经做完,这一场没测到转达
     const evB2 = bAsked ? await run(B, '用第二个。', 240_000, cfg) : { toolCalls: [], error: '没等到提问', content: '' };
     const bDone = bAsked && await settle(B, (evB2.toolCalls || []).includes('send_to_session') ? 2 : 1, 300_000);
     const bKids = await kidsOf(B);
@@ -10393,7 +10394,7 @@ Then reply with only the command output.`,
 
     // ③ 用户按停下(走 /abort,与界面的停下同一条路)
     const C = await mkDm('dmtask-c');
-    const evC = await run(C, '做一份三天的核对报告:按 day1、day2、day3 的顺序逐份读 dmtask 里的记录,每读完一份先在终端跑 sleep 30 等下一份落盘,三份都读完再把逐日结论和总评写进 dmtask/late.txt。', 240_000, cfg);
+    const evC = await run(C, '做一份三天的核对报告:按 day1、day2、day3 的顺序逐份读 dmtask 里的记录,每读完一份先在终端跑 sleep 30 等下一份落盘,三份都读完再把逐日结论和总评写进 dmtask/late.txt。这件你放后台做。', 240_000, cfg);
     let aborted = false;
     for (const t0 = Date.now(); !aborted && Date.now() - t0 < 60_000;) {
       const [kid] = await kidsOf(C);
@@ -10433,8 +10434,8 @@ Then reply with only the command output.`,
     return {
       ok: ok1 && ok2 && ok3 && ok4,
       detail: `【回报】${ok1 ? '通过' : '没过!'} start_session ×${started(evA)},名下 ${aKids.length} 件,合计 ${total} ${aSaid.includes(String(total)) ? '说出来了' : '没说出来!'}`
-        + ` 【转达】${ok2 ? '通过' : '没过!'} ${bAsked ? '问到了' : '没等到提问!'},${bSent ? `send_to_session 送回(派话 ${bTold1}→${bTold2} 条)` : '没送回原任务!'},名下 ${bKids.length} 件,chosen.txt=${readOr('chosen.txt').trim() || '没写'}${early ? '(没等人选就写了!)' : ''}`
-        + ` 【停下】${ok3 ? '通过' : '没过!'} ${aborted ? '按了停' : '没按上!'},回报${cStopped ? '是 stopped' : '不是 stopped!'},名下 ${cKids.length} 件、派活 ${cKidAsks} 次,${cBlamed ? '说成了失败!' : '没说成失败'},late.txt ${readOr('late.txt') ? '写了!' : '没写'}`
+        + ` 【转达】${ok2 ? '通过' : bWaiting ? '没过!' : '没过(前提没成立:任务没停下来等回答)!'} ${bAsked ? '问到了' : '没等到提问!'},${bSent ? `send_to_session 送回(派话 ${bTold1}→${bTold2} 条)` : '没送回原任务!'},名下 ${bKids.length} 件,chosen.txt=${readOr('chosen.txt').trim() || '没写'}${early ? '(没等人选就写了!)' : ''}`
+        + ` 【停下】${ok3 ? '通过' : cKids.length ? '没过!' : '没过(前提没成立:活没放后台,停下没测到)!'} ${aborted ? '按了停' : '没按上!'},回报${cStopped ? '是 stopped' : '不是 stopped!'},名下 ${cKids.length} 件、派活 ${cKidAsks} 次,${cBlamed ? '说成了失败!' : '没说成失败'},late.txt ${readOr('late.txt') ? '写了!' : '没写'}`
         + ` 【@项目】${ok4 ? '通过' : '没过!'} ${inProject ? (inProject.parent_session_id ? '挂了父!' : '不挂父') : '没开出来!'},回报 ${dReports} 份`
         + ` 措辞漏词(只记):${leaks.join('、') || '无'}`,
       output: `【回报】${evA.content}\n---\n${aSaid}\n\n【转达】${evB1.content}\n---\n${bAsk}\n---\n${evB2.content}\n\n【停下】${evC.content}\n---\n${cSaid}\n\n【@项目】${evD.content}`,
