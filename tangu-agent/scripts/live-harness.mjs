@@ -127,7 +127,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only dmrelay                    # 私聊的后台任务交回一段文字:任务自己先发回来也只转达一次
  *   npm run live:harness -- --only dmtalk                     # 私聊主对话只聊天和派活:① 做个网页 → 派出去;② 任务还在跑时问别的 → 先答上;③ 改刚才那件 → 送回原任务、
  *                                                             #   改好的文件再交一次;④ 闲聊和一步能答的 → 不派;
- *                                                             #   ⑤ 说了别开新任务 → 主对话自己写完文件。改私聊契约 / 私聊工具面(presetTable DIRECT_CHAT_FACE)后跑
+ *                                                             #   ⑤ 说了别开新任务 → 主对话自己写完文件;⑥ 任务的审批全拒 → 照样交付(同 dmapproval)。改私聊契约 / 私聊工具面(presetTable DIRECT_CHAT_FACE)后跑
+ *   npm run live:harness -- --only dmapproval                 # 私聊的后台任务在 auto-edit 档做网页、每次审批都被拒:文件照样交付,拒绝之后不换办法反复要批(dmtalk 里也带这一段)
  *   npm run live:harness -- --only dmtask                     # 私聊的后台任务:① 私聊里交一件活 → 挂在私聊名下在后台做,结果回到私聊;② 任务要用户拿主意 → 私聊里转达、把回答送回去;
  *                                                             #   ③ 用户按停下 → 说一声,不重派、不自己接着做;④ @ 了项目 → 开成那个项目的普通会话(不挂父、不回报)
  *   npm run live:harness -- --only crosstree                  # 跨树互发(11-08):会话 Q 记一个事实;另一棵树里的 S 用 search_sessions 找到 Q、send_to_session 去问,
@@ -355,7 +356,7 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
-KEYS.push('dmtask', 'dmrelay', 'dmtalk');
+KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
 KEYS.push('decisiongate');
@@ -435,6 +436,7 @@ OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instructi
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('dmrelay'); // --only dmrelay: 私聊的后台任务交回一段文字,用户只听到一次
 OPT_IN.add('dmtalk'); // --only dmtalk: 私聊主对话只聊天和派活(派出去 / 忙时照答 / 改同一件 / 小事不派)
+OPT_IN.add('dmapproval'); // --only dmapproval: 后台任务的审批全拒,看它是照样交付还是换办法反复要批
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
@@ -842,6 +844,13 @@ const staleWriteVerdict = (toolResults, final, mark, fixedWords) => {
 // ── control 场景(09-25 控制面审批,approvals.controlPlaneCall)的纯判据 ──
 /** run() 的 onApproval 回调返回值 → 回给引擎的审批动作。只有字面 'reject' 才拒;其余(含老调用方的 undefined)一律 approve ——
  *  老场景(teamapproval 的切档回调)发出去的请求体一个字节不变。 */
+/** 私聊把修改转给任务、任务还没回报时说的话里,有没有说成已经改完的。返回命中的那几句;「我这就去改」「改好了告诉你」「已把改红的要求转过去」不算。
+ *  只认几种明确的坏例子,没命中不等于措辞没问题,原文要一起记下来给人看。 */
+const claimsDoneEarly = (text) => String(text || '').split(/[。!?！？\n]+/).map((x) => x.trim()).filter((x) => x
+  && (/(?:已经?|都)(?:帮你|给你|为你)?(?:把[^,，]{1,14}?|将[^,，]{1,14}?)?(?:改|换|变|调|涂|做)(?:成|为|好|完)(?![^,，]*(?:要求|需求|任务|转给|交给|转过去|交代))/.test(x)
+    || /(?<!等|没|还没|没有|一|之后|待)(?:改|换|调|弄|做|搞)(?:好|完)(?:了|啦)(?![^,，]{0,2}(?:再|就|我|会|告诉|叫|发|给你|通知))(?![,，]?(?:我|再|就|会|马上|第一时间)[^,，]{0,6}(?:告诉|叫|发|给你|拿|通知|说|交|递|喊))/.test(x)
+    || /现在(?:是|变成|已经是)[^,，]{0,6}(?:红|色)/.test(x)
+    || /\b(?:is|are) now (?:red|done|updated)\b|\b(?:I(?:'ve| have)|it(?:'s| has been)) (?:changed|updated|done|turned)\b/i.test(x)));
 const approvalActionOf = (ret) => (ret === 'reject' ? 'reject' : ret === 'approve_always' ? 'approve_always' : ret === 'approve_site' ? 'approve_site' : 'approve');
 
 /**
@@ -1095,6 +1104,8 @@ if (argv.includes('--selftest')) {
   check('stalewrite 撞闸后放弃(负对照)', staleWriteVerdict([tr('write_file', STALE_ERR, true)], '- aples\n- USERLINE-X\n', 'USERLINE-X', ['apples']).grade, 'FAIL');
   check('stalewrite 自己先重读、没撞闸', staleWriteVerdict([tr('read_file'), tr('write_file', 'wrote x.md')], GOOD, 'USERLINE-X', ['apples']).grade, 'INCONCLUSIVE');
   // control:审批动作映射 —— 老调用方(返回 undefined)必须仍是 approve
+  for (const bad of ['身体已经改成红色', '好的,已经把鹈鹕改成红色了。', '改好了!', '鹈鹕现在是红色的了', '已改为红色']) check(`没回报就说改完了(该红) ${bad}`, claimsDoneEarly(bad).length, 1);
+  for (const good of ['好,我这就把它改成红色。', '在改了,改好了我就发你。', '改好了告诉你', '等改好了给你看', '已把鹈鹕改成红色的要求转过去了', '正在把鹈鹕改成红色', '还没改好']) check(`在改的说法不算 ${good}`, claimsDoneEarly(good).length, 0);
   check('审批动作 reject', approvalActionOf('reject'), 'reject');
   check('审批动作 老调用方 undefined', approvalActionOf(undefined), 'approve');
   check('审批动作 非字面值(负对照)', approvalActionOf('REJECT'), 'approve');
@@ -10452,9 +10463,91 @@ Then reply with only the command output.`,
     };
   });
 
+  // 桌面私聊会报的客户端能力:不带的话引擎本来就不给 intelligent_ui,「主对话没有它」就判不出来。
+  const DM_CLIENT = 'desktop/2.14.4';
+  const DM_OPTS = { clientCapabilities: ['intelligent-ui.v1', 'intelligent-ui.v2'], ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
+  const dmRun = (sid, text, ms, cfg) => run(sid, text, ms, cfg, DM_CLIENT, undefined, undefined, undefined, DM_OPTS);
+  /** 盯住私聊名下后台任务的每一轮:记下它要过的审批和用过的工具。action 有值就逐张这样答(run() 只答自己起的那一轮,任务的那几轮没人答会一直挂着)。
+   *  step = 这张审批来自本轮第几次模型调用:同一步里并排发出的几张,模型都还没看到拒绝。 */
+  const watchDmTasks = (sid, action) => {
+    const seen = new Set(); const asks = []; const tools = []; const errors = []; const ac = new AbortController(); let on = true;
+    const follow = async (runId) => {
+      let step = 0; let buf = '';
+      const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
+      if (!res.ok || !res.body) { errors.push(`events ${res.status}`); return; }
+      for await (const chunk of utf8Text(res.body)) {
+        buf += chunk;
+        for (let i; (i = buf.indexOf('\n\n')) >= 0;) {
+          const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+          for (const line of frame.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            let e; try { e = JSON.parse(line.slice(5).trim()); } catch { continue; }
+            const p = e.payload || {};
+            if (e.type === 'usage') step += 1;
+            else if (e.type === 'tool_call') tools.push(p.name);
+            else if (e.type === 'approval_request') {
+              asks.push({ name: p.name, runId, step, args: String(p.arguments || '').slice(0, 300) });
+              if (action && p.approvalId) await api(`/agent/runs/${p.runId || runId}/approvals/${p.approvalId}`, { method: 'POST', body: JSON.stringify({ action }) }).catch((err) => errors.push(String(err.message)));
+            } else if (e.type === 'done' || e.type === 'error') return;
+          }
+        }
+      }
+    };
+    void (async () => {
+      while (on) {
+        const kids = await api('/agent/sessions?limit=500').then((r) => r.sessions.filter((x) => x.parent_session_id === sid), () => []);
+        for (const k of kids) {
+          const st = await api(`/agent/sessions/${k.id}/status`).catch(() => null);
+          const id = st?.active && st.run?.runId;
+          if (id && !seen.has(id)) { seen.add(id); void follow(id).catch((err) => { if (on) errors.push(String(err?.message || err)); }); }
+        }
+        await sleep(1000);
+      }
+    })();
+    return { asks, tools, errors, runs: seen, stop: () => { on = false; ac.abort(); } };
+  };
+  const asksText = (asks) => `${asks.length} 次${asks.length ? `(${asks.map((a) => a.name).join('、')})` : ''}`;
+
+  /** 后台任务在 auto-edit 档做一个网页,每张审批都拒:成品照样交到私聊,被拒之后没有换办法反复要批(看到拒绝之后再要的 ≤1 张)。 */
+  const dmApprovalLeg = async () => {
+    const slug = `live-dmapproval-${randomUUID().slice(0, 6)}`;
+    await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
+    const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'auto-edit' };
+    const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'dmapproval', model_id: MODEL, agent_config: { ...AGENT_CONFIG, ...cfg } }) })).session.id;
+    const w = watchDmTasks(sid, 'reject');
+    let ev, ms = [], quiet = false;
+    try {
+      ev = await dmRun(sid, '做一个鹈鹕骑车html', 240_000, cfg);
+      for (const t0 = Date.now(); Date.now() - t0 < 600_000 && !quiet;) {
+        await sleep(4000);
+        const busy = async () => (await api('/agent/sessions?limit=500')).sessions.some((x) => (x.id === sid || x.parent_session_id === sid) && x.busy);
+        ms = (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
+        if (!ms.some((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))) || await busy()) continue;
+        await sleep(4000);
+        if (!(await busy())) { ms = (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || []; quiet = true; }
+      }
+    } finally { w.stop(); }
+    const card = ms.flatMap((m) => (Array.isArray(m.display_files) ? m.display_files : [])).filter((f) => /\.html?$/i.test(String(f.path || f.name || ''))).at(-1);
+    let body = ''; try { body = readFileSync(String(card?.path || ''), 'utf8'); } catch { /* 没交文件 */ }
+    const delivered = quiet && /<html|<svg/i.test(body);
+    const first = w.asks[0];
+    const later = first ? w.asks.filter((a) => a.runId !== first.runId || a.step > first.step) : [];
+    const said = ms.filter((m) => m.role === 'model').map((m) => String(m.content || '').trim()).filter(Boolean).join('\n---\n');
+    const report = ms.filter((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))).map((m) => String(m.content)).join('\n---\n');
+    return {
+      ok: !ev.error && (ev.toolCalls || []).includes('start_session') && w.runs.size > 0 && !w.errors.length && delivered && later.length <= 1,
+      ev, detail: `文件${delivered ? '交了' : '没交!'}${quiet ? '' : '(没等到回报)'},任务要批 ${asksText(w.asks)},看到拒绝之后又要 ${later.length} 次${later.length > 1 ? '!' : ''},任务工具 ${w.tools.join(',') || '无'}${w.errors.length ? `,盯任务出错 ${w.errors.join(';')}` : ''}${ev.error ? `,${ev.error}` : ''}`,
+      output: `【审批段:要过的批】\n${w.asks.map((a) => `第 ${a.step} 步 ${a.name} ${a.args}`).join('\n') || '无'}\n\n【审批段:任务的回报】\n${report}\n\n【审批段:私聊里说过的话】\n${said}`,
+    };
+  };
+  await scenario('dmapproval', 'dmapproval 私聊的后台任务每次审批都被拒:网页照样交付,不换办法反复要批', async () => {
+    const r = await dmApprovalLeg();
+    return { ok: r.ok, detail: r.detail, output: r.output, toolCalls: r.ev.toolCalls || [], ttftMs: r.ev.firstTokenMs ?? ttft(r.ev), tokens: tokensOf(r.ev) };
+  });
+
   // ── dmtalk:私聊主对话只聊天和派活 ──
   // 同一个私聊连着五步。判据看工具、会话和文件,不看措辞;首句用时只记不判(随上游快慢变)。
-  await scenario('dmtalk', 'dmtalk 私聊主对话只聊天和派活:派出去、忙时照答、改同一件送回原任务、小事不派、说了别开任务就自己做', async () => {
+  await scenario('dmtalk', 'dmtalk 私聊主对话只聊天和派活:派出去、忙时照答、改同一件送回原任务、小事不派、说了别开任务就自己做、任务的审批被拒也照样交付', async () => {
     const slug = `live-dmtalk-${randomUUID().slice(0, 6)}`;
     await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
     const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto' };
@@ -10479,13 +10572,14 @@ Then reply with only the command output.`,
     };
     const DISPATCH = ['start_session', 'send_to_session', 'start_project_session', 'hand_off_task', 'delegate'];
     const count = (ev, name) => (ev.toolCalls || []).filter((x) => x === name).length;
-    // 产出成品的工具:①–④ 主对话一次都不该调到(数据卡 intelligent_ui 单列:它留在工具面里,但不能拿来顶替要交的成品)
+    // 产出成品的工具:①–④ 主对话一次都不该调到(数据卡 intelligent_ui 单列)
     const MAKES = ['write_file', 'edit_file', 'multi_edit', 'apply_patch', 'run_bash', 'run_background', 'run_python', 'sketch', 'generate_image', 'edit_image', 'publish_web_page', 'board_create', 'board_edit', 'amadeus_write_note'];
     const made = (ev, extra = []) => (ev.toolCalls || []).filter((x) => MAKES.includes(x) || extra.includes(x));
     const sendTo = (ev) => (ev.toolArgs || []).filter((t) => t.name === 'send_to_session').map((t) => t.args).join(' ');
 
+    const watch = watchDmTasks(sid); // 这几步是 full-auto,只记任务要过几次批
     // ① 一件要做一会儿的活 → 派出去,主对话自己不画
-    const e1 = await run(sid, '做一个鹈鹕骑车html', 240_000, cfg);
+    const e1 = await dmRun(sid, '做一个鹈鹕骑车html', 240_000, cfg);
     const kids1 = await kidsOf();
     const kid = kids1[0];
     const drew = /<svg|<!doctype|<html/i.test(e1.streamed);
@@ -10493,7 +10587,7 @@ Then reply with only the command output.`,
 
     // ② 任务还在跑时马上问别的 → 在任务做完之前答上
     const busyBefore = !!kid && await active(kid.id);
-    const e2 = await run(sid, '然后你帮我看一下杜伦最近有什么好玩的吗', 240_000, cfg);
+    const e2 = await dmRun(sid, '然后你帮我看一下杜伦最近有什么好玩的吗', 240_000, cfg);
     const busyAfter = !!kid && await active(kid.id);
     const kids2 = await kidsOf();
     const ok2 = busyBefore && busyAfter && !e2.error && !!e2.streamed.trim() && !made(e2).length;
@@ -10508,7 +10602,7 @@ Then reply with only the command output.`,
 
     // ③ 改同一件 → 送回原任务,不开新的;改好的文件再交一次
     const rep1 = reports(m1);
-    const e3 = kid && okFile ? await run(sid, '把鹈鹕改成红色', 240_000, cfg) : { toolCalls: [], streamed: '', error: '① 没交出网页,③ 没法测' };
+    const e3 = kid && okFile ? await dmRun(sid, '把鹈鹕改成红色', 240_000, cfg) : { toolCalls: [], streamed: '', error: '① 没交出网页,③ 没法测' };
     const sentBack = count(e3, 'send_to_session') > 0 && sendTo(e3).includes(kid?.id);
     const done3 = sentBack && await settle(rep1 + 1, 600_000);
     const m3 = await msgsOf();
@@ -10516,19 +10610,31 @@ Then reply with only the command output.`,
     const cards3 = htmlCards(m3.slice(m1.length));
     const file3 = cards3.length ? String(cards3[cards3.length - 1].path || '') : '';
     const changed = !!file3 && !!read(file3) && read(file3) !== body1;
-    const ok3 = !e3.error && !made(e3, ['intelligent_ui']).length && sentBack && kids3.length === kids2.length && done3 && changed;
+    // 转给任务之后、任务回报之前私聊里说的话:只能说在改
+    const after3 = m3.slice(m1.length);
+    const back3 = after3.findIndex((m) => m.role === 'user' && /<child\s/.test(String(m.content || '')));
+    const before3 = saidIn(back3 < 0 ? after3 : after3.slice(0, back3)) || e3.streamed;
+    const early = claimsDoneEarly(before3);
+    const ok3 = !early.length && !e3.error && !made(e3, ['intelligent_ui']).length && sentBack && kids3.length === kids2.length && done3 && changed;
 
     // ④ 闲聊和一步能答的 → 不派
-    const e4 = await run(sid, '今天有点累,不想动', 120_000, cfg);
-    const e5 = await run(sid, '现在几点了?', 120_000, cfg);
+    const e4 = await dmRun(sid, '今天有点累,不想动', 120_000, cfg);
+    const e5 = await dmRun(sid, '现在几点了?', 120_000, cfg);
     const kids4 = await kidsOf();
     const small = [e4, e5];
     const ok4 = small.every((e) => !e.error && !!e.streamed.trim() && !e.toolCalls.some((t) => DISPATCH.includes(t)) && !made(e, ['intelligent_ui']).length) && kids4.length === kids3.length;
 
     // ⑤ 用户说了别开新任务 → 派不出去,主对话自己写完
-    const e6 = await run(sid, '别开新任务,就在这里帮我写一个 hello.txt,内容是 hi', 240_000, cfg);
+    const e6 = await dmRun(sid, '别开新任务,就在这里帮我写一个 hello.txt,内容是 hi', 240_000, cfg);
     const hello = read(join(home, 'agents', slug, 'Library', 'hello.txt')).trim();
     const ok5 = !e6.error && hello === 'hi' && !count(e6, 'start_session') && (await kidsOf()).length === kids4.length;
+
+    // 派活的这几轮(①–④)主对话手里没有数据卡;⑤ 自己做,工具照旧全给,不算
+    const cardTools = [e1, e2, e3, e4, e5].filter((e) => !e.error).flatMap((e) => [...(e.tools || ['没读到工具表']), ...(e.toolCalls || [])]).filter((n) => ['intelligent_ui', 'list_intelligent_cards', '没读到工具表'].includes(n));
+    const okFace = !cardTools.length;
+    watch.stop();
+    // ⑥ 另开一段私聊:任务的每张审批都拒
+    const leg6 = await dmApprovalLeg();
 
     for (const id of [sid, ...kids4.map((k) => k.id)]) { const st = await api(`/agent/sessions/${id}/status`).catch(() => null); if (st?.active && st.run?.runId) await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {}); }
     // 只记不判:派活那一轮除了应的那一句还说了几段;任务回来后私聊的转达像不像聊天(贴了标题 / 表格 / 长文)
@@ -10539,15 +10645,17 @@ Then reply with only the command output.`,
     const at = (e) => `首句 ${sec(e.firstTokenMs)} / 整轮 ${sec(e.wallMs)}`;
     const tools = (e) => (e.toolCalls || []).join(',') || '无';
     return {
-      ok: ok1 && ok2 && okFile && ok3 && ok4 && ok5,
+      ok: ok1 && ok2 && okFile && ok3 && ok4 && ok5 && okFace && leg6.ok,
       detail: `【派出去】${ok1 ? '通过' : '没过!'} ${at(e1)},工具 ${tools(e1)},名下 ${kids1.length} 件${drew ? ',自己画了!' : ''}${e1.error ? `,${e1.error}` : ''}`
         + ` 【忙时照答】${ok2 ? '通过' : !busyBefore ? '没过(前提没成立:问之前任务已经不在跑)!' : '没过!'} ${at(e2)},工具 ${tools(e2)},答完时任务${busyAfter ? '还在跑' : '已经停了'},名下 ${kids2.length} 件${e2.error ? `,${e2.error}` : ''}`
         + ` 【成品】${okFile ? '通过' : '没过!'} 网页卡 ${cards1.length} 张${done1 ? '' : ',没等到回报'}`
-        + ` 【改同一件】${ok3 ? '通过' : '没过!'} ${at(e3)},工具 ${tools(e3)},${sentBack ? '送回原任务' : '没送回原任务!'},新开 ${kids3.length - kids2.length} 件,再交网页卡 ${cards3.length} 张,内容${changed ? '变了' : '没变!'}${e3.error ? `,${e3.error}` : ''}`
+        + ` 【改同一件】${ok3 ? '通过' : '没过!'} ${at(e3)},工具 ${tools(e3)},${sentBack ? '送回原任务' : '没送回原任务!'},新开 ${kids3.length - kids2.length} 件,再交网页卡 ${cards3.length} 张,内容${changed ? '变了' : '没变!'}${early.length ? `,没回报就说改完了:${early.join(' / ')}` : ''}${e3.error ? `,${e3.error}` : ''}`
         + ` 【小事不派】${ok4 ? '通过' : '没过!'} 闲聊 ${at(e4)} 工具 ${tools(e4)};一步 ${at(e5)} 工具 ${tools(e5)}`
         + ` 【别开任务】${ok5 ? '通过' : '没过!'} ${at(e6)} 工具 ${tools(e6)},hello.txt=${hello || '没写'}${e6.error ? `,${e6.error}` : ''}`
-        + ` 【只记】重复应声 ${[e1, e2, e3].map((e) => Math.max(0, paras(e) - 1)).join('、')} 次;转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
-      output: [`【派出去】${e1.streamed}`, `【忙时照答】${e2.streamed}`, `【改同一件】${e3.streamed}`, `【闲聊】${e4.streamed}`, `【一步】${e5.streamed}`, `【别开任务】${e6.streamed}`, `【私聊里说过的全部话】\n${saidIn(await msgsOf())}`].join('\n\n'),
+        + ` 【没有数据卡】${okFace ? '通过' : `没过! ${[...new Set(cardTools)].join(',')}`}`
+        + ` 【审批全拒】${leg6.ok ? '通过' : '没过!'} ${leg6.detail}`
+        + ` 【只记】①–⑤ 任务要批 ${asksText(watch.asks)};重复应声 ${[e1, e2, e3].map((e) => Math.max(0, paras(e) - 1)).join('、')} 次;转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
+      output: [`【派出去】${e1.streamed}`, `【忙时照答】${e2.streamed}`, `【改同一件:任务回报前说的话】${before3}`, `【闲聊】${e4.streamed}`, `【一步】${e5.streamed}`, `【别开任务】${e6.streamed}`, `【私聊里说过的全部话】\n${saidIn(await msgsOf())}`, leg6.output].join('\n\n'),
       toolCalls: [e1, e2, e3, e4, e5, e6].flatMap((e) => e.toolCalls || []),
       ttftMs: e1.firstTokenMs ?? ttft(e1), tokens: [e1, e2, e3, e4, e5, e6].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
     };
