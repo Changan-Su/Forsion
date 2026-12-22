@@ -36,9 +36,12 @@ function Content({ entry }: { entry: Entry }): ReactNode {
   return def?.factory({ leaf, params: entry.params, surface: { form: 'main', showInMain: () => void openLinkMode(entry, 'current', entry.title) } }) ?? null
 }
 
-/** Text fields and editors own Cmd/Ctrl+Enter (send now, toggle a to-do). */
-const isTyping = (el: EventTarget | null): boolean =>
-  el instanceof HTMLElement && (el.isContentEditable || el.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button])'))
+/** Text inputs and editors keep Mod+Enter for themselves (send now, toggle a to-do). */
+const isTyping = (el: EventTarget | null): boolean => el instanceof HTMLElement && (el.isContentEditable || el.matches(
+  'textarea, [role=textbox], input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=button], [type=submit], [type=reset])'))
+/** 'mod+shift+enter' to the aria-keyshortcuts spelling: 'Meta+Shift+Enter' / 'Control+Shift+Enter'. */
+const ariaKey = (key: string): string => key.split('+').map(k =>
+  k === 'mod' ? (isMacPlatform() ? 'Meta' : 'Control') : k.length === 1 ? k.toUpperCase() : k[0].toUpperCase() + k.slice(1)).join('+')
 
 function Panel({ stack }: { stack: Stack }): ReactElement {
   const { t } = useEngineI18n()
@@ -62,7 +65,10 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
   const detach = !mobile && copy.window
   const open = (mode: LinkMode): void => { void openLinkMode(entry, mode, entry.title) }
   const keyName = (key: string): string => formatHotkey(key, isMacPlatform())
-  const tip = (id: string, key: string) => tooltipProps(t('lcl.withHotkey', { label: t(id), key: keyName(key) }), { side: 'bottom' })
+  const tip = (id: string, key: string) => ({
+    'aria-keyshortcuts': ariaKey(key),
+    ...tooltipProps(t('lcl.withHotkey', { label: t(id), key: keyName(key) }), { side: 'bottom' }),
+  })
   const modes: { mode: LinkMode; Icon: LucideIcon; label: string; name: string; key?: string }[] = [
     { mode: 'current', Icon: Expand, label: currentLabel, name: currentLabel, key: typing ? 'mod+shift+enter' : 'mod+enter' },
     ...(newTab ? [{ mode: 'newTab' as const, Icon: Plus, label: t('lcl.preview.tab'), name: t('lcl.preview.openInTab'), key: tabShortcut ? 'mod+t' : undefined }] : []),
@@ -75,7 +81,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
     ? <button key={mode} type="button" data-mode={mode} disabled={busy} aria-label={name} onClick={() => open(mode)}>
         <Icon size={14} /><span>{label}</span>
       </button>
-    : <button key={mode} type="button" data-mode={mode} disabled={busy} aria-label={name} onClick={() => open(mode)}
+    : <button key={mode} type="button" data-mode={mode} disabled={busy} aria-label={name} aria-keyshortcuts={key && ariaKey(key)} onClick={() => open(mode)}
         {...tooltipProps(() => key && !body.current?.querySelector<HTMLElement>(`[data-mode=${mode}] kbd`)?.offsetWidth
           ? t('lcl.withHotkey', { label: name, key: keyName(key) }) : null)}>
         <span>{label}</span>{key && <kbd>{keyName(key)}</kbd>}
@@ -153,7 +159,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       onClick={e => { if (pressed.current && e.target === e.currentTarget) closePreview(); pressed.current = false }}>
       <div ref={body} className="lcl-preview" role="dialog" aria-modal="true" aria-label={t('lcl.preview.label')} tabIndex={-1} aria-busy={busy}
         onFocus={e => { if (e.currentTarget.contains(e.target)) setTyping(isTyping(e.target)) }}
-        onBlur={e => { if (!e.relatedTarget) setTyping(false) }}>
+        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setTyping(false) }}>
         <header className="lcl-preview-head">
           <button type="button" aria-label={t('lcl.preview.back')} {...tip('lcl.preview.back', 'mod+[')} disabled={!index || busy} onClick={() => movePreview(-1)}><ChevronLeft size={16} /></button>
           <button type="button" aria-label={t('lcl.preview.forward')} {...tip('lcl.preview.forward', 'mod+]')} disabled={index === entries.length - 1 || busy} onClick={() => movePreview(1)}><ChevronRight size={16} /></button>

@@ -200,16 +200,21 @@ async function run() {
     console.log('PASS new tab shortcut stays in the initiating split')
     await link('驻相近似').click()
     await panel.getByText('远离驻点', { exact: false }).first().waitFor()
-    // Focus starts on the card, so the short chord opens it here. Inside the editor the chord
-    // stays with the editor and the footer names the longer one.
+    // Focus starts on the card, where Mod+Enter opens it here. Inside the editor Mod+Enter belongs
+    // to the editor, and the footer shows Mod+Shift+Enter instead.
     const hereKey = panel.locator('.lcl-preview-foot [data-mode=current] kbd')
     assert.match(await hereKey.innerText(), /^(⌘↵|Ctrl\+Enter)$/)
     await panel.locator('.ProseMirror').filter({ hasText: '远离驻点' }).first().click()
     await win.waitForTimeout(100)
     assert.match(await hereKey.innerText(), /^(⇧⌘↵|Ctrl\+Shift\+Enter)$/)
     await shot('typing')
+    const paragraphs = () => panel.locator('.ProseMirror p').count()
+    const before = await paragraphs()
     await win.keyboard.press(mod + '+Enter')
+    await win.waitForTimeout(800)
     assert.equal(await panel.count(), 1)
+    assert.equal(await panel.getAttribute('aria-busy'), 'false')
+    assert.equal(await paragraphs(), before + 1)
     await win.keyboard.press(mod + '+Shift+Enter')
     await gone()
     await source.waitFor()
