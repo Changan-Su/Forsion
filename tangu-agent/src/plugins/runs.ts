@@ -15,6 +15,7 @@ import { getAgent } from '../agents/agentRegistry.js';
 import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { isForbiddenProjectRoot } from '../tools/builtin/startProjectSession.js';
+import type { RealtimeActUiReservationResult } from '../services/agentLoop.js';
 
 export interface PluginRunStart {
   userId: string; prompt: string; cwd: string; modelId?: string; thinkingLevel?: string;
@@ -177,6 +178,18 @@ export function createPluginRuns(owner: string, alive: () => boolean, own: (off:
     async stop(runId: string, userId: string) {
       await owned(runId, userId);
       const { abortRun } = await import('../services/agentLoop.js'); abortRun(runId);
+    },
+    /** Reserve one complete act_ui call from a host realtime parameter stream.
+     * The engine executes it through the ordinary approval and ToolContext
+     * path. Older engines simply omit this method and the plugin keeps its
+     * existing host-side realtime fallback path. */
+    async reserveActUi(runId: string, userId: string, callId: string, args: Record<string, unknown>): Promise<RealtimeActUiReservationResult> {
+      await owned(runId, userId);
+      if (typeof callId !== 'string' || !callId || callId.length > 256 || !args || typeof args !== 'object' || Array.isArray(args)) {
+        throw new Error('Invalid realtime act_ui reservation');
+      }
+      const { reserveRealtimeActUi } = await import('../services/agentLoop.js');
+      return reserveRealtimeActUi(runId, userId, callId, args);
     },
   };
 }

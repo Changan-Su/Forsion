@@ -216,6 +216,16 @@ export interface PluginRunStatus {
   tokens: number; summary: string; waiting: string[];
   externalSessionId?: string;
 }
+/** Result of a host-owned realtime act_ui reservation. The full ToolContext
+ * and executor stay inside the engine. */
+export interface RealtimeActUiReservationResult {
+  callId: string;
+  status: 'executed' | 'rejected' | 'stopped' | 'unavailable';
+  isError?: boolean;
+  result?: string;
+  metadata?: Record<string, unknown>;
+  reason?: string;
+}
 export interface PluginWorkspace {
   id: string; userId: string; project: string; cwd: string; branch: string; base: string;
   state: 'preparing' | 'active' | 'archiving' | 'archived'; mergedSha?: string;
@@ -256,6 +266,10 @@ export interface TanguSdk {
     events(runId: string, userId: string, cursor?: number): Promise<Array<{ seq: number; type: string; payload: any }>>;
     subscribe(runId: string, userId: string, onChange: () => void): Promise<() => void>;
     stop(runId: string, userId: string): Promise<void>;
+    /** Execute one complete act_ui argument object through the same approval,
+     * user-turn signal and ToolContext as the ordinary Agent loop. Older
+     * hosts omit this method and realtime callers must fall back. */
+    reserveActUi?(runId: string, userId: string, callId: string, args: Record<string, unknown>): Promise<RealtimeActUiReservationResult>;
   };
   engines: {
     list(): Array<{ id: string; name: string; available: boolean; reason?: string }>;

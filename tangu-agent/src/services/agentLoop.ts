@@ -201,6 +201,40 @@ const getUserById = (id: string) => deps().brain.users.getUserById(id);
 
 const abortControllers = new Map<string, AbortController>();
 
+/**
+ * Host-owned bridge for a complete act_ui call that arrived on a realtime
+ * parameter stream.  The bridge is deliberately narrow.  It exposes neither
+ * ToolContext nor an executor, and its only implementation is installed while
+ * the owning run is alive.
+ */
+export interface RealtimeActUiReservationResult {
+  callId: string;
+  status: 'executed' | 'rejected' | 'stopped' | 'unavailable';
+  isError?: boolean;
+  result?: string;
+  metadata?: Record<string, unknown>;
+  reason?: string;
+}
+
+interface RealtimeRunHook {
+  userId: string;
+  reserveActUi(callId: string, args: Record<string, unknown>): Promise<RealtimeActUiReservationResult>;
+}
+
+const realtimeRunHooks = new Map<string, RealtimeRunHook>();
+
+/** Public host seam used by the plugin SDK.  Ownership is checked again here
+ * even though the plugin route already checked it, so a stale closure cannot
+ * borrow another run's executor. */
+export async function reserveRealtimeActUi(
+  runId: string, userId: string, callId: string, args: Record<string, unknown>,
+): Promise<RealtimeActUiReservationResult> {
+  if (foreignRun(runId)) return { callId, status: 'unavailable', reason: 'run belongs to another account' };
+  const hook = realtimeRunHooks.get(runId);
+  if (!hook || hook.userId !== userId) return { callId, status: 'unavailable', reason: 'realtime reservation is not available for this run' };
+  return hook.reserveActUi(callId, args);
+}
+
 // A2 前缀分叉探针:按 (agentId, modelId) 留一份 head hash —— 「跨会话头部是不是同一份」直接可见。
 // 进程级、只在探针开启时写;满了整只丢(诊断数据,不值得做 LRU)。
 const lastHeadHashByAgentModel = new Map<string, string>();
@@ -2601,6 +2635,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     return before === finalContent ? {} : { content: finalContent };
   };
   const allToolCalls: ToolCall[] = [];
+  // A realtime reservation may be recorded before the provider emits its
+  // ordinary tool-call frame. Keep ids here so that the later model frame
+  // contributes no duplicate assistant call to the persisted segment.
+  const realtimeRecordedToolCallIds = new Set<string>();
   // 整个 run 调过的工具名(allToolCalls 在插话边界会清空,这份不清)与本轮攒下的复盘信号(services/judgeSignals.ts)。
   const runToolNames: string[] = [];
   const judgeSignals: string[] = [];
@@ -2610,12 +2648,27 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
    * each call happened so clients can reconstruct interleaving after reload without a DB migration.
    * Clone rather than mutate `res.toolCalls`: the unannotated originals continue into provider history.
    */
-  const persistToolCallsAtCurrentOffset = (calls: ToolCall[]): void => {
+  const persistToolCallsAtCurrentOffset = (calls: ToolCall[], fromRealtime = false): void => {
     const ui_content_offset = finalContent.length;
-    allToolCalls.push(...calls.map((call) => ({ ...call, ui_content_offset })));
-    runToolNames.push(...calls.map((call) => call.function.name));
+    const fresh = fromRealtime ? calls.filter((call) => !realtimeRecordedToolCallIds.has(call.id)) : calls;
+    allToolCalls.push(...fresh.map((call) => ({ ...call, ui_content_offset })));
+    fresh.forEach((call) => {
+      if (fromRealtime) realtimeRecordedToolCallIds.add(call.id);
+      runToolNames.push(call.function.name);
+    });
   };
   const allToolResults: any[] = [];
+  // See realtimeRecordedToolCallIds. Realtime results are inserted as soon as the
+  // early execution completes, then the ordinary loop claims the same object.
+  const realtimeRecordedToolResultIds = new Set<string>();
+  const appendToolResults = (results: any[], fromRealtime = false): void => {
+    for (const result of results) {
+      const id = result?.tool_call_id;
+      if (typeof id === 'string' && realtimeRecordedToolResultIds.has(id)) continue;
+      allToolResults.push(result);
+      if (fromRealtime && typeof id === 'string') realtimeRecordedToolResultIds.add(id);
+    }
+  };
   // 已落库、但还挂着没兑现的挂起调用的段(托盘 run):留一份快照,兑现后按同一 id 再 finalize 一次(upsert),
   // 把真结果写回那一行 —— 重载 / 后续 run 回放看到的是真结果,不是占位。
   const finalizedWithParked = new Map<string, { content: string; reasoning: string; toolCalls: any[]; toolResults: any[]; displayFiles: DisplayFileItem[] }>();
@@ -4215,6 +4268,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       toolResult: any;
       toolMessage: ChatMessage;
     };
+    type RealtimeReservationEntry = {
+      call: ToolCall;
+      promise: Promise<ExecutedToolCall>;
+      controller: AbortController;
+      claimed: boolean;
+      cancelled?: string;
+    };
+    /** A realtime call is executed before the provider finishes its turn. The
+     * ordinary loop claims this exact result by id, once, after the provider
+     * emits the corresponding tool call. */
+    const realtimeReservations = new Map<string, RealtimeReservationEntry>();
+    const realtimeConsumedCallIds = new Set<string>();
+    const ordinaryCallIds = new Set<string>();
+    // Keep the extra abort signal out of the ordinary approval call shape and
+    // ordinary loop semantics. Only the copied ToolStep used by a realtime
+    // reservation is keyed here.
+    const reservationSignals = new WeakMap<ToolStep, AbortSignal>();
     // 挂起的调用(托盘 run):tool_call id → 待兑现项。decided 兑现时记下决定与先后(seq),迭代边界按拍板先后执行。
     // preCtxText:PreToolUse 在挂起前注入的上下文 —— 占位里带着它,兑现后写回的真结果也要带,否则原位替换时就丢了(Codex 09-27 第二轮)。
     // answer:挂起的 ask_user(托盘 run)拿到的答案;preview 存问题原文。decision / answer 有一个就算「可以兑现了」。
@@ -4296,8 +4366,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
     const columnErrors = new WeakMap<ToolCall, string>();
-    const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }, step = currentStep): Promise<ExecutedToolCall> => {
-      (ptc?.signal ?? ac.signal).throwIfAborted();
+    const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }, step = currentStep, reservationSignal?: AbortSignal): Promise<ExecutedToolCall> => {
+      const executionSignal = reservationSignal ?? (ptc?.signal ?? ac.signal);
+      executionSignal.throwIfAborted();
       const startedAt = Date.now();
       const basePayload = {
         id: call.id,
@@ -4333,8 +4404,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const preV = await runHooks('PreToolUse', {
         tool_name: call.function.name, tool_input: hookParseArgs(call.function.arguments),
         session_id: sessionId, run_id: runId, cwd, agent_slug: activeAgentSlug,
-      }, hookCtx(ptc?.signal));
-      (ptc?.signal ?? ac.signal).throwIfAborted();
+      }, hookCtx(reservationSignal ?? ptc?.signal));
+      executionSignal.throwIfAborted();
       if (preV.block) {
         amadeusWorkRejected = true;
         // 模型面英文,且写清是 hook 挡的(不是用户拒的):同 approvals 的 rejectReason 口径
@@ -4401,9 +4472,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
         unattended: (typeof agentConfig.automationOrigin === 'string' && !!agentConfig.automationOrigin) || input.background === 'muse',
         ...addonOf(effCall.function.name), // 来自拓展的工具:审批卡写来路(只作展示)
-      }, ptc?.signal ?? AbortSignal.any([approvalTray ? parkAc.signal : ac.signal, scope.approvals.signal]));
+      }, ptc?.signal ?? AbortSignal.any([executionSignal, scope.approvals.signal, ...(approvalTray ? [parkAc.signal] : [])]));
 
-      (ptc?.signal ?? ac.signal).throwIfAborted();
+      executionSignal.throwIfAborted();
       if (decision.action === 'park') {
         const entry: ParkedCall = { call, effCall, step, preview: decision.preview, preCtxText, parallelGroup };
         parked.set(call.id, entry);
@@ -4437,7 +4508,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
-      (ptc?.signal ?? ac.signal).throwIfAborted();
+      (reservationSignals.get(request) ?? ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
       const effect = ptc ? 'read' : String(getToolCapabilities(execCall.function.name, toolCtx).sideEffect || 'unknown');
@@ -4460,7 +4531,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       if (!ptc) {
         const started = await markCallStarted(call.id, effect);
-        (ac.signal).throwIfAborted();
+        (reservationSignals.get(request) ?? ac.signal).throwIfAborted();
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
@@ -4609,11 +4680,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const executeToolCallsInOrder = async (calls: ToolCall[]) => {
       // Compare the evidence sent to the model, including transient hook feedback.
       // Keep the stored and published results unchanged.
+      const executeFromAgent = async (call: ToolCall, parallelGroup?: string): Promise<ExecutedToolCall> => {
+        const realtime = call.function.name === 'act_ui' ? await claimRealtimeForAgent(call) : undefined;
+        if (realtime?.kind === 'claimed') return realtime.done;
+        if (realtime?.kind === 'cancelled') {
+          return mkRejected(call, Date.now(), parallelGroup, realtime.reason, undefined, 'steered');
+        }
+        return executeOneToolCall(call, parallelGroup);
+      };
       const visible: ChatMessage[] = [];
       const toolResults: any[] = [];
       for (let i = 0; i < calls.length;) {
         if (!canRunToolInParallel(calls[i])) {
-          const single = await executeOneToolCall(calls[i]);
+          const single = await executeFromAgent(calls[i]);
           void noteCallDone(single.toolResult); // 不等:下一个调用开始时的那次进度写会把它合进去
           toolResults.push(single.toolResult);
           if (hasMarketplaceCards([single.toolResult])) marketplaceCardsShown = true;
@@ -4629,8 +4708,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const parallelGroup = batch.length > 1 ? uuidv4() : undefined;
         // 并行的各自一完成就记(合并式进度写,谁先完成谁先落);整批跑完再按调用顺序并进累加器,同今天。
         const executed = batch.length > 1
-          ? await Promise.all(batch.map((call) => executeOneToolCall(call, parallelGroup).then((r) => { void noteCallDone(r.toolResult); return r; })))
-          : [await executeOneToolCall(batch[0]).then((r) => { void noteCallDone(r.toolResult); return r; })];
+          ? await Promise.all(batch.map((call) => executeFromAgent(call, parallelGroup).then((r) => { void noteCallDone(r.toolResult); return r; })))
+          : [await executeFromAgent(batch[0]).then((r) => { void noteCallDone(r.toolResult); return r; })];
         for (const item of executed) {
           toolResults.push(item.toolResult);
           if (hasMarketplaceCards([item.toolResult])) marketplaceCardsShown = true;
@@ -4641,6 +4720,85 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       return { toolResults, visible };
     };
+    type RealtimeClaim =
+      | { kind: 'claimed'; done: ExecutedToolCall }
+      | { kind: 'cancelled'; reason: string }
+      | { kind: 'none' };
+    /** Claim a realtime result only when the provider emitted the same call id
+     * and byte-for-byte arguments. A mismatched or second claim is converted to
+     * a non-started result by the ordinary path, never replayed. */
+    const claimRealtimeForAgent = async (call: ToolCall): Promise<RealtimeClaim> => {
+      ordinaryCallIds.add(call.id);
+      const entry = realtimeReservations.get(call.id);
+      if (!entry) {
+        if (realtimeConsumedCallIds.has(call.id)) return { kind: 'cancelled', reason: 'This realtime action was already consumed and cannot be run again.' };
+        return { kind: 'none' };
+      }
+      if (entry.call.function.arguments !== call.function.arguments) {
+        entry.claimed = true;
+        entry.controller.abort();
+        realtimeConsumedCallIds.add(call.id);
+        realtimeReservations.delete(call.id);
+        return { kind: 'cancelled', reason: 'The realtime action arguments changed before the normal tool call arrived. Re-observe the current screen and issue a fresh action.' };
+      }
+      if (entry.claimed) return { kind: 'cancelled', reason: 'This realtime action was already consumed and cannot be run again.' };
+      entry.claimed = true;
+      realtimeConsumedCallIds.add(call.id);
+      realtimeReservations.delete(call.id);
+      if (entry.cancelled) return { kind: 'cancelled', reason: entry.cancelled };
+      try {
+        return { kind: 'claimed', done: await entry.promise };
+      } catch (error) {
+        return { kind: 'cancelled', reason: entry.cancelled || `The realtime action did not complete: ${String((error as Error)?.message || error)}` };
+      }
+    };
+    const reserveActUi = async (callId: string, args: Record<string, unknown>): Promise<RealtimeActUiReservationResult> => {
+      if (typeof callId !== 'string' || !callId || callId.length > 256) return { callId: String(callId || ''), status: 'rejected', reason: 'invalid call id' };
+      if (!args || typeof args !== 'object' || Array.isArray(args)) return { callId, status: 'rejected', reason: 'act_ui arguments must be an object' };
+      if (ordinaryCallIds.has(callId) || realtimeConsumedCallIds.has(callId)) return { callId, status: 'rejected', reason: 'call id was already consumed by this run' };
+      if (realtimeReservations.has(callId)) return { callId, status: 'rejected', reason: 'a realtime reservation with this call id is already in progress' };
+      if (ac.signal.aborted || scope.pending.size || currentStep?.signal?.aborted) return { callId, status: 'stopped', reason: 'the current user turn is no longer active' };
+      if (!currentStep?.bindings.has('act_ui')) return { callId, status: 'unavailable', reason: 'act_ui is not available in the current tool step' };
+      let encoded: string;
+      try { encoded = JSON.stringify(args); } catch { return { callId, status: 'rejected', reason: 'act_ui arguments are not JSON serializable' }; }
+      const call: ToolCall = { id: callId, type: 'function', function: { name: 'act_ui', arguments: encoded } };
+      const controller = new AbortController();
+      const reservationStep = { ...currentStep, signal: AbortSignal.any([ac.signal, controller.signal, ...(currentStep.signal ? [currentStep.signal] : [])]) };
+      reservationSignals.set(reservationStep, controller.signal);
+      const entry = { call, controller, claimed: false } as RealtimeReservationEntry;
+      const cancel = (reason: string): void => { if (!entry.claimed && !entry.cancelled) entry.cancelled = reason; };
+      const onRunAbort = (): void => { cancel('The run was stopped before the realtime action completed.'); controller.abort(); };
+      const onTurnAbort = (): void => { cancel('The user changed the request before the realtime action completed.'); controller.abort(); };
+      ac.signal.addEventListener('abort', onRunAbort, { once: true });
+      currentStep.signal?.addEventListener('abort', onTurnAbort, { once: true });
+      persistToolCallsAtCurrentOffset([call], true);
+      callProgress.set(callId, { state: 'started', sideEffect: 'system' });
+      realtimeReservations.set(callId, entry);
+      entry.promise = executeOneToolCall(call, undefined, undefined, reservationStep, controller.signal).then((done) => {
+        appendToolResults([done.toolResult], true);
+        callProgress.delete(callId);
+        return done;
+      }).finally(() => {
+        reservationSignals.delete(reservationStep);
+        ac.signal.removeEventListener('abort', onRunAbort);
+        currentStep.signal?.removeEventListener('abort', onTurnAbort);
+      });
+      try {
+        const done = await entry.promise;
+        if (entry.cancelled && ac.signal.aborted) return { callId, status: 'stopped', reason: entry.cancelled };
+        return {
+          callId,
+          status: done.toolResult?.isError ? 'rejected' : 'executed',
+          isError: !!done.toolResult?.isError,
+          result: typeof done.toolResult?.content === 'string' ? done.toolResult.content : undefined,
+          ...(done.toolResult?.metadata && typeof done.toolResult.metadata === 'object' ? { metadata: done.toolResult.metadata } : {}),
+        };
+      } catch (error) {
+        const stopped = ac.signal.aborted || currentStep.signal?.aborted;
+        return { callId, status: stopped ? 'stopped' : 'rejected', reason: entry.cancelled || String((error as Error)?.message || error) };
+      }
+    };
+    realtimeRunHooks.set(runId, { userId, reserveActUi });
     /** 挂起调用兑现后,把结果放回它原来的位置:模型面 = 工具消息原位(仍是工具数据,不升格成用户话);落库面 = 所在段的
      *  tool_results(段还在累积 → 改累加器,随段落库;段已落库 → 用快照按同一 id 再 finalize,upsert 覆盖)。
      *  返回模型上下文里还找不找得到那条工具消息(压缩可能已把它折进摘要)。 */
@@ -6092,7 +6250,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           truncatedResults.push({ tool_call_id: call.id, name: call.function.name, content: msg, isError: true, startedAt, elapsedMs: 0, outputChars: msg.length });
           workingMessages.push({ role: 'tool', content: msg, tool_call_id: call.id } as ChatMessage);
         }
-        allToolResults.push(...truncatedResults);
+        appendToolResults(truncatedResults);
         void publish(runId, 'status', { phase: 'toolcalls_truncated', iteration, count: res.toolCalls.length });
         await appendStep({
           id: uuidv4(), runId, stepNo: iteration,
@@ -6167,7 +6325,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           workingMessages.push({ role: 'user', content: NO_VISION_NOTE } as ChatMessage);
         }
       }
-      allToolResults.push(...toolResults);
+      appendToolResults(toolResults);
       if (dmContract) for (const p of fileWritesOf(allToolCalls, toolResults)) dmFileWrites.push({ path: p, cwd });
       const steerAcct = dmSteer as { left: SkippedCall[]; hadSkips: boolean; callsSince: number } | null;
       if (steerAcct) {
@@ -6373,6 +6531,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg, ...(err instanceof RunCostExceededError ? { tokensTotal: err.tokensTotal } : {}) }).catch(() => {});
   } finally {
+    const realtimeHook = realtimeRunHooks.get(runId);
+    if (realtimeHook && realtimeHook.userId === userId) realtimeRunHooks.delete(runId);
     await settleAmadeusWork(false);
     await amadeusWork?.close().catch(() => {});
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
