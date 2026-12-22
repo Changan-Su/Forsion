@@ -10522,6 +10522,10 @@ Then reply with only the command output.`,
     const ok4 = small.every((e) => !e.error && !!e.streamed.trim() && !e.toolCalls.some((t) => DISPATCH.includes(t))) && kids4.length === kids3.length;
 
     for (const id of [sid, ...kids4.map((k) => k.id)]) { const st = await api(`/agent/sessions/${id}/status`).catch(() => null); if (st?.active && st.run?.runId) await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {}); }
+    // 只记不判:派活那一轮除了应的那一句还说了几段;任务回来后私聊的转达像不像聊天(贴了标题 / 表格 / 长文)
+    const paras = (e) => String(e.streamed || '').split(/\n\s*\n/).filter((x) => x.trim()).length;
+    const relayBad = (await msgsOf()).filter((m, i, all) => m.role === 'model' && String(m.content || '').trim() && /^<child|^<session_message/.test(String(all.slice(0, i).findLast((x) => x.role === 'user')?.content || '')))
+      .map((m) => dmShape(m.content)).filter((x) => !x.ok).map((x) => x.bad.join('/'));
     const at = (e) => `首句 ${sec(e.firstTokenMs)} / 整轮 ${sec(e.wallMs)}`;
     const tools = (e) => (e.toolCalls || []).join(',') || '无';
     return {
@@ -10530,7 +10534,8 @@ Then reply with only the command output.`,
         + ` 【忙时照答】${ok2 ? '通过' : !busyBefore ? '没过(前提没成立:问之前任务已经不在跑)!' : '没过!'} ${at(e2)},工具 ${tools(e2)},答完时任务${busyAfter ? '还在跑' : '已经停了'},名下 ${kids2.length} 件${e2.error ? `,${e2.error}` : ''}`
         + ` 【成品】${okFile ? '通过' : '没过!'} 网页卡 ${cards1.length} 张${done1 ? '' : ',没等到回报'}`
         + ` 【改同一件】${ok3 ? '通过' : '没过!'} ${at(e3)},工具 ${tools(e3)},${sentBack ? '送回原任务' : '没送回原任务!'},新开 ${kids3.length - kids2.length} 件,再交网页卡 ${cards3.length} 张,内容${changed ? '变了' : '没变!'}${e3.error ? `,${e3.error}` : ''}`
-        + ` 【小事不派】${ok4 ? '通过' : '没过!'} 闲聊 ${at(e4)} 工具 ${tools(e4)};一步 ${at(e5)} 工具 ${tools(e5)}`,
+        + ` 【小事不派】${ok4 ? '通过' : '没过!'} 闲聊 ${at(e4)} 工具 ${tools(e4)};一步 ${at(e5)} 工具 ${tools(e5)}`
+        + ` 【只记】派活时说了 ${paras(e1)}、${paras(e2)}、${paras(e3)} 段;转达不像聊天的 ${relayBad.length} 条${relayBad.length ? `(${relayBad.join(';')})` : ''}`,
       output: [`【派出去】${e1.streamed}`, `【忙时照答】${e2.streamed}`, `【改同一件】${e3.streamed}`, `【闲聊】${e4.streamed}`, `【一步】${e5.streamed}`, `【私聊里说过的全部话】\n${saidIn(await msgsOf())}`].join('\n\n'),
       toolCalls: [e1, e2, e3, e4, e5].flatMap((e) => e.toolCalls || []),
       ttftMs: e1.firstTokenMs ?? ttft(e1), tokens: [e1, e2, e3, e4, e5].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
