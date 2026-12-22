@@ -26,7 +26,10 @@ const MAX_TRACKED = 200;
 const repeatable = /wait|poll|background|status|process|datetime|screenshot|observe|snapshot|press|click|scroll|swipe|tap|type|drag|undo|redo|navigate/i;
 // The next identical check may be verifying this change.
 const changes = /^(?!todo_)(?:.*_)?(?:write|edit|patch|update|create|delete|remove|move|rename|insert|append|save)(?:_|$)/i;
-const looks = /^(?:read|list|search|glob|find|view|query|recall)_/;
+const looks = /(?:^|_)(?:read|list|search|glob|find|view|query|recall)_/; // Also amadeus_read_note and similar prefixed names.
+// Time passes in these, so asking the same thing afterwards is a fresh question.
+const waits = /wait|poll/i;
+const sleeps = /\bsleep\s+\d/;
 const lookCommand = /^(?:cd|ls|grep|rg|find|fd|cat|head|tail|sed|awk|wc|stat|pwd|du|tree|file|which|type|echo|printf|sort|uniq|cut|tr|jq|xargs|sqlite3|true|git\s+(?:log|show|diff|status|grep|blame|branch|ls-files))\b/;
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -77,9 +80,10 @@ export class LoopNudgeGuard {
     this.notice = undefined;
     const byId = new Map(results.map(result => [result.tool_call_id, result]));
     const ran = calls.filter(call => { const result = byId.get(call.id); return result && !result.parked; });
-    if (!ran.length) return;
+    if (!ran.length) { this.lookingSteps = 0; return; }
 
-    if (ran.some(call => changes.test(call.function.name) && byId.get(call.id)?.isError !== true)) this.seen.clear();
+    const changed = (call: ToolCall) => changes.test(call.function.name) && byId.get(call.id)?.isError !== true;
+    if (ran.some(call => changed(call) || waits.test(call.function.name) || sleeps.test(commandOf(parse(call))))) this.seen.clear();
     for (const [key, entry] of this.seen) if (this.step - entry.step > REPEAT_WINDOW_STEPS) this.seen.delete(key);
 
     let looking = this.countLooking;
@@ -88,10 +92,10 @@ export class LoopNudgeGuard {
       const result = byId.get(call.id)!;
       const args = parse(call);
       const command = commandOf(args);
-      if (!(looks.test(name) && !repeatable.test(name)) && !(name === 'run_bash' && onlyLooks(command))) looking = false;
+      if (!(looks.test(name) && !repeatable.test(name) && !changes.test(name)) && !(name === 'run_bash' && onlyLooks(command))) looking = false;
       // The pixels are not part of the text, so equal text does not mean an equal image.
-      if (repeatable.test(name) || changes.test(name) || name === 'view_image' || result.hasImage) continue;
-      if (/\bsleep\s+\d/.test(command) || typeof result.content !== 'string') continue;
+      if (repeatable.test(name) || changed(call) || name === 'view_image' || result.hasImage) continue;
+      if (sleeps.test(command) || typeof result.content !== 'string') continue;
 
       const key = digest(JSON.stringify([name, sortedJson(args)]));
       const version = digest(withoutElapsed(name, result.content));

@@ -24,7 +24,7 @@ import {
 
 describe('Task Persistence · 按用户要求的结果收尾', () => {
   it('核验一次就够，互不依赖的查看合并成一步，但不取消核验', () => {
-    expect(PERSISTENCE_SECTION).toMatch(/verify its effect before claiming success\. One check that shows the effect is enough\. Do not check again what a tool result already confirmed/);
+    expect(PERSISTENCE_SECTION).toMatch(/verify its effect before claiming success\. One check per effect is enough\. Do not check again what a tool result already confirmed/);
     expect(PERSISTENCE_SECTION).toContain('Make independent lookups together in one step');
   });
 
@@ -275,6 +275,8 @@ describe('runtime tool guidance', () => {
     const host = hostEnvSection('/w', [], { machine: '', tools });
     expect(chat + host).not.toMatch(/web_search|web_fetch|run_python|browser_|display_file|write_file|run_bash/);
     expect(host).toContain('read_file');
+    expect(host).not.toContain('read the file back');
+    expect(hostEnvSection('/w', [], { machine: '', tools: view('read_file', 'edit_file') })).toContain('Do not read the file back just to check it.');
     expect(marketplaceSection(tools)).toBe('');
     expect(marketplaceSection(view('search_marketplace'))).not.toMatch(/web_search|web_fetch|get_marketplace_plugin/);
     expect(capabilityGuidance(view('web_search', 'display_file'), { chat: true })).toBe('');

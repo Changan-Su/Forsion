@@ -63,6 +63,25 @@ describe('repeated identical results', () => {
     expect(step(guard, bash('make'))?.kind).toBe('repeat');
   });
 
+  it('counts an edit that keeps failing the same way', () => {
+    const guard = new LoopNudgeGuard();
+    const edit: Step = { name: 'edit_file', args: { path: 'a', old: 'x' }, content: 'no match', isError: true };
+    step(guard, edit); step(guard, edit);
+    expect(step(guard, edit)).toMatchObject({ kind: 'repeat', tool: 'edit_file' });
+  });
+
+  it.each<Step>([{ name: 'wait_discussion' }, bash('sleep 20')])('treats the same question after waiting as new: $name', (wait) => {
+    const guard = new LoopNudgeGuard();
+    for (let i = 0; i < 6; i++) { expect(step(guard, bash('gh run view 1'))).toBeUndefined(); step(guard, wait); }
+  });
+
+  it('keeps counting a text call that shares a step with an image', () => {
+    const guard = new LoopNudgeGuard();
+    const both = () => step(guard, bash('make'), { name: 'render', hasImage: true });
+    both(); both();
+    expect(both()).toMatchObject({ kind: 'repeat', tool: 'run_bash' });
+  });
+
   it('forgets a call that has not come back for a while', () => {
     const guard = new LoopNudgeGuard(false);
     step(guard, bash('make')); step(guard, bash('make'));
@@ -108,6 +127,18 @@ describe('looking without acting', () => {
     'cat a | tee b', 'ls | xargs rm', 'echo $(rm x)', 'python3 - <<X\nprint(1)\nX', 'git commit -m x', 'cat a\nrm b',
   ])('counts %s as acting', (command) => {
     expect(look(new LoopNudgeGuard(), 20, i => bash(command, `${i}`))).toEqual([]);
+  });
+
+  it('counts prefixed read tools, but not prefixed changes', () => {
+    expect(look(new LoopNudgeGuard(), 15, i => ({ name: 'amadeus_read_note', args: { i } }))).toEqual([[15, 'looking']]);
+    expect(look(new LoopNudgeGuard(), 20, i => ({ name: 'update_list_item', args: { i } }))).toEqual([]);
+  });
+
+  it('starts over after a step that only handed work off', () => {
+    const guard = new LoopNudgeGuard();
+    look(guard, 14);
+    step(guard, { name: 'delegate', parked: true });
+    expect(look(guard, 14)).toEqual([]);
   });
 
   it('leaves web research and mixed steps alone', () => {

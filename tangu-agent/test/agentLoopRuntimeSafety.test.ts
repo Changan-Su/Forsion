@@ -167,6 +167,7 @@ describe('main loop runtime safety', () => {
     expect(events.filter((e) => e.phase === 'loop_nudge')).toEqual([expect.objectContaining({ kind: 'repeat', count: 3, tool: 'repeat_probe' })]);
     const stored = await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = 'runtime-s'`);
     expect(JSON.stringify(stored)).not.toContain('same result');
+    expect(JSON.stringify(await query(`SELECT * FROM agent_steps WHERE run_id = 'runtime-r'`))).not.toContain('same result');
   });
 
   it('restores tools when new user input arrives during failure-loop finalization', async () => {

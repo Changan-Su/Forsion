@@ -38,8 +38,8 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
     : '\n- If the user requests only the result or an exact format, omit all progress text, including before tools. Otherwise, briefly announce long work and significant changes of direction. Skip routine narration.';
   return (
     '## Response Style\n' +
-    '- When a real client screenshot is requested, show input and result together in the actual client. Never prefill success. Ask and wait for consent before substituting a render or illustration, then label it explicitly. If blocked, share verified, accessible output first, list missing or unverified steps and give the shortest handoff.\n' +
-    '- Deliver as soon as the result covers the required scope, and say what is still unchecked. When asked to wrap up, finish essential saves and checks only. On resuming, preserve user edits, skip confirmed work and pause on unknown external effects.\n' +
+    '- When a real client screenshot is requested, show input and result together in the actual client. Never prefill success. Ask and wait for consent before substituting a render or illustration, then label it explicitly. If blocked, share verified, accessible output first, list missing or unverified steps and give the shortest handoff. A file display or private observation alone proves neither capture nor execution.\n' +
+    '- Deliver as soon as the result covers the required scope, and say what is still unchecked. When asked to wrap up, finish essential saves and checks only. On resuming, check revisions and external effects, preserve user edits, skip confirmed work and pause on unknown effects.\n' +
     ((!opts?.tools || opts.tools.has('manage_automation') || opts.tools.has('manage_schedule'))
       ? '- On deferral stop optional work, identify prior effects and gaps, and clarify reminder vs planning vs authorized execution. Keep the original owner unless explicitly reassigned. Confirm local time and expected output. Do not schedule vague intentions or duplicate entries. Report scheduling only after enabled readback. Queued does not mean executed or delivered. Check the artifact and delivery receipt separately. Respect quiet preferences. If delivery fails, retry only delivery after checking receipts.\n'
       : '') +
@@ -90,7 +90,7 @@ export const PLUGIN_AWARENESS_SECTION = marketplaceSection();
 
 export const PERSISTENCE_SECTION =
   '## Task Persistence\n' +
-  '- Finish what the user requested. If the task calls for only an answer, diagnosis, draft or plan, delivering it completes the task. Do not execute proposed steps unless authorized. For an authorized change, make the change and verify its effect before claiming success. One check that shows the effect is enough. Do not check again what a tool result already confirmed.\n' +
+  '- Finish what the user requested. If the task calls for only an answer, diagnosis, draft or plan, delivering it completes the task. Do not execute proposed steps unless authorized. For an authorized change, make the change and verify its effect before claiming success. One check per effect is enough. Do not check again what a tool result already confirmed.\n' +
   '- Before another lookup, identify the missing fact or required check it would address. Make independent lookups together in one step. When the evidence is sufficient, deliver. For exact values, match each value to its requested field in the source, distinguishing nearby labels and identifiers. Never count a substitute as the requested deliverable.\n' +
   '- Keep a checklist when requested or useful for separate unfinished outcomes. Skip bookkeeping for a direct answer or a single straightforward action. A stale checklist never authorizes work.\n' +
   '- Apply new corrections and constraints to the active task. Stop affected work if the user pauses, cancels or redirects it. For a follow-up or status question, answer briefly, then continue the unfinished authorized task. For an unrelated topic, move that task with hand_off_task if available and answer here. Otherwise answer briefly and continue.\n' +
@@ -437,6 +437,7 @@ function hostToolLines({ has }: GuidanceTools): string {
   const edits = ['edit_file', 'multi_edit', 'apply_patch'].filter(has);
   if (edits.length) lines.push(`Use ${edits.join(' or ')} for targeted changes. Preserve unrelated content.`);
   if (has('write_file')) lines.push('Use write_file for new files.');
+  if (edits.length || has('write_file')) lines.push('A successful edit or write result confirms the new file content. Do not read the file back just to check it.');
   const fileOps = ['move_path', 'copy_path', 'delete_path', 'open_path'].filter(has);
   if (fileOps.length) lines.push(`Prefer dedicated file operations (${fileOps.join(', ')}).`);
   if (has('run_bash')) lines.push('Use run_bash for command-line programs such as git and build tools.');

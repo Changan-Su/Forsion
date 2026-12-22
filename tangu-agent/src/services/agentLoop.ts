@@ -2462,7 +2462,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let columns = new ColumnRead();
   const machineInput = input.backgroundUpdate || input.childReport || input.fromSession || agentConfig.muse || agentConfig.automationOrigin || input.background || input.trigger === 'recovery';
   let taskProgress = progressFor(machineInput ? '' : String(input.message || ''));
-  const loopNudge = new LoopNudgeGuard(!planMode && !input.background);
+  const loopNudge = new LoopNudgeGuard(!planMode && !machineInput);
 
   // —— Lifecycle Hooks 派发上下文（host-only；云端因 hostExec:false 在 runHooks 顶部即空判定，绝不 spawn）——
   let runHostSandbox: ToolContext['hostSandbox'];
@@ -4002,6 +4002,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // user 图像消息追加到对话尾部(尾部追加 → 不动前缀,缓存安全;复用 toImageParts)。
     // phone_observe 的截图带 `untrusted` 前言(别的 App 的屏幕),物化时单独成条、标不可信(toolImages.ts)。
     const pendingToolImages: ToolImage[] = [];
+    const imageCallIds = new Set<string>(); // Calls in this step that returned an image.
     let untrustedImageTail = false;
     const MAX_TOOL_IMAGES_PER_ROUND = 8;
     // 仍带着图上 wire 的工具图消息(最近几条;更早的已换成占位,见 toolImageWindow.ts)。
@@ -4436,6 +4437,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       };
       const result = await executeTool(execCall, {
         ...executionContext,
+        collectImage: (img) => { imageCallIds.add(ptc?.parentCallId ?? call.id); return toolCtx.collectImage!(img); },
         ...(eligible() && {
           [deliveryHooks]: { digest: provider === displayFileProvider,
             ...(observeCapture && { capture: (value: Capture) => { if (eligible()) frame = value; } }) },
@@ -4916,6 +4918,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (fileChanges) {
           // The user or a shell command may have changed the target. Allow fresh verification.
           taskProgress = progressFor('');
+          loopNudge.reset();
           workingMessages.push({ role: 'user', content: wrapMidRunFileChanges(fileChanges) } as ChatMessage);
         }
       }
@@ -5870,6 +5873,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           verifyRounds++;
           void publish(runId, 'status', { phase: 'verifying', iteration, command: verifyCommand });
           const v = await runVerifyCommand(verifyCommand, cwd, ac.signal, toolCtx);
+          loopNudge.reset(); // The command may have changed files.
           // 验证期间用户打断:命令已被 signal 杀掉,这里必须走 abort 路径(落 <turn_interrupted> +
           // 状态 aborted),否则 run 会带着「验证结果」假 done,与客户端已显示的「已停止」打架。
           if (ac.signal.aborted) throw new AbortLikeError();
@@ -6094,7 +6098,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
       untrustedImageTail = pendingToolImages.some(img => !!img.untrusted);
-      const toolImagesThisStep = pendingToolImages.length > 0;
       if (pendingToolImages.length) {
         const imgs = pendingToolImages.splice(0);
         // 中止后不再为转写等模型目录或解析请求,它们没有 run signal。
@@ -6144,7 +6147,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       windowRecoveryExhausted = toolResults.length > 0 && toolResults.every(r => r.isError && r.metadata?.computerUseRecoveryExhausted === true);
       taskProgress.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content }))
         .filter(r => !r.deliveryEffect?.unchanged));
-      loopNudge.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content, hasImage: toolImagesThisStep })));
+      loopNudge.record(executionCalls, toolResults.map((r, i) => ({ ...r, content: visible[i].content, hasImage: imageCallIds.has(r.tool_call_id) })));
+      imageCallIds.clear();
       repeatedToolFailure = toolFailureGuard.record(res.toolCalls, toolResults);
       if (repeatedToolFailure) {
         judgeSignals.push(toolLoopSignal(res.toolCalls.map((c) => c.function.name)));
