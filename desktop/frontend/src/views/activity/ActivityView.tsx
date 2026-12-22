@@ -264,7 +264,8 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
     setMenu({ x: e.clientX, y: e.clientY, keys })
   }
   // 私聊开出的后台任务没有自己的私聊标记,按父会话归到「私聊」
-  const chats = new Set([...dmTaskParents(sessions, configs).keys(), ...sessions.filter(s => { const cfg = configs[s.id] ?? s.agent_config; return !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id)) }).map(s => s.id)])
+  const dmTasks = dmTaskParents(sessions, configs)
+  const chats = new Set([...dmTasks.keys(), ...sessions.filter(s => { const cfg = configs[s.id] ?? s.agent_config; return !!(cfg?.soloAgentSlug || cfg?.soloEngineId || solo.has(s.id)) }).map(s => s.id)])
   // 讨论回执只在看自己的收件箱、数据源能写、「我」这份读到了时纳入(看别人的收件箱时同 key 的线程不能写到「我」头上)。
   // 别的身份读坏了(incomplete)不拦「我」:引擎写前还会按当前收件箱再筛一遍。
   const feedSource = useFeed(s => s.source)
@@ -365,6 +366,8 @@ function ActivityList({ compact, close, dismiss, onSelect, onReply, onPeek, loca
       else { useActivity.setState({ reply: s.id, mail: null, discussion: null }); onSelect?.() }
     }
     const go = (e?: ReactMouseEvent) => {
+      // 私聊的后台任务:落到那段私聊里任务开始的地方,不在这里回复、也不开迷你小窗
+      if (dmTasks.has(s.id)) { close?.(); closePreview(); setActiveSpace('tangu'); openSessionHome(s.id); return }
       if (!compact && chat && !n) return reply()
       close?.(); closePreview()
       // 随用随走(12-19):眼前有一块看得见的聊天,就在它右边的迷你会话小窗里打开这个会话(和聊天里点会话链接同一个小窗),

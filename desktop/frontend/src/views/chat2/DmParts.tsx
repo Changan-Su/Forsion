@@ -31,7 +31,7 @@ registerMessages({
   'dm.topics.older': { zh: '更早', en: 'Earlier' },
   'dm.topic.stop': { zh: '停下', en: 'Stop' },
   'dm.topic.open': { zh: '看这件任务', en: 'Open task' },
-  'dm.tasks.now': { zh: '正在进行的任务', en: 'Tasks in progress' },
+  'dm.tasks.now': { zh: '任务', en: 'Tasks' },
   'dm.topic.run': { zh: '在做', en: 'In progress' },
   'dm.topic.wait': { zh: '等你回复', en: 'Waiting for you' },
   'dm.topic.done': { zh: '做完了', en: 'Done' },
@@ -346,8 +346,8 @@ function DmTaskRow({ task, onPick }: { task: DmTopic; onPick: (x: DmTopic) => vo
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const stop = (): void => {
     setStopping(true)
-    // 停成功后这一行等列表刷新才消失,这段时间按钮保持不可点;没停成才放开让用户再点
-    void stopDmTask(task.id).then((ok) => { if (!ok && mounted.current) setStopping(false) })
+    // stopDmTask 等列表刷新完才返回:停成了这一行多半已经消失;还在(没停成、刷新失败)就放开让用户再点
+    void stopDmTask(task.id).then(() => { if (mounted.current) setStopping(false) })
   }
   return (
     <div className="t2-dm-task" data-dm-task={task.id} data-status={task.status}>
@@ -432,7 +432,7 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
       <span className="t2-dm-bar-id">
         <span className="t2-dm-bar-name" {...hit('name')}>{c.name}</span>
         {tasks.length
-          ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-expanded={!!statusAt} title={t('dm.tasks.now')}
+          ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-haspopup="dialog" aria-expanded={!!statusAt} title={t('dm.tasks.now')}
               onClick={(e) => { const el = e.currentTarget; setStatusAt((at) => (at ? null : el)) }}>{c.status}</button>
           : <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>}
       </span>

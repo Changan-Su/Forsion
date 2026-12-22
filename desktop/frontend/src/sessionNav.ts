@@ -87,14 +87,46 @@ export function peekSession(host: string | null | undefined, id: string, title: 
   useChildChat.getState().open(host, { id: `peek:${id}`, sessionId: id, title, peer: true })
 }
 
+let stopWaiting: (() => void) | null = null
+
 /** 从会话外面(通知、搜索、活动页、最近使用、深链)打开一条会话:私聊的后台任务落到那段私聊,并跳到任务开始的地方;其余照 openSession。
- *  聊天里的「进入完整会话」、已归档列表要看的就是任务本身,仍直接用 openSession。会话列表还没加载时认不出后台任务,照常打开。 */
+ *  聊天里的「进入完整会话」、已归档列表要看的就是任务本身,仍直接用 openSession。
+ *  列表里还没有这一条(冷启动深链、刚建的任务)时先照常打开,等列表带来它再改道。 */
 export function openSessionHome(id: string, opts?: { newTab?: boolean }): void {
+  stopWaiting?.()
+  stopWaiting = null
   const s = useApp.getState()
+  const row = s.sessions.find((x) => x.id === id)
   const parent = dmTaskParents(s.sessions, s.configBySession).get(id)
-  if (!parent) { openSession(id, opts); return }
-  useDmTaskJump.getState().set({ sessionId: parent, taskId: id, title: s.sessions.find((x) => x.id === id)?.title || '' })
+  if (!parent) {
+    openSession(id, opts)
+    if (row) return
+    let last = s.sessions
+    const off = useApp.subscribe((st) => {
+      if (st.sessions === last) return
+      last = st.sessions
+      if (!st.sessions.some((x) => x.id === id)) return
+      off()
+      if (stopWaiting === off) stopWaiting = null
+      // 用户已经去看别的会话了就不拉回来
+      if (st.activeId === id && dmTaskParents(st.sessions, st.configBySession).has(id)) openSessionHome(id)
+    })
+    stopWaiting = off
+    return
+  }
   openSession(parent, opts)
+  // 放在 openSession 之后:哪一块聊天来消费要看此刻的焦点(taskJumpLeaf)
+  useDmTaskJump.getState().set({ sessionId: parent, taskId: id, title: row?.title || '' })
+}
+
+/** 同一段私聊可能同时开在几块聊天里:只让一块去跳。优先最近聚焦的那块,它没在显示这段就取第一块;都不在布局里(Mini 窗)回 null = 谁都可以。 */
+export function taskJumpLeaf(sessionId: string): string | null {
+  const activeId = useApp.getState().activeId
+  const shown = panelsOf().filter((p) => {
+    const q = paramsOf(p)
+    return q.__type === 'chat' && (q.followActive === false ? q.sessionId : activeId) === sessionId
+  })
+  return (shown.find((p) => p.id === useWorkspace.getState().focusedChatLeafId) ?? shown[0])?.id ?? null
 }
 
 export function openSession(id: string, opts?: { newTab?: boolean }): void {

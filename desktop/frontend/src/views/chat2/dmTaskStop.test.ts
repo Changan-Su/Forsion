@@ -7,7 +7,7 @@ vi.mock('../../services/agentRunService', async (orig) => ({
   listActiveRuns: (...a: unknown[]) => api.list(...a),
   abortRunAndWait: (...a: unknown[]) => api.abort(...a),
 }))
-vi.mock('../../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ kind: 'local' }) }))
+vi.mock('../../services/engine/targets', async (orig) => ({ ...(await orig<object>()), targetForSession: () => ({ ref: { kind: 'home' } }) }))
 
 import '../../i18n.generated'
 import '../../tangu/store/tanguSlice'
@@ -36,10 +36,21 @@ describe('stopDmTask', () => {
     expect(api.list).not.toHaveBeenCalled()
   })
   it('没连着:问引擎有哪几轮,只停还没结束的,停完刷新列表', async () => {
-    api.list.mockResolvedValue([{ id: 'r1', status: 'running' }, { id: 'r0', status: 'done' }, { id: 'r2', status: 'queued' }])
+    api.list.mockResolvedValueOnce([{ id: 'r1', status: 'running' }, { id: 'r0', status: 'done' }, { id: 'r2', status: 'queued' }])
     expect(await stopDmTask('k')).toBe(true)
     expect(api.abort.mock.calls.map((c) => [c[1], c[2]])).toEqual([['r1', 'k'], ['r2', 'k']])
     expect(refreshSessions).toHaveBeenCalled()
+  })
+  it('停的时候又冒出一轮:一并停掉', async () => {
+    api.list.mockResolvedValueOnce([{ id: 'r1', status: 'running' }]).mockResolvedValueOnce([{ id: 'r2', status: 'running' }])
+    expect(await stopDmTask('k')).toBe(true)
+    expect(api.abort.mock.calls.map((c) => c[1])).toEqual(['r1', 'r2'])
+  })
+  it('停成了但刷新列表失败:仍算停下', async () => {
+    api.list.mockResolvedValueOnce([{ id: 'r1', status: 'running' }])
+    refreshSessions.mockRejectedValue(new Error('offline'))
+    expect(await stopDmTask('k')).toBe(true)
+    expect(toast).not.toHaveBeenCalled()
   })
   it('没能确认停下:返回 false 并提示原因', async () => {
     api.list.mockResolvedValue([{ id: 'r1', status: 'running' }])

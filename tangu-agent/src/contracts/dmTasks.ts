@@ -18,7 +18,7 @@ export function isDmTaskRow(x: SessionRecord): boolean {
 }
 
 /** 这条会话是哪段私聊的后台任务;不是就回 null。
- *  父会话不在列表里(归档了、还没加载)时不知道它是不是私聊,按不是算:宁可多列一行,也不让人找不到。
+ *  父会话归档了、或不在列表里(还没加载)时不知道它是不是私聊,按不是算:宁可多列一行,也不让人找不到。
  *  放在项目里的会话(自己有项目目录、父私聊没有)也不算,它属于那个项目。 */
 export function dmTaskParent(
   x: SessionRecord,
@@ -27,7 +27,7 @@ export function dmTaskParent(
 ): string | null {
   if (!isDmTaskRow(x)) return null
   const parent = sessionOf(x.parent_session_id!)
-  if (!parent || !isAgentDm(configOf(parent))) return null
+  if (!parent || parent.archived || !isAgentDm(configOf(parent))) return null
   if (x.project_path && x.project_path !== parent.project_path) return null
   return parent.id
 }

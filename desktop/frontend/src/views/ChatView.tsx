@@ -22,7 +22,7 @@ import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { WorkspaceFilePreview } from '../components/WorkspaceFilePreview'
 import { CreationContext, targetFor } from '../components/InlineFiles'
 import { openWsFile } from './wsFileNav'
-import { openNewChat, openSession, rotateSolo, useDmTaskJump } from '../sessionNav'
+import { openNewChat, openSession, rotateSolo, taskJumpLeaf, useDmTaskJump } from '../sessionNav'
 import { TeamEditor } from '../components/TeamEditor'
 import { postMuseFeedback, saveAgentScheduleEntry } from '../services/backendService'
 import { runTaskCard } from './chat2/taskLanding'
@@ -351,7 +351,11 @@ export function ChatView({ leaf, params }: ViewProps) {
   // 数据层的判断仍看活跃尾部。搜索和阅读位置按消息 id 加载附近的一页。
   const readingKey = activeId ? chatReadingKey(ownerSpace, leaf.id, activeId, s.execConfig.engineId) : ''
   const savedReading = useMemo(() => readingKey ? readChatPosition(readingKey) : undefined, [readingKey])
-  const taskJump = useDmTaskJump((x) => (x.target && x.target.sessionId === activeId ? x.target : null))
+  const taskJump = useDmTaskJump((x) => {
+    if (!x.target || x.target.sessionId !== activeId) return null
+    const owner = taskJumpLeaf(activeId) // 同一段私聊开在几块聊天里时只让一块去跳
+    return owner && owner !== leaf.id ? null : x.target
+  })
   const jumpId = s.jumpTarget?.sessionId === activeId ? s.jumpTarget?.messageId : undefined
   const restore = useMemo(() => ({ done: false, id: !savedReading?.follow ? savedReading?.messageId?.replace(/^tocmsg-/, '') : undefined }), [readingKey, savedReading])
   const restoreId = restore.done ? undefined : restore.id

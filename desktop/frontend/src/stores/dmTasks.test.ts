@@ -29,6 +29,9 @@ describe('dmTaskParents', () => {
   it('只收私聊开出去的后台任务', () => {
     expect([...dmTaskParents(sessions, {})]).toEqual([['t1', 'dm']])
   })
+  it('父私聊归档了就不收走(私聊里已经点不到它)', () => {
+    expect(dmTaskParents([{ ...dm, archived: true } as SessionRecord, task('t1')], {}).size).toBe(0)
+  })
   it('收走的每一条都在父私聊的话题里', () => {
     for (const [id, parent] of dmTaskParents(sessions, {})) {
       expect(dmTopicsOf(parent, sessions, () => '').map((t) => t.id)).toContain(id)
