@@ -20,6 +20,7 @@ import { createRun } from '../src/services/runStore.js';
 import { enqueueRun, activeSessionIds } from '../src/services/agentLoop.js';
 import { childSessionsProvider } from '../src/tools/builtin/childSessions.js';
 import { branchSession } from '../src/services/sessionBranch.js';
+import { saveAgent } from '../src/agents/agentRegistry.js';
 import { appendProactiveMessage } from '../src/services/proactiveMessage.js';
 import { existingTopic, startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
 import { clearRunApprovalCap, setRunApprovalCap } from '../src/services/approvals.js';
@@ -180,6 +181,39 @@ describe('child sessions', () => {
     expect(report).toContain('do not start it again');
     expect(report).toContain(said);
     if (notSaid) expect(report).not.toContain(notSaid);
+  });
+
+  it.each([
+    ['最终回复整段在消息里 → 只写行、不再叫醒', '结果如下:\n\nchild  result', '已完成,结果在上面。', 0, false],
+    ['转达时问了用户 → 只写行,并置「等你」', '结果如下:\nchild result', '做完了,要我再改改吗?', 0, true],
+    ['中途只报进度、最后另有结论 → 照常叫醒', '进度:做完一半了', '收到。', 1, false],
+  ])('私聊的任务自己把话发回来:%s', async (_name, sent, parentReply, wakes, awaiting) => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'x' }); // 没有这个 Agent 的文件,私聊那一轮起不来
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    const usage = { prompt_tokens: 5, completion_tokens: 5 };
+    hook = (sid) => {
+      if (sid !== 'kid') return { content: parentReply, usage, toolCalls: [], finishReason: 'stop' };
+      held = true;
+      return gate.then(() => ({ content: 'child result', usage, toolCalls: [], finishReason: 'stop' }));
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    try {
+      await until(async () => held);
+      expect(String(await tool('send_to_session').execute({ session_id: 'parent', message: sent }, ctx(kid)))).toMatch(/^Sent to/);
+      await until(async () => (await runsOf(P)).some((r) => r.input.fromSession && r.status === 'done') && !activeSessionIds().has(P));
+    } finally { release(); await idle(); }
+    expect((await runsOf(P)).filter((r) => r.input.childReport)).toHaveLength(wakes);
+    const ups = await updatesIn(P);
+    expect(ups).toHaveLength(1);
+    expect(ups[0]).toContain(`<child id="${kid}" title="T" status="finished">`);
+    expect(ups[0].includes('already passed this result')).toBe(!wakes);
+    const [row] = await query<any[]>('SELECT awaiting_user FROM chat_sessions WHERE id = ?', [P]);
+    expect(!!row.awaiting_user).toBe(awaiting);
+    expect((await query<any[]>('SELECT report_run_id FROM chat_sessions WHERE id = ?', [kid]))[0].report_run_id).toBeNull();
   });
 
   it('delivers a completed direct-chat topic while a sibling is still running', async () => {

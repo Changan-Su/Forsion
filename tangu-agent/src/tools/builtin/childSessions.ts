@@ -51,7 +51,7 @@ export const childSessionsProvider: ToolProvider = {
             type: 'object',
             properties: {
               title: { type: 'string', description: 'Short title shown in the session list, in the user\'s language (max ~60 chars).' },
-              message: { type: 'string', description: 'The complete brief: goal, the context it needs, constraints, and what done looks like.' },
+              message: { type: 'string', description: 'The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically.' },
               context: { type: 'string', enum: ['fresh', 'fork'], description: '"fresh": the child sees only the brief. "fork": it also gets this conversation so far. Use "fork" whenever the brief leans on this conversation.' },
               model: { type: 'string', description: 'Optional model for the child (id or part of a name, e.g. "kimi"). Omit to use this session\'s model.' },
               thinking_level: { type: 'string', enum: [...THINKING_LEVELS], description: 'Optional thinking level for the child. Omit to use this session\'s.' },
@@ -148,7 +148,7 @@ export const childSessionsProvider: ToolProvider = {
             'Send a message to a linked session. To a child session you started: answer the question it is waiting on or add a requirement; it continues '
             + '(queued if it is still running) and reports back to you again when done. To the session that started you (session_id "parent") or a sibling '
             + '(another child of it): it arrives in their conversation as a <session_message> and they act on it in their own turn; they reply only if they '
-            + 'choose to, with send_to_session — do not wait or poll for it. Use list_linked_sessions to find ids. '
+            + 'choose to, with send_to_session — do not wait or poll for it. Do not send your final result to "parent": your last reply goes back there automatically when you finish. Use list_linked_sessions to find ids. '
             + 'You can also message any other of the user\'s sessions outside this tree, by id (from search_sessions or a session reference in the conversation); it arrives the same way, '
             + 'and that session\'s turn runs with an approval level no looser than yours. Archived sessions, Muse, external-engine chats and sessions connected to a messaging channel cannot receive messages. '
             + 'Never use it to check on, nudge or hurry a session that is still working: results and replies arrive on their own. Do not send messages just to acknowledge.',

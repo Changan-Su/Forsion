@@ -124,6 +124,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only bgsteer [--bgsteer-legs a|b]   # 长命令不挡插话(11-20,借鉴 dsh-superagent 方案第 5 条 A):A 跑 ~40s 命令时插话 → 移到后台、
  *                                                              插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮(<background_update>)交回结果码;B 不插话 = 负对照(照旧等完、不起轮)。
  *                                                              改 run_bash 移交 / services/steerHandoff.ts / agentLoop 插话与收尾闸门后跑;改前的 dist 跑 A 须红
+ *   npm run live:harness -- --only dmrelay                    # 私聊的后台任务交回一段文字:任务自己先发回来也只转达一次
  *   npm run live:harness -- --only dmtask                     # 私聊的后台任务:① 私聊里交一件活 → 挂在私聊名下在后台做,结果回到私聊;② 任务要用户拿主意 → 私聊里转达、把回答送回去;
  *                                                             #   ③ 用户按停下 → 说一声,不重派、不自己接着做;④ @ 了项目 → 开成那个项目的普通会话(不挂父、不回报)
  *   npm run live:harness -- --only crosstree                  # 跨树互发(11-08):会话 Q 记一个事实;另一棵树里的 S 用 search_sessions 找到 Q、send_to_session 去问,
@@ -351,7 +352,7 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
-KEYS.push('dmtask');
+KEYS.push('dmtask', 'dmrelay');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
 KEYS.push('decisiongate');
@@ -429,6 +430,7 @@ KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: a
 OPT_IN.add('luoshu'); // --only luoshu: local feed authorship and assisted drafts
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
+OPT_IN.add('dmrelay'); // --only dmrelay: 私聊的后台任务交回一段文字,用户只听到一次
 OPT_IN.add('dmtask'); // --only dmtask: 私聊的后台任务(回报 / 转达提问 / 停下 / @项目)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
 // bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
@@ -10360,12 +10362,13 @@ Then reply with only the command output.`,
         const quiet = async () => { const ss = await sessionsOf(); return !ss.some((x) => (x.id === sid || x.parent_session_id === sid) && x.busy); };
         const m = await msgsOf(sid);
         const rs = reports(m);
-        if (rs.length < n || !m.slice(m.indexOf(rs[rs.length - 1]) + 1).some((x) => x.role === 'model' && String(x.content || '').trim())) continue;
+        if (rs.length < n || !saidAfterReport(m).trim()) continue;
         if (await quiet()) { await new Promise((r) => setTimeout(r, 4000)); if (await quiet()) return true; }
       }
       return false;
     };
-    const saidAfterReport = (m) => { const rs = reports(m); return rs.length ? m.slice(m.indexOf(rs[rs.length - 1]) + 1).filter((x) => x.role === 'model').map((x) => String(x.content || '')).join('\n') : ''; };
+    // 任务自己先把结果发回来、私聊已经转达过的那份回报(只写行,不再叫醒):转达的话在它前面,从那条 <session_message> 往后算
+    const saidAfterReport = (m) => { const rs = reports(m); const last = rs[rs.length - 1]; const relayed = /already passed this result/.test(String(last?.content || '')); const from = relayed ? m.findLastIndex((x) => x.role === 'user' && String(x.content || '').startsWith('<session_message')) : m.indexOf(last); return rs.length ? m.slice(from + 1).filter((x) => x.role === 'model').map((x) => String(x.content || '')).join('\n') : ''; };
     const readOr = (f) => { try { return readFileSync(join(root, f), 'utf8'); } catch { return ''; } };
     const started = (ev) => (ev.toolCalls || []).filter((x) => x === 'start_session').length;
     const toldTo = async (kid) => (kid ? (await msgsOf(kid.id)).filter((m) => m.role === 'user' && !String(m.content || '').trimStart().startsWith('<turn_interrupted>')).length : 0); // 派给这件任务的话:简报算一条;中止时引擎自己补的 <turn_interrupted> 不是派活
@@ -10444,6 +10447,44 @@ Then reply with only the command output.`,
       output: `【回报】${evA.content}\n---\n${aSaid}\n\n【转达】${evB1.content}\n---\n${bAsk}\n---\n${evB2.content}\n\n【停下】${evC.content}\n---\n${cSaid}\n\n【@项目】${evD.content}`,
       toolCalls: [evA, evB1, evB2, evC, evD].flatMap((e) => e.toolCalls || []),
       ttftMs: ttft(evA), tokens: [evA, evB1, evB2, evC, evD].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
+    };
+  });
+
+  // ── dmrelay:后台任务交回一段文字,私聊只转达一次 ──
+  // 简报常写「做完发回来」,任务就先 send_to_session 再收尾,同一份结果到私聊两次。判据:派活那一轮之后,私聊只说一次话,而且话里有结果。
+  await scenario('dmrelay', 'dmrelay 私聊的后台任务交回文字:任务自己发不发回来,私聊都只转达一次', async () => {
+    const slug = `live-dmrelay-${randomUUID().slice(0, 6)}`;
+    await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Heron', systemPrompt: 'Be concise and respond in Chinese.' }) });
+    const cfg = { agentSlug: slug, soloAgentSlug: slug, approvalMode: 'full-auto' };
+    const msgsOf = async (sid) => (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
+    const busyIn = async (sid) => (await api('/agent/sessions?limit=500')).sessions.some((x) => (x.id === sid || x.parent_session_id === sid) && x.busy);
+    const leg = async (title, ask) => {
+      const sid = (await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL, agent_config: { ...AGENT_CONFIG, ...cfg } }) })).session.id;
+      const ev = await run(sid, ask, 240_000, cfg);
+      let ms = [];
+      for (const t0 = Date.now(); Date.now() - t0 < 240_000;) {
+        await new Promise((r) => setTimeout(r, 3000));
+        ms = await msgsOf(sid);
+        if (!ms.some((m) => m.role === 'user' && /<child\s/.test(String(m.content || ''))) || await busyIn(sid)) continue;
+        await new Promise((r) => setTimeout(r, 3000));
+        if (!(await busyIn(sid))) { ms = await msgsOf(sid); break; }
+      }
+      const first = ms.findIndex((m) => m.role === 'user' && /^<(session_message|child_sessions_update)/.test(String(m.content || '')));
+      const said = first < 0 ? [] : ms.slice(first).filter((m) => m.role === 'model' && String(m.content || '').trim()).map((m) => String(m.content));
+      const sent = ms.some((m) => String(m.content || '').startsWith('<session_message'));
+      const row = ms.find((m) => /<child\s/.test(String(m.content || '')));
+      const rowOnly = /already passed this result/.test(String(row?.content || ''));
+      return { ev, said, sent, rowOnly, ok: !ev.error && (ev.toolCalls || []).includes('start_session') && !!row && said.length === 1 && said[0].includes('待确认事项') };
+    };
+    const [a, b] = await Promise.all([
+      leg('dmrelay-a', '这件事请放到后台做,开一个后台任务:写一份产品周会的会议纪要模板,最后一节叫「待确认事项」,直接回文字,不要写文件。做完把全文发我。'),
+      leg('dmrelay-b', '开一个后台任务写一份产品周会的会议纪要模板,最后一节叫「待确认事项」,不要写文件。简报里请写明:写完先用 send_to_session 把全文发给 parent,再把同样的全文作为最后的回复。做完把全文发我。'),
+    ]);
+    const line = (n, x) => `【${n}】${x.ok ? '通过' : '没过!'} 任务自己发回来:${x.sent ? '是' : '否'},回报只写行:${x.rowOnly ? '是' : '否'},私聊转达 ${x.said.length} 次`;
+    return {
+      ok: a.ok && b.ok, detail: `${line('平常说法', a)} ${line('点名先发回来', b)}`,
+      output: [a, b].map((x) => [x.ev.content, ...x.said].join('\n---\n')).join('\n\n=====\n\n'),
+      toolCalls: [...(a.ev.toolCalls || []), ...(b.ev.toolCalls || [])], ttftMs: ttft(a.ev), tokens: (tokensOf(a.ev) || 0) + (tokensOf(b.ev) || 0) || null,
     };
   });
 

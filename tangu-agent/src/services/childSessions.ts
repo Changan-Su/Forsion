@@ -568,6 +568,25 @@ function directNext(stopped: 'user' | 'other' | null): string {
     : 'Next: tell the user the outcome in this chat; if the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
 }
 
+/** 任务在这一轮里已经用 send_to_session 把最终回复整段发给私聊、私聊也已据此答过用户 → 返回答用户的那一轮;否则 null(照常叫醒)。
+ *  只认「最终回复整段在那条消息里」(忽略空白):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。 */
+async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; reply: string } | null> {
+  const squash = (s: string): string => s.replace(/\s+/g, '');
+  const want = squash(finalText);
+  if (!want || !run?.created_at) return null;
+  const rows = await query<any[]>(
+    `SELECT id, input, assistant_message_id FROM agent_runs WHERE session_id = ? AND status = 'done' AND created_at >= ? ORDER BY created_at DESC LIMIT 20`,
+    [parentId, run.created_at]);
+  for (const r of rows) {
+    const input = decode(r.input);
+    if (input.fromSession?.id !== childId || !squash(String(input.message || '')).includes(want)) continue;
+    const [msg] = r.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [r.assistant_message_id]) : [];
+    const reply = String(msg?.content || '').trim();
+    if (reply) return { id: String(r.id), reply };
+  }
+  return null;
+}
+
 async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promise<void> {
   const { activeSessionIds, enqueueRun } = await loop();
   const busy = activeSessionIds();
@@ -590,6 +609,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
   let stopped: 'user' | 'other' | null = null;
+  let relayed: { id: string; reply: string } | null = null; // 只在私聊里有值:结果已经转达过,这次只写行
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
     if (!k.report_run_id || busy.has(String(k.id))) continue;
@@ -619,7 +639,8 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     // ponytail: 那一轮被 steer 拆成几条时只取第一条;要全量得按时间窗取。
     const [msg] = run?.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [run.assistant_message_id]) : [];
     const text = String(msg?.content || (status === 'failed' ? '' : run?.error) || '').trim();
-    const excerpt = text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]` : text || '(no reply)';
+    if (direct && status === 'finished') relayed = await relayedAlready(parentId, String(k.id), run, text);
+    const excerpt = relayed ? '(same as the message it already sent to this chat)' : text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]` : text || '(no reply)';
     const askedBlock = asked.length ? `\nIt asked (ask_user, not answered yet):\n${asked.map((q) => `- ${q}`).join('\n')}` : '';
     // 失败的写明原因(类别 + 原文一行),放在元素里第一行:不给 <child> 加属性 —— 旧桌面的解析要求 status 后紧跟 `">`,加了属性整行认不出(界面引擎分开热更新)。
     // 界面据此在主会话那一行写原因、给「重试」(ChildSessions.tsx parseChildUpdate)。
@@ -642,7 +663,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
       ? 'A background task you started in this chat has reported back. The user can open it from this chat.'
       : 'Child sessions you started have reported back. The user can see and open them in their session list.',
     ...parts,
-    direct ? directNext(stopped) : 'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
+    relayed ? 'You have already passed this result on to the user. Nothing more to do.' : direct ? directNext(stopped) : 'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
     CHILD_UPDATE_CLOSE,
   ].join('\n');
   // Direct chats can select a model per turn without persisting it on the session.
@@ -653,11 +674,16 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   ) : [];
   const modelId = String(parent.model_id || last?.model_id || deps().profile.defaultModelId || '');
   const n = autoRuns.get(parentId) || 0;
-  if (opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled()) {
+  if (relayed || opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled()) {
     // 只写行不起轮:用户下一句那一轮的历史里看得到它。
     await deps().state.insertUserMessage({ id: receiptId, sessionId: parentId, content: text, modelId, attachments: null });
     await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [parentId]);
     await clear();
+    // 转达那一轮收尾时这条回报还挂着,问句没能置「等你」(markAwaitingUser);清掉之后补上。用户已经又说过话的不补
+    if (relayed && endsWithQuestion(relayed.reply)) {
+      const [last] = await query<any[]>(`SELECT id FROM agent_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, [parentId]);
+      if (String(last?.id) === relayed.id) await markAwaitingUser(parentId, parent.user_id);
+    }
     if(direct && kids.filter(k=>k.report_run_id).length>1)await deliverNow(parentId,opts);
     return;
   }
