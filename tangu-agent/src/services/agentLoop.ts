@@ -100,8 +100,8 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
-import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline } from '../profiles/promptSections.js';
+import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
@@ -3408,6 +3408,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
         directChat: dmContract ? true : undefined,
+        directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat }) ? true : undefined,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
@@ -4288,6 +4289,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (denied) return mkRejected(call, startedAt, parallelGroup, denied, ptc?.parentCallId, blocked);
         if (hiddenForNoImages.includes(name)) return mkRejected(call, startedAt, parallelGroup,
           `Tool "${name}" was not run. ${computerUseUnavailableReason(toolGateCtx.computerUseUnavailable)}`, ptc?.parentCallId, blocked);
+        if (withheldFromDirectChat(profile, toolCtx, name)) return mkRejected(call, startedAt, parallelGroup, directChatRefusal(name), ptc?.parentCallId, blocked);
       }
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       // 商店卡片已经画出来了还要 sketch / intelligent_ui = 同一批插件画两遍(10-17 live 6 次里 2 次);标志见 marketplaceCardsShown。

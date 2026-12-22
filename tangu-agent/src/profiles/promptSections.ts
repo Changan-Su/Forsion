@@ -382,6 +382,14 @@ export function directChatContract(o: { soloAgentSlug?: unknown; planMode?: bool
   return DIRECT_CHAT_CONTRACT_SECTION;
 }
 
+/** 私聊里这一轮要不要当场把活做完(工具面照旧全给,契约用原来那份):
+ *  · 语音通话委派的活:电话那头等的是这一轮的结果,只回一句「放后台做了」等于没答;
+ *  · 远程起的轮:只看起跑时的来源。中途被远端插话染色的不算 —— 工具面在一轮里变宽会打断前缀缓存,也等于给远端多开了工具;
+ *  · Muse 手聊:它要直接写自己的 Space 和 Library(services/muse.ts museChatSection)。 */
+export function directChatWorksInline(o: { voiceDelegate?: unknown; remote?: unknown; museChat?: boolean }): boolean {
+  return !!o.voiceDelegate || !!o.remote || !!o.museChat;
+}
+
 /** 各 preset 的引擎级契约段(进 agentLoop 的 2c 槽位,与 PERSISTENCE_SECTION 同路直注);缺省 = 无。 */
 export function presetContractSection(preset: Preset | undefined, opts: { pyExec: boolean; workspace: boolean; tools?: GuidanceTools; planMode?: boolean }): string | null {
   if (opts.planMode) return null;
