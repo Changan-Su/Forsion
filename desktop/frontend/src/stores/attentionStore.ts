@@ -227,14 +227,17 @@ function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, 
     if (!newMessage && !newWait) continue
     const x = st.sessions.find((s) => s.id === id)
     if (!x || !soloOf(st.configBySession[id] ?? x.agent_config)) continue
+    // 桌面动态能力可用时:和在动态里点这段会话一样弹预览卡,当前在哪个 Space 都不切走;不可用(手机等)直接进 Tangu。
+    const card = desktopActivityAvailable()
+    const open = (): void => {
+      if (card) void import('../views/activity/replyCard').then((m) => m.openReplyCard(id))
+      else { setActiveSpace('tangu'); void import('../sessionNav').then((m) => m.openSession(id)) }
+    }
     notifyApp({
       event: newWait ? 'dm.waiting' : 'dm.message', level: 'info', dedupeKey: `dm:${id}:${sig[id] || 'waiting'}`,
       urgent: newWait || undefined, // 它停着在等人:手机上不受节流
       title: x.title || '', text: st.tr(newWait ? 'ntf.dmWaiting' : 'ntf.dmMessage'),
-      action: { label: st.tr('ntf.view'),
-        reply: newMessage && desktopActivityAvailable()
-          ? () => window.dispatchEvent(new CustomEvent('activity-reply', { detail: id })) : undefined,
-        run: () => { setActiveSpace('tangu'); void import('../sessionNav').then((m) => m.openSession(id)) } },
+      action: { label: st.tr('ntf.view'), reply: newMessage && card ? open : undefined, run: open },
     })
   }
 }

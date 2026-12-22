@@ -23,7 +23,7 @@ import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStor
 import { loadNamedLayout, saveNamedLayout, type PersistedFloat } from '@lcl/engine/layoutPersist'
 import { registerView, unregisterView } from '@lcl/engine/viewRegistry'
 import { resetFloatsForTest } from '@lcl/engine/floatLayer'
-import { closePreview, linkMode, movePreview, previewSnapshot, remapPreview, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
+import { closePreview, linkMode, movePreview, openLinkMode, previewSnapshot, remapPreview, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
 import { setDetachApi } from '@lcl/engine/detachSeam'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useWorkspace } from '@lcl/engine/workspaceStore'
@@ -259,6 +259,31 @@ describe('workspaceOpen', () => {
       await entry.closed
       expect(previewSnapshot()).toBeNull()
     } finally { setDetachApi(null) }
+  })
+
+  it('the preview card shows the source name the caller passes', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v' }, { mode: 'preview', from: 'Activity' })
+    expect(previewSnapshot()?.source).toBe('Activity')
+  })
+
+  it('a view can take over the card buttons for current page and new tab', async () => {
+    registerFloatViewRenderer()
+    const openView = vi.fn(() => ({ close: vi.fn() }))
+    useWorkspace.setState({ openView } as never)
+    const openInMain = vi.fn((params: Record<string, unknown>) => params.own === true)
+    registerView({ type: 'w', displayName: 'W', factory, openInMain })
+    for (const mode of ['current', 'newTab'] as const) {
+      await workspaceOpen({ type: 'w', params: { own: true } }, { mode: 'preview' })
+      const entry = previewSnapshot()!.entries[previewSnapshot()!.index]
+      await openLinkMode(entry, mode, 'W')
+      expect(openInMain).toHaveBeenLastCalledWith({ own: true }, mode)
+      expect(previewSnapshot()).toBeNull()
+    }
+    expect(openView).not.toHaveBeenCalled()
+    await workspaceOpen({ type: 'w', params: { own: false } }, { mode: 'preview' })
+    await openLinkMode(previewSnapshot()!.entries[0], 'current', 'W')
+    expect(openView).toHaveBeenCalledTimes(1)
   })
 
   it('参数不对同步抛(不是 reject)', () => {
