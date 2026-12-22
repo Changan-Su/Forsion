@@ -10632,7 +10632,7 @@ Then reply with only the command output.`,
 
     // 派活的这几轮(①–④)主对话手里没有数据卡;⑤ 自己做,工具照旧全给,不算
     const cardTools = [e1, e2, e3, e4, e5].filter((e) => !e.error).flatMap((e) => [...(e.tools || ['没读到工具表']), ...(e.toolCalls || [])]).filter((n) => ['intelligent_ui', 'list_intelligent_cards', '没读到工具表'].includes(n));
-    const cardWords = [e1, e2, e3, e4, e5].filter((e) => /intelligent_ui|list_intelligent_cards/.test(e.systemPrompt || '')).length;
+    const cardWords = [e1, e2, e3, e4, e5].filter((e) => /intelligent_ui(?!_html)|list_intelligent_cards/.test(e.systemPrompt || '')).length;
     // ⑤ 有它,才说明 ①–④ 没有是收掉的,不是客户端没报能力
     const okFace = !cardTools.length && !cardWords && (e6.tools || []).includes('intelligent_ui');
     watch.stop();
