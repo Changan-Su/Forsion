@@ -1,12 +1,13 @@
 import { useAvailableViewport } from './availableViewport'
 import { Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Columns2, Expand, Plus, SquareArrowOutUpRight, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Columns2, Expand, Plus, SquareArrowOutUpRight, X, type LucideIcon } from 'lucide-react'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
 import { useEngineI18n } from './i18nSeam'
 import { singleColumnTabsAllowed, usePhoneForm } from './listFirst'
 import { useNativeChromeClaim } from './nativeChrome'
 import { isImeKeyEvent } from './ime'
+import { tooltipProps } from './hoverSurface'
 import { formatHotkey, hotkeyKeyOf, isMacPlatform } from './shortcutStore'
 import { useSpaceStore } from './spaceRegistry'
 import { useWorkspace } from './workspaceStore'
@@ -35,12 +36,17 @@ function Content({ entry }: { entry: Entry }): ReactNode {
   return def?.factory({ leaf, params: entry.params, surface: { form: 'main', showInMain: () => void openLinkMode(entry, 'current', entry.title) } }) ?? null
 }
 
+/** Text fields and editors own Cmd/Ctrl+Enter (send now, toggle a to-do). */
+const isTyping = (el: EventTarget | null): boolean =>
+  el instanceof HTMLElement && (el.isContentEditable || el.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button])'))
+
 function Panel({ stack }: { stack: Stack }): ReactElement {
   const { t } = useEngineI18n()
   const mask = useRef<HTMLDivElement>(null)
   useAvailableViewport(mask)
   const body = useRef<HTMLDivElement>(null)
   const pressed = useRef(false)
+  const [typing, setTyping] = useState(false)
   const { entries, index, busy, error } = stack
   const entry = entries[index]
   const from = entries[index - 1]?.title || stack.source
@@ -55,7 +61,25 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
   const split = !mobile && copy.split
   const detach = !mobile && copy.window
   const open = (mode: LinkMode): void => { void openLinkMode(entry, mode, entry.title) }
-  const tip = (id: string, key: string): string => t('lcl.withHotkey', { label: t(id), key: formatHotkey(key, isMacPlatform()) })
+  const keyName = (key: string): string => formatHotkey(key, isMacPlatform())
+  const tip = (id: string, key: string) => tooltipProps(t('lcl.withHotkey', { label: t(id), key: keyName(key) }), { side: 'bottom' })
+  const modes: { mode: LinkMode; Icon: LucideIcon; label: string; name: string; key?: string }[] = [
+    { mode: 'current', Icon: Expand, label: currentLabel, name: currentLabel, key: typing ? 'mod+shift+enter' : 'mod+enter' },
+    ...(newTab ? [{ mode: 'newTab' as const, Icon: Plus, label: t('lcl.preview.tab'), name: t('lcl.preview.openInTab'), key: tabShortcut ? 'mod+t' : undefined }] : []),
+    ...(split ? [{ mode: 'split' as const, Icon: Columns2, label: t('lcl.preview.split'), name: t('lcl.preview.split'), key: 'mod+\\' }] : []),
+    ...(detach ? [{ mode: 'newWindow' as const, Icon: SquareArrowOutUpRight, label: t('lcl.preview.window'), name: t('lcl.preview.window'), key: 'mod+alt+n' }] : []),
+  ]
+  // Sheets keep icon buttons in the header. Elsewhere the footer spells out each shortcut, and the
+  // tooltip only takes over when a narrow card hides it.
+  const actions = modes.map(({ mode, Icon, label, name, key }) => mobile
+    ? <button key={mode} type="button" data-mode={mode} disabled={busy} aria-label={name} onClick={() => open(mode)}>
+        <Icon size={14} /><span>{label}</span>
+      </button>
+    : <button key={mode} type="button" data-mode={mode} disabled={busy} aria-label={name} onClick={() => open(mode)}
+        {...tooltipProps(() => key && !body.current?.querySelector<HTMLElement>(`[data-mode=${mode}] kbd`)?.offsetWidth
+          ? t('lcl.withHotkey', { label: name, key: keyName(key) }) : null)}>
+        <span>{label}</span>{key && <kbd>{keyName(key)}</kbd>}
+      </button>)
 
   useLayoutEffect(() => {
     const onBack = (event: Event): void => {
@@ -85,7 +109,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
       const mod = e.metaKey || e.ctrlKey
       let action: (() => void) | undefined
       if (!mod && e.key === 'Escape') action = closePreview
-      if (mod && e.shiftKey && !e.altKey && e.key === 'Enter') action = () => open('current')
+      if (mod && !e.altKey && e.key === 'Enter' && (e.shiftKey || !isTyping(e.target))) action = () => open('current')
       if (mod && e.altKey && !e.shiftKey && detach && hotkeyKeyOf(e) === 'n') action = () => open('newWindow')
       if (mod && !e.altKey && !e.shiftKey) {
         // On macOS Ctrl+T belongs to text editing (transpose).
@@ -127,26 +151,15 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
     <div ref={mask} data-viewport-layer="" className="lcl-preview-mask" data-sheet={mobile || undefined}
       onPointerDown={e => { pressed.current = e.target === e.currentTarget && e.button === 0 }}
       onClick={e => { if (pressed.current && e.target === e.currentTarget) closePreview(); pressed.current = false }}>
-      <div ref={body} className="lcl-preview" role="dialog" aria-modal="true" aria-label={t('lcl.preview.label')} tabIndex={-1} aria-busy={busy}>
+      <div ref={body} className="lcl-preview" role="dialog" aria-modal="true" aria-label={t('lcl.preview.label')} tabIndex={-1} aria-busy={busy}
+        onFocus={e => { if (e.currentTarget.contains(e.target)) setTyping(isTyping(e.target)) }}
+        onBlur={e => { if (!e.relatedTarget) setTyping(false) }}>
         <header className="lcl-preview-head">
-          <button type="button" aria-label={t('lcl.preview.back')} title={tip('lcl.preview.back', 'mod+[')} disabled={!index || busy} onClick={() => movePreview(-1)}><ChevronLeft size={16} /></button>
-          <button type="button" aria-label={t('lcl.preview.forward')} title={tip('lcl.preview.forward', 'mod+]')} disabled={index === entries.length - 1 || busy} onClick={() => movePreview(1)}><ChevronRight size={16} /></button>
+          <button type="button" aria-label={t('lcl.preview.back')} {...tip('lcl.preview.back', 'mod+[')} disabled={!index || busy} onClick={() => movePreview(-1)}><ChevronLeft size={16} /></button>
+          <button type="button" aria-label={t('lcl.preview.forward')} {...tip('lcl.preview.forward', 'mod+]')} disabled={index === entries.length - 1 || busy} onClick={() => movePreview(1)}><ChevronRight size={16} /></button>
           <span className="lcl-preview-source">{from ? t('lcl.preview.from', { name: from }) : t('lcl.preview.label')}</span>
-          <button type="button" data-mode="current" disabled={busy} aria-label={currentLabel} title={tip('lcl.preview.current', 'mod+shift+enter')} onClick={() => open('current')}>
-            <Expand size={14} /><span>{currentLabel}</span>
-          </button>
-          {newTab && <button type="button" data-mode="newTab" disabled={busy} aria-label={t('lcl.preview.openInTab')}
-            title={tabShortcut ? tip('lcl.preview.openInTab', 'mod+t') : t('lcl.preview.openInTab')} onClick={() => open('newTab')}>
-            <Plus size={14} /><span>{t('lcl.preview.tab')}</span>
-          </button>}
-          {split && <button type="button" data-mode="split" disabled={busy} aria-label={t('lcl.preview.split')} title={tip('lcl.preview.split', 'mod+\\')} onClick={() => open('split')}>
-            <Columns2 size={14} /><span>{t('lcl.preview.split')}</span>
-          </button>}
-          {detach && <button type="button" data-mode="newWindow" disabled={busy} aria-label={t('lcl.preview.window')} title={tip('lcl.preview.window', 'mod+alt+n')} onClick={() => open('newWindow')}>
-            <SquareArrowOutUpRight size={14} /><span>{t('lcl.preview.window')}</span>
-          </button>}
-          <i />
-          <button type="button" aria-label={t('lcl.tab.close')} disabled={busy} title={tip('lcl.tab.close', 'escape')} onClick={closePreview}><X size={16} /></button>
+          {mobile && <>{actions}<i /></>}
+          <button type="button" aria-label={t('lcl.tab.close')} disabled={busy} {...tip('lcl.tab.close', 'escape')} onClick={closePreview}><X size={16} /></button>
         </header>
         {error && <div role="alert">{t(error === 'save' ? 'lcl.preview.saveError' : 'lcl.preview.openError')}</div>}
         <div className="lcl-preview-body" inert={busy || undefined} data-view={entry.type} key={entry.id}>
@@ -156,6 +169,7 @@ function Panel({ stack }: { stack: Stack }): ReactElement {
             </Suspense>
           </ViewErrorBoundary>
         </div>
+        {!mobile && <footer className="lcl-preview-foot">{actions}</footer>}
       </div>
     </div>, document.body,
   )

@@ -103,7 +103,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     rep.check('开面板后主窗 Space、激活标签及标题不变', JSON.stringify(await mainState()) === JSON.stringify(before))
     await sleep(500)
     await U.captureWindow(app, path.join(SHOTS, 'peek-panel.png'))
-    const modes = await panel.locator('.lcl-preview-head button[data-mode]').evaluateAll(buttons => buttons.map(b => b.dataset.mode))
+    const modes = await panel.locator('.lcl-preview-foot button[data-mode]').evaluateAll(buttons => buttons.map(b => b.dataset.mode))
     rep.check('统一预览工具栏提供四个打开位置', modes.join() === 'current,newTab,split,newWindow', modes.join())
     await panel.locator('.lcl-preview-head button').last().click()
     rep.check('关闭面板回到原对话', await panelGone() && JSON.stringify(await mainState()) === JSON.stringify(before))
