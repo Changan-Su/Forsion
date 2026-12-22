@@ -66,7 +66,7 @@ const START_SESSION_IN_CHAT: Tool = {
 
 /** 主对话只派活的私聊里,派完 / 送回之后跟一句:前面已经应过了,别把同一句话再说一遍(每一步的正文都会留在回复里)。 */
 const saidOnce = (ctx: ToolContext): string => (ctx.directChat && !ctx.directChatInline
-  ? ' If you have already told the user you are on it, end your turn now without writing anything more, unless something else they said is still unanswered.' : '');
+  ? ' What you wrote before this call is already in the chat as its own message. If it said you are on it, write nothing more about this job: no confirmation, no summary of what the task will do. Stop here once everything else the user said is handled.' : '');
 
 export const childSessionsProvider: ToolProvider = {
   id: 'builtin:child_sessions',
@@ -98,7 +98,7 @@ export const childSessionsProvider: ToolProvider = {
           if (ctx.runId) void publish(ctx.runId, 'session_created', { sessionId: r.sessionId, runId: r.runId, nested: true, parentSessionId: ctx.sessionId, title: r.title });
           return `Started ${ctx.directChat ? 'background task' : 'child session'} "${r.title}" (id ${r.sessionId})${args.context === 'fork' ? (r.forked ? ' with this conversation as background' : ' (this conversation could not be attached; it has only the brief)') : ''}${picked.id ? ` on ${picked.id}` : ''}. ${picked.note ? `${picked.note} ` : ''}It is working on its own; its result will come back to you automatically — do not poll it, check on it, message it, or read it now, and do not also do its task yourself. `
             + (ctx.directChat && !ctx.directChatInline
-              ? `They can follow, open or stop it from this chat (do not call it a session). If you have not told the user yet, say in one sentence that you are doing it in the background.${saidOnce(ctx)}`
+              ? `They can follow, open or stop it from this chat (do not call it a session). Only if you wrote nothing before this call, say in one sentence that you are doing it in the background.${saidOnce(ctx)}`
               : ctx.directChat
               ? 'Tell the user in a sentence that you are doing it in the background (do not call it a session); they can follow, open or stop it from this chat. Then end your turn or carry on with other work that is not delegated.'
               : 'Tell the user in a sentence what you started, then end your turn or carry on with other work that is not delegated.');

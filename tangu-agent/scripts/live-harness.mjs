@@ -10523,7 +10523,7 @@ Then reply with only the command output.`,
 
     for (const id of [sid, ...kids4.map((k) => k.id)]) { const st = await api(`/agent/sessions/${id}/status`).catch(() => null); if (st?.active && st.run?.runId) await api(`/agent/runs/${st.run.runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {}); }
     // 只记不判:派活那一轮除了应的那一句还说了几段;任务回来后私聊的转达像不像聊天(贴了标题 / 表格 / 长文)
-    const paras = (e) => String(e.streamed || '').split(/\n\s*\n/).filter((x) => x.trim()).length;
+    const paras = (e) => String(e.content || '').split(/\n\s*\n/).filter((x) => x.trim()).length;
     const relayBad = (await msgsOf()).filter((m, i, all) => m.role === 'model' && String(m.content || '').trim() && /^<child|^<session_message/.test(String(all.slice(0, i).findLast((x) => x.role === 'user')?.content || '')))
       .map((m) => dmShape(m.content)).filter((x) => !x.ok).map((x) => x.bad.join('/'));
     const at = (e) => `首句 ${sec(e.firstTokenMs)} / 整轮 ${sec(e.wallMs)}`;
