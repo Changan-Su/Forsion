@@ -6,7 +6,7 @@
  *  - DmTimeRow / DmEmpty / DmWorkLine:时间行、没聊过时的空状态、「用了 N 分钟 · 看过程」。
  * 第二步:时间行在换话题时写上话题名,点名字能改名、能把这一段挪到别的话题(TopicEditPop);列表里也有聊天里自动分出的话题。
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Fragment, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayAt, nativeSheetPresenter, presentNativeMenu, presentNativePrompt, scrollToElement, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
 import { MessagesSquare } from 'lucide-react'
@@ -19,7 +19,7 @@ import { agentDescription } from '../../components/builtinAgentDescriptions'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
-import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTopic } from './dm'
+import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTaskStart, type DmTopic } from './dm'
 import { moveDmTopic, renameDmTopic } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
@@ -72,16 +72,18 @@ export function dmTimeLabel(at: number, withDay: boolean, t: T, now = Date.now()
   return formatMessageTime(at, { now })
 }
 
-/** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。 */
-export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: number; withDay: boolean; topic?: string; segment?: string[]; sessionId?: string | null }): React.ReactElement {
+/** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。
+ *  从这里交出去的后台任务也写在这一行,点名字 = 看它的过程。聊天话题和任务同名时只写任务。 */
+export function DmTimeRow({ at, withDay, topic, tasks, segment, sessionId }: { at: number; withDay: boolean; topic?: string; tasks?: DmTaskStart[]; segment?: string[]; sessionId?: string | null }): React.ReactElement {
   const { t } = useI18n()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const editable = !!topic && !!sessionId
+  const showTopic = !!topic && !tasks?.some((x) => x.title === topic)
   return (
     <div className="t2-dm-time" data-dm-time="" data-dm-topic={topic || undefined}>
       {dmTimeLabel(at, withDay, t)}
-      {topic && <span aria-hidden="true"> · </span>}
-      {topic && (editable
+      {showTopic && <span aria-hidden="true"> · </span>}
+      {showTopic && (editable
         ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => {
             const el = e.currentTarget
             if (anchor) { setAnchor(null); return }
@@ -90,6 +92,12 @@ export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: numb
             setAnchor(el)
           }}>{topic}</button>
         : <span className="t2-dm-time-topic">{topic}</span>)}
+      {tasks?.map((x) => (
+        <Fragment key={x.id}>
+          <span aria-hidden="true"> · </span>
+          <button type="button" className="t2-dm-time-topic" data-dm-task={x.id} disabled={!sessionId} onClick={() => openTask(sessionId!, x, t)}>{displaySessionTitle(x.title, t)}</button>
+        </Fragment>
+      ))}
       {anchor && editable && <TopicEditPop anchor={anchor} sessionId={sessionId!} topic={topic!} segment={segment ?? []} onClose={() => setAnchor(null)} />}
     </div>
   )
@@ -215,8 +223,14 @@ function topicState(x: DmTopic, t: T): string {
   return x.at ? formatRowTime(x.at) : ''
 }
 
-/** 点一行 = 对话跳到那一段(开出这个话题的那条回答里那一行);那一段不在当前页上就在右边子会话面板里打开它。 */
-export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'>, t: T, from?: Element | null): void {
+/** 在这条私聊右边的面板里打开一件任务的过程(手机是盖上来的那一页)。 */
+export function openTask(sessionId: string, x: Pick<DmTopic, 'id' | 'title'>, t: T): void {
+  useChildChat.getState().open(sessionId, { id: x.id, sessionId: x.id, title: displaySessionTitle(x.title, t) })
+}
+
+/** 点一行 = 对话跳到那一段(任务是写着它名字的时间行);那一段不在当前页上就在右边打开它。
+ *  在等用户的任务跳过去的同时也打开:计划审批这类等待只能在任务自己那里处理。 */
+export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'> & { status?: DmTopic['status'] }, t: T, from?: Element | null): void {
   // 同一条私聊开在两格里时:先找带着焦点的那一格,再退到第一格
   const views = Array.from(document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`))
   const view = (from && views.find((v) => v.contains(from))) || views[0]
@@ -225,14 +239,15 @@ export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'titl
   const chat = topic.id.startsWith(CHAT_TOPIC_PREFIX) ? topic.id.slice(CHAT_TOPIC_PREFIX.length) : null
   const el = chat != null
     ? [...(root?.querySelectorAll<HTMLElement>(`[data-dm-topic="${CSS.escape(chat)}"]`) ?? [])].pop() ?? null
-    : root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
+    : root?.querySelector<HTMLElement>(`[data-dm-task="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-dm-time')
+      ?? root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
   if (root && el) {
     const flash = (): void => { el.classList.add('t2-jump-flash'); window.setTimeout(() => el.classList.remove('t2-jump-flash'), 1100) }
     scrollToElement(root, el, 24, flash)
+    if (chat == null && topic.status === 'wait') openTask(sessionId, topic, t)
     return
   }
-  if (chat != null) return
-  useChildChat.getState().open(sessionId, { id: topic.id, sessionId: topic.id, title: displaySessionTitle(topic.title, t) })
+  if (chat == null) openTask(sessionId, topic, t)
 }
 
 export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPick: (x: DmTopic) => void; limit?: number }): React.ReactElement {

@@ -16,7 +16,7 @@
 import { create } from 'zustand'
 import type { SessionRecord, UnitInfo } from '../types'
 import { useApp } from './appStore'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
 import { bindSession, bindingConflict, engineFetch, isUnitIdShape, locationOf, noteUnitName, sameRef, targetForRef, useRemoteCapability, withLocation } from '../services/engine/targets'
 import { capsSaysReady, describeDevice, statusFromError, type DeviceStatus, type ProbeResult, type RefusalDetail } from '../services/deviceStatus'
@@ -371,7 +371,7 @@ export function adoptRemoteSession(rec: SessionRecord, loc: UnitRef): boolean {
     configBySession: s.configBySession[rec.id] || !rec.agent_config ? s.configBySession : { ...s.configBySession, [rec.id]: rec.agent_config },
   }))
   if (useSpaceStore.getState().activeSpaceId === 'home' || useSpaceStore.getState().activeSpaceId === 'inbox') setActiveSpace('tangu')
-  openSession(rec.id)
+  openSessionHome(rec.id)
   return true
 }
 
@@ -387,7 +387,7 @@ export async function openRemoteSession(unitId: string, sessionId: string): Prom
   const injected = st.sessions.find((x) => x.id === sessionId) ?? st.archivedSessions.find((x) => x.id === sessionId)
   if (injected && sameRef(locationOf(sessionId), ref)) {
     if (useSpaceStore.getState().activeSpaceId === 'home' || useSpaceStore.getState().activeSpaceId === 'inbox') setActiveSpace('tangu')
-    openSession(sessionId)
+    openSessionHome(sessionId)
     return true
   }
   const listed = useDeviceSessions.getState().byUnit[ref.unitId]?.sessions.find((x) => x.id === sessionId)

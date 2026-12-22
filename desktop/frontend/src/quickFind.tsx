@@ -17,7 +17,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState, type Keybo
 import { create } from 'zustand'
 import './quickFind.css'
 import { Search, FileText, Database, MessageSquare, File, Plus } from 'lucide-react'
-import { openSession } from './sessionNav'
+import { openSession, openSessionHome } from './sessionNav'
 import { usePageStore } from './amadeus/store/pageStore'
 import { useAllDatabases } from './amadeus/store/dbAggregateStore'
 import { rankNames } from './amadeus/lib/nameSearch'
@@ -312,7 +312,7 @@ function QuickFindInner() {
       title: s.title || t('quickfind.untitledSession'),
       sub: t('quickfind.subSession'),
       emoji: s.emoji ?? undefined,
-      open: (o) => openSession(s.id, o),
+      open: (o) => openSessionHome(s.id, o),
     }))
     return [...(amadeusAvailable() ? [...notes, ...dbItems, ...fileItems] : []), ...(sessionsAvailable() ? sess : [])]
   }, [pages, files, dbs, sessions, t])
@@ -420,8 +420,9 @@ function QuickFindInner() {
         return
       }
     }
-    if (messageId) useApp.getState().setJumpTarget(id, messageId)
-    openSession(id, opts)
+    // 搜到的是某一条消息:要看的就是那条,直接开任务本身
+    if (messageId) { useApp.getState().setJumpTarget(id, messageId); openSession(id, opts) }
+    else openSessionHome(id, opts)
   }
 
   /** ↵ 打开会话;⌘↵ 打开后跳到命中那条并闪两下(#153 的跳转)。 */

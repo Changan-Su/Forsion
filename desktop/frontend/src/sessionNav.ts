@@ -12,6 +12,8 @@ import { planNewChat, planSessionOpen, type ChatLeaf } from './sessionOpenPlan'
 import { registerMessages, translate } from './i18n'
 import { windowKind } from './windowKind'
 import { useChildChat } from './stores/childChatStore'
+import { useDmTaskJump } from './stores/dmTaskJump'
+import { dmTaskParents } from './stores/dmTasks'
 
 registerMessages({
   'orbits.rotate.queued': { zh: '已开新会话，正在后台总结上一段的记忆', en: 'New session started; summarizing the previous one in the background' },
@@ -69,6 +71,16 @@ export function peekSession(host: string | null | undefined, id: string, title: 
   // 指回挂点自己(小窗里点「来自 A」,A 就是眼前这段)= 回到眼前:收起小窗,不走全局导航
   if (host === id) { useChildChat.getState().close(host); return }
   useChildChat.getState().open(host, { id: `peek:${id}`, sessionId: id, title, peer: true })
+}
+
+/** 从会话外面(通知、搜索、活动页、最近使用、深链)打开一条会话:私聊的后台任务落到那段私聊,并跳到任务开始的地方;其余照 openSession。
+ *  聊天里的「进入完整会话」、已归档列表要看的就是任务本身,仍直接用 openSession。会话列表还没加载时认不出后台任务,照常打开。 */
+export function openSessionHome(id: string, opts?: { newTab?: boolean }): void {
+  const s = useApp.getState()
+  const parent = dmTaskParents(s.sessions, s.configBySession).get(id)
+  if (!parent) { openSession(id, opts); return }
+  useDmTaskJump.getState().set({ sessionId: parent, taskId: id, title: s.sessions.find((x) => x.id === id)?.title || '' })
+  openSession(parent, opts)
 }
 
 export function openSession(id: string, opts?: { newTab?: boolean }): void {
