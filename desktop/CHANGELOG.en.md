@@ -1,5 +1,14 @@
 # Forsion changelog
 
+## 2.15.11 (2026-12-22)
+
+- **Background tasks in direct messages** — Delegate suitable work to an Agent, view task status, stop tasks, and receive results and unchecked-work notices in the original direct message.
+- **Direct messages and activity** — Background tasks, notifications, and activity entries return to the correct direct-message topic. Direct-message tasks in activity use a preview card.
+- **Task execution** — Reduce duplicate reports and unnecessary read-backs. Agents are prompted to change approach when they repeat calls or keep inspecting without acting.
+- **File cards** — Direct-message file cards identify work that a background task has not checked yet and distinguish files from the main conversation and the background task.
+- **Intelligent UI** — Show card titles earlier, accept a common controls-list spelling, snap slider starts to reachable steps, and make long-file reading and tool-result paging more reliable.
+- **Empty conversations** — Keep the snowman illustration at a fixed size instead of scaling it with the conversation width.
+
 ## 2.15.10 (2026-12-21)
 
 - **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.
