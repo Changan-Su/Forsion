@@ -12,7 +12,7 @@ afterEach(async () => { delete process.env.TANGU_HOME; await fs.rm(home, { recur
 describe('session-scoped tool output spill', () => {
   it('keeps small output inline and preserves complete large output behind a bounded preview', async () => {
     expect(await persistLargeOutput(ctx, 'unit', 'short')).toEqual({ preview: 'short', path: null });
-    const big = 'H'.repeat(3000) + 'M'.repeat(8000) + 'T'.repeat(500);
+    const big = 'H'.repeat(3000) + 'M'.repeat(30_000) + 'T'.repeat(500);
     const r = await persistLargeOutput(ctx, 'unit', big);
     expect(r.path).toBeTruthy(); expect(path.isAbsolute(r.path!)).toBe(true);
     expect(await fs.readFile(r.path!, 'utf8')).toBe(big);
@@ -30,7 +30,7 @@ describe('session-scoped tool output spill', () => {
     expect(reconstructed).toBe(full);
   });
   it('selects omitted matching lines and denies cross-session access, traversal and tampering', async () => {
-    const full = 'ordinary\n'.repeat(800) + 'FINDING exact-evidence\n' + 'ordinary\n'.repeat(800);
+    const full = 'ordinary\n'.repeat(2000) + 'FINDING exact-evidence\n' + 'ordinary\n'.repeat(2000);
     const r = await persistLargeOutput(ctx, 'unit', full);
     const selected = JSON.parse(await readToolOutput(ctx, { id: r.id, contains: 'FINDING' }));
     expect(selected.matches.map((m: any) => m.text)).toEqual(['FINDING exact-evidence']);
@@ -41,7 +41,7 @@ describe('session-scoped tool output spill', () => {
     await expect(readToolOutput(ctx, { id: r.id })).rejects.toThrow('integrity');
   });
   it('rejects symlinks and reports incomplete previews when persistence fails', async () => {
-    const big = 'data\n'.repeat(2000), r = await persistLargeOutput(ctx, 'unit', big);
+    const big = 'data\n'.repeat(8000), r = await persistLargeOutput(ctx, 'unit', big);
     await fs.unlink(r.path!); await fs.symlink(path.join(home, 'private.txt'), r.path!);
     await fs.writeFile(path.join(home, 'private.txt'), 'private');
     expect((await persistLargeOutput(ctx, 'unit', big)).path).toBeNull();
@@ -53,7 +53,7 @@ describe('session-scoped tool output spill', () => {
 });
 
 it('reconstructs a long matching line across filtered pages without losing its suffix', async () => {
-  const full = 'FINDING ' + 'A'.repeat(9000) + '\nnot selected\n';
+  const full = 'FINDING ' + 'A'.repeat(30_000) + '\nnot selected\n';
   const artifact = await persistLargeOutput(ctx, 'long-line', full);
   let offset: number | null = 0, reconstructed = '';
   while (offset !== null) {
@@ -79,6 +79,36 @@ it('preserves instruction text with or without a reader while the same ordinary 
   expect(data).not.toContain('MIDDLE_REQUIREMENT');
   expect(data).toContain('read_tool_output');
   expect(estimateTokensRough(data)).toBeLessThanOrEqual(toolOutputTokenBudget(ctx));
+});
+
+it('scales the budget with the window between 512 and 8500 tokens', () => {
+  for (const [contextWindow, budget] of [[undefined, 8500], [1_000_000, 8500], [200_000, 8500], [128_000, 6400], [32_000, 1600], [8_000, 512]] as const) {
+    expect(toolOutputTokenBudget({ contextWindow })).toBe(budget);
+  }
+});
+
+it('returns every requested character of a page, in ASCII and in CJK, without spilling it again', async () => {
+  const wide = { ...ctx, contextWindow: 200_000 };
+  const { fenceWebText } = await import('./webFence.js');
+  const cases = [
+    'const value = "quoted";\n'.repeat(2000),
+    '中文日志内容,没有换行也没有空格'.repeat(1000),
+    fenceWebText('网页正文一段。\n'.repeat(3000), { source: 'the text of the fetched web page', url: 'https://example.com/' }),
+  ];
+  for (const full of cases) {
+    const { id } = await persistLargeOutput(wide, 'unit', full);
+    for (const limit of [undefined, 8000, 4000]) {
+      const serialized = await readToolOutput(wide, { id, offset: 100, limit });
+      const size = limit ?? 8000;
+      expect(JSON.parse(serialized)).toMatchObject({ text: full.slice(100, 100 + size), nextOffset: 100 + size });
+      expect(await formatToolOutput(wide, 'read_tool_output', serialized)).toBe(serialized);
+    }
+  }
+  // A smaller window still gets full ASCII pages; CJK pages shrink to its token budget.
+  const { id } = await persistLargeOutput(ctx, 'unit', cases[1]);
+  const page = JSON.parse(await readToolOutput(ctx, { id }));
+  expect(page.text.length).toBeGreaterThan(6000);
+  expect(page.nextOffset).toBe(page.text.length);
 });
 
 it('bounds serialized pages so escape-heavy text and many tiny matches never spill again', async () => {

@@ -17,7 +17,10 @@ import { formatToolOutput, toolOutputTokenBudget } from '../outputPersist.js';
 
 /** 留给落盘阈值的余量:按 estimateTokensRough 量,外面不再包东西,15% 足够。 */
 const BUDGET_SHARE = 0.85;
-export const whatsNewBudget = (ctx: Parameters<typeof toolOutputTokenBudget>[0]): number => Math.floor(toolOutputTokenBudget(ctx) * BUDGET_SHARE);
+/** 更新动态一次回多少的上限:几节就够答,不跟着落盘阈值变大。 */
+const WHATS_NEW_MAX_TOKENS = 1700;
+export const whatsNewBudget = (ctx: Parameters<typeof toolOutputTokenBudget>[0]): number =>
+  Math.min(WHATS_NEW_MAX_TOKENS, Math.floor(toolOutputTokenBudget(ctx) * BUDGET_SHARE));
 
 const shortStr = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
 
