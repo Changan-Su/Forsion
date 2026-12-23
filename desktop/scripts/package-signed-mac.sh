@@ -30,5 +30,7 @@ updater=$!
 installed=$!
 wait "$builder"
 status=0
-for pid in "$engine" "$updater" "$installed"; do wait "$pid" || status=1; done
+for check in "engine-overlay:$engine" "updater-zip:$updater" "installer:$installed"; do
+  wait "${check##*:}" || { echo "::error::macOS packaged check failed: ${check%%:*}"; status=1; }
+done
 exit "$status"

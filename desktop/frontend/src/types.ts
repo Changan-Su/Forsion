@@ -801,6 +801,8 @@ declare global {
       localUnits?: LocalUnitsApi
       /** false = 这份 Forsion 不参加按账号的同步(组织的 Unit)。见 services/accountSyncOff.ts。 */
       accountSync?: boolean
+      /** true = 组织的 Unit:建好时就带着登录和配置,不走首启引导。 */
+      orgUnit?: boolean
       unitsAddToDesktop?(input: { id: string; fallbackName?: string; iconPng?: string }): Promise<{ ok: true; path: string } | { ok: false; code: string; detail?: string }>
       /** 本机已配对的来访设备(T1)与回收。 */
       unitsPairedList?(): Promise<UnitPairedDevice[]>

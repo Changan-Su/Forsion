@@ -150,6 +150,8 @@ export interface LocalPanelGroup {
   /** 当前进程是文件夹 Unit:默认那一行不打勾,点它 = 叫出默认那台(open('default'))。 */
   inFolder: boolean
   rows: LocalFolderPanelRow[]
+  /** 组织的 Unit(也在 rows 里)。有它、且这一份是「个人」或某个组织的 → 面板最上面画「个人」和组织,点了原地切换。 */
+  orgs: LocalFolderPanelRow[]
   /** 名册读不出(或这次 list 失败):组里写一行「读不出」,不给「添加」以外的写操作。 */
   unreadable: boolean
 }
@@ -222,7 +224,9 @@ export function localPanelGroup(snapshot: LocalUnitsSnapshot | null | undefined,
       usable: u.state === 'running' || u.state === 'stopped',
     }
   })
-  return { inFolder: selfId !== null, rows, unreadable }
+  // 普通文件夹 Unit 里不能原地切:组织的那几行照旧混在 rows 里,点了在自己的窗口打开
+  const canSwitch = selfId === null || rows.some((r) => r.self && r.unit.org)
+  return { inFolder: selfId !== null, rows, orgs: canSwitch ? rows.filter((r) => r.unit.org) : [], unreadable }
 }
 
 export function unitPanelModel(input: {

@@ -22,7 +22,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   LOCAL_UNIT_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitMarker, parseLocalUnitRegistry,
-  type LocalUnitChannel, type LocalUnitMarker, type LocalUnitOrg, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
+  type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
 } from '../shared/localUnits'
 import { legacyDevUnitsParent, machineDataRoots } from './clearDataPaths'
@@ -151,11 +151,11 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
 
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
 
-function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true): void {
+export function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true, mode = 0o644): void {
   const tmp = `${file}.${process.pid}-${randomUUID()}.tmp`
   let fd: number | undefined
   try {
-    fd = openSync(tmp, 'wx', 0o644)
+    fd = openSync(tmp, 'wx', mode)
     writeFileSync(fd, text, 'utf8')
     fsyncSync(fd)
     const closing = fd; fd = undefined; closeSync(closing)
@@ -556,7 +556,7 @@ const TEXT_FALLBACK: Record<LocalUnitsTextKey, string> = {
 }
 const textOf = (ctx: LocalUnitsContext, k: LocalUnitsTextKey): string => ctx.text?.(k) ?? TEXT_FALLBACK[k]
 
-function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
+export function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
   const home = ctx.home ?? homedir()
   const current = ctx.self?.id === entry.id
   const base = { id: entry.id, path: entry.path, displayPath: localUnitDisplayPath(entry.path, home), current }
@@ -611,11 +611,21 @@ export function lookupLocalUnit(ctx: LocalUnitsContext, id: unknown):
 
 const cleanIcon = (v: unknown): string => (typeof v === 'string' ? Array.from(v.trim()).slice(0, ICON_MAX).join('') : '')
 
+/** 放 Unit 文件夹的父目录:真实路径;不是目录 / 写不了 = null。只有缺省父目录替用户建。 */
+export function localUnitParent(dir: unknown, defaultParent: string): string | null {
+  if (typeof dir !== 'string' || !isAbsolute(dir)) return null
+  const abs = resolve(dir)
+  try {
+    if (abs === resolve(defaultParent)) mkdirSync(abs, { recursive: true })
+    if (!statSync(abs).isDirectory()) return null
+    accessSync(abs, fsConstants.W_OK)
+  } catch { return null }
+  return realOrNull(abs)
+}
+
 /** 新建:名字 → 文件夹名;目标已存在 → path_exists;写标记、建三个子目录、登记。不打开。登记失败 → 把刚建的文件夹收掉。 */
 export async function createLocalUnit(ctx: LocalUnitsContext & {
   name: unknown; icon: unknown; parentDir?: unknown; defaultParent: string; now?: number; newId?: () => string
-  /** 建成组织的 Unit(只由主进程给,渲染层的 create 不转交这一项)。 */
-  org?: LocalUnitOrg
 }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> {
   const name = typeof ctx.name === 'string' ? ctx.name.trim() : ''
   if (!isValidLocalUnitName(name)) return fail('name_invalid')
@@ -623,15 +633,7 @@ export async function createLocalUnit(ctx: LocalUnitsContext & {
   if (!folder) return fail('name_invalid')
   const pre = readLocalUnitRegistry(ctx.registryFile)
   if (pre.state !== 'ok') return fail('registry_unreadable', pre.error) // 先判,不在读不出名册时往盘上建东西
-  const parentIn = ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir
-  if (typeof parentIn !== 'string' || !isAbsolute(parentIn)) return fail('parent_invalid')
-  const parentAbs = resolve(parentIn)
-  try {
-    if (parentAbs === resolve(ctx.defaultParent)) mkdirSync(parentAbs, { recursive: true }) // 只有缺省父目录替用户建
-    if (!statSync(parentAbs).isDirectory()) return fail('parent_invalid')
-    accessSync(parentAbs, fsConstants.W_OK)
-  } catch { return fail('parent_invalid') }
-  const parent = realOrNull(parentAbs)
+  const parent = localUnitParent(ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir, ctx.defaultParent)
   if (!parent) return fail('parent_invalid')
   const target = join(parent, folder)
   if (dirname(target) !== parent || basename(target) !== folder) return fail('name_invalid')
@@ -640,7 +642,7 @@ export async function createLocalUnit(ctx: LocalUnitsContext & {
     return (e as NodeJS.ErrnoException).code === 'EEXIST' ? fail('path_exists') : fail('io', (e as Error).message)
   }
   const now = ctx.now ?? Date.now()
-  const marker: LocalUnitMarker = { schema: ctx.org ? 2 : 1, id: (ctx.newId ?? randomUUID)(), name, icon: cleanIcon(ctx.icon), channel: ctx.channel, createdAt: now, ...(ctx.org ? { org: ctx.org } : {}) }
+  const marker: LocalUnitMarker = { schema: 1, id: (ctx.newId ?? randomUUID)(), name, icon: cleanIcon(ctx.icon), channel: ctx.channel, createdAt: now }
   const undo = (): void => { try { rmSync(target, { recursive: true, force: true }) } catch { /* 留着也只是个空壳 */ } }
   try {
     const p = localUnitPaths(target)

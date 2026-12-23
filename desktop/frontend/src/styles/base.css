@@ -4972,6 +4972,19 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-unit-wrap:hover .ap-unit-check,
 .account-pop .ap-unit-wrap:focus-within .ap-unit-state,
 .account-pop .ap-unit-wrap:focus-within .ap-unit-check { visibility: hidden; }
+.account-pop .ap-unit-newwin.ap-unit-newwin--stay { opacity: 1; pointer-events: auto; }
+.account-pop .ap-unit-who { flex: 0 1 auto; min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「个人」和组织两行:圆的是人,方的是组织 */
+.account-pop .ap-unit--switch .ap-unit-ic, .account-pop .ap-unit-ic:has(> .org-mark) { width: 16px; }
+.account-pop .ap-me, .org-mark {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 16px; height: 16px; object-fit: cover;
+  background: var(--action-fill); color: var(--on-action);
+  font-size: var(--ui-font-caption, 11px); font-weight: 700; line-height: 1;
+}
+.account-pop .ap-me { border-radius: var(--radius-pill); }
+.org-mark { border-radius: var(--radius-xs, 4px); }
+.org-mark.org-mark--account { width: 30px; height: 30px; border-radius: var(--radius-md); font-size: var(--ui-font-body, 13px); }
 .account-pop .ap-unit-newwin:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 /* 本机的文件夹 Unit(本机多 Unit):灰字是路径,长了从尾部省略(名字和路径一起让,不撑出 320);行尾 ↗ 常驻 = 它在自己的窗口里开 */
 .account-pop .ap-unit-path { flex: 0 1 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

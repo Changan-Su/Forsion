@@ -14,6 +14,8 @@
  * 本文件只放主进程与渲染层共用的类型和纯函数,不碰 fs / electron。
  */
 
+import type { UnitLook } from './unitSwitch'
+
 /** 文件夹里的标记文件名。 */
 export const LOCAL_UNIT_MARKER = 'forsion-unit.json'
 /** 名册文件名(在默认那台的 userData 下)。 */
@@ -130,7 +132,13 @@ export interface LocalUnitsApi {
   /** 弹系统对话框选一个已有的 Unit 文件夹并登记。 */
   addExisting(): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>>
   /** 打开:文件夹 Unit 起一个新进程(已在跑就叫到前面);'default' = 叫出默认那台。 */
-  open(id: string | 'default'): Promise<LocalUnitsResult>
+  open(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
+  /** 原地切换:只在「个人」('default')和组织的 Unit 之间。对方的窗口出来之后这边才收起;不成 = 留在原地。 */
+  switchTo(id: string | 'default', look?: UnitLook): Promise<LocalUnitsResult>
+  /** 组织的 Unit 文件夹没了(state = missing),重新建一份空的。只有默认那台能做。 */
+  rebuildOrg(id: string): Promise<LocalUnitsResult>
+  /** 切过来的那边带来的外观和语言(这一份正在跑的时候)。 */
+  onLook(cb: (look: UnitLook) => void): () => void
   rename(id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>>
   /** 在访达 / 资源管理器 / 文件管理器里显示文件夹。 */
   reveal(id: string): Promise<LocalUnitsResult>
