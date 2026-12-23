@@ -706,7 +706,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       return save.then(() => noteCreated(p, fresh, root)).finally(dropListCache)
     }),
     ...(files || amadeus?.scopedTextWrites ? {
-      writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
+      writeFileScoped: addonAppWrite(pluginId, async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
         const fresh = options?.create === true ? Promise.resolve(true) : probeAbsent(p) // 同主进程:只认 create === true 为仅新建
         if (files) {
@@ -717,7 +717,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
         const result = await amadeus.writeTextFile(p, text, { ...options, expectedRoot }).finally(dropListCache)
         if (result?.ok !== false) await noteCreated(p, fresh, expectedRoot)
         return result?.ok !== false
-      },
+      }),
     } : {}),
     ...(amadeus?.migrateWorkFolder ? {
       migrateWorkFolder: async (request: import('@amadeus-shared/ipc').WorkFolderMigration) => {

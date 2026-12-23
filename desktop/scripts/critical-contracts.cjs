@@ -162,7 +162,7 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/surface.test.ts', 'frontend/src/amadeus/plugins/addons/state.test.ts',
     'frontend/src/amadeus/plugins/addons/summary.test.ts', 'electron/addonRebase.test.ts',
     'frontend/src/amadeus/plugins/addons/points.test.ts', 'frontend/src/amadeus/plugins/addons/pointSuggestions.test.ts',
-    'frontend/src/amadeus/plugins/addons/commands.test.ts',
+    'frontend/src/amadeus/plugins/addons/commands.test.ts', 'frontend/src/amadeus/plugins/addons/signals.test.ts',
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',

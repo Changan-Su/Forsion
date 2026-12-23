@@ -177,7 +177,7 @@ async function segmentB() {
   console.log('— 段 B②:配置 I/O 读不了 → 宿主拒绝,不挪不写')
   const seeded = JSON.stringify({ lastVault: '/tmp/forsion-vaultmenu-unreadable', localVault: '/tmp/forsion-vaultmenu-unreadable' })
   const sid = process.platform === 'win32'
-    ? execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/\bS-1-[\d-]+\b/)?.[0] : null
+    ? execFileSync(`${process.env.SystemRoot}\\System32\\whoami.exe`, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/\bS-1-[\d-]+\b/)?.[0] : null
   if (process.platform === 'win32' && !sid) throw new Error('Could not determine the Windows test account SID')
   const protect = (file, deny) => {
     if (sid) execFileSync('icacls.exe', [file, deny ? '/deny' : '/remove:d', deny ? `*${sid}:(RD)` : `*${sid}`])

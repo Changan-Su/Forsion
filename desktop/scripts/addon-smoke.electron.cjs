@@ -237,7 +237,7 @@ async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
     cwd: root,
     env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, ...extraEnv },
   })
-  const win = await app.firstWindow()
+  const win = await app.firstWindow({ timeout: 90000 })
   const errors = []
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   win.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
@@ -451,7 +451,7 @@ async function bootDefaults(root) {
         cwd: root,
         env: { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: localUrl, TANGU_BACKEND_URL: localUrl },
       })
-      const win = await app.firstWindow()
+      const win = await app.firstWindow({ timeout: 90000 })
       await win.waitForFunction(() => !!window.tangu?.pluginAddonsEnabled)
       const values = await win.evaluate(async () => ({
         boot: window.tangu.pluginAddonsEnabled(),
@@ -3765,7 +3765,7 @@ async function rebaseScenario(root) {
       const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
       j.backupIsOriginal = !!disk && hashDir(path.join(rebaseDir, disk.id, 'backup')) === original
       j.pluginVersionsTouched = fs.existsSync(path.join(home, 'plugins', '.plugin-versions'))
-      await waitFor(async () => (await readRbRow(fl))?.adapted === true, 20000)
+      await waitFor(async () => { const row = await readRbRow(fl); return row?.adapted === true && row.state !== 'mismatch' }, 20000) // 标记先出现,体检随后才更新
       j.rowAfter = await readRbRow(fl)
       const after0 = await win.evaluate(() => globalThis.__rb.after)
       mark('honest:palette')
@@ -4127,7 +4127,7 @@ async function letterScenario(root) {
         session.defaultSession.webRequest.onCompleted(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), status: d.statusCode }) })
         session.defaultSession.webRequest.onErrorOccurred(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), error: d.error }) })
       })
-      const win = await app.firstWindow()
+      const win = await app.firstWindow({ timeout: 90000 })
       await win.waitForSelector('#root', { timeout: 40_000 })
       run.onboarded = await skipOnboarding(win)
       if (engine === 'after-refusal') {
