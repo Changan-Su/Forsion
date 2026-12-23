@@ -803,6 +803,33 @@ async function main() {
         check(`K20 ${name}:退格一下转正文、两下并回上一块`, s1 === one && !a1 && s2 === one.replace(/ \/ paragraph:""$/, ''), `${s0} → ${s1} → ${s2}`)
         await page.close()
       }
+      // 带子列表的项:退格同样脱出列表(子列表跟在后面);字面序号删光后不许再冒出来。
+      for (const [name, md, lit, kids] of [
+        ['编号', '1. 甲\n2. 乙\n   1. 子一\n   2. 子二\n3. 丙\n', '2.', ['子一', '子二']],
+        ['圆点', '- 甲\n- 乙\n  - 子一\n- 丙\n', '-', ['子一']],
+        ['首项', '1. 乙\n   1. 子一\n', '1.', ['子一']],
+        ['第二层', '- 甲\n  - 乙\n    - 子一\n  - 丙\n', '-', ['子一']],
+      ]) {
+        const page = await open(browser, md)
+        await caretAtText(page, '乙', 0)
+        await page.waitForTimeout(150)
+        const top = () => page.evaluate(() => { const o = []; window.__upage.probe.view().state.doc.forEach((n) => o.push(n.type.name === 'paragraph' ? n.textContent : n.type.name)); return o })
+        const texts = () => page.evaluate(() => { const o = []; window.__upage.probe.view().state.doc.descendants((n) => { if (n.isTextblock) o.push(n.textContent); return true }); return o })
+        const before = await texts()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const t1 = await top(), x1 = await texts()
+        for (const _ of lit) await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const t2 = await top(), x2 = await texts()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const x3 = await texts()
+        const ok = t1.includes(`${lit}乙`) && t2.includes('乙') && JSON.stringify(x2) === JSON.stringify(before)
+          && kids.every((k) => x3.includes(k)) && !x3.some((x) => x.includes(`${lit}乙`))
+        check(`K20 带子列表的${name}:退格脱出列表、子项不丢、字面序号不再冒出来`, ok, JSON.stringify({ t1, x1, t2, x3 }))
+        await page.close()
+      }
       const page = await open(browser, '前段。\n\n- 乙项\n')
       await caretAtText(page, '乙项', 0)
       await page.waitForTimeout(150)

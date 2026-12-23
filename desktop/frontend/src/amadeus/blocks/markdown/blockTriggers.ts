@@ -5,7 +5,7 @@
 // 语义对齐 Notion/AFFiNE:标题是「设成 N 级」(Milkdown 内置规则是叠加,h1+## 会变 h3);
 // 同级重打幂等;已在列表项内时 -/1./[] 改父列表类型/勾选态,不再嵌套包一层。
 import { CALLOUT_HEAD_RE } from '../../../../../shared/amadeus/calloutToken'
-import type { Node as ProseNode, ResolvedPos } from '@milkdown/kit/prose/model'
+import { Fragment, type Node as ProseNode, type ResolvedPos } from '@milkdown/kit/prose/model'
 import { Selection, type Transaction } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
 import { canJoin, findWrapping, liftTarget } from '@milkdown/kit/prose/transform'
@@ -278,6 +278,29 @@ function findDepth($p: ResolvedPos, name: string): number | null {
 
 const inAny = ($p: ResolvedPos, names: string[]): boolean => names.some((n) => findDepth($p, n) !== null)
 
+/** 把光标所在块从列表项里拆出一层,项内排在它后面的块(子列表等)跟在它后面一起出来。返回新光标位置;不在列表项里 = null。
+ *  list_item 必须以段落开头,带子列表的项抽走首段后剩下的不合法,PM 的 lift 对它返回 null,所以单独拼。 */
+function splitOutOfItem(tr: Transaction, pos: number): number | null {
+  const $p = tr.doc.resolve(pos)
+  const d = $p.depth - 1
+  if (d < 2 || $p.node(d).type.name !== 'list_item') return null
+  const item = $p.node(d)
+  const list = $p.node(d - 1)
+  const at = $p.index(d)
+  const nth = $p.index(d - 1)
+  const kids = (node: ProseNode, from: number, to: number): ProseNode[] => Array.from({ length: to - from }, (_, i) => node.child(from + i))
+  const before = kids(list, 0, nth)
+  if (at > 0) before.push(item.copy(Fragment.fromArray(kids(item, 0, at))))
+  const after = kids(list, nth + 1, list.childCount)
+  const head = before.length ? [list.copy(Fragment.fromArray(before))] : []
+  const out = [...head, ...kids(item, at, item.childCount), ...(after.length ? [list.copy(Fragment.fromArray(after))] : [])]
+  const from = $p.before(d - 1)
+  tr.replaceWith(from, $p.after(d - 1), out)
+  const caret = from + (head[0]?.nodeSize ?? 0) + 1 + $p.parentOffset
+  tr.setSelection(Selection.near(tr.doc.resolve(caret))) // 整段换新,原选区会被映射到末尾
+  return caret
+}
+
 /**
  * 把光标所在文本块从列表项/引用里**提出来**,返回提完后的光标位置。
  *
@@ -296,9 +319,14 @@ export function liftOutOfWrappers(tr: Transaction, pos: number, names: string[])
     if (!inAny($p, names)) break
     const range = $p.blockRange()
     const target = range ? liftTarget(range) : null
-    if (!range || target == null) break
     const n = tr.steps.length
-    tr.lift(range, target)
+    if (range && target != null) tr.lift(range, target)
+    else if (names.includes('list_item')) {
+      const next = splitOutOfItem(tr, p)
+      if (next == null) break
+      p = next
+      continue
+    } else break
     if (tr.steps.length === n) break // 没产生 step:再循环就是死循环
     p = tr.mapping.slice(n).map(p)
   }
