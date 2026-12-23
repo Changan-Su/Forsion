@@ -92,6 +92,7 @@ function str(x: unknown, p: string, max = 4000): string {
   if (typeof x !== 'string' || !x.trim() || x.length > max) fail(p, `expected nonempty string (max ${max})`)
   return x
 }
+export const uiTitle = (x: unknown): string => str(x, 'title', 200)
 function id(x: unknown, p: string): string {
   const s = str(x, p, 80)
   if (!ID.test(s) || forbiddenId.has(s)) fail(p, 'invalid ID')
@@ -186,9 +187,12 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
     const o = obj(v, p), common = { id: id(o.id, `${p}.id`), label: str(o.label, `${p}.label`, 160) }
     if (o.kind === 'number') {
       const min = num(o.min, `${p}.min`, options.data ? -1e9 : 0), max = num(o.max, `${p}.max`, min), step = num(o.step, `${p}.step`, 0.001)
-      const initial = num(o.initial, `${p}.initial`, min, max)
-      const ticks = (initial - min) / step
-      if (Math.abs(ticks - Math.round(ticks)) > 1e-6 || step > Math.max(max - min, 1)) fail(p, 'initial must align to step')
+      const start = num(o.initial, `${p}.initial`, min, max)
+      if (step > Math.max(max - min, 1)) fail(`${p}.step`, 'step must fit between min and max')
+      // A start inside the range but off the grid, such as min 1, step 100, initial 1500, moves to the
+      // nearest reachable step. A value already on the grid keeps its exact number.
+      const ticks = (start - min) / step
+      const initial = Math.abs(ticks - Math.round(ticks)) > 1e-6 ? snapUIValue(start, { min, max, step }) : start
       if (!options.data) return { ...common, kind: 'number', min, max, step, initial }
       if (o.control !== undefined && o.control !== 'slider') fail(`${p}.control`, 'expected "slider"')
       return { ...common, kind: 'number', min, max, step, initial, ...(o.control === undefined ? {} : { control: 'slider' as const }), ...(o.unit === undefined ? {} : { unit: str(o.unit, `${p}.unit`, 16) }) }
@@ -341,9 +345,15 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         if (!fields.length) fail(p, 'expected 1-6 fields')
         return { ...common, kind: 'form', fields }
       }
-      case 'controls': return { ...common, kind: 'controls', inputIds: list(o.inputIds, `${p}.inputIds`, 8, (v, q) => {
-        const ref = id(v, q); if (!inputMap.has(ref)) fail(q, 'unknown input'); return ref
-      }) }
+      case 'controls': {
+        // A list named after its block kind reads as inputIds. inputIds wins when both are present.
+        const key = o.inputIds === undefined && o.controls !== undefined ? 'controls' : 'inputIds'
+        return { ...common, kind: 'controls', inputIds: list(o[key], `${p}.${key}`, 8, (v, q) => {
+          const ref = id(v, q)
+          if (!inputMap.has(ref)) fail(q, 'unknown input')
+          return ref
+        }) }
+      }
       case 'gallery': case 'sources': return { ...common, kind: o.kind, resourceIds: list(o.resourceIds, `${p}.resourceIds`, 12, (v, q) => resourceRef(v, q, o.kind === 'gallery' ? 'image' : 'source')) }
       case 'comparison': return { ...common, kind: 'comparison', items: unique(list(o.items, `${p}.items`, 6, (v, q) => {
         const a = obj(v, q)
@@ -418,7 +428,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   if (!options.draft) for (const b of blocks) if (b.kind === 'actions') for (const a of b.items) if (a.kind === 'command' && !checklists.has(a.checklist)) fail(`${b.id}.${a.id}.checklist`, 'expected the id of a checklist block in this document')
   const boundInputs = controls.flatMap(b => b.inputIds)
   if (!options.draft && inputs.some(i => !boundInputs.includes(i.id))) fail('controls', 'every declared input must be included in a controls block')
-  const head = { id: id(d.id, 'id'), title: str(d.title, 'title', 200), inputs }
+  const head = { id: id(d.id, 'id'), title: uiTitle(d.title), inputs }
   return v2 ? { version: 2, ...head, state, derived, resources, blocks } : { version: 1, ...head, resources, blocks }
 }
 
@@ -474,9 +484,10 @@ export function parseUIDraft(text: string, options: { actions?: boolean; data?: 
   return undefined
 }
 
-/** Keep values on the declared grid without accumulating IEEE-754 error on repeated clicks. */
-export function snapUIValue(value: number, input: Extract<UIInput, { kind: 'number' }>): number {
+/** Keep values on the declared grid without accumulating IEEE-754 error on repeated clicks. The last step
+ *  tolerates a range a hair short of it, so the result is capped at max. */
+export function snapUIValue(value: number, input: { min: number; max: number; step: number }): number {
   const maxTicks = Math.floor((input.max - input.min) / input.step + 1e-6)
   const ticks = Math.max(0, Math.min(maxTicks, Math.round((value - input.min) / input.step)))
-  return Number((input.min + ticks * input.step).toPrecision(15))
+  return Math.min(input.max, Number((input.min + ticks * input.step).toPrecision(15)))
 }

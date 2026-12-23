@@ -29,7 +29,7 @@ const fakeApp = create<FakeApp>((set) => ({
 }))
 vi.mock('./appStore', () => ({ useApp: fakeApp }))
 vi.mock('../sessionNav', () => ({
-  openSession: (id: string) => {
+  openSessionHome: (id: string) => {
     // inject-on-open:打开的那一刻记录必须已经在列表里、且已绑好(setActiveId → loadSessionHistory 按绑定路由)
     const st = fakeApp.getState()
     opened.push(`${id}|listed=${st.sessions.some((x) => x.id === id)}`)

@@ -37,7 +37,7 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
+import { FileNote, InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { SketchCards } from '../../components/SketchCard'
 import { ChatIntelligentUi, ChatSketch } from '../../components/WidgetHost'
 import { CarryReceipt } from '../../components/intelligentUiCarry'
@@ -1386,6 +1386,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           return <>
             {!!rest.length && files(rest)}
             {msg.displayFiles.filter(isWeb).map((f) => <LocalWebCard key={f.path} sessionId={fileCtx.sessionId} path={f.path!} onAsk={handlers?.onSuggest} fallback={files([f])} />)}
+            <FileNote files={msg.displayFiles} />
           </>
         })()}
         {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <MarketPluginCards key={`market-${ev.id}`} event={ev} />)}

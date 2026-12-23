@@ -18,7 +18,7 @@ const suites = {
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
     'src/routes/memory.contentOwner.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts',
-    'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
+    'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/loopNudge.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
     'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts', 'src/standalone/multiAccount.test.ts', 'test/accountDelegate.test.ts',
@@ -32,6 +32,8 @@ const suites = {
     'src/services/dmTopics.test.ts',
     // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
     'src/services/dmTurnGates.test.ts',
+    // 私聊主对话只聊天和派活:哪些工具留下、派不了时工具照旧、调了收起的工具指到后台任务
+    'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
@@ -79,7 +81,7 @@ const suites = {
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/elementPick.test.ts',
-    'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
+    'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/chat2/xyraSnowmanClock.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts', 'frontend/src/stores/imageStudioStore.test.ts',
     'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',

@@ -116,6 +116,39 @@ export const CHAT_PRESET_OFFICIAL_PLUGIN: ReadonlySet<string> = new Set(['read_h
  *  往 cwd/generated/ 写真实磁盘(creview 二轮 #2)→ 同拒。display_file 不入列(交付原语)。 */
 export const CHAT_HOST_DISK_HIDDEN: ReadonlySet<string> = new Set(['search_files', 'glob_files', 'generate_image', 'edit_image', 'recover_image']);
 
+/** Agent 私聊主对话的正向面:只聊天、派活、转达,干活的工具留给它开的后台任务(toolRegistry.keepDirectChatFace 用)。
+ *  私聊不是 preset(人格、技能、记忆、外接工具都照旧),所以不进 PRESET_TABLE,只和 chat 面用同一种写法:一份正向名单,缺省拒 ——
+ *  新增的内置工具不会自动出现在私聊主对话里(directChatFace.test.ts 要求每件内置工具都归了类)。
+ *  归类标准:一次调用就有结果的查询、设置、提醒、交付留下;产出内容、跑命令、操作电脑 / 浏览器、要连着调好几次的不留。
+ *  数据卡(intelligent_ui)算产出内容:它只活在画它的那条回复里,不是能打开、能保存的文件,当不了成品;成品由后台任务存成文件交回来。
+ *  带 clientCapability 的 phone_* 和 ui 指令留下还有一个原因:后台任务的 run 不带客户端能力,交给它也做不了。 */
+export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
+  // 派活与会话
+  'start_session', 'send_to_session', 'list_linked_sessions', 'start_project_session', 'read_session', 'search_sessions', 'session_status',
+  // 和用户说话、把成品递出去
+  'ask_user', 'message_user', 'deliver_scheduled_file', 'display_file', 'open_path', 'desk_present', 'desk_screenshot',
+  'team_say', 'exit_plan_mode',
+  'agent_mail', 'inbox_send', 'inbox_read', 'inbox_mark', 'channel_send_file', 'channel_send_image',
+  // 记忆与自己的笔记
+  'remember', 'log_event', 'read_log', 'manage_human', 'manage_harness',
+  // 只读的小查询
+  'get_datetime', 'calculator', 'web_search', 'web_fetch', 'read_file', 'list_files', 'list_dir', 'glob_files', 'search_files',
+  'read_document', 'view_image', 'view_video', 'transcribe_audio', 'read_tool_output', 'read_activity', 'read_computer_history',
+  'forsion_account', 'forsion_guide', 'search_marketplace', 'get_marketplace_plugin', 'recommend_marketplace_plugin', 'review_loadout',
+  'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events', 'board_read', 'board_look', 'git_status',
+  'list_processes', 'read_process_output',
+  // 一步到位的设置、日程、提醒、管理
+  'manage_schedule', 'manage_automation', 'manage_agent', 'manage_skill', 'manage_mcp', 'add_muse_todo', 'kill_process',
+  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'forsion_account_action',
+  'list_ui_commands', 'run_ui_command', 'set_ui_setting', 'app_settings', 'update_app_settings', 'session_settings', 'update_session_settings',
+  'read_plugin_settings', 'propose_muse_settings', 'propose_muse_cloud', 'propose_muse_routine', 'propose_muse_config',
+  'set_next_wake', 'set_chat_starters', 'set_automation_suggestions',
+  'phone_open', 'phone_navigate', 'phone_compose', 'phone_system', 'phone_control',
+  'phone_observe', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key',
+  // 技能与按需工具
+  'use_skill', 'load_tools',
+]);
+
 const EMPTY: ReadonlySet<string> = new Set();
 
 /** work(缺省档)下也按需装载的工具(E2,§五「延迟候选」):60 天 per-tool 使用率低于

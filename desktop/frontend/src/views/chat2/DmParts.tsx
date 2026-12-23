@@ -6,7 +6,7 @@
  *  - DmTimeRow / DmEmpty / DmWorkLine:时间行、没聊过时的空状态、「用了 N 分钟 · 看过程」。
  * 第二步:时间行在换话题时写上话题名,点名字能改名、能把这一段挪到别的话题(TopicEditPop);列表里也有聊天里自动分出的话题。
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Fragment, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayAt, nativeSheetPresenter, presentNativeMenu, presentNativePrompt, scrollToElement, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
 import { MessagesSquare } from 'lucide-react'
@@ -19,7 +19,8 @@ import { agentDescription } from '../../components/builtinAgentDescriptions'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDateName, formatMessageTime, formatRowTime, formatTime } from '../../format/time'
 import { useAttention } from '../../stores/attentionStore'
-import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTopic } from './dm'
+import { CHAT_TOPIC_PREFIX, dmPresence, dmTagsNow, refreshDmTags, useDmTags, useDmTopics, type DmTaskStart, type DmTopic } from './dm'
+import { stopDmTask } from './dmTaskStop'
 import { moveDmTopic, renameDmTopic } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
@@ -28,6 +29,9 @@ registerMessages({
   'dm.topicsN': { zh: '话题 {n}', en: 'Topics {n}' },
   'dm.topicsWaiting': { zh: '有话题在等你回复', en: 'A topic is waiting for you' },
   'dm.topics.older': { zh: '更早', en: 'Earlier' },
+  'dm.topic.stop': { zh: '停下', en: 'Stop' },
+  'dm.topic.open': { zh: '看这件任务', en: 'Open task' },
+  'dm.tasks.now': { zh: '任务', en: 'Tasks' },
   'dm.topic.run': { zh: '在做', en: 'In progress' },
   'dm.topic.wait': { zh: '等你回复', en: 'Waiting for you' },
   'dm.topic.done': { zh: '做完了', en: 'Done' },
@@ -72,16 +76,18 @@ export function dmTimeLabel(at: number, withDay: boolean, t: T, now = Date.now()
   return formatMessageTime(at, { now })
 }
 
-/** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。 */
-export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: number; withDay: boolean; topic?: string; segment?: string[]; sessionId?: string | null }): React.ReactElement {
+/** 时间行。换了话题的那一行后面写话题名;点名字 = 改名 / 把这一段(这一行管到下一行之前的消息)挪到别的话题。
+ *  从这里交出去的后台任务也写在这一行,点名字 = 看它的过程。聊天话题和任务同名时只写任务。 */
+export function DmTimeRow({ at, withDay, topic, tasks, segment, sessionId }: { at: number; withDay: boolean; topic?: string; tasks?: DmTaskStart[]; segment?: string[]; sessionId?: string | null }): React.ReactElement {
   const { t } = useI18n()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const editable = !!topic && !!sessionId
+  const showTopic = !!topic && !tasks?.some((x) => x.title === topic)
   return (
     <div className="t2-dm-time" data-dm-time="" data-dm-topic={topic || undefined}>
       {dmTimeLabel(at, withDay, t)}
-      {topic && <span aria-hidden="true"> · </span>}
-      {topic && (editable
+      {showTopic && <span aria-hidden="true"> · </span>}
+      {showTopic && (editable
         ? <button type="button" className="t2-dm-time-topic" aria-haspopup="dialog" aria-expanded={!!anchor} onClick={(e) => {
             const el = e.currentTarget
             if (anchor) { setAnchor(null); return }
@@ -90,6 +96,12 @@ export function DmTimeRow({ at, withDay, topic, segment, sessionId }: { at: numb
             setAnchor(el)
           }}>{topic}</button>
         : <span className="t2-dm-time-topic">{topic}</span>)}
+      {tasks?.map((x) => (
+        <Fragment key={x.id}>
+          <span aria-hidden="true"> · </span>
+          <button type="button" className="t2-dm-time-topic" data-dm-task={x.id} disabled={!sessionId} onClick={() => openTask(sessionId!, x, t)}>{displaySessionTitle(x.title, t)}</button>
+        </Fragment>
+      ))}
       {anchor && editable && <TopicEditPop anchor={anchor} sessionId={sessionId!} topic={topic!} segment={segment ?? []} onClose={() => setAnchor(null)} />}
     </div>
   )
@@ -215,8 +227,14 @@ function topicState(x: DmTopic, t: T): string {
   return x.at ? formatRowTime(x.at) : ''
 }
 
-/** 点一行 = 对话跳到那一段(开出这个话题的那条回答里那一行);那一段不在当前页上就在右边子会话面板里打开它。 */
-export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'>, t: T, from?: Element | null): void {
+/** 在这条私聊右边的面板里打开一件任务的过程(手机是盖上来的那一页)。 */
+export function openTask(sessionId: string, x: Pick<DmTopic, 'id' | 'title'>, t: T): void {
+  useChildChat.getState().open(sessionId, { id: x.id, sessionId: x.id, title: displaySessionTitle(x.title, t) })
+}
+
+/** 点一行 = 对话跳到那一段(任务是写着它名字的时间行);那一段不在当前页上就在右边打开它。
+ *  在等用户的任务跳过去的同时也打开:计划审批这类等待只能在任务自己那里处理。 */
+export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'title'> & { status?: DmTopic['status'] }, t: T, from?: Element | null): void {
   // 同一条私聊开在两格里时:先找带着焦点的那一格,再退到第一格
   const views = Array.from(document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`))
   const view = (from && views.find((v) => v.contains(from))) || views[0]
@@ -225,14 +243,15 @@ export function jumpToTopic(sessionId: string, topic: Pick<DmTopic, 'id' | 'titl
   const chat = topic.id.startsWith(CHAT_TOPIC_PREFIX) ? topic.id.slice(CHAT_TOPIC_PREFIX.length) : null
   const el = chat != null
     ? [...(root?.querySelectorAll<HTMLElement>(`[data-dm-topic="${CSS.escape(chat)}"]`) ?? [])].pop() ?? null
-    : root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
+    : root?.querySelector<HTMLElement>(`[data-dm-task="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-dm-time')
+      ?? root?.querySelector<HTMLElement>(`[data-child-session="${CSS.escape(topic.id)}"]`)?.closest<HTMLElement>('.t2-asst') ?? null
   if (root && el) {
     const flash = (): void => { el.classList.add('t2-jump-flash'); window.setTimeout(() => el.classList.remove('t2-jump-flash'), 1100) }
     scrollToElement(root, el, 24, flash)
+    if (chat == null && topic.status === 'wait') openTask(sessionId, topic, t)
     return
   }
-  if (chat != null) return
-  useChildChat.getState().open(sessionId, { id: topic.id, sessionId: topic.id, title: displaySessionTitle(topic.title, t) })
+  if (chat == null) openTask(sessionId, topic, t)
 }
 
 export function DmTopicRows({ topics, onPick, limit }: { topics: DmTopic[]; onPick: (x: DmTopic) => void; limit?: number }): React.ReactElement {
@@ -271,12 +290,24 @@ function openTopicsNative(topics: DmTopic[], t: T, pick: (x: DmTopic) => void): 
   }).then((out) => {
     if (!out.handled) return false
     const hit = out.value && topics.find((x) => x.id === out.value!.id)
-    if (hit) pick(hit)
-    return true
+    if (!hit) return true
+    if (hit.status !== 'run' || !activeDmTasks([hit]).length) { pick(hit); return true }
+    // 抽屉的一行只有一个点击区,放不下「停下」:在做的任务点了再问一层
+    return presentNativeMenu({
+      title: topicTitle(hit, t),
+      sections: [{ items: [{ id: 'open', label: t('dm.topic.open') }, { id: 'stop', label: t('dm.topic.stop') }] }],
+    }).then((next) => {
+      if (next.handled && next.value?.id === 'stop') void stopDmTask(hit.id)
+      else if (!next.handled || next.value?.id === 'open') pick(hit)
+      return true
+    })
   })
 }
 
-function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; topics: DmTopic[]; onPick: (x: DmTopic) => void; onClose: () => void }): React.ReactElement {
+/** 贴着 `anchor` 的小浮层外壳:点外面、按 Escape 都收起。`align='end'` 右对齐(「话题」按钮),`'start'` 左对齐(状态小字)。 */
+function DmPop({ anchor, align, className, label, onClose, children }: {
+  anchor: HTMLElement; align: 'start' | 'end'; className?: string; label: string; onClose: () => void; children: React.ReactNode
+}): React.ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const down = (e: PointerEvent): void => {
@@ -291,11 +322,43 @@ function TopicsPop({ anchor, topics, onPick, onClose }: { anchor: HTMLElement; t
   }, [anchor, onClose])
   const r = anchor.getBoundingClientRect()
   const inside = r.height > 160 // 贴着整列(原生栏的退路)时放在列里面的右上角
+  const end = align === 'end'
+  const x = end ? (inside ? r.right - 8 : r.right) : r.left - 8
   return createPortal(
-    <OverlayAt className="t2-dm-topics-pop" x={inside ? r.right - 8 : r.right} y={inside ? r.top + 8 : r.bottom + 6} alignEnd margin={8} innerRef={(el) => { ref.current = el }}>
-      <DmTopicRows topics={topics} onPick={(x) => { onClose(); onPick(x) }} />
+    <OverlayAt className={className ? `t2-dm-topics-pop ${className}` : 't2-dm-topics-pop'} x={x} y={inside ? r.top + 8 : r.bottom + 6} alignEnd={end} margin={8}
+      role="group" aria-label={label} innerRef={(el) => { ref.current = el }}>
+      {children}
     </OverlayAt>,
     document.body,
+  )
+}
+
+/** 在做或在等用户的后台任务。聊天里自己起的话题(`CHAT_TOPIC_PREFIX`)背后没有会话,不算。 */
+export function activeDmTasks(topics: DmTopic[]): DmTopic[] {
+  return topics.filter((x) => (x.status === 'run' || x.status === 'wait') && !x.id.startsWith(CHAT_TOPIC_PREFIX))
+}
+
+/** 状态小字点开的那几行:点任务名跳到聊天里它开始的位置,在做的可以直接停。 */
+function DmTaskRow({ task, onPick }: { task: DmTopic; onPick: (x: DmTopic) => void }): React.ReactElement {
+  const { t } = useI18n()
+  const [stopping, setStopping] = useState(false)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const stop = (): void => {
+    setStopping(true)
+    // stopDmTask 等列表刷新完才返回:停成了这一行多半已经消失;还在(没停成、刷新失败)就放开让用户再点
+    void stopDmTask(task.id).then(() => { if (mounted.current) setStopping(false) })
+  }
+  return (
+    <div className="t2-dm-task" data-dm-task={task.id} data-status={task.status}>
+      <button type="button" className="t2-dm-task-main" onClick={() => onPick(task)}>
+        <span className="t2-dm-task-name">{topicTitle(task, t)}</span>
+        <span className="t2-dm-task-state">{topicState(task, t)}</span>
+      </button>
+      {task.status === 'run' && (
+        <button type="button" className="t2-dm-task-stop" disabled={stopping} aria-label={`${t('dm.topic.stop')} ${topicTitle(task, t)}`} onClick={stop}>{t('dm.topic.stop')}</button>
+      )}
+    </div>
   )
 }
 
@@ -311,7 +374,12 @@ export function useTopicsOpener(sessionId: string, topics: DmTopic[]): { open: (
     if (nativeSheetPresenter()) { void openTopicsNative(topics, t, pick).then((ok) => { if (!ok) setAnchor(el) }); return }
     setAnchor(el)
   }
-  const pop = anchor ? <TopicsPop anchor={anchor} topics={topics} onPick={pick} onClose={() => setAnchor(null)} /> : null
+  const close = (): void => setAnchor(null)
+  const pop = anchor ? (
+    <DmPop anchor={anchor} align="end" label={t('dm.topics')} onClose={close}>
+      <DmTopicRows topics={topics} onPick={(x) => { close(); pick(x) }} />
+    </DmPop>
+  ) : null
   return { open, pop }
 }
 
@@ -349,6 +417,10 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
   const { t } = useI18n()
   const c = useDmContact(sessionId, slug, running)
   const { open, pop } = useTopicsOpener(sessionId || '', c.topics)
+  const tasks = sessionId ? activeDmTasks(c.topics) : []
+  const [statusAt, setStatusAt] = useState<HTMLElement | null>(null)
+  // 最后一件停下 / 做完时按钮变回普通文字,浮层跟着收;不清掉的话下一件任务开始时它会自己弹出来
+  useEffect(() => { if (!tasks.length) setStatusAt(null) }, [tasks.length])
   const hit = (from: 'avatar' | 'name') => ({
     role: 'button' as const, tabIndex: 0, 'aria-label': t('dm.openProfile', { name: c.name }), 'aria-expanded': profileOpen === from, 'data-profile-hit': from,
     onClick: (e: React.MouseEvent<HTMLElement>) => onProfile(e.currentTarget, from),
@@ -359,7 +431,10 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
       <span className="t2-dm-bar-avatar" {...hit('avatar')}><AgentAvatar name={c.name} url={c.url} siblings={c.names} fill /></span>
       <span className="t2-dm-bar-id">
         <span className="t2-dm-bar-name" {...hit('name')}>{c.name}</span>
-        <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>
+        {tasks.length
+          ? <button type="button" className="t2-dm-bar-status" data-dm-status={c.presence} aria-haspopup="dialog" aria-expanded={!!statusAt} title={t('dm.tasks.now')}
+              onClick={(e) => { const el = e.currentTarget; setStatusAt((at) => (at ? null : el)) }}>{c.status}</button>
+          : <span className="t2-dm-bar-status" data-dm-status={c.presence}>{c.status}</span>}
       </span>
       <span className="grow" />
       {sessionId && c.topics.length > 0 && (
@@ -369,6 +444,11 @@ export function DmContactBar({ sessionId, slug, running, onProfile, profileOpen 
         </button>
       )}
       {pop}
+      {statusAt && sessionId && tasks.length > 0 && (
+        <DmPop anchor={statusAt} align="start" className="t2-dm-tasks-pop" label={t('dm.tasks.now')} onClose={() => setStatusAt(null)}>
+          {tasks.map((x) => <DmTaskRow key={x.id} task={x} onPick={(hitTask) => { setStatusAt(null); jumpToTopic(sessionId, hitTask, t, statusAt) }} />)}
+        </DmPop>
+      )}
     </div>
   )
 }

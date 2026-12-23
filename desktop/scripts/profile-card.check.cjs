@@ -61,6 +61,20 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const shown = (c) => !!c && !c.hidden && c.opacity > 0.9 && c.pe !== 'none'
   // 页面缩放走 webContents.setZoomFactor,Playwright 的 boundingBox 与 getBoundingClientRect 口径未必一致:位置一律在页内量
   const rectOf = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height } })
+  // 用滚轮把头像滚进可见区。对话只在滚轮 / 触摸 / 按键 / 拖滚动条时停止跟随底部;scrollIntoView 不算,
+  // 点头像松手时对话会跳回底部,头像出框,卡按设计淡出。
+  const wheelTo = async (loc) => {
+    await loc.waitFor({ timeout: 8000 })
+    const b = await rectOf(loc.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " t2-stream ")]'))
+    await win.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+    for (let i = 0; i < 60; i++) {
+      const r = await rectOf(loc)
+      if (r.y >= b.y + 4 && r.y + r.height <= b.y + b.height - 4) return
+      await win.mouse.wheel(0, r.y < b.y + 4 ? -80 : 80)
+      await sleep(40)
+    }
+    throw new Error('滚轮没能把头像滚进可见区')
+  }
   const avatarOf = (name) => win.locator('.t2-asst').filter({ has: win.locator('.t2-name', { hasText: new RegExp(`^${name}`, 'i') }) }).first().locator('.t2-avatar')
   const waitGone = async () => { for (let i = 0; i < 30; i++) { if (!(await win.locator('.pc-card').count())) return true; await sleep(100) } return false }
   // 「资料」→ 当前工作台内的居中 Floating Panel。单跑:npm run check:profilecard -- --only=peek
@@ -75,10 +89,10 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     const panelGone = () => panel.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false)
     const openProfile = async (name, slug) => {
       const av = avatarOf(name)
-      await av.scrollIntoViewIfNeeded()
+      await wheelTo(av)
       await av.click(); await win.waitForSelector('.pc-card [data-act="profile"]')
       await sleep(700)
-      await av.scrollIntoViewIfNeeded(); await sleep(500)
+      await wheelTo(av); await sleep(500)
       await win.locator('.pc-card [data-act="profile"]').click()
       await panel.locator(`[data-agent-peek="${slug}"] [data-agent-profile="${slug}"]:not(.compact)`).waitFor({ timeout: 20000 })
     }
@@ -103,7 +117,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     rep.check('开面板后主窗 Space、激活标签及标题不变', JSON.stringify(await mainState()) === JSON.stringify(before))
     await sleep(500)
     await U.captureWindow(app, path.join(SHOTS, 'peek-panel.png'))
-    const modes = await panel.locator('.lcl-preview-head button[data-mode]').evaluateAll(buttons => buttons.map(b => b.dataset.mode))
+    const modes = await panel.locator('.lcl-preview-foot button[data-mode]').evaluateAll(buttons => buttons.map(b => b.dataset.mode))
     rep.check('统一预览工具栏提供四个打开位置', modes.join() === 'current,newTab,split,newWindow', modes.join())
     await panel.locator('.lcl-preview-head button').last().click()
     rep.check('关闭面板回到原对话', await panelGone() && JSON.stringify(await mainState()) === JSON.stringify(before))
@@ -184,7 +198,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
     // 2. Xyra 的卡:位置 + 内容
     const xa = avatarOf('Xyra')
-    await xa.scrollIntoViewIfNeeded()
+    await wheelTo(xa)
     await xa.click()
     await win.waitForSelector('.pc-card', { timeout: 3000 })
     await sleep(700) // 液滴流完
@@ -351,6 +365,12 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     await sleep(400)
     await ra.evaluate((el) => el.closest('.t2-asst')?.remove())
     rep.check('那条消息没了,卡跟着收', await waitGone())
+
+    // 上一步直接从 DOM 里删了 Research 的消息,重载后再走资料面板
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.locator('.t2s-srow, .t2o-row').filter({ hasText: 'Interview notes' }).first().click()
+    await avatarOf('Research').waitFor({ timeout: 15000 })
+    await sleep(1200)
 
     await peekCase()
   } catch (e) {

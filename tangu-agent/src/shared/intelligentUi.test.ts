@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseUIDraft, safeUIUrl, snapUIValue, validateUIDocument } from './intelligentUi.js'
+import { parseUIDraft, readUIDocument, safeUIUrl, snapUIValue, validateUIDocument } from './intelligentUi.js'
 const fixtures = JSON.parse(readFileSync(new URL('../../../desktop/scripts/fixtures/intelligent-ui.json', import.meta.url), 'utf8'))
 const dinner = () => structuredClone(fixtures.dinner)
 
@@ -78,6 +78,37 @@ describe('Intelligent UI trust boundary and semantic streaming', () => {
     // A streamed prefix validates the same references, so a card can never point at a missing picture.
     expect(parseUIDraft(JSON.stringify(missing))).toBeUndefined()
     expect(parseUIDraft(JSON.stringify(pick()))).toEqual(validateUIDocument(pick()))
+  })
+  it('moves a slider start off the step grid to the nearest reachable step and keeps an aligned one as written', () => {
+    const start = (input: object) => { const doc = dinner(); Object.assign(doc.inputs[0], input); return validateUIDocument(doc) }
+    for (const [input, initial] of [
+      [{ min: 1, max: 5000, step: 100, initial: 1500 }, 1501],
+      [{ min: 1, max: 2000, step: 100, initial: 1990 }, 1901],
+      [{ min: 0, max: 1, step: 0.1, initial: 0.34 }, 0.3],
+      [{ min: 0, max: 0.9999999, step: 0.1, initial: 0.96 }, 0.9999999],
+      [{ min: 0, max: 1, step: 0.1, initial: 0.30000000000000004 }, 0.30000000000000004],
+    ] as const) {
+      const doc = start(input)
+      expect(doc.inputs[0]).toMatchObject({ initial })
+      expect(validateUIDocument(doc)).toEqual(doc)
+    }
+    expect(() => start({ min: 1, max: 5000, step: 100, initial: 5001 })).toThrow('expected number')
+    expect(() => start({ min: 0, max: 10, step: 50, initial: 0 })).toThrow('step must fit')
+  })
+  it('reads a controls block that names its list "controls", with the same checks as inputIds', () => {
+    const misnamed = (): any => {
+      const doc = dinner(), block = doc.blocks.find((b: any) => b.kind === 'controls')
+      block.controls = block.inputIds
+      delete block.inputIds
+      return doc
+    }
+    for (const purpose of ['render', 'actionIdentity'] as const) expect(readUIDocument(misnamed(), purpose)).toEqual(readUIDocument(dinner(), purpose))
+    const both = dinner(); both.blocks.find((b: any) => b.kind === 'controls').controls = ['missing']
+    expect(validateUIDocument(both)).toEqual(validateUIDocument(dinner()))
+    const unknown = misnamed(); unknown.blocks.find((b: any) => b.kind === 'controls').controls.push('missing')
+    expect(() => validateUIDocument(unknown)).toThrow(/controls\[\d\]: unknown input/)
+    const neither = misnamed(); delete neither.blocks.find((b: any) => b.kind === 'controls').controls
+    expect(() => validateUIDocument(neither)).toThrow('inputIds')
   })
   it('normalizes decimal step values so conditions match after repeated clicks', () => {
     const doc = dinner(); Object.assign(doc.inputs[0], { min: 0, max: 1, step: 0.1, initial: 0.3 })

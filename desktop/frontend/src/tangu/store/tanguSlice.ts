@@ -8,6 +8,7 @@ import { displayAvatar, displayAccountOf } from '../../services/backendService'
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { requestChatRight } from '../chatRight'
+import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
@@ -1935,7 +1936,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       }
       case 'display_file':
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}) }],
+          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}), ...(pl.note ? { note: pl.note } : {}) }],
         }))
         break
       case 'desk_present':
@@ -3214,7 +3215,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const config = get().configBySession[id] || s?.agent_config
       // 独立 Agent / 外部引擎 / TEAM 的 `projectless` 只是运行形态,它们本身就是一级轨道;
       // 不能把焦点副作用映射进 ROOTLESS_WORKSPACE_KEY,否则每次点轨道都会误展开「不在项目中工作」。
-      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config)) {
+      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config) && !dmTaskParents(get().sessions, get().configBySession).has(id)) {
         set(enterWorkspace(get(), sessionWorkspaceKey(s, get().workspaces())))
       }
     }
@@ -4667,6 +4668,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const t = get().tr
     try {
       const loc = focusRef()
+      // 私聊行对应的活动会话已经在本地列表时，直接复用它。
+      // 之前每次点击都先请求 solo/open，即使会话已存在也要等网络返回后才导航，
+      // 私聊切换因此表现成卡住几秒。焦点目标不同的会话不能复用，仍走引擎解析。
+      const key = kind === 'agent' ? 'soloAgentSlug' : 'soloEngineId'
+      const existing = get().sessions.find((candidate) => {
+        if (!sameRef(refForSession(candidate.id), loc)) return false
+        const cfg = get().configBySession[candidate.id] ?? candidate.agent_config
+        return cfg?.[key] === id
+      })
+      if (existing) return existing
       const { session, created } = await api.soloOpen(targetForRef(loc) ?? focusTarget(), kind, id)
       if (!session?.id) throw new Error(t('solo.engineTooOld')) // 老引擎对未知路由回 200 空对象:别把 undefined 并进列表
       if (bindSession(session.id, loc) === 'conflict') throw new Error(t('app.cannotCreateSession')) // S4:私聊会话在焦点那台上

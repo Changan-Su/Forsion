@@ -1,6 +1,7 @@
 import { AGENT_PEEK_VIEW } from '../views/agentProfileNav'
 import { Archive, MessageCircle, MessageCircleQuestion, BookOpen, FolderOpen, Bot, Users, Terminal, GitCompareArrows, GalleryVerticalEnd } from 'lucide-react'
-import { activeMainPanel, addCommand, registerView, useWorkspace } from '@lcl/engine'
+import { activeMainPanel, addCommand, registerView, setActiveSpace, useWorkspace } from '@lcl/engine'
+import { openSession } from '../sessionNav'
 import { activeChatModelId, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
 import { translate } from '../i18n'
@@ -51,6 +52,17 @@ const CHAT_RIGHT = [{ type: SUMMARY_VIEW, params: {} }, { type: 'tangu-details',
 const app = () => useApp.getState()
 const ws = () => useWorkspace.getState()
 
+/**
+ * 链接预览卡上的「当前页 / 新标签页」:回复卡里的聊天是一张跟着自己那段会话走的小卡,原样搬进主区会把原页换成
+ * 一个定住的聊天。改走「切到 Tangu、照常打开这段会话」。别的聊天预览(没带 replyCard)照旧。
+ */
+function openReplyCardSessionInMain(params: Record<string, unknown>, mode: 'current' | 'newTab'): boolean {
+  if (params.replyCard !== true || typeof params.sessionId !== 'string') return false
+  setActiveSpace('tangu')
+  openSession(params.sessionId, { newTab: mode === 'newTab' })
+  return true
+}
+
 /** 主区对话跑在外部引擎上、跑它的插件登记了右栏页(registerEngineHarness 的 railView)时,右栏在组后面补上那页
  *  (lcl ViewDef.rightExtras:不抢前台,换到别处的对话就关)。那页跟的是全局当前会话(插件用不带参数的
  *  ctx.tangu.agentStatus());主区钉住的是另一场时不补,免得右栏挂着别的对话的页。新对话看 newChatCfg。 */
@@ -99,7 +111,8 @@ const blankNewChat = (): void => {
 
 /** 对话被复制 / 搬去别的窗口(标签右键的拆分、在新窗口打开 / 移到新窗口、拖进别的窗口):跟随型的主对话钉住此刻的会话,
  *  否则副本 / 新窗口会跟随它自己那边的当前会话(口径同下面的 splitChat)。已经钉住的原样带走。 */
-const pinChatCopy = (params: Record<string, unknown>): Record<string, unknown> | null => {
+const pinChatCopy = ({ replyCard: _cardOnly, ...params }: Record<string, unknown>): Record<string, unknown> | null => {
+  // replyCard 只属于预览卡上那一份:分屏、新窗口、拖出去的副本是普通聊天
   if (params.followActive === false) return params
   const pinned = app().activeId
   // 新对话还没有会话可钉:钉成「没有会话」的副本发了消息也看不到(Codex 评审)→ 告诉引擎做不出副本,菜单不给拆分 / 在新窗口打开
@@ -225,7 +238,7 @@ export function registerTanguViews(): void {
   // workspaceSource: 'orbits' = 自动档翻转的**声明位**(方案 §3.7-7):主区是 chat 时左栏自动落新版会话侧栏,
   // 不动 workspaceMode.ts 的硬规则;右栏恒 files 不受它管。
   // 右栏主视图规则(lcl rightRules.ts):对话做主区前台时右栏 = Tangu 详情 / 文件 / 大纲(大纲对对话是会话目录),不分 Space。
-  registerView({ type: 'chat', kind: 'entity', rightCompanions: CHAT_RIGHT, rightExtras: chatRailExtras, idParam: 'sessionId', displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy })
+  registerView({ type: 'chat', kind: 'entity', rightCompanions: CHAT_RIGHT, rightExtras: chatRailExtras, idParam: 'sessionId', openInMain: openReplyCardSessionInMain, displayName: () => app().tr('workbench.chat'), icon: MessageCircle, TabIcon: SessionTabIcon, factory: (props) => <ChatView {...props} />, singleton: true, workspaceSource: 'orbits', copyParams: pinChatCopy })
   watchChatRail()
   // 侧栏对话只是 ChatView 的另一个停靠身份:绕开 `chat` singleton 与主区实例冲突,但仍跟随同一
   // activeId / messagesBySession / runningBySession,不创建所谓「Side Chat」会话或第二套 runtime。

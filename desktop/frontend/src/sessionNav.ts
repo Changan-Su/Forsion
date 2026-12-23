@@ -6,18 +6,34 @@
 //    否则 activeId 一变就把它一起拖走,用户明明在新标签里开东西,老标签的内容却被换掉
 //    (2026-08-16 用户实报:「他们都会直接替换 A chatview」)。侧栏的聊天不冻:那份是 Space 配方里的
 //    常驻陪伴视图(Coding/Amadeus 空间),冻了等于把用户的主力聊天锁死。
+import { create } from 'zustand'
 import { useApp } from './stores/appStore'
 import { useWorkspace, activeMainPanel, useSpaceStore, setActiveSpace, isPinned, mainOpensBeside } from '@lcl/engine'
 import { planNewChat, planSessionOpen, type ChatLeaf } from './sessionOpenPlan'
 import { registerMessages, translate } from './i18n'
 import { windowKind } from './windowKind'
 import { useChildChat } from './stores/childChatStore'
+import { dmTaskParents } from '../../../tangu-agent/src/contracts/dmTasks'
 
 registerMessages({
   'orbits.rotate.queued': { zh: '已开新会话，正在后台总结上一段的记忆', en: 'New session started; summarizing the previous one in the background' },
   'orbits.rotate.skipped': { zh: '已开新会话（这次没有采集记忆：记忆补记没开或正忙）', en: 'New session started (memory was not collected this time: memory fill-in is off or busy)' },
   'orbits.rotate.none': { zh: '已开新会话', en: 'New session started' },
 })
+
+/**
+ * 从私聊外面(通知、搜索、活动页、最近使用)打开后台任务时,落点是父私聊里那件任务的位置。
+ * 私聊这时可能还没挂载、历史还没拉完,所以先把目标记在这里,由 ChatView 等消息画出来再跳(见 jumpToTopic),跳完清掉。
+ */
+export interface DmTaskJump { sessionId: string; taskId: string; title: string; seq: number }
+
+let jumpSeq = 0
+
+export const useDmTaskJump = create<{ target: DmTaskJump | null; set: (x: Omit<DmTaskJump, 'seq'>) => void; clear: () => void }>((set) => ({
+  target: null,
+  set: (x) => set({ target: { ...x, seq: ++jumpSeq } }), // 连点同一件也要再跳一次
+  clear: () => set({ target: null }),
+}))
 
 interface PanelLike { id: string; params?: Record<string, unknown> }
 
@@ -69,6 +85,48 @@ export function peekSession(host: string | null | undefined, id: string, title: 
   // 指回挂点自己(小窗里点「来自 A」,A 就是眼前这段)= 回到眼前:收起小窗,不走全局导航
   if (host === id) { useChildChat.getState().close(host); return }
   useChildChat.getState().open(host, { id: `peek:${id}`, sessionId: id, title, peer: true })
+}
+
+let stopWaiting: (() => void) | null = null
+
+/** 从会话外面(通知、搜索、活动页、最近使用、深链)打开一条会话:私聊的后台任务落到那段私聊,并跳到任务开始的地方;其余照 openSession。
+ *  聊天里的「进入完整会话」、已归档列表要看的就是任务本身,仍直接用 openSession。
+ *  列表里还没有这一条(冷启动深链、刚建的任务)时先照常打开,等列表带来它再改道。 */
+export function openSessionHome(id: string, opts?: { newTab?: boolean }): void {
+  stopWaiting?.()
+  stopWaiting = null
+  const s = useApp.getState()
+  const row = s.sessions.find((x) => x.id === id)
+  const parent = dmTaskParents(s.sessions, s.configBySession).get(id)
+  if (!parent) {
+    openSession(id, opts)
+    if (row) return
+    let last = s.sessions
+    const off = useApp.subscribe((st) => {
+      if (st.sessions === last) return
+      last = st.sessions
+      if (!st.sessions.some((x) => x.id === id)) return
+      off()
+      if (stopWaiting === off) stopWaiting = null
+      // 用户已经去看别的会话了就不拉回来
+      if (st.activeId === id && dmTaskParents(st.sessions, st.configBySession).has(id)) openSessionHome(id)
+    })
+    stopWaiting = off
+    return
+  }
+  openSession(parent, opts)
+  // 放在 openSession 之后:哪一块聊天来消费要看此刻的焦点(taskJumpLeaf)
+  useDmTaskJump.getState().set({ sessionId: parent, taskId: id, title: row?.title || '' })
+}
+
+/** 同一段私聊可能同时开在几块聊天里:只让一块去跳。优先最近聚焦的那块,它没在显示这段就取第一块;都不在布局里(Mini 窗)回 null = 谁都可以。 */
+export function taskJumpLeaf(sessionId: string): string | null {
+  const activeId = useApp.getState().activeId
+  const shown = panelsOf().filter((p) => {
+    const q = paramsOf(p)
+    return q.__type === 'chat' && (q.followActive === false ? q.sessionId : activeId) === sessionId
+  })
+  return (shown.find((p) => p.id === useWorkspace.getState().focusedChatLeafId) ?? shown[0])?.id ?? null
 }
 
 export function openSession(id: string, opts?: { newTab?: boolean }): void {

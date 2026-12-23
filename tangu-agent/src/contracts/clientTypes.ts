@@ -1014,6 +1014,8 @@ export interface DisplayFile {
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
   source?: 'generate_image' | 'edit_image' | 'recover_image'
   sha256?: string
+  /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
+  note?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────

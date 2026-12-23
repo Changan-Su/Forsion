@@ -1,5 +1,26 @@
 # Forsion changelog
 
+## 2.15.12 (2026-12-23)
+
+- **Column notes open twice** — With the same column note open in two tabs, split panes or a small window, a block you drag to another column now stays where you drop it. It no longer jumps back, reports a false outside change, or leaves a conflict copy.
+- **Backspace in lists** — Pressing Backspace at the start of a list item that has a sub-list now takes it out of the list and keeps the sub-list below. Stray text such as "2." no longer keeps reappearing.
+- **Open options on preview cards** — Current page, new tab, split and new window now sit at the bottom of the card with their shortcuts. Press ⌘↵ (Ctrl+Enter on Windows and Linux) to open in the current page, or ⇧⌘↵ (Ctrl+Shift+Enter) while typing inside the card.
+- **Snowman builder in empty chats** — Open an empty chat and a small character builds a snowman on top of the message box, whichever Agent is selected. It used to appear only with Arioso.
+
+## 2.15.11 (2026-12-22)
+
+- **Background tasks in direct messages** — Delegate suitable work to an Agent, view task status, stop tasks, and receive results and unchecked-work notices in the original direct message.
+- **Direct messages and activity** — Background tasks, notifications, and activity entries return to the correct direct-message topic. Direct-message tasks in activity use a preview card.
+- **Task execution** — Reduce duplicate reports and unnecessary read-backs. Agents are prompted to change approach when they repeat calls or keep inspecting without acting.
+- **File cards** — Direct-message file cards identify work that a background task has not checked yet and distinguish files from the main conversation and the background task.
+- **Intelligent UI** — Show card titles earlier, accept a common controls-list spelling, snap slider starts to reachable steps, and make long-file reading and tool-result paging more reliable.
+- **Empty conversations** — Keep the snowman illustration at a fixed size instead of scaling it with the conversation width.
+
+## 2.15.10 (2026-12-21)
+
+- **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.
+- **Context window** — Opening the context details popover no longer shifts the chat transcript, keeping the current text in place.
+
 ## 2.15.9 (2026-12-21)
 
 - **Phone control T2** — Add the Android accessibility companion with real screen reading, taps, scrolling, text input and system keys. High-risk order and payment actions stop before user confirmation, and third-party screen content is marked untrusted.

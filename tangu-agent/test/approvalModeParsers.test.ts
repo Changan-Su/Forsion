@@ -198,12 +198,12 @@ describe('真 loop:config.toml 档写错的 Agent,私聊里按 readonly 跑', ()
   });
 
   let seq = 0;
-  /** 私聊形状的会话(不带 approvalMode,同 routes/solo.ts):审批一律拒,返回收到的审批请求。 */
+  /** 私聊形状的会话(不带 approvalMode,同 routes/solo.ts;设成「不开子会话」,主对话才自己写文件):审批一律拒,返回收到的审批请求。 */
   async function soloRun(slug: string): Promise<any[]> {
     const sid = `S-${slug}`;
     await query(
       `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, projectless, agent_config) VALUES (?, ?, 'tangu', 't', 'm1', 'user', 1, ?)`,
-      [sid, USER, JSON.stringify({ soloAgentSlug: slug, agentSlug: slug, execMode: 'host', cwd: lib, preset: null })],
+      [sid, USER, JSON.stringify({ soloAgentSlug: slug, agentSlug: slug, execMode: 'host', cwd: lib, preset: null, noChildSessions: true })],
     );
     const runId = `R-H5P-${++seq}`;
     const cfg = JSON.parse((await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ?`, [sid]))[0].agent_config);

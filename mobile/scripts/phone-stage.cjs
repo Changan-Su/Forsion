@@ -613,6 +613,25 @@ const SCENES = {
     } finally { await page.setViewportSize(SCREEN) }
     return rows
   },
+  // Same card component as the desktop: one plain line under the cards of a message, wrapped inside the phone's width.
+  'file-note': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const note = '没有在手机上打开看过，也没有核对导出的表格；后面的行数和金额没有和原始记录比对'
+    await page.evaluate(async ([url, note]) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#568275'; ctx.fillRect(0, 0, 300, 150)
+      const add = (id, content, displayFiles) => ({ id, role: 'assistant', content, status: 'done', displayFiles })
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'],
+        add('note-files', '清单和汇总表好了。', [{ name: '清单.md', mime: 'text/markdown', path: '/w/清单.md', note }, { name: '汇总.csv', mime: 'text/csv', path: '/w/汇总.csv', note }]),
+        add('note-image', '封面图在这。', [{ name: 'cover.png', mime: 'image/png', dataUrl: c.toDataURL(), note: '没有确认打印出来的颜色' }]),
+      ] } }))
+    }, [moduleUrl('../desktop/frontend/src/stores/appStore.ts'), note])
+    await page.locator('#tocmsg-note-image [data-file-note]').scrollIntoViewIfNeeded({ timeout: 5000 })
+    await page.waitForTimeout(500)
+    const seen = await page.evaluate(() => [...document.querySelectorAll('[data-file-note]')].map((e) => ({ text: e.textContent, right: e.getBoundingClientRect().right, h: e.getBoundingClientRect().height, cut: e.scrollWidth > e.clientWidth + 1 })))
+    return [['one unchecked line per message, wrapped, inside the screen', seen.length === 2 && seen[0].text.endsWith(note) && seen[0].h > seen[1].h * 1.5 && seen.every((x) => !x.cut && x.right <= SCREEN.width), JSON.stringify(seen)]]
+  },
   'quick-canvas': async (page) => {
     await page.evaluate(async ([targetsUrl, phoneUrl]) => {
       const { isPhoneRef } = await import(/* @vite-ignore */ targetsUrl)

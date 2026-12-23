@@ -6,7 +6,7 @@
  */
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
 import { useApp } from './appStore'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 
 const known = (sid: string): boolean => {
   const st = useApp.getState()
@@ -21,6 +21,6 @@ export async function openSessionFromApproval(sessionId: string): Promise<boolea
   }
   const space = useSpaceStore.getState().activeSpaceId
   if (space === 'home' || space === 'inbox') setActiveSpace('tangu')
-  openSession(sessionId)
+  openSessionHome(sessionId)
   return true
 }
