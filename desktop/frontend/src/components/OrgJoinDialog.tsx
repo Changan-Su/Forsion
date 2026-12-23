@@ -5,7 +5,7 @@
  */
 import React, { useEffect, useId, useState } from 'react'
 import { Building2, KeyRound } from 'lucide-react'
-import { DialogOverlay } from '@amadeus/components/DialogOverlay'
+import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { cloudApiBaseOf } from '../services/engine/cloudBase'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
@@ -82,7 +82,6 @@ const READY_MS = 25_000
 
 export function OrgJoinDialog({ onClose, toast }: { onClose: () => void; toast: (text: string, error?: boolean) => void }): React.ReactElement {
   const { t, locale } = useI18n()
-  const titleId = useId()
   const fieldId = useId()
   const [mode, setMode] = useState<'join' | 'create'>('join')
   const [code, setCode] = useState('')
@@ -113,11 +112,6 @@ export function OrgJoinDialog({ onClose, toast }: { onClose: () => void; toast: 
     const timer = setTimeout(() => setSlow(true), READY_MS)
     return () => clearTimeout(timer)
   }, [joined, unit])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); onClose() } }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
 
   const known = typeof state === 'object' ? state : null
   const plan = known?.plans.find((p) => p.tier === tier)
@@ -164,34 +158,31 @@ export function OrgJoinDialog({ onClose, toast }: { onClose: () => void; toast: 
   }
   const pick = (m: 'join' | 'create'): void => { setMode(m); setErr('') }
 
-  const shell = (children: React.ReactNode): React.ReactElement => (
-    <DialogOverlay onMouseDown={onClose}>
-      <div className="dialog lu-dlg" role="dialog" aria-modal="true" aria-labelledby={titleId} data-org-dialog={joined ? 'joined' : paying ? 'paying' : mode} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="dialog-title" id={titleId}>{t('org.join.title')}</div>
-        {children}
-      </div>
-    </DialogOverlay>
+  const shell = (children: React.ReactNode, buttons: React.ReactNode): React.ReactElement => (
+    <DialogFrame title={t('org.join.title')} panelClass="lu-dlg" onClose={onClose} footer={<div className="dialog-actions">{buttons}</div>}>
+      <div className="lu-org" data-org-dialog={joined ? 'joined' : paying ? 'paying' : mode}>{children}</div>
+    </DialogFrame>
   )
   if (joined) {
-    return shell(<>
-      <div className="dialog-msg" role="status">{unit ? t('org.join.ready', { name: joined.name }) : slow ? t('org.join.slow') : t('org.join.preparing', { name: joined.name })}</div>
-      <div className="dialog-actions">
+    return shell(
+      <div className="dialog-msg" role="status">{unit ? t('org.join.ready', { name: joined.name }) : slow ? t('org.join.slow') : t('org.join.preparing', { name: joined.name })}</div>,
+      <>
         <button type="button" className="dialog-btn" onClick={onClose}>{t(unit ? 'org.join.later' : 'common.close')}</button>
         {unit && <button type="button" className="dialog-btn" data-primary data-org="go" autoFocus onClick={() => void go()}>{t('org.join.go')}</button>}
-      </div>
-    </>)
+      </>,
+    )
   }
   if (paying) {
-    return shell(<>
-      <div className="dialog-msg" role="status">{t('org.join.paying')}</div>
-      <div className="dialog-actions"><button type="button" className="dialog-btn" data-primary autoFocus onClick={onClose}>{t('common.close')}</button></div>
-    </>)
+    return shell(
+      <div className="dialog-msg" role="status">{t('org.join.paying')}</div>,
+      <button type="button" className="dialog-btn" data-primary autoFocus onClick={onClose}>{t('common.close')}</button>,
+    )
   }
   const field = (o: { id: string; label: string; value: string; max: number; placeholder: string; set: (v: string) => void; enter: () => void }): React.ReactElement => (
     <div className="lu-field">
       <label className="lu-label" htmlFor={fieldId}>{o.label}</label>
       <input
-        key={o.id} id={fieldId} className="dialog-input" data-org={o.id} autoFocus autoComplete="off" value={o.value} maxLength={o.max} placeholder={o.placeholder}
+        key={o.id} id={fieldId} className="dialog-input" data-org={o.id} data-initial-focus="" autoFocus autoComplete="off" value={o.value} maxLength={o.max} placeholder={o.placeholder}
         aria-invalid={err ? true : undefined} aria-describedby={err ? `${fieldId}-err` : undefined}
         onChange={(e) => { o.set(e.target.value); setErr('') }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); o.enter() } }}
@@ -229,11 +220,10 @@ export function OrgJoinDialog({ onClose, toast }: { onClose: () => void; toast: 
       </div>
       <div className="dialog-msg lu-hint">{trial ? t('org.join.trial', { days: String(plan!.trialDays) }) : t('org.join.pay')}</div>
     </>}
-    <div className="dialog-actions">
-      <button type="button" className="dialog-btn" onClick={onClose}>{t('amdlg.cancel')}</button>
-      {mode === 'join'
-        ? <button type="button" className="dialog-btn" data-primary data-org="join" disabled={busy || !code.trim()} onClick={() => void join()}>{t('org.join.join')}</button>
-        : open && <button type="button" className="dialog-btn" data-primary data-org="create" disabled={busy || !name.trim()} onClick={() => void create()}>{t(trial ? 'org.join.create' : 'org.join.toPay')}</button>}
-    </div>
+  </>, <>
+    <button type="button" className="dialog-btn" onClick={onClose}>{t('amdlg.cancel')}</button>
+    {mode === 'join'
+      ? <button type="button" className="dialog-btn" data-primary data-org="join" disabled={busy || !code.trim()} onClick={() => void join()}>{t('org.join.join')}</button>
+      : open && <button type="button" className="dialog-btn" data-primary data-org="create" disabled={busy || !name.trim()} onClick={() => void create()}>{t(trial ? 'org.join.create' : 'org.join.toPay')}</button>}
   </>)
 }
