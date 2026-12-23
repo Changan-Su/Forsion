@@ -80,7 +80,7 @@ jobs:
           node-version: 24.22.1
 
       - name: Independent release policy tests
-        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/check-staged-release.test.cjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
+        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/detach-dmg.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/check-staged-release.test.cjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
 
       # Desktop and engine versions are independent; validate the bundled engine in its own release history.
       - name: Desktop and bundled engine release identities
