@@ -97,7 +97,7 @@ import { downloadUrlFor, installCommandFor, requiredProgram } from './envInstall
 import { createKeepAwake } from './keepAwake'
 import { createMcpLifecycle, startForsionMcp } from './mcpServer'
 import { createHash, randomBytes } from 'node:crypto'
-import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
+import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
@@ -224,6 +224,7 @@ import { macSpaceSocket, startMacSpaceLaunchers } from './macSpaceLauncher'
 import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromDataUrl, isSpaceId, spaceShortcutReceipt, spaceIconFile, spaceShortcutMetaFile, spaceWindowIdFromUrl, windowShortcutAppUserModelId, windowShortcutLink, type WindowShortcutKind } from './spaceShortcut'
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
+import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgUnitLogin, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
@@ -318,6 +319,19 @@ function spawnForsionInstance(o: { unitId?: string; quit?: boolean; forward?: st
     return false
   }
 }
+/** 现在的登录;没登录 = null;auth.json 读不出 = 抛(不能当没登录)。 */
+const currentOrgUnitLogin = (): ReturnType<typeof orgUnitLogin> => orgUnitLogin(readTanguCredsStrict())
+/** 加入了组织就给它单独建一份 Unit(orgUnits.ts)。只有默认那台做。 */
+const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
+  login: currentOrgUnitLogin,
+  orgs: (login) => fetchUsableOrgs(login, desktopServiceFetch),
+  ensure: (org, accountId) => ensureOrgUnit({
+    registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
+    defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
+  }),
+  log: (m) => console.log(m),
+}) : null
+if (orgUnitWatch) app.on('browser-window-focus', () => { void orgUnitWatch.check(10 * 60_000) })
 /** 文件夹 Unit 收到的链接 / 文件(mac 上系统可能投给它):原样交给默认那台,自己不处理。 */
 function forwardToDefaultUnit(items: string[]): void {
   if (items.length) spawnForsionInstance({ forward: items })
@@ -4241,7 +4255,10 @@ app.whenReady().then(async () => {
       .map((w) => w.webContents)
       .filter((wc) => !wc.isDestroyed() && !!wc.getURL() && !wc.isLoadingMainFrame()),
     events: ipcMain,
-    broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
+    broadcast: (channel, payload) => {
+      for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
+      if (channel === 'auth:changed') void orgUnitWatch?.check()
+    },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
     onWillChange: () => { unitFrames.clear(); unitOpenGrants.clear() }, // 换号 / 登出的握手一开始:设备页的绑定与开窗许可全清(之后要看得重新绑)
@@ -4314,7 +4331,9 @@ app.whenReady().then(async () => {
         const creds = loadTanguCreds()
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
-      handle: (channel, fn) => { ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+      handle: (channel, rawFn) => {
+        const fn = orgUnitWatch ? withOrgUnitCheck(channel, rawFn, orgUnitWatch.check) : rawFn
+        ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -5237,6 +5256,7 @@ app.whenReady().then(async () => {
     setTaskbarIcon: LOCAL_UNIT && process.platform === 'win32' ? setWindowIcon : undefined,
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
+    refreshOrgLogin: orgUnitWatch ? (dir, org) => { refreshOrgUnitLogin(dir, org, currentOrgUnitLogin()) } : undefined,
     addToDesktop: (unit, o) => createWindowShortcut(LOCAL_UNIT_SHORTCUT, unit, {
       isPackaged: app.isPackaged, desktopDir: app.getPath('desktop'), execPath: process.execPath, appImage: process.env.APPIMAGE,
       fallbackName: typeof o.fallbackName === 'string' && o.fallbackName.trim() ? o.fallbackName.slice(0, 200) : 'Forsion Unit',
@@ -7138,7 +7158,7 @@ app.whenReady().then(async () => {
   // 是**逐字比对**那枚快照 —— 续期把 auth.json 换成新的、引擎手上还是旧串,渲染层(getConfig 实时读
   // auth.json)一连就整片 401,表现为「本地会话列表加载失败 + 假的『登录已过期』」。开窗不等这条
   // (4s 封顶,离线不拖启动);无需续期时(1h 内换过)立即落到 finally,后端照常即刻起。
-  void accountCore.refresh(4000).catch(() => {}).finally(() => { void ensureBackend('engine_restart') }) // 首次拉起:手里没有引擎,原因用不上
+  void accountCore.refresh(4000).catch(() => {}).finally(() => { void ensureBackend('engine_restart'); void orgUnitWatch?.check() }) // 首次拉起:手里没有引擎,原因用不上
   setInterval(() => { void accountCore.refresh().catch(() => {}) }, 24 * 3600_000) // 一直开着不关的也算「在用软件」;auth.json 坏了写回被拒,旧 token 照用
   // MCP 服务常驻、随 App 启动(引擎的 ASR 桥要用);外部面按设置「高级」开关(默认关)。开关值在 lifecycle 队列里现读:
   // 若先读到旧值、用户又在读完前切了开关,旧值作废(见 createMcpLifecycle)。不依赖后端就绪,工具调用时现取引擎地址。
@@ -7267,7 +7287,7 @@ app.whenReady().then(async () => {
 // 两种身份都答 pluginSandbox:self(preload 同步问一次分身份):沙箱答自己的信息,用户那份答 null。
 ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX, appVersion: app.getVersion() } : null })
 // 角色(hostRole.ts):preload 同步问一次,收掉不归这一份管的桥键(Clip 安装只归默认那台;文件夹 Unit 不录电脑历史)。
-ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT, accountSync: accountSyncAllowed() } })
+ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT, orgUnit: !!LOCAL_UNIT?.marker.org, accountSync: accountSyncAllowed() } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
 pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })

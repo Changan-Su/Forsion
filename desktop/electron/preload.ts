@@ -1162,9 +1162,10 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 
 // 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);
 // 文件夹 Unit 不录电脑历史(整机一份,归默认那台)。主进程对应的处理器也不注册,留着键只会 reject "No handler registered"。
-const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean; accountSync?: boolean } | null
+const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean; orgUnit?: boolean; accountSync?: boolean } | null
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
+;(api as Record<string, unknown>).orgUnit = hostRole?.orgUnit === true
 ;(api as Record<string, unknown>).accountSync = hostRole?.accountSync === true // 问不到 = 不同步
 if (process.platform === 'win32' && hostRole?.folderUnit === true && api.localUnits) {
   const localUnits: LocalUnitsApi = api.localUnits

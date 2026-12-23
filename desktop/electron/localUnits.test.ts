@@ -356,8 +356,10 @@ describe('改名 / 移除 / 列表', () => {
 
   it('组织的 Unit:标记是 schema 2,改名改图标后仍是组织的;旧版本认的 schema 1 读不出它', async () => {
     const org = { id: 'org-1', accountId: 'https://x::u1' }
-    expect(await create('Bench A', { org })).toMatchObject({ ok: true, unit: { org } })
+    await create()
     const dir = join(parent, 'Bench A')
+    writeLocalUnitMarker(dir, { ...readLocalUnitMarker(dir)!, schema: 2, org })
+    expect(listLocalUnits(ctx).units).toMatchObject([{ org }])
     expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { name: 'New name', icon: '🚀' } })).toMatchObject({ ok: true, unit: { name: 'New name', org } })
     expect(readLocalUnitMarker(dir)).toMatchObject({ schema: 2, name: 'New name', org })
     expect(resolveLocalUnitLaunch({ id: ID(1), registryFile: ctx.registryFile, channel: ctx.channel })).toMatchObject({ ok: true, marker: { org } })

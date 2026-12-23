@@ -11,7 +11,7 @@
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { LocalUnitChannel, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
 import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
@@ -22,6 +22,7 @@ import type { PathGuard } from './pathOverlap'
 import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
 
 export const LOCAL_UNITS_MESSAGES = defineMainMessages({
+  'main.localUnits.orgFallbackName': { zh: '组织', en: 'Organization' },
   'main.localUnits.refuseTitle': { zh: '无法打开这台 Unit', en: "Can't open this Unit" },
   'main.localUnits.refuse.bad_arg': { zh: '启动参数不对。', en: 'The launch arguments are invalid.' },
   'main.localUnits.refuse.registry_unreadable': { zh: '读不出这台电脑上的 Unit 列表。', en: "Couldn't read the list of Units on this computer." },
@@ -68,6 +69,8 @@ export interface LocalUnitsHostDeps {
   spawnInstance: (o: { unitId?: string; quit?: boolean }) => boolean
   addToDesktop: (unit: { id: string; name: string }, opts: { iconPng?: unknown; fallbackName?: unknown }) => Promise<WindowShortcutResult>
   log: (m: string) => void
+  /** 打开组织的 Unit 之前,由默认那台把现在的登录补过去(orgUnits.ts);不给 = 不补。 */
+  refreshOrgLogin?: (dir: string, org: LocalUnitOrg) => void
 }
 
 export interface LocalUnitsHost {
@@ -180,6 +183,7 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
     const hit = lookupLocalUnit(ctx, id)
     if (!hit.ok) return hit
     if (d.self?.id === hit.entry.id) { d.showMainWindow(); return { ok: true } }
+    if (hit.marker.org) try { d.refreshOrgLogin?.(hit.entry.path, hit.marker.org) } catch (err) { d.log(`[org-units] could not refresh the login: ${(err as Error)?.message || err}`) }
     // 在跑也照样拉起:新进程拿不到那台的单实例锁,会把参数交给它(叫到前面)再退出
     const ok = d.spawnInstance({ unitId: hit.entry.id })
     soon()
