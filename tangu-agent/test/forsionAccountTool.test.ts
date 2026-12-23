@@ -55,7 +55,7 @@ describe('forsion_account(读)', () => {
       'Signed in as: 长安 (@changan)',
       'Plan: Pro · renews 2026-11-03',
       'AI quota: today 37% left · this week <1% left. The daily quota resets at 0:00 Beijing time; the weekly quota resets on 2026-10-12 at 0:00 Beijing time.',
-      'Background quota (used by Muse and automations, counted separately from the AI quota): today 100% left · this week 50% left. When it runs out, Muse and automations pause until it resets.',
+      'Background quota (used by all Super Agents and automations on the cloud default background model, counted separately from the AI quota): today 100% left · this week 50% left. When it runs out, Super Agents and automations pause until it resets.',
       "Quota reset cards: 2 (using one restores today's and this week's AI quota to 100%).",
       'Points: 1,234',
       'AI quota is only ever shown as a percentage: do not state or estimate a token or point count for it.',
