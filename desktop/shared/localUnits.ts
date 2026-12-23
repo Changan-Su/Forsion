@@ -127,8 +127,8 @@ export type LocalUnitsErrorCode =
 export type LocalUnitsResult<T extends object = object> = ({ ok: true } & T) | { ok: false; code: LocalUnitsErrorCode; message?: string; detail?: string }
 
 /** 渲染层看到的接口(window.tangu.localUnits);只在主窗、有本机引擎的产品形态、且不是插件沙箱时存在。 */
-/** 个人这边的商业版归谁(electron/businessPlace.ts)。unitIds = 接手的那些组织 Unit。 */
-export interface BusinessPlace { state: 'here' | 'waiting' | 'moved'; unitIds: string[] }
+/** 个人这边的商业版归谁(electron/businessPlace.ts)。unitIds = 接手的那些组织 Unit;owner = 当时的账号和它的组织。 */
+export interface BusinessPlace { state: 'here' | 'waiting' | 'moved'; unitIds: string[]; owner?: { accountId: string; orgIds: string[] } }
 
 export interface LocalUnitsApi {
   list(): Promise<LocalUnitsSnapshot>

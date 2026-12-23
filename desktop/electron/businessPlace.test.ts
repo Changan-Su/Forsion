@@ -34,7 +34,7 @@ describe('businessPlace', () => {
     units!.push({ id: 'u2', org: { id: 'o2', accountId: 'a' } })
     ready.add('u2')
     p.check()
-    expect(p.get()).toEqual({ state: 'moved', unitIds: ['u1', 'u2'] })
+    expect(p.get()).toEqual({ state: 'moved', unitIds: ['u1', 'u2'], owner: { accountId: 'a', orgIds: ['o1', 'o2'] } })
   })
   it.each([
     ['登录读不出', () => { account = undefined }],

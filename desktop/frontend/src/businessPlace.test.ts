@@ -28,6 +28,17 @@ describe('businessPlace', () => {
     applyBusinessPlace(useBusinessPlace.getState())
     expect(useBusinessPlace.getState().aside).toBe(true)
   })
+  it('还有没发出去的消息:入口留着,提醒归那边', () => {
+    const kept = new Map([['forsion-business.outbox.o1.u:a', '[{}]']])
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null })
+    applyBusinessPlace({ state: 'moved', unitIds: ['u1'], owner: { accountId: 'https://x::a', orgIds: ['o1'] } })
+    expect(pluginSetAside(BIZ)).toBe(false)
+    expect(businessNoticeMayShow(BIZ, vi.fn())).toBe(false)
+    kept.clear()
+    applyBusinessPlace(useBusinessPlace.getState())
+    expect(pluginSetAside(BIZ)).toBe(true)
+    vi.unstubAllGlobals()
+  })
   it('等着的时候提醒压着:没接上补弹,接上了丢掉', () => {
     const a = vi.fn(); const b = vi.fn()
     applyBusinessPlace({ state: 'waiting', unitIds: [] })

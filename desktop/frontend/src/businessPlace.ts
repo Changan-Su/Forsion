@@ -18,8 +18,12 @@ export const BUSINESS_PACKAGE_ID = 'forsion-business'
 export const businessPlugin = (plugins = usePluginStore.getState().plugins) => pluginDependencyIndex(plugins).get(BUSINESS_PACKAGE_ID)
 const isBusiness = (pluginId: string): boolean => businessPlugin()?.id === pluginId
 
-/** aside = 这个窗口里该收起。正看着它的 Space 时先不收,离开了再收。 */
-export const useBusinessPlace = create<BusinessPlace & { aside: boolean }>(() => ({ state: 'here', unitIds: [], aside: false }))
+/**
+ * aside = 这个窗口里该收起。正看着它的 Space 时先不收,离开了再收。
+ * 个人这边还有没发出去的消息时也不收:那几句话只存在这一份里,收了就没处看、没处重发。发掉或删掉以后,离开时再收。
+ * quiet = 提醒归那边发了。
+ */
+export const useBusinessPlace = create<BusinessPlace & { aside: boolean; quiet: boolean }>(() => ({ state: 'here', unitIds: [], aside: false, quiet: false }))
 /** 因为归了组织那边而没登记的 Space。 */
 export const asideSpaces = new Set<string>()
 export const pluginSetAside = (pluginId: string): boolean => useBusinessPlace.getState().aside && isBusiness(pluginId)
@@ -28,8 +32,8 @@ const HELD_MAX = 50
 let held: Array<() => void> = []
 /** 这条提醒现在能不能弹;不能 = 收下(压着或丢掉),调用方不用再管。 */
 export function businessNoticeMayShow(pluginId: string, send: () => void): boolean {
-  const { state, aside } = useBusinessPlace.getState()
-  if (!aside || !isBusiness(pluginId)) return true
+  const { state, quiet } = useBusinessPlace.getState()
+  if (!quiet || !isBusiness(pluginId)) return true
   const ws = useWorkspace.getState() as { getActiveLeaf?: () => { type: string } | null }
   if (ws.getActiveLeaf?.()?.type.startsWith(`plugin:${pluginId}:`)) return true // 它的页面开在别的 Space 里:那多半是操作的回执
   if (state === 'waiting') held = [...held.slice(1 - HELD_MAX), send]
@@ -37,23 +41,38 @@ export function businessNoticeMayShow(pluginId: string, send: () => void): boole
 }
 
 const looking = (): boolean => { const owner = pluginSpaceOwner.get(useSpaceStore.getState().activeSpaceId); return !!owner && isBusiness(owner) }
+/** 插件的发件箱(它的 src/actions.ts):每个组织、每个人一份,空了就没有这个键。 */
+const unsent = (o: BusinessPlace['owner']): boolean => {
+  const me = o?.accountId.split('::').pop() // 账号 id = 服务器地址::用户 id
+  try { return !!o?.orgIds.some((id) => localStorage.getItem(`forsion-business.outbox.${id}.u:${me}`)) } catch { return false }
+}
 export function applyBusinessPlace(place: BusinessPlace): void {
-  useBusinessPlace.setState({ ...place, aside: place.state !== 'here' && !WINDOW_SPACE_ID && !looking() })
+  const quiet = place.state !== 'here' && !WINDOW_SPACE_ID && !looking()
+  useBusinessPlace.setState({ state: place.state, unitIds: place.unitIds, owner: place.owner, quiet, aside: quiet && !unsent(place.owner) })
   if (place.state === 'waiting') return
   const due = place.state === 'here' ? held : []
   held = []
   for (const send of due) send()
 }
 
-/** 问到第一个答案;装载 Space 之前等它,免得入口闪一下。 */
-export const businessPlaceKnown: Promise<void> = (async () => {
-  const api = typeof window === 'undefined' ? undefined : window.tangu?.localUnits
-  if (!api?.businessPlace) return
-  setPluginNoticeGate(businessNoticeMayShow)
-  api.onBusinessPlace(applyBusinessPlace)
-  useSpaceStore.subscribe((s, p) => {
-    const cur = useBusinessPlace.getState()
-    if (s.activeSpaceId !== p.activeSpaceId && cur.state !== 'here' && !cur.aside) applyBusinessPlace(cur)
-  })
-  try { applyBusinessPlace(await api.businessPlace()) } catch { /* 问不到:照常显示 */ }
-})()
+let known: Promise<void> | null = null
+/**
+ * 问到第一个答案;装载 Space 之前等它,免得入口闪一下。不会失败:问不到就照常显示。
+ * onAside:该收 / 该还的时候重新装载 Space。第一次调用才开始,不在模块顶层做 —— 这个模块和插件仓互相引用,打包后谁先初始化说不准。
+ */
+export function businessPlaceKnown(onAside: () => void): Promise<void> {
+  return (known ??= (async () => {
+    const api = typeof window === 'undefined' ? undefined : window.tangu?.localUnits
+    if (!api?.businessPlace) return
+    try {
+      setPluginNoticeGate(businessNoticeMayShow)
+      api.onBusinessPlace(applyBusinessPlace)
+      useSpaceStore.subscribe((s, p) => {
+        const cur = useBusinessPlace.getState()
+        if (s.activeSpaceId !== p.activeSpaceId && cur.state !== 'here' && !cur.aside) applyBusinessPlace(cur)
+      })
+      applyBusinessPlace(await api.businessPlace())
+    } catch (e) { console.warn('[business] could not ask where Business lives', e) }
+    useBusinessPlace.subscribe((s, p) => { if (s.aside !== p.aside) onAside() })
+  })())
+}

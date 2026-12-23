@@ -80,9 +80,9 @@ async function setUpBusiness(): Promise<void> {
 
 /** 入口第一次收起时说一声;个人这边本来就没装商业版的人不用听。 */
 async function tellMoved(): Promise<void> {
-  const { state, unitIds } = useBusinessPlace.getState()
+  const { state, aside, unitIds } = useBusinessPlace.getState()
   const id = businessPlugin()?.id
-  if (state !== 'moved' || !unitIds.length || !id || !usePluginStore.getState().activeIds.includes(id) || read(MOVED_TOLD_KEY)) return
+  if (state !== 'moved' || !aside || !unitIds.length || !id || !usePluginStore.getState().activeIds.includes(id) || read(MOVED_TOLD_KEY)) return
   await useLocalUnits.getState().refresh()
   const name = nameOf(unitIds[0])
   if (!name || read(MOVED_TOLD_KEY)) return
@@ -107,7 +107,7 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
     const report = (): void => { const look = currentUnitLook(); if (look) api.reportLook(look) }
     window.addEventListener('blur', report)
     report()
-    void pluginsReady.catch(() => {}).then(() => { void tellMoved(); useBusinessPlace.subscribe((s, p) => { if (s.state !== p.state) void tellMoved() }) })
+    void pluginsReady.catch(() => {}).then(() => { void tellMoved(); useBusinessPlace.subscribe((s, p) => { if (s.state !== p.state || s.aside !== p.aside) void tellMoved() }) })
     return
   }
   const report = (): void => {

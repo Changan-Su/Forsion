@@ -31,14 +31,19 @@ export function createBusinessPlace(d: {
   onChange(place: BusinessPlace): void
 }) {
   let place: BusinessPlace = { state: 'here', unitIds: [] }
-  let owner: string | null = null
+  type Owner = NonNullable<BusinessPlace['owner']>
+  let owner: Owner | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
-  const recall = (): string | null => {
-    try { const v = (JSON.parse(readFileSync(d.file, 'utf8')) as { accountId?: unknown }).accountId; return typeof v === 'string' && v ? v : null } catch { return null }
+  const recall = (): Owner | null => {
+    try {
+      const v = JSON.parse(readFileSync(d.file, 'utf8')) as Partial<Owner> | null
+      return typeof v?.accountId === 'string' && v.accountId && Array.isArray(v.orgIds) ? { accountId: v.accountId, orgIds: v.orgIds.filter((x) => typeof x === 'string') } : null
+    } catch { return null }
   }
-  const remember = (accountId: string | null): void => {
-    owner = accountId
-    try { if (accountId) writeFileSync(d.file, JSON.stringify({ accountId })); else rmSync(d.file, { force: true }) } catch { /* 记不住:下次启动入口先露一会儿 */ }
+  const remember = (next: Owner | null): void => {
+    if (JSON.stringify(next) === JSON.stringify(owner)) return
+    owner = next
+    try { if (next) writeFileSync(d.file, JSON.stringify(next)); else rmSync(d.file, { force: true }) } catch { /* 记不住:下次启动入口先露一会儿 */ }
   }
   const become = (next: BusinessPlace): void => {
     if (next.state !== 'waiting' && timer) { clearTimeout(timer); timer = null }
@@ -46,7 +51,7 @@ export function createBusinessPlace(d: {
     place = next
     d.onChange(place)
   }
-  const here = (): void => { if (owner) remember(null); become({ state: 'here', unitIds: [] }) }
+  const here = (): void => { remember(null); become({ state: 'here', unitIds: [] }) }
 
   const check = (): void => {
     const account = d.account()
@@ -55,15 +60,15 @@ export function createBusinessPlace(d: {
     const mine = account && members && units
       ? [...members].map((id) => units.find((u) => u.org.id === id && u.org.accountId === account)?.id) : null
     if (account && mine?.length && mine.every((id) => id && d.ready().has(id))) {
-      if (owner !== account) remember(account)
-      become({ state: 'moved', unitIds: mine as string[] })
+      remember({ accountId: account, orgIds: [...members!] })
+      become({ state: 'moved', unitIds: mine as string[], owner: owner! })
       return
     }
-    if (account === null || (account && owner !== account) || members?.size === 0 || mine?.some((id) => id && d.failed(id))) { here(); return }
+    if (account === null || (account && owner?.accountId !== account) || members?.size === 0 || mine?.some((id) => id && d.failed(id))) { here(); return }
     if (!owner) { become({ state: 'here', unitIds: [] }); return }
     timer ??= setTimeout(() => { timer = null; here() }, WAIT_MS)
     timer.unref?.()
-    become({ state: 'waiting', unitIds: place.unitIds })
+    become({ state: 'waiting', unitIds: place.unitIds, owner })
   }
   owner = recall()
   return { check, get: (): BusinessPlace => place }

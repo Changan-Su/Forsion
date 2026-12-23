@@ -41,7 +41,7 @@ import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
-import { asideSpaces, businessPlaceKnown, pluginSetAside, useBusinessPlace } from './businessPlace'
+import { asideSpaces, businessPlaceKnown, pluginSetAside } from './businessPlace'
 import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
@@ -265,8 +265,6 @@ export function loadUserSpaces(): Promise<void> {
   return loadChain
 }
 
-useBusinessPlace.subscribe((s, p) => { if (s.aside !== p.aside) void loadUserSpaces() }) // 第一个答案也走这里:那时还没装载过,排在第一遍前面跑一趟,无害
-
 /** Finish startup after an asynchronous user/plugin Space becomes available.
  *
  * This used to live only in bootstrapEngine's first `loadUserSpaces()` callback. A bundled Space whose
@@ -359,7 +357,7 @@ export function settleAsyncStartupSpace(): void {
   if (final) asyncStartupSpaceResolved = true
 }
 async function loadUserSpacesOnce(): Promise<void> {
-  await businessPlaceKnown
+  await businessPlaceKnown(() => { void loadUserSpaces() })
   const list = await window.tangu?.spacesList?.(readDisabledPluginIds()).catch(() => null)
   if (!list) return // 无桥(Web/移动)→ 不装载;空数组仍需走注销分支(最后一个插件被卸时清干净)
   const appVersion = await window.tangu?.appVersion?.().catch(() => null) ?? null
