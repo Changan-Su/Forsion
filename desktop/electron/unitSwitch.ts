@@ -5,9 +5,10 @@
  *   目标:取走请求 → 换上外观、摆到同一个位置 → 显示出来 → 写回执。
  *
  * 规矩:
- *   · 收到回执才收起。没收到(超时、启动被拒、进程退出)就留在原地;
+ *   · 收到回执才收起。没收到(超时、启动被拒、进程退出、对方回执说没显示出来)就留在原地;
+ *   · 两边同时要切到对方:收到对方请求的那份留下来,不再等自己的回执,不然会两边都收起。显示和收起排队做,不交错;
  *   · 收起的那一份盯着对方的进程,对方退出或崩了就把窗口放回来:文件夹 Unit 没有托盘,收起后没别的入口;
- *   · 请求和回执放在名册旁边(默认那台的 userData)。只有 Unit id 和数字,没有路径;不进启动参数。
+ *   · 请求和回执放在名册旁边(默认那台的 userData)。里面是 Unit id、窗口位置、白名单里的外观键,没有路径和登录;不进启动参数。
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync, rmSync, watch, type FSWatcher } from 'node:fs'
@@ -72,6 +73,15 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   const alive = d.alive ?? pidAlive
   const now = d.now ?? Date.now
   let switching = false
+  let arriving = 0
+  /** 等回执的时候对方先切了过来:这边留下。 */
+  let crossed = false
+  let tail: Promise<unknown> = Promise.resolve()
+  const inTurn = <T>(run: () => T | Promise<T>): Promise<T> => {
+    const p = tail.then(run)
+    tail = p.catch(() => {})
+    return p
+  }
   let peer: ReturnType<typeof setInterval> | null = null
   let watcher: FSWatcher | null = null
 
@@ -90,10 +100,19 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   }
   const stay = (): void => { if (peer) clearInterval(peer); peer = null }
   const arrive = async (r: UnitSwitchRequest): Promise<void> => {
-    if (!r.place) return
+    const { place } = r
+    if (!place) return
     stay()
-    await d.show(r.place)
-    writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid })}\n`, undefined, 0o600)
+    if (switching) crossed = true
+    const reply = (shown: boolean): void => writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid, shown })}\n`, undefined, 0o600)
+    arriving++
+    try {
+      await inTurn(() => d.show(place))
+      reply(true)
+    } catch (e) {
+      reply(false)
+      throw e
+    } finally { arriving-- }
   }
   /** 取一次请求。回 true = 有人要切过来(窗口由 arrive 摆好再显示,别的路不用再显示)。 */
   const receive = (): boolean => {
@@ -119,13 +138,15 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     receive,
     /** 另开窗口:只把外观带过去。 */
     sendLook(to: UnitRef, look: unknown): void {
+      if (switching) return // 只有一份请求文件:别盖掉正在等的那次切换
       try { post(to, null, look) } catch (e) { d.log(`[unit-switch] look not sent: ${(e as Error)?.message || e}`) }
     },
     async switchTo(to: UnitRef, look: unknown): Promise<SwitchOutcome> {
-      if (switching) return { ok: false, reason: 'busy' }
+      if (switching || arriving) return { ok: false, reason: 'busy' }
       const place = d.place()
       if (!place) return { ok: false, reason: 'io' }
       switching = true
+      crossed = false
       let nonce = ''
       try {
         nonce = post(to, place, look)
@@ -133,12 +154,15 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
         let spawned = false
         let exit: { code: number | null } | null = null
         for (;;) {
+          if (crossed) return { ok: true }
           const reply = readJson(replyFile)
           if (reply?.nonce === nonce && typeof reply.pid === 'number') {
             const pid = reply.pid
             rmSync(replyFile, { force: true })
+            if (reply.shown !== true) return { ok: false, reason: 'refused' }
             stay()
-            await d.hide()
+            await inTurn(d.hide)
+            if (crossed) return { ok: true } // 收起的当口对方又切了回来
             peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
             peer.unref?.()
             return { ok: true }

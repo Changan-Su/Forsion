@@ -32,14 +32,15 @@ export async function hideWindows(main: BrowserWindow | null): Promise<BrowserWi
 
 export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present: (win: BrowserWindow) => void): Promise<void> {
   if (win.isMinimized()) win.restore()
-  if (win.isFullScreen() && place.state !== 'fullscreen') {
+  const elsewhere = screen.getDisplayMatching(win.getBounds()).id !== screen.getDisplayMatching(place.bounds).id
+  if (win.isFullScreen() && (place.state !== 'fullscreen' || elsewhere)) {
     const left = once(win, 'leave-full-screen', FULLSCREEN_MS)
     win.setFullScreen(false)
     await left
   }
   if (win.isDestroyed()) throw new Error('the main window is gone')
   if (!win.isFullScreen()) {
-    if (win.isMaximized() && place.state !== 'maximized') win.unmaximize()
+    if (win.isMaximized() && (place.state !== 'maximized' || elsewhere)) win.unmaximize()
     // 那块屏幕已经拔了:留在自己原来的位置
     const area = screen.getDisplayMatching(place.bounds).bounds
     const b = place.bounds
@@ -52,4 +53,5 @@ export async function showAt(win: BrowserWindow, place: UnitWindowPlace, present
     win.setFullScreen(true)
     await entered
   }
+  if (win.isDestroyed() || !win.isVisible() || win.webContents.isCrashed()) throw new Error('the main window did not come up')
 }

@@ -356,8 +356,13 @@ const unitSwitch = PRODUCT.agentBackend && !SANDBOX && (MACHINE_OWNER || LOCAL_U
   hide: async () => { hiddenForSwitch = await hideWindows(mainWindow) },
   show: async (place) => {
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
-    if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow()
+      const web = mainWindow!.webContents
+      await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
+    }
     hideMainOnLaunch = false
+    if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
     bringBackHidden()
     await showAt(mainWindow!, place, present)
     if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) // 从后台冒出来的 app,macOS 不一定给它键盘焦点

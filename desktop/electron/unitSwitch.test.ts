@@ -49,6 +49,32 @@ describe('原地切换的交接', () => {
     expect(org!.d.show).toHaveBeenCalledWith(PLACE)
   })
 
+  it('两边同时切向对方:总有一边留着;收起和显示不交错', async () => {
+    const seen = { default: true, org: true }
+    const slow = () => new Promise((r) => setTimeout(r, 60))
+    const mk = (self: string, k: 'default' | 'org') => side(self, { hide: vi.fn(async () => { await slow(); seen[k] = false }), show: vi.fn(async () => { await slow(); seen[k] = true }) })
+    const me = mk('default', 'default')
+    const org = mk(ORG, 'org')
+    me.u.listen(); org.u.listen()
+    for (const gap of [0, 5, 40, 90, 150, 220]) {
+      seen.default = seen.org = true
+      const a = me.u.switchTo(ORG, null)
+      await new Promise((r) => setTimeout(r, gap))
+      const b = org.u.switchTo('default', null)
+      await Promise.all([a, b])
+      await new Promise((r) => setTimeout(r, 200))
+      expect([gap, Number(seen.default) + Number(seen.org)]).toEqual([gap, 1])
+    }
+  })
+
+  it('对方回执说没显示出来:马上留在原地,不等满一分钟', async () => {
+    const org = side(ORG, { show: vi.fn(async () => { throw new Error('the main window did not come up') }) })
+    const me = side('default')
+    org.u.listen()
+    expect(await me.u.switchTo(ORG, null)).toEqual({ ok: false, reason: 'refused' })
+    expect(me.d.hide).not.toHaveBeenCalled()
+  })
+
   it('拉不起来、拒绝启动 → 留在原地,请求不留下', async () => {
     const no = side('default', { stopped: () => true, spawn: () => false })
     expect(await no.u.switchTo(ORG, null)).toEqual({ ok: false, reason: 'io' })
@@ -57,15 +83,6 @@ describe('原地切换的交接', () => {
     expect(no.d.hide).not.toHaveBeenCalled()
     expect(refused.d.hide).not.toHaveBeenCalled()
     expect(leftovers()).toEqual([])
-  })
-
-  it('对方摆不出来就不回执:这边不收起', async () => {
-    const org = side(ORG, { show: async () => { throw new Error('no window') } })
-    const me = side('default')
-    org.u.listen()
-    const going = me.u.switchTo(ORG, null)
-    expect(await Promise.race([going, new Promise((r) => setTimeout(() => r('waiting'), 600))])).toBe('waiting')
-    expect(me.d.hide).not.toHaveBeenCalled()
   })
 
   it('切走以后对方没了 → 把自己的窗口放回来;自己已经出来了就不再盯', async () => {
@@ -89,7 +106,7 @@ describe('原地切换的交接', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('过期的、给别人的、写坏的请求都不理;给别人的不删', () => {
+  it('过期的、给别人的、写坏的请求都不理;给别人的不删', async () => {
     const file = join(dir, 'unit-switch.json')
     const org = side(ORG)
     const req = { schema: 1, nonce: 'n', from: 'default', to: ORG, at: Date.now(), place: PLACE, look: null }
@@ -102,7 +119,7 @@ describe('原地切换的交接', () => {
     expect(existsSync(file)).toBe(true)
     writeFileSync(file, JSON.stringify(req))
     expect(org.u.receive()).toBe(true)
-    expect(org.d.show).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(org.d.show).toHaveBeenCalledTimes(1))
   })
 
   it('另开窗口只带外观:不摆窗口、不回执', () => {

@@ -94,7 +94,7 @@ const deny = { ok: false as const, code: 'io' as const, detail: 'only the main w
 
 export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   const ctx: LocalUnitsContext = { registryFile: d.registryFile, channel: d.channel, self: d.self, home: d.home, guard: d.guard, text: (k) => mt(`main.localUnits.${k}`) }
-  /** 组织的 Unit 文件夹没了,标记也就没了:归属从账本补,面板才能给「重新建一份」。 */
+  /** 找不到标记文件(文件夹或标记没了)就读不出归属,从账本补,面板才能给「重新建一份」。 */
   const snapshot = (): LocalUnitsSnapshot => {
     const s = listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
     return { ...s, units: s.units.map((u) => {
