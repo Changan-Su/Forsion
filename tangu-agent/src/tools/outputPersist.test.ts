@@ -4,6 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { persistLargeOutput, formatToolOutput, readToolOutput, toolOutputTokenBudget } from './outputPersist.js';
 import { estimateTokensRough } from '../services/contextBudget.js';
+import { paginate, truncateBashOutput } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 let home: string;
 const ctx = { execMode: 'host', runId: 'r-test', userId: 'u', appId: 'tangu', sessionId: 's', contextWindow: 128000 } as ToolContext;
@@ -171,4 +172,44 @@ it('spilled web content keeps its untrusted note on the preview and on every pag
   // 不是网页内容的落盘结果不带这句
   const plain = await persistLargeOutput(small, 'unit', 'data\n'.repeat(3000));
   expect(JSON.parse(await readToolOutput(small, { id: plain.id, offset: 0, limit: 100 })).note).toBeUndefined();
+});
+
+describe('cuts never split an emoji', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  // Both parities at both ends: the head cut depends on the prefix, the tail cut on the suffix.
+  const cases = ['', 'a'].flatMap(pre => ['', 'z'].map(post => `${pre}${'😀'.repeat(30_000)}${post}`));
+  it('in the stored preview, with or without a readable artifact', async () => {
+    for (const contextWindow of [128_000, 100_020, 60_000]) for (const full of cases) {
+      const c = { ...ctx, contextWindow };
+      const { preview } = await persistLargeOutput(c, 'unit', full);
+      expect(lone.test(preview)).toBe(false);
+      const [head, tail] = preview.split(/\n…\[omitted \d+ of \d+ characters\]…\n/);
+      expect(Number(/omitted (\d+)/.exec(preview)![1])).toBe(full.length - head.length - tail.length);
+      expect(lone.test(await formatToolOutput({ ...c, canReadToolOutput: false }, 'unit', full))).toBe(false);
+    }
+  });
+  it('in command output and read_file pages', async () => {
+    for (const full of cases) {
+      const out = await truncateBashOutput(full);
+      expect(lone.test(out)).toBe(false);
+      const [head, tail] = out.split(/\n…\[[^\]]*\]…\n/);
+      expect(Number(/…\[(\d+) chars omitted/.exec(out)![1])).toBe(full.length - head.length - tail.length);
+      expect(lone.test(paginate(full))).toBe(false);
+    }
+  });
+  it('in read_tool_output pages, which still advance at limit 1 and rebuild the text', async () => {
+    const full = `a${'😀b'.repeat(8000)}`;
+    const { id } = await persistLargeOutput(ctx, 'unit', full);
+    for (const extra of [{}, { contains: '😀' }]) {
+      let offset: number | null = 0, rebuilt = '', pages = 0;
+      while (offset !== null && pages++ < 200) {
+        const page = JSON.parse(await readToolOutput(ctx, { id, offset, limit: 701, ...extra }));
+        const text = page.text ?? page.matches.map((m: any) => m.text).join('');
+        expect(lone.test(text)).toBe(false);
+        rebuilt += text; offset = page.nextOffset;
+      }
+      expect(rebuilt).toBe(full);
+    }
+    expect(JSON.parse(await readToolOutput(ctx, { id, offset: 1, limit: 1 }))).toMatchObject({ text: '😀', nextOffset: 3 });
+  });
 });
