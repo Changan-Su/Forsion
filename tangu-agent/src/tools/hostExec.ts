@@ -185,6 +185,7 @@ function relDisplay(ctx: ToolContext, abs: string): string {
 // ⚠️ import + export 两行都要:纯 `export … from` 不会把名字带进本模块作用域,
 //    下面三个工具里的 withWriteLock(...) 会解析不到。
 import { withWriteLock } from './writeLock.js';
+import { headChars, tailChars } from '../core/util/textCut.js';
 export { withWriteLock };
 
 /** cat -n 风格按行分页(host read_file):每行前缀「右对齐行号 + Tab」(1-based),带 [lines a-b of N] 头。
@@ -198,7 +199,7 @@ export function paginate(text: string, offset?: number, limit?: number, pathHint
   const end = Math.min(start + cappedLimit, total);
   let body = lines.slice(start, end).map((l, i) => String(start + i + 1).padStart(6) + '\t' + l).join('\n');
   let trimmed = false;
-  if (body.length > READ_MAX_CHARS) { body = body.slice(0, READ_MAX_CHARS); trimmed = true; }
+  if (body.length > READ_MAX_CHARS) { body = headChars(body, READ_MAX_CHARS); trimmed = true; }
   // 截断消息即导航指令(借 pi):不只报「截了」,给出能一次命中的下一步参数。
   // trimmed 时末行可能被腰斩,续读从「保住的最后一行」重新开始(kept-1 = 该行的 0-based 行号)。
   // 单行独超上限时「同 offset 更小 limit」会永远原地打转(Codex 评审 #10)→ 指路 shell 逃生舱。
@@ -214,8 +215,9 @@ export function paginate(text: string, offset?: number, limit?: number, pathHint
 /** 大输出 head+tail 截断（host 模式无云工作区落盘）。 */
 function truncateOutput(text: string, head = 4000, tail = 1500): string {
   if (text.length <= head + tail) return text;
-  const omitted = text.length - head - tail;
-  return text.slice(0, head) + `\n…[${omitted} chars omitted]…\n` + text.slice(-tail);
+  const first = headChars(text, head), last = tailChars(text, tail);
+  const omitted = text.length - first.length - last.length;
+  return first + `\n…[${omitted} chars omitted]…\n` + last;
 }
 
 /** bash 输出截断(借 pi,07-30 归因轮):截断不再是信息湮灭——全量落盘临时文件、路径回传,
@@ -230,8 +232,9 @@ export async function truncateBashOutput(text: string, head = 4000, tail = 1500)
     await fs.writeFile(p, text, 'utf-8');
     saved = ` captured output saved to ${p} — read/grep that file if you need the omitted part;`;
   } catch { /* 落盘失败退化为纯截断 */ }
-  const omitted = text.length - head - tail;
-  return text.slice(0, head) + `\n…[${omitted} chars omitted (${totalLines} lines total);${saved} showing head+tail]…\n` + text.slice(-tail);
+  const first = headChars(text, head), last = tailChars(text, tail);
+  const omitted = text.length - first.length - last.length;
+  return first + `\n…[${omitted} chars omitted (${totalLines} lines total);${saved} showing head+tail]…\n` + last;
 }
 
 function runBash(

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { persistLargeOutput, formatToolOutput, readToolOutput, toolOutputTokenBudget } from './outputPersist.js';
 import { estimateTokensRough } from '../services/contextBudget.js';
+import { paginate, truncateBashOutput } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 let home: string;
 const ctx = { execMode: 'host', runId: 'r-test', userId: 'u', appId: 'tangu', sessionId: 's', contextWindow: 128000 } as ToolContext;
@@ -185,6 +186,15 @@ describe('cuts never split an emoji', () => {
       const [head, tail] = preview.split(/\n…\[omitted \d+ of \d+ characters\]…\n/);
       expect(Number(/omitted (\d+)/.exec(preview)![1])).toBe(full.length - head.length - tail.length);
       expect(lone.test(await formatToolOutput({ ...c, canReadToolOutput: false }, 'unit', full))).toBe(false);
+    }
+  });
+  it('in command output and read_file pages', async () => {
+    for (const full of cases) {
+      const out = await truncateBashOutput(full);
+      expect(lone.test(out)).toBe(false);
+      const [head, tail] = out.split(/\n…\[[^\]]*\]…\n/);
+      expect(Number(/…\[(\d+) chars omitted/.exec(out)![1])).toBe(full.length - head.length - tail.length);
+      expect(lone.test(paginate(full))).toBe(false);
     }
   });
   it('in read_tool_output pages, which still advance at limit 1 and rebuild the text', async () => {
