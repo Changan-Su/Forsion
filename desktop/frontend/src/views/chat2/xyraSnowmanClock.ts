@@ -15,7 +15,6 @@ interface Art {
 
 export const ART: Art = XyraFan
 export const FRAME_MS = 80
-export const XYRA_SLUG = 'xyra'
 
 /** frame = 剧情帧，snow = 飘雪帧。分开计数：有草稿时剧情往回绕，雪不能跟着跳。 */
 export interface Clock { frame: number; snow: number }
@@ -48,10 +47,9 @@ export function paint(out: Uint8ClampedArray, c: Clock, still: boolean): void {
   }
 }
 
-/** 只陪 Xyra 自己的空白单聊。小窗、子会话面板、私聊、编码工作室、画布、群聊 / 团队、外部引擎，
- *  以及插件自带空会话卡的模式都不出场。 */
+/** 空对话里常驻，跟选了哪个 Agent、团队、群聊或外部引擎无关。
+ *  小窗、子会话面板、私聊、编码工作室、画布，以及插件自带空会话卡、或在输入卡上方放快捷按钮的模式不出场。 */
 export function snowmanOn(o: {
-  slug: string
   empty: boolean
   mini: boolean
   child: boolean
@@ -59,10 +57,6 @@ export function snowmanOn(o: {
   studio: boolean
   canvas: boolean
   modeCard: boolean
-  cfg: { teamSlug?: unknown; groupChat?: unknown; teamMember?: unknown; soloEngineId?: unknown; engineId?: unknown }
 }): boolean {
-  if (o.slug !== XYRA_SLUG || !o.empty) return false
-  if (o.mini || o.child || o.dm || o.studio || o.canvas || o.modeCard) return false
-  const c = o.cfg
-  return !c.teamSlug && !c.groupChat && !c.teamMember && !c.soloEngineId && !c.engineId
+  return o.empty && !(o.mini || o.child || o.dm || o.studio || o.canvas || o.modeCard)
 }

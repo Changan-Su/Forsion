@@ -994,8 +994,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const canvasOn = canvasAllowed && canvasPref.on
   // 会话列表里带着最后一句话的不是没聊过，是历史没读到：不出场
   const snowman = snowmanOn({
-    slug: chatAgentSlug, empty: !hasMessages && !historyLoading && !activeSession?.last_line, mini: !!params.miniSurface, child: !!params.childSurface,
-    dm, studio: !!studioChat, canvas: canvasOn, modeCard: !!modeRender.empty, cfg: mvCfg,
+    empty: !hasMessages && !historyLoading && !activeSession?.last_line, mini: !!params.miniSurface, child: !!params.childSurface,
+    dm, studio: !!studioChat, canvas: canvasOn, modeCard: !!modeRender.empty || !!modeRender.composer?.quick?.length,
   })
   const [canvasExit, setCanvasExit] = useState(false) // 刚切回对话:画布留一会儿播退场
   // 按下「对话 / 画布」胶囊那一刻就量好对齐哪条:松手时胶囊先激活这个视图,那一下对话流的滚动位置会短暂归零(台架实测),再量就歪了
