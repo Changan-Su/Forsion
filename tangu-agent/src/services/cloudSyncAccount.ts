@@ -53,11 +53,25 @@ export function registerAgentSyncIdentity(cloud: AgentFilesBrain, origin: string
   });
 }
 
+/**
+ * 宿主说这份引擎不参加按账号的同步(桌面里组织的 Unit;它和个人那份登着同一个账号,一同步两份就在云端合到一起)。
+ * 身份回 null = 和没登录一样:Agent 文件、「我的资料」、记忆的同步都从这里拿身份,拿不到就不推不拉。模型、额度等不看它,照常用。
+ * 每次现读环境变量,不缓存。本机按账号分的设置目录不是同步,认账号走 settingsAccountKey,不受它管。
+ */
+export const accountSyncOff = (): boolean => process.env.FORSION_ACCOUNT_SYNC === 'off';
+
 export function agentSyncIdentity(cloud: AgentFilesBrain | undefined, userId: string): AgentSyncIdentity | null {
+  return accountSyncOff() ? null : signedInIdentity(cloud, userId);
+}
+
+function signedInIdentity(cloud: AgentFilesBrain | undefined, userId: string): AgentSyncIdentity | null {
   if (!cloud) return null;
   const resolve = identities.get(cloud);
   return resolve ? resolve() : userId ? cloudIdentity('local-adapter', userId) : null;
 }
+
+/** 本机 human/Settings/<账号>/ 用哪一格。只认本机目录,不同步的那份也要它(日历的显示设置存在这里)。 */
+export const settingsAccountKey = (cloud: AgentFilesBrain | undefined, userId: string): string | undefined => signedInIdentity(cloud, userId)?.settingsKey;
 
 export function agentSyncScope(cloud: AgentFilesBrain | undefined, userId: string): string | null {
   return agentSyncIdentity(cloud, userId)?.scope ?? null;

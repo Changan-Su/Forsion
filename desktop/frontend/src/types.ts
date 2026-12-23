@@ -799,6 +799,8 @@ declare global {
       unitsShowMain?(): void
       /** 本机多 Unit(这台电脑上的文件夹 Unit):只在主窗、有本机引擎、不是插件沙箱时存在。不依赖登录或云端扩展。 */
       localUnits?: LocalUnitsApi
+      /** false = 这份 Forsion 不参加按账号的同步(组织的 Unit)。见 services/accountSyncOff.ts。 */
+      accountSync?: boolean
       unitsAddToDesktop?(input: { id: string; fallbackName?: string; iconPng?: string }): Promise<{ ok: true; path: string } | { ok: false; code: string; detail?: string }>
       /** 本机已配对的来访设备(T1)与回收。 */
       unitsPairedList?(): Promise<UnitPairedDevice[]>

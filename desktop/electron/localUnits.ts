@@ -22,7 +22,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   LOCAL_UNIT_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitMarker, parseLocalUnitRegistry,
-  type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
+  type LocalUnitChannel, type LocalUnitMarker, type LocalUnitOrg, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
 } from '../shared/localUnits'
 import { legacyDevUnitsParent, machineDataRoots } from './clearDataPaths'
@@ -567,7 +567,7 @@ function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): Lo
   if (marker.id !== entry.id || marker.channel !== ctx.channel) return { ...base, name: marker.name, icon: marker.icon, state: 'mismatch' }
   // 运行记录读不出 = 不知道:按在跑显示(和装更新、从列表移除同一口径)
   const running = current || localUnitRunState(localUnitPaths(entry.path).appData, ctx.alive).state !== 'stopped'
-  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped' }
+  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped', ...(marker.org ? { org: marker.org } : {}) }
 }
 
 export function listLocalUnits(ctx: LocalUnitsContext & { defaultParent: string }): LocalUnitsSnapshot {
@@ -614,6 +614,8 @@ const cleanIcon = (v: unknown): string => (typeof v === 'string' ? Array.from(v.
 /** 新建:名字 → 文件夹名;目标已存在 → path_exists;写标记、建三个子目录、登记。不打开。登记失败 → 把刚建的文件夹收掉。 */
 export async function createLocalUnit(ctx: LocalUnitsContext & {
   name: unknown; icon: unknown; parentDir?: unknown; defaultParent: string; now?: number; newId?: () => string
+  /** 建成组织的 Unit(只由主进程给,渲染层的 create 不转交这一项)。 */
+  org?: LocalUnitOrg
 }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> {
   const name = typeof ctx.name === 'string' ? ctx.name.trim() : ''
   if (!isValidLocalUnitName(name)) return fail('name_invalid')
@@ -638,7 +640,7 @@ export async function createLocalUnit(ctx: LocalUnitsContext & {
     return (e as NodeJS.ErrnoException).code === 'EEXIST' ? fail('path_exists') : fail('io', (e as Error).message)
   }
   const now = ctx.now ?? Date.now()
-  const marker: LocalUnitMarker = { schema: 1, id: (ctx.newId ?? randomUUID)(), name, icon: cleanIcon(ctx.icon), channel: ctx.channel, createdAt: now }
+  const marker: LocalUnitMarker = { schema: ctx.org ? 2 : 1, id: (ctx.newId ?? randomUUID)(), name, icon: cleanIcon(ctx.icon), channel: ctx.channel, createdAt: now, ...(ctx.org ? { org: ctx.org } : {}) }
   const undo = (): void => { try { rmSync(target, { recursive: true, force: true }) } catch { /* 留着也只是个空壳 */ } }
   try {
     const p = localUnitPaths(target)
@@ -786,7 +788,7 @@ export async function quitLocalUnitsForInstall(o: {
  *     TANGU_USER_ID;
  *   · 连到这一份的进程 / 端口:TANGU_BACKEND_URL、TANGU_PORT、TANGU_HOST、TANGU_MCP_OAUTH_PORT、TANGU_BROWSER_EXTENSION(_PORT)、
  *     PI_CU_SOCKET_PATH、FORSION_HOST_STDIN;
- *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、ELECTRON_RUN_AS_NODE。
+ *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、FORSION_ACCOUNT_SYNC、ELECTRON_RUN_AS_NODE。
  * 留着的是整机通用的(云端地址、Node / bash / Python 路径、台架开关、开发版的渲染层地址……)。
  */
 export const SPAWN_ENV_STRIP = new RegExp(`^(${[
@@ -796,7 +798,7 @@ export const SPAWN_ENV_STRIP = new RegExp(`^(${[
   'TANGU_TOKEN', 'TANGU_TOKEN_FILE', 'TANGU_LOCAL_TOKEN', 'TANGU_REMOTE_MARK_SECRET', 'TANGU_USER_ID',
   'TANGU_BACKEND_URL', 'TANGU_PORT', 'TANGU_HOST', 'TANGU_MCP_OAUTH_PORT', 'TANGU_BROWSER_EXTENSION', 'TANGU_BROWSER_EXTENSION_PORT',
   'PI_CU_SOCKET_PATH', 'FORSION_HOST_STDIN',
-  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'ELECTRON_RUN_AS_NODE',
+  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'FORSION_ACCOUNT_SYNC', 'ELECTRON_RUN_AS_NODE',
 ].join('|')})$`)
 export function localUnitSpawnEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}

@@ -29,8 +29,13 @@ export const LOCAL_UNIT_DIRS = { home: 'home', appData: 'app-data', workspace: '
 /** stable = 安装版,dev = 开发版;两边各有各的名册,跨通道打开一律拒绝。 */
 export type LocalUnitChannel = 'stable' | 'dev'
 
+/** 这台 Unit 属于哪个组织(哪个云账号下的)。带它的 Unit 不参加任何按账号的同步(electron/hostRole.ts 的 accountSyncAllowed)。 */
+export interface LocalUnitOrg { id: string; accountId: string }
+
 export interface LocalUnitMarker {
-  schema: 1
+  /** 2 = 组织的 Unit(必带 org)。单独一个版本号是为了让不认识 org 的旧版本读不懂、拒绝打开:旧版本会把它当成普通 Unit
+   *  拿去按账号同步,改名时还会把 org 写丢。 */
+  schema: 1 | 2
   /** uuid,创建时生成,之后不变。 */
   id: string
   name: string
@@ -38,6 +43,7 @@ export interface LocalUnitMarker {
   icon: string
   channel: LocalUnitChannel
   createdAt: number
+  org?: LocalUnitOrg
 }
 
 export interface LocalUnitRegistryEntry {
@@ -69,6 +75,8 @@ export interface LocalUnitRow {
   /** 给人看的路径(家目录缩成 ~)。 */
   displayPath: string
   state: LocalUnitState
+  /** 组织的 Unit 才有。 */
+  org?: LocalUnitOrg
   /** 这一行就是当前这个进程自己。 */
   current: boolean
 }
@@ -160,13 +168,25 @@ export function isValidLocalUnitName(name: string): boolean {
 export function parseLocalUnitMarker(raw: unknown): LocalUnitMarker | null {
   if (!raw || typeof raw !== 'object') return null
   const m = raw as Record<string, unknown>
-  if (m.schema !== 1) return null
+  const org = parseLocalUnitOrg(m.org)
+  // schema 1 不许带 org、schema 2 必须带:两者对不上 = 看不懂,不猜成「普通 Unit」
+  if (m.schema === 1 ? m.org !== undefined : m.schema !== 2 || !org) return null
   if (typeof m.id !== 'string' || !/^[0-9a-f-]{8,64}$/i.test(m.id)) return null
   if (typeof m.name !== 'string' || !m.name.trim()) return null
   if (typeof m.icon !== 'string') return null
   if (m.channel !== 'stable' && m.channel !== 'dev') return null
   if (typeof m.createdAt !== 'number' || !Number.isFinite(m.createdAt)) return null
-  return { schema: 1, id: m.id, name: m.name, icon: m.icon, channel: m.channel, createdAt: m.createdAt }
+  const base = { id: m.id, name: m.name, icon: m.icon, channel: m.channel, createdAt: m.createdAt } as const
+  return org ? { schema: 2, ...base, org } : { schema: 1, ...base }
+}
+
+/** 组织 id 与账号 id:非空、不含控制字符、长度有上限;不对 → null。 */
+export function parseLocalUnitOrg(raw: unknown): LocalUnitOrg | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { id, accountId } = raw as Record<string, unknown>
+  // eslint-disable-next-line no-control-regex
+  const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 512 && !/[\u0000-\u001f\u007f]/.test(v)
+  return ok(id) && ok(accountId) ? { id, accountId } : null
 }
 
 /** 解析名册;结构不对返回 null(= 读不出,不是空名册)。重复 id 只留第一条。 */

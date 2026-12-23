@@ -7,6 +7,7 @@
  *            打开同步 / 扩大范围时页底出汇总卡(3B 内容 + 2B 主按钮「开始同步，不一样的留较新的」)。
  * 数据与动作一律经 sync/v2/client.ts(两层回复:外层 {ok,value|error},内层软失败 {error})。
  */
+import { accountSyncDisabled } from '../services/accountSyncOff'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Lock, RefreshCw, UserRound } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
@@ -159,7 +160,20 @@ function refreshHumanStatus(): void {
 
 /** 门控:哪一种都不比今天少东西(compat / 老 Extend 原样给今天的 UI)。 */
 /** legacy = 今天的整页(compat / 老 Extend / Extend 停用时画);drive = 完整模式下「同步到网盘（原来的方式）」卡里的那份。 */
-export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
+export function SyncSettings(props: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
+  return accountSyncDisabled() ? <AccountSyncOffPage /> : <AccountSyncSettings {...props} />
+}
+
+function AccountSyncOffPage() {
+  const { t } = useI18n()
+  return (
+    <div className="ssync-page" data-ssync-mode="disabled">
+      <div className="ssync-off" role="status"><b>{t('ssync.disabled.title')}</b><p>{t('ssync.disabled.desc')}</p></div>
+    </div>
+  )
+}
+
+function AccountSyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
   const legacyStop = useVaultSyncRaw((s) => s.legacyStop)

@@ -274,6 +274,8 @@ registerMessages({
   'ssync.driveHide': { zh: '收起', en: 'Hide' },
   'ssync.targetChanged': { zh: '这个网盘的位置或账号变了：请新建一个网盘再配对', en: 'This drive’s location or account changed. Add it as a new drive and pair again' },
   // 停用 / 读不出
+  'ssync.disabled.title': { zh: '这个组织的内容只在这台电脑上', en: "This organization's content stays on this computer" },
+  'ssync.disabled.desc': { zh: '这里的笔记、Agent、记忆和设置不会同步，也不会和你个人那边的合到一起。组织自己的同步以后提供。', en: "Notes, agents, memory and settings here don't sync, and they don't merge with your personal ones. Syncing for organizations will come later." },
   'ssync.off.title': { zh: '同步到蓬洲云在 Forsion Extend 里，它已停用', en: 'Syncing to Penzor Cloud lives in Forsion Extend, which is turned off' },
   'ssync.off.desc': { zh: '同步到蓬洲云的库由 Forsion Extend 负责，现在停了；启用后重启 Forsion 就接着同步。下面原来方式的网盘同步不归它管，照旧在这里设置。', en: 'Vaults syncing to Penzor Cloud run in Forsion Extend, so they’ve stopped. Turn it on and restart Forsion to pick up where they left off. Network drive sync set up the old way below doesn’t depend on it and is still managed here.' },
   'ssync.off.notLoaded': { zh: 'Forsion Extend 没有加载起来，同步到蓬洲云暂时不能用', en: 'Forsion Extend didn’t load, so syncing to Penzor Cloud isn’t available right now' },

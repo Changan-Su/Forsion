@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { agentsDir, defaultCalendarFile, ensureHumanFolder, humanDir, tanguHome } from '../core/tanguHome.js';
 import { atomicSyncWrite, readSyncBytes } from '../services/agentSyncPaths.js';
 import { SETTINGS_ACCOUNT_HEADER } from '../contracts/forsionAccount.js';
-import { agentSyncIdentity } from '../services/cloudSyncAccount.js';
+import { settingsAccountKey } from '../services/cloudSyncAccount.js';
 import { settingsAccountDir } from '../services/settingsAccountPartition.js';
 import { isSettingsDbShape, isSettingsPath, SETTINGS_MAX_BYTES } from '../contracts/agentSyncRules.js';
 import { createMemoryRepository, MemoryRepositoryError, normalizeMemoryFact, withMemoryDirectoryLock, withMemoryDirectoryLockRetry } from '../services/memoryRepository.js';
@@ -143,7 +143,7 @@ function settingsCurrent(file: string): { current: SettingsCurrent; hash: string
 function verifySettingsAccount(req: AuthRequest, res: Response): string | null {
   const expected = req.get(SETTINGS_ACCOUNT_HEADER);
   if (!expected) { res.status(400).json({ code: 'account-required' }); return null; }
-  const key = agentSyncIdentity(deps().brain.agentFiles, req.user!.userId)?.settingsKey;
+  const key = settingsAccountKey(deps().brain.agentFiles, req.user!.userId);
   if (!key || key !== expected) {
     res.removeHeader(SETTINGS_ACCOUNT_HEADER);
     res.status(409).json({ code: key ? 'account-mismatch' : 'account-unknown' });
