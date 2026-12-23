@@ -360,7 +360,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   spawn: (to, onExit) => spawnForsionInstance({ ...(to === 'default' ? {} : { unitId: to }), onExit }),
   stopped: (to) => localUnitsHost?.stopped(to) ?? false,
   place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
-  hide: async () => { hiddenForSwitch = await hideWindows(mainWindow) },
+  hide: async () => { hiddenForSwitch = await hideWindows(mainWindow); unitCompanion?.windowChanged() },
   show: async (place) => {
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -372,6 +372,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
     if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
     bringBackHidden()
     await showAt(mainWindow!, place, present)
+    unitCompanion?.windowChanged()
     if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) // 从后台冒出来的 app,macOS 不一定给它键盘焦点
   },
   reappear: () => showMainWindow(),
@@ -426,7 +427,7 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
   unitSwitch,
   unitId: LOCAL_UNIT.id,
   background: LOCAL_UNIT_ARGS.background,
-  hideMain: () => { void hideWindows(mainWindow).then((others) => { hiddenForSwitch = others }) },
+  hideMain: () => { void hideWindows(mainWindow).then((others) => { hiddenForSwitch = others; unitCompanion?.windowChanged() }) },
   dock: (shown) => {
     if (process.platform !== 'darwin' || !app.dock || shown === app.dock.isVisible()) return
     if (shown) void app.dock.show()
@@ -2483,6 +2484,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
     if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
+    unitCompanion?.windowChanged()
   })
 
   {
@@ -2541,6 +2543,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     void onMainWindowClose()
   })
 
+  // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
   if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
   loadRenderer(mainWindow)
 }
@@ -2643,6 +2646,7 @@ function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
     return
   }
   (presentEarly ?? restoreAndPresent)(mainWindow)
+  unitCompanion?.windowChanged()
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════

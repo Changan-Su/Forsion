@@ -7,7 +7,9 @@
  */
 import { switchSpace, useSpaceStore } from '@lcl/engine'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginDependencyIndex } from '../../../tangu-agent/src/contracts/pluginAliases'
 import { currentUnitLook, localUnitCall, localUnitErrorText, useLocalUnits } from './components/localUnits'
+import { resolvePluginSpace } from './components/unitPanelModel'
 import { registerMessages, translate } from './i18n'
 import { ipcErrorText } from './ipcError'
 import { confirmNeededOf } from './services/marketCollected'
@@ -16,7 +18,8 @@ import { useApp } from './stores/appStore'
 import { notifyApp } from './stores/notificationStore'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 
-export const BUSINESS_PLUGIN_ID = 'forsion-business'
+/** 商业版的包名。装进来的 id 不一定是它:商店装的是 `market-<条目 id>`,按包名认(pluginDependencyIndex)。 */
+export const BUSINESS_PACKAGE_ID = 'forsion-business'
 /** 商店里商业版的条目 id。 */
 const BUSINESS_ITEM_ID = 'b2ead7c2-6dbd-4223-9812-e18532407131'
 /** 装好过一次。 */
@@ -43,8 +46,9 @@ const nameOf = (id: string): string =>
 const read = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const write = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* 记不住:下次再走一遍,已经装着就什么也不做 */ } }
 
-const businessPlugin = () => usePluginStore.getState().plugins.find((p) => p.id === BUSINESS_PLUGIN_ID)
-const businessSpace = (): string | undefined => useSpaceStore.getState().spaces.map((s) => s.id).find((id) => pluginSpaceOwner.get(id) === BUSINESS_PLUGIN_ID)
+export const businessPlugin = (plugins = usePluginStore.getState().plugins) => pluginDependencyIndex(plugins).get(BUSINESS_PACKAGE_ID)
+export const businessSpace = (): string | null =>
+  resolvePluginSpace(BUSINESS_PACKAGE_ID, usePluginStore.getState().plugins, useSpaceStore.getState().spaces.map((s) => s.id), (id) => pluginSpaceOwner.get(id))
 
 let installing = false
 async function setUpBusiness(): Promise<void> {
@@ -89,7 +93,8 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
   if (window.tangu?.orgUnit !== true) return
   const report = (): void => {
     const s = usePluginStore.getState()
-    api.reportBusiness(s.activeIds.includes(BUSINESS_PLUGIN_ID) && !s.lastSetupError[BUSINESS_PLUGIN_ID])
+    const id = businessPlugin(s.plugins)?.id
+    api.reportBusiness(!!id && s.activeIds.includes(id) && !s.lastSetupError[id])
   }
   usePluginStore.subscribe((s, p) => { if (s.activeIds !== p.activeIds || s.lastSetupError !== p.lastSetupError) report() })
   void pluginsReady.catch(() => {}).then(() => { report(); return setUpBusiness() })
