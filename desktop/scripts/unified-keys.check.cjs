@@ -830,6 +830,40 @@ async function main() {
         check(`K20 带子列表的${name}:退格脱出列表、子项不丢、字面序号不再冒出来`, ok, JSON.stringify({ t1, x1, t2, x3 }))
         await page.close()
       }
+      // 旁边已折叠的项不被展开;文档合法、光标在字面序号后;一步撤销回原样。引用里的列表、待办同样。
+      for (const [name, md, lit] of [
+        ['无序列表', '- 甲\n  - 甲子\n- 乙\n  - 乙子\n- 丙\n  - 丙子\n', '-'],
+        ['待办', '- [x] 甲\n  - 甲子\n- [ ] 乙\n  - 乙子\n- [x] 丙\n', '- [ ]'],
+        ['引用里的列表', '> 引\n>\n> - 甲\n>   - 甲子\n> - 乙\n>   - 乙子\n', '-'],
+      ]) {
+        const page = await open(browser, md)
+        await page.evaluate(() => {
+          const v = window.__upage.probe.view()
+          const plugin = v.state.plugins.find((x) => x.key.startsWith('AMX_LIST_FOLD'))
+          let at = -1
+          v.state.doc.descendants((n, pos) => { if (at < 0 && n.type.name === 'list_item') at = pos; return at < 0 })
+          v.dispatch(v.state.tr.setMeta(plugin.key, { toggle: at }))
+        })
+        const look = () => page.evaluate(() => {
+          const v = window.__upage.probe.view(), { $from } = v.state.selection
+          let valid = v.state.doc.type.validContent(v.state.doc.content)
+          v.state.doc.descendants((n) => { valid = valid && n.type.validContent(n.content); return true })
+          return { doc: v.state.doc.toString(), folded: v.state.plugins.find((x) => x.key.startsWith('AMX_LIST_FOLD')).getState(v.state).folded.length, valid, caret: $from.parent.textContent.slice(0, $from.parentOffset) }
+        })
+        await caretAtText(page, '乙', 0)
+        await page.waitForTimeout(600)
+        const s0 = await look()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const s1 = await look()
+        await page.keyboard.press('ControlOrMeta+z')
+        await page.waitForTimeout(150)
+        const s2 = await look()
+        check(`K20 ${name}里带子列表的项:旁边折叠的项不展开、光标在字面序号后、一步撤销`,
+          s0.folded === 1 && s1.folded === 1 && s1.valid && s1.caret === lit && s1.doc.includes(`paragraph("${lit}乙")`) && s2.doc === s0.doc && s2.folded === 1,
+          JSON.stringify({ s0, s1, s2 }))
+        await page.close()
+      }
       const page = await open(browser, '前段。\n\n- 乙项\n')
       await caretAtText(page, '乙项', 0)
       await page.waitForTimeout(150)

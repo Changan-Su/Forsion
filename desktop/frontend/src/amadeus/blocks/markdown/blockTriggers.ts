@@ -5,10 +5,10 @@
 // 语义对齐 Notion/AFFiNE:标题是「设成 N 级」(Milkdown 内置规则是叠加,h1+## 会变 h3);
 // 同级重打幂等;已在列表项内时 -/1./[] 改父列表类型/勾选态,不再嵌套包一层。
 import { CALLOUT_HEAD_RE } from '../../../../../shared/amadeus/calloutToken'
-import { Fragment, type Node as ProseNode, type ResolvedPos } from '@milkdown/kit/prose/model'
+import { Fragment, Slice, type Node as ProseNode, type ResolvedPos } from '@milkdown/kit/prose/model'
 import { Selection, type Transaction } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
-import { canJoin, findWrapping, liftTarget } from '@milkdown/kit/prose/transform'
+import { ReplaceAroundStep, canJoin, findWrapping, liftTarget } from '@milkdown/kit/prose/transform'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { registerMessages, translate } from '../../../i18n'
 import { buildBlockString } from './mathLivePreview'
@@ -278,27 +278,26 @@ function findDepth($p: ResolvedPos, name: string): number | null {
 
 const inAny = ($p: ResolvedPos, names: string[]): boolean => names.some((n) => findDepth($p, n) !== null)
 
-/** 把光标所在块从列表项里拆出一层,项内排在它后面的块(子列表等)跟在它后面一起出来。返回新光标位置;不在列表项里 = null。
- *  list_item 必须以段落开头,带子列表的项抽走首段后剩下的不合法,PM 的 lift 对它返回 null,所以单独拼。 */
-function splitOutOfItem(tr: Transaction, pos: number): number | null {
+/** 把光标所在块从列表项里拆出一层,项内排在它后面的块(子列表等)跟在它后面一起出来。不在列表项里 = false。
+ *  list_item 必须以段落开头,带子列表的项抽走首段后剩下的不合法,liftTarget 对它返回 null,所以单独拆。
+ *  只换掉项与列表的边界,内容原样留在 gap 里:折叠锚和选区随 mapping 保住。 */
+function splitOutOfItem(tr: Transaction, pos: number): boolean {
   const $p = tr.doc.resolve(pos)
   const d = $p.depth - 1
-  if (d < 2 || $p.node(d).type.name !== 'list_item') return null
+  if (d < 2 || $p.node(d).type.name !== 'list_item') return false
   const item = $p.node(d)
   const list = $p.node(d - 1)
-  const at = $p.index(d)
-  const nth = $p.index(d - 1)
-  const kids = (node: ProseNode, from: number, to: number): ProseNode[] => Array.from({ length: to - from }, (_, i) => node.child(from + i))
-  const before = kids(list, 0, nth)
-  if (at > 0) before.push(item.copy(Fragment.fromArray(kids(item, 0, at))))
-  const after = kids(list, nth + 1, list.childCount)
-  const head = before.length ? [list.copy(Fragment.fromArray(before))] : []
-  const out = [...head, ...kids(item, at, item.childCount), ...(after.length ? [list.copy(Fragment.fromArray(after))] : [])]
-  const from = $p.before(d - 1)
-  tr.replaceWith(from, $p.after(d - 1), out)
-  const caret = from + (head[0]?.nodeSize ?? 0) + 1 + $p.parentOffset
-  tr.setSelection(Selection.near(tr.doc.resolve(caret))) // 整段换新,原选区会被映射到末尾
-  return caret
+  const nested = $p.index(d) > 0
+  const hasBefore = nested || $p.index(d - 1) > 0
+  const hasAfter = $p.index(d - 1) < list.childCount - 1
+  const left = hasBefore ? Fragment.from(list.copy(nested ? Fragment.from(item.copy(Fragment.empty)) : Fragment.empty)) : Fragment.empty
+  const right = hasAfter ? Fragment.from(list.copy(Fragment.empty)) : Fragment.empty
+  const openStart = nested ? 2 : hasBefore ? 1 : 0
+  const from = nested ? $p.before(d + 1) : hasBefore ? $p.before(d) : $p.before(d - 1)
+  const to = hasAfter ? $p.after(d) : $p.after(d - 1)
+  tr.step(new ReplaceAroundStep(from, to, $p.before(d + 1), $p.end(d),
+    new Slice(left.append(right), openStart, hasAfter ? 1 : 0), left.size - openStart, true))
+  return true
 }
 
 /**
@@ -309,7 +308,7 @@ function splitOutOfItem(tr: Transaction, pos: number): number | null {
  * 走 setBlockType(paragraph→paragraph) 是空操作,点了跟没点一样。两者合起来就是用户报的
  * 「待办情况下无法切换成别的」。正解不是绕过 canReplaceWith,是先脱离列表再转换(Notion 语义)。
  *
- * 嵌套列表要提多次,故循环;liftTarget 给不出目标(结构不允许)就停在当前层,绝不硬改。
+ * 嵌套列表要提多次,故循环;liftTarget 给不出目标时按 splitOutOfItem 拆一层,仍拆不动就停在当前层。
  */
 export function liftOutOfWrappers(tr: Transaction, pos: number, names: string[]): number {
   let p = pos
@@ -321,12 +320,7 @@ export function liftOutOfWrappers(tr: Transaction, pos: number, names: string[])
     const target = range ? liftTarget(range) : null
     const n = tr.steps.length
     if (range && target != null) tr.lift(range, target)
-    else if (names.includes('list_item')) {
-      const next = splitOutOfItem(tr, p)
-      if (next == null) break
-      p = next
-      continue
-    } else break
+    else if (!names.includes('list_item') || !splitOutOfItem(tr, p)) break
     if (tr.steps.length === n) break // 没产生 step:再循环就是死循环
     p = tr.mapping.slice(n).map(p)
   }
