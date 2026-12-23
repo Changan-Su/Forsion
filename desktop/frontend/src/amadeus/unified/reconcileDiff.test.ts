@@ -4,7 +4,11 @@ import { describe, it, expect } from 'vitest'
 import { Schema, type Node as PMNode } from '@milkdown/kit/prose/model'
 import { EditorState, TextSelection } from '@milkdown/kit/prose/state'
 import { history, undo } from '@milkdown/kit/prose/history'
+import { tableNodes } from '@milkdown/kit/prose/tables'
 import { reconcileSteps, reconcileTr, sameNodeLoose } from './reconcileDiff'
+
+// 与 preset-gfm 同形:表头行单独一种节点,表体至少一行,格里恒为一段。
+const tn = tableNodes({ tableGroup: 'block', cellContent: 'paragraph', cellAttributes: {} })
 
 const schema = new Schema({
   nodes: {
@@ -16,6 +20,11 @@ const schema = new Schema({
     list_item: { content: 'paragraph block*' },
     columnRow: { group: 'block', content: 'columnCell+', isolating: true, defining: true },
     columnCell: { content: 'block+', isolating: true, defining: true, attrs: { anchor: { default: null } } },
+    table: { ...tn.table, content: 'table_header_row table_row+' },
+    table_header_row: { ...tn.table_row, content: '(table_header)*' },
+    table_row: { ...tn.table_row, content: '(table_cell)*' },
+    table_header: tn.table_header,
+    table_cell: tn.table_cell,
     text: { group: 'inline' },
   },
 })
@@ -27,6 +36,9 @@ const ul = (...items: string[]) => schema.node('bullet_list', null, items.map(li
 const bq = (...ps: string[]) => schema.node('blockquote', null, ps.map(p))
 const cell = (anchor: string, ...blocks: PMNode[]) => schema.node('columnCell', { anchor }, blocks)
 const row = (...cells: PMNode[]) => schema.node('columnRow', null, cells)
+/** 每个参数一行,格用 | 分开;第一行是表头。 */
+const table = (...lines: string[]) => schema.node('table', null, lines.map((line, i) =>
+  schema.node(i ? 'table_row' : 'table_header_row', null, line.split('|').map((c) => schema.node(i ? 'table_cell' : 'table_header', null, [p(c)])))))
 const doc = (...blocks: PMNode[]) => schema.node('doc', null, blocks)
 
 /** 光标放到 doc 里第一处 text 之后。 */
@@ -159,6 +171,62 @@ describe('D-08:光标 / 折叠锚不被甩走', () => {
     const mapped = tr.mapping.mapResult(posB)
     expect(mapped.deleted).toBe(false)
     expect(tr.doc.nodeAt(mapped.pos)?.textContent).toBe('B')
+  })
+})
+
+describe('表格:外部改了一半的格 / 增删行列', () => {
+  const A = ['水果|味道|产季', '苹果|脆甜|空', '香蕉|软糯香浓|空', '橙子|酸甜|空']
+  const B = ['鸟名|颜色|食物', '空一|空二|空', '麻雀|褐色|草籽', '翠鸟|蓝绿|小鱼小虾']
+  const cases: Array<{ name: string; cur: PMNode; next: PMNode; at: string; off: number }> = [
+    { name: '改一行两格', cur: doc(table(...A), p('尾')), next: doc(table(A[0], '苹果|脆甜;适合做派|九月', A[2], A[3]), p('尾')), at: '软糯', off: 2 },
+    { name: '改每行、加一行、删掉表后那段', cur: doc(p('头'), table(...A), p('紧跟的一段'), h('节')),
+      next: doc(p('头'), table(A[0], '苹果|脆甜;适合做派|九月', '香蕉|软糯香浓;怕冷|全年', '橙子|酸甜|冬天', '柿子|涩|十月'), h('节')), at: '头', off: 1 },
+    { name: '表格和前后段落一起改', cur: doc(p('头'), table(...A), p('尾')), next: doc(p('新头'), p('多一段'), table(...A.slice(0, 3), '橙子|酸甜|冬天'), p('新尾')), at: '软糯', off: 2 },
+    { name: '删一行、改下一行第 2 格', cur: doc(table(...B), p('尾')), next: doc(table(B[0], '麻雀|灰褐色|草籽', B[3]), p('尾')), at: '小鱼', off: 2 },
+    { name: '插一行、改上一行', cur: doc(table(...B), p('尾')), next: doc(table(B[0], B[1], '麻雀|灰|虫', '喜鹊|黑白|杂食', B[3]), p('尾')), at: '小鱼', off: 2 },
+    { name: '加一列', cur: doc(table(...A), p('尾')), next: doc(table(...A.map((l, i) => `${l}|注${i}`)), p('尾')), at: '软糯', off: 2 },
+    { name: '删一列', cur: doc(table(...A), p('尾')), next: doc(table(...A.map((l) => l.split('|').filter((_, i) => i !== 0).join('|'))), p('尾')), at: '软糯', off: 2 },
+  ]
+  for (const c of cases) it(`${c.name}:结果等于外部那版,没改的格里光标原地`, () => {
+    const st = stateAt(c.cur, c.at)
+    const before = caret(st)
+    const out = apply(st, c.next)
+    expect(sameNodeLoose(out.doc, c.next)).toBe(true)
+    const after = caret(out)
+    expect(after.off).toBe(c.off)
+    expect(after.text).toBe(before.text)
+  })
+
+  it('光标所在的行别的格改了、表里又加了行 → 光标留在自己那格', () => {
+    const next = doc(table(A[0], '苹果|脆甜;适合做派|九月', '香蕉|软糯香浓;怕冷|全年', '橙子|酸甜|冬天', '柿子|涩|十月'))
+    const out = apply(stateAt(doc(table(...A)), '软糯'), next)
+    expect(sameNodeLoose(out.doc, next)).toBe(true)
+    expect(caret(out)).toEqual({ text: '软糯香浓;怕冷', off: 2 })
+  })
+
+  it('随机改格、增删行列、改表旁段落 400 次:每一次结果都恒等于 next', () => {
+    let seed = 7
+    const rnd = (n: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+    const word = (): string => ['', '甲', '乙乙', '丙', '甲乙'][rnd(5)]
+    const make = (rows: string[][], before: string[], after: string[]): PMNode =>
+      doc(...before.map((x) => p(x)), table(...rows.map((r) => r.join('|'))), ...after.map((x) => p(x)))
+    for (let n = 0; n < 400; n++) {
+      const cols = 1 + rnd(4)
+      const rows = Array.from({ length: 2 + rnd(4) }, () => Array.from({ length: cols }, word))
+      const next = rows.map((r) => [...r])
+      for (let k = rnd(4); k > 0; k--) next[rnd(next.length)][rnd(cols)] = word()
+      if (rnd(2)) next.splice(1 + rnd(next.length), 0, Array.from({ length: cols }, word))
+      if (rnd(2) && next.length > 2) next.splice(1 + rnd(next.length - 1), 1)
+      if (rnd(4) === 0) { const at = rnd(cols + 1); for (const r of next) r.splice(at, 0, word()) }
+      const cur = make(rows, ['头'], ['尾', word()])
+      const want = make(next, rnd(2) ? ['头'] : [word(), '头'], rnd(2) ? ['尾'] : [word()])
+      expect(sameNodeLoose(apply(EditorState.create({ doc: cur }), want).doc, want)).toBe(true)
+    }
+  })
+
+  it('只改一个格的几个字 → 替换区间只有那几个字', () => {
+    const steps = reconcileSteps(doc(table(...A)), doc(table(A[0], '苹果|很甜|空', A[2], A[3])))
+    expect(steps.map((s) => s.to - s.from)).toEqual([1])
   })
 })
 
