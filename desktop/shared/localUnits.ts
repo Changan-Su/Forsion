@@ -33,8 +33,8 @@ export type LocalUnitChannel = 'stable' | 'dev'
 export interface LocalUnitOrg { id: string; accountId: string }
 
 export interface LocalUnitMarker {
-  /** 2 = 组织的 Unit(必带 org)。单独一个版本号是为了让不认识 org 的旧版本读不懂、拒绝打开:旧版本会把它当成普通 Unit
-   *  拿去按账号同步,改名时还会把 org 写丢。 */
+  /** 2 = 组织的 Unit(必带 org)。不认识 org 的旧版本只收 1,遇到 2 会拒绝打开。组织的 Unit 若也写 1,旧版本就会
+   *  把它当普通 Unit 按账号同步,改名时还会把 org 写丢。 */
   schema: 1 | 2
   /** uuid,创建时生成,之后不变。 */
   id: string

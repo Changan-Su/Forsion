@@ -7,7 +7,9 @@
  *   · 渲染层的通用云端请求 `cloud:fetch` 拒掉下面这些路径。
  * 引擎那一侧由环境变量 FORSION_ACCOUNT_SYNC=off 关(backendManager → tangu-agent cloudSyncAccount.ts)。
  *
- * 照旧放行的是账号本身的事:登录、额度、会员、成就进度(只有次数)、官方消息、匿名遥测、商店浏览与安装、组织接口。
+ * 照旧放行:
+ *   · 账号本身的事:登录、额度、会员、成就进度(只有次数)、官方消息收件箱、匿名遥测、商店浏览与安装、自己的合集与提议、组织接口;
+ *   · 用户自己点一次才上传的事:发布造物(connect:publish)、投稿插件(cloud:marketSubmit)、发反馈(feedback:submit)。它们会把选中的本机内容传到登录的账号下。
  */
 import type { CloudHost } from './cloudHost'
 import type { RemoteBackendFactory } from './remotesync/backends'
@@ -32,7 +34,13 @@ export function isAccountSyncPath(path: unknown): boolean {
   let p: string
   try {
     p = new URL(`http://host/${path.replace(/^[/\\]+/, '')}`).pathname
-    for (let i = 0; i < 3 && p.includes('%'); i++) p = new URL(`http://host${decodeURIComponent(p)}`).pathname
+    // 一直解到不再变:服务端前面有几层代理、各解几次不知道。每解一层都会变短,20 层还没完的不是正常路径
+    for (let i = 0; p.includes('%'); i++) {
+      const next = new URL(`http://host${decodeURIComponent(p)}`).pathname
+      if (next === p) break
+      if (i >= 20) return true
+      p = next
+    }
   } catch { return true }
   p = p.replace(/\/{2,}/g, '/').toLowerCase()
   return ACCOUNT_SYNC_PATHS.some((d) => p === d || p.startsWith(`${d}/`)) || /^\/market\/items\/[^/]+\/subscription\/?$/.test(p)

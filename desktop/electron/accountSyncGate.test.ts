@@ -52,12 +52,12 @@ describe('不参加账号同步的那份交给 Extend 的接缝', () => {
   it('路径换个写法绕不过去', () => {
     for (const p of [
       '/amadeus/vaults', '/AMADEUS/vaults', '//amadeus/vaults', '/./amadeus/vaults', '/org/../amadeus/vaults', '/%61madeus/vaults', '/org/%2e%2e/amadeus/vaults',
-      '/%2561madeus/vaults', '/amadeus?x=1', '/remotesync/content/a', '/plugin-data', '/files', '/files/1/content', '/trash?all=1', '/exports/list',
+      '/%2561madeus/vaults', '/%25252561madeus/vaults', `/%${'25'.repeat(12)}61madeus/vaults`, `/%${'25'.repeat(40)}61madeus/vaults`, '/amadeus?x=1', '/remotesync/content/a', '/plugin-data', '/files', '/files/1/content', '/trash?all=1', '/exports/list',
       '/market/subscriptions', '/market/items/abc/subscription', '/settings/model-preferences', '/brain/agents/manifest', '/brain/memory', '/%zz', 7, undefined,
     ]) expect(isAccountSyncPath(p), String(p)).toBe(true)
     for (const p of [
       '/org/me', '/units/u1/proxy/business/v1/me', '/units/u1/proxy/files/x', '/token-quota/my', '/membership/my', '/market/items/abc', '/market/mine', '/brain/inbox/messages',
-      '/storage/ledger', '/feedback', '/filesystem',
+      '/storage/ledger', '/feedback', '/filesystem', '/market/items/%E4%B8%AD%E6%96%87', '/market/items/a%20b',
     ]) expect(isAccountSyncPath(p), p).toBe(false)
   })
 })
