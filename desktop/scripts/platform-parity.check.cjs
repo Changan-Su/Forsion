@@ -82,6 +82,7 @@ const SKIP = {
   homeTarget: 'Root 仅为桌面 dev 命令的 listSkills 预取使用;Web/mobile 收件箱拉取已收口到共享 inboxStore,MobileRoot 不再直接调用',
   SyncQuitCard: '退出卡问的是桌面主进程的退出门禁(window.remoteSync.quitGate,智库同步第 2 步 5C);手机不落盘、没有本机同步引擎,退出不用等',
   SyncSetupHost: '首登同步卡片管的是本地库远程同步(window.remoteSync,桌面专属);手机没有同步引擎、直接读云端(云同步开启方案 2026-10-20 第六节)',
+  openAsideSpace: '商业版归组织的 Unit 以后,桌面快捷方式等还指着个人这边的入口时切过去;只在桌面主进程的 mainAction open-space 里用。手机没有 window.tangu.localUnits,商业版的入口从不收起',
   pluginOfSpace: '只给 mainAction open-plugin 用(插件沙箱「在我的 Forsion 打开」):这条只由桌面主进程从沙箱安装流程发出,手机没有插件沙箱',
   DesktopWidgetHost: '给 macOS 系统桌面小组件(WidgetKit 扩展)写今日待办快照,经 Electron 主进程的原生助手写进 App Group;手机没有这个扩展,安卓 / iOS 的系统小组件另走原生外壳',
   revealHere: '只给 mainAction reveal-in-tree 用(商店浮窗放好内容拓展后「在文件树里看看」,C7):放内容拓展只在桌面(手机商店只读,写不了本机智库)',

@@ -229,10 +229,11 @@ import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
 import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type NoticeHandle, type UnitCompanion } from './unitCompanion'
 import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
 import { unitLinkAddress } from './unitLink'
+import { createBusinessPlace } from './businessPlace'
 import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
-import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
+import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, type BusinessPlace } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
@@ -331,11 +332,12 @@ const currentOrgUnitLogin = (): ReturnType<typeof orgUnitLogin> => orgUnitLogin(
 const currentAccount = (): CurrentAccount => { try { return currentOrgUnitLogin()?.accountId ?? null } catch { return undefined } }
 /** 上一次问到的:这个账号在哪些组织里。 */
 let orgMembership: { accountId: string; ids: ReadonlySet<string> } | null = null
+const currentMembership = (): ReadonlySet<string> | null => (orgMembership && orgMembership.accountId === currentAccount() ? orgMembership.ids : null)
 /** 加入了组织就给它单独建一份 Unit(orgUnits.ts)。只有默认那台做。 */
 const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
   login: currentOrgUnitLogin,
   orgs: (login) => fetchOrgs(login, desktopServiceFetch),
-  onOrgs: (accountId, orgs) => { orgMembership = { accountId, ids: new Set(orgs.map((o) => o.id)) }; ownerCompanion?.sync() },
+  onOrgs: (accountId, orgs) => { orgMembership = { accountId, ids: new Set(orgs.map((o) => o.id)) }; ownerCompanion?.sync(); businessPlace?.check() },
   ensure: (org, accountId) => ensureOrgUnit({
     registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
     defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
@@ -417,12 +419,23 @@ const ownerCompanion = unitSwitch && MACHINE_OWNER ? createOwnerCompanion({
   background: {
     units: () => localUnitsHost?.orgUnits() ?? null,
     account: currentAccount,
-    memberOf: () => (orgMembership && orgMembership.accountId === currentAccount() ? orgMembership.ids : null),
+    memberOf: currentMembership,
     stopped: (id) => localUnitsHost?.stopped(id) ?? false,
     spawn: (u, onExit) => localUnitsHost?.startInBackground(u.id, onExit) ?? false,
-    onChange: () => localUnitsHost?.recheck(),
+    onChange: () => { localUnitsHost?.recheck(); businessPlace?.check() },
   },
 }) : null
+/** 组织那边接手了商业版,个人这边就收起入口(businessPlace.ts)。 */
+const businessPlace = ownerCompanion ? createBusinessPlace({
+  account: currentAccount,
+  memberOf: currentMembership,
+  units: () => localUnitsHost?.orgUnits() ?? null,
+  ready: () => ownerCompanion.businessReady(),
+  failed: (id) => ownerCompanion.failed(id),
+  file: join(dirname(LOCAL_UNIT_REGISTRY_FILE), 'business-place.json'),
+  onChange: (place) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('localUnits:businessPlace', place) },
+}) : null
+ipcMain.handle('localUnits:businessPlace', (): BusinessPlace => { businessPlace?.check(); return businessPlace?.get() ?? { state: 'here', unitIds: [] } })
 const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOCAL_UNIT ? createUnitSideCompanion({
   ...companionCommon,
   unitSwitch,
@@ -4394,7 +4407,7 @@ app.whenReady().then(async () => {
     events: ipcMain,
     broadcast: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
-      if (channel === 'auth:changed') { ownerCompanion?.sync(true); void orgUnitWatch?.check() }
+      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check() }
     },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
