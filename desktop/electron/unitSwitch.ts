@@ -7,7 +7,8 @@
  * 规矩:
  *   · 收到回执才收起。没收到(超时、启动被拒、进程退出、对方回执说没显示出来)就留在原地;
  *   · 两边同时要切到对方:收到对方请求的那份留下来,不再等自己的回执,不然会两边都收起。显示和收起排队做,不交错;
- *   · 收起的那一份盯着对方的进程,对方退出或崩了就把窗口放回来:文件夹 Unit 没有托盘,收起后没别的入口;
+ *   · 收起的那一份盯着对方的进程,对方退出或崩了就把窗口放回来:文件夹 Unit 没有托盘,收起后没别的入口。
+ *     和个人那份通着本机通道的组织 Unit 不盯(watchPeer = false):它留在后台,个人没了它也跟着退(unitCompanion.ts);
  *   · 请求和回执放在名册旁边(默认那台的 userData)。里面是 Unit id、窗口位置、白名单里的外观键,没有路径和登录;不进启动参数。
  */
 import { randomUUID } from 'node:crypto'
@@ -59,6 +60,8 @@ export interface UnitSwitchDeps {
   reappear(): void
   /** 正在跑的窗口换上这套外观。 */
   applyLook(look: UnitLook): void
+  /** 收起以后要不要盯着对方的进程;缺省要。 */
+  watchPeer?(): boolean
   alive?(pid: number): boolean
   now?(): number
   log(message: string): void
@@ -76,6 +79,10 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   let arriving = 0
   /** 等回执的时候对方先切了过来:这边留下。 */
   let crossed = false
+  /** 窗口是别的那份原地交过来的(不是自己单独打开的)。 */
+  let handed = false
+  /** 窗口交出去了,还没回来。 */
+  let away = false
   let tail: Promise<unknown> = Promise.resolve()
   const inTurn = <T>(run: () => T | Promise<T>): Promise<T> => {
     const p = tail.then(run)
@@ -98,7 +105,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     if (Math.abs(now() - r.at) > REQUEST_TTL_MS) return null
     return { nonce: r.nonce, from: r.from, to: d.self, place: parseUnitWindowPlace(r.place), look: parseUnitLook(r.look) }
   }
-  const stay = (): void => { if (peer) clearInterval(peer); peer = null }
+  const stay = (): void => { if (peer) clearInterval(peer); peer = null; away = false }
   const arrive = async (r: UnitSwitchRequest): Promise<void> => {
     const { place } = r
     if (!place) return
@@ -108,6 +115,7 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     arriving++
     try {
       await inTurn(() => d.show(place))
+      handed = true
       reply(true)
     } catch (e) {
       reply(false)
@@ -163,8 +171,10 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
             stay()
             await inTurn(d.hide)
             if (crossed) return { ok: true } // 收起的当口对方又切了回来
-            peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
-            peer.unref?.()
+            handed = false
+            away = true
+            if (d.watchPeer?.() !== false) peer = setInterval(() => { if (!alive(pid)) { stay(); d.reappear() } }, 1000)
+            peer?.unref?.()
             return { ok: true }
           }
           const waited = Date.now() - start
@@ -185,6 +195,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
         if (nonce && readJson(requestFile)?.nonce === nonce) try { rmSync(requestFile, { force: true }) } catch { /* 过期后自然作废 */ }
       }
     },
+    handed: (): boolean => handed,
+    away: (): boolean => away,
     /** 自己的窗口又出来了(托盘、Dock、通知、对方切回来):不用再盯着对方。 */
     stay,
     dispose(): void { stay(); watcher?.close(); watcher = null },

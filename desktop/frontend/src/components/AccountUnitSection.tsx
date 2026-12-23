@@ -554,7 +554,8 @@ export function AccountUnitSection({ onClose, onToast, me }: {
           mark: me?.picture ? <img className="ap-me" src={me.picture} alt="" /> : me ? <span className="ap-me">{me.initial}</span> : <Laptop size={14} />,
         })}
         {paired && orgs.map((row) => (row.usable
-          ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row })
+          ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row,
+            note: row.unit.backgroundFailed && row.unit.state !== 'running' ? t('unit.org.noBackground') : undefined })
           : localRowEl(row)))}
         {(!paired || model.local.rows.length > orgs.length) && <div className="ap-sec">{t('unit.panel.thisComputer')}</div>}
         {!paired && <button

@@ -38,22 +38,27 @@ export function orgUnitLogin(creds: { cloudUrl?: string; token?: string }): OrgU
 // ── 组织列表 ──────────────────────────────────────────────────────────────────────────
 
 export interface OrgSummary { id: string; name: string }
+/** 账号所在的组织;usable = access 是 write(试用中或有效)。 */
+export interface OrgMembership extends OrgSummary { usable: boolean }
 
-/** `GET /api/org/me` 里能用的组织(access = write:试用中或有效)。null = 不知道(没连上、不是 200、结构不对);[] = 确实没有。 */
-export async function fetchUsableOrgs(login: OrgUnitLogin, request: (url: string, init: RequestInit) => Promise<Response>, timeoutMs = 15_000): Promise<OrgSummary[] | null> {
+/** `GET /api/org/me`。null = 不知道(没连上、不是 200、结构不对);[] = 确实没有。 */
+export async function fetchOrgs(login: OrgUnitLogin, request: (url: string, init: RequestInit) => Promise<Response>, timeoutMs = 15_000): Promise<OrgMembership[] | null> {
   try {
     const res = await request(`${login.cloudUrl.replace(/\/+$/, '')}/api/org/me`, { headers: { Authorization: `Bearer ${login.token}` }, signal: AbortSignal.timeout(timeoutMs) })
     if (res.status !== 200) return null
     const orgs = ((await res.json()) as { orgs?: unknown } | null)?.orgs
     if (!Array.isArray(orgs)) return null
-    const out: OrgSummary[] = []
+    const out: OrgMembership[] = []
     for (const o of orgs as Array<Record<string, unknown> | null>) {
       if (!o || typeof o.name !== 'string' || !parseLocalUnitOrg({ id: o.id, accountId: login.accountId })) return null
-      if (o.access === 'write') out.push({ id: o.id as string, name: o.name })
+      out.push({ id: o.id as string, name: o.name, usable: o.access === 'write' })
     }
     return out
   } catch { return null }
 }
+/** 只要能用的。 */
+export const fetchUsableOrgs = async (...a: Parameters<typeof fetchOrgs>): Promise<OrgSummary[] | null> =>
+  (await fetchOrgs(...a))?.filter((o) => o.usable).map(({ id, name }) => ({ id, name })) ?? null
 
 // ── 账本 ──────────────────────────────────────────────────────────────────────────────
 
@@ -249,7 +254,9 @@ export function refreshOrgUnitLogin(dir: string, org: LocalUnitOrg, login: OrgUn
 export interface OrgUnitWatchDeps {
   /** 现在的登录;没登录 = null;读不出时抛。 */
   login(): OrgUnitLogin | null
-  orgs(login: OrgUnitLogin): Promise<OrgSummary[] | null>
+  orgs(login: OrgUnitLogin): Promise<OrgMembership[] | null>
+  /** 问到了这个账号所在的组织(能用的都建过了)。 */
+  onOrgs?(accountId: string, orgs: OrgMembership[]): void
   ensure(org: OrgSummary, accountId: string): Promise<EnsureOrgUnitResult>
   log(message: string): void
   now?(): number
@@ -267,11 +274,13 @@ export function createOrgUnitWatch(d: OrgUnitWatchDeps): { check(minGapMs?: numb
     if (!login) return
     const orgs = await d.orgs(login)
     if (!orgs) return
-    for (const org of orgs) {
+    for (const { usable, ...org } of orgs) {
+      if (!usable) continue
       const r = await d.ensure(org, login.accountId)
       if (r.state === 'created') d.log(`[org-units] created a Unit for organization ${org.id}: ${r.unitId}`)
       else if (r.state === 'unknown' || r.state === 'failed') d.log(`[org-units] organization ${org.id}: ${r.state}, ${r.reason}`)
     }
+    d.onOrgs?.(login.accountId, orgs)
   }
   return {
     check(minGapMs = 0) {

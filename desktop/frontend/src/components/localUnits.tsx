@@ -31,6 +31,7 @@ registerMessages({
   'unit.local.add': { zh: '添加 Unit…', en: 'Add Unit…' },
   'unit.org.personal': { zh: '个人', en: 'Personal' },
   'unit.org.opening': { zh: '正在打开「{name}」…', en: 'Opening "{name}"…' },
+  'unit.org.noBackground': { zh: '没在后台运行，收不到提醒', en: 'Not running, no alerts' },
   'unit.org.rebuild': { zh: '重新建一份', en: 'Create it again' },
   'unit.org.rebuilt': { zh: '「{name}」重新建好了', en: '"{name}" is ready again' },
   'unit.local.openFailed': { zh: '没能打开「{name}」：{error}', en: 'Couldn\'t open "{name}": {error}' },
