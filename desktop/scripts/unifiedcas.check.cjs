@@ -309,10 +309,11 @@ async function groupX(browser) {
   ]
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   const strip = (tables) => tables.map((t) => t.map((r) => r.map((c) => c.replace(/\*\*/g, ''))))
-  // 各用例各开各的页,互不相干:并行跑
+  // 不传 context 时 open() 给每页单独一个浏览器上下文(localStorage 不共享),可以并行
   await Promise.all(kinds.map(async (k) => {
     const EXT = page(k.ext, k.tail)
-    const want = strip(mdTables(EXT))
+    const onDisk = mdTables(EXT) // 盘上连粗体记号一起比;编辑器里比纯文字
+    const want = strip(onDisk)
     {
       const p = await open(browser, page(k.base))
       await caretAfter(p, 0, k.keep)
@@ -329,8 +330,8 @@ async function groupX(browser) {
       const near = await p.evaluate(() => window.__upage.probe.view().state.selection.$head.parent.textContent)
       record(`X2 ${k.name} · 没动过:光标留在原来那格`, near.includes(k.keep + 'QQ'), near)
       const d = await disk(p)
-      const dt = strip(mdTables(d.replace('QQ', '')))
-      record(`X3 ${k.name} · 没动过:接着打字落盘后表格没坏,零副本`, d.includes('QQ') && same(dt, want) && (await copies(p)).length === 0, same(dt, want) ? '' : d)
+      const dt = mdTables(d.replace('QQ', ''))
+      record(`X3 ${k.name} · 没动过:接着打字落盘后表格没坏,零副本`, d.includes('QQ') && same(dt, onDisk) && (await copies(p)).length === 0, same(dt, onDisk) ? '' : d)
       await p.close()
     }
     {
@@ -341,9 +342,9 @@ async function groupX(browser) {
       await wait(3000)
       const d = await disk(p)
       const got = await docTables(p)
-      const dt = strip(mdTables(d))
+      const dt = mdTables(d)
       record(`X1 ${k.name} · 别处有未落盘的字:编辑器与盘上的表都与外部那版一致,本地的字在,零副本`,
-        same(got, want) && same(dt, want) && d.includes('结尾段。本地') && (await copies(p)).length === 0, same(got, want) && same(dt, want) ? '' : d)
+        same(got, want) && same(dt, onDisk) && d.includes('结尾段。本地') && (await copies(p)).length === 0, same(got, want) && same(dt, onDisk) ? '' : d)
       await p.close()
     }
     {
@@ -354,9 +355,10 @@ async function groupX(browser) {
       await wait(3000)
       const d = await disk(p)
       const c = await copies(p)
-      const mine = strip(mdTables(page(k.base).replace(k.row, k.row + '本地')))
-      record(`X1 ${k.name} · 同一行有未落盘的字:盘上是完整的本地版,外部那版原样进冲突副本`,
-        same(strip(mdTables(d)), mine) && c.length === 1 && c[0][1] === EXT, JSON.stringify({ d, copies: c.map(([n]) => n) }))
+      const mine = mdTables(page(k.base).replace(k.row, k.row + '本地'))
+      const got = await docTables(p)
+      record(`X1 ${k.name} · 同一行有未落盘的字:编辑器与盘上都是完整的本地版,外部那版原样进冲突副本`,
+        same(mdTables(d), mine) && same(got, strip(mine)) && c.length === 1 && c[0][1] === EXT, JSON.stringify({ d, copies: c.map(([n]) => n) }))
       await p.close()
     }
   }))

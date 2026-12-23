@@ -5,7 +5,7 @@ import { Schema, type Node as PMNode } from '@milkdown/kit/prose/model'
 import { EditorState, TextSelection } from '@milkdown/kit/prose/state'
 import { history, undo } from '@milkdown/kit/prose/history'
 import { tableNodes } from '@milkdown/kit/prose/tables'
-import { reconcileSteps, reconcileTr, sameNodeLoose } from './reconcileDiff'
+import { reconcileSteps, reconcileTr, sameNodeLoose, type ReconcileChange } from './reconcileDiff'
 
 // 与 preset-gfm 同形:表头行单独一种节点,表体至少一行,格里恒为一段。
 const tn = tableNodes({ tableGroup: 'block', cellContent: 'paragraph', cellAttributes: {} })
@@ -202,6 +202,22 @@ describe('表格:外部改了一半的格 / 增删行列', () => {
     const out = apply(stateAt(doc(table(...A)), '软糯'), next)
     expect(sameNodeLoose(out.doc, next)).toBe(true)
     expect(caret(out)).toEqual({ text: '软糯香浓;怕冷', off: 2 })
+  })
+
+  it('首格是空的行:前面插了一行、自己又改了别的格 → 光标留在自己那格', () => {
+    const next = doc(table('甲|乙|丙', '新|新二|新三', '|留着|改过'))
+    const out = apply(stateAt(doc(table('甲|乙|丙', '|留着|原来')), '留'), next)
+    expect(sameNodeLoose(out.doc, next)).toBe(true)
+    expect(caret(out)).toEqual({ text: '留着', off: 1 })
+  })
+
+  it('撤回回灌的每一处(整行、整格切片)→ 回到回灌前的表', () => {
+    const cur = doc(table(...B), p('尾'))
+    const changes: ReconcileChange[] = []
+    const tr = reconcileTr(EditorState.create({ doc: cur }), doc(table('鸟名|颜色|食物|备注', '麻雀|灰褐色|草籽|注一', '翠鸟|蓝绿|小鱼小虾|注二'), p('尾')), changes)!
+    const back = EditorState.create({ doc: tr.doc }).tr
+    for (const c of [...changes].reverse()) back.replace(c.from, c.to, c.old)
+    expect(sameNodeLoose(back.doc, cur)).toBe(true)
   })
 
   it('随机改格、增删行列、改表旁段落 400 次:每一次结果都恒等于 next', () => {

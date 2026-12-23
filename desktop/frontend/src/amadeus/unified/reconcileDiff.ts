@@ -203,15 +203,19 @@ function splitAtTables(cur: ProseNode, next: ProseNode, gap: Gap): Gap[] {
   return out
 }
 
-/** 增删了行的区间:从两头起,首格文字相同(且不空)的行认作同一行、单独成对,剩下的才整行换。
- *  配错只影响替换得细不细和光标落点,不影响结果。 */
+/** 增删了行的区间:从两头起,首格文字相同、且至少有一个不空的格没变的行单独成对,剩下的整行换。
+ *  配对只决定替换区间和光标落点;结果是否等于 next 由 stepsReach 校验,不等就整块替换。 */
 function splitAtSameRows(cur: ProseNode, next: ProseNode, gap: Gap): Gap[] {
   const [ca, cb, na, nb] = gap
   if (cur.type.spec.tableRole !== 'table' || cb - ca === nb - na) return [gap]
   const same = (i: number, j: number): boolean => {
     const a = cur.child(i), b = next.child(j)
-    const key = a.firstChild?.textContent
-    return a.type === b.type && !!key && key === b.firstChild?.textContent
+    if (a.type !== b.type || a.firstChild?.textContent !== b.firstChild?.textContent) return false
+    for (let k = 0; k < Math.min(a.childCount, b.childCount); k++) {
+      const text = a.child(k).textContent
+      if (text && text === b.child(k).textContent) return true
+    }
+    return false
   }
   let i0 = ca, j0 = na, i1 = cb, j1 = nb
   const head: Gap[] = [], tail: Gap[] = []
