@@ -139,7 +139,7 @@ function childSteps(cur: ProseNode, next: ProseNode, root: ProseNode, curBase: n
   const steps: Step[] = []
   for (const [ca, cb, na, nb] of topLevelGaps(cur, next)) {
     // 分栏行 / 列 / 画布卡这类隔离容器:两边逐个对得上就进到各自里面分别比,替换区间不许跨过容器边界。
-    // 跨列的开口切片会被 PM「补结构」多塞出一列(块从一列挪到另一列时必现)。
+    // 开口切片跨过列边界时,PM 会「补结构」多塞出一列。
     if (cb - ca === nb - na && isolatingPairs(cur, next, ca, cb, na)) {
       for (let k = 0; k < cb - ca; k++) {
         steps.push(...childSteps(cur.child(ca + k), next.child(na + k), root,

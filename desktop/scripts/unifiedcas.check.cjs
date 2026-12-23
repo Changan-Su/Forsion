@@ -219,8 +219,8 @@ async function groupG(browser) {
   await p.close()
 }
 
-/** G9:分栏笔记双开,A 把块从右列挪到左列 → B 吃进去的结构与盘上一致(曾多冒出一列),B 失焦不把旧布局写回来。
- *  回灌的最小替换区间跨过列边界时,PM 会补结构多塞一列;B 之后失焦冲洗就拿错的那份覆盖盘面:A 的块跳回去、出冲突副本。 */
+/** G9:分栏笔记双开,A 把块从右列挪到左列 → B 回灌后的结构与盘上一致,B 失焦零写。
+ *  回灌的替换区间若跨过列边界,PM 会补结构多塞一列;B 失焦冲洗会把错的布局写回,A 的块随之跳回并出冲突副本。 */
 async function groupG9(browser) {
   const seed = ['---', 'amadeus_schema: amadeus.page/4',
     'amadeus_layout: {"v":4,"rows":[{"columns":[{"refs":["g0"],"width":1},{"refs":["g1"],"width":1}],"tail":"g2"}]}',
