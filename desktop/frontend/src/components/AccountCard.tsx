@@ -670,7 +670,7 @@ export const AccountCard: React.FC<{
                 <span>{t('sidebar.account.menu.weekly')}</span><span className="grow" /><b>{formatRemaining(weekly, unlimited)}</b>
                 {!!resetDate && <span className="ap-dim">{t('sidebar.account.menu.resetOn', { date: resetDate })}</span>}
               </div>}
-              {/* 后台额度:Muse 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
+              {/* 后台额度:Super Agent 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
               {museAvailable() && !!bg?.modelId && bgPct !== null && (
                 <div className="ap-row" data-row="background" title={t('sidebar.account.menu.backgroundHint')}>
                   <span>{t('sidebar.account.menu.background')}</span><span className="grow" /><b>{formatRemaining(bgPct, unlimited)}</b>

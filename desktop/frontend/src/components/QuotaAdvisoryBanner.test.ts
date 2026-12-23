@@ -255,7 +255,7 @@ describe('background quota (Muse / automations)', () => {
     await mount()
     const banner = host.querySelector('.t2-quota-advisory')
     expect(banner?.getAttribute('data-bucket')).toBe('background')
-    expect(host.textContent).toContain('今日后台额度已用尽，Super Agent 和自动化已暂停')
+    expect(host.textContent).toContain('今日后台额度已用尽，使用云端默认后台模型的 Super Agent 和自动化已暂停')
     expect(host.textContent).not.toContain('使用重置卡')
     await act(async () => button('从 AI 额度转入 10%').click())
     expect((window.tangu as any).accountBgConvert).not.toHaveBeenCalled()

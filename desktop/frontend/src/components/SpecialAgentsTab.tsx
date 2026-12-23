@@ -151,7 +151,7 @@ function BackgroundQuotaSection({ quota, museModelId, modelLabel, agents }: { qu
   const visible = !!window.tangu?.accountQuota && !!bg?.modelId
   // 匿名遥测 v3:Muse 设置里的后台额度说明露出一次(挂上 / 从没有变成有;重渲染不算)
   useEffect(() => { if (visible) quotaPromptTelemetry('muse-settings', 'shown') }, [visible])
-  // 其他 Super Agent 的实际模型和扣哪个桶由引擎算(总览同一份):只有 main = 会扣 AI 额度的云端模型;自接的是 direct,读不到的是 unknown,都不提示。
+  // 其他 Super Agent 的实际模型和扣哪个桶由引擎算(总览同一份):只有 main = 会扣 AI 额度的云端模型;自接的是 direct,读不到的是 unknown,都不提示;单独暂停的不会花额度,也不提示。
   // 卜算子不看这份:它关着时补记仍用这个模型,而总览只列开着的。
   const [others, setOthers] = useState<Array<{ slug: string; model: string }>>([])
   useEffect(() => {
@@ -160,12 +160,13 @@ function BackgroundQuotaSection({ quota, museModelId, modelLabel, agents }: { qu
     const load = () => {
       const current = ++latest
       void getSuperCenter(homeTarget()).then((c) => {
-        if (current === latest) setOthers((c.agents ?? []).flatMap((a) => a.slug !== 'muse' && a.source === 'main' && a.model ? [{ slug: a.slug, model: a.model }] : []))
+        if (current === latest) setOthers((c.agents ?? []).flatMap((a) => a.slug !== 'muse' && !a.paused && a.source === 'main' && a.model ? [{ slug: a.slug, model: a.model }] : []))
       }).catch(() => { if (current === latest) setOthers([]) })
     }
     load()
     const off = onSuperChange(load)
-    return () => { latest = -1; off() }
+    window.addEventListener('focus', load) // 资料页可能开在另一个窗口,那边的改动通知不到这里
+    return () => { latest = -1; off(); window.removeEventListener('focus', load) }
   }, [visible, bg?.modelId])
   if (!visible || !bg?.modelId) return null
   const nameOf = (slug: string) => { const a = agents.find((item) => item.slug === slug); return a ? agentName(a) : slug === 'muse' ? t('settings.special.muse') : slug }

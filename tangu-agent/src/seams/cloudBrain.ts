@@ -36,7 +36,7 @@ export interface BuildPayloadOpts {
    *  来自 run 的 input.client(已过 /agent/runs 的白名单闸);runtime 接缝会让压缩/Historian/vision/
    *  子代理等派生调用自动继承。仅无用户 run 来源的服务端定时任务保持为空。 */
   client?: string;
-  /** 后台调用属于哪个 agent(本机 slug)。只有 super 回合要传;发出去的值由 httpBrain 经 hostedBackgroundAgent 换成内置 slug 或 `custom`,
+  /** 后台调用属于哪个 agent:随包的传 slug,自建的(含和内置重名的)传 `custom`。只有 super 回合要传;发出去的值由 httpBrain 经 hostedBackgroundAgent 换成内置 slug 或 `custom`,
    *  直连面忽略。 */
   backgroundAgent?: string;
   temperature?: number;

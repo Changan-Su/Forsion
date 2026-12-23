@@ -23,7 +23,8 @@ export function backgroundClientTag(kind: 'muse' | 'automation'): string {
 
 /**
  * 托管请求体里的 `backgroundAgent`:后台用量是哪个 agent 的。只由 httpBrain 写,直连 / 插件模型的请求不经过它。
- * 内置 agent 报 slug;自建的和认不出的一律报 `custom` —— 名字和 slug 是用户写的字,不出这台电脑。
+ * 内置 agent 报 slug;自建的和认不出的一律报 `custom`。slug 重名时是不是随包那一位,由调用方先判(agentRegistry.isShippedAgent)。
+ * 这里只管统计字段和请求元数据:agent 的名字、人设和 slug 仍会作为提示词内容发给模型。
  * super 回合显式传 slug;其余带 `muse/` 标签的调用都属于卜算子,缺省报 `muse`。自动化和用户 run 没有这个字段。
  */
 export function hostedBackgroundAgent(client: unknown, slug?: string): string | undefined {

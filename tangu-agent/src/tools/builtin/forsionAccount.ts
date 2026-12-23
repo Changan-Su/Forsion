@@ -87,7 +87,7 @@ function quotaLines(q: any): string[] {
   if (b && b.modelId) {
     lines.push(
       `Background quota (used by all Super Agents and automations on the cloud default background model, counted separately from the AI quota): today ${quotaLeft(b.dailyRemaining, b.dailyLimit)} · this week ${quotaLeft(b.weeklyRemaining, b.weeklyLimit)}. ` +
-      (b.autoMain ? 'When it runs out, background work continues on the AI quota.' : 'When it runs out, Super Agents and automations pause until it resets.'),
+      (b.autoMain ? 'When it runs out, background work continues on the AI quota.' : 'When it runs out, those Super Agents and automations pause until it resets.'),
     );
   }
   if (toNum(q.resetCards) !== null) lines.push(`Quota reset cards: ${int(q.resetCards)} (using one restores today's and this week's AI quota to 100%).`);

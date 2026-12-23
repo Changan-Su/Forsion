@@ -69,6 +69,46 @@ async function main() {
     check('「去设置」跳到 设置 › 记忆', (await harness()).opened.includes('memory'))
   }
 
+  // 开关类设置走草稿 + 保存栏:没改动时没有保存栏,保存只发改过的 muse 键
+  await open('?group=activity')
+  check('没改动时没有保存栏', await page.locator('.special-save').count() === 0)
+  await page.locator('.special-agent-content').getByRole('switch').first().click()
+  await page.locator('.special-save .btn.primary').click()
+  await page.locator('.special-save').waitFor({ state: 'detached' })
+  const saved = (await harness()).posts
+  check('保存只发 muse 段里改过的键', JSON.stringify(saved) === '[{"muse":{"chatStarters":false}}]', saved)
+
+  // 续缓存:在「心跳」组,点了就存
+  const cache = page.locator('[data-setting-anchor="muse-cache-keepalive"]')
+  const pressed = () => cache.locator('[data-choice][aria-pressed="true"]').getAttribute('data-choice')
+  await open()
+  check('旧配置默认不续缓存,没有间隔输入框', await pressed() === 'off' && await cache.getByRole('spinbutton').count() === 0)
+  await cache.locator('[data-choice="manual"]').click()
+  const interval = cache.getByRole('spinbutton')
+  await interval.waitFor()
+  check('打开后间隔缺省 20 分钟', await interval.inputValue() === '20')
+  const saveInterval = async (value, hint) => {
+    await interval.fill(value)
+    await interval.press('Enter')
+    await cache.getByText(hint).waitFor() // 说明文字随保存结果一起换,等到它才算存完
+  }
+  await saveInterval('120', /已暂停/)
+  check('间隔不短于心跳时说明暂停原因', (await cache.textContent()).includes('已暂停'))
+  await saveInterval('7', /固定前缀/)
+  const cachePosts = (await harness()).posts
+  check('续缓存只保存方式和间隔', !(await cache.textContent()).includes('已暂停') &&
+    JSON.stringify(cachePosts) === '[{"muse":{"cacheMode":"manual"}},{"muse":{"cacheKeepaliveMinutes":120,"cacheMode":"manual"}},{"muse":{"cacheKeepaliveMinutes":7,"cacheMode":"manual"}}]', cachePosts)
+  for (const en of [false, true]) {
+    await open(en ? '?lang=en&dark&w=375' : '')
+    const help = await cache.textContent()
+    check(en ? '英文窄屏:续缓存说明写明前缀和费用,不挤出' : '续缓存说明写明前缀和费用', help.includes(en ? 'stable prefix' : '固定前缀') && help.includes(en ? 'cost' : '计费') && await cache.evaluate((el) => el.scrollWidth <= el.clientWidth), help)
+    if (shot) await cache.screenshot({ path: path.join(out, en ? 'muse-cache-en.png' : 'muse-cache-zh.png') })
+  }
+  await open('?legacy')
+  await cache.locator('[data-choice="manual"]').click()
+  await page.locator('.special-save').getByText(/更新引擎/).waitFor({ timeout: 3500 })
+  check('旧引擎不认续缓存:提示更新引擎,选项不假装已生效', await pressed() === 'off')
+
 
   for (const en of [false, true]) {
     await open('?group=records' + (en ? '&lang=en&dark&w=375' : ''))
