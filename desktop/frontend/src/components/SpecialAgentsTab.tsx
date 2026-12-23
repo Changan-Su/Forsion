@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 
 import { Check, ChevronDown, ChevronRight, FolderPlus, Loader2, Sparkles, X } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { getMuseStatus, getSpecialConfig, saveSpecialConfig, listModels, listAgents } from '../services/backendService'
+import { getMuseStatus, getSpecialConfig, saveSpecialConfig, listModels, listAgents, getSuperCenter, onSuperChange } from '../services/backendService'
 import { museSettingTelemetry, quotaPromptTelemetry } from '../telemetrySend'
 import type { MuseStatusInfo, ModelInfo, MuseConfig, NormalAgentDef, SpecialAgentsConfig, SpecialAgentsSummary, TanguDesktopConfig } from '../types'
 import { registerMessages, useI18n } from '../i18n'
@@ -106,13 +106,18 @@ registerMessages({
   'specialUi.endHour': { zh: '结束时间（小时）', en: 'End time (hour)' },
   'bgQuota.title': { zh: '后台额度', en: 'Background quota' },
   'bgQuota.lead': {
-    zh: 'AI 额度之外额外的一份，只计卜算子（含补记、摘要、整理）和自动化用云端默认后台模型（{model}）的用量。剩余多少、用完后是否改用 AI 额度继续、从 AI 额度转入，都在「Forsion 云端 → 额度与积分」里。',
-    en: 'An extra allowance on top of your AI quota, used only by Muse (including memory fill-in, summaries and tidying) and automations on the cloud default background model ({model}). What is left, whether to continue on your AI quota when it runs out, and moving quota in are all under Forsion Cloud → Quota & points.',
+    zh: 'AI 额度之外额外的一份，只计所有 Super Agent（含卜算子的补记、摘要、整理）和自动化使用云端默认后台模型（{model}）时的用量。剩余多少、用完后是否改用 AI 额度继续、从 AI 额度转入，都在「Forsion 云端 → 额度与积分」里。',
+    en: 'An extra allowance on top of your AI quota, used only by Super Agents (including Muse’s memory fill-in, summaries and tidying) and automations on the cloud default background model ({model}). What is left, whether to continue on your AI quota when it runs out, and moving quota in are all under Forsion Cloud → Quota & points.',
   },
   'bgQuota.otherModel': {
-    zh: 'Muse 当前用的是 {model}，不计入后台额度，会消耗 AI 额度。',
-    en: 'Muse is set to {model}, which does not count toward the background quota and uses your AI quota instead.',
+    zh: '{agent} 当前用的是 {model}，不计入后台额度，会消耗 AI 额度。',
+    en: '{agent} is set to {model}, which does not count toward the background quota and uses your AI quota instead.',
   },
+  'bgQuota.otherModels': {
+    zh: '这些 Super Agent 当前用的模型不计入后台额度，会消耗 AI 额度：{list}。',
+    en: 'These Super Agents use models that do not count toward the background quota and use your AI quota instead: {list}.',
+  },
+  'bgQuota.otherItem': { zh: '{agent}（{model}）', en: '{agent} ({model})' },
   'bgQuota.manage': { zh: '打开额度与积分', en: 'Open Quota & points' },
 })
 
@@ -136,23 +141,43 @@ function NumberField({ hint, ...props }: NumberProps & { hint?: string }) {
 
 /**
  * Forsion 后台额度(账号级,服务端真源;不走本页的草稿 / 保存流程,点了就生效)。
- * 只在宿主有额度接口、且服务端配了计入模型(background.modelId)时出现。museModelId = Muse 显式选的模型('' = 跟随云端)。
+ * 只在宿主有额度接口、且服务端配了计入模型(background.modelId)时出现。museModelId = 卜算子实际用的云端模型('' = 跟随云端,或自己接的模型)。
  */
 /** 后台额度:剩余量与操作(用完改用 AI 额度继续 / 从 AI 额度转入)2026-09-28 起都在「Forsion 云端 → 额度与积分」(Extend 画的页),
- *  这里只留说明、Muse 专属的「当前模型不计入后台额度」提示和一个跳转 —— 同一组开关原来在这、网页、提醒条三处各有一份。 */
-function BackgroundQuotaSection({ quota, museModelId, modelLabel }: { quota: AccountQuotaView | null; museModelId: string; modelLabel: (id: string) => string }) {
-  const { t } = useI18n()
+ *  这里只留说明、「哪些 Super Agent 当前的模型不计入后台额度」的提示和一个跳转 —— 同一组开关原来在这、网页、提醒条三处各有一份。 */
+function BackgroundQuotaSection({ quota, museModelId, modelLabel, agents }: { quota: AccountQuotaView | null; museModelId: string; modelLabel: (id: string) => string; agents: NormalAgentDef[] }) {
+  const { t, locale } = useI18n()
   const bg = quota?.background
   const visible = !!window.tangu?.accountQuota && !!bg?.modelId
   // 匿名遥测 v3:Muse 设置里的后台额度说明露出一次(挂上 / 从没有变成有;重渲染不算)
   useEffect(() => { if (visible) quotaPromptTelemetry('muse-settings', 'shown') }, [visible])
+  // 其他 Super Agent 的实际模型和扣哪个桶由引擎算(总览同一份):只有 main = 会扣 AI 额度的云端模型;自接的是 direct,读不到的是 unknown,都不提示。
+  // 卜算子不看这份:它关着时补记仍用这个模型,而总览只列开着的。
+  const [others, setOthers] = useState<Array<{ slug: string; model: string }>>([])
+  useEffect(() => {
+    if (!visible) return
+    let latest = 0
+    const load = () => {
+      const current = ++latest
+      void getSuperCenter(homeTarget()).then((c) => {
+        if (current === latest) setOthers((c.agents ?? []).flatMap((a) => a.slug !== 'muse' && a.source === 'main' && a.model ? [{ slug: a.slug, model: a.model }] : []))
+      }).catch(() => { if (current === latest) setOthers([]) })
+    }
+    load()
+    const off = onSuperChange(load)
+    return () => { latest = -1; off() }
+  }, [visible, bg?.modelId])
   if (!visible || !bg?.modelId) return null
+  const nameOf = (slug: string) => { const a = agents.find((item) => item.slug === slug); return a ? agentName(a) : slug === 'muse' ? t('settings.special.muse') : slug }
+  const outside = [...(museModelId ? [{ slug: 'muse', model: museModelId }] : []), ...others]
+    .filter((a) => a.model !== bg.modelId).map((a) => ({ agent: nameOf(a.slug), model: modelLabel(a.model) }))
   return <>
     <div className="special-section-title">{t('bgQuota.title')}</div>
     <div className="special-bgquota">
       <p className="special-bgquota-lead">{t('bgQuota.lead', { model: modelLabel(bg.modelId) })}</p>
-      {/* museModelId = Muse 实际用的:显式选的,或跟随时本机「设置 → 模型 → 后台任务」槽(config.json models.background)选的那个 */}
-      {!!museModelId && museModelId !== bg.modelId && <p className="special-bgquota-warn">{t('bgQuota.otherModel', { model: modelLabel(museModelId) })}</p>}
+      {/* museModelId = 卜算子实际用的:显式选的,或跟随时本机「设置 → 模型 → 后台任务」槽(config.json models.background)选的那个 */}
+      {outside.length > 0 && <p className="special-bgquota-warn">{outside.length === 1 ? t('bgQuota.otherModel', outside[0])
+        : t('bgQuota.otherModels', { list: outside.map((a) => t('bgQuota.otherItem', a)).join(locale === 'zh' ? '、' : ', ') })}</p>}
       {!!window.tangu?.cloudInvoke && (
         <button type="button" className="btn ghost sm" onClick={() => { quotaPromptTelemetry('muse-settings', 'bgSettings'); useApp.getState().openSettings('forsion/fx:forsion-extend:quota' as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0]) }}>
           {t('bgQuota.manage')} <ChevronRight size={12} aria-hidden="true" />
@@ -328,8 +353,9 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   const museMode = m.mode || 'ask'
   const choice = (label: string, value: string, options: { id: string; label: string }[], onChange: (v: string) => void, searchLabel?: string) => <CapabilityMenu label={label} selection searchLabel={searchLabel} items={options.map((o) => ({ ...o, selected: o.id === value, onSelect: () => onChange(o.id) }))}><span>{options.find((o) => o.id === value)?.label || value}</span><ChevronRight size={13} /></CapabilityMenu>
   const localPick = localBg && models.some((item) => item.id === localBg) ? localBg : ''
-  const museEffective = modelId || localPick
-  const museQuotaModel = museEffective && models.find((item) => item.id === museEffective)?.source !== 'direct' ? museEffective : ''
+  // 目录里找不到(没读到 / 已下架,引擎会换下一档)就不判:说不准会不会扣 AI 额度
+  const musePicked = models.find((item) => item.id === (modelId || localPick))
+  const museQuotaModel = musePicked && musePicked.source !== 'direct' ? musePicked.id : ''
   const toggleRow = (label: string, value: boolean, onChange: (v: boolean) => void, hint?: string) => <div className="special-toggle-row"><div><strong>{label}</strong>{hint && <p>{hint}</p>}</div><Toggle label={label} value={value} onChange={onChange} /></div>
   const escalation = agents.filter((a) => a.slug !== 'muse').map((a) => ({ id: a.slug, label: agentName(a) }))
   if (m.escalateTo && !escalation.some((a) => a.id === m.escalateTo)) escalation.push({ id: m.escalateTo, label: m.escalateTo })
@@ -395,7 +421,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
           t('musePref.trial',{n:a.cacheMinutes}):t('musePref.noTrial')):cache==='manual'&&cacheMinutes>=actual?t('specialUi.cachePaused'):t('specialUi.cacheHint')}</p>
       </div>
     </section>
-            <BackgroundQuotaSection quota={quota} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />
+            <BackgroundQuotaSection quota={quota} agents={agents} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />
   </>
   return <div className="special-agents">
     <fieldset className="special-editor" disabled={busy}>

@@ -70,7 +70,7 @@ registerMessages({
   'quota.banner.close': { zh: '关闭额度提示', en: 'Dismiss quota notice' },
   'quota.banner.bg.period.daily': { zh: '今日后台额度', en: "Today's background quota" },
   'quota.banner.bg.period.weekly': { zh: '本周后台额度', en: "This week's background quota" },
-  'quota.banner.bg.exhausted': { zh: '{period}已用尽，Muse 与自动化已暂停', en: '{period} is exhausted; Muse and automations are paused' },
+  'quota.banner.bg.exhausted': { zh: '{period}已用尽，Super Agent 和自动化已暂停', en: '{period} is exhausted; Super Agents and automations are paused' },
   'quota.banner.bg.autoMain': { zh: '{period}已用尽，正在用 AI 额度继续', en: '{period} is exhausted; continuing on your AI quota' },
   'quota.banner.bg.convert': { zh: '从 AI 额度转入 {percent}%', en: 'Move {percent}% from AI quota' },
   'quota.banner.bg.convertDone': { zh: '已从 AI 额度转入 {percent}%，本周期有效', en: 'Moved {percent}% from your AI quota for this period' },

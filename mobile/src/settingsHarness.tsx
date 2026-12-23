@@ -207,9 +207,9 @@ function PartsDemo() {
       { id: 'credits', icon: 'coins', title: '积分', desc: '积分可以兑换额度重置卡', actions: [{ label: '充值积分', kind: 'primary', onClick: () => setLog('充值') }], items: [
         { type: 'value', id: 'balance', title: '余额', value: '1,280' },
       ] },
-      { id: 'bg', icon: 'clock', title: '后台额度', desc: 'Muse 与自动化使用，和 AI 额度分开计算', items: [
+      { id: 'bg', icon: 'clock', title: '后台额度', desc: 'Super Agent 和自动化使用云端默认后台模型时用，和 AI 额度分开计算', items: [
         { type: 'meters', id: 'm', meters: [{ label: '今日', value: 0.84, caption: '每天 0:00 重置' }, { label: '本周', value: 0.75, caption: '10月20日 0:00 重置' }] },
-        { type: 'switch', id: 'fallback', title: '用完后改用 AI 额度继续', desc: '关着时，后台额度用完后 Muse 与自动化会暂停', value: fallback, onChange: setFallback },
+        { type: 'switch', id: 'fallback', title: '用完后改用 AI 额度继续', desc: '关着时，后台额度用完后 Super Agent 和自动化会暂停', value: fallback, onChange: setFallback },
         { type: 'choice', id: 'convert', title: '从 AI 额度转入', desc: '按 AI 额度上限的比例转入，本周期内有效', button: '转入…', sheetTitle: '从 AI 额度转入（本周期内有效）',
           options: [{ value: '5', label: '转入 5%', detail: '后台额度 +50,000' }, { value: '10', label: '转入 10%', detail: '后台额度 +100,000' }, { value: '20', label: '转入 20%', detail: '后台额度 +200,000' }], onPick: (v) => setLog(`转入 ${v}%`) },
         { type: 'segmented', id: 'mode', title: '转入方式', value: 'manual', options: [{ value: 'manual', label: '手动' }, { value: 'auto', label: '自动' }], onChange: () => undefined },

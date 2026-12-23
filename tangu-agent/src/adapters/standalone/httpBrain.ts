@@ -40,6 +40,7 @@ import { registerAgentSyncIdentity } from '../../services/cloudSyncAccount.js';
 import { assertToolDefinitions } from '../../tools/toolDefinitionValidation.js';
 import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
+import { hostedBackgroundAgent } from '../../core/version.js';
 import { hostedImages } from './hostedImages.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
@@ -487,8 +488,9 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // 会静默消失且没有任何东西变红。signal 摘掉:AbortSignal 进 JSON.stringify 会变成 {} 白送上云。
       buildProviderPayload: async (opts: BuildPayloadOpts) => {
         assertToolDefinitions(opts.tools, 'managed payload');
-        const { signal: _signal, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
-        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest };
+        const { signal: _signal, backgroundAgent: slug, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
+        const backgroundAgent = hostedBackgroundAgent(opts.client, slug);
+        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest, ...(backgroundAgent ? { backgroundAgent } : {}) };
       },
       streamProviderCompletion,
       fimCompletion,

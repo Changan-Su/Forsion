@@ -4,6 +4,7 @@
  * ?page=memory(记忆页;缺省卜算子页)/ ?dark / ?skin=teal / ?lang=en / ?w=<宽>(缺省 760)/ ?other(卜算子显式选了不计入后台额度的模型)/
  * ?cloud(云端引擎:卜算子页只一句说明;记忆页只画云端做得到的几行)/ ?legacy(配 ?cloud:还没升级的云端网关,memory 段是静态缺省)/
  * ?remote(设备页:引擎对远程来源只回开关摘要 + remote:true,P1-K10b)/ ?museoff(卜算子关着)/ ?project(有当前项目的会话)/
+ * ?super(还开着三个 Super Agent:行香子用别的云端模型、日记助手用自己接的、Recita 用后台模型)/
  * ?localbg=<id>(本机「设置 → 模型 → 后台任务」那格选了它:m-direct 自己接的 Key / m-pro 别的 Forsion 模型)。
  * 跑法:node scripts/e2e-editor.cjs --check=bgquota-settings --shot
  */
@@ -79,7 +80,9 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     return json({ models: [{ id: 'm-cheap', name: 'Luna Lite', provider: 'forsion', source: 'forsion' }, { id: 'm-pro', name: 'Opus 5.5', provider: 'forsion', source: 'forsion' },
       { id: 'm-direct', name: 'My Key', provider: 'openai', source: 'direct' }], backgroundModelId: 'm-cheap', defaultModelId: 'm-pro' })
   }
-  if (path === '/agent/agents') return json({ agents: [] })
+  if (path === '/agent/agents') return json({ agents: params.has('super') ? [{ slug: 'aria', name: 'Aria', nameZh: '行香子', nameEn: 'Aria' }, { slug: 'my-diary', name: '日记助手' }] : [] })
+  if (path === '/agent/special/super' && params.has('super')) return json({ agents: [
+    { slug: 'aria', source: 'main', model: 'm-pro' }, { slug: 'my-diary', source: 'direct', model: 'm-direct' }, { slug: 'recita', source: 'background', model: 'm-cheap' }] })
   return json({})
 }
 
@@ -120,7 +123,7 @@ createRoot(document.getElementById('root')!).render(
         </div>
       </section>
       : <main className="settings-body" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto', padding: '24px 16px' }}>
-        <MusePreferences group="heart" modelId="" cfg={harnessCfg} onOpenMemory={opened('memory')} />
+        <MusePreferences group="heart" modelId={config.muse.modelId} cfg={harnessCfg} onOpenMemory={opened('memory')} />
       </main>}
   </LocaleProvider>,
 )

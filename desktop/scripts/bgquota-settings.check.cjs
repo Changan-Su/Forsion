@@ -134,7 +134,10 @@ async function main() {
   check('旧引擎未保存时保留开关草稿并提示更新', (await cacheSwitch.getAttribute('aria-checked')) === 'true')
 
   await open('?other')
-  check('卜算子显式选了别的模型 → 提示会走 AI 额度', (await page.locator('.special-bgquota').textContent()).includes('Muse 当前用的是 Opus 5.5，不计入后台额度'))
+  check('卜算子显式选了别的模型 → 提示会走 AI 额度', (await page.locator('.special-bgquota').textContent()).includes('卜算子 当前用的是 Opus 5.5，不计入后台额度'))
+  await open('?other&super')
+  check('多个 Super Agent 用了别的云端模型 → 合成一条,自己接的模型不列', (await page.locator('.special-bgquota-warn').allTextContents()).join('|') === '这些 Super Agent 当前用的模型不计入后台额度，会消耗 AI 额度：卜算子（Opus 5.5）、行香子（Opus 5.5）。')
+  await open('?other')
   // 11-09 方案 A:模型格换成引导 / 设置 → 模型同一个分组选择器;计入后台额度的模型和「跟随云端 · 它」贴「后台额度」,别的不贴,按钮里也不贴
   const menuTags = async () => {
     const menu = page.locator('.composer-menu--anchored')
@@ -148,7 +151,7 @@ async function main() {
   const menuWidth = await page.locator('.composer-menu--anchored').evaluate((el) => el.offsetWidth) // 布局宽:进场缩放动画不影响
   check('菜单至少 320 宽', menuWidth >= 320, String(menuWidth))
   const tipText = await page.locator('.composer-menu--anchored [data-bgq-tag]').first().getAttribute('title')
-  check('后台额度标签的提示写「卜算子(含补记、摘要、整理)和自动化」', (tipText || '').includes('卜算子（含补记、摘要、整理）和自动化'), tipText)
+  check('后台额度标签的提示写「Super Agent(含卜算子的补记、摘要、整理)和自动化」', (tipText || '').includes('Super Agent（含卜算子的补记、摘要、整理）和自动化'), tipText)
   if (shot) { await page.waitForTimeout(250); await page.screenshot({ path: path.join(out, 'muse-model-menu.png') }) }
   await page.keyboard.press('Escape')
 
@@ -161,7 +164,7 @@ async function main() {
   check('跟随项落到 My Key → 不贴后台额度', (await menuTags())[0]?.[1] === false)
   await page.keyboard.press('Escape')
   await open('?localbg=m-pro')
-  check('本机后台槽是别的 Forsion 模型:提示它不计入后台额度', (await page.locator('.special-bgquota').textContent()).includes('Muse 当前用的是 Opus 5.5，不计入后台额度'))
+  check('本机后台槽是别的 Forsion 模型:提示它不计入后台额度', (await page.locator('.special-bgquota').textContent()).includes('卜算子 当前用的是 Opus 5.5，不计入后台额度'))
   await page.locator('.special-field .model-select-btn').click()
   check('跟随项落到 Opus 5.5 → 不贴,Luna Lite 仍贴', (await menuTags()).filter(([, on]) => on).map(([n]) => n).join() === 'Luna Lite')
   await page.keyboard.press('Escape')

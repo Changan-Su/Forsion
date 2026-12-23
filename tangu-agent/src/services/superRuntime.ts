@@ -658,6 +658,7 @@ export async function runSuper(
           apiModelId,
           projectSource: deps().profile.appId,
           client: backgroundClientTag('muse'),
+          backgroundAgent: slug,
           // Natural routing only. Do not send hosted quota keys or private data.
           cacheKey: model[DIRECT_MARK] ? group : undefined,
           agentId: slug,
