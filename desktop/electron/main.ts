@@ -230,7 +230,7 @@ import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type Not
 import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
 import { unitLinkAddress } from './unitLink'
 import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
-import type { UnitLook } from '../shared/unitSwitch'
+import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
@@ -433,8 +433,19 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
     if (shown) void app.dock.show()
     else app.dock.hide()
   },
+  applyLook: (look) => { void mainRendererReady.then(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:look', look) }) },
+  idle: async () => {
+    const st = backend.getStatus()
+    if (quitGuards.peek() || st.state !== 'ready' || !st.url) return false
+    const a = await readRestartActivity(st.url, backend.getToken())
+    return !a.unknown && !a.tasks && !a.processes
+  },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
+ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
+  const look = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents ? parseUnitLook(raw) : null
+  if (look) unitCompanion?.setLook(look)
+})
 ipcMain.on('localUnits:business', (e, ready: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setBusinessReady(ready === true) })
 ipcMain.on('unitSwitch:launchLook', (e) => {
   const mine = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
@@ -4581,6 +4592,7 @@ app.whenReady().then(async () => {
       if (install && !holdsUpdate(bound)) install = false
       // 没人登记退出检查(老 Extend / 兼容模式)= 原来的顺序一字不变:先关 Unit 再问。登记了才挪到两道问询之后(Codex 评审)
       const gated = syncQuitGate.has()
+      if (install) void ownerCompanion?.makeWayForUpdate(false)
       // 装更新前先关掉这台电脑上在跑的文件夹 Unit(同一份安装,文件被它们占着):最多等 15 秒,还有没关的就不装、提示一声。
       // 放在 isQuitting 之前:挡下来时这一份照常能用。
       if (!gated && install && localUnitsHost) {
@@ -6047,7 +6059,7 @@ app.whenReady().then(async () => {
     extendBusy: () => quitGuards.peek(),
     // A running folder Unit shares this installation. The interactive install asks it to quit (with its own quit dialog);
     // unattended, nobody is there to answer that, so refuse instead. Unreadable registry / run state = running.
-    otherInstancesRunning: () => localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE),
+    otherInstancesRunning: async () => { await ownerCompanion?.makeWayForUpdate(true); return localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE) },
     otherInstancesMayBeRunning: () => localUnitsMayBeRunning(LOCAL_UNIT_REGISTRY_FILE),
     reserveInstall: process.platform === 'win32' ? () => reserveLocalUnitInstall(LOCAL_UNIT_REGISTRY_FILE) : undefined,
     engine: async () => {

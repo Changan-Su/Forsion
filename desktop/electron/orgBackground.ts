@@ -38,6 +38,7 @@ export function createOrgBackground(d: OrgBackgroundDeps) {
   const runs = new Map<string, Run>()
   const failed = new Set<string>()
   let stopping = false
+  let paused: ReturnType<typeof setTimeout> | null = null
   const setFailed = (id: string, on: boolean): void => {
     if (failed.has(id) === on) return
     if (on) failed.add(id); else failed.delete(id)
@@ -60,7 +61,7 @@ export function createOrgBackground(d: OrgBackgroundDeps) {
   }
 
   const start = (entry: OrgUnitEntry): void => {
-    if (stopping || !d.stopped(entry.id)) return
+    if (stopping || paused || !d.stopped(entry.id)) return
     const run: Run = runs.get(entry.id) ?? { startedAt: 0, fails: 0, timer: null, starting: false }
     if (run.starting || run.timer) return
     run.startedAt = now()
@@ -92,6 +93,12 @@ export function createOrgBackground(d: OrgBackgroundDeps) {
     connected(id: string): void { setFailed(id, false) },
     /** 用户又点了它、登录变了:失败过的也再试。 */
     retry(): void { for (const id of [...failed]) forget(id); sync() },
+    /** 要装更新:这么久内不再拉起。更新没装成、这一份还在,到时候自己恢复。 */
+    pause(ms: number): void {
+      if (paused) clearTimeout(paused)
+      paused = setTimeout(() => { paused = null; sync() }, ms)
+      paused.unref?.()
+    },
     failed: (id: string): boolean => failed.has(id),
     stop(): void { stopping = true; for (const id of [...runs.keys()]) { const r = runs.get(id); if (r?.timer) clearTimeout(r.timer) } },
   }

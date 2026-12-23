@@ -1,5 +1,6 @@
 /**
  * 「个人」和组织的 Unit 在渲染层的那一半,只在主窗里跑:
+ *   · 个人那份把自己的外观和语言报给主进程,转给收着的组织 Unit;
  *   · 主进程要这边把窗口交给另一份时(点了那边的通知、关掉了组织的窗口),带上外观去切;
  *   · 组织的 Unit:第一次打开时从商店装好商业版,并把「能用了没有」报给个人那份。
  *
@@ -90,7 +91,13 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
       if (error) notifyApp({ text: translate('unit.local.openFailed', { name: nameOf(to), error }), level: 'error', inAppOnly: true })
     })
   })
-  if (window.tangu?.orgUnit !== true) return
+  if (window.tangu?.orgUnit !== true) {
+    // 语言和外观改完总要离开这个窗口,离开时报一次就够;没变的主进程不转
+    const report = (): void => { const look = currentUnitLook(); if (look) api.reportLook(look) }
+    window.addEventListener('blur', report)
+    report()
+    return
+  }
   const report = (): void => {
     const s = usePluginStore.getState()
     const id = businessPlugin(s.plugins)?.id

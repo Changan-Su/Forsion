@@ -10,6 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
+import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { isLocalUnitId, writeAtomicSync } from './localUnits'
 
 const LINK_FILE = 'unit-link.json'
@@ -25,8 +26,8 @@ export type FromUnit =
   | { t: 'state'; visible: boolean; business: boolean }
   | { t: 'notify'; id: number; title: string; body: string; sticky: boolean }
   | { t: 'dismiss'; id: number }
-/** 个人 → 组织。pull = 把窗口交给这一份;show = 自己显示出来。 */
-export type ToUnit = { t: 'quit' } | { t: 'show' } | { t: 'pull'; to: string } | { t: 'clicked'; id: number }
+/** 个人 → 组织。leave = 要自动装更新了,闲着就退出让路;pull = 把窗口交给这一份;show = 自己显示出来;look = 个人那份现在的外观和语言。 */
+export type ToUnit = { t: 'quit' } | { t: 'leave' } | { t: 'look'; look: UnitLook } | { t: 'show' } | { t: 'pull'; to: string } | { t: 'clicked'; id: number }
 
 const MAX_LINE = 64 * 1024
 /** 按行拆;超长或不是对象的一行 = 对方不守规矩,断开。 */
@@ -172,7 +173,9 @@ export function createUnitLinkClient(d: UnitLinkClientDeps) {
     lines(s, (m) => {
       if (m.t === 'ok') { up = true; d.onUp() } // 口令对上了才算连上
       else if (m.t === 'quit') { asked = true; s.destroy() }
+      else if (m.t === 'look') { const look = parseUnitLook(m.look); if (look) d.onMessage({ t: 'look', look }) }
       else if (m.t === 'show') d.onMessage({ t: 'show' })
+      else if (m.t === 'leave') d.onMessage({ t: 'leave' })
       else if (m.t === 'pull' && (m.to === 'default' || isLocalUnitId(m.to))) d.onMessage({ t: 'pull', to: m.to as string })
       else if (m.t === 'clicked' && Number.isInteger(m.id)) d.onMessage({ t: 'clicked', id: m.id as number })
     })

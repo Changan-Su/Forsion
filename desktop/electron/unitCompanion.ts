@@ -8,6 +8,7 @@
  */
 import { createOrgBackground, type OrgBackgroundDeps } from './orgBackground'
 import { createUnitLinkClient, createUnitLinkHost } from './unitLink'
+import type { UnitLook } from '../shared/unitSwitch'
 import type { UnitSwitch } from './unitSwitch'
 
 export interface AppNotice { title: string; body: string; /** 一直留着,不自己消失。 */ sticky?: boolean; onClick?: () => void }
@@ -21,6 +22,8 @@ export interface UnitCompanion {
   windowChanged(): void
   /** 主窗要关:true = 已经处理(收起或切回个人),别退出。 */
   closing(): boolean
+  /** 自己现在的外观和语言;个人那份转给收着的组织 Unit,它们的提醒才是同一种语言。 */
+  setLook(look: UnitLook): void
   /** 商业版在这一份里能不能用了(组织那份报给个人)。 */
   setBusinessReady(ready: boolean): void
   /** 窗口收起以后这一份还留着、有人管(组织那份连着个人时)。 */
@@ -50,10 +53,20 @@ export function createOwnerCompanion(d: Common & {
   /** 登录、组织列表或名册变了。retry = 之前没起来的也再试。 */
   sync(retry?: boolean): void
   failed(unitId: string): boolean
+  /** 要装更新:先不拉起后台那些。askIdle = 没人在电脑前,收着又闲着的自己退出让路,等它们退完(最多 12 秒)。 */
+  makeWayForUpdate(askIdle: boolean): Promise<void>
   /** 连着、商业版也能用的组织 Unit。 */
   businessReady(): ReadonlySet<string>
 } {
   const notices = new Map<string, NoticeHandle>()
+  let look: UnitLook | null = null
+  let looked = ''
+  const told = new Set<string>()
+  /** 没告诉过的补上;看着的不动(用户可能正在那边改)。 */
+  const tellLook = (): void => {
+    for (const id of told) if (!link.peers().has(id)) told.delete(id)
+    if (look) for (const [id, p] of link.peers()) if (!p.visible && !told.has(id) && link.send(id, { t: 'look', look })) told.add(id)
+  }
   let stopping = false
   let timer: ReturnType<typeof setTimeout> | null = null
   /** 把 to 叫到前面:现在谁露着就由谁交出窗口;谁都没露着(收在托盘里)就自己出来。 */
@@ -79,7 +92,7 @@ export function createOwnerCompanion(d: Common & {
   }
   const link = createUnitLinkHost({
     registryFile: d.registryFile, address: d.address, log: d.log,
-    onChange: () => { d.background.onChange(); settle() },
+    onChange: () => { d.background.onChange(); tellLook(); settle() },
     onMessage: (unitId, m) => {
       const key = `${unitId}:${m.id}`
       if (m.t === 'dismiss') { notices.get(key)?.close(); notices.delete(key); return }
@@ -101,17 +114,33 @@ export function createOwnerCompanion(d: Common & {
     notify: (n) => d.post({ ...n, onClick: () => { bringForward('default'); n.onClick?.() } }),
     windowChanged() {},
     closing: () => false,
+    setLook(next) {
+      const sig = JSON.stringify(next)
+      if (sig === looked) return
+      look = next
+      looked = sig
+      told.clear()
+      tellLook()
+    },
     setBusinessReady() {},
     staysInBackground: () => false,
     quitting() { stopping = true; if (timer) clearTimeout(timer); background.stop(); link.quitAll() },
     sync(retry) { if (stopping) return; if (retry) background.retry(); else background.sync() },
+    async makeWayForUpdate(askIdle) {
+      background.pause(UPDATE_PAUSE_MS)
+      if (!askIdle) return
+      const asked = [...link.peers()].filter(([id, p]) => !p.visible && link.send(id, { t: 'leave' })).map(([id]) => id)
+      for (let i = 0; i < 48 && asked.some((id) => link.peers().has(id) || !d.background.stopped(id)); i++) await new Promise((r) => setTimeout(r, 250))
+    },
     failed: (id) => background.failed(id),
     businessReady: () => new Set([...link.peers()].filter(([, p]) => p.business).map(([id]) => id)),
   }
 }
 
+/** 装更新前后这么久不在后台拉起;装成了应用早就重启了。 */
+const UPDATE_PAUSE_MS = 120_000
 /** 收着窗口起来、却一直没连上个人那份:没人管它,退出。 */
-const ORPHAN_MS = 30_000
+const ORPHAN_MS = 5_000
 
 export function createUnitSideCompanion(d: Common & {
   unitId: string
@@ -120,6 +149,9 @@ export function createUnitSideCompanion(d: Common & {
   hideMain(): void
   /** 应用切到有 / 没有 Dock 图标(macOS)。 */
   dock(shown: boolean): void
+  applyLook(look: UnitLook): void
+  /** 引擎没在干活,也没有「还没做完」的事。 */
+  idle(): Promise<boolean>
   quit(): void
 }): UnitCompanion {
   const clicks = new Map<number, () => void>()
@@ -137,6 +169,8 @@ export function createUnitSideCompanion(d: Common & {
     },
     onMessage: (m) => {
       if (m.t === 'show') d.showMain()
+      else if (m.t === 'look') d.applyLook(m.look)
+      else if (m.t === 'leave') void d.idle().catch(() => false).then((idle) => { if (idle && !stopping && !d.mainVisible()) { stopping = true; d.quit() } })
       else if (m.t === 'pull') d.handOver(m.to)
       else { clicks.get(m.id)?.(); clicks.delete(m.id) }
     },
@@ -164,6 +198,7 @@ export function createUnitSideCompanion(d: Common & {
       else d.hideMain()
       return true
     },
+    setLook() {},
     staysInBackground: () => client.up(),
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
     quitting() { stopping = true; client.dispose() },

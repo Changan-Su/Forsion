@@ -33,16 +33,16 @@ async function pair(o: { owner: boolean; units: Record<string, boolean> }) {
   })
   owner.start()
   cleanup.push(() => owner.quitting())
-  const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn> }> = {}
+  const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn>; applyLook: ReturnType<typeof vi.fn> }> = {}
   await new Promise((r) => setTimeout(r, 30))
   for (const [id, visible] of Object.entries(o.units)) {
     const f = face(visible)
-    const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn()
-    const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit })
+    const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn(), applyLook = vi.fn()
+    const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit, applyLook, idle: async () => id === A })
     c.start()
     c.setBusinessReady(true)
     cleanup.push(() => c.quitting())
-    units[id] = { ...f, c, quit, hideMain, dock }
+    units[id] = { ...f, c, quit, hideMain, dock, applyLook }
   }
   await vi.waitFor(() => expect(owner.businessReady().size).toBe(Object.keys(units).length))
   return { me, owner, units }
@@ -117,7 +117,7 @@ describe('closing and quitting', () => {
   })
   it('without Personal it closes for real and posts its own notices', () => {
     const f = face(true)
-    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn() })
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
     c.start(); cleanup.push(() => c.quitting())
     expect(c.closing()).toBe(false)
     c.notify({ title: 't', body: '' })
@@ -128,5 +128,31 @@ describe('closing and quitting', () => {
     me.w.away = true
     units[A].c.quitting()
     await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalled(), { timeout: 4_000 })
+  })
+})
+
+describe('making way for an update', () => {
+  it('a hidden idle Unit leaves; a busy one and the one in front stay', async () => {
+    const C = '33333333-3333-4333-8333-333333333333'
+    const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: false, [C]: true } })
+    void owner.makeWayForUpdate(true)
+    await vi.waitFor(() => expect(units[A].quit).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(units[B].quit).not.toHaveBeenCalled()
+    expect(units[C].quit).not.toHaveBeenCalled()
+  })
+})
+
+describe('language and appearance', () => {
+  it('hidden Units follow Personal; the one in front is left alone until it is hidden', async () => {
+    const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: true } })
+    owner.setLook({ tangu_locale: 'zh' })
+    await vi.waitFor(() => expect(units[A].applyLook).toHaveBeenCalledWith({ tangu_locale: 'zh' }))
+    expect(units[B].applyLook).not.toHaveBeenCalled()
+    owner.setLook({ tangu_locale: 'zh' })
+    units[B].w.visible = false
+    units[B].c.windowChanged()
+    await vi.waitFor(() => expect(units[B].applyLook).toHaveBeenCalledTimes(1))
+    expect(units[A].applyLook).toHaveBeenCalledTimes(1)
   })
 })

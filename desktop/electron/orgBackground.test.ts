@@ -55,6 +55,12 @@ describe('org background', () => {
     expect(spawn).toHaveBeenCalledTimes(7); expect(bg.failed('a')).toBe(false)
   })
   it('starts nothing once stopped', () => { const bg = make(); bg.sync(); die('a'); bg.stop(); vi.advanceTimersByTime(200_000); bg.sync(); expect(spawn).toHaveBeenCalledTimes(1) })
+  it('starts nothing while an update is being installed, and picks up afterwards', () => {
+    const bg = make(); bg.pause(120_000); bg.sync()
+    expect(spawn).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(120_000)
+    expect(spawn).toHaveBeenCalledTimes(1)
+  })
   it('knows whose Unit it is, or that it doesn\'t know', () => {
     const org = { id: 'o', accountId: 'acc' }
     expect([orgUnitIsMine(org, 'acc'), orgUnitIsMine(org, 'x'), orgUnitIsMine(org, null), orgUnitIsMine(org, undefined)]).toEqual([true, false, false, undefined])

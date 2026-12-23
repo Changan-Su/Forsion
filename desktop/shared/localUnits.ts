@@ -145,6 +145,8 @@ export interface LocalUnitsApi {
   onLook(cb: (look: UnitLook) => void): () => void
   /** 主进程要这边把窗口交给 to(点了那边的通知、关掉了组织的窗口):接着调 switchTo。 */
   onHandOver(cb: (to: string) => void): () => void
+  /** 个人那份报自己现在的外观和语言,主进程转给收着的组织 Unit。 */
+  reportLook(look: UnitLook): void
   /** 组织的 Unit 报给个人那份:商业版在这里能用了没有。 */
   reportBusiness(ready: boolean): void
   rename(id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>>
