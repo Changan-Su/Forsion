@@ -55,7 +55,7 @@ export interface BuildPayloadOpts {
    *  百炼 qwen-mt 那一类)只收一条待翻译的消息,服务端据此另装请求体;普通模型忽略它,照常用 messages。 */
   translate?: { text: string; target: string };
   /** 运行中的 agent slug(B4② 实验载体)。TANGU_CACHE_KEY_SCOPE='agent' 时直连面据此把缓存路由键
-   *  改成 agent+模型 维度(resolveCacheKey);缺省档与托管面都忽略它。 */
+   *  改成 agent+模型 维度(resolveCacheKey);缺省档忽略它;httpBrain 不把它发给托管面。 */
   agentId?: string;
   /** 当前 run id(B4① 实验载体)。直连 Responses 客户端据此把 Codex 的粘性路由态按 run 存,绝不跨 run;
    *  缺省档与托管面都忽略它。 */

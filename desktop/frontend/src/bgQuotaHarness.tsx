@@ -5,6 +5,7 @@
  * ?cloud(云端引擎:卜算子页只一句说明;记忆页只画云端做得到的几行)/ ?legacy(配 ?cloud:还没升级的云端网关,memory 段是静态缺省)/
  * ?remote(设备页:引擎对远程来源只回开关摘要 + remote:true,P1-K10b)/ ?museoff(卜算子关着)/ ?project(有当前项目的会话)/
  * ?super(还开着三个 Super Agent:行香子用别的云端模型、日记助手用自己接的、Recita 用后台模型)/
+ * ?group=activity|permissions|records(卜算子设置的另外三组;缺省 heart)/
  * ?localbg=<id>(本机「设置 → 模型 → 后台任务」那格选了它:m-direct 自己接的 Key / m-pro 别的 Forsion 模型)。
  * 跑法:node scripts/e2e-editor.cjs --check=bgquota-settings --shot
  */
@@ -123,7 +124,7 @@ createRoot(document.getElementById('root')!).render(
         </div>
       </section>
       : <main className="settings-body" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto', padding: '24px 16px' }}>
-        <MusePreferences group="heart" modelId={config.muse.modelId} cfg={harnessCfg} onOpenMemory={opened('memory')} />
+        <MusePreferences group={(params.get('group') || 'heart') as 'heart'} modelId={config.muse.modelId} cfg={harnessCfg} onOpenMemory={opened('memory')} />
       </main>}
   </LocaleProvider>,
 )

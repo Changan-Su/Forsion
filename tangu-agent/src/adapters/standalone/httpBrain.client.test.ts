@@ -110,6 +110,14 @@ describe('httpBrain 上报后台调用属于哪个 agent', () => {
     }
   })
 
+  it.each([['后台', backgroundClientTag('muse')], ['用户 run', 'desktop/9.9.9']])('%s:出站整包里没有自建 slug(agentId 不发)', async (_name, client) => {
+    for (const combined of [true, false]) {
+      const seen = await runOnce(combined, {}, { client, agentId: 'my-diary', backgroundAgent: 'my-diary' })
+      expect(JSON.stringify(seen)).not.toContain('my-diary')
+      expect(JSON.stringify(seen)).not.toContain('"agentId"')
+    }
+  })
+
   it('后台标签本身仍是 muse/<引擎版本>:额度分桶和版本门槛读它', () => {
     expect(muse).toBe(`muse/${engineVersion()}`)
   })
