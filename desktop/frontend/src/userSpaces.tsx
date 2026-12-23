@@ -1,4 +1,5 @@
 import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
+import { accountSyncDisabled } from './services/accountSyncOff'
 import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
@@ -228,6 +229,8 @@ function installUserSpace(spec: SpaceSpec, dirSlug: string = spec.id, iconUrl?: 
 
 /** 插件 Space 注册:同 installUserSpace 但不进 userIds(不可右键删除——生命周期随插件),悬停提示来源。 */
 function installPluginSpace(spec: SpaceSpec, pluginId: string, iconUrl?: string): void {
+  // 蓬洲云摆的是这个账号个人那边的云端文件;不参加账号同步的这份里它的通道也没注册
+  if (spec.id === 'forsion-penzor' && accountSyncDisabled()) return
   migrateRecipeLayout(spec)
   const def = specToDefinition(spec, iconUrl)
   registerSpace(def)

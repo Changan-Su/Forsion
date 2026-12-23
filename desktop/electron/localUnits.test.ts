@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { execFileSync } from 'node:child_process'
 import { tmpdir, userInfo } from 'node:os'
 import { join, sep } from 'node:path'
-import { LOCAL_UNIT_MARKER } from '../shared/localUnits'
+import { LOCAL_UNIT_MARKER, parseLocalUnitMarker } from '../shared/localUnits'
 import {
   addExistingLocalUnit, clearLocalUnitRunRecord, createLocalUnit, dropStaleLocalUnitRunRecord, defaultUserDataDir, listLocalUnits, localUnitDisplayPath,
   localUnitPaths, localUnitRunningPid, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, lookupLocalUnit,
@@ -352,6 +352,25 @@ describe('改名 / 移除 / 列表', () => {
     expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { icon: 'y' } })).toEqual({ ok: false, code: 'not_a_unit', detail: 'marker id does not match' }) // 内部原因只在 detail
     writeLocalUnitMarker(dir, { ...readLocalUnitMarker(dir)!, id: ID(1) })
     expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { icon: 'folder' } })).toMatchObject({ ok: true, unit: { name: 'New name', icon: 'folder' } })
+  })
+
+  it('组织的 Unit:标记是 schema 2,改名改图标后仍是组织的;旧版本认的 schema 1 读不出它', async () => {
+    const org = { id: 'org-1', accountId: 'https://x::u1' }
+    expect(await create('Bench A', { org })).toMatchObject({ ok: true, unit: { org } })
+    const dir = join(parent, 'Bench A')
+    expect(await renameLocalUnit({ ...ctx, id: ID(1), patch: { name: 'New name', icon: '🚀' } })).toMatchObject({ ok: true, unit: { name: 'New name', org } })
+    expect(readLocalUnitMarker(dir)).toMatchObject({ schema: 2, name: 'New name', org })
+    expect(resolveLocalUnitLaunch({ id: ID(1), registryFile: ctx.registryFile, channel: ctx.channel })).toMatchObject({ ok: true, marker: { org } })
+  })
+
+  it('标记里的组织信息缺了、坏了或和 schema 对不上 → 读不出、不打开,绝不当成普通 Unit', () => {
+    const base = { id: ID(1), name: 'A', icon: '', channel: 'dev', createdAt: 1 }
+    const org = { id: 'org-1', accountId: 'a' }
+    expect(parseLocalUnitMarker({ schema: 1, ...base })).not.toBeNull()
+    expect(parseLocalUnitMarker({ schema: 2, ...base, org })).toMatchObject({ org })
+    for (const bad of [{ schema: 1, ...base, org }, { schema: 2, ...base }, { schema: 2, ...base, org: { id: 'org-1' } }, { schema: 2, ...base, org: { id: '', accountId: 'a' } }, { schema: 3, ...base, org }, { schema: 1, ...base, org: null }]) {
+      expect(parseLocalUnitMarker(bad), JSON.stringify(bad)).toBeNull()
+    }
   })
 
   it('移除只删名册条目;对自己 → is_self', async () => {

@@ -24,6 +24,7 @@
  * original baseline, and automatic restore waits for that account's records to clear.
  * A refusal or a decision awaiting review masks a local grant in the same generation.
  */
+import { accountSyncDisabled } from './accountSyncOff'
 import { accountKeyOf } from './addonAccount'
 export { accountKeyOf } from './addonAccount'
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
@@ -1062,7 +1063,7 @@ export function runRestore(env: RestoreEnv = liveEnv()): Promise<unknown> {
  * switch there), and this checks again.
  */
 export function startSubscriptionRestore(): void {
-  if (started || windowKind() !== 'main' || !addonsEnabled() || window.tangu?.mobile || window.tangu?.sandbox || !window.tangu?.cloudFetch || !window.tangu?.marketInstall) return
+  if (started || accountSyncDisabled() || windowKind() !== 'main' || !addonsEnabled() || window.tangu?.mobile || window.tangu?.sandbox || !window.tangu?.cloudFetch || !window.tangu?.marketInstall) return
   started = true
   window.tangu.onAuthChanged?.((info) => {
     authEpoch++

@@ -518,13 +518,16 @@ describe('按这一份的身份补的引擎环境', () => {
       FORSION_DEFAULT_CALENDAR: '/somewhere/else/Calendar.db', TANGU_TOKEN_FILE: '/u/.forsion/token', TANGU_DATA_DIR: '/units/A/home/tangu/state.db',
       FORSION_AMADEUS_VAULT: '', TANGU_CLOUD_URL: 'https://x',
     }
-    engineRoleEnv(a, '/units/A')
+    engineRoleEnv(a, '/units/A', true)
     expect(a.TANGU_BROWSER_EXTENSION).toBe('0')
     // 指向本文件夹外的文件丢掉(日历随后由宿主重算);本文件夹里的、空串(= 关)、整机通用的照留
     expect(a).toEqual({ TANGU_BROWSER_EXTENSION: '0', TANGU_DATA_DIR: '/units/A/home/tangu/state.db', FORSION_AMADEUS_VAULT: '', TANGU_CLOUD_URL: 'https://x' })
     const b: NodeJS.ProcessEnv = { TANGU_TOKEN_FILE: '/u/.forsion/token' }
-    engineRoleEnv(b, null)
+    engineRoleEnv(b, null, true)
     expect(b).toEqual({ TANGU_TOKEN_FILE: '/u/.forsion/token' }) // 默认那台不动
+    const c: NodeJS.ProcessEnv = { FORSION_ACCOUNT_SYNC: 'on' }
+    engineRoleEnv(c, '/units/A', false)
+    expect(c.FORSION_ACCOUNT_SYNC).toBe('off')
   })
 
   it('默认日历:家目录与工作区同进同退才给(默认那台 / 台架 / 文件夹 Unit 都对;一真一假不给)', async () => {
