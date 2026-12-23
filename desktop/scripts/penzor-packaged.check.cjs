@@ -10,7 +10,8 @@ const path = require('node:path')
 const os = require('node:os')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
-const { spawnSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
+const { detachImage, imageDevice } = require('../build/detach-dmg.cjs')
 const diagnostics = require('./lib/packaged-startup-diagnostics.cjs')
 const desktop = path.resolve(__dirname, '..')
 function findResources(dir, depth = 0) {
@@ -77,7 +78,7 @@ async function finalInstaller(dist, temp, output) {
   const installed = path.join(temp, 'installed'); fs.mkdirSync(installed)
   if (process.platform === 'darwin') {
     const mount = path.join(temp, 'mount'); fs.mkdirSync(mount)
-    run('hdiutil', ['attach', installer, '-readonly', '-nobrowse', '-mountpoint', mount])
+    const device = imageDevice(execFileSync('hdiutil', ['attach', installer, '-readonly', '-nobrowse', '-mountpoint', mount], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 180000}))
     let installedApp
     try {
       const apps = fs.readdirSync(mount).filter(name => name.endsWith('.app'))
@@ -86,10 +87,7 @@ async function finalInstaller(dist, temp, output) {
       run('ditto', [path.join(mount, apps[0]), installedApp])
     } finally {
       // Background macOS services can keep this private, read-only CI mount busy.
-      const detach = spawnSync('hdiutil', ['detach', mount], {stdio: 'inherit', timeout: 60000})
-      if (detach.error) throw detach.error
-      if (detach.status === 16) run('hdiutil', ['detach', mount, '-force'])
-      else assert.equal(detach.status, 0, 'Failed to detach the test DMG')
+      await detachImage(installer, device)
     }
     if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
       run('bash', [path.join(__dirname, 'verify-mac-app.sh'), installedApp])

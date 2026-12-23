@@ -1,10 +1,10 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { findCandidate } = require('./find-release-candidate.cjs')
+const { candidateBranches, findCandidate } = require('./find-release-candidate.cjs')
 
-const target = { repo: 'org/repo', commit: 'e3d3', branch: 'main' }
+const target = { repo: 'org/repo', commit: 'e3d3', branches: ['main', 'release/1.2.3'] }
 const run = { id: 71, run_number: 101, event: 'workflow_dispatch', conclusion: 'success',
-  head_sha: target.commit, head_branch: target.branch, head_repository: { full_name: target.repo } }
+  head_sha: target.commit, head_branch: 'main', head_repository: { full_name: target.repo } }
 const artifacts = [
   'release-candidate', 'forsion-release-metadata', 'forsion-android',
   ...['macos-latest', 'windows-2022', 'ubuntu-latest'].flatMap(os =>
@@ -18,8 +18,26 @@ test('promotes a complete successful manual build of this branch and commit', ()
 
 test('other repositories, commits, branches, triggers and failed runs cannot supply a candidate', () => {
   for (const delta of [{head_repository: {full_name: 'fork/repo'}}, {head_sha: 'other'},
-    {head_branch: 'release'}, {event: 'push'}, {conclusion: 'failure'}]) {
+    {head_branch: 'release'}, {head_branch: 'release/1.2.4'}, {event: 'push'}, {conclusion: 'failure'}]) {
     assert.equal(findCandidate([{...run, ...delta}], target, () => assert.fail('unexpected read')), null)
+  }
+})
+
+test('a tag accepts only the default branch and the release branch of its own version', () => {
+  assert.deepEqual(candidateBranches('main', 'v1.2.3'), ['main', 'release/1.2.3'])
+  assert.deepEqual(candidateBranches('main', 'v1.2.3-beta.1'), ['main', 'release/1.2.3-beta.1'])
+  assert.deepEqual(candidateBranches('main', 'v1.2.3+build.2'), ['main', 'release/1.2.3+build.2'])
+  for (const tag of ['', undefined, 'main', 'v1.2', 'v1.2.3/../x', 'luoshu-v1.2.3']) {
+    assert.deepEqual(candidateBranches('main', tag), ['main'])
+  }
+})
+
+test('the receipt is verified against the branch that produced it', () => {
+  for (const branch of target.branches) {
+    let verified
+    const found = findCandidate([{...run, head_branch: branch}], target, () => artifacts, (_, b) => { verified = b })
+    assert.equal(found.run, run.id)
+    assert.equal(verified, branch)
   }
 })
 
@@ -85,6 +103,7 @@ test('a tag build logs why the candidate lookup failed and still falls back to a
     assert.match(result.stderr, /Candidate lookup unavailable; using a fresh tag build: Command failed: gh api .*: HTTP 502: Bad Gateway/)
     assert.equal(fs.readFileSync(output, 'utf8'), 'run=\nids=\n')
     assert.match(result.stdout, /No matching candidate; building the tag/)
+    assert.match(result.stdout, /::warning title=Release candidate not reused::.* on main or release\/0\.0\.0;/)
   })
 
 test('archive inventory binds unique immutable IDs and digests', () => {
