@@ -389,14 +389,22 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
     switch (req.op) {
       case 'readText':
       case 'readBytes': {
+        // 另一窗口可能在发出原子写后关闭。等已排队的写入结束，再核对库和读取记录。
+        const target = locate(id, vault, req.path)
+        const pending = queues.get(target.root)
+        if (pending) await pending
         const { abs } = await resolve(id, vault, req.path)
-        try {
-          const buf = await fs.readFile(abs)
-          return req.op === 'readText' ? buf.toString('utf8') : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
-        } catch (e) {
+        const check = () => {
+          if (abs !== target.abs || locate(id, vault, req.path).abs !== abs) throw new Error('Plugin storage root changed')
+        }
+        check()
+        const buf = await fs.readFile(abs).catch(e => {
           if (codeOf(e) === 'ENOENT') return null
           throw e
-        }
+        })
+        check()
+        if (!buf) return null
+        return req.op === 'readText' ? buf.toString('utf8') : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
       }
       case 'write': {
         const { abs, root } = locate(id, vault, req.path)

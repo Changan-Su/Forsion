@@ -26,10 +26,13 @@ import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
+import { hasBriefSource } from './briefSource'
+import { returnToHome } from './homeSelection'
 import { homeScopeKeys, preference, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
 import './homeWorkspace.css'
 
 registerMessages({
+  'homeFiles.returnHome': { zh: '返回我的主页', en: 'Back to my home' },
   'homeFiles.savedAs': {zh:'已保存为「{name}」。请刷新智库并确认文件后缀。',en:'Saved as “{name}”. Refresh the vault and check the file extension.'},
   'homeFiles.blank': {zh:'新建空白主页',en:'New blank home'},
   'homeFiles.from': {zh:'从内置模板新建',en:'Use a built-in template'},
@@ -315,7 +318,7 @@ export function selectMuseHome() {
 // A write may outlive its sidebar. Each completion also invalidates a remounted list.
 type WriteState = { status: 'busy' | 'failed' | 'done' }
 const useWrites = create<Record<string, WriteState>>(() => ({}))
-const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!b?.vault && a?.owner === b?.owner && a?.name === b?.name
+const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!b?.vault && a?.owner === b?.owner && a?.name === b?.name && a?.slug === b?.slug
 
 function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
@@ -349,7 +352,7 @@ async function starterDashboard(account: string, template: Starter, title: strin
   let name = title + '.dashboard.md'
   for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
   const id = generatePageId()
-  const text = homeTemplate(template, id, { calendar: !!getView('home-tasks'), muse: muse && !!getView('home-brief') })
+  const text = homeTemplate(template, id, { calendar: !!getView('home-tasks'), muse: !!getView('home-brief') && await hasBriefSource(muse) })
   decodeHome(text, name, false)
   if (!valid()) return
   try {
@@ -424,7 +427,7 @@ export function HomeWorkspace({ account, children }: { account: string; children
 
 function Workspace({ children, pref, account, scope }: { children: ReactNode; pref: string; account: string; scope: string }) {
   const { t } = useI18n()
-  const { current, needsDefault, muse } = useDestination(scope, pref)
+  const { current, saved, needsDefault, muse } = useDestination(scope, pref)
   // A confirmed deletion is not a request to recreate the dashboard.
   // Keep the preference so the reset action remains available.
   const missing = useCallback(() => useSelection.setState({scope,value:null}), [scope])
@@ -456,6 +459,8 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
         <a download={r.name} href={'data:text/markdown;charset=utf-8,' + encodeURIComponent(r.text)}>{t('homeFiles.DownloadCopy')}</a>
         <button aria-label={t('homeFiles.Close')} onClick={() => forget(id)}><X size={14}/></button>
       </div>)}
+    {current && (current.slug || current.owner === 'muse') && !same(current, saved) &&
+      <button className="btn home-return" onClick={returnToHome}>{t('homeFiles.returnHome')}</button>}
     {IS_VIEW_WINDOW && <details className="home-detached">
       <summary>{t('homeFiles.HomeWorkspace')}</summary>
       <HomePanel/>
@@ -726,12 +731,12 @@ function Panel({
                   {t('homeFiles.manage')}
                 </button>
               )}
-              <button data-home-default onClick={() => setDefault(menu.dest!)}>
+              <button data-home-default disabled={busy} onClick={() => setDefault(menu.dest!)}>
                 <Star size={16} />
                 {t(same(saved, menu.dest) ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')}
               </button>
               {menu.dest.owner === 'human' && !menu.dest.slug && !menu.dest.vault && (
-                <button data-home-spaces role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
+                <button data-home-spaces disabled={busy} role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
                   <LayoutGrid size={16} />
                   {t('homeFiles.showSpaces')}
                   {spacesPref.show && <Check size={14} className="home-menu-check" />}
@@ -739,6 +744,7 @@ function Panel({
               )}
               {targetName && (
                 <>
+                  <div className="ctx-separator" role="separator" />
                   <button disabled={busy} onClick={() => openTransfer({ name: targetName })}>
                     <FileOutput size={16} />
                     {t('homeFiles.export')}

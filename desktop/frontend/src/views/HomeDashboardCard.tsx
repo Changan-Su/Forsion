@@ -1,3 +1,4 @@
+import { AgentBrief } from './AgentBrief'
 import { WidgetSession } from './widgetSession'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { getView, useSpaceStore, useWorkspace, type ViewProps } from '@lcl/engine'
@@ -210,7 +211,7 @@ function Resume() {
 }
 
 const MuseReview = lazyRetry(()=>import('./HomeMaintenance').then(m=>({default:m.MuseReview})))
-function Brief() {
+function MuseSummary() {
   const { t } = useI18n()
   const { view, failed } = useMuseSpaceView()
   const hero = view?.hero
@@ -227,9 +228,10 @@ function Brief() {
   </>
 }
 
-export default function HomeCard({ kind, params }: ViewProps & { kind: HomeCardKind }) {
+export default function HomeCard({ kind, params, leaf }: ViewProps & { kind: HomeCardKind }) {
+  if (kind === 'brief') return <AgentBrief leaf={leaf} params={params}><MuseSummary/></AgentBrief>
   return <div className="hc" data-card={kind}>
     {kind === 'welcome' || kind === 'clock' ? <Welcome clock={kind === 'clock'} project={typeof params.project === 'string' ? params.project : undefined}/>
-      : kind === 'week' ? <Week/> : kind === 'tasks' ? <Tasks params={params}/> : kind === 'brief' ? <Brief/> : kind === 'resume' ? <Resume/> : <Recent/>}
+      : kind === 'week' ? <Week/> : kind === 'tasks' ? <Tasks params={params}/> : kind === 'resume' ? <Resume/> : <Recent/>}
   </div>
 }

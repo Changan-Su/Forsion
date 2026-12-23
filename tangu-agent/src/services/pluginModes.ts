@@ -8,7 +8,7 @@
  * - 一条会话存的是插件模式时,只有这里说「能跑」才起跑;插件不在、停用、闸关着,一律不跑:会话能看不能发,
  *   绝不悄悄按任务模式接着跑(那样一条插件模式的对话会突然拿到全部工具)。
  *
- * 闸:`TANGU_PLUGIN_MODES=1` 才生效。闸关着时清单里的 `modes` 被忽略,登记处永远是空的。
+ * 插件模式默认开启。关闭时忽略清单里的 `modes`。
  */
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
@@ -23,9 +23,10 @@ export const MODE_UNAVAILABLE_DETAIL = 'This chat uses a mode added by a plugin 
 export const MODE_UPDATED_DETAIL = 'This mode was updated by its plugin since this chat started. Start a new chat in this mode to continue.';
 export const MODE_EXTERNAL_ENGINE_DETAIL = 'A mode added by a plugin cannot be handed to an external engine. Pick a Tangu agent for this chat.';
 
-/** 插件模式的闸。缺省关:合进主线但不生效,开不开由发版前决定。 */
+/** 未设置时默认开启。保留显式 1,设为 0 或无效值时关闭。 */
 export function pluginModesEnabled(): boolean {
-  return process.env.TANGU_PLUGIN_MODES === '1';
+  const value = process.env.TANGU_PLUGIN_MODES;
+  return value === undefined || value === '1';
 }
 
 /** 宿主允许插件模式点名的核心工具。只读、问用户、记忆、时间计算这几类;写文件、命令行、电脑操作、对外发消息第一版都不给。 */

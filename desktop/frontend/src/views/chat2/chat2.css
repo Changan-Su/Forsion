@@ -626,6 +626,25 @@
 @container (max-width: 520px) {
   .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 10px; }
 }
+/* ── 站在输入卡上沿的 Xyra(XyraSnowman.tsx,Composer2 的 perch 插槽)──
+   画布 128×80 格,一格固定 1px,不随对话列宽变:列宽会跟着窗口和侧栏变,跟着它换档,人就忽大忽小。
+   第 68 行是地面,对齐卡片上沿,下面 12 格的薄雪压在卡面上。
+   层级低于输入卡的菜单和弹层(30)。 */
+.t2-xyra-snowman {
+  position: absolute; right: 18px; bottom: 100%; z-index: 2;
+  width: 128px; height: 80px; margin-bottom: -12px;
+  pointer-events: none; image-rendering: pixelated;
+}
+/* 上面那一栏给她让位,放不下的照旧往上折。 */
+.newchat-projectbar[data-perch] > .newchat-projectbar-inner { padding-right: 136px; }
+/* 列再窄:开场那一行独占最上面一行、不让位,下边距抬到高过她(高出卡沿 48px),否则会被挤成好几行。
+   项目名的上限 = 列宽 - 两侧内边距 20 - 让位 136 - 胶囊自己的图标与内距 56:网格里居中的字不会自己缩,不设上限会压到图标。 */
+@container (max-width: 620px) {
+  .newchat-projectbar[data-perch] [data-self-opening] { flex: 0 0 calc(100% + 136px); margin-right: -136px; margin-bottom: 30px; }
+  .newchat-projectbar[data-perch] [data-self-opening] .self-act { flex: none; white-space: nowrap; }
+  .newchat-projectbar[data-perch] .project-selector:not(.runloc) .project-pill-name { max-width: min(200px, calc(100cqw - 212px)); }
+  .newchat-projectbar[data-perch] .runloc-label { max-width: 100%; }
+}
 /* ── Muse 的开场建议(MuseStarters.tsx;方案 docs/ToBeImproved/Muse预制提示词方案_2026-10-25):Chat Box 正下方最多三行 ──
    盒子同上面那一栏(和输入卡左缘对齐);行不描边,悬停只垫一层底。链接用 --accent-ink(强调色只给落点与链接),悬停才下划线。
    有草稿时收起:居中时只淡出、留着高度(收掉高度,居中的那一块在第一个字时整体跳一下);不居中(手机)才真收掉。 */
@@ -1331,7 +1350,14 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
  * 阈值与卡片的 760 对齐:错开会出现「侧板已藏、卡片又因 mode=open 不渲染」的内容消失带(Codex #3)。 */
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
-@container (width < 760px) { .agent-desk:not(.child-chat-panel) { display: none; } }
+@container (width < 760px) { .agent-desk:not(.child-chat-panel, .t2-summary-host > .agent-desk) { display: none; } }
+/* 展开时整栏给 Desk 或顺便问。概览留在原处，收起后恢复卡片状态。 */
+.t2-summary-host:has(> .agent-desk.open) > .t2-rail,
+.t2-summary-host:has(> .agent-desk.open) + .t2-summary-empty,
+.t2-summary-host > .agent-desk > .agent-desk-grip { display: none; }
+.t2-summary-host .desk-caps > .desk-cap:last-child:has(.desk-cap-slot:empty) { flex-shrink: 0; }
+.t2-summary-host > .agent-desk.open { flex: 1 1 0; transition: none; }
+.t2-summary-host > .agent-desk > .agent-desk-inner { border-left: 0; }
 
 /* ====== 卡片一律不描边(2026-08-14 用户要求)—— 必须留在文件最末 ==================
  * 输入卡(在 composer2.css 里就地改了)/ 任务概览 / Agent Desk / 工具调用等折叠块:
@@ -2282,7 +2308,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-dm-bar-name { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t2-dm-bar-status { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t2-dm-bar-status[data-dm-status='waiting'] { color: var(--warning); }
-.t2-dm-bar-avatar:focus-visible, .t2-dm-bar-name:focus-visible { outline: var(--focus-ring, 2px) solid var(--accent-line); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
+/* 有后台任务在做或在等用户时,状态小字是按钮,点开看是哪几件 */
+button.t2-dm-bar-status { max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; cursor: pointer; }
+button.t2-dm-bar-status:not([data-dm-status='waiting']):hover, button.t2-dm-bar-status:not([data-dm-status='waiting'])[aria-expanded='true'] { color: var(--text); }
+.t2-dm-bar-avatar:focus-visible, .t2-dm-bar-name:focus-visible, button.t2-dm-bar-status:focus-visible { outline: var(--focus-ring, 2px) solid var(--accent-line); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
 .t2-dm-bar-topics {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 0; border-radius: var(--radius-pill, 999px);
   background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
@@ -2335,8 +2364,6 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2-asst[data-dm] .t2-child-state { justify-self: start; }
 .t2-asst[data-dm] .t2-child-sub { grid-column: 2 / 4; }
 
-/* 你那边:名字条和头像不画(两边一问一答,右边的就是你);气泡本身不动 */
-.t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) > .t2-user-avatar,
 .t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) .t2-username { display: none; }
 /* 私聊有时间行,每条消息自己的时刻不再写 */
 .t2-chat-view[data-dm] .t2-msgtime:not(.t2-chat-view:not([data-dm]) .t2-msgtime) { display: none; }
@@ -2361,6 +2388,16 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
   min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
+.t2-dm-tasks-pop { width: 280px; box-sizing: border-box; }
+.t2-dm-task { display: flex; align-items: center; gap: 8px; padding-right: 8px; border-radius: var(--radius-sm, 8px); }
+.t2-dm-task:hover { background: var(--overlay-light); }
+.t2-dm-task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer; }
+.t2-dm-task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2-dm-task-state { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.t2-dm-task[data-status='wait'] .t2-dm-task-state { color: var(--warning); }
+.t2-dm-task-stop { flex: none; padding: 2px 8px; border: 0; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; }
+.t2-dm-task-stop:hover:not(:disabled) { background: var(--overlay-medium, var(--overlay-light)); }
+.t2-dm-task-stop:disabled { opacity: .5; cursor: default; }
 .t2-dm-topics-head { cursor: pointer; }
 .t2-dm-time-topic { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
 button.t2-dm-time-topic { cursor: pointer; }

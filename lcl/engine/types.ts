@@ -143,6 +143,9 @@ export interface ViewDefinition {
    *  (主区对话跟着当前会话走:不钉的话副本 / 新窗口会跟随到别的会话)。拿到的是去掉引擎私有键的用户参数;缺省 = 原样带走。
    *  返回 null = 此刻做不出一份不同的副本(新对话还没有会话可钉):菜单不给拆分 / 在新窗口打开;搬走(移到新窗口 / 拖出)照原参数走。 */
   copyParams?: (params: Record<string, unknown>) => Record<string, unknown> | null
+  /** 链接预览卡上点「当前页」或「新标签页」时先问视图自己:返回 true = 已经开好(如会话切到它自己的 Space 打开),
+   *  引擎不再把卡上这份参数放进主区。 */
+  openInMain?: (params: Record<string, unknown>, mode: 'current' | 'newTab') => boolean
   /** 能用哪几种样子(见 ViewForms)。缺省 = 全都行。workspace.open 按它挑紧凑视图、按回落规则换位置。 */
   forms?: ViewForms
 }
@@ -188,6 +191,8 @@ export interface Command {
   keywords?: string
   /** 形如 'mod+k' / 'mod+shift+p';mod = mac⌘ / 其它 Ctrl。 */
   hotkey?: string
+  /** Bindable in shortcut settings without an entry in the palette or its Ribbon picker. */
+  shortcutOnly?: boolean
   /** 命令面板行首 + 钉进 ribbon 命令区时的图标;缺省用通用图标。 */
   icon?: LucideIcon
   /** agent 面 opt-in(见 CommandInvoke)。不声明 = 模型看不见这条命令。 */

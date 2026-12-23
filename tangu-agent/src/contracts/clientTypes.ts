@@ -388,6 +388,7 @@ export interface NormalAgentDef {
   soul?: string
   /** 头像文件名(该 agent 的 Library 内);有则选择器显示头像,否则显示首字母。 */
   avatar?: string
+  legacyMusePortrait?: true
   /** 共用默认 Agent 的记忆/日志(默认 false=该 agent 有专属记忆/日志)。 */
   shareDefaultMemory?: boolean
   /** 开启云同步:该 agent 全部文件跨设备完全镜像(默认 false=纯本地)。 */
@@ -1013,6 +1014,8 @@ export interface DisplayFile {
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
   source?: 'generate_image' | 'edit_image' | 'recover_image'
   sha256?: string
+  /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
+  note?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -1212,7 +1215,7 @@ export interface TeamWork {
 
 export interface LiveWait {
   /** describing = 主模型没有图像输入,工具截图 / 附件图正在转成文字(引擎 status:describing_images 的 start → done)。 */
-  phase: 'sending' | 'accepted' | 'describing'
+  phase: 'queued' | 'sending' | 'accepted' | 'describing'
   bytes?: number
   uploadMs?: number
   /** describing 时这批图的张数。 */

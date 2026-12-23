@@ -35,6 +35,32 @@ it('offers a distinct follow choice for each cloud slot, preserves off and re-re
   }
   try {
     await render()
+    Object.assign(stored, { backgroundModelId: 'chat' })
+    props.models!.models.push({ ...props.models!.models[0], id: 'fast', name: 'Flash Fast' }, { ...props.models!.models[0], id: 'flash', name: 'Flash' })
+    props.models!.backgroundModelId = 'fast'
+    await render()
+    expect((await open('后台任务'))[0].textContent).toContain('跟随云端默认 · Flash Fast')
+    expect(props.onRefresh).toHaveBeenCalledTimes(1)
+    props.models!.backgroundModelId = 'flash'
+    props.verified = { at: Date.now(), id: 'flash', name: 'Flash', previous: 'Flash Fast' }
+    await render()
+    const follow = () => document.querySelector<HTMLButtonElement>('.model-select-menu .menu-item')!
+    expect(follow().textContent).toBe('跟随云端默认 · Flash')
+    expect(btn('后台任务').textContent).toContain('Talk')
+    expect(document.body.textContent).toContain('从 Flash Fast 更新为 Flash')
+    props.failed = true
+    await render()
+    expect(follow().getAttribute('aria-disabled')).toBe('true')
+    await act(async () => follow().click())
+    expect(follow().textContent).toContain('未核实')
+    props.verified = undefined
+    await render()
+    expect(follow().textContent).toContain('云端默认未知')
+    expect(setConfig).not.toHaveBeenCalled()
+    await act(async () => btn('后台任务').click())
+    props.failed = false
+    Object.assign(stored, { backgroundModelId: '' })
+    await render()
     expect(btn('朗读').textContent).toContain('未开启')
     expect(btn('语音通话').textContent).toContain('未开启')
     for (const label of ['聊天与任务', '后台任务', '图像识别', '图像生成', '语音输入', '朗读', '语音通话']) {

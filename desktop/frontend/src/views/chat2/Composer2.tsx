@@ -1,5 +1,6 @@
+import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
-import { isPluginModeId } from '../chatModes'
+import { chatModeRender, isPluginModeId } from '../chatModes'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
@@ -11,7 +12,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -67,7 +68,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -370,6 +371,8 @@ export const Composer2: React.FC<{
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
+  /** 站在输入卡上沿的装饰：绝对定位、不占高度，自己管尺寸和层级（卡是它的定位与 @container 基准）。 */
+  perch?: React.ReactNode
   /** 审批托盘(ChatView 按本会话的待批审批组装):卡外、紧贴输入卡上沿,与 steer 等待区同列。 */
   approvalTray?: React.ReactNode
   /** Agent 私聊(私聊聊天化方案 A,12-18):没有模式药丸(审批在头像资料卡里),完全放行时模型药丸左边一颗红盾牌(点了开资料卡);
@@ -512,7 +515,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -539,6 +542,7 @@ export const Composer2: React.FC<{
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
   const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
+  const draftSending = useDraftSending(draftKey)
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -1292,14 +1296,15 @@ export const Composer2: React.FC<{
   const inGroup = !!groupChat && (groupAgents?.length || 0) >= 2
   const [mentionedProjects, setMentionedProjects] = useDraftField(draftKey, 'mentionedProjects')
   const projectMode = !!mentionProjects?.length
+  const { hidden } = useAgentVisibility(agents, activeSessionId)
   const mentionPool = useMemo<NormalAgentDef[]>(() => {
     // 私聊:候选 = 项目(借 NormalAgentDef 的 slug/name/description 三个字段承载,slug = 路径;不进 delegate 池)。
     if (projectMode) return (mentionProjects || []).map((p) => ({ slug: p.path, name: p.name, description: p.path } as NormalAgentDef))
-    if (!inGroup) return (agents || []).filter((a) => !a.disabled) // 停用的不进 @ 候选
+    if (!inGroup) return (agents || []).filter((a) => !a.disabled && !hidden.has(a.slug)) // 停用的不进 @ 候选
     const saved = (agents || []).filter((a) => groupAgents!.includes(a.slug))
     const seen = new Set(saved.map((a) => a.slug))
     return [...saved, ...(groupTempAgents || []).filter((a) => !seen.has(a.slug))]
-  }, [inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
+  }, [hidden, inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
   const mention = useMemo(() => {
     if (disabled || slashOpen || mentionDismissed) return null
     const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursorPos))
@@ -1706,9 +1711,7 @@ export const Composer2: React.FC<{
     })
   }
   const submitDraft = (opts?: { newTopic: boolean }) => {
-    const submit = () => sendMessage(undefined, opts)
-    if (activityReply) void sendReplyOnce(draftKey, submit)
-    else void submit()
+    void sendReplyOnce(draftKey, () => sendMessage(undefined, opts))
   }
   const send = () => submitDraft()
   const sendNewTopic = () => submitDraft({ newTopic: true })
@@ -1726,7 +1729,7 @@ export const Composer2: React.FC<{
   const inDm = !!dm
   useEffect(() => { if (inDm) { clearLongPress(); setSendMenu(null) } }, [inDm]) // 换进私聊:开着的「另起话题」菜单不能带进来
   const openSendMenu = (el: HTMLElement): void => {
-    if (disabled || uploadGate) return // 发送键灰着(附件在读 / 传)时不出菜单,同点击
+    if (disabled || uploadGate || draftSending) return // 发送键灰着时不出菜单
     const r = el.getBoundingClientRect()
     setSendMenu({
       x: r.right, y: r.bottom + 6, anchorTop: r.top - 6, prefer: 'above', alignEnd: true, className: 't2c-send-menu', source: el,
@@ -1950,7 +1953,7 @@ export const Composer2: React.FC<{
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
   const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
-  const ModeIcon = Bot
+  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
@@ -1987,7 +1990,7 @@ export const Composer2: React.FC<{
     // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
     active: !planMode && !groupActive && activePluginMode === undefined,
     disabled: running,
-    agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
+    agents: (agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === currentAgentSlug),
     currentAgentSlug,
     onNormalWork: onNormalWork || (() => {}),
     onAgentSwitch: !isEngine && !groupActive ? onAgentSwitch : undefined,
@@ -2011,7 +2014,7 @@ export const Composer2: React.FC<{
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
   const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
-    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <BookOpen size={14} />,
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
     checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
   })) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
@@ -2051,14 +2054,20 @@ export const Composer2: React.FC<{
 
   // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
+  const sendingLabel = t('inbox.feedback.sending')
+  const sendingButton = draftSending ? (
+    <ChatBoxSubmit disabled aria-busy="true" title={sendingLabel} aria-label={sendingLabel}>
+      <Loader2 size={16} className="spin" />
+    </ChatBoxSubmit>
+  ) : null
   const submitKeys = running ? (
     <>
-      {(!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
+      {sendingButton ?? ((!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
         <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup={dm ? undefined : 'menu'} />
-      )}
+      ))}
       <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
     </>
-  ) : dm && phoneCard && inputEmpty ? (
+  ) : sendingButton ? sendingButton : dm && phoneCard && inputEmpty ? (
     // 私聊 · 手机:右端只有一颗 —— 空着是话筒,打了字变发送(私聊聊天化方案 A)
     <ChatBoxSubmit
       className={`t2c-mic-control t2c-dm-mic${voice.recording ? ' recording' : ''}`}
@@ -2090,21 +2099,6 @@ export const Composer2: React.FC<{
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
-  // Reserve space at the live edge only. ChatView owns following and releasing the tail.
-  const aboveCard = showContext && !layout.compact && openMenu === 'ctx'
-  useLayoutEffect(() => {
-    const panel = ctxPopFix.ref.current
-    const col = cardRef.current?.closest<HTMLElement>('.t2-chat-col')
-    if (!aboveCard || !panel || !col) return
-    const measure = () => col.style.setProperty('--t2-context-space', `${Math.max(0, panel.offsetHeight + 9 - ctxPopFix.shiftY)}px`)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(panel)
-    return () => {
-      observer.disconnect()
-      col.style.removeProperty('--t2-context-space')
-    }
-  }, [aboveCard, ctxPopFix.ref, ctxPopFix.shiftY])
   const contextUsage = (
     <ContextUsagePop
       open={openMenu === 'ctx'}
@@ -2125,7 +2119,7 @@ export const Composer2: React.FC<{
     <div className="t2c">
       {groupSetupOpen && (
         <GroupChatSetup
-          agents={(agents || []).filter((a) => !a.disabled || !!groupAgents?.includes(a.slug))}
+          agents={(agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || !!groupAgents?.includes(a.slug))}
           models={models}
           initialAgents={groupAgents || []}
           initialTempAgents={groupTempAgents}
@@ -2164,6 +2158,7 @@ export const Composer2: React.FC<{
                 onClick={(e) => { if (e.detail > 0) fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) }}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) quickArmed.current = q.id } }}
                 onKeyUp={(e) => { if ((e.key === 'Enter' || e.key === ' ') && quickArmed.current === q.id) { quickArmed.current = null; fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) } }}>
+                {q.id === 'hint' ? <Lightbulb size={13} /> : q.id === 'quiz' ? <CircleHelp size={13} /> : q.id === 'retell' ? <MessageCircle size={13} /> : <BookOpen size={13} />}
                 {locale === 'zh' ? q.label.zh : q.label.en}
               </button>
             ))}
@@ -2173,6 +2168,7 @@ export const Composer2: React.FC<{
           </div>
         )}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
+          {perch}
           {advisory}
           {hint && <div className="t2c-hint">{hint}</div>}
           {allRefChips.length > 0 && (

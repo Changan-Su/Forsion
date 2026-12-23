@@ -131,6 +131,7 @@ const api: AmadeusApi = {
   patchMark: (pagePath: string, raw: string, occ: number, next: string) => ipcRenderer.invoke(IPC.patchMark, pagePath, raw, occ, next),
   pagesByTag: (tag) => ipcRenderer.invoke(IPC.pagesByTag, tag),
   deletePage: (pagePath) => ipcRenderer.invoke(IPC.deletePage, pagePath),
+  transferEntry: (request) => ipcRenderer.invoke(IPC.transferEntry, request),
   movePage: (pagePath, destFolder) => ipcRenderer.invoke(IPC.movePage, pagePath, destFolder),
   resolveEmbed: (target, sourcePath) => ipcRenderer.invoke(IPC.resolveEmbed, target, sourcePath),
   blockBacklinks: (target) => ipcRenderer.invoke(IPC.blockBacklinks, target),

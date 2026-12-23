@@ -1,7 +1,8 @@
 // 当前生效的主页目的地(桌面端 HomeWorkspace 画的那一份):默认项偏好 + 本窗口里的显式选择。
 // 从 HomeWorkspace 原样搬出,让对话卡头的「放到主页」不必静态导入整个主页工作区(会成环、拖大对话包)。
 import { useSyncExternalStore } from 'react'
-import { create } from 'zustand'
+import { useSelection } from './homeSelection'
+export { useSelection } from './homeSelection'
 import { useHomepageClaimed } from '../builtins/homepage'
 import { useBuiltins } from '../builtins'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
@@ -44,7 +45,7 @@ export function readDefault(raw: string | null | undefined): Destination | null 
 
 // Both native panels can unmount independently. Only an explicit selection changes
 // the current home; pinning a default is a separate, persistent preference.
-export const useSelection = create<{ scope: string; value: Destination | null }>(() => ({ scope: '', value: null }))
+
 
 export function homeScopeKeys(account: string, vault: string | null | undefined, identity: string) {
   return { scope: JSON.stringify([account, identity]), pref: 'forsion.home.default.' + JSON.stringify([account, vault]) }

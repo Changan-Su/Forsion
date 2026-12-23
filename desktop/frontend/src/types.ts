@@ -91,6 +91,9 @@ export interface MuseConfig {
    *  权限档(与普通 agent 审批档对齐):ask=越界排队待批 / agent=默认 agent 代批一次 / auto=全开。 */
   mode?: 'ask' | 'agent' | 'auto'
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟;旧引擎仍回 heartbeatHours,读端 ×60 兜底。 */
+  heartbeatMode?: 'cloud'|'fixed'|'off'
+  heartbeatFirstRun?: boolean
+  cacheMode?: 'cloud'|'manual'|'off'
   heartbeatMinutes?: number
   cacheKeepalive?: boolean
   cacheKeepaliveMinutes?: number
@@ -174,6 +177,8 @@ export interface MuseTodo {
   evidence?: MuseTodoEvidence[]
 }
 export interface MuseStatusInfo {
+  heartbeatAdvice?: {active:boolean; minutes:number; cacheMinutes:number; tier?:string; reason:string; reserve?:number; used?:number;
+    limit?:number; history?:number[]; forecast?:number|null; candidatePct?:number|null; checkedAt:number}
   enabled: boolean
   /** 这四个远程来源拿不到(引擎 routes/special.ts remoteMuseStatusView:设备页 / 手机整端切过去时缺席),读端自己兜底。 */
   hasModel?: boolean
@@ -1030,6 +1035,8 @@ declare global {
       listDir?(dirPath: string): Promise<Array<{ name: string; isDir: boolean; size: number; path: string }>>
       /** 单条目 stat(侧栏悬停提示):文件→修改/创建时间;目录→另带直接子项计数。
        *  birthtimeMs=null → 该文件系统给不出创建时间(Linux 常见)。 */
+      inspectHostEntry?(path: string, destination?: boolean): Promise<{ path: string; stamp: string; folder: boolean }>
+      pasteHostEntry?(request: { source: { path: string; stamp: string; folder: boolean }; dest: { path: string; stamp: string; folder: boolean }; mode: 'cut' | 'copy' }): Promise<{ target: string; warning?: 'partial' | 'retained' }>
       statPath?(p: string): Promise<{ isDir: boolean; mtimeMs: number; birthtimeMs: number | null; files?: number; folders?: number } | null>
       readHostFile?(filePath: string): Promise<{ mimeType: string; content: string; size: number; mtimeMs?: number; tooLarge?: boolean }>
       /** 用系统默认应用打开(预览不支持的类型)。 */
@@ -1254,6 +1261,8 @@ declare global {
       /** Forsion Market:浏览(公开)/ 详情含 README / 安装(下载+按类型解压到 ~/.tangu)/ 已装列表。 */
       engineInbox?: boolean
       automationActions?: readonly string[]
+      unitUiPlan?: () => Promise<UnitMarketRelease[]>
+      unitUiChange?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
       unitMarketReleases?: () => Promise<UnitMarketRelease[]>
       unitMarketApply?: (release: UnitMarketRelease) => Promise<{ ok: boolean }>
       marketBrowseOnly?: boolean
@@ -1276,7 +1285,8 @@ declare global {
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }>
+      marketInlineReview?: boolean
+      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { reviewSlot?: string; codeNotice?: boolean; createOnlySlug?: string; addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }>
       /** 内容拓展(C7,只在桌面):当前本机智库里的样子 / 放进去 / 退之前看一眼 / 退掉 / 这一版不再提示。 */
       marketContentState?(items: Array<{ itemId: string; folder: string }>): Promise<import('../../shared/marketContent').ContentStateAnswer>
       marketContentInstall?(itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../../shared/marketContent').ContentInstallResult>
@@ -1734,6 +1744,7 @@ export interface AmadeusSyncStatus {
 
 /** 市场卡片(浏览列表)。 */
 export interface UnitMarketRelease {
+  action?: 'install' | 'update' | 'disable' | 'enable' | 'rollback'
   item: string
   plugin: string
   version: string

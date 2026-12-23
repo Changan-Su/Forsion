@@ -59,6 +59,7 @@ export const IPC = {
   patchMark: 'vault:patch-mark',
   pagesByTag: 'vault:tag-pages',
   deletePage: 'page:delete',
+  transferEntry: 'page:transfer-entry',
   movePage: 'page:move',
   resolveEmbed: 'embed:resolve',
   blockBacklinks: 'embed:backlinks',
@@ -1505,6 +1506,8 @@ export interface AmadeusApi {
   pagesByTag(tag: string): Promise<string[]>
   /** Delete a page and all its sidecar files. */
   deletePage(pagePath: string): Promise<void>
+  /** Inspect, copy or move an entry and report committed paths. */
+  transferEntry?(request: EntryTransfer): Promise<EntryReceipt>
   /** Move a page into another folder ('' = vault root); returns its new path. */
   movePage(pagePath: string, destFolder: string): Promise<string>
   /** Resolve a `![[ ]]` block embed target (by basename) to its content + owning note.
@@ -1646,6 +1649,15 @@ export interface AmadeusApi {
   /** create:true = **仅新建**(原子;优先于 base):已存在 → 不写,{ ok:false, current:<现文> };现文取不到 → current:null
    *  (调用方按「没建成」处理,绝不当成已存在)。建成 → ok:true。桌面 / Unit 主进程 `wx`,移动桥锁内判存在,云桥 seq 0 的 PUT。 */
   migrateWorkFolder?(request: WorkFolderMigration): Promise<WorkFolderMigrationResult>
+  memberCalendar?: {
+    read(): Promise<{ status: 'empty' } | { status: 'ok'; data: DbFile; version: string }>
+    write(data: DbFile, version: string): Promise<{ ok: true; version: string } | { ok: false }>
+  }
+  /** Member Web only. The host binds this handle to the current package activation. */
+  memberPluginFiles?(plugin: string, onRecovery?: (completed: boolean) => void): {
+    read(path: string): Promise<string | null>
+    write(path: string, text: string, create: boolean): Promise<boolean>
+  } | undefined
   scopedTextWrites?: true
   writeTextFile(path: string, text: string, opts?: TextWriteOptions): Promise<void | TextWriteResult>
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
@@ -1667,4 +1679,20 @@ declare global {
     /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
     amadeusLocal?: AmadeusApi
   }
+}
+
+export interface EntryTransfer {
+  root: string
+  source: string
+  mode: 'inspect' | 'copy' | 'cut'
+  dest?: string
+  stamp?: string
+  skip?: boolean
+}
+export interface EntryReceipt {
+  stamp: string
+  folder: boolean
+  children: boolean
+  paths: Array<[string, string]>
+  warning?: string
 }

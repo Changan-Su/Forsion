@@ -464,3 +464,21 @@ describe('resolvePluginDataAsset', () => {
     for (const bad of ['/demo', '/demo/', '/../x', '/demo/../other/x', '/Demo/x', '/demo/a//b']) expect(resolvePluginDataAsset(base, bad), bad).toBeNull()
   })
 })
+
+it('waits for a queued vault record write before reading it from another window', async () => {
+  const h = host()
+  const target = { id: 'demo', vault, path: 'review/d.json' }
+  const write = h.handle({ ...target, op: 'write', data: 'saved' })
+  const read = h.handle({ ...target, op: 'readText' })
+  await write
+  expect(await read).toBe('saved')
+})
+
+it('rejects a record read when the vault changes during resolution', async () => {
+  const h = host()
+  const target = { id: 'demo', vault, path: 'review/d.json' }
+  await h.handle({ ...target, op: 'write', data: 'saved' })
+  const pending = h.handle({ ...target, op: 'readText' })
+  current = path.join(tmp, 'other')
+  await expect(pending).rejects.toThrow(/Vault changed/)
+})

@@ -75,7 +75,7 @@ import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
 import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
-import { SpecialAgentsTab } from './SpecialAgentsTab'
+
 import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
@@ -141,7 +141,7 @@ import { SecretStorageNotice } from './SecretStorageNotice' // P1-K5
 import { MaskingSettingsSection } from './MaskingSettingsSection'
 import './settingsModal.css'
 import { LocalProviderImport } from './LocalProviderImport'
-import { connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
+import { connectionKey, connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
 import { countTelemetry } from '../telemetrySend'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
@@ -569,6 +569,19 @@ export const SettingsModal: React.FC<{
   const [models, setModels] = useState<ModelsResponse | null>(null)
   const catalogGeneration = useRef(0)
   const catalogRequest = useRef(0)
+  const catalogPending = useRef(false)
+  const [checking, setChecking] = useState(false)
+  const [verified, setVerified] = useState<{ at: number; id: string | null; name: string; previous?: string }>()
+  const forgetCatalog = () => {
+    ++catalogGeneration.current
+    ++catalogRequest.current
+    catalogPending.current = false
+    setModels(null)
+    setVerified(undefined)
+    setModelsFailed(false)
+    setModelsLoading(false)
+    setChecking(false)
+  }
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsFailed, setModelsFailed] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
@@ -1129,10 +1142,8 @@ export const SettingsModal: React.FC<{
       ++authRequest.current
       ++syncRequest.current
       ++syncStatusRequest.current
-      const generation = ++catalogGeneration.current
-      ++catalogRequest.current
-      setModels(null)
-      setModelsLoading(false)
+      forgetCatalog()
+      const generation = catalogGeneration.current
       setAuthSt(null)
       setStored(null)
       setSyncSt(null)
@@ -1277,23 +1288,50 @@ export const SettingsModal: React.FC<{
   }
 
   // cfg 缺省取实时 store 值(homeTarget 活目标)而非 draft:draft 是挂载时快照,后端一重启(换端口)就成死地址。
-  const loadModels = async (cfg?: TanguDesktopConfig) => {
+  // 进入页面和展开菜单可共用一次读取。配置写入之后的重读必须取代在途请求。
+  const loadModels = async (cfg?: TanguDesktopConfig, check = false) => {
+    if (check && catalogPending.current) return
     const request = ++catalogRequest.current
-    setModelsLoading(true)
+    catalogPending.current = true
+    setChecking(true)
+    setModelsLoading(!check || (!models && !modelsFailed))
     try {
       const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
-      if (request === catalogRequest.current) { setModels(response); setModelsFailed(false) } // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      if (request !== catalogRequest.current) return
+      if (!Array.isArray(response?.models)) throw new Error(t('settings.model.loadFailed'))
+      setModels(response)
+      setModelsFailed(false)
+      if (response.forsion?.status !== 'error') {
+        const id = response.backgroundModelId || null
+        const name = response.models.find(m => m.id === id && m.source === 'forsion')?.name || ''
+        const at = Date.now()
+        setVerified(last => ({ at, id, name, previous: last && (id !== last.id || name !== last.name) ? last.name : undefined }))
+      }
+      return response
     } catch (e: any) {
       if (request !== catalogRequest.current) return
-      setModels(null); setModelsFailed(true)
+      setModelsFailed(true)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
-      if (request === catalogRequest.current) setModelsLoading(false)
+      if (request === catalogRequest.current) {
+        catalogPending.current = false
+        setChecking(false)
+        setModelsLoading(false)
+      }
     }
   }
 
+  const catalogConnection = connectionKey(p.cfg)
+  React.useLayoutEffect(() => {
+    forgetCatalog()
+  }, [catalogConnection, p.open])
+
   useEffect(() => {
-    if (p.open && (tab === 'model' || tab === 'mcp') && !models && !modelsLoading) void loadModels() // mcp:页头合计要默认模型的窗口
+    if (p.open && (tab === 'model' || tab === 'mcp')) void loadModels(undefined, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.open, catalogConnection, tab, sub])
+
+  useEffect(() => {
     if (p.open && tab === 'mcp') refreshMcp()
     // appVersion 一打开就取(不只 about tab):高级→导出日志也要带版本号,否则导出里恒为 null。
     if (p.open && !appVersion) void window.tangu?.appVersion?.().then((v) => setAppVersion(v || '')).catch(() => {})
@@ -1414,7 +1452,7 @@ export const SettingsModal: React.FC<{
     // 委托管理员:后台 Agent(special/config)与本机 Agent CLI(engines)都在那台设备的白名单外,只留名册
     agents: isDelegatedAdmin() ? [['ag-roster', t('agentSettings.rosterTitle')]] : [
       ['ag-roster', t('agentSettings.rosterTitle')],
-      ['ag-special', t('settings.sub.specialAgents')],
+
       ['ag-clis', t('settings.tab.agentClis')],
     ],
     'amadeus-plugins': [
@@ -1491,6 +1529,7 @@ export const SettingsModal: React.FC<{
     setSub(k)
   }
   const openSubPage = (id: Tab, key: string): void => {
+    if (id === 'agents' && key === 'ag-special') { openMuseProfile(); return }
     if (id === 'forsion' && key === 'f-sync') setCloudAdvancedOpen(false)
     if (id === 'model' && key === 'm-websearch') setLibKind('websearch')
     if (id === tab) pickSub(key)
@@ -1502,17 +1541,27 @@ export const SettingsModal: React.FC<{
 
   // 「设置 › 记忆」的去处:桌面设置是浮窗,工作台上的跳转由主窗代办(requestMainAction);网页 / 手机设置在窗里,直接跳。
   // 画像、项目记忆只在本机引擎有(云端 404),设备页那台的资料页也不在这里 → 只给桌面宿主本机。
-  const viaMain = (action: 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
+  const viaMain = (action: 'open-muse-super' | 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
     if (window.tangu?.requestMainAction) window.tangu.requestMainAction(action, payload)
     else here()
     p.onClose()
   }
   const hostLocal = isDesktop && !unitPage
+  const openMuseProfile=()=>{
+    if(hostLocal && !isDelegatedAdmin()) viaMain('open-muse-super',undefined,()=>openAgentProfile('muse','super'))
+  }
+  const redirectedMuse=useRef(false)
+  useEffect(()=>{
+    if(!redirectedMuse.current && initialTarget.tab==='agents' && initialTarget.sub==='ag-special'){
+      redirectedMuse.current=true
+      openMuseProfile()
+    }
+  },[initialTarget])
   const memoryNav: MemorySettingsNav = {
     openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
     openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
     openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => readTanguShell()?.openProjectMemory?.(path)) : undefined,
-    openMuse: isDesktop && !isDelegatedAdmin() ? () => openSubPage('agents', 'ag-special') : undefined,
+    openMuse: hostLocal && !isDelegatedAdmin() ? openMuseProfile : undefined,
   }
 
   // 一级入口一个不少,但按用户目标而不是技术归属分组:先找工作区与外观,再找 AI 能力和扩展。
@@ -1647,6 +1696,7 @@ export const SettingsModal: React.FC<{
     if (initialComputerUseAnchor) setFlashAnchor({ id: initialComputerUseAnchor, seq: Date.now() })
   }, [initialComputerUseAnchor])
   const jumpToSearchEntry = (e: SettingsSearchEntry): void => {
+    if(e.id==='muse-cache-keepalive'){openMuseProfile();return}
     if (e.sub) openSubPage(e.tab as Tab, e.sub)
     else goTab(e.tab as Tab)
     if (e.anchor) setFlashAnchor({ id: e.anchor, seq: Date.now() })
@@ -2584,7 +2634,8 @@ export const SettingsModal: React.FC<{
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
-                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels()}
+                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels(undefined, true)}
+                    checking={checking} verified={verified} version={appVersion || APP_VERSION}
                     chatModelId={draft.modelId || ''} imageModelId={draft.imageModelId || ''}
                     onChat={(modelId) => { setDraft((d) => ({ ...d, modelId })); p.onConfigChange({ modelId }) }}
                     onImage={(imageModelId) => { setDraft((d) => ({ ...d, imageModelId })); p.onConfigChange({ imageModelId }) }}
@@ -2682,9 +2733,9 @@ export const SettingsModal: React.FC<{
                         // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
                         const generation = catalogGeneration.current
                         await setModelContextWindow(homeTarget(), modelId, tokens)
-                        const next = await listModels(homeTarget())
                         if (generation !== catalogGeneration.current) return
-                        setModels(next)
+                        const next = await loadModels()
+                        if (!next || generation !== catalogGeneration.current) return
                         // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
                         // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
                         useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
@@ -2956,7 +3007,6 @@ export const SettingsModal: React.FC<{
                   </div>
                 )}
                 {tab === 'memory' && <MemorySettings cfg={p.cfg} nav={memoryNav} activeSession={p.activeSession} />}
-                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} onOpenMemory={() => goTab('memory')} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包

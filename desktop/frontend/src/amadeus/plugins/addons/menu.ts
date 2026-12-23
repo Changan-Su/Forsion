@@ -89,7 +89,7 @@ const isPaused = (hookId: string): boolean => addonHooks.get(hookId)?.status ===
 const writeStatus = (hookId: string, status: AddonHookStatus): void => {
   if (!isPaused(hookId)) addonHooks.setStatus(hookId, status)
 }
-/** 同一时刻只开一份宿主菜单(contextMenuSurface 的 current):记下最后打开的那份,拓展停用时让它重画。 */
+/** 同一时刻只开一份宿主菜单(同一窗口):记下最后打开的那份,拓展停用时让它重画。 */
 let lastOpen: { owner: string; point?: PointMenu; items: readonly PluginMenuEntry[]; repaint(items: readonly PluginMenuEntry[]): void } | null = null
 
 const norm = (s: string): string => s.normalize('NFKC').replace(/\s+/g, ' ').trim().replace(/(…|\.\.\.)$/, '').trim().toLowerCase()
@@ -301,7 +301,7 @@ export function createMenuMembers(env: AddonFacadeEnv): AddonMenuMembers {
 }
 
 /** 打开菜单那一刻:按挂接表往 `owner` 的菜单里加项,并包住返回的句柄(`update` 换行时也要再加一遍)。 */
-export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu): H {
+export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu, signal?: AbortSignal): H {
   let hasRegs = false
   for (const reg of regs.values()) if (reg.baseId === owner) { hasRegs = true; break }
   if (!hasRegs && !point) return open(items)
@@ -310,11 +310,16 @@ export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], op
   if (h && (typeof h === 'function' || typeof h === 'object') && typeof h.update === 'function') {
     const orig = h.update.bind(h)
     const entry = { owner, items, repaint: orig, point }
-    h.update = (next) => { entry.items = next; orig(augment(owner, next, false, point)) }
+    if (signal?.aborted) return handle
+    h.update = (next) => {
+      if (lastOpen !== entry || signal?.aborted) return
+      entry.items = next
+      orig(augment(owner, next, false, point))
+    }
     lastOpen = entry
-    if (point) bindPointMenu(point, () => repaintOpen(owner), () => {
-      if (lastOpen === entry) lastOpen = null
-    })
+    const release = () => { if (lastOpen === entry) lastOpen = null }
+    signal?.addEventListener('abort', release, { once: true })
+    if (point) bindPointMenu(point, () => repaintOpen(owner), release)
   }
   return handle
 }

@@ -32,7 +32,7 @@ import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { getDbType, query } from '../core/db.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
-import { createRun, getRun } from './runStore.js';
+import { createRun, getRun, isTerminalStatus } from './runStore.js';
 import { clampApprovalMode, minCapMode, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
 import { notRemoteTaintedSql, sessionRemoteTainted } from './remoteTaint.js';
 import { buildTranscript } from './compaction.js';
@@ -45,6 +45,8 @@ import type { CapMode } from './remoteOrigin.js';
 import { chatModels, listModelCatalog, resolveModelQuery } from './modelCatalog.js';
 import { THINKING_LEVELS, normalizeThinkingLevel } from '../llm/modelCapabilities.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
+import { dmTaskParent, isDmTaskRow } from '../contracts/dmTasks.js';
+import { UNCHECKED_LABEL, uncheckedNoteOf } from './uncheckedNote.js';
 
 export const CHILD_UPDATE_OPEN = '<child_sessions_update>';
 export const CHILD_UPDATE_CLOSE = '</child_sessions_update>';
@@ -85,10 +87,34 @@ const autoRuns = new Map<string, number>();
 // A request to edit an existing topic never grants permission to fork it.
 // Only use the user's actual message and local, owner-scoped metadata.
 export function existingTopic(message:string,topics:{id:string;title:string}[]) {
-  if(!/(?:不要|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建)(?:一个)?(?:新)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:task|session|topic)/iu.test(message))return;
+  if(!/(?:不要|不用|别|无需|不必|不准|禁止)(?:另|再|重新)?(?:新开|新建|另开|创建|开|建|起)(?:一个)?(?:新的?)?(?:后台)?(?:任务|会话|主题)|(?:do not|don't|never) (?:start|open|create) (?:a |another )?(?:new )?(?:background )?(?:task|session|topic)/iu.test(message))return;
   const labels=Array.from(message.matchAll(/[「“"《]([^」”"》\n]{2,100})[」”"》]/gu),m=>m[1].trim()).filter(Boolean);
   const matches=topics.filter(t=>labels.some(label=>t.title.includes(label)));
   return matches.length===1?matches[0].id:null;
+}
+
+/** 用户这句话排除了新任务、又没点明接哪件旧任务(existingTopic 给 null):私聊这一轮派不出去,主对话得自己做。
+ *  名下任务读不出来也按「没点明」算 —— startChildSession 反正不会放行,留着工具至少做得成。 */
+export async function ruledOutNewTask(message:string,parentId:string,userId:string):Promise<boolean> {
+  if(existingTopic(message,[])===undefined)return false; // 绝大多数消息在这里就走了,不查库
+  return existingTopic(message,await directTopics(parentId,userId).catch(()=>[]))===null;
+}
+
+/** 这个会话是不是私聊派出的后台任务(工作方法段 promptSections.DM_TASK_SECTION 看它)。每一轮按库里的父子关系现判,不在会话存值里另记标记:
+ *  存值客户端能改,已有的任务也没有标记。口径用 contracts/dmTasks 的 dmTaskParent(分支、hand_off_task 挪出去的、放在别的项目里的不算),只有一处不同:父私聊归档了仍算,任务还在替它干活。
+ *  查不到按不是算:只少一段做法提示。 */
+export async function isDmTaskSession(sessionId: string, userId: string): Promise<boolean> {
+  try {
+    const [row] = await query<any[]>('SELECT id, kind, parent_session_id, fork_message_id, project_path, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [sessionId, userId]);
+    if (row?.kind !== 'user') return false;
+    const task = { ...row, agent_config: decode(row.agent_config) };
+    if (!isDmTaskRow(task)) return false; // 普通会话在这里就走了,不查父会话
+    const [parent] = await query<any[]>('SELECT id, project_path, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?', [row.parent_session_id, userId]);
+    return dmTaskParent(task, () => parent && { ...parent, archived: false, agent_config: decode(parent.agent_config) }, (s) => s.agent_config) !== null;
+  } catch (e: any) {
+    console.warn(`[child-sessions] could not tell whether ${sessionId} is a direct chat task:`, e?.message || e);
+    return false;
+  }
 }
 
 export async function startChildSession(p: {
@@ -110,7 +136,7 @@ export async function startChildSession(p: {
   handoff?: { fromId: string; fromTitle: string };
   /** 起这个子会话的那一轮带着的审批上限(会话互发的那一轮,runApprovalCap):子会话存的档钳到它,派生出去也不比这一轮松。 */
   approvalCap?: CapMode;
-}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean }> {
+}): Promise<{ sessionId: string; runId: string; title: string; forked: boolean; /** 重试认回了已有的任务,而且它那一轮已经结束。 */ finished?: boolean }> {
   const [parent] = await query<any[]>(
     `SELECT id, user_id, app_id, kind, parent_session_id, fork_message_id, project_path, project_name, projectless, agent_config, model_id, title FROM chat_sessions WHERE id = ?`,
     [p.parentId],
@@ -141,14 +167,14 @@ export async function startChildSession(p: {
     const match=existingTopic(String(original.message||''),await directTopics(p.parentId,p.userId));
     if(match!==undefined)throw Error(match?
       'The user requested an existing task. Load send_to_session and use that exact topic id: '+match:
-      'The user ruled out a new session. Use list_linked_sessions and send_to_session, or clarify the intended topic.');
+      'The user ruled out a new session. Do the work yourself in this conversation, or, if it belongs to an existing task, use list_linked_sessions and send_to_session.');
   }
   const source=original.resumeSourceId||original.userMessageId||p.dispatchRun;
   const sessionId = replayable ? uuidv5(JSON.stringify([p.parentId,source,p.title.trim(),p.message.trim(),p.model,p.fork]),uuidv5.URL) : uuidv4();
   if(replayable){
-    const [prior]=await query<any[]>(`SELECT r.id,s.title FROM agent_runs r JOIN chat_sessions s ON r.session_id=s.id
+    const [prior]=await query<any[]>(`SELECT r.id,r.status,s.title FROM agent_runs r JOIN chat_sessions s ON r.session_id=s.id
       WHERE s.id=? AND s.user_id=? AND s.parent_session_id=? ORDER BY r.created_at LIMIT 1`,[sessionId,p.userId,p.parentId]);
-    if(prior)return {sessionId,runId:prior.id,title:prior.title,forked:false};
+    if(prior)return {sessionId,runId:prior.id,title:prior.title,forked:false,finished:isTerminalStatus(prior.status)};
   }
   const title = p.title.replace(/\s+/g, ' ').trim().slice(0, 80) || p.message.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New Chat';
   const modelId = p.model || p.modelId || parent.model_id || deps().profile.defaultModelId || '';
@@ -321,17 +347,20 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
     const why = await peerUnreachable(to);
     if (why) throw new Error(why);
   }
+  // 任务直接把成品发给私聊的那条路:这一轮交出的文件卡同样带上消息末尾的「没检查什么」(同一份最终回复之后不再起轮,见 relayedAlready)
+  const uncheckedNote = relation === 'parent' && decode(to.agent_config).soloAgentSlug ? uncheckedNoteOf(p.message) : undefined;
   // 收方眼里发件人是谁:收方是主会话 → 发件人是它的子会话;兄弟 → 兄弟;树外 → peer
   const senderIs = relation === 'parent' ? 'child' : relation;
   const who = senderIs === 'child' ? 'a child session you started'
     : senderIs === 'sibling' ? 'a sibling session (another child of the session that started you)'
       : `another of the user's sessions ("${String(from.title || '').replace(/"/g, "'")}"), outside your session tree`;
-  const content = [
+  const content = (cardNote: boolean): string => [
     `<session_message from="${attr(String(from.id))}" title="${attr(String(from.title || ''))}" relation="${senderIs}">`,
     p.message,
     '</session_message>',
     `A message from ${who}. `
-      + `It is not from the user. Act on it if it fits your task; if they need an answer, reply with send_to_session (session_id "${String(from.id)}"). Do not reply just to acknowledge.`,
+      + `It is not from the user. Act on it if it fits your task; if they need an answer, reply with send_to_session (session_id "${String(from.id)}"). Do not reply just to acknowledge.`
+      + (cardNote ? ` ${NOTE_ON_CARD}` : ''),
   ].join('\n');
   // 树外发来的那一轮:审批档不比发方松(发方被网页里的话骗去指挥一个完全放行的会话,也只能拿到发方自己的档)
   // 发方这一轮自己被钳过(它也是被别的会话叫起来的,senderCap)→ 转发出去也不比它松,不能经第二跳放大(Codex 11-08)
@@ -348,7 +377,7 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
   if (!rowOnly) autoRuns.set(toId, n + 1);
   if (rowOnly) {
     // 只写行不起轮(防两个会话来回叫醒;远程污点同 deliverNow):对方下一轮的历史里看得到
-    await deps().state.insertUserMessage({ id: uuidv4(), sessionId: toId, content, modelId, attachments: null });
+    await deps().state.insertUserMessage({ id: uuidv4(), sessionId: toId, content: content(false), modelId, attachments: null });
     await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [toId]);
     return { title: String(to.title || ''), queued: false, rowOnly: true, relation };
   }
@@ -358,7 +387,7 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
   await createRun({
     id: runId, sessionId: toId, userId: p.userId, appId: to.app_id, modelId, assistantMessageId: uuidv4(),
     input: {
-      message: content, userMessageId: uuidv4(), attachments: [], agentConfig: cfg, fromSession: { id: String(from.id), relation: senderIs },
+      message: content(!!uncheckedNote), userMessageId: uuidv4(), attachments: [], agentConfig: cfg, fromSession: { id: String(from.id), relation: senderIs }, ...(uncheckedNote ? { uncheckedNote } : {}),
       ...(approvalCap ? { approvalCap } : {}), ...(p.remote ? { remote: p.remote } : {}),
     },
   });
@@ -560,6 +589,55 @@ function reportReady(run: any): boolean {
   return !!STATUS[String(run.status)];
 }
 
+/** 任务写了「没检查什么」、这一轮又交得出文件卡时给主对话的话(回报和 send_to_session 两条路共用)。 */
+const NOTE_ON_CARD = 'Hand the file over with `display_file`. The app then shows the `Not checked:` line beside the file, so the user already sees it: leave it out of your message, in any wording, and do not mention that something was not run, opened or checked. Only if there is no file to hand over, or `display_file` returns an error, tell the user in a few plain words what was not checked.';
+
+/** 私聊回报的收尾指示。被停下的也走回报这条路，不写明的话模型会当成失败去重派。
+ *  只有 cancel_requested = 'user' 才说是用户停的;超时、急停和没记下原因的一律说中性的。 */
+function directNext(stopped: 'user' | 'other' | null, noteOnCard: boolean): string {
+  return stopped
+    ? `Next: ${stopped === 'user' ? 'the user stopped it' : 'it was stopped'} before it finished. This is not a failure. Say in a sentence that it stopped and what is already done, if anything; do not start it again or continue it yourself unless the user asks.`
+    : 'Next: tell the user the outcome in this chat. '
+      + (noteOnCard
+        ? `${NOTE_ON_CARD} If part of the work itself was left undone, say so in either case; a result that was only not run or not checked does not count as undone. `
+        : 'If the report says that something was not checked, not opened or not finished, tell them that too, in a few plain words; do not paste a `Not checked:` line as it stands. ')
+      + 'If the excerpt is not enough, read the whole task with read_session. If it is waiting_for_user, answer it yourself with send_to_session when you can; otherwise ask the user here in your own words and pass the reply on with send_to_session. Call it a background task or just name the work; do not mention child sessions.';
+}
+
+/** 最终回复(去掉空白)至少这么长,才按「包含在消息里」认。 */
+const RELAY_CONTAINS_MIN = 40;
+
+/** 任务在这一轮里已经用 send_to_session 把最终回复整段发给私聊、私聊也已据此答过用户 → 返回答用户的那一轮;否则 null(照常叫醒)。
+ *  只认「最终回复整段在那条消息里」(忽略空白和零宽、U+FFFC 这类看不见的字符,模型会随手混进去):中途报个进度、最后另有结论的,对不上就照常送,不会漏结果。
+ *  短回复要和消息正文完全一样:「2」也出现在「检查了 20 个文件」里,按包含算会漏掉结果。 */
+async function relayedAlready(parentId: string, childId: string, run: any, finalText: string): Promise<{ id: string; at: any; reply: string } | null> {
+  const squash = (s: string): string => s.replace(/[\s\p{Cf}\uFFFC]+/gu, '');
+  const want = squash(finalText);
+  if (!want || !run?.created_at) return null;
+  const rows = await query<any[]>(
+    `SELECT id, input, assistant_message_id, created_at FROM agent_runs WHERE session_id = ? AND status = 'done' AND created_at >= ? ORDER BY created_at DESC LIMIT 20`,
+    [parentId, run.created_at]);
+  for (const r of rows) {
+    const input = decode(r.input);
+    if (input.fromSession?.id !== childId) continue;
+    const body = squash(/^<session_message [^\n]*>\n([\s\S]*)\n<\/session_message>/.exec(String(input.message || ''))?.[1] || '');
+    if (body !== want && !(want.length >= RELAY_CONTAINS_MIN && body.includes(want))) continue;
+    const [msg] = r.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [r.assistant_message_id]) : [];
+    const reply = String(msg?.content || '').trim();
+    if (reply) return { id: String(r.id), at: r.created_at, reply };
+  }
+  return null;
+}
+
+/** 这一轮被插话拆成几条时,最后那一条的正文(段落切换记在 turn_boundary 事件里);没拆过、读不到返回 undefined。 */
+async function lastSegmentOf(run: any): Promise<string | undefined> {
+  const [ev] = await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'turn_boundary' ORDER BY seq DESC LIMIT 1`, [run.id]).catch(() => []);
+  const id = decode(ev?.payload).newAssistantId;
+  if (!id) return undefined;
+  const [msg] = await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [String(id)]);
+  return msg ? String(msg.content || '') : undefined;
+}
+
 async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promise<void> {
   const { activeSessionIds, enqueueRun } = await loop();
   const busy = activeSessionIds();
@@ -581,6 +659,9 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const parts: string[] = [];
   const delivered: Array<[string, string]> = [];
   let remote: RemoteInfo | undefined;
+  let stopped: 'user' | 'other' | null = null;
+  let uncheckedNote: string | undefined; // 只在私聊里有值:这次回报的任务自己写的「没检查什么」
+  let relayed: { id: string; at: any; reply: string } | null = null; // 只在私聊里有值:结果已经转达过,这次只写行
   let tainted = await sessionRemoteTainted(parentId);
   for (const k of kids) {
     if (!k.report_run_id || busy.has(String(k.id))) continue;
@@ -605,11 +686,16 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
     // 那一轮里 ask_user 短路掉的问题(inquiries.INQUIRY_CHILD_ANSWER):模型之后失败 / 被停 / 没把问题写进收尾,也照样送回(Codex P2)
     const asked = peekChildQuestions(String(k.report_run_id));
     const status = run?.status === 'done' && (k.awaiting_user || asked.length) ? 'waiting_for_user' : STATUS[String(run?.status)] || 'stopped';
+    if (status === 'stopped') stopped = run?.cancel_requested === 'user' ? 'user' : 'other';
     // 只取挂起那一轮自己的回答:之后用户在子会话里(可能从手机)接着聊的不算(Codex 10-17 #1)。
     // ponytail: 那一轮被 steer 拆成几条时只取第一条;要全量得按时间窗取。
     const [msg] = run?.assistant_message_id ? await query<any[]>(`SELECT content FROM chat_messages WHERE id = ? LIMIT 1`, [run.assistant_message_id]) : [];
     const text = String(msg?.content || (status === 'failed' ? '' : run?.error) || '').trim();
-    const excerpt = text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]` : text || '(no reply)';
+    if (direct && status === 'finished') relayed = await relayedAlready(parentId, String(k.id), run, text);
+    if (direct && run?.status === 'done') uncheckedNote = uncheckedNoteOf(await lastSegmentOf(run) ?? msg?.content);
+    // 截断、或那一轮被插话拆成几条时,摘要里没有末尾那一行:补回来,没有文件卡可挂时主对话要照着说
+    const noteLine = uncheckedNote && (text.length > EXCERPT_CHARS || !uncheckedNoteOf(text)) ? `\n${UNCHECKED_LABEL} ${uncheckedNote}` : '';
+    const excerpt = relayed ? '(same as the message it already sent to this chat)' : text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS)}… [truncated; read_session for the rest]${noteLine}` : `${text || '(no reply)'}${noteLine}`;
     const askedBlock = asked.length ? `\nIt asked (ask_user, not answered yet):\n${asked.map((q) => `- ${q}`).join('\n')}` : '';
     // 失败的写明原因(类别 + 原文一行),放在元素里第一行:不给 <child> 加属性 —— 旧桌面的解析要求 status 后紧跟 `">`,加了属性整行认不出(界面引擎分开热更新)。
     // 界面据此在主会话那一行写原因、给「重试」(ChildSessions.tsx parseChildUpdate)。
@@ -626,13 +712,6 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
       clearChildQuestions(run); // 回报已落库才清:中途失败重送时问题还在(Codex 10-28 P2)
     }
   };
-  const text = [
-    CHILD_UPDATE_OPEN,
-    'Child sessions you started have reported back. The user can see and open them in their session list.',
-    ...parts,
-    'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
-    CHILD_UPDATE_CLOSE,
-  ].join('\n');
   // Direct chats can select a model per turn without persisting it on the session.
   const cfg = decode(parent.agent_config);
   const [last] = cfg.soloAgentSlug && !parent.model_id ? await query<any[]>(
@@ -641,11 +720,27 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   ) : [];
   const modelId = String(parent.model_id || last?.model_id || deps().profile.defaultModelId || '');
   const n = autoRuns.get(parentId) || 0;
-  if (opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled()) {
+  const rowOnly = !!relayed || !!opts.rowOnly || n >= AUTO_CONTINUE_MAX || (tainted && !remote) || !autoContinueEnabled();
+  // 只写行时没有处理回报的那一轮,文件卡带不上「没检查什么」,仍要主对话自己说
+  const text = [
+    CHILD_UPDATE_OPEN,
+    direct
+      ? 'A background task you started in this chat has reported back. The user can open it from this chat.'
+      : 'Child sessions you started have reported back. The user can see and open them in their session list.',
+    ...parts,
+    relayed ? 'You have already passed this result on to the user. Nothing more to do.' : direct ? directNext(stopped, !!uncheckedNote && !rowOnly) : 'Next: if an excerpt is not enough, read the whole session with read_session. A child that is waiting_for_user asked something — answer it yourself with send_to_session when you can; ask the user only when it is genuinely their call. When the work is in, carry on with the user\'s task.',
+    CHILD_UPDATE_CLOSE,
+  ].join('\n');
+  if (rowOnly) {
     // 只写行不起轮:用户下一句那一轮的历史里看得到它。
     await deps().state.insertUserMessage({ id: receiptId, sessionId: parentId, content: text, modelId, attachments: null });
     await query(`UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [parentId]);
     await clear();
+    // 转达那一轮收尾时这条回报还挂着,问句没能置「等你」(markAwaitingUser);清掉之后补上。之后(含同一秒)又有别的轮次的不补:用户可能已经答过
+    if (relayed && endsWithQuestion(relayed.reply)) {
+      const later = await query<any[]>(`SELECT id FROM agent_runs WHERE session_id = ? AND id <> ? AND created_at >= ? LIMIT 1`, [parentId, relayed.id, relayed.at]);
+      if (!later.length) await markAwaitingUser(parentId, parent.user_id);
+    }
     if(direct && kids.filter(k=>k.report_run_id).length>1)await deliverNow(parentId,opts);
     return;
   }
@@ -654,7 +749,7 @@ async function deliverNow(parentId: string, opts: { rowOnly?: boolean }): Promis
   const runId = receiptId;
   await createRun({
     id: runId, sessionId: parentId, userId: parent.user_id, appId: parent.app_id, modelId, assistantMessageId: uuidv4(),
-    input: { message: text, userMessageId: uuidv4(), attachments: [], agentConfig: cfg, childReport: true, ...(remote ? { remote } : {}) },
+    input: { message: text, userMessageId: uuidv4(), attachments: [], agentConfig: cfg, childReport: true, ...(uncheckedNote ? { uncheckedNote } : {}), ...(remote ? { remote } : {}) },
   });
   await clear(); // 先清再入队:主会话这一轮收尾时不能再看见同一批回报(送达循环)
   enqueueRun(parentId, runId);

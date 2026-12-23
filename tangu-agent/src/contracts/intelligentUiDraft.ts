@@ -1,4 +1,4 @@
-import { UI_DOCUMENT_LIMIT, UI_READ_MODES, validateUIDocument, type UIDocument } from './intelligentUi.js'
+import { UI_DOCUMENT_LIMIT, UI_READ_MODES, uiTitle, validateUIDocument, type UIDocument } from './intelligentUi.js'
 
 /**
  * One stream of cumulative document strings. Only scan the suffix. A draft can change at the opening of
@@ -60,5 +60,37 @@ export function createUIDraftParser({ actions = true }: { actions?: boolean } = 
       }
     }
     return draft
+  }
+}
+
+/** The finished root "title" of a document that has not reached its blocks, or undefined. */
+export function readUIDraftTitle(text: string): string | undefined {
+  let depth = 0, last = '', key = ''
+  // A whole string is one token. A lone quote starts a string that has not ended yet.
+  for (const [token] of text.matchAll(/"[^"\\]*(?:\\[\s\S][^"\\]*)*"|["{}[\]:,]/g)) {
+    if (token === '"') return undefined
+    if (token === '{' || token === '[') {
+      if (depth === 1 && key === '"blocks"') return undefined
+      depth++
+    } else if (token === '}' || token === ']') depth--
+    else if (depth !== 1) continue
+    else if (token === ':') key = last
+    else if (token === ',') key = last = ''
+    else if (key === '"title"') {
+      try { return uiTitle(JSON.parse(token)) } catch { return undefined }
+    } else last = token
+  }
+  return undefined
+}
+
+/** One stream of cumulative document strings. Once read, the title stays through longer text and through a
+ *  shorter replay of the same text. Different text starts over. */
+export function createUITitleReader(): (text: string) => string | undefined {
+  let title: string | undefined, seen = ''
+  return text => {
+    if (title !== undefined && (text.startsWith(seen) || seen.startsWith(text))) return title
+    title = readUIDraftTitle(text)
+    seen = text
+    return title
   }
 }

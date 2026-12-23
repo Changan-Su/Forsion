@@ -123,7 +123,8 @@ async function main() {
   const shot = async (name) => { await win.mouse.move(150, 640); await win.waitForTimeout(500); await win.screenshot({ path: path.join(OUT, `${name}.png`), scale: 'css' }); console.log('shot', name) }
   const openSession = async (send) => {
     await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 30000 }); await win.waitForTimeout(1200)
-    const row = win.locator('.t2s-srow[data-sel-id="s-main"]').first(); await row.waitFor({ timeout: 20000 }); await row.click()
+    await win.locator('.t2o-filters [data-filter="all"]').first().click({ timeout: 20000 })
+    await win.getByText('Launch 落地页', { exact: true }).first().click({ timeout: 20000 })
     await win.locator('#tocmsg-a1 .t2-content').waitFor({ timeout: 15000 })
     if (send) {
       ctx.stub.script(runPlan)
@@ -178,6 +179,41 @@ async function main() {
     await ev(() => localStorage.removeItem('forsion.summaryCards'))
     await openSession(true)
     await look('light')
+    // --desk-height 单独验证右栏展开和收起，沿用正常概览的进程和会话。
+    if (process.argv.includes('--desk-height')) {
+      const host = win.locator('.t2-summary-host:visible')
+      const rail = host.locator(':scope > .t2-rail')
+      const desk = host.locator(':scope > .agent-desk.open')
+      // 展开后对话仍宽于 760，才能验证进度卡与正文清单的去重。
+      await win.setViewportSize({ width: 2048, height: 1250 })
+      await rail.locator('.t2-tsum[aria-busy="false"]').waitFor({ timeout: 15000 })
+      const tail = win.locator('.t2-tail .todo-strip')
+      const outputs = rail.locator('.t2-tsum > [data-card="outputs"]')
+      await outputs.locator('.t2-card-head').click()
+      await rail.locator('[data-card="outputs"]:not([open])').waitFor()
+      check('手动收起产物，进度卡展开时正文清单不重复', await isOpen('progress') && !await tail.isVisible())
+      await win.getByText('输出', { exact: true }).first().click()
+      await desk.locator('.t2-proclog-out').waitFor()
+      await shot('desk-full-height')
+      const checkPanel = async (name) => {
+        const bounds = await host.boundingBox(), panel = await desk.boundingBox()
+        const width = await win.locator('.t2-chat-view:visible').first().evaluate(el => el.clientWidth)
+        check(name + ' 占满右栏，概览不占高度', bounds && panel && bounds.height > 0
+          && Math.abs(bounds.y - panel.y) < 1 && Math.abs(bounds.height - panel.height) < 1
+          && !await rail.isVisible(), { bounds, panel })
+        check(name + ' 展开后宽对话仍有任务清单', width >= 760 && await tail.isVisible(), { width })
+      }
+      await checkPanel('Agent Desk')
+      await desk.locator('.desk-switch button[aria-label="你"]').click()
+      await desk.locator('.human-desk-body').waitFor()
+      await checkPanel('Human Desk')
+      await desk.locator('button[title="收起为卡片"]').click()
+      await rail.locator('[data-card="progress"]').waitFor()
+      check('收起后恢复进度和产物的开合，正文清单重新去重', !await desk.isVisible()
+        && await isOpen('progress') && await outputs.isVisible() && !await isOpen('outputs') && !await tail.isVisible())
+      process.exitCode = fails ? 1 : 0
+      return
+    }
     // 1250 高放得下全部展开的卡,先看开合策略本身(限长在 4b 单独看);等这一轮真的跑完(来源在跑完时收回)
     await win.setViewportSize({ width: 1512, height: 1250 })
     await win.locator('.t2-tsum[aria-busy="false"]').waitFor({ timeout: 15000 }); await win.waitForTimeout(800)
@@ -334,7 +370,8 @@ async function main() {
     // 6 点行 → Desk 里看输出
     await win.locator('.t2-tsum [data-card="bg"] .t2-bg-row').first().locator('.t2-bg-main').click()
     await win.waitForTimeout(1800)
-    const log = await ev(() => document.querySelector('.agent-desk.open .t2-proclog-out')?.textContent || '')
+    const output = win.locator('.t2-summary-host > .agent-desk.open .t2-proclog-out')
+    const log = await output.isVisible() ? await output.innerText() : ''
     check('6 点行在 Desk 里开进程输出', log.includes('ready in 412 ms'), log.slice(0, 80))
     await ev(() => { const b = [...document.querySelectorAll('.agent-desk button')].find((x) => /收起|Collapse/.test(x.title || x.getAttribute('aria-label') || '')); b?.click() })
     await win.waitForTimeout(1000)

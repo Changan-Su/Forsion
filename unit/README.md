@@ -331,6 +331,36 @@ entries, paths that differ only in case or Unicode form, a file and a folder of 
 entries or more than 1 GiB expanded; the result is staged exactly like CLI `stage`. 201 `{ releaseId, pluginId, version, sha256, signature }`,
 where `signature` is the verdict `GET /releases` reports. Nothing is kept when a step fails. Installing it is a separate operation.
 
+### 从原包生成成员网页模块 / Package a member module
+
+```sh
+node main.mjs package-ui /path/to/signed-package /path/to/output --work-folder
+```
+
+发布者用同一份已签名的目录分别执行 `stage` 和 `package-ui`。后者输出以网页摘要命名的脚本和描述网页接口、完整 Space 集合及目录权限的 `profile`。两次输出的包摘要须一致。将脚本交给受信网页分发服务，经逐版审核后在版本记录中保留原始 `profile`、包摘要和网页摘要。生成文件不会授予执行权限。安装时 Unit 验证暂存包签名，按原入口和布局重新生成网页摘要并核对批准记录。
+
+新版原包安装和升级时，从 `packageDigests` 选出与商店核准的 ft1 一致的值，作为发布记录的 `packageDigest`。候选值仅区分商店包是否已带根目录的 SIGNATURE。发布者须在暂存前完成签名。旧记录缺少摘要时，保留已有安装，重新审核原包并补齐发布记录后才能新装或升级。按商品 ID、清单 ID 和版本匹配，不按安装目录名匹配。无法核对时不提供安装或升级。没有 Space 的插件使用空数组，变更后刷新加载新版本。
+
+省略 `--work-folder` 时不授予目录权限。启用该选项需要已发布且支持成员文件操作的 Amadeus 运行时，成员还须能访问 Amadeus 空间。成员页使用固定目录，保留桌面端自定义设置。此接口只读写成员本人 `Plugins/<id>/` 下的 Markdown、JSON 和纯文本，单文件上限 1 MiB，请求另受传输大小限制。更新已有文件前须先读取，成功写入会消耗这次读取的版本。发生文件冲突、切换版本或停用后，请先复制草稿，再重新加载页面。含后端、未核准的特权能力或未支持依赖的包不能通过此命令启用。
+
+Publishers run `stage` and `package-ui` on the same signed directory. The latter writes a digest-named script and prints a `profile` with the API version, complete Space set and folder access. Match the package digests. Give the script to the trusted Web distributor and retain the profile and both digests in the approved release record. Packaging grants no execution rights. At installation the Unit checks the staged signature and reproduces the approved module digest from the entry and layouts.
+
+For a new installation or update, set the release record’s `packageDigest` to the value in `packageDigests` matching the approved store ft1. The candidates account for a root SIGNATURE added by the publisher before staging. Existing installs keep their pins. Reapprove an older package and supply the missing digest before enabling new installs or updates. Match the store item ID, manifest ID and version independently of the installation folder. Unknown identity blocks installation and updates. Use an empty Space list for contributions without a Space. Reload to load a new generation.
+
+Omitting `--work-folder` grants no directory access. Enabling it requires a published Amadeus runtime with member file support and member access to the Amadeus Space. The member page uses a fixed folder and leaves desktop preferences intact. The interface covers Markdown, JSON and plain text under the member’s own `Plugins/<id>/` directory, up to 1 MiB per file, subject to transport limits. Read existing files before updating them. Each successful write consumes the read revision. Copy any drafts and reload after file conflicts, version changes or deactivation. Packages with backends, unapproved capabilities or unsupported dependencies are ineligible.
+
+**中断后如何继续**　支持 `memberRecovery` 的成员页会为每次工作文件写入分配请求 ID。Unit 在写入前核对权限和文件版本，记录待写内容。每位成员的每个插件版本代次独立保存一份待写记录和最近 64 条回执。回包丢失时，页面凭同一 ID 查询。重新打开插件首次访问工作目录时，宿主会在当前授权下核对待写文件。内容已经一致时只补回执，基线仍匹配时才续写。遇到冲突或记录损坏，宿主停止写入，保留现场。请先另存草稿，再请管理员在停止 Unit 并备份成员目录后核对工作文件和成员目录下的 `work-<plugin>.<generation>.json`。不要跨代次搬用记录。
+
+宿主只恢复已收到的单个文件。多次调用之间没有共同提交点，宿主不会回滚已保存的文件，也不会推断后续调用。Windows 支持文件刷盘，但 Node 在该平台不支持目录刷盘。
+
+**内置日历与待办**　成员页只接受 `desktop/shared/memberCores.ts` 中核准的版本。发布前依据桌面锁文件核对官方包，在受信环境用同一打包函数复算网页摘要，复核能力和全部入口，再更新批准记录。日历包无需 `--work-folder`。日历和待办共用成员目录下的 `CALENDAR.db`，更新时按版本核对。此授权不允许写任意笔记数据库。
+
+**Interrupted writes**  Member pages that support `memberRecovery` assign a request ID to each work file write. The Unit checks access and file revisions before recording the pending change. Each member, plugin and generation has a separate journal with one pending write and up to 64 recent receipts. After a lost reply, the page queries the same ID. On first folder access after reopening the plugin, the host checks the pending file under current permissions. It confirms identical contents or resumes against the original baseline. Conflicts and damaged journals stop writes. Save drafts separately. An administrator should stop the Unit and back up the member directory before comparing the file and its `work-<plugin>.<generation>.json` journal. Keep journals with their original generation.
+
+Recovery covers individual submitted files. Separate calls have no common commit point. The host neither rolls back completed files nor guesses future requests. File sync is available on Windows, but Node cannot sync directories there.
+
+**Built-in Calendar and ToDo**  Only versions approved in `desktop/shared/memberCores.ts` qualify. Verify the official package against the desktop lockfile, reproduce the module digest with the same packager in a trusted environment and review capabilities and all entry points before updating approval. Omit `--work-folder`. Both Spaces share the member's own version-checked `CALENDAR.db`. This grant does not allow arbitrary note database writes.
+
 ### 远程安装 / 卸载与签名
 
 `POST /api/admin/unit/operations` 另有两个动作（`GET /status` 的 `management.actions` 会列出，面板据此探测）：

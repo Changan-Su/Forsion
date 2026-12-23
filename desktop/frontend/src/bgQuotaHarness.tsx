@@ -13,7 +13,7 @@ import './i18n.generated'
 import './styles/base.css'
 import { applyTheme } from './theme/loader'
 import { ActivityLogView } from './views/ActivityLogView'
-import { SpecialAgentsTab } from './components/SpecialAgentsTab'
+import { MusePreferences } from './components/SpecialAgentsTab'
 import { MemorySettings } from './components/MemorySettings'
 import './components/settingsModal.css'
 import type { AccountQuotaView } from './services/accountQuota'
@@ -120,7 +120,7 @@ createRoot(document.getElementById('root')!).render(
         </div>
       </section>
       : <main className="settings-body" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto', padding: '24px 16px' }}>
-        <SpecialAgentsTab cfg={harnessCfg} onOpenMemory={opened('memory')} />
+        <MusePreferences group="heart" modelId="" cfg={harnessCfg} onOpenMemory={opened('memory')} />
       </main>}
   </LocaleProvider>,
 )

@@ -10,7 +10,7 @@ description: 给 Forsion 写桌面插件与引擎插件：布局、列表源、�
 
 插件用 JavaScript / TypeScript 编写,官方提供类型定义与模板。内置的「Forsion 扩展开发」技能可以让 Agent 照官方模板直接脚手架出插件、主题、Space 或智能体的骨架,见[技能](../agents/skills.md)。
 
-插件可以给 Tangu 的 Chat 加一个模式（测试性，缺省关），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。
+插件可以给 Tangu 的 Chat 加一个模式（测试性，默认开启），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。
 
 引擎插件可通过公开的 `registerSkillProvider` 提供实时、只读的外部技能来源，无需复制进用户技能目录，见[外部技能来源契约](plugin-skill-providers.md)。
 
@@ -73,7 +73,7 @@ ctx.ui.openDialog({ title, body, mount(el), actions })
 ctx.ui.mountControl(el, { type: 'segmented' | 'select', value, options, onChange })
 ```
 
-- `ctx.ui.contextMenu` 的行可以带 `icon` 和 `shortcut`,列表里可以放 `{ separator: true }` 和 `{ section: '小节' }`,第一个参数可以是 `{ anchor: 按钮, align: 'end' }`,安卓上同一份数据是原生底部抽屉;更早的宿主会静默丢掉这些字段。
+- `ctx.ui.contextMenu` 的行可以带 `icon` 和 `shortcut`,列表里可以放 `{ separator: true }` 和 `{ section: '小节' }`,第一个参数可以是 `{ anchor: 按钮, align: 'end' }`。更早的宿主会静默丢掉这些字段。Android 单选默认使用原生抽屉。设置 `keepOpen` 时使用网页菜单。抽屉打开后调用 `update` 会切换到网页菜单，原抽屉的迟到选择将被忽略。
 - 按钮下方的小面板用 `ctx.ui.popover(按钮, { mount(el) })`。
 - 图标只有一张词表:`space.json` 的 `icon`、列表、菜单、设置、视图标签、控件、空态都认同一份名字,自己的按钮用 `ctx.ui.icon(名字, { size })` 拿一枚 `<svg>`(某个名字第一次用时字形在微任务里补上,要多份就多调几次,别克隆),写错名字会在控制台提示一次(带最接近的名字)。
 - 列表源加 `empty: { icon, title, line, action }`:在你自己的 Space 里侧栏不再写「暂无内容」,手机整屏列表直接画这份空态;主区用 `ctx.ui.mountEmptyState(el, …)` 画同一个。

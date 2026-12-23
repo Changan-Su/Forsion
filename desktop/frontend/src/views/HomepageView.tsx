@@ -1,3 +1,4 @@
+import { businessSections, useBusinessMenu } from '../components/CtxMenuButtons'
 /**
  * Homepage View —— 内置插件「主页」的主区视图(旧 `apps/Archived/Forsion-Desktop` 桌面首页在 LCL 里的重写)。
  *
@@ -34,8 +35,7 @@ import {
   ArrowUp, Check, FolderMinus, Grid2X2, Image,
   Mic, Pencil, Plus, RefreshCw, Sparkles, Upload, X,
 } from 'lucide-react'
-import { commandHotkeyText, useSpaceStore, useRibbonStore, label, OverlayAt, useNativeChromeSpaces, useNativeSheetMenu, presentNativeConfirm, openObject, objectContextMenuHandler, type SheetMenuItem, type SheetMenuSection, type Place } from '@lcl/engine'
-import { CtxMenuButtons } from '../components/CtxMenuButtons'
+import { commandHotkeyText, useSpaceStore, useRibbonStore, label, useNativeChromeSpaces, presentNativeConfirm, openObject, objectContextMenuHandler, type SheetMenuItem, type SheetMenuSection, type Place } from '@lcl/engine'
 import { SortableTile, SpaceOrganizer, SWITCH_SPACE_COMMAND, TileVisual, dockCollision, moveOutItem, setHomeOrganizerToggle } from './SpaceOrganizer'
 import { spaceOpensElsewhere, spaceRef } from '../objects/space'
 import { shelfAddFolder, shelfMove, shelfMoveIntoFolder, shelfRemoveFolder, shelfRenameFolder, shelfReorderFolder, shelfTiles, type ShelfTile } from './homeShelf'
@@ -765,6 +765,7 @@ export function HomepageView(_props: ViewProps) {
     if (m.kind === 'blank') {
       return [
         { id: 'edit-home', label: t('home.edit'), icon: <Pencil size={13} />, run: () => { setMenu(null); setEditing(true) } },
+        { id: 'add-card', label: t('home.edit.add'), icon: <Plus size={13} />, run: () => { setEditing(true); showOrganizer(false, 'widgets') } },
         { id: 'wallpaper', label: t('home.wallpaper.open'), icon: <Image size={13} />, run: () => { setMenu(null); setWallpaperOpen(true) } },
         { id: 'organize', label: t('home.organizeSpaces'), icon: <Grid2X2 size={13} />, run: () => { setMenu(null); showOrganizer() } },
       ]
@@ -782,15 +783,14 @@ export function HomepageView(_props: ViewProps) {
           })
         },
       },
-      { id: 'dissolve', label: t('home.folderMenu.dissolve'), icon: <FolderMinus size={13} />, run: () => { shelfRemoveFolder(m.id!); setMenu(null) } },
+      { id: 'dissolve', danger: true, label: t('home.folderMenu.dissolve'), icon: <FolderMinus size={13} />, run: () => { shelfRemoveFolder(m.id!); setMenu(null) } },
     ]
   }
-  // Android:改由原生半屏呈现(Web 浮层此时不渲染);桌面 / 网页恒走 Web 浮层。
-  const webMenu = useNativeSheetMenu(menu, () => {
-    if (!menu) return null
-    const tile = menu.kind === 'folder' ? tiles.find((x) => x.id === menu.id) : undefined
-    return { ...(tile?.kind === 'folder' ? { title: tile.folder.name } : {}), sections: [{ items: menuItems(menu) }] }
-  }, () => setMenu(null))
+  const folder = menu?.kind === 'folder' ? tiles.find(x => x.id === menu.id) : undefined
+  useBusinessMenu(menu, menu && (menu.kind !== 'folder' || folder?.kind === 'folder') ? {
+    title: folder?.kind === 'folder' ? folder.folder.name : undefined,
+    sections: businessSections(menuItems(menu), ['edit-home', 'add-card']),
+  } : null, () => setMenu(null))
 
   // 中间那一列的主页组件:样子原样,只是按摆放的顺序画、能拿掉(时钟 / 坞)。手机照旧固定顺序。
   const clockNode = (
@@ -1242,11 +1242,6 @@ export function HomepageView(_props: ViewProps) {
         </div>
       )}
 
-      {menu && webMenu && (
-        <OverlayAt className={`ctx-menu${menu.kind === 'cards' ? ' hp-cards-menu' : ''}`} x={menu.x} y={menu.y} onClick={(e) => e.stopPropagation()}>
-          <CtxMenuButtons items={menuItems(menu)} />
-        </OverlayAt>
-      )}
     </div>
   )
 }

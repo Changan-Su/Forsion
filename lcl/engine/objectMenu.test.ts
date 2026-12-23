@@ -93,3 +93,36 @@ describe('openMenu / MenuSurface', () => {
     expect(m.menuIsOpen()).toBe(false)
   })
 })
+
+it('navigates branches and prepares the action before closing', async () => {
+  const order: string[] = []
+  m.openMenu({ x: 12, y: 12, onClose: () => order.push('close'), menu: { sections: [{ items: [
+    { id: 'copy', label: 'Copy', children: [{ items: [
+      { id: 'disabled', disabled: true, label: 'Disabled' },
+      { id: 'link', label: 'Link', prepare: () => { order.push('prepare'); return () => order.push('run') } },
+    ] }] },
+  ] }] } })
+  await tick()
+  const button = menuEl()!.querySelector('button')!
+  expect(button.disabled).toBe(false)
+  const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
+  key('ArrowRight')
+  await tick()
+  expect(document.activeElement?.textContent).toBe('Link')
+  key('Escape')
+  await tick()
+  expect(document.activeElement).toBe(button)
+  button.click()
+  await tick()
+  ;(document.activeElement as HTMLElement).click()
+  expect(order).toEqual(['prepare', 'close', 'run'])
+})
+
+it('keeps the newest request when a close handler synchronously opens another menu', async () => {
+  const request = (label: string) => ({ x: 1, y: 1, menu: { sections: [{ items: [{ id: label, label, run: () => {} }] }] } })
+  m.openMenu({ ...request('first'), onClose: () => { m.openMenu(request('latest')) } })
+  const stale = m.openMenu(request('intermediate'))
+  stale()
+  await tick()
+  expect(labels()).toEqual(['latest'])
+})

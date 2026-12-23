@@ -225,6 +225,12 @@ it('keeps dynamic definitions live across devices without synchronizing widget r
 })
 
 describe('page background', () => {
+  it('does not treat a note banner as an explicit canvas background', async () => {
+    const { hasExplicitBackground } = await import('./dashboardArt')
+    expect(hasExplicitBackground('cover: media/banner.png')).toBe(false)
+    expect(hasExplicitBackground('cover: media/banner.png\ndashboard_background: { version: 1 }')).toBe(true)
+  })
+
   it('seeds Ink tide only on new Today dashboards and respects removal', async () => {
     const { readBackground, applyBackground } = await import('./dashboardArt')
     const { splitFm, composeFm, setForeignFm, foreignFmText } = await import('../amadeus/unified/fm')

@@ -1,3 +1,4 @@
+import { subscribePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { useChildChat } from './childChatStore'
 import { PRODUCT } from '../product'
 /**
@@ -373,6 +374,10 @@ export function installTanguSlice(mod: TanguSliceModule): void {
     agentWriteKnown,
   }
   useApp.setState(mod.create(useApp.setState, useApp.getState, deps))
+  // 与本窗的 Tangu store 同寿命。插件启停后,已打开的会话也要更新模式名称和可用性。
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.tangu?.mobile && !window.tangu?.unitPage) {
+    subscribePluginRuntimeChanged(() => { void useApp.getState().refreshPluginModes?.() })
+  }
 }
 
 /** openFeedback 等账号查询时的请求号:新的一次打开 / 关闭都会让在途的那次作废。 */
@@ -513,7 +518,15 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshTeams()
     // 没装 Extend 就没有账号桥:身份问不到,当作问完了
     if (!window.tangu?.authStatus) set({ authAsked: true })
-    void window.tangu?.authStatus?.().then((a) => { if (latest()) set({ authInfo: a, authAsked: true }) }).catch(() => { if (latest()) set({ authInfo: null, authAsked: true }) })
+    void window.tangu?.authStatus?.().then((a) => {
+      if (!latest()) return
+      const before = get().authInfo
+      set({ authInfo: a, authAsked: true })
+      // A fast roster may have arrived before the identity needed to load
+      // the optional Muse portrait. Re-evaluate only that legacy case.
+      if ((!before || before.accountId !== a.accountId || before.loggedIn !== a.loggedIn) &&
+        get().agentDefs.some(agent => agent.legacyMusePortrait)) get().refreshAgents()
+    }).catch(() => { if (latest()) set({ authInfo: null, authAsked: true }) })
   },
 
   refreshSpecialEnabled: async (c) => {

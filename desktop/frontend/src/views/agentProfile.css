@@ -1,6 +1,7 @@
 /* Profiles have one content scroller. Navigation and the save dock never scroll away. */
 .agents-space { display: flex; width: 100%; height: 100%; min-height: 0; color: var(--text); container-type: inline-size; }
 .agents-roster { width: 216px; flex-shrink: 0; display: flex; flex-direction: column; padding: 22px 12px; gap: 18px; background: var(--overlay-light); }
+.agents-reveal { display: flex; align-items: center; gap: 6px; padding-inline: 8px; font-size: var(--ui-font-meta); color: var(--text-muted); cursor: pointer; }
 .agents-roster-heading { display: flex; justify-content: space-between; padding-inline: 8px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .agents-roster-heading > span { display: inline-flex; align-items: baseline; gap: 6px; }
 .agents-roster-heading small { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
@@ -78,6 +79,7 @@
 .agent-section-nav { --profile-nav-gap: 4px; --profile-nav-padding: 5px; position: relative; isolation: isolate; display: flex; gap: var(--profile-nav-gap); padding: var(--profile-nav-padding); background: var(--overlay-light); border-radius: var(--radius-md, 12px); min-width: 0; }
 .agent-section-nav button { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 8px 10px; border: 0; background: transparent; color: var(--text-muted); border-radius: var(--radius-sm, 8px); cursor: pointer; white-space: nowrap; font-size: var(--ui-font-meta, 12px); transition: background 160ms ease, color 160ms ease; }
 .agent-section-nav button svg { flex-shrink: 0; }
+.agent-profile:not(.compact) > .agent-section-nav button[data-profile-tab="super"] { flex-shrink: 0; }
 .agent-section-nav button span { overflow: hidden; text-overflow: ellipsis; }
 .agent-section-nav button:hover { color: var(--text); background: var(--overlay-medium); }
 .agent-section-nav button.selected { color: var(--accent-ink); background: transparent; }
@@ -374,6 +376,8 @@ div.agent-equipment-item > label { display: flex; align-items: flex-start; gap: 
 @container agent-detail (max-width: 639px) {
   .agent-section-nav { --profile-nav-gap: 2px; --profile-nav-padding: 4px; }
   .agent-section-nav button { flex: 1 1 0; flex-direction: column; gap: 5px; padding: 7px 2px; font-size: var(--ui-font-meta); }
+  .agent-profile:not(.compact) > .agent-section-nav button[data-profile-tab="super"] { flex-basis: auto; flex-grow: 0; padding-inline: 12px; }
+  .agent-profile > .agent-section-nav button span { max-width: 100%; }
 }
 /* 三张分段卡在窄栏里(Tangu 详情约 280–300px)每张只有八十像素上下:去掉图标、收紧内距,英文「Evolution」才放得下。
    角标在这里缩成右上角的一个点,不带数字(数字在上面「成长」标签上已经有了):带数字的角标会压到「Evolution」的最后一个字母。

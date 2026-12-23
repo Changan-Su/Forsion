@@ -125,6 +125,25 @@ async function main() {
     assert.equal(await header.evaluate(h => h.offsetHeight), 32)
     assert.equal((await measure()).groups.right, 300, 'title extension keeps content width')
     assert.deepEqual(await contentBox(), prior, 'content bounds unchanged')
+    // Crowding the adjacent main group must not push the right panel down one row.
+    await page.evaluate(() => {
+      const ws = probe.ws.getState()
+      for (const group of ws.api.groups.filter(g => g.panels[0]?.params.__loc === 'main')) {
+        for (let i = 0; i < 10; i++) ws.openView('document', {}, 'main', { newTab: true, groupId: group.id })
+      }
+    })
+    await settled()
+    const crowded = page.locator('.dv-tabs-and-actions-container:has(.dv-tabs-overflow-dropdown-root):has(.dv-new-tab)')
+    await crowded.last().waitFor({ timeout: 4000 })
+    await page.screenshot({ path: path.join(out, 'windows-tabs.png'), scale: 'css' })
+    assert.deepEqual(await contentBox(), prior, 'overflow keeps right content aligned')
+    assert.equal(await header.evaluate(h => h.offsetHeight), 32)
+    for (const control of ['.dv-new-tab', '.dv-tabs-overflow-dropdown-root']) {
+      assert(await crowded.last().locator(control).evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      }), control)
+    }
     const targets = await tabs.evaluateAll(items => items.map(tab => {
       const { left, right, top, height } = tab.getBoundingClientRect()
       const y = top + height / 2
@@ -137,6 +156,22 @@ async function main() {
       await page.mouse.click(target.x, target.y)
       assert(await tabs.nth(i).evaluate(el => el.closest('.dv-tab').classList.contains('dv-active-tab')))
     }
+    await page.setViewportSize({ width: 1190, height: 821 })
+    await settled()
+    const overflow = header.locator('.dv-tabs-overflow-dropdown-root')
+    await overflow.waitFor({ timeout: 4000 })
+    assert(await header.evaluate(async h => {
+      for (let frame = 0; frame < 12; frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        if (h.offsetHeight !== 32 || !h.querySelector('.dv-tabs-overflow-dropdown-root')) return false
+      }
+      return true
+    }), 'compact header stays on one row')
+    await overflow.click({ timeout: 4000 })
+    const hidden = page.locator('.dv-tabs-overflow-container .dv-tab.dv-inactive-tab').first()
+    await hidden.click({ timeout: 4000 })
+    assert.equal(await header.evaluate(h => h.offsetHeight), 32)
+    assert.equal(await tabs.nth(3).evaluate(el => el.closest('.dv-tab').classList.contains('dv-active-tab')), false)
     assert.deepEqual(errors, [])
     console.log('PASS saved widths, explicit reset, Space isolation, undo and reload')
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }

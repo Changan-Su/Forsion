@@ -1,16 +1,16 @@
 /* 小组件:对话卡头第二行 + 卡片区 / 仪表盘 / 主页里的卡身。颜色、圆角一律走产品 token。 */
-.intelligent-ui .wgt-meta, .plugin-tool-card .wgt-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.intelligent-ui .wgt-meta, :is(.plugin-tool-card, .sketch-card) .wgt-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .wgt-meta .wgt-dot, .wgt-old .wgt-dot { opacity: .5; }
-.wgt-meta .wgt-acts { margin-left: auto; display: flex; gap: 4px; }
+.wgt-meta .wgt-acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
 .wgt-meta .wgt-note { color: var(--text-muted); }
-.intelligent-ui .wgt-meta .wgt-btn, .plugin-tool-card .wgt-meta .wgt-btn, .wgt-ph .wgt-btn, .wgt-old .wgt-link {
+.intelligent-ui .wgt-meta .wgt-btn, :is(.plugin-tool-card, .sketch-card) .wgt-meta .wgt-btn, .wgt-ph .wgt-btn, .wgt-old .wgt-link {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 0; border-radius: var(--radius-sm, 8px);
   background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; white-space: nowrap;
 }
-.intelligent-ui .wgt-meta .wgt-btn:hover, .plugin-tool-card .wgt-meta .wgt-btn:hover { background: var(--overlay-light, rgba(0, 0, 0, .04)); color: var(--text); }
-.intelligent-ui .wgt-meta .wgt-btn.on, .plugin-tool-card .wgt-meta .wgt-btn.on { color: var(--accent-ink); }
-.intelligent-ui .wgt-meta .wgt-btn[aria-disabled], .plugin-tool-card .wgt-meta .wgt-btn[aria-disabled] { opacity: .45; cursor: default; background: transparent; color: var(--text-muted); }
-.intelligent-ui .wgt-meta .wgt-more, .plugin-tool-card .wgt-meta .wgt-more { padding: 0 6px; }
+.intelligent-ui .wgt-meta .wgt-btn:hover, :is(.plugin-tool-card, .sketch-card) .wgt-meta .wgt-btn:hover { background: var(--overlay-light, rgba(0, 0, 0, .04)); color: var(--text); }
+.intelligent-ui .wgt-meta .wgt-btn.on, :is(.plugin-tool-card, .sketch-card) .wgt-meta .wgt-btn.on { color: var(--accent-ink); }
+.intelligent-ui .wgt-meta .wgt-btn[aria-disabled], :is(.plugin-tool-card, .sketch-card) .wgt-meta .wgt-btn[aria-disabled] { opacity: .45; cursor: default; background: transparent; color: var(--text-muted); }
+.intelligent-ui .wgt-meta .wgt-more, :is(.plugin-tool-card, .sketch-card) .wgt-meta .wgt-more { padding: 0 6px; }
 
 /* 旧版本那次调用:压成一行 */
 .wgt-old { margin: 8px 0; }
@@ -20,7 +20,7 @@
 .wgt-peek { margin-top: 8px; padding: 12px 14px; border-radius: var(--radius-md, 12px); background: var(--bg-card); box-shadow: var(--card-shadow); }
 
 /* 各处的卡身:原生文档去掉自己的卡面与标题(卡头由所在处画) */
-.wgt-host .intelligent-ui { margin: 0; padding: 0; max-width: none; background: none; box-shadow: none; border: 0; }
+.wgt-host .sketch-card, .wgt-host .intelligent-ui { margin: 0; padding: 0; max-width: none; background: none; box-shadow: none; border: 0; }
 .wgt-host:not(.wgt-titled) .intelligent-ui > .iui-title { display: none; }
 /* ⚠️ 写成 `.dash-widget.wgt-dash-body`(0,2,0):`.dash-widget` 是居中的 flex 列,同级时按源码顺序赢,
    小组件正文就被压成一个字宽的竖条(截图实证)。逐项压掉它的居中语汇,正文按块排。 */
@@ -41,6 +41,6 @@
 }
 
 /* 插件自绘组件在聊天里:卡头下一行 = 组件 · 插件名 ·(已删除)· 去处;贴着卡身,左右与标题对齐 */
-.plugin-tool-card .wgt-meta { margin: 0; padding: 2px 8px 6px 12px; }
+:is(.plugin-tool-card, .sketch-card) .wgt-meta { margin: 0; padding: 2px 8px 6px 12px; }
 /* 固定处的插件组件:卡身交给插件,宿主只给内边距 */
 .wgt-host.wgt-plugin { min-width: 0; overflow-wrap: anywhere; }

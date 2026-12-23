@@ -1,4 +1,4 @@
-# Adding a Chat mode (experimental, off by default)
+# Adding a Chat mode (experimental)
 
 [中文](chat-modes.md)
 
@@ -7,9 +7,11 @@ A plugin can add a mode to Tangu's Chat, next to the built-in Task, Direct chat 
 - **Engine half**: the `modes` section of the engine plugin's `tangu-plugin.json`. It sets the mode's rules (the contract), which tools it can use, which memory it reads and writes, and the approval ceiling. The host enforces in code how far a declaration can go; a mode that goes beyond that is not registered at all.
 - **View half**: `ctx.tangu.registerChatMode(def)` in the UI plugin. It takes data only and picks from what the host can draw (subject bar, summary cards, quick actions, step blocks and so on). The two halves are matched by mode id.
 
-Plugin modes are off by default: the engine only reads `modes` when the environment variable `TANGU_PLUGIN_MODES=1` is set. While they are off, `modes` is ignored, `registerChatMode` registers nothing, the mode does not appear in the menu, and the cards the mode names do not appear either (see "Cards" below). Third-party plugins can add modes; the rules are the same for official and third-party plugins.
+Plugin modes are enabled by default when `TANGU_PLUGIN_MODES` is unset. Setting it to `1` also enables them. Setting it to `0`, an empty string or any other value disables them. Restart the engine after changing the variable. The published desktop release 2.15.4 still requires `TANGU_PLUGIN_MODES=1` to enable plugin modes.
 
-Full example: `extensions/forsion-study/` (the Study plugin).
+While they are off, `modes` is ignored, `registerChatMode` registers nothing, the mode does not appear in the menu, and the cards the mode names do not appear either (see "Cards" below). Third-party plugins can add modes; the rules are the same for official and third-party plugins.
+
+Full example: `extensions/forsion-study/` (the Study mode plugin).
 
 ## Engine half: `modes` in `tangu-plugin.json`
 

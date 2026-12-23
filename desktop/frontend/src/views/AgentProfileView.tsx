@@ -1,3 +1,7 @@
+import { canChoosePortrait, displayAccountOf, portraitKey, portraitPreference } from '../services/backendService'
+import { useAgentVisibility } from '../tangu/agentVisibility'
+import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
+import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
 import { protectedPersona } from '../../../../tangu-agent/src/contracts/personaMigration'
@@ -14,7 +18,7 @@ import { useI18n } from '../i18n'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, readAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, setSkillCatalogEntryDisabled, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
-import { DRAFT_HANDOFF_EVENT, openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter, PanelNavProvider, profileDrafts, stashDraftHandoff, useNavOut } from './agentProfileNav'
+import { DRAFT_HANDOFF_EVENT, clearSavedProfileDraft, handoffInlineProfileDraft, inlineProfileDraftKey, isNativeAgentProfilePanel, openAgentCreation, openAgentProfile, openHumanProfile, openSuperCenter, PanelNavProvider, profileDrafts, stashDraftHandoff, useNavOut } from './agentProfileNav'
 import { openSolo } from '../sessionNav'
 import { nextOccurrence } from '../components/agentScheduleLib'
 import { HumanProfile, useMeIdentity } from './HumanProfile'
@@ -130,18 +134,19 @@ export function TanguDetailsView({ extendView }: Pick<ViewProps, 'extendView'>) 
   </div>
 }
 
-/** 资料卡「资料」开的 Floating Panel(agentProfileNav.peekAgentProfile):这个 Agent 的完整资料(同 Agents 页主区,可编辑;不带名册 / 新建 / Super 中心),
- *  头部动作旁的「在 Agents 中打开」回完整页。跳走的入口都经 views/agentProfileNav.ts 的 useNavOut 的出口:主窗能接的交主窗,接不了的面板里不显示。
- *  只认 params.agentSlug,不回落到别的 Agent。名册先看 store;store 里没有时自己读一次兜底 —— 兜底结果绑在当时的账号 + 连接上,
- *  换号 / 换连接就作废重读;同一 slug 的旧请求晚到不覆盖新的(序号)。读失败 ≠ 找不到:读失败给重试。
- *  只在浮动面板里活:被深链 / Space 配方 / 插件当成普通标签开出来时自己关掉(FloatingViewSurface 的 leaf id 带 floating: 前缀)。 */
+function profileConnectionScope(cfg: ReturnType<typeof useApp.getState>['cfg']): string {
+  return `${currentAuthGeneration()}|${cfg ? connectionKey(cfg) : ''}`
+}
+
+/** The card uses the shared preview in the workbench and a floating leaf in satellite windows.
+ * Resolve only the requested agent, and discard stale results after connection changes. */
 export function AgentPeekView({ leaf, params }: ViewProps) {
   const { t } = useI18n()
-  const floating = leaf.id.startsWith('floating:')
+  const floating = !!leaf.preview || leaf.id.startsWith('floating:')
   useEffect(() => { if (!floating) leaf.close() }, [floating, leaf])
   const slug = floating && typeof params?.agentSlug === 'string' ? params.agentSlug : ''
   const stored = useApp((a) => a.agentDefs.find((x) => x.slug === slug))
-  const bind = useApp((a) => `${currentAuthGeneration()}|${a.cfg ? connectionKey(a.cfg) : ''}`)
+  const bind = useApp((a) => profileConnectionScope(a.cfg))
   const [fetched, setFetched] = useState<{ slug: string; bind: string; status: 'ok' | 'error'; agent?: NormalAgentDef } | null>(null)
   const seq = useRef(0)
   const [retry, setRetry] = useState(0)
@@ -164,7 +169,7 @@ export function AgentPeekView({ leaf, params }: ViewProps) {
   if (!floating) return null
   // 套 Agents 页主区的同一层容器(agents-space › agents-character),窄了走完整页现有的响应式规则
   return <div className="agents-space agent-peek" data-agent-peek={slug}><main className="agents-character">
-    {agent ? <PanelNavProvider value={nav}><AgentProfile key={`${bind}:${agent.slug}`} agent={agent} /></PanelNavProvider>
+    {agent ? <PanelNavProvider value={nav}><AgentProfile key={`${bind}:${agent.slug}`} agent={agent} inlineDraftScope={isNativeAgentProfilePanel() ? undefined : bind} /></PanelNavProvider>
       : !settled ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.peek.loading')}</p>
       : settled.status === 'error' ? <p className="agent-profile-muted" role="alert">{t('agentProfile.peek.loadFailed')} <button type="button" className="agent-profile-link" data-act="peek-retry" onClick={() => setRetry((n) => n + 1)}>{t('agentProfile.retry')}</button></p>
       : <p className="agent-profile-muted" role="alert">{t('agentProfile.peek.notFound')}</p>}
@@ -185,7 +190,8 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   // 草稿态的起点:空白,或「复制已有 Agent」带上它的指令和人格。按 slug 记住,名册刷新换了对象也不重置输入
   const createSeed = useMemo<NormalAgentDef>(() => ({ ...BLANK_AGENT, description: copyFrom?.description || '', systemPrompt: copyFrom?.systemPrompt || '', soul: copyFrom?.soul || '' }), [copyFrom?.slug]) // eslint-disable-line react-hooks/exhaustive-deps
   const slug = typeof params.agentSlug === 'string' ? params.agentSlug : agents[0]?.slug
-  const agent = agents.find((a) => a.slug === slug) || agents[0]
+  const agent = agents.find((a) => a.slug === slug) || (params.fromAgentCard ? undefined : agents[0])
+  const previewScope = useApp((a) => params.fromAgentCard ? profileConnectionScope(a.cfg) : undefined)
   // 资料浮动面板「在 Agents 中打开」带过来的草稿(agentProfileNav 的 profileDrafts):已开着同一个 Agent 时重挂一次才读得到,草稿都在 profileDrafts 里,重挂不丢
   const [handoff, setHandoff] = useState(0)
   useEffect(() => { const on = () => setHandoff((n) => n + 1); window.addEventListener(DRAFT_HANDOFF_EVENT, on); return () => window.removeEventListener(DRAFT_HANDOFF_EVENT, on) }, [])
@@ -213,7 +219,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   return <div className="agents-space" data-agents-space>
     <main className="agents-character">{creating ? <AgentProfile key={`create:${copyFrom?.slug || ''}`} agent={createSeed} extendView={extendView}
       create={{ draftKey: `create:${copyFrom?.slug || ''}`, copiedFrom: copyFrom, onDone: (created) => leaf.setParams({ creating: false, copyFrom: undefined, agentSlug: created }), onCancel: () => leaf.setParams({ creating: false, copyFrom: undefined }) }} />
-      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}`} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}:${previewScope ?? ''}`} agent={agent} inlineDraftScope={previewScope} draftLeaf={previewScope ? leaf.id : undefined} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -241,15 +247,14 @@ export function AgentsRosterView() {
   const viewing = (slug: string) => !creating && !selected.me && !inCenter && agent?.slug === slug
   const setCreating = openAgentCreation
   const selectAgent = (slug: string) => { setRosterError(''); openAgentProfile(slug) }
-  const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
-  const filtered = useMemo(() => agents.filter((a) => `${a.name} ${agentDescription(a, t)} ${a.slug}`.toLowerCase().includes(query.toLowerCase())), [agents, query, t])
+  const { hidden, toggle } = useAgentVisibility(agents)
+  const [reveal, setReveal] = useState(false)
+  const filtered = useMemo(() => agents.filter((a) => (reveal || !hidden.has(a.slug)) && `${a.name} ${agentDescription(a, t)} ${a.slug}`.toLowerCase().includes(query.toLowerCase())), [agents, query, t, reveal, hidden])
   const rosterNames = useMemo(() => agents.map((a) => agentName(a)), [agents])
   const setDefault = async (next: string) => {
     setRosterBusy(true); setRosterError('')
     try {
-      const meta = await putAgentsMeta(homeTarget(), { defaultSlug: next })
-      useApp.setState({ defaultAgentSlug: meta.defaultSlug })
-      emitAgentsChange()
+      await setDefaultAgent(next)
     } catch (error: any) { setRosterError(String(error?.message || error)) } finally { setRosterBusy(false) }
   }
   const reorder = async (from: string, to: string, after = false) => {
@@ -292,13 +297,14 @@ export function AgentsRosterView() {
         onClick={() => { setRosterError(''); openSuperCenter() }}>
         <Activity size={18} /><strong>Super Agent</strong><small>{superMembers?.size ?? '—'}</small>
       </button>}
+      {hidden.size > 0 && <label className="agents-reveal"><input type="checkbox" checked={reveal} onChange={e => setReveal(e.target.checked)}/>{t('agentVisibility.reveal')} ({hidden.size})</label>}
       <label className="agents-search"><Search size={14} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('agentProfile.search')} aria-label={t('agentProfile.search')} /></label>
       <div className={`agents-roster-list${phone ? ' pl-fab-room' : ''}`}>{filtered.map((a) => <Fragment key={a.slug}><div className={`agents-roster-row${dragSlug === a.slug ? ' dragging' : ''}`} draggable={!rosterBusy && !query && !delegated}
         onDragStart={(e) => { setDragSlug(a.slug); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.slug); startOpenDrag(e.dataTransfer, { open: () => selectAgent(a.slug) }) }} onDragEnd={() => setDragSlug(null)}
         onDragOver={(e) => { if (dragSlug && dragSlug !== a.slug) e.preventDefault() }} onDrop={(e) => { e.preventDefault(); if (dragSlug) void reorder(dragSlug, a.slug) }}>
         <button type="button" className={`agents-roster-item${viewing(a.slug) ? ' selected' : ''}`} onClick={() => selectAgent(a.slug)} aria-pressed={viewing(a.slug)}>
           <span className="agent-portrait small"><AgentAvatar name={agentName(a)} url={avatars[a.slug]} siblings={rosterNames} fill /></span><span>{(() => {
-            const name = <strong>{agentName(a)}{superMembers?.has(a.slug) && <span className="super-roster-tag">{t('orbits.badge.super')}</span>}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
+            const name = <strong>{agentName(a)}{hidden.has(a.slug) && <em className="agents-roster-off">{t('agentVisibility.hidden')}</em>}{superMembers?.has(a.slug) && <span className="super-roster-tag">{t('orbits.badge.super')}</span>}{a.slug === defaultSlug && <Star size={12} aria-label={t('agentProfile.isDefault')} fill="currentColor" />}{a.disabled && <em className="agents-roster-off">{t('agentProfile.disabledTag')}</em>}</strong>
             const engine = agentEngineOf(a)
             // 跑在别的 harness 上的行尾小标(Tangu 上的不标);这台电脑上没装的再标「未安装」
             return engine ? <span className="agents-roster-name">{name}{agentEngineState(engine, engines) === 'not-installed' && <em className="agents-roster-off" data-engine-missing>{t('agentEngine.notInstalled')}</em>}<em className="agents-roster-off agents-roster-engine" data-agent-engine={engine}>{agentEngineLabel(engine)}</em></span> : name
@@ -310,6 +316,7 @@ export function AgentsRosterView() {
           { id: 'down', label: t('agentProfile.moveDown'), icon: <ArrowDown size={14} />, disabled: rosterBusy || agents.at(-1)?.slug === a.slug, onSelect: () => void reorder(a.slug, agents[agents.indexOf(a) + 1]?.slug || a.slug, true) },
           { id: 'default', label: t('agentProfile.makeDefault'), icon: <Star size={14} />, disabled: rosterBusy || a.slug === defaultSlug || !!a.disabled, onSelect: () => void setDefault(a.slug) },
           ]),
+          { id: 'visibility', label: t(hidden.has(a.slug) ? 'agentVisibility.show' : 'agentVisibility.hide'), icon: hidden.has(a.slug) ? <Eye size={14} /> : <EyeOff size={14} />, onSelect: () => setRosterError(toggle(a.slug) ? '' : t('agentVisibility.failed')) },
           { id: 'disable', label: t(a.disabled ? 'agentProfile.enable' : 'agentProfile.disable'), icon: a.disabled ? <Eye size={14} /> : <EyeOff size={14} />, disabled: rosterBusy || (!a.disabled && (a.slug === defaultSlug || a.slug === 'muse')), onSelect: () => void toggleDisabled(a) },
           { id: 'delete', label: t('agentProfile.delete'), icon: <Trash2 size={14} />, danger: true, disabled: rosterBusy || a.slug === 'xyra' || a.slug === defaultSlug, onSelect: () => { setRosterError(''); setRemoving(a) } },
         ]}><MoreHorizontal size={15} /></CapabilityMenu>
@@ -344,14 +351,29 @@ const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
 const CREATE_LOCKED: Section[] = ['mcp', 'human', 'growth', 'schedule']
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
+const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
+
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
   const { t, locale } = useI18n()
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
   const creating = !!create
-  const draftKey = create ? create.draftKey : `${compact ? 'details' : 'space'}:${agent.slug}`
+  const draftSurface = draftLeaf ? `tab:${draftLeaf}` : 'peek'
+  const draftKey = inlineDraftScope !== undefined
+    ? `${draftSurface}:${inlineDraftScope}:${agent.slug}`
+    : create?.draftKey ?? `${compact ? 'details' : 'space'}:${agent.slug}`
+  const inlineScopeCurrent = () => inlineDraftScope === undefined || inlineDraftScope === profileConnectionScope(useApp.getState().cfg)
   const fixed = protectedPersona(agent.slug)
-  const storedDraft = profileDrafts.get(draftKey)
+  const portraitAccount = useApp(a => displayAccountOf(a.authInfo))
+  const portrait = !creating && portraitAccount != null && focusRef().kind === 'home' && canChoosePortrait(agent)
+    ? portraitPreference(portraitAccount) : undefined
+  const [storedDraft] = useState(() => profileDrafts.get(draftKey) ?? (draftLeaf && inlineDraftScope
+    ? profileDrafts.get(inlineProfileDraftKey(inlineDraftScope, agent.slug)) : undefined))
+  useEffect(() => {
+    if (draftLeaf && inlineDraftScope && storedDraft && profileDrafts.get(inlineProfileDraftKey(inlineDraftScope, agent.slug)) === storedDraft) {
+      handoffInlineProfileDraft(inlineDraftScope, agent.slug, draftKey)
+    }
+  }, [agent.slug, draftKey, draftLeaf, inlineDraftScope, storedDraft])
   const s = useApp(useShallow((a) => ({ cfg: a.cfg, avatar: a.agentAvatars[agent.slug], models: a.modelsResp?.models,
     config: sessionId ? a.configBySession[sessionId] : undefined, session: a.sessions.find((x) => x.id === sessionId),
     running: sessionId ? !!a.runningBySession[sessionId] : Object.entries(a.runningBySession).some(([id, run]) => !!run && a.configBySession[id]?.agentSlug === agent.slug),
@@ -596,7 +618,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
           archivedSessions: a.archivedSessions.map((x) => ({ ...x, agent_config: fix(x.agent_config) })),
         }
       })
-      for (const surface of ['space', 'details'] as const) {
+      for (const surface of ['space', 'details', `peek:${profileConnectionScope(useApp.getState().cfg)}`, ...(draftLeaf ? [`tab:${draftLeaf}:${inlineDraftScope}`] : [])]) {
         const oldKey = `${surface}:${old}`, nextKey = `${surface}:${next}`
         const otherDraft = profileDrafts.get(oldKey)
         if (otherDraft) {
@@ -634,10 +656,12 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   }
   const save = async () => {
     if (busy || builtinBusy || !nameOk || enHan) return // 「换成新默认」在途时不保存:两边各写一份指令,后到的会悄悄盖掉先到的
+    if (!inlineScopeCurrent()) return
+    const savingDraft = profileDrafts.get(draftKey)
     setBusy(true); setError('')
     try {
       const latest = (await listAgents(homeTarget())).find((item) => item.slug === agent.slug)
-      if (!latest) throw new Error(t('agentProfile.saveConflict'))
+      if (!latest || !inlineScopeCurrent()) throw new Error(t('agentProfile.saveConflict'))
       const conflicts = [...dirtyFields.current].filter((key) => JSON.stringify(latest[key]) !== JSON.stringify(baseDraft.current[key]) && JSON.stringify(latest[key]) !== JSON.stringify(draft[key]))
       if (conflicts.length) throw new Error(t('agentProfile.saveConflict'))
       const changes: Record<string, unknown> = {}
@@ -648,11 +672,16 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       if ('toolsMode' in changes && changes.toolsMode === undefined) changes.toolsMode = null
       if ('toolsList' in changes && !draft.toolsMode) changes.toolsList = null
       const updated = await saveAgentDef(homeTarget(), changes, agent.slug)
+      const cleared = inlineDraftScope === undefined || clearSavedProfileDraft(draftKey, savingDraft)
+      if (inlineDraftScope === undefined) profileDrafts.delete(draftKey)
+      if (!inlineScopeCurrent()) return
       useApp.setState((a) => ({ agentDefs: a.agentDefs.map((v) => v.slug === agent.slug ? updated : v) }))
       window.dispatchEvent(new Event('forsion:agents-changed'))
       window.tangu?.requestMainAction?.('agents-changed')
-      profileDrafts.delete(draftKey); dirtyFields.current.clear(); baseDraft.current = updated
-      if (alive.current) { setDraft(updated); setDirty(false); setNotice(t('agentProfile.saved')) }
+      if (cleared) {
+        dirtyFields.current.clear(); baseDraft.current = updated
+        if (alive.current) { setDraft(updated); setDirty(false); setNotice(t('agentProfile.saved')) }
+      }
     } catch (e: any) { if (alive.current) setError(String(e.message || e)) } finally { if (alive.current) setBusy(false) }
   }
   // 创建:一次 POST 带上名字 / ID / 简介 / 指令 / 人格 / 运行设置 / 技能名单;之后补写按 Agent 停用的技能、上传暂存的头像。
@@ -976,12 +1005,28 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         </div>
         {enHan && <p className="agent-profile-error" role="alert">{t('agentProfile.nameEnHan')}</p>}
         {slugError && <p className="agent-profile-error" role="alert">{t(slugError)}</p>}
+        {(portrait === null || portrait === 'builtin') && <div className="agent-profile-muted">
+          {portrait === null && t('agentProfile.legacyPortrait')}{' '}
+          <button type="button" className="profile-text-action" onClick={() => {
+            const state = useApp.getState()
+            if (portraitAccount == null || displayAccountOf(state.authInfo) !== portraitAccount || focusRef().kind !== 'home' ||
+              !state.agentDefs.some(canChoosePortrait) || portraitPreference(portraitAccount) !== portrait) return
+            try {
+              if (portrait === null) localStorage.setItem(portraitKey(portraitAccount), 'builtin')
+              else localStorage.removeItem(portraitKey(portraitAccount))
+              state.refreshAgents()
+              emitAgentsChange()
+            } catch { state.toast(t('agentVisibility.failed'), true) }
+          }}>{t(portrait === null ? 'agentProfile.usePortrait' : 'agentProfile.undoPortrait')}</button>
+        </div>}
         <textarea readOnly={fixed} className="agent-character-desc" aria-label={t('agentProfile.description')} maxLength={creating ? 300 : undefined} placeholder={t('agentProfile.descriptionPlaceholder')} rows={1} value={agentDescription({ slug: agent.slug, description: draft.description }, t)} disabled={busy} onChange={(e) => patch({ description: e.target.value })} />
       </div>
       {canMessage && nav.can({ action: 'open-agent-solo', payload: agent.slug }) && <button type="button" className={compact ? 'profile-expand' : 'btn agent-message'} data-act="message" title={t('agentProfile.messageHint', { name: agentName(agent) })} aria-label={compact ? t('agentProfile.messageHint', { name: agentName(agent) }) : undefined}
         disabled={busy || slugDraft !== agent.slug} onClick={() => { if (!busy && slugDraft === agent.slug) nav.go(() => openSolo('agent', agent.slug), { action: 'open-agent-solo', payload: agent.slug }) }}><MessageSquare size={15} />{!compact && t('agentProfile.message')}</button>}
-      {nav.inPanel && <button type="button" className="btn agent-peek-full" data-act="peek-open-full" onClick={() => {
-        if (window.tangu?.requestMainAction) stashDraftHandoff(agent.slug) // 草稿随人交给主窗;窗内(网页)同一份 profileDrafts,不用带
+      {nav.inPanel && <button type="button" className="btn agent-peek-full" data-act="peek-open-full" disabled={busy} onClick={() => {
+        if (!inlineScopeCurrent()) return
+        if (isNativeAgentProfilePanel()) stashDraftHandoff(agent.slug)
+        else if (inlineDraftScope !== undefined) handoffInlineProfileDraft(inlineDraftScope, agent.slug)
         nav.go(() => openAgentProfile(agent.slug), { action: 'open-agent', payload: agent.slug })
       }}><ExternalLink size={14} />{t('agentProfile.peek.openFull')}</button>}
       {creating && <span className="agent-start-menu" data-act="start-from">
@@ -1001,7 +1046,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
     }}>{sections.map(({ id: tab, icon: Icon }) => {
       // 待复盘候选角标:aria-hidden 不改标签的可访问名(台架与读屏都按「进化」找),数字进 title。
       const badge = tab === 'growth' && candidates > 0 && !savedEngine ? t('settings.agents.harnessCandidates', { count: candidates }) : ''
-      return <button key={tab} id={`${id}-${tab}`} type="button" role="tab" title={badge ? `${t(`agentProfile.${tab}`)} · ${badge}` : t(`agentProfile.${tab}`)} aria-selected={section === tab} aria-controls={`${id}-content`} tabIndex={section === tab ? 0 : -1} onClick={() => navigate(tab)} className={section === tab ? 'selected' : ''}><Icon size={15} /><span>{t(`agentProfile.${tab}`)}</span>{badge && <i className="profile-tab-badge" aria-hidden="true">{candidates}</i>}</button>
+      return <button key={tab} data-profile-tab={tab} id={`${id}-${tab}`} type="button" role="tab" title={badge ? `${t(`agentProfile.${tab}`)} · ${badge}` : t(`agentProfile.${tab}`)} aria-selected={section === tab} aria-controls={`${id}-content`} tabIndex={section === tab ? 0 : -1} onClick={() => navigate(tab)} className={section === tab ? 'selected' : ''}><Icon size={15} /><span>{t(`agentProfile.${tab}`)}</span>{badge && <i className="profile-tab-badge" aria-hidden="true">{candidates}</i>}</button>
     })}{lockedSections.map(({ id: tab, icon: Icon }) => <button key={tab} type="button" role="tab" className="is-locked" aria-disabled="true" aria-selected={false} tabIndex={-1} title={t('agentProfile.afterCreate')}><Icon size={15} /><span>{t(`agentProfile.${tab}`)}</span></button>)}
     {lockedSections.length > 0 && <span className="agent-section-nav-note"><Lock size={12} aria-hidden="true" />{t('agentProfile.afterCreate')}</span>}</nav>
     <div ref={scrollRef} className="agent-profile-content" id={`${id}-content`} role="tabpanel" aria-labelledby={`${id}-${section}`} tabIndex={0}>
@@ -1129,6 +1174,9 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
   const { t, locale } = useI18n()
   const nav = useNavOut() // 资料浮动面板(卫星窗)里没有主窗动作能开 Super 总览,链接不出
   const number = new Intl.NumberFormat(locale).format
+  const cfg=useApp(s=>s.cfg)
+  const muse=!!MusePreferences && slug==='muse' && homeKind()!=='cloud' && !!window.tangu?.backendStatus && !window.tangu?.mobile && !window.tangu?.unitPage
+  const [group,selectGroup]=useState<MuseGroup>('heart')
   const [data, set] = useState<SuperSettings>()
   const [template, preview] = useState<SuperSettings['portable']>()
   const localDefault = useApp(s => s.desktopConfig?.backgroundModelId)
@@ -1265,12 +1313,24 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             {t(`super.status.${current.status}`)}{current.wake && <> · {t('super.check', { at: formatDateTime(current.wake) })}</>}
           </span>}
         </div>
-        <p className="agent-profile-muted">{t('super.hint')}</p>
+        <p className="agent-profile-muted">{t(muse?'super.museHint':'super.hint')}</p>
         {retryAt && <p role="status">{t('super.staleUsage')}</p>}
         {error && <p className="agent-profile-error" role="alert">{t('super.error')}</p>}
-        {!data.enabled && schedule}
+        {!data.enabled && (!muse||group==='activity') && schedule}
       </section>
-      {data.enabled && <>
+      {muse&&MusePreferences&&<>
+        <div className="muse-options muse-group-nav" data-muse-groups role="group" aria-label={t('settings.special.muse')}>
+          {(['heart','activity','permissions','records'] as const).map(k=>
+            <button type="button" data-group={k} key={k} aria-pressed={group===k} onClick={()=>selectGroup(k)}>{t(`musePref.${k}`)}</button>)}
+        </div>
+        <MusePreferences cfg={cfg} enabled={data.enabled} group={group} modelId={data.model} localHost={homeKind()==='local'} onOpenMemory={()=>useApp.getState().openSettings('memory')} />
+      </>}
+      {muse && !data.enabled && group==='activity' &&
+        <ProfileGroup title={t('super.group.use')}>
+          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models}
+            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />
+        </ProfileGroup>}
+      {data.enabled && (!muse||group==='activity') && <>
         <ProfileGroup title={t('super.group.what')}>
           {field('focus')}
           <ProfileSelectField
@@ -1301,6 +1361,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {field('cap')}
           {nav.can() && <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => nav.go(openSuperCenter)}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>}
         </ProfileGroup>
+      </>}
+      {data.enabled && (!muse||group==='permissions') && <>
         <ProfileGroup title={t('super.group.can')}>
           <details className="super-study">
             <summary>{t('super.project')}</summary>
@@ -1369,7 +1431,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           )}
         </ProfileGroup>
       </>}
-      <ProfileGroup title={t('super.group.records')}>
+      {(!muse||group==='records')&&<ProfileGroup title={t('super.group.records')}>
         {data.skip==='budget' && <p>{t('super.reason.budget')}</p>}
         <details className="super-study" data-records="activity" onToggle={(e) => { if (e.currentTarget.open) void save() }}>
           <summary>{t('super.activity', { tokens: data.spent })}</summary>
@@ -1447,7 +1509,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </article>)}
           {data.growth?.some(x=>!x.reverted) && <button className="btn ghost sm" disabled={busy} onClick={()=>void save(undefined,undefined,'undo')}>{t('super.undo')}</button>}
         </details>
-      </ProfileGroup>
+      </ProfileGroup>}
     </div>
   )
 }

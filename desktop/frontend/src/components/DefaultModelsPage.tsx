@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRightLeft, AudioLines, ChevronRight, Eye, Image as ImageIcon, Info, Languages, MessageCircle, Mic, Phone, RefreshCw, RotateCcw, Sparkles, TextCursorInput, Volume2 } from 'lucide-react'
+import { formatDateTime } from '../format/time'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { ModelSelect } from './ModelSelect'
 import { useModelLockText } from './ModelOptionList'
-import { catalogStatusOf } from './modelDisplayName'
+import { catalogStatusOf, isOpaqueModelId } from './modelDisplayName'
 import { chosenEngineKey, findTranslationEngine, listTranslationEngines, notifyTranslationChoice, setChosenEngine, subscribeTranslationChoice } from '../amadeus/plugins/translationEngines'
 import { catalogByKind, originOf, type CatalogItem, type ModelKind, type ModelOrigin } from './modelKinds'
 import { realtimeCandidates, saveRealtimeModel } from './RealtimeVoiceSettings'
@@ -28,6 +29,16 @@ registerMessages({
   'dm.panel.translate': { zh: '翻译', en: 'Translation' },
   'dm.chat': { zh: '聊天与任务', en: 'Chats and tasks' },
   'dm.chatHint': { zh: '新会话和内置 Agent 默认用它。', en: 'New chats and built-in agents use it by default.' },
+  'dm.checking': { zh: '正在核对云端默认…', en: 'Checking the cloud default…' },
+  'dm.verified': { zh: '已核对云端 · {time}', en: 'Cloud checked · {time}' },
+  'dm.stale': { zh: '未核实，上次核对于 {time}', en: 'Unverified. Last checked {time}' },
+  'dm.unknown': { zh: '云端默认未知', en: 'Cloud default unknown' },
+  'dm.changed': { zh: '云端默认已从 {old} 更新为 {name}。', en: 'Cloud default changed from {old} to {name}.' },
+  'dm.unchanged': { zh: '仍使用自选的 {name}。', en: 'Still using your choice of {name}.' },
+  'dm.retry': { zh: '重试', en: 'Retry' },
+  'dm.copy': { zh: '复制核对信息', en: 'Copy check details' },
+  'dm.copied': { zh: '已复制', en: 'Copied' },
+  'dm.copyFailed': { zh: '复制失败', en: 'Copy failed' },
   'dm.background': { zh: '后台任务', en: 'Background tasks' },
   'dm.channelConcurrency': { zh: '同一通道同时请求', en: 'Requests per channel at once' },
   'dm.channelConcurrencyHint': { zh: '同一个服务商和密钥上，主会话和子会话同时发出的请求最多几路；多出来的排队。撞上限流时整条通道会先暂停再排队', en: 'How many requests the main chat and its child sessions can send at once on the same provider and key. Extra ones wait in line, and a rate limit pauses the whole channel first' },
@@ -108,6 +119,9 @@ export function DefaultModelsPage(p: {
   /** 上一次拉目录失败了(models 为 null 时区分「还没到」和「没读到」;读失败 ≠ 空)。 */
   failed?: boolean
   onRefresh: () => void
+  checking?: boolean
+  verified?: { at: number; id: string | null; name: string; previous?: string }
+  version?: string
   chatModelId: string
   imageModelId: string
   onChat: (id: string) => void
@@ -143,20 +157,44 @@ export function DefaultModelsPage(p: {
   const tag = (list: CatalogItem[], id: string | null | undefined) => <OriginTag origin={originOf(find(list, id), p.subscriptionIds)} mt={list === cat.mt} />
   const save = (patch: Partial<StoredDesktopConfig>) => window.tangu!.setConfig(patch).then(p.onStored)
   const manage = (kind: ModelKind) => ({ label: t('dm.manage'), onClick: () => p.onOpen('m-display', kind) })
-  const catalogStatus = !models && p.loading ? 'loading' : catalogStatusOf(models, p.failed)
+  const catalogStatus = p.failed ? 'failed' : !models && p.loading ? 'loading' : catalogStatusOf(models)
+  const last = p.verified
+  const failed = catalogStatus === 'cloudError' || catalogStatus === 'failed'
+  const unverified = failed || p.checking
+  const time = last ? formatDateTime(last.at) : ''
+  const status = p.checking ? t('dm.checking') : failed ? last ? t('dm.stale', { time }) : t('dm.unknown') : last ? t('dm.verified', { time }) : ''
+  const safeName = (name?: string) => !name || isOpaqueModelId(name) ? t('model.unknown') : name
+  const [copyLabel, setCopyLabel] = useState('dm.copy')
+  const copyCheck = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ version: p.version, app: 'tangu', slot: 'backgroundModelId',
+        verified: !unverified && !!last, lastVerifiedAt: last ? new Date(last.at).toISOString() : null,
+        id: last?.id ?? null, name: last?.name || null }))
+      setCopyLabel('dm.copied')
+    } catch { setCopyLabel('dm.copyFailed') }
+  }
+  const bgNote = <div className="model-select-footer model-check" role="status">
+    {status}
+    {!unverified && last?.previous && <div>{t('dm.changed', { old: safeName(last.previous), name: safeName(last.name) })}
+      {stored?.backgroundModelId && t('dm.unchanged', { name: safeName(find(cat.llm, stored.backgroundModelId)?.name) })}</div>}
+    <div>{failed && <button className="btn ghost sm" disabled={p.checking} onClick={p.onRefresh}>{t('dm.retry')}</button>}
+      <button className="btn ghost sm" onClick={copyCheck}>{t(copyLabel)}</button></div>
+  </div>
   const lock = useModelLockText()
   // 某槽的「跟随默认」能不能选:默认模型被会员档位锁住就不能(菜单那一行、逐槽「恢复跟随」、「全部恢复默认」同一个判定;查完整目录,槽位候选可能把它筛掉了)
   const followLocked = (defaultId: string | null | undefined, list?: ModelInfo[]): boolean =>
     !!defaultId && lock.isLocked(list?.find((m) => m.id === defaultId) ?? models?.models.find((m) => m.id === defaultId))
 
   // 一行 = 选择器 + 自选时的「恢复跟随」
-  const slot = (o: { value: string; onChange: (id: string) => void; models: ModelInfo[]; icon: ReactNode; label: string; cloudDefaultId?: string | null; defaultLabel?: string; chip?: ReactNode; disabled?: boolean; kind: ModelKind; off?: { active: boolean; label: string; select: () => void }; resettable?: boolean; tagFor?: (id: string) => ReactNode; extra?: { title: string; items: Array<{ id: string; name: string }> } }) => (
+  const slot = (o: { background?: boolean; value: string; onChange: (id: string) => void; models: ModelInfo[]; icon: ReactNode; label: string; cloudDefaultId?: string | null; defaultLabel?: string; chip?: ReactNode; disabled?: boolean; kind: ModelKind; off?: { active: boolean; label: string; select: () => void }; resettable?: boolean; tagFor?: (id: string) => ReactNode; extra?: { title: string; items: Array<{ id: string; name: string }> } }) => (
     <div className="model-slot">
       <ModelSelect models={o.models} value={o.value} onChange={o.onChange} icon={o.icon} ariaLabel={o.label} cloudDefaultId={o.cloudDefaultId}
+        onOpen={o.background ? () => { setCopyLabel('dm.copy'); p.onRefresh() } : undefined}
+        followBlocked={o.background && unverified} followNote={o.background && bgNote}
         off={o.off} defaultLabel={o.defaultLabel ?? (o.cloudDefaultId ? undefined : t('dm.noDefault'))} chip={o.chip} disabled={o.disabled || p.loading} footer={manage(o.kind)} tagFor={o.tagFor} extra={o.extra}
         catalogStatus={catalogStatus} namingCatalog={o.kind === 'llm' || o.kind === 'mt' ? models?.models : undefined} />
       {/* 恢复跟随 = 选回「跟随默认」;默认模型被会员档位锁住时那一项不能选,这个键也不给(否则绕过锁) */}
-      {o.resettable !== false && o.value && !followLocked(o.cloudDefaultId, o.models) && <button className="btn ghost sm model-slot-reset" title={t('dm.reset')} aria-label={`${t('dm.reset')} · ${o.label}`} onClick={() => o.onChange('')}><RotateCcw size={13} /></button>}
+      {o.resettable !== false && !(o.background && unverified) && o.value && !followLocked(o.cloudDefaultId, o.models) && <button className="btn ghost sm model-slot-reset" title={t('dm.reset')} aria-label={`${t('dm.reset')} · ${o.label}`} onClick={() => o.onChange('')}><RotateCcw size={13} /></button>}
     </div>
   )
 
@@ -226,8 +264,9 @@ export function DefaultModelsPage(p: {
       <span>{undo ? t('dm.resetDone', { count: undo.count }) : custom ? t('dm.summary', { count: custom }) : t('dm.summaryNone')}</span>
       {undo && <button className="btn ghost sm" onClick={() => { restore(undo.snap); setUndo(null) }}>{t('dm.undo')}</button>}
       <span className="grow" />
-      {!undo && custom > 0 && <button className="btn ghost sm" onClick={resetAll}>{t('dm.resetAll')}</button>}
-      <button className="btn ghost sm" disabled={p.loading} onClick={p.onRefresh}><RefreshCw size={12} className={p.loading ? 'spin' : ''} />{t('dm.refresh')}</button>
+      {!undo && custom > 0 && <button className="btn ghost sm" disabled={unverified} onClick={resetAll}>{t('dm.resetAll')}</button>}
+      <span role="status">{status}</span>
+      <button className="btn ghost sm" disabled={p.loading || p.checking} onClick={p.onRefresh}><RefreshCw size={12} className={p.loading ? 'spin' : ''} />{t('dm.refresh')}</button>
     </div>
 
     <SettingsPanel className="model-defaults-panel" icon={<MessageCircle size={14} />} title={t('dm.panel.chat')}>
@@ -237,7 +276,9 @@ export function DefaultModelsPage(p: {
       })} />
       {stored && <SettingsRow label={t('dm.background')} description={t('dm.backgroundHint')} control={slot({
         value: snap.background, onChange: (id) => void save({ backgroundModelId: id }), models: llms, icon: <Sparkles size={13} />, label: t('dm.background'), kind: 'llm',
-        cloudDefaultId: models?.backgroundModelId, chip: tag(cat.llm, followOrValue(snap.background, models?.backgroundModelId)), tagFor: bgTagFor,
+        background: true, cloudDefaultId: failed ? null : models?.backgroundModelId,
+        defaultLabel: failed ? (last?.id ? t('dm.stale', { time }) + ' · ' + safeName(last.name) : t('dm.unknown')) : undefined,
+        chip: tag(cat.llm, followOrValue(snap.background, models?.backgroundModelId)), tagFor: bgTagFor,
       })} />}
       {stored && <SettingsRow label={t('dm.quotaFallback')} description={t('dm.quotaFallbackHint')} control={slot({
         value: stored.quotaFallbackModelId || '', onChange: (id) => void save({ quotaFallbackModelId: id }), models: llms, icon: <ArrowRightLeft size={13} />, label: t('dm.quotaFallback'), kind: 'llm',

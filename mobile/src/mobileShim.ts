@@ -31,6 +31,7 @@ import type { OpenVoiceInput } from '../../desktop/shared/voiceInputStream'
 import { createSaveDownload, type ForsionDownloadsPlugin } from './saveDownload'
 import { createCloudFetch } from './cloudFetch'
 import { createMobileAccount } from './pluginAccount'
+import { pickAndroidApk } from './releaseApk'
 // 只有本机记号和纯逻辑(类型以外不带依赖),登录前读「走没走过引导」用。
 import { readPhoneGuideKeys } from '@/components/onboarding/phoneGuide'
 
@@ -234,7 +235,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
   /** 一个 GitHub release 里的安卓本体 APK(伴随包 Hands 不算)。 */
   const apkAsset = (rel: any): string => {
-    const asset = (Array.isArray(rel?.assets) ? rel.assets : []).find((a: any) => /-android(-debug)?\.apk$/i.test(String(a?.name || '')) && !/hands/i.test(String(a?.name || '')))
+    const asset = pickAndroidApk(rel?.assets)
     return String(asset?.browser_download_url || '')
   }
 

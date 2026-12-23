@@ -15,6 +15,7 @@
  *    图片随请求走引擎的主对话同一条图片路,PDF / docx / 文本由引擎抽成文字。落库那一轮只留名字 + 小缩略图(引擎存);
  *    追问时之前的附件只当记录带上(名字 / 类型 / 大小),内容不再发。
  */
+import { requestChatRight } from '../../tangu/chatRight'
 import { create } from 'zustand'
 import { useWorkspace } from '@lcl/engine'
 import { registerMessages, translate } from '../../i18n'
@@ -479,6 +480,7 @@ export function openBtw(opts: { sessionId: string; title?: string | null; quote?
   const seed: BtwSeed = { ...opts, title: opts.title || undefined, scope, nonce: `${Date.now().toString(36)}-${++seedSeq}` }
   if (scope && !window.tangu?.mobile) {
     useChildChat.getState().open(scope, { id: `aside:${opts.sessionId}`, title: translate('btw.title'), aside: seed })
+    requestChatRight(scope, 'aside')
     return
   }
   const tangu = window.tangu

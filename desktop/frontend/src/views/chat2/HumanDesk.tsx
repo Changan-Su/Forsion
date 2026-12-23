@@ -6,7 +6,8 @@
  *  放回来(标签右键「放到 Human Desk」/ 把标签拖到 Human Desk 上)。这一步仍不做:引擎里的现场(<human_activity>)、
  *  停笔说一句、白板可画。 */
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Copy, Eye, FilePlus, FolderOpen, MapPin, Maximize2, Minimize2, Pause, Play, Plus, Sparkles, SquareArrowOutUpRight, X } from 'lucide-react'
+import { ChevronDown, Copy, Eye, FilePlus, FolderOpen, MapPin, Maximize2, Minimize2, Pause, Play, Plus, SquareArrowOutUpRight, X } from 'lucide-react'
+import { AgentDeskIcon } from './AgentDeskIcon'
 import { ViewModeSwitch } from '@lcl/components'
 import { onLeafClose, registerTabDropZone, registerTabMenuItems, useWorkspace, type ViewRef } from '@lcl/engine'
 import { useApp, type DeskItem } from '../../stores/appStore'
@@ -314,10 +315,10 @@ function YouSegIcon({ className }: { size?: number; className?: string }): React
   const c = useContext(SegState)
   return <span className={`${className ?? ''} desk-seg-ic desk-seg-you`}><YouMark />{c.eye && <Eye size={11} className="desk-seg-eye" />}</span>
 }
-/** 「Agent」那段:带 Agent Desk 卡头同一个 ✦;Human Desk 展开着时 Agent 放了新东西 → 右上一个点。 */
+/** 「Agent」那段:沿用 Agent Desk 卡头图标;Human Desk 展开着时 Agent 放了新东西 → 右上一个点。 */
 function AgentSegIcon({ className }: { size?: number; className?: string }): React.ReactElement {
   const c = useContext(SegState)
-  return <span className={`${className ?? ''} desk-seg-ic desk-seg-agent`}><Sparkles size={12} className="desk-seg-spark" />{c.dot && <span className="desk-switch-dot" title={c.dotTitle} />}</span>
+  return <span className={`${className ?? ''} desk-seg-ic desk-seg-agent`}><AgentDeskIcon size={12} className="desk-seg-spark" />{c.dot && <span className="desk-switch-dot" title={c.dotTitle} />}</span>
 }
 
 /** 胶囊条比这窄就只留图标(切换件收成紧凑态),保证 ⋯ 和收起始终看得到。 */

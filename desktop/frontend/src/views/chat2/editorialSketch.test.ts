@@ -6,6 +6,16 @@ import { sketchFromToolEvent } from '../../tangu/store/tanguSlice'
 const done = (id: string, name: string): ToolEvent => ({ id, name, done: true, result: 'ok' })
 
 describe('EditorialMessage inline Sketch ordering', () => {
+  it.each(['sketch', 'intelligent_ui_html'])('reserves a slot only for a saved %s edit', (name) => {
+    const ev = { ...done('edit', name), arguments: JSON.stringify({ widget: { id: 'w_123', expectedRev: 1 }, edits: [] }),
+      result: 'Updated widget "sample" (id w_123, rev 2, saved to this project): rev 1 → 2.' }
+    const item = sketchFromToolEvent(ev)
+    expect(item).toMatchObject({ callId: 'edit', html: '' })
+    expect(partitionToolSegment([ev], [item!]).at(-1)).toEqual({ t: 'sketch', item })
+    for (const change of [{ isError: true }, { done: false }, { result: 'ok' }, { result: 'Error: ' + ev.result }]) {
+      expect(sketchFromToolEvent({ ...ev, ...change })).toBeUndefined()
+    }
+  })
   it('keeps native documents at their tool position alongside legacy sketches', () => {
     const events = [done('read', 'read_file'), done('native', 'intelligent_ui'), done('legacy', 'sketch')]
     const legacy = { callId: 'legacy', html: '<p>old</p>' }

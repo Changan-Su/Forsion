@@ -16,6 +16,7 @@ import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
 import { markPluginSurface } from './pluginSurfaces'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
+import { memberAccent } from './memberAccent'
 import { registerAppearance, clearPluginAppearance, useAppearance } from '../../appearance/store'
 
 // Trust model: external plugins run with the curated `ctx.app` API (and, like Obsidian,
@@ -215,6 +216,16 @@ import { TRANSLATION_PLUGIN_ID } from '../../selectionActions'
 // 宿主自己产出的用户可见文案(插件贡献的文案由插件自己带双语,见 display.ts 的语言解析单点)。
 // 命名空间 `pluginhost.*` 是本文件专属,别处不要复用。
 registerMessages({
+  'pluginhost.workRecovered': {
+    zh: '已恢复上次中断的文件写入。请核对其余文件，再决定是否继续。',
+    en: 'An interrupted file write was recovered. Check the other files before continuing.',
+  },
+  'pluginhost.workBlocked': {
+    zh: '无法确认上次保存结果。请先另存草稿，再核对工作文件。',
+    en: 'Could not confirm the last save. Back up your draft before checking the work files.',
+  },
+  'pluginhost.previewAccent': { zh: '本页试用主题色 · {name}', en: 'Preview accent in this tab · {name}' },
+  'pluginhost.restoreAccent': { zh: '恢复本页原配色 · {name}', en: 'Restore tab colors · {name}' },
   'pluginhost.workFolder.label': { zh: '工作文件夹', en: 'Working folder' },
   'pluginhost.ttsNoModel': { zh: '还没选朗读模型：在「设置 → 模型 → 语音」里选一个', en: 'No read-aloud model yet: pick one in Settings → Models → Voice' },
   'pluginhost.ttsNoModel.action': { zh: '去设置', en: 'Open settings' },
@@ -394,6 +405,8 @@ const defaultWorkFolder = (pluginId: string): string => {
 }
 
 function configuredWorkFolder(pluginId: string): string | null {
+  // The member mount is fixed by the grant. Leave the desktop preference untouched.
+  if (amadeus?.memberPluginFiles?.(pluginId)) return defaultWorkFolder(pluginId)
   let path = ''
   try { path = (localStorage.getItem(`plugin.${pluginId}.workFolder`) || '').trim().replace(/^\/+|\/+$/g, '') } catch { /* no custom setting */ }
   return path && !path.split('/').some(part => !part.trim() || part === '.' || part === '..') ? path : null
@@ -637,6 +650,9 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     console.warn(`[amadeus] 插件 ${pluginId} 往智库里写了 ${path}:这像插件自己的数据(${dotted ? '点开头的隐藏文件' : '超过 5 MB 的非笔记文件'})。`
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
+  const files = amadeus?.memberPluginFiles?.(pluginId, completed => {
+    if (ok()) useUiStore.getState().notify(translate(completed ? 'pluginhost.workRecovered' : 'pluginhost.workBlocked'))
+  })
   const api: PluginAppApi = {
     get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
@@ -678,7 +694,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
     notify: (m) => useUiStore.getState().notify(m),
-    readFile: (p) => amadeus.readTextFile(p),
+    readFile: (p) => files ? files.read(p) : amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
     hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
@@ -686,12 +702,18 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (!ok()) return Promise.resolve()
       devVaultDataHint(p, String(text ?? '').length)
       const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
-      return amadeus.writeTextFile(p, text).then(() => noteCreated(p, fresh, root)).finally(dropListCache)
+      const save = files ? files.write(p, text, false) : amadeus.writeTextFile(p, text)
+      return save.then(() => noteCreated(p, fresh, root)).finally(dropListCache)
     }),
-    ...(amadeus?.scopedTextWrites ? {
+    ...(files || amadeus?.scopedTextWrites ? {
       writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
         const fresh = options?.create === true ? Promise.resolve(true) : probeAbsent(p) // 同主进程:只认 create === true 为仅新建
+        if (files) {
+          const saved = await files.write(p, text, options?.create === true).finally(dropListCache)
+          if (saved) await noteCreated(p, fresh, expectedRoot)
+          return saved
+        }
         const result = await amadeus.writeTextFile(p, text, { ...options, expectedRoot }).finally(dropListCache)
         if (result?.ok !== false) await noteCreated(p, fresh, expectedRoot)
         return result?.ok !== false
@@ -2562,8 +2584,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
       return () => set((s) => (s.commands.includes(entry) ? { commands: s.commands.filter((o) => o !== entry) } : s))
     },
     registerTheme: (theme) => {
-      injectThemeStyle(theme.id, theme.css)
-      scope.own('theme', () => removeThemeStyle(theme.id), theme.id) // <style> 在 store 外:只删切片会留孤儿
+      if (!ctxAlive()) return
+      if (contributions?.has(pluginId)) {
+        const accent = memberAccent(theme)
+        if (!accent) return
+        scope.own('theme', accent.clear, theme.id)
+        ctx.registerCommand({
+          id: 'member-accent-' + theme.id,
+          title: () => translate(accent.active() ? 'pluginhost.restoreAccent' : 'pluginhost.previewAccent', { name: theme.label }),
+          keywords: 'theme accent ' + theme.id,
+          run: () => { if (ctxAlive()) accent.toggle() },
+        })
+      } else {
+        injectThemeStyle(theme.id, theme.css)
+        scope.own('theme', () => removeThemeStyle(theme.id), theme.id)
+      }
       set((s) => ({ themes: [...s.themes, { pluginId, item: theme }] }))
     },
     registerAppearance: (preset) => {
@@ -4162,7 +4197,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     // 标准设置行:每个插件自动获得「工作文件夹」(ctx.app.workFolder() 的数据源;
     // 插件在 setup 里自注册同 key 会覆盖本行,见 registerSetting 的去重)。拆 / 失败按 pluginId 一并收走。
-    set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
+    if (!amadeus?.memberPluginFiles?.(id)) set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
     const ctx = makeContext(id)
     // Bundled Extend through 0.10.23 uses this optional editor only in Guide.
     // Its own capability gate skips the entire obsolete feature, including timers and inbox cards.
@@ -4412,7 +4447,24 @@ export const usePluginStore = create<PluginState>((set, get) => {
   /** 上一次对齐时被判「拓展的拓展」拒载的 id。这个判断看整张来源表(原插件变成了拓展、或变回来),所以只重载一个 id 时,
    *  判断跟着变了的那些拓展也要一起对齐 —— 否则旧记录还在,对齐那轮又把它起起来(12-05 评审)。 */
   let addonChainBlocked = new Set<string>()
+  // A retiring contribution must not write a local disable preference or reload an unsaved page.
+  const unit = typeof window === 'undefined' ? undefined : (window as unknown as {
+    __FORSION_UNIT_PAGE__?: { member?: { contributionSignals?: Map<string, AbortSignal> } }
+  }).__FORSION_UNIT_PAGE__
+  const contributions = unit?.member?.contributionSignals
+  contributions?.forEach((signal, id) => {
+    signal.addEventListener('abort', () => {
+      if (!get().plugins.some(p => !p.builtin && p.id === id)) return
+      stopWithDependents([id])
+      loadedCode.delete(id)
+      set(s => ({ plugins: s.plugins.filter(p => p.id !== id || p.builtin) }))
+      reconcile()
+    }, { once: true })
+  })
+
   const applySources = (sources: ExternalPluginSource[], bind: Awaited<ReturnType<typeof prepareDeepLoads>>, only?: string, force = false): void => {
+    // An inventory read can finish after revocation.
+    if (contributions) sources = sources.filter(src => !contributions.get(src.id)?.aborted)
     if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
       sources = [...sources.filter(p => p.id !== XUAN_ID), packagedXuan]
     }

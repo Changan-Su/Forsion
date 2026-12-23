@@ -3116,8 +3116,8 @@ export interface PluginContext {
      *
      *  2026-10-26+: rows take `icon` (vocabulary name), `shortcut` (key hint), and the list takes `{ separator: true }`
      *  and `{ section: 'Heading' }` entries; labels take PluginText. Instead of (x, y) pass `{ anchor: button, align }`
-     *  to open under a button (the host measures it and handles UI zoom). On Android the same entries open as the
-     *  native bottom sheet (sections become its groups; `keepOpen` / `update` don't apply there). `opts.onClose` runs
+     *  to open under a button (the host measures it and handles UI zoom). Android uses a native sheet for single
+     *  picks, with menu sections as sheet groups. `keepOpen` uses a web menu and `update` switches an open sheet to a web menu. `opts.onClose` runs
      *  once when the menu closes, however it closed. Older hosts drop the new fields — feature-detect with
      *  `ctx.ui.icon`, which arrived in the same version. */
     contextMenu?(x: number, y: number, items: PluginContextMenuEntry[], opts?: PluginContextMenuOptions): PluginMenuHandle

@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { configureTangu } from '../src/seams/runtime.js';
 import { createTanguProfile } from '../src/profiles/index.js';
-import { defaultPromptSections, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
+import { defaultPromptSections, directChatContract, DIRECT_CHAT_CONTRACT_SECTION, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
 import { executeTool } from '../src/tools/registry.js';
 import type { ToolContext } from '../src/tools/registry.js';
 
@@ -104,6 +104,16 @@ describe('额外工作文件夹(工作范围)', () => {
   it('sandbox 会话不受影响(压根没有本机目录段)', () => {
     const s = defaultPromptSections({ execMode: 'sandbox', extraRoots: ['/other/docs'] }).environment.join('\n');
     expect(s).not.toMatch(/additional working folders/i);
+  });
+});
+
+describe('directChatContract:后台任务那几段提示和 directChat 标记都跟着它走', () => {
+  it('普通私聊有;计划模式、通道会话、后台轮、非私聊都没有', () => {
+    expect(directChatContract({ soloAgentSlug: 'aria' })).toBe(DIRECT_CHAT_CONTRACT_SECTION);
+    expect(directChatContract({})).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', planMode: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', channelSession: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', background: 'muse' })).toBeNull();
   });
 });
 

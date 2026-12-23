@@ -98,8 +98,8 @@ export function addonLauncherGroupOf(plugins: readonly AmadeusPlugin[]): ((plugi
 }
 
 /** 右键菜单打开那一刻。只管插件开的(`owner` 有值);关着或宿主自己开的:`open(items)` 原样打开。 */
-export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu): H {
-  return owner && addonsEnabled() ? menuOpen(owner, items, open, point) : open(items)
+export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H, point?: PointMenu, signal?: AbortSignal): H {
+  return owner && addonsEnabled() ? menuOpen(owner, items, open, point, signal) : open(items)
 }
 
 /** 命令桥写命令表之前(改标题 / 换键 / 隐藏)。关着:原样返回 `rows`。 */

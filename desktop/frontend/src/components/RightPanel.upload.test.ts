@@ -11,7 +11,8 @@ vi.mock('./Markdown', () => ({ Markdown: () => null }))
 vi.mock('./ChatToc', () => ({ ChatToc: () => null }))
 vi.mock('./SubChatsTab', () => ({ SubChatsTab: () => null }))
 vi.mock('@lcl/engine', () => ({ OverlayAt: () => null, nativeSheetPresenter: () => null, pickNativeCtxItem: async () => null }))
-vi.mock('../services/engine/targets', () => ({ targetForSession: () => ({ key: 'home' }), homeTarget: () => ({ key: 'home' }) }))
+vi.mock('../services/engine/targets', () => ({ useComposerRef: () => ({ key: 'home' }), refForSession: () => ({ key: 'home' }),
+  sameRef: () => true, targetKeyOf: () => 'home', targetForSession: () => ({ key: 'home' }), homeTarget: () => ({ key: 'home' }) }))
 vi.mock('../services/backendService', () => ({ listWorkspace: vi.fn(), uploadWorkspaceFiles: vi.fn(), deleteWorkspaceFile: vi.fn() }))
 
 let host: HTMLDivElement

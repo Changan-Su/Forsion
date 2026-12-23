@@ -10,7 +10,7 @@
  *
  * 同步文件 IO（与 tanguHome.loadTanguEnv 一致）；读失败一律降级为默认（缺文件是常态）。
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { specialAgentsConfigFile } from '../core/tanguHome.js';
 import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
@@ -88,6 +88,11 @@ export interface MuseConfig {
   /** 心跳间隔(小时;0=只在日程到期 / 规则命中时醒来)。到点即起一个周期,哪怕没有新用户活动(安静周期也记日志)。 */
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟:旧配置的 heartbeatHours 读入时 ×60 归一,不再写回。 */
   heartbeatMinutes: number;
+  heartbeatMode?: 'fixed'|'cloud'|'off';
+  heartbeatFixedMinutes?: number;
+  heartbeatOwner?: string;
+  heartbeatFirstRun?: boolean;
+  cacheMode?: 'manual'|'cloud'|'off';
   /** 实验性。仅在两次主动周期之间，复用本进程最后一轮的稳定前缀。 */
   cacheKeepalive: boolean;
   cacheKeepaliveMinutes: number;
@@ -201,6 +206,8 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     allowedFolders: [],
     mode: 'ask',
     heartbeatMinutes: 120,
+    heartbeatMode: 'fixed',
+    cacheMode: 'off',
     cacheKeepalive: false,
     cacheKeepaliveMinutes: 20,
     notify: 'immediate',
@@ -250,6 +257,10 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
   const d = SPECIAL_AGENTS_DEFAULTS;
   const h = (raw && typeof raw === 'object' && raw.historian) || {};
   const m = (raw && typeof raw === 'object' && raw.muse) || {};
+  const minutes=clampInt(m.heartbeatMinutes ?? (typeof m.heartbeatHours==='number' ? Math.round(m.heartbeatHours*60) : undefined),d.muse.heartbeatMinutes,0,10080);
+  const fixed=minutes || clampInt(m.heartbeatFixedMinutes,120,1,10080);
+  const heartbeatMode=!minutes||m.heartbeatMode==='off'?'off':m.heartbeatMode==='cloud'?'cloud':'fixed';
+  const cacheMode=m.cacheMode==='cloud'?'cloud':m.cacheMode==='manual'||(m.cacheMode==null&&m.cacheKeepalive===true)?'manual':'off';
   const k = (raw && typeof raw === 'object' && raw.memory && typeof raw.memory === 'object' && raw.memory) || {};
   // memory 段缺失(还没迁移 / 旧引擎写的配置)→ 各项跟随旧的 historian 段;mode / prompt 留在 historian 段里原样透传、引擎不再读。
   const histOn = asBool(h.enabled, d.historian.enabled);
@@ -283,11 +294,11 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
         : d.muse.allowedFolders,
       // 未知值一律回落 ask(最保守档):旧引擎写的配置 / 手改错字都不会意外放开权限。
       mode: (MUSE_MODES as readonly string[]).includes(m.mode) ? m.mode : d.muse.mode,
-      heartbeatMinutes: clampInt(
-        m.heartbeatMinutes ?? (typeof m.heartbeatHours === 'number' && Number.isFinite(m.heartbeatHours) ? Math.round(m.heartbeatHours * 60) : undefined),
-        d.muse.heartbeatMinutes, 0, 10080,
-      ),
-      cacheKeepalive: asBool(m.cacheKeepalive, d.muse.cacheKeepalive),
+      heartbeatMode, heartbeatMinutes:heartbeatMode==='off'?0:fixed,
+      ...(heartbeatMode==='off'&&{heartbeatFixedMinutes:fixed}),
+      ...(heartbeatMode==='cloud'&&typeof m.heartbeatOwner==='string'&&{heartbeatOwner:m.heartbeatOwner}),
+      ...(m.heartbeatFirstRun===true&&{heartbeatFirstRun:true}),
+      cacheMode, cacheKeepalive:cacheMode==='manual',
       cacheKeepaliveMinutes: clampInt(m.cacheKeepaliveMinutes, d.muse.cacheKeepaliveMinutes, 1, 10080),
       notify: m.notify === 'digest' ? 'digest' : d.muse.notify,
       escalateTo: asStr(m.escalateTo, d.muse.escalateTo).trim().slice(0, 64),
@@ -375,13 +386,37 @@ function specialAgentsFrom(sec: unknown): SpecialAgentsConfig {
   }
 }
 
+function patchMuse(cur:MuseConfig,patch:Partial<MuseConfig>) {
+  const {heartbeatFirstRun:_first,heartbeatOwner:_owner,...safe}=patch;
+  const m={...cur,...safe};
+  const legacy=(patch as any).heartbeatHours;
+  if(patch.heartbeatMode!==undefined||patch.heartbeatMinutes!==undefined||legacy!==undefined){
+    if(patch.heartbeatMode!==undefined&&!['cloud','off','fixed'].includes(patch.heartbeatMode))throw new Error('invalid heartbeat mode');
+    const n=patch.heartbeatMinutes??(typeof legacy==='number'?Math.round(legacy*60):undefined);
+    if(n!=null&&(!Number.isInteger(n)||n<0||n>10080))throw new Error('invalid heartbeat minutes');
+    m.heartbeatFirstRun=false;
+    m.heartbeatMode=n===0?'off':patch.heartbeatMode??'fixed';
+    m.heartbeatMinutes=n||cur.heartbeatMinutes||cur.heartbeatFixedMinutes||120;
+    if(m.heartbeatMode==='cloud') {
+      const owner=deps().brain.amadeus?.accountNamespace?.();
+      if(!owner || !/^[a-f0-9]{64}$/.test(owner))throw new Error('heartbeat_account_required');
+      m.heartbeatOwner=owner;
+    }
+  }
+  if(patch.cacheMode!==undefined||patch.cacheKeepalive!==undefined||patch.cacheKeepaliveMinutes!==undefined)m.heartbeatFirstRun=false;
+  if(patch.cacheMode!==undefined&&!['cloud','off','manual'].includes(patch.cacheMode))throw new Error('invalid cache mode');
+  if(!patch.cacheMode && patch.cacheKeepalive!==undefined)m.cacheMode=patch.cacheKeepalive?'manual':'off';
+  if(!patch.cacheMode && patch.cacheKeepaliveMinutes!==undefined && m.cacheMode==='cloud')m.cacheMode=cur.cacheKeepalive?'manual':'off';
+  return m;
+}
+
 /** 深合并 patch（historian/muse 各自浅合并）后归一化并落 config.json 的 specialAgents 段；返回归一化全量。 */
 export function saveSpecialAgentsConfig(patch: SpecialAgentsPatch): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => { // 锁内读改写
     const cur = specialAgentsFrom(sec);
     return normalizeConfig({
       historian: { ...cur.historian, ...(patch.historian || {}) },
-      muse: { ...cur.muse, ...(patch.muse || {}) },
+      muse: patchMuse(cur.muse,patch.muse || {}),
       memory: { ...cur.memory, ...mirrorLegacyHistorian(patch.historian), ...(patch.memory || {}) },
     });
   })!;
@@ -398,8 +433,25 @@ export async function memoryUpkeepModelId(): Promise<string> {
 export function updateMuseConfig(fn: (cur: MuseConfig) => Partial<MuseConfig>): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => {
     const cur = specialAgentsFrom(sec);
-    return normalizeConfig({ ...cur, muse: { ...cur.muse, ...fn(cur.muse) } });
+    return normalizeConfig({ ...cur, muse: patchMuse(cur.muse,fn(cur.muse)) });
   })!;
+}
+
+// Retire eligibility once, including an offline first start. Recheck the marker under the config lock.
+export function completeFirstHeartbeat(owner?:string) {
+  updateConfigFile(raw=>{
+    const m=raw?.specialAgents?.muse;
+    if(!m?.heartbeatFirstRun)return undefined;
+    const next={...m};
+    delete next.heartbeatFirstRun;
+    if(owner && m.enabled && m.heartbeatMinutes>0 && m.heartbeatMode==='fixed' &&
+       owner===deps().brain.amadeus?.accountNamespace?.()){
+      next.heartbeatMode='cloud';
+      next.heartbeatOwner=owner;
+      if(m.cacheMode==='off'&&!m.cacheKeepalive)next.cacheMode='cloud';
+    }
+    return {...raw,specialAgents:{...raw!.specialAgents,muse:next}};
+  });
 }
 
 const ENABLE_BY_DEFAULT_MIGRATION = 1;
@@ -458,6 +510,8 @@ export function applySpecialAgentEnableMigration(): SpecialAgentsConfig {
           ...(memory !== undefined ? { memory } : {}),
           muse: {
             ...sec.muse,
+            ...(raw===undefined && marker===undefined && !existsSync(specialAgentsConfigFile()) &&
+              { heartbeatFirstRun:true }),
             ...(needEnable ? { enabled: true } : {}),
             ...(needBudget && Number(sec.muse?.maxTokensPerWindow) === LEGACY_MUSE_TOKEN_BUDGET ? { maxTokensPerWindow: SPECIAL_AGENTS_DEFAULTS.muse.maxTokensPerWindow } : {}),
           },

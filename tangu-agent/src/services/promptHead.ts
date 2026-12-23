@@ -14,6 +14,7 @@ const sources: Record<string, [owner: string, when: string, withdraw: string]> =
   'system:persona': ['agent', 'active identity and team', 'identity changes or persona suppressed'],
   'system:guidance': ['preset', 'active preset and policy', 'preset or mode changes'],
   'system:marketplace': ['marketplace', 'search available outside plan and channel', 'search removed or mode changes'],
+  'system:dmTask': ['childSessions', 'background task of a direct chat', 'parent, project or mode changes'],
   'system:visuals': ['client', 'visual tools enabled', 'client capability or tool removed'],
   'system:context': ['agent', 'profile and project in scope', 'agent or project changes'],
   'system:memoryStable': ['memory', 'recall enabled', 'recall disabled or moved'],

@@ -1,3 +1,4 @@
+import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
 /**
  * 账号面板上半的「Unit」段:
  *   这台电脑 → 我的设备(在线在前、离线折成「离线 N 台」、正在看的那台掉线了也不折)
@@ -184,16 +185,7 @@ export function AccountUnitSection({ onClose, onToast }: {
     const raf = requestAnimationFrame(first) // OverlayAt 第一帧量位置时可能还没显示出来
     return () => cancelAnimationFrame(raf)
   }, [ctxOpenKey])
-  /** 菜单里上下键在几项之间走(到头绕回)。 */
-  const menuKeys = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    e.preventDefault()
-    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-    if (!items.length) return
-    const at = items.indexOf(document.activeElement as HTMLElement)
-    const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1)
-    items[next].focus()
-  }
+  useMenuSession(!!ctxRow, () => setCtx(null))
 
   const backHome = (): void => {
     leaveUnitRemote() // 只收远程面(并作废还没落地的切换),不动智库的「本地 / 云端」
@@ -549,7 +541,7 @@ export function AccountUnitSection({ onClose, onToast }: {
         <span>{t('unit.panel.manage')}</span>
       </button>
       {ctx && ctxRow && createPortal(
-        <OverlayAt className="ctx-menu ap-unit-ctx" role="menu" x={ctx.x} y={ctx.y} innerRef={(el) => { ctxEl.current = el }} onPointerDown={(e) => e.stopPropagation()} onKeyDown={menuKeys}>
+        <OverlayAt className="ctx-menu ap-unit-ctx" role="menu" x={ctx.x} y={ctx.y} innerRef={(el) => { ctxEl.current = el }} onPointerDown={(e) => e.stopPropagation()} onKeyDown={moveMenuFocus}>
           {ctxRow.kind === 'shared' ? (() => {
             // 共享过来的:只有「切换到这台」(没有新窗口 / 桌面 / 改名 / 改图标)
             const row = ctxRow
@@ -566,6 +558,7 @@ export function AccountUnitSection({ onClose, onToast }: {
                 {row.usable && <button role="menuitem" data-unit-act="desktop" onClick={() => { done(); void localAct(addLocalUnitToDesktop(u), translate('unitShortcut.toast.ok', { name: u.name })) }}><MonitorDown size={14} />{t('unit.panel.addToDesktop')}</button>}
                 {row.usable && <button role="menuitem" data-unit-act="edit" onClick={() => { done(); openDialog({ kind: 'edit', unit: u }) }}><Pencil size={14} />{t('unit.local.edit')}</button>}
                 {row.usable && <button role="menuitem" data-unit-act="reveal" onClick={() => { done(); void localAct(localUnitCall((api) => api.reveal(u.id))) }}><FolderSearch size={14} />{t(revealLabelKey())}</button>}
+                {!row.self && row.usable && <div className="ctx-separator" role="separator" />}
                 {!row.self && <button role="menuitem" className="danger" data-unit-act="remove" onClick={() => { done(); openDialog({ kind: 'remove', unit: u }) }}><Trash2 size={14} />{t('unit.local.remove')}</button>}
               </>
             )
@@ -576,6 +569,7 @@ export function AccountUnitSection({ onClose, onToast }: {
                 <button role="menuitem" data-unit-act="switch" onClick={() => { setCtx(null); openRow(row) }}><ArrowUpRight size={14} />{t('unit.panel.switchTo')}</button>
                 {canWindow && <button role="menuitem" data-unit-act="window" onClick={() => { setCtx(null); openWindow(row.unit) }}><AppWindow size={14} />{t('unit.panel.openWindow')}</button>}
                 {canDesktop && <button role="menuitem" data-unit-act="desktop" onClick={() => { setCtx(null); onClose(); void addUnitToDesktop(row.unit) }}><MonitorDown size={14} />{t('unit.panel.addToDesktop')}</button>}
+                <div className="ctx-separator" role="separator" />
                 <button role="menuitem" onClick={() => { setCtx(null); void editUnit(row.unit, 'name') }}><Pencil size={14} />{t('unit.panel.rename')}</button>
                 <button role="menuitem" onClick={() => { setCtx(null); void editUnit(row.unit, 'icon') }}><SmilePlus size={14} />{t('unit.panel.changeIcon')}</button>
               </>

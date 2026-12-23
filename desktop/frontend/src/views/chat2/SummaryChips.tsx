@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Sparkles, X } from 'lucide-react'
+import { X } from 'lucide-react'
+import { AgentDeskIcon } from './AgentDeskIcon'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { markSummaryMovedSeen, readSummaryMoved } from '../../stores/summaryHost'
@@ -50,7 +51,7 @@ export function useDeskChip(sessionId: string | null, running: boolean, summaryH
 export function DeskChip({ name, onClick }: { name: string; onClick: () => void }) {
   return (
     <button type="button" className="t2-bgstrip-main t2-desk-chip" data-testid="desk-chip" onClick={onClick}>
-      <Sparkles size={12} />
+      <AgentDeskIcon size={12} />
       <span className="t2-desk-chip-tx">{name ? `Desk · ${name}` : 'Desk'}</span>
     </button>
   )

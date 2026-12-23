@@ -1,3 +1,4 @@
+import { displayAvatar, displayAccountOf } from '../../services/backendService'
 /**
  * Tangu 的 store 半身:会话 / 消息 / run / 输入框 / Desk / 插话排队 / 工作区导航这一侧的状态与动作。
  * 核心插件化第 2a 步从 stores/appStore.ts 原样搬来(方案 docs/ToBeImproved/Tangu核心插件化方案_2026-10-17.md 第 9 节)。
@@ -6,6 +7,8 @@
  * 宿主那一侧的东西(账号代 / 目录代计数、unit 轮询节拍与等恢复、焦点那台的家目录拉取)经 TanguSliceDeps 交进来,
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
+import { requestChatRight } from '../chatRight'
+import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
 import { useChildChat } from '../../stores/childChatStore'
@@ -48,7 +51,7 @@ import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight 
 import { forgetUICardsSent, markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
 import { forgetUIStateForSession, uiStateKey } from '../../components/intelligentUiState'
 import { uiStateReceipt } from '../../../../../tangu-agent/src/contracts/intelligentUiReceipt'
-import { savedWidgetOf } from '../../services/widgetClient'
+import { savedChatWidget, savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
 import { DEFAULT_APPROVAL, applyPreset, stickyDefaults, withAmadeusWorkspace } from '../../../../../tangu-agent/src/contracts/sessionDefaults'
@@ -138,11 +141,12 @@ function saveUnread(s: Set<string>): void {
 export const isHtmlCardTool = (name: string): boolean => name === 'intelligent_ui_html' || name === 'sketch'
 
 export function sketchFromToolEvent(ev: ToolEvent): SketchItem | undefined {
-  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || ev.result === undefined || !ev.arguments) return undefined
+  if (!isHtmlCardTool(ev.name) || !ev.done || ev.isError || /^Error[:\s]/i.test(ev.result ?? '') || ev.result === undefined || !ev.arguments) return undefined
   try {
     const a = JSON.parse(ev.arguments)
     const html = typeof a.html === 'string' ? a.html.trim() : ''
-    if (!html) return undefined
+    // Only a committed edit may reserve a slot without inline HTML. ChatSketch reads its saved revision.
+    if (!html && !(Array.isArray(a.edits) && savedChatWidget(ev))) return undefined
     return { callId: ev.id, html, title: typeof a.title === 'string' && a.title ? a.title : undefined }
   } catch { return undefined }
 }
@@ -1219,6 +1223,7 @@ type SessionMode = 'chat' | 'work'
 /** 界面动作 / Agent 命令的结果(与 agentCommands 的 UiActionResult 同形)。 */
 type UiCommandResult = { ok: boolean; error?: string; state?: string; result?: string; pending?: boolean }
 let sessionRefreshSequence = 0
+let pluginModeRefreshSequence = 0
 let appliedSessionRefresh = 0
 let host: TanguSliceDeps
 /** 组装时绑定的 store 句柄:模块级辅助函数(不在 createTanguSlice 闭包里)经它读写,不 import useApp。 */
@@ -1313,9 +1318,10 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage,
 function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listActiveRuns>>): void {
   const state = store.get()
   const stamp = agentStamp(state, state.configBySession[sid])
-  for (const run of active) {
-    const id = run.assistant_message_id
-    if (!id || subscribedRuns.has(run.id) || (run.status !== 'running' && run.status !== 'queued')) continue
+  // reduceEvent accepts one run per session. Poll again when only queued runs are visible.
+  const run = active.find(r => r.status === 'running' && r.assistant_message_id)
+  const id = run?.assistant_message_id
+  if (run && id && !state.runningBySession[sid] && !subscribedRuns.has(run.id)) {
     store.set(s => {
       const list = s.messagesBySession[sid] || []
       const messages: UiMessage[] = list.some(m => m.id === id)
@@ -1890,6 +1896,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           ? assistantId
           : [...list].reverse().find((m) => m.toolEvents?.some((tt) => tt.id === pl.id))?.id ?? assistantId
         let liveSketch = ''
+        let savedEdit = false
         patchMessage(sessionId, owner, (m) => {
           const evs = (m.toolEvents || []).slice()
           const i = evs.findIndex((tt) => tt.id === pl.id)
@@ -1906,13 +1913,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             const sk = sketchFromToolEvent(evs[i])
             if (sk && !(m.sketches || []).some((s) => s.callId === sk.callId)) {
               liveSketch = sk.callId
+              savedEdit = !sk.html
               return { ...m, toolEvents: evs, sketches: [...(m.sketches || []), sk] }
             }
           }
           return { ...m, toolEvents: evs }
         })
         // 渲染回执(#1089):本窗口发起、没在停止的 run 里新画出的卡,从此回报画没画成(历史回放不走这条,不回报)
-        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function' && typeof sketchReceiptKey === 'function') markLiveSketch(sketchReceiptKey(`${sessionId}:${owner}`, liveSketch), { runId, sessionId, callId: liveSketch }) // 键与 EditorialMessage 给卡的 stateScope(会话:消息)同形
+        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function' && typeof sketchReceiptKey === 'function') markLiveSketch(sketchReceiptKey(`${sessionId}:${owner}`, liveSketch), { runId, sessionId, callId: liveSketch }, savedEdit) // 键与 EditorialMessage 给卡的 stateScope(会话:消息)同形
         host.noteAgentWriteEnd(String(pl.id), !pl.isError) // 归属账本:成功 → 宽限期;失败 → 立即撤销(不是写类工具的 id 查不到,无操作)
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)
@@ -1928,7 +1936,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       }
       case 'display_file':
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}) }],
+          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}), ...(pl.note ? { note: pl.note } : {}) }],
         }))
         break
       case 'desk_present':
@@ -2490,6 +2498,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         break
       }
       case 'status':
+        if (pl.state === 'queued' || pl.state === 'running') {
+          patchMessage(sessionId, assistantId, m => {
+            if (pl.state === 'running') return m.live?.phase === 'queued' ? { ...m, live: undefined } : m
+            return m.live?.phase === 'queued' ? m : { ...m, live: { phase: 'queued', since: Date.now() } }
+          })
+        }
         // 外部引擎的提示(融合插件:DSH 的审批在工作台里等着):进审批托盘;clear 撤掉。事件会回放,入口再洗一遍
         if (pl.phase === 'engine_notice') {
           const notice = pl.notice && typeof pl.notice.id === 'string' ? pl.notice : null
@@ -2605,7 +2619,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             ...m,
             live: {
               phase: pl.stage === 'accepted' ? ('accepted' as const) : ('sending' as const),
-              since: m.live?.since ?? Date.now(),
+              since: m.live?.phase === 'queued' ? Date.now() : m.live?.since ?? Date.now(),
               ...(Number(pl.bytes) > 0 ? { bytes: Number(pl.bytes) } : {}),
               ...(pl.uploadMs != null && Number(pl.uploadMs) >= 0 ? { uploadMs: Number(pl.uploadMs) } : {}),
             },
@@ -2929,9 +2943,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (generation !== host.catalogToken()) return
       set({ agentDefs: defs })
       host.rememberCatalog(key, { agents: defs })
-      void Promise.all(defs.filter((a) => a.avatar).map(async (a) => [a.slug, await api.fetchAgentAvatar(c, a.slug)] as const))
+      const account = key === 'home' ? displayAccountOf(get().authInfo) : undefined
+      void Promise.all(defs.filter(a => a.avatar || a.legacyMusePortrait).map(async a =>
+        [a.slug, await displayAvatar(a, account, () => api.fetchAgentAvatar(c, a.slug))] as const))
         .then((pairs) => set((s) => {
-          if (generation !== host.catalogToken()) {
+          if (generation !== host.catalogToken() || s.agentDefs !== defs) {
             pairs.forEach(([, url]) => { if (url) URL.revokeObjectURL(url) })
             return {}
           }
@@ -3199,7 +3215,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const config = get().configBySession[id] || s?.agent_config
       // 独立 Agent / 外部引擎 / TEAM 的 `projectless` 只是运行形态,它们本身就是一级轨道;
       // 不能把焦点副作用映射进 ROOTLESS_WORKSPACE_KEY,否则每次点轨道都会误展开「不在项目中工作」。
-      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config)) {
+      if (opts?.revealWorkspace !== false && s && !isIndependentOrbitConfig(config) && !dmTaskParents(get().sessions, get().configBySession).has(id)) {
         set(enterWorkspace(get(), sessionWorkspaceKey(s, get().workspaces())))
       }
     }
@@ -3352,8 +3368,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
 
   pluginModes: [],
   refreshPluginModes: async () => {
+    // 菜单打开时的旧请求可能比启停通知后的重查更晚返回。
+    const seq = ++pluginModeRefreshSequence
+    const generation = host.authGen()
     const modes = await api.listPluginModes(homeTarget()).catch(() => [])
-    set({ pluginModes: modes })
+    if (seq === pluginModeRefreshSequence && generation === host.authGen()) set({ pluginModes: modes })
   },
   newModeSession: (mode) => {
     const cur = get().sessions.find((x) => x.id === get().activeId)
@@ -3723,6 +3742,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       return { deskBySession: { ...s.deskBySession, [sessionId]: { ...c, ...next, mode: 'open' as const } } }
     })
     persistDeskSoon(sessionId, true)
+    requestChatRight(sessionId, 'desk')
     humanYieldsToAgent(sessionId) // 你点的引用 / 「正在编辑」:右边换成 Agent Desk
   },
   patchDesk: (sessionId, patch) => {
@@ -3776,6 +3796,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
   setDeskSide: (sessionId, side) => {
     const cur = get().deskBySession[sessionId]
+    if (side) requestChatRight(sessionId, 'desk')
     if (side === 'agent') { get().patchDesk(sessionId, { mode: 'open' }); return }
     if (cur?.mode === 'open') get().patchDesk(sessionId, { mode: undefined })
     if (side === 'human' && get().humanDeskBySession[sessionId]?.out) {
@@ -4647,6 +4668,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const t = get().tr
     try {
       const loc = focusRef()
+      // 私聊行对应的活动会话已经在本地列表时，直接复用它。
+      // 之前每次点击都先请求 solo/open，即使会话已存在也要等网络返回后才导航，
+      // 私聊切换因此表现成卡住几秒。焦点目标不同的会话不能复用，仍走引擎解析。
+      const key = kind === 'agent' ? 'soloAgentSlug' : 'soloEngineId'
+      const existing = get().sessions.find((candidate) => {
+        if (!sameRef(refForSession(candidate.id), loc)) return false
+        const cfg = get().configBySession[candidate.id] ?? candidate.agent_config
+        return cfg?.[key] === id
+      })
+      if (existing) return existing
       const { session, created } = await api.soloOpen(targetForRef(loc) ?? focusTarget(), kind, id)
       if (!session?.id) throw new Error(t('solo.engineTooOld')) // 老引擎对未知路由回 200 空对象:别把 undefined 并进列表
       if (bindSession(session.id, loc) === 'conflict') throw new Error(t('app.cannotCreateSession')) // S4:私聊会话在焦点那台上

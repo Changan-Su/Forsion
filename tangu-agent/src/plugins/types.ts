@@ -69,7 +69,7 @@ export interface TanguPluginManifest {
    */
   hooks?: Record<string, unknown>;
   /**
-   * 插件加的 Chat 模式(纯数据,宿主校验;格式与规矩见 services/pluginModes.ts)。`TANGU_PLUGIN_MODES=1` 时才生效。
+   * 插件加的 Chat 模式(纯数据,宿主校验;格式与规矩见 services/pluginModes.ts)。默认开启,设 `TANGU_PLUGIN_MODES=0` 后重启引擎可关闭。
    */
   modes?: unknown[];
 }

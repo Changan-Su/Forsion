@@ -10,6 +10,7 @@ import { soloBadge, useSoloStatus } from '../stores/attentionStore'
 import { useSpaceProgress } from '../stores/spaceProgress'
 import { useI18n } from '../i18n'
 import '../shellMessages'
+import { returnToHome } from '../views/homeSelection'
 
 export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinition; expanded: boolean; onOpen?: (how: 'here' | 'newWindow') => void }) {
   const { t } = useI18n()
@@ -42,6 +43,7 @@ export function SpaceButton({ space, expanded, onOpen }: { space: SpaceDefinitio
       onClick={(e) => {
         const open = getDetachApi()?.openSpace
         const detached = (e.metaKey || e.ctrlKey) && !!open
+        if (space.id === 'home' && !detached) returnToHome()
         if (onOpen) onOpen(detached ? 'newWindow' : 'here')
         else if (detached) open(space.id)
         // 带过渡(人手点的;见 lcl/engine/spaceTransition.ts)。点的就是当前这个:回到它的默认主页(有声明的话,见 SpaceDefinition.mainPage)

@@ -488,7 +488,7 @@ export const MuseView: React.FC<{
               <div className="mv-row" data-next-heartbeat="">
                 <HeartPulse size={14} className="mv-ric" />
                 {/* 心跳开没开看 heartbeatMinutes;右边的时刻是下一次醒(可能是它自己定的休眠到点,心跳关着也会醒那一次) */}
-                <span className="mv-rt"><b>{t('musePanel.heartbeat')}</b><i>{(status.heartbeatMinutes ?? 0) > 0 ? t('special.muse.heartbeatEvery', { n: status.heartbeatMinutes }) : t('musePanel.heartbeatOff')}</i></span>
+                <span className="mv-rt"><b>{t('musePanel.heartbeat')}</b><i>{(status.heartbeatMinutes ?? 0) > 0 ? t('special.muse.heartbeatEvery', { n: status.heartbeatMinutes }) : status.heartbeatAdvice ? t('musePref.paused') : t('musePanel.heartbeatOff')}</i></span>
                 {nextHeartbeat ? <span className="mv-time">{colTime(formatDayTime(nextHeartbeat))}</span> : null}
               </div>
             )}

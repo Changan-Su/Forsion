@@ -1,11 +1,11 @@
 {
   "id": "forsion-study",
-  "name": "学习",
-  "nameEn": "Study",
+  "name": "学习模式",
+  "nameEn": "Study mode",
   "description": "学习模式:按你的教材一次讲一个点、出题考你,学习本按间隔安排复习。",
   "descriptionEn": "Study mode: one point at a time from your own material, quizzes, and a study book that schedules reviews.",
   "version": "0.1.0",
-  "minAppVersion": "2.15.4",
+  "minAppVersion": "2.15.5",
   "apiVersion": 1,
   "author": "Forsion",
   "main": "main.js"

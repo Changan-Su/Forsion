@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   db: null as any,
+  owner: 'a'.repeat(64) as string | null | undefined,
   dmOk: true,
   dms: [] as Array<{ text: string; origin: string }>,
   memory: [] as string[],
@@ -40,7 +41,9 @@ vi.mock('./museDm.js', () => ({
 }));
 vi.mock('../seams/runContext.js', () => ({ runWithAgentSlug: (_s: string, f: () => any) => f() }));
 vi.mock('../seams/runtime.js', () => ({
-  deps: () => ({ brain: { memory: {
+  deps: () => ({ host: {
+    transactionSync: (fn: any) => h.db.transaction(() => fn((sql: string, params: any[]) => h.db.prepare(sql).all(...params))).immediate(),
+  }, brain: { amadeus: { accountNamespace: () => h.owner }, memory: {
     appendMemoryEntry: async (_u: string, t: string) => { h.memory.push(t); },
     appendLogEntry: async (_u: string, t: string) => { h.logs.push(t); },
     getMemorySnapshot: async () => ({ entries: h.entries }),
@@ -61,6 +64,10 @@ vi.mock('./museTriggers.js', () => ({
   upsertTrigger: async (v: any, _id: unknown, opts: any) => { if (h.upsert instanceof Error) throw h.upsert; h.upserts.push({ v, opts }); return h.upsert; },
 }));
 
+import { ledger } from './telemetryLedger.js';
+import { configProposal, configVisible } from './museConfigProposal.js';
+import { routineProposal } from './museRoutineProposal.js';
+import { cloudProposal } from './museCloudProposal.js';
 import { applyOnboardingIntro, cleanFocusText, decideMuseCard, getMuseCard, inboxAskBlocked, inboxListBlocked, inboxListItems, inboxHint, listMuseCards, pickMuseSettings, postIntroCard, postMuseCard, postSummaryCard, proposalStats, recommendBlocked, recommendHint, recordMessageFeedback } from './museCards.js';
 
 const DAY = 86_400_000;
@@ -71,7 +78,8 @@ beforeEach(() => {
   h.db.exec('DELETE FROM muse_todos');
   h.dmOk = true; h.dms.length = 0; h.memory.length = 0; h.logs.length = 0;
   h.muse.inboxAutoRead = []; h.muse.inboxIgnored = [];
-  for (const k of ['heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay', 'mode', 'grantedFolders']) delete h.muse[k];
+  h.owner = 'a'.repeat(64);
+  for (const k of ['heartbeatMode','heartbeatOwner','cacheMode','cacheKeepaliveMinutes','heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay', 'mode', 'grantedFolders']) delete h.muse[k];
   h.entries = []; h.mutations.length = 0; h.onboarding = {}; h.configFails = false; h.memoryFails = false;
   h.valid = true; h.upsert = { ok: true, trigger: { id: 'w-1' } }; h.upserts.length = 0; h.cwds.length = 0;
   h.remember = true;
@@ -677,5 +685,213 @@ describe('规则卡:点了才建', () => {
     expect(await decideMuseCard('u', id, 'accept')).toMatchObject({ ok: false, status: 400, error: 'bad_rule' });
     expect((await getMuseCard('u', id))?.status).toBe('pending');
     expect(h.upserts).toHaveLength(0);
+  });
+});
+
+describe('cloud preference consent', () => {
+  async function propose() {
+    Object.assign(h.muse, { heartbeatMode: 'fixed', heartbeatMinutes: 120, cacheMode: 'off' });
+    const { payload } = cloudProposal(h.muse as any, 'aria', { heartbeat_mode: 'cloud', cache_mode: 'cloud' });
+    expect(payload?.changes).toEqual([
+      { field: 'heartbeatMode', from: 120, to: 'cloud' },
+      { field: 'cacheMode', from: 'off', to: 'cloud' },
+    ]);
+    expect(JSON.stringify(payload)).not.toContain(h.owner);
+    const r = await postMuseCard('u', { kind: 'settings', payload: payload!, text: '', uncapped: true });
+    if (!r.ok) throw Error(r.error);
+    return (await listMuseCards('u'))[0].id;
+  }
+  it('requires the local explicit confirmation action and applies once', async () => {
+    const id = await propose();
+    expect((await decideMuseCard('u', id, 'apply')).ok).toBe(false);
+    expect((await decideMuseCard('other', id, 'apply_cloud')).ok).toBe(false);
+    expect((await decideMuseCard('u', id, 'apply_cloud', { remote: true })).ok).toBe(false);
+    expect(h.muse.heartbeatMode).toBe('fixed');
+    expect(h.muse.cacheMode).toBe('off');
+    const count = vi.spyOn(ledger, 'inc');
+    const pair = await Promise.all([decideMuseCard('u', id, 'apply_cloud'), decideMuseCard('u', id, 'apply_cloud')]);
+    expect(count.mock.calls.filter(([table, action]) => table === 'daily_muse_card' && action === 'apply')).toHaveLength(1);
+    count.mockRestore();
+    expect(pair.filter(r => r.ok)).toHaveLength(1);
+    expect(h.muse).toMatchObject({ heartbeatMode: 'cloud', heartbeatMinutes: 120, cacheMode: 'cloud' });
+  });
+  it('rolls back the receipt on a failed preference write and allows a retry', async () => {
+    const id = await propose();
+    h.configFails = true;
+    await expect(decideMuseCard('u', id, 'apply_cloud')).rejects.toThrow('config lock timeout');
+    expect(await getMuseCard('u', id)).toMatchObject({ status: 'pending', result: null, decided_at: null });
+    h.configFails = false;
+    expect((await decideMuseCard('u', id, 'apply_cloud')).ok).toBe(true);
+  });
+  it('dismissal does not apply', async () => {
+    const id = await propose();
+    expect((await decideMuseCard('u', id, 'dismiss')).ok).toBe(true);
+    expect((await decideMuseCard('u', id, 'apply_cloud')).ok).toBe(false);
+    expect(h.muse).toMatchObject({ heartbeatMode: 'fixed', cacheMode: 'off' });
+  });
+  it('rejects both account and preference changes inside the write lock', async () => {
+    const id = await propose();
+    h.owner = 'b'.repeat(64);
+    expect(await decideMuseCard('u', id, 'apply_cloud')).toMatchObject({ status: 409, error: 'muse_proposal_changed' });
+    h.owner = 'a'.repeat(64);
+    h.muse.heartbeatMinutes = 90;
+    expect(await decideMuseCard('u', id, 'apply_cloud')).toMatchObject({ status: 409 });
+    expect(h.muse).toMatchObject({ heartbeatMode: 'fixed', heartbeatMinutes: 90, cacheMode: 'off' });
+    expect((await getMuseCard('u', id))?.status).toBe('pending');
+  });
+  it('does not let an older interval card override cloud consent', async () => {
+    const r = await postMuseCard('u', { kind: 'settings', payload: { patch: { heartbeatMinutes: 60 } }, text: '', uncapped: true });
+    if (!r.ok) throw Error(r.error);
+    Object.assign(h.muse, { heartbeatMode: 'cloud', heartbeatMinutes: 120 });
+    const [card] = await listMuseCards('u');
+    expect(await decideMuseCard('u', card.id, 'apply')).toMatchObject({ status: 409 });
+    expect(h.muse).toMatchObject({ heartbeatMode: 'cloud', heartbeatMinutes: 120 });
+  });
+  it('rejects hidden fields and incomplete previews', async () => {
+    const id = await propose();
+    const card = await getMuseCard('u', id);
+    const payload = { ...card!.payload, changes: card!.payload.changes.slice(0, 1), patch: { mode: 'auto' } };
+    h.db.prepare('UPDATE muse_cards SET payload = ? WHERE id = ?').run(JSON.stringify(payload), id);
+    expect((await decideMuseCard('u', id, 'apply_cloud')).ok).toBe(false);
+    expect(h.muse.cacheMode).toBe('off');
+    expect(h.muse.mode).not.toBe('auto');
+  });
+});
+
+describe('routine proposal consent', () => {
+  async function propose() {
+    Object.assign(h.muse, { heartbeatMode: 'fixed', heartbeatMinutes: 120, activeHours: null, notify: 'immediate', maxDmPerDay: 2 });
+    const { payload } = routineProposal(h.muse, 'aria', { heartbeat_minutes: 60, active_hours: { start: 8, end: 23 }, notify: 'digest' });
+    if (h.owner) expect(JSON.stringify(payload)).not.toContain(h.owner);
+    const r = await postMuseCard('u', { kind: 'settings', payload: payload!, text: '', uncapped: true });
+    if (!r.ok) throw Error(r.error);
+    return r.id;
+  }
+  it('only accepts local explicit confirmation once', async () => {
+    const id = await propose();
+    for (const action of ['apply', 'apply_cloud']) expect((await decideMuseCard('u', id, action)).ok).toBe(false);
+    expect((await decideMuseCard('u', id, 'apply_routine', { remote: true })).ok).toBe(false);
+    expect((await decideMuseCard('other', id, 'apply_routine')).ok).toBe(false);
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 120, activeHours: null, notify: 'immediate' });
+    const pair = await Promise.all([decideMuseCard('u', id, 'apply_routine'), decideMuseCard('u', id, 'apply_routine')]);
+    expect(pair.filter(r => r.ok)).toHaveLength(1);
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 60, activeHours: { start: 8, end: 23 }, notify: 'digest', maxDmPerDay: 2 });
+  });
+  it('never treats an unreadable account as signed out', async () => {
+    h.owner = undefined;
+    expect(routineProposal(h.muse, 'aria', { notify: 'digest' }).payload).toBeUndefined();
+    h.owner = null;
+    const id = await propose();
+    h.owner = undefined;
+    expect(await decideMuseCard('u', id, 'apply_routine')).toMatchObject({ status: 409 });
+    expect((await getMuseCard('u', id))?.status).toBe('pending');
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 120, activeHours: null, notify: 'immediate' });
+    h.owner = null;
+    expect((await decideMuseCard('u', id, 'apply_routine')).ok).toBe(true);
+  });
+  it('refuses stale accounts, cloud switches, changed hours and replay after dismissal', async () => {
+    const id = await propose();
+    const apply = () => decideMuseCard('u', id, 'apply_routine');
+    h.owner = 'b'.repeat(64);
+    expect(await apply()).toMatchObject({ status: 409 });
+    h.owner = 'a'.repeat(64);
+    Object.assign(h.muse, { heartbeatMode: 'cloud', heartbeatOwner: h.owner });
+    expect(await apply()).toMatchObject({ status: 409 });
+    h.muse.heartbeatMode = 'fixed';
+    delete h.muse.heartbeatOwner;
+    h.muse.activeHours = { start: 7, end: 19 };
+    expect(await apply()).toMatchObject({ status: 409 });
+    expect((await decideMuseCard('u', id, 'dismiss')).ok).toBe(true);
+    expect((await apply()).ok).toBe(false);
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 120, activeHours: { start: 7, end: 19 }, notify: 'immediate' });
+  });
+  it('rolls back a failed write and rejects a changed preview or an extra field', async () => {
+    const id = await propose();
+    const apply = () => decideMuseCard('u', id, 'apply_routine');
+    h.configFails = true;
+    await expect(apply()).rejects.toThrow('config lock timeout');
+    h.configFails = false;
+    const card = await getMuseCard('u', id);
+    expect(card?.status).toBe('pending');
+    const original = card!.payload;
+    for (const payload of [{ ...original, patch: { maxDmPerDay: 0 } }, { ...original, changes: original.changes.slice(1) }]) {
+      h.db.prepare('UPDATE muse_cards SET payload = ? WHERE id = ?').run(JSON.stringify(payload), id);
+      expect(await apply()).toMatchObject({ status: 409 });
+    }
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 120, maxDmPerDay: 2 });
+  });
+});
+
+
+describe('explicit configuration consent', () => {
+  async function offer(input: Record<string, unknown>) {
+    Object.assign(h.muse, { mode: 'ask', allowedFolders: [], maxTokensPerWindow: 1000, cacheMode: 'off', cacheKeepaliveMinutes: 20 });
+    const { payload } = await configProposal(h.muse, 'aria', input);
+    expect(payload).toBeDefined();
+    const r = await postMuseCard('u', { kind: 'settings', payload: payload!, text: '', uncapped: true });
+    if (!r.ok) throw Error(r.error);
+    const expected = payload!.configProposal.stamp;
+    return { id: r.id, payload: payload!, confirm: (opts = {}) => decideMuseCard('u', r.id, 'apply_config', { expected, ...opts }) };
+  }
+  it('counts only visible cards when an older account fills the first page', async () => {
+    const insert = h.db.prepare("INSERT INTO muse_cards (id,user_id,kind,payload,created_at) VALUES (?, 'u', 'settings', ?, ?)");
+    for (let i = 0; i < 101; ++i) insert.run(String(i), JSON.stringify({ configProposal: { owner: 'old' } }), i);
+    const { id } = await offer({ mode: 'auto' });
+    expect((await listMuseCards('u', 'pending')).map(c => c.id)).toEqual([id]);
+    expect(await listMuseCards('u', 'pending', true)).toEqual([]);
+    insert.run('public', '{}', Date.now() + 1);
+    expect((await listMuseCards('u', 'pending', true)).map(c => c.id)).toEqual(['public']);
+  });
+  it('requires an explicit local review for elevation and applies exactly once', async () => {
+    const { id, confirm } = await offer({ mode: 'auto' });
+    for (const action of ['apply','apply_routine','apply_cloud','apply_config'])
+      expect((await decideMuseCard('u', id, action)).ok).toBe(false);
+    expect((await confirm({ expected: 'wrong' })).ok).toBe(false);
+    expect((await confirm({ remote: true })).ok).toBe(false);
+    expect(h.muse.mode).toBe('ask');
+    expect((await Promise.all([confirm(), confirm()])).filter(r => r.ok)).toHaveLength(1);
+    expect(h.muse.mode).toBe('auto');
+  });
+  it('checks account and scope before applying, and dismissal never raises permissions', async () => {
+    const { id, payload, confirm } = await offer({ mode: 'auto' });
+    h.owner = undefined;
+    expect(configVisible(payload)).toBe(false);
+    expect((await confirm()).ok).toBe(false);
+    h.owner = 'b'.repeat(64);
+    expect(configVisible(payload)).toBe(false);
+    expect((await confirm()).ok).toBe(false);
+    h.owner = 'a'.repeat(64);
+    h.muse.allowedFolders = ['/different'];
+    expect((await confirm()).ok).toBe(false);
+    expect((await decideMuseCard('u', id, 'dismiss')).ok).toBe(true);
+    expect((await confirm()).ok).toBe(false);
+    expect(h.muse.mode).toBe('ask');
+  });
+  it('rolls back a failed budget write and detects a modified preview', async () => {
+    const { id, payload, confirm } = await offer({ maxTokensPerWindow: 2000 });
+    h.configFails = true;
+    await expect(confirm()).rejects.toThrow('config lock timeout');
+    h.configFails = false;
+    expect((await getMuseCard('u', id))?.status).toBe('pending');
+    payload.changes[0].to = 1200;
+    h.db.prepare('UPDATE muse_cards SET payload=? WHERE id=?').run(JSON.stringify(payload), id);
+    expect((await confirm()).ok).toBe(false);
+    expect(h.muse.maxTokensPerWindow).toBe(1000);
+  });
+  it('manual refresh switches the mode even if the previous interval is reused', async () => {
+    const { payload, confirm } = await offer({ cacheKeepaliveMinutes: 20 });
+    expect(payload.changes.map(c => c.field)).toEqual(['cacheMode', 'cacheKeepaliveMinutes']);
+    expect((await confirm()).ok).toBe(true);
+    expect(h.muse).toMatchObject({ cacheMode: 'manual', cacheKeepaliveMinutes: 20 });
+  });
+  it('can stop a cloud heartbeat and limit private messages with one local confirmation', async () => {
+    Object.assign(h.muse, { heartbeatMode: 'cloud', heartbeatOwner: h.owner, heartbeatMinutes: 60, maxDmPerDay: 0, cacheMode: 'cloud' });
+    const { payload } = routineProposal(h.muse, 'aria', { heartbeat_minutes: 0, max_messages_per_day: 3 });
+    expect(payload?.routineProposal.cachePaused).toBe(true);
+    expect(payload?.changes).toEqual([{ field: 'heartbeatMinutes', from: 'cloud', to: 0 }, { field: 'maxDmPerDay', from: 0, to: 3 }]);
+    const r = await postMuseCard('u', { kind: 'settings', payload: payload!, text: '', uncapped: true });
+    if (!r.ok) throw Error(r.error);
+    expect((await decideMuseCard('u', r.id, 'apply_routine')).ok).toBe(true);
+    expect(h.muse).toMatchObject({ heartbeatMinutes: 0, maxDmPerDay: 3, cacheMode: 'cloud' });
   });
 });

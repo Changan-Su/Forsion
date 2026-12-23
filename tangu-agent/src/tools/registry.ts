@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -88,6 +88,7 @@ import { viewVideoProvider } from './builtin/viewVideo.js';
 import { uiCommandsProvider } from './builtin/uiCommands.js';
 import { pluginSettingsProvider } from './builtin/pluginSettings.js';
 import { phoneToolsProvider } from './builtin/phoneTools.js';
+import { phoneUiToolsProvider } from './builtin/phoneUiTools.js';
 import { pluginSandboxProvider } from './builtin/pluginSandbox.js';
 import { reviewLoadoutProvider } from './builtin/reviewLoadout.js';
 import { manageScheduleProvider } from './builtin/manageSchedule.js';
@@ -109,6 +110,9 @@ const DEFAULT_TOOL_CAPABILITIES: Record<string, ToolCapabilities> = {
   get_datetime: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   calculator: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 5_000 },
   inbox_read: { sideEffect: 'none', parallel: true, defaultTimeoutMs: 10_000 },
+  propose_muse_config: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
+  propose_muse_routine: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
+  propose_muse_cloud: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   propose_muse_settings: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   search_marketplace: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
   get_marketplace_plugin: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 65_000 },
@@ -240,6 +244,7 @@ registerToolProvider(museWakeProvider); // 仅 Muse 周期(ctx.muse,子代理除
 registerToolProvider(readComputerHistoryProvider); // 电脑历史开着 ∧ 本机客户端 ∧ 非通道/团队/子代理:读用户在 Forsion 之外的电脑活动(默认关,append 末尾;快照两侧剔除,见 dump-tooldefs)
 registerToolProvider(sessionSettingsProvider); // host-only 前台 run:session_settings 读 / update_session_settings 改本会话模型与思考档(写走 command 审批档;审批档不开放;append 末尾,保前缀缓存)
 registerToolProvider(phoneToolsProvider); // 手机端限定(clientCapability 'phone.intents' 中央闸;与 uiCommandsProvider 同属「发起端能力面」):phone_* 五件经 client_cmd 让手机原生执行(全 deferred,append 末尾;无能力的 run 不可见,快照不变)
+registerToolProvider(phoneUiToolsProvider); // T2 屏幕操作(clientCapability 'phone.ui',伴随包无障碍健康时才声明)
 registerToolProvider(reviewLoadoutProvider); // 仅 Muse(周期或手聊):review_loadout 只读用量报告,供每周装备巡检(append 末尾;普通 run 不可见,快照不变)
 registerToolProvider(manageWidgetProvider); // 客户端握手 widget.v1 ∧ 本机执行才可见(deferred,append 末尾;别的 run 不可见,快照不变)
 registerToolProvider(manageMcpProvider);
@@ -247,7 +252,7 @@ registerToolProvider(appSettingsProvider); // host-only 前台 run:app_settings 
 registerToolProvider(sessionStatusProvider); // both 前台 run:session_status 读本会话的上下文占用 / 已花 token / 步数 / 用时(只读;deferred,append 末尾,快照不变)
 registerToolProvider(forsionAccountProvider); // both 前台 run、且 brain 有账号面(cloud)时:forsion_account 读额度 / 积分 / 套餐 / 用量,forsion_account_action 代办三件(每次都问;全 deferred,append 末尾,快照不变)
 registerToolProvider(marketplaceProvider); // both 前台 run、且 brain 有商店面时:search_marketplace 查商店条目(chat 常驻)、get_marketplace_plugin 按 ID 取详情(chat 按需;append 末尾,保前缀缓存)
-registerToolProvider(museSettingsProvider); // 仅 Muse:propose_muse_settings 只出设置变更卡,写配置走用户点的那一下
+registerToolProvider(museSettingsProvider); // 设置提议只发卡，用户确认后才写配置。
 registerToolProvider(museInboxProvider); // 仅 Muse(周期与手聊,子代理除外):inbox_read 读收件箱、inbox_mark 标用户点过头的类别
 registerToolProvider(museMessageProvider); // 仅 Muse 周期(ctx.muse,子代理除外):message_user 往 Muse 私聊发一条(要用户回话 / 拍板的;append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(webPublishProvider); // both 前台 run、且 brain 有账号面(cloud)时:publish_web_page 把工作区的网页 / 静态文件夹发成 Forsion Connect 链接或下线(每次都问;deferred,append 末尾,快照不变)
@@ -643,7 +648,9 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
   const binding = step?.bindings.get(name);
   const notStarted = (reason: DispatchBlock): ToolResult => ({
-    toolCallId: call.id, name, result: NOT_STARTED[reason], isError: true, metadata: { notStarted: reason },
+    toolCallId: call.id, name, isError: true, metadata: { notStarted: reason },
+    // 每一步都带工具绑定,模型照旧历史叫一件私聊主对话没有的工具时,走的是这里而不是末尾那句「不可用」
+    result: reason === 'undeclared' && withheldFromDirectChat(currentProfile(ctx), ctx, name) ? directChatRefusal(name) : NOT_STARTED[reason],
   });
   if (step) {
     if (!binding) return notStarted('undeclared');
@@ -818,6 +825,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   if (computerUseHiddenNames(currentProfile(ctx), ctx, [name]).length) {
     return { toolCallId: call.id, name, result: `Tool "${name}" was not run. ${computerUseUnavailableReason(ctx.computerUseUnavailable)}`, isError: true };
   }
+  if (withheldFromDirectChat(currentProfile(ctx), ctx, name)) return { toolCallId: call.id, name, result: directChatRefusal(name), isError: true };
   // 目录提示只在本 ctx 真有可解锁目录时给(delegate 无 unlockTools、Muse/自动化全量豁免,这些场景
   // 没有 load_tools,瞎指会把「出路」变成第二次失败——Codex 评审 #4);plan 模式下 custom/MCP 工具
   // 根本不进 ctx、无法逐名识别 → 补一句模式级说明兜底(Codex 评审 #3)。

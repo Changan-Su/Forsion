@@ -84,7 +84,7 @@ export function EmptyState2({ title, subtitle, compact = false, center = false, 
     place()
 
     // 空状态 + 输入区上方 / 下方那几条:落底时淡出,没发出去再淡回来
-    const fadeTargets = (): HTMLElement[] => [empty, ...composer.querySelectorAll<HTMLElement>(':scope > .newchat-projectbar, :scope > .t2-starters')]
+    const fadeTargets = (): HTMLElement[] => [empty, ...composer.querySelectorAll<HTMLElement>(':scope > .newchat-projectbar, :scope > .t2-starters, .t2-xyra-snowman')]
     const fadeOut = (): void => {
       leaving = true
       fades = fadeTargets().map((el) => (still || typeof el.animate !== 'function')
@@ -121,7 +121,7 @@ export function EmptyState2({ title, subtitle, compact = false, center = false, 
       off()
       motion?.cancel() // 升到一半就换走了:别让它带着输入区在消息上面接着往上飘
       for (const a of fades) a.cancel()
-      for (const el of composer.querySelectorAll<HTMLElement>(':scope > *')) el.style.opacity = ''
+      for (const el of composer.querySelectorAll<HTMLElement>(':scope > *, .t2-xyra-snowman')) el.style.opacity = ''
       // 卸载 = 第一条消息上屏了(落底动画若还在跑,它跑在输入区自己身上,接着跑完)/ 换走了:不留抬升
       if (lift) composer.style.translate = ''
     }

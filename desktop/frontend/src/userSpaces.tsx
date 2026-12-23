@@ -368,7 +368,8 @@ async function loadUserSpacesOnce(): Promise<void> {
     const iconUrl = typeof rawIcon === 'string' && ICON_URL_RE.test(rawIcon) ? rawIcon : undefined
     if (plugin && disabled.has(plugin)) continue
     if (plugin === 'forsion-extend' && slug === 'guide') continue
-    if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
+    if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug) &&
+        useSpaceStore.getState().spaces.some(s => s.id === slug)) continue
     const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t) && !FLOAT_ONLY_VIEWS.has(t), appVersion, reservedIds: BUILTIN_IDS })
     if (!r.ok) {
       console.warn(`[spaces] 跳过 ${slug}: ${r.error}`)

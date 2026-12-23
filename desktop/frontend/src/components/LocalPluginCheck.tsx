@@ -1,3 +1,4 @@
+import { subscribePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import { useCallback, useEffect, useState } from 'react'
 import { pluginWanted, onPluginSetupSettled, verifiedPluginSwitch, usePluginStore, windowPluginStatus } from '../amadeus/plugins/pluginStore'
 import { readPluginRuntime, type EnginePluginRuntime } from '../services/engine/pluginRuntime'
@@ -162,15 +163,10 @@ export function LocalPluginCheck({ slug, engineOnly = false, store = false }: { 
   useEffect(() => {
     const off = window.tangu?.onBackendStatus?.(refresh)
     // Standalone engine cards can mount without the renderer plugin bootstrap.
-    const offPeer = window.tangu?.onMainAction?.((action, payload) => {
-      if (action !== 'extensions-changed' || !payload) return
-      try { if (JSON.parse(payload)?.type === 'plugin-runtime') refresh() } catch { /* unrelated payload */ }
-    })
-    window.addEventListener('forsion:plugin-runtime-changed', refresh)
+    const offRuntime = subscribePluginRuntimeChanged(refresh)
     return () => {
       off?.()
-      offPeer?.()
-      window.removeEventListener('forsion:plugin-runtime-changed', refresh)
+      offRuntime()
     }
   }, [refresh])
   return <div className="mk-muted" data-plugin-check={slug} style={{ overflowWrap: 'anywhere' }}>

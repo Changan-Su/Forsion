@@ -19,7 +19,7 @@ const { setTanguProbe } = await import('../amadeus/plugins/tanguSeam')
 const { useEngineTools, cardStateHandle, __resetToolCards } = await import('../amadeus/plugins/toolResultCards')
 const { useApp } = await import('../stores/appStore')
 await import('../tangu/store/standalone')
-const { PluginToolCard, ToolCardDeskContext, placeLiveToolCard, returnToolCardToChat, toolCardDeskFor, toolCardDeskFits, __resetToolCardPlacement } = await import('./PluginToolCard')
+const { PluginToolCard, ToolCardDeskVisible, ToolCardDeskContext, placeLiveToolCard, returnToolCardToChat, toolCardDeskFor, toolCardDeskFits, __resetToolCardPlacement } = await import('./PluginToolCard')
 const { DeskToolCardPane } = await import('../views/chat2/DeskToolCardPane')
 type Contribution = import('../amadeus/plugins/types').ToolResultRendererContribution
 type Call = import('../amadeus/plugins/types').ToolResultCall
@@ -121,6 +121,18 @@ describe('① 对话里挂载', () => {
 })
 
 describe('② 挪位置', () => {
+  it('右栏切到后台时只在对话中挂载，切回后只在 Desk 挂载', async () => {
+    install()
+    const show = (value: boolean) => act(async () => root.render(React.createElement(ToolCardDeskVisible.Provider, { value }, React.createElement(Chat, {}))))
+    await show(true)
+    await click('[data-act="tool-card-desk"]')
+    for (const visible of [false, true]) {
+      await show(visible)
+      expect(host.querySelectorAll('[data-plugin-tool-card-body]')).toHaveLength(1)
+      expect(lastCall).toMatchObject({ surface: visible ? 'desk' : 'inline' })
+    }
+  })
+
   it('在 Desk 打开 → 旧的先清理、留占位卡、Desk 里拿回 state;收回到对话 → 反过来', async () => {
     install()
     await render()

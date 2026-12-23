@@ -1,6 +1,73 @@
 # Forsion changelog
 
+## 2.15.11 (2026-12-22)
+
+- **Background tasks in direct messages** — Delegate suitable work to an Agent, view task status, stop tasks, and receive results and unchecked-work notices in the original direct message.
+- **Direct messages and activity** — Background tasks, notifications, and activity entries return to the correct direct-message topic. Direct-message tasks in activity use a preview card.
+- **Task execution** — Reduce duplicate reports and unnecessary read-backs. Agents are prompted to change approach when they repeat calls or keep inspecting without acting.
+- **File cards** — Direct-message file cards identify work that a background task has not checked yet and distinguish files from the main conversation and the background task.
+- **Intelligent UI** — Show card titles earlier, accept a common controls-list spelling, snap slider starts to reachable steps, and make long-file reading and tool-result paging more reliable.
+- **Empty conversations** — Keep the snowman illustration at a fixed size instead of scaling it with the conversation width.
+
+## 2.15.10 (2026-12-21)
+
+- **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.
+- **Context window** — Opening the context details popover no longer shifts the chat transcript, keeping the current text in place.
+
+## 2.15.9 (2026-12-21)
+
+- **Phone control T2** — Add the Android accessibility companion with real screen reading, taps, scrolling, text input and system keys. High-risk order and payment actions stop before user confirmation, and third-party screen content is marked untrusted.
+- **Phone updates** — Publish the app APK together with the same-signed `Forsion-Hands` companion, while update checks always select the app APK.
+
+## 2.15.8 (2026-12-21)
+
+- **Chat sending** — Prevent duplicate sends from the same draft. The composer shows an in-progress state and temporarily hides the send menu while a send is pending.
+- **Wait states** — Show clear status when a message is queued or waiting for its first response, including the correct in-progress prompt after an interrupted run is resumed.
+- **Desktop layout** — On Windows, crowded right-side tabs use the existing scroll and overflow menu before adding another title-bar row, keeping the sidebar entry usable.
+
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
+
+## 2.15.7 (2026-12-21)
+
+- **Folder sync** — If folders share a sync ID, review their paths on the Sync page and choose which folder keeps the ID. Once you confirm, Forsion backs up the IDs and assigns new ones to the copies. Your notes and manual pauses stay intact.
+- **Home** — After visiting Muse Space, click Home to return to your default page. Forsion keeps your choice of the classic home page or a plugin home page.
+- **Agent roster** — Choose “Hide on this device” in the sidebar or roster to tuck an agent away without disabling it. To bring it back, select “Show hidden agents” in the roster, then “Unhide”.
+- **Muse** — If Muse still shows initials after the update, choose “Use new portrait only” in the profile to keep the existing personality and memory.
+- **Agent brief** — Choose an active Super Agent under “Brief source” on Home. If you disable Muse and have just one eligible Super Agent left, the brief shows that agent’s public updates unless you already selected a source.
+- **Chat** — Desk and side questions open in the right panel. Collapse them to restore the overview width.
+- **Store** — Ultra ×20 now supports recurring monthly payments through Alipay.
+
+## 2.15.6 (2026-12-20)
+
+- **Muse** — Manage heartbeats, cache, autonomous activity, permissions and notifications in groups under the Super Agent tab in the Agent roster. Muse and other local primary agents can suggest changes in the Muse chat for you to confirm individually.
+- **Background models** — Opening model settings or a background task’s model menu checks for the latest cloud defaults. Your own model selections are preserved.
+- **Excel** — Paste a plain-text table of up to 100 cells into an .xlsx worksheet. Review the preview before applying the cells as a group, or undo them together.
+- **Store** — Switch between available usage options on the Ultra membership card. Checkout carries over your selected option and preselects monthly billing.
+- **Unit store** — On devices that support member UI plugins, administrators can preview, install, update, roll back, enable and disable approved plugin versions. Regular members can view and use the plugins.
+
+## 2.15.5 (2026-12-20)
+
+- **Open local files** — Press ⌘O or Ctrl+O on desktop to choose a file, or drag it onto the main tab bar or a new tab. You’re working with the original file. Edits to Markdown files outside your vault are saved there directly.
+- **PowerPoint** — Edit text and move or resize objects in .pptx files. Review Tangu’s suggestions one at a time and choose which changes to save to the presentation.
+- **Excel** — Tangu can suggest changes by worksheet. IDs entered as text keep their leading zeros and every digit of a long number.
+- **Web cards** — Place web cards saved from chat on your home page, dashboard, or Cards. When inserting a card or reply into a note, search for the note and select it first.
+- **Agent profiles** — Open a profile from an avatar card to preview it in the current window, a new tab, a split view, or a separate window. When you review a built-in Agent update, the previous profile and personal copies keep their original portraits.
+- **File menus** — Right-click a file in Penzor or press Shift+F10 to open its menu. Paste copied files to upload them. Pasting a path as text won’t upload a file.
+- **Events** — Event banners and thumbnails follow the window’s light or dark theme. Events with a single image use it in both themes.
+- **Plugin installation** — Review the chat modes a plugin wants to add before deciding whether to install it. Enable the plugin to see its modes in open chats. Disable it to remove them from the list.
+
+## 2.15.4 (2026-12-20)
+
+- **Word documents** — Edit text in .docx files directly in Forsion. When Tangu suggests revisions, review each change and choose which ones to save.
+- **Excel workbooks** — Edit cell values and formulas in .xlsx files and review Tangu’s suggested changes one by one.
+- **Left sidebar** — Pinned Spaces now scroll with the list. After the update, Tangu, Notes, Calendar and Luoshu appear first, followed by your other pins. You can reorder or unpin them at any time.
+- **Built-in Agent updates** — Upgrades now recognize the original prompts from older versions of Arioso, Aria, and Recita. Forsion still asks before replacing prompts you’ve edited.
+- **Glass effect** — Turn the glass effect on or off during setup. With the effect on, you can choose whether the desktop shows through the sidebar on supported Macs and Windows 11 PCs.
+- **Windows** — Silent uninstalls keep your workspace and settings without prompting you to delete them. When you open a PDF outside your vault, Forsion no longer follows symbolic links to annotation files.
+- **Topic memory in direct chats** — Pick up an earlier topic with an Agent where you left off. You can turn off topic memory in Settings.
+- **Workspace** — Layout controls now share a menu in the top right. The right sidebar toggle stays in place. Browse the list of archived chats in a floating window or a workspace tab. Select a chat to read it in the main workspace.
+- **Team chats** — Choose a team from the mode menu in the message box to see how many members it has.
+- **Achievements** — The shortcut is hidden by default. Turn on “Show achievements” in Developer options to bring it back.
 
 ## 2.15.3 (2026-12-19)
 

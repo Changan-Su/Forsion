@@ -28,6 +28,7 @@ export const LEGACY_TARGETS: Readonly<Record<string, readonly [string, string?, 
   // Agent CLI 并进 Agents 页
   'agent-clis': ['agents', 'ag-clis'],
   // 后台 Agent 页里直接选中 Muse(第三段 = 页内页签,只有这一条)
+  'muse-cache-keepalive': ['agents', 'ag-special'],
   'agents/ag-special/muse': ['agents', 'ag-special', 'muse'],
   // 微信设置迁「通道」
   wechat: ['channels'],

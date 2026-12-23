@@ -997,11 +997,14 @@ async function run(app, win, stub, seen, home, ctx) {
   const ta = win.locator('.t2c-ta').first()
   await ta.click().catch(() => {})
   await win.keyboard.type('[[')
-  await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).waitFor({ timeout: 15_000 }).catch(() => {})
+  // The background Files panel also labels its workspace containers with this key.
+  // Count all matching session groups so duplicates in the sidebar still fail.
+  const vaultGroup = win.locator('.t2s-group[data-workspace-key]').filter({ hasText: '智库 · vault' })
+  await vaultGroup.waitFor({ timeout: 15_000 }).catch(() => {})
   await win.keyboard.press('Backspace'); await win.keyboard.press('Backspace'); await win.keyboard.press('Escape')
   await details.locator('[data-project-profile]').waitFor({ timeout: 10_000 }).catch(() => {})
-  const vaultHead = await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).count()
-  const vaultKey = vaultHead === 1 ? await win.locator('[data-workspace-key]').filter({ hasText: '智库 · vault' }).getAttribute('data-workspace-key') : null
+  const vaultHead = await vaultGroup.count()
+  const vaultKey = vaultHead === 1 ? await vaultGroup.getAttribute('data-workspace-key') : null
   const vaultProfile = await details.evaluate((el) => {
     const p = el.querySelector('[data-project-profile]'), name = p && p.querySelector('.team-profile-name')
     return p ? { path: p.getAttribute('data-project-profile'), readOnly: !!(name && name.readOnly) } : null

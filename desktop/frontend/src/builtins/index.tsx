@@ -169,7 +169,7 @@ export const BUILTINS: BuiltinDef[] = [
   },
   {
     id: 'muse', icon: Sparkles,
-    types: ['muse-library', 'muse-files', 'muse-panel', 'muse-brief', ...cardTypes('muse')],
+    types: ['muse-library', 'muse-files', 'muse-panel', 'muse-brief'],
     name: () => tr('space.muse'),
     description: () => tr('muse.builtinDesc'),
     available: museAvailable,

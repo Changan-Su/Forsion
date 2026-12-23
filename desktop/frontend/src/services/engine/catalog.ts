@@ -14,6 +14,7 @@ import { create } from 'zustand'
 import type { ModelsResponse, NormalAgentDef, SkillInfo } from '../../types'
 import { fetchAgentAvatar, getAgentsMeta, listAgents, listModels, listSkills } from '../backendService'
 import { isTargetKey, type TargetKey, type TargetRef } from './target'
+import { displayAvatar, displayAccountOf } from '../musePortrait'
 import { targetForRef } from './targets'
 
 export interface TargetCatalog {
@@ -125,7 +126,10 @@ export function ensureCatalog(key: TargetKey, opts: { force?: boolean } = {}): P
     const base = catalogFor(key) ?? EMPTY()
     // 老引擎 / 异常回包可能缺字段:形状不对的单项按「没拉到」保留旧值
     const agentList = agents.status === 'fulfilled' && Array.isArray(agents.value) ? agents.value : base.agents
-    const avatarPairs = await Promise.all(agentList.filter((a) => a?.avatar).map(async (a) => [a.slug, await fetchAgentAvatar(t, a.slug).catch(() => null)] as const))
+    const account = key === 'home' && agentList.some(a => a?.legacyMusePortrait)
+      ? displayAccountOf((await import('../../stores/appStore')).useApp.getState().authInfo) : undefined
+    const avatarPairs = await Promise.all(agentList.filter(a => a?.avatar || a?.legacyMusePortrait).map(async a =>
+      [a.slug, await displayAvatar(a, account, () => fetchAgentAvatar(t, a.slug)).catch(() => null)] as const))
     const latest = catalogFor(key) ?? base
     const modelUpdate = models.status === 'fulfilled' && models.value.models && models.value.at >= (latest.modelsAt ?? 0) ? models.value : null
     const next: TargetCatalog = {

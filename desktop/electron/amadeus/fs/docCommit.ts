@@ -187,12 +187,21 @@ export function registerDocHandlers(deps: DocHandlerDeps): void {
     return commitDocBytes(deps, rel, bytes, options)
   })
   handle(IPC.docRead, async (_e, relIn: string): Promise<DocReadResult> => {
-    const r = await readDocBytes(vault, relIn)
     const root = vault.getRoot()
-    if (!r.ok || !root) return r
-    // The id lets a later commit prove it is still the same document (not just the same bytes).
-    const docId = await store.idFor(root, canonicalRel(vault, relIn), { create: true, sha: r.version })
-    return docId ? { ...r, docId } : r
+    if (!root) return { ok: false, reason: 'no-vault' }
+    let rel: string
+    try { rel = canonicalRel(vault, relIn) } catch { return { ok: false, reason: 'unreadable' } }
+    // A renderer can close while its commit is still running. Recovery in another
+    // window must observe the result of that commit before reconciling its record.
+    return deps.withPathLock(rel, async (): Promise<DocReadResult> => {
+      if (vault.getRoot() !== root) return { ok: false, reason: 'no-vault' }
+      const r = await readDocBytes(vault, rel)
+      if (vault.getRoot() !== root) return { ok: false, reason: 'no-vault' }
+      if (!r.ok) return r
+      const docId = await store.idFor(root, rel, { create: true, sha: r.version })
+      if (vault.getRoot() !== root) return { ok: false, reason: 'no-vault' }
+      return docId ? { ...r, docId } : r
+    }).catch((e: unknown): DocReadResult => ({ ok: false, reason: 'unreadable', error: String(e) }))
   })
   handle(IPC.docId, async (_e, relIn: string): Promise<string | null> => {
     const root = vault.getRoot()

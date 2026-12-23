@@ -46,7 +46,7 @@ export function CommandPalette({ hasRibbon = false }: { hasRibbon?: boolean }) {
 
   if (!open) return null
 
-  const results = fuzzyRank(query, commands, (c) => `${label(c.title)} ${c.keywords ?? ''}`)
+  const results = fuzzyRank(query, commands.filter(c => !c.shortcutOnly), (c) => `${label(c.title)} ${c.keywords ?? ''}`)
   const selected = Math.max(0, Math.min(active, results.length - 1))
   const canPin = hasRibbon && !pickCb && ribbonActions.editable !== false
   const mac = keys && isMacPlatform()

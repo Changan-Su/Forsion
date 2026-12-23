@@ -33,6 +33,7 @@ export interface RuntimeVault extends VaultFace {
   settled(): Promise<void>
 }
 export interface LocalRuntime {
+  memberWorkFiles?: true
   memberNotes?(dir: string, channel: string, args: unknown[], guard: () => Promise<void>): Promise<unknown>
   vault?: RuntimeVault
   engine?: {

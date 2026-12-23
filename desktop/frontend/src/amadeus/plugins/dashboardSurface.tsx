@@ -44,7 +44,7 @@ export interface PluginDashboardOptions {
 }
 
 /** frozen = 画的是缓存副本:强制锁定、「编辑布局」不可点,读到真文件后由宿主撤掉(同一 scope 不重挂)。 */
-export function Surface({ scope, dashPath, locked, frozen, footer }: { scope: string; dashPath: string; locked: boolean; frozen?: boolean; footer?: ReactNode }) {
+export function Surface({ scope, dashPath, locked, frozen, footer, toolbarStart }: { scope: string; dashPath: string; locked: boolean; frozen?: boolean; footer?: ReactNode; toolbarStart?: ReactNode }) {
   const [own, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
   const params = frozen ? { ...own, locked: true, frozen: true } : own
   // ⚠️ leaf.id 必须 = 内存作用域名:GridView 内部按 leaf.id 再套一层 PageScopeCtx.Provider
@@ -62,7 +62,7 @@ export function Surface({ scope, dashPath, locked, frozen, footer }: { scope: st
   // 与真 Dashboard tab 同一棵 CSS 祖先(token 在 :root,类名只为 .am-app 作用域的组件样式)
   return (
     <div className="amadeus-root am-app tangu-lovable" style={{ height: '100%' }}>
-      <DashboardGridView {...({ leaf, params, footer } as unknown as ViewProps)} />
+      <DashboardGridView {...({ leaf, params, footer, toolbarStart } as unknown as ViewProps)} />
     </div>
   )
 }
