@@ -14,6 +14,8 @@ const schema = new Schema({
     blockquote: { group: 'block', content: 'block+' },
     bullet_list: { group: 'block', content: 'list_item+' },
     list_item: { content: 'paragraph block*' },
+    columnRow: { group: 'block', content: 'columnCell+', isolating: true, defining: true },
+    columnCell: { content: 'block+', isolating: true, defining: true, attrs: { anchor: { default: null } } },
     text: { group: 'inline' },
   },
 })
@@ -23,6 +25,8 @@ const h = (s: string, id = '') => schema.node('heading', { level: 2, id }, [t(s)
 const li = (s: string) => schema.node('list_item', null, [p(s)])
 const ul = (...items: string[]) => schema.node('bullet_list', null, items.map(li))
 const bq = (...ps: string[]) => schema.node('blockquote', null, ps.map(p))
+const cell = (anchor: string, ...blocks: PMNode[]) => schema.node('columnCell', { anchor }, blocks)
+const row = (...cells: PMNode[]) => schema.node('columnRow', null, cells)
 const doc = (...blocks: PMNode[]) => schema.node('doc', null, blocks)
 
 /** 光标放到 doc 里第一处 text 之后。 */
@@ -58,6 +62,14 @@ describe('reconcileTr:结果恒等于 next', () => {
     ['清空', doc(p('a'), p('b')), doc(p(''))],
     ['列表项增删', doc(ul('a', 'b', 'c')), doc(ul('a', 'c', 'd'))],
     ['引用里改段', doc(bq('q1', 'q2', 'q3')), doc(bq('q1 x', 'q2', 'q3'))],
+    ['块从右列挪到左列', doc(p('前'), row(cell('a', p('图'), p('左')), cell('b', p('挪我'), p(''), p('右'))), p('后')),
+      doc(p('前'), row(cell('a', p('图'), p('左'), p('挪我')), cell('b', p(''), p('右'))), p('后'))],
+    ['空段从左列挪到右列', doc(row(cell('a', p('图'), p(''), p('左')), cell('b', p(''), p('右')))),
+      doc(row(cell('a', p('图'), p('左')), cell('b', p(''), p(''), p('右'))))],
+    ['右列拆成两列', doc(row(cell('a', p('一')), cell('b', p('二'), p('三')))), doc(row(cell('a', p('一')), cell('b', p('二')), cell('c', p('三'))))],
+    ['分栏解散成顶层段', doc(row(cell('a', p('一')), cell('b', p('二'))), p('后')), doc(p('一'), p('二'), p('后'))],
+    ['顶层块拖进列里', doc(row(cell('a', p('一')), cell('b', p('二'))), p('三')), doc(row(cell('a', p('一')), cell('b', p('二'), p('三'))), p(''))],
+    ['段落在列表项之间挪', doc(ul('a', 'b'), p('x')), doc(schema.node('bullet_list', null, [schema.node('list_item', null, [p('a'), p('b')]), li('c')]), p('x'))],
     ['整体重排', doc(p('a'), p('b'), p('c')), doc(p('c'), p('b'), p('a'))],
   ]
   for (const [name, a, b] of cases) {
@@ -66,6 +78,25 @@ describe('reconcileTr:结果恒等于 next', () => {
       const out = apply(st, b)
       expect(sameNodeLoose(out.doc, b)).toBe(true)
     })
+  }
+})
+
+it('随机在两列与顶层之间挪块 200 次:每一次结果都恒等于 next', () => {
+  let x = 7
+  const rnd = (n: number): number => { x = (x * 48271) % 2147483647; return x % n }
+  let parts = [['前'], ['图', '', '左'], ['', '右一', '', '右二'], ['后', '尾']]
+  const build = (v: string[][]): PMNode => doc(...v[0].map(p), row(cell('a', ...v[1].map(p)), cell('b', ...v[2].map(p))), ...v[3].map(p))
+  let st = EditorState.create({ doc: build(parts) })
+  for (let i = 0; i < 200; i++) {
+    const v = parts.map((g) => [...g])
+    const from = rnd(4)
+    if (v[from].length < 2) continue
+    const [moved] = v[from].splice(rnd(v[from].length), 1)
+    const to = rnd(4)
+    v[to].splice(rnd(v[to].length + 1), 0, moved)
+    parts = v
+    st = apply(st, build(parts))
+    expect(sameNodeLoose(st.doc, build(parts))).toBe(true)
   }
 })
 
@@ -111,6 +142,12 @@ describe('D-08:光标 / 折叠锚不被甩走', () => {
     const st = stateAt(doc(p('head'), p('abcdefgh'), p('tail')), 'abcd')
     const out = apply(st, doc(p('head'), h('abcdefgh'), p('tail'))) // 段 → 标题:整块替换
     expect(caret(out)).toEqual({ text: 'abcdefgh', off: 4 })
+  })
+
+  it('光标在左列,外部只改右列 → 光标原地(分栏不整行换新)', () => {
+    const st = stateAt(doc(row(cell('a', p('left text')), cell('b', p('one'), p('two')))), 'left te')
+    const out = apply(st, doc(row(cell('a', p('left text')), cell('b', p('two'), p('one'), p('x')))))
+    expect(caret(out)).toEqual({ text: 'left text', off: 7 })
   })
 
   it('位于未改区间的位置(折叠锚)随 mapping 活下来', () => {
