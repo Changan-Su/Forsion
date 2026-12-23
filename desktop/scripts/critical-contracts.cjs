@@ -196,6 +196,7 @@ for (const [project, files] of Object.entries(suites)) {
   else run(project, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', ...files]);
 }
 if (!process.argv.includes('--list')) {
+  run('extensions', ['--test', 'tests/health-space-keys.test.cjs']);
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs']);
   run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs']);
 }
