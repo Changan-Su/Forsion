@@ -1,0 +1,32 @@
+name: auto-release-candidate
+
+# 桌面版本号在 main 上变了(发版 PR 合并)就启动 build-desktop 的候选构建,打 tag 时可直接复用。
+# 只构建候选,不打 tag、不发布。不启动的情形见 desktop/scripts/start-release-candidate.cjs。
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/package.json']
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # Dispatch build-desktop.yml.
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # The version checks read the previous commit and release tags.
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          BRANCH: ${{ github.ref_name }}
+        run: node desktop/scripts/start-release-candidate.cjs
