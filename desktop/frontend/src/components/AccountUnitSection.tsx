@@ -29,8 +29,8 @@ import { workspaceHref } from '../../../shared/unitDirectory'
 import type { UnitInfo } from '../types'
 import { addUnitToDesktop } from '../unitShortcut'
 import { localUnitsAvailable } from '../features/runtime'
-import { LocalUnitIcon, addLocalUnitToDesktop, localUnitCall, localUnitErrorText, revealLabelKey, useLocalUnits } from './localUnits'
-import type { LocalUnitsResult } from '../../../shared/localUnits'
+import { LocalUnitIcon, OrgMark, currentUnitLook, addLocalUnitToDesktop, localUnitCall, localUnitErrorText, revealLabelKey, useLocalUnits } from './localUnits'
+import type { LocalUnitRow, LocalUnitsResult } from '../../../shared/localUnits'
 import { useLocalUnitDialog } from './LocalUnitDialogs'
 
 registerMessages({
@@ -75,10 +75,12 @@ type CtxRow = Extract<UnitPanelRow, { kind: 'unit' }> | SharedPanelRow | LocalFo
 /** 本机行有没有菜单:能用的行都有;自己那一行要是找不到 / 对不上,既不能开也不能移除自己 → 没有可做的,不开菜单。 */
 const localMenuOpens = (row: LocalFolderPanelRow): boolean => row.usable || !row.self
 
-export function AccountUnitSection({ onClose, onToast }: {
+export function AccountUnitSection({ onClose, onToast, me }: {
   /** 关面板(切换成功、去设置、改名前)。 */
   onClose: () => void
   onToast?: (text: string, error?: boolean) => void
+  /** 登录的人:「个人」那一行的头像和名字。没登录 = 不给。 */
+  me?: { name: string; initial: string; picture?: string }
 }): React.ReactElement {
   const { t, locale } = useI18n()
   const units = useUnitRoster((s) => s.units)
@@ -284,11 +286,31 @@ export function AccountUnitSection({ onClose, onToast }: {
   /** 打开一台本机 Unit(文件夹 Unit 起自己的进程;'default' = 叫出默认那台)。面板先收,打不开再说一句。 */
   const openLocalUnit = async (id: string, name: string): Promise<void> => {
     onClose()
-    const r = await localUnitCall((api) => api.open(id))
+    const r = await localUnitCall((api) => (paired ? api.open(id, currentUnitLook()) : api.open(id)))
     if (!r.ok) {
       const text = localUnitErrorText(r.code, r.message)
       if (text) toast(translate('unit.local.openFailed', { name, error: text }), true)
     }
+  }
+  // 有组织的 Unit:最上面是「个人」和各组织,点行 = 原地切换整个窗口,行尾箭头 = 另开窗口
+  const orgs = model.local.orgs
+  const paired = orgs.length > 0 && !!window.tangu?.localUnits?.switchTo
+  /** 原地切换:对方的窗口出来后这边才收起,这段时间说一句「正在打开」;没切成就留在这里说原因。 */
+  const switchUnit = async (id: string, name: string): Promise<void> => {
+    onClose()
+    const slow = setTimeout(() => toast(translate('unit.org.opening', { name })), 600)
+    const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
+    clearTimeout(slow)
+    if (r.ok) return
+    const text = localUnitErrorText(r.code, r.message)
+    if (text) toast(translate('unit.local.openFailed', { name, error: text }), true)
+  }
+  const rebuildOrg = async (u: LocalUnitRow): Promise<void> => {
+    onClose()
+    const r = await localUnitCall((api) => api.rebuildOrg(u.id))
+    if (r.ok) { toast(translate('unit.org.rebuilt', { name: u.name })); return }
+    const text = localUnitErrorText(r.code, r.message)
+    if (text) toast(translate('unit.local.actionFailed', { error: text }), true)
   }
   /** 「这台电脑」那一行:在默认那台 = 回到本机(收远程面);在文件夹 Unit 里 = 叫出默认那台(它在自己的窗口里)。 */
   const clickDefault = (): void => {
@@ -314,11 +336,46 @@ export function AccountUnitSection({ onClose, onToast }: {
   const localState = (row: LocalFolderPanelRow): string =>
     row.unit.state === 'missing' ? t('unit.local.missing') : row.unit.state === 'mismatch' ? t('unit.local.mismatch') : row.unit.displayPath
 
+  /** 「个人」和组织的行:行按钮 + 行尾常驻的「另开窗口」(两者是兄弟,按钮不能套按钮)。 */
+  const switchRowEl = (o: {
+    id: string; name: string; mark: React.ReactNode; note?: string; checked: boolean; self: boolean; row?: LocalFolderPanelRow
+  }): React.ReactElement => (
+    <div key={`switch:${o.id}`} className="ap-unit-wrap">
+      <button
+        className={`ap-item ap-unit ap-unit--switch${o.checked ? ' ap-unit--current' : ''}`}
+        data-switch-unit={o.id}
+        aria-current={o.checked || undefined}
+        onClick={() => { if (o.self) backHome(); else void switchUnit(o.id, o.name) }}
+        {...(o.row ? {
+          onContextMenu: (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); openCtx(o.row!, e.clientX, e.clientY) },
+          onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => keyMenu(e, o.row!, false),
+        } : {})}
+      >
+        <span className="ap-unit-ic">{o.mark}</span>
+        <span className="ap-unit-name">{o.name}</span>
+        {o.note && <span className="ap-dim ap-unit-who">{o.note}</span>}
+        <span className="grow" />
+        {o.checked && <Check size={14} className="ap-unit-check" />}
+      </button>
+      {!o.self && (
+        <button
+          type="button"
+          className="ap-unit-newwin ap-unit-newwin--stay"
+          title={t('unit.local.openOwn')}
+          aria-label={`${t('unit.local.openOwn')} · ${o.name}`}
+          onClick={(e) => { e.stopPropagation(); void openLocalUnit(o.id, o.name) }}
+        >
+          <ArrowUpRight size={13} />
+        </button>
+      )}
+    </div>
+  )
+
   const localRowEl = (row: LocalFolderPanelRow): React.ReactElement => {
     const u = row.unit
     const inner = (
       <>
-        <span className="ap-unit-ic"><LocalUnitIcon icon={u.icon} size={14} /></span>
+        <span className="ap-unit-ic">{u.org ? <OrgMark name={u.name} /> : <LocalUnitIcon icon={u.icon} size={14} />}</span>
         <span className="ap-unit-name">{u.name}</span>
         <span className="grow" />
         <span className="ap-dim ap-unit-path" title={row.usable ? u.displayPath : undefined}>{localState(row)}</span>
@@ -492,8 +549,15 @@ export function AccountUnitSection({ onClose, onToast }: {
   return (
     <div className="ap-units" data-testid="account-units">
       <div className="ap-units-list">
-        <div className="ap-sec">{t('unit.panel.thisComputer')}</div>
-        <button
+        {paired && switchRowEl({
+          id: 'default', name: t('unit.org.personal'), note: me?.name, checked: model.localCurrent, self: !model.local.inFolder,
+          mark: me?.picture ? <img className="ap-me" src={me.picture} alt="" /> : me ? <span className="ap-me">{me.initial}</span> : <Laptop size={14} />,
+        })}
+        {paired && orgs.map((row) => (row.usable
+          ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row })
+          : localRowEl(row)))}
+        {(!paired || model.local.rows.length > orgs.length) && <div className="ap-sec">{t('unit.panel.thisComputer')}</div>}
+        {!paired && <button
           className={`ap-item ap-unit${model.localCurrent ? ' ap-unit--current' : ''}`}
           data-unit-local=""
           aria-current={model.localCurrent || undefined}
@@ -506,8 +570,8 @@ export function AccountUnitSection({ onClose, onToast }: {
           {model.localCurrent && <Check size={14} className="ap-unit-check" />}
           {/* 在文件夹 Unit 里,默认那台也是「在它自己的窗口里开」 */}
           {model.local.inFolder && <ArrowUpRight size={13} className="ap-unit-go" aria-hidden="true" />}
-        </button>
-        {model.local.rows.map(localRowEl)}
+        </button>}
+        {model.local.rows.filter((r) => !paired || !r.unit.org).map(localRowEl)}
         {model.local.unreadable && <div className="ap-unit-note" role="status" data-local-unreadable="">{t('unit.local.unreadable')}</div>}
         {hasDevices && <div className="ap-sec">{t('unit.panel.myDevices')}{staleMark(model.stale.devices)}</div>}
         {model.rows.map(rowEl)}
@@ -559,6 +623,7 @@ export function AccountUnitSection({ onClose, onToast }: {
                 {row.usable && <button role="menuitem" data-unit-act="edit" onClick={() => { done(); openDialog({ kind: 'edit', unit: u }) }}><Pencil size={14} />{t('unit.local.edit')}</button>}
                 {row.usable && <button role="menuitem" data-unit-act="reveal" onClick={() => { done(); void localAct(localUnitCall((api) => api.reveal(u.id))) }}><FolderSearch size={14} />{t(revealLabelKey())}</button>}
                 {!row.self && row.usable && <div className="ctx-separator" role="separator" />}
+                {u.org && u.state === 'missing' && !model.local.inFolder && <button role="menuitem" data-unit-act="rebuild" onClick={() => { setCtx(null); void rebuildOrg(u) }}><Plus size={14} />{t('unit.org.rebuild')}</button>}
                 {!row.self && <button role="menuitem" className="danger" data-unit-act="remove" onClick={() => { done(); openDialog({ kind: 'remove', unit: u }) }}><Trash2 size={14} />{t('unit.local.remove')}</button>}
               </>
             )

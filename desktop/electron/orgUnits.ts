@@ -72,6 +72,12 @@ function readLedger(file: string): Ledger | null {
   } catch { return null }
 }
 
+/** 账本里这台 Unit 属于哪个组织;没有记录 / 账本读不出 = null。文件夹没了、读不到标记时用。 */
+export function orgOfUnit(registryFile: string, unitId: string): LocalUnitOrg | null {
+  const e = readLedger(orgUnitLedgerFile(registryFile))?.orgs.find((o) => o.unitId === unitId)
+  return e ? { id: e.orgId, accountId: e.accountId } : null
+}
+
 // ── 建 ────────────────────────────────────────────────────────────────────────────────
 
 const json = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`
@@ -100,6 +106,8 @@ export interface EnsureOrgUnitInput extends LocalUnitsContext {
   fallbackName: string
   now?: number
   newId?: () => string
+  /** 用户点了「重新建一份」:这台的标记文件找不到了,另建一份新的;标记还在或读不出就不建。留在原处的文件不动。 */
+  rebuild?: string
 }
 /** created = 这次建的(含接上次没建完的);exists = 早就有;dismissed = 建过、用户移除了;unknown = 有东西读不出,没动;failed = 建不了。 */
 export type EnsureOrgUnitResult =
@@ -126,7 +134,15 @@ export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgU
       next: { schema: 1 as const, units: [...reg.units, { id: unitId, path, addedAt: now }] },
       result: { state: 'created' as const, unitId },
     })
-    const known = ledger.orgs.find((o) => o.orgId === org.id && o.accountId === org.accountId)
+    let known = ledger.orgs.find((o) => o.orgId === org.id && o.accountId === org.accountId)
+    if (ctx.rebuild) {
+      const row = reg.units.find((u) => u.id === ctx.rebuild)
+      if (!row || known?.unitId !== ctx.rebuild) return { result: { state: 'unknown', reason: 'that Unit is not this organization\'s' } }
+      const m = readLocalUnitMarkerState(row.path)
+      if (m.state !== 'missing') return { result: m.state === 'valid' ? { state: 'exists', unitId: row.id } : { state: 'unknown', reason: 'its marker is unreadable' } }
+      reg = { ...reg, units: reg.units.filter((u) => u.id !== row.id) } // 新的那份登记时一起写回
+      known = undefined
+    }
     if (known) {
       if (reg.units.some((u) => u.id === known.unitId)) {
         if (known.state === 'creating') record({ unitId: known.unitId, path: known.path, state: 'done' })
@@ -182,8 +198,20 @@ export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgU
   }, ctx.lockOptions)
   if (!r.ok) return { state: r.code === 'registry_unreadable' ? 'unknown' : 'failed', reason: r.detail ?? r.code }
   // 名册已落盘,账本从 creating 转 done(没转成的,下次读到「已在名册里」时补)
-  if (r.result.state === 'created') await ensureOrgUnit(ctx)
+  if (r.result.state === 'created') await ensureOrgUnit({ ...ctx, rebuild: undefined })
   return r.result
+}
+
+/** 组织的 Unit 文件夹被删了,重新建一份空的:组织还在、登录的还是那个账号才建。 */
+export async function rebuildOrgUnit(ctx: Omit<EnsureOrgUnitInput, 'org' | 'accountId' | 'rebuild'>, unitId: string, orgs: (login: OrgUnitLogin) => Promise<OrgSummary[] | null>): Promise<EnsureOrgUnitResult> {
+  const owner = orgOfUnit(ctx.registryFile, unitId)
+  if (!owner) return { state: 'unknown', reason: 'no record of its organization' }
+  let login: OrgUnitLogin | null
+  try { login = ctx.login() } catch { return { state: 'unknown', reason: 'the login is unreadable' } }
+  if (login?.accountId !== owner.accountId) return { state: 'failed', reason: 'signed in to another account' }
+  const org = (await orgs(login))?.find((o) => o.id === owner.id)
+  if (!org) return { state: 'unknown', reason: 'the organization list is unavailable or no longer includes it' }
+  return ensureOrgUnit({ ...ctx, org, accountId: owner.accountId, rebuild: unitId })
 }
 
 // ── 已有的那份:补登录 ────────────────────────────────────────────────────────────────

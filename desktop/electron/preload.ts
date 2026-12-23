@@ -19,6 +19,7 @@ import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../sh
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import { storeUnitLook, type UnitLook } from '../shared/unitSwitch'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
@@ -210,7 +211,14 @@ const api = {
       ipcRenderer.invoke('localUnits:create', input),
     chooseParent: (): Promise<{ path: string; display: string } | null> => ipcRenderer.invoke('localUnits:chooseParent'),
     addExisting: (): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> => ipcRenderer.invoke('localUnits:addExisting'),
-    open: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id),
+    open: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id, look),
+    switchTo: (id: string, look?: UnitLook): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:switchTo', id, look),
+    rebuildOrg: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:rebuildOrg', id),
+    onLook: (cb: (look: UnitLook) => void): (() => void) => {
+      const listener = (_e: unknown, look: UnitLook): void => cb(look)
+      ipcRenderer.on('unitSwitch:look', listener)
+      return () => { ipcRenderer.removeListener('unitSwitch:look', listener) }
+    },
     rename: (id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
       ipcRenderer.invoke('localUnits:rename', id, patch),
     reveal: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:reveal', id),
@@ -1163,6 +1171,11 @@ if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 // 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);
 // 文件夹 Unit 不录电脑历史(整机一份,归默认那台)。主进程对应的处理器也不注册,留着键只会 reject "No handler registered"。
 const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean; orgUnit?: boolean; accountSync?: boolean } | null
+// 从「个人」或组织那边切过来的冷启动:外观和语言赶在页面脚本之前写好,首屏不闪旧主题
+if (hostRole?.orgUnit === true || hostRole?.folderUnit !== true) {
+  const look = ipcRenderer.sendSync('unitSwitch:launchLook') as UnitLook | null
+  if (look) try { storeUnitLook(look, window.localStorage) } catch (e) { console.warn('[unit-switch] look not stored', e) }
+}
 if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
 if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
 ;(api as Record<string, unknown>).orgUnit = hostRole?.orgUnit === true

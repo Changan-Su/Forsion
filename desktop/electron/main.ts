@@ -224,7 +224,10 @@ import { macSpaceSocket, startMacSpaceLaunchers } from './macSpaceLauncher'
 import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromDataUrl, isSpaceId, spaceShortcutReceipt, spaceIconFile, spaceShortcutMetaFile, spaceWindowIdFromUrl, windowShortcutAppUserModelId, windowShortcutLink, type WindowShortcutKind } from './spaceShortcut'
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
-import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgUnitLogin, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
+import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
+import { createUnitSwitch } from './unitSwitch'
+import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
+import type { UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
@@ -307,11 +310,12 @@ const themesDir = (): string => join(tanguHomeDir(), 'themes')
 
 /** 另起一份 Forsion(默认那台 / 别的文件夹 Unit / 叫某台退出 / 把链接和文件交给默认那台):同一个可执行文件 + 开发版的 appPath,
  *  先清掉这一份的身份与重定向环境变量(localUnitSpawnEnv),detached + unref。拉不起来 = false。 */
-function spawnForsionInstance(o: { unitId?: string; quit?: boolean; forward?: string[] } = {}): boolean {
+function spawnForsionInstance({ onExit, ...o }: { unitId?: string; quit?: boolean; forward?: string[]; onExit?: (code: number | null) => void } = {}): boolean {
   try {
     const args = localUnitSpawnArgs({ appArgs: app.isPackaged ? [] : [app.getAppPath()], userDataDirSwitch: USER_DATA_DIR_SWITCH, ...o })
     const child = spawn(process.execPath, args, { env: localUnitSpawnEnv(process.env), detached: true, stdio: 'ignore' })
     child.on('error', (e) => console.error('[local-units] spawn failed:', e.message))
+    if (onExit) child.once('exit', onExit)
     child.unref()
     return typeof child.pid === 'number'
   } catch (e) {
@@ -332,6 +336,46 @@ const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch(
   log: (m) => console.log(m),
 }) : null
 if (orgUnitWatch) app.on('browser-window-focus', () => { void orgUnitWatch.check(10 * 60_000) })
+/** 主窗的渲染层挂好了(deeplink:drain 那一刻)。切过来的等它,免得露出启动画面;15 秒还没好也显示。 */
+let mainRendererUp: () => void = () => {}
+const mainRendererReady = new Promise<void>((resolve) => { mainRendererUp = resolve })
+/** 切走时收起的别的窗口(独立窗、设置、Mini),回来时放回去。 */
+let hiddenForSwitch: BrowserWindow[] = []
+function bringBackHidden(): void {
+  for (const w of hiddenForSwitch.splice(0)) if (!w.isDestroyed()) w.showInactive()
+}
+/** 冷启动时对方带过来的外观:preload 在页面脚本之前取走写好,只给主窗、只给一次。 */
+let launchLook: UnitLook | null = null
+/** 「个人」和组织的 Unit 之间原地切换(unitSwitch.ts)。普通文件夹 Unit 不参加。 */
+const unitSwitch = PRODUCT.agentBackend && !SANDBOX && (MACHINE_OWNER || LOCAL_UNIT?.marker.org) ? createUnitSwitch({
+  registryFile: LOCAL_UNIT_REGISTRY_FILE,
+  self: LOCAL_UNIT?.id ?? 'default',
+  spawn: (to, onExit) => spawnForsionInstance({ ...(to === 'default' ? {} : { unitId: to }), onExit }),
+  stopped: (to) => localUnitsHost?.stopped(to) ?? false,
+  place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
+  hide: async () => { hiddenForSwitch = await hideWindows(mainWindow) },
+  show: async (place) => {
+    await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow()
+      const web = mainWindow!.webContents
+      await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
+    }
+    hideMainOnLaunch = false
+    if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
+    bringBackHidden()
+    await showAt(mainWindow!, place, present)
+    if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) // 从后台冒出来的 app,macOS 不一定给它键盘焦点
+  },
+  reappear: () => showMainWindow(),
+  applyLook: (look) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:look', look) },
+  log: (m) => console.log(m),
+}) : null
+ipcMain.on('unitSwitch:launchLook', (e) => {
+  const mine = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
+  e.returnValue = mine ? launchLook : null
+  if (mine) launchLook = null
+})
 /** 文件夹 Unit 收到的链接 / 文件(mac 上系统可能投给它):原样交给默认那台,自己不处理。 */
 function forwardToDefaultUnit(items: string[]): void {
   if (items.length) spawnForsionInstance({ forward: items })
@@ -364,11 +408,11 @@ app.on('second-instance', (_e, argv, cwd) => {
     // 装更新前默认那台发来的退出请求:走正常退出(退出前确认照旧)
     if (argv.includes(LOCAL_UNIT_QUIT_ARG)) { isQuitting = true; app.quit(); return }
     forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)])
-    showMainWindow()
+    if (!unitSwitch?.receive()) showMainWindow()
     return
   }
   // Space 桌面快捷方式(win/linux 带着 forsion://space/<id>?window=standalone 二启):只开那个 Space 的窗,主窗不出来。
-  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a))) showMainWindow()
+  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a)) && !unitSwitch?.receive()) showMainWindow()
   for (const a of argv) if (isForsionUrl(a) && !routeSpaceWindowLink(a)) deliverDeepLink(a) // win/linux:二启的 forsion:// 在 argv 里
   for (const f of filesFromArgv(argv.slice(1), cwd)) deliverOpenFile(f) // win/linux:已开着时双击文件
 })
@@ -2513,6 +2557,8 @@ async function readVoiceCallActive(): Promise<boolean | null> {
 }
 
 function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
+  unitSwitch?.stay()
+  bringBackHidden()
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
   mainRequested = true
   hideMainOnLaunch = false
@@ -5256,6 +5302,11 @@ app.whenReady().then(async () => {
     setTaskbarIcon: LOCAL_UNIT && process.platform === 'win32' ? setWindowIcon : undefined,
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
+    unitSwitch,
+    rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
+      registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
+      defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
+    }, unitId, (login) => fetchUsableOrgs(login, desktopServiceFetch)) : undefined,
     refreshOrgLogin: orgUnitWatch ? (dir, org) => { refreshOrgUnitLogin(dir, org, currentOrgUnitLogin()) } : undefined,
     addToDesktop: (unit, o) => createWindowShortcut(LOCAL_UNIT_SHORTCUT, unit, {
       isPackaged: app.isPackaged, desktopDir: app.getPath('desktop'), execPath: process.execPath, appImage: process.env.APPIMAGE,
@@ -5845,6 +5896,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('deeplink:drain', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return []
     deepLinkReady = true
+    mainRendererUp()
     return drainDeepLinks()
   })
   ipcMain.handle('openfile:drain', (e) => {
@@ -7186,9 +7238,14 @@ app.whenReady().then(async () => {
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
   }
   startupWindowGate = false
-  hideMainOnLaunch = !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
-  createWindow(startupMainPresentation)
+  // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
+  const arriving = unitSwitch?.takeAtLaunch() ?? null
+  launchLook = arriving?.look ?? null
+  hideMainOnLaunch = !!arriving?.place || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
+  createWindow(arriving?.place ? undefined : startupMainPresentation)
   startupMainPresentation = undefined
+  if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainWindow() })
+  unitSwitch?.listen()
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {

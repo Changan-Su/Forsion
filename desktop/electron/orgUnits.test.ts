@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalUnit, listLocalUnits, localUnitPaths, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, writeLocalUnitMarker, writeLocalUnitRunRecord } from './localUnits'
-import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgUnitLedgerFile, orgUnitLogin, refreshOrgUnitLogin, withOrgUnitCheck, type OrgUnitLogin } from './orgUnits'
+import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgOfUnit, orgUnitLedgerFile, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck, type OrgUnitLogin } from './orgUnits'
 
 const jwt = (userId: string, iat: number) => `h.${Buffer.from(JSON.stringify({ userId, iat })).toString('base64url')}.s`
 const login = (userId = 'u1', iat = 100): OrgUnitLogin => orgUnitLogin({ cloudUrl: 'https://cloud.example', token: jwt(userId, iat) })!
@@ -68,6 +68,25 @@ describe('建组织的 Unit', () => {
     expect((await ensure()).state).toBe('dismissed')
     expect(rows()).toEqual([])
     expect(folders()).toEqual([])
+  })
+
+  it('文件夹没了,用户点了重建:换一份新的;文件夹还在、账号不对、组织不在了都不建', async () => {
+    const first = await ensure()
+    const id = 'unitId' in first ? first.unitId : ''
+    const rebuild = (over: Partial<Parameters<typeof rebuildOrgUnit>[0]> = {}, orgs: typeof ORG[] | null = [ORG]) => rebuildOrgUnit({ ...ctx, login: () => login(), ...over }, id, async () => orgs)
+    expect((await rebuild()).state).toBe('exists')
+    rmSync(rows()![0].path, { recursive: true })
+    expect(orgOfUnit(registryFile, id)).toEqual({ id: ORG.id, accountId: login().accountId })
+    expect((await rebuild({ login: () => login('u2') })).state).toBe('failed')
+    expect((await rebuild({}, null)).state).toBe('unknown')
+    expect((await rebuild({}, [])).state).toBe('unknown')
+    expect(rows()!.map((r) => r.id)).toEqual([id])
+    const made = await rebuild()
+    expect(made.state).toBe('created')
+    expect(rows()!.map((r) => r.id)).toEqual(['unitId' in made ? made.unitId : ''])
+    expect(rows()![0].id).not.toBe(id)
+    expect((await ensure()).state).toBe('exists')
+    expect(folders()).toEqual(['Example Org'])
   })
 
   it('用户自己加进来的同一个组织的 Unit 认得出,不另建', async () => {
