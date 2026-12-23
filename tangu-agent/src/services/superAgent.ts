@@ -95,7 +95,7 @@ export interface State {
   pauses?: Record<string, true>;
   version: 1;
   // Per-store one-time migration markers. Older engines accept and keep unknown top-level keys.
-  migrations?: { socialShareDefaultOn?: number };
+  migrations?: { socialShareDefaultOn?: number; museSaved?: number };
   cooldowns?: Record<string, number>;
   rooms?: Room[];
   blocks?: Record<string, string[]>;
@@ -136,12 +136,33 @@ function migrateGrants(s: State) {
 export function initial(): State {
   return { version: 1, profiles: {}, minds: {}, entries: [], charges: [], life: 15, social: 15 };
 }
+// Muse posts to the local feed unless the owner turned that off. Only a store that never
+// held Muse settings gets this default. Once saved, or once saved settings moved away with
+// a renamed or replaced agent folder, an earlier opt-out may exist, so publishing stays off.
+export function startingPreferences(s: State, slug: string): Preferences {
+  const held = !!s.migrations?.museSaved ||
+    Object.keys(s.profiles).some((k) => k === 'muse' || k.startsWith('muse-personal') || k.startsWith('retired-'));
+  return slug === 'muse' && !held ? { ...defaults, autoShare: true } : { ...defaults };
+}
+export function preferencesOf(s: State, slug: string): Preferences {
+  return { ...startingPreferences(s, slug), ...s.profiles[slug] };
+}
+// The background switch is the only one the owner sees for Muse, but the scheduler reads the
+// stored profile. Without this, Muse shows as on and never gets a turn.
+export function museOutOfStep(s: State, museEnabled: boolean) {
+  return museEnabled && !s.profiles.muse?.enabled;
+}
+export function alignMuse(s: State, muse: { enabled: boolean; modelId: string }, root = agentsDir()) {
+  if (!museOutOfStep(s, muse.enabled)) return;
+  if (!s.profiles.muse) bindIdentity(s, 'muse', root);
+  updatePreferences(s, 'muse', { enabled: true, model: muse.modelId });
+}
 export function valid(slug: string) {
   return typeof slug === 'string' && isValidSlug(slug) && !(slug in Object.prototype);
 }
 export function updatePreferences(s: State, slug: string, patch: Record<string, unknown>) {
   if (!valid(slug)) throw Error('Invalid agent');
-  const value = { ...defaults, ...s.profiles[slug] };
+  const value = preferencesOf(s, slug);
   for (const [k, v] of Object.entries(patch)) {
     if (k === 'life' || k === 'socialShare') {
       if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 100) throw Error('Invalid share');
@@ -248,6 +269,7 @@ export function updatePreferences(s: State, slug: string, patch: Record<string, 
     for (const e of s.entries)
       if (e.from === slug && (e.notify === 'pending' || e.notify === 'claimed')) e.notify = 'cancelled';
   s.profiles[slug] = value;
+  if (slug === 'muse') s.migrations = { ...s.migrations, museSaved: 1 };
 }
 export function statePath() {
   const owner = deps().brain?.amadeus?.accountNamespace?.();
@@ -335,6 +357,8 @@ export function state(change?: (s: State) => void, file = statePath(), preview =
       const legacy = !Object.hasOwn(p, 'feedRead') && p.social && p.share && p.autoShare;
       s.profiles[slug] = { ...defaults, ...held, ...p, feedRead: legacy || p.feedRead === true };
     }
+    // Before a renamed folder takes the profile along, remember that Muse had one.
+    if (s.profiles.muse) s.migrations = { ...s.migrations, museSaved: 1 };
     if (s.identities) reconcileIdentities(s, agentsDir());
     // Runs after the loop above, so feedRead is already an explicit value taken from the
     // pre-migration grants. Any edit migrates first, including one on a restored backup or
@@ -626,12 +650,11 @@ export function snapshot(slug: string, muse: WindowConfig, before?: string, lega
     if (reservation(c, now) === 'active') refreshAt = Math.min(refreshAt, c.at + requestGuardMs);
   }
   return {
-    ...defaults,
-    ...s.profiles[slug],
+    ...preferencesOf(s, slug),
     ...(slug === 'muse' ? { enabled: muse.enabled, model: muse.modelId } : {}),
     overview: summary,
     refreshAt: Number.isFinite(refreshAt) ? refreshAt : undefined,
-    portable: portableProfile(s.profiles[slug] ?? defaults),
+    portable: portableProfile(preferencesOf(s, slug)),
     total: muse.maxTokensPerWindow,
     hours: muse.tokenBudgetWindowHours,
     life: s.life,

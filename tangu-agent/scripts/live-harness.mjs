@@ -477,6 +477,7 @@ KEYS.push('supersocial'); OPT_IN.add('supersocial');
 KEYS.push('agentmail'); OPT_IN.add('agentmail');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('musepost'); OPT_IN.add('musepost'); // Muse posts with nothing configured but its background switch; run it alone
 KEYS.push('superboard'); OPT_IN.add('superboard');
 KEYS.push('superhome'); OPT_IN.add('superhome');
 KEYS.push('superagent'); OPT_IN.add('superagent');
@@ -1432,7 +1433,7 @@ const desktopCfg = join(OUT, 'userData', 'tangu-desktop-config.json');
 mkdirSync(dirname(OUT), { recursive: true });
 try { mkdirSync(OUT); } catch (e) { console.error(e?.code === 'EEXIST' ? `产物目录已存在:${OUT}(旧 state.db/旧 MEMORY 会污染结论,换一个或删掉)` : String(e?.message || e)); process.exit(2); }
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-if (ONLY.has('superfinding') || ONLY.has('superpost') || ONLY.has('feedsocial')) {
+if (ONLY.has('superfinding') || ONLY.has('superpost') || ONLY.has('musepost') || ONLY.has('feedsocial')) {
   const bundle = resolve(opt('plugin-src', resolve(root, '../extensions/forsion-luoshu')));
   if (!existsSync(join(bundle, 'tangu-plugins/luoshu/store.mjs'))) throw Error('Provide Luoshu with --plugin-src');
   cpSync(bundle, join(shared,'plugins/forsion-luoshu'), { recursive:true });
@@ -1442,7 +1443,7 @@ if (BLUEBIRD_SRC) {
   if (!existsSync(join(BLUEBIRD_SRC, 'harness/live-check.mjs'))) throw new Error('--plugin-src must point to the Bluebird bundle');
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
-if (ONLY.has('luoshu') && !ONLY.has('superfinding') && !ONLY.has('superpost') && !ONLY.has('feedsocial')) {
+if (ONLY.has('luoshu') && !ONLY.has('superfinding') && !ONLY.has('superpost') && !ONLY.has('musepost') && !ONLY.has('feedsocial')) {
   cpSync(resolve(root, '../extensions/forsion-luoshu'), join(shared, 'plugins/forsion-luoshu'), { recursive: true });
 }
 // board: Xuan snapshot + plugin skill + isolated vault (both blank boards) + the headless agent page, all before the engine spawns.
@@ -8779,6 +8780,25 @@ Then reply with only the command output.`,
       return {ok:!!post&&!!confirmed,detail:'one local HTML post as Aria: '+!!post+' receipt '+!!confirmed};
     } finally {
       await prefs({enabled:false});
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  // Only the background switch is touched. Any Super Agent setting saved here would hide a broken default.
+  await scenario('musepost', '卜算子缺省自动发帖（只开后台）', async () => {
+    const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
+    const read = () => api('/agent/special/super?slug=muse');
+    const muse = (await api('/agent/special/config')).config.muse;
+    try {
+      const before = (await feed({op:'list'})).posts.length;
+      await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:true,modelId:MODEL,heartbeatMinutes:0,activeHours:null}})});
+      const receipt = await until(async()=>(await read()).entries.find(e=>e.kind==='post'&&e.postId),90000);
+      const list = await feed({op:'list'});
+      const author = list.people.find(p=>p.key==='agent:muse')?.uid;
+      const posted = !!receipt && list.posts.some(p=>p.id===receipt.postId && p.author===author);
+      const view = await read();
+      return {ok:posted && list.posts.length===before+1,
+        detail:'post by Muse '+posted+' · posts '+before+' → '+list.posts.length+' · turns '+view.ledger.map(x=>x.lane+(x.failure?':'+x.failure:'')).join(',')+' · entries '+view.entries.map(e=>e.kind).join(',')};
+    } finally {
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
