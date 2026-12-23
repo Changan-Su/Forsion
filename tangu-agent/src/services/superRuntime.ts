@@ -13,7 +13,7 @@ import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { projectEvents, readProject } from './superProject.js';
 import { MASKING_BLOCKED, MASKING_FAILED } from '../llm/outboundMask.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
-import { getAgent, listAgents } from '../agents/agentRegistry.js';
+import { getAgent, isShippedAgent, listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
@@ -21,6 +21,8 @@ import { remoteLocked } from './remoteLock.js';
 import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
 import {
+  alignMuse,
+  museOutOfStep,
   planRepeat,
   repeatAt,
   choose,
@@ -286,7 +288,15 @@ export async function runSuper(
     const account = owner(),
       vault = amadeusVaultPath();
     const cfg = loadSpecialAgentsConfig().muse;
-    const s = state();
+    let s = state();
+    if (museOutOfStep(s, cfg.enabled)) {
+      try {
+        s = state((cur) => alignMuse(cur, loadSpecialAgentsConfig().muse), file);
+      } catch (e) {
+        // No Muse folder yet, or the store cannot be written. Other agents still get their turn.
+        console.warn('[super] Muse settings not aligned:', (e as Error)?.message);
+      }
+    }
     if (!Object.values(s.profiles).some((p) => p.enabled) || !isWithinActiveHours(cfg, new Date().getHours())) return;
     const eligible = (await listAgents()).filter(
       (a) =>
@@ -658,6 +668,7 @@ export async function runSuper(
           apiModelId,
           projectSource: deps().profile.appId,
           client: backgroundClientTag('muse'),
+          backgroundAgent: (await isShippedAgent(slug)) ? slug : 'custom',
           // Natural routing only. Do not send hosted quota keys or private data.
           cacheKey: model[DIRECT_MARK] ? group : undefined,
           agentId: slug,

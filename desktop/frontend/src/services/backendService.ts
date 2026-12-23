@@ -2369,7 +2369,7 @@ export interface SuperSettings {
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
     patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {}).then(result => {
-      if (patch?.enabled !== undefined) notifySuperChange()
+      if (patch && ['enabled', 'model', 'localOnly'].some((key) => key in patch)) notifySuperChange()
       return result
     })
 
@@ -2386,4 +2386,7 @@ export const getSuperCenter = (t: EngineTarget) =>
   request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
 
 export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
-  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) })
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) }).then((r) => {
+    if (center.key === 'paused') notifySuperChange()
+    return r
+  })

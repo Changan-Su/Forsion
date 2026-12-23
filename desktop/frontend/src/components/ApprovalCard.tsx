@@ -62,8 +62,8 @@ registerMessages({
     en: "Forsion account: use 1 reset card (the lowest-tier one that works for your current membership) — restores today's and this week's AI quota to 100%. The card is spent.",
   },
   'approval.preview.moveQuota': {
-    zh: 'Forsion 账号：把 AI 额度上限的 {percent}%（不够就转剩下的全部）转到后台额度（Muse 与自动化用），只在当前周期有效。转过去就转不回来。',
-    en: 'Forsion account: move {percent}% of the AI quota limit (or as much as is left) to the background quota (Muse and automations) for the current period. It cannot be moved back.',
+    zh: 'Forsion 账号：把 AI 额度上限的 {percent}%（不够就转剩下的全部）转到后台额度（Super Agent 和自动化使用云端默认后台模型时用），只在当前周期有效。转过去就转不回来。',
+    en: 'Forsion account: move {percent}% of the AI quota limit (or as much as is left) to the background quota (for Super Agents and automations on the cloud default background model) for the current period. It cannot be moved back.',
   },
   'approval.preview.feedback': {
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
