@@ -29,7 +29,7 @@ export interface AccountQuotaView {
   modelMultiplierCap?: number
   /** 限时开放中、开放给的档位含这个账号的模型(2026-11-15 起;旧服务端没有 = 没有开放)。 */
   modelTrials?: ModelTrialView[]
-  /** 后台额度(Muse / 自动化;2026-09-24 起服务端才下发,旧服务端无此字段)。 */
+  /** 后台额度(Super Agent / 自动化用云端默认后台模型时;2026-09-24 起服务端才下发,旧服务端无此字段)。 */
   background?: BackgroundQuotaView
 }
 
@@ -47,7 +47,7 @@ export interface BackgroundQuotaView {
   weeklyUsed?: number
   weeklyRemaining?: number
   weeklyPercent?: number
-  /** 用尽后改用主额度继续(缺省 false = Muse / 自动化暂停) */
+  /** 用尽后改用主额度继续(缺省 false = 用这个模型的 Super Agent / 自动化暂停) */
   autoMain?: boolean
   modelId?: string | null
 }

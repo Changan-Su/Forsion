@@ -76,6 +76,16 @@ describe('订阅登录的凭证在取用时与盘上同步', () => {
     expect((await brain().brain.llm.resolveModelAndKey('xai/grok-4.7')).apiKey).toBe('boot');
   });
 
+  it('自己接的模型:请求里没有 backgroundAgent,也不经过托管面', async () => {
+    const hosted = vi.fn();
+    const registry = createProviderRegistry([{ providerId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-user' }]);
+    const b = createMultiBrain({ llm: { buildProviderPayload: hosted }, assets: {} } as any, registry);
+    const { model, apiModelId } = await b.llm.resolveModelAndKey('deepseek/deepseek-chat');
+    const payload = await b.llm.buildProviderPayload({ model, apiModelId, messages: [{ role: 'user', content: 'hi' }], client: 'muse/1.0.0', backgroundAgent: 'my-diary' });
+    expect(hosted).not.toHaveBeenCalled();
+    expect(JSON.stringify(payload)).not.toMatch(/backgroundAgent|my-diary/);
+  });
+
   it('refreshModelKey 强制续期;云端托管模型没有这回事', async () => {
     vi.mocked(freshOAuthCred).mockResolvedValue(cred('forced'));
     const { brain: b } = brain();

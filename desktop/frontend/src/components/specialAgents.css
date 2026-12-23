@@ -61,7 +61,7 @@
 .special-save span, .special-save .btn { display: inline-flex; align-items: center; gap: 6px; }
 .special-save .special-error { color: var(--danger); margin: 0; overflow-wrap: anywhere; }
 .special-loading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text-muted); font-size: var(--ui-font-body); }
-/* Forsion 后台额度:只剩说明、Muse 专属提示与一个跳转(剩余量与操作在「Forsion 云端 → 额度与积分」);不描边(内容块)。 */
+/* Forsion 后台额度:只剩说明、哪些 Super Agent 不计入的提示与一个跳转(剩余量与操作在「Forsion 云端 → 额度与积分」);不描边(内容块)。 */
 .special-bgquota { display: grid; gap: 12px; }
 .special-bgquota > .btn { justify-self: start; }
 .special-bgquota-lead { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }

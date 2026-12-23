@@ -13,7 +13,7 @@ import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { projectEvents, readProject } from './superProject.js';
 import { MASKING_BLOCKED, MASKING_FAILED } from '../llm/outboundMask.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
-import { getAgent, listAgents } from '../agents/agentRegistry.js';
+import { getAgent, isShippedAgent, listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
@@ -668,6 +668,7 @@ export async function runSuper(
           apiModelId,
           projectSource: deps().profile.appId,
           client: backgroundClientTag('muse'),
+          backgroundAgent: (await isShippedAgent(slug)) ? slug : 'custom',
           // Natural routing only. Do not send hosted quota keys or private data.
           cacheKey: model[DIRECT_MARK] ? group : undefined,
           agentId: slug,

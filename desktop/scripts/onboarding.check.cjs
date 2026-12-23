@@ -544,7 +544,7 @@ async function main() {
     await pop.waitFor()
     await win.waitForTimeout(300)
     const popText = await pop.innerText()
-    assert(popText.includes('AI 额度的 15%') && popText.includes('只在卜算子和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
+    assert(popText.includes('AI 额度的 15%') && popText.includes('只在 Super Agent（含卜算子）和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
     const popFits = await pop.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth })
     assert(popFits, 'quota details fit inside the window')
     await win.screenshot({ path: path.join(OUT, 'zh-team-bgquota-details.png') })
