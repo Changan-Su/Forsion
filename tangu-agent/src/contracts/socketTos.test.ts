@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { guardSocketTos, type TosSocket } from './socketTos.js'
@@ -40,6 +41,11 @@ describe('guardSocketTos', () => {
     const once = proto.setTypeOfService
     expect(guardSocketTos(proto)).toBe(false)
     expect(proto.setTypeOfService).toBe(once)
+  })
+
+  it.each(['standalone/main.ts', 'tui/main.tsx'])('引擎入口 %s 的第一条 import 就是防护', (entry) => {
+    const source = readFileSync(new URL(`../${entry}`, import.meta.url), 'utf8')
+    expect(source.match(/^import .*$/m)?.[0]).toMatch(/^import '\.\.\/core\/socketTos\.js'/)
   })
 
   it.runIf('setTypeOfService' in Socket.prototype)('引擎的安装文件装到了 net.Socket 上', async () => {

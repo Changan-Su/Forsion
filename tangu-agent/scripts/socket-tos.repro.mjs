@@ -1,8 +1,8 @@
 /**
  * 复现「对端刚断开时 fetch 抛未捕获的 setTypeOfService EINVAL」,并核对 src/contracts/socketTos.ts 拦住了它。
  *   node scripts/socket-tos.repro.mjs            (用 ../desktop 里的 Electron;macOS 才会出现这个错误)
- * 对着一连上就 reset 的本机服务连发请求,四种组合各跑一个进程:Electron 主进程 / Electron 当 Node 跑(打包后的引擎),
- * 不装防护 / 装防护。EINVAL 靠抢时机,出现次数每次不同:没碰上的组合记 not-hit,不算通过,退出码 2。
+ * 对着一连上就 reset 的本机服务连发请求,四种组合各跑一个进程:Electron 主进程 / Electron 当 Node 跑(打包后的引擎用这种跑法),
+ * 不装防护 / 装防护。进程里只跑本脚本,不加载应用;各入口有没有接上防护由 socketTos.test.ts 查。EINVAL 靠抢时机,出现次数每次不同:没碰上的组合记 not-hit,不算通过,退出码 2。
  */
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'

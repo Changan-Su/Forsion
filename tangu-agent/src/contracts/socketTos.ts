@@ -15,7 +15,7 @@ export interface TosSocket { setTypeOfService?: (tos: number) => unknown }
 
 const GUARDED = Symbol.for('forsion.socketTosGuard')
 
-/** 返回是否装上;运行时没有这个方法(Node 22)或已经装过就是 false。 */
+/** 原地替换 proto 上的 setTypeOfService。返回是否装上;运行时没有这个方法(Node 22)或已经装过就是 false。 */
 export function guardSocketTos(proto: TosSocket): boolean {
   const original = proto.setTypeOfService
   if (typeof original !== 'function' || GUARDED in original) return false
