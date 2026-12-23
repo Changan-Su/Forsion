@@ -1605,7 +1605,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  触屏笔记本上分屏两篇 v4,最后挂载的那篇会抢走落点,点「+」插进背景那篇里去。
    *  所以照抄 v3 的口径:挂载先登记一次(新开一篇不点正文也能用「+」),焦点进本页再登记一次。
    *  卸载只撤自己那份;applySlash 经 hostApi 走,实例没了就是 null → fail-closed。 */
-  const stableApply = useRef((it: SlashItem) => { if (!readingRef.current) hostApi.current?.applySlashItem(it) }).current
+  const stableApply = useRef((it: SlashItem) => { if (!pipeRef.current?.readOnly && !readingRef.current) hostApi.current?.applySlashItem(it) }).current
   useEffect(() => {
     setFocusedBlockApply(stableApply)
     return () => { if (getFocusedBlockApply() === stableApply) setFocusedBlockApply(null) }

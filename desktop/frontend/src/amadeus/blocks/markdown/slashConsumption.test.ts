@@ -59,6 +59,32 @@ describe('slash consumption recovery', () => {
     expect([$head.parent.textContent, $head.parentOffset]).toEqual(['Next', 2])
   })
 
+  it('restores after edits in other blocks, at the shifted position', async () => {
+    const view = await boot('Before\n\n/Better Docs\n\nNext')
+    const consumed = consumeSlash(view, { from: 9, to: 21 })
+    view.dispatch(view.state.tr.insertText('Longer ', 1))
+    view.dispatch(view.state.tr.insertText('!', view.state.doc.content.size - 1))
+    expect(consumed.restore()).toBe(true)
+    expect(view.state.doc.children.map((n) => n.textContent)).toEqual(['Longer Before', '/Better Docs', 'Next!'])
+  })
+
+  it('restores two pending queries independently', async () => {
+    const view = await boot('/one\n\n/two')
+    const second = consumeSlash(view, { from: 7, to: 11 })
+    const first = consumeSlash(view, { from: 1, to: 5 })
+    expect(second.restore()).toBe(true)
+    expect(first.restore()).toBe(true)
+    expect(view.state.doc.children.map((n) => n.textContent)).toEqual(['/one', '/two'])
+  })
+
+  it('does not restore when the block was deleted', async () => {
+    const view = await boot('Before\n\n/Better Docs\n\nNext')
+    const consumed = consumeSlash(view, { from: 9, to: 21 })
+    view.dispatch(view.state.tr.delete(8, 10))
+    expect(consumed.restore()).toBe(false)
+    expect(view.state.doc.children.map((n) => n.textContent)).toEqual(['Before', 'Next'])
+  })
+
   it('restores inline marks together with the query', async () => {
     const view = await boot('**/Better Docs**')
     const consumed = consumeSlash(view, { from: 1, to: view.state.doc.content.size - 1 })

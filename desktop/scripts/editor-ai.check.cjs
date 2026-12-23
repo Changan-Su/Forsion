@@ -737,7 +737,7 @@ async function groupD(browser) {
       JSON.stringify({ hiddenDoc: hiddenDoc.slice(0, 60), t, d }))
     await page.close()
   }
-  // D7–D10:插件失败。放回的只能是原来那几个字,用户之后写的不许动。
+  // D7–D16:插件失败 / 取消。放回的只能是原来那几个字,用户之后写的不许动。
   const failing = async () => {
     const page = await open(browser, md)
     await page.evaluate((code) => window.__ep.loadPlugin(code, { id: 'slow-gen' }), SLOWGEN)
@@ -778,6 +778,71 @@ async function groupD(browser) {
     await page.waitForTimeout(500)
     const after = await paras(page)
     check('D9 失败时在源码模式 → 源码里不冒出来,切回可视再放回', !ta.includes('/slowgen') && same(after, BACK), JSON.stringify({ ta, after }))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await caretAfterText(page, '第三段')
+    await page.keyboard.type('别处')
+    await caretAfterText(page, '第一段')
+    await page.keyboard.type('前面')
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    const c = await caretPara(page)
+    check('D12 等待期间在前后别的段打字 → 失败后照样放回原处,光标留在用户那里',
+      same(after, ['标题', '第一段前面文字。', '/slowgen', '第二段文字。', '第三段别处文字。']) && c.para === '第一段前面文字。' && c.off === 5, JSON.stringify({ after, c }))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await caretAfterText(page, '第二段文字。')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('/slowgen', { delay: 15 })
+    await page.waitForTimeout(350)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(2300)
+    const after = await paras(page)
+    check('D13 两个插件项同时在跑、都失败 → 两处都放回', same(after, ['标题', '第一段文字。', '/slowgen', '第二段文字。', '/slowgen', '第三段文字。']), JSON.stringify(after))
+    await page.close()
+  }
+  {
+    const page = await open(browser, md)
+    await page.evaluate((code) => window.__ep.loadPlugin(code, { id: 'slow-gen' }), SLOWGEN)
+    await page.evaluate(() => { window.__slowOut = '' })
+    await page.waitForTimeout(300)
+    await pickSlow(page)
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    check('D14 插件返回空串(用户在插件里取消)→ 放回原处', same(after, BACK), JSON.stringify(after))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await page.evaluate(() => window.__upage.setEditorMode('source'))
+    await page.waitForSelector('textarea.amx-source')
+    await page.evaluate(() => { const t = document.querySelector('textarea.amx-source'); const at = t.value.indexOf('第三段') + 3; t.focus(); t.setSelectionRange(at, at) })
+    await page.keyboard.type('源码里改')
+    await page.waitForTimeout(1900)
+    await page.evaluate(() => window.__upage.setEditorMode('wysiwyg'))
+    await page.waitForSelector('.unified-body .ProseMirror')
+    await page.waitForTimeout(500)
+    const after = await paras(page)
+    check('D15 在源码模式改了别的段、期间失败 → 切回后放回,源码里的修改还在', same(after, ['标题', '第一段文字。', '/slowgen', '第二段文字。', '第三段源码里改文字。']), JSON.stringify(after))
+    await page.close()
+  }
+  // 手机「+」面板走 getFocusedBlockApply,不经编辑器按键:锁定页必须自己拦。
+  for (const [flags, want] of [['', true], ['&uro', false]]) {
+    const page = await open(browser, md, flags)
+    const r = await page.evaluate(async ({ MOD }) => {
+      const m = await eval(MOD)('/src/amadeus/blocks/markdown/MarkdownBlock\\.tsx(\\?|$)', '/src/amadeus/blocks/markdown/MarkdownBlock.tsx')
+      let ran = false
+      const before = window.__upage.probe.view().state.doc.textContent
+      const apply = m.getFocusedBlockApply()
+      apply?.({ id: 'x', label: 'X', group: 'T', scaffold: '', run: async () => { ran = true; return 'LOCK_OUT' } })
+      await new Promise((done) => setTimeout(done, 500))
+      return { registered: !!apply, ran, changed: window.__upage.probe.view().state.doc.textContent !== before }
+    }, { MOD })
+    check(`D16 「+」面板选插件项:${want ? '可编辑页照常执行' : '只读页不执行、不改文档'}`, r.registered && r.ran === want && r.changed === want, JSON.stringify(r))
     await page.close()
   }
   // 切进阅读要先存盘(写延迟拉长这段时间):失败落在存盘途中 / 落在阅读期间,都不许写进文档。
