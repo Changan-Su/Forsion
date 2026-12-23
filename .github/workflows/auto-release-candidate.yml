@@ -1,7 +1,7 @@
 name: auto-release-candidate
 
-# 桌面版本号在 main 上变了(发版 PR 合并)就启动 build-desktop 的候选构建,打 tag 时可直接复用。
-# 只构建候选,不打 tag、不发布。不启动的情形见 desktop/scripts/start-release-candidate.cjs。
+# main 上的推送改了桌面版本号(通常是发版 PR 合并)就启动 build-desktop 的候选构建。
+# 候选全绿后,同一提交打 tag 时可以复用。这里不打 tag、不发布。不启动的情形见 desktop/scripts/start-release-candidate.cjs。
 on:
   push:
     branches: [main]

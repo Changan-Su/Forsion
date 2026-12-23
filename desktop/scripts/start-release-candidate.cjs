@@ -5,7 +5,8 @@ const { candidateBranches } = require('./find-release-candidate.cjs')
 
 const WORKFLOW = 'build-desktop.yml'
 
-// Checks run cheapest first; an unreadable input throws instead of counting as "changed" or "absent".
+// Throws when a needed build was not started, so the workflow run fails visibly. Unreadable input
+// also throws; it never counts as "changed" or "absent".
 function startCandidate({ repo, commit, before, branch }, io) {
   const version = io.version(commit)
   if (io.version(before) === version) return { started: false, reason: 'desktop version is still ' + version }
@@ -16,17 +17,24 @@ function startCandidate({ repo, commit, before, branch }, io) {
   const existing = io.runs(commit).find(run => run.event === 'workflow_dispatch' && run.head_sha === commit &&
     branches.includes(run.head_branch) && run.head_repository?.full_name === repo &&
     (run.status !== 'completed' || (run.conclusion === 'success' && io.hasReceipt(run.id))))
-  if (existing) return { started: false, reason: 'run ' + existing.id + ' already covers this commit' }
+  if (existing?.status === 'completed') return { started: false, reason: 'run ' + existing.id + ' is a candidate for this commit' }
+  // The API does not expose build_target, so an unfinished run may cover only some platforms.
+  if (existing) return { started: false, warn: true, reason: 'run ' + existing.id + ' is already building this commit; check that it uses build_target=all' }
 
-  // A version the release gate rejects would fail only after every platform has been built.
+  // The candidate's own gate runs beside the platform builds and does not stop them.
   io.gate(tag)
 
-  // Dispatch builds the branch head, and only the exact tagged commit can be reused.
-  const head = io.head(branch)
-  if (head !== commit) {
-    return { started: false, warn: true, reason: branch + ' has moved to ' + head + '; start the candidate by hand for the commit to release' }
+  // Dispatch builds the branch head, and a tag can reuse only a build of its exact commit.
+  const requireHead = state => {
+    const head = io.head(branch)
+    if (head !== commit) {
+      throw new Error(state + ': ' + branch + ' moved from ' + commit + ' to ' + head + '. To release the newer commit, check its ' +
+        'candidate run or start one: gh workflow run ' + WORKFLOW + ' --repo ' + repo + ' --ref ' + branch + ' -f build_target=all')
+    }
   }
+  requireHead('Candidate not started')
   io.dispatch(branch)
+  requireHead('Candidate may have built another commit')
   return { started: true, reason: 'candidate build started for ' + tag + ' at ' + commit }
 }
 
@@ -50,6 +58,6 @@ if (require.main === module) {
     head: name => api('git/ref/heads/' + name).object.sha,
     dispatch: name => run('gh', ['workflow', 'run', WORKFLOW, '--repo', repo, '--ref', name, '-f', 'build_target=all']),
   })
-  console.log((result.warn ? '::warning title=Release candidate not started::' : '') + result.reason)
+  console.log((result.warn ? '::warning title=Release candidate needs a check::' : '') + result.reason)
 }
 module.exports = { startCandidate }

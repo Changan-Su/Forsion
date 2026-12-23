@@ -31,9 +31,12 @@ test('an unchanged version or an existing tag starts nothing', () => {
   }
 })
 
-test('a running or usable candidate for the same commit is not built twice', () => {
-  for (const delta of [{}, { head_branch: 'release/1.2.4' }, { status: 'in_progress', conclusion: null }]) {
-    assert.deepEqual(start({ runs: () => [{ ...run, ...delta }] }).calls, [])
+test('a usable candidate is not built twice, and an unfinished run is reported for checking', () => {
+  for (const [delta, warn] of [[{}, undefined], [{ head_branch: 'release/1.2.4' }, undefined],
+    [{ status: 'in_progress', conclusion: null }, true]]) {
+    const result = start({ runs: () => [{ ...run, ...delta }] })
+    assert.deepEqual(result.calls, [])
+    assert.equal(result.warn, warn)
   }
 })
 
@@ -52,8 +55,8 @@ test('a rejected version and an unreadable previous version stop before the buil
   }
 })
 
-test('a default branch that has moved on is reported instead of building another commit', () => {
-  const result = start({ head: () => 'newer', dispatch: () => assert.fail('must not start') })
-  assert.equal(result.started, false)
-  assert.equal(result.warn, true)
+test('a default branch that moves before or during the start fails the run', () => {
+  assert.throws(() => start({ head: () => 'newer', dispatch: () => assert.fail('must not start') }), /not started/)
+  const heads = ['new', 'newer']
+  assert.throws(() => start({ head: () => heads.shift() }), /may have built another commit/)
 })
