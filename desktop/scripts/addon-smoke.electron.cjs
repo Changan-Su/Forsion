@@ -3765,7 +3765,7 @@ async function rebaseScenario(root) {
       const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
       j.backupIsOriginal = !!disk && hashDir(path.join(rebaseDir, disk.id, 'backup')) === original
       j.pluginVersionsTouched = fs.existsSync(path.join(home, 'plugins', '.plugin-versions'))
-      await waitFor(async () => (await readRbRow(fl))?.adapted === true, 20000)
+      await waitFor(async () => { const row = await readRbRow(fl); return row?.adapted === true && row.state !== 'mismatch' }, 20000) // 标记先出现,体检随后才更新
       j.rowAfter = await readRbRow(fl)
       const after0 = await win.evaluate(() => globalThis.__rb.after)
       mark('honest:palette')
