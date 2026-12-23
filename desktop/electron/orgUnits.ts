@@ -11,8 +11,8 @@
  *   · 登录和配置在登记之前写好:名册里不会出现一份没登录的。
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { lstatSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import { isValidLocalUnitName, localUnitFolderName, parseLocalUnitOrg, type LocalUnitMarker, type LocalUnitOrg } from '../shared/localUnits'
 import { forsionAccountId } from '../shared/forsionAccount'
 import {
@@ -67,7 +67,7 @@ function readLedger(file: string): Ledger | null {
   try {
     const j = JSON.parse(raw) as Partial<Ledger> | null
     const ok = j?.schema === 1 && Array.isArray(j.orgs) && j.orgs.every((o) => !!o && [o.accountId, o.orgId, o.unitId, o.path].every((v) => typeof v === 'string' && v !== '')
-      && (o.state === 'creating' || o.state === 'done') && typeof o.at === 'number')
+      && isAbsolute(o.path) && (o.state === 'creating' || o.state === 'done') && typeof o.at === 'number')
     return ok ? (j as Ledger) : null
   } catch { return null }
 }
@@ -76,17 +76,25 @@ function readLedger(file: string): Ledger | null {
 
 const json = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`
 
-/** 给一份从没打开过的 Unit 写好登录和配置。config.json 先写:引擎首启看到「没有 config.json、有 auth.json」会当旧配置收走,等于退出登录。 */
+/** 给一份从没打开过的 Unit 补齐登录和配置,已经有的文件不碰(上次没建完的,用户可能动过)。
+ *  config.json 先写:引擎首启看到「没有 config.json、有 auth.json」会当旧配置收走,等于退出登录。 */
 function seedNewUnit(p: LocalUnitPaths, login: OrgUnitLogin): void {
   for (const d of [p.home, p.appData, p.workspace]) mkdirSync(d, { recursive: true })
-  writeAtomicSync(join(p.home, 'config.json'), json({ cloud: { url: login.cloudUrl } }), undefined, 0o600)
-  writeAtomicSync(join(p.appData, 'tangu-desktop-config.json'), json({ mode: 'managed' }), undefined, 0o600)
-  writeAtomicSync(join(p.home, 'auth.json'), json({ cloudUrl: login.cloudUrl, token: login.token }), undefined, 0o600)
+  const fill = (file: string, content: unknown): void => {
+    try { lstatSync(file); return } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+    writeAtomicSync(file, json(content), undefined, 0o600)
+  }
+  fill(join(p.home, 'config.json'), { cloud: { url: login.cloudUrl } })
+  fill(join(p.appData, 'tangu-desktop-config.json'), { mode: 'managed' })
+  fill(join(p.home, 'auth.json'), { cloudUrl: login.cloudUrl, token: login.token })
 }
 
 export interface EnsureOrgUnitInput extends LocalUnitsContext {
   org: OrgSummary
-  login: OrgUnitLogin
+  /** 组织列表是用哪个账号要来的。 */
+  accountId: string
+  /** 现在的登录(读不出时抛)。拿到名册锁之后再读:等锁的时候可能已经换了账号或退出。 */
+  login(): OrgUnitLogin | null
   defaultParent: string
   /** 组织名用不了当文件夹名时(比如只有符号)用它。 */
   fallbackName: string
@@ -100,11 +108,14 @@ export type EnsureOrgUnitResult =
 
 export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgUnitResult> {
   const ledgerFile = orgUnitLedgerFile(ctx.registryFile)
-  const org: LocalUnitOrg = { id: ctx.org.id, accountId: ctx.login.accountId }
+  const org: LocalUnitOrg = { id: ctx.org.id, accountId: ctx.accountId }
   const sameOrg = (o: LocalUnitOrg | undefined): boolean => o?.id === org.id && o.accountId === org.accountId
   const now = ctx.now ?? Date.now()
 
   const r = await mutateLocalUnitRegistry<EnsureOrgUnitResult>(ctx.registryFile, (reg, mine) => {
+    let login: OrgUnitLogin | null
+    try { login = ctx.login() } catch { return { result: { state: 'unknown', reason: 'the login is unreadable' } } }
+    if (login?.accountId !== org.accountId) return { result: { state: 'unknown', reason: 'the signed-in account changed' } }
     const ledger = readLedger(ledgerFile)
     if (!ledger) return { result: { state: 'unknown', reason: 'the organization Unit ledger is unreadable' } }
     const record = (e: Pick<LedgerEntry, 'unitId' | 'path' | 'state'>): void => {
@@ -122,11 +133,12 @@ export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgU
         return { result: { state: 'exists', unitId: known.unitId } }
       }
       if (known.state === 'done') return { result: { state: 'dismissed', unitId: known.unitId } }
-      // 上次崩在登记之前:从没打开过,文件夹还在就重写一遍配置、接着登记;不在或认不出就另建一个
+      // 上次崩在登记之前:从没打开过,文件夹还在就补齐配置、接着登记;文件夹不在了、或那里已经是别的 Unit,就另建一个
       const m = readLocalUnitMarkerState(known.path)
+      if (m.state === 'unreadable') return { result: { state: 'unknown', reason: `the marker of Unit ${known.unitId} is unreadable` } }
       if (m.state === 'valid' && m.marker.id === known.unitId && m.marker.channel === ctx.channel && sameOrg(m.marker.org)
         && localUnitFolderSafe(known.path) && !localUnitOverlap(known.path, ctx.guard)) {
-        seedNewUnit(localUnitPaths(known.path), ctx.login)
+        seedNewUnit(localUnitPaths(known.path), login)
         return register(known.unitId, known.path)
       }
     } else {
@@ -134,7 +146,7 @@ export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgU
       let unreadable = ''
       for (const u of reg.units) {
         const m = readLocalUnitMarkerState(u.path)
-        if (m.state === 'valid' && m.marker.id === u.id && sameOrg(m.marker.org)) {
+        if (m.state === 'valid' && m.marker.id === u.id && m.marker.channel === ctx.channel && sameOrg(m.marker.org)) {
           record({ unitId: u.id, path: u.path, state: 'done' })
           return { result: { state: 'exists', unitId: u.id } }
         }
@@ -161,9 +173,9 @@ export async function ensureOrgUnit(ctx: EnsureOrgUnitInput): Promise<EnsureOrgU
       record({ unitId, path: target, state: 'creating' })
       const marker: LocalUnitMarker = { schema: 2, id: unitId, name, icon: ORG_UNIT_ICON, channel: ctx.channel, createdAt: now, org }
       writeLocalUnitMarker(target, marker, mine) // 先写标记再放登录:半途崩掉也认得出这是自己建的
-      seedNewUnit(localUnitPaths(target), ctx.login)
+      seedNewUnit(localUnitPaths(target), login)
     } catch (e) {
-      try { rmSync(target, { recursive: true, force: true }) } catch { /* 留着也没登记,下次换个名字建 */ }
+      try { rmdirSync(target) } catch { /* 只收空文件夹;有标记的下次接着用 */ }
       throw e
     }
     return register(unitId, target)
@@ -210,7 +222,7 @@ export interface OrgUnitWatchDeps {
   /** 现在的登录;没登录 = null;读不出时抛。 */
   login(): OrgUnitLogin | null
   orgs(login: OrgUnitLogin): Promise<OrgSummary[] | null>
-  ensure(org: OrgSummary, login: OrgUnitLogin): Promise<EnsureOrgUnitResult>
+  ensure(org: OrgSummary, accountId: string): Promise<EnsureOrgUnitResult>
   log(message: string): void
   now?(): number
 }
@@ -228,11 +240,7 @@ export function createOrgUnitWatch(d: OrgUnitWatchDeps): { check(minGapMs?: numb
     const orgs = await d.orgs(login)
     if (!orgs) return
     for (const org of orgs) {
-      // 等列表的时候换了账号 / 退出了:这一轮作废
-      let current: OrgUnitLogin | null = null
-      try { current = d.login() } catch { return }
-      if (current?.accountId !== login.accountId) return
-      const r = await d.ensure(org, current)
+      const r = await d.ensure(org, login.accountId)
       if (r.state === 'created') d.log(`[org-units] created a Unit for organization ${org.id}: ${r.unitId}`)
       else if (r.state === 'unknown' || r.state === 'failed') d.log(`[org-units] organization ${org.id}: ${r.state}, ${r.reason}`)
     }

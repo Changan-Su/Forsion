@@ -97,7 +97,7 @@ import { downloadUrlFor, installCommandFor, requiredProgram } from './envInstall
 import { createKeepAwake } from './keepAwake'
 import { createMcpLifecycle, startForsionMcp } from './mcpServer'
 import { createHash, randomBytes } from 'node:crypto'
-import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
+import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
@@ -320,14 +320,14 @@ function spawnForsionInstance(o: { unitId?: string; quit?: boolean; forward?: st
   }
 }
 /** 现在的登录;没登录 = null;auth.json 读不出 = 抛(不能当没登录)。 */
-const currentOrgUnitLogin = (): ReturnType<typeof orgUnitLogin> => { assertTanguCredsWritable(); return orgUnitLogin(loadTanguCreds()) }
+const currentOrgUnitLogin = (): ReturnType<typeof orgUnitLogin> => orgUnitLogin(readTanguCredsStrict())
 /** 加入了组织就给它单独建一份 Unit(orgUnits.ts)。只有默认那台做。 */
 const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
   login: currentOrgUnitLogin,
   orgs: (login) => fetchUsableOrgs(login, desktopServiceFetch),
-  ensure: (org, login) => ensureOrgUnit({
+  ensure: (org, accountId) => ensureOrgUnit({
     registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
-    defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, login, fallbackName: mt('main.localUnits.orgFallbackName'),
+    defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
   }),
   log: (m) => console.log(m),
 }) : null

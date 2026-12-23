@@ -22,7 +22,7 @@ beforeEach(() => {
 })
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 
-const ensure = (over: Partial<Parameters<typeof ensureOrgUnit>[0]> = {}) => ensureOrgUnit({ ...ctx, org: ORG, login: login(), ...over })
+const ensure = (over: Partial<Parameters<typeof ensureOrgUnit>[0]> = {}) => ensureOrgUnit({ ...ctx, org: ORG, accountId: login().accountId, login: () => login(), ...over })
 const rows = () => { const r = readLocalUnitRegistry(registryFile); return r.state === 'ok' ? r.registry.units : null }
 const readJson = (f: string) => JSON.parse(readFileSync(f, 'utf8'))
 const folders = () => (existsSync(units) ? readdirSync(units).sort() : [])
@@ -54,7 +54,7 @@ describe('建组织的 Unit', () => {
     writeFileSync(join(units, 'Example Org', 'mine.txt'), 'x')
     await ensure()
     await ensure({ org: { id: 'org-2', name: 'Example Org' } })
-    await ensure({ login: login('u2') })
+    await ensure({ accountId: login('u2').accountId, login: () => login('u2') })
     expect(folders()).toEqual(['Example Org', 'Example Org 2', 'Example Org 3', 'Example Org 4'])
     expect(readdirSync(join(units, 'Example Org'))).toEqual(['mine.txt'])
     expect(rows()).toHaveLength(3)
@@ -116,6 +116,37 @@ describe('建组织的 Unit', () => {
     expect(readJson(orgUnitLedgerFile(registryFile)).orgs[0].state).toBe('done')
   })
 
+  it('接着建的时候不碰已经有的文件;那份的标记读不出就停下,账本里的相对路径当读不出', async () => {
+    await ensure()
+    const p = localUnitPaths(rows()![0].path)
+    const ledger = readJson(orgUnitLedgerFile(registryFile))
+    const crash = (over = {}) => {
+      writeFileSync(registryFile, JSON.stringify({ schema: 1, units: [] }))
+      writeFileSync(orgUnitLedgerFile(registryFile), JSON.stringify({ schema: 1, orgs: [{ ...ledger.orgs[0], state: 'creating', ...over }] }))
+    }
+    crash({ path: 'units/Example Org' })
+    expect((await ensure()).state).toBe('unknown')
+    const marker = readFileSync(p.marker, 'utf8')
+    writeFileSync(p.marker, '{')
+    crash()
+    expect((await ensure()).state).toBe('unknown')
+    writeFileSync(p.marker, marker)
+    writeFileSync(join(p.home, 'auth.json'), 'someone else')
+    writeFileSync(join(p.home, 'config.json'), '{"mine":1}')
+    expect((await ensure()).state).toBe('created')
+    expect(readFileSync(join(p.home, 'auth.json'), 'utf8')).toBe('someone else')
+    expect(readFileSync(join(p.home, 'config.json'), 'utf8')).toBe('{"mine":1}')
+    expect(folders()).toEqual(['Example Org'])
+  })
+
+  it('等名册锁的时候换了账号、退出了、登录读不出 → 不建', async () => {
+    for (const now of [() => login('u2'), () => null, () => { throw new Error('unreadable') }]) {
+      expect((await ensure({ login: now })).state).toBe('unknown')
+    }
+    expect(folders()).toEqual([])
+    expect(existsSync(orgUnitLedgerFile(registryFile))).toBe(false)
+  })
+
   it('组织名当不了文件夹名 → 用缺省名', async () => {
     await ensure({ org: { id: 'org-1', name: '...' } })
     expect(folders()).toEqual(['Organization'])
@@ -167,17 +198,15 @@ describe('打开前补登录', () => {
 })
 
 describe('什么时候查', () => {
-  it('没登录、登录读不出、列表不知道 → 不建;等列表时换了账号 → 这一轮作废', async () => {
-    const make = vi.fn(async () => ({ state: 'exists' as const, unitId: 'x' }))
+  it('没登录、登录读不出、列表不知道 → 不建;要建时交代列表是哪个账号的', async () => {
+    const make = vi.fn(async (..._a: unknown[]) => ({ state: 'exists' as const, unitId: 'x' }))
     const run = (l: () => OrgUnitLogin | null, orgs: () => Promise<typeof ORG[] | null>) => createOrgUnitWatch({ login: l, orgs, ensure: make, log: () => {} }).check()
     await run(() => null, async () => [ORG])
     await run(() => { throw new Error('unreadable') }, async () => [ORG])
     await run(() => login(), async () => null)
-    let who = 'u1'
-    await run(() => login(who), async () => { who = 'u2'; return [ORG] })
     expect(make).not.toHaveBeenCalled()
     await run(() => login(), async () => [ORG])
-    expect(make).toHaveBeenCalledTimes(1)
+    expect(make.mock.calls).toEqual([[ORG, login().accountId]])
   })
   it('同一时刻只跑一轮;跑的时候又被叫,跑完补一轮;带间隔的不补', async () => {
     let t = 1000
