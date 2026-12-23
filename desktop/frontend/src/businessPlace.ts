@@ -26,6 +26,12 @@ const isBusiness = (pluginId: string): boolean => businessPlugin()?.id === plugi
 export const useBusinessPlace = create<BusinessPlace & { aside: boolean; quiet: boolean }>(() => ({ state: 'here', unitIds: [], aside: false, quiet: false }))
 /** 因为归了组织那边而没登记的 Space。 */
 export const asideSpaces = new Set<string>()
+/** 收起之前的提醒、桌面快捷方式还指着它:切到接手的那个组织。 */
+export function openAsideSpace(spaceId: string): boolean {
+  const unit = asideSpaces.has(spaceId) ? useBusinessPlace.getState().unitIds[0] : undefined
+  if (unit) void import('./components/localUnits').then((m) => m.switchToUnit(unit))
+  return !!unit
+}
 export const pluginSetAside = (pluginId: string): boolean => useBusinessPlace.getState().aside && isBusiness(pluginId)
 
 const HELD_MAX = 50
@@ -65,7 +71,7 @@ export function businessPlaceKnown(onAside: () => void): Promise<void> {
     const api = typeof window === 'undefined' ? undefined : window.tangu?.localUnits
     if (!api?.businessPlace) return
     try {
-      setPluginNoticeGate(businessNoticeMayShow)
+      setPluginNoticeGate(businessNoticeMayShow, openAsideSpace)
       api.onBusinessPlace(applyBusinessPlace)
       useSpaceStore.subscribe((s, p) => {
         const cur = useBusinessPlace.getState()

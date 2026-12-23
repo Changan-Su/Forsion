@@ -47,7 +47,7 @@ import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { closeWebFloatingPanel, getWebFloatingPanel, subscribeWebFloatingPanel } from './pluginPanelSeam'
 import { homeTarget } from './services/engine/targets'
 import { readTanguShell, TanguBtwHost } from './amadeus/plugins/tanguSeam'
-import { asideSpaces, useBusinessPlace } from './businessPlace'
+import { openAsideSpace } from './businessPlace'
 
 const PREVIEW_SIZES: Array<[number, string]> = [[390, 'iPhone'], [414, 'Max'], [768, 'iPad']]
 /** 桌面/web 移动预览「手机框」:套在整个 app 外(引擎壳 + 设置/商店/成就等 fixed 浮层),
@@ -119,9 +119,8 @@ export function Root() {
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
     if (action === 'open-studio-item' && payload) void import('./views/tanguPageNav').then(m => m.openStudioItem(payload))
     if (action === 'open-space' && payload) {
-      const org = asideSpaces.has(payload) ? useBusinessPlace.getState().unitIds[0] : undefined // 桌面快捷方式等:商业版归组织那边了就切过去
       if (useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
-      else if (org) void import('./components/localUnits').then((m) => m.switchToUnit(org))
+      else openAsideSpace(payload)
     }
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)

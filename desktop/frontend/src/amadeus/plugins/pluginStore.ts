@@ -926,7 +926,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // 带目标(2026-12-19+,openTargets.ts):开到别的窗口的先把目标留好再开;就地打开的在新布局建好后交给本窗口的 onOpenTarget。
     openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
-      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
+      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return openAside?.(id) ?? false
       const target = opts && typeof opts === 'object' && 'target' in opts ? { value: opts.target } : null
       return openSpaceWithTarget(pluginId, id, target, { kind: 'plugin', container: pluginId }, () => alive)
     },
@@ -1965,7 +1965,9 @@ export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) =>
 
 /** 宿主可以拦下某个插件的提醒:返回 false = 它收下了 send,之后补弹还是丢掉由它定(frontend/src/businessPlace.ts)。 */
 let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
-export const setPluginNoticeGate = (gate: typeof noticeGate): void => { noticeGate = gate }
+/** 插件要打开的 Space 被宿主收起来了:交给宿主去别处打开,true = 接了。 */
+let openAside: ((spaceId: string) => boolean) | null = null
+export const setPluginNoticeGate = (gate: typeof noticeGate, open: typeof openAside): void => { noticeGate = gate; openAside = open }
 
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
