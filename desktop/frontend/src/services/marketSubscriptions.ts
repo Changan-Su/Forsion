@@ -31,7 +31,7 @@ import { compareAppVersions, marketplaceCompatibility } from '../../../shared/ma
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonDataChoicesOf, grantBridge, readGrants, writeGrants } from '../amadeus/plugins/addons/dataAccess'
 import { MARKET_ITEM_ID } from '../../../shared/products'
-import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration, isLegacyGrantNote, legacyGrantKey, type GrantState, type GrantDecision, type GrantRecord, type GrantReason, type LegacyGrantNote } from '../../../shared/addonDataAccess'
+import { SEALED_BASES, UNBOUND_LEGACY_REFUSAL, grantGeneration, isLegacyGrantNote, legacyGrantKey, validBasePackage, type GrantState, type GrantDecision, type GrantRecord, type GrantReason, type LegacyGrantNote } from '../../../shared/addonDataAccess'
 import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { panelToast } from '../components/PanelNotice'
@@ -188,14 +188,39 @@ function dataAccessOf(raw: unknown): Record<string, boolean> {
   return out
 }
 
-export const listSubscriptions = async (): Promise<SubscriptionList> => parseList(await call<unknown>('/market/subscriptions'))
-async function listSubscriptionsForSetting(account: string): Promise<SubscriptionList> {
+export const listSubscriptions = async (account?: string): Promise<SubscriptionList> =>
+  parseList(await call<unknown>('/market/subscriptions', 'GET', undefined, account))
+async function listForGrants(account: string): Promise<SubscriptionList> {
   const status = await window.tangu?.authStatus?.().catch(() => null)
   if (!status) throw accountUnverified()
   if (accountKeyOf(status) !== account) {
     accountChanged(account)
   }
-  return parseList(await dispatch<unknown>('/market/subscriptions', 'GET', undefined, account, true))
+  const raw = await dispatch<unknown>('/market/subscriptions', 'GET', undefined, account, true)
+  const list = parseList(raw)
+  // Display can skip broken rows. A missing row here retires an outstanding
+  // decision, so require a complete, unambiguous answer before applying it.
+  const invalid = () => new SubscriptionError(0, 'bad_answer', translate('market.subs.requestFailed', { status: 0 }))
+  if (!object(raw) || !Array.isArray(raw.items) ||
+      (raw.caps !== undefined && (!Array.isArray(raw.caps) || raw.caps.some(v => typeof v !== 'string')))) throw invalid()
+  const ids = new Set<string>()
+  for (const row of raw.items) {
+    if (!object(row) || !str(row.itemId) || ids.has(str(row.itemId)) || !object(row.dataAccess) ||
+        (hasPatch(list.caps) && !str(row.subscriptionId)) ||
+        Object.entries(row.dataAccess).some(([id, value]) => !id || typeof value !== 'boolean')) throw invalid()
+    ids.add(str(row.itemId))
+    const addon = object(row.item) ? row.item.addon : undefined
+    if (addon == null) continue // Delisted items can lack add-on details.
+    if (!object(addon) || !Array.isArray(addon.parents) || !addon.parents.length) throw invalid()
+    const parents = new Set<string>(), packages = new Set<string>()
+    for (const p of addon.parents) {
+      if (!object(p) || !str(p.id) || !validBasePackage(p.packageId) ||
+          parents.has(str(p.id)) || packages.has(p.packageId)) throw invalid()
+      parents.add(str(p.id))
+      packages.add(p.packageId)
+    }
+  }
+  return list
 }
 /** Without `dataAccess` no body: the stored choice stays as it is. With it, that whole cell is replaced (C3: send every parent). */
 export const subscribeAddon = (itemId: string, dataAccess?: Record<string, boolean>, account?: string): Promise<unknown> =>
@@ -359,6 +384,7 @@ const snap = (s: Subscription, id: string) => ({
 
 interface Confirmation {
   seen?: Record<string, number>
+  epoch?: number
   account: string | null
   itemId: string
   slug: string
@@ -379,7 +405,8 @@ export async function confirmGrant(c: Confirmation): Promise<GrantState> {
     }
   }
   const patch: Record<string, GrantDecision> = {}
-  // Settings are local until the detail read supplies a parent ID.
+  // A settings refusal is durable before looking up the parent. It cannot
+  // be sent until the lookup and account checks succeed.
   const record = c.mode === 'install' || c.mode === 'collection'
   const modern = record && hasPatch(c.caps)
   for (const { id, packageId: base } of c.parents) {
@@ -402,7 +429,7 @@ export async function confirmGrant(c: Confirmation): Promise<GrantState> {
       throw new Error(translate('market.subs.decisionChanged'))
     }
   }
-  return writeGrants(grantBridge().confirm(c.account, c.slug, patch, record))
+  return writeGrants(grantBridge().confirm(c.account, c.slug, patch, c.mode === 'settings' ? 'setting' : record, c.epoch))
 }
 
 function staleAllow(state: GrantState, { slug, base, record }: Entry) {
@@ -462,7 +489,11 @@ async function sendPatch(e: Entry, afterPost = false): Promise<void> {
     if (!(error instanceof SubscriptionError) || notThisItem(error)) throw error
     if (!definitive(error)) return
     const { reason, values } = error
-    if (error.status === 409 && reason === 'not_subscribed') { await retire(e); return }
+    if (error.status === 409 && reason === 'not_subscribed') {
+      if (r.want) await settle(e, 'no-instance')
+      else await retire(e)
+      return
+    }
     if (error.status === 409 && (reason === 'changed' || reason === 'replaced')) {
       const done = values?.dataAccess?.[id] === r.want && values?.digest === digest
       await settle(e, done ? undefined : reason)
@@ -493,8 +524,9 @@ async function sendWhole(batch: Entry[], cell: Cell | ((now: GrantState) => Cell
 // An older lookup may not enqueue work for a subsequent local decision.
 export async function queueSetting(account: string, slug: string, base: string, saved: GrantState, parentId: string, want: boolean) {
   const gen = saved.gens[slug][base]
-  const queued = await writeGrants(grantBridge().queueSetting(account, slug, base, gen, parentId, want))
-  return queued.records[account]?.[slug]?.[base]?.gen === gen ? queued : null
+  const epoch = saved.epochs?.[slug] ?? 0
+  const queued = await writeGrants(grantBridge().queueSetting(account, slug, base, gen, parentId, want, epoch))
+  return (queued.epochs?.[slug] ?? 0) === epoch && queued.records[account]?.[slug]?.[base]?.gen === gen ? queued : null
 }
 
 // Persist the GET before computing ft1. After an exit, replay must finish
@@ -506,13 +538,13 @@ export function pushDataAccess(account: string, slug: string, base: string, save
     const entry: Entry = { account, slug, base, record: r, currentSetting: true }
     await migrateGrantNotes()
     if (!(await stillSending([entry]))) return
-    const list = await listSubscriptionsForSetting(account).catch(async (error) => {
+    const list = await listForGrants(account).catch(async (error) => {
       if (error instanceof SubscriptionError) {
         if (error.status === 404 && error.code === 'market_addon_disabled') {
           await retire(entry)
           throw error
         }
-        if (error.code === 'account_unverified' || error.code === 'account_changed') throw error
+        if (error.code === 'account_unverified' || error.code === 'account_changed' || error.code === 'bad_answer') throw error
       }
       // A failed lookup has no protocol to bind. Persist that distinct outcome
       // so an old server can still replay against an unanswered cell.
@@ -599,13 +631,15 @@ async function legacyReplay(batch: Entry[], s: Subscription, mark: string) {
   const eligible = batch.filter((e) => !patchOnly(e.record))
   if (!eligible.length) return
   const state = await readGrants()
-  const parents = s.item?.addon?.parents ?? []
+  const parents = s.item?.addon?.parents
+  if (!parents?.length) return // No mapping is not proof that a parent moved.
   const theirs = s.dataAccess ?? {}
   const body = { ...theirs }
   const sending: Entry[] = []
   for (const e of eligible) {
     const { base, record: r } = e
     const { legacy, parentId: k, want } = r
+    if (r.fromSettings && k === '@' + base) { await settle(e, 'no-instance'); continue }
     const id = k === '@' + base ? parents.find((x) => x.packageId === base)?.id : k
     const current = state.choices[e.slug]?.[base]
     const then = legacy.parts ? legacy.here ?? undefined : want
@@ -639,7 +673,8 @@ export async function replayDataChoices(account: string, only?: readonly string[
         // Another account may already have narrowed this imported refusal.
         // A missed CAS never masks a newer choice, but still needs a decision
         // on the original account when it could not be delivered.
-        const unresolved = e.record.gen === -1 && !e.record.want && e.record.legacy.here === true
+        const unresolved = !e.record.want && ((e.record.gen === -1 && e.record.legacy.here === true) ||
+          (e.record.fromSettings && e.record.reason === 'no-instance'))
         const gen = grantGeneration(state.gens, slug, e.base)
         if (!unresolved && e.record.gen !== gen) await retire(e)
       }
@@ -651,18 +686,25 @@ export async function replayDataChoices(account: string, only?: readonly string[
       const mark = cellGen(itemId)
       if (await currentAccount() !== account) accountChanged(account)
       if (batch.some((e) => e.record.snap?.subscriptionId) && !(await stillSending(batch))) return
-      const fromSettings = batch.some((e) => e.record.fromSettings)
-      const list = fromSettings ? await listSubscriptionsForSetting(account) : await listSubscriptions()
-      if (!fromSettings && await currentAccount() !== account) accountChanged(account)
+      const list = await listForGrants(account)
       // annotate can bind the same generation while this replay waits in the queue.
       const latest = await readGrants()
       const current = entries(latest, account, slug).filter((x) => x.record.state === 'send' &&
         batch.some((e) => e.base === x.base && e.record.gen === x.record.gen))
       const sub = list.items.find((x) => x.itemId === itemId)
       if (!sub) {
-        for (const e of current) if (hasPatch(list.caps) || !patchOnly(e.record)) await retire(e)
+        for (const e of current) {
+          if (hasPatch(list.caps) && e.record.want && patchOnly(e.record)) await settle(e, 'no-instance')
+          else if (hasPatch(list.caps) || !patchOnly(e.record)) await retire(e)
+        }
       } else if (hasPatch(list.caps)) {
-        for (const e of current) await sendPatch(e)
+        for (const e of current) {
+          const instance = e.record.snap?.subscriptionId
+          if (instance && instance !== sub.subscriptionId) {
+            if (e.record.want) await settle(e, 'no-instance')
+            else await retire(e)
+          } else await sendPatch(e)
+        }
       } else {
         for (const e of current) {
           if (patchOnly(e.record) && !e.record.snap?.subscriptionId) await settle(e, 'no-instance')
@@ -743,6 +785,9 @@ function writeDevice(account: string, fn: (r: DeviceRecord) => void): void {
   } catch { /* private mode: remembers nothing, restores again next time */ }
 }
 export const deviceRecord = (account: string): DeviceRecord => readDevice(account)
+// Device choices are shared by all accounts. If cleanup fails, no account
+// may automatically reinstall against the stale file until cleanup succeeds.
+const unclearedKey = (itemId: string) => 'forsion.addon.uncleared.' + itemId
 // A collection subscribes before it can persist its data choices. Reserve
 // denied rows before the POST so a crash or a failed rename cannot let a
 // later automatic restore use the old allow. This marker never grants access.
@@ -752,7 +797,7 @@ export function requireManualInstall(account: string, itemId: string) {
   localStorage.setItem(manualKey(account, itemId), '1')
 }
 function needsManualInstall(account: string, itemId: string) {
-  try { return localStorage.getItem(manualKey(account, itemId)) !== null }
+  try { return localStorage.getItem(unclearedKey(itemId)) !== null || localStorage.getItem(manualKey(account, itemId)) !== null }
   catch { return true }
 }
 export function markInstalledHere(account: string, itemId: string): void {
@@ -825,18 +870,27 @@ export async function unsubscribeAndRemove(account: string, itemId: string, slug
   // A broken v1 source must survive for recovery, but cannot prevent revocation
   // in a readable device file.
   if (needsClear) await migrateGrantNotes().catch(() => {})
-  const before = needsClear ? await readGrants().catch(() => null) : null
+  // Retry a transient read before DELETE. With a baseline a confirmation made during the request survives;
+  // without one every allow is revoked and only refusals stay.
+  const before = needsClear ? await readGrants().catch(() => readGrants()).catch(() => null) : null
   if (addonsEnabled()) bumpCellGen(itemId)
-  await withDelivery(itemId, () => unsubscribeAddon(itemId, account))
-  forgetHere(account, itemId)
   let cleared = !needsClear
-  if (needsClear) {
-    try {
-      // A transient preflight error must not skip the post-DELETE cleanup.
-      await writeGrants(grantBridge().unsubscribed(account, slug, before ? before.gens[slug] ?? {} : null))
-      cleared = true
-    } catch { /* DELETE succeeded. Report cleanup separately and still try uninstall. */ }
-  }
+  await withDelivery(itemId, async () => {
+    await unsubscribeAddon(itemId, account)
+    forgetHere(account, itemId)
+    if (needsClear) {
+      try {
+        await writeGrants(grantBridge().unsubscribed(account, slug, before ? before.gens[slug] ?? {} : null))
+        cleared = true
+      } catch { /* Report cleanup separately and still try uninstall. */ }
+    }
+    if (needsClear) {
+      try {
+        if (cleared) localStorage.removeItem(unclearedKey(itemId))
+        else localStorage.setItem(unclearedKey(itemId), '1')
+      } catch { /* Cleanup failure still reaches the caller if storage is unavailable. */ }
+    }
+  })
   for (let i = 0; i < 25 && !externalPluginsLoaded(); i++) await new Promise((r) => setTimeout(r, 200))
   const p = pluginBySlug(slug)
   if (!p) {
@@ -856,7 +910,7 @@ export interface RestoreEnv {
   /** The server answers add-ons (its switch is on; signed in). */
   supported: () => Promise<boolean>
   account: () => Promise<string | null>
-  list: () => Promise<SubscriptionList>
+  list: (account: string) => Promise<SubscriptionList>
   installed: () => Promise<Record<string, InstalledItem[]>>
   plugins: () => readonly AmadeusPlugin[]
   /** The add-on fits this Forsion (app version / platform); an install that cannot fit is not tried (and not counted). */
@@ -864,7 +918,7 @@ export interface RestoreEnv {
   install: (itemId: string) => Promise<{ type: string; id?: string }>
   /** Write this device's data-access choices for an add-on before it is installed (C3; absent = not written). */
   readGrants?: () => Promise<GrantState>
-  fill?: (slug: string, patch: Cell, seen: Record<string, number>, account: string) => Promise<GrantState>
+  fill?: (slug: string, patch: Cell, seen: Record<string, number>, account: string, epoch: number) => Promise<GrantState>
   replayPending?: (account: string) => Promise<void>
   after: (res: { type: string; id?: string }) => Promise<void>
   say: (text: string, error?: boolean) => void
@@ -887,7 +941,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   const before = await env.readGrants?.().catch(() => null)
   if (before === null) return null
   let list: SubscriptionList
-  try { list = await env.list() } catch { return null } // signed out / switch off / offline: nothing to do this round
+  try { list = await env.list(account) } catch { return null } // signed out / switch off / offline: nothing to do this round
   // The list is whoever the token belonged to when it was asked: if the account moved meanwhile, it is not this account's.
   if (env.epoch() !== started || (await env.account()) !== account) return null
   const out: RestoreResult = { installed: [], failed: [], skipped: {} }
@@ -904,7 +958,8 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     const slug = s.install.installSlug
     const originals = item.addon.parents
-    const pending = (state?: GrantState) => Object.keys(state?.records[account]?.[slug] ?? {}).some((base) =>
+    const epoch: number = before?.epochs?.[slug] ?? 0
+    const pending = (state?: GrantState) => (state?.epochs?.[slug] ?? 0) !== epoch || Object.keys(state?.records[account]?.[slug] ?? {}).some((base) =>
       base !== UNBOUND_LEGACY_REFUSAL || originals.some((p) => grantGeneration(state?.gens, slug, p.packageId) === 0))
     if (needsManualInstall(account, s.itemId) || pending(before)) { skip('data-access'); continue }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
@@ -922,7 +977,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if (env.readGrants) {
       try {
         const latest = MARKET_ITEM_ID.test(slug) && env.fill
-          ? await env.fill(slug, dataAccessFromServer(item.addon.parents, s.dataAccess ?? {}), before?.gens[slug] ?? {}, account)
+          ? await env.fill(slug, dataAccessFromServer(item.addon.parents, s.dataAccess ?? {}), before?.gens[slug] ?? {}, account, epoch)
           : await env.readGrants()
         if (pending(latest)) { skip('data-access'); continue }
       } catch { skip('data-access'); continue }
@@ -963,7 +1018,7 @@ export function liveEnv(): RestoreEnv {
     ready: externalPluginsLoaded,
     supported: () => marketAddonsSupported(),
     account: currentAccount,
-    list: listSubscriptions,
+    list: listForGrants,
     installed: listInstalled,
     plugins: () => usePluginStore.getState().plugins,
     fits: async (install) => {
@@ -974,7 +1029,7 @@ export function liveEnv(): RestoreEnv {
     },
     install: (itemId) => installMarket(itemId),
     readGrants,
-    fill: (slug, patch, seen, account) => writeGrants(grantBridge().fill(slug, patch, seen, account)),
+    fill: (slug, patch, seen, account, epoch) => writeGrants(grantBridge().fill(slug, patch, seen, account, epoch)),
     replayPending: replayDataChoices,
     after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
     say: sayAfterOnboarding,

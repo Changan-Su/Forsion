@@ -10,6 +10,7 @@
  */
 import { isSourceCardId } from '../../../shared/storeSources'
 import { marketAccountRequest } from './marketDiscussion'
+import { accountSyncDisabled } from './accountSyncOff'
 import type { MarketCard } from '../types'
 
 export type AddonKind = 'content' | 'feature' | 'adapter'
@@ -164,9 +165,11 @@ let support: { at: number; keep: number; pending: boolean; value: Promise<boolea
  * 404 (a server older than /features) → no; both kept for 10 minutes, so a switch flipped on the server shows up
  * without a restart. Signed out (the bridge answers 401 without a request) is asked again on the next detail page;
  * offline / 5xx count as "no" for a minute, so a broken network does not cost a failing request per detail page.
+ * Subscribed add-ons live in the account, so an organization's Unit (no account sync) has none: always no, no request.
  * Never rejects.
  */
 export function marketAddonsSupported(now = Date.now()): Promise<boolean> {
+  if (accountSyncDisabled()) return Promise.resolve(false)
   if (support && (support.pending || now - support.at < support.keep)) return support.value
   const entry = { at: now, keep: 0, pending: true, value: Promise.resolve(false) }
   entry.value = (async () => {
