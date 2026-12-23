@@ -2,10 +2,11 @@
 import { Editor, defaultValueCtx, editorViewCtx, rootCtx } from '@milkdown/kit/core'
 import { commonmark } from '@milkdown/kit/preset/commonmark'
 import { afterEach, describe, expect, it } from 'vitest'
+import { TextSelection } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { consumeSlash } from './slashConsumption'
 
-let mounted: { editor: { destroy(): Promise<void> }; root: HTMLDivElement; view: EditorView } | null = null
+let mounted: { editor: Editor; root: HTMLDivElement; view: EditorView } | null = null
 
 const boot = async (initial: string): Promise<EditorView> => {
   const root = document.createElement('div')
@@ -46,6 +47,16 @@ describe('slash consumption recovery', () => {
     view.dispatch(view.state.tr.insertText('继续输入', view.state.selection.from))
     expect(consumed.restore()).toBe(false)
     expect(view.state.doc.textContent).toBe('继续输入')
+  })
+
+  it('restores without moving a caret the user put elsewhere', async () => {
+    const view = await boot('/Better Docs\n\nNext')
+    const consumed = consumeSlash(view, { from: 1, to: 13 })
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)))
+    expect(consumed.restore()).toBe(true)
+    expect(view.state.doc.firstChild?.textContent).toBe('/Better Docs')
+    const { $head } = view.state.selection
+    expect([$head.parent.textContent, $head.parentOffset]).toEqual(['Next', 2])
   })
 
   it('restores inline marks together with the query', async () => {

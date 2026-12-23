@@ -451,6 +451,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   skipFinalFlush: () => boolean
   /** 编辑器此刻被藏着(源码模式,C-06):textarea 才是真源,异步回来的结果不许写进隐藏的 doc(Codex 复核 inst P1-3)。 */
   hidden?: () => boolean
+  /** hidden 时失败 / 取消的 slash 项:先记下,回到可编辑状态再放回原文字。 */
   deferSlashRestore: (restore: () => boolean) => void
   apiRef: { current: HostApi | null }
   probe?: Record<string, unknown>
@@ -4169,18 +4170,16 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try { host.scrollTop += v.coordsAtPos(sel.head).top - hostTop(host) - r.y } catch { /* 量不出就不校准 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
+  // 源码 / 阅读模式里失败或取消的 slash 项,回到可编辑状态再放回原文字。
+  // readingBusy 也要跟:切进阅读要先存盘,这段时间里登记的,切换失败时 reading 从头到尾没变过。
   useLayoutEffect(() => {
-    if (mode === 'source') return
-    const restores = deferredSlashRestores.current.splice(0)
-    if (!restores.length) return
+    const held = (): boolean => srcRef.current || readingRef.current
+    if (held() || !deferredSlashRestores.current.length) return
     requestAnimationFrame(() => {
-      if (srcRef.current) {
-        deferredSlashRestores.current.unshift(...restores)
-        return
-      }
-      for (const restore of restores) restore()
+      if (held()) return
+      for (const restore of deferredSlashRestores.current.splice(0)) restore()
     })
-  }, [mode, reading])
+  }, [mode, reading, readingBusy])
   // 源码 textarea 自动撑高(v3 SourceEditor 的 grow 同款):.amx-source 是 overflow:hidden,
   // 滚动交给外层容器 —— unified 首版漏带这一手,超过 min-height(60vh) 的尾部被整段裁掉且
   // 滚不到(真机第5振「粘贴图片后源码后面的内容不显示」,文件本身完好)。
