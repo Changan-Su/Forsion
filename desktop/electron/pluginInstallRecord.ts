@@ -8,7 +8,7 @@
  *  · 记录放在 <forsionHome>/.plugin-installs/<目录名>.json,不放插件目录里(否则包的 zip 能自带一份);一个目录一个小文件,
  *    一份读坏只影响那一个插件,重装只重写那一份。
  *  · 写记录的入口:商店首装 / 重装(id 取下载包里的 manifest)、随包播种 / npm 更新、本地 zip 手动安装;商店卸载清掉。
- *    更新器换版、回退、「让 Tangu 适配」换上 / 换回都在同一个目录里换同一个包,记录不动(更新器换版前按记录核身份)。
+ *    更新器换版、回退前核验包身份，撤销旧的深改凭据。适配换上或换回都保留安装记录，摘要和商店包不符时不能启用深改。
  *  · 加载时(identityVerdict):商店目录 —— 记录对得上才放行;没有记录 / 记录读不出 / 对不上 = 不知道,拒载(读失败 ≠ 空)。
  *    随包目录 —— 有记录就要对得上;没记录照旧(随包目录已按物理目录名绑签名,#1508)。手动目录不核:改它的 id 等同
  *    「往插件目录里放一个新插件」,今天本来就能做,运行 id 也跟着换,继承不到原插件的数据身份。
@@ -20,6 +20,7 @@
 import { link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { readStoreDeep, type StoreDeepReceipt } from './marketDeepApproval'
 import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 
 export type PluginInstallSource = 'store' | 'builtin' | 'manual'
@@ -30,6 +31,9 @@ export interface PluginInstallRecord {
   id: string | null
   source: PluginInstallSource
   at: number
+  /** 新装、重装、换版和回退各生成一次。深改确认绑定原插件与拓展两次安装。 */
+  instance?: string
+  deep?: StoreDeepReceipt
   /** 旧安装按目录里的 manifest 补记的(没有安装时的包字节可比)。 */
   inferred?: true
 }
@@ -63,7 +67,9 @@ export async function readPluginInstallRecord(home: string, dir: string): Promis
   try {
     const r = JSON.parse(text) as Partial<PluginInstallRecord>
     if (r && r.dir === dir && (typeof r.id === 'string' || r.id === null) && SOURCES.has(r.source as PluginInstallSource)) {
-      return { state: 'ok', record: { dir, id: r.id, source: r.source as PluginInstallSource, at: typeof r.at === 'number' ? r.at : 0, ...(r.inferred === true ? { inferred: true as const } : {}) } }
+      const instance = typeof r.instance === 'string' && MARKET_INSTALL_DIR.test('market-' + r.instance) ? r.instance : undefined
+      const deep = r.source === 'store' && r.inferred === undefined ? readStoreDeep(r.deep, dir, r.id) : undefined
+      return { state: 'ok', record: { ...(instance && { instance }), ...(deep && { deep }), dir, id: r.id, source: r.source as PluginInstallSource, at: typeof r.at === 'number' ? r.at : 0, ...(r.inferred === true ? { inferred: true as const } : {}) } }
     }
   } catch { /* 下面按读不出算 */ }
   return { state: 'unknown', reason: 'install record is damaged' }
@@ -71,12 +77,14 @@ export async function readPluginInstallRecord(home: string, dir: string): Promis
 
 /** 原子写(独占创建的临时文件 + rename):不会留下半份记录。onlyIfAbsent = 只在没有记录时创建(补记用,
  *  用 link 做「不存在才落位」:并发的正式安装先写了,补记就不覆盖它)。返回是否写了。 */
-export async function writePluginInstallRecord(home: string, rec: { dir: string; id: string | null; source: PluginInstallSource; inferred?: true }, opts: { onlyIfAbsent?: boolean } = {}): Promise<boolean> {
+export async function writePluginInstallRecord(home: string, rec: Omit<PluginInstallRecord, 'at'>, opts: { onlyIfAbsent?: boolean } = {}): Promise<boolean> {
   const file = recordFile(home, rec.dir)
   if (!file) throw new Error(`install record: invalid folder name "${rec.dir}"`)
   await mkdir(pluginInstallRecordsDir(home), { recursive: true })
   const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
-  const body: PluginInstallRecord = { dir: rec.dir, id: rec.id, source: rec.source, at: Date.now(), ...(rec.inferred ? { inferred: true as const } : {}) }
+  const deep = rec.source === 'store' && !rec.inferred ? readStoreDeep(rec.deep, rec.dir, rec.id) : undefined
+  const instance = rec.source === 'store' && !rec.inferred && MARKET_INSTALL_DIR.test(rec.dir) ? randomUUID() : undefined
+  const body: PluginInstallRecord = { ...(instance && { instance }), ...(deep && { deep }), dir: rec.dir, id: rec.id, source: rec.source, at: Date.now(), ...(rec.inferred ? { inferred: true as const } : {}) }
   try {
     await writeFile(tmp, JSON.stringify(body), { flag: 'wx' })
     if (opts.onlyIfAbsent) {
@@ -93,6 +101,16 @@ export async function writePluginInstallRecord(home: string, rec: { dir: string;
   } finally {
     await rm(tmp, { force: true }).catch(() => {})
   }
+}
+
+// Clear the old receipt before touching the live folder, even for a same-version reinstall.
+export async function invalidateStoreDeep(home: string, dir: string) {
+  if (!MARKET_INSTALL_DIR.test(dir)) return
+  const read = await readPluginInstallRecord(home, dir)
+  if (read.state === 'unknown' && read.transient) throw new Error('install: ' + read.reason)
+  if (read.state !== 'ok' || read.record.source !== 'store') return
+  if (!read.record.inferred) await writePluginInstallRecord(home, { ...read.record, deep: undefined })
+  return read.record
 }
 
 export async function removePluginInstallRecord(home: string, dir: string): Promise<void> {

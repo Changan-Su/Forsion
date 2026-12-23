@@ -170,7 +170,7 @@ const suites = {
     'electron/amadeus/ipc.installIdentity.test.ts',
     'frontend/src/amadeus/plugins/addons/rebase.test.ts', 'frontend/src/amadeus/plugins/addons/rebase.store.test.ts',
     'frontend/src/amadeus/plugins/addons/upgrade.test.ts', 'frontend/src/amadeus/plugins/addons/samples.test.ts',
-    'electron/addonDeepHost.test.ts', 'frontend/src/components/PluginAddonDeep.test.tsx',
+    'electron/marketPluginUpdates.test.ts', 'electron/addonDeepHost.test.ts', 'frontend/src/components/PluginAddonDeep.test.tsx',
     'electron/addonDeepTrial.test.ts', 'electron/pluginSandbox.test.ts', 'electron/sandboxChild.test.ts', 'frontend/src/sandbox/sandboxSampleStep.test.ts',
     'frontend/src/components/PluginAddonsSection.actions.test.ts', 'frontend/src/components/PluginAddonsSection.data.test.ts',
     'frontend/src/views/inbox/AddonProposalCard.test.ts', 'frontend/src/views/inbox/AddonPointSuggestionCard.test.ts',

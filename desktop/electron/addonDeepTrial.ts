@@ -123,13 +123,13 @@ async function runTrialPackages(pkg: TrialPackages, addonDir: string, baseDir: s
 
 /** The host resolves both directories and the install source. Never use an adaptation job's copy as evidence for installation. */
 export async function checkInstalledDeep(
-  addon: { dir: string; id: string; source: 'dev' | 'local' | 'store' | 'unknown' },
+  addon: { dir: string; id: string; packageId?: string; source: 'dev' | 'local' | 'store' | 'unknown' },
   baseDir: string, run: DeepTrialRunner,
 ): Promise<DeepCheckEvidence> {
   const digest = () => addon.source === 'dev' ? projectTreeDigest(addon.dir, ['.git', 'node_modules', '.forsion']) : addonFolderDigest(addon.dir)
   const addonDigest = await digest()
   if (!addonDigest) return deepFailure(DeepReason.Unreadable)
-  const pkg = await readTrialPackages(addon.dir, addon.id, baseDir)
+  const pkg = await readTrialPackages(addon.dir, addon.source === 'store' ? addon.packageId ?? '' : addon.id, baseDir)
   if (!pkg.ok) return pkg
   if (typeof pkg.addon.version !== 'string' || !pkg.addon.version) return deepFailure(DeepReason.Unreadable)
   let entry: { original: string; patched: string } | undefined

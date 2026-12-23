@@ -1228,3 +1228,50 @@ it('a hold an older build recorded for a version written with stray spaces still
   expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
   expect(next.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
 })
+
+it('keeps the pending review private until activation and clears it on rollback', async () => {
+  const { randomUUID, createHash } = await import('node:crypto')
+  const { ft1OfFiles } = await import('./addonDigest')
+  const { deepDeclarationJson } = await import('../shared/addonDeep')
+  const { storeDeepReceipt } = await import('./marketDeepApproval')
+  const { readPluginInstallRecord } = await import('./pluginInstallRecord')
+  const f = await fixture()
+  const id = randomUUID(), slug = 'market-' + id
+  const dir = marketItemDir(f.home, 'amadeus-plugin', slug)!
+  await rename(f.target, dir)
+  const manifest = JSON.parse(await readFile('scripts/fixtures/shorter-intervals/manifest.json', 'utf8'))
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
+  await writePluginInstallRecord(f.home, { dir: slug, id: manifest.id, source: 'store' })
+  const item = { ...f.item, id, installSlug: slug }
+  const next = { ...manifest, version: item.latestVersion }
+  const bytes = Buffer.from(JSON.stringify(next))
+  const buf = await new JSZip().file('manifest.json', bytes).generateAsync({ type: 'nodebuffer' })
+  const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
+  const deep = storeDeepReceipt(id, {
+    ...item, version: next.version, source: 'zip', addonKind: 'feature',
+    deepApproval: { parentId: randomUUID(), targetId: next.deep.target.id, targetVersion: next.deep.target.version,
+      addonVersion: next.version, packageSha256: hash(buf), packageDigest: ft1OfFiles([{ path: 'manifest.json', bytes }]),
+      entrySha256: next.deep.target.sha256, deepSha256: hash(deepDeclarationJson(next.deep)) },
+  }, buf, next)
+  expect(deep).toBeDefined()
+  const start = async () => {
+    const updates = createMarketPluginUpdater({ ...f.options, appVersion: '2.15.3', lookup: async () => item, download: async () => ({ buf, deep }) })
+    await updates.init()
+    return updates
+  }
+  const updates = await start()
+  await updates.setAutoUpdate(id, true)
+  await updates.check()
+  expect(updates.snapshot().items[0]).toMatchObject({ phase: 'staged' })
+  expect(updates.snapshot().items[0]).not.toHaveProperty('pendingDeep')
+  const check = async () => {
+    const record = await readPluginInstallRecord(f.home, slug)
+    if (record.state !== 'ok') throw Error('missing install record')
+    return record.record.deep
+  }
+  expect(await check()).toBeUndefined()
+  const reboot = await start()
+  expect(await check()).toEqual(deep)
+  await reboot.rollback('amadeus-plugin', slug, manifest.version)
+  expect(await check()).toBeUndefined()
+})

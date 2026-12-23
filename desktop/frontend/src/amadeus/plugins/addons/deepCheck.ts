@@ -20,7 +20,10 @@ const text = (x: unknown) => typeof x === 'string' && !!x.trim()
 function validPair(x: unknown): x is DeepPair {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return false
   const p = x as DeepPair
-  return Object.keys(p).length === 7 && text(p.baseId) && text(p.baseVersion) && hash(p.entryHash)
+  const shape = p.storeInstallation === undefined ? Object.keys(p).length === 7 :
+    Object.keys(p).length === 8 && hash(p.storeInstallation) &&
+      MARKET_ITEM_ID.test(p.baseId) && MARKET_ITEM_ID.test(p.addonId) && p.addonId !== p.baseId
+  return shape && text(p.baseId) && text(p.baseVersion) && hash(p.entryHash)
     && text(p.addonId) && text(p.addonVersion) && typeof p.addonDigest === 'string'
     && /^(ft1|pt1):[a-f0-9]{64}$/.test(p.addonDigest) && hash(p.declarationHash)
 }
@@ -36,7 +39,7 @@ function decisions(id: string) {
 // Metadata refreshes replace the wrapper but retain the loaded setup. Keep only the current
 // trial per add-on and bind successful results to the three independently checked digests.
 type Trial = { installed: boolean; entry?: { original: string; patched: string }; rows?: DeepSample[]; setup: AmadeusPlugin['setup']; baseSetup: AmadeusPlugin['setup']; pair?: DeepPair; reason?: DeepCheck['reason']; rule?: string }
-const trialKey = (p: DeepPair) => JSON.stringify([p.addonId, p.baseId, p.entryHash, p.addonDigest, p.declarationHash])
+const trialKey = (p: DeepPair) => JSON.stringify([p.addonId, p.baseId, p.entryHash, p.addonDigest, p.declarationHash, p.storeInstallation])
 const trials = new Map<string, Trial>()
 const current = new Map<string, string>()
 // A failed save must never turn into permission to retry in this process.
@@ -60,7 +63,8 @@ export function hasDeepHistory(id: string): boolean {
 export async function prepareDeepEvidence(deep: NonNullable<AmadeusPlugin['deep']>, evidence: DeepCheckEvidence, installed = false) {
   const result: Omit<Trial, 'setup' | 'baseSetup'> = { installed }
   if (!evidence.ok) result.reason = evidence.reason
-  else if (evidence.source !== 'local') result.reason = 'unreviewed'
+  else if (evidence.source === 'store' ? !installed || !evidence.pair?.storeInstallation :
+      evidence.source !== 'local' || evidence.pair?.storeInstallation !== undefined) result.reason = 'unreviewed'
   else if (!validPair(evidence.pair) || !evidence.entry || typeof evidence.entry.original !== 'string' ||
       typeof evidence.entry.patched !== 'string' || !evidence.entry.patched || evidence.entry.original === evidence.entry.patched) {
     result.reason = DeepReason.Unreadable
@@ -102,18 +106,21 @@ export function deepCheck(a: AmadeusPlugin, base?: AmadeusPlugin): DeepCheck {
   if (a.extends?.length !== 1) return stop(DeepReason.SingleBase)
   if (base.extensible === false || base.extensible?.deep === false) return stop(DeepReason.Author)
   if (baseSealed(base)) return stop(DeepReason.Sealed)
-  if (a.installedFrom === 'store' || MARKET_ITEM_ID.test(a.id) || MARKET_ITEM_ID.test(a.dir ?? '')) return stop('unreviewed')
+  const store = a.installedFrom === 'store' || MARKET_ITEM_ID.test(a.id) || MARKET_ITEM_ID.test(a.dir ?? '')
+  const key = current.get(a.id)
+  const trial = key && trials.get(key)
+  if (store && (!trial || !trial.installed || !trial.pair?.storeInstallation || a.installedFrom !== 'store' ||
+      base.installedFrom !== 'store' || a.id !== a.dir || base.id !== base.dir)) return stop('unreviewed')
   const target = a.deep.target
   if (target.id !== (base.packageId ?? base.id) || target.id !== a.extends[0].id) return stop(DeepReason.Identity)
   if (target.version !== base.version) {
     forgetDeepTrial(a)
     return stop(DeepReason.Version)
   }
-  const key = current.get(a.id)
-  const trial = key && trials.get(key)
   if (!trial || (trial.installed && !window.tangu?.addonDeep) || trial.setup !== a.setup || trial.baseSetup !== base.setup) return stop('unchecked')
   const pair = trial.pair
   if (!pair) return stop(trial.reason)
+  if (!!pair.storeInstallation !== store) return stop('unreviewed')
   if (pair.baseId !== base.id || pair.addonId !== a.id) return stop(DeepReason.Identity)
   if (pair.baseVersion !== base.version || pair.addonVersion !== a.version) return stop(DeepReason.Version)
   if (pair.entryHash !== target.sha256 || pair.entryHash !== base.entryHash) return stop(DeepReason.EntryHash)

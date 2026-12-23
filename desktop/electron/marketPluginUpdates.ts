@@ -41,7 +41,9 @@ import { join, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ADDON_ENGINE_ALLOWED_DIRS, ADDON_USES_MIN_APP_REASON, declaresExtends, gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
-import { recordedPackageId } from './pluginInstallRecord'
+import { readStoreDeep, type StoreDeepReceipt } from './marketDeepApproval'
+import { addonFolderDigest } from './addonDigest'
+import { invalidateStoreDeep, writePluginInstallRecord, recordedPackageId } from './pluginInstallRecord'
 import { checkHealthStoreDirectory, detectMarketType, engineHalfDirsIn, extractZipToDir, gateInstalledPlugin, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR, pluginEntryOptional, pluginReadFailed, readPluginBundle } from './marketInstall'
 import {
   compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
@@ -94,6 +96,7 @@ type Entry = Omit<MarketPluginUpdate, 'autoUpdate' | 'autoUpdateChoice' | 'keptV
   autoUpdate?: boolean
   /** The staged version (`pendingVersion`) passed `assertAddonKind` when it was staged. Main process only (not in the snapshot). */
   kindChecked?: string
+  pendingDeep?: StoreDeepReceipt
 }
 /** Preferences of an uninstalled plugin, so restoring it from the trash does not reset the user's choice. */
 type Removed = { id: string; type: MarketPluginType; slug: string; autoUpdate?: boolean; pinnedVersion?: string; holdOnAddonMismatch?: boolean; at: number }
@@ -108,7 +111,7 @@ export function createMarketPluginUpdater(o: {
   lookup: (id: string) => Promise<MarketUpdateItem>
   /** Approved store items, used to recognise store installs that predate this state file. */
   catalog?: () => Promise<MarketUpdateItem[]>
-  download: (item: MarketUpdateItem) => Promise<Buffer>
+  download: (item: MarketUpdateItem) => Promise<Buffer | { buf: Buffer; deep?: StoreDeepReceipt }>
   broadcast: (state: MarketPluginUpdates) => void
   platform?: string
   /** Items not to update now (a store source that was removed or switched off). */
@@ -151,7 +154,7 @@ export function createMarketPluginUpdater(o: {
   const effective = (x: Entry) => !x.pinnedVersion && (x.autoUpdate ?? autoUpdateAll)
   const snapshot = (): MarketPluginUpdates => ({
     checking, autoUpdateAll,
-    items: items.map(({ autoUpdate, kindChecked: _kindChecked, ...x }) => ({ ...x, autoUpdate: effective({ ...x, autoUpdate }), ...(autoUpdate !== undefined ? { autoUpdateChoice: autoUpdate } : {}), keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
+    items: items.map(({ autoUpdate, kindChecked: _kindChecked, pendingDeep: _pendingDeep, ...x }) => ({ ...x, autoUpdate: effective({ ...x, autoUpdate }), ...(autoUpdate !== undefined ? { autoUpdateChoice: autoUpdate } : {}), keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
     local: local.map((x) => ({ ...x, keptVersions: kept.get(key(x.type, x.slug)) ?? [] })),
   })
   const emit = () => o.broadcast(snapshot())
@@ -375,7 +378,7 @@ export function createMarketPluginUpdater(o: {
   let addonsRead = false
   const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
   /** Fields that only mean something for the version that is staged now. */
-  const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined, kindChecked: undefined } as const
+  const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined, kindChecked: undefined, pendingDeep: undefined } as const
 
   /** Installed plugin folders in both plugin roots (real directories with a valid, non-core manifest). */
   async function scanInstalled(): Promise<Array<{ type: MarketPluginType; slug: string; id: string; version: string }>> {
@@ -655,9 +658,16 @@ export function createMarketPluginUpdater(o: {
         await mkdir(join(root, x.type), { recursive: true })
         try {
           if (recovery !== 'ready') await setAside(x.type, x.slug, backup, 'keep')
+          const record = x.type === 'amadeus-plugin' ? await invalidateStoreDeep(o.home, x.slug) : undefined
+          const receipt = !x.pendingRollback && record?.id === next.id ? readStoreDeep(x.pendingDeep, x.slug, next.id) : undefined
           await rename(target, backup)
           try { await rename(pending(x), target) }
           catch (e) { await rename(backup, target); throw e }
+          if (receipt && receipt.itemId === x.id && receipt.approval.addonVersion === next.version &&
+              receipt.approval.packageDigest === await addonFolderDigest(target)) {
+            await writePluginInstallRecord(o.home, { dir: x.slug, id: next.id, source: 'store', deep: receipt })
+              .catch(e => console.warn('[market-updates] deep review unavailable:', errorText(e)))
+          }
         } catch (e) {
           // A busy folder is worth retrying at the next launch; keep the staged package and its intent.
           x.phase = 'error'; x.error = errorText(e); continue
@@ -794,7 +804,9 @@ export function createMarketPluginUpdater(o: {
             }
             if (!active(x.id)) { await patch(x.id, { phase: x.pendingVersion ? 'staged' : 'idle' }); continue }
             await patch(x.id, { phase: 'downloading', installedVersion: old.version })
-            const buf = await o.download(item)
+            const download = await o.download(item)
+            const buf = Buffer.isBuffer(download) ? download : download.buf
+            const pendingDeep = Buffer.isBuffer(download) ? undefined : download.deep
             if (await detectMarketType(buf, item.type) !== x.type) throw new Error('install: plugin type changed')
             await extractZipToDir(buf, staging, MARKET_MANIFEST[x.type])
             await checkHealthStoreDirectory(x.slug, staging)
@@ -818,7 +830,7 @@ export function createMarketPluginUpdater(o: {
             try {
               await rename(staging, pending(x))
               // A hold / waiver was for the version staged before: void (the main window re-checks the new one).
-              await patch(x.id, { phase: 'staged', pendingVersion: next.version, ...NO_HOLD, ...(kindChecked ? { kindChecked } : {}) })
+              await patch(x.id, { phase: 'staged', pendingVersion: next.version, ...NO_HOLD, pendingDeep, ...(kindChecked ? { kindChecked } : {}) })
             } catch (e) {
               await rm(pending(x), { recursive: true, force: true }).catch(() => {})
               if (had) await rename(previous, pending(x))
@@ -932,6 +944,7 @@ export function createMarketPluginUpdater(o: {
     const aside = join(store, `.swap-${randomUUID()}`)
     let deferred = false
     try {
+      if (type === 'amadeus-plugin') await invalidateStoreDeep(o.home, slug)
       try { await rename(target, aside) } catch (e) {
         // Windows: a loaded native module keeps the folder busy. Stage it and swap at the next launch.
         if (!x || !['EPERM', 'EBUSY', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e

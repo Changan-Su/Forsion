@@ -31,7 +31,7 @@ export async function prepareDeepLoads(sources: ExternalPluginSource[], only?: s
     if (only && only !== source.id && only !== base?.id) continue
     const api = window.tangu?.addonDeep
     const check = async () => {
-      if (!base || !api || source.installedFrom === 'store' || source.blocked || base.blocked ||
+      if (!base || !api || source.blocked || base.blocked ||
           source.deepProblem || !source.addonDigest || !base.entryHash || base.preinstalled || base.agent ||
           'packagedSetup' in base || sources.some(s => s.inventoryIncomplete)) return deepFailure(DeepReason.Unreadable)
       const result = await api.check(source.id, base.id)

@@ -720,13 +720,14 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, grantAccount, r
               const stuck = jobs.find((j) => j.addon.id === a.id && j.stuck === 'digest-unreadable')
               const view = rowView(t, a, base, baseName, blockedLabel, locale, (addon, recovery) => setPending({ addon, recovery }))
               const deep = !!a.deep && addonDeepEnabled()
+              if (a.deep && !deep && !a.blocked) view.line = t('addon.deep.disabled', { base: baseName })
               const status = deep ? addonStatus(a) : undefined
               const paused = status && deepPaused(a)
               if (status && ['confirm', 'off', 'running'].includes(status.state)) {
                 const target = a.deep!.target
                 view.line = t(paused ? 'addon.deep.pausedLine' : status.state === 'running' ? 'addon.deep.active' : 'addon.deep.line',
                   { base: baseName, version: paused ? base.version : target.version, name: target.selector.name })
-                if (paused) view.note = { text: t(status.deep?.reason === 'unreviewed' ? 'addon.deep.store' :
+                if (paused || status.deep?.reason === 'unreviewed') view.note = { text: t(status.deep?.reason === 'unreviewed' ? 'addon.deep.store' :
                   status.deep?.pair ? 'addon.deep.recheck' : 'addon.deep.unchecked') }
               }
               const engine = engineViewOf(a, plugins, locale)

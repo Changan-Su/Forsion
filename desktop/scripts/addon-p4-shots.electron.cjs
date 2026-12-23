@@ -1,12 +1,12 @@
 /**
  * 真窗口截图，检查复习卡的拓展位置、命令接管与收回、深改换版后重新确认和恢复原版。
  * 在 desktop 先运行 npm run build，再按明暗和语言分别运行
- *   node scripts/addon-p4-shots.electron.cjs --out=<目录> --look=light|dark --lang=zh|en --flags=off|points|replace|deep|all|off-after-all
+ *   node scripts/addon-p4-shots.electron.cjs --out=<目录> --look=light|dark --lang=zh|en --flags=off|points|replace|deep|store|all|off-after-all
  *   node scripts/addon-p4-shots.electron.cjs --dry [--flags=all]（缺省 all）
  * off-after-all 在同一资料目录中启用深改、选中表格导出，再关开关重启。截图分存到 all 和 off 子目录。
  *
  * 插件、TANGU_HOME、工作区和 user-data-dir 都在临时目录。引擎用本地桩，深改由桌面宿主实际试算。
- * 商店安装确认需要真实订阅条目，本机插件没有这张卡。--dry 只核对夹具与配置，不起服务或窗口。
+ * store 通过商店安装接口安装本地桩提供的两份 ZIP，验证单独确认、恢复原版和撤审。--dry 只核对夹具与配置，不起服务或窗口。
  * 开关和点名是宿主的策略，不是安全边界，和现有的装插件、开关插件接口同级。
  */
 const assert = require('node:assert/strict')
@@ -27,14 +27,14 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2))
 const manifest = (fx, id) => path.join(fx.plugins, id, 'manifest.json')
 
-const modes = ['off', 'points', 'replace', 'deep', 'all', 'off-after-all']
+const modes = ['off', 'points', 'replace', 'deep', 'store', 'all', 'off-after-all']
 function switches(flags) {
   return {
     pluginAddonsEnabled: true,
     pluginAddonPointsEnabled: flags === 'all' || flags === 'points',
     pluginAddonPointSuggestionsEnabled: flags === 'all',
     pluginAddonReplaceEnabled: flags === 'all' || flags === 'replace',
-    pluginAddonDeepEnabled: flags === 'all' || flags === 'deep',
+    pluginAddonDeepEnabled: flags === 'all' || flags === 'deep' || flags === 'store',
   }
 }
 
@@ -161,7 +161,7 @@ function checkFixture(fx, flags) {
     assert.deepEqual([config.pluginAddonPointsEnabled, config.pluginAddonPointSuggestionsEnabled,
       config.pluginAddonReplaceEnabled, config.pluginAddonDeepEnabled], {
       off: [false, false, false, false], points: [true, false, false, false],
-      replace: [false, false, true, false], deep: [false, false, false, true], all: [true, true, true, true],
+      replace: [false, false, true, false], deep: [false, false, false, true], store: [false, false, false, true], all: [true, true, true, true],
     }[flags], path.basename(dir) + ' 开关组合不符')
     assert.equal(config.mode, 'external')
     assert.equal(config.backendUrl, fx.backendUrl)
@@ -241,6 +241,56 @@ async function capture(page, name, center, checks, options) {
   console.log('已截取 ' + path.basename(file))
 }
 
+// The fixture serves the real ZIPs on loopback. Only the host creates installation records.
+async function storeFixture(fx) {
+  const item = randomUUID(), parent = randomUUID()
+  const sha = value => createHash('sha256').update(value).digest('hex')
+  const cards = new Map()
+  let revoked = false, origin
+  for (const [id, name] of [[parent, BASE], [item, DEEP]]) {
+    const dir = path.join(fx.plugins, name)
+    const m = read(manifest(fx, name))
+    const zip = new (require('jszip'))()
+    const tree = createHash('sha256').update('ft1\n')
+    for (const file of fs.readdirSync(dir).sort()) {
+      const data = fs.readFileSync(path.join(dir, file))
+      const pl = Buffer.alloc(4), cl = Buffer.alloc(8)
+      pl.writeUInt32BE(Buffer.byteLength(file))
+      cl.writeBigUInt64BE(BigInt(data.length))
+      tree.update(pl).update(file).update(cl).update(data)
+      zip.file(file, data)
+    }
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' })
+    const detail = { id, type: 'amadeus-plugin', installSlug: 'market-' + id, source: 'zip', name: m.name, version: m.version, latestVersion: m.version }
+    if (m.deep) Object.assign(detail, {
+      addonKind: 'feature', addon: { kind: 'feature' }, rawApprovedVersion: m.version,
+      deepApproval: { parentId: parent, targetId: BASE, targetVersion: m.deep.target.version, entrySha256: m.deep.target.sha256,
+        addonVersion: m.version, packageSha256: sha(bytes), packageDigest: 'ft1:' + tree.digest('hex'),
+        deepSha256: sha(JSON.stringify(m.deep, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)) },
+    })
+    cards.set(id, { detail, bytes })
+    fs.rmSync(dir, { recursive: true })
+  }
+  const server = require('node:http').createServer((req, res) => {
+    const u = new URL(req.url, origin)
+    const [, id, route] = u.pathname.match(/^\/api\/market\/items\/([\da-f-]+)(?:\/(install|file))?$/) || []
+    const card = cards.get(id)
+    if (!card) { res.writeHead(404); res.end(); return }
+    if (route === 'file') { res.end(card.bytes); return }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ ...card.detail, downloadUrl: origin + '/api/market/items/' + id + '/file',
+      ...(revoked && { deepApproval: null }) }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  origin = 'http://127.0.0.1:' + server.address().port
+  for (const dir of [fx.userdata, fx.userdata + '-dev']) {
+    const file = path.join(dir, 'tangu-desktop-config.json')
+    write(file, { ...read(file), cloudUrl: origin })
+  }
+  return { item, parent, origin, revoke: () => { revoked = true }, close: () => server.close() }
+}
+
 async function shoot(app, fx, options) {
   const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
   const { look, lang } = options
@@ -252,15 +302,25 @@ async function shoot(app, fx, options) {
   const win = await app.firstWindow({ timeout: 60000 })
   await win.waitForSelector('#root', { timeout: 60000 })
   await app.evaluate(({ nativeTheme }, mode) => { nativeTheme.themeSource = mode }, look)
+  const baseId = fx.store ? 'market-' + fx.store.parent : BASE
+  const addonId = fx.store ? 'market-' + fx.store.item : DEEP
+  if (fx.store) {
+    stage = '安装商店原插件和深改拓展'
+    for (const id of [fx.store.parent, fx.store.item]) {
+      const result = await win.evaluate(id => window.tangu.marketInstall(id), id)
+      assert.equal(result.id, 'market-' + id)
+    }
+    assert.ok(read(path.join(fx.plugins, '..', '.plugin-installs', addonId + '.json')).deep)
+  }
   // 设置在独立浮窗中。用主窗的命令快捷键跑原插件，保持入口字节和深改声明的摘要一致。
-  if (!options.saved) await win.evaluate(({ look, lang }) => {
+  if (!options.saved) await win.evaluate(({ look, lang, baseId }) => {
     localStorage.setItem('tangu_locale', lang)
     localStorage.setItem('forsion_theme_pref', look)
     localStorage.setItem('forsion_shortcuts', JSON.stringify({
-      'amadeus:review-desk:open-review': 'shift+f7',
-      'amadeus:review-desk:export': 'shift+f8',
+      ['amadeus:' + baseId + ':open-review']: 'shift+f7',
+      ['amadeus:' + baseId + ':export']: 'shift+f8',
     }))
-  }, { look, lang })
+  }, { look, lang, baseId })
   const waitForBase = version => win.waitForFunction(v => globalThis.__reviewBaseVersion === v, version, { timeout: 90000 })
   const loadMain = async version => {
     if (!options.saved) await win.reload()
@@ -289,11 +349,11 @@ async function shoot(app, fx, options) {
   assert.ok(fl, '未找到设置浮窗')
   await sizeWindow(app, fl, 1080, 960, options)
   await fl.locator('.settings-nav-subitem', { hasText: t('已安装插件', 'Installed plugins') }).click()
-  const card = fl.locator('.plugin-card[data-plugin-id="review-desk"]')
-  const detail = fl.locator('[data-plugin-addons="review-desk"]')
+  const card = fl.locator('.plugin-card[data-plugin-id="' + baseId + '"]')
+  const detail = fl.locator('[data-plugin-addons="' + baseId + '"]')
   const row = id => detail.locator('[data-setting-anchor="plugin-addon:' + id + '"]')
   const touched = id => row(id).locator('[data-addon-touched]')
-  const toggle = row(DEEP).locator('[data-plugin-switch]')
+  const toggle = row(addonId).locator('[data-plugin-switch]')
   const owner = detail.locator('.choose-row[data-setting-anchor="command:export"]')
   const choice = name => owner.getByRole('radio', { name, exact: true })
   const openDetail = async version => {
@@ -302,7 +362,7 @@ async function shoot(app, fx, options) {
     await detail.waitFor()
   }
   await openDetail('1.3.1')
-  const desk = win.locator('[data-plugin-view-host][data-guide-owner="review-desk"]')
+  const desk = win.locator('[data-plugin-view-host][data-guide-owner="' + baseId + '"]')
   const days = desk.locator('output')
   const flags = switches(options.flags)
   const points = flags.pluginAddonPointsEnabled
@@ -311,7 +371,7 @@ async function shoot(app, fx, options) {
   const header = desk.locator('header')
   const label = t('表格', 'Spreadsheet')
   const point = t('稳定位置', 'stable point')
-  const review = row(DEEP).locator('[data-addon-review]')
+  const review = row(addonId).locator('[data-addon-review]')
   const originalDays = t('14 天', '14 days')
   const shorterDays = t('11 天', '11 days')
   const checkDesk = async expected => {
@@ -337,7 +397,10 @@ async function shoot(app, fx, options) {
   if (points) checks.push([touched(SHEET), point + ' toolbar'])
   else assert.equal(await detail.locator('[data-addon-touched]').filter({ hasText: point }).count(), 0)
   if (deep) checks.push([review, t('查看深改', 'Review change')])
-  else assert.equal(await detail.locator('[data-addon-review], [data-addon-deep-enable]').count(), 0)
+  else {
+    assert.equal(await detail.locator('[data-addon-review], [data-addon-deep-enable]').count(), 0)
+    checks.push([touched(addonId), t('本次启动未开启深改', 'Internal changes are off for this session')])
+  }
   if (replace) {
     stage = '1 拓展位置和导出接管顺序'
     await choice(sheet).waitFor()
@@ -398,7 +461,7 @@ async function shoot(app, fx, options) {
     return
   }
 
-  const dialog = fl.locator('[data-addon-deep="shorter-intervals"] dialog')
+  const dialog = fl.locator('[data-addon-deep="' + addonId + '"] dialog')
   const confirm = dialog.locator('[data-primary]:enabled')
   const reopen = async expected => {
     await desk.waitFor({ state: 'detached' })
@@ -410,6 +473,7 @@ async function shoot(app, fx, options) {
     const action = enable ? t('启用深改', 'Enable change') : t('关闭深改', 'Turn off change')
     assert.equal((await confirm.innerText()).trim(), action)
     if (enable) {
+      if (fx.store) assert.ok((await dialog.innerText()).includes(t('商店已审核这份深改', 'The store approved this change')))
       const samples = await dialog.locator('.trial tbody tr').evaluateAll(rows =>
         rows.map(tr => Array.from(tr.cells, cell => cell.innerText.trim())))
       assert.deepEqual(samples, [['14', '14', '11'], ['35', '35', '28']])
@@ -424,7 +488,7 @@ async function shoot(app, fx, options) {
     }
     await confirm.click()
     await dialog.waitFor({ state: 'detached', timeout: 90000 })
-    await row(DEEP).locator('[data-plugin-switch][aria-checked="' + enable + '"]').waitFor()
+    await row(addonId).locator('[data-plugin-switch][aria-checked="' + enable + '"]').waitFor()
     await reopen(enable ? shorterDays : originalDays)
   }
   const reload = async () => {
@@ -434,7 +498,7 @@ async function shoot(app, fx, options) {
     })
     await dev.locator('summary').click()
     await dev.getByRole('button', { name: t('重新加载', 'Reload'), exact: true }).click()
-    await openDetail('1.3.2')
+    await openDetail(fx.store ? '1.3.1' : '1.3.2')
   }
 
   stage = '3 首次启用深改，核对试算、页面和重开后的间隔'
@@ -443,6 +507,23 @@ async function shoot(app, fx, options) {
   await change(true, '1.3.1', '3-deep-confirm')
   await capture(win, '4-review-desk', days, [[days, shorterDays], ...(points ? [[header, label]] : [])], options)
 
+  if (fx.store) {
+    stage = '已启用时撤审，重载后恢复原版'
+    fx.store.revoke()
+    await loadMain('1.3.1')
+    await win.keyboard.press('Shift+F7')
+    await checkDesk(originalDays)
+    await capture(win, '5-store-original', days, [[days, originalDays]], options)
+    await reload()
+    const reason = t('未能核实这份深改', 'Store review could not be verified')
+    const again = row(addonId).locator('[data-addon-deep-enable]')
+    await capture(fl, '6-store-revoked', detail, [[row(addonId).locator('[data-addon-samples-note]'), reason]], options)
+    assert.ok(await again.isDisabled())
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+    await toggle.click()
+    await row(addonId).locator('[data-plugin-switch][aria-checked=false]').waitFor()
+    return
+  }
   if (options.beforeRestart) {
     stage = '4 保留深改确认，选择表格接管并核对实际导出'
     await choice(sheet).click()
@@ -456,14 +537,14 @@ async function shoot(app, fx, options) {
   stage = '5 临时复习卡升级到 1.3.2，核对暂停原因和原版计算'
   upgrade(fx)
   await reload()
-  const again = row(DEEP).locator('[data-addon-deep-enable]')
-  const paused = row(DEEP).locator('[data-addon-state=confirm]')
+  const again = row(addonId).locator('[data-addon-deep-enable]')
+  const paused = row(addonId).locator('[data-addon-state=confirm]')
   await paused.waitFor()
   assert.equal(await toggle.getAttribute('aria-checked'), 'true', '换版后应保留启用意愿')
   assert.ok(await again.isDisabled(), '目标版本不符时不能启用')
   await capture(fl, '5-deep-paused', detail, [
     [paused, t('已暂停 · 等你确认', 'Paused · Awaiting confirmation')],
-    [touched(DEEP), t('复习卡 1.3.2 正在用原版计算 interval。', 'Review cards 1.3.2 is using its original calculation for interval.')],
+    [touched(addonId), t('复习卡 1.3.2 正在用原版计算 interval。', 'Review cards 1.3.2 is using its original calculation for interval.')],
   ], options)
   // 设置里的「重新加载」只重载本窗口（真实的装 / 更新走全窗广播），主窗此时还是 1.3.1，这里不断言主窗版本；
   // 主窗换成 1.3.2 后的原版计算在第 6 步 loadMain('1.3.2') 之后核对。
@@ -477,7 +558,7 @@ async function shoot(app, fx, options) {
   await win.keyboard.press('Shift+F7')
   await checkDesk(originalDays)
   await reload()
-  await row(DEEP).locator('[data-addon-deep-enable]:enabled').waitFor({ timeout: 90000 })
+  await row(addonId).locator('[data-addon-deep-enable]:enabled').waitFor({ timeout: 90000 })
   await paused.waitFor()
   assert.equal((await again.innerText()).trim(), t('仍然启用', 'Enable again'))
   await checkDesk(originalDays)
@@ -507,7 +588,7 @@ async function main() {
     values.out = path.resolve(values.out)
   }
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'addon-p4-shots-')))
-  let app, stub
+  let app, stub, store
   try {
     if (!values.dry) stub = await require('./lib/stub-engine.cjs').startStubEngine({ sessions: [], messages: [] })
     const restart = values.flags === 'off-after-all'
@@ -533,6 +614,7 @@ async function main() {
       console.log('PASS --dry --flags=' + initial + '  4 个夹具、2 份启动配置、讲义导出故障、换版和重新指定目标')
       return
     }
+    if (initial === 'store') fx.store = store = await storeFixture(fx)
     const boot = async (flags, saved) => {
       stage = '启动隔离的 Electron 主窗 ' + flags
       const out = restart ? path.join(values.out, flags) : values.out
@@ -540,11 +622,14 @@ async function main() {
       app = await require('./lib/launch-electron.cjs').launch({
         cwd: ROOT,
         args: ['--user-data-dir=' + fx.userdata, '--lang=' + (values.lang === 'zh' ? 'zh-CN' : 'en-US'), '--use-mock-keychain', ROOT],
-        env: launchEnv(fx),
+        env: { ...launchEnv(fx), ...(store && { TANGU_CLOUD_URL: store.origin }) },
       })
       return shoot(app, fx, { ...values, flags, out, beforeRestart: restart && flags === 'all', saved })
     }
-    const saved = await boot(initial)
+    const saved = await boot(initial).catch(async e => {
+      for (const [i, page] of (app?.windows() || []).entries()) await page.screenshot({ path: path.join(values.out, 'failure-' + i + '.png') }).catch(() => {})
+      throw e
+    })
     if (restart) {
       assert.ok(saved, '重启前缺少已验证的接管选择和深改确认')
       stage = '退出全开实例，在同一资料目录关闭四个开关'
@@ -556,6 +641,7 @@ async function main() {
     if (values.flags === 'all') console.log('本机夹具不含商店安装确认卡。')
   } finally {
     try { await app?.close() } finally {
+      store?.close()
       stub?.close()
       fs.rmSync(tmp, { recursive: true, force: true })
     }

@@ -129,7 +129,9 @@ import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundl
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
-import { assertStoreInstallIdentity, removePluginInstallRecord, writePluginInstallRecord } from './pluginInstallRecord'
+import { storeDeepReceipt, type StoreDeepReceipt, type DeepLookup } from './marketDeepApproval'
+import { addonFolderDigest } from './addonDigest'
+import { invalidateStoreDeep, assertStoreInstallIdentity, removePluginInstallRecord, writePluginInstallRecord } from './pluginInstallRecord'
 import { ADAPT_FILE, auditWarns, BUILTIN_SKILLS_SH, isSourceCardId } from '../shared/storeSources'
 import { prepareSkillPackage, skillTreeHash } from './skillPackage'
 import { createSourceSkillUpdater, isSkillStageOf } from './sourceSkillUpdates'
@@ -3848,7 +3850,13 @@ async function marketItemKind(id: string): Promise<{ kind: string | null } | nul
   return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
 }
 
-async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
+const lookupDeepReview: DeepLookup = async (id, version) => {
+  const url = `${await marketBase()}/api/market/items/${encodeURIComponent(id)}?version=${encodeURIComponent(version)}`
+  const r = await marketServiceFetch(url, { headers: { 'User-Agent': MARKET_UA }, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000) })
+  return r.ok ? r.json() : null
+}
+
+async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ deep?: StoreDeepReceipt; info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
   if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report, expectedCommit })
   const base = await marketBase()
   // 服务端解析 github 源时要问 api.github.com(服务端在大陆,也会慢);没有超时 = 按钮一直转。
@@ -3874,10 +3882,12 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   // 第二级内部接口(internals-raw)要这一版过了商店审核才装:手动装和自动更新都经这里(marketInternals.ts)。
   // 装指定的旧版本时问那一版的详情(服务端按版本快照回 rawApprovedVersion),不拿最新版的放行比。
   if (effType === 'amadeus-plugin') {
-    await assertInternalsRawApproved(await packageManifest(buf, effType), async () => {
+    const manifest = await packageManifest(buf, effType)
+    await assertInternalsRawApproved(manifest, async () => {
       const r = await marketServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       return r.ok ? ((await r.json()) as { rawApprovedVersion?: string | null }).rawApprovedVersion : null
     })
+    if (pluginAddonDeepEnabled() && manifest?.deep) return { info, buf, deep: storeDeepReceipt(id, info, buf, manifest, version) }
   }
   return { info, buf }
 }
@@ -4155,11 +4165,12 @@ app.whenReady().then(async () => {
       return Array.isArray(data.items) ? data.items : []
     },
     download: async (item) => {
-      const { info, buf, commit } = isSourceCardId(item.id) ? await downloadSourcePackage(item.id, { auto: true }) : await downloadMarketPackage(item.id)
+      const downloaded = isSourceCardId(item.id) ? await downloadSourcePackage(item.id, { auto: true }) : await downloadMarketPackage(item.id)
+      const { info, buf, commit } = downloaded
       if (info.installSlug !== item.installSlug || info.type !== item.type) throw new Error('resolve: market identity changed')
       // Keep which commit this version came from, so the same version from another commit later stops (storeSources.download).
       if (isSourceCardId(item.id) && info.version) await sources.noteCommit(item.id, info.version, commit).catch((e) => console.warn('[store-sources] note commit:', e))
-      return buf
+      return 'deep' in downloaded && downloaded.deep ? { buf, deep: downloaded.deep } : buf
     },
     broadcast: (status) => {
       storeUpdateTele(status)
@@ -6137,7 +6148,7 @@ app.whenReady().then(async () => {
       if (!e.sender.isDestroyed()) e.sender.send('market:installProgress', { id, phase, ...p })
     }
     report('resolve')
-    const { info, buf: downloaded, origin, commit, path: packagePath, adaptNote, auditWarn } = await downloadMarketPackage(id, report, version, typeof expect?.commit === 'string' ? expect.commit : undefined)
+    const { info, deep, buf: downloaded, origin, commit, path: packagePath, adaptNote, auditWarn } = await downloadMarketPackage(id, report, version, typeof expect?.commit === 'string' ? expect.commit : undefined)
     report('install')
     // 后端 category 对插件家族可能误标(Forsion 插件标成引擎 'plugin')→ 按包内 manifest 实测重定,
     // 否则装进错误目录后两边加载器都不认。返回 effType 让渲染层走对应的装后流程(引擎重扫 / amadeus 重载)。
@@ -6207,7 +6218,8 @@ app.whenReady().then(async () => {
       if (effType === 'amadeus-plugin') {
         // A second window may have installed the selected package while it was downloading.
         if (createOnly) await assertNewPluginFolder(tanguHomeDir(), info.installSlug)
-        return writeStorePlugin({
+        await invalidateStoreDeep(tanguHomeDir(), info.installSlug)
+        const installed = await writeStorePlugin({
           buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
           // 留不留同版本按包内清单的版本判(和 writeStorePlugin 比的是同一个),不用商店目录里的 info.version
@@ -6215,6 +6227,10 @@ app.whenReady().then(async () => {
           // 装着的拓展带工具 / 技能:解到旁边、过装载器那道门禁再整目录换上(和沙箱「安装到我的 Forsion」同一套),装好由渲染层让引擎重扫、重新点名
           engineSwap: engineOn ? (staging) => assertStagedAddon(staging, { appVersion: app.getVersion(), selfId: effectivePluginId(info.installSlug, incomingPackageId), addons: pluginAddonsEnabled() }) : null,
         })
+        const reviewed = deep && deep.approval.packageDigest === await addonFolderDigest(dest) ? deep : undefined
+        // 记录写失败时插件文件已落盘。报错并保留文件，用户可以从商店重装以恢复。
+        await writePluginInstallRecord(tanguHomeDir(), { dir: info.installSlug, id: incomingPackageId, source: 'store', deep: reviewed })
+        return installed
       }
       // 没留成底(读不出 / 留不成)就不原地解压:PLUGIN_KEEP_FAILED(后续小包 G)
       if (effType === 'plugin') assertKeptBefore(await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version))
@@ -6236,8 +6252,6 @@ app.whenReady().then(async () => {
       await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
-    // 记下这个目录装的是哪个包(列插件时按它核身份,商店目录没有记录就拒载)。写不成就报错:文件已落盘,用户重装即可补上记录
-    if (effType === 'amadeus-plugin') await writePluginInstallRecord(tanguHomeDir(), { dir: info.installSlug, id: incomingPackageId, source: 'store' })
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。
     if (isSourceCardId(id) && origin) {
       const named = await storeSources!.lookup(id).catch(() => null)
@@ -7579,14 +7593,15 @@ ipcMain.handle('addons:deep:check', (e, addon: unknown, base: unknown) => {
   }
   return verifyInstalledDeep(addon, base)
 })
-function verifyInstalledDeep(addon: string, base: string): Promise<DeepCheckEvidence> {
+function verifyInstalledDeep(addon: string, base: string, fresh = false): Promise<DeepCheckEvidence> {
   if (!sampleSandbox || !addonSampleRunner || !amadeusReadPlugins) return Promise.resolve(deepFailure(DeepReason.Disabled))
   const key = JSON.stringify([addon, base])
+  const runCheck = () => addonSampleRunner!.enqueue(() => installedDeepEvidence(forsionHomeDir(),
+    () => amadeusReadPlugins!({ dev: true, addons: true, inspect: true }), sampleSandbox!, addon, base, lookupDeepReview))
+  if (fresh) return runCheck()
   const pending = pendingDeep.get(key)
   if (pending) return pending
-  const run = addonSampleRunner.enqueue(() => installedDeepEvidence(forsionHomeDir(),
-    () => amadeusReadPlugins!({ dev: true, addons: true, inspect: true }), sampleSandbox, addon, base))
-    .finally(() => pendingDeep.delete(key))
+  const run = runCheck().finally(() => pendingDeep.delete(key))
   pendingDeep.set(key, run)
   return run
 }
@@ -7599,14 +7614,22 @@ ipcMain.handle('addons:deep:pages', (e, base: unknown) => deepUi(e) && typeof ba
   ? deepPages(deepWindows().map(deepWindow), base) : null)
 ipcMain.handle('addons:deep:change', async (e, change: DeepChange) => {
   if (!deepUi(e) || typeof change?.addonId !== 'string' || typeof change.baseId !== 'string') return false
-  // The package may have changed while the dialog was open. Recount pages after the trial.
-  if (change.op === 'enable' || change.op === 'resume') {
-    if (!change.pair) return false
-    const fresh = await verifyInstalledDeep(change.addonId, change.baseId)
-    if (!fresh.ok || fresh.source !== 'local' || !sameDeepPair(fresh.pair, change.pair) || !deepUi(e)) return false
+  const apply = async () => {
+    if (change.op === 'enable' || change.op === 'resume') {
+      if (!change.pair) return false
+      const fresh = await verifyInstalledDeep(change.addonId, change.baseId, true)
+      if (!fresh.ok || fresh.source === 'unknown' || !sameDeepPair(fresh.pair, change.pair) || !deepUi(e)) return false
+    }
+    const caller = deepWindows().find(w => w.webContents === e.sender)
+    return !!caller && applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change, deepWindow(caller))
   }
-  const caller = deepWindows().find(w => w.webContents === e.sender)
-  return !!caller && applyDeepChange(() => deepWindows().map(deepWindow), deepWindow(mainWindow!), change, deepWindow(caller))
+  // Serialize store confirmation with reinstall, rollback and removal, including the page recount.
+  if ((change.op === 'enable' || change.op === 'resume') && MARKET_INSTALL_DIR.test(change.addonId)) {
+    if (!MARKET_INSTALL_DIR.test(change.baseId) || change.addonId === change.baseId) return false
+    const [first, second] = [change.addonId, change.baseId].sort()
+    return pluginFolderLock('plugins/' + first, () => pluginFolderLock('plugins/' + second, apply))
+  }
+  return apply()
 })
 
 // 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
