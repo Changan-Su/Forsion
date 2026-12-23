@@ -4,6 +4,7 @@ const {execFile} = require('node:child_process')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const {promisify} = require('node:util')
+const detachDmg = require('./detach-dmg.cjs')
 const exec = promisify(execFile)
 
 module.exports = async function stapleDmg(file, signedApp, shrink) {
@@ -13,18 +14,22 @@ module.exports = async function stapleDmg(file, signedApp, shrink) {
   await fs.mkdir(mount)
   try {
     await exec('hdiutil', ['attach', file, '-readwrite', '-nobrowse', '-owners', 'off', '-mountpoint', mount])
+    let failure
     try {
       const app = path.join(mount, path.basename(signedApp))
       const ticket = path.join('Contents', 'CodeResources')
       await exec('ditto', [path.join(signedApp, ticket), path.join(app, ticket)])
       await exec('xcrun', ['stapler', 'validate', app])
-    } finally {
-      try { await exec('hdiutil', ['detach', mount]) }
-      catch (error) {
-        if (error.code !== 16) throw error
-        await exec('hdiutil', ['detach', mount, '-force'])
-      }
+    } catch (error) {
+      failure = error
     }
+    try {
+      await detachDmg(file, mount)
+    } catch (error) {
+      if (!failure) throw error
+      console.warn('[mac-dmg] Could not detach the image:', error.message)
+    }
+    if (failure) throw failure
     if (shrink) await exec('hdiutil', ['resize', '-quiet', '-sectors', 'min', file])
     const level = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL || '9'
     const compression = Number(level) ? ['-imagekey', 'lzfse-level=' + level] : []
