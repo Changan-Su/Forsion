@@ -106,7 +106,7 @@ export interface EnsureOrgUnitInput extends LocalUnitsContext {
   fallbackName: string
   now?: number
   newId?: () => string
-  /** 用户点了「重新建一份」:这台的文件夹没了,换一份新的。文件夹还在就不建。 */
+  /** 用户点了「重新建一份」:这台的标记文件找不到了,另建一份新的;标记还在或读不出就不建。留在原处的文件不动。 */
   rebuild?: string
 }
 /** created = 这次建的(含接上次没建完的);exists = 早就有;dismissed = 建过、用户移除了;unknown = 有东西读不出,没动;failed = 建不了。 */
