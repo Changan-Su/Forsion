@@ -219,6 +219,7 @@ async function clickInstall(sp) {
   await sp.locator(`[data-market-install="${ITEM}"]`).first().click()
   const confirm = sp.locator('[data-store-source-install]').first()
   if (await confirm.waitFor({ timeout: 5000 }).then(() => true, () => false)) await confirm.click()
+  else console.log('  5 秒内没有出现安装确认卡,当作不需要确认')
 }
 async function openSettings(app, win) {
   await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))

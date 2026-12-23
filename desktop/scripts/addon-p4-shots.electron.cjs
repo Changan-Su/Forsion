@@ -501,7 +501,6 @@ async function shoot(app, fx, options) {
 async function runCase({ app, win, fl, fx, desk, row, toggle, change, reload, loadMain, checkDesk, originalDays, shorterDays, options }) {
   const entry = path.join(fx.plugins, BASE, 'main.js')
   const original = fs.readFileSync(entry)
-  const again = row(DEEP).locator('[data-addon-deep-enable]')
   const paused = row(DEEP).locator('[data-addon-state=confirm]')
   const report = async label => console.log(label + '  ' + (await row(DEEP).innerText()).replace(/\s+/g, ' '))
   const showDesk = async expected => {
@@ -550,8 +549,7 @@ async function runCase({ app, win, fl, fx, desk, row, toggle, change, reload, lo
     await loadMain('1.3.1')
     await showDesk(originalDays)
     await reload('1.3.1')
-    await again.waitFor()
-    assert.ok(await again.isDisabled(), '摘要对不上时不能启用')
+    await row(DEEP).locator('[data-addon-deep-enable]:disabled').waitFor({ timeout: 30000 }) // 摘要对不上时不能启用
     await report('CRLF')
     await showDesk(originalDays)
     assert.ok(fs.readFileSync(entry).equals(crlf), '不应改写入口文件')
@@ -606,7 +604,7 @@ async function runCase({ app, win, fl, fx, desk, row, toggle, change, reload, lo
     await fl.locator('.plugin-card[data-plugin-id="review-desk"] b').first().click()
   }
   await paused.waitFor({ timeout: 90000 })
-  assert.ok(await again.isDisabled(), '目标版本不符时不能启用')
+  await row(DEEP).locator('[data-addon-deep-enable]:disabled').waitFor({ timeout: 30000 }) // 目标版本不符时不能启用
   await report('放开后')
 }
 
@@ -687,6 +685,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error('FAIL ' + (process.argv.find(a => a.startsWith('--flags=')) ?? '--flags=all') + ' 卡在' + stage + '\n' + error.message)
+  console.error('FAIL ' + (process.argv.find(a => a.startsWith('--case=')) ?? process.argv.find(a => a.startsWith('--flags=')) ?? '--flags=all') + ' 卡在' + stage + '\n' + error.message)
   process.exitCode = 1
 })
