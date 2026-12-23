@@ -23,10 +23,16 @@ def localEngineBaseSrc = { ->
     p ? file(p) : new File(System.getProperty('user.home'), ".forsion-dev/local-engine/${localEngineLock.base.file}")
 }
 
-configurations { robolectricSdk { transitive = false } }
+// Robolectric 4.14.1 的系统 jar:14 = 测试里的 @Config(sdk = [34]),15 = compileSdk 35(读应用资源用)。
+// 升 Robolectric、compileSdk 或加别的 sdk 时同步改。各自单独解析:放进同一个配置,Gradle 只会留版本高的那份。
+def robolectricSdkJars = ['14-robolectric-10818077-i7', '15-robolectric-12650502-i7'].collect {
+    def jar = configurations.detachedConfiguration(dependencies.create("org.robolectric:android-all-instrumented:$it"))
+    jar.transitive = false
+    jar
+}
 def robolectricSdkDir = layout.buildDirectory.dir('robolectric-sdk')
 tasks.register('robolectricSdk', Sync) {
-    from configurations.robolectricSdk
+    from robolectricSdkJars
     into robolectricSdkDir
 }
 
@@ -156,8 +162,6 @@ dependencies {
     // 原生栏(顶部胶囊 / 底部 Dock)的尺寸、读屏标签、滚动:不用模拟器,几秒一遍。只进测试 classpath,不进 APK
     // (所以不加 ui-test-manifest —— 它会往 debug 包的清单里塞一个 Activity;测试里自己向 Robolectric 登记)。
     testImplementation 'org.robolectric:robolectric:4.14.1'
-    // 测试里 @Config(sdk = [34]) 用的系统 jar。升 Robolectric 或加别的 sdk 时,这里要配上对应版本。
-    robolectricSdk 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
     testImplementation platform('androidx.compose:compose-bom:2024.12.01')
     testImplementation 'androidx.compose.ui:ui-test-junit4'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
