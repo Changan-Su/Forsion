@@ -1963,6 +1963,10 @@ export const externalInventoryComplete = (): boolean => inventoryComplete
 // Kept out of the store API and the public sandbox hook. Only the sample window subscribes.
 export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) => ReturnType<DeepTrialRunner>
 
+/** 宿主可以拦下某个插件的提醒:返回 false = 它收下了 send,之后补弹还是丢掉由它定(frontend/src/businessPlace.ts)。 */
+let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
+export const setPluginNoticeGate = (gate: typeof noticeGate): void => { noticeGate = gate }
+
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
     liveScopes.get(pluginId)?.close() // 防守:没经 teardown 就重建 context 也不留旧账
@@ -2662,7 +2666,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ? { label, run: () => { if (!ctxAlive()) return; try { run() } catch (e) { console.error(`[amadeus] 插件 ${pluginId} 的通知动作抛错`, e) } } }
         : undefined
       const plugin = get().plugins.find((p) => p.id === pluginId)
-      notifyApp({
+      const send = (): void => { notifyApp({
         text: String(message ?? ''),
         level: opts?.level,
         title: opts?.title ? String(opts.title) : undefined,
@@ -2674,7 +2678,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ...(opts?.urgent === true ? { urgent: true } : {}),
         // 带 key 时 action 一律显式给(可能是 undefined):同 key 合并时 store 才会清掉上一条的按钮,否则「已删除 B」上挂着撤 A 的按钮
         ...(typeof opts?.key === 'string' && opts.key ? { dedupeKey: `plugin:${pluginId}:${opts.key.slice(0, 100)}`, action, replace: true } : {}),
-      })
+      }) }
+      if (!noticeGate || noticeGate(pluginId, send)) send()
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理

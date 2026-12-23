@@ -8,7 +8,7 @@
  */
 import { switchSpace, useSpaceStore } from '@lcl/engine'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
-import { pluginDependencyIndex } from '../../../tangu-agent/src/contracts/pluginAliases'
+import { BUSINESS_PACKAGE_ID, businessPlugin, useBusinessPlace } from './businessPlace'
 import { currentUnitLook, switchToUnit, useLocalUnits } from './components/localUnits'
 import { resolvePluginSpace } from './components/unitPanelModel'
 import { registerMessages, translate } from './i18n'
@@ -19,19 +19,21 @@ import { useApp } from './stores/appStore'
 import { notifyApp } from './stores/notificationStore'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 
-/** 商业版的包名。装进来的 id 不一定是它:商店装的是 `market-<条目 id>`,按包名认(pluginDependencyIndex)。 */
-export const BUSINESS_PACKAGE_ID = 'forsion-business'
 /** 商店里商业版的条目 id。 */
 const BUSINESS_ITEM_ID = 'b2ead7c2-6dbd-4223-9812-e18532407131'
 /** 装好过一次。 */
 const SET_UP_KEY = 'forsion_org_unit_business'
 /** 商业版自己记「上次在哪个组织」的键(插件 src/state.ts):先写好,这一份一打开就是它的组织。 */
 const PLUGIN_ORG_KEY = 'forsion-business.org'
+/** 告诉过用户个人这边的入口搬走了。 */
+const MOVED_TOLD_KEY = 'forsion_business_moved_told'
 const RETRY_MS = 10 * 60_000
 
 registerMessages({
   'orgUnit.business.failed': { zh: '没能装好商业版：{error}', en: "Couldn't install Business: {error}" },
   'orgUnit.business.confirm': { zh: '商业版要你确认一下才能安装。', en: 'Business needs your confirmation before it can be installed.' },
+  'orgUnit.business.moved': { zh: '商业版现在在「{name}」里用，个人这边的入口收起来了。消息提醒照常。', en: 'Business now lives in {name}, so it no longer appears under Personal. You still get its notifications.' },
+  'orgUnit.business.go': { zh: '切过去', en: 'Switch' },
   'orgUnit.business.retry': { zh: '重试', en: 'Try again' },
   'orgUnit.business.review': { zh: '去商店确认', en: 'Review in Store' },
 })
@@ -42,7 +44,6 @@ const nameOf = (id: string): string =>
 const read = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const write = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* 记不住:下次再走一遍,已经装着就什么也不做 */ } }
 
-export const businessPlugin = (plugins = usePluginStore.getState().plugins) => pluginDependencyIndex(plugins).get(BUSINESS_PACKAGE_ID)
 export const businessSpace = (): string | null =>
   resolvePluginSpace(BUSINESS_PACKAGE_ID, usePluginStore.getState().plugins, useSpaceStore.getState().spaces.map((s) => s.id), (id) => pluginSpaceOwner.get(id))
 
@@ -77,6 +78,21 @@ async function setUpBusiness(): Promise<void> {
   } finally { installing = false }
 }
 
+/** 入口第一次收起时说一声;个人这边本来就没装商业版的人不用听。 */
+async function tellMoved(): Promise<void> {
+  const { state, unitIds } = useBusinessPlace.getState()
+  const id = businessPlugin()?.id
+  if (state !== 'moved' || !unitIds.length || !id || !usePluginStore.getState().activeIds.includes(id) || read(MOVED_TOLD_KEY)) return
+  await useLocalUnits.getState().refresh()
+  const name = nameOf(unitIds[0])
+  if (!name || read(MOVED_TOLD_KEY)) return
+  write(MOVED_TOLD_KEY, '1')
+  notifyApp({
+    text: translate('orgUnit.business.moved', { name }), level: 'info', sticky: true, inAppOnly: true,
+    action: { label: translate('orgUnit.business.go'), run: () => { void switchToUnit(unitIds[0]) } },
+  })
+}
+
 /** 主窗调一次;pluginsReady = 外置插件第一遍装载落定。 */
 export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
   const api = window.tangu?.localUnits
@@ -91,6 +107,7 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
     const report = (): void => { const look = currentUnitLook(); if (look) api.reportLook(look) }
     window.addEventListener('blur', report)
     report()
+    void pluginsReady.catch(() => {}).then(() => { void tellMoved(); useBusinessPlace.subscribe((s, p) => { if (s.state !== p.state) void tellMoved() }) })
     return
   }
   const report = (): void => {
