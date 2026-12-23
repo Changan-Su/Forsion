@@ -1,3 +1,4 @@
+import './socketTos' // 排在最前,见该文件
 import { confirmModes, requestModeReview } from './confirmModes'
 import { inspectHostEntry, transferHostEntry, type HostTransfer } from './hostClipboard'
 import { isDeepStrictEqual } from 'node:util'
