@@ -53,7 +53,7 @@ async function setUpBusiness(): Promise<void> {
   try {
     await useLocalUnits.getState().refresh()
     const org = useLocalUnits.getState().snapshot?.units.find((u) => u.current)?.org
-    if (!org) return // 读不出自己是哪个组织的:下次再来
+    if (!org) { setTimeout(() => { void setUpBusiness() }, 30_000); return } // 名册一时读不出自己是哪个组织的:过会儿再看
     if (!read(PLUGIN_ORG_KEY)) write(PLUGIN_ORG_KEY, org.id)
     if (!businessPlugin()) {
       const res = await installMarket(BUSINESS_ITEM_ID)

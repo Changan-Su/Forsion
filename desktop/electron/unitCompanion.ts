@@ -164,11 +164,13 @@ export function createUnitSideCompanion(d: Common & {
   let seq = 0
   let business = false
   let stopping = false
+  /** 断着的时候组织列表变过:连上再说。 */
+  let orgsDue = false
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
   const client = createUnitLinkClient({
     registryFile: d.registryFile, unitId: d.unitId,
-    onUp: () => { stopping = false; report(); dock() }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
+    onUp: () => { stopping = false; report(); dock(); if (orgsDue) orgsDue = !client.send({ t: 'orgs' }) }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
     onDown: (asked) => {
       if (stopping) return
       if (asked || !d.mainVisible()) { stopping = true; d.quit() } else dock()
@@ -205,7 +207,7 @@ export function createUnitSideCompanion(d: Common & {
       return true
     },
     setLook() {},
-    async orgsChanged(gap) { if (!gap) client.send({ t: 'orgs' }) },
+    async orgsChanged(gap) { if (!gap) orgsDue = !client.send({ t: 'orgs' }) },
     staysInBackground: () => client.up(),
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
     quitting() { stopping = true; client.dispose() },

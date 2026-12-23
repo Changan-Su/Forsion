@@ -133,6 +133,15 @@ describe('closing and quitting', () => {
     c.notify({ title: 't', body: '' })
     expect(f.posted).toHaveLength(1)
   })
+  it('an organization joined while Personal is away is looked up once it is back', async () => {
+    checkOrgs.mockClear()
+    const f = face(true)
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    c.start(); cleanup.push(() => c.quitting())
+    await c.orgsChanged()
+    await pair({ owner: true, units: {} })
+    await vi.waitFor(() => expect(checkOrgs).toHaveBeenCalledTimes(1), { timeout: 10_000 })
+  }, 15_000)
   it('the window that was in front is gone: Personal comes back', async () => {
     const { me, units } = await pair({ owner: false, units: { [A]: true } })
     me.w.away = true
