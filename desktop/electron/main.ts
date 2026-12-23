@@ -412,6 +412,7 @@ const ownerCompanion = unitSwitch && MACHINE_OWNER ? createOwnerCompanion({
   ...companionCommon,
   unitSwitch,
   address: unitLinkAddress(LOCAL_UNIT_REGISTRY_FILE, tmpdir()),
+  checkOrgs: (gap) => orgUnitWatch?.check(gap) ?? Promise.resolve(),
   nameOf: (id) => localUnitsHost?.orgUnits()?.find((u) => u.id === id)?.name ?? '',
   background: {
     units: () => localUnitsHost?.orgUnits() ?? null,
@@ -4468,7 +4469,7 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = orgUnitWatch ? withOrgUnitCheck(channel, rawFn, orgUnitWatch.check) : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,

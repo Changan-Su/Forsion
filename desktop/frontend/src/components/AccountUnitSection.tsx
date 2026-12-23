@@ -13,7 +13,7 @@ import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
 import { cloudApiBaseOf } from '../services/engine/cloudBase'
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArrowUpRight, Check, ChevronDown, ChevronRight, FolderSearch, Globe, Laptop, MonitorDown, Pencil, Plus, Settings2, SmilePlus, Trash2, Users } from 'lucide-react'
+import { AppWindow, ArrowUpRight, Building2, Check, ChevronDown, ChevronRight, FolderSearch, Globe, Laptop, MonitorDown, Pencil, Plus, Settings2, SmilePlus, Trash2, Users } from 'lucide-react'
 import { OverlayAt, UI_MODE, nativeSheetPresenter, switchSpace, useSpaceStore } from '@lcl/engine'
 import { registerMessages, useI18n, translate } from '../i18n'
 import { windowKind } from '../windowKind'
@@ -29,7 +29,7 @@ import { workspaceHref } from '../../../shared/unitDirectory'
 import type { UnitInfo } from '../types'
 import { addUnitToDesktop } from '../unitShortcut'
 import { localUnitsAvailable } from '../features/runtime'
-import { LocalUnitIcon, OrgMark, currentUnitLook, addLocalUnitToDesktop, localUnitCall, localUnitErrorText, revealLabelKey, useLocalUnits } from './localUnits'
+import { LocalUnitIcon, OrgMark, currentUnitLook, switchToUnit, addLocalUnitToDesktop, localUnitCall, localUnitErrorText, revealLabelKey, useLocalUnits } from './localUnits'
 import type { LocalUnitRow, LocalUnitsResult } from '../../../shared/localUnits'
 import { useLocalUnitDialog } from './LocalUnitDialogs'
 
@@ -299,11 +299,9 @@ export function AccountUnitSection({ onClose, onToast, me }: {
   const switchUnit = async (id: string, name: string): Promise<void> => {
     onClose()
     const slow = setTimeout(() => toast(translate('unit.org.opening', { name })), 600)
-    const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
+    const error = await switchToUnit(id)
     clearTimeout(slow)
-    if (r.ok) return
-    const text = localUnitErrorText(r.code, r.message)
-    if (text) toast(translate('unit.local.openFailed', { name, error: text }), true)
+    if (error) toast(translate('unit.local.openFailed', { name, error }), true)
   }
   const rebuildOrg = async (u: LocalUnitRow): Promise<void> => {
     onClose()
@@ -595,6 +593,12 @@ export function AccountUnitSection({ onClose, onToast, me }: {
         {model.public.map(publicRowEl)}
       </div>
       {note !== null && <div className="ap-unit-note" role="status">{note}</div>}
+      {hasLocal && me && window.tangu?.cloudFetch && (
+        <button className="ap-item ap-unit-add" data-org-join="" onClick={() => { onClose(); openDialog({ kind: 'org' }) }}>
+          <span className="ap-unit-ic"><Building2 size={14} /></span>
+          <span>{t('org.join.row')}</span>
+        </button>
+      )}
       {hasLocal && (
         <button className="ap-item ap-unit-add" data-local-add="" onClick={() => { onClose(); openDialog({ kind: 'add' }) }}>
           <span className="ap-unit-ic"><Plus size={14} /></span>

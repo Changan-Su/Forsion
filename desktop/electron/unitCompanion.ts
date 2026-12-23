@@ -26,6 +26,8 @@ export interface UnitCompanion {
   setLook(look: UnitLook): void
   /** 商业版在这一份里能不能用了(组织那份报给个人)。 */
   setBusinessReady(ready: boolean): void
+  /** 组织列表可能变了:由个人那份去查、去建。 */
+  orgsChanged(minGapMs?: number): Promise<void>
   /** 窗口收起以后这一份还留着、有人管(组织那份连着个人时)。 */
   staysInBackground(): boolean
   /** 应用真的要退出了。 */
@@ -49,6 +51,8 @@ export function createOwnerCompanion(d: Common & {
   /** 组织的名字,给通知标题用。 */
   nameOf(unitId: string): string
   background: Omit<OrgBackgroundDeps, 'retire' | 'log'>
+  /** 问一次组织列表并补建(orgUnits.ts 的 check)。 */
+  checkOrgs(minGapMs?: number): Promise<void>
 }): UnitCompanion & {
   /** 登录、组织列表或名册变了。retry = 之前没起来的也再试。 */
   sync(retry?: boolean): void
@@ -94,6 +98,7 @@ export function createOwnerCompanion(d: Common & {
     registryFile: d.registryFile, address: d.address, log: d.log,
     onChange: () => { d.background.onChange(); tellLook(); settle() },
     onMessage: (unitId, m) => {
+      if (m.t === 'orgs') { void d.checkOrgs(); return }
       const key = `${unitId}:${m.id}`
       if (m.t === 'dismiss') { notices.get(key)?.close(); notices.delete(key); return }
       const name = d.nameOf(unitId)
@@ -123,6 +128,7 @@ export function createOwnerCompanion(d: Common & {
       tellLook()
     },
     setBusinessReady() {},
+    orgsChanged: (gap) => d.checkOrgs(gap),
     staysInBackground: () => false,
     quitting() { stopping = true; if (timer) clearTimeout(timer); background.stop(); link.quitAll() },
     sync(retry) { if (stopping) return; if (retry) background.retry(); else background.sync() },
@@ -199,6 +205,7 @@ export function createUnitSideCompanion(d: Common & {
       return true
     },
     setLook() {},
+    async orgsChanged(gap) { if (!gap) client.send({ t: 'orgs' }) },
     staysInBackground: () => client.up(),
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
     quitting() { stopping = true; client.dispose() },

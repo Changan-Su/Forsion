@@ -9,7 +9,7 @@
 import { switchSpace, useSpaceStore } from '@lcl/engine'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { pluginDependencyIndex } from '../../../tangu-agent/src/contracts/pluginAliases'
-import { currentUnitLook, localUnitCall, localUnitErrorText, useLocalUnits } from './components/localUnits'
+import { currentUnitLook, switchToUnit, useLocalUnits } from './components/localUnits'
 import { resolvePluginSpace } from './components/unitPanelModel'
 import { registerMessages, translate } from './i18n'
 import { ipcErrorText } from './ipcError'
@@ -36,11 +36,6 @@ registerMessages({
   'orgUnit.business.review': { zh: '去商店确认', en: 'Review in Store' },
 })
 
-/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了或不用说)。 */
-export async function switchToUnit(id: string): Promise<string | null> {
-  const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
-  return r.ok ? null : localUnitErrorText(r.code, r.message) || null
-}
 const nameOf = (id: string): string =>
   (id === 'default' ? translate('unit.org.personal') : useLocalUnits.getState().snapshot?.units.find((u) => u.id === id)?.name ?? '')
 

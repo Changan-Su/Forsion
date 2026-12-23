@@ -26,6 +26,8 @@ export type FromUnit =
   | { t: 'state'; visible: boolean; business: boolean }
   | { t: 'notify'; id: number; title: string; body: string; sticky: boolean }
   | { t: 'dismiss'; id: number }
+  /** 组织列表可能变了(在这边加入 / 新建了一个):请个人那份去查。 */
+  | { t: 'orgs' }
 /** 个人 → 组织。leave = 要自动装更新了,闲着就退出让路;pull = 把窗口交给这一份;show = 自己显示出来;look = 个人那份现在的外观和语言。 */
 export type ToUnit = { t: 'quit' } | { t: 'leave' } | { t: 'look'; look: UnitLook } | { t: 'show' } | { t: 'pull'; to: string } | { t: 'clicked'; id: number }
 
@@ -57,7 +59,7 @@ export interface UnitLinkHostDeps {
   address: string
   /** 有谁连上、断开、状态变了。 */
   onChange(): void
-  onMessage(unitId: string, m: Extract<FromUnit, { t: 'notify' | 'dismiss' }>): void
+  onMessage(unitId: string, m: Extract<FromUnit, { t: 'notify' | 'dismiss' | 'orgs' }>): void
   log(message: string): void
 }
 
@@ -95,6 +97,7 @@ export function createUnitLinkHost(d: UnitLinkHostDeps) {
       } else if (m.t === 'notify' && Number.isInteger(m.id)) {
         d.onMessage(id, { t: 'notify', id: m.id as number, title: String(m.title ?? ''), body: String(m.body ?? ''), sticky: m.sticky === true })
       } else if (m.t === 'dismiss' && Number.isInteger(m.id)) d.onMessage(id, { t: 'dismiss', id: m.id as number })
+      else if (m.t === 'orgs') d.onMessage(id, { t: 'orgs' })
     })
   }
 

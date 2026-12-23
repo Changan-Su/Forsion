@@ -149,6 +149,11 @@ export async function localUnitCall<T extends object = object>(run: (api: LocalU
 export function currentUnitLook(): UnitLook | undefined {
   try { return collectUnitLook(localStorage) } catch { return undefined }
 }
+/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了或不用说)。 */
+export async function switchToUnit(id: string): Promise<string | null> {
+  const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
+  return r.ok ? null : localUnitErrorText(r.code, r.message) || null
+}
 
 /** 「添加到桌面」的图标字形:和面板行同一套取值(emoji / 宿主图标名 / 空 = 文件夹)。 */
 export function localUnitGlyph(icon: string | null | undefined): AppIconGlyph {

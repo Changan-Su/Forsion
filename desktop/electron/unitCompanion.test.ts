@@ -10,6 +10,7 @@ import type { UnitSwitch } from './unitSwitch'
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
 let dir: string, registryFile: string
+const checkOrgs = vi.fn(async () => {})
 const cleanup: Array<() => void> = []
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'unit-companion-')); registryFile = join(dir, 'local-units.json') })
 afterEach(() => { for (const f of cleanup.splice(0)) f(); rmSync(dir, { recursive: true, force: true }) })
@@ -29,6 +30,7 @@ async function pair(o: { owner: boolean; units: Record<string, boolean> }) {
   const me = face(o.owner)
   const owner = createOwnerCompanion({
     ...me.d, address: unitLinkAddress(registryFile, tmpdir()), nameOf: (id) => (id === A ? 'Alpha' : 'Beta'),
+    checkOrgs,
     background: { units: () => [], account: () => 'acc', memberOf: () => null, stopped: () => false, spawn: () => true, onChange: () => {} },
   })
   owner.start()
@@ -97,6 +99,14 @@ describe('notifications', () => {
     h!.close()
     await vi.waitFor(() => expect(me.d.post.mock.results[0].value.close).toHaveBeenCalled())
   })
+})
+
+it('joining from inside an organization asks Personal to look', async () => {
+  const { units } = await pair({ owner: true, units: { [A]: true } })
+  checkOrgs.mockClear()
+  await units[A].c.orgsChanged(60_000)
+  await units[A].c.orgsChanged()
+  await vi.waitFor(() => expect(checkOrgs).toHaveBeenCalledTimes(1))
 })
 
 describe('closing and quitting', () => {
