@@ -169,6 +169,15 @@ describe('local Muse settings parity', () => {
     expect(await config.execute({ mode: 'auto' }, origin)).toMatch(/^Error/);
     expect(h.cards).toHaveLength(0);
   });
+  it('names every activity permission that enabling Muse switches on, even with nothing stored yet', async () => {
+    Object.assign(h.muse, { enabled: false, mode: 'ask', modelId: '', allowedFolders: [] });
+    await config.execute({ enabled: true }, ctx);
+    expect(h.cards[0].payload.configProposal).toMatchObject({ key: 'enabled', activates: true });
+    expect(h.cards[0].payload.changes).toEqual([
+      { field: 'enabled', from: false, to: true },
+      ...['social', 'share', 'autoShare'].map(field => ({ field, from: false, to: true })),
+    ]);
+  });
   it('never blindly applies a generic patch', async () => {
     expect(config.isEnabledFor({ capabilities: {} }, ctx)).toBe(false);
     for (const invalid of [{ mode: 'auto', enabled: true }, { mode: 'full' }, { maxTokensPerWindow: -1 }, { allowedFolders: ['/'] },

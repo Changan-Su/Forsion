@@ -1576,6 +1576,8 @@ export interface SuperCenter {
     slug: string
     paused: boolean
     source: SuperPool | 'direct' | 'unknown'
+    /** Resolved model id. Older engines omit it. */
+    model?: string
     blocked?: SuperPool | 'unknown'
     task?: string
     status: string

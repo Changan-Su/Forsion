@@ -52,8 +52,8 @@ registerMessages({
   'sidebar.account.menu.invite': { zh: '邀请奖励', en: 'Invite rewards' },
   'sidebar.account.menu.background': { zh: '后台额度', en: 'Background quota' },
   'sidebar.account.menu.backgroundHint': {
-    zh: '主额度之外额外的一份，只计 Muse 与自动化用云端默认后台模型的用量',
-    en: 'An extra allowance on top of your main quota, used only by Muse and automations on the cloud default background model',
+    zh: '主额度之外额外的一份，只计所有 Super Agent 和自动化使用云端默认后台模型时的用量',
+    en: 'An extra allowance on top of your main quota, used only by Super Agents and automations on the cloud default background model',
   },
   'sidebar.account.menu.resetOn': { zh: '{date} 重置', en: 'Resets {date}' },
   'sidebar.account.menu.useCard': { zh: '使用重置卡（{n} 张）', en: 'Use a reset card ({n} left)' },
@@ -670,7 +670,7 @@ export const AccountCard: React.FC<{
                 <span>{t('sidebar.account.menu.weekly')}</span><span className="grow" /><b>{formatRemaining(weekly, unlimited)}</b>
                 {!!resetDate && <span className="ap-dim">{t('sidebar.account.menu.resetOn', { date: resetDate })}</span>}
               </div>}
-              {/* 后台额度:Muse 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
+              {/* 后台额度:Super Agent 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
               {museAvailable() && !!bg?.modelId && bgPct !== null && (
                 <div className="ap-row" data-row="background" title={t('sidebar.account.menu.backgroundHint')}>
                   <span>{t('sidebar.account.menu.background')}</span><span className="grow" /><b>{formatRemaining(bgPct, unlimited)}</b>
