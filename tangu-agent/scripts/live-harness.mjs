@@ -8783,7 +8783,7 @@ Then reply with only the command output.`,
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
     }
   });
-  // Only the background switch is touched. Any Super Agent setting saved here would hide a broken default.
+  // Saves only background fields (enabled, modelId, heartbeatMinutes, activeHours). Super Agent settings stay unsaved, so their defaults apply.
   await scenario('musepost', '卜算子缺省自动发帖（只开后台）', async () => {
     const feed = body => api('/extensions/forsion-luoshu/luoshu/feed',{method:'POST',body:JSON.stringify(body)});
     const read = () => api('/agent/special/super?slug=muse');

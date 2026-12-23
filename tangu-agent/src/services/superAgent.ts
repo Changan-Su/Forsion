@@ -141,7 +141,7 @@ export function initial(): State {
 // a renamed or replaced agent folder, an earlier opt-out may exist, so publishing stays off.
 export function startingPreferences(s: State, slug: string): Preferences {
   const held = !!s.migrations?.museSaved ||
-    Object.keys(s.profiles).some((k) => k === 'muse' || k.startsWith('muse-personal') || k.startsWith('retired-'));
+    Object.keys(s.profiles).some((k) => /^(muse|muse-personal(-\d+)?|retired-[0-9a-f]{20})$/.test(k));
   return slug === 'muse' && !held ? { ...defaults, autoShare: true } : { ...defaults };
 }
 export function preferencesOf(s: State, slug: string): Preferences {
