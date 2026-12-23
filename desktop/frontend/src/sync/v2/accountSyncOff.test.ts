@@ -21,4 +21,15 @@ describe('不参加账号同步的那份 Forsion 的界面', () => {
     m.setSyncMode({ mode: 'legacy', compatReason: 'old-extend' })
     expect(m.isLegacySync()).toBe(true)
   })
+
+  it('订阅的拓展存在账号里:这一份的商店不显示,也不去问;普通的那份照常', async () => {
+    const cloudFetch = vi.fn(async () => ({ status: 200, json: { market_addons: true } }))
+    for (const [accountSync, on, calls] of [[false, false, 0], [true, true, 1]] as const) {
+      vi.resetModules()
+      vi.stubGlobal('window', { tangu: { accountSync, cloudFetch } })
+      const { marketAddonsSupported } = await import('../../services/marketAddons')
+      expect(await marketAddonsSupported()).toBe(on)
+      expect(cloudFetch).toHaveBeenCalledTimes(calls)
+    }
+  })
 })
