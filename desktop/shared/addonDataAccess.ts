@@ -166,6 +166,7 @@ export interface GrantOperations {
   settle(account: string, addon: string, base: string, gen: number, result: GrantResult): Promise<GrantState>
   retire(account: string, addon: string, base: string, gen: number): Promise<GrantState>
   fill(addon: string, patch: Record<string, boolean>, gensSeen: Record<string, number>, account?: string, epoch?: number): Promise<GrantState>
+  /** `gensSeen` null = the choices before the request could not be read: allows are revoked, refusals stay. */
   unsubscribed(account: string, addon: string, gensSeen: Record<string, number> | null): Promise<GrantState>
   importLegacy(account: string, notes: LegacyGrantNote[]): Promise<GrantState>
   digest(addon: string): Promise<string | null>

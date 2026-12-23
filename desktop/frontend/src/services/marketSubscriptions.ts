@@ -869,17 +869,17 @@ export async function unsubscribeAndRemove(account: string, itemId: string, slug
   // A broken v1 source must survive for recovery, but cannot prevent revocation
   // in a readable device file.
   if (needsClear) await migrateGrantNotes().catch(() => {})
-  // Retry a transient read before DELETE. Without a baseline, clearing the
-  // entire row after the response could erase a more recent confirmation.
+  // Retry a transient read before DELETE. With a baseline a confirmation made during the request survives;
+  // without one every allow is revoked and only refusals stay.
   const before = needsClear ? await readGrants().catch(() => readGrants()).catch(() => null) : null
   if (addonsEnabled()) bumpCellGen(itemId)
   let cleared = !needsClear
   await withDelivery(itemId, async () => {
     await unsubscribeAddon(itemId, account)
     forgetHere(account, itemId)
-    if (before) {
+    if (needsClear) {
       try {
-        await writeGrants(grantBridge().unsubscribed(account, slug, before.gens[slug] ?? {}))
+        await writeGrants(grantBridge().unsubscribed(account, slug, before ? before.gens[slug] ?? {} : null))
         cleared = true
       } catch { /* Report cleanup separately and still try uninstall. */ }
     }

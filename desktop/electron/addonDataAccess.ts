@@ -280,7 +280,13 @@ export function createAddonDataAccess(o: {
       const mine = s.records[account]?.[a] ?? {}
       for (const b of new Set([...Object.keys(before.choices[a] ?? {}), ...Object.keys(mine)])) {
         if (b === UNBOUND_LEGACY_REFUSAL) continue
-        if (seen !== null && generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
+        // Without a baseline an earlier choice cannot be told from a later one: revoke allows, keep refusals.
+        if (seen === null) {
+          if (before.choices[a]?.[b] !== false) writeChoice(s, a, b, null)
+          if (mine[b]?.want) drop(s.records, account, a, b)
+          continue
+        }
+        if (generation(s.gens, a, b) !== (Object.hasOwn(seen, b) ? seen[b] : 0)) continue
         writeChoice(s, a, b, null)
         if (!mine[b]?.legacy?.unresolvedRefusal || mine[b].gen !== generation(s.gens, a, b)) drop(s.records, account, a, b)
       }

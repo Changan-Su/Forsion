@@ -302,6 +302,16 @@ describe('A4 single-commit grant records', () => {
     expect(await s.queueSetting('A', ADDON, base, 2, 'p', true)).toEqual(cleared)
   })
 
+  it('DELETE without a baseline revokes a device allow while an older refusal is still waiting', async () => {
+    const s = open(home())
+    await s.confirm('A', ADDON, decision(false))
+    await s.confirm('B', ADDON, decision(true), false)
+    expect(await s.grant(ADDON, base)).toBe(true)
+    const out = await s.unsubscribed('A', ADDON, null)
+    expect(await s.grant(ADDON, base)).toBeUndefined()
+    expect(out.records.A?.[ADDON][base]).toMatchObject({ gen: 1, want: false })
+  })
+
   it('keeps legacy account A delivery separate from a newer B device choice', async () => {
     const s = open(home())
     await s.confirm('B', ADDON, decision(true), false)

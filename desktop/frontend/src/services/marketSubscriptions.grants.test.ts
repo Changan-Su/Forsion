@@ -936,17 +936,26 @@ it('a failed preflight read cannot cause DELETE to clear a later confirmation', 
   expect(await open().grant(slug, 'tally')).toBe(true)
 })
 
-it('reports failed cleanup after repeated read errors and requires manual installation', async () => {
+it.each([true, false])('repeated read errors before DELETE still revoke an earlier allow (uninstalled: %s)', async (removed) => {
   await confirmGrant(input(true))
   await bridge.settle('A', slug, 'tally', 1, 'done')
-  const bytes = readFileSync(bridge.file())
   bridge.get.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('offline'))
+  vi.mocked(uninstallForsionPlugin).mockResolvedValueOnce(removed)
   const result = await unsubscribeAndRemove('A', itemId, slug, 'Extra')
-  expect(result).toMatchObject({ removed: true, cleared: false })
-  expect(readFileSync(bridge.file())).toEqual(bytes)
-  const r = restore()
-  await r.run()
-  expect(r.install).not.toHaveBeenCalled()
+  expect(result).toMatchObject({ removed, cleared: true })
+  expect(await open().grant(slug, 'tally')).toBeUndefined()
+  await expect(confirmGrant({ ...input(true), epoch: 0 })).rejects.toThrow('Subscription changed')
+})
+
+it('repeated read errors before DELETE keep refusals, including one made during DELETE', async () => {
+  await confirmGrant({ ...input(), data: { tally: true, other: false } })
+  bridge.get.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(Error('offline'))
+  fetch.mockImplementationOnce(async () => { await confirmSetting(false); return ok })
+  await unsubscribeAndRemove('A', itemId, slug, 'Extra')
+  const rows = (await readGrants()).records.A[slug]
+  expect(rows).toMatchObject({ tally: { want: false, gen: 2 }, other: { want: false, gen: 1 } })
+  expect(await open().grant(slug, 'tally')).toBe(false)
+  expect(await open().grant(slug, 'other')).toBe(false)
 })
 
 describe('grant delivery after interrupted cleanup', () => {
