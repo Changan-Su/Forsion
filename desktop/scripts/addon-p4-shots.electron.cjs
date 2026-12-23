@@ -6,6 +6,10 @@
  * off-after-all 在同一资料目录中启用深改、选中表格导出，再关开关重启。截图分存到 all 和 off 子目录。
  *
  * 插件、TANGU_HOME、工作区和 user-data-dir 都在临时目录。引擎用本地桩，深改由桌面宿主实际试算。
+ * --case=crlf|locked|mini 换成单独的深改检查(只开深改,不按截图顺序走):
+ *   crlf   启用后把复习卡入口换成 CRLF 换行再重载，应停住并跑原版，换回来后深改恢复
+ *   locked 换版时入口文件被另一个进程独占(只在 Windows 上跑)，应停住、不动任何文件，放开后要求重新确认
+ *   mini   主窗、设置浮窗、Mini 窗同时开着时启用和关闭，两处复习台天数一致
  * 商店安装确认需要真实订阅条目，本机插件没有这张卡。--dry 只核对夹具与配置，不起服务或窗口。
  * 开关和点名是宿主的策略，不是安全边界，和现有的装插件、开关插件接口同级。
  */
@@ -427,15 +431,16 @@ async function shoot(app, fx, options) {
     await row(DEEP).locator('[data-plugin-switch][aria-checked="' + enable + '"]').waitFor()
     await reopen(enable ? shorterDays : originalDays)
   }
-  const reload = async () => {
+  const reload = async (version = '1.3.2') => {
     await fl.locator('[data-plugin-back]').click()
     const dev = fl.locator('details.plugin-management-group').filter({
       has: fl.getByText(t('开发工具', 'Developer tools'), { exact: true }),
     })
     await dev.locator('summary').click()
     await dev.getByRole('button', { name: t('重新加载', 'Reload'), exact: true }).click()
-    await openDetail('1.3.2')
+    await openDetail(version)
   }
+  if (options.case) return runCase({ app, win, fl, fx, desk, row, toggle, change, reload, loadMain, checkDesk, originalDays, shorterDays, options })
 
   stage = '3 首次启用深改，核对试算、页面和重开后的间隔'
   assert.equal(await toggle.getAttribute('aria-checked'), 'false', '深改必须尚未启用')
@@ -492,12 +497,130 @@ async function shoot(app, fx, options) {
   await capture(win, '8-review-original', days, [[days, originalDays]], options)
 }
 
+/** --case:深改在换行、文件占用和多窗口下的表现。 */
+async function runCase({ app, win, fl, fx, desk, row, toggle, change, reload, loadMain, checkDesk, originalDays, shorterDays, options }) {
+  const entry = path.join(fx.plugins, BASE, 'main.js')
+  const original = fs.readFileSync(entry)
+  const again = row(DEEP).locator('[data-addon-deep-enable]')
+  const paused = row(DEEP).locator('[data-addon-state=confirm]')
+  const report = async label => console.log(label + '  ' + (await row(DEEP).innerText()).replace(/\s+/g, ' '))
+  const showDesk = async expected => {
+    await win.keyboard.press('Shift+F7')
+    await checkDesk(expected)
+  }
+  if (options.case === 'mini') {
+    stage = 'mini 打开 Mini 窗里的复习台'
+    const type = 'plugin:review-desk:review'
+    await win.evaluate(view => window.tangu.openMini({ view: { type: view } }), type)
+    const inMini = async expected => {
+      const end = Date.now() + 60000
+      let text
+      while (Date.now() < end) {
+        const mini = app.windows().find(p => new URL(p.url(), 'file:///').searchParams.get('window') === 'mini')
+        text = await mini?.locator('[data-guide-owner="review-desk"] output').first().innerText({ timeout: 1000 }).catch(() => null)
+        if (text?.trim() === expected) return
+        await win.waitForTimeout(300)
+      }
+      assert.fail('Mini 窗显示「' + text + '」，应为「' + expected + '」')
+    }
+    await inMini(originalDays)
+    for (const [enable, expected] of [[true, shorterDays], [false, originalDays]]) {
+      stage = 'mini ' + (enable ? '启用' : '关闭') + '深改，核对两处天数'
+      await toggle.click()
+      await fl.locator('[data-addon-deep="shorter-intervals"] dialog [data-primary]:enabled').click({ timeout: 90000 })
+      await row(DEEP).locator('[data-plugin-switch][aria-checked="' + enable + '"]').waitFor({ timeout: 90000 })
+      if (!await desk.isVisible().catch(() => false)) await win.keyboard.press('Shift+F7')
+      await checkDesk(expected)
+      // 启用 / 关闭会关掉受影响的页面，Mini 窗里也要重开一次
+      await win.evaluate(view => window.tangu.openMini({ view: { type: view } }), type)
+      await inMini(expected)
+      console.log('主窗和 Mini 窗都是 ' + expected)
+    }
+    return
+  }
+
+  stage = options.case + ' 先正常启用深改'
+  await toggle.click()
+  await change(true, '1.3.1', '3-deep-confirm')
+  if (options.case === 'crlf') {
+    stage = 'crlf 入口换成 CRLF 后重载'
+    fs.writeFileSync(entry, original.toString('utf8').replace(/\r?\n/g, '\r\n'))
+    const crlf = fs.readFileSync(entry)
+    assert.ok(!crlf.equals(original))
+    await loadMain('1.3.1')
+    await showDesk(originalDays)
+    await reload('1.3.1')
+    await again.waitFor()
+    assert.ok(await again.isDisabled(), '摘要对不上时不能启用')
+    await report('CRLF')
+    await showDesk(originalDays)
+    assert.ok(fs.readFileSync(entry).equals(crlf), '不应改写入口文件')
+    stage = 'crlf 换回原字节'
+    fs.writeFileSync(entry, original)
+    await loadMain('1.3.1')
+    await reload('1.3.1')
+    await report('换回 LF')
+    await showDesk(shorterDays)
+    return
+  }
+
+  stage = 'locked 换版时入口文件被独占'
+  assert.equal(process.platform, 'win32', '--case=locked 只在 Windows 上跑')
+  const files = () => fs.readdirSync(fx.plugins, { recursive: true }).map(String).sort().filter(f => IDS.some(id => f === id || f.startsWith(id + path.sep)))
+  const before = files()
+  const holder = require('node:child_process').spawn('powershell', ['-NoProfile', '-Command',
+    "$f=[IO.File]::Open($env:LOCK_FILE,'Open','ReadWrite','None');'LOCKED';[void][Console]::In.ReadLine();$f.Close()"],
+  { env: { ...process.env, LOCK_FILE: entry }, windowsHide: true })
+  try {
+    await new Promise((resolve, reject) => { holder.stdout.once('data', resolve); holder.once('exit', () => reject(new Error('没占住文件'))) })
+    assert.throws(() => fs.readFileSync(entry), /EBUSY|EPERM/)
+    upgrade(fx)
+    await win.reload()
+    await win.waitForSelector('.dv-groupview', { timeout: 60000 })
+    await fl.locator('[data-plugin-back]').click()
+    const dev = fl.locator('details.plugin-management-group').filter({ has: fl.locator('summary', { hasText: /开发工具|Developer tools/ }) })
+    if (!await dev.evaluate(el => el.open)) await dev.locator('summary').click()
+    await dev.getByRole('button', { name: /^(重新加载|Reload)$/ }).click()
+    await win.waitForTimeout(5000)
+    await win.keyboard.press('Shift+F7')
+    await win.waitForTimeout(2000)
+    const shown = await desk.locator('output').allInnerTexts()
+    const card = fl.locator('.plugin-card[data-plugin-id="review-desk"]')
+    console.log('占用时 复习台=' + JSON.stringify(shown) + ' 卡片=' + (await card.allInnerTexts()).join(' | ').replace(/\s+/g, ' '))
+    await fl.screenshot({ path: path.join(options.out, 'locked-settings.png') })
+    await win.screenshot({ path: path.join(options.out, 'locked-main.png') })
+    assert.ok(!shown.some(x => x.trim() === shorterDays), '占用期间仍在用深改后的计算')
+  } finally {
+    holder.stdin.end('\n')
+    await new Promise(resolve => holder.exitCode === null ? holder.once('exit', resolve) : resolve())
+  }
+  stage = 'locked 放开后重载，要求重新确认'
+  assert.ok(fs.readFileSync(entry).equals(original), '入口文件被改动')
+  assert.deepEqual(files(), before, '插件目录多了或少了文件')
+  await loadMain('1.3.2')
+  await showDesk(originalDays)
+  const back = fl.locator('[data-plugin-back]')
+  if (await back.count()) await reload()
+  else {
+    await fl.getByRole('button', { name: /^(重新加载|Reload)$/ }).click()
+    await fl.locator('.plugin-card[data-plugin-id="review-desk"] b').first().click()
+  }
+  await paused.waitFor({ timeout: 90000 })
+  assert.ok(await again.isDisabled(), '目标版本不符时不能启用')
+  await report('放开后')
+}
+
 let stage = '参数和临时夹具'
 async function main() {
   const { values } = parseArgs({ options: {
     flags: { type: 'string', default: 'all' }, out: { type: 'string' }, look: { type: 'string', default: 'light' },
     lang: { type: 'string', default: 'zh' }, dry: { type: 'boolean' },
+    case: { type: 'string' },
   } })
+  if (values.case) {
+    assert.ok(['crlf', 'locked', 'mini'].includes(values.case), '--case=crlf|locked|mini')
+    values.flags = 'deep'
+  }
   assert.ok(modes.includes(values.flags), '--flags=' + modes.join('|'))
   assert.ok(['light', 'dark'].includes(values.look), '--look=light|dark')
   assert.ok(['zh', 'en'].includes(values.lang), '--lang=zh|en')
@@ -560,7 +683,7 @@ async function main() {
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   }
-  if (!values.dry) console.log('PASS --flags=' + values.flags + '  输出目录 ' + values.out)
+  if (!values.dry) console.log('PASS ' + (values.case ? '--case=' + values.case : '--flags=' + values.flags) + '  输出目录 ' + values.out)
 }
 
 main().catch(error => {

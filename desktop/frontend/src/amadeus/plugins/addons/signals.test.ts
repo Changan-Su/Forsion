@@ -20,18 +20,21 @@ const env = vi.hoisted(() => ({
   files: new Map<string, string>(),
   failData: null as Error | null,
   failFile: null as Error | null,
+  refuse: false,
 }))
 vi.mock('../../api', () => ({
   amadeus: {
     listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [], readTextFile: async () => '',
     statPath: async () => null,
-    writeTextFile: async (p: string, text: string) => { if (env.failFile) throw env.failFile; env.files.set(p, text) },
+    scopedTextWrites: true,
+    writeTextFile: async (p: string, text: string) => { if (env.failFile) throw env.failFile; if (env.refuse) return { ok: false }; env.files.set(p, text) },
     readPluginData: async (id: string) => env.data.get(id) ?? null,
     writePluginData: async (id: string, text: string) => { if (env.failData) throw env.failData; env.data.set(id, text) },
   },
 }))
 
 const { usePluginStore } = await import('../pluginStore')
+const { usePageStore } = await import('../../store/pageStore')
 const { setAddonsEnabledForTest } = await import('./flag')
 const { addonHooks } = await import('./hookTable')
 const { addonFaults, resetAddonFaultsForTest } = await import('./attribution')
@@ -187,6 +190,19 @@ describe('① 四路:做成了才报、失败不报、不点名不给', () => {
     await drain()
     expect(env.files.has('Decks/c.deck.md')).toBe(false)
     expect(heard()).toEqual([])
+  })
+
+  it('writeFileScoped 和 writeFile 报同一路:写成才报,宿主回 false(拒写)或抛错不报,返回值不变', async () => {
+    await load('file:**/*.deck.md')
+    const root = usePageStore.getState().vaultRoot as string
+    await expect(base().app.writeFileScoped!('Decks\\Smoke.deck.md', 'x', root)).resolves.toBe(true)
+    await drain()
+    expect(heard().map((h) => h.name)).toEqual(['Decks/Smoke.deck.md'])
+    env.refuse = true
+    try { await expect(base().app.writeFileScoped!('Decks/b.deck.md', 'x', root)).resolves.toBe(false) } finally { env.refuse = false }
+    await expect(base().app.writeFileScoped!('Decks/c.deck.md', 'x', 'another vault')).rejects.toThrow('Vault changed')
+    await drain()
+    expect(heard()).toHaveLength(1)
   })
 
   it('不点名不给:通配、空名字、不认得的路、data 带名字都当场拒;听一路收不到别路', async () => {

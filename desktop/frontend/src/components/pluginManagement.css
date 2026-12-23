@@ -110,7 +110,7 @@
 }
 .plugin-addons .stop-note > svg { flex-shrink: 0; margin-top: 2px; }
 [data-addon-deep] .impact { line-height: var(--ui-line-heading); overflow-wrap: anywhere; }
-[data-addon-deep] .impact code { font-size: var(--ui-font-meta); }
+[data-addon-deep] .impact code { font-family: var(--font-mono); font-size: var(--ui-font-meta); }
 [data-addon-deep] .impact p { color: var(--text-muted); }
 [data-addon-deep] .trial {
   width: 100%; border-spacing: 0; font-size: var(--ui-font-body); line-height: var(--ui-line-body);

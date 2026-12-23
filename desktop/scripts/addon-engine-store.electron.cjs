@@ -19,18 +19,18 @@
  *   A1 商店出 1.2.0(技能回来、工具代码又改)→ 自动更新检查把它暂存
  *   A2 关掉「拓展的工具和技能」重启 → 不换:装着的还是 1.1.0,暂存的那份还在
  *   A3 打开开关重启 → 启动时换上 1.2.0:引擎跑 1.2.0 的代码,工具和技能都在、点了名,1.1.0 留进旧版本
- *   M4 设置里关掉这个拓展 → 工具和技能都没了;再打开 → 回来
+ *   M4 设置里关掉这个拓展 → 工具和技能都没了;再打开 → 回来(连着 5 轮)
  *   M5 设置里卸载 → 没了,名单里也没有,目录没了
  * 开关关着(MO,另起一次,同一个假商店):
  *   MO1 点「安装」→ 装不上,报错说这台没开「拓展的工具和技能」,plugins/ 里没有这个目录
  * 结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。截图在 <临时目录>/shots/。
  */
-const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const http = require('http')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { engineProc, engineObserver } = require('./lib/engine-proc.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const { skipDisableReason } = require('./lib/disable-reason.cjs')
 
@@ -146,21 +146,6 @@ const stagedVersion = (fx) => { try { return JSON.parse(fs.readFileSync(path.joi
 /** plugins/ 下安装 / 换版留下的点目录(.<slug>.installing-*、.<slug>.previous):换完应该一个都不剩。 */
 const leftovers = (fx) => fs.readdirSync(fx.plugins).filter((n) => n.startsWith(`.${SLUG}.`))
 
-/** 这次起的引擎子进程(按 TANGU_HOME 认;重启过渡期取进程号最大的那个):进程号、端口、本机令牌。同 addon-engine-half。 */
-function engineProc(home) {
-  if (process.platform !== 'darwin') throw new Error('this check reads the engine child via `ps -E` (macOS only)')
-  const out = execFileSync('ps', ['-E', '-ww', '-axo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
-  const homes = [...new Set([home, fs.realpathSync(home)])]
-  let best = null
-  for (const line of out.split('\n')) {
-    if (!line.includes('dist/standalone/main.js') || !homes.some((h) => ` ${line} `.includes(` TANGU_HOME=${h} `))) continue
-    const pid = Number(line.trim().split(/\s+/)[0])
-    const port = Number(/ --port[= ](\d+)/.exec(line)?.[1])
-    const token = / TANGU_LOCAL_TOKEN=(\S+)/.exec(line)?.[1]
-    if (pid && port && token && (!best || pid > best.pid)) best = { pid, port, token }
-  }
-  return best
-}
 async function engine(home, p) {
   const e = engineProc(home)
   if (!e) return { status: 0 }
@@ -197,10 +182,11 @@ const absent = (s) => s.answered && !s.nominated && !s.tool && !s.skill
 const show = (s) => JSON.stringify({ ok: s.answered, n: s.nominated, tool: s.tool, skill: s.skill, rt: s.reportTools, rs: s.reportSkills, list: s.list })
 
 async function launchApp(fx, errors, version) {
+  const observe = engineObserver(fx.home)
   const app = await electron.launch({
-    args: [`--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
+    args: [...observe.args, `--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1' },
+    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', ...observe.env },
   })
   // 每个窗口(主窗、商店浮窗、设置浮窗)的页面报错都记下;有一条整轮就算红
   app.on('window', (w) => w.on('pageerror', (e) => errors.push(`pageerror (${w.url().split('?')[1] || 'main'}): ${e.message}`)))
@@ -227,6 +213,12 @@ async function openDetail(app, win) {
   if (!sp) throw new Error('store detail never showed the install button')
   await sp.waitForTimeout(600)
   return sp
+}
+/** 点安装 / 更新 / 重新安装。第一次安装社区插件时商店先出一张确认卡,点了「确认安装」才真装;更新和重装没有这张卡。 */
+async function clickInstall(sp) {
+  await sp.locator(`[data-market-install="${ITEM}"]`).first().click()
+  const confirm = sp.locator('[data-store-source-install]').first()
+  if (await confirm.waitFor({ timeout: 5000 }).then(() => true, () => false)) await confirm.click()
 }
 async function openSettings(app, win) {
   await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))
@@ -269,7 +261,7 @@ async function runOn(tmp, store, shots) {
     const baseFact = (await sp.locator('[data-market-addon-base-fact]').first().innerText().catch(() => '')).trim()
     check('M1b 没登录时详情页写的是拓展、叠在哪个原插件上', /功能拓展/.test(kind) && /Engine kit base/.test(kind) && /Engine kit base/.test(baseFact), JSON.stringify({ kind, baseFact }))
 
-    await sp.locator(`[data-market-install="${ITEM}"]`).first().click()
+    await clickInstall(sp)
     const installed = await waitFor(() => fs.existsSync(path.join(fx.plugins, SLUG, 'tangu-plugins')), 30000)
     const settle = async (want, timeout = 30000) => { let s; const ok = await waitFor(async () => { s = await seen(fx.home); return want(s) }, timeout, 500); return { ok, s: s || await seen(fx.home) } }
     let r = await settle(present, 60000)
@@ -282,7 +274,7 @@ async function runOn(tmp, store, shots) {
     sp = await openDetail(app, win)
     const btnU = sp.locator(`[data-market-install="${ITEM}"]`).first()
     const updText = (await btnU.innerText().catch(() => '')).trim()
-    await btnU.click()
+    await clickInstall(sp)
     const toolOnly = (x) => x.answered && x.nominated && x.tool && !x.skill
     let rt = null
     let u1 = await waitFor(async () => { rt = await runtimeOf(fx.home); const x = await seen(fx.home); return runningCode(rt, '1.1.0') && toolOnly(x) }, 60000, 500)
@@ -299,7 +291,7 @@ async function runOn(tmp, store, shots) {
     sp = await openDetail(app, win)
     const btnR = sp.locator(`[data-market-install="${ITEM}"]`).first()
     const reText = (await btnR.innerText().catch(() => '')).trim()
-    await btnR.click()
+    await clickInstall(sp)
     const u2 = await waitFor(() => !fs.existsSync(path.join(fx.plugins, SLUG, 'stray.txt')) && installedVersion(fx) === '1.1.0', 30000, 300)
     const toastU2 = (await sp.locator('.toast, [role="status"], [role="alert"]').allInnerTexts().catch(() => [])).join(' | ')
     let u2Run = await waitFor(async () => runningCode(rt = await runtimeOf(fx.home), '1.1.0') && toolOnly(await seen(fx.home)), 30000, 500)
@@ -336,13 +328,19 @@ async function runOn(tmp, store, shots) {
     const back = fl.locator('[data-plugin-back]')
     if (await back.count()) await back.first().click().catch(() => {})
     const sw = fl.locator(`.plugin-card[data-plugin-id="${SLUG}"] [data-plugin-switch]`)
-    await sw.first().click()
-    await skipDisableReason(fl)
-    r = await settle(absent)
-    check('M4a 关掉拓展 → 工具和技能都没了', r.ok, show(r.s))
-    await sw.first().click()
-    r = await settle(present)
-    check('M4b 再打开 → 回来', r.ok, show(r.s))
+    // 连着 5 轮:Windows 上引擎还拿着文件时,重扫会不会漏掉一次
+    const off = []
+    const on = []
+    for (let i = 0; i < 5; i++) {
+      await sw.first().click()
+      await skipDisableReason(fl)
+      off.push(await settle(absent))
+      await sw.first().click()
+      on.push(await settle(present))
+    }
+    const rounds = (list) => `${list.filter((x) => x.ok).length}/5 ${show((list.find((x) => !x.ok) || list[4]).s)}`
+    check('M4a 关掉拓展 → 工具和技能都没了(5 轮)', off.every((x) => x.ok), rounds(off))
+    check('M4b 再打开 → 回来(5 轮)', on.every((x) => x.ok), rounds(on))
 
     // M5 卸载
     await fl.locator(`.plugin-card[data-plugin-id="${SLUG}"] b`).first().click()
@@ -375,7 +373,7 @@ async function runOff(tmp, store, shots) {
     let win
     ;({ app, win } = await launchApp(fx, errors, MIN))
     const sp = await openDetail(app, win)
-    await sp.locator(`[data-market-install="${ITEM}"]`).first().click()
+    await clickInstall(sp)
     // 装不上:主进程拒(解包之前),界面报错
     const toastText = async () => (await sp.locator('.toast, [role="status"], [role="alert"]').allInnerTexts().catch(() => [])).join(' | ')
     const said = await waitFor(async () => /拓展的工具和技能/.test(await toastText()), 30000)

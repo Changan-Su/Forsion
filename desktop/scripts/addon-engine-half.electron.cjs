@@ -44,11 +44,11 @@
  *      只发这条广播 → 引擎重扫换上新代码,或回报要重启、设置页写重启后生效。
  * 结果写到 <临时目录>/result.json;KEEP=1 留下临时目录。
  */
-const { execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { engineProc, engineObserver } = require('./lib/engine-proc.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const { skipDisableReason } = require('./lib/disable-reason.cjs')
 
@@ -62,9 +62,6 @@ const TOOL = 'engine_kit_lookup'
 const SKILL = 'engine-kit-guide'
 const HOLD_PREFIX = 'forsion.pluginAddons.hold.'
 const KEEP = process.env.KEEP === '1'
-const WINDOWS = process.platform === 'win32'
-const ENGINE_OBSERVER = path.join(__dirname, 'lib', 'engine-spawn-observer.cjs')
-let OBSERVE_DIR = null // Windows:引擎观察记录目录(launchApp 里按夹具设)
 const DEV = 'engine-kit-sbx'
 const DEV_TOOL = 'engine_kit_sbx_lookup'
 const TB = 'tools-base'
@@ -145,40 +142,6 @@ function writeToolsBase(plugins, version, tool) {
   deactivate() {},
 }
 `)
-}
-
-/** 这次起的引擎子进程(按 TANGU_HOME 认;重启过渡期取进程号最大的那个):进程号、端口、本机令牌。 */
-function engineProc(home) {
-  if (WINDOWS) return engineProcWindows()
-  if (process.platform !== 'darwin') throw new Error('check:addon-engine reads the engine child via `ps -E` (macOS) or the spawn observer (Windows)')
-  const out = execFileSync('ps', ['-E', '-ww', '-axo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 })
-  // 桌面把 TANGU_HOME 解析成真实路径再交给引擎(macOS 的临时目录 /var → /private/var):两种写法都认
-  const homes = [...new Set([home, fs.realpathSync(home)])]
-  let best = null
-  for (const line of out.split('\n')) {
-    if (!line.includes('dist/standalone/main.js') || !homes.some((h) => ` ${line} `.includes(` TANGU_HOME=${h} `))) continue
-    const pid = Number(line.trim().split(/\s+/)[0])
-    const port = Number(/ --port[= ](\d+)/.exec(line)?.[1])
-    const token = / TANGU_LOCAL_TOKEN=(\S+)/.exec(line)?.[1]
-    if (pid && port && token && (!best || pid > best.pid)) best = { pid, port, token }
-  }
-  return best
-}
-
-/** Windows 没有 ps -E:桌面主进程里预加载的 lib/engine-spawn-observer.cjs 在拉起引擎时记下进程号、端口、令牌
- *  (只记 TANGU_HOME 等于这次夹具的那个);取最后拉起、还没退出的那个(Windows 的进程号不递增,不能按大小比)。 */
-function engineProcWindows() {
-  if (!OBSERVE_DIR || !fs.existsSync(OBSERVE_DIR)) return null
-  let best = null
-  for (const f of fs.readdirSync(OBSERVE_DIR)) {
-    if (!/^engine-\d+\.json$/.test(f)) continue
-    let r
-    try { r = JSON.parse(fs.readFileSync(path.join(OBSERVE_DIR, f), 'utf8')) } catch { continue }
-    if (r.exited) continue
-    try { process.kill(r.pid, 0) } catch { continue }
-    if (!best || r.at > best.at || (r.at === best.at && r.seq > best.seq)) best = r
-  }
-  return best && { pid: best.pid, port: best.port, token: best.token }
 }
 
 /** 从台架(Node)问这次起的引擎。 */
@@ -283,12 +246,11 @@ async function devSeen(home) {
 }
 /** 把应用版本设到门槛、自动点安装确认框(记下弹了几次)、跳过新手引导。 */
 async function launchApp(fx, errors) {
-  const observe = WINDOWS ? { FORSION_ENGINE_OBSERVATIONS: (OBSERVE_DIR = path.join(path.dirname(path.dirname(fx.home)), 'engine-observations')), FORSION_ENGINE_OBSERVE_HOME: fx.home } : {}
-  if (WINDOWS) fs.mkdirSync(OBSERVE_DIR, { recursive: true })
+  const observe = engineObserver(fx.home)
   const app = await electron.launch({
-    args: [...(WINDOWS ? ['-r', ENGINE_OBSERVER] : []), `--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
+    args: [...observe.args, `--user-data-dir=${fx.userdata}`, '--lang=zh-CN', '--use-mock-keychain', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', FORSION_HARNESS_SANDBOX_CONFIRM: '0', ...observe },
+    env: { ...process.env, TANGU_HOME: fx.home, FORSION_WORKSPACE_DIR: fx.ws, TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', FORSION_HARNESS_SANDBOX_CONFIRM: '0', ...observe.env },
   })
   const win = await app.firstWindow({ timeout: 60000 })
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
