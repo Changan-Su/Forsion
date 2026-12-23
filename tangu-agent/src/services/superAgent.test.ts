@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { configBackupDir } from '../core/config.js';
 import { tmpdir } from 'node:os';
-import { initial, updatePreferences, choose, reserve, record, usage, visible, state, UNDELIVERED_KEEP } from './superAgent.js';
+import { initial, updatePreferences, choose, reserve, record, usage, visible, state, UNDELIVERED_KEEP, alignMuse, museOutOfStep, participatesInSuper, preferencesOf, snapshot } from './superAgent.js';
 const now = 1700000000000;
 function setup() {
   const s = initial();
@@ -953,5 +953,64 @@ describe('social and share default on', () => {
       expect(state(undefined, file).profiles.aria).toMatchObject({ social: true, share: true });
       expect(onDisk(file).migrations.socialShareDefaultOn).toBe(1);
     }
+  }));
+});
+
+describe('Muse follows its background switch', () => {
+  const muse = { enabled: true, modelId: '', maxTokensPerWindow: 100000, tokenBudgetWindowHours: 5 };
+  const withAgents = (fn: (root: string) => void) => {
+    const root = mkdtempSync(join(tmpdir(), 'super-muse-'));
+    mkdirSync(join(root, 'muse'));
+    try { fn(root); } finally { rmSync(root, { force: true, recursive: true }); }
+  };
+  const shown = (s: ReturnType<typeof initial>) => snapshot('muse', muse, undefined, null, s);
+  it('gives an untouched Muse a turn and lets it publish, as the page shows', () => withAgents((root) => {
+    const s = initial();
+    expect(shown(s)).toMatchObject({ enabled: true, autoShare: true });
+    expect(participatesInSuper(s, 'muse', true)).toBe(false);
+    alignMuse(s, muse, root);
+    expect(participatesInSuper(s, 'muse', true)).toBe(true);
+    expect(choose(s, ['muse'], now)).toMatchObject([{ slug: 'muse', lane: 'life' }]);
+    expect(s.profiles.muse).toMatchObject({ share: true, autoShare: true, feedRead: false, shareFindings: false });
+    expect(s.identities?.muse).toBeTruthy();
+    expect(museOutOfStep(s, true)).toBe(false);
+  }));
+  it('does nothing while the background switch is off', () => withAgents((root) => {
+    const s = initial();
+    alignMuse(s, { enabled: false, modelId: '' }, root);
+    expect(s.profiles).toEqual({});
+  }));
+  it('turns on a stored profile without changing any other saved value', () => withAgents((root) => {
+    const s = initial();
+    updatePreferences(s, 'muse', { enabled: false, social: false, autoShare: false, pace: 60, cap: 9 });
+    alignMuse(s, muse, root);
+    expect(s.profiles.muse).toMatchObject({ enabled: true, social: false, autoShare: false, pace: 60, cap: 9 });
+  }));
+  it('keeps an opt-out saved before the first turn', () => withAgents((root) => {
+    const s = initial();
+    updatePreferences(s, 'muse', { enabled: true, autoShare: false });
+    alignMuse(s, muse, root);
+    expect(s.profiles.muse.autoShare).toBe(false);
+  }));
+  it('never publishes by default once earlier settings moved away with a folder', () => withAgents((root) => {
+    for (const moved of ['muse-personal', 'retired-0123456789abcdef0123']) {
+      const s = initial();
+      updatePreferences(s, moved, { enabled: true });
+      alignMuse(s, muse, root);
+      expect(s.profiles.muse).toMatchObject({ enabled: true, autoShare: false });
+    }
+    const s = initial();
+    updatePreferences(s, 'muse', { enabled: true });
+    delete s.profiles.muse;
+    expect(preferencesOf(s, 'muse').autoShare).toBe(false);
+  }));
+  it('leaves every other agent off by default', () => {
+    expect(preferencesOf(initial(), 'aria')).toMatchObject({ enabled: false, autoShare: false });
+  });
+  it('fails without a Muse folder and stores nothing', () => withAgents((root) => {
+    rmSync(join(root, 'muse'), { recursive: true });
+    const s = initial();
+    expect(() => alignMuse(s, muse, root)).toThrow();
+    expect(s.profiles).toEqual({});
   }));
 });
