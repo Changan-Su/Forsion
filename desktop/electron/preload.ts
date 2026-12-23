@@ -219,6 +219,13 @@ const api = {
       ipcRenderer.on('unitSwitch:look', listener)
       return () => { ipcRenderer.removeListener('unitSwitch:look', listener) }
     },
+    reportLook: (look: UnitLook): void => ipcRenderer.send('localUnits:myLook', look),
+    reportBusiness: (ready: boolean): void => ipcRenderer.send('localUnits:business', ready),
+    onHandOver: (cb: (to: string) => void): (() => void) => {
+      const listener = (_e: unknown, to: string): void => cb(to)
+      ipcRenderer.on('unitSwitch:handOver', listener)
+      return () => { ipcRenderer.removeListener('unitSwitch:handOver', listener) }
+    },
     rename: (id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
       ipcRenderer.invoke('localUnits:rename', id, patch),
     reveal: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:reveal', id),

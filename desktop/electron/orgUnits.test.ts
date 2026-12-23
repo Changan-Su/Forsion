@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalUnit, listLocalUnits, localUnitPaths, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, writeLocalUnitMarker, writeLocalUnitRunRecord } from './localUnits'
-import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgOfUnit, orgUnitLedgerFile, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck, type OrgUnitLogin } from './orgUnits'
+import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgOfUnit, orgUnitLedgerFile, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck, type OrgMembership, type OrgUnitLogin } from './orgUnits'
 
 const jwt = (userId: string, iat: number) => `h.${Buffer.from(JSON.stringify({ userId, iat })).toString('base64url')}.s`
 const login = (userId = 'u1', iat = 100): OrgUnitLogin => orgUnitLogin({ cloudUrl: 'https://cloud.example', token: jwt(userId, iat) })!
@@ -219,17 +219,19 @@ describe('打开前补登录', () => {
 describe('什么时候查', () => {
   it('没登录、登录读不出、列表不知道 → 不建;要建时交代列表是哪个账号的', async () => {
     const make = vi.fn(async (..._a: unknown[]) => ({ state: 'exists' as const, unitId: 'x' }))
-    const run = (l: () => OrgUnitLogin | null, orgs: () => Promise<typeof ORG[] | null>) => createOrgUnitWatch({ login: l, orgs, ensure: make, log: () => {} }).check()
-    await run(() => null, async () => [ORG])
-    await run(() => { throw new Error('unreadable') }, async () => [ORG])
+    const run = (l: () => OrgUnitLogin | null, orgs: () => Promise<OrgMembership[] | null>) => createOrgUnitWatch({ login: l, orgs, ensure: make, log: () => {} }).check()
+    await run(() => null, async () => [{ ...ORG, usable: true }])
+    await run(() => { throw new Error('unreadable') }, async () => [{ ...ORG, usable: true }])
     await run(() => login(), async () => null)
     expect(make).not.toHaveBeenCalled()
-    await run(() => login(), async () => [ORG])
+    await run(() => login(), async () => [{ ...ORG, usable: true }])
     expect(make.mock.calls).toEqual([[ORG, login().accountId]])
+    await run(() => login(), async () => [{ ...ORG, usable: false }]) // 到期的组织:在里面,但不建
+    expect(make).toHaveBeenCalledTimes(1)
   })
   it('同一时刻只跑一轮;跑的时候又被叫,跑完补一轮;带间隔的不补', async () => {
     let t = 1000
-    const orgs = vi.fn(async () => [] as typeof ORG[])
+    const orgs = vi.fn(async () => [] as OrgMembership[])
     const w = createOrgUnitWatch({ login: () => login(), orgs, ensure: vi.fn(), log: () => {}, now: () => t })
     await Promise.all([w.check(), w.check(500), w.check()])
     expect(orgs).toHaveBeenCalledTimes(2)

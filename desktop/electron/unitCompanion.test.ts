@@ -1,0 +1,177 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppNotice } from './unitCompanion'
+import { createOwnerCompanion, createUnitSideCompanion } from './unitCompanion'
+import { unitLinkAddress } from './unitLink'
+import type { UnitSwitch } from './unitSwitch'
+
+const A = '11111111-1111-4111-8111-111111111111'
+const B = '22222222-2222-4222-8222-222222222222'
+let dir: string, registryFile: string
+const checkOrgs = vi.fn(async () => {})
+const cleanup: Array<() => void> = []
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'unit-companion-')); registryFile = join(dir, 'local-units.json') })
+afterEach(() => { for (const f of cleanup.splice(0)) f(); rmSync(dir, { recursive: true, force: true }) })
+
+/** 一份 Forsion 的窗口那一面。 */
+function face(visible: boolean) {
+  const w = { visible, handed: false, away: false }
+  const posted: AppNotice[] = []
+  const d = {
+    registryFile, post: vi.fn((n: AppNotice) => { posted.push(n); return { close: vi.fn() } }), mainVisible: () => w.visible,
+    showMain: vi.fn(() => { w.visible = true }), handOver: vi.fn(), log: () => {},
+    unitSwitch: { handed: () => w.handed, away: () => w.away } as unknown as UnitSwitch,
+  }
+  return { w, d, posted }
+}
+async function pair(o: { owner: boolean; units: Record<string, boolean> }) {
+  const me = face(o.owner)
+  const owner = createOwnerCompanion({
+    ...me.d, address: unitLinkAddress(registryFile, tmpdir()), nameOf: (id) => (id === A ? 'Alpha' : 'Beta'),
+    checkOrgs,
+    background: { units: () => [], account: () => 'acc', memberOf: () => null, stopped: () => false, spawn: () => true, onChange: () => {} },
+  })
+  owner.start()
+  cleanup.push(() => owner.quitting())
+  const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn>; applyLook: ReturnType<typeof vi.fn> }> = {}
+  await new Promise((r) => setTimeout(r, 30))
+  for (const [id, visible] of Object.entries(o.units)) {
+    const f = face(visible)
+    const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn(), applyLook = vi.fn()
+    const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit, applyLook, idle: async () => id === A })
+    c.start()
+    c.setBusinessReady(true)
+    cleanup.push(() => c.quitting())
+    units[id] = { ...f, c, quit, hideMain, dock, applyLook }
+  }
+  await vi.waitFor(() => expect(owner.businessReady().size).toBe(Object.keys(units).length))
+  return { me, owner, units }
+}
+
+describe('notifications', () => {
+  it('Personal posts the organization\'s notice under its name; clicking hands the window over and runs the click there', async () => {
+    const { me, units } = await pair({ owner: true, units: { [A]: false } })
+    const onClick = vi.fn()
+    units[A].c.notify({ title: 'Li', body: 'hi', onClick })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    expect(me.posted[0]).toMatchObject({ title: 'Alpha · Li', body: 'hi' })
+    expect(units[A].posted).toHaveLength(0)
+    me.posted[0].onClick!()
+    expect(me.d.handOver).toHaveBeenCalledWith(A)
+    await vi.waitFor(() => expect(onClick).toHaveBeenCalledTimes(1))
+    expect(units[A].d.showMain).not.toHaveBeenCalled()
+  })
+  it('the organization is already in front: it just comes up', async () => {
+    const { me, units } = await pair({ owner: false, units: { [A]: true } })
+    units[A].c.notify({ title: 't', body: '' })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    me.posted[0].onClick!()
+    await vi.waitFor(() => expect(units[A].d.showMain).toHaveBeenCalled())
+    expect(me.d.handOver).not.toHaveBeenCalled()
+  })
+  it('another organization is in front: that one hands over', async () => {
+    const { me, units } = await pair({ owner: false, units: { [A]: false, [B]: true } })
+    units[A].c.notify({ title: 't', body: '' })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    me.posted[0].onClick!()
+    await vi.waitFor(() => expect(units[B].d.handOver).toHaveBeenCalledWith(A))
+  })
+  it('everything is in the tray: the organization comes up by itself', async () => {
+    const { me, units } = await pair({ owner: false, units: { [A]: false } })
+    units[A].c.notify({ title: 't', body: '' })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    me.posted[0].onClick!()
+    await vi.waitFor(() => expect(units[A].d.showMain).toHaveBeenCalled())
+  })
+  it('Personal\'s own notice while the organization is in front takes the window back', async () => {
+    const { me, owner, units } = await pair({ owner: false, units: { [A]: true } })
+    owner.notify({ title: 'mine', body: '' })
+    me.posted[0].onClick!()
+    await vi.waitFor(() => expect(units[A].d.handOver).toHaveBeenCalledWith('default'))
+    expect(me.d.showMain).not.toHaveBeenCalled()
+  })
+  it('a sticky notice can be withdrawn', async () => {
+    const { me, units } = await pair({ owner: true, units: { [A]: false } })
+    const h = units[A].c.notify({ title: 't', body: '', sticky: true })
+    await vi.waitFor(() => expect(me.posted).toHaveLength(1))
+    h!.close()
+    await vi.waitFor(() => expect(me.d.post.mock.results[0].value.close).toHaveBeenCalled())
+  })
+})
+
+it('joining from inside an organization asks Personal to look', async () => {
+  const { units } = await pair({ owner: true, units: { [A]: true } })
+  checkOrgs.mockClear()
+  await units[A].c.orgsChanged(60_000)
+  await units[A].c.orgsChanged()
+  await vi.waitFor(() => expect(checkOrgs).toHaveBeenCalledTimes(1))
+})
+
+describe('closing and quitting', () => {
+  it('closing hides it, or goes back to Personal if that is where the window came from', async () => {
+    const { units } = await pair({ owner: true, units: { [A]: true } })
+    expect(units[A].c.closing()).toBe(true)
+    expect(units[A].hideMain).toHaveBeenCalledTimes(1)
+    units[A].w.handed = true
+    expect(units[A].c.closing()).toBe(true)
+    expect(units[A].d.handOver).toHaveBeenCalledWith('default')
+    expect(units[A].hideMain).toHaveBeenCalledTimes(1)
+  })
+  it('Personal quits: every Unit quits, visible or not', async () => {
+    const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: true } })
+    owner.quitting()
+    await vi.waitFor(() => { expect(units[A].quit).toHaveBeenCalledTimes(1); expect(units[B].quit).toHaveBeenCalledTimes(1) })
+    expect(units[B].c.closing()).toBe(false)
+  })
+  it('without Personal it closes for real and posts its own notices', () => {
+    const f = face(true)
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    c.start(); cleanup.push(() => c.quitting())
+    expect(c.closing()).toBe(false)
+    c.notify({ title: 't', body: '' })
+    expect(f.posted).toHaveLength(1)
+  })
+  it('an organization joined while Personal is away is looked up once it is back', async () => {
+    checkOrgs.mockClear()
+    const f = face(true)
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    c.start(); cleanup.push(() => c.quitting())
+    await c.orgsChanged()
+    await pair({ owner: true, units: {} })
+    await vi.waitFor(() => expect(checkOrgs).toHaveBeenCalledTimes(1), { timeout: 10_000 })
+  }, 15_000)
+  it('the window that was in front is gone: Personal comes back', async () => {
+    const { me, units } = await pair({ owner: false, units: { [A]: true } })
+    me.w.away = true
+    units[A].c.quitting()
+    await vi.waitFor(() => expect(me.d.showMain).toHaveBeenCalled(), { timeout: 4_000 })
+  })
+})
+
+describe('making way for an update', () => {
+  it('a hidden idle Unit leaves; a busy one and the one in front stay', async () => {
+    const C = '33333333-3333-4333-8333-333333333333'
+    const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: false, [C]: true } })
+    void owner.makeWayForUpdate(true)
+    await vi.waitFor(() => expect(units[A].quit).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(units[B].quit).not.toHaveBeenCalled()
+    expect(units[C].quit).not.toHaveBeenCalled()
+  })
+})
+
+describe('language and appearance', () => {
+  it('hidden Units follow Personal; the one in front is left alone until it is hidden', async () => {
+    const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: true } })
+    owner.setLook({ tangu_locale: 'zh' })
+    await vi.waitFor(() => expect(units[A].applyLook).toHaveBeenCalledWith({ tangu_locale: 'zh' }))
+    expect(units[B].applyLook).not.toHaveBeenCalled()
+    owner.setLook({ tangu_locale: 'zh' })
+    units[B].w.visible = false
+    units[B].c.windowChanged()
+    await vi.waitFor(() => expect(units[B].applyLook).toHaveBeenCalledTimes(1))
+    expect(units[A].applyLook).toHaveBeenCalledTimes(1)
+  })
+})

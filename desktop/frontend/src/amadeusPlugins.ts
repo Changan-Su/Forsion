@@ -126,6 +126,7 @@ export function installAmadeusPlugins(): void {
     }
   })
   setXuanDiscovery(pluginsReady)
+  if (windowKind() === 'main') { const ready = pluginsReady; void import('./orgUnitDesk').then((m) => m.startOrgUnitDesk(ready)) } // 个人和组织的 Unit 的配合
 
   // 插件 commands → engine 命令面板(全局可见;id 前缀 amadeus:)+ 插件默认键的生效判定。差量同步,见 pluginCommandBridge.ts。
   installPluginCommandBridge()
