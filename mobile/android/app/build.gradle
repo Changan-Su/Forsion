@@ -24,7 +24,7 @@ def localEngineBaseSrc = { ->
 }
 
 // Robolectric 4.14.1 的系统 jar:14 = 测试里的 @Config(sdk = [34]),15 = compileSdk 35(读应用资源用)。
-// 升 Robolectric、compileSdk 或加别的 sdk 时同步改。各自单独解析:放进同一个配置,Gradle 只会留版本高的那份。
+// 升 Robolectric、compileSdk 或加别的 sdk 时同步改。每份用一个独立的配置解析:两个版本放进同一个配置会被合并成版本高的那份。
 def robolectricSdkJars = ['14-robolectric-10818077-i7', '15-robolectric-12650502-i7'].collect {
     def jar = configurations.detachedConfiguration(dependencies.create("org.robolectric:android-all-instrumented:$it"))
     jar.transitive = false
