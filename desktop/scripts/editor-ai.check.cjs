@@ -593,7 +593,7 @@ async function groupC(browser) {
 // ─────────────────────────────── G3-06 ───────────────────────────────
 const SLOWGEN = `
 ctx.registerSlashItem({ id: 'slow-gen', label: 'Slow Gen', group: 'T', keywords: 'slowgen',
-  run: () => new Promise((r) => setTimeout(() => r(window.__slowOut ?? 'GEN_OUT 第一行\\n\\n- 要点一\\n- 要点二\\n'), window.__slowMs ?? 1500)) })
+  run: () => new Promise((r, no) => setTimeout(() => window.__slowFail ? no(new Error('SLOW_FAIL')) : r(window.__slowOut ?? 'GEN_OUT 第一行\\n\\n- 要点一\\n- 要点二\\n'), window.__slowMs ?? 1500)) })
 `
 /** 光标放到 text 之后(直驱 PM 选区)并聚焦。 */
 async function caretAfterText(page, text) {
@@ -621,6 +621,8 @@ async function pickSlow(page) {
   await page.keyboard.press('Enter')
   await page.waitForTimeout(250)
 }
+const READING_MOD = ['/src/amadeus/unified/readingCommands\\.ts(\\?|$)', '/src/amadeus/unified/readingCommands.ts']
+const readingToggle = (page) => page.evaluate(async ({ MOD, R }) => { (await eval(MOD)(R[0], R[1])).READING_COMMANDS[0].run() }, { MOD, R: READING_MOD })
 const chipText = (page) => page.evaluate(() => document.querySelector('.amx-pending-insert:not([data-hidden])')?.textContent ?? null)
 const caretPara = (page) => page.evaluate(() => { const v = window.__upage.probe.view(); const $f = v.state.selection.$from; return { para: $f.parent.textContent, off: $f.parentOffset } })
 const vault = (page) => page.evaluate(() => window.__upage.vault.get('Unified.md'))
@@ -691,7 +693,8 @@ async function groupD(browser) {
     const gone = !(await chipText(page))
     await page.waitForTimeout(1800)
     const d = await vault(page)
-    check('D4 点「取消」→ 占位消失,结果丢弃不插', gone && !(d ?? '').includes('GEN_OUT'), JSON.stringify({ gone, d }))
+    const c = await caretPara(page)
+    check('D4 点「取消」→ 占位消失,结果丢弃不插;唤起的 /slowgen 放回原处,光标在它后面', gone && !(d ?? '').includes('GEN_OUT') && c.para === '/slowgen' && c.off === 8, JSON.stringify({ gone, c, d }))
     await page.close()
   }
   {
@@ -732,6 +735,128 @@ async function groupD(browser) {
     check('D6 结果回来时在源码模式 → 不写进隐藏编辑器(textarea / 盘上 / 切回可视都没有),提示一声',
       !hiddenDoc.includes('GEN_OUT') && !ta.includes('GEN_OUT') && !back.includes('GEN_OUT') && !(d ?? '').includes('GEN_OUT') && t.some((x) => x.includes('Slow Gen') && x.includes('源码')),
       JSON.stringify({ hiddenDoc: hiddenDoc.slice(0, 60), t, d }))
+    await page.close()
+  }
+  // D7–D16:插件失败 / 取消。放回的只能是原来那几个字,用户之后写的不许动。
+  const failing = async () => {
+    const page = await open(browser, md)
+    await page.evaluate((code) => window.__ep.loadPlugin(code, { id: 'slow-gen' }), SLOWGEN)
+    await page.evaluate(() => { window.__slowFail = true })
+    await page.waitForTimeout(300)
+    await pickSlow(page)
+    return page
+  }
+  const paras = (page) => page.evaluate(() => { const out = []; window.__upage.probe.view().state.doc.forEach((n) => out.push(n.textContent)); return out })
+  const BACK = ['标题', '第一段文字。', '/slowgen', '第二段文字。', '第三段文字。']
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  {
+    const page = await failing()
+    const during = await paras(page)
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    await page.waitForTimeout(1000)
+    const d = await vault(page)
+    check('D7 插件失败 → /slowgen 放回原处并存盘,别的段落不动', during[2] === '' && same(after, BACK) && d.includes('第一段文字。\n\n/slowgen\n\n第二段文字。'), JSON.stringify({ during, after, d }))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await page.keyboard.type('我接着写')
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    check('D8 等待期间在原处接着打字 → 失败后不放回,打的字原样', same(after, ['标题', '第一段文字。', '我接着写', '第二段文字。', '第三段文字。']), JSON.stringify(after))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await page.evaluate(() => window.__upage.setEditorMode('source'))
+    await page.waitForSelector('textarea.amx-source')
+    await page.waitForTimeout(1900)
+    const ta = await page.evaluate(() => document.querySelector('textarea.amx-source').value)
+    await page.evaluate(() => window.__upage.setEditorMode('wysiwyg'))
+    await page.waitForSelector('.unified-body .ProseMirror')
+    await page.waitForTimeout(500)
+    const after = await paras(page)
+    check('D9 失败时在源码模式 → 源码里不冒出来,切回可视再放回', !ta.includes('/slowgen') && same(after, BACK), JSON.stringify({ ta, after }))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await caretAfterText(page, '第三段')
+    await page.keyboard.type('别处')
+    await caretAfterText(page, '第一段')
+    await page.keyboard.type('前面')
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    const c = await caretPara(page)
+    check('D12 等待期间在前后别的段打字 → 失败后照样放回原处,光标留在用户那里',
+      same(after, ['标题', '第一段前面文字。', '/slowgen', '第二段文字。', '第三段别处文字。']) && c.para === '第一段前面文字。' && c.off === 5, JSON.stringify({ after, c }))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await caretAfterText(page, '第二段文字。')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('/slowgen', { delay: 15 })
+    await page.waitForTimeout(350)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(2300)
+    const after = await paras(page)
+    check('D13 两个插件项同时在跑、都失败 → 两处都放回', same(after, ['标题', '第一段文字。', '/slowgen', '第二段文字。', '/slowgen', '第三段文字。']), JSON.stringify(after))
+    await page.close()
+  }
+  {
+    const page = await open(browser, md)
+    await page.evaluate((code) => window.__ep.loadPlugin(code, { id: 'slow-gen' }), SLOWGEN)
+    await page.evaluate(() => { window.__slowOut = '' })
+    await page.waitForTimeout(300)
+    await pickSlow(page)
+    await page.waitForTimeout(1900)
+    const after = await paras(page)
+    check('D14 插件返回空串(用户在插件里取消)→ 放回原处', same(after, BACK), JSON.stringify(after))
+    await page.close()
+  }
+  {
+    const page = await failing()
+    await page.evaluate(() => window.__upage.setEditorMode('source'))
+    await page.waitForSelector('textarea.amx-source')
+    await page.evaluate(() => { const t = document.querySelector('textarea.amx-source'); const at = t.value.indexOf('第三段') + 3; t.focus(); t.setSelectionRange(at, at) })
+    await page.keyboard.type('源码里改')
+    await page.waitForTimeout(1900)
+    await page.evaluate(() => window.__upage.setEditorMode('wysiwyg'))
+    await page.waitForSelector('.unified-body .ProseMirror')
+    await page.waitForTimeout(500)
+    const after = await paras(page)
+    check('D15 在源码模式改了别的段、期间失败 → 切回后放回,源码里的修改还在', same(after, ['标题', '第一段文字。', '/slowgen', '第二段文字。', '第三段源码里改文字。']), JSON.stringify(after))
+    await page.close()
+  }
+  // 手机「+」面板走 getFocusedBlockApply,不经编辑器按键:锁定页必须自己拦。
+  for (const [flags, want] of [['', true], ['&uro', false]]) {
+    const page = await open(browser, md, flags)
+    const r = await page.evaluate(async ({ MOD }) => {
+      const m = await eval(MOD)('/src/amadeus/blocks/markdown/MarkdownBlock\\.tsx(\\?|$)', '/src/amadeus/blocks/markdown/MarkdownBlock.tsx')
+      let ran = false
+      const before = window.__upage.probe.view().state.doc.textContent
+      const apply = m.getFocusedBlockApply()
+      apply?.({ id: 'x', label: 'X', group: 'T', scaffold: '', run: async () => { ran = true; return 'LOCK_OUT' } })
+      await new Promise((done) => setTimeout(done, 500))
+      return { registered: !!apply, ran, changed: window.__upage.probe.view().state.doc.textContent !== before }
+    }, { MOD })
+    check(`D16 「+」面板选插件项:${want ? '可编辑页照常执行' : '只读页不执行、不改文档'}`, r.registered && r.ran === want && r.changed === want, JSON.stringify(r))
+    await page.close()
+  }
+  // 切进阅读要先存盘(写延迟拉长这段时间):失败落在存盘途中 / 落在阅读期间,都不许写进文档。
+  for (const [id, delay, when] of [['D10', 0, '阅读期间'], ['D11', 2600, '切进阅读的存盘途中']]) {
+    const page = await failing()
+    await page.evaluate((ms) => { window.__upage.casDelayMs = ms }, delay)
+    await readingToggle(page)
+    await page.waitForTimeout(delay + 1900)
+    const on = await page.evaluate(() => !!document.querySelector('.amx-reading-surface'))
+    const reading = await paras(page)
+    await readingToggle(page)
+    await page.waitForTimeout(600)
+    const after = await paras(page)
+    check(`${id} 失败落在${when} → 阅读时文档不变,退出阅读再放回`, on && reading[2] === '' && same(after, BACK), JSON.stringify({ on, reading, after }))
     await page.close()
   }
 }

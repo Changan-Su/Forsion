@@ -103,6 +103,7 @@ import { editContextOf, slashItemApplies, type EditContext } from './menuContext
 import { blockPickerPlugin, closeBlockPicker } from './blockPicker'
 import { takeMachineSlash } from './machineSlash'
 import { applyTrigger, applyTypedTrigger, canAutoTriggerFromBlock, matchTrigger, posAtTextAnchor, slashRange, splitTail, textBeforeCursor, triggerAtCursor, unwrapAtStart, type Trigger } from './blockTriggers'
+import { consumeSlash, type SlashConsumption } from './slashConsumption'
 import { fullWidthWikiRule, mentionSuggestPlugin, selectionToolbarPlugin, setSpacedSlashLabels, slashSuggestPlugin, toolbarDismissKey, wikiSuggestPlugin, type SelRect, type WikiQuery } from './wikiAutocomplete'
 import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem, type ToolbarBarModel } from './InlineToolbar'
 import { Sparkles, Bot, BookOpen, MessageSquare, ListTodo, CalendarDays } from 'lucide-react'
@@ -363,8 +364,11 @@ interface BlockKeys {
 
 /** slash 选中后由外部(applySlash)驱动编辑器的两个操作(单事务、直接改文档,不经 store)。 */
 export interface SlashOps {
-  /** 删掉光标前触发用的 '/';返回删后块是否为空。 */
-  consume(): boolean
+  /**
+   * 删掉光标前触发用的 '/';返回删后块是否为空以及一个受保护的恢复操作。
+   * 只有文档还是删除后的样子才恢复,不覆盖用户后来的输入;光标挪走了就不动光标。
+   */
+  consume(): SlashConsumption
   /** 删 '/' 并把当前块原地转换为前缀类型(光标原位、无重挂载)。false = 结构不允许,文档没动(调用方提示,B-18)。 */
   transform(trig: Trigger): boolean
 }
@@ -1420,17 +1424,13 @@ export function MilkdownInner({
     if (!slashOpsRef) return
     slashOpsRef.current = {
       consume: () => {
-        let emptyAfter = true
+        let consumed: SlashConsumption = { empty: false, restore: () => false }
         getInstance()?.action((ctx) => {
           const view = ctx.get(editorViewCtx)
           const { $from, empty } = view.state.selection
-          if (empty) {
-            const r = slashRange($from)
-            if (r) view.dispatch(view.state.tr.delete(r.from, r.to))
-          }
-          emptyAfter = view.state.doc.textContent.trim() === ''
+          consumed = consumeSlash(view, empty ? slashRange($from) : null)
         })
-        return emptyAfter
+        return consumed
       },
       transform: (trig) => {
         let ok = false
@@ -2176,7 +2176,8 @@ export function MarkdownBlock({
       return
     }
     // 其余类型:先在编辑器里消费掉触发 '/query'(返回删后是否空块),再各自处理。
-    const emptyBlock = slashOpsRef.current.consume()
+    const consumed = slashOpsRef.current.consume()
+    const emptyBlock = consumed.empty
     // 插件注册的「先干活再插入」项(如思维导图:新建 .mindmap.md 再插 ![[…]] 嵌入块)。
     // 与内置 数据库/画板 同款落点:文件进本笔记的 .fd 子文件夹,插入的是嵌入引用。
     if (item.run) {
@@ -2184,7 +2185,9 @@ export function MarkdownBlock({
         const md = await item.run({ pagePath, folder: fdDirOf(pagePath) })
         // 插件是 new Function 装载的第三方 JS,TS 类型对它没有运行时约束 —— 返回值必须当外部输入校验,
         // 否则非字符串会毒化 store(BlockHost 对 content.trim() 直接抛)、NUL/控制字符会污染笔记文件。
-        if (md !== '' && md != null) {
+        if (md === '' || md == null) {
+          consumed.restore()
+        } else {
           if (typeof md !== 'string') throw new Error(translate('mdblock.plugin.runNotString', { type: typeof md }))
           if (md.length > 8192) throw new Error(translate('mdblock.plugin.runTooLong'))
           if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(md)) throw new Error(translate('mdblock.plugin.runControlChars')) // 放行 \\n / \\t
@@ -2192,6 +2195,7 @@ export function MarkdownBlock({
           void ps.getState().syncFdChildren(pagePath)
         }
       } catch (e) {
+        consumed.restore()
         // 内置项失败是静默跳过,但插件是第三方代码 —— 静默会让用户以为「点了没反应」。
         // amadeus/ 子树不直接依赖宿主 store(要能被 web/mobile 复用),照既有约定发 `amadeus:*` 事件由宿主壳弹提示。
         console.error('[plugin] slash item failed', e)
