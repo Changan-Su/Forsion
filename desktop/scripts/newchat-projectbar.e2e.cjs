@@ -130,7 +130,7 @@ async function main() {
       const [o, p, c] = [await box(opening), await box(pill), await box(card)]
       // 卡沿上站着小人时右侧让出 136px,一行放不下就折到胶囊上面;没有小人时必须同一行
       check('宽窗:开场与项目胶囊同一行(有小人时可折到上面),不排在胶囊下面', o.top < p.bottom && (o.bottom > p.top || await perch.count() === 1), { opening: [o.top, o.bottom].map(Math.round), pill: [p.top, p.bottom].map(Math.round) })
-      // Xyra 的空对话里,输入卡上沿右侧站着堆雪人的小人,这一栏给它留了位:开场靠右靠到留位为止;没有小人时靠到卡片右缘
+      // 空对话里,输入卡上沿右侧站着堆雪人的小人,这一栏给它留了位:开场靠右靠到留位为止;没有小人时靠到卡片右缘
       const [reserve, ink] = await view.locator('.newchat-projectbar-inner').evaluate((el) => {
         const cv = el.closest('.t2-chat-col').querySelector('.t2-xyra-snowman'), b = cv && cv.getBoundingClientRect()
         return [parseFloat(getComputedStyle(el).paddingRight), b ? b.left + b.width * 18 / 128 : null]

@@ -5,7 +5,7 @@
 //   ③ 输入框有字:堆完后陪站,不从头再来;清空后接着走
 //   ④ 发送:跟标题一起淡出;没发出去且对话仍空着就淡回
 //   ⑤ 减少动态效果:停在静止帧
-//   ⑥ 换成别的 Agent、对话里有消息:不出现
+//   ⑥ 对话里有消息:不出现;换成别的 Agent、群聊:空对话里照样在
 // 用法:npm run check:xyrasnowman(先 npx electron-vite build);SNOW_SHOTS=<目录> 时拍各场景的整窗截图
 const fs = require('fs'), os = require('os'), path = require('path')
 const U = require('./lib/uiux-electron.cjs')
@@ -60,7 +60,7 @@ const measure = (win, rows) => win.evaluate((rows) => {
   const openLines = text ? new Set(lines(text).map((b) => Math.round(b.top))).size : 0
   return {
     inside, openLines, k: +k.toFixed(2), card: Math.round(card.clientWidth), col: Math.round(col.clientWidth), ground: +(c.top + 68 * k - cr.top).toFixed(2), hits, gapX: Math.round(gapX), pills,
-    pad: parseFloat(getComputedStyle(col.querySelector('.newchat-projectbar-inner')).paddingRight), opening: !!col.querySelector('[data-self-opening]'), inCol: c.left + 18 * k >= co.left && c.left + 105 * k <= co.right && c.top + rows[0][0] * k >= co.top,
+    pad: parseFloat(getComputedStyle(col.querySelector('.newchat-projectbar-inner') || col).paddingRight), opening: !!col.querySelector('[data-self-opening]'), inCol: c.left + 18 * k >= co.left && c.left + 105 * k <= co.right && c.top + rows[0][0] * k >= co.top,
   }
 }, rows)
 const pixels = (win) => win.evaluate(() => {
@@ -83,6 +83,7 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
     messages: [{ id: 'm1', role: 'user', content: '早', timestamp: 1 }, { id: 'm2', role: 'model', content: '早。', timestamp: 2 }],
     stubOverride: async ({ path: p, method }) => {
       if (method !== 'GET') return undefined
+      if (p === '/agent/sessions/fx-group/messages') return { messages: [] }
       if (failHistory && p === '/agent/sessions/fx-p2/messages') { historyFailed++; return { __code: 500, body: { detail: 'history unavailable' } } }
       if (p === '/agent/agents-meta') return { defaultSlug, order: [] }
       if (p === '/agent/special/config') return { config: { muse: { enabled: false }, historian: { enabled: false } } }
@@ -219,8 +220,16 @@ const opacity = (win) => win.evaluate(() => { const e = [...document.querySelect
     defaultSlug = 'orbit-one'
     await reload({})
     const other = await win.evaluate(() => ({ empty: [...document.querySelectorAll('.t2-empty-title')].some((e) => e.offsetParent), perch: !!document.querySelector('.newchat-projectbar[data-perch]') }))
-    check('⑥ 换成别的 Agent:空对话里没有,项目栏也不让位', await shown(win) === 0 && other.empty && !other.perch, other)
+    const om = await measure(win, rows)
+    check('⑥ 换成别的 Agent:空对话里照样在,项目栏让位,不压文字', await shown(win) === 1 && other.empty && other.perch && !!om && !Object.keys(om.hits).length, { ...other, m: om })
     await shot('zh-other-agent')
+    // 建好还没聊过的群聊:没有项目栏,小人直接站在输入卡上
+    stub.state.sessions = [{ ...stub.state.sessions.find((x) => x.id === 'fx-p2'), id: 'fx-group', title: 'Probe group', last_line: undefined, agent_config: { groupChat: true, groupAgents: ['xyra', 'orbit-one'] } }, ...stub.state.sessions]
+    await reload({})
+    await win.getByText('Probe group').first().click(); await sleep(1500)
+    const gm = await measure(win, rows)
+    check('⑥ 空的群聊里也在,贴着卡片,不压文字', await shown(win) === 1 && !!gm && Math.abs(gm.ground) <= 1.5 && !Object.keys(gm.hits).length, gm)
+    await shot('zh-group')
   } catch (e) { fail++; console.error(e); await shot('error').catch(() => {}) } finally { await close() }
   console.log(`\n${pass} 过 / ${fail} 败`)
   process.exit(fail ? 1 : 0)

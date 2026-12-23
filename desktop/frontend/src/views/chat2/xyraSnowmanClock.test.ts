@@ -57,16 +57,12 @@ describe('帧推进', () => {
 })
 
 describe('出场条件', () => {
-  const base = { slug: 'xyra', empty: true, mini: false, child: false, dm: false, studio: false, canvas: false, modeCard: false, cfg: {} }
-  it('Xyra 的空白单聊才出场', () => {
+  const base = { empty: true, mini: false, child: false, dm: false, studio: false, canvas: false, modeCard: false }
+  it('空对话才出场', () => {
     expect(snowmanOn(base)).toBe(true)
-    expect(snowmanOn({ ...base, slug: 'other' })).toBe(false)
     expect(snowmanOn({ ...base, empty: false })).toBe(false)
   })
   it.each(['mini', 'child', 'dm', 'studio', 'canvas', 'modeCard'] as const)('%s 不出场', (k) => {
     expect(snowmanOn({ ...base, [k]: true })).toBe(false)
-  })
-  it.each(['teamSlug', 'groupChat', 'teamMember', 'soloEngineId', 'engineId'])('会话配置带 %s 不出场', (k) => {
-    expect(snowmanOn({ ...base, cfg: { [k]: 'x' } })).toBe(false)
   })
 })
