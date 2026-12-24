@@ -57,7 +57,8 @@ function installStub(cdp) {
     if (history) return json({ messages: messagesFor(history[1]) })
     return reply('Fetch.failRequest', { errorReason: 'ConnectionRefused' })
   })
-  return cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*api.forsion.net*', requestStage: 'Request' }] })
+  // GitHub too: with a newer release out, the update dialog would lie over everything and take the taps.
+  return cdp.send('Fetch.enable', { patterns: ['*api.forsion.net*', '*api.github.com*'].map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) })
 }
 
 const NAV = "document.querySelector('.mb-shell')?.dataset.nav || ''"
@@ -69,7 +70,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   // A fresh install asks for notifications on its first run; the system's dialog lies over the app and takes the taps.
   try { h.adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS') } catch { /* before Android 13: not asked */ }
   h.adb('shell', 'am', 'start', '-n', ACTIVITY)
-  const cdp = await h.connect(PKG, 9343, 60000)
+  const cdp = await h.connect(PKG, Number(process.env.CDP_PORT || 9343), 60000) // adb keeps one forward per host port: two runs on one machine need two ports
   await cdp.send('Page.enable')
   const errors = []
   cdp.on('Runtime.exceptionThrown', (e) => errors.push(e.exceptionDetails?.exception?.description || e.exceptionDetails?.text || '?'))

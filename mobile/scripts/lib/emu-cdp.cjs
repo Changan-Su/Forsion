@@ -37,7 +37,7 @@ function adbBuffer(...args) {
 // reader kept connected — built, pushed and started on the first read, 0.03 s on a quiet screen. It still waits for
 // quiet, but counted from the last thing that moved (EMU_IDLE_MS, 500), not from its own start.
 // EMU_TREE=dump reads the old way; so does a run that cannot build or start the reader (said once).
-const TREE_PORT = 9344
+const TREE_PORT = Number(process.env.EMU_TREE_PORT || 9344)
 const IDLE_MS = Number(process.env.EMU_IDLE_MS || 500)
 const OLD_DUMP = 'rm -f /sdcard/forsion-ui.xml; uiautomator dump /sdcard/forsion-ui.xml >/dev/null 2>&1; cat /sdcard/forsion-ui.xml'
 let reader = process.env.EMU_TREE === 'dump' ? 'off' : 'down' // down → up; off = `uiautomator dump` for the rest of the run
