@@ -1542,6 +1542,8 @@ export interface DirectoryRow {
   place?: UnitSharedLabel | null
   /** Both languages of the name, when the source had them (older entry roster). */
   names?: UnitSharedLabel
+  /** The account's own cloud Unit only: its owner paused it, so there is no way in until it is resumed. */
+  paused?: true
 }
 
 export interface UnitDirectory {

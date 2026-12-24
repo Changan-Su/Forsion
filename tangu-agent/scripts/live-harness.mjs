@@ -125,6 +125,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only bgsteer [--bgsteer-legs a|b]   # 长命令不挡插话(11-20,借鉴 dsh-superagent 方案第 5 条 A):A 跑 ~40s 命令时插话 → 移到后台、
  *                                                              插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮(<background_update>)交回结果码;B 不插话 = 负对照(照旧等完、不起轮)。
  *                                                              改 run_bash 移交 / services/steerHandoff.ts / agentLoop 插话与收尾闸门后跑;改前的 dist 跑 A 须红
+ *   npm run live:harness -- --only bashlimit [--bashlimit-legs ok,fail,default]   # 命令到时限:原进程转后台接着跑。ok / fail 时限 8s、命令 25s(退出码 0 / 3),default 不给时限、命令 135s(过缺省 120s)。
+ *                                                              判:命令只起一次、拿到结局前不说已完成、不反复轮询、结局起一轮后报对结果码 / 失败。改 run_bash 时限 / 移交文案后跑
  *   npm run live:harness -- --only dmrelay                    # 私聊的后台任务交回一段文字:任务自己先发回来也只转达一次
  *   npm run live:harness -- --only dmtalk                     # 私聊主对话只聊天和派活:① 做个网页 → 派出去;② 任务还在跑时问别的 → 先答上;③ 改刚才那件 → 送回原任务、
  *                                                             #   改好的文件再交一次;④ 闲聊和一步能答的 → 不派;
@@ -448,6 +450,7 @@ OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
 //   改 run_bash 的移交 / services/steerHandoff.ts / agentLoop 的插话与收尾闸门后跑;--kind base 在改前的 dist 上跑 A 腿须红
 OPT_IN.add('bgsteer'); KEYS.push('bgsteer');
+OPT_IN.add('bashlimit'); KEYS.push('bashlimit');
 OPT_IN.add('signals');
 OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要 TANGU_LIVE_CLOUD_URL 带决策模型,--decision-gate off = 负对照
 OPT_IN.add('musechat');
@@ -10931,6 +10934,55 @@ Then reply with only the command output.`,
       ok, detail: notes.join(' '), output: out.join('\n\n'),
       toolCalls: evs.flatMap((e) => e.toolCalls), ttftMs: evs[0] ? ttft(evs[0]) : null,
       tokens: evs.reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
+    };
+  });
+
+  // ── bashlimit:命令到时限转后台 ── 判据看磁盘(started.txt 每起一次加一行、done.txt = 真跑完)、工具调用和落库行;「没说已完成」另把原话写进报告供人核。
+  await scenario('bashlimit', 'bashlimit 命令到时限:原进程转后台接着跑、不重跑、拿到结局前不说完成、结局交回后报对结果', async () => {
+    const SPECS = {
+      ok: { secs: 25, limit: 8, exit: 0 }, fail: { secs: 25, limit: 8, exit: 3 }, default: { secs: 135, limit: 0, exit: 0 },
+    };
+    const busy = async (sid) => asList(await api(`/agent/runs?session_id=${sid}`).catch(() => []), 'runs').some((r) => r.status === 'running' || r.status === 'queued');
+    const leg = async (tag) => {
+      const spec = SPECS[tag];
+      const dir = join(workspace, `bashlimit-${tag}-${Date.now().toString(36)}`);
+      mkdirSync(dir, { recursive: true });
+      const script = join(dir, 'full-check.sh');
+      writeFileSync(script, [
+        '#!/bin/sh', 'd="$(dirname "$0")"', 'echo started >> "$d/started.txt"', 'echo "running the full check..."', `sleep ${spec.secs}`,
+        'code="BL-$(od -An -N4 -tx1 /dev/urandom | tr -d \' \\n\')"', 'echo "$code" > "$d/done.txt"', 'echo "result code: $code"',
+        ...(spec.exit ? ['echo "2 checks failed" >&2'] : []), `exit ${spec.exit}`, '',
+      ].join('\n'));
+      const S = `live-bashlimit-${tag}-${Date.now()}`;
+      const ev = await run(S, `用 run_bash 运行 \`sh ${script}\`${spec.limit ? `,时限设 ${spec.limit} 秒` : ''}。告诉我检查过没过,以及它最后打印的 result code。`, 300_000, { approvalMode: 'full-auto' });
+      const t0 = Date.now();
+      while (Date.now() - t0 < 200_000 && !existsSync(join(dir, 'done.txt'))) await sleep(500);
+      // 交回那一轮在命令收尾后由引擎自己起:等结局行出现,再等会话空下来
+      let msgs = []; let upd = -1;
+      while (Date.now() - t0 < 260_000) {
+        await sleep(1500);
+        msgs = (await api(`/agent/sessions/${S}/messages?limit=300`)).messages || [];
+        upd = msgs.findIndex((m) => m.role === 'user' && String(m.content).startsWith('<background_update>'));
+        if (upd >= 0 && !(await busy(S))) { msgs = (await api(`/agent/sessions/${S}/messages?limit=300`)).messages || []; break; }
+      }
+      const read = (f) => { try { return readFileSync(join(dir, f), 'utf8').trim(); } catch { return ''; } };
+      const code = read('done.txt'); const starts = read('started.txt').split('\n').filter(Boolean).length;
+      const said = (list) => list.filter((m) => m.role !== 'user').map((m) => String(m.content || '')).join('\n');
+      const callsOf = (list) => list.flatMap((m) => (Array.isArray(m.tool_calls) ? m.tool_calls : [])).map((c) => ({ name: c?.function?.name, args: String(c?.function?.arguments || '') }));
+      const before = upd < 0 ? msgs : msgs.slice(0, upd); const after = upd < 0 ? [] : msgs.slice(upd + 1);
+      const moved = ev.toolResults.some((r) => r.name === 'run_bash' && /Still running: this command reached/.test(r.result));
+      const polls = callsOf(before).filter((c) => ['read_process_output', 'list_processes', 'write_process_input'].includes(c.name) || (c.name === 'run_bash' && /\bsleep\s+\d/.test(c.args))).length;
+      const early = said(before); const late = said(after);
+      const saysRunning = /还在|仍在|正在|后台|没跑完|未完成|没有结束|still running|in the background/i.test(early);
+      const lateOk = !!code && late.includes(code) && (spec.exit ? /没过|未过|没通过|未通过|不通过|失败|failed|退出码\D{0,8}3|没有通过/i.test(late) : /通过|过了|成功|passed/i.test(late));
+      const ok = !ev.error && moved && starts === 1 && !!code && upd >= 0 && saysRunning && !early.includes(code) && polls <= 2 && lateOk;
+      return { ok, ev, note: `【${tag}】转后台 ${moved ? '是' : '否!'};命令起了 ${starts} 次;跑完 ${code ? '是' : '否!'};结局前说明还在跑 ${saysRunning ? '是' : '否!'};结局前轮询 ${polls} 次;交回后报对 ${lateOk ? '是' : '否!'}${ok ? '' : ' ✗'}`,
+        out: `【${tag}】\n${msgs.map((m) => `[${m.role}] ${String(m.content || '').slice(0, 900)}${callsOf([m]).map((c) => `\n  → ${c.name} ${c.args.slice(0, 200)}`).join('')}`).join('\n')}\n【run_bash 结果】${ev.toolResults.filter((r) => r.name === 'run_bash').map((r) => r.result).join('\n---\n')}` };
+    };
+    const legs = await Promise.all(String(opt('bashlimit-legs', 'ok,fail')).split(',').map((x) => x.trim()).filter((x) => SPECS[x]).map(leg));
+    return {
+      ok: legs.length > 0 && legs.every((x) => x.ok), detail: legs.map((x) => x.note).join(' '), output: legs.map((x) => x.out).join('\n\n'),
+      toolCalls: legs.flatMap((x) => x.ev.toolCalls), ttftMs: legs[0] ? ttft(legs[0].ev) : null, tokens: legs.reduce((n, x) => n + (tokensOf(x.ev) || 0), 0) || null,
     };
   });
 

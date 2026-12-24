@@ -147,3 +147,27 @@ describe('宿主 CSP 放行播放器(桌面 / 网页放,手机 App 不放)', () 
     expect(frameSrc(MOBILE)).toEqual(["'self'"])
   })
 })
+
+it('requires activation before loading a direct stream and can release it without a webview', async () => {
+  const { installMediaLayer } = await import('../../media/browser')
+  const dispose = installMediaLayer()
+  const fetchMedia = vi.fn((_req: Request) => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', fetchMedia)
+  try {
+    await mount(createElement(WebEmbed, { url: 'https://media.example.org/video.mp4', toCard: noop }))
+    expect(host().querySelector('video')).toBeNull()
+    expect(fetchMedia).not.toHaveBeenCalled()
+    const toggle = host().querySelector('button')!
+    await act(async () => toggle.click())
+    const video = host().querySelector('video')!
+    const pause = vi.spyOn(video, 'pause')
+    const request = fetchMedia.mock.calls[0][0]
+    expect(request.url).toBe('https://media.example.org/video.mp4')
+    expect(request.redirect).toBe('error')
+    expect(request.signal.aborted).toBe(false)
+    await act(async () => toggle.click())
+    expect(host().querySelector('video')).toBeNull()
+    expect(pause).toHaveBeenCalled()
+    expect(request.signal.aborted).toBe(true)
+  } finally { vi.unstubAllGlobals(); dispose() }
+})

@@ -70,6 +70,11 @@ export interface LocalUnitRegistry {
  */
 export type LocalUnitState = 'running' | 'stopped' | 'missing' | 'mismatch'
 
+export type UnitUnread = number | true
+/** 别的进程或页面报来的未读;不认识的都当没有。 */
+export const parseUnitUnread = (raw: unknown): UnitUnread | 0 =>
+  raw === true ? true : typeof raw === 'number' && raw > 0 && Number.isFinite(raw) ? Math.min(9_999, Math.ceil(raw)) : 0
+
 export interface LocalUnitRow {
   id: string
   name: string
@@ -83,6 +88,8 @@ export interface LocalUnitRow {
   org?: LocalUnitOrg
   /** 组织的 Unit 试了几次都没能在后台跑起来(只有默认那台知道)。 */
   backgroundFailed?: true
+  /** 组织的 Unit 里等着用户看的条数;true = 有,但不知道几条。没有 / 它没连着 = 不带(只有默认那台知道)。 */
+  unread?: UnitUnread
   /** 这一行就是当前这个进程自己。 */
   current: boolean
 }
@@ -152,6 +159,8 @@ export interface LocalUnitsApi {
   reportLook(look: UnitLook): void
   /** 组织的 Unit 报给个人那份:商业版在这里能用了没有。 */
   reportBusiness(ready: boolean): void
+  /** 组织的 Unit 报给个人那份:有几条等着看(0 = 没有)。 */
+  reportUnread(unread: UnitUnread | 0): void
   /** 个人这边的商业版现在归谁;每个窗口都问。 */
   businessPlace(): Promise<BusinessPlace>
   onBusinessPlace(cb: (place: BusinessPlace) => void): () => void

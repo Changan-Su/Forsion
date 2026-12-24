@@ -51,6 +51,9 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
+    'frontend/src/media/runtime.test.ts',
+    'frontend/src/media/resilience.test.ts',
+    'frontend/src/media/playerView.test.tsx',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
     'frontend/src/views/chat2/VideoCards.test.ts',

@@ -18,7 +18,7 @@ import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { BusinessPlace, LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { BusinessPlace, LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot, UnitUnread } from '../shared/localUnits'
 import { storeUnitLook, type UnitLook } from '../shared/unitSwitch'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
@@ -221,6 +221,7 @@ const api = {
     },
     reportLook: (look: UnitLook): void => ipcRenderer.send('localUnits:myLook', look),
     reportBusiness: (ready: boolean): void => ipcRenderer.send('localUnits:business', ready),
+    reportUnread: (unread: UnitUnread | 0): void => ipcRenderer.send('localUnits:unread', unread),
     businessPlace: (): Promise<BusinessPlace> => ipcRenderer.invoke('localUnits:businessPlace'),
     onBusinessPlace: (cb: (place: BusinessPlace) => void): (() => void) => {
       const listener = (_e: unknown, place: BusinessPlace): void => cb(place)

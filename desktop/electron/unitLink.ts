@@ -11,6 +11,7 @@ import { readFileSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
+import { parseUnitUnread, type UnitUnread } from '../shared/localUnits'
 import { isLocalUnitId, writeAtomicSync } from './localUnits'
 
 const LINK_FILE = 'unit-link.json'
@@ -23,7 +24,7 @@ export function unitLinkAddress(registryFile: string, temp: string, platform: No
 
 /** 组织 → 个人。 */
 export type FromUnit =
-  | { t: 'state'; visible: boolean; business: boolean }
+  | { t: 'state'; visible: boolean; business: boolean; unread: UnitUnread | 0 }
   | { t: 'notify'; id: number; title: string; body: string; sticky: boolean }
   | { t: 'dismiss'; id: number }
   /** 组织列表可能变了(在这边加入 / 新建了一个):请个人那份去查。 */
@@ -53,7 +54,7 @@ function lines(sock: Socket, on: (m: Record<string, unknown>) => void): void {
 const write = (sock: Socket, m: object): boolean => { if (sock.destroyed || !sock.writable) return false; sock.write(`${JSON.stringify(m)}\n`); return true }
 const sameToken = (a: unknown, b: string): boolean => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
-export interface UnitPeer { visible: boolean; business: boolean }
+export interface UnitPeer { visible: boolean; business: boolean; unread: UnitUnread | 0 }
 export interface UnitLinkHostDeps {
   registryFile: string
   address: string
@@ -82,7 +83,7 @@ export function createUnitLinkHost(d: UnitLinkHostDeps) {
         if (m.t !== 'hello' || !isLocalUnitId(m.unit) || !sameToken(m.token, token)) { sock.destroy(); return }
         id = m.unit
         const old = peers.get(id)
-        peers.set(id, { sock, visible: false, business: false })
+        peers.set(id, { sock, visible: false, business: false, unread: 0 })
         old?.sock.destroy()
         write(sock, { t: 'ok' })
         d.onChange()
@@ -93,6 +94,7 @@ export function createUnitLinkHost(d: UnitLinkHostDeps) {
       if (m.t === 'state') {
         peer.visible = m.visible === true
         peer.business = m.business === true
+        peer.unread = parseUnitUnread(m.unread)
         d.onChange()
       } else if (m.t === 'notify' && Number.isInteger(m.id)) {
         d.onMessage(id, { t: 'notify', id: m.id as number, title: String(m.title ?? ''), body: String(m.body ?? ''), sticky: m.sticky === true })
