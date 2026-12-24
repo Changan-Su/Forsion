@@ -614,8 +614,8 @@ const api = {
     disconnect: (platform: string): Promise<unknown> => ipcRenderer.invoke('platformAccounts:disconnect', platform),
     cookie: (platform: string, pluginId: string, pluginName: string): Promise<string | null> => ipcRenderer.invoke('platformAccounts:cookie', platform, pluginId, pluginName),
   },
-  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽;开始前就松手了则什么都不发生。
-   *  路径还要等(先复制再拖)就直接传 Promise,别等完再调:等的时候松没松手由这里盯着。 */
+  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽;系统拖拽开始前松手就取消。
+   *  路径要等一会儿才有(先复制再拖)时在 onDragStart 里直接传 Promise:等待期间松手同样取消。null = 不拖。 */
   startHostDrag: (filePath: string | Promise<string | null>): void => {
     void dragOut(Promise.resolve(filePath).then((p) => (p ? { paths: [p], icon: 'type' } : null)))
   },

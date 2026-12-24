@@ -1,7 +1,7 @@
 /**
- * Dragging real files out to other apps, the window's half: Forsion's own rows (`startHostDrag`) and `ctx.files.startDrag`.
- * It runs in the preload, so it has seen every press in the window. The main process half is `createDrags` in pluginFiles.ts;
- * DragPrepared (shared/pluginFiles.ts) says why a drag takes two steps.
+ * Dragging real files out to other apps, the window's half, used by `startHostDrag` and `ctx.files.startDrag`.
+ * The listeners are installed in the preload, before the page can be pressed. A release before the drag begins cancels it.
+ * The main process half is `createDrags` in pluginFiles.ts; DragPrepared (shared/pluginFiles.ts) says why there are two steps.
  */
 import type { DragPrepared, DragReply, DragRequest } from '../shared/pluginFiles'
 
