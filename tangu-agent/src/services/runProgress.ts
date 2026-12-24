@@ -11,6 +11,11 @@
 let recoveryHost = false;
 /** startBackgroundTasks 在 recoverRuns 开着、且是本机形态(hostExec)时调;之后建的 run 才带 hostRecovery 戳。 */
 export function markRecoveryHost(on = true): void { recoveryHost = on; }
+
+/** 进程正在退出(agentLoop.drainRunsForExit 置上):在飞 run 已按停因收尾、排队的留给下次启动。通道据此只放手、不取消任务。 */
+let processExiting = false;
+export function markProcessExiting(on = true): void { processExiting = on; }
+export function isProcessExiting(): boolean { return processExiting; }
 export function isRecoveryHost(): boolean { return recoveryHost; }
 
 // ── 工具调用的在飞记录(落在 tool_results 里那一项上)──
