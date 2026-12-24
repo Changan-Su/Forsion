@@ -76,7 +76,7 @@ export function marketplaceSection(tools?: GuidanceTools): string {
   const web = ['web_search', 'web_fetch'].filter(n => !tools || tools.has(n));
   return (
   '## Forsion Plugins\n' +
-  'For web apps in Creations, load forsion-webapp before writing code. Load forsion-connect for platform AI and forsion-plugin for plugin development. For plugin preview, use the Sandbox panel. Creations manages version history. Do not initialize git or commit in a creation.\n' +
+  'For web apps in Creations, load forsion-webapp before writing code. Load forsion-connect before adding AI, a chat or saved progress to a web page, and forsion-plugin for plugin development. For plugin preview, use the Sandbox panel. Creations manages version history. Do not initialize git or commit in a creation.\n' +
   'For skills, check a source or repository named by the user directly. For an open-ended skill search, use search_marketplace with type skill and concise English keywords. It searches Forsion skills first and falls back to skills.sh. ' +
   (!tools || tools.has('get_marketplace_plugin') ? 'Inspect the relevant result with get_marketplace_plugin before recommending it. ' : '') +
   (web.length ? `If neither source has a fit, look for public GitHub skills using ${web.join(' or ')}. ` : '') +

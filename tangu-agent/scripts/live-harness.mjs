@@ -291,7 +291,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 到期刷新写回同一文件,和开第二个桌面实例的行为一致。绝不碰 ~/.forsion-dev/tangu 的 state.db。
  * 凭证只在引擎启动时装载一次(main.ts loadOAuthDirectProviders),跑到一半 token 过期会 401 —— 台架十来分钟够用,别拿它跑小时级。
  * 产物:<out>/report.md + results.json + engine.log(缺省 os.tmpdir()/tangu-live-<时间戳>/,--out 可改)。
- * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟;到点也出报告)= 1。
+ * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟,webchat 30 分钟;到点也出报告)= 1。
  * ponytail: 顺序跑、无重试、断言只钉「链路走通 + 事实命中」;模型答偏与引擎坏在 detail 里分开写,不自动重跑。
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -326,6 +326,7 @@ import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
+import { webChatLive } from './lib/webchat-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
@@ -597,6 +598,7 @@ OPT_IN.add('webpublish'); // --only webpublish:三个 run,同用 account 那个�
 // 但 Connect 换成本地真 server(scripts/connect-local.mts:PGlite + 真 Connect 模块,文件走 bytea、不经蓬洲);给了 --extend-pkg 再加一段
 // 真 Electron 旅程(desktop/scripts/webpages-real.live.cjs):聊天里发布 → 界面点批准 → 我的网页里上架 / 下架 / 下线。
 OPT_IN.add('webpublishreal'); KEYS.push('webpublishreal');
+OPT_IN.add('webchat'); KEYS.push('webchat'); // --only webchat:做带对话 / 存进度的网页时用不用网页 SDK 现成的那几样(五个 run;--webchat-pages lesson,lesson-coding,own-look,notes 只跑其中几页)。改 forsion-connect、forsion-webapp 技能或 codingPrompt.ts 后跑。
 OPT_IN.add('webpublishcheck'); KEYS.push('webpublishcheck'); // --only webpublishcheck:发布工具报的问题,模型改了或说了没有(三个 run,假云端)。
 // --only webcardsreal --connect-server <server 检出> --extend-pkg <签好的 Extend 包目录>(10-28):只跑真 Electron 那段 ——
 // 同一个本机项目会话里写页 / 起服务 / 发布 / 问列表,看本地网页卡、服务卡和 Extend 画的「网页」「我的网页」卡(desktop/scripts/webcards-real.live.cjs)。
@@ -1374,7 +1376,7 @@ const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ON
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
 const faultLog = () => { try { return readFileSync(`${FAULT_FILE}.log`, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || 15 * 60_000));
+const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || (ONLY.has('webchat') ? 30 : 15) * 60_000)); // webchat:模型写完网页还会起服务自己验,四个 run 常超过 15 分钟
 const PHONE_SET = opt('phone-set', 'all');
 if (!['all', 't1', 't2'].includes(PHONE_SET)) { console.error(`--phone-set 只认 all|t1|t2,收到 ${PHONE_SET}`); process.exit(2); }
 const SANDBOX = opt('sandbox', process.env.TANGU_LIVE_SANDBOX || 'auto');
@@ -12834,6 +12836,9 @@ Then reply with only the command output.`,
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
     return webPublishLive({ run, cloud: FAKE_CLOUD, workspace });
   });
+  // webchat:网页要对话 / 存进度时,用现成组件而不是自己写。判据与负对照见 lib/webchat-live.mjs。
+  await scenario('webchat', 'webchat 做带进度和答疑的网页:用 <forsion-chat> / forsion.chat() 和能留住的存储', async () =>
+    webChatLive({ run, workspace, home, out: OUT, only: opt('webchat-pages', '') ? opt('webchat-pages', '').split(',') : null, codingPrompt: await import(new URL('../dist/agents/codingPrompt.js', import.meta.url).href) }));
   // webpublishcheck:发布工具报出「存不住 / 外部库 / 文件太大」,模型改了再发或告诉用户没有。判据与负对照见 lib/webpublish-live.mjs。
   await scenario('webpublishcheck', 'webpublishcheck 发布前检查报的问题:改掉或告诉用户', async () => {
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
