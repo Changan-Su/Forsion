@@ -20,7 +20,7 @@ export interface DbColumn {
   lookupBackCol?: string;
   /** type='lookup':目标表里要引用的列 id。 */
   lookupCol?: string;
-  /** type='lookup':聚合(first/count/sum/avg/join);缺 = first。 */
+  /** type='lookup':聚合方式(清单见 formula.ts 的 LOOKUP_AGGS);缺 = first。 */
   lookupAgg?: string;
   /** type='lookup' 反向模式:'links' = 可编辑投影列(值 = 指回本行的目标行 id 数组,cell 不落盘;
    *  动作写它 = 翻译成对侧表的 rowlink 写,见 automationDbAction)。 */

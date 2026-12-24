@@ -15,7 +15,9 @@
 
 /* 两个类叠起来压过 base.css 里旧外壳的 .ob-shell(两栏网格、窄窗断点)。 */
 .ob-shell.ob3 { position: fixed; inset: 0; z-index: 1000; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; background: var(--bg); color: var(--text);
-  font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: var(--ui-line-body, 1.5); overflow: hidden; container-type: inline-size; }
+  font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: var(--ui-line-body, 1.5); overflow: hidden; container-type: inline-size;
+  /* 0 everywhere but the iOS app, where the page runs under the status bar and the home indicator */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 .ob3 *, .ob3 *::before, .ob3 *::after { box-sizing: border-box; }
 /* 背景 = 主页那张纸(同一层纸面渐变 + 星轨线稿 HomeWallpaperArt,样式在 homepage.css);变量在 .hp-root 上,这里补一份 */
 .ob3-paper { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --hpw-grain-blend: multiply; --hpw-halo: 7%; --hpw-halo-mid: 2.3%;
