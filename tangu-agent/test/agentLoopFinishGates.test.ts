@@ -119,6 +119,29 @@ async function runToSettled(agentConfig: Record<string, any> = {}, msg = '干活
 }
 
 describe('Sketch 主动触发交付闸', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const callStep = (name: string, args: Record<string, unknown>) => () => ({
+    content: '', reasoning: '',
+    toolCalls: [{ id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+    usage: { prompt_tokens: 10, completion_tokens: 10 }, finishReason: 'stop',
+  });
+  const withImages = (generate: () => Promise<any>) => configureTangu({ ...configured, brain: { ...configured.brain, images: { listModels: async () => [{ id: 'img' }], generate } } });
+  const nudged = () => llmPayloads.some((p) => userTexts(p).includes('<visual_delivery_check>'));
+
+  it.each([
+    ['要图片、画出来了 → 收尾不催', '给我画一张夜里城市天际线的图，当桌面壁纸用。', true, false],
+    ['要图片、生图失败 → 照旧催一次', '给我画一张夜里城市天际线的图，当桌面壁纸用。', false, true],
+    ['点名流程图、却画成了图片 → 照旧催一次', '画一张从注册到付款的流程图', true, true],
+  ])('%s', async (_name, message, works, expected) => {
+    withImages(async () => { if (!works) throw new Error('no quota'); return { images: [{ b64: PNG, mime: 'image/png' }] }; });
+    script = [callStep('load_tools', { names: ['generate_image'] }), callStep('generate_image', { prompt: 'city skyline at night' }), finalStep('画好了。'), ...(expected ? [finalStep('就这样。')] : [])];
+    const run = await runToSettled({ imageModelId: 'img' }, message, 'desktop/2.14.28');
+    const results = JSON.stringify(await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = 'R1' AND type = 'tool_result'`));
+    expect(results).toContain(works ? 'Generated 1 image' : 'no quota'); // 真的画出来 / 真的失败,别空过
+    expect(run.status).toBe('done');
+    expect(nudged()).toBe(expected);
+  }, 20_000);
+
   it('明确要求对比图:纯文字收尾会被催一次,调 sketch 后正常收尾', async () => {
     script = [
       finalStep('三款产品各有优缺点。'),
