@@ -346,6 +346,7 @@ import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { frameB64, startVideoCloud, videoCardLive, videoCardSelftest } from './lib/video-card-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
+import { searchPartialLive } from './lib/search-partial-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 import { FakePhone, isCommit } from './fake-phone.mjs';
 
@@ -431,6 +432,7 @@ OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场�
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
 for (const key of ['onlinevault-notes', 'onlinevault', 'onlineseal']) OPT_IN.add(key);
 KEYS.push('heic'); OPT_IN.add('heic'); // --only heic: real HEIC photo through attachment hydration and the live vision model
+KEYS.push('searchpartial'); OPT_IN.add('searchpartial'); // --only searchpartial: search_files with an unreadable folder in the tree; run when the search_files result text changes
 KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
@@ -5468,6 +5470,8 @@ try {
   // 慢上行下每轮光上传就要半分钟。判据三条:① 工具结果报了「原尺寸 → 缩后尺寸」,缩后在两条上限内;
   // ② 图上了 wire 的那一轮,请求体只涨缩后那张的量(修前涨的是整张原图的 base64);③ 缩完还看得清:读出图里的随机数字。
   // 负对照 = dist/tools/hostExec.js 里把 `const fit = fitImageForModel(buf)` 换成 `const fit = null`,①② 须红。
+  await scenario('searchpartial', 'searchpartial 目录里有读不了的子目录时的搜索', () => searchPartialLive({ workspace, run, tokensOf }));
+
   await scenario('heic', 'heic 手机照片转成模型可读的图像', async () => {
     const data = readFileSync(new URL('../test/fixtures/phone-digits.heic', import.meta.url)).toString('base64');
     const runs = [];
@@ -7087,7 +7091,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, glass-window, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, glass-window, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, update-source, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
