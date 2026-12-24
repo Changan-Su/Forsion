@@ -17,7 +17,7 @@ import { confirmNeededOf } from './services/marketCollected'
 import { installMarket } from './services/marketService'
 import { useApp } from './stores/appStore'
 import { notifyApp } from './stores/notificationStore'
-import { pluginSpaceOwner } from './stores/spaceProgress'
+import { pluginSpaceOwner, useSpaceProgress } from './stores/spaceProgress'
 
 /** 商店里商业版的条目 id。 */
 const BUSINESS_ITEM_ID = 'b2ead7c2-6dbd-4223-9812-e18532407131'
@@ -116,5 +116,13 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
     api.reportBusiness(!!id && s.activeIds.includes(id) && !s.lastSetupError[id])
   }
   usePluginStore.subscribe((s, p) => { if (s.activeIds !== p.activeIds || s.lastSetupError !== p.lastSetupError) report() })
+  // 商业版点在自己入口上的红点和条数,个人那边画在头像和组织那一行上
+  const unread = (): void => {
+    const id = businessPlugin()?.id
+    const dots = Object.entries(useSpaceProgress.getState().dot).filter(([space]) => !!id && pluginSpaceOwner.get(space) === id).map(([, v]) => v)
+    api.reportUnread(dots.includes(true) ? true : dots.reduce<number>((n, v) => n + Number(v), 0))
+  }
+  useSpaceProgress.subscribe((s, p) => { if (s.dot !== p.dot) unread() })
+  unread() // 页面重新加载后主进程还记着上一次的条数:先清掉,插件连上会再报;不清的话,这期间在别处读完就一直留着
   void pluginsReady.catch(() => {}).then(() => { report(); return setUpBusiness() })
 }
