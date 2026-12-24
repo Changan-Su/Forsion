@@ -8,6 +8,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        // The link that started the app: Capacitor keeps it for the page, but only once its plugins are there, and they come
+        // with the root view. Passed on before that, a sign-in finished in the browser would be lost.
+        window?.rootViewController?.loadViewIfNeeded()
         open(connectionOptions.urlContexts)
         connectionOptions.userActivities.forEach(resume)
     }

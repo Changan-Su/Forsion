@@ -37,6 +37,7 @@ import { installNativeChrome } from './nativeChrome'
 import { browserChromeInstalled, installBrowserChrome } from './browserChrome'
 import { installNativeFilePicker } from './nativeFiles'
 import { installIosKeyboard } from './iosKeyboard'
+import { installIosLongPress } from './iosLongPress'
 import { installShareInbox } from './shareInbox'
 import { installPhoneControl } from './phoneControl'
 import { installBoardAgentSurface } from '@/amadeus/boardAgent/surface'
@@ -79,6 +80,7 @@ try {
   // iOS App 没有自己的原生外壳,也用这套 DOM 宿主:两端是同一份导航,差别只在谁来画。
   if (Capacitor.getPlatform() === 'ios' || (!Capacitor.isNativePlatform() && !window.tangu?.mobile)) installBrowserChrome()
   installIosKeyboard()
+  installIosLongPress()
   // 按压反馈:Android App 与网页移动壳里是从落点散开的水波纹(别的端仍是 base.css 那层整块变灰)。
   if (Capacitor.getPlatform() === 'android' || browserChromeInstalled()) installTapRipple()
   // 手机 Dock 的「应用」「我」两整页(lcl phoneDock.ts):装上之后,画 Dock 的宿主(原生 / 网页)在竖屏单列时是固定五格。
