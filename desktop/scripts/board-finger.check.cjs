@@ -1,0 +1,199 @@
+// 手机上用手指在白板写字(harness ?board-writing = 真 ExcalidrawEmbed + 真 drawingStore,CDP 发真触摸)。
+// 逻辑在 Forsion-Xuan 的 src/penInput.ts ⑤ 和 src/sceneEmit.ts;笔的那几条在 board-pen.check.cjs。
+//
+//   F1 丢点:一帧里连发好几下移动,每个采样都要留下。
+//   F2 断笔:写开以后手掌落下 / 抬起,这一笔接着画完,视口不动。
+//   F3 双指缩放:画笔工具下照样能缩放,先落的那根手指不留墨点,撤销里也没有多出一步。
+//   F4 整板序列化:400 笔的板子上写一笔、双指平移 30 帧,期间都不许逐帧序列化整块白板。
+//   F5 停手后仍要核对一次盘面:外部写入盖掉的笔迹靠这一下补存。
+//   F6 写到一半关掉白板,已经写的部分在盘上。
+//   F7 笔画的压感取法和引擎原来一致(手指没有压感,不许改走笔的那套)。
+//
+// F1–F3 每次都另跑一遍原版引擎(node_modules 里没打补丁的那份),必须红,否则台架量不出补丁。
+// F4 的那一半在 renderer.js:XUAN_ASSETS=<旧版 assets 目录> 跑一遍,F1–F4 都该红。
+//
+// 用法:npm run check:boardfinger;或 HARNESS_URL=… node scripts/board-finger.check.cjs
+'use strict'
+const path = require('node:path')
+const fs = require('node:fs')
+const { chromium } = require('playwright-core')
+const { findChromium } = require('./lib/find-chromium.cjs')
+
+const BASE = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
+const ORIGINAL = path.join(__dirname, '../node_modules/@excalidraw/excalidraw/dist/obsidian/excalidraw.production.min.js')
+const CANVAS = '.excalidraw canvas.excalidraw__canvas.interactive'
+const FILE = 'Tablet.excalidraw.md'
+const UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+const PALM = { x: 330, y: 620, id: 2, radiusX: 28, radiusY: 34 }
+
+function strokesOnBoard(n) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `seed${i}`, type: 'freedraw', x: 20 + (i % 6) * 58, y: 60 + Math.floor(i / 6) * 9, width: 54, height: 18, angle: 0, strokeColor: '#1e1e1e',
+    backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 1, strokeStyle: 'solid', roughness: 1, opacity: 100, groupIds: [], frameId: null,
+    roundness: null, seed: i + 1, version: 2, versionNonce: i + 7, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
+    points: Array.from({ length: 60 }, (_, k) => [k * 0.9, Math.sin(k / 4 + i) * 9]), pressures: [], simulatePressure: true, index: null,
+  }))
+}
+
+async function open(browser, { seeds = 0, original = false } = {}) {
+  const ctx = await browser.newContext({ locale: 'zh-CN', viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: UA })
+  const p = await ctx.newPage()
+  const errs = []
+  p.on('pageerror', (e) => errs.push(e.message))
+  await p.addInitScript(({ file, elements }) => {
+    if (elements.length && !sessionStorage.getItem(file)) {
+      const scene = { type: 'excalidraw', version: 2, source: 'check', elements, appState: { viewBackgroundColor: '#ffffff' }, files: {} }
+      sessionStorage.setItem(file, `---\nexcalidraw-plugin: parsed\n---\n\n# Excalidraw Data\n\n## Drawing\n\`\`\`json\n${JSON.stringify(scene)}\n\`\`\`\n%%`)
+    }
+    // Whole-board serializations: anything this long is the scene.
+    const stringify = JSON.stringify
+    window.__serialized = 0
+    JSON.stringify = function (...a) { const out = stringify.apply(this, a); if (out && out.length > 100_000) window.__serialized++; return out }
+  }, { file: FILE, elements: strokesOnBoard(seeds) })
+  const assets = process.env.XUAN_ASSETS && path.resolve(process.env.XUAN_ASSETS)
+  if (assets) await p.route('**/excalidraw/*.js', (r) => r.fulfill({ path: path.join(assets, path.basename(new URL(r.request().url()).pathname)), contentType: 'application/javascript' }))
+  if (original) await p.route('**/excalidraw/excalidraw.js', (r) => r.fulfill({ path: ORIGINAL, contentType: 'application/javascript' }))
+  await p.goto(`${BASE}?board-writing`)
+  await p.waitForSelector(CANVAS, { timeout: 30_000 })
+  await p.waitForTimeout(900)
+  await p.locator('.amx-toolbar[data-phone] [data-tool="freedraw"]').tap()
+  await p.waitForTimeout(250)
+  const cdp = await ctx.newCDPSession(p)
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts })
+  const frame = () => p.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())))
+  /** The file as saved, without the strokes it started with. */
+  const saved = async (wait = 1500) => {
+    await p.waitForTimeout(wait)
+    return p.evaluate((file) => {
+      const m = (sessionStorage.getItem(file) || '').match(/```json\n([\s\S]*?)\n```/)
+      return m ? JSON.parse(m[1]).elements.filter((e) => e.type === 'freedraw' && !e.isDeleted && !e.id.startsWith('seed')) : []
+    }, FILE)
+  }
+  const undoable = () => p.evaluate(() => document.querySelector('.amx-vsa-undo button, [data-testid="button-undo"]')?.disabled === false)
+  return { ctx, p, touch, frame, saved, undoable, errs, close: () => ctx.close() }
+}
+
+const at = (i) => ({ x: 80 + i * 6, y: 400 + Math.sin(i / 3) * 30, id: 1 })
+
+const scenarios = {
+  async F1(b, o) {
+    const s = await open(b, o)
+    await s.touch('touchStart', [at(0)])
+    let sent = 0
+    for (let f = 0; f < 24; f++) {
+      await Promise.all([1, 2, 3, 4].map((k) => { sent++; return s.touch('touchMove', [at((f * 4 + k) / 2)]) }))
+      await s.frame()
+    }
+    await s.touch('touchEnd', [])
+    const [el, ...more] = await s.saved()
+    const kept = el ? el.points.length - 1 : 0
+    await s.close()
+    return { ok: !!el && !more.length && kept >= sent, detail: `发 ${sent} 个采样,留下 ${kept}` }
+  },
+  async F2(b, o) {
+    const s = await open(b, o)
+    await s.touch('touchStart', [at(0)])
+    for (let i = 1; i <= 40; i++) {
+      if (i === 12) await s.touch('touchStart', [at(i), PALM])
+      // 26 起少一个触点 = 手掌抬起、手指还在(CDP 的 touchEnd 只能表示全部抬起)
+      else await s.touch('touchMove', i > 12 && i < 26 ? [at(i), { ...PALM, x: PALM.x - i }] : [at(i)])
+      await s.frame()
+    }
+    await s.touch('touchEnd', [])
+    const els = await s.saved()
+    const width = els[0] ? Math.max(...els[0].points.map((q) => q[0])) : 0
+    const stray = els[0]?.points.some((q) => Math.abs(els[0].y + q[1] - PALM.y) < 40)
+    await s.close()
+    return { ok: els.length === 1 && Math.abs(width - 240) < 4 && !stray, detail: `${els.length} 笔,宽 ${Math.round(width)}(应为 240),混进手掌的点:${!!stray}` }
+  },
+  async F3(b, o) {
+    const s = await open(b, { ...o, seeds: 6 })
+    const pixels = () => s.p.evaluate(() => document.querySelector('.excalidraw canvas.excalidraw__canvas.static').toDataURL())
+    const before = await pixels()
+    const two = (d) => [{ x: 160 - d, y: 420, id: 1 }, { x: 230 + d, y: 420, id: 2 }]
+    await s.touch('touchStart', [two(0)[0]]); await s.frame()
+    // 第二根手指晚来一会儿,前一根微微挪动:采样已经过 10 个,引擎只删不足 10 点的笔画
+    for (let k = 1; k <= 14; k++) { await s.touch('touchMove', [two(k * 0.5)[0]]); await s.frame() }
+    await s.touch('touchStart', two(7)); await s.frame()
+    for (let i = 1; i <= 20; i++) { await s.touch('touchMove', two(7 + i * 4)); await s.frame() }
+    await s.touch('touchEnd', [])
+    const left = await s.saved()
+    const undo = await s.undoable()
+    const zoomed = before !== (await pixels())
+    await s.close()
+    return { ok: left.length === 0 && zoomed && !undo, detail: `留下 ${left.length} 笔,缩放生效:${zoomed},撤销可点:${undo}` }
+  },
+  async F4(b, o) {
+    const s = await open(b, { ...o, seeds: 400 })
+    const count = () => s.p.evaluate(() => window.__serialized)
+    const c0 = await count()
+    await s.touch('touchStart', [at(0)])
+    for (let i = 1; i <= 30; i++) { await s.touch('touchMove', [at(i)]); await s.frame() }
+    const stroke = (await count()) - c0
+    await s.touch('touchEnd', [])
+    const kept = (await s.saved(1800)).length
+    const two = (i) => [{ x: 120, y: 300 + i * 4, id: 1 }, { x: 270, y: 300 + i * 4, id: 2 }]
+    await s.touch('touchStart', [two(0)[0]]); await s.touch('touchStart', two(0)); await s.frame()
+    const c1 = await count()
+    for (let i = 1; i <= 30; i++) { await s.touch('touchMove', two(i)); await s.frame() }
+    const pan = (await count()) - c1
+    await s.touch('touchEnd', [])
+    await s.close()
+    return { ok: stroke <= 2 && pan <= 2 && kept === 1, detail: `写一笔 30 帧序列化 ${stroke} 次,平移 30 帧 ${pan} 次;这一笔落盘:${kept === 1}` }
+  },
+  async F5(b, o) {
+    const s = await open(b, { ...o, seeds: 400 })
+    await s.touch('touchStart', [at(0)]); for (let i = 1; i <= 10; i++) { await s.touch('touchMove', [at(i)]); await s.frame() }
+    await s.touch('touchEnd', []); await s.saved(1800)
+    const c0 = await s.p.evaluate(() => window.__serialized)
+    const two = (i) => [{ x: 120, y: 300 + i * 4, id: 1 }, { x: 270, y: 300 + i * 4, id: 2 }]
+    await s.touch('touchStart', [two(0)[0]]); await s.touch('touchStart', two(0))
+    for (let i = 1; i <= 8; i++) { await s.touch('touchMove', two(i)); await s.frame() }
+    await s.touch('touchEnd', []); await s.p.waitForTimeout(900)
+    const n = (await s.p.evaluate(() => window.__serialized)) - c0
+    await s.close()
+    return { ok: n >= 1 && n <= 4, detail: `平移停手后序列化 ${n} 次(1–4)` }
+  },
+  async F6(b, o) {
+    const s = await open(b, o)
+    await s.touch('touchStart', [at(0)])
+    for (let i = 1; i <= 20; i++) { await s.touch('touchMove', [at(i)]); await s.frame() }
+    await s.p.evaluate(() => window.closeBoard())
+    const els = await s.saved(500)
+    await s.close()
+    return { ok: els.length === 1 && els[0].points.length >= 20, detail: `盘上 ${els.length} 笔,${els[0]?.points.length ?? 0} 点` }
+  },
+  async F7(b, o) {
+    const s = await open(b, o)
+    const out = []
+    for (const [row, force] of [[0, 0.5], [1, 0.8]]) {
+      const q = (i) => ({ x: 80 + i * 6, y: 300 + row * 80, id: 1, force: i ? 0.8 : force })
+      await s.touch('touchStart', [q(0)])
+      for (let i = 1; i <= 10; i++) { await s.touch('touchMove', [q(i)]); await s.frame() }
+      await s.touch('touchEnd', []); await s.p.waitForTimeout(350)
+    }
+    for (const e of await s.saved()) out.push({ sim: e.simulatePressure, same: e.simulatePressure ? e.pressures.length === 0 : e.pressures.length === e.points.length })
+    await s.close()
+    return { ok: out.length === 2 && out[0].sim && !out[1].sim && out.every((x) => x.same), detail: JSON.stringify(out) }
+  },
+}
+
+async function main() {
+  if (process.env.XUAN_ASSETS && !fs.existsSync(path.join(process.env.XUAN_ASSETS, 'renderer.js'))) throw new Error('XUAN_ASSETS 里没有 renderer.js')
+  const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
+  let bad = 0
+  const line = (name, ok, detail) => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  | ${detail}`) }
+  const run = async (id, o) => { try { return await scenarios[id](browser, o) } catch (e) { return { ok: false, detail: `抛错:${e.message.split('\n')[0]}` } } }
+  try {
+    // 三个一批:互不相干的页面,量的是次数和笔画,不是毫秒
+    const jobs = [...Object.keys(scenarios).map((id) => ({ id, o: {} })), ...['F1', 'F2', 'F3'].map((id) => ({ id, o: { original: true }, control: true }))]
+    for (let i = 0; i < jobs.length; i += 3) {
+      const batch = jobs.slice(i, i + 3)
+      const res = await Promise.all(batch.map((j) => run(j.id, j.o)))
+      batch.forEach((j, k) => j.control ? line(`${j.id} 负对照:原版引擎必须红`, !res[k].ok, res[k].detail) : line(j.id, res[k].ok, res[k].detail))
+    }
+  } finally { await browser.close() }
+  console.log(bad ? `\n${bad} 条未过` : '\n全部通过')
+  process.exit(bad ? 1 : 0)
+}
+main().catch((e) => { console.error(e); process.exit(1) })

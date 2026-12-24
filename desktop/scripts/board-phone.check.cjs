@@ -22,6 +22,7 @@
 //   S7 右栏抽屉开着时「⋯」→「画布与纸张」:右栏先收起,出 `[data-testid="board-phone-canvas"]` 底部抽屉(不压在抽屉底下)。
 //   S7b 抽屉里点画布背景(引擎取色器的触发钮):完整色板浮层出来,且压在抽屉之上(色块中心 elementFromPoint 落在它自己身上)。
 //   S8 「⋯」→「素材库」:出引擎自己的素材库侧栏(.layer-ui__library / .library-menu)。
+//   S9(S5 之前跑)画笔工具下贴着屏幕左右边起笔:是在写字,整页不动、不拖出抽屉;换成抓手工具,左缘照旧拖得出来。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
 //   XUAN_ASSETS=<目录>:用该目录里的 Xuan 构建(布局同 node_modules/@forsion/xuan/assets:renderer.js、excalidraw.js…)。
@@ -297,6 +298,38 @@ async function main() {
     if (mismatch) check('Xuan 构建版本和宿主钉的 manifest 对上(不是旧 / 新的问题,是台架供给的问题)', false, mismatch)
     check('白板画布挂上了(主区、手机形态)', canvasUp, canvasUp ? '' : `没等到画布;nav=${await page.evaluate(() => document.querySelector('.mb-shell')?.getAttribute('data-nav'))}`)
     await page.screenshot({ path: path.join(OUT, '1-board.png') })
+
+    // ── S9 贴边起笔 ──
+    if (await visible(page, '.amx-toolbar[data-phone]')) {
+      const cdp = await ctx.newCDPSession(page)
+      const sides = () => page.evaluate(async (url) => { const ws = (await import(/* @vite-ignore */ url)).useWorkspace.getState(); return { left: ws.leftVisible, right: ws.rightVisible } }, MOD.ws())
+      const tool = async (id) => { await page.locator(`.amx-toolbar[data-phone] [data-tool="${id}"]`).tap(); await page.waitForTimeout(300) }
+      /** Drag from x0 and say how far the page had moved near the end of it. */
+      const drag = async (x0, y0, dx) => {
+        const at = (i) => [{ x: x0 + dx * i, y: y0 + Math.sin(i / 3) * 8, id: 1 }]
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+        for (let i = 1; i <= 36; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(i) }); await page.evaluate(() => new Promise((r) => requestAnimationFrame(r))) }
+        const moved = await page.evaluate(() => Math.round(document.querySelector('.mb-main').getBoundingClientRect().x))
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        await page.waitForTimeout(600)
+        return moved
+      }
+      await tool('freedraw')
+      const ink = [await drag(12, 430, 6), await drag(378, 520, -6)]
+      const after = await sides()
+      const strokes = await page.evaluate(async ({ url, board }) => {
+        const store = (await import(/* @vite-ignore */ url)).useDrawStore.getState()
+        const entry = Object.values(store.entries).find((e) => e?.path === board && e.identity)
+        return (store.seedFor(entry.identity)?.elements ?? []).filter((e) => e.type === 'freedraw').map((e) => Math.round(e.width))
+      }, { url: MOD.draw(), board: BOARD })
+      check('S9 画笔工具下贴着左右边起笔:两笔都写全,页面不动、抽屉不出来', ink.every((x) => x === 0) && !after.left && !after.right && strokes.length === 2 && strokes.every((w) => Math.abs(w - 216) < 6), JSON.stringify({ pageMoved: ink, after, strokes }))
+      await tool('hand')
+      const hand = await drag(12, 430, 6)
+      const opened = await sides()
+      check('S9 抓手工具下左缘照旧拖得出侧边', hand > 100 && opened.left, JSON.stringify({ pageMoved: hand, opened }))
+      if (opened.left) { await page.evaluate(async (url) => (await import(/* @vite-ignore */ url)).useWorkspace.getState().toggleSidebar('left'), MOD.ws()); await page.waitForTimeout(600) }
+      await tool('selection')
+    }
 
     // ── S5 右栏抽屉:开得出来,没有素材库标签(不看 Xuan 版本,先跑)──
     const rightBtn = !!(await chromeState(page)).right

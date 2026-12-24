@@ -480,7 +480,9 @@ export function useDrawerDrag(
         }
       }
       const EDGE = 24
-      const edgeStart = t.clientX < EDGE || t.clientX > window.innerWidth - EDGE
+      // 白板拿着画图工具时,贴边起笔也是在画(字常常从屏幕左缘写起):整面归画布。选择 / 抓手工具下照旧能从边缘拖出抽屉。
+      const drawing = !!target?.closest?.('.amx-boardhost[data-draws]')
+      const edgeStart = !drawing && (t.clientX < EDGE || t.clientX > window.innerWidth - EDGE)
       d = { x0: t.clientX, y0: t.clientY, ok: !exempt || edgeStart, side: null, opening: false, w: 0, p: 0, panel: null, main: null, dim: null, nav: false, lastX: t.clientX, lastT: e.timeStamp, vx: 0, vp: 0, trail: [[e.timeStamp, t.clientX]] }
     }
 
