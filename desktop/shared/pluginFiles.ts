@@ -10,5 +10,6 @@ export type HostFileInfo =
 
 export interface DragData { name: string; bytes: Uint8Array }
 export type DragRequest = { paths: string[] } | { data: DragData[] }
-/** `started`: how many items the drag carries. The system does not report whether they were dropped anywhere. */
+/** `started`: how many items the drag carries. The system does not report whether they were dropped anywhere.
+ *  `missing`: every requested path that is not in the drag. */
 export interface DragReply { started: number; missing: string[] }

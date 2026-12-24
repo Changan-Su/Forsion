@@ -19,6 +19,8 @@ export type RawChange =
 export const RECYCLE_IMAGES = 20
 export const RECYCLE_MS = 6 * 60 * 60 * 1000
 const BACKOFF_MS = [500, 2_000, 10_000, 60_000]
+/** Generous: PowerShell compiles a helper class first, and a loaded computer starts processes slowly. */
+export const READY_MS = 60_000
 const SKIPS = ['concealed', 'transient', 'generated', 'too-large', 'blocked']
 
 const appOf = (raw: unknown): ClipboardSourceApp | null => {
@@ -57,9 +59,11 @@ export function createClipboardWatcher(d: {
   let failures = 0
   let retry: ReturnType<typeof setTimeout> | null = null
   let recycle: ReturnType<typeof setTimeout> | null = null
+  let ready: ReturnType<typeof setTimeout> | null = null
 
   const drop = (): void => {
     if (recycle) { clearTimeout(recycle); recycle = null }
+    if (ready) { clearTimeout(ready); ready = null }
     const c = child
     child = null
     try { c?.kill() } catch { /* already gone */ }
@@ -81,7 +85,7 @@ export function createClipboardWatcher(d: {
     const feed = createFrameReader(CLIPBOARD_MAX_IMAGE_BYTES, (frame, data) => {
       if (child !== c) return
       if (typeof frame.count === 'number' && Number.isFinite(frame.count)) since = frame.count
-      if (frame.t === 'ready') { failures = 0; return }
+      if (frame.t === 'ready') { failures = 0; if (ready) { clearTimeout(ready); ready = null } return }
       const change = frameToChange(frame, data)
       if (change) d.onChange(change)
       if (data && ++images >= RECYCLE_IMAGES) { drop(); open() }
@@ -91,6 +95,8 @@ export function createClipboardWatcher(d: {
     c.on('exit', (code) => lost(`exit ${code}`))
     recycle = setTimeout(() => { if (child === c) { drop(); open() } }, RECYCLE_MS)
     recycle.unref?.()
+    ready = setTimeout(() => { ready = null; lost('never became ready') }, READY_MS)
+    ready.unref?.()
   }
   return {
     start() { if (!wanted) { wanted = true; since = -1; failures = 0; open() } }, // -1: what was copied while nobody listened is not reported

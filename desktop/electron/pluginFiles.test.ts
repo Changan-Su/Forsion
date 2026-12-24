@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({ app: {}, ipcMain: {}, nativeImage: {} }))
-const { clearStaleDragFiles, statHostFiles, writeDragFiles } = await import('./pluginFiles')
+const { clearStaleDragFiles, splitDragPaths, statHostFiles, writeDragFiles } = await import('./pluginFiles')
 
 let dir: string
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-files-')) })
@@ -21,6 +21,11 @@ describe('ctx.files', () => {
     const locked = path.join(dir, 'locked')
     fs.mkdirSync(locked); fs.writeFileSync(path.join(locked, 'x'), ''); fs.chmodSync(locked, 0o000)
     try { expect(await statHostFiles([path.join(locked, 'x')])).toMatchObject([{ state: 'unknown' }]) } finally { fs.chmodSync(locked, 0o700) }
+  })
+  it('accounts for every path it was asked to drag', () => {
+    const here = path.join(dir, 'a.txt'), gone = path.join(dir, 'gone')
+    fs.writeFileSync(here, '')
+    expect(splitDragPaths([here, gone, 'rel', here, '', 3])).toEqual({ paths: [here], missing: [gone, 'rel', ''] })
   })
   it('names drag files safely and keeps them apart', async () => {
     const b = new Uint8Array([1, 2])

@@ -145,18 +145,20 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     const item = normalizeClipboardItem(raw, path.isAbsolute)
     if (!item) return null
     const until = now() + OWN_WRITE_MS
-    if ('text' in item) {
-      own = { until, match: (c) => c.type === 'text' && c.text.replace(/\r\n/g, '\n') === item.text.replace(/\r\n/g, '\n') }
-      d.writeText(item.text)
-    } else if ('image' in item) {
-      const size = d.writeImage(item.image)
-      if (!size) return null
-      own = { until, match: (c) => c.type === 'image' && c.width === size.width && c.height === size.height }
-    } else {
-      own = { until, match: (c) => c.type === 'files' && c.paths.length === item.files.length && c.paths.every((p, i) => p === item.files[i]) }
-      if (!(await d.writeFiles(item.files).catch(() => false))) { own = null; return null }
-    }
-    return item
+    try {
+      if ('text' in item) {
+        own = { until, match: (c) => c.type === 'text' && c.text.replace(/\r\n/g, '\n') === item.text.replace(/\r\n/g, '\n') }
+        d.writeText(item.text)
+      } else if ('image' in item) {
+        const size = d.writeImage(item.image)
+        if (!size) return null
+        own = { until, match: (c) => c.type === 'image' && c.width === size.width && c.height === size.height }
+      } else {
+        own = { until, match: (c) => c.type === 'files' && c.paths.length === item.files.length && c.paths.every((p, i) => p === item.files[i]) }
+        if (!(await d.writeFiles(item.files))) { own = null; return null }
+      }
+      return item
+    } catch (e) { d.log?.(`[clipboard] write failed: ${e}`); own = null; return null }
   }
 
   return {
@@ -166,10 +168,10 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     release(senderId: number): void { if (leases.some((l) => l.senderId === senderId)) drop((l) => l.senderId === senderId) },
     setExclude(senderId: number, pluginId: unknown, raw: unknown): boolean {
       const exclude = normalizeExcludedApps(raw)
-      if (!exclude) return false
+      if (!exclude || !leases.some((l) => l.senderId === senderId && l.pluginId === pluginId)) return false
       // Every window's lease: whichever receives next must follow the same list.
       for (const l of leases) if (l.pluginId === pluginId) l.exclude = exclude
-      return leases.some((l) => l.senderId === senderId && l.pluginId === pluginId)
+      return true
     },
     status(pluginId: unknown): ClipboardStatus {
       return { supported, granted: typeof pluginId === 'string' && granted(pluginId), canPaste: supported && d.canPaste() }

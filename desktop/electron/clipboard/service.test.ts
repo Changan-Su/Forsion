@@ -90,6 +90,9 @@ describe('delivery', () => {
     expect(s.setExclude(2, 'pocket', [1])).toBe(false)
     change(text('still', 'com.bank.App'))
     expect(JSON.stringify(got)).not.toContain('still')
+    expect(s.setExclude(3, 'pocket', [])).toBe(false) // not listening: may not loosen it for those who are
+    change(text('again', 'com.bank.App'))
+    expect(JSON.stringify(got)).not.toContain('again')
     expect(s.setExclude(2, 'pocket', [])).toBe(true) // any window may change it, for all of them
     change(text('ok', 'com.bank.App'))
     expect(got.at(-1)![2]).toMatchObject({ type: 'text', text: 'ok' })
@@ -117,6 +120,15 @@ describe('writing and pasting', () => {
     for (const bad of [null, {}, { text: '' }, { files: [] }, { files: ['rel'] }, { files: ['/a', 3] }, { image: 'x' }]) expect(await s.write('pocket', bad)).toBe(false)
     expect(await s.write('plain', { text: 'a' })).toBe(false)
     expect(d.writeText).not.toHaveBeenCalled()
+  })
+  it('a system error while writing is a "no", and the next copy still counts', async () => {
+    const boom = (): never => { throw new Error('clipboard busy') }
+    const { s, got, change } = setup({ writeText: boom, writeImage: boom, writeFiles: async () => boom() })
+    await s.watch(1, 'pocket', { ask: true })
+    for (const item of [{ text: 'a' }, { image: new Uint8Array([1]) }, { files: ['/a'] }]) expect(await s.write('pocket', item)).toBe(false)
+    expect(await s.paste(1, 'pocket', { text: 'a' })).toEqual({ ok: false, reason: 'failed', copied: false })
+    change(text('a'))
+    expect(got).toHaveLength(1)
   })
   it('needs its own capability, and always leaves the item on the clipboard when it cannot paste', async () => {
     const { s, d, paste } = setup()

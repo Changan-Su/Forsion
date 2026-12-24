@@ -3045,7 +3045,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
 
 let pendingMainPanelTarget: MainPanelTarget | null = null
 let mainPanelReady = false
-let pendingChatHandoff: ChatHandoff | null = null
+const pendingChatHandoffs: ChatHandoff[] = []
 
 let miniSession: MiniSessionContext = { sessionId: null, runId: null }
 type ComputerChat = { window: BrowserWindow; sessionId: string; runId: string | null }
@@ -7102,14 +7102,14 @@ app.whenReady().then(async () => {
   ipcMain.on('window:chatHandoff', (e, raw: unknown) => {
     const draft = isTrustedSender(e) ? normalizeChatHandoff(raw) : null
     if (!draft) return
-    pendingChatHandoff = draft
     showMainWindow()
-    if (mainPanelReady && mainWindow) { mainWindow.webContents.send('window:chatHandoff', draft); pendingChatHandoff = null }
+    if (mainPanelReady && mainWindow) mainWindow.webContents.send('window:chatHandoff', draft)
+    else pendingChatHandoffs.push(draft)
   })
   ipcMain.on('window:mainPanelReady', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
     mainPanelReady = true
-    if (pendingChatHandoff) { e.sender.send('window:chatHandoff', pendingChatHandoff); pendingChatHandoff = null }
+    for (const draft of pendingChatHandoffs.splice(0)) e.sender.send('window:chatHandoff', draft)
     if (pendingMainPanelTarget) { e.sender.send('window:mainPanelTarget', pendingMainPanelTarget); pendingMainPanelTarget = null }
   })
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {

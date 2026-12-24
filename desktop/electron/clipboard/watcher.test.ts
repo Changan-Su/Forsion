@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFrameReader, type WatchFrame } from './frames'
 import { MAC_WATCH_SCRIPT } from './macWatch'
-import { createClipboardWatcher, frameToChange, RECYCLE_IMAGES, type RawChange } from './watcher'
+import { createClipboardWatcher, frameToChange, READY_MS, RECYCLE_IMAGES, type RawChange } from './watcher'
 import { WIN_PASTE_SCRIPT } from './winPaste'
 import { WIN_WATCH_SCRIPT, winWatchCommand } from './winWatch'
 import { WIN_DRIVER_SCRIPT } from '../dictation/winDriver'
@@ -74,6 +74,16 @@ describe('the watcher process', () => {
     kids[1].emit('exit', null)
     vi.advanceTimersByTime(120_000)
     expect(kids).toHaveLength(2)
+  })
+  it('is replaced when it hangs before saying it is ready, and left alone once it has', () => {
+    const { w, kids, say } = setup()
+    w.start()
+    vi.advanceTimersByTime(READY_MS + 600)
+    expect(kids[0].kill).toHaveBeenCalled()
+    expect(kids).toHaveLength(2)
+    say(1, { t: 'ready', count: 7 })
+    vi.advanceTimersByTime(READY_MS * 2)
+    expect(kids[1].kill).not.toHaveBeenCalled()
   })
   it('starting again later does not report what was copied while nobody listened', () => {
     const { w, kids, say } = setup()

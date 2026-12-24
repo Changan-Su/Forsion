@@ -67,6 +67,13 @@ async function fileImage(p: string, size: number): Promise<NativeImage | null> {
   return icon && !icon.isEmpty() ? icon : null
 }
 
+/** Every path the plugin asked for ends up in one of the two lists: what is not in `missing` was dragged. */
+export function splitDragPaths(raw: unknown[], exists: (p: string) => boolean = existsSync): { paths: string[]; missing: string[] } {
+  const asked = [...new Set(raw.filter((p): p is string => typeof p === 'string'))]
+  const paths = asked.filter((p) => isHostPath(p) && exists(p)).slice(0, PLUGIN_FILES_MAX)
+  return { paths, missing: asked.filter((p) => !paths.includes(p)) }
+}
+
 async function startDrag(sender: WebContents, raw: unknown): Promise<DragReply> {
   const r = raw && typeof raw === 'object' ? raw as { paths?: unknown; data?: unknown } : {}
   let paths: string[] = []
@@ -79,13 +86,17 @@ async function startDrag(sender: WebContents, raw: unknown): Promise<DragReply> 
     liveDragDirs.add(made.dir)
     setTimeout(() => { liveDragDirs.delete(made.dir); void fs.rm(made.dir, { recursive: true, force: true }).catch(() => {}) }, DRAG_KEEP_MS).unref()
   } else if (Array.isArray(r.paths)) {
-    const asked = [...new Set(r.paths.filter(isHostPath))].slice(0, PLUGIN_FILES_MAX)
-    paths = asked.filter((p) => existsSync(p))
-    missing = asked.filter((p) => !paths.includes(p))
+    ({ paths, missing } = splitDragPaths(r.paths))
   }
   if (!paths.length) return { started: 0, missing }
   const icon = await fileImage(paths[0], 64) ?? nativeImage.createFromDataURL(FALLBACK_ICON)
   if (sender.isDestroyed()) return { started: 0, missing }
+  if (!Array.isArray(r.data)) { // one may have gone while the icon was being made
+    const still = splitDragPaths(paths)
+    paths = still.paths
+    missing = [...missing, ...still.missing]
+    if (!paths.length) return { started: 0, missing }
+  }
   sender.startDrag({ file: paths[0], files: paths, icon }) // Windows: returns when the drag ends
   return { started: paths.length, missing }
 }
