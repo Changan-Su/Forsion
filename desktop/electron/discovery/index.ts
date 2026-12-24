@@ -10,10 +10,10 @@ import { scanHermes } from './hermesAdapter'
 export type { DiscoveredMcp, DiscoveredMcpConfig, DiscoveryResult, Ecosystem } from './types'
 export { importMcp } from './importer'
 
-export async function scanAll(home = homedir()): Promise<DiscoveryResult> {
+export async function scanAll(home = homedir(), env: NodeJS.ProcessEnv = process.env): Promise<DiscoveryResult> {
   const settled = await Promise.allSettled([
-    Promise.resolve().then(() => scanClaude(home)),
-    Promise.resolve().then(() => scanCodex(home)),
+    Promise.resolve().then(() => scanClaude(home, env)),
+    Promise.resolve().then(() => scanCodex(home, env)),
     Promise.resolve().then(() => scanHermes(home)),
   ])
   const merged: DiscoveryResult = { mcpServers: [] }
