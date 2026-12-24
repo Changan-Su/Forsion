@@ -41,6 +41,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
  *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
  *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
+ *   npm run live:harness -- --only videomode                # 官方插件的模式里拍视频(12-24):模式点名 generate_video,完全放行 +「直接拍」仍只出一张卡,「改成 10 秒」改同一张,云端收不到开拍。改 services/pluginModes.ts 的点名名单 / videoTools 后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
  *   npm run live:harness -- --only skillpick,settingsnav     # 反馈 6a239e58(10-04):指定技能清单只列目录、正文经 use_skill 取(改 services/skillLoadout.ts 后跑);
  *                                                           #   「语音在哪设置」经界面命令直达设置页、不用电脑操控,网页检索次数只计数(改 desktop open-settings 的 description / params、
@@ -344,7 +345,7 @@ import { cuPaintLive, instrumentPixelFixture, paintGradeSelftest } from './lib/c
 import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs';
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
-import { frameB64, startVideoCloud, videoCardLive, videoCardSelftest } from './lib/video-card-live.mjs';
+import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 import { FakePhone, isCommit } from './fake-phone.mjs';
@@ -426,6 +427,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
+KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
 KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -1986,7 +1988,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2024,11 +2026,12 @@ if (ONLINE_VAULT) {
   mkdirSync(FAKE_HOME, { recursive: true });
   writeFileSync(join(home, '.env'), '');
 }
+const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : entry;
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
   ...(ONLY.has('forsiondocs') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'forsion-offline-preload.mjs')).href] : []),
-  entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
+  liveEntry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
 const spawnOptions = { env: {
@@ -2073,7 +2076,7 @@ const spawnOptions = { env: {
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 // 学习场景验证普通启动路径,不继承开发机对总开关的覆盖。只改子进程的副本。
-if (ONLY.has('study') || ONLY.has('studymem')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
+if (ONLY.has('study') || ONLY.has('studymem') || ONLY.has('videomode')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
 let childExit = null;
 function spawnLiveEngine() {
   childExit = null;
@@ -5552,6 +5555,7 @@ try {
   await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD }));
+  await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {

@@ -9,7 +9,7 @@
 
 未设置环境变量 `TANGU_PLUGIN_MODES` 时，插件模式默认开启。设为 `1` 也会开启，设为 `0`、空字符串或其他值会关闭所有插件提供的模式。修改后请重启引擎。已发布的桌面版 2.15.4 仍需显式设置 `TANGU_PLUGIN_MODES=1` 才能开启。
 
-关着时 `modes` 被忽略，`registerChatMode` 不登记，菜单里不出现，模式点名的卡也不出（见下文「卡片」）。第三方插件可以加模式，规矩对官方和第三方一样。
+关着时 `modes` 被忽略，`registerChatMode` 不登记，菜单里不出现，模式点名的卡也不出（见下文「卡片」）。第三方插件可以加模式。只有两处要官方签名：模式里点名画图、拍视频的工具，以及升级后让旧对话接着用。
 
 完整样例：`extensions/forsion-study/`（学习模式插件）。
 
@@ -43,7 +43,7 @@
 |---|---|---|
 | 规矩 | 加一段契约，宿主放在固定位置，前后标明是哪个插件加的 | 改或关身份、安全、审批说明、记忆规矩这几段；排到它们前面 |
 | 可关的段 | `delivery`（交付契约）、`skills`（技能目录）、`workspace`（项目指令与环境段） | 关别的段 |
-| 工具 | 从宿主可点名清单里挑（只读文件、搜索、读文档、`web_search`、`ask_user`、`remember`、待办、时间计算等），加上本插件自己登记的工具 | 写文件、命令行、电脑操作、对外发消息、`web_fetch`；别的插件、MCP、自定义工具 |
+| 工具 | 从宿主可点名清单里挑（只读文件、搜索、读文档、`web_search`、`ask_user`、`remember`、待办、时间计算等），加上本插件自己登记的工具。官方签名的插件另可点名 `generate_image`、`edit_image`、`generate_video` | 写文件、命令行、电脑操作、对外发消息、`web_fetch`；别的插件、MCP、自定义工具 |
 | 审批 | 把上限往下压（`readonly` 或 `auto-edit`） | 往上抬；「完全放行」不进插件模式 |
 | 开关和入口 | 这一版没有可开的 | 计划、Ultra、多人、外部引擎、自动化、通道、语音、云端 |
 | 记忆 | 声明读这个 Agent 的记忆；写不写（`write: agent` 只写这个 Agent 自己的记忆） | 写项目记忆、画像、按设备记；去掉来源记号 |
@@ -57,6 +57,14 @@
 ### 声明指纹
 
 声明、契约全文、插件版本、`tangu-plugin.json` 和入口文件一起算一个指纹，建会话时记在会话上。插件升级后指纹变了，老会话不按新声明接着跑：能看，不能发，提示另开一条这个模式的会话。
+
+官方签名的插件例外（桌面 2.15.13 之后的版本）：输入区的模式按钮写「用新版本继续」，用户点一下，这条对话就改用新版本，历史都在。新版本能用的工具或审批上限比这条对话原来多时，先列出多了什么再让用户确认。正在回答时不能换，也不会自动换。
+
+### 画图和拍视频的工具
+
+`generate_image`、`edit_image`、`generate_video` 只给官方签名的插件点名（引擎 2.14.28 之后的版本）。画图不经用户确认，会一直用用户的额度。`generate_video` 只会出一张视频卡，用户在卡上点「开拍」才拍，审批放得再宽也一样。
+
+是不是官方，由引擎在每次激活时按安装包的签名判断，契约文件也要在签名里。读不到或验不过，按不是官方处理：点名了这三件工具的模式整条不登记。旧引擎不认识这几个名字，同样整条不登记，所以要写 `minEngine`。
 
 ### 一条会话的模式
 
@@ -73,10 +81,12 @@ ctx.tangu?.registerChatMode?.({
   composer: {
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
+    // ticket: 'above',                           // 没拍的视频卡放在输入区上方,见下文
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
+    // side: { view: 'bench' },                   // 进入会话时在右侧打开你的一个视图,见下文
   },
   empty: { card: 'plugin:forsion-study:start' },
   terms: async (sessionId) => [{ term: '光反应', def: '在学 · 下次 12-24' }],
@@ -87,6 +97,10 @@ ctx.tangu?.registerChatMode?.({
 - `composer.quick` 最多 4 个，只往输入框填字并聚焦，不发送。
 - `terms(sessionId)` 返回宿主在回复里标出的术语表。读失败就抛错，宿主记下失败、下一条消息后再试，不当成没有术语。
 - 宿主没有这个方法时（旧版本、没有 Tangu 的宿主）要先判断有没有再调；`startChatMode` 也一样。
+
+- `composer.ticket: 'above'`：这个模式的对话里，还没拍的视频卡放在输入区上方，不进对话末尾的卡片堆。没有视频卡时什么都不显示。
+- `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。手机上不自动打开。
+- 桌面 2.15.13 和更早的版本会忽略这两项，模式的其余部分照常。
 
 ### 卡片
 
@@ -100,6 +114,37 @@ ctx.tangu?.registerChatMode?.({
 ### 另开一条这个模式的会话：`ctx.tangu.startChatMode(modeId, { draft })`
 
 只能开本包引擎插件声明的模式。`modeId` 写短名（`study`，不是 `plugin:…/study`）。`draft` 放进输入框，不发送，用户按回车才发。不抛错：模式不可用时返回 `{ ok: false, error }`。
+
+## 视频：`ctx.media`
+
+桌面 2.15.13 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。
+
+| 方法 | 做什么 |
+|---|---|
+| `videoModels()` | 现在能用的视频模型，以及各自支持的时长、画幅、清晰度、条数、首尾帧 |
+| `listVideos(sessionId)` | 这条会话的全部视频卡，拍好的片子也在里面 |
+| `createVideo(sessionId, { prompt, params, firstFrame, lastFrame })` | 写一张视频卡。没写的参数用模型的缺省值；超出模型能力的收到最近一档，以返回的 `params` 为准 |
+| `updateVideo(sessionId, id, patch)` | 改一张还没拍的卡。没写的不动，首尾帧给 `null` 就去掉 |
+| `dismissVideo(sessionId, id)` | 收起一张还没拍的卡，用户可以拿回来 |
+| `videoFile(id, { clip } 或 { frame })` | 成片或首尾帧的字节（`Blob`） |
+| `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数 |
+| `mountVideo(el, { sessionId, id })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片 |
+
+- **插件不能开拍。** 拍视频会用用户的额度、积分或自己的 API Key，所以只认用户在宿主画的「开拍」按钮上按的那一下，脚本模拟的点击不算。建卡、改卡都不会开拍。
+- 返回的卡和模型里没有价格、扣费来源和被拒的原因。要让用户看到预计，用 `mountVideo`。
+- 只能用在你自己模式的会话里。别的会话和别的会话里的卡一律拒绝，错误的 `code` 是 `not_your_mode`。
+- 首尾帧写成 `{ data, name }`，`data` 是 PNG、JPEG 或 WebP 的 data URL，每张不超过 6 MB。
+- 这里没有画图的方法，画图交给模式里的 Agent。
+
+```js
+const media = ctx.media
+if (media) {
+  const card = await media.createVideo(sessionId, { prompt: '夜里的城市天际线，镜头缓慢向右平移', params: { duration: 5 } })
+  const slot = media.mountVideo(el, { sessionId, id: card.id })   // 用户在这张卡上点「开拍」
+}
+```
+
+完整类型见 `desktop/frontend/src/amadeus/plugins/types.ts` 的 `PluginMediaApi`。
 
 ## 记忆
 
