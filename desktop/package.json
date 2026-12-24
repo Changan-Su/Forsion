@@ -588,6 +588,7 @@
     "check:vaultmenu": "node scripts/check-vault-menu.cjs",
     "check:formbase": "node scripts/form-baseline.check.cjs",
     "e2e:mediaembed": "node scripts/media-embed.e2e.cjs",
+    "e2e:mediasubtitle": "node scripts/media-subtitle.e2e.cjs",
     "check:mediaembed": "node scripts/e2e-editor.cjs --check=media-embed",
     "check:notescroll": "node scripts/note-scroll-memory.check.cjs",
     "check:floatingtoc": "node scripts/floating-toc.check.cjs",

@@ -4,8 +4,8 @@ import { readMedia, checkRange } from './network'
 import { createMediaRuntime, type Attach, type Driver, type MediaInput } from './runtime'
 import { bindMediaWindow, moveMediaWindow, receiveSource } from './windowMove'
 import { attachCaptions } from './captions'
-import { mediaLoader } from './hls'
-import { LoadStats, type LoaderCallbacks, type LoaderContext, type LoaderConfiguration } from 'hls.js'
+import { mediaLoader, prepareHls } from './hls'
+import Hls, { ErrorDetails, ErrorTypes, LoadStats, type LoaderCallbacks, type LoaderContext, type LoaderConfiguration } from 'hls.js'
 
 const origin = 'https://media.example.com'
 const url = origin + '/a.mp4'
@@ -83,6 +83,32 @@ it('denies a foreign fragment immediately without a fetch or retry, optional sub
   expect(fail).toHaveBeenCalledTimes(1)
   expect(fail).toHaveBeenCalledWith('denied', 0)
   expect(onError).toHaveBeenCalledTimes(2)
+})
+
+it('restarts audio and video after hls.js stops everything for a caption error, but not for a video error', async () => {
+  vi.spyOn(Hls, 'isSupported').mockReturnValue(true)
+  vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {})
+  let hls!: Hls
+  vi.spyOn(Hls.prototype, 'loadSource').mockImplementation(function (this: Hls) { hls = this })
+  const calls: string[] = []
+  vi.spyOn(Hls.prototype, 'stopLoad').mockImplementation(() => { calls.push('stop') })
+  vi.spyOn(Hls.prototype, 'startLoad').mockImplementation(() => { calls.push('start') })
+  const fail = vi.fn()
+  const attach = await prepareHls({ format: 'hls', url: origin + '/a.m3u8' }, new AbortController().signal)
+  const cleanup = attach(document.createElement('video'), fail, vi.fn())
+  const report = (details: ErrorDetails, extra: object) => {
+    calls.length = 0
+    hls.trigger(Hls.Events.ERROR, { type: ErrorTypes.NETWORK_ERROR, details, fatal: true, error: new Error(details), ...extra })
+    return calls.join()
+  }
+  expect(report(ErrorDetails.SUBTITLE_LOAD_ERROR, {})).toBe('stop,start')
+  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { frag: { type: 'subtitle' } })).toBe('stop,start')
+  // A caption playlist that is not a playlist is reported as a manifest error.
+  expect(report(ErrorDetails.MANIFEST_PARSING_ERROR, { context: { type: 'subtitleTrack' } })).toBe('stop,start')
+  expect(fail).not.toHaveBeenCalled()
+  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { frag: { type: 'main' } })).not.toContain('start')
+  expect(fail).toHaveBeenCalledWith('load')
+  cleanup()
 })
 
 it('renews once on confirmed expiry, restores the confirmed position and ignores old failures', async () => {
