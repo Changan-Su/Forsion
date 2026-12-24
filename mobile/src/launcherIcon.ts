@@ -20,7 +20,7 @@ function sync(value: StartupAppearance): void {
 
 let installed = false
 export function installLauncherIcon(): void {
-  if (installed || !Capacitor.isNativePlatform()) return
+  if (installed || !Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('LauncherIcon')) return
   installed = true
   sync(useAppearance.getState().value)
   useAppearance.subscribe((s, prev) => { if (s.value !== prev.value) sync(s.value) })

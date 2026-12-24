@@ -30,6 +30,7 @@ let summaries: string[];
 let resolveCalls: string[];
 let summaryGate: Promise<void> | null; // 摘要调用卡在这里(惰性检查点竞态用)
 let summaryFailOnce: boolean; // 下一次摘要调用抛错(兜底路径用)
+let summaryMaxChars: number; // 摘要请求的转写超过这么长就按「输入过长」拒收
 
 const isSummaryCall = (p: any): boolean => String(p?.messages?.[0]?.content || '').includes('You are performing a context checkpoint compaction');
 const call = (id: string) => ({ id, type: 'function', function: { name: 'todo_read', arguments: '{}' } });
@@ -41,7 +42,7 @@ const overflow = (msg = "This model's maximum context length is 40000 tokens. Ho
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-compact-'));
   process.env.TANGU_HOME = home;
-  payloads = []; script = []; summaries = []; resolveCalls = []; summaryGate = null; summaryFailOnce = false;
+  payloads = []; script = []; summaries = []; resolveCalls = []; summaryGate = null; summaryFailOnce = false; summaryMaxChars = Infinity;
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const fakeLlm: any = {
@@ -55,6 +56,7 @@ beforeEach(async () => {
       if (isSummaryCall(o.payload)) {
         // 不可重试的失败(R3 起 502 这类秒级抖动会在摘要调用内重发,不再走兜底)
         if (summaryFailOnce) { summaryFailOnce = false; throw new LlmError(400, 'summarizer rejected the request'); }
+        if (String(o.payload.messages[1].content).length > summaryMaxChars) throw new LlmError(400, 'context_length_exceeded: prompt is too long');
         if (summaryGate) await summaryGate;
         const text = `## Goal\nSUMMARY-${summaries.length + 1}: keep going`;
         summaries.push(text);
@@ -372,6 +374,76 @@ describe('上游拒收超长输入 → 强制压缩一次后重进本轮', () =>
     expect(String(run2.error)).toContain('SECOND-OVERFLOW');
     expect(summaries.length - summariesBefore).toBe(1);
     expect(payloads.filter((p) => !isSummaryCall(p)).length - mainCallsBefore).toBe(2);
+  });
+});
+
+describe('摘要请求本身被上游以输入过长拒收(循环级)', () => {
+  /** U-goal + n 行正文。 */
+  const seedLong = async (n: number, chars: number) => {
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('G', 'S', 'user', 'GOAL-ROW never push to main', 1000)`);
+    for (let i = 0; i < n; i++) await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, 'S', ?, ?, ?)`, [`L${i}`, i % 2 ? 'user' : 'model', `LONG-${i} ` + 'k'.repeat(chars), 2000 + i]);
+  };
+  const mainOverflow = (max: number) => (payload: any) => {
+    if (JSON.stringify(payload.messages).length > max) throw new LlmError(400, 'context_length_exceeded: prompt is too long');
+    return reply('RECOVERED')();
+  };
+
+  it('越线压缩:缩小后只总结较早一段,不走机械折叠;检查点停在最后一条进了摘要的行,下个 run 其余行原样回放', async () => {
+    await seedLong(8, 2_000);
+    summaryMaxChars = 10_000;
+    script = [reply('step', [call('t1')], WINDOW - 500), reply('DONE')];
+    expect((await launch('R1', 'A1', 'U1', 'CURRENT-ASK')).status).toBe('done');
+    const [done] = await statusEvents('R1', 'compacted');
+    expect(done).toMatchObject({ reason: 'threshold', persisted: true });
+    expect(done).not.toHaveProperty('fallback');
+    const sent = payloads.filter(isSummaryCall).map((p) => String(p.messages[1].content));
+    const accepted = sent.at(-1)!;
+    expect(sent[0].length).toBeGreaterThan(accepted.length);
+    expect(accepted).toContain('GOAL-ROW');
+    const [cp] = await checkpoints();
+    const n = Number(String(cp.through_message_id).slice(1));
+    expect(n).toBeLessThan(7);
+    for (let i = 0; i < 8; i++) expect(accepted.includes(`LONG-${i} `)).toBe(i <= n);
+    const ctx = JSON.stringify(lastCtx());
+    for (let i = 0; i < 8; i++) expect(ctx.includes(`LONG-${i} `)).toBe(i > n);
+    await tick();
+    script = [reply('NEXT')];
+    expect((await launch('R2', 'A2', 'U2', 'next ask')).status).toBe('done');
+    const next = JSON.stringify(lastCtx());
+    expect(next).toContain('SUMMARY-1');
+    for (let i = 0; i < 8; i++) expect(next.includes(`LONG-${i} `)).toBe(i > n);
+  });
+
+  it('主请求被拒后的压缩:只摘要了一小段、剩下的仍放不下 → 余下部分照旧兜底,run 不因此失败', async () => {
+    await seedLong(20, 2_000);
+    summaryMaxChars = 16_000;
+    const main = mainOverflow(40_000);
+    script = [main, main];
+    const run = await launch('R1', 'A1', 'U1', 'CURRENT-ASK');
+    expect(run.error ?? '').toBe('');
+    expect(run.status).toBe('done');
+    const [done] = await statusEvents('R1', 'compacted');
+    expect(done).toMatchObject({ reason: 'overflow', persisted: true, trimmed: expect.any(Number) });
+    const ctx = JSON.stringify(lastCtx());
+    expect(ctx).toContain('SUMMARY-1');
+    expect(ctx).toContain('CURRENT-ASK');
+    // 丢掉的几行没进摘要,检查点不许越过它们
+    const accepted = String(payloads.filter(isSummaryCall).at(-1)!.messages[1].content);
+    const [cp] = await checkpoints();
+    const n = Number(String(cp.through_message_id).slice(1));
+    expect(accepted).toContain(`LONG-${n} `);
+    expect(accepted).not.toContain(`LONG-${n + 1} `);
+  });
+
+  it('一直被拒:一次压缩最多发 3 次摘要请求,之后走机械兜底,本 run 不再空转', async () => {
+    await seedLong(8, 2_000);
+    summaryMaxChars = 0;
+    script = [reply('s1', [call('t1')], WINDOW - 500), reply('s2', [call('t2')], WINDOW - 480), reply('DONE')];
+    expect((await launch('R1', 'A1', 'U1', 'CURRENT-ASK')).status).toBe('done');
+    const n = payloads.filter(isSummaryCall).length;
+    expect(await statusEvents('R1', 'compacting')).toHaveLength(1);
+    expect(n).toBe(3);
+    expect(await checkpoints()).toHaveLength(0);
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * 设置 → 模型 → 模型与服务(2026-11-26 方案 C2,`docs/ToBeImproved/自定义模型添加与管理方案_2026-11-26/r2.html`):
- * 模型库里每一行的 ⋯(改类型 / 能看图 / 移除)与「添加模型」弹窗直接改一条直连连接的四张名单,不再经过逐行下拉的编辑器。
+ * 模型库里每一行的 ⋯(改类型 / 能看图 / 移除)与「添加模型」弹窗直接改一条直连连接的五张名单,不再经过逐行下拉的编辑器。
  *
  * 口径:
  *  - 只动被点的那一类的名单,模型在别的类下的归属不碰(同一个 omni 可以既是对话又是识别)。
@@ -11,16 +11,16 @@
 import type { DirectProviderConfig } from '../types'
 import { guessProviderModelKind, type ModelKind } from './modelKinds'
 
-/** 直连连接写盘的四类;朗读 / 识别 / 生图 / 对话之外的(通话、翻译、补全)直连没有名单。 */
-export type ListKind = 'llm' | 'image' | 'tts' | 'asr'
-const FIELD: Record<ListKind, 'modelIds' | 'imageModelIds' | 'ttsModelIds' | 'asrModelIds'> = {
-  llm: 'modelIds', image: 'imageModelIds', tts: 'ttsModelIds', asr: 'asrModelIds',
+/** 直连连接写盘的五类;对话 / 生图 / 视频 / 朗读 / 识别之外的(通话、翻译、补全)直连没有名单。 */
+export type ListKind = 'llm' | 'image' | 'video' | 'tts' | 'asr'
+const FIELD: Record<ListKind, 'modelIds' | 'imageModelIds' | 'videoModelIds' | 'ttsModelIds' | 'asrModelIds'> = {
+  llm: 'modelIds', image: 'imageModelIds', video: 'videoModelIds', tts: 'ttsModelIds', asr: 'asrModelIds',
 }
-export const LIST_KINDS: ListKind[] = ['llm', 'image', 'tts', 'asr']
+export const LIST_KINDS: ListKind[] = ['llm', 'image', 'video', 'tts', 'asr']
 
 /** 模型库的类型标签 → 直连名单;没有名单的类返回 null(那几类的行不给改类型 / 移除)。 */
 export function listKindOf(kind: ModelKind): ListKind | null {
-  return kind === 'llm' ? 'llm' : kind === 'image_gen' ? 'image' : kind === 'tts' ? 'tts' : kind === 'asr' ? 'asr' : null
+  return kind === 'llm' ? 'llm' : kind === 'image_gen' ? 'image' : kind === 'video_gen' ? 'video' : kind === 'tts' ? 'tts' : kind === 'asr' ? 'asr' : null
 }
 
 /** 目录里直连模型的 id 是 `<providerId>/<模型名>`;模型名本身也可能带 `/`(openrouter 的 anthropic/claude-…)。 */
@@ -32,7 +32,7 @@ export function modelsIn(cp: Partial<DirectProviderConfig>, kind: ListKind): str
   return cp[FIELD[kind]] || []
 }
 
-/** 这条连接一共登记了几个模型(四类去重)。 */
+/** 这条连接一共登记了几个模型(各类去重)。 */
 export function providerModelCount(cp: Partial<DirectProviderConfig>): number {
   return new Set(LIST_KINDS.flatMap((k) => modelsIn(cp, k))).size
 }

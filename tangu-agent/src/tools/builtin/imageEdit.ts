@@ -52,7 +52,7 @@ export function assertImageOutputFormat(format: ImageGenRequest['outputFormat'],
 const NO_IMAGES = 'No source images are available: nothing is attached to the current message, and no earlier image is visible in this conversation. File paths written in the message text are not attachments. Ask the user to attach the source images (paste or drag them into the chat) in their next message, then call edit_image again. Do not retry before that.';
 const IMAGE_TOOL_SOURCES = new Set(['generate_image', 'edit_image', 'recover_image']);
 
-function decodeImage(url: string) {
+export function decodeImage(url: string) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
   if (!match || url.length > 8_000_000) throw new Error('Use PNG, JPEG or WebP images smaller than 6 MB. Remote URLs are not fetched.');
   const data = Buffer.from(match[2], 'base64');

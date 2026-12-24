@@ -1,4 +1,6 @@
 /* Browser surfaces for the same chrome/sheet state used by Android. All colours and type roles are Genesis. */
+/* WebKit on a phone enlarges text by itself in landscape and may keep it enlarged after turning back. */
+html { -webkit-text-size-adjust: 100%; }
 .bmc-chrome { position: fixed; inset: 0; z-index: 35; pointer-events: none; color: var(--text); font-family: var(--font-ui); }
 .bmc-top { position: absolute; top: calc(env(safe-area-inset-top) / var(--uiz, 1)); left: 0; right: 0; display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; }
 .bmc-capsule, .bmc-dock { position: relative; display: flex; align-items: center; gap: 2px; padding: 2px; pointer-events: auto; border-radius: var(--radius-pill); }

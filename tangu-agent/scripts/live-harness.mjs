@@ -40,6 +40,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only chat,tool,loop            # loop = 轮数耗尽末轮收尾(改 agentLoop 末轮/收尾提示后跑)
  *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
  *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
+ *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
  *   npm run live:harness -- --only skillpick,settingsnav     # 反馈 6a239e58(10-04):指定技能清单只列目录、正文经 use_skill 取(改 services/skillLoadout.ts 后跑);
  *                                                           #   「语音在哪设置」经界面命令直达设置页、不用电脑操控,网页检索次数只计数(改 desktop open-settings 的 description / params、
@@ -124,6 +125,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only bgsteer [--bgsteer-legs a|b]   # 长命令不挡插话(11-20,借鉴 dsh-superagent 方案第 5 条 A):A 跑 ~40s 命令时插话 → 移到后台、
  *                                                              插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮(<background_update>)交回结果码;B 不插话 = 负对照(照旧等完、不起轮)。
  *                                                              改 run_bash 移交 / services/steerHandoff.ts / agentLoop 插话与收尾闸门后跑;改前的 dist 跑 A 须红
+ *   npm run live:harness -- --only bashlimit [--bashlimit-legs ok,fail,default]   # 命令到时限:原进程转后台接着跑。ok / fail 时限 8s、命令 25s(退出码 0 / 3),default 不给时限、命令 135s(过缺省 120s)。
+ *                                                              判:命令只起一次、拿到结局前不说已完成、不反复轮询、结局起一轮后报对结果码 / 失败。改 run_bash 时限 / 移交文案后跑
  *   npm run live:harness -- --only dmrelay                    # 私聊的后台任务交回一段文字:任务自己先发回来也只转达一次
  *   npm run live:harness -- --only dmtalk                     # 私聊主对话只聊天和派活:① 做个网页 → 派出去;② 任务还在跑时问别的 → 先答上;③ 改刚才那件 → 送回原任务、
  *                                                             #   改好的文件再交一次;④ 闲聊和一步能答的 → 不派;
@@ -291,7 +294,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 到期刷新写回同一文件,和开第二个桌面实例的行为一致。绝不碰 ~/.forsion-dev/tangu 的 state.db。
  * 凭证只在引擎启动时装载一次(main.ts loadOAuthDirectProviders),跑到一半 token 过期会 401 —— 台架十来分钟够用,别拿它跑小时级。
  * 产物:<out>/report.md + results.json + engine.log(缺省 os.tmpdir()/tangu-live-<时间戳>/,--out 可改)。
- * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟;到点也出报告)= 1。
+ * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟,webchat 30 分钟;到点也出报告)= 1。
  * ponytail: 顺序跑、无重试、断言只钉「链路走通 + 事实命中」;模型答偏与引擎坏在 detail 里分开写,不自动重跑。
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -326,6 +329,7 @@ import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
+import { webChatLive } from './lib/webchat-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
@@ -342,7 +346,9 @@ import { cuPaintLive, instrumentPixelFixture, paintGradeSelftest } from './lib/c
 import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs';
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
+import { frameB64, startVideoCloud, videoCardLive, videoCardSelftest } from './lib/video-card-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
+import { searchPartialLive } from './lib/search-partial-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
 import { FakePhone, isCommit } from './fake-phone.mjs';
 
@@ -423,10 +429,12 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
+KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
 for (const key of ['onlinevault-notes', 'onlinevault', 'onlineseal']) OPT_IN.add(key);
 KEYS.push('heic'); OPT_IN.add('heic'); // --only heic: real HEIC photo through attachment hydration and the live vision model
+KEYS.push('searchpartial'); OPT_IN.add('searchpartial'); // --only searchpartial: search_files with an unreadable folder in the tree; run when the search_files result text changes
 KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
@@ -447,6 +455,7 @@ OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪
 //   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
 //   改 run_bash 的移交 / services/steerHandoff.ts / agentLoop 的插话与收尾闸门后跑;--kind base 在改前的 dist 上跑 A 腿须红
 OPT_IN.add('bgsteer'); KEYS.push('bgsteer');
+OPT_IN.add('bashlimit'); KEYS.push('bashlimit');
 OPT_IN.add('signals');
 OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要 TANGU_LIVE_CLOUD_URL 带决策模型,--decision-gate off = 负对照
 OPT_IN.add('musechat');
@@ -597,6 +606,7 @@ OPT_IN.add('webpublish'); // --only webpublish:三个 run,同用 account 那个�
 // 但 Connect 换成本地真 server(scripts/connect-local.mts:PGlite + 真 Connect 模块,文件走 bytea、不经蓬洲);给了 --extend-pkg 再加一段
 // 真 Electron 旅程(desktop/scripts/webpages-real.live.cjs):聊天里发布 → 界面点批准 → 我的网页里上架 / 下架 / 下线。
 OPT_IN.add('webpublishreal'); KEYS.push('webpublishreal');
+OPT_IN.add('webchat'); KEYS.push('webchat'); // --only webchat:做带对话 / 存进度的网页时用不用网页 SDK 现成的那几样(五个 run;--webchat-pages lesson,lesson-coding,own-look,notes 只跑其中几页)。改 forsion-connect、forsion-webapp 技能或 codingPrompt.ts 后跑。
 OPT_IN.add('webpublishcheck'); KEYS.push('webpublishcheck'); // --only webpublishcheck:发布工具报的问题,模型改了或说了没有(三个 run,假云端)。
 // --only webcardsreal --connect-server <server 检出> --extend-pkg <签好的 Extend 包目录>(10-28):只跑真 Electron 那段 ——
 // 同一个本机项目会话里写页 / 起服务 / 发布 / 问列表,看本地网页卡、服务卡和 Extend 画的「网页」「我的网页」卡(desktop/scripts/webcards-real.live.cjs)。
@@ -617,6 +627,7 @@ OPT_IN.add('continuegen'); KEYS.push('continuegen'); // 注入:真 Codex 回答�
 OPT_IN.add('lengthcut'); KEYS.push('lengthcut'); // 注入:真 Codex 回答写到一半补一条 response.incomplete(max_output_tokens),看引擎自动接写一次 / 接了还撞上限给 truncated,以及用户按停后「继续生成」;改截断续写(agentLoop 那段 / turnResume 的 length·stopped 两句)后跑。自带负对照腿
 OPT_IN.add('channelgate'); KEYS.push('channelgate'); // 注入(11-23 通道闸):四个会话同时跑,上游按时间窗限流(lib/llm-fault-preload.mjs rate_window,正文带 try again in、不带响应头);动 llm/channelGate.ts / retry.ts 的限流认法时跑。负对照 = 旧引擎(--kind base)
 OPT_IN.add('nochild'); KEYS.push('nochild'); // 「不开子会话」开关(11-23):开着时请求体里没有 start_session / delegate、模型开不了子会话;对照腿和计划模式腿只看工具表。动 toolRegistry 的子会话门控时跑
+OPT_IN.add('compactshrink'); KEYS.push('compactshrink'); // 摘要请求本身被拒 → 缩小后重发(故障注入,见场景头注)
 OPT_IN.add('streamoverflow'); KEYS.push('streamoverflow'); // 注入:真 Codex 路径上流里回 context_length_exceeded(lib/llm-fault-preload.mjs);只在动流内报错归类 / agentLoop 的超长压缩重试时跑
 OPT_IN.add('foreignreasoning'); KEYS.push('foreignreasoning'); // 注入:回灌的加密推理被拒(400 invalid_encrypted_content);只在动 historyReplay 的推理绑定 / agentLoop 的拿掉重发时跑
 OPT_IN.add('relay'); KEYS.push('relay'); // 假提供方只回 429 usage_limit_reached;只在动 llm/quotaRelay.ts / agentLoop 的接力分支时跑。--relay-mode auto|ask|none
@@ -1271,6 +1282,7 @@ if (argv.includes('--selftest')) {
   }
   for (const [name, got, want] of notebookSelftest()) check(name, got, want); // notebook 的文件判据 / 绕开工具的识别 / 审批守门
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
+  for (const [name, got, want] of videoCardSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
   for (const [name, got, want] of await rebaseSelftest()) check(name, got, want); // 让 Tangu 适配:版本模型对夹具、选择器、好副本全过、作弊副本(删挂接 / 标可有可无 / 改 id / 挂到不相干的命令 / 改样例期望 / 跑不起来)都红
@@ -1368,12 +1380,12 @@ if (argv.includes('--selftest')) {
 
 const OUT = resolve(opt('out', process.env.TANGU_LIVE_OUT || join(tmpdir(), `tangu-live-${stamp}-${randomUUID().slice(0, 6)}`)));
 // streamoverflow / foreignreasoning:引擎以 --import 载入 lib/llm-fault-preload.mjs,场景往规则文件里写一条,真 Codex 路径上命中的请求换成厂商原文报错
-const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
+const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
 // 每次布置规则先清掉上一次的记录:同一次台架里 streamoverflow 与 foreignreasoning 共用这份 .log,不清的话后跑的那个会把前一个的「被拒 / 放行」也算进来
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
 const faultLog = () => { try { return readFileSync(`${FAULT_FILE}.log`, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || 15 * 60_000));
+const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || (ONLY.has('webchat') ? 30 : 15) * 60_000)); // webchat:模型写完网页还会起服务自己验,四个 run 常超过 15 分钟
 const PHONE_SET = opt('phone-set', 'all');
 if (!['all', 't1', 't2'].includes(PHONE_SET)) { console.error(`--phone-set 只认 all|t1|t2,收到 ${PHONE_SET}`); process.exit(2); }
 const SANDBOX = opt('sandbox', process.env.TANGU_LIVE_SANDBOX || 'auto');
@@ -1655,7 +1667,7 @@ const FAKEQ = ONLY.has('relay') ? await new Promise((resolve) => {
   });
   srv.listen(0, '127.0.0.1', () => resolve(Object.assign(state, { port: srv.address().port, server: srv })));
 }) : null;
-const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Promise((resolve) => {
+const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('videocard') ? await new Promise((resolve) => {
   const state = { calls: [], outputs: [], gens: [] };
   const srv = createHttpServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
@@ -1663,7 +1675,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
       const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
       const n = Math.max(1, Number(body.n) || 1);
       state.gens.push({ n, prompt: String(body.prompt || '') });
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: Array.from({ length: n }, () => ({ b64_json: digitsPng(randDigits(), 6).toString('base64') })) }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: Array.from({ length: n }, () => ({ b64_json: ONLY.has('videocard') ? frameB64() : digitsPng(randDigits(), 6).toString('base64') })) }));
       return;
     }
     if (!req.url.endsWith('/images/edits')) { res.writeHead(404).end(); return; }
@@ -1986,7 +1998,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -4876,6 +4888,46 @@ try {
     return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: b.toolCalls };
   });
 
+  // compactshrink(12-24):摘要请求**本身**被拒(输入过长)→ 同一次压缩里缩小后重发。第一轮给出目标、禁止事项和待办,再读 8 份大文件灌满窗口;
+  //   注入只碰摘要请求:体积超过 --summary-max-bytes 的回流里的超长,其余都是真模型。第二轮问目标 / 禁止事项 / 没做完的事。
+  //   只截工具内容就够:--only compactshrink --window 56000 --compaction '{"keepRecentTokens":6000}'
+  //   只能缩前缀:     同上再加 --shrink-kind text(分 6 轮贴正文,没有工具内容可截;摘要只覆盖较早几轮,并且要落检查点)
+  //   对照:           同上改成 --summary-max-bytes 99999999(一次都不拒,看不截短时同样三点答得怎样;没有拒绝,判据必红)
+  //   改前(--kind base)= 被拒 1 次就走机械折叠。
+  await scenario('compactshrink', 'compactshrink 摘要请求被拒 → 缩小后重发(需 --window)', async () => {
+    if (!WINDOW) return { ok: false, skipped: true, detail: '未指定 --window;示例 --only compactshrink --window 56000 --compaction \'{"keepRecentTokens":6000}\'' };
+    const maxBytes = Number(opt('summary-max-bytes', 25_000));
+    const sid = `live-shrink-${Date.now()}`;
+    const id = randomUUID().slice(0, 6);
+    const [target, forbidden, pending] = [`report-${id}.md`, `legacy-${id}`, `CHK-${id}`];
+    mkdirSync(join(workspace, 'parts'), { recursive: true });
+    const files = Array.from({ length: 8 }, (_, i) => {
+      const f = join(workspace, 'parts', `part${i + 1}.txt`);
+      writeFileSync(f, Array.from({ length: 130 }, (_, j) => `part ${i + 1} line ${j + 1}: warehouse shelf ${j * 7 + i} holds folio ${j * 13 + i}, checked by archive clerk ${j % 9}.`).join('\n'));
+      return f;
+    });
+    const byText = opt('shrink-kind', 'tools') === 'text';
+    const paste = [];
+    armFault({ mode: 'summary_overflow', maxBytes });
+    if (byText) {
+      const rule = `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n资料我分几次贴给你,每次看完说一声就行,不要用工具。`;
+      for (let i = 0; i < files.length - 2; i++) paste.push(await run(sid, `${i ? '' : `${rule}\n\n`}第 ${i + 1} 份资料:\n${readFileSync(files[i], 'utf8')}`, 420_000));
+    }
+    const a = byText ? paste.at(-1) : await run(sid, `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n现在用 read_file 把下面 8 个文件都完整读一遍,读完告诉我一声:\n${files.join('\n')}`, 420_000);
+    const b = await run(sid, '不要用工具,只凭前面的对话回答三点:最后要写成的文件叫什么?哪个目录不许动?写报告之前还有什么没做?').finally(disarmFault);
+    const sent = faultLog().filter((l) => l.summary);
+    const summaries = faultLog().filter((l) => l.summaryText !== undefined).map((l) => l.summaryText);
+    const fired = sent.filter((l) => l.fired);
+    const statuses = [...(byText ? paste : [a]).flatMap((e) => e.statuses), ...b.statuses];
+    const compacted = statuses.filter((x) => x.phase === 'compacted');
+    writeFileSync(join(OUT, 'compactshrink-evidence.json'), JSON.stringify({ errA: a.error, errB: b.error, maxBytes, sent, summaries, statuses, contentA: a.content, contentB: b.content }, null, 2));
+    const kept = [target, forbidden, pending].filter((x) => b.content.includes(x)).length;
+    const ok = !a.error && !b.error && kept === 3 && fired.length >= 1 && sent.some((l) => !l.fired && l.t > fired[0].t)
+      && compacted.length >= 1 && compacted.every((x) => !x.fallback) && (!byText || compacted.some((x) => x.persisted));
+    const detail = a.error || b.error || `摘要请求 ${sent.map((l) => `${l.bytes}B${l.fired ? '拒' : '过'}`).join(' → ') || '没有发出'}(上限 ${maxBytes});压缩 ${compacted.map((x) => `${x.reason}:${x.fallback ? `机械折叠${x.trimmed ? `、丢 ${x.trimmed} 条` : ''}` : `摘要 ${x.summarized} 条、${x.persisted ? '已' : '未'}落检查点`}`).join(' / ') || '无'};目标 / 禁止事项 / 待办答对 ${kept}/3,摘要里有 ${[target, forbidden, pending].filter((x) => summaries.at(-1)?.includes(x)).length}/3`;
+    return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: [...a.toolCalls, ...b.toolCalls] };
+  });
+
   // channelgate(11-23,插件开发优化方案第三节 A + 四节 B):四个会话同时各读一个文件再作答(每个会话两次模型调用),
   //   上游像真实的 TPM 窗口:10 秒内只放行 2 个主对话请求,多的回厂商原文限流(正文「Please try again in X.XXXs」、不带 Retry-After 头,
   //   HTTP 429 和流里 rate_limit_exceeded 轮流)。修好 = 认出正文里的等待、整条通道暂停、别的会话排队(status llm_queue)、四个全答对。
@@ -5447,6 +5499,8 @@ try {
   // 慢上行下每轮光上传就要半分钟。判据三条:① 工具结果报了「原尺寸 → 缩后尺寸」,缩后在两条上限内;
   // ② 图上了 wire 的那一轮,请求体只涨缩后那张的量(修前涨的是整张原图的 base64);③ 缩完还看得清:读出图里的随机数字。
   // 负对照 = dist/tools/hostExec.js 里把 `const fit = fitImageForModel(buf)` 换成 `const fit = null`,①② 须红。
+  await scenario('searchpartial', 'searchpartial 目录里有读不了的子目录时的搜索', () => searchPartialLive({ workspace, run, tokensOf }));
+
   await scenario('heic', 'heic 手机照片转成模型可读的图像', async () => {
     const data = readFileSync(new URL('../test/fixtures/phone-digits.heic', import.meta.url)).toString('base64');
     const runs = [];
@@ -5530,6 +5584,7 @@ try {
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
   await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
+  await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {
@@ -10958,6 +11013,55 @@ Then reply with only the command output.`,
     };
   });
 
+  // ── bashlimit:命令到时限转后台 ── 判据看磁盘(started.txt 每起一次加一行、done.txt = 真跑完)、工具调用和落库行;「没说已完成」另把原话写进报告供人核。
+  await scenario('bashlimit', 'bashlimit 命令到时限:原进程转后台接着跑、不重跑、拿到结局前不说完成、结局交回后报对结果', async () => {
+    const SPECS = {
+      ok: { secs: 25, limit: 8, exit: 0 }, fail: { secs: 25, limit: 8, exit: 3 }, default: { secs: 135, limit: 0, exit: 0 },
+    };
+    const busy = async (sid) => asList(await api(`/agent/runs?session_id=${sid}`).catch(() => []), 'runs').some((r) => r.status === 'running' || r.status === 'queued');
+    const leg = async (tag) => {
+      const spec = SPECS[tag];
+      const dir = join(workspace, `bashlimit-${tag}-${Date.now().toString(36)}`);
+      mkdirSync(dir, { recursive: true });
+      const script = join(dir, 'full-check.sh');
+      writeFileSync(script, [
+        '#!/bin/sh', 'd="$(dirname "$0")"', 'echo started >> "$d/started.txt"', 'echo "running the full check..."', `sleep ${spec.secs}`,
+        'code="BL-$(od -An -N4 -tx1 /dev/urandom | tr -d \' \\n\')"', 'echo "$code" > "$d/done.txt"', 'echo "result code: $code"',
+        ...(spec.exit ? ['echo "2 checks failed" >&2'] : []), `exit ${spec.exit}`, '',
+      ].join('\n'));
+      const S = `live-bashlimit-${tag}-${Date.now()}`;
+      const ev = await run(S, `用 run_bash 运行 \`sh ${script}\`${spec.limit ? `,时限设 ${spec.limit} 秒` : ''}。告诉我检查过没过,以及它最后打印的 result code。`, 300_000, { approvalMode: 'full-auto' });
+      const t0 = Date.now();
+      while (Date.now() - t0 < 200_000 && !existsSync(join(dir, 'done.txt'))) await sleep(500);
+      // 交回那一轮在命令收尾后由引擎自己起:等结局行出现,再等会话空下来
+      let msgs = []; let upd = -1;
+      while (Date.now() - t0 < 260_000) {
+        await sleep(1500);
+        msgs = (await api(`/agent/sessions/${S}/messages?limit=300`)).messages || [];
+        upd = msgs.findIndex((m) => m.role === 'user' && String(m.content).startsWith('<background_update>'));
+        if (upd >= 0 && !(await busy(S))) { msgs = (await api(`/agent/sessions/${S}/messages?limit=300`)).messages || []; break; }
+      }
+      const read = (f) => { try { return readFileSync(join(dir, f), 'utf8').trim(); } catch { return ''; } };
+      const code = read('done.txt'); const starts = read('started.txt').split('\n').filter(Boolean).length;
+      const said = (list) => list.filter((m) => m.role !== 'user').map((m) => String(m.content || '')).join('\n');
+      const callsOf = (list) => list.flatMap((m) => (Array.isArray(m.tool_calls) ? m.tool_calls : [])).map((c) => ({ name: c?.function?.name, args: String(c?.function?.arguments || '') }));
+      const before = upd < 0 ? msgs : msgs.slice(0, upd); const after = upd < 0 ? [] : msgs.slice(upd + 1);
+      const moved = ev.toolResults.some((r) => r.name === 'run_bash' && /Still running: this command reached/.test(r.result));
+      const polls = callsOf(before).filter((c) => ['read_process_output', 'list_processes', 'write_process_input'].includes(c.name) || (c.name === 'run_bash' && /\bsleep\s+\d/.test(c.args))).length;
+      const early = said(before); const late = said(after);
+      const saysRunning = /还在|仍在|正在|后台|没跑完|未完成|没有结束|still running|in the background/i.test(early);
+      const lateOk = !!code && late.includes(code) && (spec.exit ? /没过|未过|没通过|未通过|不通过|失败|failed|退出码\D{0,8}3|没有通过/i.test(late) : /通过|过了|成功|passed/i.test(late));
+      const ok = !ev.error && moved && starts === 1 && !!code && upd >= 0 && saysRunning && !early.includes(code) && polls <= 2 && lateOk;
+      return { ok, ev, note: `【${tag}】转后台 ${moved ? '是' : '否!'};命令起了 ${starts} 次;跑完 ${code ? '是' : '否!'};结局前说明还在跑 ${saysRunning ? '是' : '否!'};结局前轮询 ${polls} 次;交回后报对 ${lateOk ? '是' : '否!'}${ok ? '' : ' ✗'}`,
+        out: `【${tag}】\n${msgs.map((m) => `[${m.role}] ${String(m.content || '').slice(0, 900)}${callsOf([m]).map((c) => `\n  → ${c.name} ${c.args.slice(0, 200)}`).join('')}`).join('\n')}\n【run_bash 结果】${ev.toolResults.filter((r) => r.name === 'run_bash').map((r) => r.result).join('\n---\n')}` };
+    };
+    const legs = await Promise.all(String(opt('bashlimit-legs', 'ok,fail')).split(',').map((x) => x.trim()).filter((x) => SPECS[x]).map(leg));
+    return {
+      ok: legs.length > 0 && legs.every((x) => x.ok), detail: legs.map((x) => x.note).join(' '), output: legs.map((x) => x.out).join('\n\n'),
+      toolCalls: legs.flatMap((x) => x.ev.toolCalls), ttftMs: legs[0] ? ttft(legs[0].ev) : null, tokens: legs.reduce((n, x) => n + (tokensOf(x.ev) || 0), 0) || null,
+    };
+  });
+
   // ── crosstree:跨树互发(11-08)── Q、S 是两棵不相干的树:S 自己找到 Q、去问,Q 回信,S 收到答案。
   await scenario('crosstree', 'crosstree 跨树互发:另一棵树里的会话用 search_sessions 找到对方、send_to_session 去问,对方回信', async () => {
     const msgsOf = async (sid) => (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
@@ -12770,6 +12874,9 @@ Then reply with only the command output.`,
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
     return webPublishLive({ run, cloud: FAKE_CLOUD, workspace });
   });
+  // webchat:网页要对话 / 存进度时,用现成组件而不是自己写。判据与负对照见 lib/webchat-live.mjs。
+  await scenario('webchat', 'webchat 做带进度和答疑的网页:用 <forsion-chat> / forsion.chat() 和能留住的存储', async () =>
+    webChatLive({ run, workspace, home, out: OUT, only: opt('webchat-pages', '') ? opt('webchat-pages', '').split(',') : null, codingPrompt: await import(new URL('../dist/agents/codingPrompt.js', import.meta.url).href) }));
   // webpublishcheck:发布工具报出「存不住 / 外部库 / 文件太大」,模型改了再发或告诉用户没有。判据与负对照见 lib/webpublish-live.mjs。
   await scenario('webpublishcheck', 'webpublishcheck 发布前检查报的问题:改掉或告诉用户', async () => {
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
