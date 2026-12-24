@@ -9,8 +9,11 @@
  *     同一个 slug 再发 = 整份换新)、DELETE /api/connect/apps/:slug。云端节点的派生令牌在 server dispatchToken.ts 登记了这几条。
  *   - 每次都问(approval:'always'),可见性同 forsion_account_action(actionable:无人值守 / 代批 / 通道 / 远程污点 / 子代理都不给)。
  *     slug 必填:它决定换掉哪一页,要先出现在审批卡上,不由这里按文件名猜。
- *   - 打包规则对齐 Extend connect.ts 的 collectProjectFiles:跳过点开头的、软链、node_modules、.d.ts;上限同 server(300 个 / 单个 5MB / 共 20MB)。
- *     不编译 TS / JSX(桌面发布对话框会),碰到就在结果里提醒。凭据文件(checkReadPath)整次拒发,不悄悄跳过。
+ *   - 打包规则对齐 Extend connect.ts 的 collectProjectFiles:跳过点开头的、软链、node_modules、.d.ts;上限同 server(300 个 / 单个 5MB /
+ *     总大小按会员档位,GET /api/connect/apps 的 maxPageBytes)。不编译 TS / JSX(桌面发布对话框会),碰到就在结果里提醒。
+ *     凭据文件(checkReadPath)整次拒发,不悄悄跳过。
+ *   - 发布前检查(pageCheck.ts,和桌面发布对话框同一份):发不上去的一次列全、不发;发得上去但访客会遇到的问题
+ *     (数据存不住、外部库)照发,写进结果让模型改或告诉用户。不为它们多加一次确认。
  *   - 每个文件经 readConfined 读(根锚定、末段 O_NOFOLLOW、打开后核验 inode 仍在根内、先判大小再读):遍历途中目录被换成
  *     指到根外的软链、文件被换掉,都读不到根外内容(残余竞态见 confinedFs 头注);大文件不先整读进内存(Codex 10-23 P1 / P2)。
  *     根 = 沙箱会话的工作区 / host 会话选中的文件夹(单个文件时是它所在的文件夹)。
@@ -30,11 +33,14 @@ import { splitPath } from '../fileWorkspace.js';
 import { getSessionDir } from '../../sandbox/sessionSandbox.js';
 import { readConfined } from '../../sandbox/confinedFs.js';
 import { actionable, cloud, failure, formatBytes } from './forsionAccount.js';
+import {
+  createPageCheck, isScannable, PAGE_CEILING_BYTES, PAGE_MAX_FILE_BYTES as MAX_FILE_BYTES, PAGE_MAX_FILES as MAX_FILES,
+  PAGE_SERVER_UNKNOWN, pageServerOf, type PageCheck, type PageFinding, type PageServer,
+} from './pageCheck.js';
 
-// = server connectService MAX_FILES / MAX_FILE_BYTES / MAX_TOTAL_BYTES / isValidSlug
-const MAX_FILES = 300;
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+/** Files looked at before giving up on a folder; a page has at most MAX_FILES. */
+const MAX_WALK = 5000;
+// = server connectService isValidSlug
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,30})?[a-z0-9]$/;
 const UPLOAD_TIMEOUT_MS = 300_000; // 同 Extend connect:publish
 const SKIP_DIRS = new Set(['node_modules']);
@@ -86,29 +92,24 @@ export function webPublishPreviewI18n(args: any): ApprovalPreviewI18n | undefine
 }
 
 interface PackedFile { path: string; content_b64: string; content_type: string; size: number }
-type Packed = { files: PackedFile[]; total: number; uncompiled: string[]; htmlAtTop: string[] };
+interface Listed { abs: string; rel: string; size: number }
+interface Listing { files: Listed[]; more: boolean }
+type Packed = { files: PackedFile[]; total: number; uncompiled: string[]; check: PageCheck };
 
-/** 打包;出错回给模型的那句(以 Error: 开头)。 */
-async function pack(root: string, single: boolean, confine: string): Promise<Packed | string> {
-  const out: Packed = { files: [], total: 0, uncompiled: [], htmlAtTop: [] };
+/** 列出要发的文件(只看大小,不读内容);出错回给模型的那句(以 Error: 开头)。 */
+async function list(root: string, single: boolean): Promise<Listing | string> {
+  const out: Listing = { files: [], more: false };
   const add = async (abs: string, rel: string): Promise<string | null> => {
     const verdict = checkReadPath(abs);
     if (!verdict.ok) return `Error: ${verdict.reason} Nothing was published.`;
-    if (out.files.length >= MAX_FILES) return `Error: more than ${MAX_FILES} files (hidden files and node_modules are already skipped). Publish a smaller folder, such as the build output.`;
-    if ((await fs.lstat(abs)).size > MAX_FILE_BYTES) return `Error: ${rel} is larger than 5 MB.`;
-    const buf = await readConfined(confine, path.relative(confine, abs), { maxBytes: MAX_FILE_BYTES });
-    if (!buf) return `Error: ${rel} changed while it was being read, grew past 5 MB, or now points outside the folder. Nothing was published.`;
-    out.total += buf.length;
-    if (out.total > MAX_TOTAL_BYTES) return 'Error: the files add up to more than 20 MB.';
-    if (UNCOMPILED.test(rel) && !rel.endsWith('.d.ts')) out.uncompiled.push(rel);
-    if (!rel.includes('/') && /\.html?$/i.test(rel)) out.htmlAtTop.push(rel);
-    const ext = path.extname(rel).toLowerCase();
-    out.files.push({ path: rel, content_b64: buf.toString('base64'), content_type: MIME[ext] ?? 'application/octet-stream', size: buf.length });
+    if (out.files.length >= MAX_WALK) { out.more = true; return null; }
+    out.files.push({ abs, rel, size: (await fs.lstat(abs)).size });
     return null;
   };
   if (single) return (await add(root, path.basename(root))) ?? out;
   const walk = async (dir: string, rel: string): Promise<string | null> => {
     for (const ent of (await fs.readdir(dir, { withFileTypes: true })).sort((x, y) => x.name.localeCompare(y.name))) {
+      if (out.more) return null;
       if (ent.name.startsWith('.') || ent.isSymbolicLink()) continue; // .git / .env / .DS_Store;软链可能指到文件夹外
       const relPath = rel ? `${rel}/${ent.name}` : ent.name;
       const abs = path.join(dir, ent.name);
@@ -119,6 +120,59 @@ async function pack(root: string, single: boolean, confine: string): Promise<Pac
     return null;
   };
   return (await walk(root, '')) ?? out;
+}
+
+/** 读内容、打包、检查。已经知道发不上去时只读要检查的文本文件,不把几十 MB 读进内存。 */
+async function pack(listing: Listing, confine: string, server: PageServer): Promise<Packed | string> {
+  const check = createPageCheck();
+  const out = { files: [] as PackedFile[], total: 0, uncompiled: [] as string[] };
+  const oversized = listing.more || listing.files.length > MAX_FILES || listing.files.some((f) => f.size > MAX_FILE_BYTES)
+    || listing.files.reduce((n, f) => n + f.size, 0) > (server.maxPageBytes ?? PAGE_CEILING_BYTES);
+  if (listing.more) check.truncated();
+  for (const { abs, rel, size } of listing.files) {
+    if (UNCOMPILED.test(rel)) out.uncompiled.push(rel);
+    if (size > MAX_FILE_BYTES || (oversized && !(isScannable(rel) && check.room(size)))) { check.add(rel, size); continue; }
+    const buf = await readConfined(confine, path.relative(confine, abs), { maxBytes: MAX_FILE_BYTES });
+    if (!buf) return `Error: ${rel} changed while it was being read, grew past 5 MB, or now points outside the folder. Nothing was published.`;
+    check.add(rel, buf.length, isScannable(rel) ? buf.toString('utf8') : undefined);
+    out.total += buf.length;
+    if (oversized) continue;
+    const ext = path.extname(rel).toLowerCase();
+    out.files.push({ path: rel, content_b64: buf.toString('base64'), content_type: MIME[ext] ?? 'application/octet-stream', size: buf.length });
+  }
+  return { ...out, check: check.result(server) };
+}
+
+// ── What the check found, in words for the model ──
+
+const some = (items: string[], max = 8): string => (items.length > max ? `${items.slice(0, max).join(', ')} and ${items.length - max} more` : items.join(', '));
+const mb = (n: number): string => `${Math.floor((n / 1024 / 1024) * 10) / 10} MB`;
+const sized = (n: number, limit: number): string => { const near = Math.round((n / 1024 / 1024) * 10) / 10; return `${near * 1024 * 1024 > limit ? near : Math.ceil((n / 1024 / 1024) * 10) / 10} MB`; };
+
+export function describeFinding(f: PageFinding): string {
+  switch (f.kind) {
+    case 'large_files': return `${some(f.files.map((x) => `${x.path} (${sized(x.size, f.limit)})`))}: larger than ${mb(f.limit)}, the limit for one file. Compress or convert ${f.files.length === 1 ? 'it' : 'them'}, keeping the originals.`;
+    case 'too_many_files': return `${f.more ? 'more than ' : ''}${f.count} files; a page can have at most ${f.limit} (hidden files and node_modules are already skipped). Publish a smaller folder, such as the build output.`;
+    case 'page_too_large': return `the files add up to ${f.more ? 'more than ' : ''}${sized(f.size, f.limit)}; this user's plan allows ${mb(f.limit)} per page.`;
+    case 'external': return `Loaded from other sites: ${some(f.refs.map((r) => `${r.path} loads ${r.name ?? `a ${r.kind === 'style' ? 'stylesheet' : r.kind}`} from ${r.host}`))}. These can be slow or fail to load for visitors in mainland China. Fix: save the files next to the page and reference them with relative paths.`;
+    case 'storage_unsupported': return `${f.apis.join(' and ')} (in ${some(f.files)}) cannot keep data on a published page, although it works in a local preview. Fix: use localStorage, or include /forsion-connect.js and use forsion.storage (get, set, remove and list return promises; values are JSON; 1 MB per visitor).`;
+    case 'storage_lost': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}), but published pages cannot keep data yet: storage calls throw, and visitors start over every time they open it, although it works in a local preview.${f.apis.includes('forsion.storage') ? ' forsion.storage does not exist on published pages yet, so calls to it fail.' : ''} No change to the page can make the data last. Tell the user that progress is lost; make sure the page still works when storage throws, and consider export and import buttons. This item stays in the list after that.`;
+    case 'storage_kept': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}). Published pages keep it for each visitor, and visitors are told so.`;
+    case 'storage_unknown': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}). It could not be confirmed whether this Forsion server keeps data for published pages; do not promise the user that it does.`;
+  }
+}
+
+function describeCheck(check: PageCheck): string[] {
+  const advise = check.findings.filter((f) => f.level === 'advise').map((f) => `- ${describeFinding(f)}`);
+  const notes = check.findings.filter((f) => f.level === 'note').map((f) => `Note: ${describeFinding(f)}`);
+  if (check.unscanned.length) notes.push(`Note: the content of ${check.unscanned.length} file(s) was not checked for such problems (${some(check.unscanned, 5)}).`);
+  return [...(advise.length ? ['Problems visitors will run into:', ...advise] : []), ...notes];
+}
+
+/** 名额、大小上限、发布后能不能存数据;读不到 = 不知道,照样往下走,发布请求自己会报原因。 */
+async function pageServer(c: CloudAccountBrain, ctx: ToolContext): Promise<PageServer> {
+  const r = await c.request({ path: '/api/connect/apps', signal: ctx.signal });
+  return r.status === 200 && Array.isArray(r.json?.apps) ? pageServerOf(r.json) : PAGE_SERVER_UNKNOWN;
 }
 
 const code = (r: CloudResponse): string => String(r.json?.code ?? '');
@@ -147,13 +201,21 @@ async function publish(c: CloudAccountBrain, ctx: ToolContext, a: Extract<Parsed
   const st = await fs.stat(real);
   if (!st.isFile() && !st.isDirectory()) return `Error: ${a.path} is not a file or folder.`;
   const confine = jail || (st.isFile() ? path.dirname(real) : real);
-  const packed = await pack(real, st.isFile(), confine).catch((e: any) => `Error: could not read the files (${e?.code || e?.message || e}).`);
+  const unreadable = (e: any): string => `Error: could not read the files (${e?.code || e?.message || e}).`;
+  const listing = await list(real, st.isFile()).catch(unreadable);
+  if (typeof listing === 'string') return listing;
+  if (!listing.files.length) return `Error: ${a.path} has no files to publish (hidden files and node_modules are skipped).`;
+  const htmlAtTop = listing.files.map((f) => f.rel).filter((rel) => !rel.includes('/') && /\.html?$/i.test(rel));
+  const entry = a.entry ?? (st.isFile() ? listing.files[0].rel
+    : htmlAtTop.includes('index.html') ? 'index.html' : htmlAtTop.length === 1 ? htmlAtTop[0] : '');
+  if (!entry) return `Error: the folder has no index.html; pass entry with the HTML file to open first${htmlAtTop.length ? ` (top-level HTML files: ${htmlAtTop.join(', ')})` : ''}.`;
+  if (!listing.files.some((f) => f.rel === entry)) return `Error: entry ${entry} is not among the files being published.`;
+  const packed = await pack(listing, confine, await pageServer(c, ctx)).catch(unreadable);
   if (typeof packed === 'string') return packed;
-  if (!packed.files.length) return `Error: ${a.path} has no files to publish (hidden files and node_modules are skipped).`;
-  const entry = a.entry ?? (st.isFile() ? packed.files[0].path
-    : packed.htmlAtTop.includes('index.html') ? 'index.html' : packed.htmlAtTop.length === 1 ? packed.htmlAtTop[0] : '');
-  if (!entry) return `Error: the folder has no index.html; pass entry with the HTML file to open first${packed.htmlAtTop.length ? ` (top-level HTML files: ${packed.htmlAtTop.join(', ')})` : ''}.`;
-  if (!packed.files.some((f) => f.path === entry)) return `Error: entry ${entry} is not among the files being published.`;
+  const stops = packed.check.findings.filter((f) => f.level === 'stop');
+  if (stops.length) {
+    return ['Error: nothing was published. Fix these first:', ...stops.map((f) => `- ${describeFinding(f)}`), ...describeCheck(packed.check)].join('\n');
+  }
 
   const r = await c.request({
     path: '/api/connect/apps', method: 'POST', timeoutMs: UPLOAD_TIMEOUT_MS, signal: ctx.signal,
@@ -174,6 +236,9 @@ async function publish(c: CloudAccountBrain, ctx: ToolContext, a: Extract<Parsed
     'Anyone with the link can open it. It runs sandboxed, so it cannot read visitors\' Forsion sign-in. Publishing again with the same slug replaces it.',
   ];
   if (packed.uncompiled.length) lines.push(`Note: ${packed.uncompiled.length} TypeScript/JSX file(s) were uploaded as-is and browsers cannot run them (${packed.uncompiled.slice(0, 5).join(', ')}). If the page needs them, build it and publish the build output folder instead.`);
+  const found = describeCheck(packed.check);
+  lines.push(...found);
+  if (packed.check.findings.some((f) => f.level === 'advise')) lines.push('Fix what you can in the source files and publish again with the same slug, or tell the user about these problems. Do not leave them out of your reply.');
   return lines.join('\n');
 }
 
@@ -203,7 +268,7 @@ export const webPublishProvider: ToolProvider = {
             'Only when the user asked to publish, share or deploy it; the user confirms every call. ' +
             "The page gets a link anyone with it can open; it runs sandboxed and cannot read visitors' Forsion sign-in. " +
             'Publishing to a slug the user already has replaces that page. Before picking a slug for a new page, check the existing ones with forsion_account section web_pages. ' +
-            'Hidden files, node_modules and symlinks are skipped; at most 300 files, 5 MB each, 20 MB in total. TypeScript/JSX is not compiled.',
+            'Hidden files, node_modules and symlinks are skipped; at most 300 files, 5 MB each; the total size limit comes from the plan (usually 20 MB). TypeScript/JSX is not compiled.',
           parameters: {
             type: 'object',
             properties: {

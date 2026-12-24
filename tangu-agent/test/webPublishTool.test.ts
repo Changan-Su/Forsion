@@ -110,8 +110,54 @@ describe('publish_web_page 发布', () => {
 
   it('超过 5MB 的文件:读之前就拒,不发请求', async () => {
     write('big/index.html'); write('big/video.mp4', Buffer.alloc(5 * 1024 * 1024 + 1));
-    expect(await call(NAME, { path: 'big', slug: 'big-page' })).toBe('Error: video.mp4 is larger than 5 MB.');
-    expect(seen).toEqual([]);
+    expect(await call(NAME, { path: 'big', slug: 'big-page' })).toBe('Error: nothing was published. Fix these first:\n- video.mp4 (5.1 MB): larger than 5 MB, the limit for one file. Compress or convert it, keeping the originals.');
+    expect(sent()).toBeUndefined();
+  });
+
+  it('发不上去的一次列全,连同建议改的一起说;什么都不发', async () => {
+    write('big/index.html', '<script src="https://esm.sh/peerjs@1"></script>');
+    write('big/a.mp4', Buffer.alloc(6 * 1024 * 1024)); write('big/b.mp4', Buffer.alloc(16 * 1024 * 1024));
+    for (let i = 0; i < 300; i++) write(`big/f/${i}.txt`);
+    const lines = (await call(NAME, { path: 'big', slug: 'big-page' })).split('\n');
+    expect(lines).toHaveLength(6);
+    expect(lines[1]).toContain('b.mp4 (16 MB), a.mp4 (6 MB)');
+    expect(lines[2]).toContain('303 files; a page can have at most 300');
+    expect(lines[3]).toContain("add up to 22 MB; this user's plan allows 20 MB");
+    expect(lines[5]).toContain('index.html loads peerjs from esm.sh');
+    expect(sent()).toBeUndefined();
+  });
+
+  it('总大小按会员档位;列表读不到时不拦,交给 server 判', async () => {
+    write('site/index.html');
+    for (let i = 0; i < 5; i++) write(`site/${i}.bin`, Buffer.alloc(4.5 * 1024 * 1024));
+    expect(await call(NAME, { path: 'site', slug: 'mid-page' })).toContain('plan allows 20 MB');
+    routes['GET /api/connect/apps'] = { status: 200, json: { apps: [], maxPageBytes: 50 * 1024 * 1024 } };
+    expect(await call(NAME, { path: 'site', slug: 'mid-page' })).toMatch(/^Published/);
+    routes['GET /api/connect/apps'] = { status: 500, json: {} };
+    expect(await call(NAME, { path: 'site', slug: 'mid-page' })).toMatch(/^Published/);
+  });
+
+  it('发布成了也写明访客会遇到的问题;能不能存数据只看 server 的标记', async () => {
+    write('quiz/index.html', '<script>localStorage.setItem("p", 1); indexedDB.open("x")</script>');
+    const run = (): Promise<string> => call(NAME, { path: 'quiz', slug: 'quiz-page' });
+    const without = await run();
+    expect(without).toMatch(/^Published/);
+    expect(without).toContain('published pages cannot keep data yet');
+    expect(without).not.toMatch(/use localStorage|keep it for each visitor/);
+    expect(without).toContain('Do not leave them out of your reply.');
+    routes['GET /api/connect/apps'] = { status: 200, json: { apps: [], pageStorage: true } };
+    const kept = await run();
+    expect(kept).toContain('Fix: use localStorage');
+    expect(kept).toContain('Published pages keep it for each visitor');
+    routes['GET /api/connect/apps'] = { status: 0, error: 'network' } as any;
+    const unknown = await run();
+    expect(unknown).toContain('could not be confirmed');
+    expect(unknown).not.toMatch(/keep it for each visitor|cannot keep data yet/);
+  });
+
+  it('没有问题就不加话', async () => {
+    write('site/index.html', '<h1>hi</h1>');
+    expect((await call(NAME, { path: 'site', slug: 'plain-page' })).split('\n')).toHaveLength(2);
   });
 
   it('slug 不合法 / 路径不存在 / 空文件夹:不发请求', async () => {
