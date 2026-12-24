@@ -12,7 +12,7 @@ import { panelToast } from '../../components/PanelNotice'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDayTime, formatRelative } from '../../format/time'
 import { formatRepeat } from '../../format/repeat'
-import { trackWhen } from '../../components/museViewFormat'
+import { colTime, trackWhen } from '../../components/museViewFormat'
 import { backText, pauseWhy, useQuotaTry } from '../../components/museQuotaPause'
 import { wakeMuse } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
@@ -166,7 +166,7 @@ export function StatusBody({ status }: { status: MuseStatusInfo | null | undefin
   if (pause) return (
     <>
       <div className="msb-big" data-quota-pause=""><b>{t('quotaPause.state')}</b><span>{pauseWhy(pause, t)}</span></div>
-      <div className="msb-sub">{backText(pause, t)}</div>
+      <div className="msb-sub">{colTime(backText(pause, t))}</div>
       <div className="msb-foot">{quotaTry.trying
         ? <span>{t('quotaPause.trying')}</span>
         : <button type="button" className="msb-pill" data-action="quota-try" onClick={quotaTry.tryNow}><ArrowUpRight size={12} />{t('quotaPause.try')}</button>}</div>

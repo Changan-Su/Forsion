@@ -52,7 +52,8 @@ export function approvalReasonLabel(raw: string | null | undefined, t: (key: str
   return REASON_KEY[kind] ? t(REASON_KEY[kind]) : ''
 }
 
-export function InboxBody({ msg }: { msg: InboxMessage }) {
+/** onNavigate:卡上的按钮把人带去别处之后调(在小窗里读信时由它收起小窗)。 */
+export function InboxBody({ msg, onNavigate }: { msg: InboxMessage; onNavigate?: () => void }) {
   const body = msg.body || ''
   const cardsOk = inboxCardsAllowed(msg)
   // `todo:` 头(TODO 状态回写 +「交给 Muse 执行」)只认 Muse 自己的信 —— 那是引擎 add_muse_todo 投影拼的;别的 agent 写了也只是普通任务卡(Codex 09-11 P1)。
@@ -74,7 +75,7 @@ export function InboxBody({ msg }: { msg: InboxMessage }) {
           </Suspense>
         </div>
       )}
-      {cardsOk && quotaPauseThreadOf(msg) && <QuotaPauseCard id={quotaPauseThreadOf(msg)!} />}
+      {cardsOk && quotaPauseThreadOf(msg) && <QuotaPauseCard id={quotaPauseThreadOf(msg)!} onNavigate={onNavigate} />}
       {pluginCard?.mount && <PluginCard key={msg.id} card={pluginCard} id={msg.id} />}
       {hasCards && (
         <div className="ibx-cards" data-inbox-cards>

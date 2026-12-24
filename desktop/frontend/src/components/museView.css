@@ -28,7 +28,7 @@
 .mv-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-weight: 500; cursor: pointer; }
 .mv-link:disabled { color: var(--text-muted); cursor: default; }
 .mv-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
-.mv-link.r { margin-left: auto; }
+.mv-link.r { flex: none; margin-left: auto; white-space: nowrap; }
 .mv-hint { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 
 /* 上一轮在想:正文,5 行截断,展开就地放开 */

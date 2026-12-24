@@ -1,10 +1,11 @@
 /**
- * 「后台停下了：额度用完」那封信下面的卡:停着 → 换后台模型 / 试一次;恢复后 → 补了什么、没补什么、看补跑的那一轮。
+ * 「后台停下了：额度用完」那封信下面的卡:停着 → 欠着什么、换后台模型 / 试一次;恢复后 → 看补跑的那一轮
+ * (补了什么、没补什么写在信的正文里:手机和远程设备上没有这张卡,也要看得到)。
  * 样子照审批卡(.t2-taskcard + 编号行)。状态按停摆编号从引擎现读,信里的字只当信封。
  */
 import { useEffect, useState } from 'react'
 import { CardTop, ChoiceRows } from '../../components/ChoiceRows'
-import { backText, openMuseModelMenu, owedText, resultLines, triedText, useQuotaTry, type QuotaPauseView } from '../../components/museQuotaPause'
+import { backText, openMuseModelMenu, owedText, triedText, useQuotaTry, type QuotaPauseView } from '../../components/museQuotaPause'
 import { formatDateTime } from '../../format/time'
 import { registerMessages, useI18n } from '../../i18n'
 import { getMuseQuotaPause } from '../../services/backendService'
@@ -21,7 +22,7 @@ registerMessages({
   'quotaCard.retry': { zh: '重试', en: 'Retry' },
 })
 
-export function QuotaPauseCard({ id }: { id: string }) {
+export function QuotaPauseCard({ id, onNavigate }: { id: string; onNavigate?: () => void }) {
   const { t } = useI18n()
   // null = 引擎里没有这次停摆(换过数据目录、引擎太旧):信的正文照看,不画卡
   const [pause, setPause] = useState<QuotaPauseView | null | 'loading' | 'error'>('loading')
@@ -48,17 +49,17 @@ export function QuotaPauseCard({ id }: { id: string }) {
   const [kind, why] = phase === 'stopped' ? [t('quotaPause.state'), backText(pause, t)]
     : phase === 'resuming' ? [t('quotaCard.resuming'), t('quotaCard.resumingWhy')]
       : [t('quotaCard.done'), result ? t('quotaCard.doneWhy', { at: formatDateTime(result.at) }) : '']
-  const lines = result ? resultLines(result, t) : [owedText(pause, t), phase === 'stopped' ? triedText(pause, t) : '']
+  const lines = [owedText(pause, t), phase === 'stopped' ? triedText(pause, t) : '']
   return (
     <div className="ibx-cards" data-inbox-quota-card={id}>
       <div className="t2-taskcard ibx-approval" data-approval-status={waiting ? 'pending' : 'approved'} data-quota-card={phase}>
         <CardTop kind={kind} why={why} whyAttrs={waiting ? { className: 'ibx-approval-wait' } : undefined} />
         {lines.filter(Boolean).map((line) => <div key={line} className="ibx-approval-meta">{line}</div>)}
         {phase === 'stopped' && <ChoiceRows className="t2-taskcard-choices" busy={trying} choices={[
-          { id: 'quota-model', label: t('quotaPause.change'), hint: t(`quotaPause.changeHint.${pause.chatgpt ? 'chatgpt' : 'other'}`), onPick: openMuseModelMenu },
+          { id: 'quota-model', label: t('quotaPause.change'), hint: t(`quotaPause.changeHint.${pause.chatgpt ? 'chatgpt' : 'other'}`), onPick: () => { openMuseModelMenu(); onNavigate?.() } },
           { id: 'quota-try', label: t(trying ? 'quotaPause.trying' : 'quotaPause.try'), hint: trying ? undefined : t('quotaPause.tryHint'), onPick: tryNow },
         ]} />}
-        {result?.sessionId && <ChoiceRows className="t2-taskcard-choices" choices={[{ id: 'quota-open', label: t('quotaCard.open'), onPick: () => openSession(result.sessionId) }]} />}
+        {result?.sessionId && <ChoiceRows className="t2-taskcard-choices" choices={[{ id: 'quota-open', label: t('quotaCard.open'), onPick: () => { openSession(result.sessionId); onNavigate?.() } }]} />}
       </div>
     </div>
   )

@@ -198,6 +198,7 @@ async function main() {
       await page(`q-letter-${loc}`)
       await win.locator('[data-choice="quota-model"]').last().click()
       r.check(`E9 ${loc} 换后台模型 → 卜算子资料页,模型菜单已展开`, await until(async () => (await win.locator('[data-agent-profile="muse"] [data-profile-field="museModel"] .is-open').count()) > 0 && (await win.locator('.model-select-menu .quota-same-tag').count()) === 2, 12000))
+      r.check(`E9b ${loc} 跳走之后读信的小窗收起,不盖在资料页上`, await until(async () => (await win.locator('[data-quota-card]:visible').count()) === 0, 4000))
       await page(`q-menu-${loc}`)
 
       st.quotaPause = PAUSE
@@ -208,7 +209,7 @@ async function main() {
 
       world.quota = 'done'; st.quotaPause = null; st.lastError = null
       await openLetter(say.letterDone)
-      await has('E11', '恢复后的卡:补上、没补、看那一轮', '[data-quota-card="done"]', say.cardDone)
+      await has('E11', '恢复后的卡:几点接着跑的、看那一轮(清单在信的正文里,不重复)', '[data-quota-card="done"]', say.cardDone)
       await page(`q-done-${loc}`)
       await goSpace('muse'); await backToPanel()
       await has('E12', '最近几轮:补跑那轮写结果', '[data-round-id="q1"]', say.caught)
@@ -221,7 +222,7 @@ async function main() {
       card: /^停着 ?ChatGPT 额度用完$/, tried: /^试过了，额度还没回来，仍按 12月26日 22:03 等$/, letter: '后台停下了：ChatGPT 额度用完',
       cardStopped: /停着 ?· ?12月26日 22:03 恢复 欠着 1 件：Weekly plugin check 试过了，.*换后台模型 ?选不走 ChatGPT 订阅的，选好马上接着跑.*试一次 ?额度提前回来了用这个/,
       dm: /^后台停着：ChatGPT 额度用完，12月26日 22:03 恢复。在这里聊天不受影响 ?换后台模型 ?试一次$/, letterDone: '后台已恢复：ChatGPT 额度回来了',
-      cardDone: /已恢复 ?· ?12月26日 22:04 接着跑了 补上 1 件：Weekly plugin check 没补 1 件，已经过时：12月23日 09:00 Send the book list.*看补跑的那一轮/,
+      cardDone: /已恢复 ?· ?12月26日 22:04 接着跑了 ?1? ?看补跑的那一轮$/,
       caught: /补跑 · 3 分钟 补上 1 件：Weekly plugin check 没补 1 件，已经过时：12月23日 09:00 Send the book list$/, untilWhen: /没跑成：ChatGPT 额度用完。从这里停到 12月26日 22:04$/,
     })
     await quotaCase('en', {
@@ -229,7 +230,7 @@ async function main() {
       card: /^Paused ?ChatGPT quota used up$/, tried: /^Tried again\. Still no quota, waiting until Dec 26, 22:03$/, letter: 'Background runs paused: ChatGPT quota used up',
       cardStopped: /Paused ?· ?resets Dec 26, 22:03 1 item waiting: Weekly plugin check Tried again\. .*Change background model ?Pick one outside your ChatGPT plan to start right away.*Try now ?In case the quota came back early/,
       dm: /^Background runs paused: ChatGPT quota used up, resets Dec 26, 22:03\. Chatting here still works ?Change background model ?Try now$/, letterDone: 'Background runs resumed: ChatGPT quota is back',
-      cardDone: /Resumed ?· ?picked up again Dec 26, 22:04 Caught up on 1 item: Weekly plugin check Skipped 1 item, out of date: Dec 23, 09:00 Send the book list.*Open the catch-up run/,
+      cardDone: /Resumed ?· ?picked up again Dec 26, 22:04 ?1? ?Open the catch-up run$/,
       caught: /Catch-up · 3 min Caught up on 1 item: Weekly plugin check Skipped 1 item, out of date: Dec 23, 09:00 Send the book list$/, untilWhen: /Did not finish: ChatGPT quota used up\. Paused from here until Dec 26, 22:04$/,
     })
     world.quota = ''; delete st.quotaPause
