@@ -2,6 +2,7 @@ package com.forsion.tangu
 
 import android.annotation.SuppressLint
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.BackEventCompat
@@ -43,6 +44,7 @@ class NativeBackPlugin : Plugin() {
             notifyListeners("gesture", JSObject().put("phase", "cancel"))
         }
         override fun handleOnBackPressed() {
+            NativeSlidePlugin.lastInputAt = SystemClock.uptimeMillis()
             isEnabled = false
             try { activity.onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
         }

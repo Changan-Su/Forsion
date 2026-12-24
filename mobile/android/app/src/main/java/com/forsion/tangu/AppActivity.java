@@ -134,9 +134,12 @@ public class AppActivity extends BridgeActivity {
         super.onNewIntent(intent);
     }
 
-    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。 */
+    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。
+     *  整屏切换正在走时手指落下,先让它落定,再把这一下交下去(NativeSlidePlugin.touched)。 */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        PluginHandle slide = getBridge() == null ? null : getBridge().getPlugin("NativeSlide");
+        if (slide != null && slide.getInstance() instanceof NativeSlidePlugin) ((NativeSlidePlugin) slide.getInstance()).touched(event);
         PluginHandle back = getBridge() == null ? null : getBridge().getPlugin("NativeBack");
         if (back == null || !(back.getInstance() instanceof NativeBackPlugin)) return super.dispatchTouchEvent(event);
         return ((NativeBackPlugin) back.getInstance()).dispatching(event, () -> super.dispatchTouchEvent(event));

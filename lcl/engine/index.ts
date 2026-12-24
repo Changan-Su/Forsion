@@ -29,6 +29,8 @@ export type { ViewModeOption, ViewModesSpec } from './viewModes'
 export { openMainBesideThisTask, mainOpensBeside } from './openBeside'
 export { SingleColumnHost, accountMenuRows, drawerPreview, useWideLayout, returnFromTrip, phonePageShown } from './SingleColumnHost'
 export { listFirstNow, useListFirst, usePhoneForm } from './listFirst'
+export { installPageSlideHost } from './pageSlide'
+export type { PageSlideHost, PageSlideDirection } from './pageSlide'
 export { beginReturnTrip, returnTripOrigin, subscribeReturnTrip } from './listTrips'
 export {
   installPhonePages, phonePagesInstalled, usePhonePage, phonePageNow, openPhonePage, closePhonePage, phoneAppsSpaceIds,

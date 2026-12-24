@@ -6,7 +6,7 @@
  *  哪个入口进哪一页由 lcl moreSheet.ts 的 phonePageItems 定:点得了的每一项恰好在一页里出现一次。
  *  红点:Space 的点(收件箱未读…)画在格子上;入口的点画在那一行;Dock 上那一格的点由外壳合(dockBadges)。 */
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronRight, SlidersHorizontal, UserRound } from 'lucide-react'
+import { ArrowLeftRight, ChevronRight, SlidersHorizontal, UserRound } from 'lucide-react'
 import {
   FREQUENT_MAX, dispatchNativeChromeSpace, dockPicks, frequentSpaceIds, installPhonePages, label, moreRowLabel, objectContextMenuHandler,
   phoneAppsSpaceIds, phonePageItems, pinFirst, presentNativeChecklist, saveFrequent, storedFrequent, subscribeFrequent, useDotted, useRibbonStore, useSpaceStore,
@@ -19,6 +19,7 @@ import { useApp } from '@/stores/appStore'
 import { useAttention } from '@/stores/attentionStore'
 import { useInbox } from '@/stores/inboxStore'
 import { spaceBadges } from './nativeChrome'
+import { setSlideDriver, slideDriver, slideDriverOffered } from './nativeSlide'
 import { QuickTiles, installQuickCommands } from './quickAccess'
 import './phonePages.css'
 
@@ -32,6 +33,9 @@ registerMessages({
   'phonePages.marketDetail': { zh: '插件、主题、技能', en: 'Plugins, themes, skills' },
   'phonePages.accountLoading': { zh: '正在读取账号…', en: 'Loading your account…' },
   'phonePages.notSignedIn': { zh: '未登录', en: 'Not signed in' },
+  'phonePages.slideDriver': { zh: '切换动画', en: 'Page transition' },
+  'phonePages.slideDriver.page': { zh: '网页', en: 'Web' },
+  'phonePages.slideDriver.system': { zh: '系统', en: 'System' },
 })
 
 /** 两页都按「手机、有这两页」去分 ribbon 项(这两页只在那种形态下才画得出来)。 */
@@ -127,6 +131,15 @@ function AppsPage() {
   )
 }
 
+/** 只在并装预览包里:列表 ↔ 对话的切换由谁来推,点一下换一种,当场生效(nativeSlide.ts)。 */
+function SlideDriverRow() {
+  const { t } = useI18n()
+  const [driver, setDriver] = useState(slideDriver)
+  if (!slideDriverOffered()) return null
+  const flip = (): void => { const next = driver === 'system' ? 'page' : 'system'; setSlideDriver(next); setDriver(next) }
+  return <Section><Row id="slide-driver" icon={<ArrowLeftRight size={22} />} title={t('phonePages.slideDriver')} value={t(`phonePages.slideDriver.${driver}`)} chevron={false} onClick={flip} /></Section>
+}
+
 // ── 我 ─────────────────────────────────────────────────────────────────────────
 const sheetRow = (it: SheetMenuItem): ReactNode => (
   <Row key={it.id} id={it.id} icon={it.icon ?? null} title={it.label} value={it.detail} danger={it.danger} disabled={it.disabled} onClick={it.run} chevron={!it.danger} />
@@ -174,6 +187,7 @@ function MePage() {
       )}
       {me.settings.length > 0 && <Section>{me.settings.map((it) => ribbonRow(it, dotted))}</Section>}
       {me.launchers.length > 0 && <Section>{me.launchers.map((it) => ribbonRow(it, dotted))}</Section>}
+      <SlideDriverRow />
       {later.map((s, i) => <Section key={s.title ?? `s${i}`} title={s.title}>{s.items.map(sheetRow)}{s.footer && <div className="pp-note">{s.footer}</div>}</Section>)}
     </div>
   )

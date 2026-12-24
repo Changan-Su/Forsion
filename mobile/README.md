@@ -383,6 +383,11 @@ PKG=com.forsion.tangu.nativepreview npm run emu:perf     # 约 4 分钟；RATES=
 - 已经量出来、定成规矩的几条：进度 / 让位这类**逐帧或每次切页都变的量不要写成会继承的自定义属性**（整棵子树重算）；
   两级导航的样式挂 `[data-list-first]` 不挂 `[data-nav]`；`:has(…)` 后面不接没有类名可认的结尾；探针元素别往 `<body>` 下插。
 
+### 列表 ↔ 对话的整屏切换：网页推 / 系统推（`emu:slide`，只在并装预览包里）
+
+`-PnativePreview` 的包在「我」页有一行「切换动画：网页 / 系统」，默认系统（`NativeSlidePlugin.kt` + `src/nativeSlide.ts` + `lcl/engine/pageSlide.ts`）；正式包没有这一行，插件也不注册。
+`STEP=probe,check,compare REPS=10 npm run emu:slide` 量抓屏耗时、逐个走进出和打断、交替切两种走法并出对照表（`OUT/compare.md`）；真机上看 `adb logcat -s ForsionSlide`，每切一次一行。
+
 ### 桌面图标（应用图标的入口别名）
 
 「设置 → 外观 → 应用图标」选内置图标时，桌面图标跟着换。桌面上的图标是清单里的一个入口（`activity-alias`），Android 只允许在安装包声明过的入口之间切换，所以上传的图片 / 插件图标只在应用内显示。真正的 Activity 是 `AppActivity`；默认入口沿用旧组件名 `.MainActivity`（用户桌面上已有的图标认这个名字）。原生半身 `LauncherIconPlugin.kt`，页面半身 `src/launcherIcon.ts`。

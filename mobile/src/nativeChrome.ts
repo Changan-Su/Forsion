@@ -13,6 +13,7 @@ import { useInbox } from '@/stores/inboxStore'
 import { connectNativeBanner, type NativeBannerPayload } from '@/stores/notificationBanner'
 import { installKeyboardRise, keyboardRise, type ImeRise } from './keyboardRise'
 import { reducedMotion } from '@lcl/engine/spring'
+import { installNativeSlide, slideCapturing } from './nativeSlide'
 
 /** Android-only host for the native top bar seam (lcl/engine/nativeChrome.ts). Kotlin: NativeChromePlugin.
  *  Pushes the effective state + live theme + serialized icons; relays bar actions back to the seam.
@@ -335,6 +336,8 @@ export function installNativeChrome(): void {
 
   const send = (): void => {
     chain = chain.then(async () => {
+      // the system-driven slide is still photographing the old page: the new bar must not get into that picture
+      await slideCapturing()
       if (!state || !uninstall) return
       const current = state
       const base = await icons
@@ -400,4 +403,5 @@ export function installNativeChrome(): void {
     render: (next) => { state = next; send() },
     haptic: (kind) => { void plugin.haptic({ kind }).catch(() => {}) },
   })
+  installNativeSlide(() => chain)
 }

@@ -33,6 +33,7 @@ import { bindNativeSheetMark, nativeSheetPresenter, presentNativeChecklist, pres
 import type { SheetMenuItem } from './nativeSheetMenu'
 import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromePageAction, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
 import { DOCK_CELLS, DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
+import { usePageSlide, useShownLeft } from './pageSlide'
 import { reducedMotion, SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
@@ -194,7 +195,9 @@ const watchReader = (fn: () => void): (() => void) => {
 }
 
 function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; docked?: boolean; showFoot?: boolean; page?: boolean }) {
-  const visible = useWorkspace((s) => (side === 'left' ? s.leftVisible : s.rightVisible))
+  const shownLeft = useShownLeft()
+  const rightOpen = useWorkspace((s) => s.rightVisible)
+  const visible = side === 'left' ? shownLeft : rightOpen
   const footAlive = useFootAlive() // 无条件调用:hooks 不能进条件分支
   const nativeSpaces = useNativeChromeSpaces()
   // 原生宿主自己画底部导航栏时(Android)整排都不画:切 Space 走底栏,账号是顶栏右侧的头像(宿主画,
@@ -1173,6 +1176,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   const hasLeft = useWorkspace((s) => s.leftLeaves.length > 0 || s.sidebarDefaults.left.length > 0) || (footAlive && !nativeSpaces)
   const hasRight = useWorkspace((s) => s.rightLeaves.length > 0 || s.sidebarDefaults.right.length > 0)
   const leftVisible = useWorkspace((s) => s.leftVisible)
+  const shownLeft = useShownLeft() // 画面认它,逻辑认 leftVisible(见 pageSlide.ts)
   const rightVisible = useWorkspace((s) => s.rightVisible)
   const tabCount = useWorkspace((s) => s.mainTabs.length)
   const activeMainId = useWorkspace((s) => s.activeMainId)
@@ -1362,6 +1366,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   }
   const bodyRef = useRef<HTMLDivElement | null>(null)
   useDrawerDrag(bodyRef, wide, hasLeft, hasRight)
+  usePageSlide(bodyRef)
   // data-native-sheet 由 nativeSheet.ts 直接写在壳上(不经 React 状态:开合一次半屏不重画整个壳);挂上就照当前状态写,卸下时撤掉
   const unbindSheetMark = useRef<(() => void) | null>(null)
   const shellRef = useCallback((el: HTMLDivElement | null) => {
@@ -1369,7 +1374,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     unbindSheetMark.current = el ? bindNativeSheetMark(el) : null
   }, [])
   // 两级导航的列表层整屏盖住 main,没有「被推开的 main」可罩 —— 遮罩只跟右抽屉。
-  const pushed = !wide && ((leftVisible && !listFirst) || rightVisible)
+  const pushed = !wide && ((shownLeft && !listFirst) || rightVisible)
   const showPhonePage = !!phonePage && !!renderPhonePage && nativeSpaces && !wide
 
   {/* 按钮收成左右两组胶囊(Obsidian 式)。顺序不许动:mobile e2e(note-open)靠
@@ -1383,7 +1388,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
       </div>
       {/* 看法胶囊(viewModes):活动视图登记了就画在两颗胶囊中间,随顶栏一起藏;抽屉盖住主区时不画(那会儿看的是列表)。 */}
       <div className="mb-topbar-spacer">
-        {!rightVisible && !(leftVisible && !wide) ? <ViewModeSwitch leafId={activeMainId} inTopbar /> : null}
+        {!rightVisible && !(shownLeft && !wide) ? <ViewModeSwitch leafId={activeMainId} inTopbar /> : null}
       </div>
       <div className="mb-cap">
         {hasRight ? (
@@ -1411,12 +1416,12 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     //   nativeSheet.ts bindNativeSheetMark)。和 data-nav 同一类宿主页面属性:判「用户正看着」的代码(插件自己的已读 / 不弹)
     //   遇到它一律算盖着。不是插件 API,也别往它下面挂样式。
     // data-phone-page:手机五格 Dock 的「应用」「我」那一页正盖在壳上(仪器认它;样式只藏浮层,见 singleColumn.css 末尾)。
-    <div ref={shellRef} className="mb-shell" data-chrome={chromeOff ? 'off' : undefined} data-native-chrome={nativeChrome ? '' : undefined} data-space={activeSpaceId} data-nav={listFirst ? (leftVisible ? 'list' : 'detail') : undefined} data-list-first={listFirst ? '' : undefined} data-wide={wide ? '' : undefined} data-phone-page={showPhonePage ? phonePage : undefined} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+    <div ref={shellRef} className="mb-shell" data-chrome={chromeOff ? 'off' : undefined} data-native-chrome={nativeChrome ? '' : undefined} data-space={activeSpaceId} data-nav={listFirst ? (shownLeft ? 'list' : 'detail') : undefined} data-list-first={listFirst ? '' : undefined} data-wide={wide ? '' : undefined} data-phone-page={showPhonePage ? phonePage : undefined} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
       {/* push 连贯式:左右抽屉都是 .mb-body 内的绝对定位面板,开侧把 main **原尺寸**推向另一边
           (translate 同一宽度,main 不缩放);dim 层盖在被推开的 main 上,点击/反向横滑收回。
           宽屏:左栏 docked 并排(sidecol),右栏滑入但不推 main。 */}
       {/* 「应用」「我」盖着时下面这层既不给读屏、也不给外接键盘(inert),焦点交给那一页 */}
-      <div ref={bodyRef} className={`mb-body${!wide && leftVisible ? ' push-left' : ''}${!wide && rightVisible ? ' push-right' : ''}`} aria-hidden={showPhonePage || undefined} inert={showPhonePage || undefined}>
+      <div ref={bodyRef} className={`mb-body${!wide && shownLeft ? ' push-left' : ''}${!wide && rightVisible ? ' push-right' : ''}`} aria-hidden={showPhonePage || undefined} inert={showPhonePage || undefined}>
         <Drawer side="left" docked={wide} showFoot page={listFirst} />
         <main ref={mainRef} className="mb-main">
           {/* ⚠️ 胶囊顶栏必须住在 .mb-main 里,不能挂在 .mb-shell 上:

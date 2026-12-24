@@ -136,7 +136,7 @@ class NativeChromePlugin : Plugin() {
         val parsed = try { ChromeState.parse(call.data) } catch (e: Exception) {
             call.reject("Invalid chrome state", "INVALID_STATE"); return
         }
-        activity.runOnUiThread {
+        activity.runOnUiThread { still {
             attach()
             dockChange(state.value, parsed)
             state.value = parsed
@@ -146,8 +146,13 @@ class NativeChromePlugin : Plugin() {
             }
             layout()
             call.resolve()
-        }
+        } }
     }
+
+    /** The system-driven page switch (preview builds only, see NativeSlidePlugin). It displaces the bars and the WebView. */
+    private val slide get() = bridge.getPlugin("NativeSlide")?.instance as? NativeSlidePlugin
+    /** Now, or once they are back in place: a bar that changes on the way would report where it is passing through. */
+    private fun still(block: () -> Unit) { slide?.whenStill(block) ?: block() }
 
     /** `{ banner: {...} | null }`: the notification banner on screen (see NativeBanner.kt). */
     @PluginMethod
@@ -315,11 +320,12 @@ class NativeChromePlugin : Plugin() {
      * Does this state change take the dock away or bring it back, and is that one to play? Not with the keyboard up
      * (where the system resizes the window the dock would ride up on it) and not without the frosted page behind it
      * (a strip's WebView is laid out around the dock at once); those stay a cut, as does the first state of all.
+     * A cut as well while the system slides the whole page: the dock leaves and arrives with the page it belongs to.
      */
     private fun dockChange(before: ChromeState?, after: ChromeState) {
         if (before == null || before.spaceBar == after.spaceBar) return
         val floats = if (after.spaceBar) after.floating else before.floating
-        dockMotion = if (!floats || imeVisible || wideWindow()) null else if (after.spaceBar) "in" else "out"
+        dockMotion = if (!floats || imeVisible || wideWindow() || slide?.active == true) null else if (after.spaceBar) "in" else "out"
     }
 
     private fun dockSettled() {
@@ -389,7 +395,9 @@ class NativeChromePlugin : Plugin() {
         scheduleLayoutReport()
     }
 
-    private fun onPlate(id: String, bounds: Rect?) {
+    private fun onPlate(id: String, measured: Rect?) {
+        val shift = (if (id == "dock") spaceBar else bar)?.translationX ?: 0f // see NativeSlidePlugin; 0 at rest
+        val bounds = measured?.translate(-shift, 0f)
         if (plates[id] == bounds) return
         if (bounds == null) plates.remove(id) else plates[id] = bounds
         scheduleLayoutReport()
@@ -413,7 +421,7 @@ class NativeChromePlugin : Plugin() {
         val floating = floating()
         val density = activity.resources.displayMetrics.density
         val i = insets.value
-        val origin = IntArray(2).also { webView.getLocationInWindow(it) }
+        val origin = IntArray(2).also { webView.getLocationInWindow(it); it[0] -= webView.translationX.roundToInt() }
         fun dp(px: Float) = Math.round(px / density * 100f) / 100.0
         val data = JSObject()
         data.put("floating", floating)

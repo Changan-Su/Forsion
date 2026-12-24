@@ -32,10 +32,12 @@ const sessions = Array.from({ length: 60 }, (_, i) => ({ id: `slide-s${i}`, titl
 const REPLY = (i) => `## Section ${i}\n\nA paragraph with **bold**, \`inline code\` and enough words to wrap over several lines on a phone, the way a real answer does.\n\n- first point\n- second point\n\n\`\`\`ts\nexport const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)\n\`\`\`\n\n| Name | Value |\n|---|---|\n| alpha | 1 |\n| beta | 2 |`
 const messagesFor = (id) => Array.from({ length: 60 }, (_, i) => ({ id: `${id}-m${i}`, role: i % 2 ? 'model' : 'user', content: i % 2 ? REPLY(i) : `Question ${i}: please explain this with an example.`, reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - (60 - i) * 6e4, model_id: null, is_error: false }))
 
+const asked = [] // for the message when a start fails
 function installStub(cdp) {
   const CORS = [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: '*' }, { name: 'Access-Control-Allow-Methods', value: '*' }]
   cdp.on('Fetch.requestPaused', (ev) => {
     const url = new URL(ev.request.url), p = url.pathname, get = ev.request.method === 'GET'
+    asked.push(`${ev.request.method}:${p}`)
     const reply = (method, params) => cdp.send(method, { requestId: ev.requestId, ...params }).catch(() => {})
     const json = (data) => reply('Fetch.fulfillRequest', { responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, ...CORS], body: Buffer.from(JSON.stringify(data)).toString('base64') })
     if (ev.request.method === 'OPTIONS') return reply('Fetch.fulfillRequest', { responseCode: 204, responseHeaders: CORS })
@@ -66,15 +68,35 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   h.adb('shell', 'am', 'start', '-n', ACTIVITY)
   const cdp = await h.connect(PKG, 9343, 60000)
   await cdp.send('Page.enable')
+  const errors = []
+  cdp.on('Runtime.exceptionThrown', (e) => errors.push(e.exceptionDetails?.exception?.description || e.exceptionDetails?.text || '?'))
+  await cdp.send('Runtime.enable')
   const saved = await cdp.eval(`(async () => ({ token: (await Capacitor.Plugins.Preferences.get({ key: 'forsion_token' })).value, onboarding: localStorage.getItem('forsion_tangu_onboarding_done') }))()`)
   let failed = 0
   try {
-    await cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); return true })()`)
+    await cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', 'zh'); return true })()`)
     await installStub(cdp)
-    await cdp.send('Page.reload', { ignoreCache: true })
-    await h.pause(800)
-    if (!(await h.waitPage(cdp, "!!document.querySelector('.shell-host .mb-shell')", 60000))) throw new Error('shell did not mount')
-    await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 20000 })
+    const ROWS = "document.querySelectorAll('.mb-drawer--left .t2s-srow').length"
+    /** Up to the list with its sessions. A machine under load loses one start in a few; what was on screen is kept. */
+    const boot = async (n) => {
+      await cdp.send('Page.reload', { ignoreCache: true })
+      await h.pause(800)
+      let missing = ''
+      if (!(await h.waitPage(cdp, "!!document.querySelector('.shell-host .mb-shell')", 90000))) missing = 'the shell'
+      else {
+        await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 20000 })
+        const chats = h.byId(h.nodes(), 'nativeChrome.space.tangu')
+        if ((await cdp.eval("document.querySelector('.mb-shell').dataset.space")) !== 'tangu' && chats) h.tapNode(chats)
+        if (!(await h.waitPage(cdp, `${ROWS} >= 20`, 30000))) missing = 'the sessions'
+      }
+      if (!missing) return
+      h.screenshot(OUT, `start-${n}`)
+      const page = await cdp.eval(`JSON.stringify({ ...document.querySelector('.mb-shell')?.dataset, rows: ${ROWS}, text: (document.body?.innerText || '').slice(0, 300) })`).catch((e) => `no answer (${e.message})`)
+      console.log(`start ${n}: ${missing} missing: ${page}\n${errors.slice(-5).join('\n')}\nrequests: ${asked.slice(-25).join(' ')}`)
+      if (n >= 3) throw new Error(`${missing} missing after ${n} starts`)
+      await boot(n + 1)
+    }
+    await boot(1)
     const point = async (expr) => {
       const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1; return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
       if (!r) throw new Error(`element missing: ${expr}`)
@@ -82,10 +104,6 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       return { x: Math.round(w.rect.left + r.x * r.dpr), y: Math.round(w.rect.top + r.y * r.dpr) }
     }
     const nav = (want) => h.waitPage(cdp, `${NAV} === '${want}'`, 8000)
-    const chats = h.byId(h.nodes(), 'nativeChrome.space.tangu')
-    if (!chats) throw new Error('no chats cell on the dock')
-    h.tapNode(chats)
-    if (!(await h.waitPage(cdp, "document.querySelectorAll('.mb-drawer--left .t2s-srow').length >= 20", 20000))) throw new Error('session rows missing')
     await h.pause(1500)
     const rowAt = await point(ROW(3))
     const open = async () => { h.tapAt(rowAt.x, rowAt.y); if (!(await nav('detail'))) throw new Error('the chat did not open'); await h.pause(900) }

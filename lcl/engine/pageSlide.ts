@@ -1,0 +1,128 @@
+/** 两级导航里「列表 ↔ 主区」的整屏切换交给宿主来推(可选;Android 预览包,mobile/src/nativeSlide.ts)。
+ *
+ *  宿主先把整屏拍下来盖在最上面,页面在底下一步跳到新状态,再由系统同时推动快照和真页面。为此,画面不能在 store 翻转的那一刻
+ *  就跟着变:快照拍完之前,壳要继续画旧状态。`leftVisible` 的调用方很多,所以不改它,只在它和样式之间插一层:
+ *  `useShownLeft()` = 按住的旧值,没按住就是 store 的当前值。
+ *
+ *  ⚠️ 没有宿主、宿主这会儿不接、拖拽落定、换 Space、宽屏、右侧面板开着:一律不按住,与没有这一层时是同一次渲染。
+ *  ⚠️ 按住必须发生在 store 的同步通知里(早于 React 渲染)。放进 effect 就晚了:旧列表已经开始滑。 */
+import { useEffect, useSyncExternalStore, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
+import { listFirstNow } from './listFirst'
+import { useWorkspace } from './singleColumnStore'
+import { useSpaceStore } from './spaceRegistry'
+
+/** open = 从列表进主区;back = 从主区回列表。 */
+export type PageSlideDirection = 'open' | 'back'
+export interface PageSlideHost {
+  /** 这一下接不接。同步作答,没有副作用。 */
+  ready(): boolean
+  /** 拍下当前整屏并盖上。true = 盖板已上屏,页面可以在底下换状态了;false = 这一下不接,页面照旧走自己的过渡。 */
+  capture(direction: PageSlideDirection): Promise<boolean>
+  /** 页面已换好。滑完、盖板撤掉之后 resolve。 */
+  run(direction: PageSlideDirection): Promise<void>
+  /** 当前这次立即落定:撤盖板、位移归零。没有正在走的就是空操作。 */
+  settle(): void
+}
+
+/** 拍照超过这么久没回音就不等了:点了不动比没有新动画更糟。 */
+const CAPTURE_LIMIT_MS = 250
+
+let host: PageSlideHost | null = null
+let body: HTMLElement | null = null
+let held: boolean | null = null
+let sliding = false
+let seq = 0
+let last = false
+let quiet = false // 换 Space 的那一拍里:布局整份重建,leftVisible 会跟着翻几下,都不是「进出主区」
+const subs = new Set<() => void>()
+const setHeld = (v: boolean | null): void => { if (held !== v) { held = v; subs.forEach((fn) => fn()) } }
+const subscribeHeld = (fn: () => void): (() => void) => { subs.add(fn); return () => { subs.delete(fn) } }
+const heldNow = (): boolean | null => held
+
+/** 装 / 卸宿主。卸下时正在走的立即落定。 */
+export function installPageSlideHost(next: PageSlideHost): () => void {
+  host = next
+  return () => { if (host === next) { stop(); host = null } }
+}
+
+/** 放开按住的状态、收掉正在走的那一次。之后画面就是 store 的当前值。 */
+function stop(): void {
+  if (held === null && !sliding) return
+  seq++
+  sliding = false
+  body?.removeAttribute('data-slide')
+  setHeld(null)
+  host?.settle()
+}
+
+function takes(): boolean {
+  if (!host || quiet || !body || body.hasAttribute('data-drag')) return false
+  const shell = body.closest('.mb-shell')
+  // 屏上画着的也得是两级导航(出宽屏那一刻 store 已经是窄的,壳还没重画);「应用」「我」盖着时这一层看不见
+  if (!shell?.hasAttribute('data-list-first') || shell.hasAttribute('data-phone-page') || shell.getAttribute('data-native-sheet') === 'open') return false
+  if (document.hidden || document.documentElement.hasAttribute('data-space-switch')) return false
+  return listFirstNow() && !useWorkspace.getState().rightVisible && host.ready()
+}
+
+function onWorkspace(): void {
+  const now = useWorkspace.getState().leftVisible
+  if (now === last) return
+  last = now
+  const unused = held !== null // 快照还没用上就又翻了回去:画面从没变过,撤掉就是
+  stop()
+  if (unused || !takes()) return
+  void slide(now)
+}
+
+async function slide(now: boolean): Promise<void> {
+  const mine = ++seq
+  const direction: PageSlideDirection = now ? 'back' : 'open'
+  const h = host!
+  setHeld(!now)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let ok = false
+  try {
+    ok = await Promise.race([h.capture(direction), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), CAPTURE_LIMIT_MS) })])
+  } catch { /* 宿主坏了 = 这一下不接 */ }
+  clearTimeout(timer)
+  if (mine !== seq) return
+  if (!ok) { stop(); return }
+  try {
+    body?.setAttribute('data-slide', '')
+    sliding = true
+    flushSync(() => setHeld(null))
+    await h.run(direction)
+  } catch (e) {
+    console.error('[lcl] page slide failed:', e)
+  } finally {
+    if (mine === seq) stop()
+  }
+}
+
+/** 壳挂一次:认下 `.mb-body`,开始看 `leftVisible`。 */
+export function usePageSlide(bodyRef: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    body = bodyRef.current
+    last = useWorkspace.getState().leftVisible
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const offs = [
+      useWorkspace.subscribe(onWorkspace),
+      useSpaceStore.subscribe((s, p) => {
+        if (s.activeSpaceId === p.activeSpaceId) return
+        stop()
+        quiet = true
+        clearTimeout(timer)
+        timer = setTimeout(() => { quiet = false }, 0)
+      }),
+    ]
+    return () => { offs.forEach((off) => off()); stop(); clearTimeout(timer); quiet = false; body = null }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+}
+
+/** 画面上左侧列表开没开。样式(`.open` / `push-left` / `data-nav`)认它;「现在在哪一层」的逻辑照旧读 store。 */
+export function useShownLeft(): boolean {
+  const actual = useWorkspace((s) => s.leftVisible)
+  return useSyncExternalStore(subscribeHeld, heldNow) ?? actual
+}
