@@ -7,6 +7,7 @@
  * run 接口与 microserver 同契约:POST /agent/runs、SSE GET /agent/runs/:id/events。
  * 终端交互前端见 tui/main.tsx(`tangu`);二者共用 standalone/assemble.ts 的装配。
  */
+import '../core/socketTos.js'; // 排在最前,见该文件
 import express from 'express';
 import { readFileSync, writeSync } from 'node:fs';
 import { createTanguModule } from '../index.js';
