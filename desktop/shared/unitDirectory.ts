@@ -45,6 +45,11 @@ const optStr = (v: unknown): string | null | undefined => (typeof v === 'string'
 export const isDeviceRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'device'
 export const isOrgRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'org-island'
 export const isPublicRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'public-island'
+/** The account's own cloud Unit (at most one). */
+export const isCloudUnitRow = (r: Pick<DirectoryRow, 'kind'>): boolean => r.kind === 'personal-island'
+/** Where its page is; undefined = no way in now (paused, withdrawn). The main process checks the address again. */
+export const cloudUnitUrl = (r: Pick<DirectoryRow, 'kind' | 'enter' | 'paused' | 'blocked'>): string | undefined =>
+  isCloudUnitRow(r) && !r.paused && !r.blocked ? r.enter.find((e): e is Extract<DirectoryEnter, { via: 'frame' }> => e.via === 'frame')?.webUrl : undefined
 /** Non-device rows that carry a device route (a public or organization Unit registered to this account). */
 export const lanProbeTargets = (rows: readonly DirectoryRow[]): { id: string; lanUrl: string }[] =>
   rows.filter((r) => !isDeviceRow(r) && r.enter.some((e) => e.via === 'device') && r.device?.lanUrl)
@@ -165,6 +170,7 @@ export function parseDirectoryRow(raw: unknown): DirectoryRow | null {
     ...(device ? { device } : {}),
     ...(place ? { place } : {}),
     ...(names ? { names } : {}),
+    ...(kind === 'personal-island' && r.paused === true ? { paused: true as const } : {}),
   }
 }
 
