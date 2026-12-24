@@ -1,5 +1,6 @@
 import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
@@ -77,6 +78,11 @@ const quitSaves = new Set<() => Promise<void>>()
 ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
   void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
     .finally(() => ipcRenderer.send('wsfile:quit-saved', info?.requestId))
+})
+
+const dragOut = createDragOut({
+  prepare: (what) => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
+  begin: (ready) => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
 })
 
 const api = {
@@ -608,8 +614,11 @@ const api = {
     disconnect: (platform: string): Promise<unknown> => ipcRenderer.invoke('platformAccounts:disconnect', platform),
     cookie: (platform: string, pluginId: string, pluginName: string): Promise<string | null> => ipcRenderer.invoke('platformAccounts:cookie', platform, pluginId, pluginName),
   },
-  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽。 */
-  startHostDrag: (filePath: string): void => ipcRenderer.send('fs:startDrag', filePath),
+  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽;开始前就松手了则什么都不发生。
+   *  路径还要等(先复制再拖)就直接传 Promise,别等完再调:等的时候松没松手由这里盯着。 */
+  startHostDrag: (filePath: string | Promise<string | null>): void => {
+    void dragOut(Promise.resolve(filePath).then((p) => (p ? { paths: [p], icon: 'type' } : null)))
+  },
   /** 拖 OS 文件/文件夹进 host 工作区目录 → 原生复制(重名加序号)。 */
   copyHostFiles: (srcPaths: string[], destDir: string): Promise<{ copied: number }> =>
     ipcRenderer.invoke('fs:copy', srcPaths, destDir),
@@ -935,8 +944,7 @@ const api = {
   pluginFiles: {
     stat: (paths: string[]): Promise<import('../shared/pluginFiles').HostFileInfo[]> => ipcRenderer.invoke('pluginFiles:stat', paths),
     thumbnail: (path: string, size?: number): Promise<string | null> => ipcRenderer.invoke('pluginFiles:thumbnail', path, size),
-    dragPrepare: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragPrepared> => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
-    dragBegin: (ready: number): Promise<import('../shared/pluginFiles').DragReply> => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
+    startDrag: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragReply> => dragOut(what),
   },
   /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
   desktopWindow: {
