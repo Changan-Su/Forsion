@@ -349,6 +349,20 @@ describe('forsion-plugin 技能的 check-plugin.mjs', () => {
     expect(gone.code).toBe(1);
   });
 
+  // 只认「一处都没有」:有悬停过渡、<details>、data-motion 的都不报;整块是网页或画布的看不见里面,也不报。
+  it('--style Motion:自己画的视图能点却一处动画都没有 → 一行指到 references/motion.md,不改退出码;有动画 / 不能点 / 网页 / 画布 → 不报', () => {
+    const view = (body: string, css = '') => plugin(`${css}\nctx.registerView({ id: 'desk', title: 'Desk', mount(el) { ${body} } })`);
+    const flip = "el.onclick = () => { el.innerHTML = 'next page' }";
+    const still = check(view(flip, '// transition: a comment is not motion'), '--style');
+    expect(still.out).toMatch(/- no motion anywhere in the views this plugin draws \(main\.js:2\) → .*references\/motion\.md/);
+    expect(still.code).toBe(0);
+    for (const dir of [
+      view(`${flip}; el.dataset.motion = 'enter'`), view(flip, "ctx.addStyle('.a:hover { transition: color var(--duration-fast) }')"),
+      view(`${flip}; el.append(document.createElement('details'))`), view("el.textContent = 'static'"),
+      view(`${flip}; el.append(document.createElement('iframe'))`), view(`${flip}; el.append(document.createElement('canvas'))`),
+    ]) expect(check(dir, '--style').out).not.toContain('no motion anywhere');
+  });
+
   it('--style UI parts:用了零件和公开 .btn、压缩过的库代码、宿主菜单外壳 → 无可报;官方样例全部 0 条(防模板退回手搓)', () => {
     const lib = `var x=1;${'a.createElement("select");'.repeat(100)}`;
     const dir = plugin([
@@ -365,7 +379,7 @@ describe('forsion-plugin 技能的 check-plugin.mjs', () => {
     const samples = fileURLToPath(new URL('../skills/forsion-plugin/samples/', import.meta.url));
     for (const s of ['forsion-sample-bundle', 'forsion-sample-appearance']) {
       const out = check(join(samples, s), '--style').out;
-      expect(out, s).not.toMatch(/(style|UI) note\(s\)/);
+      expect(out, s).not.toMatch(/(style|UI) note\(s\)|no motion anywhere/);
     }
   });
 });

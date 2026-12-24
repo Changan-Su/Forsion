@@ -1,6 +1,6 @@
-// Finds UI a desktop plugin draws itself although the host already has a part for it: dropdowns, menus, dialogs,
+// scanUi finds UI a desktop plugin draws itself although the host already has a part for it: dropdowns, menus, dialogs,
 // tab bars, hand-placed overlays, hand-styled buttons, whole views in an iframe, <style> tags in document.head.
-// Report only: a plugin may still draw its own UI, and plugins whose UI is a web page stay allowed.
+// scanMotion finds plugins whose own views never move. Report only: a plugin may still draw its own UI, and plugins whose UI is a web page stay allowed.
 // Used by `check-plugin.mjs --style` and by the engine's plugin_sandbox status, so the agent writing a plugin sees the
 // same notes in both. Heuristic on purpose: only patterns with a named replacement, one line per kind. Lines marked
 // `forsion-style: off` (CSS for an iframe page or an exported file) and comment lines are skipped.
@@ -70,6 +70,21 @@ export function scanUi(files, maxAt = 20) {
     }
   });
   return [...groups.values()].sort((a, b) => b.count - a.count);
+}
+
+const MOTION = /@keyframes|(?<![\w-])(?:animation|transition)(?:-[a-z]+)?['"`]?\s*[:=]|data-motion|dataset\.motion|\.animate\(|AnimatedCollapse|<(?:details|dialog)\b|(['"`])(?:details|dialog)\1/;
+/** What is drawn elsewhere: a web page, a canvas. Its motion cannot be seen from here. */
+const DRAWN_ELSEWHERE = /<iframe|<canvas|(['"`])(?:iframe|canvas|webview)\1|getContext\(|mountWebSurface/;
+/** A plugin that registers a view and reacts to clicks, with no motion of any kind in its code (hover transitions and
+ *  <details> count as motion): → { at, what, use }, otherwise null. Says nothing about motion that is there but wrong.
+ *  Of 80 plugins checked while writing this rule, 47 have a view and 13 are reported; all 13 redraw whole sections. */
+export function scanMotion(files) {
+  const code = files.map(([f, t]) => [f, t.split('\n').map((l) => (/^\s*(\/\/|\/\*|\*)/.test(l) ? '' : l))]);
+  const all = code.map(([, lines]) => lines.join('\n')).join('\n');
+  if (!/\bregisterView\(/.test(all) || !/onclick|(['"`])click\1/i.test(all) || MOTION.test(all) || DRAWN_ELSEWHERE.test(all)) return null;
+  const [file, lines] = code.find(([, ls]) => ls.some((l) => l.includes('registerView(')));
+  return { at: `${file}:${lines.findIndex((l) => l.includes('registerView(')) + 1}`, what: 'no motion anywhere in the views this plugin draws',
+    use: 'show what just changed (next page, result, progress, late content): data-motion="enter" / "collapse" first, own keyframes for the rest; when, how and code to copy: references/motion.md' };
 }
 
 /** The files check-plugin --style reads: the manifest's main file plus every .css file (no dot folders, no node_modules).

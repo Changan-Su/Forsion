@@ -20,6 +20,8 @@ To link what your plugin produces with the native notes panel, use `ctx.app.open
 ctx.app.openNote(path, { reuseKey, activate })
 ```
 
+A view your plugin draws needs motion: a new page, a result, a change in progress should each move a little. When, how, and an example to copy: [Motion](#motion-every-view-you-draw-needs-it-2026-12-24), below.
+
 Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
 
 The right panel follows the main view (2026-10-20+): it holds the Space's pinned views, the group the front main view brings along, and whatever the person opened there themselves. Give a view `rightCompanions` when you register it (an array of full view types, written the same way as in space.json: your own as `plugin:<plugin id>:<view id>`, host views by name such as `chat-panel`, `outline`, `tangu-details` or `workspace`). When that view comes to the front of the main area, the right panel switches to that group and its first entry comes to the front; switching away retires the entries the next group does not have. Opening another file in the same kind of view changes nothing, a collapsed right panel only has its stash updated and does not pop open, and a new tab does not count. A view without `rightCompanions` uses the recipe's `layout.right`, so when your Space opens a host note, chat or PDF (they bring their own groups), `layout.right` steps aside and comes back when you return to your view; mark an entry `"pinned": true` to keep it from stepping aside. Only views that can live in a side panel belong in a group: the main-area `chat`, the note editor and PDF are dropped, so ask for `chat-panel` to get a chat on the right (older recipes with `chat` in `layout.right` are opened as `chat-panel`). At most 4 entries; keep it to 3 or fewer. A group says what this kind of view usually needs; details and forms that open from one row belong in an Extend View. Views the person opens or drags into the right panel themselves are never closed by these rules. Older hosts ignore `rightCompanions`, so keep the right-panel views that matter in `layout.right` too. The left panel does not follow the main view: it belongs to the Space, and its first entry is usually the Space's workspace view, marked `"pinned": true`.
@@ -181,6 +183,111 @@ Not verified yet:
 
 - Whether `ctx.tangu`, `ctx.desk` and `ctx.tts` are present at all in the sandbox and the stage.
 - `ctx.account` at runtime in the sandbox (signed out is derived from its isolated home).
+
+## Motion: every view you draw needs it (2026-12-24+)
+
+In Forsion's own interface, whatever just changed moves a little, so people see where the change happened. A view your plugin draws should do the same. Data-only themes, plugins that only add commands, and views made entirely of host parts need nothing extra.
+
+### When something should move
+
+| Moment | How it moves | Written with |
+|---|---|---|
+| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes, or `data-motion="enter"` |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
+| Progress | from the previous length to the new one | keep the node, use `transition` |
+| An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
+| Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
+| Playing, processing | the small icon for it loops, and stops when the work stops | looping keyframes |
+
+What stays still: content that is there when the view opens, is restored or scrolls in; the root of the view (the host already fades views in when switching); host parts such as menus, tooltips and dialogs (they bring their own motion, don't wrap them in more).
+
+### Use what the host has first
+
+The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion="chevron"`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: rows arriving one after another, things changing place, right / wrong feedback.
+
+### Rules for your own motion
+
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity.
+- One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
+- Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
+- Only the thing that just happened moves. Ticking a row moves that row, not the page.
+- Animate opacity, `translate`, `scale` and colour, not width, height or margins.
+- No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
+
+### Two common traps
+
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. Either keep one node for things that change continuously (a progress bar), change only its style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again.
+2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
+
+### Smallest example
+
+A list with pages, check marks and a progress bar that avoids both traps. Copy it as it is:
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
+.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm">Next page</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
+  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  function draw() {
+    const now = calm() ? null : just; just = null // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // the bar is always the same node, so a transition is enough
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // new page: one row after another
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark moves, with the host's own motion
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.btn').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+For the same thing changing place (a word sliding from the question to its card), measure before and after the redraw and hand the difference to the keyframes. The interface can be zoomed, so divide the difference by `currentCSSZoom`:
+
+```js
+// CSS: @keyframes pk-move { from { translate: var(--dx) var(--dy); } }
+//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still moving from last time? this is where it is now, and it goes on from there
+redraw()
+const word = box.querySelector('.pk-word')
+if (was && word && !calm()) {
+  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
+  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
+  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
+  word.dataset.move = ''
+}
+```
+
+A shake for a wrong answer, and an icon that pulses while sound plays:
+
+```css
+@keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
+.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) linear infinite; } /* remove the attribute when it ends, fails or the page changes */
+```
+
+### Before you ship
+
+- Which moments in the table does your view have, and does each of them move?
+- Change one small thing (tick a row, rename it): do other rows move again?
+- Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?
+- Click "Next page" quickly several times: does it stall or lose a click?
 
 ## Tool validation errors should name the field (writing advice, from 2026-11-23)
 
