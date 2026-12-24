@@ -2,7 +2,7 @@
  * 统一插件:列表 / 启用 / 设置(全局或按 agent 作用域)/ image-list 文件。handler 自带 authMiddleware。
  * 仅本地形态(hostExec)暴露;云端 404。设置面板由前端据 schema 通用渲染。
  */
-import { listPluginModes, pluginModesEnabled } from '../services/pluginModes.js';
+import { listPluginModes, modeGrant, pluginModesEnabled } from '../services/pluginModes.js';
 import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
@@ -82,7 +82,7 @@ router.get('/agent/plugin-modes', authMiddleware, (_req: AuthRequest, res) => {
       id: m.id, plugin: m.plugin, mode: m.mode, name: m.name, fingerprint: m.fingerprint, kind: m.kind,
       tools: { host: [...m.hostTools].sort(), own: [...m.ownTools].sort() },
       memoryWrite: m.memory.write, approvalCeiling: m.approvalCeiling, facing: [...m.facing].sort(),
-      off: [...m.off].sort(), contract: m.contract,
+      off: [...m.off].sort(), contract: m.contract, official: m.official, grant: modeGrant(m),
     })),
   });
 });

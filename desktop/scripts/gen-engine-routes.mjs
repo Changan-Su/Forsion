@@ -170,6 +170,7 @@ export const CLASSIFICATION = {
   'POST /agent/sessions/:id/messages/delete': [D, 'irreversible deletion of local conversation history'],
   'GET /agent/sessions/:id/config': [A, 'read session config'],
   'PATCH /agent/sessions/:id/config': [A, 'session config patch (field subset + approval ceiling enforced engine-side, P0 ④ / C3)'],
+  'POST /agent/sessions/:id/mode/continue': [D, 'let a chat follow the updated version of its plugin mode; the user presses it on this computer'],
   'PUT /agent/sessions/:id/config': [D, 'whole-config replace; remote uses PATCH'],
   'GET /agent/sessions/:id/card-marks': [A, 'handled-card records of a session (task / creation cards); the phone hides cards already handled elsewhere'],
   'POST /agent/sessions/:id/card-marks': [A, 'record a task / creation card as handled (per-key add-only merge); same scope as answering the card in the chat'],
@@ -486,6 +487,8 @@ export const CLASSIFICATION = {
   'POST /agent/tts': [A, 'read aloud'],
   // videoTickets.ts:视频单子。能不能改 / 开拍由引擎按来路再判一次(同账号的隧道 / 点对点可以,局域网与委托管理员只读)。
   'GET /agent/sessions/:id/video-tickets': [A, 'video cards of a session (read; own session only)'],
+  'POST /agent/sessions/:id/video-tickets': [D, 'a plugin writes a video card in a chat of its own mode; plugin modes only run on this computer'],
+  'GET /agent/video-models': [D, 'video models for the plugin media API; plugin modes only run on this computer'],
   'POST /agent/video-tickets/:id/quote': [A, 'change the settings of a video card and price it (the engine refuses LAN and delegated-admin callers)'],
   'POST /agent/video-tickets/:id/shoot': [A, 'the user presses the button on a video card; same account only, the engine refuses LAN and delegated-admin callers'],
   'POST /agent/video-tickets/:id/cancel': [A, 'cancel a queued video or stop waiting for it (same account only, checked by the engine)'],

@@ -60,6 +60,8 @@ describe('哪台设备能开拍', () => {
         const r = await fetch(`http://127.0.0.1:${(srv.address() as any).port}/agent/video-tickets/vt_x/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers } as any, body: '{}' });
         expect([action, r.status === 403]).toEqual([action, !ok]);
       }
+      const made = await fetch(`http://127.0.0.1:${(srv.address() as any).port}/agent/sessions/s/video-tickets`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers } as any, body: '{}' });
+      expect(['create', made.status === 403]).toEqual(['create', !ok]);
     } finally { srv.closeAllConnections(); srv.close(); }
   });
 });
