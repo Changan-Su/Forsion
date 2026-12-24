@@ -72,7 +72,7 @@
 
 - **本机执行**：`run_bash` + 真实文件读写（read / write / edit / list / 搜索 / glob）+ **结构化补丁** `apply_patch`，**三档审批**——只读 / 自动改文件 / 全自动，会话内 `/approval` 热切。
 - **文件安全闸**（fsPolicy）：硬拒敏感目录（`.git` / `~/.ssh` / `~/.aws` / 云密钥…），越出工作区的写入升级为人工确认。
-- **后台进程**：`run_background` 起长任务、轮询输出、发交互输入、SIGTERM/SIGKILL 终止。
+- **后台进程**：`run_background` 起长任务、轮询输出、发交互输入、SIGTERM/SIGKILL 终止。本机对话里 `run_bash` 到时限（缺省 120 秒）还没跑完的命令转成后台进程接着跑（最多 30 分钟），结束后自动把结局交回会话；子代理、远程、通道、自动化和 Muse 里到时限仍是停掉。
 - **Docker 沙箱**：`run_python`（Python 3.12，自动同步工作区，预装 20+ 库）+ 按需 `pip_install`；无 docker 自动降级禁用。
 - **本地 OS 沙箱（可选）**：macOS / Linux 的命令与文件写入隔离、网络开关；默认关闭，配置入口与边界见 [运行取消与本地沙箱](docs/runtime-safety.md)。
 - 在 `tangu-agent` 运行 `node scripts/iui-draft-bench.mjs`（Node ≥ 22.18），对照卡片草稿全量与增量解析的 CPU 时间、单次最大耗时和首个稳定区块。
