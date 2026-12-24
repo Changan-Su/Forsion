@@ -168,6 +168,13 @@ describe('db schema', () => {
     if (r.ok) expect(r.data).toEqual(db)
   })
 
+  it('optionColors 往返无损,不抬版本号;认不出的颜色名也放行(拒进会让整张表打不开)', () => {
+    const db: DbFile = { ...SAMPLE, columns: [...SAMPLE.columns, { id: 's9', name: '阶段', type: 'select', options: ['a', 'b'], optionColors: { a: 'brown', b: 'neon' } }] }
+    const r = parseDb(serializeDb(db))
+    expect(r.ok && r.data).toEqual(db)
+    expect(r.ok && r.data.version).toBe(SAMPLE.version)
+  })
+
   it('multiple / lookupBackCol / prefix 三个新字段 parse 后还在(zod 默认 strip,漏一处=保存即丢)', () => {
     const db: DbFile = {
       ...SAMPLE,
