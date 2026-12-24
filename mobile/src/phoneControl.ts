@@ -3,7 +3,7 @@
  * 契约:Forsion-Genesis/tangu-agent/docs/phone-control.md(§5 surface、§6 原生 API)。
  *
  * JS 在这条链上只是**不受信的搬运工**:exec 原样转交 {runId, ackId, body},claim / 分级 / 执行 / 回执
- * 全在原生;token 与 apiBase 原生自取;开关也在原生 —— 本文件只缓存原生回报的 status(同步的
+ * 全在原生;token 与引擎地址原生自取(local 只说明 run 在本机引擎还是云端);开关也在原生 —— 本文件只缓存原生回报的 status(同步的
  * capabilities() 要用),启动与 App 回到前台时刷新。
  * 用户可见文案(开启确认框、R3 确认框、T2 租约浮层与停止药丸)经 configure() 推给原生,切语言重推;
  * 原生代码里没有用户可见字面量(唯一例外:伴随包无障碍服务的 label/description,系统设置页要读,住 res/values*)。
@@ -34,7 +34,7 @@ interface PhoneControlPlugin {
   status(): Promise<PhoneControlStatus>
   setEnabled(o: { enabled: boolean }): Promise<{ enabled: boolean }>
   configure(o: { strings: Record<string, string> }): Promise<void>
-  exec(o: { runId: string; ackId: string; body: string }): Promise<{ accepted: boolean }>
+  exec(o: { runId: string; ackId: string; body: string; local: boolean }): Promise<{ accepted: boolean }>
   openAccessibilitySettings(): Promise<void>
 }
 const Native = registerPlugin<PhoneControlPlugin>('PhoneControl')
@@ -141,8 +141,8 @@ export function installPhoneControl(): void {
   registerClientSurface('phone', {
     capabilities: () => (status?.enabled ? [...status.capabilities] : []),
     // 原样转交;原生先 claim 再做事,JS 不回执(契约 §1)。
-    exec: ({ runId, ackId, body }) => {
-      void Native.exec({ runId, ackId, body }).catch((e) => console.warn('[phone-control] exec failed:', e))
+    exec: ({ runId, ackId, body, local }) => {
+      void Native.exec({ runId, ackId, body, local: local === true }).catch((e) => console.warn('[phone-control] exec failed:', e))
     },
     // 登出:原生每次请求都现读 CapacitorStorage 的 token,token 一清,在途的 commit / result 自然失败(fail closed);
     // 这里只刷新缓存。
