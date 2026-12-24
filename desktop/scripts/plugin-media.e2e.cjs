@@ -36,6 +36,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  | ${String(detail).replace(/\s+/g, ' ').slice(0, 260)}` : ''}`)
 }
 
+const SAID = '好的，先看看这段短片想要什么。'
 /** 假对话模型:只回一句话,记下每次给了它哪些工具。 */
 const offered = []
 const model = http.createServer((req, res) => {
@@ -45,9 +46,9 @@ const model = http.createServer((req, res) => {
     if (/\/models$/.test(req.url)) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ object: 'list', data: [{ id: MODEL, object: 'model' }] })) }
     let body = {}
     try { body = JSON.parse(raw || '{}') } catch { /* 不是对话请求 */ }
-    if (body.tools?.length) offered.push(JSON.stringify(body.messages) + JSON.stringify(body.tools.map((t) => t.function?.name)))
+    if (body.tools?.length) offered.push({ said: JSON.stringify(body.messages), tools: body.tools.map((t) => t.function?.name) })
     const base = { id: 'chatcmpl_stub', created: 1, model: MODEL }, usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-    const text = '好的，先看看这段短片想要什么。'
+    const text = SAID
     if (!body.stream) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage })) }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const chunk = (delta, finish = null, extra = {}) => res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`)
@@ -120,6 +121,10 @@ async function main() {
   const shot = async (name) => { const file = path.join(SHOT_DIR, `${name}.png`); await win.screenshot({ path: file }); shots.push(file) }
   const t = (fn, arg) => win.evaluate(fn, arg)
   const pill = () => win.locator('.mode-pill-btn').last()
+  /** 左侧列表里那条旧对话:标题先是用户那句话,之后可能换成假模型起的(就是它那句话)。 */
+  const oldChat = () => win.getByText(/雨夜街角的短片|先看看这段短片/).first()
+  /** 别的 Agent 主动发来的提醒会盖住右侧视图的按钮:先收掉。 */
+  const clearNotices = () => t(() => { for (const el of document.querySelectorAll('button')) if (!el.textContent.trim() && el.parentElement?.textContent.includes('主动发来了一条新消息')) el.click() })
   try {
     await start()
     await win.getByText('新会话', { exact: true }).first().click()
@@ -141,17 +146,18 @@ async function main() {
     const ta = win.locator('.t2c-ta').last()
     await ta.fill('想拍一段雨夜街角的短片'); await ta.press('Enter')
     check('对话在模式里跑起来', !!await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 40_000))
-    check('契约和点名的工具给到了模型', offered.some((x) => x.includes('plan and film short clips') && x.includes('"generate_video"') && !x.includes('"generate_image"]') && !x.includes('"run_bash"')))
+    const asked = offered.filter((x) => x.said.includes('雨夜街角')).at(-1)
+    check('契约和点名的工具给到了模型,没点名的不给', !!asked && asked.said.includes('plan and film short clips') && asked.tools.includes('generate_video') && !asked.tools.includes('generate_image') && !asked.tools.includes('run_bash'), JSON.stringify(asked?.tools))
 
     // 再开一条:右侧还是那个视图,会话号跟着换;回来再换回去
     await pill().click(); await sleep(400); await entry.last().click()
     check('换到另一条会话,右侧视图拿到新的会话号', !!await until(async () => { const now = await t(() => window.__mediaTest.sessionId); return now && now !== sid }, 10_000) && await create.count() === 1)
-    await win.getByText('想拍一段雨夜街角的短片').first().click()
+    await oldChat().click()
     check('回到原来那条,会话号跟着回来', !!await until(async () => await t(() => window.__mediaTest.sessionId) === sid, 10_000))
     await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 10_000)
 
     // ② 插件建单:没拍;卡在输入区上方,插件视图里也是同一张
-    await create.click()
+    await clearNotices(); await create.click()
     const card = win.locator('[data-video-card]')
     const placed = win.locator('[data-video-placed]')
     check('插件建了一张单', !!await until(() => t(() => window.__mediaTest.created?.id), 12_000), await t(() => window.__mediaTest.error || ''))
@@ -168,7 +174,7 @@ async function main() {
     // ③ 插件自己点「开拍」不算;人点一下才拍
     const hit = await t(() => window.__mediaTest.forge()); await sleep(900)
     check('插件自己点「开拍」不开拍', hit >= 2 && cloud.posts.length === 0, `点了 ${hit} 颗`)
-    await placed.locator('[data-video-shoot]').click()
+    await clearNotices(); await placed.locator('[data-video-shoot]').click()
     check('用户在插件视图里的卡上真点开拍 → 只交一次', !!await until(async () => cloud.posts.length === 1, 10_000) && cloud.posts[0].params.duration === 8, `posts=${cloud.posts.length}`)
     check('输入区上方那张收走', !!await until(async () => !(await win.locator('[data-video-card]').count()), 8_000))
     await sleep(900); await shot('2-filming')
@@ -181,8 +187,8 @@ async function main() {
     await app.close()
     installPlugin(upgrade)
     await start()
-    const row = win.getByText('想拍一段雨夜街角的短片').first()
-    if (await row.count()) await row.click().catch(() => {})
+    await until(() => oldChat().isVisible(), 15_000)
+    await oldChat().click()
     check('旧对话的药丸写「用新版本继续」', !!await until(async () => (await pill().innerText()).includes('用新版本继续'), 20_000), await pill().innerText().catch(() => ''))
     await shot('4-updated')
     // 脚本点药丸不算
@@ -199,12 +205,12 @@ async function main() {
     await until(() => win.locator('.t2c-ta').last().isEnabled(), 10_000)
     const again = win.locator('.t2c-ta').last()
     await again.fill('接着刚才那段'); await again.press('Enter')
-    check('同一条对话接着跑:历史在、契约和工具是新版本的', !!await until(async () => offered.some((x) => x.includes('接着刚才那段') && x.includes('想拍一段雨夜街角的短片') && x.includes('Draw the first frame') && x.includes('"generate_image"')), 40_000), `请求 ${offered.length}`)
+    check('同一条对话接着跑:历史在、契约和工具是新版本的', !!await until(async () => offered.some((x) => ['接着刚才那段', '想拍一段雨夜街角的短片', 'Draw the first frame'].every((w) => x.said.includes(w)) && x.tools.includes('generate_image')), 40_000), `请求 ${offered.length}`)
     check('会话没换', await t(() => window.__mediaTest.sessionId) === sid)
     check('片子还在对话里', await win.locator(`[data-video-ticket="${id}"]`).count() > 0)
 
     // ⑤ 关掉插件:它的视图和它放的卡收走
-    await create.click(); await until(() => placed.isVisible(), 10_000)
+    await clearNotices(); await create.click(); await until(() => placed.isVisible(), 10_000)
     await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins' } }))
     const panel = await until(async () => app.windows().find((p) => p.url().includes('window=floating') && !p.isClosed()), 15_000)
     await panel.getByRole('button', { name: '已安装插件', exact: true }).click()
