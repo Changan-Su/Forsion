@@ -65,7 +65,8 @@ import { readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { launchAutomationTriggers, launchDueSchedules, advanceSelfCursors } from './automation.js';
 import { drainAutomation, isAgentRule } from './automationDrain.js';
-import { buildCarry, catchUpNote, currentPause, dbTimeMs, isBlocked, liveOwedRules, noteOwed, notePauseLaunch, roundQuotas, settleQuota, shouldResume, splitOwed, type MuseCarry, type Pause, type QuotaPauseView, type RoundQuota } from './museQuota.js';
+import { buildCarry, catchUpNote, currentPause, dbTimeMs, isBlocked, liveOwedRules, noteOwed, notePauseLaunch, roundQuotas, settleQuota, shouldResume, splitOwed, type MuseCarry, type Pause } from './museQuota.js';
+import type { QuotaPauseView, RoundQuota } from '../contracts/quotaPause.js';
 import { remoteLocked } from './remoteLock.js'; // P1-K2
 import { noteRemoteEntriesCarried } from './remoteCreated.js'; // P1-K2
 import { ledger } from './telemetryLedger.js';
