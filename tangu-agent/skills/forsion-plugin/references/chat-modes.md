@@ -11,9 +11,9 @@ While off, `modes` is ignored, `registerChatMode` registers nothing and the card
 - Keys per mode: `id` (lowercase, letters/digits/-), `name` `{ zh, en }`, optional `minEngine` (`x.y.z`, engine version), `run`.
 - `run`: `contract` (relative path, ≤ 8 KB, English), `off` (only `delivery` / `skills` / `workspace`), `tools` `{ host: [...], own: [...] }`, `memory` `{ persona: 'agent', read: ['agent'], write: 'agent' | 'none' }`, `switches` `{ plan: false, ultra: false }`, `approvalCeiling` (`readonly` | `auto-edit`), `entry` (`['local']` only), `facing` (`project` / `none`), `kind` (`fact` | `fiction`).
 - Any unknown key or invalid value drops the whole mode (reason in the engine log). At most 4 modes per plugin. Names Task / Direct chat / Team are reserved.
-- Host tools a mode may name: read-only file and search tools, `read_document`, `web_search`, `ask_user`, `get_datetime`, `calculator`, `load_tools`, `remember`, `log_event`, `read_log`, todos, `session_status`. Only plugins signed by Forsion (checked by the engine, engine after 2.14.28): `generate_image`, `edit_image`, `generate_video` (which only prepares a card). Never: writing files, commands, computer use, sending messages, `web_fetch`, MCP, other plugins' tools.
+- Host tools a mode may name: read-only file and search tools, `read_document`, `web_search`, `ask_user`, `get_datetime`, `calculator`, `load_tools`, `remember`, `log_event`, `read_log`, todos, `session_status`. Only plugins signed by Forsion (checked by the engine, engine after 2.14.29): `generate_image`, `edit_image`, `generate_video` (which only prepares a card). Never: writing files, commands, computer use, sending messages, `web_fetch`, MCP, other plugins' tools.
 - `minEngine` is the engine version (engine `package.json`, `/health`), not the desktop version; prerelease engines count as older than the release. If it is newer than the engine, the mode is not registered; the rest of the plugin works.
-- The declaration, contract, plugin version, `tangu-plugin.json` and entry file form a fingerprint stored on each chat; after a change, old chats can be read but not continued. For plugins signed by Forsion, the user can press "Continue with the new version" on the mode button of the old chat (desktop after 2.15.13).
+- The declaration, contract, plugin version, `tangu-plugin.json` and entry file form a fingerprint stored on each chat; after a change, old chats can be read but not continued. For plugins signed by Forsion, the user can press "Continue with the new version" on the mode button of the old chat (desktop after 2.15.14).
 
 ## View half: `ctx.tangu.registerChatMode(def)` (feature-detect it)
 
@@ -23,7 +23,7 @@ Cards are your own `ctx.summary.registerCard` cards, written `plugin:<your id>:<
 
 `ctx.tangu.startChatMode(shortId, { draft })` opens a new chat in your own mode with a draft that is never sent; it returns `{ ok: false, error }` when the mode is unavailable.
 
-## Video: `ctx.media` (desktop with a local engine, after 2.15.13; feature-detect it)
+## Video: `ctx.media` (desktop with a local engine, after 2.15.14; feature-detect it)
 
 `videoModels()`, `listVideos(sessionId)`, `createVideo(sessionId, draft)`, `updateVideo(sessionId, id, patch)`, `dismissVideo(sessionId, id)`, `videoFile(id, { clip } | { frame })`, `subscribeVideos(sessionId, cb)`, `mountVideo(el, { sessionId, id })`. Types: `PluginMediaApi`.
 

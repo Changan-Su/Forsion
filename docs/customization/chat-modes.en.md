@@ -58,11 +58,11 @@ If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"
 
 The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
 
-Plugins signed by Forsion are the exception (desktop versions after 2.15.13): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
+Plugins signed by Forsion are the exception (desktop versions after 2.15.14): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
 
 ### Image and video tools
 
-Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.28). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is.
+Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.29). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is.
 
 The engine decides whether a plugin is signed by Forsion from the signature of the installed package, each time the plugin starts; the contract file must be covered by the signature too. If the signature is missing or does not verify, the plugin counts as unsigned, and a mode that names any of these tools is not registered. Older engines do not know these names and do not register the mode either, so set `minEngine`.
 
@@ -100,7 +100,7 @@ ctx.tangu?.registerChatMode?.({
 
 - `composer.ticket: 'above'`: in chats of this mode, video cards that have not been filmed sit above the input box instead of at the end of the chat. Nothing shows when there is no card.
 - `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. It does not open by itself on phones.
-- Desktop 2.15.13 and earlier ignore both fields; the rest of the mode works as usual.
+- Desktop 2.15.14 and earlier ignore both fields; the rest of the mode works as usual.
 
 ### Cards
 
@@ -117,7 +117,7 @@ Only modes declared by the engine plugin in your own package can be opened. `mod
 
 ## Video: `ctx.media`
 
-Available in desktop versions after 2.15.13, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
+Available in desktop versions after 2.15.14, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
 
 | Method | What it does |
 |---|---|

@@ -81,6 +81,9 @@ export function runBoundedProcess(
     signal?: AbortSignal;
     timeoutMs: number;
     maxOutputBytes?: number;
+    /** Gives stderr its own budget: excess is dropped and never stops the process.
+     * Without it stderr shares maxOutputBytes with stdout. */
+    maxStderrBytes?: number;
     cleanupMs?: number;
   },
 ): Promise<BoundedProcessResult> {
@@ -93,7 +96,7 @@ export function runBoundedProcess(
     const stdout = new BoundedText(), stderr = new BoundedText();
     let reason: BoundedProcessResult['reason'];
     let error: NodeJS.ErrnoException | undefined;
-    let code = 0, stopped = false, closed = false, totalBytes = 0;
+    let code = 0, stopped = false, closed = false, totalBytes = 0, stderrBytes = 0;
     let closeResolve: () => void;
     const close = new Promise<void>(r => { closeResolve = r; });
     let child: ChildProcessWithoutNullStreams;
@@ -128,7 +131,7 @@ export function runBoundedProcess(
       // Pipe ownership can escape the original process group. Do not keep the
       // engine alive forever, and report missing acknowledgement explicitly.
       if (!closed) { child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); child.unref(); }
-      resolve({ code, stdout: stdout.finish(reason === 'output-limit'), stderr: stderr.finish(reason === 'output-limit'),
+      resolve({ code, stdout: stdout.finish(reason === 'output-limit'), stderr: stderr.finish(reason === 'output-limit' || stderrBytes > (options.maxStderrBytes ?? Infinity)),
         reason, error, cleanupTimedOut: !acknowledged });
     };
     const capture = (target: BoundedText, chunk: Buffer): void => {
@@ -139,7 +142,12 @@ export function runBoundedProcess(
       if (chunk.length > available) { reason = 'output-limit'; code = 125; void stop(); }
     };
     child.stdout.on('data', (chunk: Buffer) => capture(stdout, chunk));
-    child.stderr.on('data', (chunk: Buffer) => capture(stderr, chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (options.maxStderrBytes === undefined) { capture(stderr, chunk); return; }
+      if (reason) return;
+      stderr.append(chunk.subarray(0, Math.max(0, options.maxStderrBytes - stderrBytes)));
+      stderrBytes += chunk.length;
+    });
     child.stdin.on('error', () => { /* early stdin close is a normal hook outcome */ });
     child.once('error', (e: NodeJS.ErrnoException) => { error = e; reason = 'spawn-error'; code = 127; void stop(); });
     child.once('exit', (exitCode, signal) => {

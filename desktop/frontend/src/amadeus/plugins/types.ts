@@ -604,7 +604,8 @@ export interface PluginRecordOptions {
   dateCol?: string
   readOnly?: boolean
   /** 2026-10-24+:在字段下面挂记录正文编辑器(与表格「打开记录」同一份 Markdown 正文、同一条写口)。
-   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。 */
+   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。
+   *  2026-12+:正文里的页面链接能补全、能点开(笔记开在旁边半屏);更早的宿主只画成文字。 */
   body?: boolean
   /** 2026-10-24+:不列出的属性列 id(例如插件自己已经画了勾选框的完成列)。旧宿主忽略。 */
   hideColumns?: string[]
@@ -3487,7 +3488,7 @@ export interface PluginContext {
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
-     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.13 ignore `composer.ticket`
+     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.14 ignore `composer.ticket`
      *  and `surround.side`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
@@ -3924,7 +3925,7 @@ export interface PluginVideo {
   }>
   createdAt: number
 }
-/** `ctx.media` (2026-12-24+, hosts after 2.15.13): make video cards, follow them and list finished clips.
+/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them and list finished clips.
  *
  *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
  *  Film on a card the host draws; clicks made by a script do not count. Creating or changing a card films nothing, and
