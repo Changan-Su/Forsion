@@ -170,10 +170,10 @@ async function main() {
     await shot('p-idle-en')
     // ── E 额度停摆 ──
     const until1 = async (sel, re) => { let got = ''; const ok = await until(async () => { got = (await win.locator(sel).last().innerText().catch(() => '')).replace(/\s+/g, ' ').trim(); return re.test(got) }, 10000); return [ok, got] }
-    const openLetter = async (title) => {
+    const openLetter = async (title, small = false) => {
       await win.locator('.rb-space[aria-label^="动态"], .rb-space[aria-label^="Activity"]').first().click()
       await win.getByText(title, { exact: false }).last().click({ timeout: 8000 })
-      await win.locator('[data-peek-expand]').click({ timeout: 3000 }).catch(() => {})
+      if (!small) await win.locator('[data-peek-expand]').click({ timeout: 3000 }).catch(() => {})
       await win.locator('[data-quota-card]').last().waitFor({ timeout: 10000 })
     }
     const page = async (name) => { await sleep(500); const f = path.join(OUT, `${name}.png`); await win.screenshot({ path: f }); r.note('shot', f) }
@@ -196,9 +196,12 @@ async function main() {
       await openLetter(say.letter)
       await has('E8', '信里的卡:停到几点、欠着的、试过的、两个按钮', '[data-quota-card="stopped"]', say.cardStopped)
       await page(`q-letter-${loc}`)
+      await goSpace('muse'); await openLetter(say.letter, true) // 从小窗点:它收起时会还焦点,不能把刚展开的菜单关掉
       await win.locator('[data-choice="quota-model"]').last().click()
       r.check(`E9 ${loc} 换后台模型 → 卜算子资料页,模型菜单已展开`, await until(async () => (await win.locator('[data-agent-profile="muse"] [data-profile-field="museModel"] .is-open').count()) > 0 && (await win.locator('.model-select-menu .quota-same-tag').count()) === 2, 12000))
       r.check(`E9b ${loc} 跳走之后读信的小窗收起,不盖在资料页上`, await until(async () => (await win.locator('[data-quota-card]:visible').count()) === 0, 4000))
+      await sleep(800)
+      r.check(`E9c ${loc} 小窗收完,模型菜单还开着`, await win.locator('.model-select-menu').isVisible())
       await page(`q-menu-${loc}`)
 
       st.quotaPause = PAUSE
