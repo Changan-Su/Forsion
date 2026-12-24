@@ -66,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('run_bash 到时限', () => {
 
   it('碰到在线工作副本的命令不带移交通道(它的改动要等命令结束才算数)', () => {
     const root = path.join(os.tmpdir(), 'amadeus-copy');
-    const ctx = context({ cwd: root, amadeusVault: { managed: true, kind: 'online' }, amadeusWork: { root } });
+    const ctx = context({ cwd: root, amadeusVault: { managed: true, kind: 'online', protectedRoots: [] }, amadeusWork: { root } });
     const call: any = { id: 'c', type: 'function', function: { name: 'run_bash', arguments: '{"command":"true"}' } };
     expect(scopeAmadeusWork(call, ctx)).toMatchObject({ amadeusWorkAccess: true, steerHandoff: undefined });
   });
