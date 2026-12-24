@@ -59,7 +59,7 @@ const MAX_PATTERN_ERROR_CHARS = 300;
 
 /**
  * Sort out what rg printed on stderr. Exit code 2 covers both a rejected pattern (nothing was searched) and paths that
- * could not be read (everything else was searched). Lines look like `rg: ./dir: Permission denied (os error 13)`; rg 13
+ * could not be read (rg carries on with the rest). Lines look like `rg: ./dir: Permission denied (os error 13)`; rg 13
  * and older omit `rg: `, and a single-threaded walk adds `IO error for operation on ./dir: `.
  */
 export function readRgDiagnostics(stderr: string): { unreadable: Unreadable[]; patternError?: string; globError?: true } {
@@ -73,13 +73,15 @@ export function readRgDiagnostics(stderr: string): { unreadable: Unreadable[]; p
   if (messages.some((m) => m.startsWith('error parsing glob '))) return { unreadable: [], globError: true };
   const unreadable: Unreadable[] = [];
   for (const m of messages) {
-    const failure = /([^:]*?)\.? \(os error \d+\)$/.exec(m);
+    const failure = /([^:]*?)[.。]? \(os error \d+\)$/.exec(m);
     if (!failure) continue;
-    const reason = failure[1].trim().toLowerCase() || 'read error';
+    // The reason comes from the operating system: keep it short, and drop anything that could carry a path.
+    const text = failure[1].trim().toLowerCase();
+    const reason = /^[^\\/]{1,80}$/.test(text) ? text : 'read error';
     // The reason has no colon, so a path that contains ": " is still taken whole.
-    const file = /^\.(?:[\\/](.+?))?: (?:IO error for operation on .*: )?[^:]* \(os error \d+\)$/.exec(m);
+    const file = /^(\.(?:[\\/].+?)?): (?:IO error for operation on \1: )?[^:]* \(os error \d+\)$/.exec(m)?.[1];
     if (!file) unreadable.push({ reason });
-    else unreadable.push({ path: m.startsWith('.\\') ? file[1].replaceAll('\\', '/') : file[1] ?? '.', reason });
+    else unreadable.push({ path: file === '.' ? '.' : (file[1] === '\\' ? file.replaceAll('\\', '/') : file).slice(2), reason });
   }
   return { unreadable };
 }
@@ -97,14 +99,15 @@ function describeUnreadable(unreadable: Unreadable[], baseDir: string): string {
   return shown.join(', ') + (shown.length < unreadable.length ? ' and other paths' : '');
 }
 
-const incompleteNote = (unreadable: Unreadable[], baseDir: string): string =>
-  `[Incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. Any matches there are missing from this result.]`;
+const incompleteNote = (unreadable: Unreadable[], baseDir: string): string => !unreadable.length
+  ? '[Incomplete: ripgrep failed partway (exit code 2). Some matches may be missing from this result.]'
+  : `[Incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. Any matches there are missing from this result.]`;
 
 /** Nothing matched, but part of the tree was not read. A tree whose root is unreadable was not searched at all. */
 function noMatchIncomplete(unreadable: Unreadable[], baseDir: string): string {
   const root = unreadable.find((u) => u.path === '.');
   if (root) return `Error: the working directory could not be read (${root.reason}), so nothing was searched.`;
-  return `Search incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. Nothing matched in the paths that could be read. Changing the pattern will not make the rest readable.`;
+  return `Search incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. The readable paths that were searched have no match. Changing the pattern will not make the rest readable.`;
 }
 
 const MAX_FILES_VISITED = 5000;

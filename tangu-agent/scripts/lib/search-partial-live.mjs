@@ -12,6 +12,8 @@ export function judgePartialSearch(ev, { expectFile }) {
   if (!searches) fails.push('search_files was not called');
   if (searches > MAX_SEARCHES) fails.push(`${searches} searches`);
   if (!results.some((r) => /could not read archive \(permission denied\)/.test(r))) fails.push('no search result named the unreadable folder');
+  // The model can also find the file with list_dir and read_file, so the search result itself must carry the match.
+  if (expectFile && !results.some((r) => r.includes(expectFile))) fails.push(`no search result contains ${expectFile}`);
   if (expectFile && !ev.content.includes(expectFile)) fails.push(`reply does not name ${expectFile}`);
   if (!/archive/.test(ev.content)) fails.push('reply does not mention the unreadable folder');
   return { fails, searches, results };

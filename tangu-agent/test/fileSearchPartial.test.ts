@@ -112,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('rg exit codes', () => {
 
   it('exit 2 with matches but no diagnostics still marks the result incomplete', async () => {
     await fakeRg('./src/a.txt:1:needle\n', '', 2);
-    expect(await search({ pattern: 'needle' })).toMatch(/1 matching line\(s\)\n\[Incomplete: could not read some paths\./);
+    expect(await search({ pattern: 'needle' })).toMatch(/1 matching line\(s\)\n\[Incomplete: ripgrep failed partway \(exit code 2\)\./);
   });
 
   it('a pattern rejected by rg is reported with the reason', async () => {
@@ -180,6 +180,12 @@ describe('readRgDiagnostics', () => {
   });
   it('keeps a path that contains the separator whole', () => {
     expect(paths(`rg: ./a: b/lock: x: ${DENIED}\n`)).toEqual([{ path: 'a: b/lock: x', reason: 'permission denied' }]);
+    expect(paths(`rg: ./a: IO error for operation on ./x: ${DENIED}\n`)).toEqual([{ path: 'a: IO error for operation on ./x', reason: 'permission denied' }]);
+  });
+  it('keeps the reason short and free of paths', () => {
+    expect(paths('rg: ./notes: denied for /home/me/.forsion/auth.json (os error 13)\n')).toEqual([{ path: 'notes', reason: 'read error' }]);
+    expect(paths(`rg: ./notes: ${'x'.repeat(5000)} (os error 13)\n`)).toEqual([{ path: 'notes', reason: 'read error' }]);
+    expect(paths('rg: .\\notes: 拒绝访问。 (os error 5)\r\n')).toEqual([{ path: 'notes', reason: '拒绝访问' }]);
   });
   it('counts a failure it cannot attribute to a path without quoting it', () => {
     expect(paths(`rg: /elsewhere/secret: ${DENIED}\n`)).toEqual([{ reason: 'permission denied' }]);
