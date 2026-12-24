@@ -258,7 +258,7 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_account_peer ON tangu_wechat_bindings(account_id, peer_id, is_active)`);
 
   // 通道还欠哪些任务一句回话(channels/owedReplies.ts):run 的内存跟踪随重启消失,重启后照它接回 / 补发。
-  // state:owed = 还没回;sent = 已回(发之前就置上);dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
+  // state:owed = 还没回;sending = 补发认领了;sent = 已回;dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
   await query(ddl(`
     CREATE TABLE IF NOT EXISTS tangu_channel_replies (
       run_id VARCHAR(36) PRIMARY KEY,

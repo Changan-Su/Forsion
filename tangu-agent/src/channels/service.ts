@@ -50,7 +50,7 @@ import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelL
 import { channelApprovalLadder, tightenChannelApprovalForAgent } from './runApproval.js';
 import type { ApprovalMode, BuiltinChannelKind, ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelInbound, ChannelKind, SendResult } from './types.js';
 import {
-  cancelBeforeResume, claimReply, dropChannelReplies, dropReply, listOwed, recipientStillBound, recordOwed, releaseReply, resolveOwed,
+  cancelBeforeResume, claimReply, dropChannelReplies, dropReply, listOwed, recipientStillBound, recordOwed, releaseReply, resolveOwed, settleReply, stillClaimed,
   type OwedOutcome, type OwedReply,
 } from './owedReplies.js';
 import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
@@ -401,7 +401,7 @@ export class ChannelService {
   }
 
   /**
-   * 引擎退出:只放手。在飞 run 已由 drainRunsForExit 按停因收尾,排队的留在库里;欠账行不动,下次启动照它接回 / 补发。
+   * 引擎退出:只放手。在飞 run 由 drainRunsForExit 按停因收尾(此刻还没收完),排队的留在库里;欠账行不动,下次启动照它接回 / 补发。
    * 不往通道说话:这时说「任务已停止」是假话,任务多半会自动续上。
    */
   detachForExit(): void {
@@ -1127,9 +1127,14 @@ export class ChannelService {
   private followRecovered(st: RunState, owed: OwedReply): void {
     const handle = async (ev: AgentEvent): Promise<void> => {
       if (st.ended) return;
-      if ((ev.type === 'approval_request' || ev.type === 'inquiry_request') && !(await recipientStillBound(owed).catch(() => false))) {
-        this.detachRecovered(st);
-        return;
+      if (ev.type === 'approval_request' || ev.type === 'inquiry_request') {
+        const bound = await recipientStillBound(owed).catch(() => null); // null = 读不出来
+        if (st.ended) return;
+        if (!bound || !this.canSendTo(owed.account_id)) {
+          this.detachRecovered(st);
+          if (bound !== false) this.kickSettling(); // 只是此刻发不了:发得了时再接回来,没答的卡片会补读出来
+          return;
+        }
       }
       this.onRunEvent(st, ev);
     };
@@ -1243,7 +1248,7 @@ export class ChannelService {
       void this.settleOwed().then(() => { if (kickoff) this.kickoffPlan(st.addr); });
       return;
     }
-    this.ledger(claimReply(st.runId)); // 先结清再发:发到一半进程没了,重启后也不会再发一遍
+    this.ledger(settleReply(st.runId)); // 先结清再发:发到一半进程没了,重启后也不会再发一遍
     if (type === 'done') {
       // 拟人分段(按 agent,回落全局):该 agent 开启时把回复拆成多条依次发出;否则单条。
       void this.deliverReply(String(p.content || channelMsg(L, 'done')), (t) => this.output(st, t), () => {
@@ -1338,10 +1343,10 @@ export class ChannelService {
   private async sendOwed(o: OwedReply, out: Exclude<OwedOutcome, { state: 'gone' | 'waiting' | 'live' }>): Promise<boolean> {
     const text = this.owedText(o, out);
     if (!(await claimReply(o.run_id))) return true; // 别的引擎进程发了,或刚被停止作废
-    // 认领之后、发出之前最后核对一遍:上面每一步都有 await,期间绑定可能断开、通道可能停了或锁了
-    const bound = await recipientStillBound(o).catch(() => false);
-    if (!bound || !this.canSendTo(o.account_id)) { await releaseReply(o, false); return false; }
-    if (await this.send(o.account_id, o.peer_id, text)) return true;
+    // 认领之后、发出之前最后核对一遍:上面每一步都有 await,期间联系人可能按了停止、绑定可能断开、通道可能停了或锁了
+    const ok = await stillClaimed(o.run_id).then((mine) => mine && recipientStillBound(o)).catch(() => false);
+    if (!ok || !this.canSendTo(o.account_id)) { await releaseReply(o, false); return false; }
+    if (await this.send(o.account_id, o.peer_id, text)) { await settleReply(o.run_id); return true; }
     await releaseReply(o, true);
     return false;
   }
@@ -1366,10 +1371,11 @@ export class ChannelService {
     try {
       for (const o of await listOwed(this.kind)) {
         if (o.binding_id !== binding.id || this.runs.has(o.run_id) || this.starting.has(o.run_id)) continue;
-        if (!(await dropReply(o.run_id))) continue;
+        // 先让任务停下,再作废这一行:中途失败的话行还在,联系人至少等得到结局
         let out = await resolveOwed(o);
         if (out.state === 'waiting' && !(await cancelBeforeResume(out.runId))) out = await resolveOwed(o); // 记取消之前续跑刚好建起来了
         if (out.state === 'live') abortRun(out.runId, { byUser: true });
+        await dropReply(o.run_id);
         if (out.state === 'live' || out.state === 'waiting') n++;
       }
     } catch (e: any) {

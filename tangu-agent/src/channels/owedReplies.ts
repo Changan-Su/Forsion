@@ -10,10 +10,11 @@
  *     所以「这条绑定仍有效,且用户 / 通道 / 账号 / 联系人逐项相等」= 还是同一次接入的同一个人(recipientStillBound)。
  *     不成立就永久作废,哪怕同一个账号后来又接了回来。
  *  3. 内容只取自这一行的 run,或顺着 resumed_by ↔ resumeOf 双向对得上、且同会话同用户的续跑 run(resolveOwed)。
- *  4. 发出前先结清再发(claimReply 的 CAS):进程死在发送途中 = 当作已发,不重发;两个引擎共用一个库也只有一个发得出。
- *     只有驱动明说没送达(ok:false)才放回去再试,最多 MAX_ATTEMPTS 次。
- *  5. 每次发送之前(结果、说明、审批卡、提问卡)都重新核对 2,并要求通道开着、没锁、该账号此刻连着。
- *  6. 联系人按过停止、通道被停用或断开的,行作废。
+ *  4. 发出前先认领(claimReply 的 CAS:owed → sending),两个引擎共用一个库也只有一个发得出。进程死在认领之后 = 当作已发:
+ *     宁可漏一条,不重复。只有没发、或驱动明说没送达(ok:false)才放回去再试,最多 MAX_ATTEMPTS 次。
+ *  5. 补发结果之前、接回来的 run 收到新的审批 / 提问时,都重新核对 2,并要求通道开着、没锁、该账号此刻连着。
+ *     核对与发送之间另一个进程改了绑定,这一瞬间拦不住。
+ *  6. 联系人按过停止、通道被停用或断开的,行作废,认领中的也作废,不会再被放回去。
  */
 import { getOlderThanSql, query } from '../core/db.js';
 import { accountChanged } from '../services/cloudAccount.js';
@@ -33,7 +34,7 @@ export interface OwedReply {
 }
 
 /** 一条回复最多试发几次。 */
-export const MAX_ATTEMPTS = 5;
+export const MAX_ATTEMPTS = 8;
 /** 过了这么久就不补发了,行一并清掉。 */
 const KEEP_MINUTES = 7 * 24 * 60;
 
@@ -50,22 +51,30 @@ export async function listOwed(channel: ChannelKind): Promise<OwedReply[]> {
   return query<any[]>(`SELECT * FROM tangu_channel_replies WHERE channel = ? AND state = 'owed' ORDER BY created_at, run_id`, [channel]);
 }
 
-/** 结清(owed → sent / dropped),只成功一次。本机 SQLite 的 query 在调用时就执行完,不等返回也已落库。 */
-async function settle(runId: string, state: 'sent' | 'dropped'): Promise<boolean> {
-  const rows = await query<any[]>(`UPDATE tangu_channel_replies SET state = ? WHERE run_id = ? AND state = 'owed' RETURNING run_id`, [state, runId]);
+type OwedState = 'owed' | 'sending' | 'sent' | 'dropped';
+/** 换状态的 CAS,返回是不是由这次换成的。本机 SQLite 的 query 在调用时就执行完,不等返回也已落库。 */
+async function move(runId: string, from: OwedState[], to: OwedState): Promise<boolean> {
+  const rows = await query<any[]>(`UPDATE tangu_channel_replies SET state = ? WHERE run_id = ? AND state IN (${from.map(() => '?').join(', ')}) RETURNING run_id`, [to, runId, ...from]);
   return Array.isArray(rows) && rows.length > 0;
 }
-export const claimReply = (runId: string): Promise<boolean> => settle(runId, 'sent');
-export const dropReply = (runId: string): Promise<boolean> => settle(runId, 'dropped');
+/** 补发前认领。 */
+export const claimReply = (runId: string): Promise<boolean> => move(runId, ['owed'], 'sending');
+/** 说过了:补发送达,或没重启、由正常的回复说的。 */
+export const settleReply = (runId: string): Promise<boolean> => move(runId, ['owed', 'sending'], 'sent');
+export const dropReply = (runId: string): Promise<boolean> => move(runId, ['owed', 'sending'], 'dropped');
+/** 认领之后没被作废(联系人这时按了停止、通道停用)。 */
+export async function stillClaimed(runId: string): Promise<boolean> {
+  return (await query<any[]>(`SELECT run_id FROM tangu_channel_replies WHERE run_id = ? AND state = 'sending'`, [runId])).length === 1;
+}
 
 export async function dropChannelReplies(channel: ChannelKind): Promise<void> {
-  await query(`UPDATE tangu_channel_replies SET state = 'dropped' WHERE channel = ? AND state = 'owed'`, [channel]);
+  await query(`UPDATE tangu_channel_replies SET state = 'dropped' WHERE channel = ? AND state IN ('owed', 'sending')`, [channel]);
 }
 
 /** 认领后没发出去:放回去。tried = 驱动真的发过一次(算一次尝试),否则只是此刻发不了。 */
 export async function releaseReply(o: OwedReply, tried: boolean): Promise<void> {
   const attempts = o.attempts + (tried ? 1 : 0);
-  await query(`UPDATE tangu_channel_replies SET state = ?, attempts = ? WHERE run_id = ? AND state = 'sent'`, [attempts >= MAX_ATTEMPTS ? 'dropped' : 'owed', attempts, o.run_id]);
+  await query(`UPDATE tangu_channel_replies SET state = ?, attempts = ? WHERE run_id = ? AND state = 'sending'`, [attempts >= MAX_ATTEMPTS ? 'dropped' : 'owed', attempts, o.run_id]);
 }
 
 /** 不变量 2。查询出错时抛出,调用方当「不知道」处理:这次不发,行留着。 */

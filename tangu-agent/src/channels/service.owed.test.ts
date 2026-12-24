@@ -218,6 +218,18 @@ describe('who it is never sent to', () => {
   });
 });
 
+it('"stop" while the result is being claimed drops it for good', async () => {
+  addResumed();
+  const { svc, sent, run } = make();
+  let once = true;
+  state.before = (sql) => { if (once && sql.includes("state = 'sending'")) { once = false; exec(`UPDATE tangu_channel_replies SET state = 'dropped'`); } };
+  await run();
+  await svc.settleOwed();
+  expect(once).toBe(false);
+  expect(sent).toEqual([]);
+  expect(owed().state).toBe('dropped');
+});
+
 describe('undelivered', () => {
   it('retries, then gives up', async () => {
     addResumed();
@@ -269,6 +281,24 @@ describe('a resumed run that is still going', () => {
     await flush();
     expect(sent).toEqual([]);
     expect(state.approvals).toEqual([]);
+  });
+
+  it('holds the card while the binding cannot be read or the account is offline, then shows it', async () => {
+    addResumed({ status: 'running' });
+    const { svc, sent, online, run } = make();
+    await run();
+    state.events.set('r2', [request]);
+    let fail = 1;
+    state.before = (sql) => { if (fail && sql.includes('FROM tangu_wechat_bindings')) { fail--; online.accounts = []; throw new Error('disk I/O error'); } };
+    emit('r2', 3, request.type, request.payload);
+    await flush();
+    expect(sent).toEqual([]);
+    expect(state.approvals).toEqual([]);
+    online.accounts = ['acct'];
+    await svc.settleOwed();
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('rm x');
   });
 
   it('"stop" ends it and nothing follows', async () => {
