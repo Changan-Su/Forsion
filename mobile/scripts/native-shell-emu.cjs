@@ -902,12 +902,15 @@ const tabCountText = (list) => {
   const sheetItem = (id) => (l) => h.byId(l, `nativeSheet.item.${id}`)
   const dangerKey = "document.querySelector('.model-pill-wrap').classList.contains('is-danger')"
   // The organizer and Continue live on Classic Home. The portable picker defaults to Daily planner.
-  const homeShown = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage') && !!document.querySelector('.hp-root .hp-greet')"
+  // Which home page shows is a preference (the picker; Daily planner unless chosen). Going back to Home is right with either.
+  const onHome = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage')"
+  const classicShown = `${onHome} && !!document.querySelector('.hp-root .hp-greet')`
+  const homeShown = `${onHome} && !!document.querySelector('.hp-root .hp-greet, .home-portable-picker')`
   async function goHome() {
-    if (await cdp.eval(homeShown)) return
+    if (await cdp.eval(classicShown)) return
     await toSpace('home')
     await closeDrawer()
-    await h.waitPage(cdp, `(${homeShown}) || !!document.querySelector('.home-portable-picker')`, 6000)
+    await h.waitPage(cdp, `(${classicShown}) || !!document.querySelector('.home-portable-picker')`, 6000)
     await cdp.eval(`(() => {
       const picker = document.querySelector('.home-portable-picker')
       if (!picker || picker.value === 'classic') return false
@@ -922,7 +925,7 @@ const tabCountText = (list) => {
       }
       return true
     })()`)
-    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'classic homepage did not come back')
+    assert.ok(await h.waitPage(cdp, classicShown, 6000), 'classic homepage did not come back')
   }
   /** Homepage "new folder": the button lives in the All-Spaces layer, opened the way a long-press on the blank page does. */
   const newFolderPrompt = () => cdp.eval(`(async () => {
@@ -2596,6 +2599,7 @@ const tabCountText = (list) => {
     const title = await cdp.eval(`${row}.querySelector('.hp-continue-name').textContent`)
     const opened = `document.querySelector('.mb-shell').dataset.space === 'tangu' && (${nav}) === 'detail' && !!document.querySelector('.model-pill-btn')`
     for (const via of ['arrow', 'system']) {
+      await goHome() // Continue is on the classic page only; coming back shows the preferred one
       await tapEl(row)
       assert.ok(await h.waitPage(cdp, opened, 8000), `the Continue row did not open the conversation (${via})`)
       await h.pause(800)
@@ -2611,6 +2615,7 @@ const tabCountText = (list) => {
     const noteRow = `document.querySelector('.hp-root .hp-continue-row[data-continue^="note:"]')`
     if (await cdp.eval(`!!${noteRow}`)) {
       for (const via of ['arrow', 'system']) {
+        await goHome()
         await tapEl(noteRow)
         assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === 'amadeus' && (${nav}) === 'detail'`, 8000), `the Continue note row did not open the note (${via})`)
         await h.pause(900)
