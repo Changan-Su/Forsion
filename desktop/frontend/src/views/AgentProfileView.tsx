@@ -356,7 +356,7 @@ type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slu
 const CREATE_LOCKED: Section[] = ['mcp', 'human', 'growth', 'schedule']
 const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
 
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, modelJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, modelJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; modelJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
   const { t, locale } = useI18n()
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
