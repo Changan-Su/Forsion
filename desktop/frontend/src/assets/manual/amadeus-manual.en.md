@@ -1639,7 +1639,7 @@ The first column is the title column: it cannot be deleted, retyped, hidden or m
 | 「修改时间」 | Re-stamped whenever the row's content actually changes |
 | 「人员」 | A person's name |
 
-Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". An option's colour is derived from its name, so the same name is always the same colour.
+Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". Colours follow the order of the options. To choose one yourself, click the palette icon at the right of an option: red, orange, yellow, green, teal, blue, purple, pink, gray or brown. "Automatic" goes back to the order-based colour.
 
 Attachments: an empty cell shows a paperclip button labelled "Attachment" ("Upload attachments (multiple allowed)"), a filled cell shows a ＋ ("Add another attachment"). Images render as thumbnails, everything else as a filename button that opens in the system app. Each attachment's ✕ is "Remove this attachment (the file stays)" — it drops the reference only, the file stays on disk.
 
@@ -1662,15 +1662,25 @@ A lookup pulls values along a relation:
 
 - "Forward" follows a relation column on this table and reads one column of the linked row.
 - "Reverse" scans the target table for rows pointing back at this row, then aggregates them.
-- There are exactly five aggregates: "First" (the default), "Count", "Sum", "Average", "Join".
+- The aggregate is "First" by default. Click the row under "Aggregate" to change it; the menu lists the ones that suit the target column:
+  - Any column: "Join", "Join unique values", "Count" (cells that are not empty), "Count unique values", "Count empty", "Percent empty", "Percent not empty". On a multi-select column, unique values are counted per tag.
+  - Number columns: "Sum", "Average", "Median", "Min", "Max".
+  - Date columns: "Earliest date", "Latest date". Both ends of a date range take part.
+  - Checkbox columns: "Count checked", "Count unchecked", "Percent checked", "Percent unchecked".
+- Percentages are taken over all linked rows. With no linked rows the cell stays empty.
 - Lookups do not chain — a lookup that targets another lookup column comes out empty. A reverse lookup scans the whole target table per row, so it slows down on big tables.
 - Switch "Purpose" to projection and the column becomes an editable two-way link: it shows the target rows pointing back at this one, the real value still lives only on the target side, and editing here edits that file. This needs the target table to already have a relation column pointing back; otherwise the menu reads "The target table has no Relation column yet (or it is still loading)", and an unfinished setup shows "Needs setup" in the cell.
 
 A formula is a read-only computed column — evaluated, never stored, never written to disk:
 
 - Write the expression in the column menu's "Formula (reference a column as {column name})" section; `Enter` commits, `Shift + Enter` adds a line.
-- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`.
-- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight.
+- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`, plus `ifs now dateAdd dateSubtract dateBetween year month date day hour minute`.
+- `ifs(condition1, value1, condition2, value2, …, default)` returns the value for the first condition that holds.
+- Shift a date: `dateAdd({start}, 7, "days")`, `dateSubtract({due}, 1, "months")`. Units: `years quarters months weeks days hours minutes`. Adding months from the end of a month lands on that month's last day, so January 31 plus one month is February 28 or 29.
+- Time between dates: `dateBetween({due}, now(), "days")` is due minus now, in whole units; it is negative when due is earlier.
+- `year month date day hour minute` read one part of a date; `day` is the weekday, Monday 1 to Sunday 7.
+- These date functions use the start of a date range, and return nothing when the date is empty.
+- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight, `now()` updates every minute.
 
 ```
 if({is done}, "✓", {unit price} * {item count})
