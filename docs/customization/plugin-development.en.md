@@ -567,7 +567,7 @@ card.addEventListener('dragstart', (e) => {
 ```
 
 - `pathOf(file)` returns the absolute path of a dropped file or folder, or `null` for a picture dragged from a web page, which has none. Call it synchronously in the `drop` handler.
-- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
+- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. It only starts while the mouse button is down: if the user let go first, the reply has `released: true` and there is nothing to tell them. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
 - `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
 - `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
 

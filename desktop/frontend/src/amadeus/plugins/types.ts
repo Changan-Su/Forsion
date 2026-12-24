@@ -2820,6 +2820,7 @@ export interface PluginFilesApi {
   /** Start a system drag that carries real files, as if dragged from Finder / Explorer. Call it from `dragstart`, after
    *  `event.preventDefault()`. Several paths make one drag; paths that are gone are left out and returned in `missing`.
    *  `data`: bytes that have no file yet — Forsion writes temporary files for the drag and deletes them later.
+   *  `released: true` = the user let go before the drag could begin, so nothing was dragged; stay quiet.
    *  The originals are never moved. The system does not say whether the user dropped them anywhere. */
   startDrag(what: { paths: readonly string[] } | { data: ReadonlyArray<{ name: string; bytes: Uint8Array }> }): Promise<import('../../../../shared/pluginFiles').DragReply>
   /** Show it in Finder / Explorer. */

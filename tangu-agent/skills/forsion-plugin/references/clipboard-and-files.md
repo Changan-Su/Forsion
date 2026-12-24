@@ -41,7 +41,7 @@ window behind is Forsion's own and has nothing to type into.
 
 - `pathOf(file)`: absolute path of a dropped file or folder, null for a picture dragged from a web page. Call it
   synchronously in the `drop` handler.
-- `startDrag({ paths })` or `startDrag({ data: [{ name, bytes }] })`: call it in `dragstart` after `preventDefault()`.
+- `startDrag({ paths })` or `startDrag({ data: [{ name, bytes }] })`: call it in `dragstart` after `preventDefault()`. `released: true` in the reply = the user let go before it could begin; stay quiet.
   Real files leave, as from Finder / Explorer; the originals stay. Returns `{ started, missing }`. The system doesn't say
   whether the drop happened, so don't claim it did.
 - `stat(paths)` (max 200): `state` is `ok` (with `kind`, `size`, `mtime`), `missing` or `unknown`. `unknown` = couldn't

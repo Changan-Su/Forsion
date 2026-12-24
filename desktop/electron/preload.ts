@@ -936,7 +936,8 @@ const api = {
   pluginFiles: {
     stat: (paths: string[]): Promise<import('../shared/pluginFiles').HostFileInfo[]> => ipcRenderer.invoke('pluginFiles:stat', paths),
     thumbnail: (path: string, size?: number): Promise<string | null> => ipcRenderer.invoke('pluginFiles:thumbnail', path, size),
-    drag: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragReply> => ipcRenderer.invoke('pluginFiles:drag', what),
+    dragPrepare: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragPrepared> => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
+    dragBegin: (ready: number): Promise<import('../shared/pluginFiles').DragReply> => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
   },
   /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
   desktopWindow: {

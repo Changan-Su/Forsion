@@ -6,7 +6,7 @@ import { promises as fs, existsSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { app, ipcMain, nativeImage, type IpcMainInvokeEvent, type NativeImage, type WebContents } from 'electron'
-import { PLUGIN_DRAG_MAX_BYTES, PLUGIN_FILES_CHANNELS, PLUGIN_FILES_MAX, type DragData, type DragReply, type HostFileInfo } from '../shared/pluginFiles'
+import { PLUGIN_DRAG_MAX_BYTES, PLUGIN_FILES_CHANNELS, PLUGIN_FILES_MAX, type DragData, type DragPrepared, type DragReply, type HostFileInfo } from '../shared/pluginFiles'
 
 const isHostPath = (p: unknown): p is string => typeof p === 'string' && !!p && !p.includes('\0') && path.isAbsolute(p)
 
@@ -74,31 +74,69 @@ export function splitDragPaths(raw: unknown[], exists: (p: string) => boolean = 
   return { paths, missing: asked.filter((p) => !paths.includes(p)) }
 }
 
-async function startDrag(sender: WebContents, raw: unknown): Promise<DragReply> {
-  const r = raw && typeof raw === 'object' ? raw as { paths?: unknown; data?: unknown } : {}
-  let paths: string[] = []
-  let missing: string[] = []
-  if (Array.isArray(r.data)) {
-    const data = r.data.filter((x): x is DragData => !!x && typeof x === 'object' && (x as DragData).bytes instanceof Uint8Array)
-    if (!data.length || data.length > PLUGIN_FILES_MAX || data.reduce((n, x) => n + x.bytes.byteLength, 0) > PLUGIN_DRAG_MAX_BYTES) return { started: 0, missing }
-    const made = await writeDragFiles(data)
-    paths = made.paths
-    liveDragDirs.add(made.dir)
-    setTimeout(() => { liveDragDirs.delete(made.dir); void fs.rm(made.dir, { recursive: true, force: true }).catch(() => {}) }, DRAG_KEEP_MS).unref()
-  } else if (Array.isArray(r.paths)) {
-    ({ paths, missing } = splitDragPaths(r.paths))
+// The icon is decoration: a slow one (Quick Look took over a second for a first CSV) must not hold up the drag.
+const DRAG_ICON_MS = 150
+const PREPARED_MS = 5_000
+
+interface PreparedDrag { id: number; paths: string[]; missing: string[]; fromData: boolean; icon: NativeImage; released: boolean; drop(): void }
+type DragSender = Pick<WebContents, 'id' | 'isDestroyed' | 'startDrag' | 'on' | 'removeListener' | 'once'>
+
+/** One drag at a time per window. See DragPrepared for why it takes two steps. */
+export function createDrags(d: { icon(p: string): Promise<NativeImage>; write?: typeof writeDragFiles; exists?: (p: string) => boolean }) {
+  const pending = new Map<number, PreparedDrag>()
+  let last = 0
+  return {
+    async prepare(sender: DragSender, raw: unknown): Promise<DragPrepared> {
+      pending.get(sender.id)?.drop()
+      const r = raw && typeof raw === 'object' ? raw as { paths?: unknown; data?: unknown } : {}
+      const id = ++last
+      // From here on this process sees the release itself, before anything else can act on it.
+      const onInput = (_e: unknown, input: { type: string }): void => { if (input.type === 'mouseUp') job.released = true }
+      const timer = setTimeout(() => job.drop(), PREPARED_MS)
+      const gone = (): void => job.drop()
+      const job: PreparedDrag = {
+        id, paths: [], missing: [], fromData: false, icon: nativeImage.createEmpty(), released: false,
+        drop: () => {
+          clearTimeout(timer)
+          if (pending.get(sender.id) === job) pending.delete(sender.id)
+          sender.removeListener('destroyed', gone)
+          if (!sender.isDestroyed()) sender.removeListener('input-event', onInput)
+        },
+      }
+      pending.set(sender.id, job)
+      sender.on('input-event', onInput)
+      sender.once('destroyed', gone)
+      if (Array.isArray(r.data)) {
+        const data = r.data.filter((x): x is DragData => !!x && typeof x === 'object' && (x as DragData).bytes instanceof Uint8Array)
+        if (data.length && data.length <= PLUGIN_FILES_MAX && data.reduce((n, x) => n + x.bytes.byteLength, 0) <= PLUGIN_DRAG_MAX_BYTES) {
+          job.fromData = true
+          const made = await (d.write ?? writeDragFiles)(data)
+          job.paths = made.paths
+          liveDragDirs.add(made.dir)
+          setTimeout(() => { liveDragDirs.delete(made.dir); void fs.rm(made.dir, { recursive: true, force: true }).catch(() => {}) }, DRAG_KEEP_MS).unref()
+        }
+      } else if (Array.isArray(r.paths)) ({ paths: job.paths, missing: job.missing } = splitDragPaths(r.paths, d.exists))
+      if (!job.paths.length) { job.drop(); return { ready: null, missing: job.missing } }
+      job.icon = await d.icon(job.paths[0])
+      return { ready: id, missing: job.missing }
+    },
+    begin(sender: DragSender, id: unknown): DragReply {
+      const job = pending.get(sender.id)
+      if (!job || job.id !== id) return { started: 0, missing: [], released: true }
+      job.drop()
+      if (job.released) return { started: 0, missing: job.missing, released: true }
+      const now = job.fromData ? { paths: job.paths, missing: [] } : splitDragPaths(job.paths, d.exists) // one may have gone meanwhile
+      const missing = [...job.missing, ...now.missing]
+      if (!now.paths.length) return { started: 0, missing }
+      sender.startDrag({ file: now.paths[0], files: now.paths, icon: job.icon }) // Windows: returns when the drag ends
+      return { started: now.paths.length, missing }
+    },
   }
-  if (!paths.length) return { started: 0, missing }
-  const icon = await fileImage(paths[0], 64) ?? nativeImage.createFromDataURL(FALLBACK_ICON)
-  if (sender.isDestroyed()) return { started: 0, missing }
-  if (!Array.isArray(r.data)) { // one may have gone while the icon was being made
-    const still = splitDragPaths(paths)
-    paths = still.paths
-    missing = [...missing, ...still.missing]
-    if (!paths.length) return { started: 0, missing }
-  }
-  sender.startDrag({ file: paths[0], files: paths, icon }) // Windows: returns when the drag ends
-  return { started: paths.length, missing }
+}
+
+async function dragIcon(p: string): Promise<NativeImage> {
+  const made = await Promise.race([fileImage(p, 64), new Promise<null>((r) => { setTimeout(() => r(null), DRAG_ICON_MS) })])
+  return made ?? nativeImage.createFromDataURL(FALLBACK_ICON)
 }
 
 export function registerPluginFiles(h: { isTrustedSender(e: IpcMainInvokeEvent): boolean }): void {
@@ -110,5 +148,7 @@ export function registerPluginFiles(h: { isTrustedSender(e: IpcMainInvokeEvent):
     const px = Math.max(16, Math.min(512, Math.round(Number(size) || 96)))
     return (await fileImage(p, px))?.toDataURL() ?? null
   })
-  ipcMain.handle(PLUGIN_FILES_CHANNELS.drag, (e, req: unknown) => (h.isTrustedSender(e) ? startDrag(e.sender, req) : { started: 0, missing: [] }))
+  const drags = createDrags({ icon: dragIcon })
+  ipcMain.handle(PLUGIN_FILES_CHANNELS.dragPrepare, (e, req: unknown) => (h.isTrustedSender(e) ? drags.prepare(e.sender, req) : { ready: null, missing: [] }))
+  ipcMain.handle(PLUGIN_FILES_CHANNELS.dragBegin, (e, id: unknown) => (h.isTrustedSender(e) ? drags.begin(e.sender, id) : { started: 0, missing: [] }))
 }

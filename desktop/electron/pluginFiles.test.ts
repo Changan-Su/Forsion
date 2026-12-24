@@ -1,9 +1,10 @@
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('electron', () => ({ app: {}, ipcMain: {}, nativeImage: {} }))
-const { clearStaleDragFiles, splitDragPaths, statHostFiles, writeDragFiles } = await import('./pluginFiles')
+vi.mock('electron', () => ({ app: {}, ipcMain: {}, nativeImage: { createEmpty: () => ({}) } }))
+const { clearStaleDragFiles, createDrags, splitDragPaths, statHostFiles, writeDragFiles } = await import('./pluginFiles')
 
 let dir: string
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-files-')) })
@@ -40,5 +41,49 @@ describe('ctx.files', () => {
     expect(fs.existsSync(made)).toBe(true)
     await clearStaleDragFiles(dir, 60_000, Date.now() + 61_000)
     expect(fs.readdirSync(dir)).toEqual(['other'])
+  })
+})
+
+describe('dragging out', () => {
+  const window_ = () => Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, startDrag: vi.fn() })
+  const release = (w: EventEmitter): void => { w.emit('input-event', {}, { type: 'mouseUp' }) }
+  const setup = (icon: () => Promise<unknown> = async () => ({})) => {
+    const there = new Set(['/a', '/b'])
+    return { there, w: window_(), drags: createDrags({ icon: icon as never, exists: (p) => there.has(p) }) }
+  }
+  it('starts one drag with every file that is there', async () => {
+    const { w, drags, there } = setup()
+    const { ready, missing } = await drags.prepare(w as never, { paths: ['/a', '/b', '/gone'] })
+    expect(missing).toEqual(['/gone'])
+    expect(drags.begin(w as never, ready)).toEqual({ started: 2, missing: ['/gone'] })
+    expect(w.startDrag).toHaveBeenCalledWith(expect.objectContaining({ files: ['/a', '/b'] }))
+    const again = await drags.prepare(w as never, { paths: ['/a', '/b'] })
+    there.delete('/b')
+    expect(drags.begin(w as never, again.ready)).toEqual({ started: 1, missing: ['/b'] })
+    expect(w.listenerCount('input-event')).toBe(0)
+  })
+  it('never starts once the button is up: the system would wait for a release that already happened', async () => {
+    let done!: (v: unknown) => void
+    const { w, drags } = setup(() => new Promise((r) => { done = r }))
+    const slow = drags.prepare(w as never, { paths: ['/a'] })
+    release(w)
+    done({})
+    const { ready } = await slow
+    expect(drags.begin(w as never, ready)).toEqual({ started: 0, missing: [], released: true })
+    expect(w.startDrag).not.toHaveBeenCalled()
+  })
+  it('a drag cannot be started twice, by another window, or after a newer one', async () => {
+    const { w, drags } = setup()
+    const first = await drags.prepare(w as never, { paths: ['/a'] }), second = await drags.prepare(w as never, { paths: ['/b'] })
+    expect(drags.begin({ ...window_(), id: 2 } as never, second.ready)).toMatchObject({ started: 0 })
+    expect(drags.begin(w as never, first.ready)).toMatchObject({ started: 0, released: true })
+    expect(drags.begin(w as never, second.ready)).toMatchObject({ started: 1 })
+    expect(drags.begin(w as never, second.ready)).toMatchObject({ started: 0 })
+    expect(w.startDrag).toHaveBeenCalledTimes(1)
+  })
+  it('says so when nothing is left to drag', async () => {
+    const { w, drags } = setup()
+    expect(await drags.prepare(w as never, { paths: ['/gone', 'rel'] })).toEqual({ ready: null, missing: ['/gone', 'rel'] })
+    expect(w.listenerCount('input-event')).toBe(0)
   })
 })

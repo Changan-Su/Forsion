@@ -556,7 +556,7 @@ card.addEventListener('dragstart', (e) => {
 ```
 
 - `pathOf(file)` 给出拖进来的文件或文件夹的绝对路径；从网页拖来的图片没有路径，回 `null`。要在 `drop` 回调里同步调。
-- `startDrag({ paths })` 拖出去的是真文件，和从访达 / 资源管理器拖一样，原文件不动。已经不在的那几个会跳过，列在返回值的 `missing` 里。还没有文件的内容用 `startDrag({ data: [{ name, bytes }] })`，Forsion 写成临时文件再拖，之后自己清。系统不告诉我们用户有没有松手放下，别据此写「已送达」。
+- `startDrag({ paths })` 拖出去的是真文件，和从访达 / 资源管理器拖一样，原文件不动。已经不在的那几个会跳过，列在返回值的 `missing` 里。只有鼠标还按着才拖得起来：准备得慢、用户先松了手时返回 `released: true`，不用提示。还没有文件的内容用 `startDrag({ data: [{ name, bytes }] })`，Forsion 写成临时文件再拖，之后自己清。系统不告诉我们用户有没有松手放下，别据此写「已送达」。
 - `stat(paths)` 一次最多 200 个。`state` 是 `ok`、`missing`（没了）或 `unknown`（没权限、磁盘出错，看不了）；**`unknown` 不能当成文件没了**。
 - `thumbnail(path, size?)` 回缩略图或文件图标的 data URL，`reveal(path)` 在访达 / 资源管理器里显示。
 
