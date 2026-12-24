@@ -73,6 +73,8 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   await cdp.send('Page.enable')
   const errors = []
   cdp.on('Runtime.exceptionThrown', (e) => errors.push(e.exceptionDetails?.exception?.description || e.exceptionDetails?.text || '?'))
+  // The first start after an install on a cold emulator can keep the page's main thread busy past one command's 20 s.
+  if (!(await h.waitPage(cdp, "document.readyState === 'complete'", 180000))) { h.screenshot(OUT, 'no-page'); throw new Error(`the page never answered\n${h.adb('shell', 'dumpsys window | grep mCurrentFocus').trim()}`) }
   await cdp.send('Runtime.enable')
   const saved = await cdp.eval(`(async () => ({ token: (await Capacitor.Plugins.Preferences.get({ key: 'forsion_token' })).value, onboarding: localStorage.getItem('forsion_tangu_onboarding_done') }))()`)
   let failed = 0
