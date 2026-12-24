@@ -2349,6 +2349,10 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
+  /** 选「跟随默认」时实际会用的模型;旧引擎或读不出时没有 */
+  followModel?:string
+  /** 卜算子正连着失败(只有 slug = muse 会带) */
+  failure?:{kind:'quota'|'other';chatgpt:boolean;count:number;capped:boolean;resetAt?:number;error:string}
   refreshAt?:number
   overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;unconfirmed?:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
   portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}

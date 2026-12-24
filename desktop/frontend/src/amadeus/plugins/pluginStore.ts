@@ -366,8 +366,8 @@ interface PluginState {
   init(plugins?: AmadeusPlugin[]): void
   /** opts.quiet:调用方自己报了 plugin_lifecycle(带主进程半身的内置包开关),这里不再报。 */
   enable(id: string, opts?: { quiet?: boolean }): boolean
-  /** opts.reason:用户手拨停用时选的理由(遥测 v3,可不选);opts.quiet 同上。熔断等自动停用不带。 */
-  disable(id: string, opts?: { reason?: string; quiet?: boolean }): boolean
+  /** opts.quiet 同上。 */
+  disable(id: string, opts?: { quiet?: boolean }): boolean
   toggle(id: string): void
   /** Reconcile another window's persisted preference without replaying user-side automation effects. */
   syncDisabledPreferences(): void
@@ -706,7 +706,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       return save.then(() => noteCreated(p, fresh, root)).finally(dropListCache)
     }),
     ...(files || amadeus?.scopedTextWrites ? {
-      writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
+      writeFileScoped: addonAppWrite(pluginId, async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
         const fresh = options?.create === true ? Promise.resolve(true) : probeAbsent(p) // 同主进程:只认 create === true 为仅新建
         if (files) {
@@ -717,7 +717,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
         const result = await amadeus.writeTextFile(p, text, { ...options, expectedRoot }).finally(dropListCache)
         if (result?.ok !== false) await noteCreated(p, fresh, expectedRoot)
         return result?.ok !== false
-      },
+      }),
     } : {}),
     ...(amadeus?.migrateWorkFolder ? {
       migrateWorkFolder: async (request: import('@amadeus-shared/ipc').WorkFolderMigration) => {
@@ -926,7 +926,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // 带目标(2026-12-19+,openTargets.ts):开到别的窗口的先把目标留好再开;就地打开的在新布局建好后交给本窗口的 onOpenTarget。
     openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
-      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
+      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return openAside?.(id) ?? false
       const target = opts && typeof opts === 'object' && 'target' in opts ? { value: opts.target } : null
       return openSpaceWithTarget(pluginId, id, target, { kind: 'plugin', container: pluginId }, () => alive)
     },
@@ -1963,6 +1963,12 @@ export const externalInventoryComplete = (): boolean => inventoryComplete
 // Kept out of the store API and the public sandbox hook. Only the sample window subscribes.
 export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) => ReturnType<DeepTrialRunner>
 
+/** 宿主可以拦下某个插件的提醒:返回 false = 它收下了 send,之后补弹还是丢掉由它定(frontend/src/businessPlace.ts)。 */
+let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
+/** 插件要打开的 Space 被宿主收起来了:交给宿主去别处打开,true = 接了。 */
+let openAside: ((spaceId: string) => boolean) | null = null
+export const setPluginNoticeGate = (gate: typeof noticeGate, open: typeof openAside): void => { noticeGate = gate; openAside = open }
+
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
     liveScopes.get(pluginId)?.close() // 防守:没经 teardown 就重建 context 也不留旧账
@@ -2662,7 +2668,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ? { label, run: () => { if (!ctxAlive()) return; try { run() } catch (e) { console.error(`[amadeus] 插件 ${pluginId} 的通知动作抛错`, e) } } }
         : undefined
       const plugin = get().plugins.find((p) => p.id === pluginId)
-      notifyApp({
+      const send = (): void => { notifyApp({
         text: String(message ?? ''),
         level: opts?.level,
         title: opts?.title ? String(opts.title) : undefined,
@@ -2674,7 +2680,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ...(opts?.urgent === true ? { urgent: true } : {}),
         // 带 key 时 action 一律显式给(可能是 undefined):同 key 合并时 store 才会清掉上一条的按钮,否则「已删除 B」上挂着撤 A 的按钮
         ...(typeof opts?.key === 'string' && opts.key ? { dedupeKey: `plugin:${pluginId}:${opts.key.slice(0, 100)}`, action, replace: true } : {}),
-      })
+      }) }
+      if (!noticeGate || noticeGate(pluginId, send)) send()
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理
@@ -4342,14 +4349,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     return null
   }
 
-  function disablePlugin(id: string, opts?: { reason?: string; quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
+  function disablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
     const saved = saveSwitch(id, true, saveDecision)
     if (!saved) localStops.add(id)
     const disabledIds = saved ?? withLocalStops(get().disabledIds)
     clearNoteRendererReload(id)
     const plugin = get().plugins.find((p) => p.id === id)
     const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
-    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
+    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable' })
     set({ disabledIds })
     const before = get().activeIds
     reconcile() // 依赖它的先停,再停它

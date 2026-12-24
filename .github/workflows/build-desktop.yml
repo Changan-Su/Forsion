@@ -524,6 +524,7 @@ jobs:
           npm run test:plugins
           npm run test:pluginstorage
           npm run test:kbrise
+          npm run test:boardedge
           npm run test:account
           npm run test:extendbundle
           npm run test:releaseapk

@@ -329,6 +329,31 @@ OUT=/absolute/out npm run emu:nativeshell   # ONLY=tabs,prompt 只跑子集
   留 40 分钟；到点或删掉产物目录里的 `holding` 文件就收尾、把设备还原。演示数据挂在这次启动上，App 被划掉重开就没了。
   要让人自己点，模拟器得带窗口起（去掉 `-no-window`）。
 
+### 白板手写：墨迹在不在手指下面、有没有断（`emu:boardink`）
+
+```bash
+PKG=com.forsion.tangu.nativepreview npm run emu:boardink   # 约 1.5 分钟；要先装好能调试 WebView 的包
+```
+
+用 `adb shell input` 滑两笔，拿屏幕像素比对墨迹和手指经过的范围，再核对采样有没有全部存进文件、有没有被取消。
+模拟器的系统 WebView 是 Chrome 124，页面整体又放大到 1.15 倍，正好是墨迹会偏离手指的那种组合：白板靠 `src/cssZoom.ts`
+（Forsion-Xuan）抵消页面缩放，`currentCSSZoom` 要 Chrome 128 才有。桌面 Chromium 上的手指用例是 `check:boardfinger` 和 `check:boardphone`。
+
+### 白板上贴着屏幕边起笔（`src/boardEdge.ts`）
+
+开着手势导航的安卓把贴边的横滑当成返回：页面只收到一两个 `pointermove` 就被取消。画图工具激活时（Xuan 在 `.amx-boardhost` 上写
+`data-draws`，要 0.2.4 之后的版本；没有这个标记时一切照旧）分两层处理：
+
+- **让边**（Android 10 起）：`NativeBackPlugin.edges` → `setSystemGestureExclusionRects`。系统每条边最多让 200dp，让的是上一笔起笔那一行的上下，
+  跟着书写走；顶栏、工具岛、弹出的浮层所在的行不让。换成选择 / 抓手工具、离开白板、切后台时收回。
+- **兜底**（所有版本）：让不出来的地方笔画仍会被系统打断，已写的部分留着，但这一下返回不离开白板。
+  ⚠️ 返回事件到的时候笔画早已被取消，所以认的是「从画布的边上落下、以取消收尾、之后没有新的落点」；落在原生顶栏上的手指页面收不到，
+  由 `AppActivity.dispatchTouchEvent` 补报（`gesture` 事件的 `elsewhere`）。
+
+从工具岛两侧、顶栏侧滑仍是返回，顶栏的返回钮不受影响。仪器：`npm run test:boardedge`（不用设备）；`emu:boardink` 的 B3 / B4 在模拟器上真滑，
+要手势导航。B3c 把让边请求和手势进度拦在页面外，当作更早的系统；本机只有 Android 15 的镜像，旧系统没有真跑过。
+预览包遇到装着的伴随包 `com.forsion.tangu.hands` 启动会崩，跑之前先 `adb shell pm disable-user --user 0 com.forsion.tangu.hands`，跑完 `pm enable`。
+
 ### 量帧：哪一下卡、卡在哪（`emu:perf`）
 
 「手感像网页」「点了要等一下才动」这类反馈先跑它，拿到数再改（2026-10-11 建）：

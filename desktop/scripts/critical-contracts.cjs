@@ -152,6 +152,7 @@ const suites = {
     'frontend/src/stores/appStore.continue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
     'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
+    'frontend/src/stores/appStore.clientCmd.test.ts',
     // Plugin add-ons: no stale package runs during a swap, records restored without overwriting user choices,
     // inbox letters not re-sent while the first request is pending, account checked before writing a subscription,
     // samples never released on an unknown data choice.
@@ -162,7 +163,7 @@ const suites = {
     'frontend/src/amadeus/plugins/addons/surface.test.ts', 'frontend/src/amadeus/plugins/addons/state.test.ts',
     'frontend/src/amadeus/plugins/addons/summary.test.ts', 'electron/addonRebase.test.ts',
     'frontend/src/amadeus/plugins/addons/points.test.ts', 'frontend/src/amadeus/plugins/addons/pointSuggestions.test.ts',
-    'frontend/src/amadeus/plugins/addons/commands.test.ts',
+    'frontend/src/amadeus/plugins/addons/commands.test.ts', 'frontend/src/amadeus/plugins/addons/signals.test.ts',
     'frontend/src/amadeus/plugins/addons/swap.test.ts', 'frontend/src/amadeus/plugins/addons/absorbs.test.ts',
     'electron/addonExamples.test.ts', 'electron/amadeus/ipc.addons.test.ts', 'frontend/src/amadeus/plugins/addons/data.test.ts',
     'electron/dirIdentity.test.ts',

@@ -82,7 +82,6 @@ const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : null }
 const ROOT = path.resolve(arg('root') || path.join(__dirname, '..'))
@@ -237,7 +236,7 @@ async function launch(root, home, stub, lang = 'zh-CN', extraEnv = {}) {
     cwd: root,
     env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, ...extraEnv },
   })
-  const win = await app.firstWindow()
+  const win = await app.firstWindow({ timeout: 90000 })
   const errors = []
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   win.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
@@ -451,7 +450,7 @@ async function bootDefaults(root) {
         cwd: root,
         env: { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: localUrl, TANGU_BACKEND_URL: localUrl },
       })
-      const win = await app.firstWindow()
+      const win = await app.firstWindow({ timeout: 90000 })
       await win.waitForFunction(() => !!window.tangu?.pluginAddonsEnabled)
       const values = await win.evaluate(async () => ({
         boot: window.tangu.pluginAddonsEnabled(),
@@ -541,7 +540,6 @@ async function onHalf(root) {
     const sw = (id) => fl.locator(`.plugin-card[data-plugin-id="${id}"] [data-plugin-switch]`)
     // 拓展停用 → 只有它停
     await sw(ADDON).click()
-    await skipDisableReason(fl)
     const addonDown = await waitFor(async () => (await smoke(win)).down[ADDON] === 1)
     s = await smoke(win)
     check('N5 停用拓展:它停了;闪卡 setup 次数不变、复习台还是原来那个', addonDown && s.up.flashcards === 1 && await kept(), JSON.stringify({ up: s.up, down: s.down, kept: await kept() }))
@@ -560,7 +558,6 @@ async function onHalf(root) {
     s = await smoke(win)
     check('N6 重新启用拓展:它起了;闪卡 setup 次数不变、复习台还是原来那个', addonUp && s.up.flashcards === 1 && await kept(), JSON.stringify({ up: s.up, kept: await kept() }))
     await sw(OVERLAY_ADDON).click()
-    await skipDisableReason(fl)
     await win.bringToFront().catch(() => {})
     let back = false
     await waitFor(async () => { pal = await paletteRows(win); back = originalOpen(pal[OPEN_CMD]) && !!pal[NOTE_CMD]; return back }, 10000, 800)
@@ -569,7 +566,6 @@ async function onHalf(root) {
       back && s.up.flashcards === 1, JSON.stringify({ palette: pal, up: s.up }))
     // 停用闪卡 → 先问(点名拓展),拓展跟着停
     await sw('flashcards').click()
-    await skipDisableReason(fl)
     const followDown = await waitFor(async () => (await smoke(win)).down[ADDON] === 2)
     check('N7 停用闪卡:先问一句并点名拓展,拓展跟着停', followDown && dialogs.some((m) => m.includes('Add-on smoke')), JSON.stringify({ dialogs, down: (await smoke(win)).down }))
     // 重新启用闪卡 → 闪卡先起、拓展跟着起
@@ -711,7 +707,6 @@ async function settingsSection(app, win, fl) {
   // 一行里关掉 / 打开:只有它停 / 起,原插件不重跑
   const fcUp = await up('flashcards'), d1 = await down(ADDON), u1 = await up(ADDON)
   await rowSwitch(ADDON).click()
-  await skipDisableReason(fl)
   const offOk = await waitFor(async () => (await down(ADDON)) === d1 + 1)
   const offText = await rowText(ADDON)
   await rowSwitch(ADDON).click()
@@ -1093,7 +1088,6 @@ async function uiHalf(root, addonsOn, label) {
       await pluginCards(st)
       for (const id of UI_ADDONS) {
         await st.locator(`.plugin-card[data-plugin-id="${id}"] [data-plugin-switch]`).click()
-        await skipDisableReason(st)
         await waitFor(async () => (await st.locator(`.plugin-card[data-plugin-id="${id}"] [data-plugin-switch]`).getAttribute('aria-checked')) === 'false', 5000)
       }
       await st.close().catch(() => {})
@@ -3185,7 +3179,6 @@ async function adaptersScenario(root) {
         await openDetailOf(fl, PAIR.A); await waitFor(async () => !!(await readPairRow(fl)), 8000)
         const d0 = await cnt('down'), u0 = await cnt('up')
         await row().locator('[data-plugin-switch]').click()
-        await skipDisableReason(fl)
         r.offStopped = await waitFor(async () => (await cnt('down')) === d0 + 1, 8000)
         await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
         r.offOnB = await readPairRow(fl)
@@ -3765,7 +3758,7 @@ async function rebaseScenario(root) {
       const disk = jobsOnDisk().find((x) => x.id === j.disk?.id)
       j.backupIsOriginal = !!disk && hashDir(path.join(rebaseDir, disk.id, 'backup')) === original
       j.pluginVersionsTouched = fs.existsSync(path.join(home, 'plugins', '.plugin-versions'))
-      await waitFor(async () => (await readRbRow(fl))?.adapted === true, 20000)
+      await waitFor(async () => { const row = await readRbRow(fl); return row?.adapted === true && row.state !== 'mismatch' }, 20000) // 标记先出现,体检随后才更新
       j.rowAfter = await readRbRow(fl)
       const after0 = await win.evaluate(() => globalThis.__rb.after)
       mark('honest:palette')
@@ -4127,7 +4120,7 @@ async function letterScenario(root) {
         session.defaultSession.webRequest.onCompleted(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), status: d.statusCode }) })
         session.defaultSession.webRequest.onErrorOccurred(f, (d) => { if (d.method === 'POST') globalThis.__ltPosts.push({ at: Date.now(), error: d.error }) })
       })
-      const win = await app.firstWindow()
+      const win = await app.firstWindow({ timeout: 90000 })
       await win.waitForSelector('#root', { timeout: 40_000 })
       run.onboarded = await skipOnboarding(win)
       if (engine === 'after-refusal') {

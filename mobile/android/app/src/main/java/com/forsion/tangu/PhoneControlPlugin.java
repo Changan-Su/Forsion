@@ -258,6 +258,7 @@ public class PhoneControlPlugin extends Plugin {
     @PluginMethod
     public void exec(PluginCall call) {
         PhoneVerbs.Command cmd = PhoneVerbs.parseCommand(call.getString("runId"), call.getString("ackId"), call.getString("body"));
+        boolean local = Boolean.TRUE.equals(call.getBoolean("local", false));
         boolean accepted = cmd != null && seenAcks.add(cmd.ackId);
         JSObject r = new JSObject();
         r.put("accepted", accepted);
@@ -267,7 +268,7 @@ public class PhoneControlPlugin extends Plugin {
             return;
         }
         try {
-            pool.execute(() -> run(cmd));
+            pool.execute(() -> run(cmd, local));
         } catch (RuntimeException e) { // 池已关(Activity 销毁中)/ 队列满:不 claim,引擎按 not_picked_up 兑现
             Log.w(TAG, "[phone] exec dropped: " + e.getClass().getSimpleName());
         }
@@ -275,14 +276,18 @@ public class PhoneControlPlugin extends Plugin {
 
     // ───────────────────────────── 指令主流程(池线程) ─────────────────────────────
 
-    private void run(PhoneVerbs.Command cmd) {
-        String apiBase = NativeConfig.apiBase(getContext());
-        if (apiBase == null) return;
-        PhoneClaim wire = new PhoneClaim(getContext(), apiBase, cmd.runId, cmd.ackId);
+    private void run(PhoneVerbs.Command cmd, boolean local) {
+        try (PhoneClaim wire = PhoneClaim.open(getContext(), local, cmd.runId, cmd.ackId)) {
+            if (wire != null) execute(cmd, local, wire);
+            else Log.w(TAG, "[phone] claim skipped: " + (local ? "local engine is not running" : "no apiBase") + " (" + cmd.ackId + ")");
+        }
+    }
+
+    private void execute(PhoneVerbs.Command cmd, boolean local, PhoneClaim wire) {
         PhoneClaim.Claimed claimed = wire.claim(PhoneVerbs.sha256Hex(cmd.body));
         if (claimed == null) return; // 伪造 / 重放 / 过期 / 他人的 run:不执行、不回执
         // 急停要 abort 的是「正在驱动手机的 run」:claim 成功即记,不随单条 op 清掉 —— 用户多半在两步之间(模型思考时)点停止(§9.5)。
-        hands().noteRun(cmd.runId);
+        hands().noteRun(cmd.runId, local);
         // ⚠️ 锚在成功那次响应的到达时刻,不是第一次发出:丢响应重试时引擎回的是剩余时长(见 PhoneVerbs.localDeadline)。
         long deadline = PhoneVerbs.localDeadline(claimed.receivedAt, claimed.execMs);
         JSONObject result;

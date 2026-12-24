@@ -49,7 +49,8 @@ import { finishRestoreLanding } from './restoreSnapshot'
 import { useWindowSpace } from '@/useWindowSpace'
 import { buildDefaultLayout } from '@/bootstrapEngine'
 import { MobileUnitsSheet, useUnitsSheet } from './UnitsSheet'
-import { exitHint, onBackGesture } from './nativeBack'
+import { exitHint, onBackGesture, yieldEdges } from './nativeBack'
+import { installBoardEdge } from './boardEdge'
 import { BrowserChrome, browserChromeInstalled } from './browserChrome'
 import { installBrowserBack, type BrowserBackPlan } from './browserBack'
 import { subscribeBrowserSheet } from './browserSheet'
@@ -184,24 +185,36 @@ function useBrowserBack(): void {
  *  Manifest 已开 enableOnBackInvokedCallback(Capacitor App 插件走 androidx OnBackPressedDispatcher,自动桥到新 API)。
  *  手势进行中(Android 14 起系统才报,见 nativeBack.ts):这一下返回要是「滑开 / 收起一侧面板」(回列表、关抽屉),
  *  面板跟着手指走,和页内横滑同一个画法(lcl 的 drawerPreview);别的返回(关浮层、页内后退、回主页)过程中不动。
+ *  从白板画布的边上起笔被系统当成返回时,这一下什么都不做、也不画预览(boardEdge.ts)。
  *  ⚠️ 系统自己的「返回桌面」预览动画在这里**不会出现**(2026-10-13 模拟器实测,Android 15):返回回调一直启用着,
  *     系统就不画预览,连链底那一档也不画 —— 挂起是我们自己调 minimizeApp 做的。 */
 function useAndroidBack(): void {
   useEffect(() => {
     if (!window.tangu?.mobile) return // 仅原生壳;浏览器无此事件
     let sliding: 'left' | 'right' | null = null
+    let held = false // 这个手势起手时画布上正有一笔:松手前那一笔就算写完了,这一下仍不离开白板
     const stop = (): void => { if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const board = installBoardEdge(yieldEdges, (cb) => {
+      const offs = [useWorkspace.subscribe(cb), useSpaceStore.subscribe(cb), usePhonePage.subscribe(cb)]
+      return () => { offs.forEach((off) => off()) }
+    })
     const offGesture = onBackGesture((e) => {
+      if (e.phase === 'elsewhere') { board.touchElsewhere(); return }
       if (e.phase === 'start') {
         stop() // 上一个手势没等到收尾(系统没报取消)→ 先弹回去,不然它的中间态一直留在屏上、下一次也起不了手
+        held = board.holdsBack()
+        if (held) return
         const side = planBack().slide
         sliding = side && drawerPreview.begin(side) ? side : null
       } else if (e.phase === 'progress') {
         // 走了多远:从哪条边进来就按离那条边多远算(左边进来 = 手指的横向位置)
         if (sliding && typeof e.x === 'number') drawerPreview.move(e.edge === 'right' ? 1 - e.x : e.x)
-      } else stop()
+      } else { stop(); held = false; board.settle() }
     })
     const sub = CapApp.addListener('backButton', () => {
+      const stay = held || board.holdsBack()
+      held = false
+      if (stay) { stop(); board.settle(); return }
       // 松手这一刻重新算一遍,不用起手时的那份:手指按着的这段时间里可能弹出了别的东西(搜索面板、审批、浮层),
       // 那一下返回该先关它 —— 和系统不报手势过程的版本(只在松手时算一次)是同一个结果。
       const plan = planBack()
@@ -217,7 +230,7 @@ function useAndroidBack(): void {
     // 手势到一半 App 被切到后台:系统不保证报取消,回来时面板不能还停在半路
     const onHide = (): void => { if (document.hidden) stop() }
     document.addEventListener('visibilitychange', onHide)
-    return () => { offGesture(); document.removeEventListener('visibilitychange', onHide); void sub.then((h) => h.remove()) }
+    return () => { offGesture(); board.dispose(); document.removeEventListener('visibilitychange', onHide); void sub.then((h) => h.remove()) }
   }, [])
 }
 

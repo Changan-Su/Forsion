@@ -15,8 +15,9 @@ import type { ComponentType } from 'react'
 export interface ClientSurface {
   /** 本端当前能声明的能力(同步;移动端读原生 status 的缓存)。 */
   capabilities(): string[]
-  /** 转交一条 client_cmd。body 是引擎签发的原样 JSON 字符串,原生据此 claim。 */
-  exec(req: { runId: string; ackId: string; body: string }): void | Promise<void>
+  /** 转交一条 client_cmd。body 是引擎签发的原样 JSON 字符串,原生据此 claim。
+   *  local = 这条 run 跑在这台手机的本机引擎上(只有 phone 面会带):只是选路的标记,地址与令牌由原生自取。 */
+  exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void>
   /** run 终结(尽力而为:登出 / reload / 进程被杀都不会走到这里)。 */
   onRunEnd?(runId: string): void
   /** 登出 / 鉴权重置 —— 那条路径不走 endRun。 */

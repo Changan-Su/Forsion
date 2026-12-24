@@ -225,12 +225,16 @@ import { macSpaceSocket, startMacSpaceLaunchers } from './macSpaceLauncher'
 import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromDataUrl, isSpaceId, spaceShortcutReceipt, spaceIconFile, spaceShortcutMetaFile, spaceWindowIdFromUrl, windowShortcutAppUserModelId, windowShortcutLink, type WindowShortcutKind } from './spaceShortcut'
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
-import { createOrgUnitWatch, ensureOrgUnit, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
-import { createUnitSwitch } from './unitSwitch'
+import { createOrgUnitWatch, ensureOrgUnit, fetchOrgs, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
+import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
+import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type NoticeHandle, type UnitCompanion } from './unitCompanion'
+import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
+import { unitLinkAddress } from './unitLink'
+import { createBusinessPlace } from './businessPlace'
 import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
-import type { UnitLook } from '../shared/unitSwitch'
+import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
-import { LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
+import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, type BusinessPlace } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
@@ -311,7 +315,7 @@ const themesDir = (): string => join(tanguHomeDir(), 'themes')
 
 /** 另起一份 Forsion(默认那台 / 别的文件夹 Unit / 叫某台退出 / 把链接和文件交给默认那台):同一个可执行文件 + 开发版的 appPath,
  *  先清掉这一份的身份与重定向环境变量(localUnitSpawnEnv),detached + unref。拉不起来 = false。 */
-function spawnForsionInstance({ onExit, ...o }: { unitId?: string; quit?: boolean; forward?: string[]; onExit?: (code: number | null) => void } = {}): boolean {
+function spawnForsionInstance({ onExit, ...o }: { unitId?: string; quit?: boolean; background?: boolean; forward?: string[]; onExit?: (code: number | null) => void } = {}): boolean {
   try {
     const args = localUnitSpawnArgs({ appArgs: app.isPackaged ? [] : [app.getAppPath()], userDataDirSwitch: USER_DATA_DIR_SWITCH, ...o })
     const child = spawn(process.execPath, args, { env: localUnitSpawnEnv(process.env), detached: true, stdio: 'ignore' })
@@ -326,10 +330,15 @@ function spawnForsionInstance({ onExit, ...o }: { unitId?: string; quit?: boolea
 }
 /** 现在的登录;没登录 = null;auth.json 读不出 = 抛(不能当没登录)。 */
 const currentOrgUnitLogin = (): ReturnType<typeof orgUnitLogin> => orgUnitLogin(readTanguCredsStrict())
+const currentAccount = (): CurrentAccount => { try { return currentOrgUnitLogin()?.accountId ?? null } catch { return undefined } }
+/** 上一次问到的:这个账号在哪些组织里。 */
+let orgMembership: { accountId: string; ids: ReadonlySet<string> } | null = null
+const currentMembership = (): ReadonlySet<string> | null => (orgMembership && orgMembership.accountId === currentAccount() ? orgMembership.ids : null)
 /** 加入了组织就给它单独建一份 Unit(orgUnits.ts)。只有默认那台做。 */
 const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
   login: currentOrgUnitLogin,
-  orgs: (login) => fetchUsableOrgs(login, desktopServiceFetch),
+  orgs: (login) => fetchOrgs(login, desktopServiceFetch),
+  onOrgs: (accountId, orgs) => { orgMembership = { accountId, ids: new Set(orgs.map((o) => o.id)) }; ownerCompanion?.sync(); businessPlace?.check() },
   ensure: (org, accountId) => ensureOrgUnit({
     registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
     defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
@@ -348,13 +357,13 @@ function bringBackHidden(): void {
 /** 冷启动时对方带过来的外观:preload 在页面脚本之前取走写好,只给主窗、只给一次。 */
 let launchLook: UnitLook | null = null
 /** 「个人」和组织的 Unit 之间原地切换(unitSwitch.ts)。普通文件夹 Unit 不参加。 */
-const unitSwitch = PRODUCT.agentBackend && !SANDBOX && (MACHINE_OWNER || LOCAL_UNIT?.marker.org) ? createUnitSwitch({
+const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHINE_OWNER || LOCAL_UNIT?.marker.org) ? createUnitSwitch({
   registryFile: LOCAL_UNIT_REGISTRY_FILE,
   self: LOCAL_UNIT?.id ?? 'default',
   spawn: (to, onExit) => spawnForsionInstance({ ...(to === 'default' ? {} : { unitId: to }), onExit }),
   stopped: (to) => localUnitsHost?.stopped(to) ?? false,
   place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
-  hide: async () => { hiddenForSwitch = await hideWindows(mainWindow) },
+  hide: async () => { hiddenForSwitch = await hideWindows(mainWindow); unitCompanion?.windowChanged() },
   show: async (place) => {
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -366,12 +375,93 @@ const unitSwitch = PRODUCT.agentBackend && !SANDBOX && (MACHINE_OWNER || LOCAL_U
     if (process.platform === 'darwin' && app.isHidden()) app.show() // 用户「隐藏其他」过:不先放出来,窗口显示了也看不见
     bringBackHidden()
     await showAt(mainWindow!, place, present)
+    unitCompanion?.windowChanged()
     if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true }) // 从后台冒出来的 app,macOS 不一定给它键盘焦点
   },
   reappear: () => showMainWindow(),
+  watchPeer: () => !LOCAL_UNIT || !unitCompanion?.staysInBackground(),
   applyLook: (look) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:look', look) },
   log: (m) => console.log(m),
 }) : null
+
+// ── 个人和组织的 Unit 平时的配合(unitCompanion.ts):后台跑着、提醒、关窗、一起退出 ──
+/** 直接发一条系统通知。 */
+function postOsNotice(o: AppNotice): NoticeHandle | null {
+  if (!Notification.isSupported()) return null
+  const n = new Notification({ title: o.title.slice(0, 200), body: o.body.slice(0, 300), ...(o.sticky ? { timeoutType: 'never' as const } : {}) })
+  if (o.onClick) n.on('click', o.onClick)
+  n.show()
+  return { close: () => { try { n.close() } catch { /* 已收走 */ } } }
+}
+/** 发系统通知一律走这里:有组织的 Unit 时,点了要把窗口交给发通知的那份。 */
+const notifySystem = (o: AppNotice): NoticeHandle | null =>
+  (unitCompanion ? unitCompanion.notify(o) : postOsNotice({ ...o, onClick: () => { showMainWindow(); o.onClick?.() } }))
+/** 上一次渲染层来切换的时刻:handOver 靠它判断渲染层接没接。 */
+let switchAskedAt = 0
+const companionCommon = {
+  registryFile: LOCAL_UNIT_REGISTRY_FILE,
+  post: postOsNotice,
+  mainVisible: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible(),
+  showMain: () => showMainWindow(),
+  handOver: (to: string) => {
+    const asked = Date.now()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:handOver', to)
+    // 渲染层卡住或还没起来:不带外观,直接切
+    setTimeout(() => { if (switchAskedAt < asked) void unitSwitch?.switchTo(to, null).then((r) => { if (!r.ok && r.reason !== 'busy' && LOCAL_UNIT) showMainWindow() }) }, 1_500)
+  },
+  log: (m: string) => console.log(m),
+}
+const ownerCompanion = unitSwitch && MACHINE_OWNER ? createOwnerCompanion({
+  ...companionCommon,
+  unitSwitch,
+  address: unitLinkAddress(LOCAL_UNIT_REGISTRY_FILE, tmpdir()),
+  checkOrgs: (gap) => orgUnitWatch?.check(gap) ?? Promise.resolve(),
+  nameOf: (id) => localUnitsHost?.orgUnits()?.find((u) => u.id === id)?.name ?? '',
+  background: {
+    units: () => localUnitsHost?.orgUnits() ?? null,
+    account: currentAccount,
+    memberOf: currentMembership,
+    stopped: (id) => localUnitsHost?.stopped(id) ?? false,
+    spawn: (u, onExit) => localUnitsHost?.startInBackground(u.id, onExit) ?? false,
+    onChange: () => { localUnitsHost?.recheck(); businessPlace?.check() },
+  },
+}) : null
+/** 组织那边接手了商业版,个人这边就收起入口(businessPlace.ts)。 */
+const businessPlace = ownerCompanion ? createBusinessPlace({
+  account: currentAccount,
+  memberOf: currentMembership,
+  units: () => localUnitsHost?.orgUnits() ?? null,
+  ready: () => ownerCompanion.businessReady(),
+  failed: (id) => ownerCompanion.failed(id),
+  file: join(dirname(LOCAL_UNIT_REGISTRY_FILE), 'business-place.json'),
+  onChange: (place) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('localUnits:businessPlace', place) },
+}) : null
+ipcMain.handle('localUnits:businessPlace', (): BusinessPlace => { businessPlace?.check(); return businessPlace?.get() ?? { state: 'here', unitIds: [] } })
+const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOCAL_UNIT ? createUnitSideCompanion({
+  ...companionCommon,
+  unitSwitch,
+  unitId: LOCAL_UNIT.id,
+  background: LOCAL_UNIT_ARGS.background,
+  hideMain: () => { void hideWindows(mainWindow).then((others) => { hiddenForSwitch = others; unitCompanion?.windowChanged() }) },
+  dock: (shown) => {
+    if (process.platform !== 'darwin' || !app.dock || shown === app.dock.isVisible()) return
+    if (shown) void app.dock.show()
+    else app.dock.hide()
+  },
+  applyLook: (look) => { void mainRendererReady.then(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unitSwitch:look', look) }) },
+  idle: async () => {
+    const st = backend.getStatus()
+    if (quitGuards.peek() || st.state !== 'ready' || !st.url) return false
+    const a = await readRestartActivity(st.url, backend.getToken())
+    return !a.unknown && !a.tasks && !a.processes
+  },
+  quit: () => { isQuitting = true; app.quit() },
+}) : null)
+ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
+  const look = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents ? parseUnitLook(raw) : null
+  if (look) unitCompanion?.setLook(look)
+})
+ipcMain.on('localUnits:business', (e, ready: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setBusinessReady(ready === true) })
 ipcMain.on('unitSwitch:launchLook', (e) => {
   const mine = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
   e.returnValue = mine ? launchLook : null
@@ -408,6 +498,7 @@ app.on('second-instance', (_e, argv, cwd) => {
   if (LOCAL_UNIT) {
     // 装更新前默认那台发来的退出请求:走正常退出(退出前确认照旧)
     if (argv.includes(LOCAL_UNIT_QUIT_ARG)) { isQuitting = true; app.quit(); return }
+    if (argv.includes(LOCAL_UNIT_BACKGROUND_ARG)) return // 个人那份要它在后台跑:已经在跑了
     forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)])
     if (!unitSwitch?.receive()) showMainWindow()
     return
@@ -1033,7 +1124,7 @@ const remoteSafety = createRemoteSafety({
   engine: () => { const st = backend.getStatus(); return { url: st.state === 'ready' ? st.url : null, token: backend.getToken() } },
   // 急停控制器各份都有(文件夹 Unit 的引擎有自己的远程会话);全局热键是整机的,只有默认那台注册 —— 别的份注册函数恒回 false(设置页显示热键不可用)
   shortcuts: { register: (acc, cb) => (MACHINE_OWNER ? globalShortcut.register(acc, cb) : false), unregister: (acc) => globalShortcut.unregister(acc) },
-  notify: (title, body) => { if (Notification.isSupported()) new Notification({ title: title.slice(0, 200), body: body.slice(0, 300) }).show() },
+  notify: (title, body) => { notifySystem({ title, body }) },
   refreshTray: (ind) => { refreshTrayMenu(); setTrayIndicator(ind.title, ind.tooltip) },
   keepAwake,
   systemAuth: createSystemAuth({
@@ -1506,14 +1597,22 @@ const approvalDelivery = createApprovalDelivery({
     ? { cloudUrl: unitHostCloudUrl, token: loadTanguCreds().token || '', unitId: unitHostPairing.unitId, secret: unitHostPairing.secret } : null),
   t: mt,
   notify: (o) => {
+    if (!approvalE2E) {
+      let click = (): void => {}
+      const h = notifySystem({ title: o.title, body: o.body, sticky: true, onClick: () => click() })
+      return h && { ...h, onClick: (cb) => { click = cb } }
+    }
     if (!Notification.isSupported()) return null
     const n = new Notification({ title: o.title.slice(0, 200), body: o.body.slice(0, 300), timeoutType: 'never' })
     const rec = { n, closed: false }
-    approvalE2E?.notifications.push(rec)
+    approvalE2E.notifications.push(rec)
     n.show()
     return { close: () => { rec.closed = true; try { n.close() } catch { /* 已收走 */ } }, onClick: (cb) => { n.on('click', cb) } }
   },
-  openSession: (sessionId) => { showMainWindow(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(APPROVAL_OPEN_CHANNEL, { sessionId }) },
+  openSession: (sessionId) => {
+    if (!unitCompanion || approvalE2E) showMainWindow() // 有组织的 Unit 时,点通知那一下已经把窗口交给这一份了
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(APPROVAL_OPEN_CHANNEL, { sessionId })
+  },
   log: (m) => console.log(m),
 })
 if (approvalE2E) (globalThis as Record<string, unknown>).__forsionE2E = { approvalDelivery, notifications: approvalE2E.notifications }
@@ -2411,6 +2510,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
     if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
+    unitCompanion?.windowChanged()
   })
 
   {
@@ -2463,11 +2563,14 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // 隐藏 = 常驻托盘(后端/Muse 不中断);退出走和托盘「退出」同一条路(before-quit 的退出前确认、停后端照旧)。
   mainWindow.on('close', (e) => {
     if (isQuitting) return
+    if (unitCompanion?.closing()) { e.preventDefault(); return } // 组织的 Unit,个人那份还开着:收起,留在后台
     if (!MACHINE_OWNER) { isQuitting = true; app.quit(); return } // 沙箱与文件夹 Unit 不进托盘(没有托盘):关窗就停
     e.preventDefault()
     void onMainWindowClose()
   })
 
+  // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
+  if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
   loadRenderer(mainWindow)
 }
 
@@ -2569,6 +2672,7 @@ function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
     return
   }
   (presentEarly ?? restoreAndPresent)(mainWindow)
+  unitCompanion?.windowChanged()
 }
 
 // ══ 卫星窗口:独立窗(拖出的 dockview,无 ribbon)+ mini 悬浮卡片 + floating 面板 ════════
@@ -4304,7 +4408,7 @@ app.whenReady().then(async () => {
     events: ipcMain,
     broadcast: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
-      if (channel === 'auth:changed') void orgUnitWatch?.check()
+      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check() }
     },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
@@ -4379,7 +4483,7 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = orgUnitWatch ? withOrgUnitCheck(channel, rawFn, orgUnitWatch.check) : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
@@ -4503,6 +4607,7 @@ app.whenReady().then(async () => {
       if (install && !holdsUpdate(bound)) install = false
       // 没人登记退出检查(老 Extend / 兼容模式)= 原来的顺序一字不变:先关 Unit 再问。登记了才挪到两道问询之后(Codex 评审)
       const gated = syncQuitGate.has()
+      if (install) void ownerCompanion?.makeWayForUpdate(false)
       // 装更新前先关掉这台电脑上在跑的文件夹 Unit(同一份安装,文件被它们占着):最多等 15 秒,还有没关的就不装、提示一声。
       // 放在 isQuitting 之前:挡下来时这一份照常能用。
       if (!gated && install && localUnitsHost) {
@@ -4902,20 +5007,13 @@ app.whenReady().then(async () => {
 
   // 收件箱:系统通知(点击 → 聚焦窗口 + 回跳 Inbox Space)与 dock 角标。
   ipcMain.handle('inbox:notify', (_e, title: string, body: string) => {
-    if (!Notification.isSupported()) return
-    const n = new Notification({ title: String(title || '').slice(0, 200), body: String(body || '').slice(0, 200) })
-    n.on('click', () => {
-      showMainWindow()
+    notifySystem({ title: String(title || ''), body: String(body || '').slice(0, 200), onClick: () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('inbox:open')
-    })
-    n.show()
+    } })
   })
   // 通用系统通知(应用内通知统一同步发,不止收件箱;点击仅聚焦窗口)。
   ipcMain.handle('ui:notify', (_e, title: string, body: string) => {
-    if (!Notification.isSupported()) return
-    const n = new Notification({ title: String(title || '').slice(0, 200), body: String(body || '').slice(0, 200) })
-    n.on('click', () => showMainWindow())
-    n.show()
+    notifySystem({ title: String(title || ''), body: String(body || '').slice(0, 200) })
   })
   // Agent Desk 截屏(引擎 desk_screenshot 工具):渲染层给视口矩形,这里抓真实像素。
   // 用 webContents.capturePage 而不是 html2canvas 那类 DOM 复刻——webview / canvas / 原生视图
@@ -5304,6 +5402,9 @@ app.whenReady().then(async () => {
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
     unitSwitch,
+    orgIsMine: (org) => orgUnitIsMine(org, LOCAL_UNIT ? LOCAL_UNIT.marker.org?.accountId : currentAccount()),
+    backgroundFailed: (id) => ownerCompanion?.failed(id) ?? false,
+    onSwitchAsked: () => { switchAskedAt = Date.now() },
     rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
       registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
       defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
@@ -5973,7 +6074,7 @@ app.whenReady().then(async () => {
     extendBusy: () => quitGuards.peek(),
     // A running folder Unit shares this installation. The interactive install asks it to quit (with its own quit dialog);
     // unattended, nobody is there to answer that, so refuse instead. Unreadable registry / run state = running.
-    otherInstancesRunning: () => localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE),
+    otherInstancesRunning: async () => { await ownerCompanion?.makeWayForUpdate(true); return localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE) },
     otherInstancesMayBeRunning: () => localUnitsMayBeRunning(LOCAL_UNIT_REGISTRY_FILE),
     reserveInstall: process.platform === 'win32' ? () => reserveLocalUnitInstall(LOCAL_UNIT_REGISTRY_FILE) : undefined,
     engine: async () => {
@@ -7242,11 +7343,12 @@ app.whenReady().then(async () => {
   // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
   const arriving = unitSwitch?.takeAtLaunch() ?? null
   launchLook = arriving?.look ?? null
-  hideMainOnLaunch = !!arriving?.place || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
+  hideMainOnLaunch = !!arriving?.place || !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background && !mainRequested || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
   createWindow(arriving?.place ? undefined : startupMainPresentation)
   startupMainPresentation = undefined
   if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainWindow() })
   unitSwitch?.listen()
+  unitCompanion?.start()
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {
@@ -7911,6 +8013,7 @@ app.on('before-quit', (e) => {
     return
   }
   isQuitting = true // 放行 window close 拦截(否则 hide 会吞掉退出)
+  unitCompanion?.quitting() // 组织的 Unit 跟着个人一起退
   pluginDesktop?.persistNow() // 插件桌面小窗的位置(去抖里还没写的)
   for (const state of persistedDetached) {
     const win = detachedWindows.get(state.id)

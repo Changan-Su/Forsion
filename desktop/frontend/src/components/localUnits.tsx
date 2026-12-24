@@ -31,6 +31,7 @@ registerMessages({
   'unit.local.add': { zh: '添加 Unit…', en: 'Add Unit…' },
   'unit.org.personal': { zh: '个人', en: 'Personal' },
   'unit.org.opening': { zh: '正在打开「{name}」…', en: 'Opening "{name}"…' },
+  'unit.org.noBackground': { zh: '没在后台运行，收不到提醒', en: 'Not running, no alerts' },
   'unit.org.rebuild': { zh: '重新建一份', en: 'Create it again' },
   'unit.org.rebuilt': { zh: '「{name}」重新建好了', en: '"{name}" is ready again' },
   'unit.local.openFailed': { zh: '没能打开「{name}」：{error}', en: 'Couldn\'t open "{name}": {error}' },
@@ -147,6 +148,11 @@ export async function localUnitCall<T extends object = object>(run: (api: LocalU
 /** 这一份现在的外观和语言,切换 / 另开「个人」和组织时带过去。读不到 = 不带。 */
 export function currentUnitLook(): UnitLook | undefined {
   try { return collectUnitLook(localStorage) } catch { return undefined }
+}
+/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了或不用说)。 */
+export async function switchToUnit(id: string): Promise<string | null> {
+  const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
+  return r.ok ? null : localUnitErrorText(r.code, r.message) || null
 }
 
 /** 「添加到桌面」的图标字形:和面板行同一套取值(emoji / 宿主图标名 / 空 = 文件夹)。 */

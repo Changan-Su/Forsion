@@ -77,8 +77,8 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   if (bases.length === 1) registerManifestOverlay(pluginId, bases[0].id, self.overlay, scope)
 }
 
-/** ctx.app.writeFile。关着:原样返回 `write`。 */
-export function addonAppWrite<F extends (path: string, text: string) => Promise<void>>(pluginId: string, write: F): F {
+/** ctx.app.writeFile / writeFileScoped。关着:原样返回 `write`。 */
+export function addonAppWrite<F extends (path: string, text: string, ...rest: never[]) => Promise<unknown>>(pluginId: string, write: F): F {
   return addonsEnabled() ? tapAppWrite(pluginId, write) : write
 }
 

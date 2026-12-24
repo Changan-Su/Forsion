@@ -259,6 +259,8 @@
 
 /* ── 本机多 Unit(LocalUnitDialogs):「添加 Unit」「改名字和图标」用真对话框的壳(.am-app .dialog),里面按方案图 ⑦ ── */
 .am-app .dialog.lu-dlg { width: min(480px, calc(100vw - 32px)); gap: 14px; }
+.am-app .dialog-frame.dialog-overlay > .dialog.lu-dlg { width: min(480px, 100% - 24px); }
+.am-app .lu-org { display: flex; flex-direction: column; gap: 14px; }
 .am-app .dialog.lu-dlg--edit { width: min(400px, calc(100vw - 32px)); }
 /* 两种添加方式:两张并排的选择卡(选中那张底色深一档),不描边 */
 .am-app .lu-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

@@ -51,7 +51,18 @@ final class HandsClient {
      * 最近一条驱动手机的 run(急停 abort 用)。claim 成功即记,**不随单条 op 清掉**:用户多半在两步之间(模型思考时)点停止,
      * 按「只在 op 执行中才有」的旧口径那时拿不到 run、abort 根本不发(09-26 评审 P1)。对已结束的 run 发 abort 无害。
      */
-    private volatile String driverRunId;
+    private volatile Driver driver;
+    /** run 与它所在的引擎要一起记:急停必须打到发起它的那台引擎。 */
+    private static final class Driver {
+        final String runId;
+        final boolean local;
+
+        Driver(String runId, boolean local) {
+            this.runId = runId;
+            this.local = local;
+        }
+    }
+
     private CountDownLatch bindLatch;
     /** 欠伴随包的 cancelAll(没绑上时记账,绑上 / 转交前先还)。 */
     private final PhoneVerbs.PendingCancel pendingCancel = new PhoneVerbs.PendingCancel();
@@ -158,8 +169,8 @@ final class HandsClient {
     private final IHandsListener listener = new IHandsListener.Stub() {
         @Override
         public void onStop() {
-            String run = driverRunId;
-            driverRunId = null;
+            Driver run = driver;
+            driver = null;
             if (run != null) abortRun(run);
         }
     };
@@ -292,9 +303,9 @@ final class HandsClient {
         }
     }
 
-    /** 记下正在驱动手机的 run(每条 claim 成功的指令都记;见 driverRunId)。 */
-    void noteRun(String runId) {
-        driverRunId = runId;
+    /** 记下正在驱动手机的 run(每条 claim 成功的指令都记;见 driver)。 */
+    void noteRun(String runId, boolean local) {
+        driver = new Driver(runId, local);
     }
 
     /**
@@ -302,17 +313,18 @@ final class HandsClient {
      * 与每次转交指令之前先还(09-26 二轮评审 P1:原来没绑上就直接 return,这发撤销就丢了)。
      */
     void cancelAll() {
-        driverRunId = null;
+        driver = null;
         pendingCancel.owe();
         IHands b = binder;
         if (b != null && !pendingCancel.settle(() -> sendCancel(b))) dropBinder();
     }
 
     /** 急停:药丸「停止」→ onStop → 用主包自持 token 直接 abort(不经 JS,契约 §9.5)。 */
-    private void abortRun(String runId) {
+    private void abortRun(Driver run) {
         new Thread(() -> {
-            String apiBase = NativeConfig.apiBase(ctx);
-            if (apiBase != null) PhoneClaim.abort(ctx, apiBase, runId);
+            try (PhoneClaim wire = PhoneClaim.open(ctx, run.local, run.runId, null)) {
+                if (wire != null) wire.abort();
+            }
         }, "hands-abort").start();
     }
 }

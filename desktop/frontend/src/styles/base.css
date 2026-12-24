@@ -90,7 +90,7 @@
   --seg-thumb: var(--bg-card);
   --seg-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   --font-body: var(--font-ui);
-  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, 'Cascadia Mono', Consolas, monospace;
   --user-bg: rgba(28, 28, 28, 0.04);
   --tool-bg: rgba(28, 28, 28, 0.03);
   --tool-text: #5f5f5d;

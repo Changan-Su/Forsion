@@ -18,7 +18,7 @@ import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import type { GrantOperations, AddonDataExpect, AddonDataSetResult } from '../shared/addonDataAccess'
 import type { AddonRebaseAckResult, AddonRebasePendingRecords, AddonRebaseReleaseResult } from '../shared/addonRebaseIpc'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { BusinessPlace, LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
 import { storeUnitLook, type UnitLook } from '../shared/unitSwitch'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
@@ -218,6 +218,19 @@ const api = {
       const listener = (_e: unknown, look: UnitLook): void => cb(look)
       ipcRenderer.on('unitSwitch:look', listener)
       return () => { ipcRenderer.removeListener('unitSwitch:look', listener) }
+    },
+    reportLook: (look: UnitLook): void => ipcRenderer.send('localUnits:myLook', look),
+    reportBusiness: (ready: boolean): void => ipcRenderer.send('localUnits:business', ready),
+    businessPlace: (): Promise<BusinessPlace> => ipcRenderer.invoke('localUnits:businessPlace'),
+    onBusinessPlace: (cb: (place: BusinessPlace) => void): (() => void) => {
+      const listener = (_e: unknown, place: BusinessPlace): void => cb(place)
+      ipcRenderer.on('localUnits:businessPlace', listener)
+      return () => { ipcRenderer.removeListener('localUnits:businessPlace', listener) }
+    },
+    onHandOver: (cb: (to: string) => void): (() => void) => {
+      const listener = (_e: unknown, to: string): void => cb(to)
+      ipcRenderer.on('unitSwitch:handOver', listener)
+      return () => { ipcRenderer.removeListener('unitSwitch:handOver', listener) }
     },
     rename: (id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
       ipcRenderer.invoke('localUnits:rename', id, patch),

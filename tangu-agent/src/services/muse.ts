@@ -48,6 +48,7 @@ import { runWithAgentSlug, withoutRunContext } from '../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG, agentsDir, checkpointsDir, tanguHome } from '../core/tanguHome.js';
 import { backgroundClientTag } from '../core/version.js';
 import { displayText } from '../core/displayText.js';
+import { quotaExhaustedText } from '../llm/retry.js';
 
 import { loadSchedule, entriesOf, dueHere, markEntryFired, ensureEntry, validateEntryInput, type ScheduleEntry } from './agentSchedule.js';
 import { L } from '../tui/i18n.js';
@@ -1514,6 +1515,43 @@ async function recentMuseRuns(limit: number) {
     if ((rows || []).length < PAGE) break;
   }
   return picked;
+}
+
+export interface MuseFailure {
+  kind: 'quota' | 'other';
+  /** 走的是 ChatGPT 订阅(codex/ 直连),提示里点名是哪份额度 */
+  chatgpt: boolean;
+  /** 连着失败的后台轮次;只往回看 FAILURE_LOOKBACK 轮,到顶时 capped = true */
+  count: number;
+  capped: boolean;
+  /** 上游报的额度恢复时刻(ms);没报就没有 */
+  resetAt?: number;
+  error: string;
+}
+const FAILURE_LOOKBACK = 20;
+
+/** 最近收尾的后台轮次是不是连着失败(rows 新 → 旧)。排队 / 在跑 / 被停下的不算数;换过模型后旧失败不再代表现状,不报;
+ *  额度恢复时刻已过也不报,等下一轮的结果。 */
+export function museFailureOf(rows: readonly { status: string; error: unknown; model_id: unknown }[], modelId: string, now = Date.now()): MuseFailure | undefined {
+  const ended = rows.filter((r) => r.status === 'done' || r.status === 'failed');
+  const ok = ended.findIndex((r) => r.status !== 'failed' || String(r.model_id) !== modelId);
+  const count = ok < 0 ? ended.length : ok;
+  if (!count) return;
+  const raw = String(ended[0].error || '');
+  const quota = quotaExhaustedText(raw);
+  const at = quota ? Date.parse(/\bat (\d{4}-\d\d-\d\dT[\d:.]+Z)\)/.exec(raw)?.[1] || '') : NaN;
+  if (Number.isFinite(at) && at <= now) return;
+  return {
+    kind: quota ? 'quota' : 'other',
+    chatgpt: modelId.startsWith('codex/'),
+    count,
+    capped: ok < 0 && rows.length >= FAILURE_LOOKBACK,
+    ...(Number.isFinite(at) ? { resetAt: at } : {}),
+    error: displayText(raw, 200),
+  };
+}
+export async function museFailure(modelId: string): Promise<MuseFailure | undefined> {
+  return museFailureOf((await recentMuseRuns(FAILURE_LOOKBACK)).map(({ r }) => r), modelId);
 }
 
 /** 本机运行日志。只读白名单字段，续缓存沿用已结束的 runId，不能按结束时间截断。 */

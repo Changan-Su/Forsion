@@ -24,6 +24,8 @@ export const LOCAL_UNIT_REGISTRY = 'local-units.json'
 export const LOCAL_UNIT_ARG = '--forsion-unit'
 /** 与 LOCAL_UNIT_ARG 同时出现:叫已在跑的那份文件夹 Unit 退出;没在跑就什么也不做、立刻退出。 */
 export const LOCAL_UNIT_QUIT_ARG = '--forsion-unit-quit'
+/** 与 LOCAL_UNIT_ARG 同时出现:收着窗口起来(个人那份在后台拉起组织的 Unit)。已经在跑就什么也不做。 */
+export const LOCAL_UNIT_BACKGROUND_ARG = '--forsion-unit-background'
 
 /** 文件夹内的子目录名。 */
 export const LOCAL_UNIT_DIRS = { home: 'home', appData: 'app-data', workspace: 'Forsion' } as const
@@ -79,6 +81,8 @@ export interface LocalUnitRow {
   state: LocalUnitState
   /** 组织的 Unit 才有。 */
   org?: LocalUnitOrg
+  /** 组织的 Unit 试了几次都没能在后台跑起来(只有默认那台知道)。 */
+  backgroundFailed?: true
   /** 这一行就是当前这个进程自己。 */
   current: boolean
 }
@@ -123,6 +127,9 @@ export type LocalUnitsErrorCode =
 export type LocalUnitsResult<T extends object = object> = ({ ok: true } & T) | { ok: false; code: LocalUnitsErrorCode; message?: string; detail?: string }
 
 /** 渲染层看到的接口(window.tangu.localUnits);只在主窗、有本机引擎的产品形态、且不是插件沙箱时存在。 */
+/** 个人这边的商业版归谁(electron/businessPlace.ts)。unitIds = 接手的那些组织 Unit;owner = 当时的账号和它的组织。 */
+export interface BusinessPlace { state: 'here' | 'waiting' | 'moved'; unitIds: string[]; owner?: { accountId: string; orgIds: string[] } }
+
 export interface LocalUnitsApi {
   list(): Promise<LocalUnitsSnapshot>
   /** 新建并登记;parentDir 缺省 = snapshot.defaultParent。不自动打开。 */
@@ -139,6 +146,15 @@ export interface LocalUnitsApi {
   rebuildOrg(id: string): Promise<LocalUnitsResult>
   /** 切过来的那边带来的外观和语言(这一份正在跑的时候)。 */
   onLook(cb: (look: UnitLook) => void): () => void
+  /** 主进程要这边把窗口交给 to(点了那边的通知、关掉了组织的窗口):接着调 switchTo。 */
+  onHandOver(cb: (to: string) => void): () => void
+  /** 个人那份报自己现在的外观和语言,主进程转给收着的组织 Unit。 */
+  reportLook(look: UnitLook): void
+  /** 组织的 Unit 报给个人那份:商业版在这里能用了没有。 */
+  reportBusiness(ready: boolean): void
+  /** 个人这边的商业版现在归谁;每个窗口都问。 */
+  businessPlace(): Promise<BusinessPlace>
+  onBusinessPlace(cb: (place: BusinessPlace) => void): () => void
   rename(id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>>
   /** 在访达 / 资源管理器 / 文件管理器里显示文件夹。 */
   reveal(id: string): Promise<LocalUnitsResult>
