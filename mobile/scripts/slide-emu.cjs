@@ -7,6 +7,7 @@
  * probe    how long one window capture takes on each level, and the captured pictures (OUT/probe-*.png)
  * smoke    the short round: the row on the Me page, open, key, edge swipe, then the web way; a picture of each
  * check    every way in and out, and the ways a slide can be interrupted: afterwards nothing may be left on screen
+ * edges    the edge swipe over and over, taken back and let go, REPS times each: how each one ended
  * compare  the same chat opened and left again, the two ways taking turns, REPS times each → the native side's own frame
  *          records (`adb logcat -s ForsionSlide`) as a table. Not `emu:perf`: that one counts the page's frames and
  *          cannot see a view the system moves.
@@ -22,6 +23,7 @@ const ACTIVITY = `${PKG}/com.forsion.tangu.AppActivity`
 const OUT = path.resolve(process.env.OUT || path.join(__dirname, '../outputs/slide-emu'))
 const STEPS = (process.env.STEP || 'probe,check,compare').split(',')
 const REPS = Number(process.env.REPS || 10)
+const THROTTLE = Number(process.env.THROTTLE || 1) // compare: the page's main thread this many times slower, closer to a phone
 const load = () => os.loadavg()[0].toFixed(1)
 fs.mkdirSync(OUT, { recursive: true })
 
@@ -144,6 +146,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       if (n.active || n.shifted || n.covers || n.held) bad.push(`native ${JSON.stringify(n)}`)
       if (p.slide || p.drag || p.inline) bad.push(`page ${JSON.stringify(p)}`)
       if (want && p.nav !== want) bad.push(`on ${p.nav}, wanted ${want}`)
+      if (want === '' && !p.nav) return bad // left for the Home page: no two levels there
       if (!p.nav || (p.nav === 'list' ? p.list !== 0 || p.main <= 0 : p.main !== 0 || p.list >= 0)) bad.push(`placed ${JSON.stringify(p)}`)
       return bad
     }
@@ -152,6 +155,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     const reset = async (level) => {
       await slow(false)
       if (await cdp.eval("document.querySelector('.mb-shell').hasAttribute('data-phone-page')")) await cell('tangu')
+      if (!(await cdp.eval(NAV))) await cell('tangu') // a case that ended on the Home page
       if ((await cdp.eval(NAV)) !== level) { if (level === 'list') await back(); else await open() }
     }
     let count = 0
@@ -187,7 +191,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       h.adb('shell', [`input motionevent DOWN 2 ${y}`, ...moves, `input motionevent UP ${x(way === 'cancel' ? 0.01 : 0.55)} ${y}`].join('; '))
       if (picture) h.adb('pull', '/data/local/tmp/slide-edge.png', path.join(OUT, `mid-edge-${way}.png`))
     }
-    const wantsEdge = STEPS.some((x) => x === 'smoke' || x === 'check')
+    const wantsEdge = STEPS.some((x) => x === 'smoke' || x === 'check' || x === 'edges')
     const buttons = wantsEdge && h.adb('shell', 'settings', 'get', 'secure', 'navigation_mode').trim() !== '2'
     if (buttons) { h.adb('shell', 'cmd', 'overlay', 'enable', 'com.android.internal.systemui.navbar.gestural'); await h.pause(4000) }
 
@@ -219,7 +223,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       await check('switched to the web way', async () => flip('page'), 'list', { from: 'list' })
       await drive('page')
       await check('web way: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
-      await check('web way: back', async () => h.key(4), 'list', { from: 'detail', by: 'page' })
+      await check('web way: back', barBack, 'list', { from: 'detail', by: 'page' })
       await drive('system')
     }
 
@@ -230,8 +234,10 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       await check('back by the capsule', barBack, 'list', { from: 'detail', ...K })
       await check('back by the key', async () => h.key(4), 'list', { from: 'detail', ...K })
       await check('open, slowed down', pictured(async () => tapRow(), 'mid-system-open'), 'detail', { from: 'list', dur: true, ...K })
-      await check('back, slowed down', pictured(async () => h.key(4), 'mid-system-back'), 'list', { from: 'detail', dur: true, ...K })
-      await check('back again half way', async () => { h.key(4); await h.pause(900); h.key(4); await h.pause(1500) }, '', { from: 'detail', dur: true, by: 'system' })
+      // From Android 14 on the back key is a gesture too (its own spring, `--mb-dur` does not reach it): what has to be caught
+      // half way starts from the capsule.
+      await check('back, slowed down', pictured(barBack, 'mid-system-back'), 'list', { from: 'detail', dur: true, ...K })
+      await check('back again half way', async () => { await barBack(); await h.pause(900); h.key(4); await h.pause(1500) }, '', { from: 'detail', dur: true, by: 'system' })
       h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1200) // that second back may have left the app
       await check('a touch half way', async () => { tapRow(); await h.pause(900); h.tapAt(Math.round(size[0] / 2), Math.round(size[1] * 0.45)) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'touch' })
       await check('back with the keyboard up', async () => {
@@ -242,33 +248,51 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       }, 'list', { from: 'detail', by: 'page' })
       const auto = h.adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation').trim()
       h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
-      await check('rotate half way', async () => { h.key(4); await h.pause(900); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); await h.pause(2500); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); await h.pause(2500) }, '', { from: 'detail', dur: true, by: 'system', end: 'resize' })
+      await check('rotate half way', async () => { await barBack(); await h.pause(900); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); await h.pause(2500); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); await h.pause(2500) }, '', { from: 'detail', dur: true, by: 'system', end: 'resize' })
       h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0')
       h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', auto)
-      await check('leave the app half way and return', async () => { h.key(4); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { from: 'detail', dur: true, by: 'system', end: 'paused' })
+      await check('leave the app half way and return', async () => { await barBack(); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { from: 'detail', dur: true, by: 'system', end: 'paused' })
       await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', ...K })
       await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
       await check('edge swipe right after that', async () => edge('commit'), 'list', { by: 'system', end: 'done' })
       await check('a flick from the edge', async () => h.adb('shell', 'input', 'swipe', '2', String(Math.round(size[1] / 2)), String(Math.round(size[0] * 0.6)), String(Math.round(size[1] / 2)), '90'), 'list', { from: 'detail', by: 'system' })
       await drive('page')
       await check('switched off: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
-      await check('switched off: back', async () => h.key(4), 'list', { from: 'detail', by: 'page' })
+      await check('switched off: back', barBack, 'list', { from: 'detail', by: 'page' })
       await check('switched off: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })
       await check('switched off: open, slowed down', pictured(async () => tapRow(), 'mid-page-open'), 'detail', { from: 'list', dur: true, by: 'page' })
       await drive('system')
     }
     if (buttons) h.adb('shell', 'cmd', 'overlay', 'disable', 'com.android.internal.systemui.navbar.gestural')
 
+    if (STEPS.includes('edges')) {
+      await drive('system')
+      const tally = {}
+      for (let i = 0; i < REPS * 2; i++) {
+        const way = i % 2 ? 'commit' : 'cancel'
+        await reset('detail')
+        h.adb('logcat', '-c')
+        edge(way)
+        await h.pause(1800)
+        const log = lines().map((l) => fields(l)), at = await cdp.eval(NAV), bad = await clean(at)
+        const key = `${way}: ${log.map((f) => `${f.by}/${f.end || '-'}`).join('+') || 'no slide'} → ${at}${bad.length ? ` LEFT OVER ${bad.join('; ')}` : ''}`
+        tally[key] = (tally[key] || 0) + 1
+        if (bad.length) failed++
+      }
+      console.log(`edges, load ${load()}\n${Object.entries(tally).map(([k, n]) => `  ${n} × ${k}`).join('\n')}`)
+    }
+
     if (STEPS.includes('compare')) {
       await reset('list')
       await open(); await back() // both ways start from a chat that has been loaded
       const got = {}
       const before = load()
+      if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE })
       for (let i = 0; i < REPS * 2; i++) {
         const by = i % 2 ? 'page' : 'system'
         await drive(by)
         h.adb('logcat', '-c')
-        await open(); await h.pause(600); await back(); await h.pause(600)
+        await open(); await h.pause(600); await barBack(); if (!(await nav('list'))) throw new Error('the capsule did not lead back'); await h.pause(1500) // the key would be a gesture, timed by its own spring
         for (const l of lines()) { const f = fields(l); (got[`${f.by} ${f.dir}`] ||= []).push(f) }
       }
       await drive('system')
@@ -276,7 +300,8 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       const COLS = [['n', (r) => r.length], ['lift → moving ms', (r) => mid(r, 'lift')], ['frames', (r) => mid(r, 'frames')], ['longest gap ms', (r) => mid(r, 'maxGap')], ['gaps > 25 ms', (r) => mid(r, 'over25')], ['capture ms', (r) => mid(r, 'capture')], ['new frame ms', (r) => mid(r, 'wait')], ['board used', (r) => r.filter((x) => x.board === '1').length]]
       const table = [`| median (min–max) | ${COLS.map((c) => c[0]).join(' | ')} |`, `|---|${COLS.map(() => '---').join('|')}|`,
         ...['page open', 'system open', 'page back', 'system back'].map((k) => `| ${k} | ${COLS.map((c) => (got[k] ? c[1](got[k]) : '-')).join(' | ')} |`)].join('\n')
-      console.log(`load ${before} → ${load()}\n${table}`)
+      if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+      console.log(`load ${before} → ${load()} · page slowed down ${THROTTLE}×\n${table}`)
       fs.writeFileSync(path.join(OUT, 'compare.md'), `load ${before} → ${load()}\n\n${table}\n`)
       fs.writeFileSync(path.join(OUT, 'compare.json'), JSON.stringify(got, null, 1))
     }
