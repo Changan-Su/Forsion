@@ -289,7 +289,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  * 到期刷新写回同一文件,和开第二个桌面实例的行为一致。绝不碰 ~/.forsion-dev/tangu 的 state.db。
  * 凭证只在引擎启动时装载一次(main.ts loadOAuthDirectProviders),跑到一半 token 过期会 401 —— 台架十来分钟够用,别拿它跑小时级。
  * 产物:<out>/report.md + results.json + engine.log(缺省 os.tmpdir()/tangu-live-<时间戳>/,--out 可改)。
- * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟;到点也出报告)= 1。
+ * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟,webchat 30 分钟;到点也出报告)= 1。
  * ponytail: 顺序跑、无重试、断言只钉「链路走通 + 事实命中」;模型答偏与引擎坏在 detail 里分开写,不自动重跑。
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -1372,7 +1372,7 @@ const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('foreignreasoning') ||
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
 const faultLog = () => { try { return readFileSync(`${FAULT_FILE}.log`, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || 15 * 60_000));
+const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || (ONLY.has('webchat') ? 30 : 15) * 60_000)); // webchat:模型写完网页还会起服务自己验,四个 run 常超过 15 分钟
 const PHONE_SET = opt('phone-set', 'all');
 if (!['all', 't1', 't2'].includes(PHONE_SET)) { console.error(`--phone-set 只认 all|t1|t2,收到 ${PHONE_SET}`); process.exit(2); }
 const SANDBOX = opt('sandbox', process.env.TANGU_LIVE_SANDBOX || 'auto');

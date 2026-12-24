@@ -81,7 +81,7 @@ export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
   const legs = await Promise.all(plan.map(async (p) => {
     const proj = join(workspace, `webchat-${p.key}-${Date.now()}`);
     mkdirSync(proj, { recursive: true });
-    const ev = await run(`live-webchat-${p.key}-${Date.now()}`, p.ask, 900_000, { agentSlug: p.slug, cwd: proj, approvalMode: 'full-auto', debugSystemPrompt: true }, undefined, () => 'approve');
+    const ev = await run(`live-webchat-${p.key}-${Date.now()}`, p.ask, 1_500_000, { agentSlug: p.slug, cwd: proj, approvalMode: 'full-auto', debugSystemPrompt: true }, undefined, () => 'approve');
     cpSync(proj, join(out, 'webchat-evidence', p.key), { recursive: true });
     const src = code(proj);
     const checks = src ? p.checks(judgePage(src)) : [['写出网页', false]];

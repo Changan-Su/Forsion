@@ -83,8 +83,8 @@ draw();
 
 - Always draw from `chat.messages`, whatever the layout: a card per question is a user message and the assistant message after it. The chat is already remembered, so do not copy it into your own array or storage.
 - When an answer fails, show `error` and a button that calls `chat.retry()`. Never put text you wrote yourself in the place of an AI answer, not even as a fallback.
-
-- Answers are untrusted text: put them on the page with `forsion.chat.render()`, never with `innerHTML`.
+- Answers are untrusted Markdown: put them on the page with `forsion.chat.render()`, which returns safe elements to `append`. Do not write your own escaping or Markdown code, and never use `innerHTML`.
+- `quote` is a passage the visitor picked for this one question. The page content belongs in `about`, which is sent with every question.
 - `chat.greeting` and `chat.suggestions` are not in `messages`; draw them while `messages` is empty.
 - Neither form needs `forsion.user()` or `forsion.login()` first.
 - Stop keeps what has been written and ends the wait. On a published page the answer is still finished in the cloud and still counts, so never say that stopping saves quota.
