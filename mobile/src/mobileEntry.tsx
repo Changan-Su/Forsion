@@ -44,6 +44,7 @@ import { installPhoneGuideHost } from './phoneGuide'
 import { installTapRipple } from './tapRipple'
 import { installPhonePageViews } from './phonePages'
 import './plugins/penzorMobile.css'
+import { App as CapApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 
 window.addEventListener('error', (e) => { console.error('[tangu-mobile] window error:', e.error || e.message) })
@@ -66,7 +67,11 @@ try {
   // ⚠️check:parity 抓不到这条(`setTr(translate)` 不是「导入名直接调用」那种形态,属它已登记的假阴性)。
   useApp.getState().setTr(translate)
   seedSingleColumnSpaceWindow()
-  installEngine(activateTangu)
+  installEngine(activateTangu, { explicitMediaResume: Capacitor.getPlatform() === 'android' })
+  // Preserve the position on interruptions. Resuming the Activity must never start audio on its own.
+  const interruptMedia = () => window.dispatchEvent(new Event('forsion:media-interruption'))
+  if (Capacitor.isNativePlatform()) void CapApp.addListener('pause', interruptMedia).catch(() => {})
+  document.addEventListener('visibilitychange', () => { if (document.hidden) interruptMedia() })
   installNativeModelPicker()
   // Android 原生半屏(菜单 / 输入 / 确认)与原生顶栏:都是可选宿主,非 Android 或插件缺席时整段早退。
   // 顶栏必须在首次渲染前装上,单列壳首帧就不画 Web 胶囊顶栏(否则先闪一下再消失)。
