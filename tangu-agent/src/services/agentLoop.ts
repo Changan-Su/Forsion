@@ -4246,7 +4246,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let parkedWake: (() => void) | null = null; // 收尾闸门等拍板时挂的唤醒
     // 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):只给本机交互 run —— 远程(含中途被远端插话染色)/ 通道 / 无人值守 / 团队成员不移交,
     // 每次调用现判。到时限移交(run_bash)同一口径:无人值守的 run 自己取不走结局(takeBgRows 同一道闸),
-    // Muse 那种还会因为交回那一轮不带 input.background 而被 runCategory 算成本机来源,所以那边到时限仍是停掉。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
+    // 且交回那一轮不带 input.background,Muse 的会被 runCategory 算成本机来源;所以无人值守到时限仍是停掉。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
     const handoffAllowed = (): boolean => execMode === 'host' && !isTeamMember && runCategory(input, runId) === 'local';
     // 一条插话只移交一条命令:同一批里后面那条串行命令起跑时它还排着,但不能再把那条也挤进后台(两条并发跑,
     // 后一条可能读到前一条没写完的产物,Codex 11-21 P1-6)。远端插话不移交(路由在入队之后才染色,这里按消息自己的标记判)。

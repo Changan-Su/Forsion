@@ -4,9 +4,11 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import os from 'node:os';
+import path from 'node:path';
 import { executeTool } from '../src/tools/registry.js';
 import { createTanguProfile } from '../src/profiles/tangu.js';
 import { disposeAllProcesses, listProcesses, processOutput, startBackgroundProcess } from '../src/tools/processRegistry.js';
+import { scopeAmadeusWork } from '../src/tools/amadeusWorkContext.js';
 import { endReasonOf, formatHandoffUpdate } from '../src/services/steerHandoff.js';
 import { BACKGROUND_UPDATE_HEADERS, parseBackgroundUpdate } from '../src/contracts/approvalQueue.js';
 import { messageEvidence } from '../src/services/compactionSources.js';
@@ -57,6 +59,18 @@ describe.skipIf(process.platform === 'win32')('run_bash 到时限', () => {
     expect(messageEvidence({ role: 'user', content: update }).producer).toBe('background');
   });
 
+  it('已落库的旧开头句仍认作后台结局行(字面量,不随常量变)', () => {
+    const row = '<background_update>\nCommands that were moved to the background when the user sent a message have ended:\n\n[finished] process bg_1 (run_bash call c): npm test\nIt exited with code 0 after 5s in total.\n</background_update>';
+    expect(messageEvidence({ role: 'user', content: row }).producer).toBe('background');
+  });
+
+  it('碰到在线工作副本的命令不带移交通道(它的改动要等命令结束才算数)', () => {
+    const root = path.join(os.tmpdir(), 'amadeus-copy');
+    const ctx = context({ cwd: root, amadeusVault: { managed: true, kind: 'online' }, amadeusWork: { root } });
+    const call: any = { id: 'c', type: 'function', function: { name: 'run_bash', arguments: '{"command":"true"}' } };
+    expect(scopeAmadeusWork(call, ctx)).toMatchObject({ amadeusWorkAccess: true, steerHandoff: undefined });
+  });
+
   it('移交后的命令在交付证据里是「未知」,不是已完成', async () => {
     const ctx = context();
     const tracker = new DeliveryTracker('run');
@@ -98,22 +112,22 @@ describe.skipIf(process.platform === 'win32')('run_bash 到时限', () => {
     const ran = r.result.match(new RegExp(`exit_code: ${code} \\| wall_time: ([\\d.]+)s\\n`));
     expect(Number(ran?.[1])).toBeLessThan(1);
     expect(r.result).not.toContain('timed out');
-    expect(r.result).toContain('That leftover process was stopped.');
+    expect(r.result).toContain('has since been stopped or has exited.');
     expect(listProcesses(ctx.sessionId)).toEqual([]);
     await until(() => !alive(Number(/child:(\d+)/.exec(r.result)![1])));
   });
 
   it('子进程脱离了进程组、清不掉 → 照样返回真实退出码,写明可能还在跑', async () => {
     const ctx = context();
-    const escape = `${JSON.stringify(process.execPath)} -e "const c=require('child_process').spawn('sleep',['6'],{detached:true,stdio:'inherit'});console.log('child:'+c.pid);c.unref()"`;
-    const r = await bash(escape, ctx, 1500);
+    const escape = `${JSON.stringify(process.execPath)} -e "const c=require('child_process').spawn('sleep',['15'],{detached:true,stdio:'inherit'});console.log('child:'+c.pid);c.unref()"`;
+    const r = await bash(escape, ctx, 4000);
     const pid = Number(/child:(\d+)/.exec(r.result)![1]);
     try {
       expect(r.result).toContain('exit_code: 0');
       expect(r.result).toContain('may still be running');
       expect(alive(pid)).toBe(true);
     } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } }
-  });
+  }, 15_000);
 
   it('秘密变量:移交结果扣下半截行,run 收尾清表后进程输出仍打码', async () => {
     const ctx = context();

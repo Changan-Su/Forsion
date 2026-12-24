@@ -243,8 +243,8 @@ interface BashRun {
   stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; cutover?: boolean;
   /** 仍在跑、交给调用方登记进后台进程表的子进程,以及移交的原因。 */
   handedOff?: { child: ChildProcess; reason: 'steer' | 'timeout' };
-  /** 命令在时限内就退出了,是它留下的子进程占着输出管道才等到时限。ranMs = 命令自己的用时;stopped = 清理后管道确实关了。 */
-  leftover?: { ranMs: number; stopped: boolean };
+  /** 命令在时限内就退出了,是它留下的子进程占着输出管道才等到时限。ranMs = 命令自己的用时;released = 清理后管道确实关了(子进程被停,或恰好自己退了)。 */
+  leftover?: { ranMs: number; released: boolean };
 }
 
 /** canMoveOnTimeout:到时限、命令仍在跑时现问一次,true → 移交而不杀。 */
@@ -302,7 +302,7 @@ function runBash(
       signal?.removeEventListener('abort', onAbort);
       resolve({
         stdout, stderr, code: leftover ? exited!.code ?? -1 : code, timedOut, aborted, cutover: isCutoverCommand(child),
-        ...(leftover ? { leftover: { ranMs: exited!.at - startedAt, stopped: closed } } : {}),
+        ...(leftover ? { leftover: { ranMs: exited!.at - startedAt, released: closed } } : {}),
       });
     };
     const moveOut = (reason: 'steer' | 'timeout'): void => {
@@ -468,7 +468,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         out += ' (aborted)';
       } else if (r.leftover) {
         out += `\nNote: the command itself exited with the code above. A process it left running in the background kept its output open, so this call returned only at the ${timeout}ms limit. ` +
-          (r.leftover.stopped ? 'That leftover process was stopped.' : 'That leftover process could not be confirmed stopped and may still be running.') +
+          (r.leftover.released ? 'That leftover process has since been stopped or has exited.' : 'That leftover process could not be confirmed stopped and may still be running.') +
           ' Start processes that must keep running with run_background instead.';
       }
       // 本 run 的秘密变量(secret_env)万一被脚本打印出来,不进模型上下文,也不进截断落盘的那份
