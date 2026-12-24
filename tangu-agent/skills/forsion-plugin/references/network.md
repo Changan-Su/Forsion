@@ -16,7 +16,7 @@ Enforced per hop: https on the default port (443) only; IP literals and names re
 
 ## ctx.net.download (2026-12-24+)
 
-**`ctx.net.download?(url, path, { onProgress?, signal?, maxBytes? }) → Promise<{ path, bytes, contentType }>`** streams a file into the current vault without the 10 MB limit. Desktop with a **local** vault open only; the method itself is absent on online vaults, web, mobile and older hosts, and switching vaults changes that → test `if (ctx.net?.download)` right before each use, and fall back to `ctx.net.request` + `ctx.app.writeBytes` for files under 10 MB.
+**`ctx.net.download?(url, path, { onProgress?, signal?, maxBytes? }) → Promise<{ path, bytes, contentType }>`** streams a file into the current vault without the 10 MB limit. Desktop with a **local** vault open only; the method itself is absent on online vaults, web, mobile and older hosts, and switching vaults changes that → test `if (ctx.net?.download)` right before each use. On an older desktop host, files under 10 MB can go through `ctx.net.request` + `ctx.app.writeBytes`; `writeBytes` overwrites, so check `ctx.app.stat` first.
 
 ```js
 try {
@@ -26,6 +26,7 @@ try {
   if (e.code === 'net_exists') { /* already there, untouched: keep it or pick another name */ }
   else if (e.code === 'net_failed' && e.status === 403) { /* signed link expired: get a fresh one, retry */ }
   else if (e.code === 'net_write_failed') throw e            // disk full / no permission / vault switched: stop the whole job
+  else { /* net_bad_request = this path cannot be a file (name too long …); others: this one file failed */ }
 }
 ```
 

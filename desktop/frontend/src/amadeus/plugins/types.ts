@@ -2118,7 +2118,8 @@ export type PluginNetErrorCode =
   | 'net_bad_url'
   /** Bad `init`: unsupported method, a body on GET/HEAD, a header the host sets itself (Host, Content-Length,
    *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. download: `path` is not a file path
-   *  inside the vault, or `maxBytes` is not a positive number. */
+   *  inside the vault or cannot be a file name here (too long, forbidden characters), or `maxBytes` is not a positive
+   *  number. */
   | 'net_bad_request'
   /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects, too many requests at once.
    *  `err.message` says which. download: also any answer that is not a whole file (4xx, 5xx, 204, 206 …); then
@@ -2188,7 +2189,8 @@ export interface PluginNetApi {
   download?(url: string, path: string, opts?: {
     /** Called about five times a second. `total` is null when the server does not say how large the file is. */
     onProgress?: (p: { bytes: number; total: number | null }) => void
-    /** Aborting rejects with an `AbortError`, once the partial file is gone. */
+    /** Aborting rejects with an `AbortError`, once the partial file is gone. An abort that comes while the finished file
+     *  is being put in place is too late: the promise resolves. */
     signal?: AbortSignal
     /** Largest file to accept, in bytes. Default 1 GiB (1 073 741 824); anything above 5 GiB counts as 5 GiB. */
     maxBytes?: number

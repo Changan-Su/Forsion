@@ -236,6 +236,16 @@ describe('④ stays inside the vault', () => {
     expect(readdirSync(outside)).toEqual([])
   })
 
+  it('a path that cannot hold a file is about that file only, not the disk', async () => {
+    const transport = vi.fn(fake(() => ({})))
+    const { get } = setup(transport)
+    for (const p of ['note.md/x', 'note.md/new/x', 'x'.repeat(300)]) expect(await get(p), p).toMatchObject({ ok: false, code: 'net_bad_request' })
+    const windows = setup(transport, { platform: 'win32' })
+    for (const p of ['what?.png', 'note.md:hidden', 'a/b|c']) expect(await windows.get(p), p).toMatchObject({ ok: false, code: 'net_bad_request' })
+    expect(transport).not.toHaveBeenCalled()
+    expect(await setup(fake(() => ({}))).get('what? (第 1 版).png')).toMatchObject({ ok: true })
+  })
+
   it('a folder replaced by a link to the outside during the download', async () => {
     const outside = path.join(dir, 'outside')
     mkdirSync(outside)
@@ -305,6 +315,40 @@ describe('⑥ concurrency and leftovers', () => {
     half.go()
     expect(await good).toMatchObject({ ok: true })
     expect(snapshot()).toEqual({ 'note.md': 'mine', New: null, 'New/good.bin': 'first half,second' })
+  })
+
+  it('one that fails while being put in place does not take the folder from under another', async () => {
+    let link!: () => void
+    const gate = new Promise<void>((r) => { link = r })
+    let first = true
+    const io = { link: async (from: string, to: string) => {
+      if (!first) return fs.link(from, to)
+      first = false
+      await gate
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    }, open: async (p: string, flags: string) => { if (p.endsWith('one')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return fs.open(p, flags) } } as unknown as DownloadDeps['io']
+    const { get } = setup(fake(() => ({ body: [Buffer.from('x')] })), { io })
+    const runs = [get('New/one')]
+    await vi.waitFor(() => expect(existsSync(path.join(root, 'New'))).toBe(true))
+    runs.push(get('New/two'))
+    await new Promise((r) => setTimeout(r, 30))
+    link()
+    expect((await Promise.all(runs)).map((r) => r.ok)).toEqual([false, true])
+    expect(snapshot()).toEqual({ 'note.md': 'mine', New: null, 'New/two': 'x' })
+  })
+
+  it('a cancel is honoured up to the last step, and reported as saved after it', async () => {
+    const late: { act: () => void } = { act: () => {} }
+    const io = { link: async (from: string, to: string) => { late.act(); return fs.link(from, to) } } as unknown as DownloadDeps['io']
+    const { downloads, get } = setup(fake(() => ({ body: [Buffer.from('x')] })), { io, vault: {
+      root: () => root, resolve: (rel) => ({ rel, abs: path.join(root, rel) }), resolvesInside, committed: () => {},
+      publish: async (_o, _r, rel, fn) => { if (rel === 'New/early') downloads.cancel(1, 'e'); await fn() },
+    } })
+    expect(await get('New/early', { id: 'e' })).toMatchObject({ ok: false, aborted: true })
+    expect(snapshot()).toEqual({ 'note.md': 'mine' })
+    late.act = () => downloads.cancel(1, 'l')
+    expect(await get('late', { id: 'l' })).toMatchObject({ ok: true })
+    expect(snapshot()).toEqual({ 'note.md': 'mine', late: 'x' })
   })
 
   it('sweeps only abandoned temporary files', async () => {

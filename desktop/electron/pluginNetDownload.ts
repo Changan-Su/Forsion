@@ -3,7 +3,7 @@
  *
  * 联网:白名单、https / 443、连接时的 DNS 闸、逐跳重判重定向全在 pluginNet.ts 的 followHops,这里不另写。
  *
- * 写盘(每一条都不能少,改之前先看 pluginNetDownload.test.ts):
+ * 写盘(测试在 pluginNetDownload.test.ts):
  *  · 路径来自渲染层,按不可信输入收:必须落在当前智库里,途中的符号链接也不许把它带出去。
  *  · 先写智库根目录里的临时文件,收完、fsync 之后才建目标目录、用 link 一步变成目标文件;目标已经存在就是 net_exists,绝不覆盖。
  *    临时文件不放目标目录:下载要好几分钟,用户中途给那个文件夹改名,临时文件会跟着走,清理时就找不到了。
@@ -52,6 +52,7 @@ export interface DownloadDeps extends PluginNetDeps {
   idleMs?: number
   /** 测试替换:写盘的那几步。 */
   io?: Partial<Pick<typeof fs, 'open' | 'link' | 'rename'>>
+  platform?: NodeJS.Platform
   warn?(msg: string): void
 }
 
@@ -61,8 +62,18 @@ interface Job { owner: number; id: string; pluginId: string; root: string; stop(
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code
 const missing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) === 'ENOTDIR'
 const exists = (): NetError => new NetError('net_exists', 'something already exists at this path')
-const writeFailure = (e: unknown): NetError => e instanceof NetError ? e
-  : new NetError('net_write_failed', codeOf(e) === 'ENOSPC' ? 'the disk is full' : (e instanceof Error ? e.message : String(e)).slice(0, 300))
+/** 路径本身存不了(名字太长、路径中间是个文件):只跟这一个文件有关,不是磁盘出了问题。 */
+const BAD_PATH = new Set(['ENAMETOOLONG', 'ENOTDIR', 'EINVAL', 'EILSEQ'])
+/** Windows 文件名里不许有的字符。`:` 还会写进已有文件的附加数据流。 */
+const WINDOWS_FORBIDDEN = /[<>:"|?*\x00-\x1f]/
+function writeFailure(e: unknown): NetError {
+  if (e instanceof NetError) return e
+  const code = codeOf(e)
+  if (code && BAD_PATH.has(code)) return new NetError('net_bad_request', `this path cannot hold a file (${code})`)
+  if (code === 'ENOSPC' || code === 'EDQUOT') return new NetError('net_write_failed', 'the disk is full')
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return new NetError('net_write_failed', `no permission to write in the vault (${code})`)
+  return new NetError('net_write_failed', code ? `the file could not be saved (${code})` : e instanceof Error ? e.message.slice(0, 300) : 'the file could not be saved')
+}
 export const VAULT_GONE = 'the vault was closed or switched'
 
 export function createPluginDownloads(deps: DownloadDeps) {
@@ -71,6 +82,8 @@ export function createPluginDownloads(deps: DownloadDeps) {
   /** 这个进程正在写的临时文件。电脑睡了半小时再醒,它们的修改时间也会很旧。 */
   const live = new Set<string>()
   let seq = 0
+  /** 「放进库里」一次只做一个:一个没放成、正收回自己新建的空目录时,别的不会正要往那个目录里放。 */
+  let placing: Promise<unknown> = Promise.resolve()
 
   async function run(owner: number, id: unknown, pluginId: unknown, url: unknown, rel: unknown, init: unknown,
     onProgress: (p: { bytes: number; total: number | null }) => void): Promise<PluginNetDownloadResult> {
@@ -88,6 +101,7 @@ export function createPluginDownloads(deps: DownloadDeps) {
     let target: { abs: string; rel: string }
     try { target = deps.vault.resolve(rel) } catch { return refuse('net_bad_request', 'path leads outside the vault') }
     if (target.abs === root) return refuse('net_bad_request', 'path must name a file inside the vault')
+    if ((deps.platform ?? process.platform) === 'win32' && WINDOWS_FORBIDDEN.test(target.rel)) return refuse('net_bad_request', 'path has characters that Windows does not allow in file names')
 
     const ctl = new AbortController()
     let reason: StopReason | null = null
@@ -164,9 +178,10 @@ export function createPluginDownloads(deps: DownloadDeps) {
       onProgress({ bytes, total })
 
       try {
-        await deps.vault.publish(owner, root, target.rel, async () => {
-          if (reason) throw new Error(reason)
-          await putInPlace(root, temp, target.abs)
+        await deps.vault.publish(owner, root, target.rel, () => {
+          const turn = placing.then(() => putInPlace(root, temp, target.abs, () => { if (reason) throw new Error(reason) }))
+          placing = turn.catch(() => {})
+          return turn
         })
       } catch (e) { throw writeFailure(e) }
       try { deps.vault.committed(target.rel, bytes) } catch (e) { deps.warn?.(`[plugin-net] ${target.rel}: saved, but announcing it failed: ${String(e)}`) }
@@ -195,16 +210,19 @@ export function createPluginDownloads(deps: DownloadDeps) {
 
   /** 目标路径上什么都没有才往下走。读不出来 = 不知道,按失败算,不当成没有。 */
   async function assertFree(root: string, abs: string): Promise<void> {
-    const found = await assertInside(root, abs).then(() => fs.lstat(abs).catch((e) => { if (missing(e)) return null; throw e })).catch((e) => { throw writeFailure(e) })
+    const found = await assertInside(root, abs).then(() => fs.lstat(abs).catch((e) => { if (codeOf(e) === 'ENOENT') return null; throw e })).catch((e) => { throw writeFailure(e) })
     if (found) throw exists()
   }
 
-  async function putInPlace(root: string, temp: string, abs: string): Promise<void> {
+  /** assertWanted:已经取消就抛。过了最后一次检查才到的取消算晚了,文件照样进库,调用按成功返回。 */
+  async function putInPlace(root: string, temp: string, abs: string, assertWanted: () => void): Promise<void> {
+    assertWanted()
     await assertInside(root, abs) // 建目录之前判:下载已经过了很久,途中的目录可能变了
     const dir = path.dirname(abs)
     const first = await fs.mkdir(dir, { recursive: true })
     try {
       await assertInside(root, abs)
+      assertWanted()
       await linkIntoPlace(temp, abs)
     } catch (e) {
       // 收回自己新建的目录;rmdir 只删得掉空的,里面有了别人的东西就停
@@ -221,9 +239,10 @@ export function createPluginDownloads(deps: DownloadDeps) {
     // 这个卷不支持硬链接(exFAT、部分网络盘,各系统报的错误码不一样):先独占建一个空的占住名字,再把临时文件换上去
     let placeholder: fs.FileHandle
     try { placeholder = await io.open(abs, 'wx') } catch (e) { throw codeOf(e) === 'EEXIST' ? exists() : e }
-    const mine = await placeholder.stat({ bigint: true }).finally(() => placeholder.close())
-    const untouched = (now: { ino: bigint; size: bigint } | null): boolean => !!now && now.ino === mine.ino && now.size === 0n
+    let mine: bigint | null = null
+    const untouched = (now: { ino: bigint; size: bigint } | null): boolean => !!now && (mine === null || now.ino === mine) && now.size === 0n
     try {
+      mine = (await placeholder.stat({ bigint: true }).finally(() => placeholder.close())).ino
       if (!untouched(await fs.lstat(abs, { bigint: true }))) throw exists() // 占位的这一下被别的程序写了 / 换了
       await io.rename(temp, abs)
     } catch (e) {

@@ -318,6 +318,7 @@ export async function pluginNetRequest(pluginId: unknown, rawUrl: unknown, rawIn
 
 async function requestOnce(pluginId: string, rawUrl: unknown, rawInit: unknown, deps: PluginNetDeps): Promise<PluginNetResult> {
   const fail = (code: PluginNetErrorCode, message: string): PluginNetResult => ({ ok: false, code, message })
+  if (typeof rawUrl !== 'string' || rawUrl.length > 8192) return fail('net_bad_url', 'url must be a string')
   let init: ParsedInit
   try { init = parseInit(rawInit) } catch (e) { return e instanceof NetError ? fail(e.code, e.message) : fail('net_bad_request', 'invalid init') }
   let patterns: readonly string[]

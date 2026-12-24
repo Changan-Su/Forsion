@@ -1531,8 +1531,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return pluginNetRequest(pluginId, url, init, { patternsFor: pluginNetworkPatterns, userAgent: `Forsion/${app.getVersion()}` })
   })
 
-  // ctx.net.download(electron/pluginNetDownload.ts)。也直接挂 ipcMain:整个下载要几分钟,进了 handle() 的 pendingVaultWrites
-  // 换库就得等它下完。所以换库的规矩在这里自己守:只有最后「放进库里」那一步算在途写,换了根就停掉没下完的(downloads.vaultChanged)。
+  // ctx.net.download(electron/pluginNetDownload.ts)。也直接挂 ipcMain:整个下载要几分钟,走 handle() 会算成在途写,换库就得等它下完。
+  // 这里只有最后「放进库里」那一步算在途写;换了根,没下完的由 downloads.vaultChanged 停掉。
   const downloadSenders = new Map<number, WebContents>()
   const canWriteFrom = (owner: number): boolean => {
     const wc = downloadSenders.get(owner), root = vault.getRoot()
@@ -1574,7 +1574,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     return downloads!.run(owner, id, pluginId, url, rel, init, (p) => { if (!wc.isDestroyed()) wc.send(IPC.pluginNetDownloadProgress, { id, ...p }) })
   })
-  ipcMain.handle(IPC.pluginNetDownloadCancel, (e, id: unknown, vaultSwitch: unknown) => { downloads!.cancel(e.sender.id, id, vaultSwitch === true ? 'vault' : 'cancelled') })
+  ipcMain.handle(IPC.pluginNetDownloadCancel, (e, id: unknown, vaultSwitch: unknown) => {
+    if (ownTopPage(e)) downloads!.cancel(e.sender.id, id, vaultSwitch === true ? 'vault' : 'cancelled')
+  })
 
   // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):插件的第三方 API 密钥进 safeStorage,按插件 id 分开、不同步。
   // 同 ctx.net:直接挂 ipcMain(与库无关、也不给 Unit 设备页远端),只认我们自己窗口的顶层页面。

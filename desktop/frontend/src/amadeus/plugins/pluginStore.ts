@@ -2463,12 +2463,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
         : Object.assign(new Error('plugin disabled'), { name: 'PluginNetError', code: 'net_failed' as const })
       if (signal?.aborted || !ctxAlive()) throw stopped()
       const id = crypto.randomUUID(), root = usePageStore.getState().vaultRoot
-      // 换库途中桥会同步抛:那时下载已经由桥停掉了
-      const cancel = (): void => { try { void amadeus.pluginNetDownloadCancel!(id).catch(() => {}) } catch { /* 已经在停 */ } }
+      // 换库途中桥会同步抛;那时桥自己会停掉所有下载
+      const cancel = (): void => { try { void amadeus.pluginNetDownloadCancel!(id).catch(() => {}) } catch { /* 桥在停 */ } }
       const release = scope.own('request', cancel, 'net.download')
       signal?.addEventListener('abort', cancel, { once: true })
       try {
-        const r = await amadeus.pluginNetDownload!(id, pluginId, String(url), String(path), maxBytes == null ? {} : { maxBytes }, onProgress && ((p) => {
+        const r = await amadeus.pluginNetDownload!(id, pluginId, String(url), path, maxBytes == null ? {} : { maxBytes }, onProgress && ((p) => {
           if (ctxAlive() && !signal?.aborted) { try { onProgress(p) } catch (e) { console.error(`[amadeus] plugin "${pluginId}" onProgress failed`, e) } }
         }))
         if (r.ok && root) markPluginCreated(pluginId, r.path, root)
