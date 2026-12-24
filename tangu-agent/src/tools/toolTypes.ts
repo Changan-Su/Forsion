@@ -128,6 +128,8 @@ export interface ToolContext {
   memoryOff?: boolean;
   /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
   pastSessionsOff?: boolean;
+  /** 私聊这一轮的老消息按话题记忆回放(services/dmTopicMemory.ts):本会话被压缩的原话不给查,免得把别的话题带进来(services/sessionLookback.ts)。 */
+  topicMemoryReplay?: boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */

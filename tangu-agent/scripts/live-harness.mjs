@@ -448,6 +448,7 @@ OPT_IN.add('bgsteer'); KEYS.push('bgsteer');
 OPT_IN.add('signals');
 OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要 TANGU_LIVE_CLOUD_URL 带决策模型,--decision-gate off = 负对照
 OPT_IN.add('musechat');
+KEYS.push('lookback'); OPT_IN.add('lookback'); // --only lookback:会话压缩后查回本会话早先的原话(12-24,scripts/lib/lookback-live.mjs);改 sessionLookback / read_session / search_sessions / 压缩摘要后跑
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
@@ -9544,6 +9545,10 @@ Then reply with only the command output.`,
   await scenario('museinbox', `museinbox 卜算子收件箱按信去重:提过的不再提、告知信不进清单、新反馈照样提(${MUSE_MODE})`, async () => {
     const { museInboxLive } = await import('./lib/muse-inbox-live.mjs');
     return museInboxLive({ api, home, MODEL, MUSE_MODE, until, sleep, asList, museCycleHints, museLogTail, engineLog });
+  });
+  await scenario('lookback', 'lookback 会话压缩后查回早先的原话:该查时查得到、答得对,不该查时不查', async () => {
+    const { lookbackLive } = await import('./lib/lookback-live.mjs');
+    return lookbackLive({ api, home, workspace, run, MODEL, tokensOf, ttft });
   });
   await scenario('musetodo', `musetodo Muse 提待办带依据(${MUSE_MODE}${argv.includes('--todo-neg') ? ',只有随口抱怨的负腿' : ''})`, async () => {
     const { museTodoLive } = await import('./lib/muse-todo-live.mjs');

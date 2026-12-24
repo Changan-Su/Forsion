@@ -88,7 +88,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
-import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
+import { captureToolStep, toolAvailable, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
 import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, settleSkipped, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
@@ -122,11 +122,12 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, rowCoverage, idleCompactionDue,
+  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
   tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
+import { lookbackHint, withLookbackHint } from './sessionLookback.js';
 import { releaseRunCompaction, runCompactionOperation, type CompactionCommitResult } from './runCompaction.js';
 import { isContextOverflowError, learnFromUpstreamError } from './contextWindowStore.js';
 import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, getAgent, isKnownAgentEngine, isValidSlug, libDirOf, MUSE_AGENT_SLUG, probeAgentApprovalMode, resolveMemorySlug, type NormalAgentDef } from '../agents/agentRegistry.js';
@@ -3437,6 +3438,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
+        topicMemoryReplay: topicReplay?.mode === 'topic' || undefined,
         remote,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
@@ -4930,6 +4932,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
     };
+    // 摘要旁「可以查回原话」的提示:按摘要正文记住判过的结果,同一份摘要下每次请求字节相同(前缀缓存)
+    let lookback = { summary: '', hint: '' };
     let modelFallbackNoted = false; // 服务端「停用模型已改用 X」的提示,一个 run 只记一次
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (ac.signal.aborted) throw new AbortLikeError();
@@ -5060,14 +5064,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const musePrompt = input.background === 'muse' ? estimateMessagesTokens(workingMessages) + toolsOverhead : 0;
       const museLimit = input.background === 'muse'
         ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
+      const summaryText = String(workingMessages.find(isSummaryMessage)?.content ?? '');
+      if (summaryText !== lookback.summary) {
+        const offered = !!summaryText && toolAvailable('search_sessions', toolCtx) && toolAvailable('read_session', toolCtx);
+        lookback = { summary: summaryText, hint: offered ? await lookbackHint(toolCtx, currentCatalog.some((t) => t.name === 'read_session')) : '' };
+      }
       const payload = await withLlmRetry(
         () => buildProviderPayload({
         model,
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
-          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
+        messages: withLookbackHint(withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lookback.hint),
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
