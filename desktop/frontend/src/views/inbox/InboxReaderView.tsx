@@ -183,7 +183,7 @@ export function InboxReaderView({ leaf, letter, onNavigate }: { leaf?: Leaf; let
           <h1 className="ibx-reader-title">{msg.title}</h1>
         </div>
         <div className="ibx-reader-body">
-          <InboxBody msg={msg} />
+          <InboxBody msg={msg} onNavigate={onNavigate} />
         </div>
         <InboxAttachments msg={msg} expired={expired} />
         {approvalThread && !expired && (

@@ -210,6 +210,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only muserule                 # Muse 提规则卡(10-30):ask 档发卡不写规则,点「好」才建(改 Muse 的 manage_automation / 规则卡后跑)
  *   npm run live:harness -- --only musetodo [--todo-neg]   # Muse 提待办必带依据(11-20):私聊明说要待办 → 有待办、依据对得上种子;--todo-neg 只有随口抱怨 → 一条都不提。新 home 单独跑
  *   npm run live:harness -- --only museinbox               # 卜算子按信去重(12-06):提过的反馈回复不再提、退款类告知不进清单、新反馈照样进清单、「知道了」标已读。新 home 单独跑
+ *   npm run live:harness -- --only musequota               # 后台额度用完、恢复后的补跑:只补退回的,做到一半的不重做,过时的不提,结果信写全(改 museQuota.ts / catchUpNote 后跑)。新 home 单独跑
  *   npm run live:harness -- --only muselogdm                # 到期日程撞上 LOG 里的活(10-31):私聊存下的交代,第一个周期就得办。要新 home,和别的 Muse 场景分开跑(改周期提示词 / 日程文案后跑)
  *   npm run live:harness -- --only muserulechat             # 私聊直说规则(10-31):Muse 当场建好,不经过周期(改 museChatSection / manage_automation 后跑)
  *   npm run live:harness -- --only musechat                 # 手聊 Muse(10-13):私聊里用平常话交代「以后别…」→ 须落进 Muse 自己的记忆 / 当天日志(下个周期是新会话,读不到这段对话);
@@ -464,6 +465,7 @@ OPT_IN.add('musechat');
 KEYS.push('lookback'); OPT_IN.add('lookback'); // --only lookback:会话压缩后查回本会话早先的原话(12-24,scripts/lib/lookback-live.mjs);改 sessionLookback / read_session / search_sessions / 压缩摘要后跑
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
+KEYS.push('musequota'); OPT_IN.add('musequota'); // --only musequota:后台额度恢复后的补跑(scripts/lib/muse-quota-live.mjs);新 home 单独跑
 KEYS.push('solodispatch'); OPT_IN.add('solodispatch');
 // dmchat(12-19,私聊聊天化第二步):Agent 私聊像聊天软件 —— 同一句「帮我把上周的报销整理成表」回的是两句短话 + 一个分出去的话题,
 //   它忙着时问一句别的当场短答、不派活,活回来后一句结果。断言看形状(段数 / 每段长短 / 没有标题和表格),不看措辞。
@@ -9696,6 +9698,10 @@ Then reply with only the command output.`,
   await scenario('lookback', 'lookback 会话压缩后查回早先的原话:该查时查得到、答得对,不该查时不查', async () => {
     const { lookbackLive } = await import('./lib/lookback-live.mjs');
     return lookbackLive({ api, home, workspace, run, MODEL, tokensOf, ttft });
+  });
+  await scenario('musequota', `musequota 后台额度恢复后的补跑:只补退回的,做到一半的不重做(${MUSE_MODE})`, async () => {
+    const { museQuotaLive } = await import('./lib/muse-quota-live.mjs');
+    return museQuotaLive({ api, home, MODEL, MUSE_MODE, until, sleep, museLogTail });
   });
   await scenario('musetodo', `musetodo Muse 提待办带依据(${MUSE_MODE}${argv.includes('--todo-neg') ? ',只有随口抱怨的负腿' : ''})`, async () => {
     const { museTodoLive } = await import('./lib/muse-todo-live.mjs');

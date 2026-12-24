@@ -502,6 +502,20 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
   }
 });
 
+// 收件箱里「后台停下了」那封信的卡:按编号现读这次停摆(停着 / 已恢复、欠着什么、补了什么)。
+router.get('/agent/special/muse/pause/:id', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    const { pauseView, readPause } = await import('../services/museQuota.js');
+    const pause = await readPause(req.user!.userId, String(req.params.id));
+    if (!pause) return void res.status(404).json({ detail: 'pause not found' });
+    res.json({ pause: pauseView(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId)) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'pause failed' });
+  }
+});
+
 async function superView(req:AuthRequest,slug:string,before?:string) {
   const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
   const file=statePath();
@@ -530,8 +544,10 @@ async function modelFacts(slug: string, cfg: { enabled: boolean; modelId: string
     soon(resolveBackgroundModelId('')),
     slug === 'muse' && cfg.enabled ? soon(resolveBackgroundModelId(cfg.modelId)) : undefined,
   ]);
-  const failure = actual ? await soon((await import('../services/muse.js')).museFailure(actual)) : undefined;
-  return { ...(followModel && { followModel }), ...(failure && { failure }) };
+  const { museFailure, museUserId } = await import('../services/muse.js');
+  const failure = actual ? await soon(museFailure(actual)) : undefined;
+  const quotaPause = actual ? await soon((await import('../services/museQuota.js')).currentPause(museUserId(), actual)) : undefined;
+  return { ...(followModel && { followModel }), ...(failure && { failure }), ...(quotaPause && { quotaPause }) };
 }
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;

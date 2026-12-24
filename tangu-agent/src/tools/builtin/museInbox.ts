@@ -56,7 +56,7 @@ export const museInboxProvider: ToolProvider = {
         const limit = Math.floor(Math.min(Math.max(1, Number(args.limit) || 30), 50));
         // 没提过的排前面再截:提过的未读一多,不能把新到的挤出这一页(工具没有翻页,Codex 12-06)
         const rows = await query<any[]>(`SELECT ${COLS} FROM inbox_messages WHERE ${visible} AND read_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 300`, [ctx.userId, now]);
-        const all = (rows || []).map((r) => brief(r, listings));
+        const all = (rows || []).filter((r) => inboxCategory(r) !== 'quota-pause').map((r) => brief(r, listings));
         const unread = [...all.filter((u) => !u.alreadyListed), ...all.filter((u) => u.alreadyListed)].slice(0, limit);
         return JSON.stringify({ unread, note: unread.some((u) => u.alreadyListed) ? `${note} ${LISTED_NOTE}` : note });
       },
@@ -89,6 +89,9 @@ export const museInboxProvider: ToolProvider = {
           if (!read) {
             if (r.read_by !== 'muse') { refused.push(`${r.id}: you did not mark this one`); continue; }
             await query(`UPDATE inbox_messages SET read_at = NULL, read_by = NULL WHERE id = ? AND user_id = ? AND read_by = 'muse'`, [r.id, ctx.userId]); // 这期间用户可能已经自己读了
+          } else if (cat === 'quota-pause') {
+            refused.push(`${r.id}: this notice is for the user; leave it`);
+            continue;
           } else if (NEEDS_USER.has(cat)) {
             refused.push(`${r.id}: ${cat} needs the user's own action; list it for them instead`);
             continue;

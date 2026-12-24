@@ -114,6 +114,7 @@ import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } fr
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
 import { CHAT_TOPIC_PREFIX, isAgentDm, dmTimeRows, useDmTagSync, useDmTags, useDmTopics } from './chat2/dm'
+import { QuotaPauseLine } from './chat2/QuotaPauseLine'
 import { DmContactBar, DmEmpty, DmHero, DmTimeRow, jumpToTopic, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
@@ -1361,6 +1362,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
                 {deck}
               </div>
             )}
+            {dmSlug === 'muse' && activeId && anyShown && !canvasOn && !transcript.hasNewer && <QuotaPauseLine sessionId={activeId} />}
             {!params.childSurface && <div ref={setQuotaTailHost} className="t2-thread-quota-slot" />}
             </div>
           </div>
