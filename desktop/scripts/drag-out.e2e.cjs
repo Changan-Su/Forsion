@@ -1,18 +1,20 @@
 /**
- * Dragging a file out of the Files panel to another app: letting go early must not freeze Forsion (macOS).
+ * Dragging a file out of the Files panel to another app: once the mouse button is up, Forsion must not start a system drag.
  *
- * webContents.startDrag called after the mouse button is up makes AppKit wait for a release that has already happened:
- * the main process hangs and the app can only be killed. Playwright's mouse never presses the real button, so for the system
- * it is always up: any startDrag that gets through here freezes the app for real. That is what the pings look for.
+ * On macOS a webContents.startDrag that comes after the release can leave AppKit waiting for a release that has already
+ * happened: the drag image stays on the screen and the app can only be killed. This check counts the startDrag calls in the
+ * real app window. It does not reproduce the freeze itself: Playwright's mouse never presses the real button, and a late
+ * startDrag came back normally here (NEG=1 on macOS 27).
  *
  *   1 Alt-drag a file row and let go while the drag is being prepared, 10 times → no startDrag, the main process answers
- *   2 the same drag held down → one startDrag with that file and an icon (startDrag is only recorded here, see above)
+ *   2 the same drag held down → one startDrag with that file and an icon (recorded, not started: the real button is up)
  *   3 the same two for a path that is still on its way (startHostDrag with a promise, as the Forsion Clip card uses it)
  *
- * NEG=1 puts the one-step drag back (wait for the icon, then start): the first early release must freeze the app, exit code 1.
+ * NEG=1 puts a one-step main process back (wait for the icon, then start): the file row's early releases must reach
+ * startDrag, exit code 1. The late path still passes there: the window cancels it before the main process hears of it.
  * Not covered: the real mouse button, and what the receiving app gets.
  *
- * Build first (npm run build), then: npm run e2e:dragout   (a freeze leaves a drag image on the screen until the app is killed)
+ * Build first (npm run build), then: npm run e2e:dragout
  */
 const fs = require('fs')
 const os = require('os')
@@ -101,7 +103,7 @@ async function main() {
     const both = async (label, target) => {
       let answered = 0
       for (let i = 0; i < 10; i++) {
-        // After a freeze even the release may never come back from the browser.
+        // If the main process hangs, the mouse calls never return.
         await Promise.race([press(target, 0), sleep(3000)])
         await sleep(400)
         if (!(await ping())) break
@@ -109,7 +111,8 @@ async function main() {
       }
       check(`${label}: let go early 10 times, the app still answers`, answered === 10, { answered })
       if (answered < 10) return false
-      check(`${label}: every one of them was a drag, none reached the system`, (await starts()) === 10 && (await drags()).length === 0)
+      const early = { dragstart: await starts(), startDrag: (await drags()).length }
+      check(`${label}: every one of them was a drag, none reached the system`, early.dragstart === 10 && early.startDrag === 0, early)
       await app.evaluate(() => { globalThis.__recordOnly = true })
       await press(target, 600)
       const seen = await drags()
