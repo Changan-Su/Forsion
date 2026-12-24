@@ -9,6 +9,7 @@
  * 断言:
  *   A. 网关报了更高版本 → checkForUpdates 出 available,并自动弹出 What's new 弹窗(.wn-modal;2.13.5 前是「更新」标签页 .changelog-view)
  *   B. 「下载更新」落到网关的安卓下载端点(大陆可达;不是 github.com)
+ *   F. 小弹窗(没有更新说明)完整在屏幕内,有没有 currentCSSZoom 的内核都一样
  *   E. 更新来源(自动 / 官网 / GitHub):只有 GitHub 有新版时谁会提醒、没有 APK 的不算、长期设置存得下并马上重查
  *   C. 负对照:网关报的版本不比装机版本新 → not-available,且不弹页
  *
@@ -18,6 +19,7 @@ const os = require('os')
 const fs = require('fs')
 const path = require('path')
 const { startPreview } = require('./lib/preview.cjs')
+const { MEASURE, faults } = require('./lib/dialog-bounds.cjs')
 const { chromium } = (() => {
   try { return require('playwright-core') } catch { /* 落到 desktop */ }
   return require(path.resolve(__dirname, '../../desktop/node_modules/playwright-core'))
@@ -126,11 +128,12 @@ async function main() {
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
 
     /** 开一页:网关报 `version`,GitHub 一律断网(只验网关这条路,顺便证明 GitHub 不可达也不影响)。 */
-    const open = async (version, { beta = false, source, github = null } = {}) => {
+    const open = async (version, { beta = false, source, github = null, notes = true, oldEngine = false } = {}) => {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
       await ctx.addInitScript(() => { try { localStorage.setItem('forsion_tangu_onboarding_done', '1') } catch { /* ignore */ } })
       await ctx.addInitScript(() => { try { localStorage.setItem('forsion_token', 'e2e-update') } catch { /* ignore */ } })
       await ctx.addInitScript(updater => { if (!localStorage.getItem('forsion_mobile_config')) localStorage.setItem('forsion_mobile_config', JSON.stringify({ modelId: 'keep-me', updater })) }, { beta, source })
+      if (oldEngine) await ctx.addInitScript(() => { delete Element.prototype.currentCSSZoom })
       // 自动弹页每个版本只弹一次(localStorage 记号),每个 ctx 都是新 profile,不会互相干扰。
       const ctxPage = await ctx.newPage()
       await ctxPage.route('**/auth/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"username":"e2e"}' }))
@@ -142,7 +145,7 @@ async function main() {
         status: 200, contentType: 'application/json',
         body: JSON.stringify({ platforms: { android: { version, filename: `Forsion-Tangu-${version}-android.apk` } } }),
       }))
-      await ctxPage.route('**/website/releases', r => r.fulfill({ json: { releases: [
+      await ctxPage.route('**/website/releases', r => r.fulfill({ json: { releases: !notes ? [] : [
         { version, date: '2026-12-09', markdown: { zh: '## 笔记更新\n\n笔记改名时，指向它的双链会同步更新。', en: '## Notes\n\nLinks follow renamed notes.' } },
       ] } }))
       // 「下载更新」在 web 分支走 window.open —— 截下来看落点。
@@ -174,6 +177,26 @@ async function main() {
       if (urls.some((u) => /\/website\/download\/android$/.test(u))) pass('「下载更新」落到网关安卓下载端点', urls.join(' '))
       else fail('「下载更新」落到网关安卓下载端点', urls.join(' ') || '(没开任何链接)')
       await checkFocusTrap(page, pass, fail)
+      await ctx.close()
+    }
+
+    // ── F:没有更新说明时是小弹窗,四边都要留在屏幕内。oldEngine = 没有 currentCSSZoom 的内核(Chrome 128 之前的系统 WebView);
+    // 真的旧 WebView 由 `npm run emu:dialogbounds` 量。
+    for (const oldEngine of [false, true]) {
+      const { ctx, page } = await open(NEWER, { notes: false, oldEngine })
+      await page.locator('.wn-modal.wn-compact').waitFor({ timeout: 15_000 })
+      for (const [width, height] of [[390, 844], [360, 640]]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(400)
+        const m = await page.evaluate(MEASURE)
+        const bad = faults(m)
+        if (m.native === oldEngine) bad.push('currentCSSZoom is not in the state this case is about')
+        const name = `小弹窗完整在屏幕内 ${width}×${height}${oldEngine ? '(旧内核)' : ''}`
+        if (bad.length) fail(name, bad.join('; '))
+        else pass(name)
+        const output = path.join(root, 'outputs/update-version'); fs.mkdirSync(output, { recursive: true })
+        await page.screenshot({ path: path.join(output, `compact-${width}${oldEngine ? '-old-engine' : ''}.png`) })
+      }
       await ctx.close()
     }
 
