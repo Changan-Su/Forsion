@@ -167,6 +167,24 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
+  // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS video_tickets (
+      id VARCHAR(32) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      session_id VARCHAR(36) NOT NULL,
+      source_session_id VARCHAR(36) NOT NULL,
+      state VARCHAR(16) NOT NULL,
+      rev INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
+
   // 无人值守 run 的**异步审批**清单(2026-09-10,Muse 权限档 ask/agent):越界写 / 跑命令不再卡死 run,
   // 而是落这里 → 用户(或代批 agent)裁决 → 引擎按**原参数**直接执行(services/pendingApprovals.ts)。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。args=工具参数 JSON 原文;cwd=当时的工作目录(相对路径同解)。
@@ -256,6 +274,23 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_user ON tangu_wechat_bindings(user_id, is_active)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_account_peer ON tangu_wechat_bindings(account_id, peer_id, is_active)`);
+
+  // 通道还欠哪些任务一句回话(channels/owedReplies.ts):run 的内存跟踪随重启消失,重启后照它接回 / 补发。
+  // state:owed = 还没回;sending = 补发认领了;sent = 已回;dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS tangu_channel_replies (
+      run_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      channel VARCHAR(16) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      peer_id VARCHAR(128) NOT NULL,
+      binding_id VARCHAR(36) NOT NULL,
+      state VARCHAR(12) NOT NULL DEFAULT 'owed',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_tangu_channel_replies_owed ON tangu_channel_replies(channel, state)`);
 
   // 用户收件箱(Inbox Space;本地特性,云端建空表零写入,同 muse_todos 纪律)。不进 StateStore,全程直连 query()。
   // 到期投递无定时器:读端过滤 deliver_at IS NULL OR deliver_at <= now 即「已投递」。

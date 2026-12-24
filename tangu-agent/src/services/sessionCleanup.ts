@@ -2,6 +2,7 @@
 import { query, getDbType } from '../core/db.js';
 import { bumpHistoryRevision } from './historyRevision.js';
 import { removeSessionCheckpoints } from './checkpoints.js';
+import { deleteSessionVideoTickets } from './videoTickets.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 
 export type SoloKind = 'agent' | 'engine';
@@ -70,6 +71,7 @@ export async function deleteSessionCascade(sid: string): Promise<void> {
   await query(`DELETE FROM chat_messages WHERE session_id = ?`, [sid]);
   await query(`DELETE FROM chat_asides WHERE session_id = ?`, [sid]);
   await query(`DELETE FROM dm_topic_memory WHERE session_id = ?`, [sid]).catch(() => {}); // 私聊话题记忆(老库 / 测试库可能没这张表)
+  await deleteSessionVideoTickets(sid).catch(() => {}); // 老库 / 测试库可能没这张表
   await query(`DELETE FROM chat_sessions WHERE id = ?`, [sid]);
   bumpHistoryRevision(sid); // 在飞的后台摘要落库前会复核版本 → 丢弃
   await removeSessionCheckpoints(sid); // 代码快照跟着走,否则 home 无界增长

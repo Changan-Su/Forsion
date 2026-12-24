@@ -20,6 +20,7 @@ import type {
   ToolCall,
   AppendMemoryResult,
 } from '../core/types.js';
+import type { VideoModel, VideoParams, VideoQuote } from '../contracts/videoTickets.js';
 
 // ── LLM 子接口(签名对齐 server/src/services/llmService 的三个导出)─────────────
 export interface BuildPayloadOpts {
@@ -220,7 +221,7 @@ export interface ModelsBrain {
    * 本地直连 provider 列表(BYO-key,桌面/TUI 模型选择器用;绝不含 apiKey,baseUrl 仅供 UI 展示)。
    * 可选:仅 standalone 的 multiBrain 实现;forsionSeams/httpBrain 不实现 → 调用方跳过。
    */
-  listDirectProviders?(): Array<{ providerId: string; protocol?: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; noVisionModelIds?: string[]; fastTiers?: Record<string, string>; ultrafastTiers?: Record<string, string> }>;
+  listDirectProviders?(): Array<{ providerId: string; protocol?: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; noVisionModelIds?: string[]; fastTiers?: Record<string, string>; ultrafastTiers?: Record<string, string> }>;
   /**
    * modelId 是否命中本地直连 provider(`<providerId>/<模型>` 或 modelIds 精确匹配)。
    * 可选:仅 standalone 的 multiBrain 实现。agentLoop 据此在云端不可达(未登录 Forsion)时
@@ -387,6 +388,52 @@ export interface ImagesBrain {
   listPending?(): Promise<Array<{ id: string; state: string; receipt?: string; model: string; prompt: string; createdAt: string }>>;
   recover?(id: string, signal?: AbortSignal): Promise<ImageGenResult>;
   acknowledge?(delivery: NonNullable<ImageGenResult['delivery']>): Promise<void>;
+}
+
+/** 视频。一次拍摄(shoot)= 一张单子的一次开拍,里面按条数有几条片子;单子状态与落盘在 services/videoTickets.ts,这里只管跟厂商 / 云端说话。 */
+export interface VideoShootRequest {
+  /** 由单子 id + 第几次开拍导出,同一次点击重试时不变:云端据此只收一次。 */
+  requestId: string;
+  /** 云端报价 id;自带 Key 的模型没有。 */
+  quoteId: string | null;
+  params: VideoParams;
+  prompt: string;
+  /** PNG / JPEG / WebP 的 data URL。只在真要把片子交出去时才读(每张可能十几 MB,轮询用不着)。 */
+  frames(): Promise<{ first?: string; last?: string }>;
+  /** 云端:马上要交(true,落库以后才发)/ 确定没连上、没交出去(false)。没交过的才能不问云端直接取消。 */
+  sending?(on: boolean): Promise<void>;
+}
+export interface VideoShootClip {
+  index: number;
+  /** submitting = 正在交给没有幂等键的厂商:这一刻断了就不知道对方收没收,之后一律不重发。 */
+  state: 'queued' | 'submitting' | 'running' | 'ready' | 'failed' | 'cancelled';
+  /** 厂商任务号(只有直连用)。 */
+  taskId?: string;
+  submittingAt?: number;
+  startedAt?: string;
+  error?: { code: string; message: string };
+  /** 成片下载地址,临时的,每次查都可能换。云端的带字节数和校验值。 */
+  video?: { url: string; bytes?: number; sha256?: string };
+}
+export interface VideoShoot {
+  /** 云端任务号;直连没有。 */
+  jobId?: string;
+  clips: VideoShootClip[];
+}
+/** 开拍被拒(什么都没拍、没扣)。quote = 云端顺手给的新报价。 */
+export class VideoRefusedError extends Error {
+  constructor(readonly code: string, message: string, readonly quote?: VideoQuote) { super(message); this.name = 'VideoRefusedError'; }
+}
+export interface VideosBrain {
+  models(signal?: AbortSignal): Promise<{ models: VideoModel[]; defaultModelId: string | null }>;
+  quote(params: Partial<VideoParams> & { model: string }, signal?: AbortSignal): Promise<VideoQuote>;
+  /**
+   * 把这次拍摄往前推一步:还没交的交出去、交了的查一次状态。可以反复调(断网、引擎重启后接着调),同一次拍摄不会付两次钱。
+   * prior = 上一次的结果,null = 还没有回音。save 必须落了库才返回;它抛错(别的进程抢先改了)就不许再往外发。
+   */
+  advance(req: VideoShootRequest, prior: VideoShoot | null, save: (shoot: VideoShoot) => Promise<void>): Promise<VideoShoot>;
+  /** 还没开拍的取消掉;已经在拍的不动。 */
+  cancel(req: Pick<VideoShootRequest, 'params'>, shoot: VideoShoot): Promise<VideoShoot>;
 }
 
 /** 语音合成(朗读按钮/自动朗读用)。direct:调 provider 自有 OpenAI 兼容 /audio/speech;没命中直连的走 Forsion 云端 /api/brain/tts。 */
@@ -626,6 +673,8 @@ export interface CloudBrainServices {
   storage: StorageBrain;
   /** 文生图;可选:仅 standalone(httpBrain/multiBrain)实现,云端 worker/microserver 未注入 → 工具优雅降级。 */
   images?: ImagesBrain;
+  /** 视频;可选:同 images,仅 standalone 实现 → 没注入时 generate_video 不出现。 */
+  videos?: VideosBrain;
   /** 语音合成;可选:仅 standalone multiBrain 实现(BYO-key 直连),云端未注入 → /agent/tts 返回 501。 */
   tts?: TtsBrain;
   /** 云端音色;可选:没接云端 → /agent/tts/cloud-voices 回 501。 */

@@ -11,7 +11,14 @@ const skip = new Set(['.git','node_modules','dist','build','.cache','.venv','ven
 const regex = workerData.pattern ? new RegExp(workerData.pattern, workerData.flags) : null;
 const include = workerData.include ? new RegExp(workerData.include) : null;
 const MAX_FILES = 5000, MAX_BYTES = 1024 * 1024;
-async function walk(base, exclude) {
+// The caller names only a handful; this keeps the message small on trees with thousands of unreadable paths.
+const MAX_UNREADABLE = 50;
+function noteUnreadable(list, path, error) {
+  if (!error || !error.syscall || list.length >= MAX_UNREADABLE) return;
+  const reason = /^\w+: ([^,]+),/.exec(String(error.message));
+  list.push({ path, reason: reason ? reason[1].toLowerCase() : String(error.code) });
+}
+async function walk(base, exclude, unreadable) {
   // Credential paths (relative, posix) are skipped before any open; symlinks are never followed (isFile() is false for them).
   const ex = Array.isArray(exclude) ? exclude.map(x => String(x).toLowerCase()) : [];
   const excluded = (name) => { const n = name.toLowerCase(); return ex.some(e => n === e || n.startsWith(e + '/')); };
@@ -20,7 +27,7 @@ async function walk(base, exclude) {
   while (queue.length && files.length < MAX_FILES && directories++ < MAX_FILES) {
     const rel = queue.shift();
     let dir;
-    try { dir = await fs.opendir(path.join(base, rel)); } catch { continue; }
+    try { dir = await fs.opendir(path.join(base, rel)); } catch (error) { noteUnreadable(unreadable, rel || '.', error); continue; }
     for await (const entry of dir) {
       const name = rel ? rel + '/' + entry.name : entry.name;
       if (excluded(name)) continue;
@@ -42,7 +49,8 @@ function search(file, text, limit) {
 async function run(job) {
   if (job.type === 'select') return job.paths.filter(p => !include || include.test(p)).slice(0, job.limit);
   if (job.type === 'content') return search(job.file, job.text, job.limit);
-  const { files, capped } = await walk(job.base, job.exclude);
+  const unreadable = [];
+  const { files, capped } = await walk(job.base, job.exclude, unreadable);
   if (job.type === 'glob') return files.filter(p => !include || include.test(p)).slice(0, 500);
   const hits = [];
   for (const file of files) {
@@ -58,10 +66,11 @@ async function run(job) {
       hits.push(...search(file, buffer.subarray(0, bytesRead).toString('utf8'), 200 - hits.length));
     } catch (error) {
       // FS errors skip a single file; regex errors terminate the worker at startup.
+      noteUnreadable(unreadable, file, error);
     } finally { if (handle) await handle.close(); }
     if (hits.length >= 200) break;
   }
-  return { hits, capped };
+  return { hits, capped, unreadable };
 }
 parentPort.on('message', async job => {
   try { parentPort.postMessage({ value: await run(job) }); }

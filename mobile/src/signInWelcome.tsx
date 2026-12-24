@@ -18,6 +18,7 @@ import '@/components/onboarding/onboarding3.css'
 import './signInWelcome.css'
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Capacitor } from '@capacitor/core'
 import { ArrowRight, Loader2 } from 'lucide-react'
 import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
 import { applyTheme } from '@/theme/loader'
@@ -61,7 +62,8 @@ export interface SignInWelcomeProps {
 const TODO: Array<[string, string]> = [
   ['phoneguide.welcome.where', 'phoneguide.welcome.whereDesc'],
   ['phoneguide.welcome.look', 'phoneguide.welcome.lookDesc'],
-  ['phoneguide.welcome.perms', 'phoneguide.welcome.permsDesc'],
+  // iOS 的向导没有「想让它做哪些事」这一步(phoneGuide/caps.ts 的能力都要安卓的原生插件),这里就不预告
+  ...(Capacitor.getPlatform() === 'ios' ? [] : [['phoneguide.welcome.perms', 'phoneguide.welcome.permsDesc'] as [string, string]]),
 ]
 
 export function SignInWelcome({ returning, onSignIn, onResume }: SignInWelcomeProps): React.ReactElement {

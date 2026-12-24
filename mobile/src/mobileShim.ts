@@ -241,6 +241,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
 
   let updInflight: Promise<UpdStatus> | null = null
   const runCheck = async (): Promise<UpdStatus> => {
+    // iOS 只能经 App Store / TestFlight 更新:这里查到的是安卓安装包,不能拿来提示。
+    if (Capacitor.getPlatform() === 'ios') return emitUpd({ phase: 'not-available' })
     apk = undefined
     emitUpd({ phase: 'checking' })
     try {
@@ -345,7 +347,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     // 只有本机引擎才有的接口挂给插件(ctx.automation:规则存在引擎的本机档案里,云端引擎答 404)。
     executionCapabilities: { host: false },
     // 桌面图标能跟随内置应用图标(仅安卓 App;设置页据此出那一行说明,实际切换在 launcherIcon.ts)。
-    launcherIcon: native || undefined,
+    launcherIcon: (native && Capacitor.isPluginAvailable('LauncherIcon')) || undefined,
     getConfig: async () => config(),
     // 契约同 electron 的 config:set —— 并入并回全份快照。共享渲染层的 patchConfig / rememberDefaults /
     // setDefaultModel 都打这里,移动端此前整个缺席(可选链不短路 → 直接 TypeError,见 e2e:settingscfg)。

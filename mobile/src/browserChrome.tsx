@@ -13,6 +13,7 @@ import { useAttention } from '@/stores/attentionStore'
 import { useInbox } from '@/stores/inboxStore'
 import { dockBadges, spaceBadges, type DockBadgeKind } from './nativeChrome'
 import { installBrowserSheet, BrowserSheet } from './browserSheet'
+import { iosKeyboardShown, subscribeIosKeyboard } from './iosKeyboard'
 import './browserChrome.css'
 
 let state: NativeChromeState = { mode: 'hidden' }
@@ -94,7 +95,9 @@ export function BrowserChrome() {
   // dock, the avatar at its foot, and the whole shell starts after it (browserChrome.css). Portrait stays the phone layout.
   const wide = useWideLayout()
   const showRail = wide && spaceBar
-  const showDock = !wide && spaceBar
+  // Never on top of the keyboard, as on Android (NativeChromePlugin.spacesVisible). A browser does not say it is up.
+  const keyboard = useSyncExternalStore(subscribeIosKeyboard, iosKeyboardShown)
+  const showDock = !wide && spaceBar && !keyboard
   const showAll = destinations.some((sp) => !sp.pinned)
   const selected = dock.findIndex((sp) => sp.active)
   const dockKey = showDock && chrome.mode === 'shell' ? JSON.stringify([dock.map((s) => s.id), showAll]) : ''
