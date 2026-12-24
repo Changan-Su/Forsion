@@ -393,7 +393,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const superHere = !creating && !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
   // 卜算子有两个模型:和它聊天用的(Agent 定义里的 model)、后台自动运行用的(muse.modelId)。概览只放后台那个,和 Super 页签是同一份
   const museHere = superHere && agent.slug === 'muse'
-  const museBg = useMuseBackground(museHere, s.running)
+  const museBg = useMuseBackground(museHere)
   const allowedSections = sectionsFor()
   // 草稿态只有「配置」「技能」能点;概览 / Super 不出,其余灰着排在后面
   const sections = creating ? allowedSections.filter((x) => x.id === 'config' || x.id === 'skills') : allowedSections.filter((x) => x.id !== 'super' || superHere)
@@ -1161,8 +1161,16 @@ function failureText(t: (key: string, vars?: Record<string, string | number>) =>
   ].filter(Boolean).join(' · ')
 }
 
-/** 卜算子的后台设置(概览页的模型、页头状态共用)。每轮收尾和每分钟重读一次,失败原因不会停在旧的。 */
-function useMuseBackground(on: boolean, running: boolean) {
+/** 后台轮次收尾没有事件通知界面:每分钟、窗口回到前台、Super 设置变化时各重读一次。页头、概览行、Super 页签用同一个时机,三处不会各说各的。 */
+function watchSuper(load: () => void): () => void {
+  const timer = window.setInterval(load, 60_000)
+  window.addEventListener('focus', load)
+  const off = onSuperChange(load)
+  return () => { window.clearInterval(timer); window.removeEventListener('focus', load); off() }
+}
+
+/** 卜算子的后台设置(概览页的模型、页头状态共用)。 */
+function useMuseBackground(on: boolean) {
   const [data, setData] = useState<SuperSettings>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'read' | 'save'>()
@@ -1178,10 +1186,9 @@ function useMuseBackground(on: boolean, running: boolean) {
         .catch(() => { if (id === serial.current) setError('read') })
     }
     load()
-    const timer = window.setInterval(load, 60_000)
-    const off = onSuperChange(load)
-    return () => { serial.current++; window.clearInterval(timer); off() }
-  }, [on, running])
+    const off = watchSuper(load)
+    return () => { serial.current++; off() }
+  }, [on])
   const saveModel = (model: string) => {
     if (writing.current) return
     writing.current = true; setBusy(true); setError(undefined)
@@ -1215,7 +1222,7 @@ function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }
   useEffect(() => {
     const load = () => { if (writing.current) return; const id = ++serial.current; void superSettings(homeTarget(), slug).then((v) => { if (id === serial.current && !writing.current) setData(v) }).catch(() => {}) }
     load()
-    return onSuperChange(load)
+    return watchSuper(load)
   }, [slug])
   const status = data?.enabled ? data.overview?.agents.find((r) => r.slug === slug)?.status : undefined
   const failure = status && FAILURE_OVER.has(status) ? data?.failure : undefined
@@ -1264,6 +1271,18 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
     }, Math.min(2147483647, Math.max(0, deadline - Date.now()) + 100))
     return () => window.clearTimeout(timer)
   }, [busy, deadline, retryAt, slug, target])
+  // 只更新状态类字段,用户正在填的设置和翻过页的记录不动
+  useEffect(() => {
+    if (busy) return
+    return watchSuper(() => {
+      const id = generation.current
+      void superSettings(target, slug).then(latest => {
+        if (id !== generation.current) return
+        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, followModel: latest.followModel,
+          refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
+      }).catch(() => { /* 留着上次读到的,下个时机再读 */ })
+    })
+  }, [busy, slug, target])
   const [error, fail] = useState(false)
   useEffect(() => {
     const id = ++generation.current

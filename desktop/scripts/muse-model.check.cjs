@@ -65,6 +65,16 @@ async function main() {
     check('换模型后回到待命', await text('.agent-character-title .agent-state') === '待命')
     await captureWindow(app, path.join(OUT, 'fixed-zh.png'))
 
+    // 页面开着时后台又失败:三处一起更新(窗口回到前台是其中一个重读时机)
+    const refocus = async () => { await win.evaluate(() => window.dispatchEvent(new Event('focus'))); await win.waitForTimeout(400) }
+    view.failure = failure; await refocus()
+    check('开着页面时后台失败:页头和 Super 行一起更新', /额度用完/.test(await text('.agent-character-title .agent-state')) && /额度用完/.test(await text('[data-overview-row=super] small')))
+    view.failure = undefined; await refocus()
+    await win.locator('[data-agent-profile=muse] [role=tab][title^="Super Agent"]').click(); await win.locator('[data-super-panel]').waitFor()
+    check('Super 页签没失败时照常', /等待触发/.test(await text('[data-super-panel] .super-head .sa-state')))
+    view.failure = failure; await refocus()
+    check('Super 页签开着时后台失败也更新', /额度用完/.test(await text('[data-super-panel] .super-head .sa-state')))
+    view.failure = undefined; await refocus()
     await win.locator('[data-agent-profile=muse] [role=tab][title^="配置"]').click(); await win.waitForTimeout(300)
     const chat = await text('[data-profile-field=model]')
     check('配置页那个叫「对话模型」', /对话模型/.test(chat), chat)
