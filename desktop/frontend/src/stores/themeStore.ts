@@ -1,5 +1,5 @@
 /**
- * 主题 store(语言 lovable|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
+ * 主题 store(语言 genesis-2|soft|<磁盘主题> × 主题色 × 背景色 × 明暗 + glass/flat;两根颜色轴共用
  * cream/coral/teal/lavender/zhi/custom 这张表,各取一半 token)。
  * 包 theme/loader.applyTheme(已 FOUC 安全 + 自持久化)。Shell 据 mode/lang 派生 dark/soft。
  * glass 只是 documentElement 上的 data 属性(+localStorage),对齐 App.tsx 的 onGlassChange。
@@ -11,7 +11,7 @@ import { applyTheme, removeInjectedThemeStyles, syncWindowMaterial } from '../th
 import {
   resolveInitialLang, resolveInitialSkin, resolveInitialBg, resolveInitialEffectiveMode, resolveInitialModePref, systemMode,
   forcedSchemeForLanguage, listSkins, listLanguages, hasLanguage, hasSkin, mergeDiskThemes, clearDiskThemes, getLanguage,
-  DEFAULT_SEED, FALLBACK_LANG,
+  DEFAULT_SEED, DEFAULT_LANG,
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
@@ -404,7 +404,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       refreshVisualTheme() // Apply bundled Space overrides before the first React frame.
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到 lovable),现重应用其结构。
+      // 承接首屏:持久化语言若是刚合并的磁盘主题(首屏被回退到缺省语言),现重应用其结构。
       // 走 apply(而非裸 applyTheme):磁盘 manifest 此刻才可见,借它按 colorScheme 强制/解锁明暗
       //(如锁了 colorScheme 的磁盘主题,首屏还不知道要锁,合并后这里才补上——配合 forced_scheme 首屏 hint 防闪)。
       const persisted = persistedLang && hasLanguage(persistedLang) ? persistedLang : get().lang
@@ -420,7 +420,7 @@ export const useTheme = create<ThemeState>((set, get) => {
       removeInjectedThemeStyles() // 清掉旧注入,让编辑过的 CSS 能重建
       const list = await fetchDiskThemes()
       if (list.length) mergeDiskThemes(list)
-      const target = hasLanguage(get().lang) ? get().lang : FALLBACK_LANG // 当前语言被删 → 回退基底 Genesis(不是缺省 Genesis 2.0)
+      const target = hasLanguage(get().lang) ? get().lang : DEFAULT_LANG // 当前语言被删 → 回退缺省语言
       // 同样走 apply:用户编辑了 theme.json 的 colorScheme 后重载即生效。
       apply(target, get().skin, get().bg, get().modePref, get().seed)
       set({ themesVersion: get().themesVersion + 1 })

@@ -16,7 +16,6 @@ import { parseCss, classesIn, varsUsed, varsDeclared } from './cssIndex.js';
 
 const D = '../../desktop/frontend/src';
 export const THEMES = [
-  { id: 'lovable', dir: `${D}/theme/themes/lovable` },
   { id: 'zhi', dir: `${D}/theme/themes/zhi` },
   { id: 'genesis-2', dir: `${D}/theme/themes/genesis-2` },
   { id: 'lovable-plus', dir: '../../desktop/themes/lovable-plus' },

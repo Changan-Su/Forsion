@@ -25,7 +25,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 // 引擎请求经 homeTarget() 取地址(宿主接缝):装一个指向桩的宿主,盖掉 appStore 求值时装的那个(同 channelsHarness)
