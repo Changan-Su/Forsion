@@ -361,6 +361,8 @@ async function findLatest(beta: boolean, pref: UpdateSourcePref, base: string): 
   // GitHub 答了、但最高的一版比这一版旧(或没有能用的):单独核一下同一版的 tag,没有就只从官网下
   if (isNewer(latest.version, base) && (github === null || (github && isNewer(latest.version, github.version)))) await installerFor(latest.version)
   const installer = await checked.get(latest.version)
+  // 官网不放 Linux / NoExtend 包,它有这一版只说明发了版;GitHub 上的包还没传齐就先不提醒
+  if (installer === null && !websiteCarries(process.platform, BUNDLE_EXTEND)) return null
   return { ...latest, site, installer, githubLacks: installer === null }
 }
 
@@ -485,7 +487,7 @@ function ensureWired(): void {
   autoUpdater.autoInstallOnAppQuit = false // 全程手动:下完不主动在退出时装
   // 有没有新版由 findLatest 定,electron-updater 的 checking / not-available 只是钉源时的回声,不广播。
   autoUpdater.on('update-available', (info) => {
-    if (dl || !target || info.version !== target.version) return // 下载中换源时的回声
+    if (dl || superseded || !target || info.version !== target.version) return // 下载中换源时的回声;刚改了更新来源,马上重查
     // 已下载等重启时不认任何回声(换掉手上那份只走 replaceDownloaded,它自己广播):不然会把 downloaded 盖回 available,锁定安装跟着失效
     if (lastStatus.phase === 'downloaded') return
     const size = info.files?.[0]?.size
@@ -724,7 +726,7 @@ async function probeNewer(held: string, gen: number): Promise<{ next: Newer; aut
   if (!alive()) return null
   const latest = await findLatest(cfg.beta, cfg.source, held)
   if (!alive() || !latest || !isNewer(latest.version, held)) return null
-  // 官网没答上:不知道该先走哪边(官网有这一版的话该从官网下),不替用户换;选了 GitHub 的本来就先走 GitHub
+  // 手上已经有一份能装的:官网没答上就不知道该先走哪边(官网有这一版的话该从官网下),不替用户换,等下次检查;选了 GitHub 的本来就先走 GitHub
   if (!latest.site && cfg.source !== 'github') { console.info(`[updater] ${latest.version} is out but the website did not answer; keeping the downloaded ${held}`); return null }
   const order = await downloadOrder(cfg.source, latest)
   if (!alive()) return null
@@ -926,7 +928,7 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
   // 它下载用的那份更新信息,这时就下会从旧的那边下,而卡片、看门狗、出错时的换源已经按新的那边算
   if (switchInflight) await switchInflight
   // 重启 / 无人值守安装进行中(从点下去、问询框开着到 quitAndInstall):什么都不下 —— 点重启那一刻之后下好的不许被装上
-  if (shuttingDown()) return
+  if (shuttingDown() || superseded) return // superseded:刚改了更新来源,现在这一版是按旧来源定的
   // 已下载、等重启时又出了更新的一版(状态上的 newerVersion):主窗发起的后台下载到这儿才换过去
   if (lastStatus.phase === 'downloaded') { if (opts.auto === true) await replaceDownloaded(opts.version); return }
   if (pinned || unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
@@ -1073,15 +1075,19 @@ export async function switchUpdateSource(): Promise<boolean> {
 
 /**
  * 设置里改了更新来源:卡片上为这一版手动选的那边作废,马上按新的来源重查一次。
- * 正在下载 / 已锁定安装时检查自己不动;已下载等重启的那份留着(见 runCheck)。
+ * 正在下载 / 已锁定安装时检查自己不动。已下载等重启时不在这一刻查:查到更新的一版主窗会当场换掉手上那份,留给下一次定时 / 手动检查。
  */
 export function sourcePrefChanged(): void {
   prefGen++
   chosenSource = null
   dropNewer() // 查到的更新版本是按原来的来源定的
-  if (!inflight) { void checkForUpdates(); return }
+  const again = (): void => {
+    superseded = false
+    if (lastStatus.phase !== 'downloaded') void checkForUpdates()
+  }
+  if (!inflight) { again(); return }
   superseded = true
-  void inflight.catch(() => lastStatus).then(() => { superseded = false; void checkForUpdates() })
+  void inflight.catch(() => lastStatus).then(again)
 }
 
 /**

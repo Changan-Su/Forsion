@@ -399,7 +399,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     ...(nativeUnit && Capacitor.getPlatform() === 'android' ? { openOwnUnitPage: (opts: Parameters<NonNullable<ForsionUnitPlugin['openOwnPage']>>[0]) => nativeUnit.openOwnPage!(opts) } : {}),
     checkForUpdates,
     // iOS 只经 App Store / TestFlight 更新,没有来源可选:两件都缺席,关于页就不出那一行。
-    ...(Capacitor.getPlatform() === 'ios' ? {} : { getUpdateSource: async () => parseSourcePref(updaterPrefs().source), setUpdateSource }),
+    ...(native && Capacitor.getPlatform() === 'ios' ? {} : { getUpdateSource: async () => parseSourcePref(updaterPrefs().source), setUpdateSource }),
     // 订阅即补发最近一次状态:设置-关于只在挂载时 subscribe(不重新检查),不补发就永远停在 idle。
     onUpdaterStatus: (cb: (st: UpdStatus) => void) => {
       updListeners.add(cb)

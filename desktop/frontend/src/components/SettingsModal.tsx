@@ -3618,9 +3618,9 @@ export const SettingsModal: React.FC<{
                                 aria-pressed={updateSource === v}
                                 className={updateSource === v ? 'active' : ''}
                                 onClick={() => {
-                                  const was = updateSource
-                                  setUpdateSource(v) // 先动 UI:落盘是异步的;没存上就退回原来那格
-                                  void window.tangu?.setUpdateSource?.(v).then((r) => { if (!r.ok) setUpdateSource(was) }, () => setUpdateSource(was))
+                                  setUpdateSource(v) // 先动 UI:落盘是异步的;没存上就按存着的值显示
+                                  const reread = () => void window.tangu?.getUpdateSource?.().then(setUpdateSource)
+                                  void window.tangu?.setUpdateSource?.(v).then((r) => { if (!r.ok) reread() }, reread)
                                 }}
                               >
                                 {t(v === 'auto' ? 'about.update.sourceAuto' : v === 'website' ? 'about.update.sourceWebsite' : 'about.update.sourceGithub')}

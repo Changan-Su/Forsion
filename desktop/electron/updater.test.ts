@@ -263,6 +263,17 @@ it('changing the update source checks again right away, even while a check with 
   expect(updater.sent.some((s) => s.phase === 'available')).toBe(false)
 })
 
+it('Linux: a version whose Linux package is not on GitHub yet is not offered (the website only tells that it is out)', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates } = await import('./updater')
+  updater.yml.set('2.13.4', 'fail')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'not-available' })
+  updater.yml.set('2.13.4', ymlFor('2.13.4', ['Forsion-2.13.4.AppImage']))
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'github', canSwitch: false })
+})
+
 it('changing the update source while downloading does not interrupt the download', async () => {
   answers.set('/website/config', site({ version: '2.13.3' }))
   answers.set('/releases/latest', { tag_name: 'v2.13.4' })
@@ -1037,6 +1048,21 @@ it.each(['website', 'auto', 'github'])('downloaded and waiting, update source %s
   expect(status.newerManual).toBeUndefined()
   if (pref === 'website') expect(await getNewerUpdate('2.13.5')).toBe('stale')
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+})
+
+it.each([false, true])('downloaded and waiting: changing the update source leaves the package alone right then (locked for install: %s)', async (locked) => {
+  updater.sourcePref = 'website'
+  const { checkForUpdates, sourcePrefChanged, pinDownloaded, holdsUpdate, getUpdaterStatus } = await downloaded()
+  answers.set('/releases/latest', { tag_name: 'v2.13.5' })
+  if (locked) expect(pinDownloaded('2.13.4')).toBeNull()
+  updater.sourcePref = 'github'
+  sourcePrefChanged()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(updater.sent).toEqual([])
+  expect(getUpdaterStatus().newerVersion).toBeUndefined()
+  expect(holdsUpdate('2.13.4')).toBe(true)
+  // 之后的检查按新的来源来;锁定安装期间仍不动
+  expect((await checkForUpdates()).newerVersion).toBe(locked ? undefined : '2.13.5')
 })
 
 it('downloaded and waiting: update source GitHub does not need the website to answer', async () => {
