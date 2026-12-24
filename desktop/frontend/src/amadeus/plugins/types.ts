@@ -512,9 +512,10 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  `closed`(传 `null` 收起)。旧宿主没有:`ctx.app.spotlight?.(…)`,没有就照老做法。 */
   spotlight?(opts: { anchor: string; title: string; body?: string; step?: string } | null): Promise<'ok' | 'mute' | 'gone' | 'missing' | 'replaced' | 'closed'>
   /** Ribbon 上**你自己带的** Space 图标挂一个提示红点(2026-10-19+,服务器管理:有没看过的反馈):`true` 挂、`false` 收。
+   *  也可以传等着看的条数(2026-12-24+,0 = 收):Ribbon 上照样只画圆点;条数用在组织的 Unit 里,「个人」那边的头像面板会写出来。旧宿主把条数当 `true`。
    *  和收件箱未读角标同一种红;和进度环同时有时只画红点。别的插件的 Space / 内置 Space → false。
    *  插件停用时宿主自己收掉。旧宿主没有:`ctx.app.setSpaceDot?.(…)`。 */
-  setSpaceDot?(spaceId: string, on: boolean): boolean
+  setSpaceDot?(spaceId: string, on: boolean | number): boolean
   /** Ribbon 下区加一格(2026-10-31+,活动中心):落在「商店」下面(2026-11-02 起,明暗原来的位置),主页入口排同时显示;手机在「⋯」底单里。只对首方内置包生效,
    *  别的插件调了什么都不发生。`id` 拼成 `rb-plugin-<id>`;`icon` 只认宿主给这个接缝的词(`gift` / `bot` / `tent`,2026-12-18 起有 `tent`;不认识的画成礼物)。返回反注册,
    *  插件停用时宿主也收。下区只常驻 5 格,这一格在时「反馈」会收进「更多」。旧宿主没有:`ctx.app.registerRibbonAction?.(…)`。 */
@@ -603,7 +604,8 @@ export interface PluginRecordOptions {
   dateCol?: string
   readOnly?: boolean
   /** 2026-10-24+:在字段下面挂记录正文编辑器(与表格「打开记录」同一份 Markdown 正文、同一条写口)。
-   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。 */
+   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。
+   *  2026-12+:正文里的页面链接能补全、能点开(笔记开在旁边半屏);更早的宿主只画成文字。 */
   body?: boolean
   /** 2026-10-24+:不列出的属性列 id(例如插件自己已经画了勾选框的完成列)。旧宿主忽略。 */
   hideColumns?: string[]
@@ -2100,24 +2102,35 @@ export interface PluginAccountStatus {
   workspaceId?: string
 }
 
-/** Error codes `ctx.net.request` rejects with (on `err.code`). */
+/** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
   /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
   | 'net_blocked_address'
-  /** The whole request — every redirect hop and the response body — took longer than `timeoutMs`. */
+  /** request: the whole request — every redirect hop and the response body — took longer than `timeoutMs`.
+   *  download: no new data for 60 seconds. */
   | 'net_timeout'
-  /** The response body (after decompression) or the request body is larger than 10 MB. */
+  /** request: the response body (after decompression) or the request body is larger than 10 MB.
+   *  download: the file is larger than `maxBytes`. */
   | 'net_too_large'
   /** Not an absolute `https:` URL on the default port, or it carries user:password@. */
   | 'net_bad_url'
   /** Bad `init`: unsupported method, a body on GET/HEAD, a header the host sets itself (Host, Content-Length,
-   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. */
+   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. download: `path` is not a file path
+   *  inside the vault or cannot be a file name here (too long, forbidden characters), or `maxBytes` is not a positive
+   *  number. */
   | 'net_bad_request'
-  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects. `err.message` says which. */
+  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects, too many requests at once.
+   *  `err.message` says which. download: also any answer that is not a whole file (4xx, 5xx, 204, 206 …); then
+   *  `err.status` holds the HTTP status — 403 usually means a signed link has expired and needs fetching again. */
   | 'net_failed'
+  /** download only: something already exists at `path`. It was not touched. */
+  | 'net_exists'
+  /** download only: the network was fine but the file could not be saved — disk full, no permission, or the vault was
+   *  closed or switched meanwhile. Trying the same link again will not help. */
+  | 'net_write_failed'
 
 /** What `ctx.net.request` resolves with — any HTTP status, including 4xx / 5xx (only transport problems reject). */
 export interface PluginNetResponse {
@@ -2159,6 +2172,37 @@ export interface PluginNetApi {
     body?: string | Uint8Array
     timeoutMs?: number
   }): Promise<PluginNetResponse>
+
+  /**
+   * GET a file and stream it into the current vault, for files too large for `request`. Desktop with a local vault only:
+   * the method is absent on online vaults, on web and mobile, and on older hosts, so check `if (ctx.net?.download)`
+   * right before using it (opening another vault changes the answer).
+   *
+   * Same network rules as `request` (manifest `network`, https, every redirect re-checked). `path` is vault-relative;
+   * missing folders are created. An existing file is never overwritten: `net_exists`, checked before anything is
+   * downloaded and again when the file is put in place. The file appears at `path` only once it is complete; when the
+   * promise rejects, nothing is left behind.
+   *
+   * There is no limit on the total time; it fails with `net_timeout` after 60 seconds without new data. At most 3
+   * downloads per plugin run at once (6 for all plugins together); one more rejects with `net_failed`.
+   * Disabling the plugin or opening another vault stops its downloads.
+   */
+  download?(url: string, path: string, opts?: {
+    /** Called about five times a second. `total` is null when the server does not say how large the file is. */
+    onProgress?: (p: { bytes: number; total: number | null }) => void
+    /** Aborting rejects with an `AbortError`, once the partial file is gone. An abort that comes while the finished file
+     *  is being put in place is too late: the promise resolves. */
+    signal?: AbortSignal
+    /** Largest file to accept, in bytes. Default 1 GiB (1 073 741 824); anything above 5 GiB counts as 5 GiB. */
+    maxBytes?: number
+  }): Promise<{
+    /** Where it was saved, vault-relative with `/`. */
+    path: string
+    /** Size on disk. */
+    bytes: number
+    /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
+    contentType: string | null
+  }>
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */
@@ -3684,7 +3728,7 @@ export interface PluginContext {
    *  · `ics`:管理 .ics 订阅(和宿主日历设置里「添加订阅 / 导入」同一处,全局、不分库)。`add(url)` 只收 http(s) / webcal
    *    地址,返回订阅 id(同一个地址已订过就返回那一个);拉取在宿主主进程做(订阅地址都不发 CORS 头),回环 / 私网地址
    *    一律被拒,结果看快照里的 `icsSubscriptions[].error`。`importText(name, text)` 导入一份 .ics 文件内容(≤ 8MB、
-   *    得像日历),返回 id 或 null。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
+   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
   calendar?: {
     /** Shared record clipboard and conditional undo/redo (2026-10-21+). Requires calendar capability.
      *  Paths refer to the current vault; copy/clone/reschedule reject a changed date value.
@@ -3701,6 +3745,12 @@ export interface PluginContext {
     ics?: {
       add(url: string): string | null
       importText(name: string, text: string): string | null
+      /** 原地换掉一份导入件的内容(2026-12-24+):编号、名字、颜色、显隐都不变。`id` 必须是 `importText` 加的那种(`url` 为空),
+       *  `text` 的限制同 `importText`;返回是否换了。旧宿主没有,先判再用:`ctx.calendar?.ics?.replaceText?.(…)`。
+       *  EN (2026-12-24+): replace the content of an imported calendar in place. Its id, name, color and visibility stay the same.
+       *  `id` must belong to an imported calendar (empty `url`); `text` has the same limits as in `importText`. Returns whether the
+       *  content was replaced. Absent on older hosts, so check first: `ctx.calendar?.ics?.replaceText?.(…)`. */
+      replaceText?(id: string, text: string): boolean
       rename(id: string, name: string): boolean
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>

@@ -102,7 +102,7 @@ import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsW
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
+import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -234,7 +234,7 @@ import { createBusinessPlace } from './businessPlace'
 import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
-import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, type BusinessPlace } from '../shared/localUnits'
+import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
@@ -462,6 +462,7 @@ ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
   if (look) unitCompanion?.setLook(look)
 })
 ipcMain.on('localUnits:business', (e, ready: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setBusinessReady(ready === true) })
+ipcMain.on('localUnits:unread', (e, unread: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setUnread(parseUnitUnread(unread)) })
 ipcMain.on('unitSwitch:launchLook', (e) => {
   const mine = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
   e.returnValue = mine ? launchLook : null
@@ -632,6 +633,7 @@ interface DirectProviderConfig {
   apiKey?: string
   modelIds?: string[]
   imageModelIds?: string[]
+  videoModelIds?: string[]
   ttsModelIds?: string[]
   asrModelIds?: string[]
   /** 该 provider 里**没有**多模态的模型(黑名单;默认认为都能看图)。命中的模型遇图会转交辅助视觉模型。 */
@@ -824,6 +826,8 @@ interface TanguStoredConfig {
   /** 辅助模型 · LLM(后台/特殊 agent 用;落 config.json models.background;缺省=跟随 app 级槽)。 */
   backgroundModelId: string
   imageModelId: string
+  /** 默认视频模型(generate_video 出单时用;落 config.json models.video;缺省 = 云端默认)。 */
+  videoModelId: string
   /** 辅助模型 · 图像识别(主模型无原生视觉时的看图兜底 + 非聊天识图;落 config.json models.vision)。 */
   visionModelId: string
   /** 图像识别何时介入:auto(仅主模型无视觉)/ always(所有图先转文字)/ off。落 config.json models.visionMode。 */
@@ -960,6 +964,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   modelId: '',
   backgroundModelId: '',
   imageModelId: '',
+  videoModelId: '',
   visionModelId: '',
   visionMode: 'auto',
   translateModelId: '',
@@ -1255,6 +1260,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     ...(home.models !== undefined ? {
       backgroundModelId: auxModels.background || '',
       imageModelId: auxModels.image || '',
+      videoModelId: auxModels.video || '',
       visionModelId: auxModels.vision || '',
       translateModelId: auxModels.translate || '',
       fimModelId: auxModels.fim || '',
@@ -1339,6 +1345,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('asrBackend' in patch) { asr.backend = patch.asrBackend; aT = true }
   if ('backgroundModelId' in patch) { auxModels.background = patch.backgroundModelId; mT = true }
   if ('imageModelId' in patch) { auxModels.image = patch.imageModelId; mT = true }
+  if ('videoModelId' in patch) { auxModels.video = patch.videoModelId; mT = true }
   if ('visionModelId' in patch) { auxModels.vision = patch.visionModelId; mT = true }
   if ('visionMode' in patch) { auxModels.visionMode = patch.visionMode; mT = true }
   if ('translateModelId' in patch) { auxModels.translate = patch.translateModelId; mT = true }
@@ -1936,6 +1943,7 @@ async function doRefreshUnitHost(): Promise<void> {
       providerId: p.providerId,
       modelIds: p.modelIds || [],
       imageModelIds: p.imageModelIds || [],
+      videoModelIds: p.videoModelIds || [],
       ttsModelIds: p.ttsModelIds || [],
       asrModelIds: p.asrModelIds || [],
       noVisionModelIds: p.noVisionModelIds || [],
@@ -4865,7 +4873,7 @@ app.whenReady().then(async () => {
     // before 与写入同一队位读出(见 saveConfig);下面的内存镜像紧跟本次落盘赋值,先于下一个排队的写 → 顺序与盘面一致。
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
     if (mainWindow && !mainWindow.isDestroyed() && [
-      'modelId', 'imageModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
+      'modelId', 'imageModelId', 'videoModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
       'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',
     ].some(key => key in patch)) mainWindow.webContents.send('config:changed')
     if (patch.activityLogEnabled !== undefined) setActivityLogEnabled(patch.activityLogEnabled !== false)
@@ -5406,6 +5414,7 @@ app.whenReady().then(async () => {
     unitSwitch,
     orgIsMine: (org) => orgUnitIsMine(org, LOCAL_UNIT ? LOCAL_UNIT.marker.org?.accountId : currentAccount()),
     backgroundFailed: (id) => ownerCompanion?.failed(id) ?? false,
+    unread: (id) => ownerCompanion?.unread(id) ?? 0,
     onSwitchAsked: () => { switchAskedAt = Date.now() },
     rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
       registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
@@ -6022,14 +6031,13 @@ app.whenReady().then(async () => {
     refreshTelemetryChannel()
     return { ok: true }
   })
-  // 下载来源:auto(按地区:大陆官网、其他地区 GitHub)/ website / github。同样落 updater 段、每次现读。
+  // 更新来源:auto(官网和 GitHub 都看)/ website / github,规则见 shared/updateSource.ts。同样落 updater 段、每次现读;改完马上重查一次。
   ipcMain.handle('updater:getSource', () => updateSourcePref())
   ipcMain.handle('updater:setSource', async (_e, v: unknown) => {
     await saveHomeSection('updater', (sec: any) => ({ ...sec, source: parseSourcePref(v) }))
-    sourcePrefChanged()
+    if (MACHINE_OWNER) sourcePrefChanged() // 更新是整机的,只有默认那台查(同 updater:check)
     return { ok: true }
   })
-  ipcMain.handle('updater:region', () => detectMainland())
   ipcMain.handle('updater:switchSource', () => switchUpdateSource())
   ipcMain.handle('updater:openInstaller', () => openUpdateInstaller())
   // What's new 弹窗:官网更新动态的已发布快照(拿不到回 null,渲染层退回打包的 CHANGELOG)

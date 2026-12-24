@@ -126,7 +126,7 @@ export function whenShellReady(fn: () => void): void {
 
 let installed = false
 export function installLiveIsland(): void {
-  if (installed || !Capacitor.isNativePlatform()) return
+  if (installed || !Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('LiveIsland')) return
   installed = true
   // 本 JS 上下文还没贴过任何岛:清掉上一程留下的常驻岛(进程死后残留 / 重载前的前台服务),仍在跑的 run 会重新贴回。
   void Native.reset().catch(() => { /* ignore */ })

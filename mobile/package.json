@@ -22,7 +22,7 @@
     "test:pluginstorage": "node scripts/plugin-storage.test.cjs",
     "test:cloudfetch": "node scripts/cloud-fetch.test.cjs",
     "test:pickedfiles": "node scripts/picked-files.test.cjs",
-    "test:kbrise": "node scripts/keyboard-rise.test.cjs",
+    "test:kbrise": "node scripts/keyboard-rise.test.cjs && node scripts/ios-keyboard.test.cjs && node scripts/ios-touch.test.cjs",
     "test:boardedge": "node scripts/board-edge.test.cjs",
     "e2e:plugins": "node scripts/plugin-install.e2e.cjs",
     "e2e:pluginfiles": "node scripts/plugin-filetypes.e2e.cjs",
@@ -67,7 +67,9 @@
     "test:extendbundle": "node scripts/extend-bundle.test.cjs",
     "e2e:extend": "node scripts/extend-mobile.e2e.cjs",
     "emu:extend": "FORSION_EXTEND_ACCEPTANCE=1 node scripts/save-download-emu.cjs",
-    "sync:android": "node scripts/native-materials.cjs && cap sync android"
+    "sync:android": "node scripts/native-materials.cjs && cap sync android",
+    "sync:ios": "cap sync ios",
+    "sim:ios": "node scripts/ios-stage.cjs"
   },
   "dependencies": {
     "@capacitor/android": "7.6.9",
@@ -76,6 +78,8 @@
     "@capacitor/core": "7.6.9",
     "@capacitor/filesystem": "^7.1.8",
     "@capacitor/inappbrowser": "^2.5.5",
+    "@capacitor/ios": "7.6.9",
+    "@capacitor/keyboard": "^7.0.6",
     "@capacitor/preferences": "^7.0.4",
     "@codemirror/language-data": "^6.5.1",
     "@dnd-kit/core": "^6.3.1",

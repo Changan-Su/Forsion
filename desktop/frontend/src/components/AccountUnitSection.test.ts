@@ -658,6 +658,23 @@ describe('local Units in the panel', () => {
       expect(Array.from(document.querySelectorAll('.ap-sec')).map(text)).toEqual(['这台电脑'])
     })
 
+    it('writes how many are waiting on the organization\'s row, not on the one being looked at', async () => {
+      paired()
+      const badge = () => row('acme').querySelector('.ap-unit-unread')
+      rows[0] = { ...rows[0], unread: 120 } as Row
+      await mount()
+      expect([badge()!.textContent, badge()!.getAttribute('aria-label')]).toEqual(['99+', '120 条未读'])
+      expect(row('default').querySelector('.ap-unit-unread')).toBeNull()
+    })
+
+    it('says there is something when the count is not known', async () => {
+      paired()
+      rows[0] = { ...rows[0], unread: true } as Row
+      await mount()
+      const badge = row('acme').querySelector('.ap-unit-unread')!
+      expect([badge.textContent, badge.getAttribute('aria-label'), badge.classList.contains('rb-dot')]).toEqual(['', '有未读', true])
+    })
+
     it('the row switches in place and carries the look; the arrow opens a separate window', async () => {
       paired()
       const { UNIT_LOOK_KEYS } = await import('../../../shared/unitSwitch')

@@ -1113,7 +1113,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-cellbtn { width: 100%; min-height: 30px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border: none; background: transparent; font: inherit; line-height: 22px; cursor: pointer; padding: 6px; text-align: left; }
 .amx-db-cellbtn:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.05)); }
 .amx-db-chip { display: inline-flex; align-items: center; height: 22px; font-size: var(--ui-font-meta, 12px); line-height: 1; color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 8px; }
-/* chip 色板(c0..c9,chipClass 按 label 哈希取色,c9 仅描边):内容色而非主题色,硬编码是刻意的 */
+/* chip 色板(c0..c9,chipClass 按 label 哈希取色,c9 仅描边;c10 棕只给自选颜色用,见 database/optionColors.ts):内容色而非主题色,硬编码是刻意的 */
 .amx-chip-c0 { background: #ffe4e0; }
 .amx-chip-c1 { background: #ffe6d5; }
 .amx-chip-c2 { background: #fff3c7; }
@@ -1124,6 +1124,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-chip-c7 { background: #fbe0ef; }
 .amx-chip-c8 { background: #ececec; }
 .amx-chip-c9 { background: transparent; }
+.amx-chip-c10 { background: #f0e4da; }
 .am-app[data-mode='dark'] .amx-chip-c0 { background: rgba(244, 87, 71, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c1 { background: rgba(255, 125, 48, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c2 { background: rgba(255, 199, 31, 0.2); }
@@ -1134,6 +1135,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .am-app[data-mode='dark'] .amx-chip-c7 { background: rgba(236, 72, 153, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c8 { background: rgba(255, 255, 255, 0.1); }
 .am-app[data-mode='dark'] .amx-chip-c9 { background: transparent; }
+.am-app[data-mode='dark'] .amx-chip-c10 { background: rgba(176, 124, 84, 0.26); }
 .amx-db-blank { color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); }
 .amx-db-urlcell { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; padding: 4px 8px; cursor: text; }
 .amx-db-richtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }

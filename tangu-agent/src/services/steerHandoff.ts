@@ -1,8 +1,8 @@
 /**
  * 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A,2026-11-20)。
  *
- * 平时和原来一样:run_bash 前台跑完才返回。只有**用户在它跑着时插话**,hostExec 才把正在跑的子进程原样移交进后台进程表
- * (processRegistry.adoptForegroundProcess,不重起),工具立刻返回已有输出,模型下一步就读到插话。这里管被移交命令的结局:
+ * run_bash 平时前台跑完才返回。**用户在它跑着时插话**,或**到了时限它还没跑完**,hostExec 才把正在跑的子进程原样移交进后台进程表
+ * (processRegistry.adoptForegroundProcess,不重起),工具立刻返回已有输出。这里管被移交命令的结局:
  *   - 结局表(endReasonOf):自己跑完 / 出错 / 移交后到了上限被停 → 要交回;被停(kill_process / 界面停止 / 急停 / 停掉那一轮 /
  *     引擎退出)→ 不交(停它的人知道)。只有被移交的命令才走这里,run_background 起的开发服务不唤醒任何东西。
  *   - 会话里有一轮在跑(本机交互 run):它在迭代边界 / 收尾闸门取走(takeHandoffUpdates),结局进这一轮。
@@ -19,7 +19,7 @@ import { createRun, getRun } from './runStore.js';
 import { sessionRemoteTainted } from './remoteTaint.js';
 import { killProcess, listAllProcesses, listProcesses, onHandoffClosed, type BackgroundProcess } from '../tools/processRegistry.js';
 
-import { BACKGROUND_UPDATE_CLOSE, BACKGROUND_UPDATE_OPEN } from '../contracts/approvalQueue.js';
+import { BACKGROUND_UPDATE_CLOSE, BACKGROUND_UPDATE_HEADERS, BACKGROUND_UPDATE_OPEN } from '../contracts/approvalQueue.js';
 
 export { BACKGROUND_UPDATE_CLOSE, BACKGROUND_UPDATE_OPEN };
 
@@ -61,7 +61,7 @@ export function formatHandoffUpdate(procs: BackgroundProcess[]): string {
   });
   return [
     BACKGROUND_UPDATE_OPEN,
-    'Commands that were moved to the background when the user sent a message have ended:',
+    procs.every((p) => p.handoff!.reason === 'steer') ? BACKGROUND_UPDATE_HEADERS.steer : BACKGROUND_UPDATE_HEADERS.any,
     '',
     rows.join('\n\n'),
     '',

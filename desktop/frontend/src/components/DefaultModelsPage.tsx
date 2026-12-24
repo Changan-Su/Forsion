@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRightLeft, AudioLines, ChevronRight, Eye, Image as ImageIcon, Info, Languages, MessageCircle, Mic, Phone, RefreshCw, RotateCcw, Sparkles, TextCursorInput, Volume2 } from 'lucide-react'
+import { ArrowRightLeft, AudioLines, ChevronRight, Clapperboard, Eye, Image as ImageIcon, Info, Languages, MessageCircle, Mic, Phone, RefreshCw, RotateCcw, Sparkles, TextCursorInput, Volume2 } from 'lucide-react'
 import { formatDateTime } from '../format/time'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { ModelSelect } from './ModelSelect'
@@ -62,6 +62,9 @@ registerMessages({
   },
   'dm.image': { zh: '图像生成', en: 'Image generation' },
   'dm.imageHint': { zh: '生成和编辑图片。', en: 'Creates and edits images.' },
+  'dm.video': { zh: '视频生成', en: 'Video generation' },
+  'dm.videoHint': { zh: '视频卡先按它报价，每张卡上还能换。', en: 'Video cards start with it. You can still switch on each card.' },
+  'dm.videoNone': { zh: '没有可用的视频模型', en: 'No video models' },
   'dm.asr': { zh: '语音输入', en: 'Voice input' },
   'dm.asrHint': { zh: '输入框的麦克风键把话转成文字。', en: 'The microphone button in the composer turns speech into text.' },
   'dm.asrLocal': { zh: '本地 SenseVoice', en: 'On-device SenseVoice' },
@@ -111,7 +114,7 @@ export function OriginTag({ origin, mt }: { origin: ModelOrigin | null; mt?: boo
 /** 候选项喂给 ModelSelect 要长成 ModelInfo;朗读 / 通话 / 翻译 / 本地识别这些候选没有 ModelInfo,就地补一个。 */
 const asInfo = (c: CatalogItem): ModelInfo => c.model || { id: c.id, name: c.name, provider: c.provider, source: c.source }
 
-type Snapshot = { tts?: string; call?: string; chat: string; image: string; background: string; vision: string; translate: string; fim: string; asrBackend: 'local' | 'cloud'; asrModelId: string; engine?: string | null }
+type Snapshot = { tts?: string; call?: string; chat: string; image: string; video: string; background: string; vision: string; translate: string; fim: string; asrBackend: 'local' | 'cloud'; asrModelId: string; engine?: string | null }
 
 export function DefaultModelsPage(p: {
   models: ModelsResponse | null
@@ -205,13 +208,13 @@ export function DefaultModelsPage(p: {
   const snap: Snapshot = {
     tts: ttsDefault && stored?.ttsModelId ? stored.ttsModelId : undefined,
     call: callDefault && stored?.realtimeModelId ? stored.realtimeModelId : undefined,
-    chat: p.chatModelId, image: p.imageModelId,
+    chat: p.chatModelId, image: p.imageModelId, video: stored?.videoModelId || '',
     background: stored?.backgroundModelId || '', vision: stored?.visionModelId || '', translate: stored?.translateModelId || '', fim: stored?.fimModelId || '',
     asrBackend: stored?.asrBackend === 'local' ? 'local' : 'cloud', asrModelId: stored?.asrModelId || '',
     engine: chosenEngineKey(),
   }
   const asrValue = snap.asrBackend === 'local' && localReady ? LOCAL_ASR : snap.asrModelId
-  const custom = [snap.chat, snap.image, ...(stored ? [snap.background, snap.vision, snap.translate, snap.fim, asrValue, snap.tts, snap.call] : [])].filter(Boolean).length + (snap.engine ? 1 : 0)
+  const custom = [snap.chat, snap.image, ...(stored ? [snap.video, snap.background, snap.vision, snap.translate, snap.fim, asrValue, snap.tts, snap.call] : [])].filter(Boolean).length + (snap.engine ? 1 : 0)
   const restore = (s: Snapshot) => {
     p.onChat(s.chat); p.onImage(s.image)
     // 本机选的翻译服务也算一项自选:「全部恢复默认」把它清掉,撤销时放回(Codex 评审 #9)
@@ -220,12 +223,12 @@ export function DefaultModelsPage(p: {
     if (stored) void save({
       ...(s.tts || snap.tts ? { ttsModelId: s.tts } : {}),
       ...(s.call || snap.call ? { realtimeModelId: s.call } : {}),
-      backgroundModelId: s.background, visionModelId: s.vision, translateModelId: s.translate, fimModelId: s.fim, asrBackend: s.asrBackend, asrModelId: s.asrModelId })
+      videoModelId: s.video, backgroundModelId: s.background, visionModelId: s.vision, translateModelId: s.translate, fimModelId: s.fim, asrBackend: s.asrBackend, asrModelId: s.asrModelId })
   }
   const resetAll = () => {
     // 默认被锁的槽不清(清了 = 跟随一个用不了的模型,等于绕过锁),原样留着
     const keep = (value: string, defaultId: string | null | undefined): string => followLocked(defaultId) ? value : ''
-    restore({ chat: keep(snap.chat, chatDefault), image: keep(snap.image, models?.imageModelId), background: keep(snap.background, models?.backgroundModelId), vision: keep(snap.vision, models?.visionModelId), translate: '', fim: '', asrBackend: 'cloud', asrModelId: '', engine: null })
+    restore({ chat: keep(snap.chat, chatDefault), image: keep(snap.image, models?.imageModelId), video: '', background: keep(snap.background, models?.backgroundModelId), vision: keep(snap.vision, models?.visionModelId), translate: '', fim: '', asrBackend: 'cloud', asrModelId: '', engine: null })
     setUndo({ snap, count: custom })
     if (undoTimer.current) clearTimeout(undoTimer.current)
     undoTimer.current = setTimeout(() => setUndo(null), 8000)
@@ -256,6 +259,8 @@ export function DefaultModelsPage(p: {
   // (ModelSelect 判,不补假候选),探针会自动跳过;目录里一个都没有但选过的,控件不禁用,好让人清掉
   const autoFim = cat.fim[0]?.id
   const fimList = cat.fim
+  // 只列能拍的(引擎认得厂商、定了价);盘上登记了但拍不了的在模型库里
+  const videoList: CatalogItem[] = (models?.videoModels || []).map((m) => ({ id: m.id, name: m.name, source: m.own ? 'direct' : 'forsion', provider: m.provider }))
   const followOrValue = (v: string, def?: string | null) => v || def || ''
 
   return <>
@@ -312,6 +317,11 @@ export function DefaultModelsPage(p: {
         value: snap.image, onChange: p.onImage, models: cat.image_gen.map(asInfo), icon: <ImageIcon size={13} />, label: t('dm.image'), kind: 'image_gen',
         cloudDefaultId: models?.imageModelId, chip: tag(cat.image_gen, followOrValue(snap.image, models?.imageModelId)),
       })} />
+      {stored && <SettingsRow anchor="default-video" label={t('dm.video')} description={t('dm.videoHint')} control={slot({
+        value: snap.video, onChange: (id) => void save({ videoModelId: id }), models: videoList.map(asInfo), icon: <Clapperboard size={13} />, label: t('dm.video'), kind: 'video_gen',
+        cloudDefaultId: models?.videoModelId, defaultLabel: videoList.length ? undefined : t('dm.videoNone'), disabled: !videoList.length && !snap.video,
+        chip: tag(videoList, followOrValue(snap.video, models?.videoModelId)),
+      })} />}
     </SettingsPanel>
 
     {stored && <SettingsPanel className="model-defaults-panel" icon={<AudioLines size={14} />} title={t('dm.panel.voice')}>

@@ -13,6 +13,7 @@ import { amadeusAvailable } from '@/features/runtime'
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { App as CapApp } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
 import { useApp } from '@/stores/appStore'
 import { useTheme, useVisualTheme } from '@/stores/themeStore'
 import { useBootstrap } from '@/stores/bootstrap'
@@ -70,6 +71,7 @@ function leaveOrHome(): void {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
   const home = spaces[0]?.id
   if (!WINDOW_SPACE_ID && home && activeSpaceId !== home && spaces.some((x) => x.id === activeSpaceId)) { setActiveSpace(home); return }
+  if (Capacitor.getPlatform() === 'ios') return // iOS 不许 App 自己退到后台:主页上的侧滑什么都不做
   const now = Date.now()
   if (now - exitArmedAt < EXIT_WINDOW_MS || !exitHint()) { exitArmedAt = 0; void CapApp.minimizeApp(); return }
   exitArmedAt = now
@@ -158,7 +160,7 @@ function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
 
 function useBrowserBack(): void {
   useEffect(() => {
-    if (!browserChromeInstalled()) return
+    if (!browserChromeInstalled() || Capacitor.isNativePlatform()) return // iOS App 的返回走 useNativeBack,不占浏览历史
     return installBrowserBack(planBack, (changed) => {
       // Subscribe to navigation inputs, not streamed message content. Menu-local navigation asks the
       // same cancellable back event as Android; its sheet presenter reports opening/closing here.
@@ -180,7 +182,7 @@ function useBrowserBack(): void {
   }, [])
 }
 
-/** Android 系统返回(实体键/全面屏侧滑手势)接管:壳内 sheet→浮层→抽屉→tab 内后退→关视图→回主页→提示→挂起。
+/** 系统返回接管(Android 实体键 / 全面屏侧滑手势;iOS 从左边缘侧滑,NativeBackPlugin.swift 报同样的过程):壳内 sheet→浮层→抽屉→tab 内后退→关视图→回主页→提示→挂起。
  *  此前无人监听 backButton,返回手势直接把 app 退到后台——「侧滑返回没反应」的根因。
  *  Manifest 已开 enableOnBackInvokedCallback(Capacitor App 插件走 androidx OnBackPressedDispatcher,自动桥到新 API)。
  *  手势进行中(Android 14 起系统才报,见 nativeBack.ts):这一下返回要是「滑开 / 收起一侧面板」(回列表、关抽屉),
@@ -189,7 +191,7 @@ function useBrowserBack(): void {
  *  从白板画布的边上起笔被系统当成返回时,这一下什么都不做、也不画预览(boardEdge.ts)。
  *  ⚠️ 系统自己的「返回桌面」预览动画在这里**不会出现**(2026-10-13 模拟器实测,Android 15):返回回调一直启用着,
  *     系统就不画预览,连链底那一档也不画 —— 挂起是我们自己调 minimizeApp 做的。 */
-function useAndroidBack(): void {
+function useNativeBack(): void {
   useEffect(() => {
     if (!window.tangu?.mobile) return // 仅原生壳;浏览器无此事件
     let sliding: 'left' | 'right' | null = null
@@ -211,9 +213,10 @@ function useAndroidBack(): void {
       } else if (e.phase === 'progress') {
         // 走了多远:从哪条边进来就按离那条边多远算(左边进来 = 手指的横向位置)
         if (sliding && typeof e.x === 'number') drawerPreview.move(e.edge === 'right' ? 1 - e.x : e.x)
-      } else { pageSlideBack.cancel(); stop(); held = false; board.settle() }
+      } else if (e.phase === 'commit') back()
+      else { pageSlideBack.cancel(); stop(); held = false; board.settle() }
     })
-    const sub = CapApp.addListener('backButton', () => {
+    const back = (): void => {
       const stay = held || board.holdsBack()
       held = false
       if (stay) { stop(); board.settle(); return }
@@ -230,7 +233,8 @@ function useAndroidBack(): void {
         drawerPreview.end(false)
       }
       plan.run()
-    })
+    }
+    const sub = CapApp.addListener('backButton', back)
     // 手势到一半 App 被切到后台:系统不保证报取消,回来时面板不能还停在半路
     const onHide = (): void => { if (document.hidden) stop() }
     document.addEventListener('visibilitychange', onHide)
@@ -249,7 +253,7 @@ const subscribeBtwPage = (cb: () => void): (() => void) => readTanguShell()?.sub
 
 export function MobileRoot() {
   useBootstrap()
-  useAndroidBack()
+  useNativeBack()
   useBrowserBack()
   // 整页(设置 / 商店 / 反馈 / 成就)盖上来时,底下那一面开着的页内查找条跟着收:它的层级比整页高,留着就浮在整页上面,
   // 找的却是被盖住的那一面,返回键还得先经过整页自己的层级才轮到它。

@@ -37,9 +37,11 @@ export interface ToolContext {
   /** Set by the run ingress after checking the actual socket and remote provenance. */
   localDesktopBrowser?: true;
   signal?: AbortSignal;
-  /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
+  /** 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
   steerHandoff?: {
+    /** 这条 run 此刻还许不许移交(中途被远端插话染色就不许了)。到时限移交前现问。 */
+    allowed(): boolean;
     /** 有用户插话还在排队、模型没读到,且还没有哪条命令因它移交过。 */
     pending(): boolean;
     /** 这条命令因眼下排着的插话移交了:同一批后面的命令不再因它们移交。 */
@@ -186,6 +188,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
+  videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
   visionModelId?: string;
   /**
@@ -273,7 +277,9 @@ export interface ToolContext {
   /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
   onRevisionCommit?: (abs: string, text: string) => Promise<void>;
   shellProbeTimeoutMs?: number;
-  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }
+    /** 命令移交进后台、还没有结果:不算失败,也不能当成已完成的证据。 */
+    | { reason: 'shell_still_running' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -284,7 +290,7 @@ export interface ToolContext {
   /** Images the model can currently see: this run's attachments, else the originals of the latest image-bearing user message
    *  that hydrate sends to the model (gone once a persisted compaction checkpoint covers it; like this run's own attachments,
    *  it survives in-run compaction). Never a model-supplied path or URL. */
-  getImageInputs?: () => ReadonlyArray<{ url: string }>;
+  getImageInputs?: () => ReadonlyArray<{ url: string; name?: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
   /** Image tool outputs in this run only, excluding attachments and persisted history. */

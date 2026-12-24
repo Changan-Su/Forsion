@@ -63,6 +63,8 @@ export class VaultCutoverWriteError extends Error {
   constructor(readonly committed = false, paths: string[] = []) { super(vaultSealMessage(false, paths, committed)); }
 }
 
+/** 命令的输出像不像被只读的工作副本挡下。 */
+export const vaultCutoverDenied = (output: string): boolean => /permission denied|operation not permitted|read-only file system/i.test(output);
 export const vaultCutoverShellMessage = (zh: boolean): string => zh
   ? '受保护的在线工作副本是只读的，这个命令没有写入该副本。切换完成后，请在当前库里编辑。'
   : 'The protected online working copy was read-only for this command. Nothing was written to that copy. Edit in the active library after the switch.';

@@ -45,7 +45,7 @@
 :where(.forsion-image-viewer) .iv-hint { position: absolute; left: 50%; bottom: 12px; z-index: 2; transform: translateX(-50%); padding: 3px 10px; border-radius: var(--radius-pill); background: var(--bg-card); color: var(--text-muted); font-size: var(--ui-font-caption, 11px); white-space: nowrap; pointer-events: none; }
 
 /* 手机 / 窄窗:顶栏只留名字、计数、「更多」和关闭 */
-.forsion-image-viewer.is-compact .iv-bar { padding: 0 6px 0 14px; }
+.forsion-image-viewer.is-compact .iv-bar { padding: 0 6px 0 14px; margin-top: env(safe-area-inset-top, 0px); }
 :where(.forsion-image-viewer) .iv-more { position: relative; }
 :where(.forsion-image-viewer) .iv-menu { position: absolute; max-height: calc(100dvh / var(--uiz, 1) - 68px - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; right: 0; top: calc(100% + 4px); z-index: 3; min-width: 176px; padding: 4px; border-radius: var(--radius-md, 12px); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow, 0 6px 22px rgb(0 0 0 / .08)); display: flex; flex-direction: column; }
 :where(.forsion-image-viewer) .iv-menu button { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: var(--radius-sm, 8px); background: none; color: var(--text); font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer; }

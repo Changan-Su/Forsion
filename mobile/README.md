@@ -1,7 +1,7 @@
-# Tangu Mobile(Android 优先)
+# Tangu Mobile(Android / iOS)
 
 移动端 Tangu:复用 `../desktop/frontend` 渲染层(Vite 别名,不复制源码),换单列 `MobileShell` 外壳,
-Capacitor 打 Android APK,走 Forsion 网关云连(手机控云会话)。iOS 暂缓。
+Capacitor 打 Android APK 和 iOS App,走 Forsion 网关云连(手机控云会话)。两端是同一份页面代码,iOS 的差别见「iOS」一节。
 
 ## 架构
 
@@ -42,6 +42,31 @@ cd android && ./gradlew assembleDebug
 ```
 
 需本机/CI 具备 Android SDK + JDK 21 + gradle。`android/` 已入库(含深链 intent-filter),CI 直接 build 即可。
+
+## iOS
+
+页面代码与安卓同一份,`ios/` 只有一层薄壳。改功能改 `src/` 和 `desktop/frontend`,两端一起变;不要在 iOS 另写一份界面。
+
+```bash
+npm ci && npm run build && npm run sync:ios
+open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift 包,不用 CocoaPods
+```
+
+谁来做什么:
+
+| | Android | iOS |
+|---|---|---|
+| 顶部胶囊、Dock、半屏菜单 | 原生画(`NativeChrome*` / `NativeSheet*`) | 页面画,与手机网页版同一套(`browserChrome.tsx` / `browserSheet.tsx`) |
+| 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
+| 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
+| 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
+| 更新 | 查官网 / GitHub 的 APK | 不查,经 App Store / TestFlight |
+
+- `SceneDelegate.swift` 不能删:用 iOS 27 SDK 编的 App 不采用 UIScene 会在启动时被系统终止,登录回跳 `tangu://auth-callback` 也从它进来。
+- `capacitor.config.ts` 里安卓的 `includePlugins` 是点名收的,新加两端都用的 Capacitor 插件要补进去。
+- iOS 还没有的:设备中继(连自己的电脑)、下载保存、分享进来、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+
+模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 
 ## Android 原生交互试点（2026-10-01）
 

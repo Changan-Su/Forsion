@@ -1,7 +1,7 @@
 ---
 name: Forsion web apps
 description: Build, preview, debug and verify a Forsion creation or web app. Load before writing web code in Creations. Use the existing build system for other repositories.
-version: 2.0.0
+version: 2.1.0
 category: Forsion
 ---
 
@@ -14,7 +14,7 @@ Read FORSION_BRIEF.md when present. Follow the user's current request and preser
 - Read the existing files and repository instructions before editing. Use the supplied project brief as the product contract: intended users, primary task, required features, visual direction, constraints, and acceptance criteria. Reuse existing decisions and components; preserve working features and user data.
 - For a new app, infer sensible defaults from the idea and make the main user journey work first. Briefly state material assumptions, then proceed. Do not turn a simple request into a long technical questionnaire or make the user choose libraries and file layouts.
 - Break larger work into a few visible, verifiable steps. Implement one complete user journey at a time, then refine it. If the user requests discussion, planning, or review only, give that result without changing files; respect active plan-mode restrictions. A proposed plan is not an implementation.
-- Load the Forsion Connect skill before adding AI. Load the Forsion plugin skill before writing or changing a Forsion plugin. Discover relevant installed skills and tools when needed; do not assume a tool or plugin is enabled. Use the user's current engine, model, and reasoning settings.
+- Load the Forsion Connect skill before adding AI, a chat or saved progress. Load the Forsion plugin skill before writing or changing a Forsion plugin. Discover relevant installed skills and tools when needed; do not assume a tool or plugin is enabled. Use the user's current engine, model, and reasoning settings.
 
 ## Build for the actual preview runtime
 
@@ -34,15 +34,23 @@ A project whose root has a manifest.json with apiVersion and main is a Forsion p
 
 ## Use Forsion capabilities accurately
 
-Load <script src="/forsion-connect.js"></script> for platform AI. The current public window.forsion API is:
+Load <script src="/forsion-connect.js"></script> for a chat on the page, saved progress and platform AI. Use its ready-made parts before writing your own; the Forsion Connect skill has the details. The current public window.forsion API is:
+- <forsion-chat name="…" about="#main" place="float|side|inline"></forsion-chat>: a complete chat that knows the page content. Use it whenever the page needs a chat, assistant, tutor or Q&A. Where it sits and how it looks is the user's decision; if they said nothing, choose the place that suits the page.
+- chat({ name, persona, about, ... }): the same conversation without an interface, for when the user wants their own. Never rebuild a conversation on ai.chat or ai.agent, and never show text you wrote as if the AI had answered.
+- storage.get / set / remove / list: each visitor's progress on this page.
 - user() and login() for the signed-in account; models(type?) to discover available models.
-- ai.chat({ prompt or messages, system?, model?, onDelta? }) for a stateless text transformation or chat. The result is { text, model }; keep history yourself when needed.
-- ai.agent({ input, session?, onDelta? }) for a server-managed conversation that can search the web and run sandboxed Python. Reuse the returned session; the result's text is authoritative. There is no model parameter for this call.
+- ai.chat({ prompt or messages, system?, model?, onDelta? }) for one stateless text task, such as parsing or rewriting. The result is { text, model }.
+- ai.agent({ input, session?, onDelta? }) for one task that needs web search or sandboxed Python. Reuse the returned session; the result's text is authoritative. There is no model parameter for this call.
 - ai.generateImage({ prompt, model?, size?, n?, responseFormat? }) for images, returning { model, images: [{ url, b64 }] }.
 
-Use the SDK in both preview and Forsion-published pages. Never embed credentials, request the user's API key for these capabilities, call private Forsion HTTP endpoints directly, or confuse the web SDK with engine plugin APIs. Omit the model unless a choice is needed; populate a picker from models(), never invented model IDs. Check SDK availability and login state, invoke login from a user action, surface quota/network failures, and keep the non-AI part of the app usable. Published AI actions use each visitor's account and quota.
+Use the SDK in both preview and Forsion-published pages. Never embed credentials, request the user's API key for these capabilities, call private Forsion HTTP endpoints directly, or confuse the web SDK with engine plugin APIs. Omit the model unless a choice is needed; populate a picker from models(), never invented model IDs. The chat signs visitors in and reports failures by itself. For ai.* calls of your own, check SDK availability and login state, invoke login from a user action, and surface quota/network failures. Keep the non-AI part of the app usable. Published AI actions use each visitor's account, and their quota unless the author chose to pay.
 
-Do not invent cloud storage, database, speech, video-generation, or other methods on window.forsion: the current Connect SDK does not expose them. Use a verified existing project integration only when it really exists. For local data, browser storage is device-local and may be unavailable in a sandboxed published page: guard localStorage/IndexedDB access, provide an in-memory fallback and explicit import/export where useful, and never label local data as cloud-synced. Media playback and user-picked files can use browser APIs. Distinguish real integrations, local features, and clearly labeled sample data.
+Save whatever the visitor would miss after a reload, with localStorage or forsion.storage. They are the same data, so use one of them, not both. It works in the preview and on published pages, where it follows the visitor's Forsion account once they sign in. indexedDB and cookies do not work on published pages.
+- A list that grows (notes, logs, check-ins) gets one key per item, because a list kept in one array loses entries when the page is used on two devices. Add with localStorage.setItem('note:' + note.id, JSON.stringify(note)), delete with removeItem('note:' + id), and load with Object.keys(localStorage).filter((k) => k.startsWith('note:')). State of a fixed size, such as the current step, can share one key.
+- The limit is 1 MB per visitor for the whole page. Tell the visitor when saving fails.
+- Keys starting with forsion-chat: belong to the chat, which remembers itself. Reset progress by removing your own keys, not with localStorage.clear().
+
+Do not invent shared databases, file storage, speech, video-generation, or other methods on window.forsion: the current Connect SDK does not expose them, and saved progress is visible only to that visitor. Use a verified existing project integration only when it really exists. Media playback and user-picked files can use browser APIs. Distinguish real integrations, local features, and clearly labeled sample data.
 
 ## Make the app usable
 

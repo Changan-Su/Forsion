@@ -1204,6 +1204,11 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   // 两级导航:判据全在 listFirstNow()(非 React 的调用方也用它);这里只补一条它读而本组件没订阅的输入。
   useWorkspace((s) => s.wideMode)
   const listFirst = listFirstNow()
+  // 回到列表层(返回钮、页内横滑、系统侧滑都到这):主区里还开着的输入跟着失焦,不然键盘留在列表上。
+  useEffect(() => {
+    const a = document.activeElement
+    if (listFirst && leftVisible && a instanceof HTMLElement && mainRef.current?.contains(a)) a.blur()
+  }, [listFirst, leftVisible])
 
   // 标签页 /「⋯」:装了原生半屏宿主(Android)就走原生菜单,宿主缺席或失败才开 Web sheet。
   const { t: tr } = useEngineI18n()
