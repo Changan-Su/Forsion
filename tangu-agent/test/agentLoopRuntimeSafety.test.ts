@@ -1,4 +1,5 @@
 /** 真 loop + 内存 SQLite：重试链预算、中流续写取消、外部引擎沙箱边界。无网络/用户进程。 */
+import { summaryReply } from './summaryReply.js';
 import { settleActivityWrites } from '../src/services/userActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -428,7 +429,7 @@ describe('screenshot stall and stop/restart regression', () => {
     stream.mockImplementation(async (opts: any) => {
       if (String(opts.payload.messages[0].content).includes('You are performing a context checkpoint')) {
         summaries++;
-        return { content: 'Keep the completed work. Continue the existing task.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 10 } };
+        return { content: summaryReply('Keep the completed work. Continue the existing task.'), toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 10 } };
       }
       turns++;
       return { content: 'finished', toolCalls: turns <= 4
@@ -447,6 +448,7 @@ describe('screenshot stall and stop/restart regression', () => {
     // 明确报错,不再发第二次摘要、也不拿去撞 provider;DB 里的附件一字不动。
     await screenshotHistory();
     contextWindow = 4000;
+    stream.mockResolvedValue({ content: summaryReply('Keep the completed work.'), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
     await launch();
     const result = await settled();
     expect(result.status).toBe('failed');
