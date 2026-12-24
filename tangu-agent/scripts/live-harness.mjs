@@ -324,6 +324,7 @@ import { portraitMoveLive } from './lib/portrait-move-live.mjs';
 import { importLive } from './lib/import-live.mjs';
 import { standinLive, writeChannelFixture as writeStandinChannel } from './lib/standin-live.mjs';
 import { chanAgentModeLive } from './lib/chanagentmode-live.mjs';
+import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
@@ -627,6 +628,7 @@ OPT_IN.add('continuegen'); KEYS.push('continuegen'); // 注入:真 Codex 回答�
 OPT_IN.add('lengthcut'); KEYS.push('lengthcut'); // 注入:真 Codex 回答写到一半补一条 response.incomplete(max_output_tokens),看引擎自动接写一次 / 接了还撞上限给 truncated,以及用户按停后「继续生成」;改截断续写(agentLoop 那段 / turnResume 的 length·stopped 两句)后跑。自带负对照腿
 OPT_IN.add('channelgate'); KEYS.push('channelgate'); // 注入(11-23 通道闸):四个会话同时跑,上游按时间窗限流(lib/llm-fault-preload.mjs rate_window,正文带 try again in、不带响应头);动 llm/channelGate.ts / retry.ts 的限流认法时跑。负对照 = 旧引擎(--kind base)
 OPT_IN.add('nochild'); KEYS.push('nochild'); // 「不开子会话」开关(11-23):开着时请求体里没有 start_session / delegate、模型开不了子会话;对照腿和计划模式腿只看工具表。动 toolRegistry 的子会话门控时跑
+OPT_IN.add('compactdrift'); KEYS.push('compactdrift'); // 摘要模型去回答对话、不写摘要的比例(lib/compact-drift-live.mjs)。--drift-rounds N、--drift-cases tools,paste、--drift-bait 诱首发跑偏看重发;动 services/compaction.ts 的摘要请求或校验时跑
 OPT_IN.add('compactshrink'); KEYS.push('compactshrink'); // 摘要请求本身被拒 → 缩小后重发(故障注入,见场景头注)
 OPT_IN.add('streamoverflow'); KEYS.push('streamoverflow'); // 注入:真 Codex 路径上流里回 context_length_exceeded(lib/llm-fault-preload.mjs);只在动流内报错归类 / agentLoop 的超长压缩重试时跑
 OPT_IN.add('foreignreasoning'); KEYS.push('foreignreasoning'); // 注入:回灌的加密推理被拒(400 invalid_encrypted_content);只在动 historyReplay 的推理绑定 / agentLoop 的拿掉重发时跑
@@ -1380,7 +1382,7 @@ if (argv.includes('--selftest')) {
 
 const OUT = resolve(opt('out', process.env.TANGU_LIVE_OUT || join(tmpdir(), `tangu-live-${stamp}-${randomUUID().slice(0, 6)}`)));
 // streamoverflow / foreignreasoning:引擎以 --import 载入 lib/llm-fault-preload.mjs,场景往规则文件里写一条,真 Codex 路径上命中的请求换成厂商原文报错
-const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
+const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ONLY.has('compactdrift') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
 // 每次布置规则先清掉上一次的记录:同一次台架里 streamoverflow 与 foreignreasoning 共用这份 .log,不清的话后跑的那个会把前一个的「被拒 / 放行」也算进来
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
@@ -4886,6 +4888,12 @@ try {
       && compacting.some((x) => x.reason === 'overflow') && compacted.length >= 1 && retries.length === 0;
     const detail = `被拒 ${fired.length} 次(${fired[0]?.bytes ?? '-'}B)、放行 ${passed.length} 次(${passed[0]?.bytes ?? '-'}B);压缩 ${compacting.map((x) => x.reason).join(',') || '无'} → ${compacted.length ? (compacted[0].fallback ? '机械折叠' : `摘要 ${compacted[0].summarized ?? '?'} 条`) : '无'};llm_retry ${retries.length} 次;${b.error ? `报错:${b.error.slice(0, 140)}` : `答${b.content.includes(tok) ? '对' : '错'}`}`;
     return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: b.toolCalls };
+  });
+
+  await scenario('compactdrift', 'compactdrift 压缩拿到的是摘要,还是对对话的回答', async () => {
+    const { TOPIC_MEMORY_PROMPT } = await import('../dist/services/compaction.js');
+    return compactDriftLive({ api, home, workspace, OUT, MODEL, AGENT_CONFIG, topicPrompt: TOPIC_MEMORY_PROMPT, rounds: Number(opt('drift-rounds', 5)),
+      only: opt('drift-cases', '') ? opt('drift-cases', '').split(',') : null, suffix: opt('drift-suffix', ''), bait: argv.includes('--drift-bait'), armFault, disarmFault, faultLog });
   });
 
   // compactshrink(12-24):摘要请求**本身**被拒(输入过长)→ 同一次压缩里缩小后重发。第一轮给出目标、禁止事项和待办,再读 8 份大文件灌满窗口;
