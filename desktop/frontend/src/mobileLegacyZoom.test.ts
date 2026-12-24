@@ -28,8 +28,8 @@ function kernel(divided: boolean): void {
   }
   const list = (r: DOMRect): DOMRectList => Object.assign([r], { item: () => r }) as unknown as DOMRectList
   Element.prototype.getBoundingClientRect = function () { return at(this) }
-  Element.prototype.getClientRects = function () { return list(at(this)) }
-  const of = (r: Range): Element => (r.startContainer.nodeType === 1 ? r.startContainer.childNodes[r.startOffset] as Element : r.startContainer.parentElement!)
+  Element.prototype.getClientRects = function () { return (this as HTMLElement).style.display === 'none' ? [] as unknown as DOMRectList : list(at(this)) }
+  const of = (r: Range): Element => (r.startContainer.childNodes[r.startOffset] as Element | undefined) ?? r.startContainer.parentElement!
   Range.prototype.getBoundingClientRect = function () { return at(of(this)) }
   Range.prototype.getClientRects = function () { return list(at(of(this))) }
 }
@@ -88,6 +88,9 @@ it('counts the zoom above a shadow root', async () => {
   $('b').attachShadow({ mode: 'open' }).append(inner)
   expect((inner as Zoomed).currentCSSZoom).toBeCloseTo(1.3225)
   expect(inner.getBoundingClientRect().left).toBeCloseTo(92)
+  const range = document.createRange() // starts in the shadow root itself, not in an element
+  range.selectNode(inner)
+  expect(range.getBoundingClientRect().left).toBeCloseTo(92)
 })
 
 it('follows a move to another parent, a change of the UI zoom, and showing an element, within one task', async () => {

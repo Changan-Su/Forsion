@@ -2,7 +2,7 @@
  * 旧内核(Chrome / 系统 WebView 128 以前)上,弹窗和菜单还在不在屏里、贴不贴锚点(src/legacyZoom.ts)。
  *
  * 手机页面有 CSS zoom(1.15)。旧内核没有 `currentCSSZoom`,取到的矩形是「屏上的位置 ÷ 累计 zoom」;不补的话占满窗口的弹窗
- * 宽出 15%,关闭钮在屏幕外。这里在当前的 Chromium 里把口径改回旧的(OLD_KERNEL,先于页面脚本执行),同一套操作再在不改的
+ * 宽出 15%,关闭钮在屏幕外。这里在当前的 Chromium 里把口径改回旧的(PREPARE),同一套操作再在不改的
  * Chromium 里走一遍,逐个比屏上的位置:两边必须一样,都在屏里,都贴着锚点。
  *
  * 口径照 WebView 124.0.6367.219 实测:body 1.15 里 `left:100px` 的 fixed 元素报 100(屏上 115),里面再套一层 1.15 的子元素报
@@ -28,20 +28,21 @@ const SURFACES = [
 ]
 const SIZES = [['phone', 412, 839], ['tablet', 800, 1216]] // 竖着拿的平板也是手机布局
 
-/** 屏上的真实位置:在任何改写之前留下原生的读法。 */
-const KEEP_TRUTH = () => { window.__box = (el) => window.__nativeBox.call(el); window.__nativeBox = Element.prototype.getBoundingClientRect }
-const OLD_KERNEL = () => {
+/** 先于页面脚本执行。先留下原生的读法(`__box` = 屏上的真实位置),再按需要改成旧口径 —— 两步写在一段里,
+ *  Playwright 不保证多段 initScript 的先后。 */
+const PREPARE = (old) => {
+  const native = Element.prototype.getBoundingClientRect
+  window.__box = (el) => native.call(el)
+  if (!old) return
   const zoom = Object.getOwnPropertyDescriptor(Element.prototype, 'currentCSSZoom').get
   delete Element.prototype.currentCSSZoom
   const div = (r, z) => new DOMRect(r.x / z, r.y / z, r.width / z, r.height / z)
-  const first = (range) => {
-    const at = range.startContainer, node = at.nodeType === 1 ? at.childNodes[range.startOffset] ?? at : at
-    return node.nodeType === 1 ? node : node.parentElement
-  }
+  const first = (range) => { const node = range.startContainer.childNodes[range.startOffset] ?? range.startContainer; return node.nodeType === 1 ? node : node.parentElement }
   for (const [proto, of] of [[Element.prototype, (el) => el], [Range.prototype, first]]) {
     const box = proto.getBoundingClientRect, boxes = proto.getClientRects
-    proto.getBoundingClientRect = function () { return div(box.call(this), zoom.call(of(this)) || 1) }
-    proto.getClientRects = function () { const z = zoom.call(of(this)) || 1; const out = Array.from(boxes.call(this), (r) => div(r, z)); out.item = (i) => out[i] ?? null; return out }
+    const by = (target) => { const el = of(target); return (el && zoom.call(el)) || 1 }
+    proto.getBoundingClientRect = function () { return div(box.call(this), by(this)) }
+    proto.getClientRects = function () { const z = by(this), out = Array.from(boxes.call(this), (r) => div(r, z)); out.item = (i) => out[i] ?? null; return out }
   }
 }
 
@@ -51,8 +52,7 @@ const MODELS = { models: Array.from({ length: 14 }, (_, i) => ({ id: `e2e/m${i}`
 /** 走一遍,返回每个面在屏上的位置。 */
 async function walk(browser, url, [name, width, height], old) {
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' })
-  await ctx.addInitScript(KEEP_TRUTH)
-  if (old) await ctx.addInitScript(OLD_KERNEL)
+  await ctx.addInitScript(PREPARE, old)
   await ctx.addInitScript(() => {
     for (const [k, v] of Object.entries({ forsion_tangu_onboarding_done: '1', forsion_token: 'e2e-old-kernel', tangu_locale: 'zh', forsion_theme_pref: 'light' })) localStorage.setItem(k, v)
   })

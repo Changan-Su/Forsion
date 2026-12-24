@@ -31,6 +31,7 @@ npm run dev   # http://localhost:5274,同源经 vite proxy 到 BACKEND_URL(缺�
 手机页面有 CSS zoom（`body` 1.15，左侧列表里再叠 1.15）。Chrome 128 起 `getBoundingClientRect` 给屏上的位置，并有
 `currentCSSZoom`；更早的内核给「屏上的位置 ÷ 累计 zoom」，也没有这个属性。`src/legacyZoom.ts` 在入口实测口径，是旧的就把
 Element 和 Range 的矩形乘回来、补上 `currentCSSZoom`。渲染层和插件只按现行口径写，不用照顾旧内核；网页版不装它。
+没有统一的一处：`IntersectionObserver` 条目里的矩形在旧内核上仍是除过 zoom 的，要用位置就对元素现量。
 
 ```bash
 npm run build && npm run e2e:oldkernel                          # 在 Chromium 里模拟旧口径，和不模拟的逐个比位置，约 40 秒

@@ -1,4 +1,4 @@
-/** 128 以前的 Chrome 内核按现行标准报矩形。
+/** 让 128 以前的 Chrome 内核也按现行标准报矩形。
  *
  *  手机页面有 CSS zoom(`body` 1.15,左侧列表里再叠 1.15)。现行标准(Chrome 128 起、Firefox、当前 WebKit)下,
  *  getBoundingClientRect / getClientRects 给屏上的位置,和 clientX、innerWidth、elementFromPoint 同一个单位;更早的内核
@@ -13,11 +13,11 @@
  *  - 没改的接口:IntersectionObserver 条目里的矩形在旧内核上仍是除过 zoom 的,要用位置就现量元素。
  *  - Range 按起点所在的元素取 zoom:起点和终点落在不同 zoom 里的 Range,后半段不准。 */
 
-/** 与 lcl/engine/menuAnchor.tsx 的 UI_ZOOM_EVENT 同值(legacyZoom.test.ts 核对)。 */
+/** 与 lcl/engine/menuAnchor.tsx 的 UI_ZOOM_EVENT 同值(desktop/frontend/src/mobileLegacyZoom.test.ts 核对)。 */
 const ZOOM_CHANGED = 'forsion:uizoom'
 
 /** 元素自己的 zoom,只在当前这段同步代码里有效:读一次要取一遍计算样式,一次布局里几百个元素共用同一串祖先。
- *  只存「自己的」不存累计值,换了父节点不用作废 —— 祖先链每次现走。 */
+ *  只存「自己的」不存累计值,换了父节点不用作废 —— 祖先链每次现走。同一段同步代码里改了 zoom 又马上量,要派发 ZOOM_CHANGED。 */
 let own = new WeakMap<Element, number>()
 let filled = false
 const forget = (): void => { own = new WeakMap(); filled = false }
@@ -32,10 +32,11 @@ function ownZoom(el: Element): number {
   return zoom
 }
 
-const above = (el: Element): Element | null => {
-  if (el.parentElement) return el.parentElement
-  const root = el.getRootNode()
-  return root instanceof ShadowRoot ? root.host : null
+/** 包着这个节点的元素;在 Shadow DOM 顶层就是宿主。 */
+const above = (node: Node): Element | null => {
+  if (node.parentElement) return node.parentElement
+  const root = node.getRootNode()
+  return root !== node && root instanceof ShadowRoot ? root.host : null
 }
 
 function totalZoom(el: Element): number {
@@ -46,9 +47,8 @@ function totalZoom(el: Element): number {
 
 /** Range 里第一个节点所在的元素。 */
 function rangeElement(range: Range): Element | null {
-  const { startContainer: at, startOffset } = range
-  const first = at.nodeType === Node.ELEMENT_NODE ? at.childNodes[startOffset] ?? at : at
-  return first instanceof Element ? first : first.parentElement
+  const first = range.startContainer.childNodes[range.startOffset] ?? range.startContainer
+  return first instanceof Element ? first : above(first)
 }
 
 type Measured = Pick<Element, 'getBoundingClientRect' | 'getClientRects'>
@@ -88,8 +88,9 @@ export function installLegacyZoom(): boolean {
     configurable: true,
     enumerable: true,
     get(this: Element) {
-      // 没在渲染的元素按标准返回 1。checkVisibility(Chrome 105)只更新样式,不触发布局
-      const rendered = this.checkVisibility ? this.checkVisibility() : boxes.call(this).length > 0
+      // 没在渲染的元素按标准返回 1。checkVisibility(Chrome 105)不触发布局;它把 content-visibility: hidden 里面的
+      // 也算看不见,那些元素仍有矩形、仍按标准给累计值
+      const rendered = this.checkVisibility?.() || boxes.call(this).length > 0
       return rendered ? totalZoom(this) : 1
     },
   })

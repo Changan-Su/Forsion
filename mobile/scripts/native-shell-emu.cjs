@@ -962,8 +962,8 @@ const tabCountText = (list) => {
       const scrim = getComputedStyle(shell, '::before')
       return { nc: { top: num('--nc-top'), bottom: num('--nc-bottom'), status: num('--nc-status') }, clear: { top, bottom }, dpr: devicePixelRatio,
         scrim: scrim.display === 'none' ? 0 : parseFloat(scrim.height) * z,
-        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
-          return { id: e.dataset.plate, left: r.left * z, top: r.top * z, right: r.right * z, bottom: r.bottom * z, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
+        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(), k = 'currentCSSZoom' in Element.prototype ? 1 : z; const cs = getComputedStyle(e)
+          return { id: e.dataset.plate, left: r.left * k, top: r.top * k, right: r.right * k, bottom: r.bottom * k, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
     const wv = webViewNode(ui())
     const px = (v, o) => Math.round(o + v * page.dpr)
     return { ...page, clearPx: { top: Math.round(page.clear.top * page.dpr), bottom: Math.round(page.clear.bottom * page.dpr) }, scrimPx: Math.round(page.scrim * page.dpr),
