@@ -2472,7 +2472,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
           if (ctxAlive() && !signal?.aborted) { try { onProgress(p) } catch (e) { console.error(`[amadeus] plugin "${pluginId}" onProgress failed`, e) } }
         }))
         if (r.ok && root) markPluginCreated(pluginId, r.path, root)
-        if (!ctxAlive() || (!r.ok && r.aborted)) throw stopped()
+        // 文件已经进库就按成功返回,哪怕插件刚好停用:reject 的意思是「什么都没留下」
+        if (!r.ok && (r.aborted || !ctxAlive())) throw stopped()
         if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginNetError', code: r.code }, r.status != null ? { status: r.status } : {})
         return { path: r.path, bytes: r.bytes, contentType: r.contentType }
       } finally {
