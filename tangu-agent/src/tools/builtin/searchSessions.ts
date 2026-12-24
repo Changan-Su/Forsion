@@ -97,7 +97,7 @@ export const searchSessionsProvider: ToolProvider = {
         }
         const before = dayArg(args.before);
         const after = dayArg(args.after);
-        // 本会话被压缩的部分(services/sessionLookback.ts):单列在最前面;没压缩过 / 不许查时是空串,输出与原来逐字相同
+        // 本会话被压缩的部分(services/sessionLookback.ts):单列在最前面;没压缩过 / 不许查时是空串
         const earlier = await searchCompactedMessages(ctx, terms, before, after);
 
         const hits = await searchSessions({

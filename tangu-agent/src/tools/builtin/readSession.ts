@@ -42,7 +42,7 @@ export function formatSessionRow(
 async function readCurrentSession(ctx: ToolContext, q: LookbackQuery): Promise<string> {
   const r = await readCompactedMessages(ctx, q);
   if (r.status === 'blocked') return 'read_session: that is the current session, and its earlier messages cannot be looked up from this run. Work from what is in your context.';
-  if (r.status === 'none') return 'read_session: that is the current session. No part of it has been compacted into a summary that can be looked up, so there is nothing to read back; its recent messages are in your context.';
+  if (r.status === 'none') return 'read_session: that is the current session. No compacted part that can be read back was found; its recent messages are in your context.';
   if (r.status === 'not_covered') return 'read_session: that message is not in the compacted part of the current session: it is still in your context, or it no longer exists.';
   const lines: string[] = [];
   let chars = 0;

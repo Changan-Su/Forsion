@@ -22,7 +22,10 @@ import { configFile } from '../src/core/tanguHome.js';
 import { createRun, getRun } from '../src/services/runStore.js';
 import { enqueueRun } from '../src/services/agentLoop.js';
 import { summaryMessage } from '../src/services/compaction.js';
-import { fenceEarlierMessages, withLookbackHint } from '../src/services/sessionLookback.js';
+import { DEFAULT_COMPACTION_SETTINGS } from '../src/services/compactionSettings.js';
+import { organizeDmTopicMemory } from '../src/services/dmTopicMemory.js';
+import { saveAgent } from '../src/agents/agentRegistry.js';
+import { fenceEarlierMessages, lookbackHint, withLookbackHint } from '../src/services/sessionLookback.js';
 import { readSessionProvider } from '../src/tools/builtin/readSession.js';
 import { searchSessionsProvider } from '../src/tools/builtin/searchSessions.js';
 import type { ToolContext } from '../src/tools/toolTypes.js';
@@ -34,11 +37,12 @@ let root: string;
 let srv: Server;
 let base: string;
 let llmPayloads: any[];
+let nextToolCall: any = null;
 
 const profile = createTanguProfile({ sandboxMode: 'none' });
 const readTool = readSessionProvider.tools(profile, {} as any)[0];
 const searchTool = searchSessionsProvider.tools(profile, {} as any)[0];
-const ctx = (o: Partial<ToolContext> = {}): ToolContext => ({ userId: USER, appId: 'tangu', sessionId: 'S', profile, runOrigin: 'local', client: 'desktop/1', ...o } as ToolContext);
+const ctx = (o: Partial<ToolContext> = {}): ToolContext => ({ userId: USER, appId: 'tangu', sessionId: 'S', profile, runOrigin: 'local', client: 'desktop/1', compactedLookback: true, ...o } as ToolContext);
 const read = async (args: Record<string, unknown> = {}, o: Partial<ToolContext> = {}) => String(await readTool.execute({ session_id: 'current', ...args }, ctx(o)));
 const search = async (q: string, o: Partial<ToolContext> = {}, args: Record<string, unknown> = {}) => String(await searchTool.execute({ query: q, ...args }, ctx(o)));
 
@@ -72,9 +76,9 @@ beforeAll(async () => {
   llmPayloads = [];
   const brain: any = {
     llm: {
-      resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
+      resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
       buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
-      streamProviderCompletion: async (o: any) => { llmPayloads.push(o.payload); return { content: 'ok', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }; },
+      streamProviderCompletion: async (o: any) => { llmPayloads.push(o.payload); const call = nextToolCall; nextToolCall = null; const topic = /The topic is: (.+)/.exec(String(o.payload.messages[0]?.content))?.[1]; return { content: call ? '' : topic ? `${topic} 的记忆\n- 要点` : 'ok', reasoning: '', toolCalls: call ? [call] : [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }; },
     },
     users: { getUserById: async () => ({ id: USER, username: 'u' }) },
     memory: { getMemory: async () => ({ content: '' }), appendLogEntry: async () => ({ date: '2026-12-01', time: '09:00' }) },
@@ -121,13 +125,13 @@ describe('只给检查点覆盖的部分', () => {
   it('没压缩过 / 种子检查点 / 没有边界行 → 拒绝,且不再说「历史都在上下文里」;搜索输出不带本会话一段', async () => {
     await seed();
     await query('DELETE FROM session_summaries');
-    expect(await read()).toMatch(/No part of it has been compacted/);
+    expect(await read()).toMatch(/No compacted part/);
     expect(await search('E_PIPE_7731')).not.toMatch(/THIS conversation|compacted part/);
     await checkpoint('S', 1);
-    expect(await read()).toMatch(/No part of it has been compacted/);
+    expect(await read()).toMatch(/No compacted part/);
     await query('DELETE FROM session_summaries');
     await checkpoint('S', T + 4000);
-    expect(await read()).toMatch(/No part of it has been compacted/);
+    expect(await read()).toMatch(/No compacted part/);
   });
   it('行内切点那一行不给,更早的照给', async () => {
     await seed();
@@ -144,6 +148,14 @@ describe('只给检查点覆盖的部分', () => {
     const out = await read();
     for (const id of ['A-peer', 'Z-peer']) expect(out, id).toContain(`${id}-TEXT`);
     for (const id of ['A-late', 'Z-late']) expect(out, id).not.toContain(`${id}-TEXT`);
+  });
+  it('边界同一毫秒有很多整行被覆盖的邻行 → 一条不少', async () => {
+    await seed();
+    const ids = Array.from({ length: 20 }, (_, i) => `Z-peer${i}`);
+    for (const id of ids) await message(id, 'S', 'user', `${id}-TEXT`, T + 4000);
+    await query('UPDATE session_summaries SET through_peer_ids = ?', [JSON.stringify(ids)]);
+    const out = await read();
+    for (const id of ids) expect(out).toContain(`${id}-TEXT`);
   });
   it('长度:条数、单条字数、总预算沿用原上限;不够时留最新的,用给出的 id 能翻完', async () => {
     await session('S');
@@ -175,10 +187,13 @@ describe('搜索', () => {
     expect(out.indexOf('S-m1')).toBeLessThan(out.indexOf('[[session:OTHER|'));
     expect(out).not.toContain('[[session:S|');
   });
-  it('所有词都要命中;日期按消息时间筛;没有词就不查', async () => {
+  it('词没凑齐给最接近的几条并说明;一个都不中才说没有;日期按消息时间筛;没有词就不查', async () => {
     await seed();
     expect(await search('E_PIPE_7731 bucket')).toContain('S-m3');
-    expect(await search('E_PIPE_7731 zebra')).toMatch(/^No match in the compacted part/);
+    const partial = await search('zebra E_PIPE_7731 uploader');
+    expect(partial).toMatch(/not every word was found/);
+    expect(partial.indexOf('S-m2')).toBeLessThan(partial.indexOf('S-m1'));
+    expect(await search('zebra')).toMatch(/^No match in the compacted part/);
     expect(await search('E_PIPE_7731', {}, { before: '2026-12-01' })).toMatch(/^No match in the compacted part/);
     expect(await search('E_PIPE_7731', {}, { after: '2026-12-01' })).toContain('S-m1');
     expect(await search('')).not.toMatch(/THIS conversation/);
@@ -251,9 +266,9 @@ describe('原有的门照旧', () => {
     await query(`UPDATE chat_sessions SET user_id = ?, kind = 'muse'`, [USER]);
     await denied({}, 'internal kind');
   });
-  it('子代理 / 团队与讨论成员 / 临时成员 / 按话题记忆回放的私聊 → 不给', async () => {
+  it('子代理 / 团队与讨论成员 / 临时成员 / 没标可查的上下文(工具桥、插件任务、话题记忆回放)→ 不给', async () => {
     await seed();
-    for (const o of [{ subAgentDepth: 1 }, { inDiscussion: true }, { teamSessionId: 't' }, { ephemeral: true }, { topicMemoryReplay: true }] as Partial<ToolContext>[]) await denied(o, JSON.stringify(o));
+    for (const o of [{ subAgentDepth: 1 }, { inDiscussion: true }, { teamSessionId: 't' }, { ephemeral: true }, { compactedLookback: undefined }] as Partial<ToolContext>[]) await denied(o, JSON.stringify(o));
   });
 });
 
@@ -322,6 +337,56 @@ describe('摘要旁的提示(真 agentLoop)', () => {
     const file = configFile();
     writeFileSync(file, JSON.stringify({ specialAgents: { memory: { pastSessions: false } } }));
     try { expect(JSON.stringify(await wireOf())).not.toContain(HINT); } finally { rmSync(file, { force: true }); }
+  });
+  it('不发工具的末轮不提示', async () => {
+    await seed();
+    const p = await wireOf({ maxIterations: 1 });
+    expect(p.tools).toBeUndefined();
+    expect(summaryOf(p)).toContain('THE-CHECKPOINT');
+    expect(JSON.stringify(p)).not.toContain(HINT);
+  });
+  it('过不了隐私门的 run(无人值守遇上远端驱动过的会话)拿不到提示', async () => {
+    await seed('S', { cfg: { remoteOrigin: { via: 'tunnel', marked: true } } });
+    expect(await lookbackHint(ctx({ runOrigin: 'unattended' }), false)).toBe('');
+    expect(await lookbackHint(ctx(), false)).toContain(HINT);
+  });
+  it('真循环里模型调 read_session:普通会话读得到;私聊按话题记忆回放时读不到、也不提示;关掉话题记忆(线性摘要)又读得到', async () => {
+    const call = async (cfg: Record<string, unknown> = {}) => {
+      const at = llmPayloads.length;
+      nextToolCall = { id: 'c1', type: 'function', function: { name: 'read_session', arguments: '{"session_id":"current"}' } };
+      const first = await wireOf(cfg);
+      return { first: JSON.stringify(first), result: String(llmPayloads[at + 1]?.messages.findLast((m: any) => m.role === 'tool')?.content) };
+    };
+    await seed();
+    expect((await call()).result).toContain('died with E_PIPE_7731');
+
+    await query(`DELETE FROM chat_messages`); await query(`DELETE FROM session_summaries`); await query(`DELETE FROM chat_sessions`);
+    await seed('S', { cfg: { soloAgentSlug: 'aria', agentSlug: 'aria' } });
+    await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'fixture persona' } as any);
+    for (const [n, topic] of [[1, 'build'], [2, 'build'], [3, 'bucket'], [4, 'bucket'], [5, 'live'], [6, 'live']] as const) {
+      await query(`INSERT INTO dm_message_topics (message_id, session_id, topic, manual, updated_at) VALUES (?, 'S', ?, FALSE, 1)`, [`S-m${n}`, topic]);
+    }
+    const org = await organizeDmTopicMemory('S', 'm1', 'tangu', DEFAULT_COMPACTION_SETTINGS, 'off');
+    expect(org.organized, JSON.stringify(org)).toEqual(['build', 'bucket']);
+    const dm = { soloAgentSlug: 'aria', agentSlug: 'aria' };
+    const topic = await call(dm);
+    expect(topic.first).toContain('organized by topic');
+    expect(topic.first).not.toContain(HINT);
+    expect(topic.result).toMatch(/cannot be looked up from this run/);
+    writeFileSync(configFile(), JSON.stringify({ compaction: { topicMemory: false } }));
+    try {
+      const linear = await call(dm);
+      expect(linear.first).toContain('THE-CHECKPOINT');
+      expect(linear.result).toContain('died with E_PIPE_7731');
+    } finally { rmSync(configFile(), { force: true }); }
+  });
+  it('判断那次读失败 → 这一轮不提示,之后恢复', async () => {
+    await seed();
+    const state = deps().state as any;
+    const own = state.readSessionTranscript;
+    state.readSessionTranscript = async () => { throw new Error('disk I/O'); };
+    try { expect(JSON.stringify(await wireOf())).not.toContain(HINT); } finally { state.readSessionTranscript = own; }
+    expect(summaryOf(await wireOf())).toContain(HINT);
   });
   it('withLookbackHint 只改副本', () => {
     const msgs = [{ role: 'system', content: 'sys' }, summaryMessage('x')] as any[];

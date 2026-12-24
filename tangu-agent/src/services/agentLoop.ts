@@ -88,7 +88,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
-import { captureToolStep, toolAvailable, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
 import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, settleSkipped, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
@@ -3438,7 +3438,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
-        topicMemoryReplay: topicReplay?.mode === 'topic' || undefined,
+        compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
         remote,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
@@ -5066,8 +5066,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
       const summaryText = String(workingMessages.find(isSummaryMessage)?.content ?? '');
       if (summaryText !== lookback.summary) {
-        const offered = !!summaryText && toolAvailable('search_sessions', toolCtx) && toolAvailable('read_session', toolCtx);
-        lookback = { summary: summaryText, hint: offered ? await lookbackHint(toolCtx, currentCatalog.some((t) => t.name === 'read_session')) : '' };
+        const catalog = new Set(currentCatalog.map((t) => t.name)); // 按需加载的;没有 load_tools 时是空的
+        const names = ['search_sessions', 'read_session'];
+        const offered = !!summaryText && names.every((n) => currentStep.bindings.has(n) || catalog.has(n));
+        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n))) : '';
+        // null = 没查成:这一轮不提示,也不记,下一轮再判
+        lookback = hint === null ? { summary: '', hint: '' } : { summary: summaryText, hint };
       }
       const payload = await withLlmRetry(
         () => buildProviderPayload({
@@ -5076,7 +5080,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
         messages: withLookbackHint(withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
-          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lookback.hint),
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lastIter ? '' : lookback.hint), // 末轮不发工具
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
