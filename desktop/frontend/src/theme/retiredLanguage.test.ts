@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import { migrateRetiredLanguages, retiredLanguageTarget, PALETTE_STASH_KEY, RETIRED_FLAG, RETIRED_SPACES_FLAG } from './retiredLanguage'
+import { migrateRetiredLanguages, retiredLanguageTarget, PALETTE_STASH_KEY, RETIRED_FLAG } from './retiredLanguage'
 import { resolveInitialLang, resolveInitialEffectiveMode, resolveInitialModePref, resolveInitialSkin, resolveInitialBg, themeRegistry } from './registry'
 import type { ThemeEntry } from './manifest'
 import { resolveSpaceAppearance, type ResolvedAppearance } from './spaceAppearance'
@@ -88,7 +88,7 @@ describe('migrateRetiredLanguages', () => {
     Object.assign(ls, { forsion_theme_lang: 'soft', forsion_theme_skin: 'cream', forsion_theme_forced_scheme: 'dark' })
     const before = { ...ls }
     migrateRetiredLanguages()
-    expect(ls).toEqual({ ...before, [RETIRED_FLAG]: '1', [RETIRED_SPACES_FLAG]: '1' })
+    expect(ls).toEqual({ ...before, [RETIRED_FLAG]: '1' })
   })
 
   it('只做一次:落了标记之后,同名的磁盘主题被选中也不会再被切走', () => {
@@ -223,21 +223,57 @@ describe('Genesis 1.0(lovable)换到 Genesis 2.0', () => {
     expect(space('c')).toEqual({ lang: 'genesis-2' })
     expect(space('d')).toEqual({ skin: 'cream', bg: 'cream' })
     expect(ls['forsion_space_appearance.broken']).toBe('{not json')
-    expect(ls[RETIRED_SPACES_FLAG]).toBe('1')
+    // 以后换走时还原成经典;没动过颜色的不存
+    expect(JSON.parse(ls[`${PALETTE_STASH_KEY}.a`])).toEqual({ skin: 'cream', bg: 'cream' })
+    expect(ls[`${PALETTE_STASH_KEY}.b`]).toBeUndefined()
+    expect(ls[`${PALETTE_STASH_KEY}.c`]).toBeUndefined()
   })
 
-  it('读某个 Space 时抛错:不落标记,下次补上;全局语言不受影响', () => {
+  it('只写了一根颜色轴的 Space:另一根跟随的全局也是经典才换', () => {
+    const one = { 'forsion_space_appearance.a': JSON.stringify({ lang: 'lovable', bg: 'cream' }) }
+    genesis1(one)
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', bg: 'genesis2' })
+    ls = {}
+    genesis1({ ...one, forsion_theme_skin: 'coral' }) // 主题色跟随全局的陶土 = 挑过颜色
+    delete ls.forsion_theme_bg
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', bg: 'cream' })
+  })
+
+  it('装回旧版、又给 Space 设了 1.0,再升上来:照样换', () => {
+    genesis1()
+    migrateRetiredLanguages()
+    ls['forsion_space_appearance.a'] = JSON.stringify({ lang: 'lovable', skin: 'cream', bg: 'cream' })
+    migrateRetiredLanguages()
+    expect(JSON.parse(ls['forsion_space_appearance.a'])).toEqual({ lang: 'genesis-2', skin: 'genesis2', bg: 'genesis2' })
+  })
+
+  it.each([['存过主题色', { forsion_theme_skin: 'cream' }], ['没存过主题色', {}]])('背景色写失败(%s):主题色退回去,下次两根一起换', (_label, colors) => {
+    Object.assign(ls, { forsion_theme_lang: 'lovable', ...colors })
+    const storage = g.localStorage as { setItem: (k: string, v: string) => void }
+    const real = storage.setItem
+    storage.setItem = (k, v) => { if (k === 'forsion_theme_bg') throw new Error('QuotaExceeded'); real(k, v) }
+    migrateRetiredLanguages()
+    expect(ls.forsion_theme_lang).toBe('lovable')
+    expect(ls.forsion_theme_skin).toBe((colors as Record<string, string>).forsion_theme_skin)
+    storage.setItem = real
+    expect(resolveInitialLang()).toBe('genesis-2')
+    expect(resolveInitialSkin()).toBe('genesis2')
+    expect(resolveInitialBg()).toBe('genesis2')
+  })
+
+  it('读某个 Space 时抛错:这一轮不写 Space,下次补上;全局语言不受影响', () => {
     genesis1({ 'forsion_space_appearance.a': JSON.stringify({ lang: 'lovable' }) })
     const storage = g.localStorage as { getItem: (k: string) => string | null }
     const real = storage.getItem
     storage.getItem = (k) => { if (k === 'forsion_space_appearance.a') throw new Error('IO'); return real(k) }
     migrateRetiredLanguages()
     expect(ls.forsion_theme_lang).toBe('genesis-2')
-    expect(ls[RETIRED_SPACES_FLAG]).toBeUndefined()
+    expect(JSON.parse(ls['forsion_space_appearance.a']).lang).toBe('lovable')
     storage.getItem = real
     migrateRetiredLanguages()
     expect(JSON.parse(ls['forsion_space_appearance.a']).lang).toBe('genesis-2')
-    expect(ls[RETIRED_SPACES_FLAG]).toBe('1')
   })
 
   it('写失败:语言仍是旧 id,下次启动重来', () => {

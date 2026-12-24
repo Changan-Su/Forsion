@@ -7,7 +7,7 @@ import { readFile, readdir } from 'fs/promises'
 import { join } from 'path'
 import { fingerprint, readSoftMigrationMarker } from './themeMigrations'
 
-/** 合法主题 id:kebab,且不得是保留字 lovable(已退役的 Genesis 1.0:启动时存着它的会换成 Genesis 2.0,磁盘主题用了会被一起换走)。防 data-theme/元素 id 注入。 */
+/** 合法主题 id:kebab,且不得是保留字 lovable(已退役的 Genesis 1.0。启动迁移见到这个 id 就换成 Genesis 2.0,磁盘主题占用它的话每次启动都会被换走)。防 data-theme/元素 id 注入。 */
 const THEME_ID_RE = /^[a-z0-9-]+$/
 export function isValidThemeId(id: string): boolean {
   return id !== 'lovable' && THEME_ID_RE.test(id)

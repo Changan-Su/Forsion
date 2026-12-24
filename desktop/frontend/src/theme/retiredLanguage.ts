@@ -15,10 +15,10 @@
  * - 两根颜色轴都还是经典 cream 的,一起换成 genesis2:cream 是 1.0 自带的配色,只换语言的话深色下几乎看不出变化。
  *   存储里分不出「没选过配色」和「自己选了经典」,两种人都会换;经典配色仍可以在设置里选回来。
  * - 任何一根轴挑过别的颜色 = 用户自己的配色,两根都不动。明暗偏好不动。
- * - 全局那一步**不看标记**:lovable 是保留 id(electron/themes.ts 的 isValidThemeId),磁盘主题用不了它,存着就一定是旧值。
- *   从还没升级的另一份 Forsion 带外观过来(unitSwitch.storeUnitLook)也靠这一点接住。标记 RETIRED_SPACES_FLAG 只省掉重扫 Space。
+ * - **不落标记,每次启动都看一遍**:lovable 是保留 id(electron/themes.ts 的 isValidThemeId),磁盘主题用不了它,存着就一定是旧值。
+ *   装回旧版又升上来、从还没升级的另一份 Forsion 带外观过来(unitSwitch.storeUnitLook)都靠这一点接住。
  *
- * 标记在对应的写入全部完成之后才落:中途读写抛错就不落,下次启动重来(写入都是幂等的,语言最后写)。
+ * 语言最后写,Glass 的标记在它的写入全部完成之后才落:中途读写抛错,下次启动重来。
  * 首帧脚本(desktop / web / mobile 三份 index.html)按同样的规则只管「首帧别闪」,写回只在这里做。改规则要四处一起改。
  */
 import { SPACE_APPEARANCE_PREFIX } from '../../../shared/spaceAppearance'
@@ -27,7 +27,6 @@ const GLASS = 'genesis-glass'
 const GENESIS_1 = 'lovable'
 export const RETIRED_LANGUAGES: Readonly<Record<string, string>> = Object.freeze({ [GLASS]: 'genesis-2', [GENESIS_1]: 'genesis-2' })
 export const RETIRED_FLAG = 'forsion_theme_retired_v1'
-export const RETIRED_SPACES_FLAG = 'forsion_theme_retired_v2'
 /** 换到带配色的语言之前那份配色(languagePalette.ts 读写;缺省落进 Genesis 2.0 时 registry 也种一份经典配色)。 */
 export const PALETTE_STASH_KEY = 'forsion_theme_palette_before_lang'
 
@@ -67,20 +66,36 @@ function migrateGlass(): void {
 
 function migrateGenesis1(): void {
   if (localStorage.getItem('forsion_theme_lang') === GENESIS_1) {
-    const skin = localStorage.getItem('forsion_theme_skin') || 'cream'
+    const skinRaw = localStorage.getItem('forsion_theme_skin')
+    const skin = skinRaw || 'cream'
     const bg = localStorage.getItem('forsion_theme_bg') || skin
     if (skin === 'cream' && bg === 'cream') {
       localStorage.setItem(PALETTE_STASH_KEY, JSON.stringify({ skin, bg })) // 同手动换语言:以后换到别的语言时还原成经典
       localStorage.setItem('forsion_theme_skin', 'genesis2')
-      localStorage.setItem('forsion_theme_bg', 'genesis2')
+      try { localStorage.setItem('forsion_theme_bg', 'genesis2') } catch (e) {
+        // 两根轴要么都换要么都不换:只换了一根的话,下次启动看着像用户自己挑过颜色,就不会再补了
+        if (skinRaw === null) localStorage.removeItem('forsion_theme_skin')
+        else localStorage.setItem('forsion_theme_skin', skinRaw)
+        throw e
+      }
     }
     localStorage.setItem('forsion_theme_lang', RETIRED_LANGUAGES[GENESIS_1])
   }
-  if (localStorage.getItem(RETIRED_SPACES_FLAG) === '1') return
-  // Space 的覆盖是稀疏的:没写的颜色跟随全局,照旧跟随。
-  const spaces = spaceRewrites(GENESIS_1, (raw) => (raw.skin === 'cream' && raw.bg === 'cream' ? { ...raw, skin: 'genesis2', bg: 'genesis2' } : raw))
-  for (const [key, value] of spaces) localStorage.setItem(key, value)
-  localStorage.setItem(RETIRED_SPACES_FLAG, '1')
+  // Space 的覆盖是稀疏的,没写的那根轴跟随全局。两根轴实际看到的都是经典配色时,才把写了的换成 genesis2。
+  const globalSkin = localStorage.getItem('forsion_theme_skin') || 'cream'
+  const followsClassic = [globalSkin, localStorage.getItem('forsion_theme_bg') || globalSkin].map((v) => v === 'cream' || v === 'genesis2')
+  const spaces = spaceRewrites(GENESIS_1, (raw) => {
+    const axes = [raw.skin, raw.bg]
+    if (axes.every((v) => v === undefined) || !axes.every((v, i) => (v === undefined ? followsClassic[i] : v === 'cream'))) return raw
+    return { ...raw, ...(raw.skin ? { skin: 'genesis2' } : {}), ...(raw.bg ? { bg: 'genesis2' } : {}) }
+  })
+  for (const [key, value] of spaces) {
+    const now = JSON.parse(value) as { skin?: string; bg?: string }
+    if (now.skin === 'genesis2' && now.bg === 'genesis2') {
+      localStorage.setItem(`${PALETTE_STASH_KEY}.${key.slice(SPACE_APPEARANCE_PREFIX.length)}`, JSON.stringify({ skin: 'cream', bg: 'cream' }))
+    }
+    localStorage.setItem(key, value)
+  }
 }
 
 export function migrateRetiredLanguages(): void {
