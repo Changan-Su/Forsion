@@ -169,7 +169,7 @@ import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
-import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
 import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
@@ -2891,6 +2891,8 @@ const unitShortcutDir = (): string => join(app.getPath('userData'), 'unit-shortc
 
 /** Extend 登记的 units:list 处理器(名册住在 Extend)。主进程校验「添加到桌面」要现读一次名册;没装 Extend = null。 */
 let unitsListHandler: ((e: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown) | null = null
+/** Extend 登记的 units:directory 处理器(绑定自己的云端 Unit 时现读);没装 / 老 Extend = null。 */
+let unitsDirectoryHandler: typeof unitsListHandler = null
 /** 以这次 IPC 的发送方身份现读名册(Extend 自己验发送方)。读不到 = 不知道,不是空名册。 */
 async function readUnitRoster(e: Electron.IpcMainInvokeEvent): Promise<RosterRead> {
   if (!unitsListHandler) return { ok: false, code: 'roster_unavailable', detail: 'no roster bridge' }
@@ -4483,7 +4485,7 @@ app.whenReady().then(async () => {
       },
       handle: (channel, rawFn) => {
         const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
-        ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+        ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -6869,6 +6871,7 @@ app.whenReady().then(async () => {
       accountKey: unitAccountKey,
       cloudBase: () => unitCloudBase,
       readRoster: () => readUnitRosterWithShared(e),
+      ...(unitsDirectoryHandler ? { readCloudUnits: async () => cloudUnitsFromDirectory(await unitsDirectoryHandler!(e)) } : {}),
       bind: (b) => {
         const g = guest!
         if (!unitFrames.get(g.id)) g.once('destroyed', () => unitFrames.unbind(g.id))

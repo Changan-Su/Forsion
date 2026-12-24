@@ -14,6 +14,7 @@
  * 无 Electron 依赖(纯函数 + 小状态),可测。
  */
 import { UNIT_ID_RE } from './unitShortcut'
+import { cloudUnitUrl, parseUnitDirectory } from '../shared/unitDirectory'
 import { sharedFramePrefix, validateSharedWebUrl, type SharedUnit } from '../shared/sharedUnits'
 
 export { UNIT_ID_RE }
@@ -116,6 +117,22 @@ export type UnitFrameRosterRead =
   | { ok: true; units: Array<{ id: string }>; shared?: SharedUnit[] }
   | { ok: false; code: string; detail?: string }
 
+/** 账号的 Unit 目录里,自己的云端 Unit(进得去的才有)。读失败 = 不知道,不是没有。 */
+export type UnitFrameCloudRead = { ok: true; units: Array<{ id: string; webUrl: string }> } | { ok: false; code: string }
+
+/** `units:directory` 的回包 → 自己的云端 Unit。只取这一类:组织和公共的行带着同样的地址也不从这里进。
+ *  404 / 不是 v1 = 老服务端,没有这一类。 */
+export function cloudUnitsFromDirectory(res: unknown): UnitFrameCloudRead {
+  const r = (res && typeof res === 'object' ? res : {}) as { status?: unknown; json?: unknown }
+  if (r.status === 401) return { ok: false, code: 'signed_out' }
+  if (r.status === 404) return { ok: true, units: [] }
+  if (r.status !== 200 || !r.json || typeof r.json !== 'object') return { ok: false, code: 'roster_unavailable' }
+  const dir = parseUnitDirectory(r.json)
+  if (!dir) return { ok: true, units: [] }
+  if (dir.sources.personal === 'unavailable' || dir.incomplete?.personal) return { ok: false, code: 'roster_unavailable' }
+  return { ok: true, units: dir.rows.flatMap((row) => { const webUrl = cloudUnitUrl(row); return webUrl ? [{ id: row.id, webUrl }] : [] }) }
+}
+
 /** url = 渲染层要加载的地址(主进程定;共享行是名册里校验过的 webUrl,自己名下的设备是中转地址)。 */
 export type UnitFrameBindResult = { ok: true; url: string } | { ok: false; code: 'untrusted' | 'not_found' | 'signed_out' | 'roster_unavailable' | 'account_changed' | 'gone' | 'not_enterable' }
 
@@ -131,6 +148,8 @@ export interface UnitFrameBindDeps {
   accountKey: () => string | null
   cloudBase: () => string | null
   readRoster: () => Promise<UnitFrameRosterRead>
+  /** 名册和共享行里都没有时才读(自己的云端 Unit 只在账号的 Unit 目录里);没有这个桥 = 不给。 */
+  readCloudUnits?: () => Promise<UnitFrameCloudRead>
   bind: (binding: UnitFrameBinding) => void
 }
 
@@ -138,7 +157,7 @@ export interface UnitFrameBindDeps {
  * units:bindFrame 的全部判断:发起方不可信 → 拒;id 不过正则 → not_found(名册都不读);
  * 记下发起时的账号与云端 → 读名册(读失败 = 不知道,不绑定)→ 自己名下有 → 按中转绑;
  * 不在自己名下、在共享行里:只认主窗发起、`enter === 'frame'`、webUrl 过校验 → 按这台子域绑(否则 not_enterable);
- * 都没有 → not_found;名册回来时账号 / 云端变了 → account_changed;webview 已经没了 → gone;都过了才绑定。
+ * 都没有、又是主窗发起 → 查自己的云端 Unit(同样过 webUrl 校验,按它的子域绑);还没有 → not_found;名册回来时账号 / 云端变了 → account_changed;webview 已经没了 → gone;都过了才绑定。
  */
 export async function handleUnitFrameBind(unitId: unknown, d: UnitFrameBindDeps): Promise<UnitFrameBindResult> {
   if (!d.trusted) return { ok: false, code: 'untrusted' }
@@ -156,9 +175,16 @@ export async function handleUnitFrameBind(unitId: unknown, d: UnitFrameBindDeps)
     binding = { unitId, accountKey: account, cloudBase: cloud }
   } else {
     const s = roster.shared?.find((u) => u.id === unitId)
-    if (!s) return { ok: false, code: 'not_found' }
-    if (!d.fromMain || s.shared.enter !== 'frame') return { ok: false, code: 'not_enterable' }
-    const webUrl = validateSharedWebUrl(s.webUrl, unitId, cloud)
+    let raw: unknown = s?.webUrl
+    if (!s) {
+      if (!d.fromMain || !d.readCloudUnits) return { ok: false, code: 'not_found' }
+      let own: UnitFrameCloudRead
+      try { own = await d.readCloudUnits() } catch { return { ok: false, code: 'roster_unavailable' } }
+      if (!own.ok) return { ok: false, code: own.code === 'signed_out' ? 'signed_out' : 'roster_unavailable' }
+      raw = own.units.find((u) => u.id === unitId)?.webUrl
+      if (!raw) return { ok: false, code: 'not_found' }
+    } else if (!d.fromMain || s.shared.enter !== 'frame') return { ok: false, code: 'not_enterable' }
+    const webUrl = validateSharedWebUrl(raw, unitId, cloud)
     if (!webUrl) return { ok: false, code: 'not_enterable' }
     binding = { unitId, accountKey: account, cloudBase: cloud, webUrl }
   }

@@ -2,7 +2,7 @@
  * 设备页补登录头的范围(unitAuthScope.ts):判定矩阵 + 绑定处理器。
  */
 import { describe, expect, it, vi } from 'vitest'
-import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
 
 const CLOUD = 'https://api.example.test'
 const A = '3f2a9c1e-7b4d-4e8a-9c21-5d6e7f8a9b0c'
@@ -170,6 +170,68 @@ describe('handleUnitFrameBind', () => {
     d = deps({ guestAlive: () => false })
     expect(await handleUnitFrameBind(A, d)).toEqual({ ok: false, code: 'gone' })
     expect(d.bind).not.toHaveBeenCalled()
+  })
+})
+
+describe('handleUnitFrameBind × 自己的云端 Unit', () => {
+  const own = 'cccccccc-0000-4000-8000-000000000003'
+  const url = (id: string): string => `https://${id}.unit.example.com/api/units/${id}/proxy/web/`
+  const row = (over: Record<string, unknown> = {}) => ({ id: own, kind: 'personal-island', name: 'Island', icon: null, platform: null, group: null, role: 'owner', roleLabel: null, access: 'write', status: 'asleep', enter: [{ via: 'frame', webUrl: url(own) }], ...over })
+  const reply = (rows: unknown[], personal = 'ok') => ({ status: 200, json: { v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal }, rows } })
+  const bindWith = async (res: unknown, over: Partial<UnitFrameBindDeps> = {}, id = own) => {
+    const bind = vi.fn()
+    const r = await handleUnitFrameBind(id, {
+      generation: () => 0, trusted: true, fromMain: true, guestAlive: () => true, accountKey: () => ACCT, cloudBase: () => CLOUD,
+      readRoster: async () => ({ ok: true, units: [{ id: A }] }), readCloudUnits: async () => cloudUnitsFromDirectory(res), bind, ...over,
+    })
+    return { r, bind }
+  }
+
+  it('目录里有、进得去 → 按它自己的子域绑,登录头只给这个子域下它自己的路径', async () => {
+    const { r, bind } = await bindWith(reply([row()]))
+    expect(r).toEqual({ ok: true, url: url(own) })
+    const binding = bind.mock.calls[0][0] as UnitFrameBinding
+    const at = (u: string): boolean => shouldInjectUnitAuth({ url: u, binding, accountKey: ACCT, cloudBase: CLOUD, secFetchSite: 'same-origin' })
+    expect(at(`${url(own)}app.js`)).toBe(true)
+    expect(at(url(A).replace(A, own).replace(`/units/${own}`, `/units/${A}`))).toBe(false)
+    expect(at(`https://${own}.unit.example.com/other`)).toBe(false)
+    expect(at(`${CLOUD}/api/units/${own}/proxy/`)).toBe(false)
+  })
+  it('组织、公共、设备的行带着同样的地址也不从这条路进', async () => {
+    const group = { id: 'org-1', title: { zh: '组', en: 'Org' } }
+    for (const over of [{ kind: 'org-island', role: 'admin', group }, { kind: 'public-island', role: 'visitor' }, { kind: 'device' }]) {
+      const { r, bind } = await bindWith(reply([row(over)]))
+      expect(r).toEqual({ ok: false, code: 'not_found' })
+      expect(bind).not.toHaveBeenCalled()
+    }
+  })
+  it('暂停、停用、没给地址 → 不绑;要的不是它 → 不绑', async () => {
+    for (const over of [{ paused: true }, { blocked: 'not-enabled' }, { enter: [] }]) expect((await bindWith(reply([row(over)]))).r).toEqual({ ok: false, code: 'not_found' })
+    expect((await bindWith(reply([row()]), {}, B)).r).toEqual({ ok: false, code: 'not_found' })
+  })
+  it('地址不是它自己的路径 / 就在云端源上 / 不是 https → 不绑', async () => {
+    for (const webUrl of [url(own).replace(`/units/${own}`, `/units/${A}`), `${CLOUD}/api/units/${own}/proxy/web/`, url(own).replace('https:', 'http:')]) {
+      const { r, bind } = await bindWith(reply([row({ enter: [{ via: 'frame', webUrl }] })]))
+      expect(r).toEqual({ ok: false, code: 'not_enterable' })
+      expect(bind).not.toHaveBeenCalled()
+    }
+  })
+  it('目录没读到 = 不知道,不是没有;老服务端 404 = 没有', async () => {
+    for (const res of [null, { status: 0 }, { status: 500, json: {} }, { status: 200, json: null }, reply([], 'unavailable'), reply([row({ role: '?' })])]) {
+      expect((await bindWith(res)).r).toEqual({ ok: false, code: 'roster_unavailable' })
+    }
+    expect((await bindWith(null, { readCloudUnits: async () => { throw new Error('net') } })).r).toEqual({ ok: false, code: 'roster_unavailable' })
+    expect((await bindWith({ status: 401, json: null })).r).toEqual({ ok: false, code: 'signed_out' })
+    expect((await bindWith({ status: 404, json: {} })).r).toEqual({ ok: false, code: 'not_found' })
+  })
+  it('不是主窗发起 → 目录都不读;读目录期间换了号 → 不绑', async () => {
+    const readCloudUnits = vi.fn()
+    expect((await bindWith(null, { fromMain: false, readCloudUnits })).r).toEqual({ ok: false, code: 'not_found' })
+    expect(readCloudUnits).not.toHaveBeenCalled()
+    let acct = ACCT
+    const { r, bind } = await bindWith(null, { accountKey: () => acct, readCloudUnits: async () => { acct = 'user-2'; return cloudUnitsFromDirectory(reply([row()])) } })
+    expect(r).toEqual({ ok: false, code: 'account_changed' })
+    expect(bind).not.toHaveBeenCalled()
   })
 })
 
