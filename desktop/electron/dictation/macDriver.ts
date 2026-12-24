@@ -210,6 +210,11 @@ function lastTarget(req) {
   }
   return null
 }
+// NSWorkspace hears about an app switch from the run loop: with delay() alone it keeps naming the app that was in front.
+function runLoopWait(seconds) {
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds))
+  delay(0.01)
+}
 // Paste what is on the clipboard into that app. The clipboard is left alone.
 function pasteLast(req) {
   var target = lastTarget(req)
@@ -221,9 +226,9 @@ function pasteLast(req) {
     var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(target.pid)
     if (!app || app.isNil() || !app.activateWithOptions(2)) return { outcome: 'target-changed' }
   }
-  for (var i = 0; i < 30 && (frontPid() !== target.pid || modifiersDown()); i++) delay(0.05)
+  for (var i = 0; i < 30 && (frontPid() !== target.pid || modifiersDown()); i++) runLoopWait(0.05)
   if (frontPid() !== target.pid || modifiersDown()) return { outcome: 'target-changed' }
-  delay(0.08) // the app is in front; give its window a moment to take the keyboard
+  runLoopWait(0.08) // the app is in front; give its window a moment to take the keyboard
   if (frontPid() !== target.pid) return { outcome: 'target-changed' }
   postPaste()
   return { outcome: 'pasted', app: target.name }
