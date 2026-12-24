@@ -2457,6 +2457,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // ctx.net(2026-11-16+):只有本机桌面的主进程能代请求(web / 手机 / Unit 设备页的 amadeus 桥没有这一项 → 不注入)。
     // 白名单不在这里判:主进程按 pluginId 读磁盘上的 manifest(这一侧递什么都不算数)。停用后在途的请求一律作废。
     const netBridge = amadeus?.pluginNetRequest
+    const download: PluginNetApi['download'] = amadeus?.pluginNetDownload && amadeus.pluginNetDownloadCancel ? async (url, path, opts = {}) => {
+      const { signal, onProgress, maxBytes } = opts
+      const stopped = (): Error => signal?.aborted ? new DOMException('The download was cancelled', 'AbortError')
+        : Object.assign(new Error('plugin disabled'), { name: 'PluginNetError', code: 'net_failed' as const })
+      if (signal?.aborted || !ctxAlive()) throw stopped()
+      const id = crypto.randomUUID(), root = usePageStore.getState().vaultRoot
+      // 换库途中桥会同步抛;那时桥自己会停掉所有下载
+      const cancel = (): void => { try { void amadeus.pluginNetDownloadCancel!(id).catch(() => {}) } catch { /* 桥在停 */ } }
+      const release = scope.own('request', cancel, 'net.download')
+      signal?.addEventListener('abort', cancel, { once: true })
+      try {
+        const r = await amadeus.pluginNetDownload!(id, pluginId, String(url), path, maxBytes == null ? {} : { maxBytes }, onProgress && ((p) => {
+          if (ctxAlive() && !signal?.aborted) { try { onProgress(p) } catch (e) { console.error(`[amadeus] plugin "${pluginId}" onProgress failed`, e) } }
+        }))
+        if (r.ok && root) markPluginCreated(pluginId, r.path, root)
+        // 文件已经进库就按成功返回,哪怕插件刚好停用:reject 的意思是「什么都没留下」
+        if (!r.ok && (r.aborted || !ctxAlive())) throw stopped()
+        if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginNetError', code: r.code }, r.status != null ? { status: r.status } : {})
+        return { path: r.path, bytes: r.bytes, contentType: r.contentType }
+      } finally {
+        release.forget()
+        signal?.removeEventListener('abort', cancel)
+        dropListCache()
+      }
+    } : undefined
     const net: PluginNetApi | undefined = netBridge ? {
       request: async (url, init) => {
         const dead = (): Error => Object.assign(new Error('plugin disabled'), { code: 'net_failed' as const })
@@ -2474,6 +2499,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const readText = (): string => (text ??= new TextDecoder().decode(bytes))
         return { status: r.status, headers: { ...r.headers }, bytes, url: r.url, text: readText, json: <T,>() => JSON.parse(readText()) as T }
       },
+      // 存进当前本机智库:在线智库上整个方法不存在,切库之后跟着变,所以是 getter
+      get download() { return usePageStore.getState().vaultRoot && !usePageStore.getState().vaultRoot!.startsWith('cloud://') ? download : undefined },
     } : undefined
     // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):只有本机桌面(主进程有 safeStorage)。码原样还原(读失败 ≠ 空)。
     const secretsBridge = amadeus?.pluginSecrets
