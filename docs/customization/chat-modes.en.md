@@ -58,7 +58,7 @@ If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"
 
 The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
 
-Plugins signed by Forsion are the exception (desktop versions after 2.15.13): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the user first sees what was added and confirms. A chat cannot switch while a reply is running, and never switches by itself.
+Plugins signed by Forsion are the exception (desktop versions after 2.15.13): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
 
 ### Image and video tools
 
@@ -124,14 +124,14 @@ Available in desktop versions after 2.15.13, only on the desktop app with its lo
 | `videoModels()` | Video models that work right now, with the lengths, shapes, resolutions, number of clips and first / last frames each supports |
 | `listVideos(sessionId)` | Every video card in the chat, finished clips included |
 | `createVideo(sessionId, { prompt, params, firstFrame, lastFrame })` | Write a video card. Settings you leave out use the model's defaults; values it cannot do move to the nearest one it can, so read `params` of the result |
-| `updateVideo(sessionId, id, patch)` | Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed |
+| `updateVideo(sessionId, id, patch)` | Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed. A last frame needs a first frame, so removing the first removes both |
 | `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
 | `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
 | `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
 | `mountVideo(el, { sessionId, id })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip |
 
 - **A plugin cannot film.** Filming uses the user's quota, points or own API key, so only the user's own press on the Film button the host draws counts; clicks made by a script do not. Creating or changing a card films nothing.
-- Cards and models you get back carry no price, payment source or refusal reason. To show the user what a card would cost, use `mountVideo`.
+- Cards and models you get back carry no price or payment source, and do not say why a card was refused or a clip failed. To show the user what a card would cost, use `mountVideo`.
 - It only works in chats of your own mode. Other chats, and cards in other chats, are refused with `code: 'not_your_mode'`.
 - Frames are `{ data, name }`, where `data` is a PNG, JPEG or WebP data URL of up to 6 MB.
 - There is no method for creating images; leave that to the agent in your mode.

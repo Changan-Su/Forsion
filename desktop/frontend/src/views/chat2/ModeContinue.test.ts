@@ -59,7 +59,9 @@ it('多了工具、审批更松:先写明多了什么,点确认才换', async ()
   expect(go).not.toHaveBeenCalled()
   expect(dialog()!.dataset.modeContinue).toBe('more')
   expect([...dialog()!.querySelectorAll('li')].map((x) => x.textContent)).toEqual(['画图（会用额度）', '不逐个问你就能改工作区里的文件'])
-  await tap(confirm())
+  await tap(confirm(), false)
+  expect(go, '脚本点确认也不算').not.toHaveBeenCalled()
+  await tap(pill()); await tap(confirm())
   expect(go).toHaveBeenCalledTimes(1)
 })
 it('老会话没存过名单:列出新版本的全部', async () => {
@@ -82,6 +84,6 @@ it('引擎拒了:说明白,插件又更新过就重拉清单,本地配置不动'
   expect((useApp.getState().configBySession.s1 as Record<string, unknown>).modeFingerprint).toBe('old')
 })
 it('名单比对:读不出的旧名单按没有算;变少不算多', () => {
-  expect(modeAdditions({ host: 'x' }, mode(grant())).known).toBe(false)
+  for (const bad of [{ host: 'x' }, grant({ approvalCeiling: 'full' }), grant({ own: [1] as never })]) expect(modeAdditions(bad, mode(grant()))).toMatchObject({ known: false, ceiling: 'readonly' })
   expect(modeAdditions(grant({ host: ['read_file', 'generate_video', 'edit_image'], approvalCeiling: 'auto-edit' }), mode(grant()))).toEqual({ known: true, tools: [], ceiling: null })
 })

@@ -37,7 +37,8 @@ export interface ModeGrant { host: string[]; own: string[]; approvalCeiling: str
 export function modeAdditions(had: unknown, mode: EnginePluginMode): { known: boolean; tools: string[]; ceiling: string | null } {
   const now = mode.grant ?? { host: mode.tools.host, own: mode.tools.own, approvalCeiling: mode.approvalCeiling }
   const h = had as Partial<ModeGrant> | null | undefined
-  const known = !!h && Array.isArray(h.host) && Array.isArray(h.own) && typeof h.approvalCeiling === 'string'
+  const names = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === 'string')
+  const known = !!h && names(h.host) && names(h.own) && (h.approvalCeiling === 'readonly' || h.approvalCeiling === 'auto-edit')
   const before = new Set(known ? [...h.host!, ...h.own!] : [])
   const looser = !known || (now.approvalCeiling === 'auto-edit' && h!.approvalCeiling !== 'auto-edit')
   return { known, tools: [...now.host, ...now.own].filter((x) => !before.has(x)), ceiling: looser ? now.approvalCeiling : null }

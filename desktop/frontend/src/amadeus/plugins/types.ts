@@ -3888,8 +3888,6 @@ export interface PluginContext {
   bases?: AddonBases
 }
 
-/** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /
- *  `fixture-invalid` / `plugin-missing` / `timeout` / `closed` / `error`。 */
 /** A picture for the first or last frame: PNG, JPEG or WebP as a data URL, up to 6 MB. */
 export interface PluginVideoFrame { data: string; name?: string }
 export interface PluginVideoParams { model: string; duration: number; ratio: string; resolution: string; count: number; audio: boolean }
@@ -3921,7 +3919,6 @@ export interface PluginVideo {
     index: number
     state: 'queued' | 'running' | 'saving' | 'ready' | 'failed' | 'cancelled'
     startedAt?: string
-    error?: { code: string; message: string }
     /** Once the clip is saved on this computer; `path` is absolute. */
     file?: { name: string; path: string; bytes: number }
   }>
@@ -3949,7 +3946,8 @@ export interface PluginMediaApi {
   /** Write a card the user can film. Settings you leave out use the model's defaults; values the model cannot do move to
    *  the nearest one it can, so read `params` of the result. An empty prompt is allowed: the user fills it in. */
   createVideo(sessionId: string, draft: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame; lastFrame?: PluginVideoFrame }): Promise<PluginVideo>
-  /** Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed. */
+  /** Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed.
+   *  A last frame needs a first frame, so removing the first removes both. */
   updateVideo(sessionId: string, id: string, patch: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame | null; lastFrame?: PluginVideoFrame | null }): Promise<PluginVideo>
   /** Put a card that has not been filmed aside. The user can bring it back. */
   dismissVideo(sessionId: string, id: string): Promise<void>
@@ -3964,6 +3962,8 @@ export interface PluginMediaApi {
   mountVideo(el: HTMLElement, at: { sessionId: string; id: string }): { update(at: { sessionId: string; id: string }): void; dispose(): void }
 }
 
+/** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /
+ *  `fixture-invalid` / `plugin-missing` / `timeout` / `closed` / `error`。 */
 export interface PluginStageApi {
   /** 起舞台(同一时间整机只有一个舞台;自己已开着的会先关掉再按新参数起)。插件停用 / 重载时宿主替它关;闲置 5 分钟自停。 */
   open(options?: PluginStageOptions): Promise<PluginStageHandle>

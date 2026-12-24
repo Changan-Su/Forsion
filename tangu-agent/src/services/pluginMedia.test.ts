@@ -60,6 +60,7 @@ beforeEach(async () => {
   app.use(express.json({ limit: '25mb' }));
   app.use(videoTicketsRouter); app.use(sessionsRouter);
   srv = app.listen(0);
+  srv.keepAliveTimeout = 60_000; // 缺省 5 秒:机器忙时 fetch 会撞上刚被关掉的复用连接
   base = `http://127.0.0.1:${(srv.address() as any).port}`;
 });
 afterEach(async () => {
@@ -104,6 +105,13 @@ describe('插件建单', () => {
     expect((await call('GET', `/agent/video-tickets/${ticket.id}/frames/first?plugins=${STUDIO}`)).status).toBe(403);
     expect((await call('GET', `/agent/video-tickets/vt_00000000000000000000/frames/first?plugins=${STUDIO}`)).status).toBe(403);
     expect((await call('GET', '/agent/sessions/task/video-tickets')).body.tickets[0].prompt, '宿主自己的界面照旧').toBe('a cat walks');
+  });
+  it('远程来的请求不能替插件办事', async () => {
+    const remote = { 'x-forsion-remote': 'tunnel', 'x-forsion-remote-mark': 'mark-for-tests' };
+    const { ticket } = (await create('mine')).body;
+    expect((await call('GET', `/agent/sessions/mine/video-tickets?plugins=${STUDIO}`, undefined, remote)).body.code).toBe('local_only');
+    expect((await call('POST', `/agent/video-tickets/${ticket.id}/quote`, { plugins: [STUDIO], prompt: 'from afar' }, remote)).body.code).toBe('local_only');
+    expect((await call('GET', '/agent/sessions/mine/video-tickets')).body.tickets[0].prompt).toBe('a cat walks');
   });
   it('坏图、超长描述拒,不留单子', async () => {
     expect((await create('mine', { first_frame: { data: 'https://example.com/a.png' } })).body.code).toBe('bad_frame');

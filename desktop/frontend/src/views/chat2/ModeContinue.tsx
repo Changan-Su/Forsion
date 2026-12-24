@@ -42,7 +42,7 @@ registerMessages({
   'modeContinue.tool.todo_write': { zh: '写任务清单', en: 'Write the task list' },
   'modeContinue.tool.todo_read': { zh: '读任务清单', en: 'Read the task list' },
 })
-/** 只是模型自己记事用的,写出来看不懂也不影响用户。 */
+/** 只读模型自己的状态或做计算,碰不到用户的东西,不列进清单。 */
 const QUIET = new Set(['load_tools', 'read_tool_output', 'get_datetime', 'calculator', 'session_status'])
 const toolLine = (name: string): string => { const key = `modeContinue.tool.${name}`, s = translate(key); return s === key ? name : s }
 
@@ -76,7 +76,7 @@ export function useModeContinue(sessionId: string | null | undefined, mode: Engi
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-mode-continue={more.known ? 'more' : 'all'}>
       <ConfirmDialog
         title={t('modeContinue.title', { name: asked.mode.name[locale === 'zh' ? 'zh' : 'en'] })} message={t(more.known ? 'modeContinue.more' : 'modeContinue.all')} confirmLabel={t('modeContinue.go')} danger={false}
-        onConfirm={() => void follow(asked.sessionId, asked.mode)} onClose={() => setAsked(null)}
+        onConfirm={(event) => { if (event && isUserPress(event)) void follow(asked.sessionId, asked.mode) }} onClose={() => setAsked(null)}
       >
         <ul className="ct-note" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
           {more.tools.filter((x) => !QUIET.has(x)).map((x) => <li key={x}>{toolLine(x)}</li>)}

@@ -3,7 +3,7 @@
  *
  * 必须一直成立:
  * - 这里没有开拍,也没有报价。拍不拍只看用户在宿主按钮上的那一下(views/chat2/VideoCards.tsx);建单、改单都不会触发它。
- * - 给插件的单子和模型另拼一份(forPlugin / modelForPlugin),只抄列出来的字段:价格、扣费来源、被拒的原因(额度不够、扣法变了)
+ * - 给插件的单子和模型另拼一份(forPlugin / modelForPlugin),只抄列出来的字段:价格、扣费来源、被拒和没拍成的原因(额度不够、扣法变了)
  *   都不在里面。加字段前先想它会不会说出用户花的是什么。
  * - 归属在引擎侧核:每个请求带上本包引擎插件的 id,那条会话不是它们的模式就 403(routes/videoTickets.ts forPlugin)。
  */
@@ -17,7 +17,7 @@ export const mediaError = (code: string, message: string): Error & { code: strin
 
 const clipForPlugin = (c: VideoClipView): PluginVideo['clips'][number] => ({
   index: c.index, state: c.state, ...(c.startedAt ? { startedAt: c.startedAt } : {}),
-  ...(c.error ? { error: { code: c.error.code, message: c.error.message } } : {}), ...(c.file ? { file: { name: c.file.name, path: c.file.path, bytes: c.file.bytes } } : {}),
+  ...(c.file ? { file: { name: c.file.name, path: c.file.path, bytes: c.file.bytes } } : {}),
 })
 export function forPlugin(t: VideoTicket): PluginVideo {
   const { model, duration, ratio, resolution, count, audio } = t.params
@@ -133,8 +133,9 @@ export function createMediaApi(o: {
       const mine = cancelled ? () => false : o.claim(el)
       const show = async (): Promise<void> => {
         const want = now, mineTurn = ++turn
-        const [tickets, m] = await Promise.all([list(want.sessionId).then((r) => r.tickets, (e) => { console.warn('[amadeus] ctx.media.mountVideo:', (e as Error)?.message || e); return [] }), store()])
-        if (cancelled || mineTurn !== turn) return
+        // 读不到(引擎一时没应)不等于没有:已经画着的留着。不是自己的会话才当作没有这张
+        const [tickets, m] = await Promise.all([list(want.sessionId).then((r) => r.tickets, (e) => { console.warn('[amadeus] ctx.media.mountVideo:', (e as Error)?.message || e); return (e as { code?: string })?.code === 'not_your_mode' ? [] : null }), store()])
+        if (cancelled || mineTurn !== turn || !tickets) return
         if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mount(el) }
         mounted.show(tickets.some((x) => x.id === want.id) ? want : null) // 不是自己会话里的单子:什么都不画
       }

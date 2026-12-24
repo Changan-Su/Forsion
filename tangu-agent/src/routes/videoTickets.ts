@@ -54,6 +54,7 @@ const me = (req: AuthRequest) => req.user!.userId;
 async function forPlugin(req: AuthRequest, sessionId: string | undefined): Promise<boolean> {
   const given = req.body?.plugins ?? req.query.plugins;
   if (given === undefined) return false;
+  if (parseRemoteOrigin(req.headers)) throw new VideoTicketError(403, 'local_only', 'Plugins use videos only on the computer the chat runs on.');
   const plugins = (Array.isArray(given) ? given : String(given).split(',')).filter((x): x is string => typeof x === 'string' && !!x);
   const [row] = sessionId ? await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [sessionId, me(req)]) : [];
   if (!row || !rawConfigOwnedBy(row.agent_config, plugins)) throw new VideoTicketError(403, 'not_your_mode', 'A plugin can only use videos in chats of its own mode.');

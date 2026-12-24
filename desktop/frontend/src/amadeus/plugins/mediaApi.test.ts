@@ -123,3 +123,15 @@ it('还没装好就撤下:什么都不留', async () => {
   await settle(500)
   expect(el.querySelector('.t2v-placed')).toBeNull()
 })
+
+it('读不到单子(引擎一时没应)不当成没有:已经画着的留着', async () => {
+  const m = make().mountVideo(el, { sessionId: 's1', id: ID })
+  await settle(); await settle()
+  expect(el.querySelector('[data-video-placed]')).not.toBeNull()
+  api.listVideoTickets.mockRejectedValue(new Error('offline'))
+  m.update({ sessionId: 's1', id: ID }); await settle()
+  expect(el.querySelector('[data-video-placed]')).not.toBeNull()
+  api.listVideoTickets.mockRejectedValue(Object.assign(new Error('x'), { code: 'not_your_mode' }))
+  m.update({ sessionId: 's1', id: ID }); await settle()
+  expect(el.querySelector('[data-video-placed]')).toBeNull()
+})

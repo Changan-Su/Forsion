@@ -142,7 +142,7 @@ const cleanPrompt = (text: string) => {
   if (prompt.length > PROMPT_MAX) throw new VideoTicketError(400, 'prompt_too_long', `The description is ${prompt.length} characters; the limit is ${PROMPT_MAX}.`);
   return prompt;
 };
-/** 没点名模型时用哪个:默认的,没有就第一个有单价的(自带 Key 的没有单价这回事)。 */
+/** 没点名模型时用哪个:prefer → 默认的 → 目录里第一个能用的。平台模型要有单价才能用;自带 Key 的不带 priced,算能用。 */
 export function pickVideoModel(catalog: { models: VideoModel[]; defaultModelId?: string | null }, ...prefer: Array<string | null | undefined>): string | undefined {
   const usable = (id?: string | null): id is string => catalog.models.some((m) => m.id === id && (!m.priced || m.priced.length > 0));
   return [...prefer, catalog.defaultModelId, ...catalog.models.map((m) => m.id)].find(usable);

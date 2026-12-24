@@ -125,7 +125,7 @@ async function main() {
     await win.getByText('新会话', { exact: true }).first().click()
     await win.locator('.t2c-ta').last().waitFor({ timeout: 15_000 })
     await pill().click()
-    const entry = win.locator('[role^="menuitem"]', { hasText: '短片' })
+    const entry = win.getByText('短片', { exact: true })
     if (UNSIGNED) {
       await sleep(1500)
       check('没签名的包点名了拍视频,模式不登记', !(await entry.count()))
@@ -142,6 +142,13 @@ async function main() {
     await ta.fill('想拍一段雨夜街角的短片'); await ta.press('Enter')
     check('对话在模式里跑起来', !!await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 40_000))
     check('契约和点名的工具给到了模型', offered.some((x) => x.includes('plan and film short clips') && x.includes('"generate_video"') && !x.includes('"generate_image"]') && !x.includes('"run_bash"')))
+
+    // 再开一条:右侧还是那个视图,会话号跟着换;回来再换回去
+    await pill().click(); await sleep(400); await entry.last().click()
+    check('换到另一条会话,右侧视图拿到新的会话号', !!await until(async () => { const now = await t(() => window.__mediaTest.sessionId); return now && now !== sid }, 10_000) && await create.count() === 1)
+    await win.getByText('想拍一段雨夜街角的短片').first().click()
+    check('回到原来那条,会话号跟着回来', !!await until(async () => await t(() => window.__mediaTest.sessionId) === sid, 10_000))
+    await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 10_000)
 
     // ② 插件建单:没拍;卡在输入区上方,插件视图里也是同一张
     await create.click()
