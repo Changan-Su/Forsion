@@ -125,13 +125,13 @@ async function main() {
       if (process.platform !== 'darwin') return list
       for (const w of list) {
         const page = app.windows().find((p) => p.url() === w.url)
-        w.top = page ? !!(await page.evaluate((id) => window.tangu.floatingReady(id), new URL(w.url).searchParams.get('id')))?.pin : null
+        w.top = page ? !!(await page.evaluate((id) => window.tangu.floatingReady(id), new URL(w.url).searchParams.get('id')))?.pin : null // null = 页面还没连上
       }
       return list
     }
     const r6 = await wopen('board', { layer: { float: 'desktop', pin: true }, form: 'main' })
     let fl = []
-    for (let i = 0; i < 100 && !fl.length; i++) { fl = await floating(); if (!fl.length) await pause(100) }
+    for (let i = 0; i < 100 && (!fl.length || fl[0].top === null); i++) { fl = await floating(); await pause(100) }
     check('desktop + main opens the Floating Panel, pinned on top', r6.ok && r6.form === 'main' && fl.length === 1 && fl[0].top === true, JSON.stringify({ r6, fl }))
     await win.evaluate(() => window.__probeCtx.openFloatingPanel('board'))
     await pause(500)

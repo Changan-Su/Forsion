@@ -20,11 +20,12 @@ const JXA = `ObjC.import('CoreGraphics'); function run(a) { return JSON.stringif
 const layersOf = (pid) => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', JXA, String(pid)]).toString())
 
 // 每扇面板用不同的宽度,在系统窗口列表里按宽度认窗(列表不读标题)
+const SETTINGS = { id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'about' }, width: 1040, height: 720 }
 const PIN = { id: 'quiet-pin', title: 'Pinned', builtin: 'settings', params: { tab: 'about' }, width: 780, height: 560 }
 const BTW = { id: 'btw:quiet', title: 'Session', builtin: 'btw', sessionId: 'quiet-session', width: 520, height: 560 }
 
-/** 起应用 → 主窗 → 设置面板 → 置顶面板 → 同一扇撤置顶 → 会话级面板 → 关;期间每 200ms 采样前台。
- *  返回出现过的前台名集合 + 每一步之后各窗口的系统层级(layers = 只有主窗和设置面板那一步)。 */
+/** 返回全程出现过的前台名集合(每 200ms 采样)+ 各步之后的系统层级:layers = 主窗和设置面板,
+ *  pinned / unpinned = 同一扇面板置顶、撤置顶,session = 会话级面板。 */
 async function run(env) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'quiet-focus-'))
   const seen = new Set(); let on = true, layers = [], pinned = [], unpinned = [], session = []
@@ -33,11 +34,15 @@ async function run(env) {
   try {
     const win = await app.firstWindow()
     await pause(2000)
-    await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'about' } }))
-    await pause(2000)
     const pid = app.process().pid
-    const open = async (target) => { await win.evaluate((t) => window.tangu.openFloatingPanel(t), target); await pause(1500); return layersOf(pid) }
-    layers = layersOf(pid)
+    // 等这个宽度的窗口上屏(最多 15s),再留 500ms 让层级落定
+    const open = async (target) => {
+      await win.evaluate((t) => window.tangu.openFloatingPanel(t), target)
+      for (let i = 0; i < 75 && !layersOf(pid).some(([, w]) => w === target.width); i++) await pause(200)
+      await pause(500)
+      return layersOf(pid)
+    }
+    layers = await open(SETTINGS)
     pinned = await open({ ...PIN, pin: true })
     unpinned = await open(PIN)
     // 会话级面板只在主窗当前会话是它的归属会话时露面

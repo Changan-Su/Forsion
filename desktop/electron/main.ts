@@ -2282,7 +2282,7 @@ function restoreAndPresent(win: BrowserWindow): void {
   present(win)
 }
 
-/** 台架的大窗(主窗 / 独立窗 / 浮动面板)压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
+/** 台架的主窗 / 独立窗 / 浮动面板压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
  *  窗口照样盖在用户正在用的 App 上面;压下去之后它仍然可见,isVisible / 截图 / 点击 / 动画帧照常
  *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。压下去的窗 isAlwaysOnTop() 恒为 true(层级不是 0),别拿它判是否置顶。Mini / App Dock /
  *  权限引导这些本来就要浮在别的 App 上的小窗不压。层级名只在 macOS 有意义,Windows 上传 true 就是置顶,所以只管 darwin。 */
