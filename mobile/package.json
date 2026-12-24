@@ -50,6 +50,7 @@
     "emu:savedl": "node scripts/save-download-emu.cjs",
     "emu:nativeshell": "node scripts/native-shell-emu.cjs",
     "emu:perf": "node scripts/perf-emu.cjs",
+    "emu:boardink": "node scripts/board-ink-emu.cjs",
     "emu:treecompare": "node scripts/uitree-compare.cjs",
     "test:nativebar": "./android/gradlew -p android :app:testDebugUnitTest --tests '*NativeChromeBarLayoutTest' --tests '*DockDropletTest' --tests '*NativeBannerTest'",
     "stage:phone": "node scripts/phone-stage.cjs",
