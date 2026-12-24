@@ -125,6 +125,34 @@ describe('读不出来 / 写不进去', () => {
     expect(localStorage.getItem(`${KEY}.unreadable`)).toBe(broken)
   })
 
+  it('个别条目坏了:好的照用,坏的丢掉之前先另存原文', async () => {
+    const table = JSON.stringify([{ id: 'ok', name: 'A', url: '' }, { id: 'odd', name: 'B' }])
+    const cache = JSON.stringify({ ok: [{ uid: 'u', summary: 'a1', start: '2026-10-20', allDay: true }], odd: 'bad', odd2: [null] })
+    localStorage.setItem(KEY, table)
+    localStorage.setItem(CACHE, cache)
+    const main = await openWindow()
+    expect(names(main)).toEqual(['A'])
+    expect(Object.keys(main.getState().events)).toEqual(['ok'])
+    main.getState().importText('C', cal('c1'))
+    expect(diskNames()).toEqual(['A', 'C'])
+    expect(diskEvents('ok')).toEqual(['a1'])
+    expect(localStorage.getItem(`${KEY}.unreadable`)).toBe(table)
+    expect(localStorage.getItem(`${CACHE}.unreadable`)).toBe(cache)
+  })
+
+  it('没写进去的事件,那本日历在别的窗口被删后不再重放回去', async () => {
+    const main = await openWindow()
+    const a = main.getState().importText('A', cal('a1'))!
+    const other = await openWindow()
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    main.getState().replaceText(a.id, cal('a2'))
+    spy.mockRestore()
+    other.getState().remove(a.id); fire(KEY); fire(CACHE)
+    main.getState().importText('B', cal('b1'))
+    expect(diskNames()).toEqual(['B'])
+    expect(diskEvents(a.id)).toBeUndefined()
+  })
+
   it('启动时就读不出来、原文又另存不了:不覆盖,只留在内存', async () => {
     localStorage.setItem(KEY, 'broken')
     const main = await openWindow()

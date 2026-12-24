@@ -11,7 +11,7 @@ import { HUMAN_CAL } from '../store/humanCalendarIo'
 import { useDbStore } from '../store/dbStore'
 import { usePageStore } from '../store/pageStore'
 import { acquireAgentSchedulePolling, agentScheduleDbs, useAgentSchedules } from '../../stores/agentScheduleStore'
-import { MAX_IMPORT_BYTES, displayName, icsCalDbsNow, startIcsRefresh, useIcsCalendars } from '../../stores/icsCalendarStore'
+import { MAX_IMPORT_BYTES, displayName, icsCalDbsNow, startIcsRefresh, syncIcsSubs, useIcsCalendars } from '../../stores/icsCalendarStore'
 import { otherSideKey, otherVaultDbsNow, useOtherSideCal, watchOtherSideCal } from '../../stores/otherVaultCalStore'
 import { currentLocale, subscribeLocale } from '../../i18n'
 import { normalizeVaultRel } from './pluginAutomation'
@@ -185,12 +185,12 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
       useCalendarConfig.getState().removeMember(v, p)
       return true
     },
+    // 判断「有没有这条」前先 syncIcsSubs():别的窗口刚加 / 刚删的,storage 事件可能还没到
     ics: {
       add: (raw) => {
         const url = scope.alive() ? icsUrl(raw) : ''
         if (!url) return null
-        const st = useIcsCalendars.getState()
-        return (st.subs.find((x) => x.url === url) ?? st.add(url)).id // 同一个地址不订两份
+        return (syncIcsSubs().find((x) => x.url === url) ?? useIcsCalendars.getState().add(url)).id // 同一个地址不订两份
       },
       importText: (name, text) => {
         const body = scope.alive() ? icsText(text) : null
@@ -202,23 +202,21 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
         return body !== null && useIcsCalendars.getState().replaceText(id, body)
       },
       rename: (id, name) => {
-        const st = useIcsCalendars.getState()
-        if (!scope.alive() || typeof name !== 'string' || !name.trim() || !st.subs.some((x) => x.id === id)) return false
-        st.rename(String(id), name.slice(0, 200))
+        if (!scope.alive() || typeof name !== 'string' || !name.trim() || !syncIcsSubs().some((x) => x.id === id)) return false
+        useIcsCalendars.getState().rename(String(id), name.slice(0, 200))
         return true
       },
       remove: (id) => {
-        const st = useIcsCalendars.getState()
-        if (!scope.alive() || !st.subs.some((x) => x.id === id)) return false
-        st.remove(String(id))
+        if (!scope.alive() || !syncIcsSubs().some((x) => x.id === id)) return false
+        useIcsCalendars.getState().remove(String(id))
         return true
       },
       refresh: async (id) => {
-        const st = useIcsCalendars.getState()
-        const sub = scope.alive() ? st.subs.find((x) => x.id === id) : undefined
+        const sub = scope.alive() ? syncIcsSubs().find((x) => x.id === id) : undefined
         if (!sub?.url) return false // 导入的快照没有地址,刷不了
-        await st.refresh(sub.id)
-        return scope.alive() && !useIcsCalendars.getState().errors[sub.id]
+        await useIcsCalendars.getState().refresh(sub.id)
+        const { subs, errors } = useIcsCalendars.getState()
+        return scope.alive() && !errors[sub.id] && subs.some((x) => x.id === sub.id) // 拉取期间被删 = 没成
       },
     },
   }

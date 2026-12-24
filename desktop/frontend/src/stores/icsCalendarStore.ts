@@ -79,18 +79,19 @@ export function displayName(sub: IcsSub): string {
  * localStorage 里的一份 JSON,所有窗口共用。每次改动都在**刚读的盘**上重放再写回,不拿本窗口内存整份覆盖 ——
  * 日历可以开在独立窗口,内存里那份可能不知道别的窗口刚加了什么。
  *  · 读不出来(取值抛错 / 解析不了 / 形状不对)≠ 空:以内存为底,原文另存到 `<key>.unreadable` 成功了才覆盖主键。
+ *  · 只有个别条目坏了:好的照用;坏的那几条写回时会丢,所以同样先另存原文才覆盖。
  *  · 没写进去的改动(配额满等)留在 pending,本次会话照常可用,下次写入一并重放。
  * 「读 → 写」之间没有跨进程的锁:两个窗口在同一瞬间写,仍是后写的赢。
  */
-function sharedSlot<T extends object>(key: string, parse: (v: unknown) => T | null) {
+function sharedSlot<T extends object>(key: string, parse: (v: unknown) => { value: T; intact: boolean } | null) {
   type Op = (base: T) => T
   let pending: Array<{ op: Op; id?: string }> = []
-  const read = (): { ok: true; value: T } | { ok: false; raw: string | null } => {
+  const read = (): { ok: true; value: T; intact: boolean; raw: string | null } | { ok: false; raw: string | null } => {
     let raw: string | null = null
     try {
       raw = localStorage.getItem(key)
-      const value = parse(raw === null ? undefined : JSON.parse(raw))
-      return value ? { ok: true, value } : { ok: false, raw }
+      const parsed = parse(raw === null ? undefined : JSON.parse(raw))
+      return parsed ? { ok: true, ...parsed, raw } : { ok: false, raw }
     } catch {
       return { ok: false, raw }
     }
@@ -110,7 +111,11 @@ function sharedSlot<T extends object>(key: string, parse: (v: unknown) => T | nu
       const disk = read()
       return disk.ok ? replay(disk.value) : null
     },
-    /** 落一次改动,返回该放进内存的那份。op 没改任何东西就原样返回它的入参,此时不写盘。
+    /** 丢掉某个 id 没写进去的改动(它已经在别的窗口被删了)。 */
+    forget(id: string): void {
+      pending = pending.filter((p) => p.id !== id)
+    },
+    /** 落一次改动,返回该放进内存的那份。op 没改任何东西时要原样返回入参;连同没写进去的改动一起都没变化才不写盘。
      *  supersedes:这次改动完全取代同一 id 之前没写进去的那些(整份换内容),免得写不进去时越攒越多。 */
     commit(memory: T, op: Op, supersedes?: string): T {
       if (supersedes !== undefined) pending = pending.filter((p) => p.id !== supersedes)
@@ -118,7 +123,7 @@ function sharedSlot<T extends object>(key: string, parse: (v: unknown) => T | nu
       const base = disk.ok ? disk.value : memory
       const next = op(disk.ok ? replay(base) : base)
       if (next === base) return next
-      const mayWrite = disk.ok || (disk.raw !== null && write(`${key}.unreadable`, disk.raw))
+      const mayWrite = (disk.ok && disk.intact) || (disk.raw !== null && write(`${key}.unreadable`, disk.raw))
       if (mayWrite && write(key, JSON.stringify(next))) pending = []
       else pending.push({ op, id: supersedes })
       return next
@@ -127,10 +132,21 @@ function sharedSlot<T extends object>(key: string, parse: (v: unknown) => T | nu
 }
 
 type IcsEvents = Record<string, IcsEvent[]>
-const subsSlot = sharedSlot<IcsSub[]>(KEY, (v) =>
-  v === undefined ? [] : Array.isArray(v) ? v.filter((s) => s && typeof s.url === 'string') : null)
-const eventsSlot = sharedSlot<IcsEvents>(CACHE_KEY, (v) =>
-  v === undefined ? {} : v && typeof v === 'object' && !Array.isArray(v) ? (v as IcsEvents) : null)
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isSub = (v: unknown): v is IcsSub => isObj(v) && typeof v.id === 'string' && typeof v.name === 'string' && typeof v.url === 'string'
+const subsSlot = sharedSlot<IcsSub[]>(KEY, (v) => {
+  if (v === undefined) return { value: [], intact: true }
+  if (!Array.isArray(v)) return null
+  const value = v.filter(isSub)
+  return { value, intact: value.length === v.length }
+})
+const eventsSlot = sharedSlot<IcsEvents>(CACHE_KEY, (v) => {
+  if (v === undefined) return { value: {}, intact: true }
+  if (!isObj(v)) return null
+  const all = Object.entries(v)
+  const good = all.filter(([, list]) => Array.isArray(list) && list.every(isObj))
+  return { value: Object.fromEntries(good) as unknown as IcsEvents, intact: good.length === all.length }
+})
 
 const addSub = (sub: IcsSub) => (subs: IcsSub[]): IcsSub[] => (subs.some((s) => s.id === sub.id) ? subs : [...subs, sub])
 const patchSub = (id: string, patch: (s: IcsSub) => IcsSub) => (subs: IcsSub[]): IcsSub[] => {
@@ -235,7 +251,7 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
     // 无名时**存空串**而不是落一句本地化文案:落盘的名字会把语言冻在导入那一刻,
     // 留空则由 displayName() 每次按当前语言给回退名(url 也为空,不会被当成占位地址)。
     const sub: IcsSub = { id: newId(), name: name.trim(), url: '' }
-    // 先落事件再落订阅:别的窗口看到这条订阅时,它的事件已经在盘上了
+    // 先写事件再写订阅:事件写得进去时,别的窗口看到这条订阅就读得到它的事件
     const events = eventsSlot.commit(get().events, putEvents(sub.id, parseIcs(text)), sub.id)
     const subs = subsSlot.commit(get().subs, addSub(sub))
     set({ subs, events })
@@ -244,20 +260,30 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
 
   replaceText(id, text) {
     if (!looksLikeIcs(text)) return false
-    const subs = subsSlot.latest() ?? get().subs // 别的窗口可能刚删了它
-    const sub = subs.find((s) => s.id === id)
+    const sub = syncIcsSubs().find((s) => s.id === id) // 别的窗口可能刚删了它
     if (!sub || sub.url) return false
-    set({ subs, events: eventsSlot.commit(get().events, putEvents(id, parseIcs(text)), id) })
+    set({ events: eventsSlot.commit(get().events, putEvents(id, parseIcs(text)), id) })
     return true
   },
 }))
 
-// 别的窗口改了订阅或事件 → 本窗口跟上(storage 事件只发给别的窗口;key 为 null = 整个存储被清空)。读不出来就保留内存里那份。
+/** 让内存里的订阅表跟上盘上那份并返回它;读不出来就保留内存里的。没变化时不动 store(不惊动订阅者)。 */
+export function syncIcsSubs(): IcsSub[] {
+  const now = useIcsCalendars.getState().subs
+  const subs = subsSlot.latest()
+  if (!subs || JSON.stringify(subs) === JSON.stringify(now)) return now
+  // 别的窗口删掉的:它的事件若还有没写进去的改动,别再重放回去
+  for (const s of now) if (!subs.some((x) => x.id === s.id)) eventsSlot.forget(s.id)
+  useIcsCalendars.setState({ subs })
+  return subs
+}
+
+// 别的窗口改了订阅或事件 → 本窗口跟上(storage 事件只发给别的窗口;key 为 null = 整个存储被清空)。
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e) => {
-    const subs = e.key === KEY || e.key === null ? subsSlot.latest() : null
+    if (e.key === KEY || e.key === null) syncIcsSubs()
     const events = e.key === CACHE_KEY || e.key === null ? eventsSlot.latest() : null
-    if (subs || events) useIcsCalendars.setState({ ...(subs ? { subs } : {}), ...(events ? { events } : {}) })
+    if (events) useIcsCalendars.setState({ events })
   })
 }
 

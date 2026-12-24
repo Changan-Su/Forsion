@@ -373,6 +373,19 @@ describe('ctx.calendar.ics:订阅管理的信任边界', () => {
     expect(useIcsCalendars.getState().events[id].map((e) => e.summary)).toEqual(['第 5 版'])
   })
 
+  it('别的窗口刚改过、storage 事件还没到:同一个地址不重复订,已删的如实返回 false', async () => {
+    const KEY = 'amadeus.calendar.ics'
+    const api = createCalendarApi(fakeScope())
+    const url = 'https://cal.example.com/other.ics'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'o1', name: '别的窗口加的', url }])) // 同时删了 s1
+    expect(api.ics.add(url)).toBe('o1')
+    localStorage.setItem(KEY, '[]')
+    expect(api.ics.rename('o1', '名字')).toBe(false)
+    expect(api.ics.remove('o1')).toBe(false)
+    await expect(api.ics.refresh('o1')).resolves.toBe(false)
+    expect(localStorage.getItem(KEY)).toBe('[]')
+  })
+
   it('插件停用后:增删改刷一律不做', async () => {
     const s = fakeScope()
     const api = createCalendarApi(s)
