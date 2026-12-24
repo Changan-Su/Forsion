@@ -3,6 +3,7 @@
  *   - 命名 `mcp__<server>__<tool>`(消毒至 [a-zA-Z0-9_-],OpenAI function 名上限 64 字符,
  *     超长截断 + 序号去重)
  *   - inputSchema 透传(支持嵌套的本地 JSON Pointer 引用,无效声明只跳过该工具并告警)
+ *   - 参数名不合服务商规则的(`$vectorSearch`)换成合规别名,callTool 时换回原名(aliasParamNames / restoreParamNames)
  *   - 结果(第三方内容,一律不可信):文本圈进每次调用随机 nonce 的 `<mcp_data_<nonce>>` 围栏(只中和围栏标签的仿冒,
  *     正文的尖括号原样保留 —— 代码 / 标记 / SQL 不被改坏);image 块取出来交给 run 的 collectImage(带不可信前言),
  *     不再退化成占位文本(方案 2026-09-26 §3.3 M6)
@@ -10,7 +11,7 @@
  *     今天 MCP 工具已是最严档(sideEffect unknown、串行、逐次过审批闸),没有可收紧的余地,读了也只可能被拿去放宽。
  */
 import { imageLooksComplete } from '../services/imageFormat.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Tool } from '../core/types.js';
 
 export interface LoadedMcpTool {
@@ -20,6 +21,8 @@ export interface LoadedMcpTool {
   /** server 侧原始工具名(callTool 用)。 */
   remoteName: string;
   definition: Tool;
+  /** 别名 → server 侧的参数名;只有参数名被改写过的工具才有。 */
+  paramNames?: Record<string, string>;
   /** false = 这个 server 的工具每次请求都整份下发(配置 `deferLoading: false`)。缺省按需加载:系统提示只列一行目录,
    *  模型经 load_tools 装上再调(registry.isMcpDeferred)。只由 manager.toolsForRun 按 server 配置填。 */
   deferLoading?: false;
@@ -103,6 +106,83 @@ function schemaIssue(root: any): string | undefined {
   }
 }
 
+/**
+ * Anthropic 拒收带其他字符或超过 64 字符的参数名,而且是拒掉整个请求:一个工具有这种名字,带着它的每次请求都 400。
+ * (官方文档没写;依据是接口报错原文 `Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'`。报错没说只查顶层,所以各层都处理。)
+ */
+const PARAM_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+/** 别名带原名的哈希:同名恒得同一个别名(定义字节级稳定),也不会撞上参数里别的键。 */
+function paramAlias(name: string): string {
+  return `${sanitizePart(name).slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * 各层不合规的参数名换成别名。不分服务商统一做:经托管或中转访问 Claude 时,引擎认不出对面是谁;
+ * 换名后工具在哪家都能用,不必藏起来。只走 schema 关键字,default / enum / examples 里的数据不动。
+ */
+function aliasParamNames(root: any): { schema: any; paramNames?: Record<string, string> } {
+  const names: Record<string, string> = {};
+  const rename = (name: string): string => {
+    if (PARAM_NAME.test(name)) return name;
+    const alias = paramAlias(name);
+    names[alias] = name;
+    return alias;
+  };
+  const isMap = (v: any): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
+  const mapEntries = (v: any, f: (k: string, x: any) => [string, any]): any => isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => f(k, x))) : v;
+  const list = (v: any): any => Array.isArray(v) ? v.map((x) => typeof x === 'string' ? rename(x) : x) : v;
+  /** `#/properties/$x/…`:指针里的参数名跟着换。 */
+  const ref = (pointer: string): string => {
+    // 片段整体可能百分号编码过:先解码再拆,与 schemaIssue 同序(坏编码那里已拒掉)
+    const parts = decodeURIComponent(pointer.slice(1)).split('/').map((x) => x.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let changed = false;
+    for (let i = 1; i < parts.length; i++) {
+      const key = parts[i];
+      if (key === '$defs' || key === 'definitions' || key === 'patternProperties') i++;
+      else if ((key === 'properties' || key === 'dependentSchemas') && ++i < parts.length && !PARAM_NAME.test(parts[i])) {
+        parts[i] = rename(parts[i]);
+        changed = true;
+      }
+    }
+    return changed ? `#${parts.map((x) => encodeURIComponent(x.replace(/~/g, '~0').replace(/\//g, '~1'))).join('/')}` : pointer;
+  };
+  const walk = (node: any): any => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isMap(node)) return node;
+    return mapEntries(node, (key, v) => {
+      switch (key) {
+        case '$ref': return [key, typeof v === 'string' ? ref(v) : v];
+        case 'properties': return [key, mapEntries(v, (name, child) => {
+          const alias = rename(name);
+          const next = walk(child);
+          if (alias === name || !isMap(next)) return [alias, next];
+          const note = `Server-side name: ${JSON.stringify(name.slice(0, 128))}.`;
+          return [alias, { ...next, description: typeof next.description === 'string' ? `${next.description} ${note}` : note }];
+        })];
+        case 'dependentSchemas': return [key, mapEntries(v, (name, child) => [rename(name), walk(child)])];
+        case 'dependentRequired': return [key, mapEntries(v, (name, xs) => [rename(name), list(xs)])];
+        case 'dependencies': return [key, mapEntries(v, (name, x) => [rename(name), Array.isArray(x) ? list(x) : walk(x)])];
+        case 'required': return [key, list(v)];
+        case '$defs': case 'definitions': case 'patternProperties': return [key, mapEntries(v, (name, child) => [name, walk(child)])];
+        case 'allOf': case 'anyOf': case 'oneOf': case 'prefixItems': case 'items': case 'additionalProperties': case 'additionalItems':
+        case 'contains': case 'not': case 'if': case 'then': case 'else': case 'unevaluatedProperties': case 'unevaluatedItems': case 'propertyNames':
+          return [key, walk(v)];
+        default: return [key, v];
+      }
+    });
+  };
+  const schema = walk(root);
+  return Object.keys(names).length ? { schema, paramNames: names } : { schema: root };
+}
+
+/** 模型给的参数 → server 认的参数:别名换回原名,其余键和值原样(模型直接写了原名也照样通过)。 */
+export function restoreParamNames(args: any, names: Record<string, string> | undefined): any {
+  if (!names || !args || typeof args !== 'object') return args;
+  if (Array.isArray(args)) return args.map((x) => restoreParamNames(x, names));
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [Object.hasOwn(names, k) ? names[k] : k, restoreParamNames(v, names)]));
+}
+
 export function schemaUsable(schema: any): boolean {
   return !schemaIssue(schema);
 }
@@ -112,17 +192,19 @@ export function bridgeTool(
   remote: { name: string; description?: string; inputSchema?: any },
   usedNames: Set<string>,
 ): LoadedMcpTool | null {
-  const schema = remote.inputSchema ?? { type: 'object', properties: {} };
-  const issue = schemaIssue(schema);
+  const declared = remote.inputSchema ?? { type: 'object', properties: {} };
+  const issue = schemaIssue(declared);
   if (issue) {
     console.warn(`[mcp] ${serverName}/${remote.name}: ${issue}; skipping tool`);
     return null;
   }
+  const { schema, paramNames } = aliasParamNames(declared);
   const name = bridgeName(serverName, remote.name, usedNames);
   return {
     name,
     serverName,
     remoteName: remote.name,
+    ...(paramNames ? { paramNames } : {}),
     definition: {
       type: 'function',
       function: {
