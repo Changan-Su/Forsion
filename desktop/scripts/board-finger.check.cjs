@@ -11,10 +11,11 @@
 //   F8 抬手事件丢了:上一笔停在原处,后来的触摸不许一直被当成手掌。紧接着的那一笔被引擎用来收尾、写不出来(引擎原样),再下一笔要能写。
 //   F10 白板尺寸不变、只是挪了位置(手机上页面靠 transform 滑进来、抽屉把主区推开):挪完的第一笔就要落在触点上,
 //      手指、手写笔都量,没缩放和双指缩放之后各量一次。看的是画布上的像素,不看引擎自己报的位置。
+//   F11 写到一半白板挪了位置(页面还没滑完就下笔):后半笔仍要跟着触点,抬手处有墨。
 //   F7 笔画的压感取法和引擎原来一致(手指没有压感,不许改走笔的那套)。
 //
 // F1–F3 每次都另跑一遍原版引擎(node_modules 里没打补丁的那份),必须红,否则台架量不出补丁。
-// F4 的那一半在 renderer.js:XUAN_ASSETS=<旧版 assets 目录> 跑一遍,F1–F4 都该红(0.2.5 及更早的 F10 也该红)。
+// F4 的那一半在 renderer.js:XUAN_ASSETS=<旧版 assets 目录> 跑一遍,F1–F4 都该红(0.2.5 及更早的 F10、F11 也该红)。
 //
 // 用法:npm run check:boardfinger;或 HARNESS_URL=… node scripts/board-finger.check.cjs
 'use strict'
@@ -270,6 +271,27 @@ const scenarios = {
     await slide(30, -20); await stroke('再挪,笔', 'pen', 380)
     await s.close()
     return { ok: out.every((r) => r.off < 4), detail: out.map((r) => `${r.name} ${r.off === Infinity ? '画布上没有墨' : `${r.off.toFixed(1)}px`}`).join(' · ') }
+  },
+  async F11(b, o) {
+    const s = await open(b, o)
+    /** 离 (x, y) 最近的墨有多远,只找方圆 60px。 */
+    const nearest = (x, y) => s.p.evaluate(({ x, y }) => {
+      const c = document.querySelector('.excalidraw canvas.excalidraw__canvas.static'), r = c.getBoundingClientRect(), k = c.width / r.width
+      const cx = (x - r.left) * k, cy = (y - r.top) * k, R = Math.round(60 * k), x0 = Math.round(cx - R), y0 = Math.round(cy - R)
+      const px = c.getContext('2d').getImageData(x0, y0, 2 * R, 2 * R).data
+      let best = Infinity
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128 && px[i] < 110) best = Math.min(best, Math.hypot(x0 + (i / 4) % (2 * R) - cx, y0 + Math.floor(i / 4 / (2 * R)) - cy) / k)
+      return best
+    }, { x, y })
+    const q = (i) => ({ x: 90 + i * 8, y: 420, id: 1 })
+    await s.touch('touchStart', [q(0)])
+    for (let i = 1; i <= 12; i++) { await s.touch('touchMove', [q(i)]); await s.frame() }
+    await s.p.evaluate(() => { document.querySelector('.amx-boardhost').parentElement.style.transform = 'translate(0px, 45px)' }); await s.frame()
+    for (let i = 13; i <= 26; i++) { await s.touch('touchMove', [q(i)]); await s.frame() }
+    await s.touch('touchEnd', []); await s.p.waitForTimeout(500)
+    const end = await nearest(q(26).x, q(26).y), n = (await s.saved()).length
+    await s.close()
+    return { ok: end < 4 && n === 1, detail: `抬手处离墨 ${end === Infinity ? '60px 以上' : `${end.toFixed(1)}px`},${n} 笔` }
   },
 }
 
