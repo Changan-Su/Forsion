@@ -3,6 +3,7 @@
 ## Unreleased (2026-12-24)
 
 - **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+- **Genesis 1.0 theme** — The old Genesis theme has been removed. Anyone still on it, phones included, moves to Genesis 2.0 automatically. The Classic palette changes to the Genesis 2.0 palette; colors you picked yourself stay. To get the old colors back, choose Classic under Settings → Appearance.
 
 ## 2.15.14 (2026-12-24)
 
