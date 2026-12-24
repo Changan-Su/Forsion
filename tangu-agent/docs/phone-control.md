@@ -172,7 +172,7 @@ collectClientCapabilities(): string[]              // startRun body 用;web 为 
 | `status` | — | `{enabled, capabilities: string[], foreground: boolean, proto: 1, hands?, sdk?}`(`hands` / `sdk` 见下,T2) |
 | `setEnabled` | `{enabled}` | `{enabled}`(开启需原生确认框;用户拒绝返回 `enabled:false`) |
 | `configure` | `{strings: Record<string,string>}` | `{}` |
-| `exec` | `{runId, ackId, body}` | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
+| `exec` | `{runId, ackId, body, local?: boolean}`(缺省 `false` = 云端;不认 `local` 的老原生一律去云端领取,本机引擎上的 run 会超时) | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
 | `openAccessibilitySettings` | — | `{}`(T2;打开系统无障碍设置页 `Settings.ACTION_ACCESSIBILITY_SETTINGS`,由设置页「打开无障碍设置」调用) |
 
 `status` 的 T2 字段(支持 T2 的原生**必须**带,与开关无关、如实报告;不支持 T2 的老原生不带 → JS 不出 T2 设置小节):
