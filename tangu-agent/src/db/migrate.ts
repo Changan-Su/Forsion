@@ -167,6 +167,24 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
+  // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS video_tickets (
+      id VARCHAR(32) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      session_id VARCHAR(36) NOT NULL,
+      source_session_id VARCHAR(36) NOT NULL,
+      state VARCHAR(16) NOT NULL,
+      rev INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
+
   // 无人值守 run 的**异步审批**清单(2026-09-10,Muse 权限档 ask/agent):越界写 / 跑命令不再卡死 run,
   // 而是落这里 → 用户(或代批 agent)裁决 → 引擎按**原参数**直接执行(services/pendingApprovals.ts)。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。args=工具参数 JSON 原文;cwd=当时的工作目录(相对路径同解)。

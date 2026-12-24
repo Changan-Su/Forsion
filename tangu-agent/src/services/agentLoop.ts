@@ -4129,6 +4129,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await publish(runId, 'team_speech', { text, requestReply });
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
+      videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,

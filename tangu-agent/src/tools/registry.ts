@@ -58,6 +58,7 @@ import { museSpaceToolProvider } from './builtin/museSpaceTool.js';
 import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
+import { videoProvider } from './builtin/videoTools.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { agentMailProvider } from './builtin/agentMail.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
@@ -879,3 +880,4 @@ registerToolProvider(readOnlyCodeProvider);
 registerToolProvider(readToolOutputProvider);
 registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)
 registerToolProvider(documentRevisionProvider);
+registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)
