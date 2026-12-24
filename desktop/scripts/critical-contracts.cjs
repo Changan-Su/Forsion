@@ -34,7 +34,7 @@ const suites = {
     'src/services/dmTurnGates.test.ts',
     // 私聊主对话只聊天和派活:哪些工具留下、派不了时工具照旧、调了收起的工具指到后台任务
     'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
-    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts',
+    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
