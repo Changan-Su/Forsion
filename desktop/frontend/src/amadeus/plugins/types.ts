@@ -3684,7 +3684,7 @@ export interface PluginContext {
    *  · `ics`:管理 .ics 订阅(和宿主日历设置里「添加订阅 / 导入」同一处,全局、不分库)。`add(url)` 只收 http(s) / webcal
    *    地址,返回订阅 id(同一个地址已订过就返回那一个);拉取在宿主主进程做(订阅地址都不发 CORS 头),回环 / 私网地址
    *    一律被拒,结果看快照里的 `icsSubscriptions[].error`。`importText(name, text)` 导入一份 .ics 文件内容(≤ 8MB、
-   *    得像日历),返回 id 或 null。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
+   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
   calendar?: {
     /** Shared record clipboard and conditional undo/redo (2026-10-21+). Requires calendar capability.
      *  Paths refer to the current vault; copy/clone/reschedule reject a changed date value.
@@ -3701,6 +3701,12 @@ export interface PluginContext {
     ics?: {
       add(url: string): string | null
       importText(name: string, text: string): string | null
+      /** 原地换掉一份导入件的内容(2026-12-24+):编号、名字、颜色、显隐都不变。`id` 必须是 `importText` 加的那种(`url` 为空),
+       *  `text` 的限制同 `importText`;返回是否换了。旧宿主没有,先判再用:`ctx.calendar?.ics?.replaceText?.(…)`。
+       *  EN (2026-12-24+): replace the content of an imported calendar in place. Its id, name, color and visibility stay the same.
+       *  `id` must belong to an imported calendar (empty `url`); `text` has the same limits as in `importText`. Returns whether the
+       *  content was replaced. Absent on older hosts, so check first: `ctx.calendar?.ics?.replaceText?.(…)`. */
+      replaceText?(id: string, text: string): boolean
       rename(id: string, name: string): boolean
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>
