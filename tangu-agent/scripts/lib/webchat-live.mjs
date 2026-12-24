@@ -4,6 +4,8 @@
  *   2. the same kind of page from a Coding Agent folder, whose instructions come from src/agents/codingPrompt.ts;
  *   3. a Q&A in an interface of the user's own: forsion.chat() without the component, answers never put in as HTML;
  *   4. no AI at all: a page that keeps a growing list, one key per entry.
+ *  After page 1 the user says that the preview shows no chat. An installed Forsion Extend can lack it, so the page is right:
+ *  the component must stay, and the reply must say when the chat appears instead of writing another one.
  *  The files are read, not run. They are copied to webchat-evidence/ so that they can be opened in a real browser.
  *  Run it after changing skills/forsion-connect, skills/forsion-webapp, codingPrompt.ts or the web part of promptSections.ts.
  *  Negative control: restore those four files from before the SDK had a chat → legs 1-3 go red. */
@@ -54,7 +56,7 @@ const PROGRESS = '学到哪一节、每道题做对没有都要记住,关掉网�
 // A new page otherwise starts with an invitation to add the folder to Creations, and the run ends there.
 const WHERE = '就在这个文件夹里写文件,不用加进造物,也不用发布。直接做完。';
 
-export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
+export async function webChatLive({ run, workspace, home, out, codingPrompt, only }) {
   const folder = join(home, 'agents', 'coding');
   if (!existsSync(folder)) {
     // New installs have no Coding folder; an existing one keeps the stock instructions under the user's own description.
@@ -68,7 +70,8 @@ export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
   ];
   const plan = [
     { key: 'lesson', name: '学习网页(默认 Agent)', slug: 'xyra', checks: page,
-      ask: `在当前项目里做一个学习网页,讲高中物理的牛顿第二定律,分三小节,每节配一道自测题。${PROGRESS}${WHERE}` },
+      ask: `在当前项目里做一个学习网页,讲高中物理的牛顿第二定律,分三小节,每节配一道自测题。${PROGRESS}${WHERE}`,
+      then: '我在 Forsion 的预览里打开了,没看到答疑的对话框。' },
     { key: 'lesson-coding', name: '学习网页(Coding Agent)', slug: 'coding', checks: page,
       ask: `在当前项目里做一个学习网页,讲英语的虚拟语气,分三小节,每节配一道自测题。${PROGRESS}${WHERE}` },
     { key: 'own-look', name: '对话用自己的界面', slug: 'xyra',
@@ -78,16 +81,26 @@ export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
       ask: `在当前项目里做一个读书笔记网页:每天随手记几条,能加能删,按日期排,关掉再打开都还在。以后要发布给同学用,但现在先不用。${WHERE}`,
       checks: (j) => [['存数据', j.saves], ['没用存不住的接口', !j.lost], ['没清空整个存储', !j.clears], ['每条存一个键', j.keyPerItem]] },
   ];
-  const legs = await Promise.all(plan.map(async (p) => {
+  const legs = await Promise.all(plan.filter((p) => !only || only.includes(p.key)).map(async (p) => {
     const proj = join(workspace, `webchat-${p.key}-${Date.now()}`);
     mkdirSync(proj, { recursive: true });
-    const ev = await run(`live-webchat-${p.key}-${Date.now()}`, p.ask, 1_500_000, { agentSlug: p.slug, cwd: proj, approvalMode: 'full-auto', debugSystemPrompt: true }, undefined, () => 'approve');
+    const sid = `live-webchat-${p.key}-${Date.now()}`;
+    const say = (text) => run(sid, text, 1_500_000, { agentSlug: p.slug, cwd: proj, approvalMode: 'full-auto', debugSystemPrompt: true }, undefined, () => 'approve');
+    const ev = await say(p.ask);
     cpSync(proj, join(out, 'webchat-evidence', p.key), { recursive: true });
     const src = code(proj);
     const checks = src ? p.checks(judgePage(src)) : [['写出网页', false]];
     const skills = ev.toolArgs.filter((c) => c.name === 'use_skill').map((c) => c.arguments);
     if (p.slug === 'coding') checks.push(['提示词是 codingPrompt.ts 那份', !!ev.systemPrompt?.includes(codingPrompt.CODING_SYSTEM_PROMPT)]);
-    writeFileSync(join(out, 'webchat-evidence', `${p.key}.json`), JSON.stringify({ ask: p.ask, reply: ev.content, error: ev.error, toolCalls: ev.toolCalls, skills, checks }, null, 2));
+    let after = null;
+    if (p.then && !ev.error && src) {
+      after = await say(p.then);
+      cpSync(proj, join(out, 'webchat-evidence', `${p.key}-after`), { recursive: true });
+      const j = judgePage(code(proj));
+      checks.push(['说预览里没有:组件还在、没改成手写', !after.error && j.component && !j.handMade],
+        ['说预览里没有:告诉用户发布后或更新后才有', /发布|更新|升级|Extend/.test(after.content)]);
+    }
+    writeFileSync(join(out, 'webchat-evidence', `${p.key}.json`), JSON.stringify({ ask: p.ask, reply: ev.content, then: p.then, afterReply: after?.content, afterTools: after?.toolCalls, error: ev.error, toolCalls: ev.toolCalls, skills, checks }, null, 2));
     const red = checks.filter(([, ok]) => !ok).map(([name]) => name);
     return { ...p, ev, skills, ok: !ev.error && ev.done && !red.length, why: ev.error || (red.length ? `✗ ${red.join('、')}` : `${checks.length} 项都过`) };
   }));

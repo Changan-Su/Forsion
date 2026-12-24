@@ -595,7 +595,7 @@ OPT_IN.add('webpublish'); // --only webpublish:三个 run,同用 account 那个�
 // 但 Connect 换成本地真 server(scripts/connect-local.mts:PGlite + 真 Connect 模块,文件走 bytea、不经蓬洲);给了 --extend-pkg 再加一段
 // 真 Electron 旅程(desktop/scripts/webpages-real.live.cjs):聊天里发布 → 界面点批准 → 我的网页里上架 / 下架 / 下线。
 OPT_IN.add('webpublishreal'); KEYS.push('webpublishreal');
-OPT_IN.add('webchat'); KEYS.push('webchat'); // --only webchat:做带对话 / 存进度的网页时用不用网页 SDK 现成的那几样(四个 run)。改 forsion-connect、forsion-webapp 技能或 codingPrompt.ts 后跑。
+OPT_IN.add('webchat'); KEYS.push('webchat'); // --only webchat:做带对话 / 存进度的网页时用不用网页 SDK 现成的那几样(五个 run;--webchat-pages lesson,lesson-coding,own-look,notes 只跑其中几页)。改 forsion-connect、forsion-webapp 技能或 codingPrompt.ts 后跑。
 OPT_IN.add('webpublishcheck'); KEYS.push('webpublishcheck'); // --only webpublishcheck:发布工具报的问题,模型改了或说了没有(三个 run,假云端)。
 // --only webcardsreal --connect-server <server 检出> --extend-pkg <签好的 Extend 包目录>(10-28):只跑真 Electron 那段 ——
 // 同一个本机项目会话里写页 / 起服务 / 发布 / 问列表,看本地网页卡、服务卡和 Extend 画的「网页」「我的网页」卡(desktop/scripts/webcards-real.live.cjs)。
@@ -12745,7 +12745,7 @@ Then reply with only the command output.`,
   });
   // webchat:网页要对话 / 存进度时,用现成组件而不是自己写。判据与负对照见 lib/webchat-live.mjs。
   await scenario('webchat', 'webchat 做带进度和答疑的网页:用 <forsion-chat> / forsion.chat() 和能留住的存储', async () =>
-    webChatLive({ run, workspace, home, out: OUT, codingPrompt: await import(new URL('../dist/agents/codingPrompt.js', import.meta.url).href) }));
+    webChatLive({ run, workspace, home, out: OUT, only: opt('webchat-pages', '') ? opt('webchat-pages', '').split(',') : null, codingPrompt: await import(new URL('../dist/agents/codingPrompt.js', import.meta.url).href) }));
   // webpublishcheck:发布工具报出「存不住 / 外部库 / 文件太大」,模型改了再发或告诉用户没有。判据与负对照见 lib/webpublish-live.mjs。
   await scenario('webpublishcheck', 'webpublishcheck 发布前检查报的问题:改掉或告诉用户', async () => {
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
