@@ -43,13 +43,14 @@ write('Work/Projects.db', {
     { id: 'due', name: 'Due', type: 'formula' },
   ],
   rows: [
-    { id: 'p1', cells: { name: 'Launch', state: 'In progress', tasks: ['t1', 't2', 't3'], start: '2026-01-31' }, body: 'See [[Brief]], [[Notes/Deep page|the deep one]] and [relative](../Notes/Deep%20page.md).\n' },
+    { id: 'p1', cells: { name: 'Launch', state: 'In progress', tasks: ['t1', 't2', 't3'], start: '2026-01-31' }, body: 'See [[Brief]], [[Notes/Deep page|the deep one]] and [relative](../Notes/Third%20page.md).\n' },
     { id: 'p2', cells: { name: 'Archive', state: 'Planned' } },
   ],
 })
 write('Work/Brief.md', '# Brief\n\nThe brief beside the table.\n')
 write('Brief.md', '# Brief\n\nThe other brief at the top.\n')
 write('Notes/Deep page.md', '# Deep page\n\nA page in another folder.\n')
+write('Notes/Third page.md', '# Third page\n\nReached through a relative path.\n')
 write('Acceptance.md', '# Acceptance\n\n![[Work/Projects.db]]\n')
 fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }))
 const disk = () => JSON.parse(fs.readFileSync(path.join(vault, 'Work/Projects.db'), 'utf8'))
@@ -95,6 +96,25 @@ const peek = () => win.locator('.amx-db-peek')
 const openRecord = async () => {
   await win.locator('.amx-db [data-row="p1"] .amx-db-rowopen').first().click()
   await win.waitForSelector('.amx-db-peek-body .ProseMirror', { timeout: 15000 })
+}
+/** Enter in the formula field commits and drops the focus, so Escape no longer reaches the menu: put it back first.
+ *  (Clicking blank space does not close it either: the note page takes that press for its block selection.) */
+const dismiss = async () => {
+  if (!(await win.locator('.amx-db-popwrap').count())) return
+  await pop().locator('input, button').first().focus()
+  await win.keyboard.press('Escape')
+}
+const failures = []
+/** One part of the walk. A failure is recorded with a picture and the next part still runs. */
+const part = async (name, run) => {
+  try { await run() } catch (error) {
+    failures.push(name)
+    console.error(`FAIL ${name}: ${error.message.split('\n')[0]}`)
+    await win.screenshot({ path: path.join(shots, `failure-${name.replace(/\W+/g, '-')}.png`) }).catch(() => {})
+    await win.keyboard.press('Escape').catch(() => {})
+    await dismiss().catch(() => {})
+    if (await peek().count()) await win.getByRole('button', { name: text('关闭记录', 'Close record'), exact: true }).click().catch(() => {})
+  }
 }
 /** Titles of the notes on screen, wherever they are docked. */
 const visibleNotes = () => win.evaluate(() => [...document.querySelectorAll('.am-app .ProseMirror')]
@@ -145,48 +165,52 @@ async function main() {
     await pop().locator('textarea').press('Enter')
     await until('formula reaches the disk', async () => column('due').formula?.startsWith('dateAdd'))
     await shoot('6-formula')
-    await win.keyboard.press('Escape')
+    await dismiss()
     await until('Jan 31 plus a month', async () => (await cellText('p1', 'due')).trim() === '2026-02-28')
     check('an empty date gives an empty result, not an error', !/[\d#]/.test(await cellText('p2', 'due')), await cellText('p2', 'due'))
 
     // 4. Links in the record's page content
-    await openRecord()
-    await shoot('7-record')
     const link = (label) => peek().locator('.ProseMirror').getByText(label, { exact: true }).first()
-    const follow = async (label, expected) => {
+    const follow = (label, expected) => part(`link ${label}`, async () => {
+      if (!(await win.locator('.amx-db [data-row="p1"]').first().isVisible().catch(() => false))) await openNote('Acceptance')
+      await openRecord()
+      if (label === 'Brief') await shoot('7-record')
+      assert.ok(!(await visibleNotes()).includes(expected), 'the note is not open yet')
       await link(label).click()
       await until(`${label} opens`, async () => (await visibleNotes()).includes(expected))
       check(`"${label}" opens its note and puts the record away`, await peek().count() === 0 && (await visibleNotes()).includes(expected))
       await shoot(`8-link-${label.replace(/\W+/g, '-')}`)
-      if (!(await win.locator('.amx-db [data-row="p1"]').first().isVisible().catch(() => false))) await openNote('Acceptance')
-    }
+    })
     await follow('Brief', 'The brief beside the table.')
-    await openRecord()
     await follow('the deep one', 'A page in another folder.')
-    await openRecord()
-    await follow('relative', 'A page in another folder.')
-    await openRecord()
-    const body = peek().locator('.ProseMirror')
-    await body.click()
-    await win.keyboard.press('ControlOrMeta+End')
-    await win.keyboard.type(' [[Dee')
-    const suggestion = win.locator('.wiki-suggest').first()
-    await suggestion.waitFor({ timeout: 5000 }).catch(() => {})
-    await shoot('9-complete')
-    await win.keyboard.press('Enter')
-    await until('the completed link is saved', async () => /\[\[[^\]]*Deep page\]\][^[]*$/.test(disk().rows[0].body))
-    await win.getByRole('button', { name: text('关闭记录', 'Close record'), exact: true }).click()
+    await follow('relative', 'Reached through a relative path.')
+    await part('complete a link', async () => {
+      if (!(await win.locator('.amx-db [data-row="p1"]').first().isVisible().catch(() => false))) await openNote('Acceptance')
+      await openRecord()
+      const body = peek().locator('.ProseMirror')
+      await body.click()
+      await win.keyboard.press('ControlOrMeta+End')
+      await win.keyboard.type(' [[Dee')
+      const suggestion = win.locator('.wiki-suggest').first()
+      await suggestion.waitFor({ timeout: 5000 }).catch(() => {})
+      await shoot('9-complete')
+      await win.keyboard.press('Enter')
+      await until('the completed link is saved', async () => /\[\[[^\]]*Deep page\]\][^[]*$/.test(disk().rows[0].body))
+      await win.getByRole('button', { name: text('关闭记录', 'Close record'), exact: true }).click()
+    })
 
     // 5. Narrow window: the method list still scrolls to its last entry
-    await win.setViewportSize({ width: 760, height: 620 })
-    await header('Unknown')
-    await pop().locator('[data-sec="agg-trigger"]').click()
-    const last = pop().locator('[data-agg]').last()
-    await last.scrollIntoViewIfNeeded()
-    const box = await last.boundingBox()
-    check('the current unknown method stays listed and reachable', await last.getAttribute('data-agg') === 'from-the-future' && box.y + box.height <= 620, box)
-    await shoot('10-narrow')
-    await win.keyboard.press('Escape')
+    await part('narrow window', async () => {
+      await win.setViewportSize({ width: 760, height: 620 })
+      await header('Unknown')
+      await pop().locator('[data-sec="agg-trigger"]').click()
+      const last = pop().locator('[data-agg]').last()
+      await last.scrollIntoViewIfNeeded()
+      const box = await last.boundingBox()
+      check('the current unknown method stays listed and reachable', await last.getAttribute('data-agg') === 'from-the-future' && box.y + box.height <= 620, box)
+      await shoot('10-narrow')
+      await win.keyboard.press('Escape')
+    })
 
     // 6. Everything is still there after a restart
     await app.close(); app = null
@@ -195,7 +219,8 @@ async function main() {
     check('color and formula survive a restart', (await chipClasses())['In progress'] === 'amx-chip-c10' && (await cellText('p1', 'due')).trim() === '2026-02-28')
     await win.evaluate(() => document.querySelector('.am-app')?.setAttribute('data-mode', 'dark'))
     await shoot('11-restart')
-    console.log(`${passed}/${passed} passed. Evidence: ${shots}`)
+    assert.deepEqual(failures, [], 'parts that failed')
+    console.log(`${passed} checks passed. Evidence: ${shots}`)
   } catch (error) {
     if (win) await win.screenshot({ path: path.join(shots, 'failure.png') }).catch(() => {})
     console.error(`Evidence: ${shots}`)
