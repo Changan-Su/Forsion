@@ -49,6 +49,59 @@ function dropCredentialLines(text: string, baseDir: string): string {
   }).join('\n');
 }
 
+/** A file or directory the search could not open. `path` is relative and posix; absent when it is unknown or must not be shown. */
+export interface Unreadable { path?: string; reason: string }
+const MAX_UNREADABLE_SHOWN = 5;
+const MAX_UNREADABLE_PATH_CHARS = 200;
+const MAX_STDERR_BYTES = 64 * 1024;
+const MAX_PATTERN_ERROR_CHARS = 300;
+
+/**
+ * Sort out what rg printed on stderr. Exit code 2 covers both a rejected pattern (nothing was searched) and paths that
+ * could not be read (everything else was searched). Lines look like `rg: ./dir: Permission denied (os error 13)`; rg 13
+ * and older omit `rg: `, and a single-threaded walk adds `IO error for operation on ./dir: `.
+ */
+export function readRgDiagnostics(stderr: string): { unreadable: Unreadable[]; patternError?: string; globError?: true } {
+  const lines = stderr.split(/\r?\n/);
+  const messages = lines.map((line) => line.replace(/^rg: /, ''));
+  if (messages.some((m) => m.startsWith('regex parse error:'))) {
+    return { unreadable: [], patternError: lines.find((line) => line.startsWith('error: '))?.slice('error: '.length) || 'regex parse error' };
+  }
+  const patternError = messages.find((m) => /^(?:compiled regex exceeds size limit|the literal .* is not allowed in a regex)/.test(m));
+  if (patternError) return { unreadable: [], patternError };
+  if (messages.some((m) => m.startsWith('error parsing glob '))) return { unreadable: [], globError: true };
+  const unreadable: Unreadable[] = [];
+  for (const m of messages) {
+    const failure = /([^:]*?)\.? \(os error \d+\)$/.exec(m);
+    if (!failure) continue;
+    const reason = failure[1].trim().toLowerCase() || 'read error';
+    // The reason has no colon, so a path that contains ": " is still taken whole.
+    const file = /^\.(?:[\\/](.+?))?: (?:IO error for operation on .*: )?[^:]* \(os error \d+\)$/.exec(m);
+    if (!file) unreadable.push({ reason });
+    else unreadable.push({ path: m.startsWith('.\\') ? file[1].replaceAll('\\', '/') : file[1] ?? '.', reason });
+  }
+  return { unreadable };
+}
+
+/** Names the first few unreadable paths. Credential files and names with control characters are counted but not named. */
+function describeUnreadable(unreadable: Unreadable[], baseDir: string): string {
+  const shown = unreadable.filter((u) => u.path && !/[\x00-\x1f\x7f]/.test(u.path) && !credentialReadTarget(path.resolve(baseDir, u.path)))
+    .slice(0, MAX_UNREADABLE_SHOWN)
+    .map((u) => `${u.path!.length > MAX_UNREADABLE_PATH_CHARS ? u.path!.slice(0, MAX_UNREADABLE_PATH_CHARS) + '…' : u.path} (${u.reason})`);
+  if (!shown.length) return 'some paths';
+  return shown.join(', ') + (shown.length < unreadable.length ? ' and other paths' : '');
+}
+
+const incompleteNote = (unreadable: Unreadable[], baseDir: string): string =>
+  `[Incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. Any matches there are missing from this result.]`;
+
+/** Nothing matched, but part of the tree was not read. A tree whose root is unreadable was not searched at all. */
+function noMatchIncomplete(unreadable: Unreadable[], baseDir: string): string {
+  const root = unreadable.find((u) => u.path === '.');
+  if (root) return `Error: the working directory could not be read (${root.reason}), so nothing was searched.`;
+  return `Search incomplete: could not read ${describeUnreadable(unreadable, baseDir)}. Nothing matched in the paths that could be read. Changing the pattern will not make the rest readable.`;
+}
+
 const MAX_FILES_VISITED = 5000;
 const MAX_MATCHES = 200;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -114,7 +167,8 @@ function looksBinary(buf: Buffer): boolean {
 
 interface SearchHit { file: string; line: number; text: string }
 
-function formatHits(hits: SearchHit[], truncatedScan: boolean): string {
+function formatHits(hits: SearchHit[], truncatedScan: boolean, unreadable: Unreadable[] = [], baseDir = ''): string {
+  if (!hits.length && unreadable.length) return noMatchIncomplete(unreadable, baseDir) + (truncatedScan ? ` The scan was also capped at ${MAX_FILES_VISITED} files.` : '');
   if (!hits.length) return `(no matches${truncatedScan ? `; scan capped at ${MAX_FILES_VISITED} files` : ''})`;
   const byFile = new Map<string, SearchHit[]>();
   for (const h of hits) {
@@ -131,7 +185,7 @@ function formatHits(hits: SearchHit[], truncatedScan: boolean): string {
   let footer = `\n${hits.length} match(es) in ${byFile.size} file(s)`;
   if (hits.length >= MAX_MATCHES) footer += `(hit cap ${MAX_MATCHES}, narrow your pattern)`;
   if (out.length > MAX_OUTPUT_CHARS) out = out.slice(0, MAX_OUTPUT_CHARS) + '\n…[truncated]';
-  return out + footer;
+  return out + footer + (unreadable.length ? `\n${incompleteNote(unreadable, baseDir)}` : '');
 }
 
 /** host 模式优先 ripgrep(ENOENT 回退 nodeSearch)。 */
@@ -140,12 +194,12 @@ async function rgSearch(cwd: string, pattern: string, include?: string, signal?:
   // 凭据路径里带 glob 元字符(用户名 / 目录名含 [ ] 等)时 `!/rel` 不再字面匹配,rg 会先打开再被结果过滤兜住 ——
   // 不冒这个险:交回 Node 扫描(它按名跳过,打开之前)。转义在 Windows 的 globset 上不可靠,不走那条路。
   if (exclude.some((rel) => /[*?[\]{}\\!]/.test(rel))) return null;
-  const args = ['-n', '--no-messages', '--max-count', '50', '--max-filesize', '1M', caseSensitive ? '--case-sensitive' : '--ignore-case', '-e', pattern];
+  const args = ['-n', '--no-ignore-messages', '--max-count', '50', '--max-filesize', '1M', caseSensitive ? '--case-sensitive' : '--ignore-case', '-e', pattern];
   if (include) args.push('--glob', include);
   // 排除放在 include 之后(rg 的 glob 后者优先);`!/rel` 锚定到搜索根,iglob 大小写不敏感(macOS / Windows 文件系统同名)。
   for (const rel of exclude) args.push('--iglob', `!/${rel}`);
   args.push('.');
-  const result = await runBoundedProcess('rg', args, { cwd, env: toolSubprocessEnv(), signal, timeoutMs: 30_000, maxOutputBytes: MAX_OUTPUT_CHARS * 4 });
+  const result = await runBoundedProcess('rg', args, { cwd, env: toolSubprocessEnv(), signal, timeoutMs: 30_000, maxOutputBytes: MAX_OUTPUT_CHARS * 4, maxStderrBytes: MAX_STDERR_BYTES });
   checkSearchAbort(signal);
   if (result.reason === 'aborted') throw searchAbortError(signal);
   if (result.cleanupTimedOut) throw new Error('Search process shutdown was not acknowledged');
@@ -154,11 +208,19 @@ async function rgSearch(cwd: string, pattern: string, include?: string, signal?:
     throw result.error || new Error('Failed to start ripgrep');
   }
   if (result.reason === 'timeout') throw new Error('Search timed out');
-  if (result.reason !== 'output-limit' && result.code !== 0 && result.code !== 1) return `Error: rg exited ${result.code} (check the regular expression syntax)`;
+  const failed = result.reason !== 'output-limit' && result.code !== 0 && result.code !== 1;
+  if (failed && result.code !== 2) return `Error: ripgrep failed (exit code ${result.code}) before the search finished.`;
   const text = dropCredentialLines(result.stdout, cwd).trimEnd();
-  if (!text.trim()) return '(no matches)';
+  const { unreadable, patternError, globError } = failed ? readRgDiagnostics(result.stderr) : { unreadable: [] as Unreadable[] };
+  if (!text.trim()) {
+    if (!failed) return '(no matches)';
+    if (patternError) return `Error: ripgrep rejected the regular expression: ${patternError.slice(0, MAX_PATTERN_ERROR_CHARS)}`;
+    if (globError) return 'Error: ripgrep rejected the include glob. Check its syntax.';
+    if (unreadable.length) return noMatchIncomplete(unreadable, cwd);
+    return 'Error: ripgrep failed (exit code 2) without a recognized reason, so this is not a complete search.';
+  }
   return text.slice(0, MAX_OUTPUT_CHARS) + (text.length > MAX_OUTPUT_CHARS || result.reason === 'output-limit' ? '\n…[truncated]' : '')
-    + `\n${text.split('\n').length} matching line(s)`;
+    + `\n${text.split('\n').length} matching line(s)` + (failed ? `\n${incompleteNote(unreadable, cwd)}` : '');
 }
 
 /** 纯 Penzor 云模式:按元数据挑文件,逐个拉内容搜(上限收紧)。 */
@@ -255,9 +317,9 @@ export const fileSearchProvider: ToolProvider = {
         const worker = new FileSearchWorker({ pattern: regex.source, flags: regex.flags, include: include?.source }, ctx.signal);
         try {
           if (!baseDir) return await cloudSearch(ctx, worker);
-          const result = await worker.run<{ hits: SearchHit[]; capped: boolean }>({ type: 'scan', base: baseDir, exclude });
+          const result = await worker.run<{ hits: SearchHit[]; capped: boolean; unreadable: Unreadable[] }>({ type: 'scan', base: baseDir, exclude });
           // 同 dropCredentialLines:凭据文件的命中行不出工具结果(C4)。云端 / 会话工作区里没有它们,照样过一遍无害。
-          return formatHits(result.hits.filter((h) => !credentialReadTarget(path.resolve(baseDir, h.file))), result.capped);
+          return formatHits(result.hits.filter((h) => !credentialReadTarget(path.resolve(baseDir, h.file))), result.capped, result.unreadable, baseDir);
         } finally { await worker.dispose(); }
       }),
     },
