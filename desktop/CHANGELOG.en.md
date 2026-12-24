@@ -1,5 +1,9 @@
 # Forsion changelog
 
+## Unreleased (2026-12-24)
+
+- **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+
 ## 2.15.13 (2026-12-24)
 
 - **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.

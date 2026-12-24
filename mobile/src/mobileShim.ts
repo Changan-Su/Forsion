@@ -20,7 +20,10 @@ import { InAppBrowser, ToolbarPosition, iOSViewStyle, iOSAnimation } from '@capa
 import { registerMessages, translate } from '@/i18n'
 import { APP_VERSION } from '@/changelog'
 import { isNewer, isPrerelease } from '../../desktop/shared/updateVersion'
-import { parseMainland, parseWebsiteInstallers, selectGitHubRelease, sourceOrder } from '../../desktop/shared/updateSource'
+import {
+  parseMainland, parseSourcePref, parseWebsiteInstallers, pickLatest, selectGitHubRelease, sourceOrder,
+  type SideAnswer, type SourceVersions, type UpdateSourcePref,
+} from '../../desktop/shared/updateSource'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 import { clearCloudAccountCache, syncCloudAccountCache } from '@/services/cloudAccountCache'
 import { isNative, apiBase, forsionWebOrigin, getStoredToken, clearStoredToken, startNativeLogin, bindDeepLinkAuth, NATIVE_AUTH_CHANGE, refreshStoredToken, clientTag } from './capacitorAuth'
@@ -189,12 +192,11 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   }
 
   // ── 更新检查 ──────────────────────────────────────────────────────────────
-  // 口径同桌面(desktop/shared/updateSource.ts,2026-10-19 用户定):**有没有新版只看官网** `/website/config`
-  // 的安卓安装包(大陆可达,下载走 dl.forsion.net);官网答了,GitHub 上更新的也不提示。官网没答上才退回 GitHub
-  // releases/latest(build-android 失败时 release 里可能压根没有 APK → 必须核到资产才算数)。
-  // **安装包从哪儿下按地区**:中国大陆 / 查不出 → 官网;其他地区 → GitHub 同一 tag 的 APK(没有就还是官网)。
+  // 规则同桌面(desktop/shared/updateSource.ts):看哪边的版本、从哪边下,都按「更新来源」(自动 / 官网 / GitHub)。
+  // 官网看 `/website/config` 的安卓安装包(大陆可达,下载走 dl.forsion.net);GitHub 看 release,而且里面要有 APK 才算数
+  // (build-android 失败时 release 里可能压根没有 APK)。
   // 全程不抛:bootstrap 用 `void checkForUpdates()`,抛出去就是 unhandledrejection(移动端 e2e 直接红)。
-  type UpdStatus = { installedVersion?: string; phase: string; version?: string; error?: string; source?: 'website' | 'github'; canSwitch?: boolean }
+  type UpdStatus = { installedVersion?: string; phase: string; version?: string; error?: string; source?: 'website' | 'github'; canSwitch?: boolean; sourceVersions?: SourceVersions }
   const updListeners = new Set<(st: UpdStatus) => void>()
   let updStatus: UpdStatus = { phase: 'idle' }
   type ApkSource = 'website' | 'github'
@@ -209,7 +211,10 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
       return true
     } catch { return false }
   }
-  const emitUpd = (st: UpdStatus): UpdStatus => {
+  /** 两边现在各是什么版本(emitUpd 统一带上);没答上的那边没有这一格 */
+  let sourceVersions: SourceVersions = {}
+  const emitUpd = (next: UpdStatus): UpdStatus => {
+    const st = { ...next, sourceVersions: Object.keys(sourceVersions).length ? sourceVersions : undefined }
     updStatus = st
     for (const cb of updListeners) { try { cb(st) } catch { /* 一个订阅者炸了不连累别人 */ } }
     return st
@@ -239,68 +244,78 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     return String(asset?.browser_download_url || '')
   }
 
+  const updaterPrefs = (): { beta?: unknown; source?: unknown } => (readPrefs().updater as { beta?: unknown; source?: unknown } | undefined) ?? {}
+  type ApkVersion = { version: string; url: string }
   let updInflight: Promise<UpdStatus> | null = null
+  /** 在途的检查还没出结果时改了更新来源:它查到的不作数,setUpdateSource 等它结束后按新的来源重查 */
+  let superseded = false
+  let versionsSeq = 0
   const runCheck = async (): Promise<UpdStatus> => {
     // iOS 只能经 App Store / TestFlight 更新:这里查到的是安卓安装包,不能拿来提示。
     if (Capacitor.getPlatform() === 'ios') return emitUpd({ phase: 'not-available' })
     apk = undefined
+    const seq = ++versionsSeq
     emitUpd({ phase: 'checking' })
     try {
       const current = await installedVersion()
-      const beta = (readPrefs().updater as { beta?: unknown } | undefined)?.beta === true
+      const beta = updaterPrefs().beta === true
+      const pref = parseSourcePref(updaterPrefs().source)
       const GH = 'https://api.github.com/repos/Changan-Su/Forsion/releases'
-      // ⚠️ cloudApiBase 已含 /api,路径从 /api 之后写起(同 cloudJson 的坑)。
-      const site = parseWebsiteInstallers(await getJson(`${cloudApiBase}/website/config`))
-      let version = ''
-      let url = ''
-      let source: 'website' | 'github' = 'website'
-      if (site) {
-        // 官网答了:没挂安卓包 = 没有新版可提示(不是错)。
-        version = site.android?.version || ''
-        if (!beta && isPrerelease(version)) version = ''
-        url = `${cloudApiBase}/website/download/android`
-        if (beta) {
-          const pre = selectGitHubRelease(await getJson(GH), true, true, rel => !!apkAsset(rel))
-          if (pre && (!version || isNewer(pre.version, version))) {
-            version = pre.version; url = apkAsset(pre.release); source = 'github'
-          }
-        }
+      // ⚠️ cloudApiBase 已含 /api,路径从 /api 之后写起(同 cloudJson 的坑)。两边同时查。
+      const siteAnswer = getJson(`${cloudApiBase}/website/config`).then(parseWebsiteInstallers)
+      const releases = getJson(beta ? GH : `${GH}/latest`)
+      /** 没有 APK 资产 = 这个 tag 的 build-android 挂了(它不阻断发版),当这一版不存在。 */
+      const githubSide = async (onlyPre: boolean): Promise<SideAnswer<ApkVersion>> => {
+        const body = await releases
+        if (!body) return undefined
+        const rel = selectGitHubRelease(body, beta, onlyPre, item => !!apkAsset(item))
+        return rel && { version: rel.version, url: apkAsset(rel.release) }
+      }
+      const githubAnswer = githubSide(false)
+      const site = await siteAnswer
+      const siteVersion = site?.android?.version
+      // 官网答了、没挂安卓包 = 官网没有新版可提示(不是没答上)。
+      const website: SideAnswer<ApkVersion> = !site ? undefined
+        : siteVersion && (beta || !isPrerelease(siteVersion)) ? { version: siteVersion, url: `${cloudApiBase}/website/download/android` } : null
+      const record = (github: SourceVersions['github']): void => {
+        sourceVersions = { ...(website !== undefined ? { website: website && website.version } : {}), ...(github !== undefined ? { github } : {}) }
+      }
+      let github: SideAnswer<ApkVersion>
+      let githubPre: SideAnswer<ApkVersion>
+      if (pref === 'website' && !beta && website !== undefined) {
+        // 官网答上就够定了,不等 GitHub;它的版本只用来显示,到了再补
+        record(sourceVersions.github)
+        void githubAnswer.then(late => { if (seq === versionsSeq) { record(late && late.version); emitUpd(updStatus) } })
       } else {
-        const body = await getJson(beta ? GH : `${GH}/latest`)
-        // **两个源都没答上**(离线 / 网关挂了 + GitHub 在大陆不可达)不能报「已是最新版」——
-        // 那会把一次失败伪装成「检查过了,没新版」,用户永远等不到提醒(Codex 09-15)。
-        if (!body) return emitUpd({ phase: 'error', error: translate('about.update.unreachable') })
-        // 没有 APK 资产 = 这个 tag 的 build-android 挂了(它不阻断发版),别报一个下不到的新版本。
-        const rel = selectGitHubRelease(body, beta, false, item => !!apkAsset(item))
-        url = rel ? apkAsset(rel.release) : ''
-        version = rel?.version || ''
-        source = 'github'
+        github = await githubAnswer
+        if (pref === 'website' && beta) githubPre = await githubSide(true)
+        record(github && github.version)
       }
-      if (version && isNewer(version, current)) {
-        const urls: Partial<Record<ApkSource, string>> = { [source]: url }
-        // Only offer another APK for this exact version. A blocked GitHub request
-        // must not delay the website-first prompt or overwrite a later check.
-        const alternate = async (): Promise<string> => {
-          const rel = await getJson(`${GH}/tags/v${version}`)
-          return rel?.tag_name === `v${version}` && !rel.draft ? apkAsset(rel) : ''
-        }
-        if (source === 'website') {
-          const region = parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000))
-          if (sourceOrder('auto', region)[0] === 'github') {
-            const gh = await alternate()
-            if (gh) { urls.github = gh; source = 'github' }
-          } else {
-            void alternate().then(gh => {
-              if (!gh || apk?.urls !== urls || updStatus.phase !== 'available') return
-              urls.github = gh
-              emitUpd({ ...updStatus, canSwitch: true })
-            })
-          }
-        }
-        apk = { version, source, urls }
-        return emitUpd({ phase: 'available', version, source, installedVersion: current, canSwitch: !!urls.website && !!urls.github })
+      if (superseded) return updStatus // 停在「检查中」,紧接着按新的来源重查
+      const latest = pickLatest(pref, { website, github, githubPre })
+      // **两个源都没答上**(离线 / 网关挂了 + GitHub 在大陆不可达)不能报「已是最新版」——
+      // 那会把一次失败伪装成「检查过了,没新版」,用户永远等不到提醒(Codex 09-15)。
+      if (latest === undefined) return emitUpd({ phase: 'error', error: translate('about.update.unreachable') })
+      if (!latest || !isNewer(latest.version, current)) return emitUpd({ phase: 'not-available' })
+      const { version } = latest
+      const urls: Partial<Record<ApkSource, string>> = {}
+      if (website?.version === version) urls.website = website.url
+      for (const side of [github, githubPre]) if (side?.version === version) urls.github = side.url
+      // 只在两边都有、又选了「自动」时才用得上地区
+      const region = pref === 'auto' && urls.website && urls.github ? parseMainland(await getJson(`${cloudApiBase}/auth/region`, 3000)) : null
+      if (superseded) return updStatus
+      const source = sourceOrder(pref, region).find(side => urls[side])!
+      apk = { version, source, urls }
+      // 官网有、GitHub 最高的不是这一版:到同一个 tag 上找 APK,找到了才能换。GitHub 慢或连不上不拖住提醒。
+      if (!urls.github) {
+        void getJson(`${GH}/tags/v${version}`).then(rel => {
+          const url = rel?.tag_name === `v${version}` && !rel.draft ? apkAsset(rel) : ''
+          if (!url || apk?.urls !== urls || updStatus.phase !== 'available') return
+          urls.github = url
+          emitUpd({ ...updStatus, canSwitch: true })
+        })
       }
-      return emitUpd({ phase: 'not-available' })
+      return emitUpd({ phase: 'available', version, source, installedVersion: current, canSwitch: !!urls.website && !!urls.github })
     } catch (e) {
       return emitUpd({ phase: 'error', error: String((e as Error)?.message || e) })
     }
@@ -309,6 +324,20 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   const checkForUpdates = (): Promise<UpdStatus> => {
     if (!updInflight) updInflight = runCheck().finally(() => { updInflight = null })
     return updInflight
+  }
+  /** 长期设置「更新来源」,存在本机偏好的 updater.source;存好马上按新的来源重查。本机偏好读不出来时不写,免得把别的设置冲掉。 */
+  const setUpdateSource = async (v: UpdateSourcePref): Promise<{ ok: boolean }> => {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY)
+      const prefs = raw ? JSON.parse(raw) : {}
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return { ok: false }
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs, updater: { ...prefs.updater, source: parseSourcePref(v) } }))
+    } catch { return { ok: false } }
+    if (updInflight) {
+      superseded = true
+      void updInflight.then(() => { superseded = false; void checkForUpdates() })
+    } else void checkForUpdates()
+    return { ok: true }
   }
 
   // 身份字段压在最后:落盘偏好(可能是旧号 / 被人改过的 localStorage)绝不该盖掉连接与鉴权。
@@ -369,6 +398,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     openUnitPage,
     ...(nativeUnit && Capacitor.getPlatform() === 'android' ? { openOwnUnitPage: (opts: Parameters<NonNullable<ForsionUnitPlugin['openOwnPage']>>[0]) => nativeUnit.openOwnPage!(opts) } : {}),
     checkForUpdates,
+    // iOS 只经 App Store / TestFlight 更新,没有来源可选:两件都缺席,关于页就不出那一行。
+    ...(Capacitor.getPlatform() === 'ios' ? {} : { getUpdateSource: async () => parseSourcePref(updaterPrefs().source), setUpdateSource }),
     // 订阅即补发最近一次状态:设置-关于只在挂载时 subscribe(不重新检查),不补发就永远停在 idle。
     onUpdaterStatus: (cb: (st: UpdStatus) => void) => {
       updListeners.add(cb)

@@ -2,7 +2,7 @@
 // What's new 弹窗的真机检查:隔离 home 起已构建的桌面端(先 npm run build),走两条入口并截图。
 //   ① 设置(独立浮窗)→ 关于 →「What's new」→ 弹在主窗,官网文章加载出来;点一个历史版本切换正文。
 //   ② 主进程广播「有新版本」→ 自动弹出;点「跳过这个版本」后同一版本再广播不再弹。
-//   ③ 下载来源(10-19):底栏小字随状态变(从哪儿下 / 自动换源 / mac 点过下载安装包);设置 → 关于「下载来源」写进 config.json。
+//   ③ 下载来源(10-19):底栏小字随状态变(从哪儿下 / 自动换源 / mac 点过下载安装包);设置 → 关于「更新来源」写进 config.json。
 //      dev 构建跑不了真的检查 / 下载(unsupported),主进程那半由 electron/updater.test.ts 管,这里只验渲染层接线。
 // 跑:node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="whats-new" --eta=3 -- node scripts/whats-new.check.cjs
 // 截图写到 OUT(缺省 /tmp/whats-new-check)。默认模式需要能上 forsion.net。
@@ -285,7 +285,7 @@ async function main() {
       ok(!(await win.$('.wn-modal')), '跳过的版本再广播不再弹')
     }
 
-    // ③ 下载来源:底栏小字 + 设置里的「下载来源」
+    // ③ 下载来源:底栏小字 + 设置里的「更新来源」
     const send = (st) => app.evaluate(({ BrowserWindow }, x) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('updater:status', x) }, st)
     const caption = () => win.evaluate(() => document.querySelector('.wn-foot .upd-src')?.textContent || '')
     await send({ phase: 'available', version: '9.9.8', releaseNotes: '- 演示', source: 'github', size: 447947415 })
@@ -308,7 +308,7 @@ async function main() {
     if (sw3) {
       await sw3.evaluate(() => { const el = [...document.querySelectorAll('button, a, li, div')].reverse().find((e) => e.textContent.trim() === '关于' && e.children.length < 3); el?.click() })
       const row = await sw3.waitForSelector('[data-testid="about-update-source"]', { timeout: 10_000 }).then(() => true).catch(() => false)
-      ok(row, '设置 → 关于有「下载来源」')
+      ok(row, '设置 → 关于有「更新来源」')
       if (row) {
         const active = await sw3.evaluate(() => document.querySelector('[data-testid="about-update-source"] .seg button.active')?.textContent)
         ok(active === '自动', `缺省是「自动」(${active})`)

@@ -134,21 +134,152 @@ afterEach(() => { Object.defineProperty(process, 'platform', platform); vi.unstu
 
 const site = (windows: Record<string, unknown>) => ({ platforms: { windows: { filename: 'Forsion-2.13.4-x64.exe', size: 100, ...windows } } })
 
-it('takes the version from the website even when GitHub has a newer one, and pins GitHub to that tag abroad', async () => {
-  answers.set('/website/config', site({ version: '2.13.4' }))
-  answers.set('/auth/region', { country: 'GB', mainland_china: false })
-  answers.set('/releases/latest', { tag_name: 'v2.14.0' })
+const ghDownload = (version: string) => ({ provider: 'generic', url: `https://github.com/Changan-Su/Forsion/releases/download/v${version}`, useMultipleRangeRequest: false })
+const CN = { country: 'CN', mainland_china: true }
+const GB = { country: 'GB', mainland_china: false }
+
+it.each([
+  ['auto', CN], ['auto', GB], ['github', CN],
+])('update source %s: a version only GitHub has is offered and downloaded from GitHub', async (pref, region) => {
+  updater.sourcePref = pref
+  answers.set('/website/config', site({ version: '2.13.3', sha512: 'abc==' }))
+  answers.set('/auth/region', region)
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
   const { checkForUpdates } = await import('./updater')
-  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'github' })
-  expect(updater.feeds).toEqual([{ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4', useMultipleRangeRequest: false }])
+  expect(await checkForUpdates()).toMatchObject({
+    phase: 'available', version: '2.13.4', source: 'github', canSwitch: false, sourceVersions: { website: '2.13.3', github: '2.13.4' },
+  })
+  expect(updater.feeds).toEqual([ghDownload('2.13.4')])
 })
 
-it('reports nothing new when the website still has the installed version', async () => {
+it('update source website: a version only GitHub has is not offered, and the GitHub version still shows up once it answers', async () => {
+  updater.sourcePref = 'website'
+  let answerGithub!: () => void
+  const real = globalThis.fetch as unknown as (url: string) => Promise<unknown>
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.includes('/releases/latest')) await new Promise<void>((resolve) => { answerGithub = resolve })
+    return real(url)
+  }))
   answers.set('/website/config', site({ version: '2.13.3' }))
   answers.set('/releases/latest', { tag_name: 'v2.14.0' })
+  const { checkForUpdates, getUpdaterStatus } = await import('./updater')
+  // GitHub 还没答:官网答上就够了,不等它
+  expect(await checkForUpdates()).toMatchObject({ phase: 'not-available', sourceVersions: { website: '2.13.3' } })
+  answerGithub()
+  await vi.waitFor(() => expect(getUpdaterStatus()).toMatchObject({ phase: 'not-available', sourceVersions: { website: '2.13.3', github: '2.14.0' } }))
+  expect(updater.feeds).toEqual([])
+})
+
+it.each([
+  ['auto', CN, 'website'], ['auto', GB, 'github'], ['website', GB, 'website'], ['github', CN, 'github'],
+])('update source %s: when both sides have the version it downloads from the expected one and can switch', async (pref, region, source) => {
+  updater.sourcePref = pref
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', region)
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source, canSwitch: true })
+})
+
+it.each(['fail', ymlFor('2.14.0', ['Forsion-2.14.0-arm64-mac.zip'])])('a GitHub release without an installer for this computer does not count, and nothing switches to it', async (yml) => {
+  updater.yml.set('2.14.0', yml)
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/auth/region', GB)
+  answers.set('/releases/latest', { tag_name: 'v2.14.0' })
+  const { checkForUpdates } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'not-available', sourceVersions: { website: '2.13.3', github: null } })
+  // 官网先有了这一版:从官网下,不去 GitHub 那个空的 tag
+  answers.set('/website/config', site({ version: '2.14.0', sha512: 'abc==' }))
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.14.0', source: 'website', canSwitch: false })
+  expect(updater.feeds.every((feed) => feed.provider === 'custom')).toBe(true)
+})
+
+it('GitHub answers but its installer list does not: treated as GitHub not answering, not as nothing new', async () => {
+  updater.yml.set('2.14.0', 'offline')
+  answers.set('/releases/latest', { tag_name: 'v2.14.0' })
+  const { checkForUpdates } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'error', error: 'unreachable' })
+  answers.set('/website/config', site({ version: '2.13.4' }))
+  expect((await checkForUpdates()).sourceVersions).toEqual({ website: '2.13.4' })
+})
+
+it('update source GitHub: looks at the website for this check when GitHub does not answer', async () => {
+  updater.sourcePref = 'github'
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  updater.failProvider = 'generic'
+  const { checkForUpdates } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'website', sourceVersions: { website: '2.13.4' } })
+})
+
+it('update source website with beta on: GitHub prereleases count, its stable releases do not', async () => {
+  updater.sourcePref = 'website'; updater.beta = true
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0' }])
   const { checkForUpdates } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'not-available' })
-  expect(updater.feeds).toEqual([])
+  answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0' }, { tag_name: 'v2.14.1-beta.1', prerelease: true }])
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.14.1-beta.1', source: 'github' })
+})
+
+it('a stalled GitHub download says the website does not have the version yet, unless the disk is full or the website has it', async () => {
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus } = await import('./updater')
+  await checkForUpdates()
+  updater.download.push(async () => { throw new Error('ECONNRESET') })
+  await downloadUpdate()
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'error', error: 'github-only', version: '2.13.4' })
+  await checkForUpdates()
+  updater.download.push(async () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }) })
+  await downloadUpdate()
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'error', error: 'disk-full' })
+  answers.set('/website/config', site({ version: '2.13.4' })) // 官网有这一版,但记录没有 sha512、这次用不上
+  await checkForUpdates()
+  updater.download.push(async () => { throw new Error('ECONNRESET') })
+  await downloadUpdate()
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'error', error: 'ECONNRESET' })
+})
+
+it('changing the update source checks again right away, even while a check with the old source is still out', async () => {
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates, sourcePrefChanged, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4' })
+  updater.sourcePref = 'website'
+  sourcePrefChanged()
+  await vi.waitFor(() => expect(getUpdaterStatus()).toMatchObject({ phase: 'not-available' }))
+  // 旧来源的检查在等 GitHub 的 yml 时换到官网:旧结果不许播出去
+  updater.sourcePref = 'auto'
+  let release!: () => void
+  updater.ymlGate = new Promise<void>((resolve) => { release = resolve })
+  const old = checkForUpdates()
+  await vi.waitFor(() => expect(updater.ymlFetches.length).toBeGreaterThan(1))
+  updater.sent.length = 0
+  updater.sourcePref = 'website'
+  sourcePrefChanged()
+  updater.ymlGate = null; release()
+  await old
+  await vi.waitFor(() => expect(getUpdaterStatus()).toMatchObject({ phase: 'not-available' }))
+  expect(updater.sent.some((s) => s.phase === 'available')).toBe(false)
+})
+
+it('changing the update source while downloading does not interrupt the download', async () => {
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates, downloadUpdate, sourcePrefChanged, getUpdaterStatus } = await import('./updater')
+  await checkForUpdates()
+  let finish!: () => void
+  let token: any
+  updater.download.push((t) => { token = t; return new Promise<void>((ok) => { finish = () => { updater.events.get('update-downloaded')!({ version: '2.13.4' }); ok() } }) })
+  const downloading = downloadUpdate()
+  await vi.waitFor(() => expect(token).toBeTruthy())
+  updater.sourcePref = 'website'
+  sourcePrefChanged()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloading', version: '2.13.4' })
+  expect(token.cancelled).toBe(false)
+  finish(); await downloading
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
 })
 
 it('falls back to GitHub only when the website does not answer', async () => {
@@ -844,7 +975,7 @@ it('a GitHub source chosen on the card is not downloaded in the background by la
   await checkForUpdates()
   expect(await switchUpdateSource()).toBe(true)
   expect(await checkForUpdates()).toMatchObject({ source: 'github', autoDownload: false })
-  sourcePrefChanged() // 设置里改了下载来源
+  sourcePrefChanged() // 设置里改了更新来源
   expect(await checkForUpdates()).toMatchObject({ source: 'website' })
 })
 
@@ -894,6 +1025,26 @@ it('downloaded and waiting: a newer GitHub release is checked quietly over plain
   expect(getUpdaterStatus().newerVersion).toBeUndefined()
   expect(pinDownloaded('2.13.4')).toBe('version_mismatch')
   expect(pinDownloaded('2.13.5')).toBeNull()
+})
+
+it.each(['website', 'auto', 'github'])('downloaded and waiting, update source %s: a newer version only GitHub has replaces the package only when GitHub is followed', async (pref) => {
+  updater.sourcePref = pref
+  const { checkForUpdates, getNewerUpdate, getUpdaterStatus } = await downloaded()
+  answers.set('/releases/latest', { tag_name: 'v2.13.5' }) // 官网仍是 2.13.4
+  const status = await checkForUpdates()
+  expect(status).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+  expect(status.newerVersion).toBe(pref === 'website' ? undefined : '2.13.5')
+  expect(status.newerManual).toBeUndefined()
+  if (pref === 'website') expect(await getNewerUpdate('2.13.5')).toBe('stale')
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
+})
+
+it('downloaded and waiting: update source GitHub does not need the website to answer', async () => {
+  updater.sourcePref = 'github'
+  const { checkForUpdates } = await downloaded()
+  answers.delete('/website/config')
+  answers.set('/releases/latest', { tag_name: 'v2.13.5' })
+  expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerVersion: '2.13.5' })
 })
 
 it('downloaded and waiting: when nothing newer is out the check broadcasts nothing and leaves electron-updater alone', async () => {
@@ -1313,6 +1464,7 @@ it('downloaded and waiting in mainland on beta: the website has no such beta, so
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github', autoDownload: true })
   await downloadUpdate({ auto: true, version: '2.14.0-beta.1' })
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.14.0-beta.1' })
+  updater.ymlFetches.length = 0 // 上面查第一个测试版时核过它的安装包
   answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.2', prerelease: true }, { tag_name: 'v2.14.0-beta.1', prerelease: true }])
   expect(await checkForUpdates()).toMatchObject({ phase: 'downloaded', version: '2.14.0-beta.1', newerVersion: '2.14.0-beta.2' })
   expect(updater.ymlFetches).toEqual(['2.14.0-beta.2'])
