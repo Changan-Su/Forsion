@@ -30,7 +30,7 @@ import type { UnitInfo } from '../types'
 import { addUnitToDesktop } from '../unitShortcut'
 import { localUnitsAvailable } from '../features/runtime'
 import { LocalUnitIcon, OrgMark, currentUnitLook, switchToUnit, addLocalUnitToDesktop, localUnitCall, localUnitErrorText, revealLabelKey, useLocalUnits } from './localUnits'
-import type { LocalUnitRow, LocalUnitsResult } from '../../../shared/localUnits'
+import type { LocalUnitRow, LocalUnitsResult, UnitUnread } from '../../../shared/localUnits'
 import { useLocalUnitDialog } from './LocalUnitDialogs'
 
 registerMessages({
@@ -336,7 +336,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
 
   /** 「个人」和组织的行:行按钮 + 行尾常驻的「另开窗口」(两者是兄弟,按钮不能套按钮)。 */
   const switchRowEl = (o: {
-    id: string; name: string; mark: React.ReactNode; note?: string; checked: boolean; self: boolean; row?: LocalFolderPanelRow
+    id: string; name: string; mark: React.ReactNode; note?: string; checked: boolean; self: boolean; row?: LocalFolderPanelRow; unread?: UnitUnread
   }): React.ReactElement => (
     <div key={`switch:${o.id}`} className="ap-unit-wrap">
       <button
@@ -353,6 +353,11 @@ export function AccountUnitSection({ onClose, onToast, me }: {
         <span className="ap-unit-name">{o.name}</span>
         {o.note && <span className="ap-dim ap-unit-who">{o.note}</span>}
         <span className="grow" />
+        {!o.checked && !!o.unread && (
+          <span className={`rb-badge ap-unit-unread${o.unread === true ? ' rb-dot' : ''}`} role="img" aria-label={o.unread === true ? t('unit.org.unreadSome') : t('unit.org.unread', { n: o.unread })}>
+            {o.unread === true ? null : o.unread > 99 ? '99+' : o.unread}
+          </span>
+        )}
         {o.checked && <Check size={14} className="ap-unit-check" />}
       </button>
       {!o.self && (
@@ -552,7 +557,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
           mark: me?.picture ? <img className="ap-me" src={me.picture} alt="" /> : me ? <span className="ap-me">{me.initial}</span> : <Laptop size={14} />,
         })}
         {paired && orgs.map((row) => (row.usable
-          ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row,
+          ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row, unread: row.unit.unread,
             note: row.unit.backgroundFailed && row.unit.state !== 'running' ? t('unit.org.noBackground') : undefined })
           : localRowEl(row)))}
         {(!paired || model.local.rows.length > orgs.length) && <div className="ap-sec">{t('unit.panel.thisComputer')}</div>}

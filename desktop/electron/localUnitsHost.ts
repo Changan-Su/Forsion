@@ -11,7 +11,7 @@
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot, UnitUnread } from '../shared/localUnits'
 import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
@@ -83,6 +83,8 @@ export interface LocalUnitsHostDeps {
   /** 组织的 Unit 归不归现在登录的账号;不知道 = undefined(照旧列出)。 */
   orgIsMine?: (org: LocalUnitOrg) => boolean | undefined
   backgroundFailed?: (unitId: string) => boolean
+  /** 组织的 Unit 里有几条等着看(unitCompanion.ts);0 = 没有或不知道。 */
+  unread?: (unitId: string) => UnitUnread | 0
   /** 渲染层来切换了(handOver 的回音)。 */
   onSwitchAsked?: () => void
 }
@@ -112,7 +114,8 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
       const org = u.org ?? (u.state === 'missing' ? orgOfUnit(d.registryFile, u.id) : null)
       if (!org) return [u]
       if (!u.current && d.orgIsMine?.(org) === false) return [] // 别的账号的组织:收起来,文件不动;换回那个账号再列出
-      return [{ ...u, org, ...(d.backgroundFailed?.(u.id) ? { backgroundFailed: true as const } : {}) }]
+      const unread = d.unread?.(u.id)
+      return [{ ...u, org, ...(d.backgroundFailed?.(u.id) ? { backgroundFailed: true as const } : {}), ...(unread ? { unread } : {}) }]
     }) }
   }
 

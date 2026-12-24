@@ -143,6 +143,8 @@ export const AccountCard: React.FC<{
   // 本机多 Unit:头像角标要在面板没开时就知道「我在不在文件夹 Unit 里」,挂载就拉一次快照(之后跟 onChanged)。
   // 只在主窗拉(unitPanelForcesMenu 含主窗判定):主进程只接主窗的调用,Unit 窗里那枚隐藏的账号卡不白问。
   const localSelf = useLocalUnits((s) => s.snapshot?.self)
+  /** 组织的 Unit 里有等着看的(只有默认那台知道)。 */
+  const orgUnread = useLocalUnits((s) => !!s.snapshot?.units.some((u) => u.unread && !u.current))
   const inOrg = useLocalUnits((s) => !!s.snapshot?.units.some((u) => u.current && u.org))
   useEffect(() => { if (unitPanelForcesMenu()) void useLocalUnits.getState().refresh() }, [])
 
@@ -594,7 +596,7 @@ export const AccountCard: React.FC<{
       <OrgMark name={folder.name} className="org-mark--account" />
       <span className="unitfr-badge unitfr-badge-avatar" aria-hidden="true">{picture ? <img src={picture} alt="" /> : initial}</span>
     </span>
-  ) : folder || pct != null ? (
+  ) : folder || pct != null || orgUnread ? (
     <span className="account-avatar-slot" data-local-badge={folder ? '' : undefined}>
       {avatarEl}
       {pct != null && (
@@ -606,6 +608,7 @@ export const AccountCard: React.FC<{
         </svg>
       )}
       {folder && <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={folder.icon} size={9} /></span>}
+      {orgUnread && <span className="rb-badge rb-dot" data-org-unread="" aria-hidden="true" />}
     </span>
   ) : avatarEl
 
@@ -755,6 +758,7 @@ export const AccountCard: React.FC<{
     document.body,
   ) : null
 
+  const unreadLabel = orgUnread ? ' · ' + t('unit.org.unreadElsewhere') : ''
   if (compact) {
     return (
       <>
@@ -762,7 +766,7 @@ export const AccountCard: React.FC<{
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
           title={ringLabel ? undefined : avatarTitle}
-          aria-label={ringLabel ? display + ' · ' + ringLabel : avatarTitle}
+          aria-label={(ringLabel ? display + ' · ' + ringLabel : avatarTitle) + unreadLabel}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -780,7 +784,7 @@ export const AccountCard: React.FC<{
         className={`account-card${stateClass}`}
         role="button"
         tabIndex={0}
-        aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
+        aria-label={ringLabel || unreadLabel ? display + (ringLabel ? ' · ' + ringLabel : '') + unreadLabel : undefined}
         title={ringLabel ? undefined : avatarTitle}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}
