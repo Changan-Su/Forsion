@@ -46,8 +46,8 @@ export function installPhoneGuideHost(): void {
     prepare,
     available,
     screens: { where: WhereScreen, perms: PermsScreen },
-    // 第一屏按系统返回 = 收起 App(同 MobileRoot 的 leaveOrHome);只有原生壳能收
-    ...(Capacitor.isNativePlatform() ? { minimize: () => { void CapApp.minimizeApp() } } : {}),
+    // 第一屏按系统返回 = 收起 App(同 MobileRoot 的 leaveOrHome);iOS 没有系统返回,也不许 App 自己收起
+    ...(Capacitor.getPlatform() === 'android' ? { minimize: () => { void CapApp.minimizeApp() } } : {}),
     ...(hasCaps ? { PermissionsPanel } : {}),
   })
 }

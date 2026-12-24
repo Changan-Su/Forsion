@@ -10,7 +10,7 @@ import { isImeKeyEvent } from '@lcl/engine/ime'
 import { ViewportLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Search, Trash2, X, ChevronRight, ArrowLeft, ClipboardList, MessagesSquare, AudioLines, Image, Undo2, SlidersHorizontal } from 'lucide-react'
+import { Check, Clapperboard, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Search, Trash2, X, ChevronRight, ArrowLeft, ClipboardList, MessagesSquare, AudioLines, Image, Undo2, SlidersHorizontal } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import type { DirectProviderConfig } from '../types'
@@ -90,11 +90,12 @@ registerMessages({
   'msvc.searchModels': { zh: '搜索模型…', en: 'Search models…' },
   'msvc.f.common': { zh: '常用', en: 'Popular' },
   'msvc.f.llm': { zh: '对话', en: 'Chat' },
-  'msvc.f.image': { zh: '图像', en: 'Image' },
+  'msvc.f.image': { zh: '图像与视频', en: 'Image and video' },
   'msvc.f.voice': { zh: '语音', en: 'Voice' },
   'msvc.f.all': { zh: '全部', en: 'All' },
   'msvc.kind.llm': { zh: '对话', en: 'Chat' },
   'msvc.kind.image': { zh: '图像生成', en: 'Image generation' },
+  'msvc.kind.video': { zh: '视频生成', en: 'Video generation' },
   'msvc.kind.tts': { zh: '朗读', en: 'Read aloud' },
   'msvc.kind.asr': { zh: '语音识别', en: 'Speech recognition' },
   'msvc.kind.off': { zh: '不支持', en: 'Not supported' },
@@ -447,7 +448,7 @@ export function AddConnectionDialog({ target, providers, onClose, onNext, onSave
 type Filter = 'llm' | 'image' | 'voice' | 'all'
 const inFilter = (id: string, f: Filter): boolean => {
   const k = pickKindOf(id)
-  return f === 'all' ? true : f === 'voice' ? k === 'tts' || k === 'asr' : k === f
+  return f === 'all' ? true : f === 'voice' ? k === 'tts' || k === 'asr' : f === 'image' ? k === 'image' || k === 'video' : k === f
 }
 
 interface AddModelProps {
@@ -692,7 +693,7 @@ function ProviderCatalog({ cp, onAddition, providers, target, draft, onSaved, on
           <button type="button" className="btn ghost sm" onClick={() => setPaste(query)}>{t('msvc.paste')}</button></div>}
         {shown.map((id, index) => {
           const kind = pickKindOf(id), added = existing.has(id), picked = selected.has(id)
-          const Icon = added || picked ? Check : kind === 'image' ? Image : kind === 'tts' || kind === 'asr' ? AudioLines : MessagesSquare
+          const Icon = added || picked ? Check : kind === 'image' ? Image : kind === 'video' ? Clapperboard : kind === 'tts' || kind === 'asr' ? AudioLines : MessagesSquare
           return <button type="button" key={id} title={id} className={'msvc-model' + (active === index ? ' active' : '')}
             disabled={!enabled(id)} aria-pressed={batch ? picked : undefined} onClick={() => choose(id)}>
             <span className="msvc-symbol"><Icon size={16}/></span>

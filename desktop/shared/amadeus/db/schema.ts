@@ -25,6 +25,10 @@ export interface DbColumn {
   options?: string[]
   /** 可选的显示名映射；基元仍存稳定选项值，插件表格用于本地化与组名。 */
   optionLabels?: Record<string, string>
+  /** 选项自选颜色:选项值 → 颜色名(清单见 blocks/database/optionColors.ts)。没写的选项按排列顺序取色,
+   *  不认识的颜色名也按没写处理。旧版本保存时会丢掉这个字段(颜色退回按顺序取),所以不为它升 DB_VERSION:
+   *  升了旧版本打不开整张表。 */
+  optionColors?: Record<string, string>
   /** 列宽 px,拖拽落盘;缺=弹性列。 */
   width?: number
   /** type='formula':表达式源码(语法见 db/formula.ts);单元格值为计算结果,不落盘。 */
@@ -48,7 +52,7 @@ export interface DbColumn {
   lookupBackCol?: string
   /** type='lookup':目标表中要引用的列 id(正向/反向共用)。 */
   lookupCol?: string
-  /** type='lookup':聚合方式(first/count/sum/avg/join);缺 = first。 */
+  /** type='lookup':聚合方式(清单见 db/formula.ts 的 LOOKUP_AGGS);缺 = first,不认识的显示 #错误。 */
   lookupAgg?: string
   /** type='lookup' 反向模式专用:'links' = **可编辑投影列**(真双向关联的反向侧)。
    *  语义分工:投影列 = 关联本身(值 = 目标表里 lookupBackCol 指回本行的**行 id 数组**,照 rowlink cell 的形状消费、可点开 picker 改),
@@ -238,6 +242,8 @@ const dbColumnSchema = z.object({
   type: z.string().min(1),
   options: z.array(z.string()).optional(),
   optionLabels: z.record(z.string(), z.string()).optional(),
+  // 颜色名不在这里校验:认不出的名字只是退回按顺序取色,拒进会让整张表打不开。
+  optionColors: z.record(z.string(), z.string()).optional(),
   width: z.number().positive().optional(),
   formula: z.string().optional(),
   refDb: z.string().optional(),

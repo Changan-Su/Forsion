@@ -5,8 +5,8 @@ import type { DirectProviderConfig, ModelInfo, ModelsResponse } from '../types'
  * 引擎目录里对话 / 生图 / 识别在 models 里,朗读 / 通话 / 翻译 / 补全是四个单独字段 —— 这里统一拼成一张表,不改协议。
  * 补全(fim)= 能做 FIM 的模型:只做补全的 + 标了 FIM 协议的聊天模型(后者在 llm 里也有一份)。
  */
-export type ModelKind = 'llm' | 'image_gen' | 'asr' | 'tts' | 'realtime' | 'mt' | 'fim'
-export const MODEL_KINDS: ModelKind[] = ['llm', 'image_gen', 'asr', 'tts', 'realtime', 'mt', 'fim']
+export type ModelKind = 'llm' | 'image_gen' | 'video_gen' | 'asr' | 'tts' | 'realtime' | 'mt' | 'fim'
+export const MODEL_KINDS: ModelKind[] = ['llm', 'image_gen', 'video_gen', 'asr', 'tts', 'realtime', 'mt', 'fim']
 
 export interface CatalogItem {
   id: string
@@ -31,6 +31,11 @@ export function catalogByKind(models: ModelsResponse | null, directRealtime: Arr
   return {
     llm: list.filter((m) => (m.modelType || 'llm') === 'llm').map(of),
     image_gen: list.filter((m) => m.modelType === 'image_gen').map(of),
+    // 直连的按盘上登记的列(引擎的 videoModels 只有它认得出厂商、真能拍的;认不出的也要有一行好移除)
+    video_gen: [
+      ...(models?.videoModels || []).filter((m) => !m.own).map((m) => ({ id: m.id, name: m.name, source: 'forsion' as const, provider: m.provider || 'forsion' })),
+      ...(models?.directProviders || []).flatMap((p) => (p.videoModelIds || []).map((id) => ({ id: `${p.providerId}/${id}`, name: id, source: 'direct' as const, provider: p.providerId }))),
+    ],
     asr: [...asrRows, ...directAsr],
     tts: [...(models?.ttsModels || []).map((m) => ({ id: m.id, name: m.name, source: 'forsion' as const, provider: 'forsion' })), ...directTts],
     realtime: [...(models?.realtimeModel ? [{ id: models.realtimeModel.id, name: models.realtimeModel.name, source: 'forsion' as const, provider: 'forsion' }] : []), ...directRealtime.map((m) => ({ ...m, source: 'direct' as const }))],
@@ -49,8 +54,8 @@ export function originOf(item: { source: 'forsion' | 'direct'; provider: string 
 
 // ── 直连连接:拉取到的模型逐行认类型 ──────────────────────────────────────────
 
-/** 直连连接里一个模型当什么用。写盘只有这四类(modelIds / imageModelIds / ttsModelIds / asrModelIds),off = 不写。 */
-export type ProviderModelKind = 'llm' | 'image' | 'tts' | 'asr' | 'off'
+/** 直连连接里一个模型当什么用。写盘只有这五类(modelIds / imageModelIds / videoModelIds / ttsModelIds / asrModelIds),off = 不写。 */
+export type ProviderModelKind = 'llm' | 'image' | 'video' | 'tts' | 'asr' | 'off'
 /** orig = 打开编辑时这一行的类型(拉取新加的没有)。没改过类型的行,保存时连同它在旧配置里的其它归属一起留着。 */
 export interface ProviderModelRow { id: string; kind: ProviderModelKind; textOnly: boolean; orig?: ProviderModelKind }
 
@@ -64,6 +69,8 @@ export function guessProviderModelKind(id: string): ProviderModelKind {
   if (/(^|[-_.])(embed|embedding|rerank|reranker|moderation|mt)([-_.]|$)|translat/.test(bare)) return 'off'
   if (/asr|whisper|transcrib|paraformer|sensevoice|(^|[-_.])stt([-_.]|$)/.test(bare)) return 'asr'
   if (/tts|cosyvoice|sambert|(^|[-_.])speech([-_.]|$)/.test(bare)) return 'tts'
+  // 排在生图前面:wanx2.1-t2v、image-to-video 这类名字两边都沾
+  if (/seedance|kling|hailuo|vidu|(^|[-_.])(sora|veo|t2v|i2v)([-_.\d]|$)|[-_.]video([-_.]|$)/.test(bare)) return 'video'
   if (/image|t2i|dall-?e|flux|wanx|imagen|seedream|stable-diffusion|sdxl|nano-banana|kolors/.test(bare)) return 'image'
   return 'llm'
 }
@@ -73,7 +80,7 @@ export function rowsFromProvider(p: Partial<DirectProviderConfig>): ProviderMode
   const rows = new Map<string, ProviderModelRow>()
   // 一个模型在旧配置里可能同时挂在几类下(如 omni 既是对话又是识别):行上只显示第一类,其余归属靠 providerFieldsFromRows 的 original 留住
   const add = (ids: string[] | undefined, kind: ProviderModelKind) => { for (const id of ids || []) if (!rows.has(id)) rows.set(id, { id, kind, textOnly: noVision.has(id), orig: kind }) }
-  add(p.modelIds, 'llm'); add(p.imageModelIds, 'image'); add(p.ttsModelIds, 'tts'); add(p.asrModelIds, 'asr')
+  add(p.modelIds, 'llm'); add(p.imageModelIds, 'image'); add(p.videoModelIds, 'video'); add(p.ttsModelIds, 'tts'); add(p.asrModelIds, 'asr')
   return [...rows.values()]
 }
 
@@ -89,7 +96,7 @@ export function mergeFetched(rows: ProviderModelRow[], fetched: string[], noVisi
   })]
 }
 
-type ProviderModelFields = Pick<DirectProviderConfig, 'modelIds' | 'imageModelIds' | 'ttsModelIds' | 'asrModelIds' | 'noVisionModelIds'>
+type ProviderModelFields = Pick<DirectProviderConfig, 'modelIds' | 'imageModelIds' | 'videoModelIds' | 'ttsModelIds' | 'asrModelIds' | 'noVisionModelIds'>
 /**
  * 行 → 写盘字段。空数组写 undefined(modelIds 为空 = 这条连接任意模型名都放行,与旧表单同义)。
  * original = 打开编辑前的配置:行表示不了的旧归属照留 —— 没改过类型的模型在其它类下的归属、没有行的纯文本名单
@@ -104,7 +111,7 @@ export function providerFieldsFromRows(rows: ProviderModelRow[], original: Parti
   }
   const noVision = [...new Set([...rows.filter((r) => r.kind === 'llm' && r.textOnly).map((r) => r.id), ...(original.noVisionModelIds || []).filter((id) => !byId.has(id))])]
   return {
-    modelIds: ids('llm', original.modelIds), imageModelIds: ids('image', original.imageModelIds), ttsModelIds: ids('tts', original.ttsModelIds), asrModelIds: ids('asr', original.asrModelIds),
+    modelIds: ids('llm', original.modelIds), imageModelIds: ids('image', original.imageModelIds), videoModelIds: ids('video', original.videoModelIds), ttsModelIds: ids('tts', original.ttsModelIds), asrModelIds: ids('asr', original.asrModelIds),
     noVisionModelIds: noVision.length ? noVision : undefined,
   }
 }

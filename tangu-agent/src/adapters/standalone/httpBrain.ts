@@ -42,6 +42,7 @@ import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
 import { hostedBackgroundAgent } from '../../core/version.js';
 import { hostedImages } from './hostedImages.js';
+import { hostedVideos } from './hostedVideos.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
@@ -678,6 +679,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       }),
     },
     images: hostedImages(base, authHeaders),
+    videos: hostedVideos(base, authHeaders),
     // 收件箱广播拉取:旧云端无此路由 → getJson 404 回 null → [](inboxPull 静默降级)。
     // created_at 是服务端 to_char 微秒原文,原样返回给调用方做游标,不做任何时区换算。
     inbox: {

@@ -1,6 +1,7 @@
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
+import type { SourceVersions } from '../../shared/updateSource'
 import type { GitPanelStatus, GitRestoreSummary, GitVersion, ProductKind, ProductSummary, ShortcutResult } from '../../shared/products'
 /** standalone /agent 契约的前端类型(与包内 routes/eventBus 一致)。 */
 import type { ActiveWindowSample } from '../../shared/activeWindow'
@@ -445,6 +446,8 @@ export interface DirectProviderConfig {
   modelIds?: string[]
   /** 该 provider 的生图模型 id(OpenAI 兼容 /images/generations;generate_image 用)。 */
   imageModelIds?: string[]
+  /** 该 provider 的视频模型 id(generate_video 用;厂商按模型名认,认不出的不能拍)。 */
+  videoModelIds?: string[]
   /** 该 provider 的语音合成模型 id(OpenAI 兼容 /audio/speech;朗读用)。 */
   ttsModelIds?: string[]
   /** 该 provider 的语音识别模型 id(OpenAI 兼容 /audio/transcriptions;语音输入用)。 */
@@ -554,7 +557,7 @@ export interface UpdaterStatusInfo {
   /** 同一节的英文版(CHANGELOG.en.md);没有就只有 releaseNotes */
   releaseNotesEn?: string
   percent?: number
-  /** 'unreachable' = 官网和 GitHub 都没答上 */
+  /** 'unreachable' = 官网和 GitHub 都没答上;'github-only' = GitHub 下不动,官网还没有这一版 */
   error?: string
   /** 这次从哪儿下(官网 / GitHub) */
   source?: 'website' | 'github'
@@ -583,6 +586,8 @@ export interface UpdaterStatusInfo {
   /** 只在 downloaded 时:等重启期间又出了更新的一版,但不在后台自动换(首选官网 / mac 手动装 / 卡片上换过源 / GitHub 上没这台的包)。
    *  卡片上提示「有更新的版本」,用户点了才调 getNewerUpdate(它)。和 newerVersion 互斥 */
   newerManual?: string
+  /** 最近一次检查时两边各自的版本:没答上的那边没有这一格,null = 答了但没有能用的;老主进程不带 */
+  sourceVersions?: SourceVersions
 }
 
 /** 已配对的来访设备(本机 unitWeb 的 T1 局域网配对;令牌只存 hash)。 */
@@ -913,11 +918,9 @@ declare global {
        *  Win/Linux 读的是 latest.yml 而非 beta.yml,mac 打的是 /releases/latest(按定义排除 prerelease)。 */
       getUpdateBeta?(): Promise<boolean>
       setUpdateBeta?(on: boolean): Promise<{ ok: boolean }>
-      /** 下载来源:auto = 按地区(大陆官网、其他地区 GitHub);有没有新版始终看官网。 */
+      /** 更新来源:auto = 官网和 GitHub 都看;选了哪边就看哪边的版本、先从哪边下。改完马上重查一次。 */
       getUpdateSource?(): Promise<'auto' | 'website' | 'github'>
       setUpdateSource?(v: 'auto' | 'website' | 'github'): Promise<{ ok: boolean }>
-      /** 这台电脑在不在中国大陆(null = 没探出来)。 */
-      getUpdateRegion?(): Promise<boolean | null>
       /** 下载中换到另一边。 */
       switchUpdateSource?(): Promise<boolean>
       /** One browser handoff for the checked Android version. Does not change source preferences. */
