@@ -509,6 +509,7 @@ export function AddonDataSwitch({ addon, pkg, baseName, grantAccount }: {
       // Send the IPC in click order, before auth or the replay coordination lock.
       const local = confirmGrant({
         account: cachedAccount, itemId, slug: addon.id, mode: 'settings',
+        epoch: known ? st.epochs?.[addon.id] ?? 0 : 0,
         parents: [{ id: '@' + pkg, packageId: pkg }], data: { [pkg]: on },
       })
       const checkedAccount = currentAccount()
@@ -516,11 +517,12 @@ export function AddonDataSwitch({ addon, pkg, baseName, grantAccount }: {
         const saved = await local
         const account = await checkedAccount
         if (cachedAccount && account !== cachedAccount) return changed()
-        if (!(await marketAddonsSupported())) return
         if (!account) return
+        if (!on && !cachedAccount) await queueSetting(account, addon.id, pkg, saved, '@' + pkg, false)
+        if (!(await marketAddonsSupported())) return
         const parents = ((await getMarketDetail(itemId).catch(() => null)) as { addon?: { parents?: AddonParentRef[] } } | null)?.addon?.parents ?? []
         const parent = parents.find((p) => p.packageId === pkg)
-        if (!parent?.id) return // No Store key: this choice stays local.
+        if (!parent?.id) return
         if (await currentAccount() !== account) return changed()
         // only this side; the other keeps the account's answer. Didn't land (offline, the Store busy): noted for this account and
         // sent again later (replayDataChoices, G-ui ⑯)
@@ -586,7 +588,7 @@ function commandRows(base: AmadeusPlugin, plugins: AmadeusPlugin[], locale: 'zh'
 type SectionProps = {
   base: AmadeusPlugin
   grantAccount?: string | null
-  /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
+  /** 拓展的开关:和插件卡同一颗(按意图翻、亲手打开时解开熔断)。 */
   renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
   blockedLabel: (p: AmadeusPlugin) => string
 }

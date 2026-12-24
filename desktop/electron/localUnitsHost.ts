@@ -11,17 +11,23 @@
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { LocalUnitChannel, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot, UnitUnread } from '../shared/localUnits'
 import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
   LOCAL_UNIT_RUN_FILE, addExistingLocalUnit, createLocalUnit, isLocalUnitId, listLocalUnits, localUnitDisplayPath, localUnitPaths,
   lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
 } from './localUnits'
+import { orgOfUnit, type EnsureOrgUnitResult } from './orgUnits'
 import type { PathGuard } from './pathOverlap'
+import type { UnitSwitch } from './unitSwitch'
 import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
 
 export const LOCAL_UNITS_MESSAGES = defineMainMessages({
+  'main.localUnits.switchTimeout': { zh: '等了一分钟还没打开。', en: "It didn't open within a minute." },
+  'main.localUnits.switchRefused': { zh: '它没能启动。', en: "It couldn't start." },
+  'main.localUnits.rebuildFailed': { zh: '没能重新建一份。确认这台电脑连着网、登录的是加入组织的那个账号，再试一次。', en: "Couldn't create it again. Check that you're online and signed in to the account that joined the organization, then try again." },
+  'main.localUnits.orgFallbackName': { zh: '组织', en: 'Organization' },
   'main.localUnits.refuseTitle': { zh: '无法打开这台 Unit', en: "Can't open this Unit" },
   'main.localUnits.refuse.bad_arg': { zh: '启动参数不对。', en: 'The launch arguments are invalid.' },
   'main.localUnits.refuse.registry_unreadable': { zh: '读不出这台电脑上的 Unit 列表。', en: "Couldn't read the list of Units on this computer." },
@@ -65,14 +71,35 @@ export interface LocalUnitsHostDeps {
   setTaskbarIcon?: (window: BrowserWindow, icon: Electron.NativeImage) => void
   showMainWindow: () => void
   /** 拉起一份 Forsion(不给 unitId = 默认那台;quit = 叫那台退出)。拉不起来 = false。 */
-  spawnInstance: (o: { unitId?: string; quit?: boolean }) => boolean
+  spawnInstance: (o: { unitId?: string; quit?: boolean; background?: boolean; onExit?: (code: number | null) => void }) => boolean
   addToDesktop: (unit: { id: string; name: string }, opts: { iconPng?: unknown; fallbackName?: unknown }) => Promise<WindowShortcutResult>
   log: (m: string) => void
+  /** 打开组织的 Unit 之前,由默认那台把现在的登录补过去(orgUnits.ts);不给 = 不补。 */
+  refreshOrgLogin?: (dir: string, org: LocalUnitOrg) => void
+  /** 组织的 Unit 文件夹没了,重新建一份(只有默认那台有)。 */
+  rebuildOrg?: (unitId: string) => Promise<EnsureOrgUnitResult>
+  /** 「个人」和组织之间原地切换;这一份不参加(普通文件夹 Unit)= null。 */
+  unitSwitch?: UnitSwitch | null
+  /** 组织的 Unit 归不归现在登录的账号;不知道 = undefined(照旧列出)。 */
+  orgIsMine?: (org: LocalUnitOrg) => boolean | undefined
+  backgroundFailed?: (unitId: string) => boolean
+  /** 组织的 Unit 里有几条等着看(unitCompanion.ts);0 = 没有或不知道。 */
+  unread?: (unitId: string) => UnitUnread | 0
+  /** 渲染层来切换了(handOver 的回音)。 */
+  onSwitchAsked?: () => void
 }
 
 export interface LocalUnitsHost {
   /** 装更新前:叫名册里在跑的文件夹 Unit 都退出,最多等 timeoutMs。回还在跑的个数;名册读不出 = -1(不知道)。 */
   quitRunningForInstall(timeoutMs?: number): Promise<number>
+  /** 这台肯定没在跑。默认那台没有运行记录,问不出来 = false。 */
+  stopped(id: string): boolean
+  /** 名册里组织的 Unit(标记读得出、对得上的);名册读不出 = null。 */
+  orgUnits(): Array<{ id: string; name: string; org: LocalUnitOrg }> | null
+  /** 补上登录,收着窗口拉起来。 */
+  startInBackground(id: string, onExit: (code: number | null) => void): boolean
+  /** 名册没变、但行上的状态变了:重新核对一次。 */
+  recheck(): void
   dispose(): void
 }
 
@@ -80,7 +107,17 @@ const deny = { ok: false as const, code: 'io' as const, detail: 'only the main w
 
 export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   const ctx: LocalUnitsContext = { registryFile: d.registryFile, channel: d.channel, self: d.self, home: d.home, guard: d.guard, text: (k) => mt(`main.localUnits.${k}`) }
-  const snapshot = (): LocalUnitsSnapshot => listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
+  /** 找不到标记文件(文件夹或标记没了)就读不出归属,从账本补,面板才能给「重新建一份」。 */
+  const snapshot = (): LocalUnitsSnapshot => {
+    const s = listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
+    return { ...s, units: s.units.flatMap((u) => {
+      const org = u.org ?? (u.state === 'missing' ? orgOfUnit(d.registryFile, u.id) : null)
+      if (!org) return [u]
+      if (!u.current && d.orgIsMine?.(org) === false) return [] // 别的账号的组织:收起来,文件不动;换回那个账号再列出
+      const unread = d.unread?.(u.id)
+      return [{ ...u, org, ...(d.backgroundFailed?.(u.id) ? { backgroundFailed: true as const } : {}), ...(unread ? { unread } : {}) }]
+    }) }
+  }
 
   // ── 变化广播 ──
   let lastSig = ''
@@ -171,15 +208,47 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
     if (!p) return { ok: false, code: 'cancelled' }
     return after(await addExistingLocalUnit({ ...ctx, dir: p }))
   })
-  ipcMain.handle('localUnits:open', (e, id: unknown): LocalUnitsResult => {
+  const refreshLogin = (dir: string, org: LocalUnitOrg | undefined): void => {
+    if (org) try { d.refreshOrgLogin?.(dir, org) } catch (err) { d.log(`[org-units] could not refresh the login: ${(err as Error)?.message || err}`) }
+  }
+  ipcMain.handle('localUnits:switchTo', async (e, id: unknown, look: unknown): Promise<LocalUnitsResult> => {
+    if (!d.isMainSender(e) || !d.unitSwitch) return deny
+    d.onSwitchAsked?.()
+    let to = 'default'
+    if (id === 'default') { if (!d.self) return { ok: true } } else {
+      const hit = lookupLocalUnit(ctx, id)
+      if (!hit.ok) return hit
+      if (!hit.marker.org) return { ok: false, code: 'not_a_unit', detail: 'only organization Units switch in place' }
+      if (d.self?.id === hit.entry.id) return { ok: true }
+      refreshLogin(hit.entry.path, hit.marker.org)
+      to = hit.entry.id
+    }
+    const r = await d.unitSwitch.switchTo(to, look)
+    soon()
+    if (r.ok) return r
+    if (r.reason === 'busy') return { ok: false, code: 'cancelled' }
+    return { ok: false, code: 'io', message: mt(r.reason === 'timeout' ? 'main.localUnits.switchTimeout' : r.reason === 'refused' ? 'main.localUnits.switchRefused' : 'main.localUnits.startFailed'), detail: r.reason }
+  })
+  ipcMain.handle('localUnits:rebuildOrg', async (e, id: unknown): Promise<LocalUnitsResult> => {
+    if (!d.isMainSender(e) || !d.rebuildOrg) return deny
+    if (!isLocalUnitId(id)) return { ok: false, code: 'not_found' }
+    const r = after(await d.rebuildOrg(id))
+    if (r.state === 'created' || r.state === 'exists') return { ok: true }
+    d.log(`[org-units] rebuild: ${r.state}${'reason' in r ? `, ${r.reason}` : ''}`)
+    return { ok: false, code: 'io', message: mt('main.localUnits.rebuildFailed'), detail: r.state }
+  })
+  ipcMain.handle('localUnits:open', (e, id: unknown, look?: unknown): LocalUnitsResult => {
     if (!d.isMainSender(e)) return deny
     if (id === 'default') {
       if (!d.self) { d.showMainWindow(); return { ok: true } } // 本来就是默认那台
+      d.unitSwitch?.sendLook('default', look)
       return d.spawnInstance({}) ? { ok: true } : { ok: false, code: 'io', message: mt('main.localUnits.startFailed'), detail: 'spawn failed' }
     }
     const hit = lookupLocalUnit(ctx, id)
     if (!hit.ok) return hit
     if (d.self?.id === hit.entry.id) { d.showMainWindow(); return { ok: true } }
+    refreshLogin(hit.entry.path, hit.marker.org)
+    if (hit.marker.org) d.unitSwitch?.sendLook(hit.entry.id, look)
     // 在跑也照样拉起:新进程拿不到那台的单实例锁,会把参数交给它(叫到前面)再退出
     const ok = d.spawnInstance({ unitId: hit.entry.id })
     soon()
@@ -236,6 +305,22 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   }
 
   return {
+    stopped(id) {
+      if (id === 'default') return false
+      const hit = lookupLocalUnit(ctx, id)
+      return hit.ok && hit.row.state === 'stopped'
+    },
+    orgUnits() {
+      const s = listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
+      return s.registry === 'ok' ? s.units.flatMap((u) => (u.org && (u.state === 'running' || u.state === 'stopped') ? [{ id: u.id, name: u.name, org: u.org }] : [])) : null
+    },
+    startInBackground(id, onExit) {
+      const hit = lookupLocalUnit(ctx, id)
+      if (!hit.ok || !hit.marker.org) return false
+      refreshLogin(hit.entry.path, hit.marker.org)
+      return d.spawnInstance({ unitId: hit.entry.id, background: true, onExit })
+    },
+    recheck: soon,
     async quitRunningForInstall(timeoutMs = 15_000) {
       const left = await quitLocalUnitsForInstall({
         registryFile: d.registryFile, selfId: d.self?.id ?? null, timeoutMs, log: d.log,

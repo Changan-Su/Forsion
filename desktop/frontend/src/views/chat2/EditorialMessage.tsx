@@ -37,7 +37,7 @@ import { splitLeadingQuotes } from './quotes'
 import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
-import { InlineFiles, useCreationEntry } from '../../components/InlineFiles'
+import { FileNote, InlineFiles, useCreationEntry } from '../../components/InlineFiles'
 import { SketchCards } from '../../components/SketchCard'
 import { ChatIntelligentUi, ChatSketch } from '../../components/WidgetHost'
 import { CarryReceipt } from '../../components/intelligentUiCarry'
@@ -127,6 +127,7 @@ import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, openMenu, runNa
 import { splitSuggestions, type FenceKind, type SuggestState, type TaskCard } from './suggest'
 import { replyText } from './replyText'
 import { CreationCards } from './CreationCards'
+import { VideoTickets } from './VideoCards'
 import { formatDate, formatDateTime, formatMessageTime } from '../../format/time'
 
 import { GithubSkillImport } from './GithubSkillImport'
@@ -1386,8 +1387,11 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           return <>
             {!!rest.length && files(rest)}
             {msg.displayFiles.filter(isWeb).map((f) => <LocalWebCard key={f.path} sessionId={fileCtx.sessionId} path={f.path!} onAsk={handlers?.onSuggest} fallback={files([f])} />)}
+            <FileNote files={msg.displayFiles} />
           </>
         })()}
+        {/* 这条回答要的视频:在拍 / 拍好 / 没拍成;还没点开拍的留一行,指向对话末尾那张卡 */}
+        {!!runSid && <VideoTickets messageId={msg.id} sessionId={runSid} onJump={handlers?.onJumpDeck} />}
         {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <MarketPluginCards key={`market-${ev.id}`} event={ev} />)}
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}

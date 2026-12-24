@@ -47,6 +47,7 @@ import { FloatingViewSurface } from './components/FloatingViewSurface'
 import { closeWebFloatingPanel, getWebFloatingPanel, subscribeWebFloatingPanel } from './pluginPanelSeam'
 import { homeTarget } from './services/engine/targets'
 import { readTanguShell, TanguBtwHost } from './amadeus/plugins/tanguSeam'
+import { openAsideSpace } from './businessPlace'
 
 const PREVIEW_SIZES: Array<[number, string]> = [[390, 'iPhone'], [414, 'Max'], [768, 'iPad']]
 /** 桌面/web 移动预览「手机框」:套在整个 app 外(引擎壳 + 设置/商店/成就等 fixed 浮层),
@@ -117,7 +118,10 @@ export function Root() {
     if (action === 'unit-route' && payload) runUnitRoutePayload(payload)
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
     if (action === 'open-studio-item' && payload) void import('./views/tanguPageNav').then(m => m.openStudioItem(payload))
-    if (action === 'open-space' && payload && useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+    if (action === 'open-space' && payload) {
+      if (useSpaceStore.getState().spaces.some((x) => x.id === payload)) setActiveSpace(payload)
+      else openAsideSpace(payload)
+    }
     // 商店浮窗里放好内容拓展后「在文件树里看看」(C7):切到有笔记树的 Space,定位那个文件夹
     if (action === 'reveal-in-tree' && payload) revealHere(payload)
     // 设置浮窗「自动化」组(插件附带自动化第 2 步):开规则 / 要审阅的模板草稿都在主窗的自动化页落地

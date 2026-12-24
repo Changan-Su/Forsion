@@ -494,6 +494,28 @@ export async function markTriggersFired(ids: string[], at = new Date(), cursors?
   });
 }
 
+/** markTriggersFired 会改掉的几格,标记之前的样子。 */
+export interface TriggerMark { epoch: string; enabled: boolean; lastFiredAt: string | null; lastEventCursor?: EventCursor; firedDay?: { day: string; n: number } }
+/** 把一次触发退回(额度用完、什么都没做的那一轮,museQuota.ts):只动触发条件没改过、标记还是那一次写的规则。
+ *  一次性规则触发即熄,一并开回来;用户或引擎停用过的(有 disabledBy / disabledReason)不开。 */
+export async function restoreTriggers(marks: Record<string, TriggerMark>, firedAt: string): Promise<void> {
+  if (!Object.keys(marks).length) return;
+  await withTriggersLock(async () => {
+    const list = await loadTriggersStrict(); // 读不出 = 不知道:抛,留着下次再退
+    let changed = false;
+    for (const t of list) {
+      const was = Object.hasOwn(marks, t.id) ? marks[t.id] : undefined;
+      if (!was || was.epoch !== triggerEpoch(t) || t.lastFiredAt !== firedAt) continue;
+      changed = true;
+      t.lastFiredAt = was.lastFiredAt;
+      if (was.lastEventCursor) t.lastEventCursor = was.lastEventCursor; else delete t.lastEventCursor;
+      if (was.firedDay) t.firedDay = was.firedDay; else delete t.firedDay;
+      if (t.cond?.type === 'at' && was.enabled && !effectiveDisabledBy(t)) t.enabled = true;
+    }
+    if (changed) await saveTriggers(list);
+  });
+}
+
 export const MAX_TRIGGERS = 50;
 
 function resolveTriggerPath(raw: string, cwd?: string): string {
@@ -1776,11 +1798,11 @@ export function nextRunAt(t: MuseTrigger, from: Date = new Date()): string | nul
 }
 
 /** 命中规则 → Muse kickoff 附加段(英文,进模型)。 */
-export function buildTriggerKickoff(fired: MuseTrigger[]): string {
+export function buildTriggerKickoff(fired: MuseTrigger[], max = 5): string {
   if (!fired.length) return '';
   // 按 id 去重:E7 后同一条 db_changed 规则一轮可命中多行(fired 含重复引用),不去重会挤占 slice(0,5) 的名额。
   const uniq = [...new Map(fired.map((t) => [t.id, t])).values()];
-  const lines = uniq.slice(0, 5).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
+  const lines = uniq.slice(0, max).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
   return (
     // 11-20:add_muse_todo 必填依据。命中的规则本身就是依据 —— 写在这里,免得它漏了依据被拒、收尾时这次命中就丢了(一次性规则起周期时已关;Codex 11-20 P2)。
     '\n\n[Watch triggers fired this cycle — the user explicitly asked to be told about these; handle them FIRST via add_muse_todo, citing the fired rule as evidence (kind "rule", the rule as source, its condition as quote)]\n' +

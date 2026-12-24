@@ -217,6 +217,26 @@ async function main() {
       await win.screenshot({ path: f })
       console.log(`  截图 → ${f}`)
     }
+
+    // The independent player must also work without a plugin, login or network.
+    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+    await win.locator('.cmd-panel .cmd-input').fill('打开媒体播放器', { timeout: 6000 })
+    await win.locator('.cmd-command-row', { hasText: '打开媒体播放器' }).first().click()
+    const panel = win.locator('.amx-mediaview.media-player-view').first()
+    await panel.waitFor({ state: 'visible', timeout: 10_000 })
+    const chooser = panel.locator('input[type="file"]')
+    await chooser.setInputFiles(path.join(vaultDir, '素材', mp4 ? 'clip.mp4' : 'lecture.wav'))
+    const video = panel.locator('video')
+    await win.waitForFunction(() => document.querySelector('.media-viewport video')?.readyState >= 1)
+    const initial = await video.elementHandle()
+    await video.evaluate(async el => { el.muted = true; el.currentTime = 11; await el.play() })
+    await win.waitForFunction(() => document.querySelector('.media-viewport video')?.currentTime > 11.2)
+    check('E4 independent player opens the selected local file and seeks', await video.evaluate(el => el.duration > 95))
+    if (process.env.SHOT) await win.screenshot({ path: path.join(process.env.SHOT, 'media-player.png') })
+    await chooser.setInputFiles(path.join(vaultDir, '素材', 'lecture.wav'))
+    await win.waitForFunction(el => !el.isConnected && el.paused && !el.hasAttribute('src'), initial)
+    check('E5 replacing the file releases the previous element', await video.count() === 1)
+    await initial.dispose()
   } finally {
     await app.close().catch(() => {})
   }

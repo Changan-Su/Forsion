@@ -403,6 +403,7 @@ export const CLASSIFICATION = {
   'GET /agent/special/super': ['deny-remote', 'Local autonomous activity'],
   'POST /agent/special/super': ['deny-remote', 'Local autonomous activity'],
   'GET /agent/special/muse/runtime': ['deny-remote', 'Muse runtime usage and settings are local to the device'],
+  'GET /agent/special/muse/pause/:id': [D, 'one background quota pause (due rule and schedule names) for the inbox card; the route refuses remote origins too'],
   'GET /agent/special/muse/rounds': ['deny-remote', 'recent Muse rounds with raw run errors; local panel only, the route refuses remote origins too'],
   'GET /agent/special/muse/space': [D, "Muse Today's brief layout; returns the Library's absolute path and reads local files; the route refuses remote origins too"],
   'POST /agent/special/muse/space/placement': [D, "rearranges the user's Muse Space (writes local layout state); the route refuses remote origins too"],
@@ -484,6 +485,16 @@ export const CLASSIFICATION = {
 
   // ── tts.ts ──
   'POST /agent/tts': [A, 'read aloud'],
+  // videoTickets.ts:视频单子。能不能改 / 开拍由引擎按来路再判一次(同账号的隧道 / 点对点可以,局域网与委托管理员只读)。
+  'GET /agent/sessions/:id/video-tickets': [A, 'video cards of a session (read; own session only)'],
+  'POST /agent/video-tickets/:id/quote': [A, 'change the settings of a video card and price it (the engine refuses LAN and delegated-admin callers)'],
+  'POST /agent/video-tickets/:id/shoot': [A, 'the user presses the button on a video card; same account only, the engine refuses LAN and delegated-admin callers'],
+  'POST /agent/video-tickets/:id/cancel': [A, 'cancel a queued video or stop waiting for it (same account only, checked by the engine)'],
+  'POST /agent/video-tickets/:id/dismiss': [A, 'put a video card aside (same account only, checked by the engine)'],
+  'POST /agent/video-tickets/:id/reopen': [A, 'bring a video card back; nothing is filmed (same account only, checked by the engine)'],
+  'POST /agent/video-tickets/:id/derive': [A, 'make a new video card from a finished one; nothing is filmed (same account only, checked by the engine)'],
+  'GET /agent/video-tickets/:id/frames/:slot': [A, 'first / last frame picture of a video card (read; own tickets only)'],
+  'GET /agent/video-tickets/:id/clips/:index': [A, 'the finished video file of a card (read; own tickets only; path comes from the ticket, not the caller)'],
   'POST /agent/tts/voices/list': [D, 'posts to a caller-chosen baseUrl from the host network and echoes the reply (SSRF pivot into the host LAN)'],
   'POST /agent/tts/voices/clone': [D, 'creates a provider voice'],
   'POST /agent/tts/voices/design': [D, 'creates a provider voice'],

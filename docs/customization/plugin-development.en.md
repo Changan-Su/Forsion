@@ -145,7 +145,7 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.account` | **cloud**: the user's Forsion account | sign in / out | signed out in the sandbox and the stage | no |
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
-| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests | the sandbox reads `network` from your dev manifest | no |
+| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
 
 ### Identity and routes
 
@@ -419,7 +419,7 @@ Calendar, to-do and habit plugins need to read and edit the tables in your vault
 
 ### Calendar overlays and calendar settings
 
-A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
+A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. Since 2026-12-24 it can also replace the content of an imported calendar in place (`ctx.calendar.ics.replaceText`), keeping its name, color and visibility; subscriptions with an address cannot be replaced this way. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
 
 ### Spaces and the Ribbon shelf
 
@@ -512,6 +512,65 @@ for (const v of vaults) console.log(v.name, v.root, v.current ? 'open' : '', v.c
 - Like `vaultRoot()`, `root` can contain the user name and similar details; don't store or report it by default.
 - After the plugin is turned off (including while the dialog is still open), both methods reject with `Error('plugin-disposed')`.
 
+## Clipboard, pasting into the previous app, and files in and out (2026-12-24+, desktop only)
+
+All three exist only in the macOS and Windows desktop app. On web, mobile, the device page and older versions the objects are absent: check with optional chaining and don't draw the button when they're missing.
+
+### Clipboard: `ctx.clipboard`
+
+Present only when the manifest declares `"capabilities": ["clipboard"]`; add `"pasteToApp"` to use `pasteToLastApp`.
+
+```js
+startButton.onclick = async () => {
+  const w = await ctx.clipboard?.watch(onCopy, { ask: true, excludeApps: settings.excluded })
+  if (!w?.ok) showWhy(w?.reason)      // 'unsupported' | 'undeclared' | 'needs-permission' | 'denied'
+}
+function onCopy(e) {
+  if (e.type === 'text') add(e.text, e.app?.name)        // e.app = { id, name } or null
+  else if (e.type === 'image') addImage(e.png, e.width, e.height)
+  else if (e.type === 'files') addFiles(e.paths)         // absolute paths
+  else if (e.type === 'skipped') note(e.reason)          // 'concealed' | 'too-large' | 'excluded', no contents
+}
+```
+
+- **The user agrees first**: the dialog appears only with `ask: true`, so pass it only from a button the user pressed. At startup call `watch` without `ask`: it resumes if the user agreed before, and otherwise returns `needs-permission` and shows nothing. The user can take the permission back in Settings › Extensions › Plugins.
+- **Contents marked "don't record" never reach a plugin**: Forsion checks the marks password managers and similar apps put on the clipboard (nspasteboard Concealed / Transient / AutoGenerated on macOS, `ExcludeClipboardContentFromMonitorProcessing` and others on Windows) before reading, and doesn't read marked copies.
+- Copies made in `excludeApps` (compared with `e.app.id`, ignoring case) aren't handed over either. Change the list of a running watch with `setExcludedApps(list)`; `false` means nothing is being watched, or the value wasn't a list of strings (the old list stays). Keep the list in your own settings, and if you can't read it, don't start recording: an unreadable list is not an empty one.
+- Every Forsion window runs its own copy of your plugin. Each copy goes to **one** of them (the main window when it is open), so call `watch` in every window and share what you store.
+- Text is plain text only; images are PNG and larger than 20 MB aren't delivered. What was on the clipboard before, and what you `write` yourself, isn't reported.
+- The clipboard is private: encrypt what you store, keep it on this computer, and give the user a way to pause and to delete.
+
+`ctx.clipboard.write(item)` puts something on the clipboard: `{ text }`, `{ image: Uint8Array }` (PNG) or `{ files: [absolute paths] }`. After writing `files`, pasting in Finder / Explorer gives the files themselves.
+
+`ctx.clipboard.pasteToLastApp?.(item)` writes the clipboard, brings back the app the user was in before Forsion, and pastes there:
+
+```js
+const r = await ctx.clipboard.pasteToLastApp?.({ text })
+if (r && !r.ok && r.copied) toast('Copied. Press ⌘V there.')   // not pasted, but it is on the clipboard
+```
+
+When it can't paste, `reason` is `no-permission` (Accessibility is off on macOS; `requestPastePermission()` opens the system setting), `no-target`, `target-changed`, `no-field` (the window behind is Forsion's own and has nothing to type into), `failed`, `unsupported` or `undeclared`.
+
+### Files in and out: `ctx.files`
+
+Nothing to declare. These are files on the user's computer, not in the vault.
+
+```js
+el.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = [...e.dataTransfer.files].map((f) => ctx.files?.pathOf(f)).filter(Boolean)
+})
+card.addEventListener('dragstart', (e) => {
+  e.preventDefault()                                      // replaced by a system drag
+  void ctx.files?.startDrag({ paths: selectedPaths })     // several at once is fine
+})
+```
+
+- `pathOf(file)` returns the absolute path of a dropped file or folder, or `null` for a picture dragged from a web page, which has none. Call it synchronously in the `drop` handler.
+- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. It only starts while the mouse button is down: if the user let go first, the reply has `released: true` and there is nothing to tell them. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
+- `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
+- `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
+
 ## Templates and new notes (2026-11-16+)
 
 Forsion has templates of its own: the notes in the vault's `templates/` folder, with `{{date}}`, `{{date:format}}`, `{{time}}` and `{{title}}` filled in on insert (formats from `.obsidian/templates.json`); the daily note's folder, name and template come from Settings or `.obsidian/daily-notes.json`. A Templater-style plugin, or one that gives new notes in a folder a template, should plug into these rather than ship a second template picker.
@@ -578,6 +637,27 @@ if (res.status === 200) render(res.json())
 - The response is at most 10 MB after decompression; `timeoutMs` defaults to 30 seconds and is capped at 60; each plugin can have at most 8 requests in flight; requests still pending when the plugin is disabled fail.
 - `res` has `status`, `headers` (lower-case names), `bytes`, `url` (the final URL after redirects), `text()` and `json()`. 4xx and 5xx responses resolve normally; only transport problems reject, with an error whose `code` is `net_domain_not_declared` (not in your list), `net_blocked_address`, `net_timeout`, `net_too_large`, `net_bad_url`, `net_bad_request` or `net_failed`.
 - https APIs that send cross-origin headers can still be called with plain `fetch`.
+
+### Downloading large files into the vault: `ctx.net.download` (2026-12-24+)
+
+`ctx.net.request` reads the whole response into memory and stops at 10 MB. For larger files use `ctx.net.download`, which writes to the open local vault as the data arrives:
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- The method exists only on desktop while a local vault is open; it is absent on online vaults, web, mobile and older hosts. Switching vaults changes the answer, so check right before each use.
+- The hosts you can reach, https only and the check on every redirect are the same as for `ctx.net.request`. It always sends a GET, and you cannot add request headers.
+- `path` is relative to the vault, and missing folders are created. If something already exists there it fails with `net_exists`; nothing is overwritten.
+- The file appears at `path` only when it is complete. When it is cancelled, the connection drops, the disk is full or the vault is switched, the call fails and leaves no partial file and no empty folders.
+- `maxBytes` is the largest size to accept: 1 GiB by default, 5 GiB at most. There is no limit on the total time; 60 seconds without new data fails with `net_timeout`. A plugin can run 3 downloads at once, all plugins together 6; any more fail immediately, so queue them yourself.
+- `onProgress` is called about five times a second; `total` is `null` when the server does not say how large the file is. `contentType` is what the server sent, or `null`.
+- Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
 
 The web and mobile versions have different CSPs; test there separately.
 
@@ -1894,7 +1974,7 @@ Since 2026-10-23:
 
 Since 2026-10-19 (added when Server Admin started flagging the feedback center):
 
-- `ctx.app.setSpaceDot?(spaceId, on)` puts an attention dot on the top-right of your own Space's icon in the Ribbon, in the same red as the inbox unread badge. Pass `true` to show it and `false` to remove it. It only accepts a Space bundled with your plugin; for anyone else's or a built-in Space it returns `false`. If the Space has both a dot and a progress ring, only the dot is drawn; an unread badge is shown first. The host clears the dot for you when your plugin is disabled. While the dot is shown, the icon's accessible name says it has new activity.
+- `ctx.app.setSpaceDot?(spaceId, on)` puts an attention dot on the top-right of your own Space's icon in the Ribbon, in the same red as the inbox unread badge. Pass `true` to show it and `false` to remove it, or pass how many things are waiting for the user (0 removes it). The Ribbon draws only the dot, never the number; the number is used in an organization's Unit, where Personal's avatar panel shows it on that organization's row. Older hosts treat a count above 0 as `true`. If you can't read what is waiting, don't call it and the last value stays; pass 0 only when there is really nothing. It only accepts a Space bundled with your plugin; for anyone else's or a built-in Space it returns `false`. If the Space has both a dot and a progress ring, only the dot is drawn; an unread badge is shown first. The host clears the dot for you when your plugin is disabled. While the dot is shown, the icon's accessible name says it has new activity.
 - Unread rows in a list still use `ListItem.unread` (the shared unread dot, drawn in the theme's indicator colour rather than red). To make it noticeable from other Spaces too, pair it with `setSpaceDot`.
 - `ctx.app.sync?` (since 2026-10-20, **first-party built-in bundles only**; used by Penzor Cloud's Sync page) reads and changes this computer's three cloud sync items. `get()` returns a snapshot (whether the vault, agents & memory, and plugin data are each on, first-sync progress, and the pending merge question when the cloud already holds a copy from a second computer); `subscribe(fn)` notifies on change; `refresh()` re-reads; `set(kind, on)` turns one item on or off (`notes` / `agents` / `plugins`); `resolveNotes('merge' | 'cloud' | 'skip')` answers the merge question; `runNow()` syncs once right away. Since 2026-11-27 the snapshot also carries `sealed: { agents, plugins }`: a kind marked `true` is paused and not syncing for now (`agents.on` / `plugins.on` still report the stored choice); `set` on it answers `ok` but writes nothing, and the page should lock it and say "Not syncing for now". Older hosts omit the field, which means nothing is sealed. The host owns the switches and the sync engines; the plugin only draws the page. For ordinary plugins, on phones and on the web, the whole member is absent.
 

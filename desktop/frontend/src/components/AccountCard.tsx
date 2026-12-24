@@ -30,7 +30,7 @@ import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
 import { AccountWebEntrySection, useWebEntryPanel, webEntrySheetSection } from './AccountWebEntrySection'
 import { quotaPromptTelemetry } from '../telemetrySend'
-import { LocalUnitIcon, useLocalUnits } from './localUnits'
+import { LocalUnitIcon, OrgMark, useLocalUnits } from './localUnits'
 import { LocalUnitDialogHost } from './LocalUnitDialogs'
 
 registerMessages({
@@ -52,8 +52,8 @@ registerMessages({
   'sidebar.account.menu.invite': { zh: '邀请奖励', en: 'Invite rewards' },
   'sidebar.account.menu.background': { zh: '后台额度', en: 'Background quota' },
   'sidebar.account.menu.backgroundHint': {
-    zh: '主额度之外额外的一份，只计 Muse 与自动化用云端默认后台模型的用量',
-    en: 'An extra allowance on top of your main quota, used only by Muse and automations on the cloud default background model',
+    zh: '主额度之外额外的一份，只计所有 Super Agent 和自动化使用云端默认后台模型时的用量',
+    en: 'An extra allowance on top of your main quota, used only by Super Agents and automations on the cloud default background model',
   },
   'sidebar.account.menu.resetOn': { zh: '{date} 重置', en: 'Resets {date}' },
   'sidebar.account.menu.useCard': { zh: '使用重置卡（{n} 张）', en: 'Use a reset card ({n} left)' },
@@ -143,6 +143,9 @@ export const AccountCard: React.FC<{
   // 本机多 Unit:头像角标要在面板没开时就知道「我在不在文件夹 Unit 里」,挂载就拉一次快照(之后跟 onChanged)。
   // 只在主窗拉(unitPanelForcesMenu 含主窗判定):主进程只接主窗的调用,Unit 窗里那枚隐藏的账号卡不白问。
   const localSelf = useLocalUnits((s) => s.snapshot?.self)
+  /** 组织的 Unit 里有等着看的(只有默认那台知道)。 */
+  const orgUnread = useLocalUnits((s) => !!s.snapshot?.units.some((u) => u.unread && !u.current))
+  const inOrg = useLocalUnits((s) => !!s.snapshot?.units.some((u) => u.current && u.org))
   useEffect(() => { if (unitPanelForcesMenu()) void useLocalUnits.getState().refresh() }, [])
 
   const clearRewards = (): void => { ++rewardsRequest.current; setRewards(emptyAccountRewards()) }
@@ -587,7 +590,13 @@ export const AccountCard: React.FC<{
   // 文件夹 Unit 里(本机多 Unit):左下角头像右下角叠这台 Unit 的图标(同远端 Unit 的角标 .unitfr-badge);默认那台不画。
   // 只叠在侧栏 / Ribbon 那枚上,面板头部那枚是账号本身,不叠。
   const folder = localSelf?.kind === 'folder' ? localSelf : null
-  const badgedAvatarEl = folder || pct != null ? (
+  // 组织的 Unit 里反过来:大的是组织的方块标记,右下角带自己的头像。额度环是圆的、也只说个人额度,这里不画。
+  const badgedAvatarEl = folder && inOrg ? (
+    <span className="account-avatar-slot" data-org-badge="">
+      <OrgMark name={folder.name} className="org-mark--account" />
+      <span className="unitfr-badge unitfr-badge-avatar" aria-hidden="true">{picture ? <img src={picture} alt="" /> : initial}</span>
+    </span>
+  ) : folder || pct != null || orgUnread ? (
     <span className="account-avatar-slot" data-local-badge={folder ? '' : undefined}>
       {avatarEl}
       {pct != null && (
@@ -599,6 +608,7 @@ export const AccountCard: React.FC<{
         </svg>
       )}
       {folder && <span className="unitfr-badge" aria-hidden="true"><LocalUnitIcon icon={folder.icon} size={9} /></span>}
+      {orgUnread && <span className="rb-badge rb-dot" data-org-unread="" aria-hidden="true" />}
     </span>
   ) : avatarEl
 
@@ -616,7 +626,7 @@ export const AccountCard: React.FC<{
   // Keep a single fade target, including rows that mount while the panel is animating.
   const menuContent = menu && <div className={unitsTop ? 'ap-body' : undefined}>
       {/* Unit 段在最上面(方案图 ②):这台电脑 / 我的设备 / 管理 Unit…,分隔线以下才是账号头部和账号项 */}
-      {units && <AccountUnitSection onClose={() => setMenu(null)} onToast={onToast} />}
+      {units && <AccountUnitSection onClose={() => setMenu(null)} onToast={onToast} me={loggedIn ? { name: display, initial, ...(picture ? { picture } : {}) } : undefined} />}
       {entryRows && <AccountWebEntrySection groups={entryRows} />}
       {/* 头部 = 进「Forsion 云端 → 账号」(资料、会员、安全都在那);没有那几页的宿主只是个标题 */}
       <div
@@ -670,7 +680,7 @@ export const AccountCard: React.FC<{
                 <span>{t('sidebar.account.menu.weekly')}</span><span className="grow" /><b>{formatRemaining(weekly, unlimited)}</b>
                 {!!resetDate && <span className="ap-dim">{t('sidebar.account.menu.resetOn', { date: resetDate })}</span>}
               </div>}
-              {/* 后台额度:Muse 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
+              {/* 后台额度:Super Agent 只在桌面本地引擎跑;服务端没配计入模型 / 两轴都不限 → 不显示 */}
               {museAvailable() && !!bg?.modelId && bgPct !== null && (
                 <div className="ap-row" data-row="background" title={t('sidebar.account.menu.backgroundHint')}>
                   <span>{t('sidebar.account.menu.background')}</span><span className="grow" /><b>{formatRemaining(bgPct, unlimited)}</b>
@@ -748,6 +758,7 @@ export const AccountCard: React.FC<{
     document.body,
   ) : null
 
+  const unreadLabel = orgUnread ? ' · ' + t('unit.org.unreadElsewhere') : ''
   if (compact) {
     return (
       <>
@@ -755,7 +766,7 @@ export const AccountCard: React.FC<{
           ref={(el) => { anchorRef.current = el }}
           className={`ribbon-account${stateClass}`}
           title={ringLabel ? undefined : avatarTitle}
-          aria-label={ringLabel ? display + ' · ' + ringLabel : avatarTitle}
+          aria-label={(ringLabel ? display + ' · ' + ringLabel : avatarTitle) + unreadLabel}
           onClick={activate}
         >
           {badgedAvatarEl}
@@ -773,7 +784,7 @@ export const AccountCard: React.FC<{
         className={`account-card${stateClass}`}
         role="button"
         tabIndex={0}
-        aria-label={ringLabel ? display + ' · ' + ringLabel : undefined}
+        aria-label={ringLabel || unreadLabel ? display + (ringLabel ? ' · ' + ringLabel : '') + unreadLabel : undefined}
         title={ringLabel ? undefined : avatarTitle}
         onClick={activate}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(e) } }}

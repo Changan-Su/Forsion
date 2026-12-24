@@ -37,9 +37,11 @@ export interface ToolContext {
   /** Set by the run ingress after checking the actual socket and remote provenance. */
   localDesktopBrowser?: true;
   signal?: AbortSignal;
-  /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
+  /** 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
   steerHandoff?: {
+    /** 这条 run 此刻还许不许移交(中途被远端插话染色就不许了)。到时限移交前现问。 */
+    allowed(): boolean;
     /** 有用户插话还在排队、模型没读到,且还没有哪条命令因它移交过。 */
     pending(): boolean;
     /** 这条命令因眼下排着的插话移交了:同一批后面的命令不再因它们移交。 */
@@ -117,6 +119,10 @@ export interface ToolContext {
   noChildSessions?: boolean;
   /** 私聊 run（会话配了 soloAgentSlug）：开出去的子会话对用户叫「后台任务」；派往项目的会话不挂在私聊下。 */
   directChat?: boolean;
+  /** 私聊里这一轮要当场把活做完,主对话的工具面不收窄(promptSections.directChatWorksInline):语音通话委派的活、远程起的轮、Muse 手聊。 */
+  directChatInline?: boolean;
+  /** 这一轮私聊主对话的工具面已收窄(没有画卡、写文件、delegate 等)。只由 resolveTools 在取工具说明(definitionFor)时填,别处不要读。 */
+  directChatNarrowed?: boolean;
   /** 插件模式的工具面(services/pluginModes.ts modeToolFace):只留宿主核心工具里点名的 + 这个插件自己登记、点名的。
    *  在 toolRegistry 的 add() 里和其他闸取交集;MCP、自定义工具、别的插件一律不进。 */
   modeFace?: { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> };
@@ -124,6 +130,11 @@ export interface ToolContext {
   memoryOff?: boolean;
   /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
   pastSessionsOff?: boolean;
+  /** 这个 run 能查回本会话被压缩的原话(services/sessionLookback.ts)。只由 agentLoop 主循环填:它的上下文就是从这个会话的检查点来的,
+   *  而且隐私门要用的字段都在。缺省 = 不能查,别的上下文(外部引擎的工具桥、插件任务、批准后的补执行)不用各自记得关。 */
+  compactedLookback?: boolean;
+  /** 这个 run 刚压缩过、检查点还在等这次回复落库:此刻查不回刚压缩掉的那段,工具据此如实说(主循环填)。 */
+  compactionUnsaved?: () => boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */
@@ -182,6 +193,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
+  videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
   visionModelId?: string;
   /**
@@ -269,7 +282,9 @@ export interface ToolContext {
   /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
   onRevisionCommit?: (abs: string, text: string) => Promise<void>;
   shellProbeTimeoutMs?: number;
-  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }) => void;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }
+    /** 命令移交进后台、还没有结果:不算失败,也不能当成已完成的证据。 */
+    | { reason: 'shell_still_running' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -280,7 +295,7 @@ export interface ToolContext {
   /** Images the model can currently see: this run's attachments, else the originals of the latest image-bearing user message
    *  that hydrate sends to the model (gone once a persisted compaction checkpoint covers it; like this run's own attachments,
    *  it survives in-run compaction). Never a model-supplied path or URL. */
-  getImageInputs?: () => ReadonlyArray<{ url: string }>;
+  getImageInputs?: () => ReadonlyArray<{ url: string; name?: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
   /** Image tool outputs in this run only, excluding attachments and persisted history. */
@@ -319,6 +334,8 @@ export interface DisplayFileItem {
   source?: 'generate_image' | 'edit_image' | 'recover_image';
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
+  /** 这份文件没检查过什么(后台任务自己写的一句话,纯文本)。只有私聊处理任务回报那一轮由引擎填,工具不填。 */
+  note?: string;
 }
 
 export interface ToolResult {

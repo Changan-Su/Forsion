@@ -523,6 +523,26 @@ it('local Units: inside a folder Unit the avatar carries that Unit\'s icon in it
   expect(badge?.textContent).toBe('🧪')
 })
 
+it('local Units: the avatar carries a dot while an organization has something unread, and drops it once read', async () => {
+  const { resetLocalUnitsForTest, useLocalUnits } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  const acme = { id: 'acme', name: 'Acme', icon: '', path: '/u/Acme', displayPath: '~/Acme', state: 'running', current: false, org: { id: 'o', accountId: 'a' } }
+  let units: unknown[] = [{ ...acme, unread: 2 }]
+  window.tangu!.localUnits = {
+    list: vi.fn(async () => ({ self: { kind: 'default' }, units, registry: 'ok', defaultParent: '/u', defaultParentDisplay: '~' })),
+    onChanged: vi.fn(() => () => {}),
+  } as any
+  await mount()
+  await tick()
+  const card = host.querySelector<HTMLElement>('.account-card')!
+  expect(card.querySelector('[data-org-unread]')).toBeTruthy()
+  expect(card.getAttribute('aria-label')).toContain('组织里有未读')
+  units = [acme]
+  await act(async () => { await useLocalUnits.getState().refresh() })
+  expect(card.querySelector('[data-org-unread]')).toBeNull()
+  expect(card.getAttribute('aria-label') ?? '').not.toContain('组织里有未读')
+})
+
 it('native sheet: the host rows are the last section, sign out closes the account section right above them (order ②)', async () => {
   engine.presenter = () => undefined
   engine.rows = hostRows()

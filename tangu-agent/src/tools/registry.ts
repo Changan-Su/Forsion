@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -58,6 +58,7 @@ import { museSpaceToolProvider } from './builtin/museSpaceTool.js';
 import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
+import { videoProvider } from './builtin/videoTools.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { agentMailProvider } from './builtin/agentMail.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
@@ -559,7 +560,7 @@ export const NOT_STARTED = {
   undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
-type DispatchBlock = Exclude<NotStartedReason, 'progress'>;
+type DispatchBlock = Exclude<NotStartedReason, 'progress' | 'command_running'>;
 
 /** Re-resolve through the live visibility gates. A newly unlocked tool, another
  * registration of the same name or a changed schema cannot inherit the old call. */
@@ -648,7 +649,9 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   }
   const binding = step?.bindings.get(name);
   const notStarted = (reason: DispatchBlock): ToolResult => ({
-    toolCallId: call.id, name, result: NOT_STARTED[reason], isError: true, metadata: { notStarted: reason },
+    toolCallId: call.id, name, isError: true, metadata: { notStarted: reason },
+    // 每一步都带工具绑定,模型照旧历史叫一件私聊主对话没有的工具时,走的是这里而不是末尾那句「不可用」
+    result: reason === 'undeclared' && withheldFromDirectChat(currentProfile(ctx), ctx, name) ? directChatRefusal(name) : NOT_STARTED[reason],
   });
   if (step) {
     if (!binding) return notStarted('undeclared');
@@ -673,6 +676,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let shellRunning = false;
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
@@ -683,6 +687,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
           shellTimedOut ||= !!failure.timedOut;
+        } else if (failure.reason === 'shell_still_running') {
+          shellRunning = true;
         } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
@@ -771,6 +777,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
+        : shellRunning ? { shellRunning: true as const }
         : !isError && webSources?.length ? { sources: webSources } : undefined;
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
@@ -823,6 +830,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   if (computerUseHiddenNames(currentProfile(ctx), ctx, [name]).length) {
     return { toolCallId: call.id, name, result: `Tool "${name}" was not run. ${computerUseUnavailableReason(ctx.computerUseUnavailable)}`, isError: true };
   }
+  if (withheldFromDirectChat(currentProfile(ctx), ctx, name)) return { toolCallId: call.id, name, result: directChatRefusal(name), isError: true };
   // 目录提示只在本 ctx 真有可解锁目录时给(delegate 无 unlockTools、Muse/自动化全量豁免,这些场景
   // 没有 load_tools,瞎指会把「出路」变成第二次失败——Codex 评审 #4);plan 模式下 custom/MCP 工具
   // 根本不进 ctx、无法逐名识别 → 补一句模式级说明兜底(Codex 评审 #3)。
@@ -876,3 +884,4 @@ registerToolProvider(readOnlyCodeProvider);
 registerToolProvider(readToolOutputProvider);
 registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)
 registerToolProvider(documentRevisionProvider);
+registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)

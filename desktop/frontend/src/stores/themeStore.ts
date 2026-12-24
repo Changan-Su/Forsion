@@ -15,6 +15,7 @@ import {
 } from '../theme/registry'
 import { settingTelemetry } from '../telemetrySend'
 import type { ThemeAxes, UiSyncPayload } from '../../../shared/uiSync'
+import { storeUnitLook } from '../../../shared/unitSwitch'
 import { applyPrefs } from '../uiPrefsApply'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useSpaceAppearance, receiveSpaceAppearance, setSpaceAppearance } from './spaceAppearanceStore'
@@ -270,6 +271,17 @@ export const useTheme = create<ThemeState>((set, get) => {
   // 在设置里换肤只有设置窗自己变色(2.11.1 实报)。主进程只转给其余窗口,故收到的必是别处的改动。
   // 订阅落在 store 工厂里 = 每个窗口开一次,三端自动继承(不碰 main.tsx / Root.tsx)。
   try { window.tangu?.onUiChanged?.((payload) => get().syncFromWindow(payload)) } catch { /* 无 preload */ }
+  // 从「个人」或组织那边切过来:外观和语言两边共用。那是另一份 Forsion,localStorage 不通,先写进自己的再按跨窗那套重放。
+  try {
+    window.tangu?.localUnits?.onLook?.((look) => {
+      if (!storeUnitLook(look, localStorage)) return
+      get().syncFromWindow({
+        theme: { lang: resolveInitialLang(), skin: resolveInitialSkin(), bg: resolveInitialBg(), modePref: resolveInitialModePref(),
+          seed: readSeed(), bgSeed: readBgSeed(), signal: readSignal(), glass: readGlass(), glassWindow: readGlassWindow(), flat: readFlat(), ambient: readAmbient() },
+        prefs: Object.fromEntries(Object.entries(look).filter(([k]) => !k.startsWith('forsion_theme') && !k.startsWith('forsion_glass'))),
+      })
+    })
+  } catch { /* 无 preload */ }
   // 偏好=system(或被主题强制 system)时,跟随 OS 明暗实时切换。监听器只装一次(store 工厂只跑一次)。
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)')

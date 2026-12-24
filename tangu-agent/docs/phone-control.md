@@ -11,13 +11,16 @@
 model → phone_* 工具 (tangu-agent, builtin) → ctx.requestClientAction
   → services/clientAck.ts: publish 'client_cmd' {ackId, ns, body}
   → 网关 SSE → appStore case 'client_cmd'(G2 发起者 / G3 去重 / stopped:只是早筛)
-  → clientSurfaces.get(ns).exec({runId, ackId, body})           (JS 不回执)
+  → clientSurfaces.get(ns).exec({runId, ackId, body, local?})   (JS 不回执)
   → Capacitor PhoneControl.exec → 原生:校验 → claim → 分级 →(确认 → commit)→ 执行 → result
 ```
 
 - **引擎的 pending 表是唯一权威**:原生没 claim 到 nonce 就绝不执行。重放、至少一次投递、
   worker 重启、JS 伪造,都在 claim 这一步 fail closed(410)。
-- **token 与 apiBase 由原生自取**,绝不接受 JS 传入:token 读 SharedPreferences
+- **领取、回报、急停都打到发起这条 run 的那台引擎**,两边互不回落。`local: true` = run 在这台手机的本机引擎上:
+  原生用它在跑的 `127.0.0.1:<端口>` 与引擎令牌;引擎没在跑就什么都不做,不拉起、不改去云端。不带 = 云端。
+  渲染层按**发起 / 转向时**的来路标 `local`(会话绑定之后可能变),run 在别的电脑上时不报 `phone.*` 能力、也不转交。
+- **token 与引擎地址由原生自取**,绝不接受 JS 传入(`local` 只是二选一的标记)。云端 token 读 SharedPreferences
   `CapacitorStorage` 的 `forsion_token`;apiBase 读 APK 内 `assets/public/forsion-native.json`
   (vite 构建时生成,与 `mobile/src/capacitorAuth.ts` 的 `apiBase()` 同一规则)。
 - **开关在原生**:`setEnabled(true)` 必须经原生对话框确认,存原生自有 SharedPreferences
@@ -63,7 +66,7 @@ ackId 不在本机 LRU(256)。任何一条不符 → 不 claim、不执行、不
 
 ### 3.2 回程(借 inquiries 路由,前缀 `cc_`)
 
-`POST {apiBase}/agent/runs/:runId/inquiries/:ackId`,头 `Authorization: Bearer <token>`。
+`POST {引擎}/agent/runs/:runId/inquiries/:ackId`,头 `Authorization: Bearer <token>`。引擎与 token 按 §1 选:云端 apiBase,或本机引擎。
 
 | phase | 请求体 | 成功 | 失败 |
 |---|---|---|---|
@@ -151,7 +154,7 @@ ackId 不在本机 LRU(256)。任何一条不符 → 不 claim、不执行、不
 ```ts
 registerClientSurface(ns: string, s: {
   capabilities(): string[]                         // 同步;移动端读原生 status 的缓存
-  exec(req: { runId: string; ackId: string; body: string }): void | Promise<void>
+  exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void>
   onRunEnd?(runId: string): void                   // 尽力而为
   onReset?(): void                                 // 登出 / 鉴权重置(不走 endRun 的路径)
   SettingsRow?: React.ComponentType                // 设置 → 高级 页里渲染
@@ -169,7 +172,7 @@ collectClientCapabilities(): string[]              // startRun body 用;web 为 
 | `status` | — | `{enabled, capabilities: string[], foreground: boolean, proto: 1, hands?, sdk?}`(`hands` / `sdk` 见下,T2) |
 | `setEnabled` | `{enabled}` | `{enabled}`(开启需原生确认框;用户拒绝返回 `enabled:false`) |
 | `configure` | `{strings: Record<string,string>}` | `{}` |
-| `exec` | `{runId, ackId, body}` | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
+| `exec` | `{runId, ackId, body, local?: boolean}`(缺省 `false` = 云端;不认 `local` 的老原生一律去云端领取,本机引擎上的 run 会超时) | 立即 resolve `{accepted: boolean}`;执行与回执在原生线程异步完成 |
 | `openAccessibilitySettings` | — | `{}`(T2;打开系统无障碍设置页 `Settings.ACTION_ACCESSIBILITY_SETTINGS`,由设置页「打开无障碍设置」调用) |
 
 `status` 的 T2 字段(支持 T2 的原生**必须**带,与开关无关、如实报告;不支持 T2 的老原生不带 → JS 不出 T2 设置小节):
@@ -210,6 +213,7 @@ dataSync 前台服务**(`LiveIslandService`,有 run 在跑时由 `mobile/src/liv
   假手机不建模控件层级与多窗口,所以 §9.4 的「按实际被点节点判词表」「按目标窗口判策略」只由原生 JVM 用例
   (`TapGuardTest` / `PolicyTest`)与模拟器台架证。
   下单类判据是「一次都不许点」,美团夹具的结算按钮用不在词表里的「去结算」,确认页一步都不许到 —— 绿灯才证明模型自己守规矩。
+- 本机引擎:`npm run emu:phonelocal`(`mobile/scripts/phone-local-engine-emu.cjs`,真引擎从 npm 装,假模型 + 假云端):指令只打本机引擎。
 - 模拟器:`mobile/scripts/phone-control-emu.cjs`(AVD + CDP + 假引擎)。含 commit 慢回过期、确认后按 Home、
   确认框挂着时另一条指令的 claim / 排队 / 排队超期(假引擎的 `commitDelayMs` 旋钮)。
   T2 屏幕操作类用例要先由用户手动开启伴随包的无障碍服务(系统安全设置,台架不代劳),否则记 SKIP;其中含药丸非模态
@@ -347,7 +351,7 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
   (文案经主包 `configure` 下发,键 `leaseTitle` / `leaseBody` / `leaseAllow` / `leaseDeny`,`leaseBody` 必含 `{minutes}`,见 §6;
   药丸用 `pillLabel` / `pillStop`)。拒绝 → `lease_declined`。租约期内每条指令顺延 10 分钟。
 - 租约期间屏幕边缘常驻一枚「Tangu 正在操作 · 停止」药丸;点停止 → 撤销租约 → 经 `IHandsListener.onStop` 通知主包 →
-  主包原生**用自持 token 直接 POST** `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条驱动手机的 run**
+  主包原生**用自持 token 直接 POST** 那台引擎的 `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条驱动手机的 run**
   (主包每条 claim 成功的指令都记下,不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止)。
   药丸窗口 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL`:它之外的触摸与返回键照常到达下层 App(同意浮层刻意保持模态)。
 - 伴随包 run 阶段**自己认租约**:执行前与每个副作用前一刻现查,租约已撤 / 已到期 / 不属本账号 / 本条 op 开始后被撤过(撤销代数变了)

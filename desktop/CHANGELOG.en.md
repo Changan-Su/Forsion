@@ -1,5 +1,45 @@
 # Forsion changelog
 
+## Unreleased (2026-12-24)
+
+- **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+
+## 2.15.14 (2026-12-24)
+
+- **Unread in organizations** — When an organization has messages you have not read, a red dot appears on your avatar at the bottom left in Personal, and that organization's row in the account panel shows how many. Both clear once you read them in the organization. The count needs version 0.5.5 of the Business plugin; earlier versions show only the dot.
+- **Media player** — Run “Open media player” from the command palette to play a local audio or video file, or paste a public HTTPS video URL (m3u8, mp4 or webm). You can choose the quality, audio track and subtitles, and use picture in picture. Online videos play only if the website allows it.
+- **External calendars** — With the calendar open in two windows, an .ics subscription added in one is no longer overwritten by the other.
+- **Error box on Mac** — A suddenly dropped network connection no longer opens “A JavaScript error occurred in the main process” (setTypeOfService EINVAL).
+
+## 2.15.13 (2026-12-24)
+
+- **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.
+- **Phone control** — On Android, asking an Agent to open an app now works when the chat runs on the phone's own engine. It used to report that the phone did not pick up the command. Install the new Android package to get this fix.
+- **Muse's model** — The model on Muse's Overview page is now the one it uses in the background, and “follow default” names the actual model. After repeated failures you see the reason and when the quota resets. The model used for chatting is on the Configuration page, now labelled “Chat model”.
+- **Muse's autonomous activity** — If Muse runs in the background and you never saved its Super Agent settings, it now starts autonomous activity and posts original content to Luoshu on this computer. This uses some more background quota. Saved settings stay as they are, and you can turn it off under its Super Agent tab.
+- **Publishing web pages** — Files are checked before a page is published. You see every file that cannot be uploaded and problems visitors may run into, such as data that is not kept or external scripts that fail to load. This applies both in the publish dialog and when an Agent publishes for you, and the dialog can hand each problem to Tangu to fix. The total size limit now follows your plan.
+- **Whiteboard on phones** — Finger writing is unbroken and stays under your finger, and resting a palm no longer ends the stroke. Strokes that start at the edge of the screen no longer trigger Back and close the board. Install the new Android package to get this fix.
+- **Computer use** — Background clicks on a Mac are faster. Actions are no longer refused as “the user is typing” when nobody is touching the keyboard or mouse.
+- **Slides and sheets** — New presentations open correctly in PowerPoint, and new spreadsheets with titles longer than 31 characters open in Excel.
+- **Plugins** — Turning off a plugin no longer asks for a reason. Subscribing to an add-on again no longer restores permissions you granted before unsubscribing.
+- **Slash menu in notes** — When a plugin's slash command is cancelled or fails, the text you typed returns to where it was.
+
+## 2.15.12 (2026-12-23)
+
+- **Column notes open twice** — With the same column note open in two tabs, split panes or a small window, a block you drag to another column now stays where you drop it. It no longer jumps back, reports a false outside change, or leaves a conflict copy.
+- **Backspace in lists** — Pressing Backspace at the start of a list item that has a sub-list now takes it out of the list and keeps the sub-list below. Stray text such as "2." no longer keeps reappearing.
+- **Open options on preview cards** — Current page, new tab, split and new window now sit at the bottom of the card with their shortcuts. Press ⌘↵ (Ctrl+Enter on Windows and Linux) to open in the current page, or ⇧⌘↵ (Ctrl+Shift+Enter) while typing inside the card.
+- **Snowman builder in empty chats** — Open an empty chat and a small character builds a snowman on top of the message box, whichever Agent is selected. It used to appear only with Arioso.
+
+## 2.15.11 (2026-12-22)
+
+- **Background tasks in direct messages** — Delegate suitable work to an Agent, view task status, stop tasks, and receive results and unchecked-work notices in the original direct message.
+- **Direct messages and activity** — Background tasks, notifications, and activity entries return to the correct direct-message topic. Direct-message tasks in activity use a preview card.
+- **Task execution** — Reduce duplicate reports and unnecessary read-backs. Agents are prompted to change approach when they repeat calls or keep inspecting without acting.
+- **File cards** — Direct-message file cards identify work that a background task has not checked yet and distinguish files from the main conversation and the background task.
+- **Intelligent UI** — Show card titles earlier, accept a common controls-list spelling, snap slider starts to reachable steps, and make long-file reading and tool-result paging more reliable.
+- **Empty conversations** — Keep the snowman illustration at a fixed size instead of scaling it with the conversation width.
+
 ## 2.15.10 (2026-12-21)
 
 - **Session switching** — Reuse an existing private chat instead of waiting for a duplicate network request, so switching is immediate.

@@ -512,9 +512,10 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  `closed`(传 `null` 收起)。旧宿主没有:`ctx.app.spotlight?.(…)`,没有就照老做法。 */
   spotlight?(opts: { anchor: string; title: string; body?: string; step?: string } | null): Promise<'ok' | 'mute' | 'gone' | 'missing' | 'replaced' | 'closed'>
   /** Ribbon 上**你自己带的** Space 图标挂一个提示红点(2026-10-19+,服务器管理:有没看过的反馈):`true` 挂、`false` 收。
+   *  也可以传等着看的条数(2026-12-24+,0 = 收):Ribbon 上照样只画圆点;条数用在组织的 Unit 里,「个人」那边的头像面板会写出来。旧宿主把条数当 `true`。
    *  和收件箱未读角标同一种红;和进度环同时有时只画红点。别的插件的 Space / 内置 Space → false。
    *  插件停用时宿主自己收掉。旧宿主没有:`ctx.app.setSpaceDot?.(…)`。 */
-  setSpaceDot?(spaceId: string, on: boolean): boolean
+  setSpaceDot?(spaceId: string, on: boolean | number): boolean
   /** Ribbon 下区加一格(2026-10-31+,活动中心):落在「商店」下面(2026-11-02 起,明暗原来的位置),主页入口排同时显示;手机在「⋯」底单里。只对首方内置包生效,
    *  别的插件调了什么都不发生。`id` 拼成 `rb-plugin-<id>`;`icon` 只认宿主给这个接缝的词(`gift` / `bot` / `tent`,2026-12-18 起有 `tent`;不认识的画成礼物)。返回反注册,
    *  插件停用时宿主也收。下区只常驻 5 格,这一格在时「反馈」会收进「更多」。旧宿主没有:`ctx.app.registerRibbonAction?.(…)`。 */
@@ -603,7 +604,8 @@ export interface PluginRecordOptions {
   dateCol?: string
   readOnly?: boolean
   /** 2026-10-24+:在字段下面挂记录正文编辑器(与表格「打开记录」同一份 Markdown 正文、同一条写口)。
-   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。 */
+   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。
+   *  2026-12+:正文里的页面链接能补全、能点开(笔记开在旁边半屏);更早的宿主只画成文字。 */
   body?: boolean
   /** 2026-10-24+:不列出的属性列 id(例如插件自己已经画了勾选框的完成列)。旧宿主忽略。 */
   hideColumns?: string[]
@@ -2100,24 +2102,35 @@ export interface PluginAccountStatus {
   workspaceId?: string
 }
 
-/** Error codes `ctx.net.request` rejects with (on `err.code`). */
+/** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
   /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
   | 'net_blocked_address'
-  /** The whole request — every redirect hop and the response body — took longer than `timeoutMs`. */
+  /** request: the whole request — every redirect hop and the response body — took longer than `timeoutMs`.
+   *  download: no new data for 60 seconds. */
   | 'net_timeout'
-  /** The response body (after decompression) or the request body is larger than 10 MB. */
+  /** request: the response body (after decompression) or the request body is larger than 10 MB.
+   *  download: the file is larger than `maxBytes`. */
   | 'net_too_large'
   /** Not an absolute `https:` URL on the default port, or it carries user:password@. */
   | 'net_bad_url'
   /** Bad `init`: unsupported method, a body on GET/HEAD, a header the host sets itself (Host, Content-Length,
-   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. */
+   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. download: `path` is not a file path
+   *  inside the vault or cannot be a file name here (too long, forbidden characters), or `maxBytes` is not a positive
+   *  number. */
   | 'net_bad_request'
-  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects. `err.message` says which. */
+  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects, too many requests at once.
+   *  `err.message` says which. download: also any answer that is not a whole file (4xx, 5xx, 204, 206 …); then
+   *  `err.status` holds the HTTP status — 403 usually means a signed link has expired and needs fetching again. */
   | 'net_failed'
+  /** download only: something already exists at `path`. It was not touched. */
+  | 'net_exists'
+  /** download only: the network was fine but the file could not be saved — disk full, no permission, or the vault was
+   *  closed or switched meanwhile. Trying the same link again will not help. */
+  | 'net_write_failed'
 
 /** What `ctx.net.request` resolves with — any HTTP status, including 4xx / 5xx (only transport problems reject). */
 export interface PluginNetResponse {
@@ -2159,6 +2172,37 @@ export interface PluginNetApi {
     body?: string | Uint8Array
     timeoutMs?: number
   }): Promise<PluginNetResponse>
+
+  /**
+   * GET a file and stream it into the current vault, for files too large for `request`. Desktop with a local vault only:
+   * the method is absent on online vaults, on web and mobile, and on older hosts, so check `if (ctx.net?.download)`
+   * right before using it (opening another vault changes the answer).
+   *
+   * Same network rules as `request` (manifest `network`, https, every redirect re-checked). `path` is vault-relative;
+   * missing folders are created. An existing file is never overwritten: `net_exists`, checked before anything is
+   * downloaded and again when the file is put in place. The file appears at `path` only once it is complete; when the
+   * promise rejects, nothing is left behind.
+   *
+   * There is no limit on the total time; it fails with `net_timeout` after 60 seconds without new data. At most 3
+   * downloads per plugin run at once (6 for all plugins together); one more rejects with `net_failed`.
+   * Disabling the plugin or opening another vault stops its downloads.
+   */
+  download?(url: string, path: string, opts?: {
+    /** Called about five times a second. `total` is null when the server does not say how large the file is. */
+    onProgress?: (p: { bytes: number; total: number | null }) => void
+    /** Aborting rejects with an `AbortError`, once the partial file is gone. An abort that comes while the finished file
+     *  is being put in place is too late: the promise resolves. */
+    signal?: AbortSignal
+    /** Largest file to accept, in bytes. Default 1 GiB (1 073 741 824); anything above 5 GiB counts as 5 GiB. */
+    maxBytes?: number
+  }): Promise<{
+    /** Where it was saved, vault-relative with `/`. */
+    path: string
+    /** Size on disk. */
+    bytes: number
+    /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
+    contentType: string | null
+  }>
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */
@@ -2373,7 +2417,8 @@ export type PluginIconName =
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
-  | 'languages' | 'volume'
+  | 'languages' | 'volume' | 'clipboard' | 'clipboard-paste' | 'smartphone' | 'tablet' | 'laptop' | 'monitor' | 'layers'
+  | 'palette' | 'play' | 'pause'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -2776,6 +2821,55 @@ export interface PluginStorage {
   hostPath?(path?: string): Promise<string | null>
 }
 
+/** `ctx.clipboard` (2026-12-24+). Declare `"capabilities": ["clipboard"]`; add `"pasteToApp"` for `pasteToLastApp`.
+ *
+ *  The clipboard holds private things. Start listening from a button the user presses, keep what you store on this
+ *  computer and encrypted, and give people a way to pause and to leave apps out. */
+export interface PluginClipboardApi {
+  status(): Promise<import('../../../../shared/pluginClipboard').ClipboardStatus>
+  /** Get every later copy, made in any app. What is on the clipboard already is not reported, nor is what you `write`.
+   *  The first time, Forsion asks the user — only when you pass `ask: true`, which belongs in a click handler; without
+   *  it the call resolves `{ ok: false, reason: 'needs-permission' }` and shows nothing, so it is safe at startup.
+   *  - Copies an app marks as private (password managers), as temporary or as generated are never read; for private ones
+   *    you get `{ type: 'skipped', reason: 'concealed' }` with no contents.
+   *  - `excludeApps`: app ids (`event.app.id`) whose copies must not reach you. Change it with `setExcludedApps`.
+   *  - Every Forsion window runs your plugin. Each copy goes to **one** of them (the main window when it is open), so
+   *    call `watch` in all of them and share what you store.
+   *  - Text arrives as plain text; images as PNG, at most 20 MB; copied files as paths.
+   *  Listening stops with `stop()`, and when the plugin is disabled. */
+  watch(cb: (event: import('../../../../shared/pluginClipboard').ClipboardEvent) => void, opts?: { ask?: boolean; excludeApps?: readonly string[] }): Promise<{ ok: true; stop(): void } | { ok: false; reason: import('../../../../shared/pluginClipboard').ClipboardWatchFailure }>
+  /** Replace the excluded apps of the running watch. False = not watching, or not a list of strings (nothing changed). */
+  setExcludedApps(apps: readonly string[]): Promise<boolean>
+  /** Put something on the clipboard. `files` are absolute paths, pasted by Finder / Explorer as the files themselves. */
+  write(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+  /** Copy, bring back the app the user was in before this Forsion window, and paste there. When it cannot paste, the item
+   *  is still on the clipboard (`copied: true`) — say so instead of reporting a failure. macOS needs Accessibility
+   *  permission (`reason: 'no-permission'`). Call it from a click. Present only with the `pasteToApp` capability. */
+  pasteToLastApp?(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<import('../../../../shared/pluginClipboard').ClipboardPasteReply>
+  /** macOS: open the system's Accessibility prompt / settings. Does nothing on Windows. */
+  requestPastePermission?(): void
+}
+
+/** `ctx.files` (2026-12-24+, local desktop only): files from the user's computer, outside the vault. */
+export interface PluginFilesApi {
+  /** Absolute path of a file or folder dropped on your view (an item of `event.dataTransfer.files`), or null when it has
+   *  none — a picture dragged from a web page. Call it inside the drop handler. */
+  pathOf(file: File): string | null
+  /** Up to 200 absolute paths. `missing` = nothing is there; `unknown` = it could not be looked at (permissions, a drive
+   *  error) — don't treat that as deleted. */
+  stat(paths: readonly string[]): Promise<import('../../../../shared/pluginFiles').HostFileInfo[]>
+  /** Preview picture (or the file's icon) as a data URL, `size` 16–512 px, default 96. Null when there is none. */
+  thumbnail(path: string, size?: number): Promise<string | null>
+  /** Start a system drag that carries real files, as if dragged from Finder / Explorer. Call it from `dragstart`, after
+   *  `event.preventDefault()`. Several paths make one drag; paths that are gone are left out and returned in `missing`.
+   *  `data`: bytes that have no file yet — Forsion writes temporary files for the drag and deletes them later.
+   *  `released: true` = the user let go before the drag could begin, so nothing was dragged; stay quiet.
+   *  The originals are never moved. The system does not say whether the user dropped them anywhere. */
+  startDrag(what: { paths: readonly string[] } | { data: ReadonlyArray<{ name: string; bytes: Uint8Array }> }): Promise<import('../../../../shared/pluginFiles').DragReply>
+  /** Show it in Finder / Explorer. */
+  reveal(path: string): Promise<boolean>
+}
+
 type HostKeys = typeof import('./hostContext').hostMembers
 type HostGroup<K extends keyof HostKeys> = Readonly<Pick<PluginContext, HostKeys[K][number]>>
 type HostSurface = NonNullable<PluginContext['ui']>
@@ -2846,6 +2940,12 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** What the user copies, writing back, and pasting into the app they were in (2026-12-24+, macOS and Windows desktop;
+   *  see {@link PluginClipboardApi}). Present only when the manifest declares the `clipboard` capability. */
+  clipboard?: PluginClipboardApi
+  /** Files dropped on your view and dragging real files out of it (2026-12-24+, local desktop only; see
+   *  {@link PluginFilesApi}). Absent on web, mobile, the device page and older hosts. */
+  files?: PluginFilesApi
   /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
    *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
   assets?: PluginAssetsApi
@@ -3511,7 +3611,12 @@ export interface PluginContext {
      *  旧宿主没有:`ctx.tangu?.startChat?.(…)`,缺席时插件自己退化(把提示词复制到剪贴板之类)。 */
     /** True when startChat accepts explicit modelId / thinkingLevel from the native Chat Box. */
     chatSelection?: true
-    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<import('./tanguSeam').TanguStartChatResult>
+    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
+      /** Pictures to attach (2026-12-24+, check `chatImages`): PNG / JPEG / WebP / GIF, up to 8, 20 MB each. They land in the
+       *  input box next to the prompt, which may then be empty. Always a draft: `send` is ignored when there are images. */
+      images?: ReadonlyArray<{ bytes: Uint8Array; name?: string; mime?: string }> }): Promise<import('./tanguSeam').TanguStartChatResult>
+    /** `startChat` takes `images`, and called from a Mini window it opens the draft in the main window. */
+    chatImages?: true
     /** 把一段引用交给**原生侧栏对话**(2026-11-15+):和笔记划线「问 Tangu」同一个面板 —— 挂成输入框上方的引用卡,
      *  揭开右侧栏的对话,不发送、不动草稿。`text` 是引文本身,出处自己拼在末尾(库里的文件写成 `[[路径]]`,可带 `#page=N`)。
      *  回 `true` = 已送达;回 `false` = 这里没有侧栏对话(独立窗 / Mini / 浮窗、没有对话能力的宿主),插件自己退回
@@ -3684,7 +3789,7 @@ export interface PluginContext {
    *  · `ics`:管理 .ics 订阅(和宿主日历设置里「添加订阅 / 导入」同一处,全局、不分库)。`add(url)` 只收 http(s) / webcal
    *    地址,返回订阅 id(同一个地址已订过就返回那一个);拉取在宿主主进程做(订阅地址都不发 CORS 头),回环 / 私网地址
    *    一律被拒,结果看快照里的 `icsSubscriptions[].error`。`importText(name, text)` 导入一份 .ics 文件内容(≤ 8MB、
-   *    得像日历),返回 id 或 null。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
+   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
   calendar?: {
     /** Shared record clipboard and conditional undo/redo (2026-10-21+). Requires calendar capability.
      *  Paths refer to the current vault; copy/clone/reschedule reject a changed date value.
@@ -3701,6 +3806,12 @@ export interface PluginContext {
     ics?: {
       add(url: string): string | null
       importText(name: string, text: string): string | null
+      /** 原地换掉一份导入件的内容(2026-12-24+):编号、名字、颜色、显隐都不变。`id` 必须是 `importText` 加的那种(`url` 为空),
+       *  `text` 的限制同 `importText`;返回是否换了。旧宿主没有,先判再用:`ctx.calendar?.ics?.replaceText?.(…)`。
+       *  EN (2026-12-24+): replace the content of an imported calendar in place. Its id, name, color and visibility stay the same.
+       *  `id` must belong to an imported calendar (empty `url`); `text` has the same limits as in `importText`. Returns whether the
+       *  content was replaced. Absent on older hosts, so check first: `ctx.calendar?.ics?.replaceText?.(…)`. */
+      replaceText?(id: string, text: string): boolean
       rename(id: string, name: string): boolean
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>

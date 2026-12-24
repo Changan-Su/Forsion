@@ -19,7 +19,6 @@ const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { enterSpace } = require('./lib/uiux-electron.cjs')
 
@@ -162,7 +161,7 @@ async function shootSettings() {
     if (!opened) throw new Error('plugin detail did not open')
     // ⑦ 用户关掉番茄计时(真的拨开关:主窗口随即撤掉它的点名和记录)
     const pomoSwitch = fl.locator('[data-setting-anchor="plugin-addon:fx-pomo"] [role="switch"]').first()
-    if ((await pomoSwitch.getAttribute('aria-checked')) === 'true') { await pomoSwitch.click(); await skipDisableReason(fl).catch(() => {}) }
+    if ((await pomoSwitch.getAttribute('aria-checked')) === 'true') { await pomoSwitch.click() }
     const pomoGone = await waitFor(async () => !JSON.parse(await fl.evaluate((k) => localStorage.getItem(k) || '{}', RECORDS_KEY))['fx-pomo'], 30000, 500)
     log.push(`pomodoro off → record gone: ${pomoGone}`)
     await fl.waitForTimeout(800)

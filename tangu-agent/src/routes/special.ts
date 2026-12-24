@@ -71,7 +71,7 @@ import { hasHistorianTask } from '../services/historianSession.js';
 import { createRun } from '../services/runStore.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remoteCwdErrorBody, remoteArgsOverrideRejected, remoteArgsOverrideBody } from '../services/remoteOrigin.js';
 import { enqueueRun } from '../services/agentLoop.js';
-import { loadSpecialAgentsConfig, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, resolveBackgroundModelId, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianConfig } from '../services/historianConfig.js';
 import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
 import { listActiveStarters, markStarter } from '../services/museStarters.js';
@@ -502,6 +502,20 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
   }
 });
 
+// 收件箱里「后台停下了」那封信的卡:按编号现读这次停摆(停着 / 已恢复、欠着什么、补了什么)。
+router.get('/agent/special/muse/pause/:id', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    const { pauseView, readPause } = await import('../services/museQuota.js');
+    const pause = await readPause(req.user!.userId, String(req.params.id));
+    if (!pause) return void res.status(404).json({ detail: 'pause not found' });
+    res.json({ pause: pauseView(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId)) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'pause failed' });
+  }
+});
+
 async function superView(req:AuthRequest,slug:string,before?:string) {
   const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
   const file=statePath();
@@ -515,7 +529,25 @@ async function superView(req:AuthRequest,slug:string,before?:string) {
     valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
   ).map(a => a.slug) : undefined;
   if (file !== statePath()) throw Error('Account changed');
-  return snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active);
+  return { ...snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, cfg) };
+}
+/** 资料页要写明的两件事:选「跟随默认」时实际会用哪个模型(本机后台任务槽 → 云端后台默认 → 对话默认),以及卜算子是不是正连着失败。
+ *  读不出就不带这个字段,界面不猜;云端目录慢时不拖住整页。 */
+async function modelFacts(slug: string, cfg: { enabled: boolean; modelId: string }) {
+  const soon = async <T,>(task: Promise<T>): Promise<T | undefined> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([task, new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), 1500); })]); }
+    catch { return undefined; }
+    finally { clearTimeout(timer); }
+  };
+  const [followModel, actual] = await Promise.all([
+    soon(resolveBackgroundModelId('')),
+    slug === 'muse' && cfg.enabled ? soon(resolveBackgroundModelId(cfg.modelId)) : undefined,
+  ]);
+  const { museFailure, museUserId } = await import('../services/muse.js');
+  const failure = actual ? await soon(museFailure(actual)) : undefined;
+  const quotaPause = actual ? await soon((await import('../services/museQuota.js')).currentPause(museUserId(), actual)) : undefined;
+  return { ...(followModel && { followModel }), ...(failure && { failure }), ...(quotaPause && { quotaPause }) };
 }
 router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;

@@ -24,6 +24,7 @@ import { LOCAL_ONLY_CODE, localOnlyMessage, remoteRefusalMessage } from './local
 import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -323,6 +324,32 @@ export const getSessionCardMarks = (t: EngineTarget, sessionId: string) =>
 /** 按键并进(只加不减),回并好的整表。只发这次要记的几条,不发整表。 */
 export const postSessionCardMarks = (t: EngineTarget, sessionId: string, marks: Record<string, CardMarkRecord>) =>
   request<{ marks: Record<string, CardMarkRecord> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/card-marks`, { method: 'POST', body: JSON.stringify({ marks }) }, { timeoutMs: CARD_MARKS_TIMEOUT_MS }).then(cardMarksOf)
+
+// ── 视频单子(引擎 routes/videoTickets.ts)──
+const ticketPath = (id: string, act: string): string => `/agent/video-tickets/${encodeURIComponent(id)}/${act}`
+const ticketPost = <T>(t: EngineTarget, id: string, act: string, body: unknown = {}): Promise<T> =>
+  request<T>(t, ticketPath(id, act), { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: 60_000 })
+export const listVideoTickets = (t: EngineTarget, sessionId: string) =>
+  request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, undefined, { timeoutMs: 20_000 })
+export const quoteVideoTicket = (t: EngineTarget, id: string, patch: { prompt?: string; params?: Partial<VideoParams> }) =>
+  ticketPost<{ ticket: VideoTicket; quote: VideoQuote }>(t, id, 'quote', patch)
+export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
+  ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
+export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen') =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, act)
+export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, 'derive', { kind, ...(lastFrame ? { last_frame: lastFrame } : {}) })
+/** 首尾帧和成片都要带登录头,`<img>` / `<video>` 直接指过去读不到 → 取成 blob。 */
+export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`): Promise<Blob> {
+  const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}`)
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+  return r.blob()
+}
+
+/** 把一条成片存下来(安卓走原生「存到下载」)。 */
+export async function saveVideoClip(t: EngineTarget, id: string, index: number, name: string): Promise<void> {
+  await saveResponseAs(name, new Response(await videoTicketFile(t, id, `clips/${index}`)))
+}
 
 /** 某会话名下的 Background Session(@讨论 / Historian 辅助讨论等隐藏子会话,含最新 run 供回放)。 */
 export interface BackgroundSessionInfo {
@@ -1546,6 +1573,10 @@ export const getMuseRounds = (t: EngineTarget, limit = 3): Promise<MuseRoundInfo
 export const listMuseApprovals = (t: EngineTarget, status?: string) =>
   request<{ approvals: PendingApprovalInfo[] }>(t, `/agent/special/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`, undefined, { timeoutMs: 30000 }).then((r) => r.approvals)
 
+/** 收件箱里额度停摆那封信的现状。404 = 没有这次停摆(或引擎太旧)→ 抛错,看 status。 */
+export const getMuseQuotaPause = (t: EngineTarget, id: string) =>
+  request<{ pause: import('../../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView }>(t, `/agent/special/muse/pause/${encodeURIComponent(id)}`).then((r) => r.pause)
+
 /** 按 id 读一行(收件箱审批卡;404 = 找不到 → 抛错,调用方区分「不存在」与「读失败」看 status)。 */
 export const getMuseApproval = (t: EngineTarget, id: string) =>
   request<{ approval: PendingApprovalInfo }>(t, `/agent/special/approvals/${encodeURIComponent(id)}`, undefined, { timeoutMs: 30000 }).then((r) => r.approval)
@@ -1901,6 +1932,8 @@ export type InboxThread =
   | import('../../../../tangu-agent/src/contracts/addonPointSuggestion').AddonPointSuggestion
   | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
   | { kind: 'feedback'; ticketId: string; event?: string }
+  /** 引擎写的:后台额度用完那封信(sender_kind = agent)。 */
+  | { kind: 'quota-pause'; pauseId: string }
 export interface InboxMessage {
   id: string
   title: string
@@ -2038,7 +2071,8 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', in
   return [...localMessages(native, !!channel), ...cloud].map((m) => localizeInboxMessage(m))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
 }
-export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: number; latestId: string | null; revision?: string }> => {
+/** latestAt = 最新一封的 created_at:同一封信被改写后重新排到最前时,只有它会变。 */
+export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: number; latestId: string | null; latestAt?: string | null; revision?: string }> => {
   const channel = readInboxChannel()
   if (!channel) return usesClientInbox()
     ? legacyClientInbox() ? localInbox.unreadCount() : { count: 0, latestId: null }
@@ -2048,9 +2082,11 @@ export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: num
   try { cloud = await channel.unreadCount(); cloudUnreadSnapshots.set(channel, cloud) }
   catch (error) { if (usesClientInbox()) throw error; cloud = cloudUnreadSnapshots.get(channel) ?? { count: 0, latestId: null } }
   const local = localMessages(native, true)
+  const localFirst = !!local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? ''))
   return { count: cloud.count + local.filter((m) => !m.read_at && !m.archived_at).length,
-    latestId: local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? '')) ? local[0].id : cloud.latestId,
-    revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}`).join('|')}` }
+    latestId: localFirst ? local[0].id : cloud.latestId,
+    latestAt: localFirst ? local[0].created_at : cloud.latestCreatedAt,
+    revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|')}` }
 }
 export const patchInboxMessage = async (t: EngineTarget, id: string, patch: { read?: boolean; archived?: boolean }) =>
   cloudId(id) ? requiredInboxChannel().patch(id, patch)
@@ -2349,6 +2385,12 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
+  /** 选「跟随默认」时实际会用的模型;旧引擎或读不出时没有 */
+  followModel?:string
+  /** 卜算子正连着失败(只有 slug = muse 会带) */
+  failure?:{kind:'quota'|'other';chatgpt:boolean;count:number;capped:boolean;resetAt?:number;error:string}
+  /** 卜算子因为后台额度用完停着(只有 slug = muse、停着时才带) */
+  quotaPause?:import('../../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView
   refreshAt?:number
   overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;unconfirmed?:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
   portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
@@ -2369,7 +2411,7 @@ export interface SuperSettings {
 export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
   request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
     patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {}).then(result => {
-      if (patch?.enabled !== undefined) notifySuperChange()
+      if (patch && ['enabled', 'model', 'localOnly'].some((key) => key in patch)) notifySuperChange()
       return result
     })
 
@@ -2386,4 +2428,7 @@ export const getSuperCenter = (t: EngineTarget) =>
   request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
 
 export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
-  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) })
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) }).then((r) => {
+    if (center.key === 'paused') notifySuperChange()
+    return r
+  })

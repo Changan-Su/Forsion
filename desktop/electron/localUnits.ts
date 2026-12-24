@@ -20,7 +20,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
-  LOCAL_UNIT_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
+  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitMarker, parseLocalUnitRegistry,
   type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
@@ -129,15 +129,18 @@ export interface LocalUnitArgs {
   /** 合法的 id;写法不对 / 不是 id = null(按拒绝处理,不回落成默认那台)。 */
   id: string | null
   quit: boolean
+  background: boolean
 }
-/** 只认 `--forsion-unit=<id>` 与 `--forsion-unit-quit`;参数里从不带路径。 */
+/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit` 与 `--forsion-unit-background`;参数里从不带路径。 */
 export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   let present = false
   let id: string | null = null
   let quit = false
+  let background = false
   for (const a of argv) {
     if (typeof a !== 'string') continue
     if (a === LOCAL_UNIT_QUIT_ARG) { quit = true; continue }
+    if (a === LOCAL_UNIT_BACKGROUND_ARG) { background = true; continue }
     if (a === LOCAL_UNIT_ARG) { present = true; continue }
     if (a.startsWith(`${LOCAL_UNIT_ARG}=`)) {
       const v = a.slice(LOCAL_UNIT_ARG.length + 1)
@@ -146,16 +149,16 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
       present = true
     }
   }
-  return { present, id: present ? id : null, quit }
+  return { present, id: present ? id : null, quit, background }
 }
 
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
 
-function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true): void {
+export function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true, mode = 0o644): void {
   const tmp = `${file}.${process.pid}-${randomUUID()}.tmp`
   let fd: number | undefined
   try {
-    fd = openSync(tmp, 'wx', 0o644)
+    fd = openSync(tmp, 'wx', mode)
     writeFileSync(fd, text, 'utf8')
     fsyncSync(fd)
     const closing = fd; fd = undefined; closeSync(closing)
@@ -556,7 +559,7 @@ const TEXT_FALLBACK: Record<LocalUnitsTextKey, string> = {
 }
 const textOf = (ctx: LocalUnitsContext, k: LocalUnitsTextKey): string => ctx.text?.(k) ?? TEXT_FALLBACK[k]
 
-function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
+export function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
   const home = ctx.home ?? homedir()
   const current = ctx.self?.id === entry.id
   const base = { id: entry.id, path: entry.path, displayPath: localUnitDisplayPath(entry.path, home), current }
@@ -567,7 +570,7 @@ function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): Lo
   if (marker.id !== entry.id || marker.channel !== ctx.channel) return { ...base, name: marker.name, icon: marker.icon, state: 'mismatch' }
   // 运行记录读不出 = 不知道:按在跑显示(和装更新、从列表移除同一口径)
   const running = current || localUnitRunState(localUnitPaths(entry.path).appData, ctx.alive).state !== 'stopped'
-  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped' }
+  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped', ...(marker.org ? { org: marker.org } : {}) }
 }
 
 export function listLocalUnits(ctx: LocalUnitsContext & { defaultParent: string }): LocalUnitsSnapshot {
@@ -611,6 +614,18 @@ export function lookupLocalUnit(ctx: LocalUnitsContext, id: unknown):
 
 const cleanIcon = (v: unknown): string => (typeof v === 'string' ? Array.from(v.trim()).slice(0, ICON_MAX).join('') : '')
 
+/** 放 Unit 文件夹的父目录:真实路径;不是目录 / 写不了 = null。只有缺省父目录替用户建。 */
+export function localUnitParent(dir: unknown, defaultParent: string): string | null {
+  if (typeof dir !== 'string' || !isAbsolute(dir)) return null
+  const abs = resolve(dir)
+  try {
+    if (abs === resolve(defaultParent)) mkdirSync(abs, { recursive: true })
+    if (!statSync(abs).isDirectory()) return null
+    accessSync(abs, fsConstants.W_OK)
+  } catch { return null }
+  return realOrNull(abs)
+}
+
 /** 新建:名字 → 文件夹名;目标已存在 → path_exists;写标记、建三个子目录、登记。不打开。登记失败 → 把刚建的文件夹收掉。 */
 export async function createLocalUnit(ctx: LocalUnitsContext & {
   name: unknown; icon: unknown; parentDir?: unknown; defaultParent: string; now?: number; newId?: () => string
@@ -621,15 +636,7 @@ export async function createLocalUnit(ctx: LocalUnitsContext & {
   if (!folder) return fail('name_invalid')
   const pre = readLocalUnitRegistry(ctx.registryFile)
   if (pre.state !== 'ok') return fail('registry_unreadable', pre.error) // 先判,不在读不出名册时往盘上建东西
-  const parentIn = ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir
-  if (typeof parentIn !== 'string' || !isAbsolute(parentIn)) return fail('parent_invalid')
-  const parentAbs = resolve(parentIn)
-  try {
-    if (parentAbs === resolve(ctx.defaultParent)) mkdirSync(parentAbs, { recursive: true }) // 只有缺省父目录替用户建
-    if (!statSync(parentAbs).isDirectory()) return fail('parent_invalid')
-    accessSync(parentAbs, fsConstants.W_OK)
-  } catch { return fail('parent_invalid') }
-  const parent = realOrNull(parentAbs)
+  const parent = localUnitParent(ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir, ctx.defaultParent)
   if (!parent) return fail('parent_invalid')
   const target = join(parent, folder)
   if (dirname(target) !== parent || basename(target) !== folder) return fail('name_invalid')
@@ -786,7 +793,7 @@ export async function quitLocalUnitsForInstall(o: {
  *     TANGU_USER_ID;
  *   · 连到这一份的进程 / 端口:TANGU_BACKEND_URL、TANGU_PORT、TANGU_HOST、TANGU_MCP_OAUTH_PORT、TANGU_BROWSER_EXTENSION(_PORT)、
  *     PI_CU_SOCKET_PATH、FORSION_HOST_STDIN;
- *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、ELECTRON_RUN_AS_NODE。
+ *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、FORSION_ACCOUNT_SYNC、ELECTRON_RUN_AS_NODE。
  * 留着的是整机通用的(云端地址、Node / bash / Python 路径、台架开关、开发版的渲染层地址……)。
  */
 export const SPAWN_ENV_STRIP = new RegExp(`^(${[
@@ -796,7 +803,7 @@ export const SPAWN_ENV_STRIP = new RegExp(`^(${[
   'TANGU_TOKEN', 'TANGU_TOKEN_FILE', 'TANGU_LOCAL_TOKEN', 'TANGU_REMOTE_MARK_SECRET', 'TANGU_USER_ID',
   'TANGU_BACKEND_URL', 'TANGU_PORT', 'TANGU_HOST', 'TANGU_MCP_OAUTH_PORT', 'TANGU_BROWSER_EXTENSION', 'TANGU_BROWSER_EXTENSION_PORT',
   'PI_CU_SOCKET_PATH', 'FORSION_HOST_STDIN',
-  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'ELECTRON_RUN_AS_NODE',
+  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'FORSION_ACCOUNT_SYNC', 'ELECTRON_RUN_AS_NODE',
 ].join('|')})$`)
 export function localUnitSpawnEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
@@ -855,13 +862,14 @@ export const FOLDER_UNIT_PATH_ENV = ['FORSION_DEFAULT_CALENDAR', 'TANGU_TOKEN_FI
 
 /** 拉起参数:开发版的 appPath、这一家实例共用的 --user-data-dir(只在本进程启动时就带着它时才转交:它定的是「哪一台是默认那台」,
  *  台架靠它隔离;安装版平时没有)、目标 Unit 的 id、退出请求、要转交给默认那台的链接 / 文件。 */
-export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; forward?: readonly string[] }): string[] {
+export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; background?: boolean; forward?: readonly string[] }): string[] {
   if (o.unitId !== undefined && !isLocalUnitId(o.unitId)) throw new Error('invalid local Unit id')
   return [
     ...o.appArgs,
     ...(o.userDataDirSwitch ? [`--user-data-dir=${o.userDataDirSwitch}`] : []),
     ...(o.unitId ? [`${LOCAL_UNIT_ARG}=${o.unitId}`] : []),
     ...(o.quit ? [LOCAL_UNIT_QUIT_ARG] : []),
+    ...(o.background ? [LOCAL_UNIT_BACKGROUND_ARG] : []),
     ...(o.forward ?? []),
   ]
 }

@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { withDbLock } from '../services/amadeusDb.js';
 import { noteDetailFileRead } from '../services/memoryUsage.js';
 import { spawnHostShell, hostSandboxEnabled, isCutoverCommand, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
-import { VaultCutoverWriteError, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
+import { VaultCutoverWriteError, vaultCutoverDenied, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
 import { redactRunSecrets, runSecretRedactor } from '../sandbox/runSecretEnv.js';
 import { RemoteShellProtectionError, remoteShellNotes } from '../sandbox/remoteShellSeatbelt.js';
 import { fromShellPath, hostShell, hostShellName, hostShellQuoting } from './hostShell.js';
@@ -38,7 +38,7 @@ import { pageInstructionsForFile } from '../services/pageInstructions.js';
 import { imageMimeFromBytes } from '../services/imageFormat.js';
 import { fitImageForModel } from '../services/imageShrink.js';
 import { killProcessTree } from '../utils/boundedProcess.js';
-import { adoptForegroundProcess, handoffMaxMs } from './processRegistry.js';
+import { adoptForegroundProcess, backgroundSlotFree, handoffMaxMs } from './processRegistry.js';
 import type { ChildProcess } from 'node:child_process';
 
 const READ_MAX_CHARS = 100_000;
@@ -47,6 +47,8 @@ const BASH_OUTPUT_CAP = 100_000; // 单流捕获上限，防爆内存
 const BASH_TIMEOUT_MS = 120_000;
 /** 插话来得太早(命令刚起)先等到这个时刻再移交:几百毫秒就跑完的命令照常返回完整结果,不进后台。 */
 const HANDOFF_GRACE_MS = 1000;
+/** exit 与 close 正常只差几毫秒:到时限时 shell 刚退,先等这么久的 close,再认定有子进程占着输出管道。 */
+const EXIT_SETTLE_MS = 250;
 
 // view_image 支持的位图格式(矢量/异类格式 provider 兼容性差,先不收);单图上限贴近 provider 5-10MB。
 const IMAGE_MIME: Record<string, string> = {
@@ -185,6 +187,8 @@ function relDisplay(ctx: ToolContext, abs: string): string {
 // ⚠️ import + export 两行都要:纯 `export … from` 不会把名字带进本模块作用域,
 //    下面三个工具里的 withWriteLock(...) 会解析不到。
 import { withWriteLock } from './writeLock.js';
+import { replaceUnique } from './applyPatch.js';
+import { headChars, tailChars } from '../core/util/textCut.js';
 export { withWriteLock };
 
 /** cat -n 风格按行分页(host read_file):每行前缀「右对齐行号 + Tab」(1-based),带 [lines a-b of N] 头。
@@ -198,7 +202,7 @@ export function paginate(text: string, offset?: number, limit?: number, pathHint
   const end = Math.min(start + cappedLimit, total);
   let body = lines.slice(start, end).map((l, i) => String(start + i + 1).padStart(6) + '\t' + l).join('\n');
   let trimmed = false;
-  if (body.length > READ_MAX_CHARS) { body = body.slice(0, READ_MAX_CHARS); trimmed = true; }
+  if (body.length > READ_MAX_CHARS) { body = headChars(body, READ_MAX_CHARS); trimmed = true; }
   // 截断消息即导航指令(借 pi):不只报「截了」,给出能一次命中的下一步参数。
   // trimmed 时末行可能被腰斩,续读从「保住的最后一行」重新开始(kept-1 = 该行的 0-based 行号)。
   // 单行独超上限时「同 offset 更小 limit」会永远原地打转(Codex 评审 #10)→ 指路 shell 逃生舱。
@@ -214,8 +218,9 @@ export function paginate(text: string, offset?: number, limit?: number, pathHint
 /** 大输出 head+tail 截断（host 模式无云工作区落盘）。 */
 function truncateOutput(text: string, head = 4000, tail = 1500): string {
   if (text.length <= head + tail) return text;
-  const omitted = text.length - head - tail;
-  return text.slice(0, head) + `\n…[${omitted} chars omitted]…\n` + text.slice(-tail);
+  const first = headChars(text, head), last = tailChars(text, tail);
+  const omitted = text.length - first.length - last.length;
+  return first + `\n…[${omitted} chars omitted]…\n` + last;
 }
 
 /** bash 输出截断(借 pi,07-30 归因轮):截断不再是信息湮灭——全量落盘临时文件、路径回传,
@@ -230,10 +235,20 @@ export async function truncateBashOutput(text: string, head = 4000, tail = 1500)
     await fs.writeFile(p, text, 'utf-8');
     saved = ` captured output saved to ${p} — read/grep that file if you need the omitted part;`;
   } catch { /* 落盘失败退化为纯截断 */ }
-  const omitted = text.length - head - tail;
-  return text.slice(0, head) + `\n…[${omitted} chars omitted (${totalLines} lines total);${saved} showing head+tail]…\n` + text.slice(-tail);
+  const first = headChars(text, head), last = tailChars(text, tail);
+  const omitted = text.length - first.length - last.length;
+  return first + `\n…[${omitted} chars omitted (${totalLines} lines total);${saved} showing head+tail]…\n` + last;
 }
 
+interface BashRun {
+  stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; cutover?: boolean;
+  /** 仍在跑、交给调用方登记进后台进程表的子进程,以及移交的原因。 */
+  handedOff?: { child: ChildProcess; reason: 'steer' | 'timeout' };
+  /** 命令在时限内就退出了,是它留下的子进程占着输出管道才等到时限。ranMs = 命令自己的用时;released = 清理后管道确实关了(子进程被停,或恰好自己退了)。 */
+  leftover?: { ranMs: number; released: boolean };
+}
+
+/** canMoveOnTimeout:到时限、命令仍在跑时现问一次,true → 移交而不杀。 */
 function runBash(
   command: string,
   cwd: string,
@@ -241,7 +256,8 @@ function runBash(
   timeoutMs = BASH_TIMEOUT_MS,
   ctx?: ToolContext,
   handoff?: ToolContext['steerHandoff'],
-): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess; cutover?: boolean }> {
+  canMoveOnTimeout?: () => boolean,
+): Promise<BashRun> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: true }); return; }
     // detached:true → 子进程自成进程组(pgid=child.pid);超时/中止时杀「整组」,连带它 fork 出的孙进程
@@ -262,6 +278,8 @@ function runBash(
     let aborted = false;
     let settled = false;
     let handedOff = false;
+    let exited: { code: number | null; at: number } | undefined;
+    let leftover = false;
     const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -275,7 +293,7 @@ function runBash(
       if (!handedOff && stderr.length < BASH_OUTPUT_CAP) stderr += d.toString();
     });
 
-    const finish = (code: number): void => {
+    const finish = (code: number, closed = true): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -283,7 +301,19 @@ function runBash(
       if (handoffTimer) clearTimeout(handoffTimer);
       unwatch?.();
       signal?.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, code, timedOut, aborted, cutover: isCutoverCommand(child) });
+      resolve({
+        stdout, stderr, code: leftover ? exited!.code ?? -1 : code, timedOut, aborted, cutover: isCutoverCommand(child),
+        ...(leftover ? { leftover: { ranMs: exited!.at - startedAt, released: closed } } : {}),
+      });
+    };
+    const moveOut = (reason: 'steer' | 'timeout'): void => {
+      handedOff = true;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (handoffTimer) clearTimeout(handoffTimer);
+      unwatch?.();
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ stdout, stderr, code: -1, timedOut: false, aborted: false, handedOff: { child, reason } });
     };
     // 长命令不挡插话:用户插话在排队 → 不杀、不等,把这个子进程原样交出去(调用方登记进后台进程表),工具立刻返回。
     // 正在杀(超时 / 中止的 graceTimer 已起)就不交了。插话撤回了(cancelSteer)也不交。
@@ -294,13 +324,8 @@ function runBash(
         if (!handoffTimer) handoffTimer = setTimeout(() => { handoffTimer = undefined; tryHandoff(); }, wait);
         return;
       }
-      handedOff = true;
-      settled = true;
       handoff.claim();
-      if (timer) clearTimeout(timer);
-      unwatch?.();
-      signal?.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, code: -1, timedOut: false, aborted: false, handedOff: child });
+      moveOut('steer');
     };
     // POSIX 杀进程组。Windows Bash 由 Job Object 包住整棵树，cmd 保留 taskkill /T /F。
     // Windows 的 taskkill 在负载下启动/枚举可超过 1s,给它 5s,避免先杀 shell 后丢掉整棵树。
@@ -309,11 +334,25 @@ function runBash(
       if (graceTimer) return;
       const cleanupMs = process.platform === 'win32' ? 5000 : 1000;
       void killProcessTree(child, cleanupMs);
-      graceTimer = setTimeout(() => finish(-1), cleanupMs + 500);
+      graceTimer = setTimeout(() => finish(-1, false), cleanupMs + 500);
     };
     const onAbort = (): void => { aborted = true; killGroup(); };
 
-    timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
+    const onTimeout = (): void => {
+      if (settled || graceTimer) return;
+      if (exited) {
+        const wait = EXIT_SETTLE_MS - (Date.now() - exited.at);
+        if (wait > 0) { timer = setTimeout(onTimeout, wait); return; }
+        leftover = true;
+        killGroup();
+        return;
+      }
+      if (canMoveOnTimeout?.()) { moveOut('timeout'); return; }
+      timedOut = true;
+      killGroup();
+    };
+    child.on('exit', (code) => { exited = { code, at: Date.now() }; });
+    timer = setTimeout(onTimeout, timeoutMs);
     if (signal) {
       if (signal.aborted) { aborted = true; killGroup(); }
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -328,9 +367,9 @@ function runBash(
   });
 }
 
-/** 移交进后台时 run_bash 的结果(模型读,英文)。教法全在这里,不动工具定义和系统提示:不插话时字节不变。
- *  不以 Error 开头 —— executeTool 会把那当失败。 */
-export function handoffResultText(stdout: string, stderr: string, processId: string, elapsedMs: number): string {
+/** 移交进后台时 run_bash 的结果(模型读,英文)。教法全在这里,不动工具定义和系统提示:不移交时字节不变。
+ *  不以 Error 开头 —— executeTool 会把那当失败。timeoutMs 给了 = 到时限移交,没给 = 用户插话移交。 */
+export function handoffResultText(stdout: string, stderr: string, processId: string, elapsedMs: number, timeoutMs?: number): string {
   const mins = Math.round(handoffMaxMs() / 60_000);
   const secs = Math.max(1, Math.round(handoffMaxMs() / 1000));
   const cap = mins >= 1 ? `${mins} minute${mins === 1 ? '' : 's'}` : `${secs} second${secs === 1 ? '' : 's'}`;
@@ -338,11 +377,20 @@ export function handoffResultText(stdout: string, stderr: string, processId: str
   if (stdout) out += `stdout so far:\n${stdout}\n`;
   if (stderr) out += `stderr so far:\n${stderr}\n`;
   if (!stdout && !stderr) out += '(no output yet)\n';
+  const noRerun = `- Do not run this command again, and do not sleep or poll to wait for it. When it ends you will receive a <background_update> message — also after your turn has ended — and can then read its full output with read_process_output (process_id "${processId}").\n`;
+  if (timeoutMs !== undefined) {
+    return out +
+      `Still running: this command reached its ${timeoutMs}ms time limit without finishing. There is no exit code and no final result yet, so it has neither succeeded nor failed. ` +
+      `It was not restarted or stopped: the same process keeps running as background process ${processId}.\n` +
+      noRerun +
+      '- Do other work that does not depend on its result. If nothing else is left, end your turn and tell the user it is still running; do not report its result as known.\n' +
+      `- It is stopped if it is still running ${cap} from now, or if the user stops this turn. If it is waiting for input or is no longer needed, stop it with kill_process. A server or watcher that must stay up belongs in run_background: stop this one first.`;
+  }
   return out +
     `Moved to the background after ${(elapsedMs / 1000).toFixed(1)}s because the user sent a new message while this command was running. ` +
     `It was not restarted or stopped: the same process keeps running as background process ${processId}.\n` +
     '- Read the user\'s new message and respond to it now.\n' +
-    `- Do not run this command again, and do not sleep or poll to wait for it. When it ends you will receive a <background_update> message — also after your turn has ended — and can then read its full output with read_process_output (process_id "${processId}").\n` +
+    noRerun +
     `- It is stopped if it is still running ${cap} from now, or if the user stops this turn. Use kill_process if it is no longer needed.`;
 }
 
@@ -381,20 +429,24 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const prepared = process.platform === 'win32' && hostShell().kind === 'cmd' ? pinSystemFindstr(command) : command;
       // 只有主循环那次调用带 steerHandoff;子代理展开 parentCtx 时已清掉,这里再按深度 / PTC 兜一道
       const handoff = ctx.steerHandoff && ctx.runId && ctx.toolCallId && !ctx.subAgentDepth && !ctx.ptcRead ? ctx.steerHandoff : undefined;
-      const r = await runBash(prepared, cwd, ctx.signal, timeout, ctx, handoff);
+      // 查找类短时限(shellProbeTimeoutMs)要的是缩小范围,不移交;后台进程已到会话上限时也不移交。
+      const canMove = handoff && !ctx.shellProbeTimeoutMs ? () => handoff.allowed() && backgroundSlotFree(ctx.sessionId) : undefined;
+      const r = await runBash(prepared, cwd, ctx.signal, timeout, ctx, handoff, canMove);
       if (r.refused) return `Error: ${r.refused}`;
       if (r.handedOff) {
         // ⚠️ 与 runBash 的 resolve 之间不许有 await:登记前的下一块输出 / close 会丢
         const proc = adoptForegroundProcess({
-          sessionId: ctx.sessionId, command, child: r.handedOff, ctx, cwd,
+          sessionId: ctx.sessionId, command, child: r.handedOff.child, reason: r.handedOff.reason, ctx, cwd,
           output: r.stdout + (r.stdout && r.stderr && !r.stdout.endsWith('\n') ? '\n' : '') + r.stderr,
           startedAt: started, runId: ctx.runId!, toolCallId: ctx.toolCallId!,
           redact: runSecretRedactor(ctx), remoteSeatbelt: wrapped,
         });
+        ctx.noteToolFailure?.({ reason: 'shell_still_running' });
         // 有秘密变量时,结果里只放完整的行:半截行可能是一段秘密的开头,剩下半截后到 —— 两截都配不上打码表(Codex 11-21 P0-4)。
         // 被扣下的那截照样在进程缓冲里,read_process_output 按整段打码后给。
         const whole = (s: string): string => (proc.redact ? s.slice(0, s.lastIndexOf('\n') + 1) : s);
-        return truncateBashOutput(redactRunSecrets(ctx, handoffResultText(whole(r.stdout), whole(r.stderr), proc.id, Date.now() - started)));
+        return truncateBashOutput(redactRunSecrets(ctx, handoffResultText(whole(r.stdout), whole(r.stderr), proc.id, Date.now() - started,
+          r.handedOff.reason === 'timeout' ? timeout : undefined)));
       }
       let out = '';
       if (r.stdout) out += `stdout:\n${r.stdout}\n`;
@@ -406,7 +458,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       }
       const notes = wrapped ? remoteShellNotes(r.stderr) : '';
       if (notes) out += `${notes}\n`;
-      out += `exit_code: ${r.code} | wall_time: ${((Date.now() - started) / 1000).toFixed(1)}s`;
+      out += `exit_code: ${r.code} | wall_time: ${((r.leftover?.ranMs ?? Date.now() - started) / 1000).toFixed(1)}s`;
       if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed', timedOut: r.timedOut });
       if (r.timedOut) {
         out += ` (timed out after ${timeout}ms; process group killed)`;
@@ -415,9 +467,13 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
           'start them with run_background instead, then inspect via read_process_output / list_processes — do not block on them here.';
       } else if (r.aborted) {
         out += ' (aborted)';
+      } else if (r.leftover) {
+        out += `\nNote: the command itself exited with the code above. A process it left running in the background kept its output open, so this call returned only at the ${timeout}ms limit. ` +
+          (r.leftover.released ? 'That leftover process has since been stopped or has exited.' : 'That leftover process could not be confirmed stopped and may still be running.') +
+          ' Start processes that must keep running with run_background instead.';
       }
       // 本 run 的秘密变量(secret_env)万一被脚本打印出来,不进模型上下文,也不进截断落盘的那份
-      const cutoverDenied = r.cutover && r.code !== 0 && /permission denied|operation not permitted|read-only file system/i.test(r.stderr);
+      const cutoverDenied = r.cutover && r.code !== 0 && vaultCutoverDenied(r.stderr);
       const output = cutoverDenied ? `Error: ${vaultCutoverShellMessage(false)}\n${out}` : out;
       return truncateBashOutput(redactRunSecrets(ctx, output.trim()) || '(no output)');
     },
@@ -594,15 +650,13 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
         return `Error: file not found: ${args.path} (check the path with list_dir, or use write_file to create it)`;
       }
-      const first = text.indexOf(oldStr);
-      if (first === -1) {
+      const { count, next } = replaceUnique(text, oldStr, newStr);
+      if (count === 0) {
         return 'Error: old_string not found in the file. It must match the RAW text exactly — including whitespace/indentation, and without the "<number>\\t" line-number prefix that read_file shows. Re-read the exact region and retry with a smaller unique snippet.';
       }
-      if (text.indexOf(oldStr, first + oldStr.length) !== -1) {
-        const count = text.split(oldStr).length - 1;
+      if (next === undefined) {
         return `Error: old_string matches ${count} places in the file — add surrounding lines to make it unique, or use multi_edit for several regions.`;
       }
-      const next = text.slice(0, first) + newStr + text.slice(first + oldStr.length);
       try {
         await hostSandboxFs(ctx).writeFile(abs, next, 'utf-8');
       } catch (e: any) {
@@ -723,12 +777,12 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         const oldStr = String(edits[i]?.old_string ?? '');
         const newStr = String(edits[i]?.new_string ?? '');
         if (!oldStr) return `Error: edits[${i}].old_string is empty; file unchanged`;
-        const first = next.indexOf(oldStr);
-        if (first === -1) return `Error: edits[${i}].old_string not found (note: earlier edits in this batch were already applied to the working text; whitespace/indentation must match exactly, without read_file's line-number prefix). File unchanged — re-read the region and retry.`;
-        if (next.indexOf(oldStr, first + oldStr.length) !== -1) {
+        const r = replaceUnique(next, oldStr, newStr);
+        if (r.count === 0) return `Error: edits[${i}].old_string not found (note: earlier edits in this batch were already applied to the working text; whitespace/indentation must match exactly, without read_file's line-number prefix). File unchanged — re-read the region and retry.`;
+        if (r.next === undefined) {
           return `Error: edits[${i}].old_string matches multiple places — add surrounding lines to make it unique. File unchanged.`;
         }
-        next = next.slice(0, first) + newStr + next.slice(first + oldStr.length);
+        next = r.next;
       }
       try {
         const io = hostSandboxFs(ctx);

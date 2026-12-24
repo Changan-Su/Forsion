@@ -40,9 +40,9 @@ export function useSectionNavSlide<T extends HTMLElement = HTMLElement>(selected
  * `defaultLabel`:留空那一项另有说法时用(团队临时成员 = 跟随会话模型,和群聊设置里的临时 Agent 同一句)。
  * 调用方都读焦点目录(appStore.modelsResp),目录状态从那里取;`namingCatalog` 见 ModelSelect(models 筛过时传筛之前的)。
  */
-export function ProfileModelField({ models, value, onChange, label, disabled, field, followModelId, defaultLabel, namingCatalog }: {
+export function ProfileModelField({ models, value, onChange, label, disabled, field, followModelId, defaultLabel, namingCatalog, tagFor, autoOpen, onOpen }: {
   models: ModelInfo[]; value: string; onChange: (id: string) => void; label: string; disabled?: boolean; field?: string; followModelId?: string | null
-  defaultLabel?: string; namingCatalog?: readonly NameableModel[]
+  defaultLabel?: string; namingCatalog?: readonly NameableModel[]; tagFor?: (id: string) => ReactNode; autoOpen?: boolean; onOpen?: () => void
 }) {
   const { t } = useI18n()
   const id = useId()
@@ -52,6 +52,7 @@ export function ProfileModelField({ models, value, onChange, label, disabled, fi
     <ModelSelect models={models} value={value} onChange={onChange} disabled={disabled} labelId={`${id}-label`} allowCustomId
       buttonClassName="profile-model-trigger" cloudDefaultId={followModelId || undefined}
       defaultLabel={defaultLabel ?? (followModelId ? t('agentProfile.followDefault') : t('agentProfile.default'))} catalogStatus={catalogStatus} namingCatalog={namingCatalog}
+      tagFor={tagFor} autoOpen={autoOpen} onOpen={onOpen}
       footer={{ label: t('msel.manage'), onClick: () => useApp.getState().openSettings('model/m-display') }} />
   </div>
 }

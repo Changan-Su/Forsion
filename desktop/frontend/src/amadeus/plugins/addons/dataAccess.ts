@@ -14,7 +14,7 @@ import { useSyncExternalStore } from 'react'
 import { SEALED_BASES, type AddonDataChoices, type GrantRecords, type GrantGens, type GrantState, type GrantRead } from '../../../../../shared/addonDataAccess'
 import { addonsEnabled } from './flag'
 
-export type AddonDataChoicesState = { status: 'loading' } | { status: 'unknown' } | { status: 'ok'; choices: AddonDataChoices; masked?: AddonDataChoices; records?: GrantRecords; gens?: GrantGens }
+export type AddonDataChoicesState = { status: 'loading' } | { status: 'unknown' } | { status: 'ok'; choices: AddonDataChoices; masked?: AddonDataChoices; records?: GrantRecords; gens?: GrantGens; epochs?: GrantState['epochs'] }
 
 let state: AddonDataChoicesState = { status: 'loading' }
 let loading: Promise<void> | null = null
@@ -26,8 +26,8 @@ const emit = (): void => { for (const l of [...listeners]) l() }
 export function choicesStateOf(raw: unknown): AddonDataChoicesState {
   const r = raw && typeof raw === 'object' ? raw as { ok?: unknown; choices?: unknown } : null
   if (!r || r.ok !== true || !r.choices || typeof r.choices !== 'object' || Array.isArray(r.choices)) return { status: 'unknown' }
-  const { masked, records, gens } = r as Partial<GrantState>
-  if ([masked, records, gens].some((x) => x !== undefined && (!x || typeof x !== 'object' || Array.isArray(x)))) return { status: 'unknown' }
+  const { masked, records, gens, epochs } = r as Partial<GrantState>
+  if ([masked, records, gens, epochs].some((x) => x !== undefined && (!x || typeof x !== 'object' || Array.isArray(x)))) return { status: 'unknown' }
   const choices = Object.create(null) as AddonDataChoices
   for (const [addon, row] of Object.entries(r.choices as Record<string, unknown>)) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue
@@ -35,7 +35,7 @@ export function choicesStateOf(raw: unknown): AddonDataChoicesState {
     for (const [base, v] of Object.entries(row as Record<string, unknown>)) if (typeof v === 'boolean') out[base] = v && !SEALED_BASES.has(base)
     choices[addon] = out
   }
-  return { status: 'ok', choices, masked: masked ?? choices, records, gens }
+  return { status: 'ok', choices, masked: masked ?? choices, records, gens, epochs }
 }
 
 function bridge(): NonNullable<NonNullable<typeof window.tangu>['addonDataAccess']> | null {

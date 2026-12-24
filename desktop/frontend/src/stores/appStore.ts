@@ -631,7 +631,8 @@ export const useApp = create<AppState>((set, get) => ({
     // 见 backendManager.getToken),会把新用户误判为已配置。真实凭证只看 authStatus.loggedIn(读 auth.json,
     // 不含本地回退)+ 直连 provider。
     // 带文件地址进来的人是来看那一页的(邀请链接同意后也走这里):这次不盖住它,下次正常打开再引导。
-    const guideAllowed = PRODUCT.onboarding !== false && !(window as { __FORSION_OPEN_TARGET__?: boolean }).__FORSION_OPEN_TARGET__
+    // 组织的 Unit 是自动建好的,登录和引擎都配好了:不引导,升级后的「更新了什么」也只在个人那边看。
+    const guideAllowed = PRODUCT.onboarding !== false && window.tangu?.orgUnit !== true && !(window as { __FORSION_OPEN_TARGET__?: boolean }).__FORSION_OPEN_TARGET__
     if (guideAllowed && stored && window.tangu?.envCheck) {
       try {
         if (!localStorage.getItem(ONBOARDING_DISMISS_KEY)) {

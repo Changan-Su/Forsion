@@ -3,6 +3,7 @@ package com.forsion.tangu;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
@@ -13,6 +14,7 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 
 import java.util.Collections;
@@ -128,6 +130,14 @@ public class AppActivity extends BridgeActivity {
             return;
         }
         super.onNewIntent(intent);
+    }
+
+    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。 */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        PluginHandle back = getBridge() == null ? null : getBridge().getPlugin("NativeBack");
+        if (back == null || !(back.getInstance() instanceof NativeBackPlugin)) return super.dispatchTouchEvent(event);
+        return ((NativeBackPlugin) back.getInstance()).dispatching(event, () -> super.dispatchTouchEvent(event));
     }
 
     @Override

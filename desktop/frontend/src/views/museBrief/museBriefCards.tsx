@@ -12,7 +12,8 @@ import { panelToast } from '../../components/PanelNotice'
 import { displaySessionTitle } from '../../sessionTitle'
 import { formatDayTime, formatRelative } from '../../format/time'
 import { formatRepeat } from '../../format/repeat'
-import { trackWhen } from '../../components/museViewFormat'
+import { colTime, trackWhen } from '../../components/museViewFormat'
+import { backText, pauseWhy, useQuotaTry } from '../../components/museQuotaPause'
 import { wakeMuse } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
 import type { AgentScheduleEntry, MuseStatusInfo, MuseTodo } from '../../types'
@@ -159,7 +160,18 @@ export function SegmentLine({ s }: { s: JournalSegment }): React.JSX.Element {
 export function StatusBody({ status }: { status: MuseStatusInfo | null | undefined }): React.JSX.Element {
   const { t } = useI18n()
   const [waking, setWaking] = useState(false)
+  const pause = status?.enabled && !status.running && status.quotaPause?.phase === 'stopped' ? status.quotaPause : null
+  const quotaTry = useQuotaTry(pause)
   if (!status) return <div className="msb-blank" aria-busy={status === undefined || undefined} />
+  if (pause) return (
+    <>
+      <div className="msb-big" data-quota-pause=""><b>{t('quotaPause.state')}</b><span>{pauseWhy(pause, t)}</span></div>
+      <div className="msb-sub">{colTime(backText(pause, t))}</div>
+      <div className="msb-foot">{quotaTry.trying
+        ? <span>{t('quotaPause.trying')}</span>
+        : <button type="button" className="msb-pill" data-action="quota-try" onClick={quotaTry.tryNow}><ArrowUpRight size={12} />{t('quotaPause.try')}</button>}</div>
+    </>
+  )
   const big = !status.enabled ? t('museBrief.status.off') : status.running ? t('museBrief.status.running') : status.sleepUntil ? t('museBrief.status.sleeping') : t('museBrief.status.idle')
   const sub = status.lastCycleAt ? t('museBrief.status.woke', { ago: formatRelative(status.lastCycleAt) }) : t('museBrief.status.never')
   const next = status.sleepUntil ? t('museBrief.status.until', { time: formatDayTime(status.sleepUntil) }) : status.heartbeatMinutes ? t('museBrief.status.every', { n: status.heartbeatMinutes }) : ''

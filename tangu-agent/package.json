@@ -1,6 +1,6 @@
 {
   "name": "@forsion/tangu-agent",
-  "version": "2.14.26",
+  "version": "2.14.29",
   "license": "Apache-2.0",
   "description": "Tangu Agent — 与宿主无关的服务端 agent runtime;可作为 Forsion 微后端插件,也可独立运行(云端大脑客户端)。",
   "type": "module",
@@ -33,6 +33,7 @@
     "test:watch": "vitest",
     "e2e:direct": "node scripts/direct-offline.e2e.mjs",
     "e2e:runrecovery": "node scripts/run-recovery.repro.mjs",
+    "e2e:channelresume": "node scripts/channel-resume.repro.mjs",
     "repro:musedarkwake": "node scripts/muse-darkwake.repro.mjs",
     "prelive:harness": "npm run build",
     "live:harness": "node scripts/live-harness.mjs",

@@ -23,7 +23,7 @@ export interface McpServerConfig {
   url?: string;
   transport?: 'stdio' | 'http' | 'sse';
   headers?: Record<string, string>;
-  /** 单次工具调用超时(默认 60s)。 */
+  /** 单次工具调用的硬时限,server 报进度也不延长。不设 = 60s 没有结果也没有进度才超时,一直报进度最多等 30min。 */
   timeoutMs?: number;
   /** false=配置保留但不连接(导入的外来配置默认 false,用户显式启用)。缺省 true。 */
   enabled?: boolean;

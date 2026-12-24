@@ -40,7 +40,9 @@ import { registerAgentSyncIdentity } from '../../services/cloudSyncAccount.js';
 import { assertToolDefinitions } from '../../tools/toolDefinitionValidation.js';
 import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
+import { hostedBackgroundAgent } from '../../core/version.js';
 import { hostedImages } from './hostedImages.js';
+import { hostedVideos } from './hostedVideos.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
@@ -485,10 +487,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // F1:只造惰性描述符,不发网络请求 —— 真正的上传在 streamProviderCompletion 里发生一次。
       // ⚠️ `...rest` 整体展开是契约(见 httpBrain.client.test.ts):改成逐字段挑选,client/cacheKey 等
       // 会静默消失且没有任何东西变红。signal 摘掉:AbortSignal 进 JSON.stringify 会变成 {} 白送上云。
+      // agentId 也摘掉:服务端不读,统计用的 agent 标识只经 backgroundAgent(提示词正文里的 slug 不归这里管)。
       buildProviderPayload: async (opts: BuildPayloadOpts) => {
         assertToolDefinitions(opts.tools, 'managed payload');
-        const { signal: _signal, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
-        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest };
+        const { signal: _signal, agentId: _agentId, backgroundAgent: slug, ...rest } = opts as BuildPayloadOpts & { signal?: AbortSignal };
+        const backgroundAgent = hostedBackgroundAgent(opts.client, slug);
+        return { [LAZY_MARK]: true, modelId: String((opts.model as any)?.id ?? ''), ...rest, ...(backgroundAgent ? { backgroundAgent } : {}) };
       },
       streamProviderCompletion,
       fimCompletion,
@@ -675,6 +679,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       }),
     },
     images: hostedImages(base, authHeaders),
+    videos: hostedVideos(base, authHeaders),
     // 收件箱广播拉取:旧云端无此路由 → getJson 404 回 null → [](inboxPull 静默降级)。
     // created_at 是服务端 to_char 微秒原文,原样返回给调用方做游标,不做任何时区换算。
     inbox: {

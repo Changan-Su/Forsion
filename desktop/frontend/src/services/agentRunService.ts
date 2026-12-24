@@ -178,6 +178,8 @@ export async function startRun(
   const cloudTodos = t.via === 'cloud' && cached.status === 'ready' && !!cached.scope && cached.scope === todoCloudScope(params.sessionId)
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
   // home 缺省即 cfg.modelId —— 改造前这里对 legacy cfg 的兜底与它同值,S3 删掉)。空 = 交给引擎按 profile 缺省。
+  // 手机指令由原生领取,原生只够得着本机引擎和云端;run 在别的电脑上时报了能力也没人能领,工具只会超时。
+  const capabilities = collectClientCapabilities().filter((c) => !c.startsWith('phone.') || t.via === 'phone' || t.via === 'cloud')
   const r = await engineRequest(t, '/agent/runs', {
     method: 'POST',
     body: JSON.stringify({
@@ -199,7 +201,7 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
+      client_capabilities: [...capabilities, MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(platform, cloudTodos)],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},

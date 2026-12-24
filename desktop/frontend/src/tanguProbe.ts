@@ -394,7 +394,8 @@ const basename = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).
 export async function startChat(o: TanguStartChatOptions): Promise<TanguStartChatResult> {
   const alive = typeof o?.alive === 'function' ? o.alive : () => true
   const prompt = typeof o?.prompt === 'string' ? o.prompt.trim() : ''
-  if (!prompt) return { ok: false, error: 'prompt is required' }
+  const images = o?.images ?? []
+  if (!prompt && !images.length) return { ok: false, error: 'prompt is required' }
   if (prompt.length > START_CHAT_MAX_PROMPT) return { ok: false, error: `prompt is too long (max ${START_CHAT_MAX_PROMPT} characters)` }
   const modelId = typeof o.modelId === 'string' ? o.modelId.trim() : undefined
   if (modelId && !readModels().some(m => m.id === modelId)) return { ok: false, error: `unknown model: ${modelId}` }
@@ -416,6 +417,10 @@ export async function startChat(o: TanguStartChatOptions): Promise<TanguStartCha
   if (modelId) app.setNewChatModel(modelId)
   if (o.thinkingLevel !== undefined) app.setNewChatCfg(c => ({ ...c, thinkingLevel: o.thinkingLevel }))
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+  if (images.length) { // 图片只进输入框:发不发由用户按
+    app.setPendingShare({ text: prompt, files: images.map((f) => new File([f.bytes as BlobPart], f.name, { type: f.mime })) })
+    return { ok: true }
+  }
   if (!o.send) {
     app.setPendingDraft(prompt)
     return { ok: true }

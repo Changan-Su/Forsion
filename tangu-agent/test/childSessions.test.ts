@@ -20,6 +20,7 @@ import { createRun } from '../src/services/runStore.js';
 import { enqueueRun, activeSessionIds } from '../src/services/agentLoop.js';
 import { childSessionsProvider } from '../src/tools/builtin/childSessions.js';
 import { branchSession } from '../src/services/sessionBranch.js';
+import { saveAgent } from '../src/agents/agentRegistry.js';
 import { appendProactiveMessage } from '../src/services/proactiveMessage.js';
 import { existingTopic, startChildSession, CHILD_UPDATE_OPEN, directTopics, deliverPendingChildReports, endsWithQuestion, markAwaitingUser } from '../src/services/childSessions.js';
 import { clearRunApprovalCap, setRunApprovalCap } from '../src/services/approvals.js';
@@ -79,6 +80,8 @@ const runsOf = async (sid: string) => (await query<any[]>(`SELECT id, status, in
 const updatesIn = async (sid: string) => (await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = ? AND role = 'user' ORDER BY timestamp`, [sid]))
   .map((r) => String(r.content)).filter((c) => c.startsWith(CHILD_UPDATE_OPEN));
 
+const LONG = 'the full result of the background task, long enough to be recognised inside a longer message';
+
 describe('child sessions', () => {
   it('start_session:可见子会话继承项目与配置;子会话收尾 → 主会话收到回报并自己接着做一轮', async () => {
     await setup();
@@ -103,6 +106,8 @@ describe('child sessions', () => {
     expect(existingTopic('继续「Report B」，不要新开任务',rows)).toBe('2');
     expect(existingTopic('Edit “budget”, do not create a new task',rows)).toBeNull();
     expect(existingTopic('新开一个「Report B」',rows)).toBeUndefined();
+    for(const said of ['别开新任务,就在这里写','不要再开后台任务了','不用起新任务','别新开会话'])expect(existingTopic(said,rows),said).toBeNull();
+    for(const said of ['开个新任务','不要忘了那个任务','别开玩笑,任务呢'])expect(existingTopic(said,rows),said).toBeUndefined();
   });
 
   it('resumes a dispatch by source message and makes digest delivery retryable',async()=>{
@@ -182,6 +187,187 @@ describe('child sessions', () => {
     if (notSaid) expect(report).not.toContain(notSaid);
   });
 
+  it.each([
+    ['最终回复整段在消息里 → 只写行、不再叫醒', `结果如下:\n\n${LONG.replace(/ /g, '  ')}`, LONG, '已完成,结果在上面。', 0, false],
+    ['短回复和消息一样 → 只写行', '2', '2', '一共 2 个。', 0, false],
+    ['只差看不见的字符 → 只写行', '已核对\uFFFC三份\u200B记录', '已核对三份记录', '三份都核对好了。', 0, false],
+    ['短回复只是碰巧出现在消息里 → 照常叫醒', '检查了 20 个文件', '2', '收到。', 1, false],
+    ['转达时问了用户 → 只写行,并置「等你」', LONG, LONG, '做完了,要我再改改吗?', 0, true],
+    ['中途只报进度、最后另有结论 → 照常叫醒', '进度:做完一半了', LONG, '收到。', 1, false],
+  ])('私聊的任务自己把话发回来:%s', async (_name, sent, final, parentReply, wakes, awaiting) => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'x' }); // 没有这个 Agent 的文件,私聊那一轮起不来
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    const usage = { prompt_tokens: 5, completion_tokens: 5 };
+    hook = (sid) => {
+      if (sid !== 'kid') return { content: parentReply, usage, toolCalls: [], finishReason: 'stop' };
+      held = true;
+      return gate.then(() => ({ content: final, usage, toolCalls: [], finishReason: 'stop' }));
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    try {
+      await until(async () => held);
+      expect(String(await tool('send_to_session').execute({ session_id: 'parent', message: sent }, ctx(kid)))).toMatch(/^Sent to/);
+      await until(async () => (await runsOf(P)).some((r) => r.input.fromSession && r.status === 'done') && !activeSessionIds().has(P));
+    } finally { release(); await idle(); }
+    expect((await runsOf(P)).filter((r) => r.input.childReport)).toHaveLength(wakes);
+    const ups = await updatesIn(P);
+    expect(ups).toHaveLength(1);
+    expect(ups[0]).toContain(`<child id="${kid}" title="T" status="finished">`);
+    expect(ups[0].includes('already passed this result')).toBe(!wakes);
+    const [row] = await query<any[]>('SELECT awaiting_user FROM chat_sessions WHERE id = ?', [P]);
+    expect(!!row.awaiting_user).toBe(awaiting);
+    expect((await query<any[]>('SELECT report_run_id FROM chat_sessions WHERE id = ?', [kid]))[0].report_run_id).toBeNull();
+  });
+
+  // 真跑一遍:任务写文件、写最终回复,私聊那一轮交文件;看落库的 display_files 和发出的 display_file 事件
+  const NOTE = '没有在浏览器里打开看过';
+  const usage = { prompt_tokens: 5, completion_tokens: 5 };
+  const say = (content: string) => ({ content, usage, toolCalls: [], finishReason: 'stop' });
+  const act = (name: string, ...args: Array<Record<string, unknown>>) => ({ content: '', usage, finishReason: 'tool_calls',
+    toolCalls: args.map((a, i) => ({ id: `${name}-${payloads.length}-${i}`, type: 'function', function: { name, arguments: JSON.stringify(a) } })) });
+  const directSetup = async (cfg: Record<string, unknown> = { soloAgentSlug: 'aria', agentSlug: 'aria' }): Promise<void> => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ execMode: 'host', cwd: home, extraRoots: [home], approvalMode: 'auto-edit', groupChat: false, ...cfg }), P]);
+    await saveAgent({ slug: 'aria', name: 'Aria', systemPrompt: 'x' });
+  };
+  const cardsIn = async (sid: string): Promise<any[]> => (await query<any[]>(`SELECT display_files FROM chat_messages WHERE session_id = ? AND display_files IS NOT NULL ORDER BY timestamp`, [sid]))
+    .flatMap((r) => (typeof r.display_files === 'string' ? JSON.parse(r.display_files) : r.display_files));
+  const cardEvents = async (): Promise<any[]> => (await query<any[]>(`SELECT e.payload FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id WHERE r.session_id = ? AND e.type = 'display_file' ORDER BY e.seq`, [P]))
+    .map((r) => (typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload));
+
+  it('任务写了「Not checked:」:私聊这一轮交出的每张文件卡都带上,落库也在;改完再交、全检查过的那次不沿用', async () => {
+    await directSetup();
+    for (const f of ['a.html', 'b.md']) writeFileSync(join(home!, f), 'x');
+    let final = `做好了。\n\n**Not checked：** ${NOTE}`;
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(final);
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') }, { path: join(home!, 'b.md') });
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    await until(async () => (await cardsIn(P)).length === 2);
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['a.html', NOTE], ['b.md', NOTE]]);
+    expect((await cardEvents()).map((f) => f.note)).toEqual([NOTE, NOTE]);
+    expect((await updatesIn(P))[0]).toContain('The app then shows the `Not checked:` line beside the file');
+
+    handed = false; final = '改好了,都检查过了。';
+    await tool('send_to_session').execute({ session_id: kid, message: 'SID:kid change it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 4);
+    await idle();
+    expect((await cardsIn(P)).slice(2).map((f) => 'note' in f)).toEqual([false, false]);
+    expect((await updatesIn(P))[1]).not.toContain('The app then shows the `Not checked:` line beside the file');
+  });
+
+  it('主对话同一步里自己写、自己交的文件不带;任务的文件照带', async () => {
+    await directSetup({ soloAgentSlug: 'aria', agentSlug: 'aria', noChildSessions: true });
+    writeFileSync(join(home!, 'a.html'), 'x');
+    const own = join(home!, 'agents/aria/Library/own.md');
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(`做好了。\nNot checked: ${NOTE}`);
+      if (handed) return say('做好了。');
+      handed = true;
+      const write = act('write_file', { path: own, content: 'x' });
+      return { ...write, toolCalls: [...write.toolCalls, ...act('display_file', { path: own }, { path: join(home!, 'a.html') }).toolCalls] };
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await runsOf(P)).some((r) => r.input.childReport && r.status === 'done'));
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['own.md', undefined], ['a.html', NOTE]]);
+  });
+
+  it('任务那一轮被插话拆成几条:读最后一条的「没检查」,并补进摘要', async () => {
+    await directSetup();
+    const kid = `${P}-split`;
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, parent_session_id, report_run_id) VALUES (?, 'u1', 'tangu', 'Split', 'm1', 'user', ?, ?)`, [kid, P, `${kid}-r`]);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, input, assistant_message_id) VALUES (?, ?, 'u1', 'done', '{}', ?)`, [`${kid}-r`, kid, `${kid}-1`]);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 1, 'turn_boundary', ?)`, [`${kid}-r`, JSON.stringify({ newAssistantId: `${kid}-2` })]);
+    for (const [id, content] of [[`${kid}-1`, '先写了一半'], [`${kid}-2`, `都写好了。\nNot checked: ${NOTE}`]]) {
+      await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'model', ?, 1)`, [id, kid, content]);
+    }
+    await deliverPendingChildReports();
+    await idle();
+    expect((await updatesIn(P))[0]).toContain(`先写了一半\nNot checked: ${NOTE}\n</child>`);
+  });
+
+  it('私聊漏交文件,引擎补的卡也带「没检查」', async () => {
+    // 私聊的工作目录是 Agent 自己的 Library,任务写在 home:不授权这个目录,补卡会当成工作区外的跳过
+    await directSetup();
+    let wrote = false;
+    hook = (sid) => {
+      if (sid !== 'kid') return say('做好了。');
+      if (wrote) return say(`做好了。\nNot checked: ${NOTE}`);
+      wrote = true;
+      return act('write_file', { path: 'page.html', content: '<html></html>' });
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 1);
+    await idle();
+    expect((await cardsIn(P)).map((f) => [f.name, f.note])).toEqual([['page.html', NOTE]]);
+  });
+
+  it('任务先用 send_to_session 把结果发来:处理那条消息的一轮带上,之后的回报只写行', async () => {
+    await directSetup();
+    writeFileSync(join(home!, 'a.html'), 'x');
+    const final = `${LONG}\nNot checked: ${NOTE}`;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let held = false; let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') { held = true; return gate.then(() => say(final)); }
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') });
+    };
+    const kid = idOf(String(await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx())));
+    try {
+      await until(async () => held);
+      await tool('send_to_session').execute({ session_id: 'parent', message: final }, ctx(kid));
+      await until(async () => (await cardsIn(P)).length === 1 && !activeSessionIds().has(P));
+    } finally { release(); await idle(); }
+    expect((await cardsIn(P)).map((f) => f.note)).toEqual([NOTE]);
+    expect((await runsOf(P)).filter((r) => r.input.childReport)).toHaveLength(0);
+    expect((await updatesIn(P))[0]).toContain('already passed this result');
+  });
+
+  it('普通会话的子会话写了这一行:文件卡不带,指示也不提', async () => {
+    await directSetup({});
+    writeFileSync(join(home!, 'a.html'), 'x');
+    let handed = false;
+    hook = (sid) => {
+      if (sid === 'kid') return say(`做好了。\nNot checked: ${NOTE}`);
+      if (handed) return say('做好了。');
+      handed = true;
+      return act('display_file', { path: join(home!, 'a.html') });
+    };
+    await tool('start_session').execute({ title: 'T', message: 'SID:kid do it' }, ctx());
+    await until(async () => (await cardsIn(P)).length === 1);
+    await idle();
+    expect('note' in (await cardsIn(P))[0]).toBe(false);
+    expect((await updatesIn(P))[0]).not.toContain('The app then shows the `Not checked:` line beside the file');
+  });
+
+  it('长回报截断后仍留着「没检查」一行;只写行不起轮时要求主对话自己说', async () => {
+    await directSetup();
+    reply = `${'长'.repeat(3000)}\nNot checked: ${NOTE}`;
+    writeFileSync(join(home!, 'config.json'), JSON.stringify({ childSessions: { autoContinue: false } }));
+    try {
+      await tool('start_session').execute({ title: 'T', message: 'x' }, ctx());
+      const report = await until(async () => (await updatesIn(P))[0]);
+      await idle();
+      expect(report).toContain(`read_session for the rest]\nNot checked: ${NOTE}\n</child>`);
+      expect(report).not.toContain('The app then shows the `Not checked:` line beside the file');
+      expect(report).toContain('tell them that too');
+    } finally { reply = 'child result'; }
+  });
+
   it('delivers a completed direct-chat topic while a sibling is still running', async () => {
     await setup();
     await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
@@ -225,6 +411,69 @@ describe('child sessions', () => {
     expect(ups).toHaveLength(1);
     expect(ups[0]).toContain(`id="${a}"`);
     expect(ups[0]).toContain(`id="${b}"`);
+  });
+
+  it('私聊里派出去 / 转过去成功:回话写明还没做完;普通会话的回话不带这句', async () => {
+    await setup();
+    const dm = { ...ctx(), directChat: true };
+    const NOT_YET = 'no result is back yet';
+    const started = String(await tool('start_session').execute({ title: 'A', message: 'a' }, dm));
+    expect(started).toContain(NOT_YET);
+    await idle();
+    const sent = String(await tool('send_to_session').execute({ session_id: idOf(started), message: 'make it red' }, dm));
+    expect(sent).toContain(NOT_YET);
+    expect(sent).toContain('never that it is done, changed or answered');
+    expect(sent).toContain('write nothing more about this job');
+    await idle();
+    const plain = String(await tool('start_session').execute({ title: 'B', message: 'b' }, ctx()));
+    expect(plain).not.toContain(NOT_YET);
+    await idle();
+    expect(String(await tool('send_to_session').execute({ session_id: idOf(plain), message: 'x' }, ctx()))).not.toContain(NOT_YET);
+    await idle();
+  });
+
+  it('只派活的私聊里派活 / 转话:这一步已经应过,就把原话摆出来并要求不再应;没应过才让补一句', async () => {
+    await setup();
+    const step = (content: string) => () => [{ role: 'user', content: 'q' }, { role: 'assistant', content, tool_calls: [{ id: 'c' }] }, { role: 'tool', content: 'other result' }];
+    const start = async (extra: any) => { const r = String(await tool('start_session').execute({ title: 'A', message: 'a' }, { ...ctx(), directChat: true, ...extra })); await idle(); return r; };
+    const said = await start({ getWorkingMessages: step('On it,\nback soon.') });
+    expect(said).toContain('"On it, back soon."');
+    expect(said).toContain('with an empty reply');
+    expect(said).not.toContain('Only if you wrote nothing');
+    const again = String(await tool('send_to_session').execute({ session_id: idOf(said), message: 'red' }, { ...ctx(), directChat: true, getWorkingMessages: step('Changing it.') }));
+    expect(again).toContain('"Changing it."');
+    await idle();
+    // 这次调用没带正文,或拿不到工作消息:由模型自己判断
+    for (const extra of [{ getWorkingMessages: step('') }, {}]) {
+      const silent = await start(extra);
+      expect(silent).toContain('Only if you wrote nothing before this call');
+      expect(silent).not.toContain('with an empty reply');
+    }
+    expect(await start({ directChatInline: true, getWorkingMessages: step('On it.') })).not.toContain('with an empty reply');
+  });
+
+  it('只派活的私聊里没送到:要求收回「在改了」;普通会话和自己做的私聊不带', async () => {
+    await setup();
+    const send = async (c: any) => String(await tool('send_to_session').execute({ session_id: 'nope', message: 'make it red' }, c));
+    const missed = await send({ ...ctx(), directChat: true });
+    expect(missed).toMatch(/^Error: No such session/);
+    expect(missed).toContain('The message was not delivered');
+    expect(missed).toContain('take back anything you said about being on it or changing it');
+    for (const c of [ctx(), { ...ctx(), directChat: true, directChatInline: true }]) expect(await send(c)).not.toContain('not delivered');
+  });
+
+  it('私聊重试认回已经结束的任务:不说「结果还没回来」', async () => {
+    await setup();
+    await query('UPDATE chat_sessions SET agent_config=? WHERE id=?', [JSON.stringify({ soloAgentSlug: 'aria' }), P]);
+    await query("INSERT INTO agent_runs (id,session_id,user_id,status,input) VALUES ('D1',?,'u1','done',?)", [P, JSON.stringify({ userMessageId: 'request' })]);
+    const dm = { ...ctx(), directChat: true, runId: 'D1' };
+    const start = async () => String(await tool('start_session').execute({ title: 'A', message: 'a' }, dm));
+    const first = await start();
+    expect(first).toContain('no result is back yet');
+    await idle();
+    const again = await start();
+    expect(idOf(again)).toBe(idOf(first));
+    expect(again).not.toContain('no result is back yet');
   });
 
   it('用户自己在子会话里聊的轮次不回报;send_to_session 的那一轮回报', async () => {

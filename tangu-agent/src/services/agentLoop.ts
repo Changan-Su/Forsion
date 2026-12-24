@@ -78,7 +78,7 @@ import { channelSourceOf, resolveRunStandIn, standInSection } from './standInRun
 import { tightenChannelApprovalForAgent } from '../channels/runApproval.js';
 import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
 import { LENGTH_RESUME_CHECK, autoResumeMarker, interruptedNoticeMarker, type InterruptReason } from '../contracts/turnResume.js';
-import { isRecoveryHost, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
+import { isRecoveryHost, markProcessExiting, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
 import { readShutdownIntent, clearShutdownIntent } from './shutdownIntentStore.js';
 import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserRow, intentReasonForOwner, pickResumeModel, reasonFromError, repairDanglingResumes, resumeBlocker, runAgeFlags, runInput, staticResumeBlocker } from './runResume.js';
 import { accountChanged } from './cloudAccount.js';
@@ -88,6 +88,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
+import { WRITE_TOOLS } from '../tools/writeTargets.js';
 import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
@@ -100,8 +101,8 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract } from '../profiles/promptSections.js';
-import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason } from '../tools/toolRegistry.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
+import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
@@ -122,11 +123,12 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, rowCoverage, idleCompactionDue,
+  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
   tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
+import { lookbackHint, withLookbackHint } from './sessionLookback.js';
 import { releaseRunCompaction, runCompactionOperation, type CompactionCommitResult } from './runCompaction.js';
 import { isContextOverflowError, learnFromUpstreamError } from './contextWindowStore.js';
 import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, getAgent, isKnownAgentEngine, isValidSlug, libDirOf, MUSE_AGENT_SLUG, probeAgentApprovalMode, resolveMemorySlug, type NormalAgentDef } from '../agents/agentRegistry.js';
@@ -182,7 +184,7 @@ import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remote
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { channelHub } from '../channels/hub.js';
-import { markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
+import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
 import { onHandoffClosed } from '../tools/processRegistry.js';
 
@@ -294,6 +296,15 @@ export const NEW_TOPIC_NOTE = '<new_topic>The user sent the message above as a N
 export const DM_STEER_NOTE = '<while_working>The user sent the message above while you were still working on their earlier request in this chat. '
   + 'If it does not change or replace that request, answer it in a sentence or two, then go back to the earlier request in this same turn: '
   + 'redo any action that was not run because they wrote, and finish before you end the turn. If it does change the request, follow the change.</while_working>';
+
+/** 上面两段的另一份:私聊主对话只聊天和派活时用(没有 hand_off_task,手上也没有要接着做的活,要防的是没派出去就忘了)。 */
+export const NEW_TOPIC_NOTE_TASKS = '<new_topic>The user sent the message above as a NEW TOPIC (they chose "New topic" while you were working). '
+  + 'If their earlier message asked for a job and no background task has been started for it, start that one with start_session first. '
+  + 'Then handle this message on its own. Background tasks already running keep going; do not continue the old topic in this conversation.</new_topic>';
+export const DM_STEER_NOTE_TASKS = '<while_working>The user sent the message above while you were still on their earlier message in this chat. '
+  + 'Answer it in a sentence or two, or start its own background task if it is a new job. '
+  + 'Unless it cancels or changes the earlier message, anything from that one that was not run because they wrote still has to be run in this turn, start_session included. '
+  + 'Background tasks you already started keep going on their own: do not start them again and do not do their work here.</while_working>';
 
 /** 入队一条转向消息；run 非活跃返回 false（前端据此回退 startRun）。 */
 export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
@@ -1601,6 +1612,7 @@ let exiting = false;
  */
 export async function drainRunsForExit(timeoutMs: number, reason?: InterruptReason): Promise<void> {
   exiting = true;
+  markProcessExiting();
   // 「为什么停」(中断任务续跑方案 B):只给还在跑、没被别的原因中止过的 run 记,先到先得。
   // 没给原因(TUI 退出)= 照旧按中止收尾。
   if (reason) {
@@ -1658,7 +1670,7 @@ export function releaseRestartHold(id: string): boolean {
 export function restartHoldActive(): boolean { return restartHold !== null; }
 
 /** 测试用:drainRunsForExit 置了进程级「正在退出」,同一测试文件里后面的 run 还要能起。 */
-export function __resetExitForTests(): void { exiting = false; }
+export function __resetExitForTests(): void { exiting = false; markProcessExiting(false); }
 
 /** 中止所有在飞 run(dispose/卸载用)。各 run 的 finally 会自行清理 + 推进队列。 */
 export function abortAllRuns(): void {
@@ -2615,6 +2627,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 私聊文件卡兜底(services/dmTurnGates.ts):这一 run 成功写过的文件、交没交过卡(display_file / 图片卡都算)
   const dmFileWrites: Array<{ path: string; cwd?: string }> = [];
   let dmCardShown = false;
+  // 处理后台任务回报的这一轮:任务写的「没检查什么」挂到 display_file 交出的文件卡上;图片工具和表情包的卡、主对话这一轮自己写的文件不带。
+  // 同一段里的几张都带(界面每条消息只显示一次),换了段不再带;用户插过话之后,只认回报里提到名字的文件
+  let uncheckedNote = typeof input.uncheckedNote === 'string' ? input.uncheckedNote : '';
+  let uncheckedNoteOn = '';
+  let uncheckedNamedOnly = false;
   // Segment flushes drain display cards even when the same turn resumes.
   // Keep only this turn's generated outputs, never the persisted session.
   const turnImages: DisplayFileItem[] = [];
@@ -3055,6 +3072,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const memoryOff = !memUse.remember;
     const pastSessionsOff = !memUse.pastSessions;
     const visualsPref = visualsPrefOf(uiSettings);
+    // 用户说了别开新任务:startChildSession 会按同一个判定拒掉,工具面得在算之前就知道(只看起跑时这句话,一轮里不再变)
+    const noNewTask = !!dmContract && input.origin === 'client'
+      && await (await import('./childSessions.js')).ruledOutNewTask(recallQuery, sessionId, userId);
     const gate = await prepareToolGate();
     let promptTools = resolvePromptTools(profile, gate as ToolContext);
     // 这一 run 里确有 Computer Use 工具才等上面那次判定(没有就无事可做,不为它多等)。
@@ -3068,7 +3088,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ])) || undefined;
       promptTools = resolvePromptTools(profile, gate as ToolContext);
     }
-    const skillLoadout = await loadSkillLoadout(userId, appId, { ...agentConfig, execMode, planMode }, shelved.skills, promptTools);
+    // 私聊主对话这一轮是不是只聊天和派活:契约段、尾部提示、插话与收尾的提醒都看这一个值。它只取决于会话设置和这一轮的来源,
+    // 不逐轮变,进稳定前缀不打断缓存。
+    const dmDelegates = directChatDelegates(gate, promptTools.tools);
+    const skillLoadout = await loadSkillLoadout(userId, appId, { ...agentConfig, execMode, planMode }, shelved.skills, promptTools,
+      dmDelegates ? resolvePromptTools(profile, { ...gate, directChat: undefined, client: undefined, clientCapabilities: undefined } as ToolContext) : undefined); // 任务的 run 不带客户端能力,画卡这类它也没有
     const toolGateCtx = { ...gate, enabledSkillIds: skillLoadout.enabledSkillIds, userInvokedSkillIds: skillLoadout.requested.map(s => s.id) };
     const slots = promptSlots<PromptTools>(systemParts, promptTools);
     const promptSections = profile.promptSections({ ...{ promptTools }, execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox,
@@ -3153,7 +3177,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 3b') Agent 私聊契约(私聊聊天化第二步):说话短、像聊天;不改工具面。紧跟在输出风格段后面:它在长短和格式上盖过输出风格段
     //      (放在 2c 时真模型仍照输出风格段贴表格,live 12-19)。静态文本,不碎前缀缓存。
     // 通道绑定读不出来(null)按「连着」算:不给私聊契约(那边有自己的纯文本规矩)。子会话回报 / 后台续报落在私聊里,照样短说。
-    if (dmContract) systemParts.push(dmContract);
+    if (dmContract) systemParts.push(dmDelegates ? directChatTasksSection({ phone: [...promptTools.tools.keys()].some((n) => n.startsWith('phone_')) }) : dmContract);
     // 3b'') 插件模式的契约段:固定在引擎契约之后,前后由宿主标明来源;它不能改身份、安全、审批、记忆这几段,也不给工具。
     if (modeSpec) systemParts.push(pluginModeContractSection(modeSpec));
     // 私聊收尾两道闸(services/dmTurnGates.ts)只管:用户在这台电脑上的私聊这一轮,或子会话回报那一轮;远程起的 / 被远端插过话的、后台续报的不管
@@ -3168,7 +3192,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     { const ms = maskSettings(); if (ms.action === 'mask' && (ms.secrets || ms.personal) && !maskSkipped) systemParts.push(MASKING_SECTION); }
     // 持久化契约:计划模式不注入(只读工具集与「carry through implementation」矛盾,且计划模式有自己的流程段);
     // chat 不注入(PRESET_TABLE.persistence=false:一轮=一次发言,Conversation Contract 反向要求「答完就停」)。
-    if (!planMode && ps.persistence && !modeSpec?.off.has('delivery')) systemParts.push(PERSISTENCE_SECTION);
+    // 私聊主对话只派活时也不注入:「自己做完、自己核对」与它的契约相反。
+    if (!planMode && ps.persistence && !dmDelegates && !modeSpec?.off.has('delivery')) systemParts.push(PERSISTENCE_SECTION);
+    // 私聊派出的后台任务:写文件、自查、被拒之后的做法。放稳定段,这个会话每一轮都在。
+    if (!planMode && !dmContract && profile.capabilities.hostExec && await isDmTaskSession(sessionId, userId)) { segAt('system:dmTask'); systemParts.push(DM_TASK_SECTION); }
     // 3c) 可视化卡片段:与 sketch 工具**同一个判定源**(sketchEnabledFor),CLI/TUI run 两者一起缺席。
     //     常驻段管「什么时候该画 + 怎么画到下限之上」;本轮信号对比较/流程/数据形状再加一次定向提醒,
     //     不等用户必须说「画」。子代理走 subAgent.ts 自己的提示装配,天然不经过这里。
@@ -3288,7 +3315,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     // 5c) 其他 Agent 名册(仅 host、非子代理、非团队成员 —— delegate / start_discussion 在那些 run 里本就不可见)。
     if (execMode === 'host' && ps.hostExtras && !isTeamMember && !agentConfig.delegatedFrom && !standIn) { // 分身委派不了别的 Agent,不给名册
-      try { const roster = await buildAgentRoster(activeAgentSlug); if (roster) systemParts.push(roster); }
+      try { const roster = await buildAgentRoster(activeAgentSlug, { viaTasks: dmDelegates }); if (roster) systemParts.push(roster); }
       catch (e) { console.warn('[agent-core] agent roster skipped:', (e as Error)?.message || e); }
     }
     ctxMark('agentFolder');
@@ -3408,10 +3435,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         hostSandbox: runHostSandbox,
         execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
         directChat: dmContract ? true : undefined,
+        directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat, noNewTask }) ? true : undefined,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
+        compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
         remote,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
@@ -3733,11 +3762,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         '). Report the gap. A read failure leaves installation status unknown. Do not change settings.');
     }
     if (skillLoadout.requested.length) {
+      // 私聊主对话只派活:照技能动手要的工具多半在后台任务那边,由任务自己装;装不了的,主对话读了把要点写进 brief
+      const how = (s: (typeof skillLoadout.requested)[number]): string => !dmDelegates ? '' : s.taskLoads
+        ? ` [${s.taskOnly ? 'needs a background task' : 'if it needs a tool you do not have here, use a background task'}: the brief must tell it to call \`use_skill\` with this id first]`
+        : ` [${s.taskOnly ? 'needs a background task, which' : 'if it needs a tool you do not have here, use a background task, which'} cannot load this skill: call \`use_skill\` here and copy the instructions it needs into the brief]`;
       const directive =
         '## Designated Skills for This Turn (must use)\n' +
-        'The user has named the following skills for this message via /skill. Before answering, **first** call `use_skill` (passing its id) for each one to obtain the full instructions, then act accordingly; other skills can still be loaded on demand via use_skill:\n' +
+        (dmDelegates
+          ? 'The user has named the following skills for this message via /skill. Follow each one: if talking and the tools you have here are enough, call `use_skill` (passing its id) first and act on it; otherwise start a background task with `start_session` as noted on its line. Do not tell the user the skill is unavailable:\n'
+          : 'The user has named the following skills for this message via /skill. Before answering, **first** call `use_skill` (passing its id) for each one to obtain the full instructions, then act accordingly; other skills can still be loaded on demand via use_skill:\n') +
         skillLoadout.requested
-          .map((s) => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}`)
+          .map((s) => `- ${s.name} (id: \`${s.id}\`)${s.description ? ` — ${s.description}` : ''}${how(s)}`)
           .join('\n');
       appendToLastUserMessage(directive);
     }
@@ -3785,12 +3820,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const mentioned = (await Promise.all(mentionSlugs.map((s) => getAgent(s).catch(() => null))))
         .filter(Boolean) as Array<{ slug: string; name: string; description?: string }>;
       if (mentioned.length) {
+        const DELEGATE_WAY = '- `delegate` with the matching `agentSlug` — a quick subtask (the subagent runs with that agent\'s persona and returns a report). Use for fetch/search/analysis you just need an answer to.\n';
         const directive =
           '## Mentioned Agents for This Turn\n' +
-          'The user @-mentioned the following agents for this message. When their expertise fits the request, involve them and then synthesize the result into your reply. ' +
-          (agentConfig.noChildSessions === true ? 'Use:\n' : 'Two ways, pick per the task:\n' +
+          (dmDelegates
+            ? 'The user @-mentioned the following agents for this message. You cannot involve them from this chat: neither tool below is yours here. When their expertise fits the request, start a background task with `start_session`, and write in its brief which agent to involve, by slug, and which of these two tools the task should use:\n'
+            : 'The user @-mentioned the following agents for this message. When their expertise fits the request, involve them and then synthesize the result into your reply. ') +
+          (dmDelegates ? DELEGATE_WAY : agentConfig.noChildSessions === true ? 'Use:\n' : 'Two ways, pick per the task:\n' +
           // 「不开子会话」开着时 delegate 不在工具表里,这一条不说
-          '- `delegate` with the matching `agentSlug` — a quick subtask (the subagent runs with that agent\'s persona and returns a report). Use for fetch/search/analysis you just need an answer to.\n') +
+          DELEGATE_WAY) +
           '- `start_discussion` with `peer` = the matching slug — a genuine back-and-forth deliberation (a fork of you debates them until both sides are done; collect it with `wait_discussion`). Use when the question benefits from real discussion/disagreement.\n' +
           'Mentioned agents:\n' +
           mentioned.map((a) => `- ${a.name} (slug: \`${a.slug}\`)${a.description ? ` — ${a.description}` : ''}`).join('\n');
@@ -3863,8 +3901,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         follow: ' Additions and corrections to a background task go to that task too; do not redo its work here.',
         settle: ' When a task needs an answer from the user, ask here in your own words and pass the reply on with send_to_session. A task reported as stopped was stopped, not failed: acknowledge it in a sentence and do not start it again unless the user asks.',
       } : { start: '', follow: '', settle: '' };
-      appendToLastUserMessage('Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available' + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug) + topicHint +
-        (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.':''));
+      appendToLastUserMessage((dmDelegates
+        ? 'Direct chat: answer here, and hand every new job (something to make, change, run or research) to start_session right away'
+        : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug) + topicHint +
+        (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.'
+          :exactTopic===null?' The user ruled out a new task: never call start_session for this message. If it clearly continues one of the recent topics, use send_to_session; otherwise do the work yourself right here in this turn.':''));
 
     }
     // C-3 一次性 hint(Muse 每周期的 kickoff 摘要走这条):只进本 run 上下文,**不落 chat_messages、
@@ -3920,11 +3961,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
       if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
+      if (firstUser >= 0) uncheckedNamedOnly = true;
       // 私聊:这一轮动过手了(有工具调用)才算「干活时插话」;下面重置前先记下
       const dmWorking = !!dmContract && allToolCalls.length > 0;
       // 收尾闸要用:清空 allToolCalls 之前记下被跳过的动作,和之前还欠着的合在一起(连着插话几次不丢账)。
       // 「另起话题」:那句本来就是叫它把手上的挪走 —— 欠账和这一 run 写过的文件都清掉(旧活的稿子不挂到新话题的回答上)。
-      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; }
+      if (msgs.some((m) => !m.machine && m.newTopic)) { dmSteer = null; dmFileWrites.length = 0; uncheckedNote = ''; }
       else if (dmWorking && firstUser >= 0) {
         const skips = steeredSkips(allToolCalls, allToolResults);
         dmSteer = { left: [...(dmSteer?.left ?? []), ...skips], hadSkips: !!dmSteer?.hadSkips || skips.length > 0, callsSince: 0 };
@@ -3980,7 +4022,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           : images.length ? toImageParts(m.content, images) : m.content } as ChatMessage;
         // 「另起话题」:只进这一轮的上下文(不落库、界面不画),告诉模型这句是新话题、先把手头的挪出去
         // 私聊里干活时插话(DM_STEER_NOTE):同样只进这一轮,只给第一条用户插话
-        const note = !m.machine && m.newTopic ? NEW_TOPIC_NOTE : !m.machine && dmWorking && m === msgs[firstUser] ? DM_STEER_NOTE : null;
+        const note = !m.machine && m.newTopic ? (dmDelegates ? NEW_TOPIC_NOTE_TASKS : NEW_TOPIC_NOTE) : !m.machine && dmWorking && m === msgs[firstUser] ? (dmDelegates ? DM_STEER_NOTE_TASKS : DM_STEER_NOTE) : null;
         if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
@@ -4079,6 +4121,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
     };
     const toolCtx: ToolContext = {
+      compactionUnsaved: () => !!checkpoint.pending,
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
       timeZone: requestZone,
@@ -4091,6 +4134,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await publish(runId, 'team_speech', { text, requestReply });
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
+      videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,
@@ -4121,6 +4165,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (pendingDisplayFiles.length >= MAX_DISPLAY_FILES_PER_RUN) throw new Error('File card limit reached. No additional card was accepted.');
         if (item && typeof item.name === 'string' && (item.path || item.dataUrl) && pendingDisplayFiles.length < MAX_DISPLAY_FILES_PER_RUN) {
           dmCardShown = true;
+          delete item.note; // 只由引擎填:工具(含插件的)自己带来的不算
+          // 同一批里先写后交的,写入还没记进 dmFileWrites,从这一批的调用里认
+          const own = () => [...dmFileWrites, ...fileWritesOf(allToolCalls, allToolCalls.map((c) => ({ tool_call_id: c.id }))).map((p) => ({ path: p, cwd }))];
+          if (uncheckedNote && item.path && !item.source && (!uncheckedNoteOn || uncheckedNoteOn === currentAssistantId)
+            && (!uncheckedNamedOnly || String(input.message || '').includes(item.name))
+            && !own().some((w) => path.resolve(w.cwd || '/', w.path) === item.path)) {
+            uncheckedNoteOn = currentAssistantId;
+            item.note = uncheckedNote; // 改原对象:trackCard 按对象引用找凭证
+          }
           trackCard(item, pendingDisplayFiles.length);
           pendingDisplayFiles.push(item);
           rememberImages([item]);
@@ -4197,12 +4250,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let parkedSeq = 0;
     let parkedWake: (() => void) | null = null; // 收尾闸门等拍板时挂的唤醒
     // 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):只给本机交互 run —— 远程(含中途被远端插话染色)/ 通道 / 无人值守 / 团队成员不移交,
-    // 每次调用现判。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
+    // 每次调用现判。到时限移交(run_bash)同一口径:无人值守的 run 自己取不走结局(takeBgRows 同一道闸),
+    // 且交回那一轮不带 input.background,Muse 的会被 runCategory 算成本机来源;所以无人值守到时限仍是停掉。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
     const handoffAllowed = (): boolean => execMode === 'host' && !isTeamMember && runCategory(input, runId) === 'local';
     // 一条插话只移交一条命令:同一批里后面那条串行命令起跑时它还排着,但不能再把那条也挤进后台(两条并发跑,
     // 后一条可能读到前一条没写完的产物,Codex 11-21 P1-6)。远端插话不移交(路由在入队之后才染色,这里按消息自己的标记判)。
     const claimedSteers = new Set<string>();
     const steerHandoff: NonNullable<ToolContext['steerHandoff']> = {
+      allowed: handoffAllowed,
       pending: () => handoffAllowed() && !!steerQueue.get(runId)?.some((m) => !m.machine && !m.viaRemote && !claimedSteers.has(m.id)),
       claim: () => { for (const m of steerQueue.get(runId) || []) claimedSteers.add(m.id); },
       onSteer: (cb) => onSteerArrival(runId, cb),
@@ -4264,6 +4319,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
     const columnErrors = new WeakMap<ToolCall, string>();
+    // 本批里已有命令移交进后台、还在跑:后面的命令和改文件是按「它已经跑完」写的,照跑就会和它并发、读到没写完的产物。
+    let batchCommandRunning = false;
     const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }, step = currentStep): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       const startedAt = Date.now();
@@ -4288,8 +4345,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (denied) return mkRejected(call, startedAt, parallelGroup, denied, ptc?.parentCallId, blocked);
         if (hiddenForNoImages.includes(name)) return mkRejected(call, startedAt, parallelGroup,
           `Tool "${name}" was not run. ${computerUseUnavailableReason(toolGateCtx.computerUseUnavailable)}`, ptc?.parentCallId, blocked);
+        if (withheldFromDirectChat(profile, toolCtx, name)) return mkRejected(call, startedAt, parallelGroup, directChatRefusal(name), ptc?.parentCallId, blocked);
       }
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
+      if (!ptc && batchCommandRunning) {
+        const name = canonicalToolName(call.function.name);
+        if (name === 'run_bash' || name === 'run_background' || WRITE_TOOLS.has(name)) {
+          return mkRejected(call, startedAt, parallelGroup, 'Not run: an earlier command in this same batch is still running in the background. Issue this call again only if it does not depend on that command having finished.', undefined, 'command_running');
+        }
+      }
       // 商店卡片已经画出来了还要 sketch / intelligent_ui = 同一批插件画两遍(10-17 live 6 次里 2 次);标志见 marketplaceCardsShown。
       if ((isHtmlCardTool(call.function.name) || call.function.name === 'intelligent_ui') && !visualAsked
         && marketplaceCardsShown && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY)) {
@@ -4578,9 +4642,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Keep the stored and published results unchanged.
       const visible: ChatMessage[] = [];
       const toolResults: any[] = [];
+      batchCommandRunning = false;
       for (let i = 0; i < calls.length;) {
         if (!canRunToolInParallel(calls[i])) {
           const single = await executeOneToolCall(calls[i]);
+          if (single.toolResult.metadata?.shellRunning) batchCommandRunning = true;
           void noteCallDone(single.toolResult); // 不等:下一个调用开始时的那次进度写会把它合进去
           toolResults.push(single.toolResult);
           if (hasMarketplaceCards([single.toolResult])) marketplaceCardsShown = true;
@@ -4606,6 +4672,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
         i += batch.length;
       }
+      batchCommandRunning = false;
       return { toolResults, visible };
     };
     /** 挂起调用兑现后,把结果放回它原来的位置:模型面 = 工具消息原位(仍是工具数据,不升格成用户话);落库面 = 所在段的
@@ -4852,6 +4919,21 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             console.warn(`[agent-core] run=${runId} idle compaction failed: ${cr.reason}`);
             return receipt;
           }
+          // 估算 → 实测口径的换算比例,按改动前的上下文算
+          const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
+          const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
+          const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
+          /** 机械折叠,仍放不下再从最旧处裁(trim 为真时)。返回要并进回执的字段;什么都没动 → undefined。 */
+          const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
+            const r = compactContext(workingMessages);
+            if (r.changed) contextUsage.invalidate();
+            // Preserve the latest real user message; attachment surrogates are not its identity.
+            const trim = trimIfOver()
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
+              : { dropped: 0 };
+            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
+            return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;
+          };
           if (cr.ok && cr.summary) {
             // Operation has atomically claimed commit; Skip now reports already_settled.
             workingMessages.splice(0, workingMessages.length, ...candidate);
@@ -4859,21 +4941,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             contextUsage.invalidate();
             const persisted = await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
+            // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
+            // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
+            // 折叠 / 裁掉的行都在它之后,下个 run 照样原样回放。次数还没用过时不动余下的原文,放不放得下由上游说了算。
+            const left = contextUsage.estimate(workingMessages, toolsOverhead) * scale;
+            if (cr.shrunk && overflowRecovered && left > (reason === 'overflow' ? compactAt * 0.7 : compactAt)) {
+              receipt = { ...receipt, ...mechanicalFallback(() => true) };
+            }
           } else {
-            const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
-            const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
-            const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
-            const r = compactContext(workingMessages);
-            if (r.changed) contextUsage.invalidate();
-            // Preserve the latest real user message; attachment surrogates are not its identity.
-            const trim = reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
-              : { dropped: 0 };
-            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
-            if (r.changed || trim.dropped) {
+            const fell = mechanicalFallback(() => reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt);
+            if (fell) {
               changed = true;
-              receipt = { phase: 'compacted', changed, fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) };
-            } else console.warn(`[agent-core] run=${runId} compaction did not change context: ${cr.reason}`);
+              receipt = { phase: 'compacted', changed, ...fell };
+            }
+            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : 'context unchanged'}: ${cr.reason}`);
           }
           const afterTokens = contextUsage.estimate(workingMessages, toolsOverhead);
           compactionGuard.record(afterTokens, ctxWindowTokens, workingMessages, compactAt);
@@ -4882,6 +4963,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
     };
+    // 摘要旁「可以查回原话」的提示:按摘要正文记住判过的结果,同一份摘要下每次请求字节相同(前缀缓存)
+    let lookback = { summary: '', hint: '' };
     let modelFallbackNoted = false; // 服务端「停用模型已改用 X」的提示,一个 run 只记一次
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (ac.signal.aborted) throw new AbortLikeError();
@@ -5012,14 +5095,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const musePrompt = input.background === 'muse' ? estimateMessagesTokens(workingMessages) + toolsOverhead : 0;
       const museLimit = input.background === 'muse'
         ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
+      const summaryText = String(workingMessages.find(isSummaryMessage)?.content ?? '');
+      if (summaryText !== lookback.summary) {
+        const catalog = new Set(currentCatalog.map((t) => t.name)); // 按需加载的;没有 load_tools 时是空的
+        const names = ['search_sessions', 'read_session'];
+        const offered = !!summaryText && names.every((n) => currentStep.bindings.has(n) || catalog.has(n));
+        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n)), !!checkpoint.pending) : '';
+        // null = 没查成:这一轮不提示,也不记,下一轮再判
+        lookback = hint === null ? { summary: '', hint: '' } : { summary: summaryText, hint };
+      }
       const payload = await withLlmRetry(
         () => buildProviderPayload({
         model,
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
-          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
+        messages: withLookbackHint(withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lastIter ? '' : lookback.hint), // 末轮不发工具
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
@@ -5841,12 +5933,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // —— 私聊插话后接着做(12-19 用户定,services/dmTurnGates.ts):干活时被插话、答完就要收尾,
         //    而被跳过的动作没重做(或插话后一个工具都没调)→ 催一次。插话叫停 / 改了活的,模型照提示什么都不写,按没催过收尾。——
         // 多留两轮给验证回路(同作品卡补催的算法):催完要能做、做完还要能验
-        const steerLeft = dmSteer && dmGateRun() && !dmSteerNudged && !lastIter && iteration < maxIterations - 4
+        // 只派活的主对话:只催被跳过的动作。「插话后一个工具都没调」在这里是常态 —— 活已经在后台,催它接着做会让它再派一遍
+        const steerLeft = dmSteer && dmGateRun() && (!dmDelegates || dmSteer.left.length > 0) && !dmSteerNudged && !lastIter && iteration < maxIterations - 4
           ? steerLeftovers(dmSteer) : null;
         if (steerLeft) {
           dmSteerNudged = true;
           const replyMsg = pushTurn();
-          const nudgeMsg = { role: 'user', content: dmSteerResumeNotice(steerLeft) } as ChatMessage; // 不落库不上屏
+          const nudgeMsg = { role: 'user', content: dmSteerResumeNotice(steerLeft, dmDelegates) } as ChatMessage; // 不落库不上屏
           workingMessages.push(nudgeMsg);
           markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'dm_steer_resume', iteration, skipped: steerLeft.length });
@@ -5947,7 +6040,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               }
               for (const r of rows) {
                 const kidCwd = parse(r.agent_config)?.cwd;
-                for (const p of fileWritesOf(parse(r.tool_calls) || [], parse(r.tool_results) || [])) written.push({ path: p, cwd: typeof kidCwd === 'string' && kidCwd ? kidCwd : cwd });
+                for (const p of fileWritesOf(parse(r.tool_calls) || [], parse(r.tool_results) || [], true)) written.push({ path: p, cwd: typeof kidCwd === 'string' && kidCwd ? kidCwd : cwd });
               }
             }
             // 只挂工作区里的(本轮 cwd 与授权的其他根之内);凭据文件由 display_file 自己的读路径检查再拦一道

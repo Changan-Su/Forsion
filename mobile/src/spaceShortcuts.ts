@@ -48,7 +48,7 @@ function publishSoon(): void {
 
 let installed = false
 export function installSpaceShortcuts(): void {
-  if (installed || WINDOW_SPACE_ID || !Capacitor.isNativePlatform()) return
+  if (installed || WINDOW_SPACE_ID || !Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('SpaceShortcuts')) return
   installed = true
 
   publishSoon()

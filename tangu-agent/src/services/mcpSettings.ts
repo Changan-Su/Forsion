@@ -1,5 +1,6 @@
 import { updateSection } from '../core/config.js';
 import { loadRawMcpServers } from '../mcp/config.js';
+import { fenceMcpText } from '../mcp/toolBridge.js';
 import { deps } from '../seams/runtime.js';
 import { McpInputError, checkMcpNames, mergeMcpImport, parseMcpInput, patchMcpEntry, validateMcpName, type McpServerMap } from '../contracts/mcpConfig.js';
 
@@ -45,6 +46,8 @@ export function readMcpSettings(name?: string): string {
       toolCount: s?.toolCount ?? 0,
       // 原因交给模型才能自己改配置(D30):manager 已按值遮过密钥,这里再把地址收成 origin(查询串里常带令牌)
       ...(s?.status === 'needs-login' ? { note: 'The user must sign in to this server under Settings → MCP servers.' } : s?.error ? { error: `Connection failed: ${originsOnly(s.error).slice(0, 300)}` } : {}),
+      // 本地 server 自己打印的内容:第三方文本,圈进不可信围栏
+      ...(s?.serverOutput ? { serverOutput: fenceMcpText(n, originsOnly(s.serverOutput), 2000) } : {}),
       ...(s?.origin ? { origin: s.origin } : {}),
     };
   });

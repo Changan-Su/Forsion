@@ -3201,7 +3201,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -4149,7 +4149,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -5555,7 +5555,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -7190,7 +7190,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -8288,7 +8288,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -9195,7 +9195,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -10601,7 +10601,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -12236,7 +12236,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -13910,7 +13910,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",
@@ -17089,7 +17089,7 @@
             },
             "message": {
               "type": "string",
-              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like."
+              "description": "The complete brief: goal, the context it needs, constraints, and what done looks like. Do not ask it to send or report the result back: its final reply comes back to you automatically."
             },
             "context": {
               "type": "string",

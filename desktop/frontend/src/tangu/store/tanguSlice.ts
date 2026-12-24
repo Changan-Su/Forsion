@@ -530,11 +530,12 @@ const planAutoStart = new Set<string>()
  * deskCapture 不需要这道闸是因为它的效果朝**引擎**去(截图 POST 回去),引擎侧先到先得、其余
  * 410;而界面动作是终局的、朝渲染端去,引擎那边没有可仲裁的位置。
  *
- * ⚠️ 已知降级(接受):渲染端 reload 会连着模块级 Set 一起没,该 run 后续的界面动作在所有窗口
+ * ⚠️ 已知降级(接受):渲染端 reload 会连着模块级 Map 一起没,该 run 后续的界面动作在所有窗口
  *    都不会执行 → 引擎 8s 超时,超时文案已写明「回到那个窗口 / 让用户自己去设置里改」。
  * 所有终结路径统一在 endRun 清理(同 planAutoStart)。
  */
-const uiActionOwnedRuns = new Set<string>()
+// 值 = 发起 / 转向时用的来路:手机指令要回到那台引擎领取,而焦点与会话绑定可能在指令到达前就变了。
+const uiActionOwnedRuns = new Map<string, EngineTarget['via']>()
 // HTML 卡渲染回执(#1089)的出口:只有本窗口发起的 run 的卡会被 markLiveSketch(同 G2 归属),回执打到会话所在的引擎。
 // 热更新的界面包跑在旧宿主上时这几个导出是 undefined(旧宿主也不报回执能力,引擎不会等):先判再调。
 if (typeof setSketchReceiptSink === 'function') setSketchReceiptSink((run, callId, body) => { void sendRenderReceipt(targetForSession(run.sessionId), run.runId, callId, body) })
@@ -1195,7 +1196,7 @@ export interface TanguSliceDeps {
   /** 诊断里的界面动作记录(diag 的 recordUiAction;客户端动作的每个出口都记,含被闸拦掉的)。 */
   recordUiAction(entry: Record<string, unknown>): void
   /** 本端能力面(手机操控等;services/clientSurfaces)。 */
-  getClientSurface(ns: string): { exec(req: { runId: string; ackId: string; body: string }): void | Promise<void> } | undefined
+  getClientSurface(ns: string): { exec(req: { runId: string; ackId: string; body: string; local?: boolean }): void | Promise<void> } | undefined
   notifyClientSurfaces(event: 'runEnd', runId: string): void
   /** 引擎目标的目录缓存(services/engine/catalog)。 */
   catalogFor(key: TargetKey): { models: ModelsResponse | null } | null
@@ -1936,7 +1937,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       }
       case 'display_file':
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}) }],
+          ...m, displayFiles: [...(m.displayFiles || []), { name: pl.name, mime: pl.mime, path: pl.path, dataUrl: pl.dataUrl, ...(pl.sha256 ? { sha256: pl.sha256 } : {}), ...(pl.source ? { source: pl.source } : {}), ...(pl.note ? { note: pl.note } : {}) }],
         }))
         break
       case 'desk_present':
@@ -1994,9 +1995,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const ackId = typeof pl.ackId === 'string' ? pl.ackId : ''
         const ns = typeof pl.ns === 'string' ? pl.ns : ''
         const body = typeof pl.body === 'string' ? pl.body : ''
+        const via = uiActionOwnedRuns.get(runId)
         const surface = ns ? host.getClientSurface(ns) : undefined
         const drop = !ackId ? 'no-ackId' : !ns || !body ? 'invalid'
-          : !uiActionOwnedRuns.has(runId) ? 'not-owner' : uiActionDoneAcks.has(ackId) ? 'duplicate'
+          : !via ? 'not-owner' : uiActionDoneAcks.has(ackId) ? 'duplicate'
+          : ns === 'phone' && via !== 'phone' && via !== 'cloud' ? 'unsupported-target'
           : stoppedRuns.has(runId) ? 'stopped' : !surface ? 'no-surface' : ''
         const rec = { runId, ackId, kind: 'client', id: ns }
         if (drop || !surface) { host.recordUiAction({ ...rec, drop }); break }
@@ -2005,7 +2008,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         host.recordUiAction(rec)
         const fail = (e: unknown) => host.recordUiAction({ ...rec, drop: 'exception', error: String((e as Error)?.message || e) })
         // 能力面抛错(同步或异步)不许炸掉事件流;引擎那侧 claim 超时自会兜住。
-        try { void Promise.resolve(surface.exec({ runId, ackId, body })).catch(fail) } catch (e) { fail(e) }
+        try { void Promise.resolve(surface.exec({ runId, ackId, body, ...(ns === 'phone' && via === 'phone' ? { local: true } : {}) })).catch(fail) } catch (e) { fail(e) }
         break
       }
       case 'desk_capture_request':
@@ -3959,6 +3962,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // Ultra 的资格按本条 run 的实际配置结算(换过引擎 / 进了团队模式 / 档位不是 max 的会话不带它),与药丸显示同一口径;团队模式下不带计划模式。
     agentConfig = settleModes(agentConfig)
     if (!onUnit && !agentConfig.imageModelId && get().cfg.imageModelId) agentConfig.imageModelId = get().cfg.imageModelId
+    if (!onUnit && !agentConfig.videoModelId && get().desktopConfig?.videoModelId) agentConfig.videoModelId = get().desktopConfig?.videoModelId
     // 辅助视觉模型:本端刚改完就生效(不必等引擎那边 config.json 的 60s 槽缓存过期)。
     if (!onUnit && !agentConfig.visionModelId && get().cfg.visionModelId) agentConfig.visionModelId = get().cfg.visionModelId
     // 同理带上「何时转写」档:云端会话的引擎读不到本机 config.json,不带就永远按 auto 跑。
@@ -4003,14 +4007,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
     if (activeRunId) {
       try {
-        const sr = await steerRun(targetForSession(sessionId), activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}) })
+        const target = targetForSession(sessionId)
+        const sr = await steerRun(target, activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}) })
         if (sr.ok) {
           // G2 所有权转移:用户此刻在**这个**窗口/这台设备说话,界面动作就该落在这里。
           // 只在 startRun 处认领的话,「A 设备起 run、用户换到 B 设备追一句」会让 A 替 B 执行并
           // 回报成功,而 B 什么都不动;A 已关闭时 B 则永远超时(Codex 评审 2026-09-04 P1-3)。
           // 转向是显式的用户动作,拿它当归属信号是安全的 —— 不会像「恢复订阅也认领」那样把
           // 扇出放回来。
-          uiActionOwnedRuns.add(activeRunId)
+          uiActionOwnedRuns.set(activeRunId, target.via)
           // 不直接上屏:消息进「steer 等待区」,引擎在迭代边界注入并发 turn_boundary 后才进对话
           // (此前的立即上屏是谎报——引擎此刻还没读到它)。入队即记 ↑ 历史(类 pi):删/撤回后仍可找回。
           set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments }))
@@ -4034,7 +4039,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     } catch { cards = [] }
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
-      const r = await startRun(targetForSession(sessionId), { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      const target = targetForSession(sessionId)
+      const r = await startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
       markUICardsSent(seenUICards(cards, r.uiStateSeen))
@@ -4044,7 +4050,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         .map((c) => ({ callId: c.snapshot.callId, documentId: c.snapshot.documentId, title: c.snapshot.title, lists: c.snapshot.checklists.length }))
       const uiCarry = receipt.length || unconfirmed.length ? { cards: receipt, ...(unconfirmed.length ? { unconfirmed } : {}) } : undefined
       if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('start', sessionId, r.runId)
-      uiActionOwnedRuns.add(r.runId) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
+      uiActionOwnedRuns.set(r.runId, target.via) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })
       // 助手身份盖章:外部引擎名 / Normal Agent / 群聊由 group_speaker 逐发言人盖(见 agentStamp)。
       const stamp = agentStamp(get(), agentConfig)

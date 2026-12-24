@@ -122,6 +122,11 @@ jobs:
         working-directory: desktop
         run: npm ci --no-audit --no-fund
 
+      # 真挂一个小镜像并占住它再卸载;Ubuntu 上这条会跳过。
+      - name: Disk image detach (real hdiutil)
+        working-directory: desktop
+        run: node --test scripts/detach-dmg.test.cjs
+
       # 名单一行一个路径(相对各自的包;lcl 写成 ../lcl/…)。git grep 没挑到任何文件会以 1 退出,pipefail 让这一步红。
       # 除了提到 darwin 的,再挑按「卷大小写不敏感」开关的(CASE_INSENSITIVE_VOLUME:macOS 缺省 APFS 是,Ubuntu 不是)。
       - name: Pick macOS-specific test files

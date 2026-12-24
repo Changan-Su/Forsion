@@ -1,4 +1,5 @@
 import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
+import { accountSyncDisabled } from './services/accountSyncOff'
 import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
@@ -40,6 +41,7 @@ import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
+import { asideSpaces, businessPlaceKnown, pluginSetAside } from './businessPlace'
 import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
@@ -228,6 +230,8 @@ function installUserSpace(spec: SpaceSpec, dirSlug: string = spec.id, iconUrl?: 
 
 /** 插件 Space 注册:同 installUserSpace 但不进 userIds(不可右键删除——生命周期随插件),悬停提示来源。 */
 function installPluginSpace(spec: SpaceSpec, pluginId: string, iconUrl?: string): void {
+  // 蓬洲云摆的是这个账号个人那边的云端文件;不参加账号同步的这份里它的通道也没注册
+  if (spec.id === 'forsion-penzor' && accountSyncDisabled()) return
   migrateRecipeLayout(spec)
   const def = specToDefinition(spec, iconUrl)
   registerSpace(def)
@@ -353,6 +357,7 @@ export function settleAsyncStartupSpace(): void {
   if (final) asyncStartupSpaceResolved = true
 }
 async function loadUserSpacesOnce(): Promise<void> {
+  await businessPlaceKnown(() => { void loadUserSpaces() })
   const list = await window.tangu?.spacesList?.(readDisabledPluginIds()).catch(() => null)
   if (!list) return // 无桥(Web/移动)→ 不装载;空数组仍需走注销分支(最后一个插件被卸时清干净)
   const appVersion = await window.tangu?.appVersion?.().catch(() => null) ?? null
@@ -383,6 +388,8 @@ async function loadUserSpacesOnce(): Promise<void> {
         r.spec.requires?.views?.includes('plugin:forsion-calendar:config') &&
         useSpaceStore.getState().spaces.some(s => s.id === 'calendar')) continue
     if (!plugin && /^market-[0-9a-f-]{36}$/.test(slug)) r.spec.id = slug
+    if (plugin && pluginSetAside(plugin)) { asideSpaces.add(r.spec.id); continue } // 归组织的 Unit 了
+    asideSpaces.delete(r.spec.id)
     if (!wanted.has(r.spec.id)) wanted.set(r.spec.id, { spec: r.spec, dirSlug: slug, plugin, raw: json, iconUrl })
   }
   setHiddenPluginSpaces(hidden) // 非主窗是空操作:它们跟主窗的记录(见 pluginSpaceHealth)

@@ -24,6 +24,7 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { relayedSessions } from './relayedSessions'
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { memberUi } from './memberUi'
@@ -44,8 +45,10 @@ export interface UnitConfig {
   workspace?: { mode: 'local'; path?: string }
   /** relay defaults on once signed in; syncVault also publishes an existing, non-empty vault to the first account.
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
-   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps. */
-  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean }
+   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps.
+   *  relayedSessions (default off): the signed-in account may start and continue Agent sessions through the relay. Desktops ask on
+   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay. */
+  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean; relayedSessions?: boolean }
   /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
    *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
    *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
@@ -551,6 +554,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       if (!endpoint || (visitorEnginePlugin && endpoint.multiAccount !== true)) return { url: null, token: '' }
       return endpoint
     },
+    ...(local && config.cloud?.relayedSessions === true ? { remoteAccess: relayedSessions } : {}),
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),

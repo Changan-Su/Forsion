@@ -97,6 +97,10 @@ export const IPC = {
   bundleAgentOwned: 'plugins:bundle-agent-owned',
   /** ctx.net.request 的主进程代请求(2026-11-16+;electron/pluginNet.ts)。白名单由主进程按插件 id 读磁盘上的 manifest。 */
   pluginNetRequest: 'plugins:net-request',
+  /** ctx.net.download(electron/pluginNetDownload.ts):边下边写进当前本机智库。进度走单独一条推送,按下载 id 对上;取消也单独一条。 */
+  pluginNetDownload: 'plugins:net-download',
+  pluginNetDownloadProgress: 'plugins:net-download-progress',
+  pluginNetDownloadCancel: 'plugins:net-download-cancel',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
@@ -808,9 +812,10 @@ export interface PluginBundleInfo {
  *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
  *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
  *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ *  `clipboard`(2026-12-24+):`ctx.clipboard` 收到用户复制的内容,第一次还要用户点允许;`pasteToApp`:把内容粘到用户刚才在用的应用。只在桌面版。
  */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow' | 'clipboard' | 'pasteToApp'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow', 'clipboard', 'pasteToApp']
 
 /** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
  *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
@@ -834,6 +839,11 @@ export interface PluginNetRequestInit { method?: string; headers?: Record<string
 export type PluginNetIpcResult =
   | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
   | { ok: false; code: string; message: string }
+/** ctx.net.download 的结果;aborted = 因为取消而没下完。code 同上。 */
+export type PluginNetDownloadIpcResult =
+  | { ok: true; path: string; bytes: number; contentType: string | null }
+  | { ok: false; code: string; message: string; status?: number; aborted?: true }
+export interface PluginNetDownloadProgress { bytes: number; total: number | null }
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
@@ -1610,6 +1620,11 @@ export interface AmadeusApi {
   /** ctx.net 的底座(2026-11-16+):主进程按 pluginId 读**磁盘上**那份 manifest 的 `network` 白名单,只代请求声明过的 https 域名。
    *  失败不抛,回 `{ ok:false, code }`(invoke 抛出的错误会被包一层,码就丢了)。可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net。 */
   pluginNetRequest?(pluginId: string, url: string, init?: PluginNetRequestInit): Promise<PluginNetIpcResult>
+  /** ctx.net.download 的底座:id 由调用方生成(本窗口内不重复),取消时凭它。结果回来时,没下成的已经清理干净。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net.download。 */
+  pluginNetDownload?(id: string, pluginId: string, url: string, path: string, init: { maxBytes?: number }, onProgress?: (p: PluginNetDownloadProgress) => void): Promise<PluginNetDownloadIpcResult>
+  /** 停掉一个下载;下载那次调用随后按失败返回。vaultSwitch = 因为要换智库(不是插件自己取消的)。 */
+  pluginNetDownloadCancel?(id: string, vaultSwitch?: boolean): Promise<void>
   /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
    *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
   pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>

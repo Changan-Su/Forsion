@@ -480,7 +480,9 @@ export function useDrawerDrag(
         }
       }
       const EDGE = 24
-      const edgeStart = t.clientX < EDGE || t.clientX > window.innerWidth - EDGE
+      // 白板拿着画图工具时,贴边起笔也是在画(字常常从屏幕左缘写起):整面归画布。选择 / 抓手工具下照旧能从边缘拖出抽屉。
+      const drawing = !!target?.closest?.('.amx-boardhost[data-draws]')
+      const edgeStart = !drawing && (t.clientX < EDGE || t.clientX > window.innerWidth - EDGE)
       d = { x0: t.clientX, y0: t.clientY, ok: !exempt || edgeStart, side: null, opening: false, w: 0, p: 0, panel: null, main: null, dim: null, nav: false, lastX: t.clientX, lastT: e.timeStamp, vx: 0, vp: 0, trail: [[e.timeStamp, t.clientX]] }
     }
 
@@ -1198,6 +1200,11 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   // 两级导航:判据全在 listFirstNow()(非 React 的调用方也用它);这里只补一条它读而本组件没订阅的输入。
   useWorkspace((s) => s.wideMode)
   const listFirst = listFirstNow()
+  // 回到列表层(返回钮、页内横滑、系统侧滑都到这):主区里还开着的输入跟着失焦,不然键盘留在列表上。
+  useEffect(() => {
+    const a = document.activeElement
+    if (listFirst && leftVisible && a instanceof HTMLElement && mainRef.current?.contains(a)) a.blur()
+  }, [listFirst, leftVisible])
 
   // 标签页 /「⋯」:装了原生半屏宿主(Android)就走原生菜单,宿主缺席或失败才开 Web sheet。
   const { t: tr } = useEngineI18n()
