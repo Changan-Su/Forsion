@@ -64,6 +64,8 @@ interface PauseState {
   resetAt: number | null;
   /** 到这时再起一轮;null = 已经起过,结果不是额度问题,按平常的节奏跑。 */
   nextTryAt: number | null;
+  /** 过了额度这一关、但那一轮因为别的原因没成:到这时再起一轮。不算停着;没有心跳的人也等得到收尾。 */
+  resumeAt: number | null;
   /** 用户最近一次「试一次」没成的时刻。 */
   triedAt: number | null;
   /** 最近一次失败时已经换过的后备模型(它也用完了)。 */
@@ -170,7 +172,7 @@ export async function noteOwed(p: Pause, rules: MuseTrigger[], cursors: Record<s
   const next = new Map(p.state.owed.filter((i) => entries === null || i.kind === 'rule').map((i) => [itemKey(i), i]));
   for (const t of rules) {
     const prev = next.get(`rule:${t.id}`);
-    const seen = occurredAt(t, cursors[t.id], at) ?? (prev && at - prev.dueAt < SAME_SIGNAL_MS ? prev.dueAt : at);
+    const seen = occurredAt(t, cursors[t.id], at) ?? (prev?.epoch === triggerEpoch(t) && at - prev.dueAt < SAME_SIGNAL_MS ? prev.dueAt : at);
     next.set(`rule:${t.id}`, ruleItem(t, seen));
   }
   for (const e of entries ?? []) next.set(`schedule:${e.id}`, entryItem(p.userId, e, now));
@@ -220,10 +222,10 @@ export async function notePauseLaunch(p: Pause, now: number): Promise<void> {
 
 // ── 停不停 ──────────────────────────────────────────────────────────────────
 
-/** 现在设着的后备模型接不接得住:没设、开着「换之前先问我」(后台没人可问)、就是后台模型自己、或者它也用完了 → 接不住。 */
+/** 现在设着的后备模型接不接得住:没设、开着「换之前先问我」(后台没人可问)、和后台模型同一份额度、或者它也用完了 → 接不住。 */
 function fallbackCovers(state: PauseState, modelId: string): boolean {
   const { fallback, ask } = relaySettings();
-  return !!fallback && !ask && fallback !== modelId && fallback !== state.fallback;
+  return !!fallback && !ask && quotaSource(fallback) !== quotaSource(modelId) && fallback !== state.fallback;
 }
 /** 额度还没回来(界面显示「停着」)。换了来源或有后备接着 = 不停。 */
 export function isPaused(p: Pause, modelId: string, now = Date.now()): boolean {
@@ -234,7 +236,9 @@ export function isPaused(p: Pause, modelId: string, now = Date.now()): boolean {
 export const isBlocked = (p: Pause, modelId: string, now = Date.now()): boolean => isPaused(p, modelId, now) && modelId === p.state.modelId;
 /** 该起补跑的那一轮了:到了再试的时刻,或者换了模型、有了后备。 */
 export const shouldResume = (p: Pause, modelId: string, now = Date.now()): boolean =>
-  !p.endedAt && (p.state.owed.some((i) => i.kind === 'rule') || (p.state.nextTryAt !== null && !isBlocked(p, modelId, now)));
+  !p.endedAt && (p.state.owed.some((i) => i.kind === 'rule') || (p.state.nextTryAt !== null && !isBlocked(p, modelId, now)) || (!!p.state.resumeAt && now >= p.state.resumeAt));
+/** 停摆期间的事还有没补的(还欠着就不收尾);额度回来之后才到期的按平常的节奏走,不算。欠着的日程自己会到期起跑,不用 shouldResume 催。 */
+const stillOwed = (s: PauseState): boolean => s.owed.some((i) => i.kind === 'rule' || i.dueAt <= (s.clearedAt ?? Infinity));
 
 // ── 按收尾了的轮次推进 ──────────────────────────────────────────────────────
 
@@ -277,6 +281,7 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
     s.nextTryAt = s.resetAt ?? at + RETRY_EVERY_MS;
     s.clearedAt = null;
     s.triedAt = manual ? at : null;
+    s.resumeAt = null;
     s.result = null;
   } else {
     s.owed = without(s.owed, items);
@@ -284,10 +289,11 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
       s.done = merge(s.done, items);
       s.result = { runId: run.r.id, sessionId: String(run.r.session_id || ''), at: dbTimeMs(run.r.created_at) || at, via: quotaSource(model) !== quotaSource(s.modelId) ? 'model' : await relayedTo(run.r.id) ? 'fallback' : 'quota' };
       s.nextTryAt = null;
+      s.resumeAt = null;
     } else {
       s.half = merge(s.half, items);
       // 停着的时候手动试的那一轮因为别的原因没成:额度还是没回来,接着等;其余的说明已经过了额度这一关。
-      if (!isBlocked(p, model)) s.nextTryAt = null;
+      if (!isBlocked(p, model)) { s.nextTryAt = null; s.resumeAt = s.result ? null : at + RETRY_EVERY_MS; }
     }
   }
   s.skipped = merge(s.skipped, carry?.skipped ?? []);
@@ -298,28 +304,32 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
 /** 退回一轮带走的事:删掉它占住的日程回执,再把日程和规则改回标记之前的样子。每一步都可以重做。 */
 async function release(p: Pause, run: QuotaRun): Promise<void> {
   const carry = run.input.museCarry as MuseCarry;
+  const moved = new Set<string>(); // 回执已经归了别的轮次:lastRun 是那一轮的,不动
   for (const slot of (scheduleInput(run.input).scheduleOccurrences ?? []) as MuseReceipt[]) {
     // 先删回执再还原 lastRun:反过来的话,pendingMuseEntries 看到回执还在,会把 lastRun 重新写上。
     const [row] = await query<any[]>("SELECT steps FROM automation_executions WHERE id = ? AND user_id = ? AND trigger_id LIKE 'sched:muse:%'", [slot.occurrenceId, p.userId]);
-    if (row && (JSON.parse(String(row.steps)) as MuseReceipt[])[0]?.executionRunId === run.r.id)
-      await query('DELETE FROM automation_executions WHERE id = ? AND user_id = ? AND steps = ?', [slot.occurrenceId, p.userId, row.steps]);
+    if (!row) continue;
+    if ((JSON.parse(String(row.steps)) as MuseReceipt[])[0]?.executionRunId !== run.r.id) moved.add(slot.entryId);
+    else await query('DELETE FROM automation_executions WHERE id = ? AND user_id = ? AND steps = ?', [slot.occurrenceId, p.userId, row.steps]);
   }
-  for (const [id, was] of Object.entries(carry.entries)) await restoreEntryRun(MUSE_AGENT_SLUG, id, was.lastRun, carry.firedAt, (e) => executionRevision(e) === was.epoch);
+  for (const [id, was] of Object.entries(carry.entries)) if (!moved.has(id)) await restoreEntryRun(MUSE_AGENT_SLUG, id, was.lastRun, carry.firedAt, (e) => executionRevision(e) === was.epoch);
   await restoreTriggers(carry.rules, carry.firedAt);
 }
 
-/** 从最近的轮次里认出一次新的停摆:最近收尾的那轮是额度失败,往回找到上一次跑成之后的第一次额度失败。 */
-function detect(userId: string, runs: readonly QuotaRun[]): Pause | null {
+/** 从最近的轮次里认出一次新的停摆:最近收尾的那轮是额度失败,往回找到上一次跑成之后的第一次额度失败。
+ *  runs = 那一轮起的所有轮次(新 → 旧),逐轮算进来:状态读不到的那段时间可能已经失败过好几轮,每一轮带走的事都要退回。 */
+function detect(userId: string, runs: readonly QuotaRun[]): { pause: Pause; runs: QuotaRun[] } | null {
   const ended = runs.filter((x) => !['queued', 'running'].includes(x.r.status));
   if (!ended.length || !isQuotaFailure(ended[0])) return null;
   const ok = ended.findIndex((x) => x.r.status === 'done');
-  const first = (ok < 0 ? ended : ended.slice(0, ok)).filter(isQuotaFailure).at(-1)!;
+  const since = ok < 0 ? ended : ended.slice(0, ok);
+  const first = since.filter(isQuotaFailure).at(-1)!;
   const startedAt = dbTimeMs(first.r.created_at) || Date.now();
-  return {
+  return { runs: since.slice(0, since.indexOf(first) + 1), pause: {
     id: uuidv5(`${userId}:${first.r.id}`, PAUSE_NS), userId, endedAt: null,
-    state: { modelId: String(ended[0].r.model_id || ''), startedAt, firstRunId: first.r.id, resetAt: null, nextTryAt: null, triedAt: null, fallback: null, clearedAt: null,
+    state: { modelId: String(ended[0].r.model_id || ''), startedAt, firstRunId: first.r.id, resetAt: null, nextTryAt: null, resumeAt: null, triedAt: null, fallback: null, clearedAt: null,
       owed: [], done: [], skipped: [], half: [], lastRunId: '', releaseRunId: null, letter: null, result: null },
-  };
+  } };
 }
 
 /**
@@ -337,27 +347,31 @@ export async function settleQuota(userId: string, modelId: string, runs: (n: num
   } else {
     if (!recent.length || !isQuotaFailure(recent[0])) return null;
     const history = await runs(200);
-    p = detect(userId, history);
-    if (!p) return null;
-    const [last] = history;
-    const reset = quotaResetFrom(last.r.error);
-    // 早就过去的一次失败(升级前的、关机期间恢复了的),又没有要退回的事:没什么可停的。
-    if (!(last.input.museCarry as MuseCarry | undefined)?.items.length && (reset ?? (dbTimeMs(last.r.updated_at) || 0) + RETRY_EVERY_MS) <= Date.now()) return null;
-    fresh = [last];
+    const found = detect(userId, history);
+    if (!found) return null;
+    p = found.pause;
+    fresh = found.runs;
+    const { r } = fresh[0];
+    // 早就过去的失败(升级前的、关机期间恢复了的),又没有要退回的事:没什么可停的。
+    if (!fresh.some((x) => (x.input.museCarry as MuseCarry | undefined)?.items.length) &&
+      (quotaResetFrom(r.error) ?? (dbTimeMs(r.updated_at) || 0) + RETRY_EVERY_MS) <= Date.now()) return null;
   }
-  let changed = false;
-  for (const run of fresh.reverse()) {
+  const pause = p;
+  // releaseRunId 先落库再退:退到一半断电,下次巡检接着退完,才往下算
+  const finishRelease = async (): Promise<void> => {
+    const id = pause.state.releaseRunId;
+    if (!id) return;
+    const run = [...fresh, ...recent].find((x) => x.r.id === id) ?? (await runs(200)).find((x) => x.r.id === id);
+    if (run) await release(pause, run);
+    pause.state.releaseRunId = null;
+    await savePause(pause);
+  };
+  await finishRelease();
+  for (const run of [...fresh].reverse()) {
     if (['queued', 'running'].includes(run.r.status)) break;
-    if (p.state.releaseRunId) break; // 上一次还没退完:先退完
     await absorb(p, run);
-    changed = true;
-  }
-  if (changed) await savePause(p);
-  if (p.state.releaseRunId) {
-    const run = recent.find((x) => x.r.id === p!.state.releaseRunId) ?? (await runs(200)).find((x) => x.r.id === p!.state.releaseRunId);
-    if (run) await release(p, run);
-    p.state.releaseRunId = null;
     await savePause(p);
+    await finishRelease();
   }
   if (p.state.owed.some((i) => i.kind === 'rule')) {
     const triggers = await rules.load(); // 规则表读不出 = 不知道,欠账原样留着
@@ -365,7 +379,7 @@ export async function settleQuota(userId: string, modelId: string, runs: (n: num
     const owed = p.state.owed.filter((i) => i.kind !== 'rule' || !live || live.has(i.id));
     if (owed.length !== p.state.owed.length) { p.state.owed = owed; await savePause(p); }
   }
-  if (p.state.result && !p.state.owed.some((i) => i.kind === 'rule')) { await closePause(p); return null; }
+  if (p.state.result && !stillOwed(p.state)) { await closePause(p); return null; }
   await writeLetter(p, modelId);
   return p;
 }

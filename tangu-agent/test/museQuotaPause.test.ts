@@ -526,6 +526,85 @@ it('读不到停摆状态 = 不知道:照常起跑,不当停着;状态丢了也�
   expect(await pause()).toMatchObject({ startedAt: T0 });
 });
 
+it('状态读不到的那段时间连着两轮撞上额度:读得到之后,每一轮带走的事都退回', async () => {
+  await weekly();
+  await tick();
+  db.exec('ALTER TABLE muse_quota_pauses RENAME TO muse_quota_pauses_gone');
+  try {
+    await hitQuota(RESET);
+    await go(T0 + 3 * H);
+    expect(cfg.launched).toHaveLength(2);
+    await stampCreated();
+    await finish('failed', limit(RESET));
+  } finally { db.exec('ALTER TABLE muse_quota_pauses_gone RENAME TO muse_quota_pauses'); }
+  await tick();
+  expect((await entryByName('Weekly review')).lastRun).toBe('');
+  expect((await pause())!.owed).toHaveLength(1);
+  expect(cfg.launched).toHaveLength(2);
+});
+
+it('恢复后的第一轮因为别的原因没成:没有心跳也会隔一小时再起一轮,成了才收尾', async () => {
+  cfg.heartbeatMinutes = 0;
+  await weekly();
+  await tick();
+  await hitQuota(RESET);
+  await go(RESET + 30_000);
+  expect(cfg.launched).toHaveLength(2);
+  await stampCreated();
+  await finish('failed', 'fetch failed');
+  await tick();
+  expect(await pause()).toBeNull();
+  await go(RESET + 30 * M);
+  expect(cfg.launched).toHaveLength(2);
+  await go(RESET + 62 * M);
+  expect(cfg.launched).toHaveLength(3);
+  await succeed();
+  const [letter] = await letters();
+  expect(letter.title).toBe('后台已恢复：ChatGPT 额度回来了');
+  expect(letter.body).toContain('做到一半 1 件，没有重做：Weekly review');
+  await go(RESET + 5 * H);
+  expect(cfg.launched).toHaveLength(3);
+});
+
+it('补跑没带上的日程还欠着:不收尾,下一轮接着补,结果里都列出来', async () => {
+  await weekly();
+  await tick();
+  await hitQuota(RESET);
+  await go(RESET + 30_000);
+  await entry('Late addition', '2026-12-21T09:00', '14d');
+  await go(RESET + 2 * M); // 补跑还在跑:记下来
+  await succeed();
+  expect(cfg.launched).toHaveLength(3);
+  expect((await letters())[0].title).toBe('后台停下了：ChatGPT 额度用完');
+  awakeUntil(RESET + 5 * M);
+  await succeed();
+  expect((await letters())[0].body).toContain('补上 2 件：Weekly review、Late addition');
+});
+
+it('退回做到一半断电、这条日程已经被新的一轮接走:再退一次不抹掉新的记录', async () => {
+  await weekly();
+  await tick();
+  const first = lastRun();
+  await hitQuota(RESET);
+  const [row] = await query<any[]>('SELECT * FROM muse_quota_pauses');
+  const slot = (await inputOf(first)).scheduleOccurrences[0];
+  await query("INSERT INTO automation_executions (id, user_id, trigger_id, origin, status, steps) VALUES (?, ?, 'sched:muse:x', 'auto', 'done', ?)", [slot.occurrenceId, user, JSON.stringify([{ ...slot, executionRunId: 'newer' }])]);
+  const taken = new Date(T0 + 5 * M);
+  await mods.sched.markEntryFired('muse', slot.entryId, taken);
+  await query('UPDATE muse_quota_pauses SET state = ?', [JSON.stringify({ ...JSON.parse(row.state), releaseRunId: first })]);
+  await go(T0 + 10 * M);
+  expect((await entryByName('Weekly review')).lastRun).toBe(taken.toISOString());
+});
+
+it('后备模型和后台模型是同一份订阅:接不住,照样停', async () => {
+  cfg.relay = { quotaFallback: 'codex/gpt-6.2-sol' };
+  await tick();
+  await hitQuota(RESET);
+  expect(await pause()).not.toBeNull();
+  await go(T0 + 20 * M);
+  expect(cfg.launched).toHaveLength(1);
+});
+
 it('卜算子不能把这封信标成已读,也不列进简报和清单', async () => {
   await tick();
   await hitQuota(RESET);

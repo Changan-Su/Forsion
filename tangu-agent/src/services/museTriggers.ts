@@ -501,7 +501,7 @@ export interface TriggerMark { epoch: string; enabled: boolean; lastFiredAt: str
 export async function restoreTriggers(marks: Record<string, TriggerMark>, firedAt: string): Promise<void> {
   if (!Object.keys(marks).length) return;
   await withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = await loadTriggersStrict(); // 读不出 = 不知道:抛,留着下次再退
     let changed = false;
     for (const t of list) {
       const was = Object.hasOwn(marks, t.id) ? marks[t.id] : undefined;
