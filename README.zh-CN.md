@@ -40,6 +40,10 @@
 - **按你的习惯摆。** Space、分栏、能拖成独立窗口的标签页，还有能置顶在其他应用上面的 Mini 面板。
 - **放到 macOS 桌面。** 把 Forsion 的小组件放进系统桌面或通知中心，点一下回到应用里对应的卡片。
 
+<p align="center">
+  <img src="./.github/assets/showcase/widgets.webp" alt="macOS 桌面上的四个 Forsion 小组件：今日待办、最近的笔记、本周日程和早睡打卡" width="720" />
+</p>
+
 [块编辑器](./docs/amadeus/editor.md) · [多维表](./docs/amadeus/databases.md) · [白板](./docs/amadeus/whiteboard.md) · [工作区](./docs/getting-started/workspace.md)
 
 ## 问一句，回答能接着用
@@ -60,6 +64,10 @@
 - **Word、Excel、PowerPoint 直接改。** 在 Forsion 里打开 `.docx`、`.xlsx`、`.pptx` 就能改。Tangu 提的修改逐条列出来，你挑好的才写回原文件。
 - **不止一位 Agent。** 行香子、浣溪沙、临江仙和 Coding 各有各的性格、记忆和模型。选两位以上就能组队，各开一条子对话，Team Desk 上看得到谁在做什么。
 - **模型随你。** Forsion 托管的模型、自己的 API Key、OpenAI 兼容接口、本地 Ollama，或支持的订阅登录都行。装好的 Claude Code、Codex 也能经 ACP 接进来，在你的项目文件夹里干活；它们的记忆和审批仍是各自的。
+
+<p align="center">
+  <img src="./.github/assets/showcase/word.webp" alt="在 Forsion 里打开的 Word 致辞稿：Tangu 提了四处修改，每处都能单独接受或拒绝" width="920" />
+</p>
 
 [对话基础](./docs/chat/basics.md) · [仪表盘](./docs/amadeus/dashboard.md) · [TEAM 与 Team Desk](./docs/chat/group-chat.md) · [模型与服务商](./docs/chat/models-and-providers.md)
 

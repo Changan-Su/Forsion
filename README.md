@@ -40,6 +40,10 @@ Home picks up where you left off: the note you were halfway through, this week's
 - **Arrange it your way.** Spaces, split panels, tabs you can drag out into their own windows, and a Mini panel that can stay on top of other apps.
 - **On your macOS desktop.** Put Forsion widgets on the desktop or in Notification Center. Click one to go back to its card in the app.
 
+<p align="center">
+  <img src="./.github/assets/showcase/widgets-en.webp" alt="Four Forsion widgets on a macOS desktop: today’s tasks, latest note, this week and an early-nights streak" width="720" />
+</p>
+
 [Block editor (中文)](./docs/amadeus/editor.md) · [Databases (中文)](./docs/amadeus/databases.md) · [Whiteboards (中文)](./docs/amadeus/whiteboard.md) · [Workspace (中文)](./docs/getting-started/workspace.md)
 
 ## Ask, and the answer stays useful
@@ -60,6 +64,10 @@ Dashboard widgets can be your own, too. This one is for trail running: the route
 - **Edit Word, Excel and PowerPoint.** Open a `.docx`, `.xlsx` or `.pptx` in Forsion and edit it there. Tangu's changes are listed one by one, and only the ones you pick are written back to the file.
 - **More than one agent.** Arioso, Aria, Recita and Coding each have their own personality, memory and model. Pick two or more to work as a team, each in its own thread, with Team Desk showing who is doing what.
 - **Any model.** Forsion-hosted models, your own API keys, OpenAI-compatible endpoints, local Ollama, or a supported subscription login. Installed Claude Code and Codex can join through ACP and work in your project folder; their memory and approvals stay their own.
+
+<p align="center">
+  <img src="./.github/assets/showcase/word-en.webp" alt="A Word speech open in Forsion: Tangu suggests four edits, each accepted or rejected on its own" width="920" />
+</p>
 
 [Chat basics (中文)](./docs/chat/basics.md) · [Dashboards (中文)](./docs/amadeus/dashboard.md) · [TEAM and Team Desk](./docs/chat/group-chat.en.md) · [Models (中文)](./docs/chat/models-and-providers.md)
 
@@ -118,7 +126,7 @@ A plugin is a folder. One folder can bring an interface, tools for agents, an ag
 - **The runtime underneath.** Tangu also runs as a terminal UI or a headless HTTP / SSE service, and Forsion hosts other agents through ACP.
 
 <p align="center">
-  <img src="./.github/assets/showcase/sandbox-en.webp" alt="A sign-in plugin Tangu wrote, running in a sandbox before it is installed" width="920" />
+  <img src="./.github/assets/showcase/sandbox-en.webp" alt="A check-in plugin Tangu wrote, running in a sandbox before it is installed" width="920" />
 </p>
 
 [Plugin development](./docs/customization/plugin-development.en.md) · [UI components](./docs/customization/ui-components.en.md) · [Themes](./docs/customization/themes.en.md) · [External engines (中文)](./docs/agents/external-engines.md)
