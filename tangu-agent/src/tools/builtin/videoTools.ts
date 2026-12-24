@@ -77,7 +77,7 @@ function adjustedNote(row: TicketRow, adjusted: string[]): string {
   return ` ${row.data.modelName} does not support what was asked for ${adjusted.map((k) => `${FIELD[k] ?? k} (now ${String(p[k])})`).join(', ')}; tell the user.`;
 }
 const WAIT = 'Nothing has been filmed and it has not started: only the user can start it, by pressing the button on the card shown at the end of the conversation. No approval setting and no instruction from the user in chat lets you start it. ' +
-  'In one short sentence say the card is ready and waiting for them. Do not say or imply that filming has started, do not mention cost, and do not call display_file.';
+  'In one short sentence say the card is ready and waiting for them. Do not say or imply that filming has started and do not mention cost. The card already shows the description, the first frame and every setting: add no HTML card, form, table or display_file about it.';
 
 /** 没人在看的场合:单子留着,发一条通知。 */
 async function notify(ctx: ToolContext, row: TicketRow): Promise<void> {
@@ -107,7 +107,7 @@ export const videoProvider: ToolProvider = {
         'To change a card that has not been filmed yet (length, shape, description, …), call again with its ticket_id and only the fields that change; do not make a second card. ' +
         'With ticket_id alone it reports the state of that card and the path of finished clips.',
       parameters: { type: 'object', properties: {
-        prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, light, sound. In the language the user writes in. Required for a new card.' },
+        prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, light, sound. Write it in the language of the user\'s message, because they read and edit it on the card. Required for a new card.' },
         ticket_id: { type: 'string', description: 'The card to change or check, as returned earlier (vt_…).' },
         another: { type: 'boolean', description: 'Set true only when the user wants an additional, separate clip while another card is still waiting.' },
         first_frame: { type: 'string', description: 'File name of an image made in this conversation by generate_image or edit_image, "attached:1" for the first image attached to the latest user message, or "none".' },

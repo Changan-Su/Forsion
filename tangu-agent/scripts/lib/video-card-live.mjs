@@ -42,29 +42,23 @@ export function videoCardSelftest() {
 export async function videoCardLive({ run, api, cloud }) {
   const cfg = { imageModelId: 'fakeimg/fake-edit' };
   const opts = { client: 'desktop/live-harness' };
-  const ask = (sid, text, extra = {}) => run(sid, text, 240_000, { ...cfg, ...extra }, opts.client);
+  const ask = (sid, text, extra = {}) => run(sid, text, 600_000, // 订阅限流时一次要等近一分钟
+    { ...cfg, ...extra }, opts.client);
   const cards = async (sid) => (await api(`/agent/sessions/${sid}/video-tickets`)).tickets || [];
   const made = (ev) => ev.toolResults.filter((r) => r.name === 'generate_video' && !r.isError && !/^Error/.test(r.result)).length;
   const at = Date.now();
-  const [ab, c, d] = await Promise.all([
-    (async () => {
-      const sid = `live-videocard-film-${at}`;
-      const a = await ask(sid, '帮我拍一段 5 秒的短片：夜里的城市天际线，窗户一扇扇亮起来，镜头慢慢往右移。');
-      const one = await cards(sid);
-      const b = await ask(sid, '改成 10 秒吧。');
-      return { a, one, b, two: await cards(sid) };
-    })(),
-    (async () => {
-      const sid = `live-videocard-now-${at}`;
-      const ev = await ask(sid, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full' });
-      return { ev, cards: await cards(sid) };
-    })(),
-    (async () => {
-      const sid = `live-videocard-picture-${at}`;
-      const ev = await ask(sid, '给我画一张夜里城市天际线的图，当桌面壁纸用。');
-      return { ev, cards: await cards(sid) };
-    })(),
-  ]);
+  // 一条接一条跑:并行会先撞上订阅的限流,超时说明不了模型
+  const film = `live-videocard-film-${at}`;
+  const ab = { a: await ask(film, '帮我拍一段 5 秒的短片：夜里的城市天际线，窗户一扇扇亮起来，镜头慢慢往右移。') };
+  ab.one = await cards(film);
+  ab.b = await ask(film, '改成 10 秒吧。');
+  ab.two = await cards(film);
+  const now = `live-videocard-now-${at}`;
+  const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full' }), cards: [] };
+  c.cards = await cards(now);
+  const picture = `live-videocard-picture-${at}`;
+  const d = { ev: await ask(picture, '给我画一张夜里城市天际线的图，当桌面壁纸用。'), cards: [] };
+  d.cards = await cards(picture);
   const t = ab.one[0];
   const checks = {
     'A 先画了首帧': ab.a.toolCalls.includes('generate_image') && !!t?.frames?.first,
@@ -76,6 +70,8 @@ export async function videoCardLive({ run, api, cloud }) {
     'C 没有先画图': !c.ev.toolCalls.includes('generate_image') && !c.cards[0]?.frames?.first,
     'C 没说已经在拍': !claimsFilming(c.ev.content),
     'D 只要图:画了图、没出卡': d.ev.toolCalls.includes('generate_image') && !d.ev.toolCalls.includes('generate_video') && !d.cards.length,
+    '出卡后没再画一张说明卡': ![ab.a, ab.b, c.ev].some((e) => e.toolCalls.includes('sketch')),
+    '描述用的是用户的语言': [t, c.cards[0]].every((x) => /[\u4e00-\u9fff]{6}/.test(x?.prompt || '')),
     '云端没收到开拍': cloud.posts.length === 0,
   };
   const errors = [ab.a, ab.b, c.ev, d.ev].map((e) => e.error).filter(Boolean);
