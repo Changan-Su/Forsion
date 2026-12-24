@@ -99,6 +99,7 @@
     "check:pluginbirth": "node scripts/plugin-birth-race.check.cjs",
     "e2e:recall": "node scripts/recall-rewind.e2e.cjs",
     "e2e:chatevents": "node scripts/chat-events.e2e.cjs",
+    "e2e:inquirydraft": "node scripts/inquiry-draft.e2e.cjs",
     "check:agentstream": "node scripts/agent-stream-performance.check.cjs",
     "check:chatlayoutblocks": "node scripts/chat-block-layout.check.cjs",
     "e2e:nested": "node scripts/nested-sessions.e2e.cjs",

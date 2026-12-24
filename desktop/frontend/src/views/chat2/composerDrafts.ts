@@ -143,6 +143,12 @@ export function appendCreationPick(key: string, pick: ElementPick) {
   setDraftField(key, 'elements', prev => [...prev, pick])
 }
 
+/** 接到指定会话的草稿末尾,已有的字原样保留(不一定是眼前这个会话)。 */
+export function appendToDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev ? `${prev}\n\n${text}` : text)
+}
+
 export function appendReviewDraft(key: string, text: string) {
   for (const restore of recalls.get(key) ?? []) restore()
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
