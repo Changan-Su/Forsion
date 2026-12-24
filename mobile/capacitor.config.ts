@@ -18,7 +18,13 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: 'https',
   },
+  // 页面自己从不滚动(viewportLock);关掉外层滚动,免得聚焦输入框时系统把整页顶上去。
+  // 链接预览是 WebKit 自己的长按,会盖在页面的长按菜单上(iosLongPress.ts);安卓没有这一层。
+  ios: { scrollEnabled: false, allowsLinkPreview: false },
   android: {
+    // ⚠️ 点名收:@capacitor/keyboard 只给 iOS 用。安卓的键盘让位由 NativeChromePlugin 做,两套一起装会重复让位。
+    // 以后加两端都要的 Capacitor 插件,这里也要加上。
+    includePlugins: ['@capacitor/app', '@capacitor/browser', '@capacitor/filesystem', '@capacitor/inappbrowser', '@capacitor/preferences'],
     // Android 15 enforces edge-to-edge: keep Web content clear of system bars/cutouts.
     adjustMarginsForEdgeToEdge: 'auto',
     // dev 若要连 http 明文后端可临时开;prod 用 https,保持关闭。
