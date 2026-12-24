@@ -1,0 +1,152 @@
+/**
+ * Windows: paste into the app the user was in before Forsion, and put file references on the clipboard.
+ * Its own PowerShell worker rather than more ops in dictation/winDriver.ts: scripts travel in -EncodedCommand and a
+ * Windows command line ends at 32767 characters, which that script already comes close to (winScripts.test.ts).
+ * Compiling the C# takes a while, so the worker stays for two minutes after a request.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { pasteLastResult, type PasteLastResult } from '../dictation/macDriver'
+
+export const WIN_PASTE_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class ForsionPaste {
+  [StructLayout(LayoutKind.Sequential)] private struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLong")] private static extern int ExStyle(IntPtr h, int index);
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+  [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+  public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+  public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
+  // An elevated app silently drops keys sent from here. PROCESS_QUERY_INFORMATION is refused across that line.
+  public static bool Elevated(uint pid) { var p = OpenProcess(0x0400, false, pid); if (p == IntPtr.Zero) return true; CloseHandle(p); return false; }
+  // Front to back: the first ordinary window that is not skip. Always-on-top and tool windows (Mini cards) never count.
+  public static IntPtr Behind(IntPtr skip) {
+    for (var h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) {
+      if (h == skip || !IsWindowVisible(h) || IsIconic(h) || GetWindowTextLength(h) == 0) continue;
+      if ((ExStyle(h, -20) & (0x8 | 0x80)) != 0) continue;
+      int cloaked;
+      if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) continue;
+      RECT r;
+      if (!GetWindowRect(h, out r) || r.R - r.L < 60 || r.B - r.T < 60) continue;
+      return h;
+    }
+    return IntPtr.Zero;
+  }
+  public static void Paste() { keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); }
+}
+"@
+function Invoke-PasteLast($req) {
+  $h = [ForsionPaste]::GetForegroundWindow()
+  if ([ForsionPaste]::Pid($h) -eq [int]$req.self) { $h = [ForsionPaste]::Behind([IntPtr][int64]$req.skip) }
+  if ($h -eq [IntPtr]::Zero) { return @{ outcome = 'no-target' } }
+  $target = [ForsionPaste]::Pid($h)
+  if ($target -eq [int]$req.self) { return @{ outcome = 'self'; window = $h.ToInt64() } }
+  if ([ForsionPaste]::Elevated($target)) { return @{ outcome = 'no-permission' } }
+  $name = ''
+  try { $proc = Get-Process -Id $target; $name = $proc.ProcessName; if ($proc.MainModule.FileVersionInfo.FileDescription) { $name = $proc.MainModule.FileVersionInfo.FileDescription } } catch {}
+  if ([ForsionPaste]::GetForegroundWindow() -ne $h) { [void][ForsionPaste]::SetForegroundWindow($h) }
+  for ($i = 0; $i -lt 30 -and ([ForsionPaste]::GetForegroundWindow() -ne $h -or [ForsionPaste]::ModifiersDown()); $i++) { Start-Sleep -Milliseconds 50 }
+  Start-Sleep -Milliseconds 80
+  $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt [int64]$req.deadline
+  if ($late -or [ForsionPaste]::GetForegroundWindow() -ne $h -or [ForsionPaste]::ModifiersDown()) { return @{ outcome = 'target-changed' } }
+  [ForsionPaste]::Paste()
+  return @{ outcome = 'pasted'; app = $name }
+}
+function Set-Files($paths) {
+  $list = New-Object System.Collections.Specialized.StringCollection
+  foreach ($one in $paths) { [void]$list.Add([string]$one) }
+  for ($i = 0; $i -lt 10; $i++) { try { [System.Windows.Forms.Clipboard]::SetFileDropList($list); return $true } catch { Start-Sleep -Milliseconds 30 } }
+  return $false
+}
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $id = $null
+  try {
+    $req = $line | ConvertFrom-Json
+    $id = $req.id
+    if ($req.op -eq 'pasteLast') { $r = Invoke-PasteLast $req } else { $r = @{ ok = (Set-Files $req.paths) } }
+  } catch { $r = @{ error = $_.Exception.Message } }
+  $r.id = $id
+  [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress))
+}
+`
+
+export interface WinPaste {
+  /** `skip`: the caller's own window handle. */
+  pasteLast(self: number, skip: number): Promise<PasteLastResult>
+  copyFiles(paths: string[]): Promise<boolean>
+  dispose(): void
+}
+
+const IDLE_MS = 120_000
+
+export function createWinPaste(spawnPs: () => ChildProcessWithoutNullStreams = () => spawn('powershell.exe', [
+  '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+  '-EncodedCommand', Buffer.from(WIN_PASTE_SCRIPT, 'utf16le').toString('base64'),
+], { windowsHide: true })): WinPaste {
+  let child: ChildProcessWithoutNullStreams | null = null
+  let idle: ReturnType<typeof setTimeout> | null = null
+  let seq = 0
+  const waiting = new Map<number, (r: Record<string, unknown> | null) => void>()
+  const stop = (): void => {
+    if (idle) { clearTimeout(idle); idle = null }
+    const c = child
+    child = null
+    for (const done of waiting.values()) done(null)
+    waiting.clear()
+    try { c?.kill() } catch { /* already gone */ }
+  }
+  const call = (payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
+    if (!child) {
+      const c = child = spawnPs()
+      createInterface({ input: c.stdout }).on('line', (line) => {
+        let r: Record<string, unknown>
+        try { r = JSON.parse(line.replace(/^\uFEFF/, '')) as Record<string, unknown> } catch { return }
+        const done = waiting.get(Number(r.id))
+        waiting.delete(Number(r.id))
+        done?.(r)
+      })
+      c.stderr.on('data', () => { /* PowerShell progress records */ })
+      c.stdin.on('error', () => { /* reported by exit */ })
+      c.on('error', () => { if (child === c) stop() })
+      c.on('exit', () => { if (child === c) stop() })
+    }
+    const c = child, id = ++seq
+    // A worker that is still busy after the deadline must not press keys later: end it.
+    const timer = setTimeout(() => { if (child === c) stop() }, timeoutMs)
+    waiting.set(id, (r) => {
+      clearTimeout(timer)
+      if (!r || typeof r.error === 'string') reject(new Error(r ? String(r.error) : 'clipboard helper stopped'))
+      else resolve(r)
+    })
+    if (idle) clearTimeout(idle)
+    idle = setTimeout(stop, IDLE_MS)
+    idle.unref?.()
+    c.stdin.write(JSON.stringify({ ...payload, id }) + '\n', 'utf8')
+  })
+  return {
+    pasteLast: async (self, skip) => pasteLastResult(await call({ op: 'pasteLast', self, skip, deadline: Date.now() + 12_000 }, 15_000)),
+    copyFiles: async (paths) => (await call({ op: 'copyFiles', paths }, 15_000)).ok === true,
+    dispose: stop,
+  }
+}

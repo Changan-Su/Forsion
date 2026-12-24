@@ -1363,6 +1363,24 @@ declare global {
       miniEntity?(target: import('../../shared/miniPanel').MiniOpenOptions): void
       onMiniNudge?(cb: () => void): () => void
       /** Open/focus a native Floating Panel window. Undefined on Web/mobile. */
+      /** ctx.clipboard / ctx.files 的桥(仅桌面宿主;shared/pluginClipboard.ts、shared/pluginFiles.ts)。 */
+      pluginClipboard?: {
+        status(pluginId: string): Promise<import('../../shared/pluginClipboard').ClipboardStatus>
+        watch(pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../../shared/pluginClipboard').ClipboardWatchReply>
+        unwatch(pluginId: string): void
+        exclude(pluginId: string, apps: readonly string[]): Promise<boolean>
+        write(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+        paste(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<import('../../shared/pluginClipboard').ClipboardPasteReply>
+        allowPaste(): void
+        revoke(pluginId: string): Promise<boolean>
+        onEvent(cb: (pluginId: string, event: import('../../shared/pluginClipboard').ClipboardEvent) => void): () => void
+      }
+      pluginFiles?: {
+        stat(paths: string[]): Promise<import('../../shared/pluginFiles').HostFileInfo[]>
+        thumbnail(path: string, size?: number): Promise<string | null>
+        dragPrepare(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragPrepared>
+        dragBegin(ready: number): Promise<import('../../shared/pluginFiles').DragReply>
+      }
       /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
       desktopWindow?: {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
@@ -1396,6 +1414,9 @@ declare global {
       miniSessionReady?(sessionId: string): void
       showMainPanel?(target: import('../../shared/miniPanel').MainPanelTarget): void
       onMainPanelTarget?(cb: (target: import('../../shared/miniPanel').MainPanelTarget) => void): () => void
+      /** 小窗里发起的对话草稿交给主窗打开(shared/chatHandoff.ts)。 */
+      chatHandoff?(draft: import('../../shared/chatHandoff').ChatHandoff): void
+      onChatHandoff?(cb: (draft: import('../../shared/chatHandoff').ChatHandoff) => void): () => void
       mainPanelReady?(): void
       requestMainAction?(action: import('../../shared/floatingPanel').MainAction, payload?: string): void
       onMainAction?(cb: (action: import('../../shared/floatingPanel').MainAction, payload?: string) => void): () => void
