@@ -632,10 +632,8 @@ export async function summaryChunkBudget(modelId: string, settings: CompactionSe
 
 /** 一次摘要最多发几次请求:首发 + 被拒后缩小重发 + 撞输出上限后放宽重发,合起来算。 */
 const SUMMARY_MAX_REQUESTS = 3;
-/** 只截短工具内容(或只套用报错里的上限)至少要让转写降到原来的这个比例,才值得单独发一次;否则直接缩前缀。 */
-const SHRINK_WORTH_RATIO = 0.8;
-/** 缩前缀时新对话部分留多少。取 0.6 而不是一半:分批的两路带着上一份摘要,两批就能走完;一半必然要三批。 */
-const SHRINK_PREFIX_RATIO = 0.6;
+/** 一次重发至少要让转写降到上一份的这个比例:重发只有两次,只省两三成多半还是被拒。也是缩前缀时新对话部分留多少。取 0.6 而不是一半:分批的两路带着上一份摘要,两批就能走完;一半必然要三批。 */
+const SHRINK_RATIO = 0.6;
 /** run 内缩前缀时,新对话部分至少要用掉允许量的这个比例。只覆盖开头一两句的摘要省不出地方,白花一次请求。
  *  要落库的两路不设:它们会接着压下一批,有进展就行。 */
 const SHRINK_MIN_FILL = 0.25;
@@ -712,19 +710,20 @@ type PreparedTranscript = ReturnType<typeof prepareTranscript>;
 
 /**
  * 上游以输入过长拒收了 last → 下一份更小的转写。覆盖范围只会是 last 的前缀,没进转写的消息原样留在上下文里。
- * 顺序:截短工具内容(先第一档,省得不够用第二档)→ 只套用报错里写明的上限 → 按 SHRINK_PREFIX_RATIO 缩前缀 → 缩前缀并截到第二档。上一份摘要、用户和助手的正文始终是全文。
+ * 顺序:截短工具内容(先第一档,省得不够用第二档)→ 只套用报错里写明的上限 → 按 SHRINK_RATIO 缩前缀 → 缩前缀并截到第二档;
+ * 已经截过的直接走最后一步。上一份摘要、用户和助手的正文始终是全文。
  * 缩多少以真正发出去的那份转写为准,不用预算:窗口猜大时预算远大于转写,缩了预算请求也一字不变。
  * 做不出更小的 → undefined,调用方停止重发。
  */
 function shrinkTranscript(state: SummaryState, target: SummaryTarget, last: PreparedTranscript, ctx: SummarizeContext): { next: PreparedTranscript; cap: number } | undefined {
   const { tokens, prevTokens, text } = last.transcript;
-  const worth = tokens * SHRINK_WORTH_RATIO;
-  const less = prevTokens + Math.floor((tokens - prevTokens) * SHRINK_PREFIX_RATIO);
+  const worth = tokens * SHRINK_RATIO;
+  const less = prevTokens + Math.floor((tokens - prevTokens) * SHRINK_RATIO);
   const steps: Array<{ trim?: ToolTrim; cap: number; below: number }> = [
-    // 截短只作为第一步:已经截过还被拒,就轮到缩前缀
     ...(state.allowTrim && !last.trim ? [{ trim: 'light' as const, cap: state.cap, below: worth }, { trim: 'tight' as const, cap: state.cap, below: worth }] : []),
     { trim: last.trim, cap: state.cap, below: worth },
-    { trim: last.trim, cap: less, below: tokens },
+    // 已经截过:第二档在同样大小里能多覆盖几条,不必先试第一档
+    ...(last.trim ? [] : [{ cap: less, below: tokens }]),
     ...(state.allowTrim ? [{ trim: 'tight' as const, cap: less, below: tokens }] : []),
   ];
   for (const { trim, cap, below } of steps) {

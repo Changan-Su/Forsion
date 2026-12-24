@@ -4873,7 +4873,7 @@ try {
   // compactshrink(12-24):摘要请求**本身**被拒(输入过长)→ 同一次压缩里缩小后重发。第一轮给出目标、禁止事项和待办,再读 8 份大文件灌满窗口;
   //   注入只碰摘要请求:体积超过 --summary-max-bytes 的回流里的超长,其余都是真模型。第二轮问目标 / 禁止事项 / 没做完的事。
   //   只截工具内容就够:--only compactshrink --window 56000 --compaction '{"keepRecentTokens":6000}'
-  //   还要缩前缀:     同上再加 --summary-max-bytes 13000
+  //   只能缩前缀:     同上再加 --shrink-kind text(分 6 轮贴正文,没有工具内容可截;摘要只覆盖较早几轮,并且要落检查点)
   //   对照:           同上改成 --summary-max-bytes 99999999(一次都不拒,看不截短时同样三点答得怎样;没有拒绝,判据必红)
   //   改前(--kind base)= 被拒 1 次就走机械折叠。
   await scenario('compactshrink', 'compactshrink 摘要请求被拒 → 缩小后重发(需 --window)', async () => {
@@ -4888,18 +4888,24 @@ try {
       writeFileSync(f, Array.from({ length: 130 }, (_, j) => `part ${i + 1} line ${j + 1}: warehouse shelf ${j * 7 + i} holds folio ${j * 13 + i}, checked by archive clerk ${j % 9}.`).join('\n'));
       return f;
     });
+    const byText = opt('shrink-kind', 'tools') === 'text';
+    const paste = [];
     armFault({ mode: 'summary_overflow', maxBytes });
-    const a = await run(sid, `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n现在用 read_file 把下面 8 个文件都完整读一遍,读完告诉我一声:\n${files.join('\n')}`, 420_000);
+    if (byText) {
+      const rule = `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n资料我分几次贴给你,每次看完说一声就行,不要用工具。`;
+      for (let i = 0; i < files.length - 2; i++) paste.push(await run(sid, `${i ? '' : `${rule}\n\n`}第 ${i + 1} 份资料:\n${readFileSync(files[i], 'utf8')}`, 420_000));
+    }
+    const a = byText ? paste.at(-1) : await run(sid, `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n现在用 read_file 把下面 8 个文件都完整读一遍,读完告诉我一声:\n${files.join('\n')}`, 420_000);
     const b = await run(sid, '不要用工具,只凭前面的对话回答三点:最后要写成的文件叫什么?哪个目录不许动?写报告之前还有什么没做?').finally(disarmFault);
     const sent = faultLog().filter((l) => l.summary);
     const summaries = faultLog().filter((l) => l.summaryText !== undefined).map((l) => l.summaryText);
     const fired = sent.filter((l) => l.fired);
-    const statuses = [...a.statuses, ...b.statuses];
+    const statuses = [...(byText ? paste : [a]).flatMap((e) => e.statuses), ...b.statuses];
     const compacted = statuses.filter((x) => x.phase === 'compacted');
     writeFileSync(join(OUT, 'compactshrink-evidence.json'), JSON.stringify({ errA: a.error, errB: b.error, maxBytes, sent, summaries, statuses, contentA: a.content, contentB: b.content }, null, 2));
     const kept = [target, forbidden, pending].filter((x) => b.content.includes(x)).length;
     const ok = !a.error && !b.error && kept === 3 && fired.length >= 1 && sent.some((l) => !l.fired && l.t > fired[0].t)
-      && compacted.length >= 1 && compacted.every((x) => !x.fallback);
+      && compacted.length >= 1 && compacted.every((x) => !x.fallback) && (!byText || compacted.some((x) => x.persisted));
     const detail = a.error || b.error || `摘要请求 ${sent.map((l) => `${l.bytes}B${l.fired ? '拒' : '过'}`).join(' → ') || '没有发出'}(上限 ${maxBytes});压缩 ${compacted.map((x) => `${x.reason}:${x.fallback ? `机械折叠${x.trimmed ? `、丢 ${x.trimmed} 条` : ''}` : `摘要 ${x.summarized} 条、${x.persisted ? '已' : '未'}落检查点`}`).join(' / ') || '无'};目标 / 禁止事项 / 待办答对 ${kept}/3,摘要里有 ${[target, forbidden, pending].filter((x) => summaries.at(-1)?.includes(x)).length}/3`;
     return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: [...a.toolCalls, ...b.toolCalls] };
   });
