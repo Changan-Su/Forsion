@@ -2,6 +2,7 @@
  * 摘要请求本身被上游以输入过长拒收:缩小转写重发。
  * 假上游按转写长度拒收(超过 maxChars 就 400),不用「第一次拒、第二次放」的脚本 —— 那样重发一模一样的请求也会绿。
  */
+import { summaryReply } from '../../test/summaryReply.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LlmError, type ChatMessage } from '../core/types.js';
 
@@ -50,7 +51,7 @@ beforeEach(() => {
   fake.build.mockImplementation(async (o) => o);
   fake.stream.mockImplementation(async ({ payload }) => {
     if (payload.messages[1].content.length > maxChars) throw error();
-    return { content: '## Goal\nkeep porting, never push', finishReason: 'stop', usage: { prompt_tokens: 9, completion_tokens: 3 } };
+    return { content: summaryReply('keep porting, never push'), finishReason: 'stop', usage: { prompt_tokens: 9, completion_tokens: 3 } };
   });
 });
 
@@ -71,8 +72,7 @@ describe('摘要请求被上游以输入过长拒收', () => {
     const [first, second, ...rest] = transcripts();
     expect(rest).toEqual([]);
     expect(first).not.toContain('chars omitted');
-    expect(first).not.toContain('Do not reply to the conversation above');
-    expect(second.endsWith('Write the summary described in the system instructions now.')).toBe(true);
+    for (const t of [first, second]) expect(t.endsWith('put all of it between <context_summary> and </context_summary>.')).toBe(true);
     expect(second.length).toBeLessThan(first.length);
     expect(second).toContain(GOAL);
     for (let i = 0; i < 6; i++) { expect(second).toContain(`HEAD${i} `); expect(second).toContain(` TAIL${i}`); }
