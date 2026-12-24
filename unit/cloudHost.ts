@@ -190,7 +190,7 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
     const key = account ? namespace(account) : '', read = wanted ? readJson(pairingFile) : null
     const stored: UnitPairing | null = read?.state === 'ok' ? read.value?.[key] ?? null : null
     // A new token for the same account and the same registration is not a new relay: every request reads the token when it starts,
-    // and rebuilding would cut the replies in flight. A hosted Unit gets a new token each time it is woken, right as its owner opens it.
+    // and rebuilding would cut the replies in flight. A hosted Unit gets a new token each time it is woken, while the request that woke it is being answered.
     if (hub && wanted && account === hubAccount && stored && stored.unitId === pairing?.unitId && stored.secret === pairing?.secret) {
       // Still off, and the last attempt used the old token: it may be backing off after a refusal, so do not make it wait.
       if (!hub.status().connected && dialed !== creds.load().token) hub.reconnect('credentials')

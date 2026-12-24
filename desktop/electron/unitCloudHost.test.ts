@@ -171,17 +171,19 @@ describe('Unit relay across credential changes', () => {
       expect(relay).toMatchObject({ built: 1, stopped: 0, redialed: ['credentials'] })
     } finally { await close() }
   })
-  it('rebuilds the relay for another account, a rotated device secret or an unreadable registration', async () => {
+  it('rebuilds the relay for another account or a rotated device secret, and stops it on sign-out or an unreadable registration', async () => {
     const { relay, signIn, pair, seen, close } = await boot()
     try {
       await pair(token('u1', 1), 'b'); await signIn(token('u1', 2)); await seen()
       expect(relay).toMatchObject({ built: 2, stopped: 1 })
       await signIn(token('u2', 1)); await seen()
       expect(relay).toMatchObject({ built: 3, stopped: 2 })
-      await writeFile(join(dir, 'data', 'cloud', 'unit-pairing.json'), '{'); await signIn(token('u2', 2)); await seen()
-      expect(relay).toMatchObject({ built: 3, stopped: 3 })
       await signIn(''); await seen()
       expect(relay).toMatchObject({ built: 3, stopped: 3 })
+      await signIn(token('u2', 1)); await seen()
+      expect(relay).toMatchObject({ built: 4, stopped: 3 })
+      await writeFile(join(dir, 'data', 'cloud', 'unit-pairing.json'), '{'); await signIn(token('u2', 2)); await seen()
+      expect(relay).toMatchObject({ built: 4, stopped: 4 })
     } finally { await close() }
   })
 })
