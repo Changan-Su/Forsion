@@ -2,9 +2,10 @@
 /**
  * Session list ↔ chat on the emulator: the page's own transition against the one the system drives (NativeSlidePlugin).
  *   npm run emu:slide                     (preview build installed: -PnativePreview -PnativePreviewFast; see README)
- *   STEP=probe,check,compare  REPS=10  OUT=<dir>  PKG=com.forsion.tangu.nativepreview
+ *   STEP=probe,smoke,check,compare  REPS=10  OUT=<dir>  PKG=com.forsion.tangu.nativepreview
  *
  * probe    how long one window capture takes on each level, and the captured pictures (OUT/probe-*.png)
+ * smoke    the short round: the row on the Me page, open, key, edge swipe, then the web way; a picture of each
  * check    every way in and out, and the ways a slide can be interrupted: afterwards nothing may be left on screen
  * compare  the same chat opened and left again, the two ways taking turns, REPS times each → the native side's own frame
  *          records (`adb logcat -s ForsionSlide`) as a table. Not `emu:perf`: that one counts the page's frames and
@@ -65,6 +66,8 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
 ;(async () => {
   console.log(`version ${h.adb('shell', `dumpsys package ${PKG} | grep versionName`).trim()} · load ${load()}`)
   h.adb('shell', 'am', 'force-stop', PKG)
+  // A fresh install asks for notifications on its first run; the system's dialog lies over the app and takes the taps.
+  try { h.adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS') } catch { /* before Android 13: not asked */ }
   h.adb('shell', 'am', 'start', '-n', ACTIVITY)
   const cdp = await h.connect(PKG, 9343, 60000)
   await cdp.send('Page.enable')
@@ -74,7 +77,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   const saved = await cdp.eval(`(async () => ({ token: (await Capacitor.Plugins.Preferences.get({ key: 'forsion_token' })).value, onboarding: localStorage.getItem('forsion_tangu_onboarding_done') }))()`)
   let failed = 0
   try {
-    await cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', 'zh'); return true })()`)
+    await cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_default_space', 'tangu'); return true })()`)
     await installStub(cdp)
     const ROWS = "document.querySelectorAll('.mb-drawer--left .t2s-srow').length"
     /** Up to the list with its sessions. A machine under load loses one start in a few; what was on screen is kept. */
@@ -87,12 +90,12 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
         await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 20000 })
         const chats = h.byId(h.nodes(), 'nativeChrome.space.tangu')
         if ((await cdp.eval("document.querySelector('.mb-shell').dataset.space")) !== 'tangu' && chats) h.tapNode(chats)
-        if (!(await h.waitPage(cdp, `${ROWS} >= 20`, 30000))) missing = 'the sessions'
+        if (!(await h.waitPage(cdp, `!!${ROW(3)}`, 30000))) missing = 'the sessions'
       }
       if (!missing) return
       h.screenshot(OUT, `start-${n}`)
       const page = await cdp.eval(`JSON.stringify({ ...document.querySelector('.mb-shell')?.dataset, rows: ${ROWS}, text: (document.body?.innerText || '').slice(0, 300) })`).catch((e) => `no answer (${e.message})`)
-      console.log(`start ${n}: ${missing} missing: ${page}\n${errors.slice(-5).join('\n')}\nrequests: ${asked.slice(-25).join(' ')}`)
+      console.log(`start ${n}: ${missing} missing: ${page}\n${errors.slice(-5).join('\n')}\nrequests: ${asked.slice(-25).join(' ')}\nwindows: ${h.adb('shell', 'dumpsys window | grep mCurrentFocus').trim()}`)
       if (n >= 3) throw new Error(`${missing} missing after ${n} starts`)
       await boot(n + 1)
     }
@@ -109,22 +112,17 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     const open = async () => { h.tapAt(rowAt.x, rowAt.y); if (!(await nav('detail'))) throw new Error('the chat did not open'); await h.pause(900) }
     const back = async () => { h.key(4); if (!(await nav('list'))) throw new Error('back did not reach the list'); await h.pause(900) }
 
-    if (STEPS.includes('probe')) {
-      const probe = async (level) => {
-        const r = await cdp.eval(`Capacitor.Plugins.NativeSlide.probe({ n: 20, save: true })`)
-        const sorted = [...r.ms].sort((a, b) => a - b)
-        h.adb('pull', r.file, path.join(OUT, `probe-${level}.png`))
-        console.log(`probe ${level}: median ${sorted[10]} ms, min ${sorted[0]}, max ${sorted[19]} (${r.w}×${r.h}, load ${load()})  all ${r.ms.join(' ')}`)
-      }
-      await probe('list')
-      await open()
-      await h.pause(1500)
-      await probe('detail')
-      await back()
-    }
-
     const slow = (on) => cdp.eval(`(() => { const st = document.querySelector('.mb-shell').style; ${on ? "st.setProperty('--mb-dur', '3s')" : "st.removeProperty('--mb-dur')"}; return true })()`)
     const drive = (v) => cdp.eval(`(localStorage.setItem('forsion_slide_driver', '${v}'), true)`)
+    const cell = async (id) => { const n = h.byId(h.nodes(), `nativeChrome.space.${id}`); if (!n) throw new Error(`no dock cell ${id}`); h.tapNode(n); await h.pause(900) }
+    const barBack = async () => { const n = h.byId(h.nodes(), 'nativeChrome.left'); if (!n) throw new Error('no back button in the capsule'); h.tapNode(n) }
+    const tapRow = () => h.tapAt(rowAt.x, rowAt.y)
+    const probe = async (level) => {
+      const r = await cdp.eval('Capacitor.Plugins.NativeSlide.probe({ n: 20, save: true })')
+      const sorted = [...r.ms].sort((a, b) => a - b)
+      h.adb('pull', r.file, path.join(OUT, `probe-${level}.png`))
+      console.log(`probe ${level}: median ${sorted[10]} ms, min ${sorted[0]}, max ${sorted[19]} (${r.w}×${r.h}, load ${load()})  all ${r.ms.join(' ')}`)
+    }
     /** Nothing displaced, covered or held; the page's own marks gone; the shell on the level the store is on. */
     const clean = async (want) => {
       const n = await cdp.eval('Capacitor.Plugins.NativeSlide.residue()')
@@ -137,62 +135,116 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       return bad
     }
     const lines = () => h.adb('logcat', '-d', '-v', 'raw', '-s', 'ForsionSlide').split('\n').filter((l) => l.startsWith('by='))
-    const fields = (l) => Object.fromEntries(l.split(' ').map((x) => x.split('=')))
-    const check = async (name, act, want, { by, end } = {}) => {
-      h.adb('logcat', '-c')
-      let bad
-      try { await act(); await h.pause(1300); bad = await clean(want) } catch (e) { bad = [e.message] }
-      const log = lines()
-      if (by && !log.some((l) => fields(l).by === by && (!end || fields(l).end === end))) bad.push(`no ${by}${end ? ` / ${end}` : ''} in the log`)
-      if (bad.length) { failed++; h.screenshot(OUT, `fail-${name.replace(/[^a-z0-9]+/gi, '-')}`) }
-      console.log(`${bad.length ? 'FAIL' : 'ok  '} ${name}${bad.length ? `: ${bad.join('; ')}` : ''}\n       ${log.join('\n       ') || '(no switch logged)'}`)
+    const fields = (l) => Object.fromEntries(l.trim().split(' ').map((x) => x.split('=')))
+    const reset = async (level) => {
+      await slow(false)
+      if (await cdp.eval("document.querySelector('.mb-shell').hasAttribute('data-phone-page')")) await cell('tangu')
+      if ((await cdp.eval(NAV)) !== level) { if (level === 'list') await back(); else await open() }
     }
-    const reset = async (level) => { await slow(false); if ((await cdp.eval(NAV)) !== level) { if (level === 'list') await back(); else await open() } }
+    let count = 0
+    /** One case, started from `from`. A failed one is written down with a picture and the next starts over from a reload. */
+    const check = async (name, act, want, { from, dur, by, end } = {}) => {
+      const shot = `${String(++count).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-')}`
+      let bad, log = []
+      try {
+        if (from) await reset(from)
+        if (dur) await slow(true)
+        h.adb('logcat', '-c')
+        await act()
+        await h.pause(1300)
+        for (let i = 0; (bad = await clean(want)).length && i < 6; i++) await h.pause(500) // a machine under load is late, not wrong
+        await h.pause(300)
+        log = lines()
+        if (by && !log.some((l) => fields(l).by === by && (!end || fields(l).end === end))) bad.push(`no ${by}${end ? ` / ${end}` : ''} in the log`)
+      } catch (e) { bad = [String(e.message).split('\n')[0]]; try { log = lines() } catch { /* adb gone */ } }
+      try { h.screenshot(OUT, shot) } catch (e) { bad.push(`no picture (${e.message})`) }
+      console.log(`${bad.length ? 'FAIL' : 'ok  '} ${name}${bad.length ? `: ${bad.join('; ')}` : ''}\n       ${log.join('\n       ') || '(no switch logged)'}`)
+      if (!bad.length) return
+      failed++
+      try { h.adb('shell', 'am', 'start', '-n', ACTIVITY); await boot(3); await h.pause(1500) } catch (e) { console.log(`       starting over failed too: ${String(e.message).split('\n')[0]}`) }
+    }
+    const pictured = (act, name) => async () => { await act(); await h.pause(500); h.screenshot(OUT, name); await h.pause(3600) }
+
+    const size = h.adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number)
+    // One shell for the whole swipe: separate ones come so late on a busy machine that the system takes it for a hold.
+    const edge = (way, picture) => {
+      const y = Math.round(size[1] * 0.5), x = (f) => Math.round(size[0] * f)
+      const steps = way === 'cancel' ? [0.1, 0.25, 0.4, 0.45, 0.3, 0.15, 0.04, 0.01] : [0.1, 0.25, 0.4, 0.5]
+      const moves = steps.map((f, i) => `input motionevent MOVE ${x(f)} ${y}${picture && i === 3 ? '; sleep 0.6; screencap -p /data/local/tmp/slide-edge.png' : ''}`)
+      h.adb('shell', [`input motionevent DOWN 2 ${y}`, ...moves, `input motionevent UP ${x(way === 'cancel' ? 0.01 : 0.55)} ${y}`].join('; '))
+      if (picture) h.adb('pull', '/data/local/tmp/slide-edge.png', path.join(OUT, `mid-edge-${way}.png`))
+    }
+    const wantsEdge = STEPS.some((x) => x === 'smoke' || x === 'check')
+    const buttons = wantsEdge && h.adb('shell', 'settings', 'get', 'secure', 'navigation_mode').trim() !== '2'
+    if (buttons) { h.adb('shell', 'cmd', 'overlay', 'enable', 'com.android.internal.systemui.navbar.gestural'); await h.pause(4000) }
+
+    if (STEPS.includes('probe')) for (const level of ['list', 'detail']) {
+      try { await reset(level); await h.pause(1000); await probe(level) } catch (e) { failed++; console.log(`FAIL probe ${level}: ${e.message}`) }
+    }
+
+    /** The row on the Me page: there, tapped, and says what it switched to. */
+    const flip = async (to) => {
+      await cell('@me')
+      const row = "document.querySelector('.pp-row[data-row=\"slide-driver\"]')"
+      if (!(await h.waitPage(cdp, `!!${row}`, 5000))) throw new Error('no such row on the Me page')
+      await cdp.eval(`(${row}.scrollIntoView({ block: 'center' }), true)`)
+      if ((await cdp.eval("localStorage.getItem('forsion_slide_driver') || 'system'")) !== to) { const at = await point(row); h.tapAt(at.x, at.y); await h.pause(500) }
+      h.screenshot(OUT, `me-${to}`)
+      const now = await cdp.eval(`localStorage.getItem('forsion_slide_driver') + ' | ' + ${row}.innerText.replace(/\\n/g, ' ')`)
+      console.log(`       the row: ${now}`)
+      if (!now.startsWith(to)) throw new Error(`the row did not switch to ${to}: ${now}`)
+      await cell('tangu')
+    }
+    if (STEPS.includes('smoke')) {
+      await check('the row on the Me page', async () => { await cdp.eval("(localStorage.setItem('forsion_slide_driver', 'page'), true)"); await flip('system') }, 'list', { from: 'list' })
+      await drive('system')
+      await check('open by tapping the row', async () => tapRow(), 'detail', { from: 'list', by: 'system', end: 'done' })
+      await check('back by the key', async () => h.key(4), 'list', { from: 'detail', by: 'system', end: 'done' })
+      await check('open, slowed down', pictured(async () => tapRow(), 'mid-system-open'), 'detail', { from: 'list', dur: true, by: 'system', end: 'done' })
+      await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', by: 'system', end: 'done' })
+      await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
+      await check('switched to the web way', async () => flip('page'), 'list', { from: 'list' })
+      await drive('page')
+      await check('web way: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
+      await check('web way: back', async () => h.key(4), 'list', { from: 'detail', by: 'page' })
+      await drive('system')
+    }
 
     if (STEPS.includes('check')) {
+      const K = { by: 'system', end: 'done' }
       await drive('system')
-      const barBack = async () => { const n = h.byId(h.nodes(), 'nativeChrome.left'); if (!n) throw new Error('no back button in the capsule'); h.tapNode(n) }
-      const tapRow = () => h.tapAt(rowAt.x, rowAt.y)
-      const size = h.adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number)
-      await check('open by tapping the row', async () => tapRow(), 'detail', { by: 'system', end: 'done' })
-      await check('back by the capsule', barBack, 'list', { by: 'system', end: 'done' })
-      await reset('detail')
-      await check('back by the key', async () => h.key(4), 'list', { by: 'system', end: 'done' })
-      for (const dir of ['open', 'back']) {
-        await slow(true)
-        const t = Date.now()
-        if (dir === 'open') tapRow(); else h.key(4)
-        await h.pause(500)
-        h.screenshot(OUT, `mid-system-${dir}`)
-        console.log(`       picture of ${dir} on its way, asked ${Date.now() - t} ms after the tap`)
-        await h.pause(3800)
-        await slow(false)
-      }
-      await reset('detail')
-      await slow(true)
-      await check('back again half way', async () => { h.key(4); await h.pause(900); h.key(4); await h.pause(1500) }, '', { by: 'system' })
-      await reset('list'); await slow(true)
-      await check('a touch half way', async () => { tapRow(); await h.pause(900); h.tapAt(Math.round(size[0] / 2), Math.round(size[1] * 0.45)) }, 'detail', { by: 'system', end: 'touch' })
-      await reset('detail')
+      await check('open by tapping the row', async () => tapRow(), 'detail', { from: 'list', ...K })
+      await check('back by the capsule', barBack, 'list', { from: 'detail', ...K })
+      await check('back by the key', async () => h.key(4), 'list', { from: 'detail', ...K })
+      await check('open, slowed down', pictured(async () => tapRow(), 'mid-system-open'), 'detail', { from: 'list', dur: true, ...K })
+      await check('back, slowed down', pictured(async () => h.key(4), 'mid-system-back'), 'list', { from: 'detail', dur: true, ...K })
+      await check('back again half way', async () => { h.key(4); await h.pause(900); h.key(4); await h.pause(1500) }, '', { from: 'detail', dur: true, by: 'system' })
+      h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1200) // that second back may have left the app
+      await check('a touch half way', async () => { tapRow(); await h.pause(900); h.tapAt(Math.round(size[0] / 2), Math.round(size[1] * 0.45)) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'touch' })
       await check('back with the keyboard up', async () => {
         const f = await point("[...document.querySelectorAll('.mb-main .t2c textarea, .mb-main .t2c [contenteditable]')].find((e) => e.getClientRects().length)")
         h.tapAt(f.x, f.y); await h.pause(1500)
         if (!/mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))) throw new Error('the keyboard did not come up')
         await barBack()
-      }, 'list', { by: 'page' })
-      await reset('detail'); await slow(true)
+      }, 'list', { from: 'detail', by: 'page' })
+      const auto = h.adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation').trim()
       h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
-      await check('rotate half way', async () => { h.key(4); await h.pause(900); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); await h.pause(2500); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); await h.pause(2500) }, '', { by: 'system', end: 'resize' })
-      await reset('detail'); await slow(true)
-      await check('leave the app half way and return', async () => { h.key(4); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { by: 'system', end: 'paused' })
-      await reset('list')
+      await check('rotate half way', async () => { h.key(4); await h.pause(900); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '1'); await h.pause(2500); h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0'); await h.pause(2500) }, '', { from: 'detail', dur: true, by: 'system', end: 'resize' })
+      h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0')
+      h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', auto)
+      await check('leave the app half way and return', async () => { h.key(4); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { from: 'detail', dur: true, by: 'system', end: 'paused' })
+      await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', ...K })
+      await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
+      await check('edge swipe right after that', async () => edge('commit'), 'list', { by: 'system', end: 'done' })
+      await check('a flick from the edge', async () => h.adb('shell', 'input', 'swipe', '2', String(Math.round(size[1] / 2)), String(Math.round(size[0] * 0.6)), String(Math.round(size[1] / 2)), '90'), 'list', { from: 'detail', by: 'system' })
       await drive('page')
-      await check('switched off: open', async () => tapRow(), 'detail', { by: 'page' })
-      await check('switched off: back', async () => h.key(4), 'list', { by: 'page' })
-      await slow(true); tapRow(); await h.pause(500); h.screenshot(OUT, 'mid-page-open'); await h.pause(3800)
-      await reset('list')
+      await check('switched off: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
+      await check('switched off: back', async () => h.key(4), 'list', { from: 'detail', by: 'page' })
+      await check('switched off: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })
+      await check('switched off: open, slowed down', pictured(async () => tapRow(), 'mid-page-open'), 'detail', { from: 'list', dur: true, by: 'page' })
       await drive('system')
     }
+    if (buttons) h.adb('shell', 'cmd', 'overlay', 'disable', 'com.android.internal.systemui.navbar.gestural')
 
     if (STEPS.includes('compare')) {
       await reset('list')

@@ -386,7 +386,7 @@ PKG=com.forsion.tangu.nativepreview npm run emu:perf     # 约 4 分钟；RATES=
 ### 列表 ↔ 对话的整屏切换：网页推 / 系统推（`emu:slide`，只在并装预览包里）
 
 `-PnativePreview` 的包在「我」页有一行「切换动画：网页 / 系统」，默认系统（`NativeSlidePlugin.kt` + `src/nativeSlide.ts` + `lcl/engine/pageSlide.ts`）；正式包没有这一行，插件也不注册。
-`STEP=probe,check,compare REPS=10 npm run emu:slide` 量抓屏耗时、逐个走进出和打断、交替切两种走法并出对照表（`OUT/compare.md`）；真机上看 `adb logcat -s ForsionSlide`，每切一次一行。
+`STEP=probe,smoke npm run emu:slide` 量抓屏耗时并走一遍开关、进、返回键、边缘滑返回，每步一张截图；`STEP=check` 逐个走打断，`STEP=compare REPS=10` 交替切两种走法并出对照表（`OUT/compare.md`）；真机上看 `adb logcat -s ForsionSlide`，每切一次一行。
 
 ### 桌面图标（应用图标的入口别名）
 

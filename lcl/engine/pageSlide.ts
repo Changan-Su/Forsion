@@ -59,7 +59,8 @@ function stop(): void {
   seq++
   follow = null
   // 按住的是「列表」而 store 还在主区(手势没成):先画回去再放开过渡,不然它会自己滑一遍
-  if (sliding && held !== null) { flushSync(() => setHeld(null)); void body?.offsetWidth }
+  // (没按着时也要先算一次样式:画面可能刚在同一拍里换过,过渡一放开就把那一下当成动画)
+  if (sliding) { if (held !== null) flushSync(() => setHeld(null)); void body?.offsetWidth }
   sliding = false
   body?.removeAttribute('data-slide')
   setHeld(null)
