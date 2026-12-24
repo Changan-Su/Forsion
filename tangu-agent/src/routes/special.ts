@@ -521,8 +521,8 @@ async function superView(req:AuthRequest,slug:string,before?:string) {
  *  读不出就不带这个字段,界面不猜;云端目录慢时不拖住整页。 */
 async function modelFacts(slug: string, cfg: { enabled: boolean; modelId: string }) {
   const soon = async <T,>(task: Promise<T>): Promise<T | undefined> => {
-    let timer: NodeJS.Timeout | undefined;
-    try { return await Promise.race([task, new Promise<undefined>((done) => { timer = setTimeout(done, 1500); })]); }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([task, new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), 1500); })]); }
     catch { return undefined; }
     finally { clearTimeout(timer); }
   };
