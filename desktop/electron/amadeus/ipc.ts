@@ -1562,7 +1562,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     },
   })
   ipcMain.handle(IPC.pluginNetDownload, (e, id: unknown, pluginId: unknown, url: unknown, rel: unknown, init: unknown) => {
-    if (!ownTopPage(e)) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
+    // 要写盘,所以比 request 严(同 ctx.secrets):发送帧已经没了 = 页面导航后才排到的旧调用,也拒
+    if (!ownTopPage(e) || e.senderFrame !== e.sender.mainFrame) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
     const wc = e.sender, owner = wc.id
     if (!downloadSenders.has(owner)) {
       downloadSenders.set(owner, wc)

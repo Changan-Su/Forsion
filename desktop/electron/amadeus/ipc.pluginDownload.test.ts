@@ -99,6 +99,8 @@ it('① saves into the open vault with the manifest allowlist, and tells the dev
   const guest = Object.assign(new Page(), { type: 'webview' })
   expect(await download('3', 'x.txt', guest)).toMatchObject({ ok: false })
   expect(await env.handlers.get(IPC.pluginNetDownload)!({ sender: page, senderFrame: {} }, '4', 'my-plugin', 'https://x.example.com/', 'x.txt', {})).toMatchObject({ ok: false })
+  // the page navigated away before its call was handled
+  expect(await env.handlers.get(IPC.pluginNetDownload)!({ sender: page, senderFrame: null }, '6', 'my-plugin', 'https://x.example.com/', 'x.txt', {})).toMatchObject({ ok: false })
   await expect(runtime.vaultFace.call(IPC.pluginNetDownload, ['5', 'my-plugin', 'https://x.example.com/', 'x.txt', {}], 'remote')).rejects.toThrow('unknown vault channel')
   expect(await names(a)).toEqual(['Files'])
 })
