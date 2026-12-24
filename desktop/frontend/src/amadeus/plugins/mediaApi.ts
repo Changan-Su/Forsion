@@ -10,6 +10,7 @@
 import type { VideoClipView, VideoModel, VideoParams, VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import { createVideoTicket, listVideoModels, listVideoTickets, videoTicketFile } from '../../services/backendService'
 import type { EngineTarget } from '../../services/engine/target'
+import type { TanguVideoCards } from './tanguSeam'
 import type { PluginMediaApi, PluginVideo, PluginVideoFrame, PluginVideoModel } from './types'
 
 export const mediaError = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code })
@@ -55,6 +56,8 @@ const patchIn = (o: { prompt?: string; params?: unknown; firstFrame?: PluginVide
 
 export function createMediaApi(o: {
   alive(): boolean
+  /** 单子的共用状态和卡片,由 Tangu 界面经 tanguSeam 交出来。 */
+  cards(): Promise<TanguVideoCards>
   /** 本包里的引擎插件 id(宿主从安装清单取,不听插件自己说)。 */
   engines(): string[]
   target(): Promise<EngineTarget | null>
@@ -62,8 +65,7 @@ export function createMediaApi(o: {
   /** 认领挂载点:返回「还归不归这次」。 */
   claim(el: HTMLElement): () => boolean
 }): PluginMediaApi {
-  // 界面那半(单子的共用状态、卡片)回头会引到插件宿主:用到时再装,免得成环
-  const store = () => import('../../views/chat2/videoTickets')
+  const store = o.cards
   const go = async <T>(fn: (t: EngineTarget, engines: string[]) => Promise<T>): Promise<T> => {
     if (!o.alive()) throw mediaError('closed', 'this plugin was stopped')
     const engines = o.engines()
@@ -131,9 +133,9 @@ export function createMediaApi(o: {
       const mine = cancelled ? () => false : o.claim(el)
       const show = async (): Promise<void> => {
         const want = now, mineTurn = ++turn
-        const [tickets, m] = await Promise.all([list(want.sessionId).then((r) => r.tickets, (e) => { console.warn('[amadeus] ctx.media.mountVideo:', (e as Error)?.message || e); return [] }), import('./mediaSurface')])
+        const [tickets, m] = await Promise.all([list(want.sessionId).then((r) => r.tickets, (e) => { console.warn('[amadeus] ctx.media.mountVideo:', (e as Error)?.message || e); return [] }), store()])
         if (cancelled || mineTurn !== turn) return
-        if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mountPluginVideo(el) }
+        if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mount(el) }
         mounted.show(tickets.some((x) => x.id === want.id) ? want : null) // 不是自己会话里的单子:什么都不画
       }
       void show()

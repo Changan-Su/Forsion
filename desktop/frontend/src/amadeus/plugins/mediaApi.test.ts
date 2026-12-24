@@ -14,7 +14,7 @@ const { createMediaApi, forPlugin, modelForPlugin } = await import('./mediaApi')
 const { claimHostMount } = await import('@lcl/components')
 const V = await import('../../views/chat2/videoTickets')
 const { setLocaleGlobal } = await import('../../i18n')
-await import('./mediaSurface')
+const { mountPluginVideo } = await import('../../views/chat2/videoSurface')
 
 const ID = 'vt_0123456789abcdef0123'
 const ticket = (over: Partial<VideoTicket> = {}): VideoTicket => ({
@@ -26,7 +26,7 @@ const model = (over: Partial<VideoModel> = {}): VideoModel => ({ id: 'wan', name
 const quote: VideoQuote = { params: ticket().params, adjusted: [], estimate: { source: 'points', points: 12 }, quote: { id: 'q1', expiresAt: '' }, options: { model: [], duration: [], resolution: [], count: [] } }
 
 let live: boolean, offs: Array<() => void>, el: HTMLDivElement
-const make = (engines = ['studio-engine']) => createMediaApi({ alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
+const make = (engines = ['studio-engine']) => createMediaApi({ cards: async () => ({ ...V, mount: mountPluginVideo }), alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

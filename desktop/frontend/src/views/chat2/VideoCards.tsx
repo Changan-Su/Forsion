@@ -17,7 +17,7 @@ import { saveVideoClip, videoTicketFile } from '../../services/backendService'
 import { publishAccountQuota } from '../../services/accountQuota'
 import { targetForSession } from '../../services/engine/targets'
 import { notifyApp } from '../../stores/notificationStore'
-import { useUserPress } from '../../lib/userPress'
+import { useUserPress } from './userPress'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {

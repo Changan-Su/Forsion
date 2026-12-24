@@ -2,8 +2,8 @@
 import { useEffect, type ReactElement } from 'react'
 import { mountHostReact } from '@lcl/components'
 import { HostLocaleProvider, useI18n } from '../../i18n'
-import { VideoTicketView, videoWhy } from '../../views/chat2/VideoCards'
-import { useSessionVideos, watchVideos } from '../../views/chat2/videoTickets'
+import { VideoTicketView, videoWhy } from './VideoCards'
+import { useSessionVideos, watchVideos } from './videoTickets'
 
 function Placed({ sessionId, id }: { sessionId: string; id: string }): ReactElement | null {
   const { t } = useI18n()

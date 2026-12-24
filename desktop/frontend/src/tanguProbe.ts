@@ -588,7 +588,7 @@ const agentImportDeps: AgentImportDeps = {
   refreshSessions: () => { const s = useApp.getState(); if (s.cfg) void s.refreshSessions?.(s.cfg)?.catch?.(() => {}); window.tangu?.requestMainAction?.('sessions-changed') },
 }
 
-export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {}): void {
+export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'videoCards'> = {}): void {
   // Computer Use 悬浮小画面(?window=pip)里:这一轮跑在别的窗口,停止 / 状态经主进程转过去(computerUsePipAgent.ts)
   const pip = pipAgentClient()
   setTanguProbe({
@@ -671,6 +671,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     // 编辑器「问 Tangu」(G3-04):Tangu 激活时自己交进来(与注册 chat-panel 同一个谓词)。
     // automation-only 档案也会装本探针,那里没有侧栏对话 → 没交、方法缺席,编辑器不出入口。
     ...(fromTangu.askInChat ? { askInChat: fromTangu.askInChat } : {}),
+    ...(fromTangu.videoCards ? { videoCards: fromTangu.videoCards } : {}),
     // 插件视图里的原生对话(ctx.tangu.mountChat):同一门控 —— 没有对话能力的档案里 ChatView 没有数据源。
     ...(hasNativeFeature('tangu') ? { mountChat } : {}),
     // 新对话输入区(ctx.tangu.mountComposer,主页插件化 S2):同一门控。

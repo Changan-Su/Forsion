@@ -199,7 +199,7 @@ import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
 import { createStageApi } from './stageCtx'
-import { createMediaApi } from './mediaApi'
+import { createMediaApi, mediaError } from './mediaApi'
 import { addRibbonAction } from './ribbonAction'
 import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
@@ -4066,8 +4066,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }) }
       : {}),
     // 视频单子(mediaApi.ts):插件模式只在本机引擎上跑,所以只在有本机引擎的桌面给
-    ...(automationHost() && readTangu()?.startChatMode && !hostTangu()?.mobile
+    ...(automationHost() && readTangu()?.videoCards && !hostTangu()?.mobile
       ? { media: createMediaApi({
+          cards: () => readTangu()?.videoCards?.() ?? Promise.reject(mediaError('unavailable', 'the chat is not running')),
           alive: ctxAlive,
           engines: () => ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[]).filter((x): x is string => typeof x === 'string' && !!x),
           target: () => localEngineTarget(10_000),
