@@ -98,22 +98,26 @@ export function registerPluginClipboard(h: {
     log: (m) => console.warn(m),
   })
 
-  const watched = new Set<number>()
+  /** Pages seen per window. A page that went away while the dialog was open must not end up with a watch. */
+  const pages = new Map<number, number>()
   const track = (wc: Electron.WebContents): void => {
-    if (watched.has(wc.id)) return
+    if (pages.has(wc.id)) return
     const id = wc.id
-    watched.add(id)
-    const gone = (): void => service.release(id)
-    wc.once('destroyed', () => { watched.delete(id); gone() })
+    pages.set(id, 0)
+    const gone = (): void => { if (pages.has(id)) pages.set(id, pages.get(id)! + 1); service.release(id) }
+    wc.once('destroyed', () => { pages.delete(id); gone() })
     wc.on('render-process-gone', gone)
     wc.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) gone() })
   }
   const C = CLIPBOARD_CHANNELS
   ipcMain.handle(C.status, (e, pluginId: unknown) => (h.isTrustedSender(e) ? service.status(pluginId) : null))
-  ipcMain.handle(C.watch, (e, pluginId: unknown, opts: unknown) => {
+  ipcMain.handle(C.watch, async (e, pluginId: unknown, opts: unknown) => {
     if (!h.isTrustedSender(e)) return { ok: false, reason: 'unsupported' }
     track(e.sender)
-    return service.watch(e.sender.id, pluginId, opts && typeof opts === 'object' ? opts : {})
+    const id = e.sender.id, page = pages.get(id)
+    const reply = await service.watch(id, pluginId, opts && typeof opts === 'object' ? opts : {})
+    if (reply.ok && pages.get(id) !== page) service.unwatch(id, pluginId)
+    return reply
   })
   ipcMain.on(C.unwatch, (e, pluginId: unknown) => { if (h.isTrustedSender(e)) service.unwatch(e.sender.id, pluginId) })
   ipcMain.handle(C.exclude, (e, pluginId: unknown, apps: unknown) => h.isTrustedSender(e) && service.setExclude(e.sender.id, pluginId, apps))
