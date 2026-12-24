@@ -14,6 +14,8 @@ import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import zlib from 'node:zlib'
 import { createHttpsTransport, type NetHop, type NetTransport } from './pluginNet'
 import { resolvesInside } from './amadeus/fs/docCommit'
@@ -89,6 +91,25 @@ describe('① a finished download', () => {
     expect(seen.at(-1)).toEqual({ bytes: 6, total: 6 })
     expect(committed).toEqual([['Assets/deep/a.png', 6]])
     expect(hops[0]).toMatchObject({ method: 'GET', wholeFile: true, body: null })
+  })
+
+  it('lets go of each piece once it is written', async () => {
+    setFlagsFromString('--expose-gc')
+    const gc = runInNewContext('gc') as () => void
+    const pieces: WeakRef<Uint8Array>[] = []
+    let held = -1
+    const { get } = setup(fake(() => ({ body: (async function* () {
+      for (let i = 0; i < 40; i++) {
+        const piece = new Uint8Array(256 * 1024)
+        pieces.push(new WeakRef(piece))
+        yield piece
+      }
+      await new Promise((r) => setTimeout(r, 20))
+      gc()
+      held = pieces.filter((r) => r.deref()).length
+    })() })))
+    expect(await get()).toMatchObject({ ok: true, bytes: 40 * 256 * 1024 })
+    expect(held).toBeLessThan(5)
   })
 
   it('saves an empty file and one of unknown length', async () => {

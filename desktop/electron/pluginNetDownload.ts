@@ -106,9 +106,8 @@ export function createPluginDownloads(deps: DownloadDeps) {
     const ctl = new AbortController()
     let reason: StopReason | null = null
     let current: NetHopResponse | null = null
-    let stopped!: (e: Error) => void
-    const stop = new Promise<never>((_, reject) => { stopped = reject })
-    stop.catch(() => {})
+    /** 正在等的那一步的 reject。 */
+    let interrupt: ((e: Error) => void) | null = null
     const job: Job = {
       owner, id, pluginId, root,
       stop: (r) => {
@@ -116,12 +115,17 @@ export function createPluginDownloads(deps: DownloadDeps) {
         reason = r
         ctl.abort()
         current?.discard()
-        stopped(new Error(r))
+        interrupt?.(new Error(r))
       },
     }
     jobs.set(`${owner}:${id}`, job)
-    // 等网络的每一步都和 stop 赛跑:传输层没理会 abort 也照样停得下来
-    const orStop = <T,>(p: Promise<T>): Promise<T> => { p.catch(() => {}); return Promise.race([p, stop]) }
+    // 等网络的每一步都停得下来,传输层没理会 abort 也一样。不能写成 Promise.race([p, 一个长寿的 promise]):
+    // 每次 race 都在后者身上挂一份结果,整个文件会一块块留在内存里
+    const orStop = <T,>(p: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+      p.then(resolve, reject)
+      if (reason) reject(new Error(reason))
+      interrupt = reject
+    })
     let idle: ReturnType<typeof setTimeout> | undefined
     const idleMs = deps.idleMs ?? DOWNLOAD_IDLE_MS
     const waiting = (): void => { clearTimeout(idle); idle = setTimeout(() => job.stop('idle'), idleMs) }
