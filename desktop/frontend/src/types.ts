@@ -1375,7 +1375,8 @@ declare global {
       pluginFiles?: {
         stat(paths: string[]): Promise<import('../../shared/pluginFiles').HostFileInfo[]>
         thumbnail(path: string, size?: number): Promise<string | null>
-        drag(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragReply>
+        dragPrepare(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragPrepared>
+        dragBegin(ready: number): Promise<import('../../shared/pluginFiles').DragReply>
       }
       /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
       desktopWindow?: {
