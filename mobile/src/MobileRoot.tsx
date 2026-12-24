@@ -196,7 +196,8 @@ function useNativeBack(): void {
     if (!window.tangu?.mobile) return // 仅原生壳;浏览器无此事件
     let sliding: 'left' | 'right' | null = null
     let held = false // 这个手势起手时画布上正有一笔:松手前那一笔就算写完了,这一下仍不离开白板
-    const stop = (): void => { pageSlideBack.abort(); if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const drop = (): void => { if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const stop = (): void => { pageSlideBack.abort(); drop() }
     const board = installBoardEdge(yieldEdges, (cb) => {
       const offs = [useWorkspace.subscribe(cb), useSpaceStore.subscribe(cb), usePhonePage.subscribe(cb)]
       return () => { offs.forEach((off) => off()) }
@@ -214,7 +215,7 @@ function useNativeBack(): void {
         // 走了多远:从哪条边进来就按离那条边多远算(左边进来 = 手指的横向位置)
         if (sliding && typeof e.x === 'number') drawerPreview.move(e.edge === 'right' ? 1 - e.x : e.x)
       } else if (e.phase === 'commit') back()
-      else { pageSlideBack.cancel(); stop(); held = false; board.settle() }
+      else { pageSlideBack.cancel(); drop(); held = false; board.settle() } // 不能走 stop():它会让原生立即落定,看不到弹回去
     })
     const back = (): void => {
       const stay = held || board.holdsBack()

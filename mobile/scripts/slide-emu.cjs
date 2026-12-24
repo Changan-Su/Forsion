@@ -102,11 +102,21 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       if (n >= 3) throw new Error(`${missing} missing after ${n} starts`)
       await boot(n + 1)
     }
+    // Signed out on its first start, the app opened the sign-in page: the browser is in front of it now.
+    const front = () => (h.adb('shell', 'dumpsys window | grep mCurrentFocus').match(/ ([\w.]+)\//) || [])[1]
+    for (let i = 0; i < 5 && front() !== PKG; i++) {
+      const other = front()
+      if (other) h.adb('shell', 'am', 'force-stop', other)
+      h.adb('shell', 'am', 'start', '-n', ACTIVITY)
+      await h.pause(1500)
+    }
     await boot(1)
     const point = async (expr) => {
       const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1; return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
       if (!r) throw new Error(`element missing: ${expr}`)
-      const w = h.nodes().find((n) => n.class === 'android.webkit.WebView')
+      // The tree read right after a start can still be the frame before the page's own node is in it.
+      const w = (await h.waitNodes((l) => l.find((n) => n.class === 'android.webkit.WebView'), { timeout: 15000 })).hit
+      if (!w) throw new Error('no WebView in the window tree')
       return { x: Math.round(w.rect.left + r.x * r.dpr), y: Math.round(w.rect.top + r.y * r.dpr) }
     }
     const nav = (want) => h.waitPage(cdp, `${NAV} === '${want}'`, 8000)
