@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ADDON_ENGINE_ALLOWED_DIRS, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
@@ -52,6 +52,9 @@ import { readPluginIconDataUrl } from '../pluginIcon'
 import { mt } from '../mainI18n'
 import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
 import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
+import { createPluginDownloads, VAULT_GONE } from '../pluginNetDownload'
+import { canonicalRel, resolvesInside } from './fs/docCommit'
+import { withTextWriteLock } from './fs/textWriteLock'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
 import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
@@ -259,6 +262,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
+  /** ctx.net.download 正在下的那些;建在下面登记通道的地方。 */
+  let downloads: ReturnType<typeof createPluginDownloads> | null = null
   const drainLocalWrites = async () => {
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
   }
@@ -369,6 +374,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     const switched = vault.getRoot() !== root
     vault.setRoot(root)
+    if (switched) downloads?.vaultChanged(root)
+    if (!isManagedCloudVault(root)) void downloads?.sweep(root)
     if (switched && !isManagedCloudVault(root)) {
       await recoverNoteMove(vault, root, replayMove).catch(e => console.warn('[amadeus] interrupted move requires attention', e))
     }
@@ -476,6 +483,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     if (samePath(vault.getRoot() ?? undefined, root)) {
       watcher.stop()
       vault.setRoot(null)
+      downloads?.vaultChanged(null)
     }
   })
 
@@ -1513,14 +1521,60 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
     warn: (m) => console.warn(m),
   })
-  ipcMain.handle(IPC.pluginNetRequest, (e, pluginId: unknown, url: unknown, init: unknown) => {
-    // 只认我们自己窗口的顶层页面(同 main.ts isTrustedSender):webview 访客页 / 子 frame 拿不到这条代理
+  /** 只认我们自己窗口的顶层页面(同 main.ts isTrustedSender):webview 访客页 / 子 frame 拿不到联网代理。 */
+  const ownTopPage = (e: IpcMainInvokeEvent): boolean => {
     const wc = e.sender
-    if (!wc || wc.isDestroyed() || wc.getType() === 'webview' || !BrowserWindow.fromWebContents(wc) || (e.senderFrame && e.senderFrame !== wc.mainFrame)) {
-      return { ok: false, code: 'net_failed', message: 'untrusted sender' }
-    }
+    return !!wc && !wc.isDestroyed() && wc.getType() !== 'webview' && !!BrowserWindow.fromWebContents(wc) && (!e.senderFrame || e.senderFrame === wc.mainFrame)
+  }
+  ipcMain.handle(IPC.pluginNetRequest, (e, pluginId: unknown, url: unknown, init: unknown) => {
+    if (!ownTopPage(e)) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
     return pluginNetRequest(pluginId, url, init, { patternsFor: pluginNetworkPatterns, userAgent: `Forsion/${app.getVersion()}` })
   })
+
+  // ctx.net.download(electron/pluginNetDownload.ts)。也直接挂 ipcMain:整个下载要几分钟,进了 handle() 的 pendingVaultWrites
+  // 换库就得等它下完。所以换库的规矩在这里自己守:只有最后「放进库里」那一步算在途写,换了根就停掉没下完的(downloads.vaultChanged)。
+  const downloadSenders = new Map<number, WebContents>()
+  const canWriteFrom = (owner: number): boolean => {
+    const wc = downloadSenders.get(owner), root = vault.getRoot()
+    return !!root && !!wc && !wc.isDestroyed() && !currentOnlineRoot() && !isManagedCloudVault(root) &&
+      (!rendererRoots.has(owner) || rendererRoots.get(owner) === root) && !landingHost?.blocksLocalWrite(root, wc)
+  }
+  downloads = createPluginDownloads({
+    patternsFor: pluginNetworkPatterns,
+    get userAgent() { return `Forsion/${app.getVersion()}` },
+    warn: (m) => console.warn(m),
+    vault: {
+      root: (owner) => (canWriteFrom(owner) ? vault.getRoot() : null),
+      resolve: (p) => { const rel = canonicalRel(vault, p); return { rel, abs: vault.absPath(rel) } },
+      resolvesInside,
+      publish: async (owner, root, rel, fn) => {
+        // 核对和登记之间不许有 await(同 switchLocalVault 的说明):登记之后换库会等它,登记之前换了库就进不来
+        if (!canWriteFrom(owner) || vault.getRoot() !== root) throw new Error(VAULT_GONE)
+        const operation = withTextWriteLock(vault.absPath(rel), fn)
+        pendingVaultWrites.add(operation)
+        try { await operation } finally { pendingVaultWrites.delete(operation) }
+      },
+      committed: (rel, bytes) => {
+        logActivity('file.create', { f: rel, b: bytes })
+        vault.reportCopiedFiles([rel])
+        emitRemote(isPagePath(rel) ? IPC.externalChange : IPC.fileChange, rel, 'host')
+      },
+    },
+  })
+  ipcMain.handle(IPC.pluginNetDownload, (e, id: unknown, pluginId: unknown, url: unknown, rel: unknown, init: unknown) => {
+    if (!ownTopPage(e)) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
+    const wc = e.sender, owner = wc.id
+    if (!downloadSenders.has(owner)) {
+      downloadSenders.set(owner, wc)
+      // 页面没了(关窗、崩溃、重新载入),没人收得到结果,也就没人知道文件进来了
+      const gone = (): void => downloads!.cancelOwner(owner)
+      wc.on('did-navigate', gone)
+      wc.on('render-process-gone', gone)
+      wc.once('destroyed', () => { gone(); downloadSenders.delete(owner) })
+    }
+    return downloads!.run(owner, id, pluginId, url, rel, init, (p) => { if (!wc.isDestroyed()) wc.send(IPC.pluginNetDownloadProgress, { id, ...p }) })
+  })
+  ipcMain.handle(IPC.pluginNetDownloadCancel, (e, id: unknown, vaultSwitch: unknown) => { downloads!.cancel(e.sender.id, id, vaultSwitch === true ? 'vault' : 'cancelled') })
 
   // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):插件的第三方 API 密钥进 safeStorage,按插件 id 分开、不同步。
   // 同 ctx.net:直接挂 ipcMain(与库无关、也不给 Unit 设备页远端),只认我们自己窗口的顶层页面。

@@ -2,16 +2,20 @@
 /**
  * 插件命令(2026-11-16):registerCommand 回 disposer、同 id 原位替换,命令桥跟着加 / 换 / 撤;
  * 插件默认键(hotkey)只在没人用这个键时进命令表,撞上内置命令 / 用户的键就不进,键空出来自己生效;
- * ctx.net 只在宿主桥有 pluginNetRequest 时注入,失败还原成带 code 的 Error,停用后在途请求作废。
+ * ctx.net 只在宿主桥有 pluginNetRequest 时注入,失败还原成带 code 的 Error,停用后在途请求作废;
+ * ctx.net.download 只在桌面 + 本机智库上存在,取消 / 停用传得到主进程。
  * 负对照(实跑过):桥里把 hotkey 无条件透传 → 「撞上内置命令不进命令表」与分发那条红;
  * disposer 改成按 id 撤 → 「旧 disposer 碰不到替换后的那条」红;只重加变了的那条 → 「顺序不漂」红。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ExternalPluginSource, PluginNetIpcResult } from '@amadeus-shared/ipc'
+import type { AmadeusApi, ExternalPluginSource, PluginNetDownloadIpcResult, PluginNetIpcResult } from '@amadeus-shared/ipc'
+import type { PluginNetApi } from './amadeus/plugins/types'
 
 const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
   net: null as null | ((pluginId: string, url: string, init?: unknown) => Promise<PluginNetIpcResult>),
+  download: null as null | AmadeusApi['pluginNetDownload'],
+  cancelled: [] as unknown[][],
 }))
 vi.mock('./amadeus/api', () => ({
   amadeus: {
@@ -19,16 +23,20 @@ vi.mock('./amadeus/api', () => ({
     listPages: async () => [],
     listFiles: async () => [],
     get pluginNetRequest() { return env.net ?? undefined },
+    get pluginNetDownload() { return env.download ?? undefined },
+    pluginNetDownloadCancel: async (...a: unknown[]) => { env.cancelled.push(a) },
   },
 }))
 const { usePluginStore } = await import('./amadeus/plugins/pluginStore')
+const { usePageStore } = await import('./amadeus/store/pageStore')
+const { isPluginCreated } = await import('./amadeus/plugins/pluginCreated')
 const { installPluginCommandBridge } = await import('./pluginCommandBridge')
 const { usePluginHotkeys } = await import('./pluginHotkeyStore')
 const { addCommand, removeCommand, useCommandStore, useShortcuts, installHotkeys } = await import('@lcl/engine')
 
 type Ctx = {
   registerCommand(c: { id: string; title: string; run(): void; hotkey?: string }): () => void
-  net?: { request(url: string, init?: unknown): Promise<{ status: number; text(): string; json<T>(): T; bytes: Uint8Array; url: string }> }
+  net?: PluginNetApi
 }
 const g = globalThis as unknown as { __ctx: Ctx; __ran: string[] }
 const st = () => usePluginStore.getState()
@@ -48,6 +56,8 @@ beforeEach(() => {
   useCommandStore.setState({ commands: [] })
   env.sources = []
   env.net = null
+  env.download = null
+  env.cancelled = []
   g.__ran = []
   uninstall = installPluginCommandBridge()
 })
@@ -210,5 +220,84 @@ describe('ctx.net', () => {
     release({ ok: true, status: 200, headers: {}, bytes: new Uint8Array(), url: 'https://api.example.com/' })
     await expect(p).rejects.toThrow(/disabled/)
     await expect(ctx.net!.request('https://api.example.com/')).rejects.toThrow(/disabled/)
+  })
+})
+
+describe('ctx.net.download', () => {
+  const URL_ = 'https://files.example.com/a.png'
+  let finish!: (r: PluginNetDownloadIpcResult) => void
+  let started: unknown[][] = []
+  beforeEach(() => {
+    started = []
+    env.net = async () => ({ ok: false, code: 'net_failed', message: '' })
+    env.download = (...a) => { started.push(a); return new Promise((r) => { finish = r }) }
+    usePageStore.setState({ vaultRoot: '/vault' })
+  })
+  afterEach(() => { usePageStore.setState({ vaultRoot: null }) })
+
+  it('exists only on desktop with a local vault open, and follows a switch', async () => {
+    const ctx = await load()
+    expect(ctx.net!.download).toBeTypeOf('function')
+    usePageStore.setState({ vaultRoot: 'cloud://v/l' })
+    expect(ctx.net!.download).toBeUndefined()
+    usePageStore.setState({ vaultRoot: null })
+    expect(ctx.net!.download).toBeUndefined()
+    usePageStore.setState({ vaultRoot: '/vault' })
+    expect(ctx.net!.download).toBeTypeOf('function')
+    env.download = null
+    expect((await load('older')).net!.download).toBeUndefined()
+  })
+
+  it('resolves with where the file went, reports progress, and the file counts as created by the plugin', async () => {
+    const ctx = await load()
+    const seen: unknown[] = []
+    const p = ctx.net!.download!(URL_, 'Files/a.png', { maxBytes: 99, onProgress: (x) => { seen.push(x); throw new Error('plugin bug') } })
+    const [id, plugin, url, path, init, progress] = started[0] as [string, string, string, string, unknown, (x: unknown) => void]
+    expect([plugin, url, path, init]).toEqual(['tpl', URL_, 'Files/a.png', { maxBytes: 99 }])
+    expect(id).toBeTruthy()
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    progress({ bytes: 1, total: null })
+    quiet.mockRestore()
+    finish({ ok: true, path: 'Files/a.png', bytes: 5, contentType: 'image/png' })
+    await expect(p).resolves.toEqual({ path: 'Files/a.png', bytes: 5, contentType: 'image/png' })
+    expect(seen).toEqual([{ bytes: 1, total: null }])
+    expect(isPluginCreated('tpl', 'Files/a.png')).toBe(true)
+    expect(env.cancelled).toEqual([])
+  })
+
+  it('rejects with the code and the HTTP status', async () => {
+    const ctx = await load()
+    const p = ctx.net!.download!(URL_, 'a.png')
+    finish({ ok: false, code: 'net_failed', message: 'the server answered HTTP 403', status: 403 })
+    await expect(p).rejects.toMatchObject({ name: 'PluginNetError', code: 'net_failed', status: 403 })
+    expect(isPluginCreated('tpl', 'a.png')).toBe(false)
+  })
+
+  it('abort reaches the host and rejects with AbortError only once the host has cleaned up', async () => {
+    const ctx = await load()
+    const ctl = new AbortController()
+    const p = ctx.net!.download!(URL_, 'a.png', { signal: ctl.signal })
+    let settled = false
+    void p.catch(() => { settled = true })
+    ctl.abort()
+    await new Promise((r) => setTimeout(r))
+    expect(env.cancelled).toEqual([[started[0][0]]])
+    expect(settled).toBe(false)
+    finish({ ok: false, code: 'net_failed', message: 'cancelled', aborted: true })
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(ctx.net!.download!(URL_, 'a.png', { signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(started).toHaveLength(1)
+  })
+
+  it('disabling the plugin stops its downloads', async () => {
+    const ctx = await load()
+    const p = ctx.net!.download!(URL_, 'a.png')
+    const download = ctx.net!.download!
+    st().disable('tpl')
+    expect(env.cancelled).toEqual([[started[0][0]]])
+    finish({ ok: false, code: 'net_failed', message: 'cancelled', aborted: true })
+    await expect(p).rejects.toThrow(/disabled/)
+    await expect(download(URL_, 'b.png')).rejects.toThrow(/disabled/)
+    expect(started).toHaveLength(1)
   })
 })
