@@ -174,7 +174,7 @@ import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
-import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
 import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
@@ -238,7 +238,7 @@ import { createBusinessPlace } from './businessPlace'
 import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
-import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, type BusinessPlace } from '../shared/localUnits'
+import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
@@ -466,6 +466,7 @@ ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
   if (look) unitCompanion?.setLook(look)
 })
 ipcMain.on('localUnits:business', (e, ready: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setBusinessReady(ready === true) })
+ipcMain.on('localUnits:unread', (e, unread: unknown) => { if (mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) unitCompanion?.setUnread(parseUnitUnread(unread)) })
 ipcMain.on('unitSwitch:launchLook', (e) => {
   const mine = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
   e.returnValue = mine ? launchLook : null
@@ -2896,6 +2897,8 @@ const unitShortcutDir = (): string => join(app.getPath('userData'), 'unit-shortc
 
 /** Extend 登记的 units:list 处理器(名册住在 Extend)。主进程校验「添加到桌面」要现读一次名册;没装 Extend = null。 */
 let unitsListHandler: ((e: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown) | null = null
+/** Extend 登记的 units:directory 处理器(绑定自己的云端 Unit 时现读);没装 / 老 Extend = null。 */
+let unitsDirectoryHandler: ((e: Electron.IpcMainInvokeEvent) => unknown) | null = null
 /** 以这次 IPC 的发送方身份现读名册(Extend 自己验发送方)。读不到 = 不知道,不是空名册。 */
 async function readUnitRoster(e: Electron.IpcMainInvokeEvent): Promise<RosterRead> {
   if (!unitsListHandler) return { ok: false, code: 'roster_unavailable', detail: 'no roster bridge' }
@@ -4489,7 +4492,7 @@ app.whenReady().then(async () => {
       },
       handle: (channel, rawFn) => {
         const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
-        ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+        ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -4567,7 +4570,7 @@ app.whenReady().then(async () => {
     for (const s of bundleSources) if (s.desktop && bundleOff(s.id)) console.log(`[cloud-host] ${s.id} 已在插件页停用,不装载主进程半身`)
     const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host: accountSyncAllowed() ? host : withoutAccountSync(host, (m) => console.log(m)), tempRoot: app.getPath('userData'),
       beforeRegister: (id, version) => { if (id === 'forsion-extend') legacyHumanGate.setLoadedExtend(version) } }) // 卡三 §7:按验签通过、实际装载的版本放闸
-    if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null }
+    if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null; unitsDirectoryHandler = null }
     // 旧 remotesync 的握手(remotesync/legacySeal.ts):Extend 不在 = 这次启动没有新同步,交还给 remotesync;在 = 等它在 60 秒内握手
     legacyRemoteSync.extendLoaded(loaded.includes('forsion-extend'))
   }
@@ -5409,6 +5412,7 @@ app.whenReady().then(async () => {
     unitSwitch,
     orgIsMine: (org) => orgUnitIsMine(org, LOCAL_UNIT ? LOCAL_UNIT.marker.org?.accountId : currentAccount()),
     backgroundFailed: (id) => ownerCompanion?.failed(id) ?? false,
+    unread: (id) => ownerCompanion?.unread(id) ?? 0,
     onSwitchAsked: () => { switchAskedAt = Date.now() },
     rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
       registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
@@ -6882,6 +6886,7 @@ app.whenReady().then(async () => {
       accountKey: unitAccountKey,
       cloudBase: () => unitCloudBase,
       readRoster: () => readUnitRosterWithShared(e),
+      ...(unitsDirectoryHandler ? { readCloudUnits: async () => cloudUnitsFromDirectory(await unitsDirectoryHandler!(e)) } : {}),
       bind: (b) => {
         const g = guest!
         if (!unitFrames.get(g.id)) g.once('destroyed', () => unitFrames.unbind(g.id))

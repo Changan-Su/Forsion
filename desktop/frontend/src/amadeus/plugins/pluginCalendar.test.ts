@@ -93,7 +93,10 @@ beforeEach(() => {
   useCalendarConfig.setState({ byVault: {} })
   useAgentSchedules.setState({ schedules: [agent], loaded: true })
   useOtherSideCal.setState({ dbs: [] })
-  useIcsCalendars.setState({ subs: [{ id: 's1', name: '工作', url: '' }], events: { s1: [{ uid: 'u1', summary: '周会', start: '2026-10-22', allDay: true }] }, errors: {}, loading: {} })
+  const ics = { subs: [{ id: 's1', name: '工作', url: '' }], events: { s1: [{ uid: 'u1', summary: '周会', start: '2026-10-22', allDay: true }] } }
+  localStorage.setItem('amadeus.calendar.ics', JSON.stringify(ics.subs)) // 增删改以盘上那份为底,只种内存会被下一次写入当成「别的窗口删了」
+  localStorage.setItem('amadeus.calendar.ics.cache', JSON.stringify(ics.events))
+  useIcsCalendars.setState({ ...ics, errors: {}, loading: {} })
 })
 afterEach(() => { for (const s of scopes.splice(0)) s.dispose(); vi.useRealTimers() }) // 断言中途失败也别把计时器使用者漏给下一条
 
@@ -338,12 +341,58 @@ describe('ctx.calendar.ics:订阅管理的信任边界', () => {
     expect(useIcsCalendars.getState().subs.some((x) => x.id === bad)).toBe(false)
   })
 
+  it('replaceText:连换五次,编号 / 名字 / 颜色 / 显隐都不变,自动色不多留记录;只认导入件、≤ 8MB、得像日历', async () => {
+    human = table('我的日历', [{ id: 'date', name: '日期', type: 'calendarDate' }]) // 默认日历答了才会给来源定色
+    const api = createCalendarApi(fakeScope())
+    const seen: Snap[] = []
+    api.subscribe((x) => seen.push(x))
+    await flush(); await flush(); await flush()
+    const id = api.ics.importText('导入的', ICS_TEXT)!
+    const path = `ics://${id}`
+    expect(api.setHidden(path, true)).toBe(true)
+    await flush()
+    const auto = useCalendarConfig.getState().byVault['/V'].autoColors
+    expect(auto).toHaveProperty([path])
+    const color = seen.at(-1)!.colors[path]
+    for (let i = 1; i <= 5; i++) {
+      expect(api.ics.replaceText!(id, ICS_TEXT.replace('评审', `第 ${i} 版`))).toBe(true)
+      await flush()
+    }
+    const last = seen.at(-1)!
+    expect(last.overlays.find((o) => o.path === path)!.rows.map((r) => r.name)).toEqual(['第 5 版'])
+    expect(last.icsSubscriptions.filter((x) => x.id === id)).toMatchObject([{ name: '导入的', url: '' }])
+    expect(last.icsSubscriptions).toHaveLength(2)
+    expect(last.colors[path]).toBe(color)
+    expect(last.hidden).toContain(path)
+    expect(useCalendarConfig.getState().byVault['/V'].autoColors).toEqual(auto)
+
+    const remote = api.ics.add('https://cal.example.com/r.ics')!
+    for (const [target, text] of [[remote, ICS_TEXT], ['没有', ICS_TEXT], [id, '<html>login</html>'], [id, ICS_TEXT + 'X'.repeat(8 * 1024 * 1024)], [id, 42], [42, ICS_TEXT]]) {
+      expect(api.ics.replaceText!(target as string, text as string)).toBe(false)
+    }
+    expect(useIcsCalendars.getState().events[id].map((e) => e.summary)).toEqual(['第 5 版'])
+  })
+
+  it('别的窗口刚改过、storage 事件还没到:同一个地址不重复订,已删的如实返回 false', async () => {
+    const KEY = 'amadeus.calendar.ics'
+    const api = createCalendarApi(fakeScope())
+    const url = 'https://cal.example.com/other.ics'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'o1', name: '别的窗口加的', url }])) // 同时删了 s1
+    expect(api.ics.add(url)).toBe('o1')
+    localStorage.setItem(KEY, '[]')
+    expect(api.ics.rename('o1', '名字')).toBe(false)
+    expect(api.ics.remove('o1')).toBe(false)
+    await expect(api.ics.refresh('o1')).resolves.toBe(false)
+    expect(localStorage.getItem(KEY)).toBe('[]')
+  })
+
   it('插件停用后:增删改刷一律不做', async () => {
     const s = fakeScope()
     const api = createCalendarApi(s)
     s.dispose()
     expect(api.ics.add('https://cal.example.com/a.ics')).toBeNull()
     expect(api.ics.importText('x', ICS_TEXT)).toBeNull()
+    expect(api.ics.replaceText!('s1', ICS_TEXT)).toBe(false)
     expect(api.ics.rename('s1', 'n')).toBe(false)
     expect(api.ics.remove('s1')).toBe(false)
     await expect(api.ics.refresh('s1')).resolves.toBe(false)

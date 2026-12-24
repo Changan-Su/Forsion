@@ -8,6 +8,7 @@
  */
 import { createOrgBackground, type OrgBackgroundDeps } from './orgBackground'
 import { createUnitLinkClient, createUnitLinkHost } from './unitLink'
+import type { UnitUnread } from '../shared/localUnits'
 import type { UnitLook } from '../shared/unitSwitch'
 import type { UnitSwitch } from './unitSwitch'
 
@@ -26,6 +27,8 @@ export interface UnitCompanion {
   setLook(look: UnitLook): void
   /** 商业版在这一份里能不能用了(组织那份报给个人)。 */
   setBusinessReady(ready: boolean): void
+  /** 有几条等着看(组织那份报给个人)。 */
+  setUnread(unread: UnitUnread | 0): void
   /** 组织列表可能变了:由个人那份去查、去建。 */
   orgsChanged(minGapMs?: number): Promise<void>
   /** 窗口收起以后这一份还留着、有人管(组织那份连着个人时)。 */
@@ -61,6 +64,8 @@ export function createOwnerCompanion(d: Common & {
   makeWayForUpdate(askIdle: boolean): Promise<void>
   /** 连着、商业版也能用的组织 Unit。 */
   businessReady(): ReadonlySet<string>
+  /** 这个组织的 Unit 里有几条等着看;没连着 = 0。 */
+  unread(unitId: string): UnitUnread | 0
 } {
   const notices = new Map<string, NoticeHandle>()
   let look: UnitLook | null = null
@@ -128,6 +133,7 @@ export function createOwnerCompanion(d: Common & {
       tellLook()
     },
     setBusinessReady() {},
+    setUnread() {},
     orgsChanged: (gap) => d.checkOrgs(gap),
     staysInBackground: () => false,
     quitting() { stopping = true; if (timer) clearTimeout(timer); background.stop(); link.quitAll() },
@@ -140,6 +146,7 @@ export function createOwnerCompanion(d: Common & {
     },
     failed: (id) => background.failed(id),
     businessReady: () => new Set([...link.peers()].filter(([, p]) => p.business).map(([id]) => id)),
+    unread: (id) => link.peers().get(id)?.unread ?? 0,
   }
 }
 
@@ -163,10 +170,11 @@ export function createUnitSideCompanion(d: Common & {
   const clicks = new Map<number, () => void>()
   let seq = 0
   let business = false
+  let unread: UnitUnread | 0 = 0
   let stopping = false
   /** 断着的时候组织列表变过:连上再说。 */
   let orgsDue = false
-  const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business }) }
+  const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
   const client = createUnitLinkClient({
     registryFile: d.registryFile, unitId: d.unitId,
@@ -210,6 +218,7 @@ export function createUnitSideCompanion(d: Common & {
     async orgsChanged(gap) { if (!gap) orgsDue = !client.send({ t: 'orgs' }) },
     staysInBackground: () => client.up(),
     setBusinessReady(ready) { if (ready !== business) { business = ready; report() } },
+    setUnread(next) { if (next !== unread) { unread = next; report() } },
     quitting() { stopping = true; client.dispose() },
   }
 }

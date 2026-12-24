@@ -175,3 +175,16 @@ describe('language and appearance', () => {
     expect(units[A].applyLook).toHaveBeenCalledTimes(1)
   })
 })
+
+it('an organization\'s unread count reaches Personal, follows it down, and goes with its process', async () => {
+  const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: false } })
+  units[A].c.setUnread(3)
+  units[B].c.setUnread(true)
+  await vi.waitFor(() => expect([owner.unread(A), owner.unread(B)]).toEqual([3, true]))
+  units[A].c.windowChanged() // the window moving does not lose it
+  units[B].c.setUnread(0)
+  await vi.waitFor(() => expect(owner.unread(B)).toBe(0))
+  expect(owner.unread(A)).toBe(3)
+  units[A].c.quitting()
+  await vi.waitFor(() => expect(owner.unread(A)).toBe(0))
+})

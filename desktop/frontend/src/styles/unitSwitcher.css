@@ -139,6 +139,10 @@
 .unitrs.unitrs--whole,
 :not(.shell-work) > .unitrs.unitrs--whole { position: fixed; inset: 0; left: 0; flex-direction: column; --unitfr-bar-h: var(--rb-mac-top, 30px); }
 [data-platform='win'] .unitrs.unitrs--whole { --unitfr-bar-h: 32px; }
+/* 盖满时底下的本机界面看不见,但不藏掉它照样在画(主页的转动图案、两层毛玻璃),对面页面的动画跟着掉帧。
+ * 藏掉只停绘制,不卸载;子元素里有自己写 visibility: visible 的,所以连后代一起。提示、菜单、账号面板都在 .shell 外面。 */
+:root[data-unit-frame] .shell > :not(.unitrs),
+:root[data-unit-frame] .shell > :not(.unitrs) * { visibility: hidden !important; }
 .unitfr-bar {
   flex: none;
   height: var(--unitfr-bar-h);
@@ -298,6 +302,9 @@
 
 /* 文件夹 Unit 里:左下角自己的头像右下角叠这台 Unit 的图标(同远端 Unit 的 .unitfr-badge;在默认那台不画) */
 .account-avatar-slot { position: relative; display: inline-flex; flex-shrink: 0; }
+/* 组织的 Unit 里有未读:画法同 Ribbon 的提示红点和未读角标(engine.css .rb-badge),只改位置 */
+.account-avatar-slot > .rb-badge.rb-dot { top: -2px; right: -2px; width: 10px; height: 10px; }
+.account-pop .ap-unit-unread.rb-badge { position: static; flex: none; margin-right: 24px; border: 0; }
 /* 组织的 Unit 里:右下角是自己的头像 */
 .unitfr-badge-avatar { overflow: hidden; background: var(--action-fill); color: var(--on-action); font-size: 8px; font-weight: 700; }
 .unitfr-badge-avatar img { width: 100%; height: 100%; object-fit: cover; }
