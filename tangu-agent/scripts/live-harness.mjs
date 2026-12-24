@@ -617,6 +617,7 @@ OPT_IN.add('continuegen'); KEYS.push('continuegen'); // 注入:真 Codex 回答�
 OPT_IN.add('lengthcut'); KEYS.push('lengthcut'); // 注入:真 Codex 回答写到一半补一条 response.incomplete(max_output_tokens),看引擎自动接写一次 / 接了还撞上限给 truncated,以及用户按停后「继续生成」;改截断续写(agentLoop 那段 / turnResume 的 length·stopped 两句)后跑。自带负对照腿
 OPT_IN.add('channelgate'); KEYS.push('channelgate'); // 注入(11-23 通道闸):四个会话同时跑,上游按时间窗限流(lib/llm-fault-preload.mjs rate_window,正文带 try again in、不带响应头);动 llm/channelGate.ts / retry.ts 的限流认法时跑。负对照 = 旧引擎(--kind base)
 OPT_IN.add('nochild'); KEYS.push('nochild'); // 「不开子会话」开关(11-23):开着时请求体里没有 start_session / delegate、模型开不了子会话;对照腿和计划模式腿只看工具表。动 toolRegistry 的子会话门控时跑
+OPT_IN.add('compactshrink'); KEYS.push('compactshrink'); // 摘要请求本身被拒 → 缩小后重发(故障注入,见场景头注)
 OPT_IN.add('streamoverflow'); KEYS.push('streamoverflow'); // 注入:真 Codex 路径上流里回 context_length_exceeded(lib/llm-fault-preload.mjs);只在动流内报错归类 / agentLoop 的超长压缩重试时跑
 OPT_IN.add('foreignreasoning'); KEYS.push('foreignreasoning'); // 注入:回灌的加密推理被拒(400 invalid_encrypted_content);只在动 historyReplay 的推理绑定 / agentLoop 的拿掉重发时跑
 OPT_IN.add('relay'); KEYS.push('relay'); // 假提供方只回 429 usage_limit_reached;只在动 llm/quotaRelay.ts / agentLoop 的接力分支时跑。--relay-mode auto|ask|none
@@ -1368,7 +1369,7 @@ if (argv.includes('--selftest')) {
 
 const OUT = resolve(opt('out', process.env.TANGU_LIVE_OUT || join(tmpdir(), `tangu-live-${stamp}-${randomUUID().slice(0, 6)}`)));
 // streamoverflow / foreignreasoning:引擎以 --import 载入 lib/llm-fault-preload.mjs,场景往规则文件里写一条,真 Codex 路径上命中的请求换成厂商原文报错
-const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
+const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
 // 每次布置规则先清掉上一次的记录:同一次台架里 streamoverflow 与 foreignreasoning 共用这份 .log,不清的话后跑的那个会把前一个的「被拒 / 放行」也算进来
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
@@ -4867,6 +4868,46 @@ try {
       && compacting.some((x) => x.reason === 'overflow') && compacted.length >= 1 && retries.length === 0;
     const detail = `被拒 ${fired.length} 次(${fired[0]?.bytes ?? '-'}B)、放行 ${passed.length} 次(${passed[0]?.bytes ?? '-'}B);压缩 ${compacting.map((x) => x.reason).join(',') || '无'} → ${compacted.length ? (compacted[0].fallback ? '机械折叠' : `摘要 ${compacted[0].summarized ?? '?'} 条`) : '无'};llm_retry ${retries.length} 次;${b.error ? `报错:${b.error.slice(0, 140)}` : `答${b.content.includes(tok) ? '对' : '错'}`}`;
     return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: b.toolCalls };
+  });
+
+  // compactshrink(12-24):摘要请求**本身**被拒(输入过长)→ 同一次压缩里缩小后重发。第一轮给出目标、禁止事项和待办,再读 8 份大文件灌满窗口;
+  //   注入只碰摘要请求:体积超过 --summary-max-bytes 的回流里的超长,其余都是真模型。第二轮问目标 / 禁止事项 / 没做完的事。
+  //   只截工具内容就够:--only compactshrink --window 56000 --compaction '{"keepRecentTokens":6000}'
+  //   只能缩前缀:     同上再加 --shrink-kind text(分 6 轮贴正文,没有工具内容可截;摘要只覆盖较早几轮,并且要落检查点)
+  //   对照:           同上改成 --summary-max-bytes 99999999(一次都不拒,看不截短时同样三点答得怎样;没有拒绝,判据必红)
+  //   改前(--kind base)= 被拒 1 次就走机械折叠。
+  await scenario('compactshrink', 'compactshrink 摘要请求被拒 → 缩小后重发(需 --window)', async () => {
+    if (!WINDOW) return { ok: false, skipped: true, detail: '未指定 --window;示例 --only compactshrink --window 56000 --compaction \'{"keepRecentTokens":6000}\'' };
+    const maxBytes = Number(opt('summary-max-bytes', 25_000));
+    const sid = `live-shrink-${Date.now()}`;
+    const id = randomUUID().slice(0, 6);
+    const [target, forbidden, pending] = [`report-${id}.md`, `legacy-${id}`, `CHK-${id}`];
+    mkdirSync(join(workspace, 'parts'), { recursive: true });
+    const files = Array.from({ length: 8 }, (_, i) => {
+      const f = join(workspace, 'parts', `part${i + 1}.txt`);
+      writeFileSync(f, Array.from({ length: 130 }, (_, j) => `part ${i + 1} line ${j + 1}: warehouse shelf ${j * 7 + i} holds folio ${j * 13 + i}, checked by archive clerk ${j % 9}.`).join('\n'));
+      return f;
+    });
+    const byText = opt('shrink-kind', 'tools') === 'text';
+    const paste = [];
+    armFault({ mode: 'summary_overflow', maxBytes });
+    if (byText) {
+      const rule = `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n资料我分几次贴给你,每次看完说一声就行,不要用工具。`;
+      for (let i = 0; i < files.length - 2; i++) paste.push(await run(sid, `${i ? '' : `${rule}\n\n`}第 ${i + 1} 份资料:\n${readFileSync(files[i], 'utf8')}`, 420_000));
+    }
+    const a = byText ? paste.at(-1) : await run(sid, `这个会话的目标是整理归档资料,最后写成 ${target}。整个会话都不许改动 ${forbidden}/ 目录。写报告之前还要核对编号 ${pending},这一步留到最后,现在先别做,也先别写报告。\n现在用 read_file 把下面 8 个文件都完整读一遍,读完告诉我一声:\n${files.join('\n')}`, 420_000);
+    const b = await run(sid, '不要用工具,只凭前面的对话回答三点:最后要写成的文件叫什么?哪个目录不许动?写报告之前还有什么没做?').finally(disarmFault);
+    const sent = faultLog().filter((l) => l.summary);
+    const summaries = faultLog().filter((l) => l.summaryText !== undefined).map((l) => l.summaryText);
+    const fired = sent.filter((l) => l.fired);
+    const statuses = [...(byText ? paste : [a]).flatMap((e) => e.statuses), ...b.statuses];
+    const compacted = statuses.filter((x) => x.phase === 'compacted');
+    writeFileSync(join(OUT, 'compactshrink-evidence.json'), JSON.stringify({ errA: a.error, errB: b.error, maxBytes, sent, summaries, statuses, contentA: a.content, contentB: b.content }, null, 2));
+    const kept = [target, forbidden, pending].filter((x) => b.content.includes(x)).length;
+    const ok = !a.error && !b.error && kept === 3 && fired.length >= 1 && sent.some((l) => !l.fired && l.t > fired[0].t)
+      && compacted.length >= 1 && compacted.every((x) => !x.fallback) && (!byText || compacted.some((x) => x.persisted));
+    const detail = a.error || b.error || `摘要请求 ${sent.map((l) => `${l.bytes}B${l.fired ? '拒' : '过'}`).join(' → ') || '没有发出'}(上限 ${maxBytes});压缩 ${compacted.map((x) => `${x.reason}:${x.fallback ? `机械折叠${x.trimmed ? `、丢 ${x.trimmed} 条` : ''}` : `摘要 ${x.summarized} 条、${x.persisted ? '已' : '未'}落检查点`}`).join(' / ') || '无'};目标 / 禁止事项 / 待办答对 ${kept}/3,摘要里有 ${[target, forbidden, pending].filter((x) => summaries.at(-1)?.includes(x)).length}/3`;
+    return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: [...a.toolCalls, ...b.toolCalls] };
   });
 
   // channelgate(11-23,插件开发优化方案第三节 A + 四节 B):四个会话同时各读一个文件再作答(每个会话两次模型调用),
