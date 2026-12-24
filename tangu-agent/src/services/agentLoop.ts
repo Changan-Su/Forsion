@@ -78,7 +78,7 @@ import { channelSourceOf, resolveRunStandIn, standInSection } from './standInRun
 import { tightenChannelApprovalForAgent } from '../channels/runApproval.js';
 import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
 import { LENGTH_RESUME_CHECK, autoResumeMarker, interruptedNoticeMarker, type InterruptReason } from '../contracts/turnResume.js';
-import { isRecoveryHost, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
+import { isRecoveryHost, markProcessExiting, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
 import { readShutdownIntent, clearShutdownIntent } from './shutdownIntentStore.js';
 import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserRow, intentReasonForOwner, pickResumeModel, reasonFromError, repairDanglingResumes, resumeBlocker, runAgeFlags, runInput, staticResumeBlocker } from './runResume.js';
 import { accountChanged } from './cloudAccount.js';
@@ -1612,6 +1612,7 @@ let exiting = false;
  */
 export async function drainRunsForExit(timeoutMs: number, reason?: InterruptReason): Promise<void> {
   exiting = true;
+  markProcessExiting();
   // 「为什么停」(中断任务续跑方案 B):只给还在跑、没被别的原因中止过的 run 记,先到先得。
   // 没给原因(TUI 退出)= 照旧按中止收尾。
   if (reason) {
@@ -1669,7 +1670,7 @@ export function releaseRestartHold(id: string): boolean {
 export function restartHoldActive(): boolean { return restartHold !== null; }
 
 /** 测试用:drainRunsForExit 置了进程级「正在退出」,同一测试文件里后面的 run 还要能起。 */
-export function __resetExitForTests(): void { exiting = false; }
+export function __resetExitForTests(): void { exiting = false; markProcessExiting(false); }
 
 /** 中止所有在飞 run(dispose/卸载用)。各 run 的 finally 会自行清理 + 推进队列。 */
 export function abortAllRuns(): void {
@@ -4133,6 +4134,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await publish(runId, 'team_speech', { text, requestReply });
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
+      videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,

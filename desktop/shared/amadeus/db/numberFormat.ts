@@ -18,6 +18,8 @@ export interface NumberFormatSpec {
   unitPrefix?: string
   /** 单位后缀,如 `元` / `%` / `台`。 */
   unitSuffix?: string
+  /** 引用列的汇总方式:百分比类(pct*)没配格式时按 `33.3%` 显示,配了就照配的来。 */
+  lookupAgg?: string
 }
 
 /** 本列配过格式吗(空串前后缀视为没配:清空输入框 = 关掉该缀)。 */
@@ -58,7 +60,7 @@ const bodyOf = (n: number, precision: number | undefined): string => {
 export function formatNumber(v: CellValue | undefined, spec?: NumberFormatSpec | null): string {
   if (v === null || v === undefined || v === '') return ''
   if (typeof v !== 'number' || !Number.isFinite(v)) return Array.isArray(v) ? v.join(', ') : String(v)
-  if (!hasNumberFormat(spec)) return String(v)
+  if (!hasNumberFormat(spec)) return spec?.lookupAgg?.startsWith('pct') ? `${Number(v.toFixed(1))}%` : String(v)
   const body = bodyOf(v, spec?.precision)
   // 四舍五入到 0 之后就不是负数了(-0.001 @p=2 → 0.00,不是 -0.00)
   const neg = v < 0 && /[1-9]/.test(body)

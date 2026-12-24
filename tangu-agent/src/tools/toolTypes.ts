@@ -193,6 +193,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
+  videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
   visionModelId?: string;
   /**
@@ -293,7 +295,7 @@ export interface ToolContext {
   /** Images the model can currently see: this run's attachments, else the originals of the latest image-bearing user message
    *  that hydrate sends to the model (gone once a persisted compaction checkpoint covers it; like this run's own attachments,
    *  it survives in-run compaction). Never a model-supplied path or URL. */
-  getImageInputs?: () => ReadonlyArray<{ url: string }>;
+  getImageInputs?: () => ReadonlyArray<{ url: string; name?: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
   /** Image tool outputs in this run only, excluding attachments and persisted history. */

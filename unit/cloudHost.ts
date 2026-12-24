@@ -183,16 +183,27 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
   let refresher: ReturnType<typeof setInterval> | null = null, credsWatch: ReturnType<typeof setInterval> | null = null
 
   const pairingFile = join(home, 'unit-pairing.json')
+  let hubAccount: string | null = null, dialed = ''
   const refreshHub = () => {
-    hub?.stop(); hub = null
     const account = accountId()
-    if (!o.relay || !hubFactory || !account || closed) return
-    const key = namespace(account), read = readJson(pairingFile)
+    const wanted = !!o.relay && !!hubFactory && !!account && !closed
+    const key = account ? namespace(account) : '', read = wanted ? readJson(pairingFile) : null
+    const stored: UnitPairing | null = read?.state === 'ok' ? read.value?.[key] ?? null : null
+    // A new token for the same account and the same registration is not a new relay: every request reads the token when it starts,
+    // and rebuilding would cut the replies in flight. A hosted Unit gets a new token each time it is woken, while the request that woke it is being answered.
+    if (hub && wanted && account === hubAccount && stored && stored.unitId === pairing?.unitId && stored.secret === pairing?.secret) {
+      // Still off, and the last attempt used the old token: it may be backing off after a refusal, so do not make it wait.
+      if (!hub.status().connected && dialed !== creds.load().token) hub.reconnect('credentials')
+      return
+    }
+    hub?.stop(); hub = null
+    if (!wanted || !hubFactory || !read) return
     // A new registration would drop the trust other devices hold for this Unit, so unreadable never means "register again".
     if (read.state === 'unknown') { log('[unit-cloud] unit-pairing.json is unreadable; the relay stays off until the owner repairs it'); return }
-    pairing = read.value?.[key] ?? null
+    pairing = stored
+    hubAccount = account
     const created: UnitHubInstance = hubFactory({
-      getCreds: () => { const c = creds.load(); return { cloudUrl: c.cloudUrl || '', token: c.token || '' } },
+      getCreds: () => { const c = creds.load(); dialed = c.token || ''; return { cloudUrl: c.cloudUrl || '', token: dialed } },
       getUnitWeb: () => { const web = o.web(); return { url: web?.url ?? null, internalSecret: web?.internalSecret ?? '' } },
       callerHeaders: makeCallerHeaders(() => o.web()?.proxyCallerKey ?? '', log),
       // ponytail: no LAN address on the roster; a Unit reached over the LAN is already addressed by its owner.

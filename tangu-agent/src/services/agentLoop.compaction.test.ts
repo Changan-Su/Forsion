@@ -1,5 +1,6 @@
 /** Real loop + in-memory SQLite. Summary provider deliberately ignores abort to exercise the
  * commit fence, original-context continuation, one main request, checkpoint and SSE replay. */
+import { summaryReply } from '../../test/summaryReply.js';
 import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -50,7 +51,7 @@ beforeEach(async () => {
     [`old-${n}`, n % 2 ? 'model' : 'user', `ORIGINAL_EVIDENCE_${n} ` + 'retained history '.repeat(50), Date.now() - 7_200_000 + n]);
 });
 afterEach(async () => {
-  abortRun(id); summary.resolve({ content: '## Goal\nLate summary', toolCalls: [] }); await waitForRunSettlement(id, 2000);
+  abortRun(id); summary.resolve({ content: summaryReply('Late summary'), toolCalls: [] }); await waitForRunSettlement(id, 2000);
   delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 async function start() {
@@ -73,7 +74,7 @@ describe('idle summary in the real run loop', () => {
       expect(skipRunCompaction(id, run.operationId).ok).toBe(true);
       await run.ended; await waitForRunSettlement(id, 2000);
       expect(calls).toHaveLength(1); expect(JSON.stringify(calls[0])).toContain('ORIGINAL_EVIDENCE_0');
-      summary.resolve({ content: '## Goal\nA late summary must never be used.', toolCalls: [], finishReason: 'stop' });
+      summary.resolve({ content: summaryReply('A late summary must never be used.'), toolCalls: [], finishReason: 'stop' });
       await new Promise(r => setTimeout(r, 10));
       expect(calls).toHaveLength(1);
       expect(await query(`SELECT * FROM session_summaries WHERE session_id = 'S'`)).toEqual([]);
@@ -83,7 +84,7 @@ describe('idle summary in the real run loop', () => {
   it('normal completion commits one summary and sends one main request with it', async () => {
     const run = await start();
     try {
-      summary.resolve({ content: '## Goal\nRetain the evidence and continue answering the question.', toolCalls: [], finishReason: 'stop' });
+      summary.resolve({ content: summaryReply('Retain the evidence and continue answering the question.'), toolCalls: [], finishReason: 'stop' });
       await run.ended; await waitForRunSettlement(id, 2000);
       expect(calls).toHaveLength(1); expect(JSON.stringify(calls[0])).toContain('Compacted Summary');
       expect(await query(`SELECT * FROM session_summaries WHERE session_id = 'S'`)).toHaveLength(1);

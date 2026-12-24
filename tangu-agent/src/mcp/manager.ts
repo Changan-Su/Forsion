@@ -15,7 +15,10 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  *     否则前者一掉线,同一个桥接名就在下个 run 指向另一个 server,会话级「始终允许」(按裸工具名)随之串过去
  *   - 名字占用设备 MCP 保留命名空间(`dev_*` / `dev`)的 server 不连接,如实列成 error(方案 §4.6-3)
  *   - 结果与**错误**都是第三方内容:McpError 的 message、HTTP 错误响应正文同样进不可信围栏(M6)
- *   - callTool 带超时;dispose 关闭全部连接(stdio 杀子进程)并撤掉重试定时器,process.on('exit') 兜底
+ *   - callTool 带超时:缺省 60s 内既没结果也没进度才判超时,一直报进度最多等 30min;配置写了 timeoutMs 就是硬时限,不续;
+ *     超时会通知 server 取消,但它可能仍在执行,回给模型的话要写明重试前先确认
+ *   - stdio server 的 stderr 一直读着,启动失败时把末尾一小段(遮掉配置里的值)放进 status.serverOutput(stdioTransport.ts)
+ *   - dispose 关闭全部连接(stdio 杀子进程)并撤掉重试定时器,process.on('exit') 兜底
  *   - 远端 server 回 401(刷新也救不回)→ 「待登录」:不后台重试、不懒重连(免得反复打对方的授权服务器),
  *     调用时回一句让用户去设置里登录;登录成功只重连这一个 server,新工具从下一个 run 起出现(oauth.ts)
  *   - 连接器(mcp.json 带 `connector`,connectors.ts):地址模板里的 `{userKey}` 连接时才换成本机 Key,没 Key = 待登录(填 Key);
@@ -23,18 +26,19 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  */
 import { CatalogClient } from './toolPages.js';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { TailingStdioTransport, hideConfigured } from './stdioTransport.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { sameOriginFetch } from './sameOriginFetch.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadRawMcpServers, enabledServers, inferTransport, isReservedServerName, RESERVED_SERVER_ERROR, type McpServerConfig } from './config.js';
-import { bridgeTool, contentToResult, fenceMcpText, sanitizePart, type LoadedMcpTool, type McpImage } from './toolBridge.js';
+import { bridgeTool, contentToResult, restoreParamNames, fenceMcpText, sanitizePart, type LoadedMcpTool, type McpImage } from './toolBridge.js';
 import { toolSubprocessEnv } from '../sandbox/credentialEnv.js';
 import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, type AuthHint } from './oauth.js';
 import { isUserKeyUrl, fillUserKey, redactKey, connectorToolAlwaysAsk, setMcpApprovalLookup } from './connectors.js';
 
-const DEFAULT_CALL_TIMEOUT_MS = 60_000;
+const DEFAULT_CALL_TIMEOUT_MS = 60_000; // 多久没有结果、也没有进度就判超时
+const CALL_TOTAL_TIMEOUT_MS = 30 * 60_000; // server 一直报进度时的总上限
 const CONNECT_TIMEOUT_MS = 30_000;
 const RESULT_CAP_CHARS = 50_000;
 const ERROR_CAP_CHARS = 500; // 错误信息:server 可控 + 可能回显 headers/env(凭证防漏),截短
@@ -56,6 +60,8 @@ export interface McpServerStatus {
   /** 连接器目录 id(mcp.json 的 `connector` 标记)。 */
   connector?: string;
   error?: string;
+  /** 本地 server 启动失败前打印的最后一小段(已遮密钥)。第三方内容:给模型看要圈进不可信围栏。 */
+  serverOutput?: string;
   /** 插件自带的 server:来自哪个引擎插件(用户 mcp.json 里的没有这个字段)。 */
   origin?: { pluginId: string; pluginName: string };
 }
@@ -68,6 +74,8 @@ export interface McpManagerOptions {
   retryBaseMs?: number;
   retryMaxMs?: number;
   connectTimeoutMs?: number;
+  callTimeoutMs?: number;
+  callTotalTimeoutMs?: number;
 }
 
 export interface McpCallResult {
@@ -87,6 +95,7 @@ interface ServerEntry {
   tools: LoadedMcpTool[];
   status: McpServerStatus['status'];
   error?: string;
+  serverOutput?: string;
   lastReconnectAt?: number; // 最近一次连接尝试时刻(懒重连冷却用;后台重试也记)
   connecting: Promise<void> | null; // 在飞的连接(后台重试与懒重连共用一次)
   pendingClient: Client | null; // 正在 initialize 的 client(dispose 要能关掉它,否则留下 stdio 子进程)
@@ -110,6 +119,19 @@ const needsLoginResult = (name: string, key = false): McpCallResult => ({
     : `Error: MCP server "${name}" needs the user to sign in again. Ask the user to open Settings → MCP servers and click Sign in next to "${name}". Do not retry this tool until they have.`,
   isError: true,
 });
+
+type CallTimeout = 'configured' | 'idle' | 'total';
+function timeoutResult(kind: CallTimeout, ms: number, sawProgress: boolean): McpCallResult {
+  const t = `${ms / 1000} seconds`;
+  const why = kind === 'configured' ? `no result within the timeoutMs configured for this server (${t})`
+    : kind === 'total' ? `the server kept reporting progress but did not finish within the total limit of ${t}`
+      : sawProgress ? `the server stopped reporting progress and sent no result for ${t}`
+        : `no result or progress from the server for ${t}`;
+  return {
+    text: `Error: MCP call timed out: ${why}. A cancellation was sent, but the operation may still be running or may already have completed on the server. Before retrying, check whether it took effect, so that it is not submitted twice.`,
+    isError: true,
+  };
+}
 
 /** 等 p 落定,或 signal 先触发(返回 true = 被中止)。p 自己不因中止而取消(共享的后台连接照常走完)。 */
 async function waitOrAbort(p: Promise<unknown>, signal?: AbortSignal): Promise<boolean> {
@@ -209,6 +231,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   const retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
   const retryMaxMs = opts.retryMaxMs ?? RETRY_MAX_MS;
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+  const callTimeoutMs = opts.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+  const callTotalTimeoutMs = opts.callTotalTimeoutMs ?? CALL_TOTAL_TIMEOUT_MS;
   const warnedCollisions = new Set<string>();
   /** 桥接名 → 持有它的 server(进程级,只增不改):先认领者永久持有,掉线也不让位。 */
   const owner = new Map<string, string>();
@@ -235,6 +259,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   const logins = new AbortController();
   /** 报错 / 日志 / 结果里的 Key 换回 `{userKey}`,配置里的密钥值按值遮掉(D30)。 */
   const red = (entry: ServerEntry, text: string): string => redactSecrets(redactKey(text, entry.userKey), entry.cfg);
+  /** 连接失败的报错:先按更严的口径遮(变量名不像密钥的也遮),再截短。 */
+  const redStart = (entry: ServerEntry, e: any): string => hideConfigured(red(entry, String(e?.message || e)), entry.cfg).slice(0, ERROR_CAP_CHARS);
   // 连接器目录的 alwaysAsk:桥接名 → 持有它的 mcp.json 条目 → 目录缓存。认领时才有 remoteName,所以由这里答、不在审批侧反推。
   const unregisterApproval = setMcpApprovalLookup((bridged) => {
     const serverName = owner.get(bridged);
@@ -309,13 +335,13 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     }
   }
 
-  function buildTransport(entry: ServerEntry): StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport {
+  function buildTransport(entry: ServerEntry): TailingStdioTransport | StreamableHTTPClientTransport | SSEClientTransport {
     const cfg = entry.cfg;
     const t = inferTransport(cfg);
     if (t === 'stdio') {
       if (!cfg.command) throw new Error('stdio server 缺 command');
       assertHostSpawnAllowed('mcp stdio server'); // 多账号模式不起宿主子进程(core/hostSpawn.ts)
-      return new StdioClientTransport({
+      return new TailingStdioTransport({
         command: cfg.command,
         args: cfg.args ?? [],
         // 子进程只继承显式 env + PATH/HOME 基本面(对齐 hermes 的 env 白名单思路)。
@@ -326,8 +352,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
           ...(cfg.env ?? {}),
         }) as Record<string, string>,
         ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
-        stderr: 'ignore',
-      });
+      }, cfg);
     }
     if (!cfg.url) throw new Error(`${t} server 缺 url`);
     const keyed = isUserKeyUrl(cfg.url);
@@ -428,12 +453,14 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       if (!entry.userKey) { entry.needsLogin = true; entry.status = 'needs-login'; entry.error = undefined; return; }
     }
     entry.status = 'connecting';
+    entry.serverOutput = undefined;
     entry.lastReconnectAt = Date.now(); // 懒重连冷却按「最近一次尝试」算,后台尝试也算
     let client: Client | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let transport: ReturnType<typeof buildTransport> | undefined;
+    const output = async (): Promise<string | undefined> => (transport instanceof TailingStdioTransport && await transport.tail()) || undefined;
     try {
       if (isHostSandboxRestricted()) throw new Error('MCP servers are unavailable while the local sandbox is enabled');
-      let transport: ReturnType<typeof buildTransport>;
       try {
         transport = buildTransport(entry);
       } catch (e) {
@@ -457,18 +484,26 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         if (entry.client === c) await refreshTools(entry);
       });
       await refreshTools(entry);
-      if (entry.client !== c) return; // 列工具期间就断了:onClientClosed 已记错误并排好重试
+      if (entry.client !== c) { // 列工具期间就断了:onClientClosed 已记错误并排好重试
+        const text = await output();
+        entry.serverOutput = text;
+        if (text && !disposed) console.warn(`[mcp] ${entry.name}: server output:\n${text}`);
+        return;
+      }
+      if (transport instanceof TailingStdioTransport) transport.forget();
       entry.status = 'connected';
       console.log(`[mcp] ${entry.name}(${entry.transport}) 已连接,${entry.tools.length} 个工具`);
     } catch (e: any) {
+      const text = await output();
+      entry.serverOutput = text;
       entry.status = entry.needsLogin ? 'needs-login' : 'error';
-      entry.error = entry.needsLogin ? undefined : red(entry, e?.message || String(e));
+      entry.error = entry.needsLogin ? undefined : redStart(entry, e);
       entry.client = null;
       // 超时 / 失败的 client 要关掉:否则超时后才起来的 stdio 子进程成了孤儿
       if (client) await client.close().catch(() => {});
       if (!disposed && entry.needsLogin) console.warn(`[mcp] ${entry.name}: 需要登录`);
       else if (!disposed) {
-        console.warn(`[mcp] ${entry.name} 连接失败:`, entry.error);
+        console.warn(`[mcp] ${entry.name} 连接失败:`, text ? `${entry.error}\n${text}` : entry.error);
         scheduleRetry(entry);
       }
     } finally {
@@ -492,6 +527,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       }
       let client: Client | null = null;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let transport: ReturnType<typeof buildTransport> | undefined;
       try {
         if (isHostSandboxRestricted()) throw new Error('MCP servers are unavailable while the local sandbox is enabled');
         const c = new CatalogClient({ name: 'tangu-agent', version: '1.0.0' });
@@ -501,11 +537,13 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
           timer = setTimeout(() => rej(new Error(`connect timed out (${connectTimeoutMs / 1000}s)`)), connectTimeoutMs);
           timer.unref?.();
         });
-        const listed = await Promise.race([(async () => { await c.connect(buildTransport(entry)); return c.listTools({}, { timeout: connectTimeoutMs }); })(), timeout]);
+        const listed = await Promise.race([(async () => { await c.connect(transport = buildTransport(entry)); return c.listTools({}, { timeout: connectTimeoutMs }); })(), timeout]);
         if (entry.needsLogin) return { ok: false, needsLogin: true, error: 'needs-login' };
         return { ok: true, tools: (listed.tools ?? []).map((t) => t.name).sort() };
       } catch (e: any) {
-        return entry.needsLogin ? { ok: false, needsLogin: true, error: 'needs-login' } : { ok: false, error: red(entry, String(e?.message || e)).slice(0, 500) };
+        if (entry.needsLogin) return { ok: false, needsLogin: true, error: 'needs-login' };
+        const text = transport instanceof TailingStdioTransport ? await transport.tail() : '';
+        return { ok: false, error: [redStart(entry, e), text].filter(Boolean).join('\n') };
       } finally {
         if (timer) clearTimeout(timer);
         if (client) probing.delete(client);
@@ -629,12 +667,34 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         }
       }
       if (turnedOff()) return offResult;
-      const timeoutMs = entry.cfg.timeoutMs && entry.cfg.timeoutMs > 0 ? entry.cfg.timeoutMs : DEFAULT_CALL_TIMEOUT_MS;
-      const invoke = (c: Client) => c.callTool(
-        { name: bridged.remoteName, arguments: args },
-        undefined,
-        { timeout: timeoutMs, ...(signal ? { signal } : {}) },
-      );
+      const configuredMs = entry.cfg.timeoutMs && entry.cfg.timeoutMs > 0 ? entry.cfg.timeoutMs : undefined;
+      let timedOut: McpCallResult | undefined;
+      // 自己计时而不用 SDK 的 resetTimeoutOnProgress / maxTotalTimeout:SDK 只在收到进度时才看总上限,
+      // 到了总上限也不通知 server 取消;而且它的超时错误与 server 自己回的 -32001 分不开。
+      const invoke = async (c: Client) => {
+        const deadline = new AbortController();
+        const timers = new Map<CallTimeout, ReturnType<typeof setTimeout>>();
+        let sawProgress = false;
+        const arm = (kind: CallTimeout, ms: number): void => {
+          clearTimeout(timers.get(kind));
+          timers.set(kind, setTimeout(() => { timedOut = timeoutResult(kind, ms, sawProgress); deadline.abort('timed out'); }, ms));
+        };
+        if (configuredMs) arm('configured', configuredMs);
+        else { arm('idle', callTimeoutMs); arm('total', callTotalTimeoutMs); }
+        try {
+          return await c.callTool(
+            { name: bridged.remoteName, arguments: restoreParamNames(args, bridged.paramNames) },
+            undefined,
+            {
+              timeout: 2_147_483_647, // setTimeout 的上限:时限由上面的计时器管
+              signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal,
+              ...(configuredMs ? {} : { onprogress: () => { if (!deadline.signal.aborted) { sawProgress = true; arm('idle', callTimeoutMs); } } }),
+            },
+          );
+        } finally {
+          for (const t of timers.values()) clearTimeout(t);
+        }
+      };
       try {
         const client = entry.client;
         const hadSession = entry.transport === 'http' && !!client.transport?.sessionId;
@@ -655,6 +715,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       } catch (e: any) {
         if (signal?.aborted) return ABORTED;
         if (entry.needsLogin) { markNeedsLogin(entry); return needsLoginResult(entry.name, isUserKeyUrl(entry.cfg.url)); }
+        if (timedOut) return timedOut;
         // 错误信息是 server 可控的(McpError 的 message、StreamableHTTPError 里的 HTTP 响应正文)→ 与结果同一道不可信围栏;
         // 引擎自己的那句说明留在围栏外。截到 ERROR_CAP_CHARS 兼顾凭证防漏(错误信息可能回显 headers/env)。
         const fenced = fenceMcpText(entry.name, red(entry, String(e?.message || e || '')), ERROR_CAP_CHARS);
@@ -730,6 +791,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         status: s.status,
         toolCount: s.tools.length,
         error: s.error,
+        ...(s.status === 'error' && s.serverOutput ? { serverOutput: s.serverOutput } : {}),
         ...(s.cfg.url && s.transport !== 'stdio' && (isUserKeyUrl(s.cfg.url) ? !!loadUserKey(s.cfg.url) : hasTokens(s.cfg.url)) ? { signedIn: true } : {}),
         ...(s.transport !== 'stdio' && isUserKeyUrl(s.cfg.url) ? { auth: 'user-key' as const } : {}),
         ...(!s.origin && s.cfg.connector ? { connector: s.cfg.connector } : {}),

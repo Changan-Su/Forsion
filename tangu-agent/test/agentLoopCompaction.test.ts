@@ -3,6 +3,7 @@
  * 真内存 SQLite + 真 runStore/eventBus + 真 loop(enqueueRun),fake llm 按脚本回应;
  * 压缩摘要调用按系统提示识别(可卡住 / 可失败一次)。窗口取自 fake 模型对象(context_window),旋钮走 agentConfig.compaction。
  */
+import { summaryReply } from './summaryReply.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,7 +59,7 @@ beforeEach(async () => {
         if (summaryFailOnce) { summaryFailOnce = false; throw new LlmError(400, 'summarizer rejected the request'); }
         if (String(o.payload.messages[1].content).length > summaryMaxChars) throw new LlmError(400, 'context_length_exceeded: prompt is too long');
         if (summaryGate) await summaryGate;
-        const text = `## Goal\nSUMMARY-${summaries.length + 1}: keep going`;
+        const text = summaryReply(`SUMMARY-${summaries.length + 1}: keep going`);
         summaries.push(text);
         return { content: text, reasoning: '', toolCalls: [], usage: { prompt_tokens: 50, completion_tokens: 20 }, finishReason: 'stop' };
       }
