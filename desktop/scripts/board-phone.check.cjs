@@ -23,6 +23,7 @@
 //   S7b 抽屉里点画布背景(引擎取色器的触发钮):完整色板浮层出来,且压在抽屉之上(色块中心 elementFromPoint 落在它自己身上)。
 //   S8 「⋯」→「素材库」:出引擎自己的素材库侧栏(.layer-ui__library / .library-menu)。
 //   S9(S5 之前跑)画笔工具下贴着屏幕左右边起笔:是在写字,整页不动、不拖出抽屉;换成抓手工具,左缘照旧拖得出来。
+//      要带 `data-draws` 的 Xuan(0.2.4 之后),旧版这条红。
 //
 // 用法(desktop 目录):npm run check:boardphone(自起 mobile 的 vite,空闲端口;跑完自己关)
 //   XUAN_ASSETS=<目录>:用该目录里的 Xuan 构建(布局同 node_modules/@forsion/xuan/assets:renderer.js、excalidraw.js…)。
