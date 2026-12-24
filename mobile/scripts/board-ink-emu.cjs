@@ -9,6 +9,8 @@
  *       Judged on screen pixels: the box of what changed against the box the finger travelled.
  *   B2  every sample the page received is in the saved stroke, nothing cancelled it, and the board (400 strokes) was
  *       serialized once.
+ *   B5  pen mode, turned on by a real stylus stroke: with the pen still picked, two fingers zoom the board, the content stays
+ *       under them and nothing is drawn. (Forsion-Xuan newer than 0.2.5.)
  *   B3  strokes from the edge of the screen, where Android's gesture navigation reads Back (needs `navigation_mode` 2 and a
  *       build of Forsion-Xuan newer than 0.2.4, which marks the canvas `data-draws`):
  *       a  inside the stretch of the edge the app asks for: one whole stroke, on both sides;
@@ -94,6 +96,7 @@ async function main() {
     await js(`(async () => {
       await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-board-ink.fake.token' })
       for (const [k, v] of Object.entries({ forsion_tangu_onboarding_done: '1', amadeus_vault_mode: 'local', forsion_default_space: 'amadeus', tangu_locale: 'zh', forsion_theme_pref: 'light' })) localStorage.setItem(k, v)
+      localStorage.removeItem('amx.phonePen') // pen mode turned off by an earlier run: a stylus would not turn it on again
       await Capacitor.Plugins.Filesystem.writeFile({ path: ${JSON.stringify(`vault/${FILE}`)}, directory: 'DATA', data: ${JSON.stringify(board(400))}, encoding: 'utf8', recursive: true })
       return true })()`)
     await cdp.send('Page.reload'); await h.pause(5000); closeTab(); start(); await h.pause(1500)
@@ -140,9 +143,11 @@ async function main() {
       const n = await js('window.__ink.serialized || 0')
       quiet = n === seen ? quiet + 1 : 0; seen = n
     }
-    const strokes = async () => JSON.parse(await js(`(async () => {
+    const readStrokes = async () => JSON.parse(await js(`(async () => {
       const text = (await Capacitor.Plugins.Filesystem.readFile({ path: ${JSON.stringify(`vault/${FILE}`)}, directory: 'DATA', encoding: 'utf8' })).data
       return JSON.stringify(JSON.parse(text.match(/\`\`\`json\\n([\\s\\S]*?)\\n\`\`\`/)[1]).elements.filter((e) => e.type === 'freedraw' && !e.isDeleted && !e.id.startsWith('seed')).map((e) => e.points.length - 1)) })()`))
+    /** The file is rewritten in place: a read that falls into a save finds no drawing in it yet. */
+    const strokes = async () => { for (let k = 0; ; k++) { try { return await readStrokes() } catch (e) { if (k > 4) throw e; await h.pause(400) } } }
     let had = 0
     const swipe = async (x1, y1, x2, y2, ms) => {
       await js('(window.__ink = {}, true)')
@@ -164,6 +169,34 @@ async function main() {
       check(`B2 one whole stroke, ${name}`, r.added.length === 1 && r.added[0] >= r.ev.samples && !r.ev.pointercancel && (r.ev.serialized || 0) <= 2, JSON.stringify({ ...r.ev, saved: r.added }))
     }
     h.screenshot(OUT, 'ink')
+
+    h.adb('shell', 'input', 'stylus', 'swipe', X(0.3), 1300, X(0.6), 1340, 400)
+    if (!(await up(`document.querySelector('.amx-boardhost[data-penbox]')`, 4000))) throw new Error('the stylus did not turn pen mode on')
+    await h.pause(1700)
+    const drawn = (await strokes()).length
+    // The engine's own state, from the React tree: the phone shows no zoom value.
+    const view = async () => JSON.parse(await js(`(() => {
+      const el = document.querySelector('.excalidraw'); let f = el[Object.keys(el).find((k) => k.startsWith('__reactFiber'))]
+      while (!(f.stateNode?.state && 'cursorButton' in f.stateNode.state)) f = f.return
+      const st = f.stateNode.state
+      return JSON.stringify({ x: st.scrollX, y: st.scrollY, z: st.zoom.value, left: st.offsetLeft, top: st.offsetTop, tool: st.activeTool.type, pen: st.penMode }) })()`))
+    const under = (v, x, y) => [(x - v.left) / v.z - v.x, (y - v.top) / v.z - v.y]
+    const slip = (v, held, x, y) => Math.hypot((held[0] + v.x) * v.z + v.left - x, (held[1] + v.y) * v.z + v.top - y)
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
+    const pair = (i) => [{ x: 170 - i * 5, y: 400, id: 1 }, { x: 230 + i * 5, y: 420, id: 2 }]
+    const from = await view(); const held = under(from, 200, 410)
+    await touch('touchStart', [pair(0)[0]]); await touch('touchStart', pair(0))
+    let worst = 0
+    for (let i = 1; i <= 16; i++) { await touch('touchMove', pair(i)); await h.pause(30); worst = Math.max(worst, slip(await view(), held, 200, 410)) }
+    const to = await view()
+    check('B5 two fingers zoom in pen mode with the pen picked', from.pen && from.tool === 'freedraw' && to.z > from.z * 1.8, `zoom ${from.z} → ${to.z.toFixed(2)}`)
+    check('B5 the content stays under the fingers', worst < 3, `at most ${worst.toFixed(1)} px off`)
+    await touch('touchEnd', []); await h.pause(1700)
+    check('B5 nothing is drawn', (await strokes()).length === drawn, `${drawn} strokes before, ${(await strokes()).length} after`)
+    h.screenshot(OUT, 'pinch')
+    await js(`document.querySelector('[data-testid="board-fingerpan"]').click(), true`)
+    if (!(await up(`!document.querySelector('.amx-boardhost[data-penbox]')`, 3000))) throw new Error('pen mode did not turn off')
+    had = (await strokes()).length
 
     const page = () => js(`document.querySelector('.mb-shell').dataset.nav`)
     /** The stretches of the edges Android has taken off the back gesture, as it reports them: [left, top, right, bottom] in px. */

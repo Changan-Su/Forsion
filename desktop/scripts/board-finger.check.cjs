@@ -48,6 +48,8 @@ async function open(browser, { seeds = 0, original = false } = {}) {
       sessionStorage.setItem(file, `---\nexcalidraw-plugin: parsed\n---\n\n# Excalidraw Data\n\n## Drawing\n\`\`\`json\n${JSON.stringify(scene)}\n\`\`\`\n%%`)
     }
     // F8: the page never hears this lift. Registered before the board loads, so nothing in it does either.
+    window.__touchIds = []
+    window.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') window.__touchIds.push(e.pointerId) }, true)
     window.addEventListener('pointerup', (e) => { if (window.__dropUp && e.pointerType === 'touch') { window.__dropUp = false; e.stopImmediatePropagation() } }, true)
     // Whole-board serializations: anything this long is the scene.
     const stringify = JSON.stringify
@@ -57,14 +59,19 @@ async function open(browser, { seeds = 0, original = false } = {}) {
   const assets = process.env.XUAN_ASSETS && path.resolve(process.env.XUAN_ASSETS)
   if (assets) await p.route('**/excalidraw/*.js', (r) => r.fulfill({ path: path.join(assets, path.basename(new URL(r.request().url()).pathname)), contentType: 'application/javascript' }))
   if (original) await p.route('**/excalidraw/excalidraw.js', (r) => r.fulfill({ path: ORIGINAL, contentType: 'application/javascript' }))
-  await p.goto(`${BASE}?board-writing`)
+  await p.goto(`${BASE}?board-writing`, { timeout: 90_000 }) // 机器忙时 vite 打开要半分钟以上
   await p.waitForSelector(CANVAS, { timeout: 30_000 })
   await p.waitForTimeout(900)
   await p.locator('.amx-toolbar[data-phone] [data-tool="freedraw"]').tap()
+  await p.evaluate(() => { window.__touchIds = [] }) // 点工具那一下不算
   await p.waitForTimeout(250)
   const cdp = await ctx.newCDPSession(p)
   const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts })
   const frame = () => p.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())))
+  /** 抬起一根手指,别的还按着。CDP 做不到(少报一个触点不会发 pointerup,touchEnd 是全部抬起),所以补发这一个事件。 */
+  const lift = (nth) => p.evaluate(({ nth, canvas }) => {
+    document.querySelector(canvas).dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: window.__touchIds[nth], pointerType: 'touch', button: 0 }))
+  }, { nth, canvas: CANVAS })
   /** The file as saved, without the strokes it started with. */
   const saved = async (wait = 1500) => {
     await p.waitForTimeout(wait)
@@ -77,7 +84,7 @@ async function open(browser, { seeds = 0, original = false } = {}) {
   const tombstones = () => p.evaluate((file) => JSON.parse(sessionStorage.getItem(file).match(/```json\n([\s\S]*?)\n```/)[1])
     .elements.filter((e) => e.type === 'freedraw' && e.isDeleted).length, FILE)
   const undoable = () => p.evaluate(() => document.querySelector('.amx-vsa-undo button, [data-testid="button-undo"]')?.disabled === false)
-  return { ctx, p, touch, frame, saved, tombstones, undoable, errs, close: () => ctx.close() }
+  return { ctx, p, touch, frame, lift, saved, tombstones, undoable, errs, close: () => ctx.close() }
 }
 
 const at = (i) => ({ x: 80 + i * 6, y: 400 + Math.sin(i / 3) * 30, id: 1 })
@@ -102,8 +109,8 @@ const scenarios = {
     await s.touch('touchStart', [at(0)])
     for (let i = 1; i <= 40; i++) {
       if (i === 12) await s.touch('touchStart', [at(i), PALM])
-      // 26 起少一个触点 = 手掌抬起、手指还在(CDP 的 touchEnd 只能表示全部抬起)
       else await s.touch('touchMove', i > 12 && i < 26 ? [at(i), { ...PALM, x: PALM.x - i }] : [at(i)])
+      if (i === 26) await s.lift(1) // 手掌抬起,手指接着写
       await s.frame()
     }
     await s.touch('touchEnd', [])
