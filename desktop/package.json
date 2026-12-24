@@ -64,6 +64,7 @@
     "e2e:telemetry": "node scripts/e2e-telemetry.cjs",
     "e2e:dnd": "node scripts/block-dnd.e2e.cjs",
     "e2e:sidebardrop": "node scripts/sidebar-drop.e2e.cjs",
+    "e2e:dragout": "node scripts/drag-out.e2e.cjs",
     "e2e:notemove": "node scripts/note-move-assets.e2e.cjs",
     "e2e:notemove:stress": "node scripts/note-move-stress.e2e.cjs",
     "e2e:notemove:metadata": "node scripts/note-move-metadata.e2e.cjs",
