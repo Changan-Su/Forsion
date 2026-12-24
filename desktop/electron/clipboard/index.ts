@@ -1,5 +1,5 @@
 /** Wires `ctx.clipboard` to Electron: IPC, the first-time dialog, clipboard writes, window lookups. Rules live in service.ts. */
-import { BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell, systemPreferences, webContents, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell, systemPreferences, webContents, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { CLIPBOARD_CHANNELS } from '../../shared/pluginClipboard'
 import { FIELD_PROBE } from '../dictation/fieldProbe'
 import { createMacDriver } from '../dictation/macDriver'
@@ -100,14 +100,14 @@ export function registerPluginClipboard(h: {
 
   /** Pages seen per window. A page that went away while the dialog was open must not end up with a watch. */
   const pages = new Map<number, number>()
+  const gone = (id: number): void => { if (pages.has(id)) { pages.set(id, pages.get(id)! + 1); service.release(id) } }
+  app.on('render-process-gone', (_e, wc) => gone(wc.id))
   const track = (wc: Electron.WebContents): void => {
     if (pages.has(wc.id)) return
     const id = wc.id
     pages.set(id, 0)
-    const gone = (): void => { if (pages.has(id)) pages.set(id, pages.get(id)! + 1); service.release(id) }
-    wc.once('destroyed', () => { pages.delete(id); gone() })
-    wc.on('render-process-gone', gone)
-    wc.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) gone() })
+    wc.once('destroyed', () => { gone(id); pages.delete(id) })
+    wc.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) gone(id) })
   }
   const C = CLIPBOARD_CHANNELS
   ipcMain.handle(C.status, (e, pluginId: unknown) => (h.isTrustedSender(e) ? service.status(pluginId) : null))
