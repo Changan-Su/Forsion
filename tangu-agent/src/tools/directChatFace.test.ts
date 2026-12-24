@@ -22,7 +22,7 @@ const WITHHELD = [
   'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'copy_path', 'move_path', 'delete_path',
   'preview_document_revision', 'save_document_revision', 'git_commit', 'git_push', 'git_pull', 'git_publish',
   // 产出内容
-  'intelligent_ui', 'list_intelligent_cards', 'intelligent_ui_html', 'generate_image', 'edit_image', 'recover_image', 'publish_web_page', 'board_create', 'board_edit',
+  'intelligent_ui', 'list_intelligent_cards', 'intelligent_ui_html', 'generate_image', 'edit_image', 'recover_image', 'generate_video', 'publish_web_page', 'board_create', 'board_edit',
   'amadeus_write_note', 'manage_widget', 'home_dashboard', 'muse_space', 'plugin_sandbox', 'plugin_sandbox_inspect',
   // 操作浏览器
   'browser_search', 'browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_scroll', 'browser_back',

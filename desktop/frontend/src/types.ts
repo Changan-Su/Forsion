@@ -445,6 +445,8 @@ export interface DirectProviderConfig {
   modelIds?: string[]
   /** 该 provider 的生图模型 id(OpenAI 兼容 /images/generations;generate_image 用)。 */
   imageModelIds?: string[]
+  /** 该 provider 的视频模型 id(generate_video 用;厂商按模型名认,认不出的不能拍)。 */
+  videoModelIds?: string[]
   /** 该 provider 的语音合成模型 id(OpenAI 兼容 /audio/speech;朗读用)。 */
   ttsModelIds?: string[]
   /** 该 provider 的语音识别模型 id(OpenAI 兼容 /audio/transcriptions;语音输入用)。 */
