@@ -317,7 +317,7 @@ export function DefaultModelsPage(p: {
         value: snap.image, onChange: p.onImage, models: cat.image_gen.map(asInfo), icon: <ImageIcon size={13} />, label: t('dm.image'), kind: 'image_gen',
         cloudDefaultId: models?.imageModelId, chip: tag(cat.image_gen, followOrValue(snap.image, models?.imageModelId)),
       })} />
-      {stored && <SettingsRow label={t('dm.video')} description={t('dm.videoHint')} control={slot({
+      {stored && <SettingsRow anchor="default-video" label={t('dm.video')} description={t('dm.videoHint')} control={slot({
         value: snap.video, onChange: (id) => void save({ videoModelId: id }), models: videoList.map(asInfo), icon: <Clapperboard size={13} />, label: t('dm.video'), kind: 'video_gen',
         cloudDefaultId: models?.videoModelId, defaultLabel: videoList.length ? undefined : t('dm.videoNone'), disabled: !videoList.length && !snap.video,
         chip: tag(videoList, followOrValue(snap.video, models?.videoModelId)),
