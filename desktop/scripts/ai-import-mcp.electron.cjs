@@ -34,7 +34,7 @@ async function main() {
   put(path.join(userHome, '.claude.json'), { mcpServers: { github: { command: 'gh-mcp', args: ['serve'] } } })
   put(path.join(userHome, '.kimi-code', 'mcp.json'), { mcpServers: { files: { command: 'files-mcp', cwd: '/work' } } })
   // config.json 已经在、但没有 mcp 段:引擎首启迁移不跑,mcp.json 一直是真源
-  put(configFile, { workspace: {} })
+  put(configFile, { updater: { beta: false } })
   const broken = '{"mcpServers":{"mine":{"command":"my-'
   put(legacyFile, broken)
 
@@ -56,6 +56,7 @@ async function main() {
     const main = await app.firstWindow()
     await main.waitForSelector('#root', { timeout: 40000 })
     check('leave onboarding', await skipOnboarding(main))
+    check('the app knows the engine address', (await main.evaluate(() => window.tangu.getConfig())).backendUrl === engineUrl)
     check('config.json has no mcp section to begin with', !('mcp' in JSON.parse(fs.readFileSync(configFile, 'utf8'))))
 
     await main.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'skills/k-discovery', n: Date.now() } }))
@@ -97,6 +98,9 @@ async function main() {
     check('mcp.json is byte-identical', fs.readFileSync(legacyFile, 'utf8') === healthy)
     await shot('C-imported')
     console.log(`ALL PASS (${passed}) shots: ${shots}`)
+  } catch (e) {
+    for (const [i, w] of (app?.windows() ?? []).entries()) await w.screenshot({ path: path.join(shots, `failed-${i}.png`) }).catch(() => {})
+    throw e
   } finally {
     await app?.close().catch(() => {})
     engine.kill('SIGTERM')
