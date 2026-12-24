@@ -155,6 +155,7 @@ describe('sketch proactive turn signal', () => {
   });
 
   it.each([
+    '直接拍，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。',
     '只用文字比较 Notion 和 Obsidian，不要画图',
     '修复 compare.ts 里的 compare function 并补单测',
     '答案是 42',

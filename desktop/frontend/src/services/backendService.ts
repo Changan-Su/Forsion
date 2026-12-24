@@ -24,6 +24,7 @@ import { LOCAL_ONLY_CODE, localOnlyMessage, remoteRefusalMessage } from './local
 import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -323,6 +324,32 @@ export const getSessionCardMarks = (t: EngineTarget, sessionId: string) =>
 /** 按键并进(只加不减),回并好的整表。只发这次要记的几条,不发整表。 */
 export const postSessionCardMarks = (t: EngineTarget, sessionId: string, marks: Record<string, CardMarkRecord>) =>
   request<{ marks: Record<string, CardMarkRecord> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/card-marks`, { method: 'POST', body: JSON.stringify({ marks }) }, { timeoutMs: CARD_MARKS_TIMEOUT_MS }).then(cardMarksOf)
+
+// ── 视频单子(引擎 routes/videoTickets.ts)──
+const ticketPath = (id: string, act: string): string => `/agent/video-tickets/${encodeURIComponent(id)}/${act}`
+const ticketPost = <T>(t: EngineTarget, id: string, act: string, body: unknown = {}): Promise<T> =>
+  request<T>(t, ticketPath(id, act), { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: 60_000 })
+export const listVideoTickets = (t: EngineTarget, sessionId: string) =>
+  request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, undefined, { timeoutMs: 20_000 })
+export const quoteVideoTicket = (t: EngineTarget, id: string, patch: { prompt?: string; params?: Partial<VideoParams> }) =>
+  ticketPost<{ ticket: VideoTicket; quote: VideoQuote }>(t, id, 'quote', patch)
+export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
+  ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
+export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen') =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, act)
+export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, 'derive', { kind, ...(lastFrame ? { last_frame: lastFrame } : {}) })
+/** 首尾帧和成片都要带登录头,`<img>` / `<video>` 直接指过去读不到 → 取成 blob。 */
+export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`): Promise<Blob> {
+  const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}`)
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+  return r.blob()
+}
+
+/** 把一条成片存下来(安卓走原生「存到下载」)。 */
+export async function saveVideoClip(t: EngineTarget, id: string, index: number, name: string): Promise<void> {
+  await saveResponseAs(name, new Response(await videoTicketFile(t, id, `clips/${index}`)))
+}
 
 /** 某会话名下的 Background Session(@讨论 / Historian 辅助讨论等隐藏子会话,含最新 run 供回放)。 */
 export interface BackgroundSessionInfo {

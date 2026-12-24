@@ -608,6 +608,7 @@
     "e2e:humanhost": "HUMAN_HOST_E2E=1 vitest run electron/humanHost.e2e.test.ts",
     "e2e:contentsync": "GENESIS_DESKTOP=. node scripts/content-sync.e2e.cjs",
     "e2e:syncrelease": "node scripts/sync-release.e2e.cjs --all",
+    "e2e:video-card": "node scripts/video-card.e2e.cjs",
     "test:security-deps": "node --test scripts/dependency-security.test.cjs build/runtime-policy.test.cjs scripts/release-security.test.cjs",
     "check:critical": "node scripts/critical-contracts.cjs",
     "bench:vault": "vite-node --config vitest.config.ts scripts/vault-index.bench.ts",

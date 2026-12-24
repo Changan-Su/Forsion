@@ -167,6 +167,24 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
+  // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS video_tickets (
+      id VARCHAR(32) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      session_id VARCHAR(36) NOT NULL,
+      source_session_id VARCHAR(36) NOT NULL,
+      state VARCHAR(16) NOT NULL,
+      rev INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
+
   // 后台模型额度用完的停摆(services/museQuota.ts):一次停摆一行,state = JSON。界面、那封信里的卡、最近几轮都按 id 读它。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。
   await query(ddl(`
