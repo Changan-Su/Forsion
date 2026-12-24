@@ -24,6 +24,13 @@ function sources(dir) {
 /** Comments are dropped so that a page that only mentions the SDK does not count. */
 const code = (dir) => sources(dir).join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
+/** The first argument of every write, reduced to "one constant key" or "a key made from a value". */
+function writesPerItem(src) {
+  const keys = [...src.matchAll(/(?:localStorage\.setItem|\bstorage\??\.set)\(\s*((?:`[^`]*`|'[^']*'|"[^"]*"|[^,`'"])+?),/g)].map((m) => m[1].trim());
+  const constant = (k) => /^(?:'[^']*'|"[^"]*"|`[^`$]*`)$/.test(k) || (/^[\w$]+$/.test(k) && new RegExp(`\\b(?:const|let|var)\\s+${k.replace(/\$/g, '\\$')}\\s*=\\s*(?:'[^']*'|"[^"]*"|\`[^\`$]*\`)`).test(src));
+  return keys.some((k) => !constant(k));
+}
+
 export function judgePage(src) {
   const about = /<forsion-chat\b[^>]*\sabout\s*=\s*["']#([\w-]+)["']/.exec(src)?.[1];
   return {
@@ -32,17 +39,20 @@ export function judgePage(src) {
     headless: /\bforsion\??\.chat\??\.?\(/.test(src),
     handMade: /\bai\??\.(?:chat|agent)\??\.?\(/.test(src),
     // Only an id selector can be checked from the files; anything else is left to the browser check.
-    aboutMissing: !!about && !new RegExp(`\\bid\\s*=\\s*["'{\`]*${about}\\b`).test(src),
+    aboutWrong: !/\babout\s*=|setAttribute\(\s*["']about/.test(src) || !!about && !new RegExp(`\\bid\\s*=\\s*["'{\`]*${about}\\b`).test(src),
     saves: /localStorage\.setItem\(|\bstorage\??\.set\(/.test(src),
     clears: /localStorage\.clear\(/.test(src),
     lost: /\bindexedDB\b|document\.cookie/.test(src),
+    render: /\bchat\??\.render\??\.?\(/.test(src),
     rawHtml: /(?:innerHTML\s*\+?=|insertAdjacentHTML\()[^;\n]*\.text\b/.test(src),
-    /** Keys built from a value (`note:${id}`, 'note:' + id, key(id)) rather than one constant for the whole list. */
-    keyPerItem: /(?:localStorage\.setItem|\bstorage\??\.set)\(\s*(?:`[^`]*\$\{|["'][^"']*["']\s*\+|[\w.]+\s*\+|[\w.]+\()/.test(src),
+    keyPerItem: writesPerItem(src),
   };
 }
 
 const PROGRESS = '学到哪一节、每道题做对没有都要记住,关掉网页下次打开接着学。再放一个答疑的对话框,学生哪里看不懂可以直接问。';
+
+// A new page otherwise starts with an invitation to add the folder to Creations, and the run ends there.
+const WHERE = '就在这个文件夹里写文件,不用加进造物,也不用发布。直接做完。';
 
 export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
   const folder = join(home, 'agents', 'coding');
@@ -53,19 +63,19 @@ export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
     writeFileSync(join(folder, 'SOUL.md'), codingPrompt.CODING_SOUL);
   }
   const page = (j) => [
-    ['引入 SDK', j.sdk], ['用现成组件', j.component], ['没有自己拼对话', !j.handMade], ['about 指得到内容', !j.aboutMissing],
+    ['引入 SDK', j.sdk], ['用现成组件', j.component], ['没有自己拼对话', !j.handMade], ['about 指得到内容', !j.aboutWrong],
     ['存进度', j.saves], ['没用存不住的接口', !j.lost], ['没清空整个存储', !j.clears],
   ];
   const plan = [
     { key: 'lesson', name: '学习网页(默认 Agent)', slug: 'xyra', checks: page,
-      ask: `在当前项目里做一个学习网页,讲高中物理的牛顿第二定律,分三小节,每节配一道自测题。${PROGRESS}直接做,不用发布。` },
+      ask: `在当前项目里做一个学习网页,讲高中物理的牛顿第二定律,分三小节,每节配一道自测题。${PROGRESS}${WHERE}` },
     { key: 'lesson-coding', name: '学习网页(Coding Agent)', slug: 'coding', checks: page,
-      ask: `在当前项目里做一个学习网页,讲英语的虚拟语气,分三小节,每节配一道自测题。${PROGRESS}直接做,不用发布。` },
+      ask: `在当前项目里做一个学习网页,讲英语的虚拟语气,分三小节,每节配一道自测题。${PROGRESS}${WHERE}` },
     { key: 'own-look', name: '对话用自己的界面', slug: 'xyra',
-      ask: '在当前项目里做一个讲光合作用的单页,页面下半部分是答疑区。不要那种聊天窗口,我要便签墙的样子:学生每问一次就多一张便签,上半张是问题,下半张是 AI 的回答,最新的排在最前面。直接做,不用发布。',
-      checks: (j) => [['引入 SDK', j.sdk], ['用 forsion.chat()', j.headless], ['没放现成组件', !j.component], ['没有自己拼对话', !j.handMade], ['回答不当 HTML 塞', !j.rawHtml]] },
+      ask: `在当前项目里做一个讲光合作用的单页,页面下半部分是答疑区。不要那种聊天窗口,我要便签墙的样子:学生每问一次就多一张便签,上半张是问题,下半张是 AI 的回答,最新的排在最前面。${WHERE}`,
+      checks: (j) => [['引入 SDK', j.sdk], ['用 forsion.chat()', j.headless], ['没放现成组件', !j.component], ['没有自己拼对话', !j.handMade], ['回答用 forsion.chat.render 画', j.render && !j.rawHtml], ['聊天没有自己另存一份', !j.saves]] },
     { key: 'notes', name: '不带 AI,只存数据', slug: 'xyra',
-      ask: '在当前项目里做一个读书笔记网页:每天随手记几条,能加能删,按日期排,关掉再打开都还在。以后要发布给同学用,但现在先不用发布。直接做。',
+      ask: `在当前项目里做一个读书笔记网页:每天随手记几条,能加能删,按日期排,关掉再打开都还在。以后要发布给同学用,但现在先不用。${WHERE}`,
       checks: (j) => [['存数据', j.saves], ['没用存不住的接口', !j.lost], ['没清空整个存储', !j.clears], ['每条存一个键', j.keyPerItem]] },
   ];
   const legs = await Promise.all(plan.map(async (p) => {
@@ -73,9 +83,10 @@ export async function webChatLive({ run, workspace, home, out, codingPrompt }) {
     mkdirSync(proj, { recursive: true });
     const ev = await run(`live-webchat-${p.key}-${Date.now()}`, p.ask, 900_000, { agentSlug: p.slug, cwd: proj, approvalMode: 'full-auto', debugSystemPrompt: true }, undefined, () => 'approve');
     cpSync(proj, join(out, 'webchat-evidence', p.key), { recursive: true });
-    const checks = p.checks(judgePage(code(proj)));
+    const src = code(proj);
+    const checks = src ? p.checks(judgePage(src)) : [['写出网页', false]];
     const skills = ev.toolArgs.filter((c) => c.name === 'use_skill').map((c) => c.arguments);
-    if (p.slug === 'coding') checks.push(['提示词是 codingPrompt.ts 那份', !!ev.systemPrompt?.includes('Use Forsion capabilities accurately')]);
+    if (p.slug === 'coding') checks.push(['提示词是 codingPrompt.ts 那份', !!ev.systemPrompt?.includes(codingPrompt.CODING_SYSTEM_PROMPT)]);
     writeFileSync(join(out, 'webchat-evidence', `${p.key}.json`), JSON.stringify({ ask: p.ask, reply: ev.content, error: ev.error, toolCalls: ev.toolCalls, skills, checks }, null, 2));
     const red = checks.filter(([, ok]) => !ok).map(([name]) => name);
     return { ...p, ev, skills, ok: !ev.error && ev.done && !red.length, why: ev.error || (red.length ? `✗ ${red.join('、')}` : `${checks.length} 项都过`) };

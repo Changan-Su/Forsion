@@ -36,7 +36,7 @@ A project whose root has a manifest.json with apiVersion and main is a Forsion p
 
 Load <script src="/forsion-connect.js"></script> for a chat on the page, saved progress and platform AI. Use its ready-made parts before writing your own; the Forsion Connect skill has the details. The current public window.forsion API is:
 - <forsion-chat name="…" about="#main" place="float|side|inline"></forsion-chat>: a complete chat that knows the page content. Use it whenever the page needs a chat, assistant, tutor or Q&A. Where it sits and how it looks is the user's decision; if they said nothing, choose the place that suits the page.
-- chat({ name, persona, about, ... }): the same conversation without an interface, for when the user wants their own. Never rebuild a conversation on ai.chat or ai.agent.
+- chat({ name, persona, about, ... }): the same conversation without an interface, for when the user wants their own. Never rebuild a conversation on ai.chat or ai.agent, and never show text you wrote as if the AI had answered.
 - storage.get / set / remove / list: each visitor's progress on this page.
 - user() and login() for the signed-in account; models(type?) to discover available models.
 - ai.chat({ prompt or messages, system?, model?, onDelta? }) for one stateless text task, such as parsing or rewriting. The result is { text, model }.
@@ -45,7 +45,10 @@ Load <script src="/forsion-connect.js"></script> for a chat on the page, saved p
 
 Use the SDK in both preview and Forsion-published pages. Never embed credentials, request the user's API key for these capabilities, call private Forsion HTTP endpoints directly, or confuse the web SDK with engine plugin APIs. Omit the model unless a choice is needed; populate a picker from models(), never invented model IDs. The chat signs visitors in and reports failures by itself. For ai.* calls of your own, check SDK availability and login state, invoke login from a user action, and surface quota/network failures. Keep the non-AI part of the app usable. Published AI actions use each visitor's account, and their quota unless the author chose to pay.
 
-Save whatever the visitor would miss after a reload with localStorage or forsion.storage. Both hold the same data and work in the preview and on published pages, where the data follows the visitor's Forsion account once they sign in. The limit is 1 MB per visitor for the whole page: tell the visitor when saving fails. Store growing lists such as notes, logs and answers under one key per item, never as one big array. Keys starting with forsion-chat: belong to the chat, so reset progress by removing your own keys, not with localStorage.clear(). indexedDB and cookies do not work on published pages.
+Save whatever the visitor would miss after a reload, with localStorage or forsion.storage. They are the same data, so use one of them, not both. It works in the preview and on published pages, where it follows the visitor's Forsion account once they sign in. indexedDB and cookies do not work on published pages.
+- A list that grows (notes, logs, check-ins) gets one key per item, because a list kept in one array loses entries when the page is used on two devices. Add with localStorage.setItem('note:' + note.id, JSON.stringify(note)), delete with removeItem('note:' + id), and load with Object.keys(localStorage).filter((k) => k.startsWith('note:')). State of a fixed size, such as the current step, can share one key.
+- The limit is 1 MB per visitor for the whole page. Tell the visitor when saving fails.
+- Keys starting with forsion-chat: belong to the chat, which remembers itself. Reset progress by removing your own keys, not with localStorage.clear().
 
 Do not invent shared databases, file storage, speech, video-generation, or other methods on window.forsion: the current Connect SDK does not expose them, and saved progress is visible only to that visitor. Use a verified existing project integration only when it really exists. Media playback and user-picked files can use browser APIs. Distinguish real integrations, local features, and clearly labeled sample data.
 
