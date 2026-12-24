@@ -193,6 +193,47 @@ function insert(req) {
   if (!snap.items.length) { pb.clearContents; return { outcome: 'pasted', restored: 'empty' } }
   return { outcome: 'pasted', restored: !!restore(pb, snap.items) }
 }
+// The app the user was in before this Forsion window: with Forsion in front, the topmost ordinary window that is not
+// req.skip (the window the request came from). Mini cards float on another layer and never count. When that window is
+// Forsion's own, say so instead of reaching past it for an app the user was not in.
+function lastTarget(req) {
+  var f = $.NSWorkspace.sharedWorkspace.frontmostApplication
+  if (f && !f.isNil() && Number(f.processIdentifier) !== req.self) return { pid: Number(f.processIdentifier), name: ObjC.unwrap(f.localizedName) || '' }
+  var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || []
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i], b = w.kCGWindowBounds || {}, pid = Number(w.kCGWindowOwnerPID)
+    if (Number(w.kCGWindowLayer) !== 0 || Number(w.kCGWindowNumber) === req.skip) continue
+    if (!(Number(w.kCGWindowAlpha) > 0) || Number(b.Width) < 60 || Number(b.Height) < 60) continue
+    if (pid === req.self) return { self: Number(w.kCGWindowNumber) }
+    var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
+    if (a && !a.isNil() && Number(a.activationPolicy) === 0) return { pid: pid, name: ObjC.unwrap(a.localizedName) || '' }
+  }
+  return null
+}
+// Paste what is on the clipboard into that app. The clipboard is left alone.
+function pasteLast(req) {
+  var target = lastTarget(req)
+  if (!target) return { outcome: 'no-target' }
+  if (target.self) return { outcome: 'self', window: target.self }
+  if (!$.AXIsProcessTrusted()) return { outcome: 'no-permission' }
+  var ws = $.NSWorkspace.sharedWorkspace, frontPid = function () { var a = ws.frontmostApplication; return a && !a.isNil() ? Number(a.processIdentifier) : 0 }
+  if (frontPid() !== target.pid) {
+    var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(target.pid)
+    if (!app || app.isNil() || !app.activateWithOptions(2)) return { outcome: 'target-changed' }
+  }
+  for (var i = 0; i < 30 && (frontPid() !== target.pid || modifiersDown()); i++) delay(0.05)
+  if (frontPid() !== target.pid || modifiersDown()) return { outcome: 'target-changed' }
+  delay(0.08) // the app is in front; give its window a moment to take the keyboard
+  if (frontPid() !== target.pid) return { outcome: 'target-changed' }
+  postPaste()
+  return { outcome: 'pasted', app: target.name }
+}
+function copyFiles(pb, paths) {
+  var arr = $.NSMutableArray.alloc.init
+  for (var i = 0; i < paths.length; i++) arr.addObject($.NSURL.fileURLWithPath($(paths[i])))
+  pb.clearContents
+  return pb.writeObjects(arr)
+}
 function run() {
   var req = input()
   try {
@@ -208,6 +249,8 @@ function run() {
       return JSON.stringify({ ok: !!(app && !app.isNil() && app.activateWithOptions(2)) })
     }
     if (req.op === 'insert') return JSON.stringify(insert(req))
+    if (req.op === 'pasteLast') return JSON.stringify(pasteLast(req))
+    if (req.op === 'copyFiles') return JSON.stringify({ ok: !!copyFiles(req.pasteboard ? $.NSPasteboard.pasteboardWithName($(req.pasteboard)) : $.NSPasteboard.generalPasteboard, req.paths) })
     if (req.op === 'copy') {
       var named = typeof req.pasteboard === 'string' && req.pasteboard.length > 0
       var pb = named ? $.NSPasteboard.pasteboardWithName($(req.pasteboard)) : $.NSPasteboard.generalPasteboard
@@ -236,6 +279,14 @@ export const runOsascript: RunJxa = (script, input, timeoutMs) => new Promise((r
   child.stdin.end(input, 'utf8')
 })
 
+/** `self`: the window underneath is one of ours (its window number); the caller pastes there itself. */
+export type PasteLastResult = { outcome: 'pasted'; app: string } | { outcome: 'self'; window: number } | { outcome: 'no-target' | 'no-permission' | 'target-changed' | 'paste-failed' }
+export const pasteLastResult = (r: Record<string, unknown>): PasteLastResult => {
+  if (r.outcome === 'pasted') return { outcome: 'pasted', app: typeof r.app === 'string' ? r.app : '' }
+  if (r.outcome === 'self' && typeof r.window === 'number') return { outcome: 'self', window: r.window }
+  return { outcome: r.outcome === 'no-target' || r.outcome === 'no-permission' || r.outcome === 'target-changed' ? r.outcome : 'paste-failed' }
+}
+
 export interface MacDriver {
   front(): Promise<MacFront | null>
   insert(req: MacInsertRequest): Promise<MacInsertResult>
@@ -243,6 +294,10 @@ export interface MacDriver {
   probe(): Promise<{ ax: boolean; secure: boolean }>
   /** 把这个进程的应用切回前台(不需要辅助功能授权)。给了 onlyIfFront:仅当那个进程仍在前台时才切(同一次调用里核)。 */
   activate(pid: number, onlyIfFront?: number): Promise<boolean>
+  /** Bring back the app the user was in before Forsion and press ⌘V there. `skip`: the window number of the caller. */
+  pasteLast(self: number, skip: number): Promise<PasteLastResult>
+  /** Put file references on the clipboard, as Finder's Copy does. */
+  copyFiles(paths: string[], pasteboard?: string): Promise<boolean>
 }
 
 const FAILURES: readonly string[] = ['target-changed', 'secure-field', 'still-typing', 'no-permission', 'paste-failed']
@@ -290,5 +345,7 @@ export function createMacDriver(run: RunJxa = runOsascript): MacDriver {
       const r = await call({ op: 'activate', pid, ...(onlyIfFront !== undefined ? { from: onlyIfFront } : {}) }, 5_000)
       return r.ok === true
     },
+    pasteLast: async (self, skip) => pasteLastResult(await call({ op: 'pasteLast', self, skip }, 8_000)),
+    copyFiles: async (paths, pasteboard) => (await call({ op: 'copyFiles', paths, ...(pasteboard ? { pasteboard } : {}) }, 5_000)).ok === true,
   }
 }

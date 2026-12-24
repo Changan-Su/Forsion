@@ -1,6 +1,7 @@
 import { windowKind } from './windowKind'
 import { useApp } from './stores/appStore'
 import { addSpaceToDesktop } from './spaceShortcut'
+import { readTangu } from './amadeus/plugins/tanguSeam'
 import { acceptCrossWindowDrop, previewCrossWindowDrop } from '@lcl/engine/WorkspaceHost'
 /** 桌面多窗接线:把引擎的 detach 缝(detachSeam)接到 window.tangu 多窗 IPC;订阅跨窗拖入(accept-view)
  *  与实时落点预览(drag-preview)。非桌面(web/移动)window.tangu.openDetached 缺省 → 整体 no-op。
@@ -40,6 +41,8 @@ export function installMultiWindow(): void {
       if (leaf && target.params) leaf.setParams({ ...leaf.params, ...target.params })
     }
     t.onMainPanelTarget?.((target) => { pending = target; apply() })
+    // 小窗交来的对话草稿:和插件在主窗里调 ctx.tangu.startChat 走同一个函数
+    t.onChatHandoff?.(({ files, thinkingLevel, ...draft }) => { void readTangu()?.startChat?.({ ...draft, images: files, thinkingLevel: thinkingLevel as never }) })
     subscribeViews(apply)
     let announced = false
     useWorkspace.subscribe((s) => {

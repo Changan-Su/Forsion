@@ -59,6 +59,10 @@ import { addonSampleAdapterFields } from './addonSamples'
 import { checkAddonAbsorbedShared } from './addonAbsorbs'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
+import { normalizeChatHandoff, type ChatHandoff } from '../shared/chatHandoff'
+import { registerPluginClipboard } from './clipboard'
+import { registerPluginFiles } from './pluginFiles'
+import { findInstalledPlugin } from './pluginStage'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
 import { normalizeFloatingPanelOpenOptions, normalizeMainAction, pointSuggestionRecipient, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
@@ -3038,6 +3042,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
 
 let pendingMainPanelTarget: MainPanelTarget | null = null
 let mainPanelReady = false
+let pendingChatHandoff: ChatHandoff | null = null
 
 let miniSession: MiniSessionContext = { sessionId: null, runId: null }
 type ComputerChat = { window: BrowserWindow; sessionId: string; runId: string | null }
@@ -3364,7 +3369,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const wa = screen.getPrimaryDisplay().workArea
   // 位置和大小按实体键各记各的;新实体用缺省大小。记住的大小也要放得进这块屏(四周留 24px):伸出工作区的卡片一挪就会被判成贴边、折起来
   const remembered = restored?.bounds ?? miniLayouts.get(key)
-  const width = Math.min(remembered?.width ?? MINI_CARD_WIDTH, wa.width - 48), height = Math.min(remembered?.height ?? MINI_CARD_HEIGHT, wa.height - 48)
+  const width = Math.min(remembered?.width ?? MINI_CARD_WIDTH, wa.width - 48), height = Math.min(remembered?.height ?? opts?.height ?? MINI_CARD_HEIGHT, wa.height - 48)
   // 藏起来的也占位:再叫出来时不能和新开的叠在一处
   const occupied = liveMinis().map(miniBounds)
   const back = remembered && { x: remembered.x, y: remembered.y, width, height }
@@ -5767,6 +5772,13 @@ app.whenReady().then(async () => {
     return { url: voiceInputCloudUrl(cloudUrl.replace(/\/+$/, '') + '/api', modelId, `desktop/${app.getVersion()}`), token: creds.token }
   })
   // 全局语音输入(LCL 表面规范第四期):快捷键、语音胶囊(桌面作用域浮层)、往别的应用写字都在 electron/dictation/,这里只接线。
+  // 插件的剪贴板(ctx.clipboard)与真实文件(ctx.files):规矩分别在 electron/clipboard/service.ts、electron/pluginFiles.ts
+  registerPluginClipboard({
+    isTrustedSender, userData: app.getPath('userData'), enabled: !SANDBOX,
+    isMainWindow: (id) => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id,
+    installed: (id) => findInstalledPlugin(forsionHomeDir(), id),
+  })
+  registerPluginFiles({ isTrustedSender })
   registerDictation({ isTrustedSender, globalHotkeyPause, machineOwner: MACHINE_OWNER, dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, userData: app.getPath('userData') })
 
   ipcMain.handle('asr:transcribe', async (_e, req: { audioBase64: string; dictation?: boolean; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) =>
@@ -6930,6 +6942,11 @@ app.whenReady().then(async () => {
     if (key === m.key) { m.target = { ...m.target, ...entity }; return }
     m.key = key
     m.target = entity // 页面重载(崩溃自愈)回到现在显示的,而不是最初打开的那个
+    // 换到一个从没单独开过的 Space,它又说了要多高:照它的高度来(和直接打开它一样)。记过大小的不动。
+    if (target.height && !miniLayouts.has(key) && !m.dock && !m.resizeFrom) {
+      const b = miniBounds(m), wa = screen.getDisplayMatching(b).workArea, height = Math.min(target.height, wa.height - 48)
+      setMiniBounds(m, { ...b, height, y: Math.max(wa.y, Math.min(b.y, wa.y + wa.height - height - 24)) })
+    }
   })
   // 插件桌面小窗(只认主窗那份插件实例;pluginDesktopWindows 里逐条核 sender 是主窗)
   ipcMain.handle(DESKTOP_WINDOW_CHANNELS.prepare, (e, raw: unknown) => (isTrustedSender(e) ? desktopWindows().prepare(e.sender, raw) : { ok: false, reason: 'unavailable' }))
@@ -7076,9 +7093,18 @@ app.whenReady().then(async () => {
       pendingMainPanelTarget = null
     }
   })
+  // 从小窗发起的「带着内容去对话」:小窗没有完整的对话界面,草稿(可带图片)交给主窗打开。
+  ipcMain.on('window:chatHandoff', (e, raw: unknown) => {
+    const draft = isTrustedSender(e) ? normalizeChatHandoff(raw) : null
+    if (!draft) return
+    pendingChatHandoff = draft
+    showMainWindow()
+    if (mainPanelReady && mainWindow) { mainWindow.webContents.send('window:chatHandoff', draft); pendingChatHandoff = null }
+  })
   ipcMain.on('window:mainPanelReady', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
     mainPanelReady = true
+    if (pendingChatHandoff) { e.sender.send('window:chatHandoff', pendingChatHandoff); pendingChatHandoff = null }
     if (pendingMainPanelTarget) { e.sender.send('window:mainPanelTarget', pendingMainPanelTarget); pendingMainPanelTarget = null }
   })
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {

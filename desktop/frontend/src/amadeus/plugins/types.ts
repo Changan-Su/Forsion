@@ -2373,7 +2373,8 @@ export type PluginIconName =
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
-  | 'languages' | 'volume'
+  | 'languages' | 'volume' | 'clipboard' | 'clipboard-paste' | 'smartphone' | 'tablet' | 'laptop' | 'monitor' | 'layers'
+  | 'palette' | 'play' | 'pause'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -2776,6 +2777,54 @@ export interface PluginStorage {
   hostPath?(path?: string): Promise<string | null>
 }
 
+/** `ctx.clipboard` (2026-12-24+). Declare `"capabilities": ["clipboard"]`; add `"pasteToApp"` for `pasteToLastApp`.
+ *
+ *  The clipboard holds private things. Start listening from a button the user presses, keep what you store on this
+ *  computer and encrypted, and give people a way to pause and to leave apps out. */
+export interface PluginClipboardApi {
+  status(): Promise<import('../../../../shared/pluginClipboard').ClipboardStatus>
+  /** Get every later copy, made in any app. What is on the clipboard already is not reported, nor is what you `write`.
+   *  The first time, Forsion asks the user — only when you pass `ask: true`, which belongs in a click handler; without
+   *  it the call resolves `{ ok: false, reason: 'needs-permission' }` and shows nothing, so it is safe at startup.
+   *  - Copies an app marks as private (password managers), as temporary or as generated are never read; for private ones
+   *    you get `{ type: 'skipped', reason: 'concealed' }` with no contents.
+   *  - `excludeApps`: app ids (`event.app.id`) whose copies must not reach you. Change it with `setExcludedApps`.
+   *  - Every Forsion window runs your plugin. Each copy goes to **one** of them (the main window when it is open), so
+   *    call `watch` in all of them and share what you store.
+   *  - Text arrives as plain text; images as PNG, at most 20 MB; copied files as paths.
+   *  Listening stops with `stop()`, and when the plugin is disabled. */
+  watch(cb: (event: import('../../../../shared/pluginClipboard').ClipboardEvent) => void, opts?: { ask?: boolean; excludeApps?: readonly string[] }): Promise<{ ok: true; stop(): void } | { ok: false; reason: import('../../../../shared/pluginClipboard').ClipboardWatchFailure }>
+  /** Replace the excluded apps of the running watch. False = not watching, or not a list of strings (nothing changed). */
+  setExcludedApps(apps: readonly string[]): Promise<boolean>
+  /** Put something on the clipboard. `files` are absolute paths, pasted by Finder / Explorer as the files themselves. */
+  write(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+  /** Copy, bring back the app the user was in before this Forsion window, and paste there. When it cannot paste, the item
+   *  is still on the clipboard (`copied: true`) — say so instead of reporting a failure. macOS needs Accessibility
+   *  permission (`reason: 'no-permission'`). Call it from a click. Present only with the `pasteToApp` capability. */
+  pasteToLastApp?(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<import('../../../../shared/pluginClipboard').ClipboardPasteReply>
+  /** macOS: open the system's Accessibility prompt / settings. Does nothing on Windows. */
+  requestPastePermission?(): void
+}
+
+/** `ctx.files` (2026-12-24+, local desktop only): files from the user's computer, outside the vault. */
+export interface PluginFilesApi {
+  /** Absolute path of a file or folder dropped on your view (an item of `event.dataTransfer.files`), or null when it has
+   *  none — a picture dragged from a web page. Call it inside the drop handler. */
+  pathOf(file: File): string | null
+  /** Up to 200 absolute paths. `missing` = nothing is there; `unknown` = it could not be looked at (permissions, a drive
+   *  error) — don't treat that as deleted. */
+  stat(paths: readonly string[]): Promise<import('../../../../shared/pluginFiles').HostFileInfo[]>
+  /** Preview picture (or the file's icon) as a data URL, `size` 16–512 px, default 96. Null when there is none. */
+  thumbnail(path: string, size?: number): Promise<string | null>
+  /** Start a system drag that carries real files, as if dragged from Finder / Explorer. Call it from `dragstart`, after
+   *  `event.preventDefault()`. Several paths make one drag; paths that are gone are left out and returned in `missing`.
+   *  `data`: bytes that have no file yet — Forsion writes temporary files for the drag and deletes them later.
+   *  The originals are never moved. The system does not say whether the user dropped them anywhere. */
+  startDrag(what: { paths: readonly string[] } | { data: ReadonlyArray<{ name: string; bytes: Uint8Array }> }): Promise<import('../../../../shared/pluginFiles').DragReply>
+  /** Show it in Finder / Explorer. */
+  reveal(path: string): Promise<boolean>
+}
+
 type HostKeys = typeof import('./hostContext').hostMembers
 type HostGroup<K extends keyof HostKeys> = Readonly<Pick<PluginContext, HostKeys[K][number]>>
 type HostSurface = NonNullable<PluginContext['ui']>
@@ -2846,6 +2895,12 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** What the user copies, writing back, and pasting into the app they were in (2026-12-24+, macOS and Windows desktop;
+   *  see {@link PluginClipboardApi}). Present only when the manifest declares the `clipboard` capability. */
+  clipboard?: PluginClipboardApi
+  /** Files dropped on your view and dragging real files out of it (2026-12-24+, local desktop only; see
+   *  {@link PluginFilesApi}). Absent on web, mobile, the device page and older hosts. */
+  files?: PluginFilesApi
   /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
    *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
   assets?: PluginAssetsApi
@@ -3511,7 +3566,12 @@ export interface PluginContext {
      *  旧宿主没有:`ctx.tangu?.startChat?.(…)`,缺席时插件自己退化(把提示词复制到剪贴板之类)。 */
     /** True when startChat accepts explicit modelId / thinkingLevel from the native Chat Box. */
     chatSelection?: true
-    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<import('./tanguSeam').TanguStartChatResult>
+    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
+      /** Pictures to attach (2026-12-24+, check `chatImages`): PNG / JPEG / WebP / GIF, up to 8, 20 MB each. They land in the
+       *  input box next to the prompt, which may then be empty. Always a draft: `send` is ignored when there are images. */
+      images?: ReadonlyArray<{ bytes: Uint8Array; name?: string; mime?: string }> }): Promise<import('./tanguSeam').TanguStartChatResult>
+    /** `startChat` takes `images`, and called from a Mini window it opens the draft in the main window. */
+    chatImages?: true
     /** 把一段引用交给**原生侧栏对话**(2026-11-15+):和笔记划线「问 Tangu」同一个面板 —— 挂成输入框上方的引用卡,
      *  揭开右侧栏的对话,不发送、不动草稿。`text` 是引文本身,出处自己拼在末尾(库里的文件写成 `[[路径]]`,可带 `#page=N`)。
      *  回 `true` = 已送达;回 `false` = 这里没有侧栏对话(独立窗 / Mini / 浮窗、没有对话能力的宿主),插件自己退回

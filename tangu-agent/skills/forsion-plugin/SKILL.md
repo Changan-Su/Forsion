@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.185.0
+  version: 1.186.0
   author: Forsion
   category: Forsion
 ---
@@ -91,6 +91,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/internals.md](references/internals.md): `ctx.internals` (2026-11-16+, unstable, desktop only): manifest `internals` (read-only copies, subscribe) / `internals-raw` (real host modules), `internalsVerified`, failure cut-off, store review per version.
 - [references/stage.md](references/stage.md): `ctx.stage` demo stage (2026-11-20+, experimental, desktop only): manifest `stage`, isolated Forsion with fixture vault + named plugins, window size / density / theme / clock, full-resolution capture, window recording with pointer, scripted chat replay (`engine.json`) and personal calendar (`human/CALENDAR.db`), permission prompt, error codes, store review.
 - [references/plugin-storage.md](references/plugin-storage.md): `ctx.storage` (2026-11-26+), the plugin data folder outside the vault: what goes in the vault vs `ctx.storage` (with examples), methods, the per-library layer `vault()`, `url()`, copying old vault data with `importFromVault`, engine `paths.bundleDataDir`, platforms, older-host fallback.
+- [references/clipboard-and-files.md](references/clipboard-and-files.md): `ctx.clipboard` (capabilities `clipboard`, `pasteToApp`; macOS / Windows desktop, 2026-12-24+): every copy the user makes, writing back, pasting into the app they were in. `ctx.files` (local desktop): real paths of dropped files, dragging one or more real files out, stat, thumbnails.
 - [references/host-data-sources.md](references/host-data-sources.md): where each host surface and mount reads its data (vault files / engine `human/` / plugin data / host memory / cloud), its side effects (real sessions, current vault, wiki-link subscriptions), whether it exists in the plugin sandbox and the demo stage and how to seed demo data, and which APIs need the local managed engine (`ctx.tangu.request`, host paths, channels). Read it while writing the plan.
 - [references/contribution-points.md](references/contribution-points.md): `ctx.workspace.open` 链接默认预览与 `mode`、`registerCommand` … `registerFont`、`notify`、`loadData`、manifest `events` / `onboarding` / `widgets` / `guide`、`view.extendView`、`invoke`、`checked`。
 - [references/view-runtime-rules.md](references/view-runtime-rules.md): behaviour with no open vault (per method), following the appearance switches, the dispose contract of host mounts, self-drawn floats / HUDs, pointer math under host zoom.
