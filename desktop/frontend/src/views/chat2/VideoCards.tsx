@@ -418,10 +418,11 @@ export function VideoTickets({ messageId, sessionId, onJump }: { messageId: stri
   const { tickets, places } = useSessionVideos(sessionId)
   const mine = tickets.filter((x) => places.get(x.id) === messageId)
   if (!mine.length) return null
-  return <div className="t2v">{mine.map((x) => <TicketState key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} />)}</div>
+  return <div className="t2v">{mine.map((x) => <VideoTicketView key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} />)}</div>
 }
 
-function TicketState({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
+/** 一张单子此刻的样子:没拍 = 确认卡(给了 onJump 就只画一行、指到卡片堆),在拍 / 拍好 / 没拍成各画各的。 */
+export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
   const { t } = useI18n()
   const { canShoot } = useSessionVideos(sessionId)
   const [busy, setBusy] = useState(false)

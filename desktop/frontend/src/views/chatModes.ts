@@ -51,8 +51,9 @@ export interface ChatModeRender {
   views?: Array<'document'>
   process?: 'inline' | 'folded'
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
-  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }> }
-  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] } }
+  /** ticket: 'above' = 这条对话还没拍的生成单放在输入区上方,不进对话末尾的卡片堆。 */
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' }
+  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string } }
   empty?: { card: string }
   /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
   terms?: (sessionId: string) => Promise<Array<{ term: string; def?: string }>>
@@ -142,6 +143,7 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     if (Array.isArray(c.quick)) body.composer.quick = c.quick
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
+    if (c.ticket === 'above') body.composer.ticket = 'above'
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {
@@ -151,6 +153,10 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
       ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
       ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6).map(rehome) } : {}),
     }
+  }
+  // 只写自己视图的短名,宿主拼成 plugin:<生效插件 id>:<视图>:点不到别家的,也点不到宿主的视图
+  if (body.surround && sr.side && typeof sr.side === 'object' && typeof sr.side.view === 'string' && /^[A-Za-z0-9][\w.-]{0,63}$/.test(sr.side.view)) {
+    body.surround.side = { view: `plugin:${cardOwner ?? names[0]}:${sr.side.view}` }
   }
   if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []

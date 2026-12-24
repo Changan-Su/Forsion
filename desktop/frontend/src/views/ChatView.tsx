@@ -50,6 +50,7 @@ import { isContinuationRow, type TurnResumeReason } from '../../../../tangu-agen
 import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
 import { VideoStrip } from './chat2/VideoCards'
+import { useModeSide } from './chat2/modeSide'
 import { pendingVideoCardsOf, useVideoTicketDriver } from './chat2/videoTickets'
 import { SessionPeekHost } from '../components/ChatWikiLink'
 import { RunStatsLine } from './chat2/RunStatsLine'
@@ -193,6 +194,7 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
   void (act === 'continue' ? st.continueRun(sid, reason ? { reason } : undefined) : st.retry(sid, undefined, expectedTail)).then((ok) => { if (!ok) done() }, done)
 }
 
+const NO_VIDEOS: DeckItem[] = []
 const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
 export function ChatView({ leaf, params: leafParams }: ViewProps) {
@@ -476,6 +478,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const blankProject = !activeId && mvCfg.execMode === 'host' ? (mvCfg.cwd || null) : null
   // 插件模式点名的卡:课题条(对话 / 画布切换那一行居中);空会话卡在 EmptyState2 里由 EmptyModeCard 自己挂卸。内置模式都是 null。
   const modeRender = useModeRender(activeId)
+  // 生成单放哪:模式声明了 composer.ticket 的放输入区上方,其余在对话末尾的卡片堆
+  const videosAbove = modeRender.composer?.ticket === 'above'
   const modeList = useApp(state => state.pluginModes)
   const registered = useKnownModeRenders()
   const learning = registered.find(m => m.id === 'plugin:study/study' && m.empty)
@@ -995,6 +999,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const treeRoot = activeSession?.fork_message_id ? (activeSession.parent_session_id || activeId) : kidRoot || activeId
   const canvasAllowed = !!activeId && followActive && leaf.loc === 'main' && !singleColumnShell && !params.childSurface && !params.miniSurface && !params.readOnly && !studioChat
     && !mvCfg.groupChat && !mvCfg.teamSlug && !mvCfg.teamMember && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.engineId
+  useModeSide(activeId, canvasAllowed && isActiveSpace && UI_MODE !== 'mobile' && !window.tangu?.mobile ? modeRender.side : null)
   const [canvasPref, setCanvasPref] = useChatCanvasPref(treeRoot)
   const canvasOn = canvasAllowed && canvasPref.on
   // 会话列表里带着最后一句话的不是没聊过，是历史没读到：不出场
@@ -1082,25 +1087,27 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     ...pendingTasks,
     ...pendingHuman.map((h) => (h.agentName || !chatAgentName ? h : { ...h, agentName: chatAgentName })), // 同流里那张的署名
     ...pendingCreations,
-    ...pendingVideos,
+    ...(videosAbove ? [] : pendingVideos),
     ...museCards.map((card) => ({ kind: 'muse-card' as const, id: `muse-card:${card.id}`, messageId: '', card })),
-  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, pendingVideos, museCards, chatAgentName])
+  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, pendingVideos, videosAbove, museCards, chatAgentName])
   // 卡片堆进退场只给「刚发生的」:同一个会话里从没有到有、从有到没有;换会话、恢复的直接出现 / 消失
   const deckShown = useDeckPresence(deckItems, activeId ?? '')
-  const deck = deckShown.items.length ? (
+  const videoShown = useDeckPresence<DeckItem>(videosAbove ? pendingVideos : NO_VIDEOS, activeId ?? '')
+  const trayOf = (shown: typeof deckShown, part: string): ReactNode => shown.items.length ? (
     <ApprovalTray
       // 每个会话一份托盘状态(展开项 / 已送出锁),别从上一个会话带过来
-      key={activeId ?? ''}
+      key={`${part}${activeId ?? ''}`}
       sessionId={activeId ?? undefined}
-      items={deckShown.items}
-      fresh={deckShown.fresh}
-      leaving={deckShown.leaving}
+      items={shown.items}
+      fresh={shown.fresh}
+      leaving={shown.leaving}
       onDecide={(mid, aid, action, args) => s.decideApproval(mid, aid, action, args, activeId)}
       onDecideIn={(sid, mid, aid, action, args) => s.decideApproval(mid, aid, action, args, sid)}
       onAnswer={(mid, iid, ans) => s.answerInquiry(mid, iid, ans, activeId)}
       onTask={(card, landing) => runTaskCard(card, landing, activeId)}
     />
   ) : null
+  const deck = trayOf(deckShown, '')
   const inlineDesk = toolCardDeskFor({ sessionId: activeId, takesFiles: deskTakesFiles, canvas: canvasOn, fits: deskFits, childOpen: !!(activeId && childSelections[activeId]), deskOpen: deskOpenNow })
   // 「对话 / 画布」= 视图模式(lcl viewModes):胶囊在这一列的头行左端,⌥⌘V 切换;记忆照旧按树根
   useViewModes(leaf.id, canvasAllowed ? {
@@ -1487,7 +1494,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
               {deckItems.length > 0 && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
-          )}<VideoStrip sessionId={activeId} /></>}
+          )}{trayOf(videoShown, 'video:')}<VideoStrip sessionId={activeId} /></>}
           perch={snowman ? <XyraSnowman /> : undefined}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话

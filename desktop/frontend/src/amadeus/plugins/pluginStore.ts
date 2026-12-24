@@ -199,6 +199,7 @@ import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
 import { createStageApi } from './stageCtx'
+import { createMediaApi } from './mediaApi'
 import { addRibbonAction } from './ribbonAction'
 import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
@@ -4062,6 +4063,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
           raw: !!get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('internals-raw'),
           alive: ctxAlive,
           own: (kind, off, label) => scope.own(kind, off, label),
+        }) }
+      : {}),
+    // 视频单子(mediaApi.ts):插件模式只在本机引擎上跑,所以只在有本机引擎的桌面给
+    ...(automationHost() && readTangu()?.startChatMode && !hostTangu()?.mobile
+      ? { media: createMediaApi({
+          alive: ctxAlive,
+          engines: () => ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[]).filter((x): x is string => typeof x === 'string' && !!x),
+          target: () => localEngineTarget(10_000),
+          own: (kind, off) => scope.own(kind, off, 'media'),
+          claim: claimHostMount,
         }) }
       : {}),
     // 演示舞台(2026-11-20+,stageCtx.ts):声明了 'stage' 才有,而且只在桌面版(window.tangu.pluginStage 在);停用 / 重载时替它关

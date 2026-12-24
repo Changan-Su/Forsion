@@ -24,7 +24,7 @@ import { LOCAL_ONLY_CODE, localOnlyMessage, remoteRefusalMessage } from './local
 import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
-import type { VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
+import type { VideoModel, VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -329,19 +329,28 @@ export const postSessionCardMarks = (t: EngineTarget, sessionId: string, marks: 
 const ticketPath = (id: string, act: string): string => `/agent/video-tickets/${encodeURIComponent(id)}/${act}`
 const ticketPost = <T>(t: EngineTarget, id: string, act: string, body: unknown = {}): Promise<T> =>
   request<T>(t, ticketPath(id, act), { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: 60_000 })
-export const listVideoTickets = (t: EngineTarget, sessionId: string) =>
-  request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, undefined, { timeoutMs: 20_000 })
-export const quoteVideoTicket = (t: EngineTarget, id: string, patch: { prompt?: string; params?: Partial<VideoParams> }) =>
+/** plugins = 替哪个插件包办事(它的引擎插件 id):引擎只放行它们自己的模式的会话。宿主自己的界面不带。 */
+const forPlugins = (plugins?: readonly string[]): string => (plugins ? `?plugins=${encodeURIComponent(plugins.join(','))}` : '')
+export interface VideoFrameInput { data: string; name?: string }
+export interface VideoTicketPatch { prompt?: string; params?: Partial<VideoParams>; first_frame?: VideoFrameInput | null; last_frame?: VideoFrameInput | null }
+export const listVideoTickets = (t: EngineTarget, sessionId: string, plugins?: readonly string[]) =>
+  request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets${forPlugins(plugins)}`, undefined, { timeoutMs: 20_000 })
+export const listVideoModels = (t: EngineTarget) =>
+  request<{ models: VideoModel[]; defaultModelId: string | null }>(t, '/agent/video-models', undefined, { timeoutMs: 20_000 })
+/** 插件建单:只出一张没拍的卡。 */
+export const createVideoTicket = (t: EngineTarget, sessionId: string, plugins: readonly string[], draft: VideoTicketPatch) =>
+  request<{ ticket: VideoTicket }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, { method: 'POST', body: JSON.stringify({ ...draft, plugins }) }, { timeoutMs: 60_000 })
+export const quoteVideoTicket = (t: EngineTarget, id: string, patch: VideoTicketPatch & { plugins?: readonly string[] }) =>
   ticketPost<{ ticket: VideoTicket; quote: VideoQuote }>(t, id, 'quote', patch)
 export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
   ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
-export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen') =>
-  ticketPost<{ ticket: VideoTicket }>(t, id, act)
+export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen', plugins?: readonly string[]) =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, act, plugins ? { plugins } : {})
 export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>
   ticketPost<{ ticket: VideoTicket }>(t, id, 'derive', { kind, ...(lastFrame ? { last_frame: lastFrame } : {}) })
 /** 首尾帧和成片都要带登录头,`<img>` / `<video>` 直接指过去读不到 → 取成 blob。 */
-export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`): Promise<Blob> {
-  const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}`)
+export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`, plugins?: readonly string[]): Promise<Blob> {
+  const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}${forPlugins(plugins)}`)
   if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
   return r.blob()
 }
