@@ -329,6 +329,18 @@ OUT=/absolute/out npm run emu:nativeshell   # ONLY=tabs,prompt 只跑子集
   留 40 分钟；到点或删掉产物目录里的 `holding` 文件就收尾、把设备还原。演示数据挂在这次启动上，App 被划掉重开就没了。
   要让人自己点，模拟器得带窗口起（去掉 `-no-window`）。
 
+### 白板手写：墨迹在不在手指下面、有没有断（`emu:boardink`）
+
+```bash
+PKG=com.forsion.tangu.nativepreview npm run emu:boardink   # 约 40 秒；要先装好能调试 WebView 的包
+```
+
+用 `adb shell input` 滑两笔，拿屏幕像素比对墨迹和手指经过的范围，再核对采样有没有全部存进文件、有没有被取消。
+模拟器的系统 WebView 是 Chrome 124，页面整体又放大到 1.15 倍，正好是墨迹会偏离手指的那种组合：白板靠 `src/cssZoom.ts`
+（Forsion-Xuan）抵消页面缩放，`currentCSSZoom` 要 Chrome 128 才有。桌面 Chromium 上的手指用例是 `check:boardfinger` 和 `check:boardphone`。
+
+贴着屏幕左右边起笔时，开着手势导航的安卓会把这一下当成返回：笔画中断并退出白板。脚本只报告这一条，不判对错。
+
 ### 量帧：哪一下卡、卡在哪（`emu:perf`）
 
 「手感像网页」「点了要等一下才动」这类反馈先跑它，拿到数再改（2026-10-11 建）：
