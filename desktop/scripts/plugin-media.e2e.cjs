@@ -146,7 +146,7 @@ async function main() {
     const ta = win.locator('.t2c-ta').last()
     await ta.fill('想拍一段雨夜街角的短片'); await ta.press('Enter')
     check('对话在模式里跑起来', !!await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 40_000))
-    const asked = offered.filter((x) => x.said.includes('雨夜街角')).at(-1)
+    const asked = await until(async () => offered.filter((x) => x.said.includes('雨夜街角')).at(-1), 15_000)
     check('契约和点名的工具给到了模型,没点名的不给', !!asked && asked.said.includes('plan and film short clips') && asked.tools.includes('generate_video') && !asked.tools.includes('generate_image') && !asked.tools.includes('run_bash'), JSON.stringify(asked?.tools))
 
     // 再开一条:右侧还是那个视图,会话号跟着换;回来再换回去
@@ -181,6 +181,7 @@ async function main() {
     roll = 'ready'
     check('拍好了,插件收到变化', !!await until(() => t(() => window.__mediaTest.videos?.some((v) => v.state === 'done')), 25_000))
     check('插件视图里的卡变成片子', !!await until(() => placed.locator('[data-video-player]').isVisible(), 12_000))
+    check('对话里也留着这段片子', !!await until(() => win.locator(`[data-video-ticket="${id}"] [data-video-player]`).nth(1).isVisible(), 8_000))
     await sleep(600); await shot('3-done')
 
     // ④ 升级插件 → 用新版本继续
@@ -207,15 +208,17 @@ async function main() {
     await again.fill('接着刚才那段'); await again.press('Enter')
     check('同一条对话接着跑:历史在、契约和工具是新版本的', !!await until(async () => offered.some((x) => ['接着刚才那段', '想拍一段雨夜街角的短片', 'Draw the first frame'].every((w) => x.said.includes(w)) && x.tools.includes('generate_image')), 40_000), `请求 ${offered.length}`)
     check('会话没换', await t(() => window.__mediaTest.sessionId) === sid)
-    check('片子还在对话里', await win.locator(`[data-video-ticket="${id}"]`).count() > 0)
+    check('片子还在对话里', !!await until(async () => await win.locator(`[data-video-ticket="${id}"]`).count() > 0, 8_000))
 
     // ⑤ 关掉插件:它的视图和它放的卡收走
     await clearNotices(); await create.click(); await until(() => placed.isVisible(), 10_000)
     await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins' } }))
-    const panel = await until(async () => app.windows().find((p) => p.url().includes('window=floating') && !p.isClosed()), 15_000)
+    // 备用的浮窗会换掉:认已经画出设置页的那一扇
+    const panel = await until(async () => { for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator('.settings-page').count().catch(() => 0)) return w; return null }, 15_000)
     await panel.getByRole('button', { name: '已安装插件', exact: true }).click()
     await panel.locator(`[data-plugin-id="${ID}"] [role="switch"]`).first().click()
     check('关掉插件后,它的视图和它放的卡都收走', !!await until(async () => !(await create.count()) && !(await placed.count()), 12_000))
+    check('关掉插件后,拍好的片子还在对话里', await win.locator(`[data-video-ticket="${id}"]`).count() > 0)
     await sleep(500); await shot('6-off')
   } catch (e) {
     check('脚本走完', false, e.stack || e)

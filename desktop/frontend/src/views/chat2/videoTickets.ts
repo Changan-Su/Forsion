@@ -124,7 +124,8 @@ export function ticketIdsIn(events: ToolEvent[] | undefined): string[] {
   const ids = (events || []).flatMap((e) => (e.name === 'generate_video' && e.done && !e.isError ? [VIDEO_TICKET_ID_RE.exec(e.result || '')?.[0] || ''] : []))
   return [...new Set(ids.filter(Boolean))]
 }
-/** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。 */
+/** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。
+ *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面:片子花了钱,插件停用后也要找得到。 */
 export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[]): Map<string, string> {
   const at = new Map<string, string>(), child = new Map<string, string>()
   for (const m of rows) {
@@ -134,7 +135,7 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
   }
   const out = new Map<string, string>()
   for (const t of tickets) {
-    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from && child.get(t.from.sessionId))
+    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id : undefined)
     if (m) out.set(t.id, m)
   }
   return out

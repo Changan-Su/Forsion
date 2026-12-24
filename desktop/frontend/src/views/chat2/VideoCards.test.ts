@@ -297,3 +297,14 @@ it('晚到的旧列表盖不掉刚点出来的结果;后来又改过的单子跟
   const at = V.placeTickets(twice, [ticket(), kid], (e) => (e || []).filter((x) => x.name === 'start_session').map(() => 'kid'))
   expect([...at]).toEqual([[ID, 'm2'], [kid.id, 'm3']])
 })
+
+it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的那条回答下面', () => {
+  const said = (id: string, role: string, timestamp: number) => ({ id, role, timestamp } as unknown as UiMessage)
+  const list = [said('u1', 'user', 1), said('a1', 'assistant', 2), said('u2', 'user', 5), said('a2', 'assistant', 6)]
+  const made = (over: Partial<VideoTicket>) => [...V.placeTickets(list, [ticket({ createdAt: 4, clips: [], ...over })], () => [])]
+  const clips = [{ index: 0, state: 'ready' }] as VideoTicket['clips']
+  expect(made({})).toEqual([])
+  expect(made({ state: 'done', clips })).toEqual([[ID, 'a1']])
+  expect(made({ state: 'done', clips, createdAt: 1 }), '比读到的消息都早:不乱放').toEqual([])
+  expect(made({ state: 'done', clips, from: { sessionId: 'kid', title: 'Shots' } }), '子会话的照旧只认派出它的那条').toEqual([])
+})
