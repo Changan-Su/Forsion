@@ -88,6 +88,7 @@ import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
+import { WRITE_TOOLS } from '../tools/writeTargets.js';
 import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
@@ -4247,12 +4248,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let parkedSeq = 0;
     let parkedWake: (() => void) | null = null; // 收尾闸门等拍板时挂的唤醒
     // 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):只给本机交互 run —— 远程(含中途被远端插话染色)/ 通道 / 无人值守 / 团队成员不移交,
-    // 每次调用现判。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
+    // 每次调用现判。到时限移交(run_bash)同一口径:无人值守的 run 自己取不走结局(takeBgRows 同一道闸),
+    // 且交回那一轮不带 input.background,Muse 的会被 runCategory 算成本机来源;所以无人值守到时限仍是停掉。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
     const handoffAllowed = (): boolean => execMode === 'host' && !isTeamMember && runCategory(input, runId) === 'local';
     // 一条插话只移交一条命令:同一批里后面那条串行命令起跑时它还排着,但不能再把那条也挤进后台(两条并发跑,
     // 后一条可能读到前一条没写完的产物,Codex 11-21 P1-6)。远端插话不移交(路由在入队之后才染色,这里按消息自己的标记判)。
     const claimedSteers = new Set<string>();
     const steerHandoff: NonNullable<ToolContext['steerHandoff']> = {
+      allowed: handoffAllowed,
       pending: () => handoffAllowed() && !!steerQueue.get(runId)?.some((m) => !m.machine && !m.viaRemote && !claimedSteers.has(m.id)),
       claim: () => { for (const m of steerQueue.get(runId) || []) claimedSteers.add(m.id); },
       onSteer: (cb) => onSteerArrival(runId, cb),
@@ -4314,6 +4317,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
     const columnErrors = new WeakMap<ToolCall, string>();
+    // 本批里已有命令移交进后台、还在跑:后面的命令和改文件是按「它已经跑完」写的,照跑就会和它并发、读到没写完的产物。
+    let batchCommandRunning = false;
     const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }, step = currentStep): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       const startedAt = Date.now();
@@ -4341,6 +4346,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (withheldFromDirectChat(profile, toolCtx, name)) return mkRejected(call, startedAt, parallelGroup, directChatRefusal(name), ptc?.parentCallId, blocked);
       }
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
+      if (!ptc && batchCommandRunning) {
+        const name = canonicalToolName(call.function.name);
+        if (name === 'run_bash' || name === 'run_background' || WRITE_TOOLS.has(name)) {
+          return mkRejected(call, startedAt, parallelGroup, 'Not run: an earlier command in this same batch is still running in the background. Issue this call again only if it does not depend on that command having finished.', undefined, 'command_running');
+        }
+      }
       // 商店卡片已经画出来了还要 sketch / intelligent_ui = 同一批插件画两遍(10-17 live 6 次里 2 次);标志见 marketplaceCardsShown。
       if ((isHtmlCardTool(call.function.name) || call.function.name === 'intelligent_ui') && !visualAsked
         && marketplaceCardsShown && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY)) {
@@ -4629,9 +4640,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Keep the stored and published results unchanged.
       const visible: ChatMessage[] = [];
       const toolResults: any[] = [];
+      batchCommandRunning = false;
       for (let i = 0; i < calls.length;) {
         if (!canRunToolInParallel(calls[i])) {
           const single = await executeOneToolCall(calls[i]);
+          if (single.toolResult.metadata?.shellRunning) batchCommandRunning = true;
           void noteCallDone(single.toolResult); // 不等:下一个调用开始时的那次进度写会把它合进去
           toolResults.push(single.toolResult);
           if (hasMarketplaceCards([single.toolResult])) marketplaceCardsShown = true;
@@ -4657,6 +4670,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
         i += batch.length;
       }
+      batchCommandRunning = false;
       return { toolResults, visible };
     };
     /** 挂起调用兑现后,把结果放回它原来的位置:模型面 = 工具消息原位(仍是工具数据,不升格成用户话);落库面 = 所在段的
@@ -4903,6 +4917,21 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             console.warn(`[agent-core] run=${runId} idle compaction failed: ${cr.reason}`);
             return receipt;
           }
+          // 估算 → 实测口径的换算比例,按改动前的上下文算
+          const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
+          const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
+          const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
+          /** 机械折叠,仍放不下再从最旧处裁(trim 为真时)。返回要并进回执的字段;什么都没动 → undefined。 */
+          const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
+            const r = compactContext(workingMessages);
+            if (r.changed) contextUsage.invalidate();
+            // Preserve the latest real user message; attachment surrogates are not its identity.
+            const trim = trimIfOver()
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
+              : { dropped: 0 };
+            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
+            return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;
+          };
           if (cr.ok && cr.summary) {
             // Operation has atomically claimed commit; Skip now reports already_settled.
             workingMessages.splice(0, workingMessages.length, ...candidate);
@@ -4910,21 +4939,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             contextUsage.invalidate();
             const persisted = await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
+            // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
+            // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
+            // 折叠 / 裁掉的行都在它之后,下个 run 照样原样回放。次数还没用过时不动余下的原文,放不放得下由上游说了算。
+            const left = contextUsage.estimate(workingMessages, toolsOverhead) * scale;
+            if (cr.shrunk && overflowRecovered && left > (reason === 'overflow' ? compactAt * 0.7 : compactAt)) {
+              receipt = { ...receipt, ...mechanicalFallback(() => true) };
+            }
           } else {
-            const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
-            const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
-            const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
-            const r = compactContext(workingMessages);
-            if (r.changed) contextUsage.invalidate();
-            // Preserve the latest real user message; attachment surrogates are not its identity.
-            const trim = reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
-              : { dropped: 0 };
-            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
-            if (r.changed || trim.dropped) {
+            const fell = mechanicalFallback(() => reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt);
+            if (fell) {
               changed = true;
-              receipt = { phase: 'compacted', changed, fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) };
-            } else console.warn(`[agent-core] run=${runId} compaction did not change context: ${cr.reason}`);
+              receipt = { phase: 'compacted', changed, ...fell };
+            }
+            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : 'context unchanged'}: ${cr.reason}`);
           }
           const afterTokens = contextUsage.estimate(workingMessages, toolsOverhead);
           compactionGuard.record(afterTokens, ctxWindowTokens, workingMessages, compactAt);
