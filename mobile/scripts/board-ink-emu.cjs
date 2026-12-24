@@ -134,6 +134,12 @@ async function main() {
       const stringify = JSON.stringify
       JSON.stringify = function (...a) { const out = stringify.apply(this, a); if (out && out.length > 200000) bump('serialized'); return out }
       return true })()`)
+    // Picking the tool is saved too (it is in the file): that save has to be over, or it is counted into the first stroke.
+    for (let seen = -1, quiet = 0, k = 0; quiet < 4 && k < 40; k++) {
+      await h.pause(500)
+      const n = await js('window.__ink.serialized || 0')
+      quiet = n === seen ? quiet + 1 : 0; seen = n
+    }
     const strokes = async () => JSON.parse(await js(`(async () => {
       const text = (await Capacitor.Plugins.Filesystem.readFile({ path: ${JSON.stringify(`vault/${FILE}`)}, directory: 'DATA', encoding: 'utf8' })).data
       return JSON.stringify(JSON.parse(text.match(/\`\`\`json\\n([\\s\\S]*?)\\n\`\`\`/)[1]).elements.filter((e) => e.type === 'freedraw' && !e.isDeleted && !e.id.startsWith('seed')).map((e) => e.points.length - 1)) })()`))
