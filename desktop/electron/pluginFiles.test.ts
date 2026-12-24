@@ -66,6 +66,7 @@ describe('dragging out', () => {
     let done!: (v: unknown) => void
     const { w, drags } = setup(() => new Promise((r) => { done = r }))
     const slow = drags.prepare(w as never, { paths: ['/a'] })
+    await vi.waitFor(() => expect(done).toBeDefined())
     release(w)
     done({})
     const { ready } = await slow
