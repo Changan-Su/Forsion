@@ -85,7 +85,7 @@ it('denies a foreign fragment immediately without a fetch or retry, optional sub
   expect(onError).toHaveBeenCalledTimes(2)
 })
 
-it('restarts audio and video after hls.js stops everything for a caption error, but not for a video error', async () => {
+it('never lets a caption error stop audio and video, but still stops for a video error', async () => {
   vi.spyOn(Hls, 'isSupported').mockReturnValue(true)
   vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {})
   let hls!: Hls
@@ -98,15 +98,17 @@ it('restarts audio and video after hls.js stops everything for a caption error, 
   const cleanup = attach(document.createElement('video'), fail, vi.fn())
   const report = (details: ErrorDetails, extra: object) => {
     calls.length = 0
-    hls.trigger(Hls.Events.ERROR, { type: ErrorTypes.NETWORK_ERROR, details, fatal: true, error: new Error(details), ...extra })
+    hls.trigger(Hls.Events.ERROR, { type: ErrorTypes.NETWORK_ERROR, details, fatal: false, error: new Error(details), ...extra })
     return calls.join()
   }
-  expect(report(ErrorDetails.SUBTITLE_LOAD_ERROR, {})).toBe('stop,start')
-  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { frag: { type: 'subtitle' } })).toBe('stop,start')
+  // hls.js raises these as non-fatal and escalates them itself when there is nothing to switch to.
+  const escalate = { errorAction: { action: 2, flags: 0 } }
+  expect(report(ErrorDetails.SUBTITLE_LOAD_ERROR, escalate)).toBe('')
+  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { frag: { type: 'subtitle' }, ...escalate })).toBe('')
   // A caption playlist that is not a playlist is reported as a manifest error.
-  expect(report(ErrorDetails.MANIFEST_PARSING_ERROR, { context: { type: 'subtitleTrack' } })).toBe('stop,start')
+  expect(report(ErrorDetails.MANIFEST_PARSING_ERROR, { context: { type: 'subtitleTrack' }, ...escalate })).toBe('')
   expect(fail).not.toHaveBeenCalled()
-  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { frag: { type: 'main' } })).not.toContain('start')
+  expect(report(ErrorDetails.FRAG_LOAD_ERROR, { fatal: true, frag: { type: 'main' } })).toMatch(/^stop/)
   expect(fail).toHaveBeenCalledWith('load')
   cleanup()
 })

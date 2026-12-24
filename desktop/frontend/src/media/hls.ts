@@ -1,4 +1,4 @@
-import type { LoaderCallbacks, LoaderConfiguration, LoaderContext, LoadStats } from 'hls.js'
+import type { ErrorData, Events, LoaderCallbacks, LoaderConfiguration, LoaderContext, LoadStats } from 'hls.js'
 import type { MediaFailure, MediaTracks } from '@lcl/engine/media'
 import type { Attach, MediaInput } from './runtime'
 import { MediaError, readMedia } from './network'
@@ -56,14 +56,26 @@ export function mediaLoader(Stats: typeof LoadStats, origin: string, failed: (re
   }
 }
 
+const isCaptionError = (event: ErrorData) =>
+  event.frag?.type === 'subtitle' || event.context?.type === 'subtitleTrack' || event.details.startsWith('subtitle')
+
 export async function prepareHls(input: MediaInput, signal: AbortSignal): Promise<Attach> {
   const { default: Hls, LoadStats } = await import('hls.js')
   if (signal.aborted || !Hls.isSupported()) throw new Error('HLS unavailable')
   const origin = new URL(input.url).origin
+  // hls.js turns a caption error into a fatal one here: it stops all loading and may switch level.
+  // Restarting afterwards is not safe. hls.js 1.7.5 keeps an audio segment that was waiting for the first
+  // video timestamp across stopLoad(), and audio then never loads past that segment.
+  class ErrorController extends Hls.DefaultConfig.errorController {
+    onErrorOut(name: Events.ERROR, event: ErrorData) {
+      if (!isCaptionError(event)) super.onErrorOut(name, event)
+    }
+  }
   return (el, fail, controls) => {
     const policy = { default: { maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 60000, timeoutRetry: null, errorRetry: null } }
     const hls = new Hls({
       loader: mediaLoader(LoadStats, origin, fail),
+      errorController: ErrorController,
       manifestLoadPolicy: policy, playlistLoadPolicy: policy, fragLoadPolicy: policy, keyLoadPolicy: policy,
       enableWorker: false,
       contentSteeringController: undefined,
@@ -132,12 +144,10 @@ export async function prepareHls(input: MediaInput, signal: AbortSignal): Promis
     hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, update)
     let recovered = false
     hls.on(Hls.Events.ERROR, (_, event) => {
-      if (event.frag?.type === 'subtitle' || event.context?.type === 'subtitleTrack' || event.details.startsWith('subtitle')) {
-        // On a caption error hls.js drops a manual quality choice, and stops all loading when the error is fatal.
+      if (isCaptionError(event)) {
+        // hls.js drops a manual quality choice on a caption error.
         if (level >= 0 && hls.autoLevelEnabled) hls.loadLevel = level
         if (hls.subtitleTrack !== -1) hls.subtitleTrack = -1
-        // Without a position hls.js may resume from before the last seek.
-        if (event.fatal && !signal.aborted) hls.startLoad(el.currentTime || -1)
         return
       }
       if (!event.fatal) return

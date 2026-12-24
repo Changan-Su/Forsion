@@ -71,16 +71,19 @@ async function main() {
     const NOT_A_LIST = { status: 200, body: '<!doctype html><title>Not found</title>' }
     const EMPTY_LIST = { status: 200, body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-ENDLIST\n' }
 
-    /** Opens one source on a fresh page. `faults` maps a file name to the answer that replaces it. */
-    async function open(master, faults) {
+    /** Opens one source on a fresh page. `faults` maps a file name to the answer that replaces it.
+     *  `slow` maps a file name to delays in ms for its first, second… request. */
+    async function open(master, faults, slow = {}) {
       const page = await browser.newPage()
       const requests = []
-      await page.route('**/*', route => {
+      await page.route('**/*', async route => {
         const url = new URL(route.request().url())
         if (url.href === APP) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><video muted width="640"></video>' })
         const name = path.basename(url.pathname)
         const file = path.join(dir, name)
         requests.push(name)
+        const wait = slow[name]?.[requests.filter(r => r === name).length - 1]
+        if (wait) await new Promise(resolve => setTimeout(resolve, wait))
         const answer = faults[name] ?? (fs.existsSync(file) ? { status: 200, body: fs.readFileSync(file) } : NOT_FOUND)
         return route.fulfill({ ...answer, headers: { 'access-control-allow-origin': '*' } })
       })
@@ -184,6 +187,17 @@ async function main() {
       check('字幕失败不改手动选的画质', s.level === 0, `level=${s.level}`)
     }
 
+    // Audio arrives first and waits for the video timestamp, and the caption fails in that gap. Reloading the
+    // audio at that point used to leave it stuck on its first segment, so playback froze after a few seconds.
+    const early = async () => {
+      const p = await open('default.m3u8', { 'en0.vtt': NOT_FOUND }, { 'low0.ts': [900], 'en0.vtt': [300], 'audio0.ts': [0, 600] })
+      await p.play()
+      const ok = await p.reach(8)
+      const s = await p.state()
+      check('音频先到、视频未到时字幕失败:不会停在第一段', ok && !s.error && s.subtitle === -1, JSON.stringify(s))
+      check('字幕失败不重新下载已有的音频分片', p.count('audio0.ts') === 1, `requests=${p.count('audio0.ts')}`)
+    }
+
     // A broken main segment must still fail: only caption errors may restart loading.
     const video = async () => {
       const p = await open('optional.m3u8', { 'low0.ts': NOT_FOUND, 'high0.ts': NOT_FOUND })
@@ -193,7 +207,7 @@ async function main() {
     }
 
     await Promise.all([
-      control(), picked(), idle(), rewind(), video(),
+      control(), picked(), idle(), rewind(), video(), early(),
       fault('字幕清单 404', 'en.m3u8', NOT_FOUND),
       fault('字幕清单返回网页', 'en.m3u8', NOT_A_LIST),
       fault('字幕清单是空的', 'en.m3u8', EMPTY_LIST),
