@@ -123,6 +123,6 @@ export function startOrgUnitDesk(pluginsReady: Promise<unknown>): void {
     api.reportUnread(dots.includes(true) ? true : dots.reduce<number>((n, v) => n + Number(v), 0))
   }
   useSpaceProgress.subscribe((s, p) => { if (s.dot !== p.dot) unread() })
-  unread() // 页面重新加载过的话,主进程还记着上一次的条数
+  unread() // 页面重新加载后主进程还记着上一次的条数:先清掉,插件连上会再报;不清的话,这期间在别处读完就一直留着
   void pluginsReady.catch(() => {}).then(() => { report(); return setUpBusiness() })
 }
