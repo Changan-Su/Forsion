@@ -3,18 +3,22 @@
  *  一下返回做什么仍由 MobileRoot 那条链决定(Capacitor 的 backButton)。这里只补那个事件带不了的东西:
  *  · 手指还按着的时候手势走到哪 —— Android 14 起系统才告诉 App;更早的系统和返回键从不报,那里一下返回就是松手时的
  *    一个事件,和以前一样。所以这是在同一个结果上加的跟手,不是另一套行为。
+ *  · 把画布所在的左右边让给笔画(什么时候让、让哪一段见 boardEdge.ts)。Android 10 起才有,更早的系统上是空操作。
  *  · 一条系统 Toast。所有 Android 版本都有,所以「主页上再返回一次才退出」在哪台手机上都一样。
- *  浏览器 / 没有这个插件的旧原生壳:两样都没有,`exitHint` 返回 false,调用方照旧直接退。 */
+ *  浏览器 / 没有这个插件的旧原生壳:这几样都没有,`exitHint` 返回 false,调用方照旧直接退。 */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { registerMessages, translate } from '@/i18n'
+import type { EdgeBands } from './boardEdge'
 
 registerMessages({
   'mobile.back.exitHint': { zh: '再返回一次退出', en: 'Go back again to exit' },
 })
 
-export interface BackGesture { phase: 'start' | 'progress' | 'cancel'; edge?: 'left' | 'right'; x?: number }
+/** `elsewhere` 不是手势:手指落在了页面之外(原生顶栏),页面自己收不到这一下。所有 Android 版本都报。 */
+export interface BackGesture { phase: 'start' | 'progress' | 'cancel' | 'elsewhere'; edge?: 'left' | 'right'; x?: number }
 interface NativeBackPlugin {
   hint(o: { text: string }): Promise<void>
+  edges(o: EdgeBands): Promise<void>
   addListener(event: 'gesture', cb: (e: BackGesture) => void): Promise<PluginListenerHandle>
 }
 
@@ -32,4 +36,9 @@ export function exitHint(): boolean {
   if (!plugin) return false
   void plugin.hint({ text: translate('mobile.back.exitHint') }).catch(() => {})
   return true
+}
+
+/** 左右边的这几段让给页面,不当系统返回;空 = 全收回。 */
+export function yieldEdges(bands: EdgeBands): void {
+  void plugin?.edges(bands).catch(() => {})
 }
