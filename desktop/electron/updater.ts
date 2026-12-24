@@ -589,7 +589,8 @@ async function runCheck(): Promise<UpdaterStatus> {
   }
   broadcast({ phase: 'checking' })
   try {
-    const { beta, source } = await readUpdaterConfig()
+    // 设置读不出来(不是没设过)= 不知道选的哪边:这一次只看官网,别把选了「官网」的人当「自动」去提醒、后台下 GitHub 的
+    const { beta, source } = (await readUpdaterConfigStrict()) ?? { beta: false, source: 'website' as const }
     const latest = await findLatest(beta, source, app.getVersion())
     if (superseded) return lastStatus // 停在「检查中」,紧接着按新的来源重查
     if (!latest || !isNewer(latest.version, app.getVersion())) {
@@ -685,7 +686,7 @@ export function exitLockChanged(): void {
  *  - 一开始先撤掉上一轮的候选(只撤内部的 newer;状态上的 newerVersion 这一轮核完再定,界面不闪);
  *  - 有更新的一版、条件同「后台自动下」(下载顺序里第一个给得了的是 GitHub、没手动换过源、能应用内装),而且 GitHub 上它的 yml 对得上
  *    (版本、这台平台 / 架构的安装包、sha512)→ 记成 newer、状态上带 newerVersion,等主窗 downloadUpdate({ auto }) 那一刻才换(replaceDownloaded);
- *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起)、mac 只能手动装、卡片上换过源、GitHub 答了但没有这台能用的安装包
+ *  - 首选官网(大陆 / 设置选了官网:官网走 OSS 计费,不替用户发起;官网还没有这一版也一样)、mac 只能手动装、卡片上换过源、GitHub 答了但没有这台能用的安装包
  *    → 不换,旧包照样装;状态上带 newerManual,卡片上提示、等用户点「改下最新版」(getNewerUpdate);
  *  - 读不出偏好 / 官网没答上(来源该怎么排不知道)/ GitHub 没答上 / 查的期间改过偏好 → 当「不知道」:
  *    没有候选也不提示,旧包原样,不报错也不说没有新版(读失败 ≠ 空)。
@@ -738,7 +739,9 @@ async function probeNewer(held: string, gen: number): Promise<{ next: Newer; aut
   const first = order.find((s) => feedFor(s, next))
   const macWebsiteDmgOnly = process.platform === 'darwin' && order[0] === 'website' && !feedFor('website', next)
     && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(next.site?.macos, next.version)
-  if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self) {
+  // 该先走官网(大陆等)而官网还没有这一版:只提示。后台换会先清掉手上那份,GitHub 又下不动的话两头落空
+  const waitForWebsite = order[0] === 'website' && websiteBehind(next.version, sourceVersions)
+  if (first !== 'github' || macWebsiteDmgOnly || chosenSource || !self || waitForWebsite) {
     const why = !self || macWebsiteDmgOnly ? 'this mac installs by hand' : chosenSource ? 'a source was chosen on the card' : 'the website comes first'
     console.info(`[updater] ${latest.version} is out but ${why}; keeping the downloaded ${held} and offering it on the card`)
     return { next, auto: false }

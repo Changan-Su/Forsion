@@ -211,6 +211,26 @@ it('update source GitHub: looks at the website for this check when GitHub does n
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'website', sourceVersions: { website: '2.13.4' } })
 })
 
+it('update source GitHub: a stalled download restarts from the website when it has the same version', async () => {
+  updater.sourcePref = 'github'
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates, downloadUpdate, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github' })
+  updater.download.push(async () => { throw new Error('ECONNRESET') })
+  await downloadUpdate()
+  expect(updater.sent).toContainEqual(expect.objectContaining({ phase: 'downloading', source: 'website', fallbackFrom: 'github' }))
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4', source: 'website' })
+})
+
+it('unreadable preferences: follows only the website for this check, so a chosen source is never replaced by Auto', async () => {
+  updater.configBroken = true
+  answers.set('/website/config', site({ version: '2.13.3' }))
+  answers.set('/releases/latest', { tag_name: 'v2.13.4' })
+  const { checkForUpdates } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'not-available' })
+})
+
 it('update source website with beta on: GitHub prereleases count, its stable releases do not', async () => {
   updater.sourcePref = 'website'; updater.beta = true
   answers.set('/website/config', site({ version: '2.13.3' }))
@@ -1063,6 +1083,15 @@ it.each([false, true])('downloaded and waiting: changing the update source leave
   expect(holdsUpdate('2.13.4')).toBe(true)
   // 之后的检查按新的来源来;锁定安装期间仍不动
   expect((await checkForUpdates()).newerVersion).toBe(locked ? undefined : '2.13.5')
+})
+
+it('downloaded and waiting in mainland: a version only GitHub has is offered on the card, never swapped in by itself', async () => {
+  const { checkForUpdates, getUpdaterStatus } = await downloaded('CN', { sha512: 'abc==' })
+  answers.set('/releases/latest', { tag_name: 'v2.13.5' }) // 官网仍是 2.13.4
+  const status = await checkForUpdates()
+  expect(status.newerVersion).toBeUndefined()
+  expect(status).toMatchObject({ phase: 'downloaded', version: '2.13.4', newerManual: '2.13.5' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
 })
 
 it('downloaded and waiting: update source GitHub does not need the website to answer', async () => {
