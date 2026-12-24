@@ -42,7 +42,7 @@ import type { ChatMessage, LlmError, ThinkingLevel } from '../core/types.js';
 // 那条 user 消息是任务的唯一原文(Codex 的做法是整条保留 user 消息,这里用引用换掉重放成本)。
 const COMPACT_SYSTEM_PROMPT =
   'You are performing a context checkpoint compaction: turn the conversation below into a handoff summary that another LLM will rely on to seamlessly CONTINUE the task (not just recall it). Write in the same language as the conversation. Structure:\n' +
-  '## Goal — what the user ultimately wants. Start by quoting the user\'s current request verbatim (their exact wording matters), then the overall objective. Keep the full current objective, respecting later corrections, narrowing and stops.\n' +
+  '## Goal — what the user ultimately wants. Start by quoting the user\'s current request verbatim (their exact wording matters; describe any material pasted with it instead of copying it), then the overall objective. Keep the full current objective, respecting later corrections, narrowing and stops.\n' +
   '## Done — completed steps, key decisions and conclusions (with exact file paths / identifiers / output locations).\n' +
   '## In progress / Next steps — what is unfinished and the concrete next actions, in order. This section matters most; never leave it empty if work remains.\n' +
   '## Facts & constraints — important facts, user preferences and corrections, pitfalls already discovered, exact names/paths/commands/error messages needed to continue.\n' +
