@@ -194,6 +194,35 @@ describe('开拍', () => {
     await until(id, (x) => x.state === 'done');
     expect(fake.posts.map((p) => p.request_id)).toEqual([`${id}-1`, `${id}-2`]);
   });
+  it('云端建好任务以后才报 503:不当成没收下,同一个请求键接着问', async () => {
+    let first = true;
+    fake.behave.onPost = () => (first ? (first = false, { status: 503, body: { code: 'server_error', error: 'try later' } }) : undefined);
+    const id = await card();
+    await shoot(id);
+    await until(id, (x) => x.state === 'done');
+    expect([new Set(fake.posts.map((p) => p.request_id)).size, fake.posts.length, fake.jobs.size]).toEqual([1, 2, 1]);
+  });
+
+  it('交出去过、不知道收没收:后来登录失效也不退回卡片', async () => {
+    let n = 0;
+    fake.behave.onPost = () => (++n === 1 ? 'drop' : n < 4 ? { status: 401, body: { code: 'unauthorized', error: 'sign in' } } : undefined);
+    const id = await card();
+    await shoot(id);
+    expect((await until(id, (x) => x.state !== 'shooting')).state).toBe('done');
+    expect([new Set(fake.posts.map((p) => p.request_id)).size, fake.jobs.size]).toEqual([1, 1]);
+  });
+
+  it('连不上云端时点取消:没交出去过,直接收掉,网好了也不会再拍', async () => {
+    const id = await card();
+    const { body } = await call('POST', `/agent/video-tickets/${id}/quote`, {});
+    const spare = fake; // 地址不变,先关掉
+    await spare.close();
+    await call('POST', `/agent/video-tickets/${id}/shoot`, { rev: body.ticket.rev, quote_id: body.quote.quote.id });
+    const { body: after } = await call('POST', `/agent/video-tickets/${id}/cancel`, {});
+    expect([after.ticket.state, after.ticket.clips.map((c: any) => c.state)]).toEqual(['dismissed', ['cancelled']]);
+    expect(spare.posts).toEqual([]);
+  });
+
   it('没拍成写原因;能回到卡片再来', async () => {
     fake.behave.clip = () => ({ state: 'failed', error: { code: 'content_rejected', message: '审核没过' } });
     const id = await card();
@@ -337,6 +366,26 @@ describe('卡片', () => {
     expect((await shoot(next.id)).body.code).toBe('prompt_missing');
     expect(fake.jobs.size).toBe(1);
   });
+  it('正在拍的时候删会话:等它存进项目文件夹,再删单子', async () => {
+    fake.behave.clip = (_i, polls) => ({ state: polls < 6 ? 'running' : 'ready' });
+    const id = await card();
+    await shoot(id);
+    await until(id, (x) => x.clips[0].state === 'running');
+    await deleteSessionVideoTickets('main');
+    await query(`DELETE FROM chat_sessions WHERE id = 'main'`);
+    for (let i = 0; i < 200 && (await query<any[]>(`SELECT id FROM video_tickets`)).length; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await query<any[]>(`SELECT id FROM video_tickets`)).toEqual([]);
+    expect([readdirSync(join(cwd, 'generated')).filter((f) => f.endsWith('.mp4')).length, existsSync(join(home, 'video-tickets', id))]).toEqual([1, false]);
+  });
+
+  it('厂商报错里的地址不给界面和模型看', async () => {
+    fake.behave.clip = () => ({ state: 'failed', error: { code: 'upstream_failed', message: 'see https://bucket.example/x.mp4?Signature=abc for details' } });
+    const id = await card();
+    await shoot(id);
+    expect((await until(id, (x) => x.state === 'failed')).clips[0].error!.message).toBe('see … for details');
+    expect(await say({ ticket_id: id })).not.toContain('Signature');
+  });
+
   it('删会话连单子一起删,成片留着', async () => {
     const id = await card();
     await shoot(id);

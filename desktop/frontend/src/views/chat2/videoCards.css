@@ -1,5 +1,5 @@
 /* 视频单子(VideoCards.tsx):确认卡在对话末尾的卡片堆里,在拍 / 拍好 / 没拍成画在要片子的那条消息下面。
-   尺寸照方案图 r2-card.html;窄列(≤520px)按钮 40px 高、参数换到整行。 */
+   窄列(≤520px)按钮 40px 高、参数换到整行。 */
 .t2v-main { display: flex; gap: 14px; align-items: flex-start; margin-top: 4px; }
 .t2v-thumb { position: relative; flex: none; width: 148px; height: 83px; overflow: hidden; border-radius: var(--radius-sm); background: var(--overlay-light); }
 .t2v-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }

@@ -28,6 +28,7 @@ export const videoTiming = { pollMs: 5_000, maxWaitMs: 60_000, answerMs: 15_000 
 const PROMPT_MAX = 5000;
 const DIRECT_LINK_MS = 36 * 3600_000;
 const MAX_VIDEO_BYTES = 2 * 1024 ** 3;
+const DOWNLOAD_MS = 30 * 60_000;
 
 interface Frame { name: string; mime: string; sha256: string; file: string }
 interface SavedClip { name: string; path: string; bytes: number }
@@ -39,6 +40,8 @@ interface Shot {
   account?: string | null;
   /** 每存一次加一,防两个进程各拿一份旧进度往外发。 */
   step: number;
+  /** 往云端交过(可能已经收下)。没交过的才能不问云端直接取消。 */
+  sent?: boolean;
   shoot: VideoShoot | null;
   files: Record<number, SavedClip>;
 }
@@ -48,6 +51,8 @@ interface TicketData {
   frames: { first?: Frame; last?: Frame };
   anchorId: string; openedAt: number; attempt: number; notWaiting?: boolean;
   notice?: { code: string; message: string };
+  /** 会话已经删了,等在拍的存好就删这张单。 */
+  orphan?: boolean;
   shot?: Shot;
 }
 export interface TicketRow {
@@ -259,13 +264,27 @@ export async function stopWaiting(userId: string, id: string): Promise<TicketRow
   await mutate(userId, id, (r) => { if (r.state !== 'shooting') throw new VideoTicketError(409, 'not_shooting', 'This video is not being filmed.'); r.data.notWaiting = true; });
   await lock(id, async () => {
     const row = await getTicket(userId, id);
-    if (row?.state !== 'shooting' || !row.data.shot?.shoot) return;
+    if (row?.state !== 'shooting') return;
+    if (!row.data.shot?.shoot) { await withdraw(row); return; }
     const progress = saver(row);
     await progress(await videosBrain().cancel({ params: row.data.params }, row.data.shot.shoot));
     await settle(userId, id);
   }).catch((error) => console.warn('[video]', id, 'cancel failed:', error instanceof Error ? error.message : error));
   watch(userId, id);
   return (await getTicket(userId, id)) ?? (() => { throw missing(); })();
+}
+
+/** 点了取消、而且从没往外交过:直接收掉。交过的不知道对方收没收,只能接着问。返回收掉了没有。 */
+async function withdraw(row: TicketRow): Promise<boolean> {
+  const idle = (r: TicketRow) => r.state === 'shooting' && !!r.data.notWaiting && !!r.data.shot && !r.data.shot.shoot && !r.data.shot.sent;
+  if (!idle(row)) return false;
+  await mutate(row.userId, row.id, (r) => {
+    if (!idle(r)) return;
+    r.state = 'dismissed';
+    r.data.shot!.shoot = { clips: Array.from({ length: r.data.params.count }, (_, index) => ({ index, state: 'cancelled' as const })) };
+  });
+  await forgetOrphan(row.userId, row.id);
+  return true;
 }
 
 /** 把一次拍摄的进度写回去;别的进程已经往前走过了就抛,调用方据此停手。 */
@@ -282,13 +301,18 @@ function saver(row: TicketRow) {
   };
 }
 
+/** 这几种只说明这一次没问成,说明不了前一次交出去的收没收。 */
+const SAYS_NOTHING = new Set(['signed_out', 'unauthorized', 'forbidden', 'not_allowed', 'frame_missing']);
+
 /** 往前推一步。end = 这张单子没有要等的了。 */
 async function step(userId: string, id: string): Promise<{ end: boolean; quote?: VideoQuote }> {
   const row = await getTicket(userId, id);
   if (!row || row.state !== 'shooting' || !row.data.shot) return { end: true };
   const { shot, params, prompt, frames } = row.data;
   if (typeof shot.account === 'string' && currentCloudAccount() !== shot.account) throw new Error('signed in to a different account; waiting for the one that started this video');
+  if (await withdraw(row)) return { end: true };
   const save = saver(row);
+  const unsure = !!shot.sent; // 前一次交过、没等到回音
   let shoot: VideoShoot;
   try {
     shoot = await videosBrain().advance({
@@ -297,10 +321,19 @@ async function step(userId: string, id: string): Promise<{ end: boolean; quote?:
         ...(params.firstFrame && frames.first ? { first: await frameUrl(frames.first) } : {}),
         ...(params.lastFrame && frames.last ? { last: await frameUrl(frames.last) } : {}),
       }),
+      sending: async (on) => {
+        if (unsure) return;
+        await mutate(userId, id, (r) => {
+          if (r.state !== 'shooting' || r.data.shot?.requestId !== shot.requestId) throw new VideoTicketError(409, 'stale', 'Another process is already handling this video.');
+          if (on && r.data.notWaiting) throw new Error('cancelled before it was sent'); // 下一步由 withdraw 收掉
+          r.data.shot.sent = on;
+        });
+      },
     }, shot.shoot, save);
   } catch (error) {
     if (!(error instanceof VideoRefusedError)) throw error;
     if (!shot.shoot) {
+      if (unsure && SAYS_NOTHING.has(error.code)) throw error;
       // 什么都没拍、没扣:退回卡片,写上原因
       await mutate(userId, id, (r) => {
         if (r.state !== 'shooting' || r.data.shot?.requestId !== shot.requestId || r.data.shot.shoot) throw new VideoTicketError(409, 'stale', 'Another process is already handling this video.');
@@ -343,6 +376,7 @@ async function settle(userId: string, id: string): Promise<boolean> {
     const clips = clipsOf(r);
     r.state = clips.some((c) => c.state === 'ready') ? 'done' : clips.some((c) => c.state === 'failed') ? 'failed' : 'dismissed';
   });
+  await forgetOrphan(userId, id);
   return true;
 }
 
@@ -353,9 +387,15 @@ async function saveClip(row: TicketRow, index: number, video: { url: string; byt
   const dir = inProject ? path.join(cwd!, 'generated') : ticketDir(row.id);
   await fs.mkdir(dir, { recursive: true });
   const stem = `video-${row.id.slice(3, 11)}-${attempt}-${index + 1}`;
-  const temp = path.join(dir, `.${stem}.part`); // 名字固定:上次下到一半进程没了,这次盖掉它,不留一堆
+  // 每次一个新名字:另一个进程可能正在写自己那份;上次留下的那份可能和已经放好的成片是同一个文件(硬链接),重开会把成片截断
+  const temp = path.join(dir, `.${stem}.${randomUUID().slice(0, 8)}.part`);
+  for (const name of await fs.readdir(dir).catch(() => [] as string[])) { // 进程中途没了留下的,下载时限早就过了
+    if (!name.startsWith(`.${stem}.`) || !name.endsWith('.part')) continue;
+    const left = path.join(dir, name);
+    if (await fs.stat(left).then((s) => Date.now() - s.mtimeMs > 2 * DOWNLOAD_MS, () => false)) await fs.unlink(left).catch(() => {});
+  }
   try {
-    const res = await fetch(video.url, { signal: AbortSignal.timeout(30 * 60_000) });
+    const res = await fetch(video.url, { signal: AbortSignal.timeout(DOWNLOAD_MS) });
     if (!res.ok || !res.body) throw new Error(`Downloading the finished video failed (${res.status}).`);
     const hash = createHash('sha256');
     let bytes = 0;
@@ -366,7 +406,7 @@ async function saveClip(row: TicketRow, index: number, video: { url: string; byt
         hash.update(chunk);
         done(null, chunk);
       },
-    }), createWriteStream(temp));
+    }), createWriteStream(temp, { flags: 'wx' }));
     const sha256 = hash.digest('hex');
     if ((video.bytes != null && video.bytes !== bytes) || (video.sha256 && video.sha256 !== sha256)) throw new Error('The downloaded video does not match what the service stored.');
     const handle = await fs.open(temp, 'r+');
@@ -442,6 +482,8 @@ export function stopVideoTickets(): void { stopped = true; }
 
 // ── 给界面和工具看 ──────────────────────────────────────────────────────
 
+/** 厂商报错里可能带签过名的地址,不给界面和模型看。 */
+const noLinks = (text: string) => String(text).replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)\]]+/gi, '…');
 function clipsOf(row: TicketRow): VideoClipView[] {
   const { shot, params } = row.data;
   if (!shot) return [];
@@ -449,7 +491,7 @@ function clipsOf(row: TicketRow): VideoClipView[] {
   return shot.shoot.clips.map((c) => ({
     index: c.index,
     state: c.state === 'submitting' ? 'queued' : c.state === 'ready' && !shot.files[c.index] ? 'saving' : c.state,
-    ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.error ? { error: c.error } : {}),
+    ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.error ? { error: { ...c.error, message: noLinks(c.error.message) } } : {}),
     ...(shot.files[c.index] ? { file: shot.files[c.index] } : {}),
   }));
 }
@@ -462,8 +504,8 @@ export function ticketView(row: TicketRow, viewedFrom = row.sessionId): VideoTic
     ...(row.sourceSessionId !== viewedFrom ? { from: { sessionId: row.sourceSessionId, title: row.sourceTitle ?? '' } } : {}),
     prompt: data.prompt, params: data.params, modelName: data.modelName,
     frames: { ...(data.frames.first ? { first: shownFrame(data.frames.first) } : {}), ...(data.frames.last ? { last: shownFrame(data.frames.last) } : {}) },
-    clips: clipsOf(row), ...(data.notWaiting ? { notWaiting: true } : {}), ...(data.notice ? { notice: data.notice } : {}),
-    ...(row.state === 'shooting' && troubles.has(row.id) ? { trouble: troubles.get(row.id) } : {}),
+    clips: clipsOf(row), ...(data.notWaiting ? { notWaiting: true } : {}), ...(data.notice ? { notice: { ...data.notice, message: noLinks(data.notice.message) } } : {}),
+    ...(row.state === 'shooting' && troubles.has(row.id) ? { trouble: noLinks(troubles.get(row.id)!) } : {}),
     openedAt: data.openedAt, createdAt: row.createdAt,
   };
 }
@@ -477,8 +519,22 @@ export async function ticketClipFile(userId: string, id: string, index: number):
   if (!file || !(await fs.stat(file.path).then((s) => s.isFile(), () => false))) throw new VideoTicketError(404, 'file_missing', 'The video file is no longer on this computer.');
   return file;
 }
-/** 删会话时一起删:单子和它存的首尾帧。成片在项目文件夹里,不动。子会话替主会话要的单子摆在主会话里,不跟着子会话删。 */
+/** 会话没了、片子也有了结果:单子和首尾帧一起删。 */
+async function forgetOrphan(userId: string, id: string): Promise<void> {
+  const row = await getTicket(userId, id);
+  if (!row?.data.orphan || row.state === 'shooting') return;
+  await query(`DELETE FROM video_tickets WHERE id = ? AND user_id = ?`, [id, userId]);
+  await fs.rm(ticketDir(id), { recursive: true, force: true }).catch(() => {});
+}
+/**
+ * 删会话时一起删:单子和它存的首尾帧。成片在项目文件夹里,不动。子会话替主会话要的单子摆在主会话里,不跟着子会话删。
+ * 在拍的先不删:还能取消的取消掉,已经开拍的照样扣,等它存进项目文件夹再删。
+ */
 export async function deleteSessionVideoTickets(sessionId: string): Promise<void> {
-  const rows = await query<any[]>(`DELETE FROM video_tickets WHERE session_id = ? RETURNING id`, [sessionId]);
+  for (const r of await query<any[]>(`SELECT id, user_id FROM video_tickets WHERE session_id = ? AND state = 'shooting'`, [sessionId])) {
+    await mutate(r.user_id, r.id, (t) => { t.data.orphan = true; }).catch(() => {});
+    void stopWaiting(r.user_id, r.id).catch(() => {});
+  }
+  const rows = await query<any[]>(`DELETE FROM video_tickets WHERE session_id = ? AND state <> 'shooting' RETURNING id`, [sessionId]);
   for (const r of rows) await fs.rm(ticketDir(r.id), { recursive: true, force: true }).catch(() => {});
 }

@@ -75,7 +75,9 @@ router.post('/agent/video-tickets/:id/derive', authMiddleware, owner, answer(asy
 }));
 
 router.get('/agent/video-tickets/:id/frames/:slot', authMiddleware, answer(async (req, res) => {
-  const { mime, bytes } = await ticketFrame(me(req), req.params.id, req.params.slot === 'last' ? 'last' : 'first');
+  const { slot } = req.params;
+  if (slot !== 'first' && slot !== 'last') throw new VideoTicketError(400, 'bad_request', 'The frame must be first or last.');
+  const { mime, bytes } = await ticketFrame(me(req), req.params.id, slot);
   res.setHeader('Content-Type', mime);
   res.setHeader('Cache-Control', 'private, no-cache');
   res.send(bytes);

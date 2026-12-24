@@ -400,6 +400,8 @@ export interface VideoShootRequest {
   prompt: string;
   /** PNG / JPEG / WebP 的 data URL。只在真要把片子交出去时才读(每张可能十几 MB,轮询用不着)。 */
   frames(): Promise<{ first?: string; last?: string }>;
+  /** 云端:马上要交(true,落库以后才发)/ 确定没连上、没交出去(false)。没交过的才能不问云端直接取消。 */
+  sending?(on: boolean): Promise<void>;
 }
 export interface VideoShootClip {
   index: number;

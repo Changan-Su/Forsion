@@ -103,7 +103,7 @@ export const videoProvider: ToolProvider = {
       description:
         'Prepare a video clip. This only puts a card in front of the user with the description, model, length, shape and resolution; the user presses a button on it to film. You can never start filming yourself, even when the user says to just film it or approvals are off, so never say it is being filmed. ' +
         'Use it only when the user wants a video; for a still picture or GIF use generate_image. ' +
-        'First frame: unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" when the user does not want one. ' +
+        'First frame: unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" only when the user said to skip the picture or to film directly; not mentioning a picture is not a reason. ' +
         'To change a card that has not been filmed yet (length, shape, description, …), call again with its ticket_id and only the fields that change; do not make a second card. ' +
         'With ticket_id alone it reports the state of that card and the path of finished clips.',
       parameters: { type: 'object', properties: {
@@ -147,7 +147,8 @@ export const videoProvider: ToolProvider = {
           return `Error: A video card is already waiting in this conversation. ${waiting.slice(-3).map(status).join(' ')} To change it, call again with its ticket_id. If the user wants an additional clip, call again with another: true.`;
         }
         const catalog = await videos.models(ctx.signal);
-        const pick = params.model || ctx.videoModelId || catalog.defaultModelId || catalog.models.find((m) => !m.priced || m.priced.length)?.id || catalog.models[0]?.id;
+        const usable = (id?: string | null) => catalog.models.some((m) => m.id === id && (!m.priced || m.priced.length > 0));
+        const pick = params.model || [ctx.videoModelId, catalog.defaultModelId, ...catalog.models.map((m) => m.id)].find(usable);
         if (!pick) return 'Error: No video model is available. The user can add one under Settings → Models, or sign in to a Forsion account that offers one.';
         const model = catalog.models.find((m) => m.id === pick);
         if (first === undefined && (model?.capabilities.firstFrame ?? true)) {

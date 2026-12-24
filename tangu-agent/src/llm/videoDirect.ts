@@ -1,6 +1,6 @@
 /**
  * 用用户自己的 Key 直接找视频厂商:能力表、参数归一、下单 / 查询 / 取消。云端那份在 server videoModels.ts / videoUpstream.ts,字段同一套。
- * 出处(2026-12-24 看的官方文档正文):
+ * 字段照两家的接口文档:
  *   万相 3.0  https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference
  *   Seedance  https://docs.volcengine.com/docs/82379/1520757
  * 两家都没有下单幂等键:请求可能已经被收下时抛 accepted='unknown',上层据此不重发。
@@ -83,7 +83,8 @@ class SubmitError extends Error {
 }
 const SUBMIT_MS = 120_000;
 const POLL_MS = 30_000;
-const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH']);
+/** 连接都没建起来:请求肯定没到对方。 */
+export const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH']);
 const REJECTED = /sensitive|inspection|moderation|policy|risk.?control|copyright|privacy|real.?person/i;
 const failure = (code: unknown, message: unknown) => ({
   code: REJECTED.test(`${code ?? ''} ${message ?? ''}`) ? 'content_rejected' : 'upstream_failed',
