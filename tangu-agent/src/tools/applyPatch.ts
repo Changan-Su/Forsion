@@ -136,7 +136,7 @@ function splitLines(content: string): FileLine[] {
   });
 }
 
-const indentOf = (s: string): string => s.slice(0, s.length - s.trimStart().length);
+const indentOf = (s: string): string => /^[^\S\uFEFF]*/.exec(s)![0]; // 正文里的 U+FEFF 也算 \s,但不是缩进
 
 /** 从 fromIdx 起定位 oldLines 连续块,返回起始下标;reindent = 靠忽略缩进才命中。找不到或分不清是哪一处就抛。 */
 function findBlock(file: FileLine[], oldLines: string[], fromIdx: number): { idx: number; reindent: boolean } {
@@ -199,16 +199,16 @@ function eolNear(lines: FileLine[], i: number): string {
  */
 export function applyHunksToContent(content: string, hunks: Hunk[]): string {
   const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
-  // read_file 的输出带着 BOM,模型可能照抄进补丁;文件的 BOM 由这里统一放回,补丁里的不算正文
-  const bare = (s: string): string => (bom && s.startsWith(bom) ? s.slice(1) : s);
   const endsWithNewline = content.endsWith('\n');
   let lines = splitLines(content.slice(bom.length));
   let cursor = 0;
   for (const hunk of hunks) {
-    const oldLines = hunk.lines.filter((l) => l.type !== '+').map((l) => bare(l.text));
+    const oldLines = hunk.lines.filter((l) => l.type !== '+').map((l) => l.text);
     if (oldLines.length === 0) {
       throw new Error('apply_patch: a hunk has no context or removed lines, so it cannot be located. To insert text, include at least one unchanged line next to it.');
     }
+    // read_file 的输出带着 BOM,模型可能把它连同首行抄进补丁
+    if (bom && cursor === 0 && oldLines[0].startsWith(bom) && oldLines[0].trim() === lines[0].text.trim()) oldLines[0] = oldLines[0].slice(1);
     const { idx, reindent } = findBlock(lines, oldLines, cursor);
     const indents = (olds: string[], from: number): Array<[string, string]> =>
       olds.flatMap((o, k) => (o.trim() ? [[indentOf(o), indentOf(lines[from + k].text)] as [string, string]] : []));
@@ -228,8 +228,8 @@ export function applyHunksToContent(content: string, hunks: Hunk[]): string {
       } else {
         const removed = lines.slice(runStart, at);
         const text = reindent
-          ? fileIndentFor(bare(l.text), indents(oldLines.slice(runStart - idx, at - idx), runStart), all)
-          : bare(l.text);
+          ? fileIndentFor(l.text, indents(oldLines.slice(runStart - idx, at - idx), runStart), all)
+          : l.text;
         const eol = (removed[added] ?? removed[removed.length - 1])?.eol
           || next[next.length - 1]?.eol || lines[idx - 1]?.eol || lines[at]?.eol || '';
         next.push({ text, eol });
@@ -240,6 +240,7 @@ export function applyHunksToContent(content: string, hunks: Hunk[]): string {
     cursor = idx + next.length;
   }
 
+  if (bom && lines[0] && lines[0].no === undefined && lines[0].text.startsWith(bom)) lines[0].text = lines[0].text.slice(1);
   // 只有最后一行可以没有行尾:原来的末行被挪到中间要补上,别的行成了末行按原文件末尾有没有换行来定
   const last = lines.length - 1;
   return bom + lines.map((l, i) => {
@@ -251,7 +252,7 @@ export function applyHunksToContent(content: string, hunks: Hunk[]): string {
 
 /**
  * edit_file / multi_edit 的单处替换。CRLF 文件里模型写的 `\n` 也按换行匹配,替换时只动真正改了的那段,
- * 新增的换行跟所在行的行尾。参数里自己写了 `\r` 的、以及纯 LF 文件,逐字匹配、逐字照写。
+ * 被替换的换行保留原来的行尾,多出来的跟这一段最后一行的行尾。参数里自己写了 `\r` 的、以及纯 LF 文件,逐字匹配、逐字照写。
  * 返回命中处数;正好一处时带 `next`。
  */
 export function replaceUnique(text: string, oldStr: string, newStr: string): { count: number; next?: string } {
@@ -282,7 +283,7 @@ export function replaceUnique(text: string, oldStr: string, newStr: string): { c
   const from = raw(start + pre);
   const to = raw(end - suf);
   const replaced = text.slice(from, to).match(/\r?\n/g) ?? [];
-  const here = /\r?\n/.exec(text.slice(from))?.[0] ?? (/\r\n[^\n]*$/.test(text.slice(0, from)) ? '\r\n' : '\n');
+  const here = /\r?\n/.exec(text.slice(to))?.[0] ?? (/\r\n[^\n]*$/.test(text.slice(0, from)) ? '\r\n' : '\n');
   let k = 0;
   const mid = newStr.slice(pre, newStr.length - suf).replace(/\n/g, () => replaced[k++] ?? here);
   return { count: 1, next: text.slice(0, from) + mid + text.slice(to) };

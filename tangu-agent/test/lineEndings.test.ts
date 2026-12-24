@@ -83,6 +83,7 @@ describe('edit_file / multi_edit 写盘', () => {
   });
   it('混合行尾:只动改过的地方', async () => {
     expect((await edit('a\r\nb\nc\r\nd\n', 'a\nb\nc', 'A\nb\nC'))[1]).toBe('A\r\nb\nC\r\nd\n');
+    expect((await edit('a\r\nb\nc\r\nd', 'b\nc', 'B\nC\nD'))[1]).toBe('a\r\nB\nC\r\nD\r\nd');
     expect((await edit('a\r\nb\nc\r\nd\n', 'b', 'b\nx'))[1]).toBe('a\r\nb\nx\nc\r\nd\n');
   });
   it('混合行尾里只差行尾的两处算歧义,不猜', async () => {

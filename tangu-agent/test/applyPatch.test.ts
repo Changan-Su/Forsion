@@ -166,6 +166,11 @@ describe('applyHunksToContent:文件末尾与 BOM', () => {
     // read_file 的输出里带着 BOM,模型可能照抄进补丁
     expect(apply(f, '-\uFEFFa', '+\uFEFFA')).toBe('\uFEFFA\r\nb\r\n');
   });
+  it('正文里的 U+FEFF(比如几个带 BOM 的文件拼起来)不当成文件的 BOM', () => {
+    const f = '\uFEFFa\n\uFEFFb\nc\n';
+    expect(apply(f, ' \uFEFFb', '-c', '+\uFEFFC')).toBe('\uFEFFa\n\uFEFFb\n\uFEFFC\n');
+    expect(apply(f, '-b', '+B')).toBe('\uFEFFa\nB\nc\n');
+  });
   it('BOM 不会把首行推到宽松档:首行精确匹配优先于后面的缩进行', () => {
     expect(apply('\uFEFFx = 1\n    x = 1\n    x = 1\n', '-x = 1', '+x = 2')).toBe('\uFEFFx = 2\n    x = 1\n    x = 1\n');
   });
