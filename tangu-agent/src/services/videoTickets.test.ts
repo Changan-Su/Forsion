@@ -86,6 +86,8 @@ const until = async (id: string, ok: (t: VideoTicket) => boolean) => {
   throw new Error(`timed out: ${JSON.stringify(await one(id))}`);
 };
 
+const own = { model: 'bailian/wan3.0-video' };
+
 describe('generate_video 只写单', () => {
   it('写好一张卡就返回,没有碰过开拍接口', async () => {
     const text = await say({ prompt: 'a cat walks', first_frame: 'image-a.png', duration: 8 });
@@ -230,12 +232,15 @@ describe('开拍', () => {
     expect(fake.posts).toHaveLength(1);
   });
   it('下载到的不是视频:不落盘、不当拍好,接着重试', async () => {
-    fake.behave.badDownload = true;
-    const id = await card();
+    fake.behave.download = Buffer.from('<html>not a video at all</html>');
+    const id = await card(own); // 自带 Key 的厂商不给校验值,只能看文件本身
     await shoot(id);
     await until(id, (x) => x.clips[0]?.state === 'saving' && !!x.trouble);
-    expect(readdirSync(join(cwd, 'generated'))).toEqual([]);
-    fake.behave.badDownload = false;
+    fake.behave.download = FAKE_MP4.subarray(0, FAKE_MP4.length - 1);
+    await new Promise((r) => setTimeout(r, 120));
+    expect((await one(id)).clips[0].state).toBe('saving');
+    expect(readdirSync(join(cwd, 'generated')).filter((n) => !n.startsWith('.'))).toEqual([]);
+    fake.behave.download = undefined;
     await until(id, (x) => x.state === 'done');
   });
   it('同名文件已经在、内容不同:换个名字,不覆盖', async () => {
@@ -268,7 +273,6 @@ describe('开拍', () => {
 });
 
 describe('自带 Key', () => {
-  const own = { model: 'bailian/wan3.0-video' };
   it('不报价、不经过云端,照样要点开拍', async () => {
     const id = await card(own);
     const q = (await quote(id)).body.quote;

@@ -37,6 +37,8 @@ const suites = {
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
+    // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
+    'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
     'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',

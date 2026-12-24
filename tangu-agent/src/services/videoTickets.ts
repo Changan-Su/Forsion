@@ -352,28 +352,28 @@ async function saveClip(row: TicketRow, index: number, video: { url: string; byt
   const inProject = !!cwd && await fs.stat(cwd).then((s) => s.isDirectory(), () => false);
   const dir = inProject ? path.join(cwd!, 'generated') : ticketDir(row.id);
   await fs.mkdir(dir, { recursive: true });
-  const temp = path.join(dir, `.video-${randomUUID()}.tmp`);
+  const stem = `video-${row.id.slice(3, 11)}-${attempt}-${index + 1}`;
+  const temp = path.join(dir, `.${stem}.part`); // 名字固定:上次下到一半进程没了,这次盖掉它,不留一堆
   try {
     const res = await fetch(video.url, { signal: AbortSignal.timeout(30 * 60_000) });
     if (!res.ok || !res.body) throw new Error(`Downloading the finished video failed (${res.status}).`);
     const hash = createHash('sha256');
     let bytes = 0;
-    let head = Buffer.alloc(0);
     await pipeline(Readable.fromWeb(res.body as any), new Transform({
       transform(chunk, _enc, done) {
         bytes += chunk.length;
         if (bytes > MAX_VIDEO_BYTES) { done(new Error('The finished video is too large.')); return; }
         hash.update(chunk);
-        if (head.length < 12) head = Buffer.concat([head, chunk.subarray(0, 12)]);
         done(null, chunk);
       },
-    }), createWriteStream(temp, { flags: 'wx' }));
+    }), createWriteStream(temp));
     const sha256 = hash.digest('hex');
     if ((video.bytes != null && video.bytes !== bytes) || (video.sha256 && video.sha256 !== sha256)) throw new Error('The downloaded video does not match what the service stored.');
-    if (head.toString('ascii', 4, 8) !== 'ftyp') throw new Error('The downloaded file is not an MP4 video.');
     const handle = await fs.open(temp, 'r+');
-    try { await handle.sync(); } finally { await handle.close(); }
-    const stem = `video-${row.id.slice(3, 11)}-${attempt}-${index + 1}`;
+    try {
+      if (!await completeMp4(handle, bytes)) throw new Error('The downloaded file is not a complete MP4 video.');
+      await handle.sync();
+    } finally { await handle.close(); }
     for (let n = 1; n <= 20; n++) {
       const name = n === 1 ? `${stem}.mp4` : `${stem}-${n}.mp4`;
       const file = path.join(dir, name);
@@ -386,6 +386,22 @@ async function saveClip(row: TicketRow, index: number, video: { url: string; byt
     }
     throw new Error('No free file name for the finished video.');
   } finally { await fs.unlink(temp).catch(() => {}); }
+}
+
+/** 逐个走顶层的盒子:以 ftyp 开头、有 moov 和 mdat、最后一个盒子正好到文件末尾。没下全的过不了(自带 Key 的厂商不给校验值)。 */
+async function completeMp4(file: fs.FileHandle, size: number): Promise<boolean> {
+  const seen = new Set<string>(), head = Buffer.alloc(16);
+  for (let at = 0; at < size;) {
+    const { bytesRead } = await file.read(head, 0, 16, at);
+    if (bytesRead < 8) return false;
+    const kind = head.toString('ascii', 4, 8), short = head.readUInt32BE(0);
+    if (at === 0 && kind !== 'ftyp') return false;
+    seen.add(kind);
+    const length = short === 1 && bytesRead === 16 ? Number(head.readBigUInt64BE(8)) : short === 0 ? size - at : short;
+    if (length < 8 || at + length > size) return false;
+    at += length;
+  }
+  return seen.has('moov') && seen.has('mdat');
 }
 
 // ── 后台轮询 ────────────────────────────────────────────────────────────

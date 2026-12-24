@@ -1,6 +1,6 @@
 /**
- * generate_video —— 只写单,不拍。拍不拍由用户在卡上点「开拍」定(services/videoTickets.ts 的 shootTicket),
- * 这里没有任何一条路能碰到它:审批档位、用户说「直接拍」都不影响。
+ * generate_video —— 只写单,不拍。拍不拍由用户在卡上点「开拍」定,这里没有任何一条路能走到那一步:
+ * 审批档位、用户说「直接拍」都不影响(services/videoShootGate.test.ts)。
  */
 import { isMultiAccount } from '../../core/accountScope.js';
 import { query } from '../../core/db.js';
@@ -15,8 +15,9 @@ import { sendInboxMessage } from './inboxSend.js';
 
 const GUI = /^(desktop|web|mobile)\//;
 /** 有卡可点的地方才给:图形客户端里的对话,以及没人在看的场合(卡留着、发通知)。终端 / 命令行没有卡。 */
+const connected = (): boolean => { try { return !!deps().brain?.videos; } catch { return false; } }; // 引擎还没装配好时也会被问到
 function available(ctx: ToolContext): boolean {
-  return !isMultiAccount() && !!deps().brain.videos && !ctx.planMode && !(ctx.subAgentDepth && ctx.subAgentDepth >= 1)
+  return !isMultiAccount() && connected() && !ctx.planMode && !(ctx.subAgentDepth && ctx.subAgentDepth >= 1)
     && (GUI.test(ctx.client || '') || ctx.runOrigin === 'unattended' || ctx.runOrigin === 'channel');
 }
 
