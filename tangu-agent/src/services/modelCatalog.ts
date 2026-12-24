@@ -42,6 +42,9 @@ export interface ModelCatalog {
   defaultModelId: string | null;
   backgroundModelId: string | null;
   imageModelId: string | null;
+  /** 视频模型(云端的 + 自带 Key 的;不进 models:它们不能聊天)。没接视频服务 / 没登录 / 老云端 = 空。 */
+  videoModels: Array<{ id: string; name: string; provider: string; own?: boolean }>;
+  videoModelId: string | null;
   asrModelId: string | null;
   fileTranscriptionModelId: string | null;
   visionModelId: string | null;
@@ -123,6 +126,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   let ttsModelId: string | null = null;
   let ttsVoice: string | null = null;
   let fimModels: ModelCatalog['fimModels'] = [];
+  const videos = deps().brain.videos?.models(AbortSignal.timeout(8_000)).catch(() => null) ?? null; // 和目录并行取,拿不到只是「视频」那一格空着
   try {
     // 优先按应用过滤(admin 的 project_model_configs);brain 未实现该可选方法 → 回退全局列表。
     const listForProject = deps().brain.models.listModelsForProject;
@@ -153,7 +157,7 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
   for (const m of cloud) {
     if (!m?.id) continue;
     // 只做补全的模型(modelType 'fim')不能聊天:就算老 / 新云端把它混进了 models,也别让下面的兜底把它当 llm 放进聊天菜单。
-    if (m.modelType === 'fim') continue;
+    if (m.modelType === 'fim' || m.modelType === 'video_gen') continue;
     // 已知类型(生图/语音识别)透传,未知归 llm。旧版只透传 image_gen,把 asr 静默拍成 llm。
     const mType = m.modelType === 'image_gen' || m.modelType === 'asr' ? m.modelType : 'llm';
     const win = effectiveContextWindowInfo(m.id, m);
@@ -186,6 +190,10 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     });
   }
 
+  const video = await videos;
+  // 没定价的拍不了,不列出来让人选
+  const videoModels = (video?.models ?? []).filter((m) => !m.priced || m.priced.length > 0).map((m) => ({ id: m.id, name: m.name, provider: m.provider, ...(m.priced ? {} : { own: true }) }));
+
   // 选择器按 id 选用 → 按 id 去重兜底(direct 已前缀化,正常不会撞)。
   const seen = new Set<string>();
   const unique = models.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
@@ -195,6 +203,8 @@ export async function listModelCatalog(profile: AppProfile): Promise<ModelCatalo
     defaultModelId: defaultModelId || profile.defaultModelId || null,
     backgroundModelId,
     imageModelId,
+    videoModels,
+    videoModelId: video?.defaultModelId ?? null,
     asrModelId,
     fileTranscriptionModelId,
     visionModelId,
