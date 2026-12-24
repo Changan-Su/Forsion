@@ -77,7 +77,8 @@ function scaleRects<T extends Measured>(proto: T, elementOf: (target: T) => Elem
 
 /** 没有 `currentCSSZoom` 的内核才动手;返回动没动。 */
 export function installLegacyZoom(): boolean {
-  if ('currentCSSZoom' in Element.prototype) return false
+  // DOM 类型里已有这个属性,不转成 object 的话 TS 会把后面的 Element.prototype 收窄成 never
+  if ('currentCSSZoom' in (Element.prototype as object)) return false
   const probe = document.createElement('div')
   probe.style.cssText = 'position:fixed;visibility:hidden;width:10px;height:0;zoom:2'
   document.documentElement.appendChild(probe)

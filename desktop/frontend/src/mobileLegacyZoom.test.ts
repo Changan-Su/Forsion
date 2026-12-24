@@ -5,7 +5,6 @@
 import { UI_ZOOM_EVENT } from '@lcl/engine'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-type Zoomed = Element & { currentCSSZoom?: number }
 const native = {
   box: Element.prototype.getBoundingClientRect, boxes: Element.prototype.getClientRects,
   rangeBox: Range.prototype.getBoundingClientRect, rangeBoxes: Range.prototype.getClientRects,
@@ -48,13 +47,13 @@ beforeEach(() => {
   document.body.innerHTML = `<main data-zoom="1.15"><p id="a" data-at="230">text</p><p id="b" data-at="46"></p></main><i id="c" data-at="115"></i>`
 })
 afterEach(() => {
-  delete (Element.prototype as Zoomed).currentCSSZoom
+  Reflect.deleteProperty(Element.prototype, 'currentCSSZoom')
   Object.assign(Element.prototype, { getBoundingClientRect: native.box, getClientRects: native.boxes, checkVisibility: native.visible })
   Object.assign(Range.prototype, { getBoundingClientRect: native.rangeBox, getClientRects: native.rangeBoxes })
   window.getComputedStyle = native.style
   globalThis.getComputedStyle = native.style
 })
-const $ = (id: string): Zoomed & HTMLElement => document.getElementById(id)!
+const $ = (id: string): HTMLElement => document.getElementById(id)!
 
 it('gives rectangles in screen px on a kernel that divides them by the zoom', async () => {
   kernel(true)
@@ -66,7 +65,8 @@ it('gives rectangles in screen px on a kernel that divides them by the zoom', as
     const r = $(id).getBoundingClientRect()
     expect([r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100)).toEqual([left, left, 100, 20])
     const l = $(id).getClientRects()
-    expect([l.length, l[0].left, l.item(0)!.right, l.item(1)].map((n) => (n === null ? n : Math.round(n)))).toEqual([1, left, left + 100, null])
+    expect([l.length, l[0].left, l.item(0)!.right].map(Math.round)).toEqual([1, left, left + 100])
+    expect(l.item(1)).toBeNull()
   }
 })
 
@@ -86,7 +86,7 @@ it('counts the zoom above a shadow root', async () => {
   const inner = document.createElement('b')
   inner.dataset.at = '92'
   $('b').attachShadow({ mode: 'open' }).append(inner)
-  expect((inner as Zoomed).currentCSSZoom).toBeCloseTo(1.3225)
+  expect(inner.currentCSSZoom).toBeCloseTo(1.3225)
   expect(inner.getBoundingClientRect().left).toBeCloseTo(92)
   const range = document.createRange() // starts in the shadow root itself, not in an element
   range.selectNode(inner)
