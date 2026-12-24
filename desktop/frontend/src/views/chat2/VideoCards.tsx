@@ -27,6 +27,18 @@ import './videoCards.css'
 registerMessages({
   'video.kind': { zh: '拍视频', en: 'Video' },
   'video.why': { zh: '你点开拍才开始', en: 'Nothing is filmed until you press Film' },
+  'video.revised': { zh: '按你说的改了{what}', en: 'Changed as you asked: {what}' },
+  'video.list.sep': { zh: '、', en: ', ' },
+  'video.list.and': { zh: '和', en: ' and ' },
+  'video.field.prompt': { zh: '描述', en: 'description' },
+  'video.field.model': { zh: '模型', en: 'model' },
+  'video.field.duration': { zh: '时长', en: 'length' },
+  'video.field.ratio': { zh: '画幅', en: 'aspect ratio' },
+  'video.field.resolution': { zh: '清晰度', en: 'resolution' },
+  'video.field.count': { zh: '条数', en: 'number of clips' },
+  'video.field.audio': { zh: '声音', en: 'sound' },
+  'video.field.firstFrame': { zh: '首帧', en: 'first frame' },
+  'video.field.lastFrame': { zh: '尾帧', en: 'last frame' },
   'video.fromChild': { zh: '「{title}」要的', en: 'Requested by “{title}”' },
   'video.fromChildUntitled': { zh: '子会话要的', en: 'Requested by a side conversation' },
   'video.shoot': { zh: '开拍', en: 'Film' },
@@ -95,7 +107,7 @@ registerMessages({
   'video.noLastFrame': { zh: '没取到最后一帧，再试一次。', en: 'Couldn’t read the last frame. Try again.' },
   'video.failed': { zh: '没拍成：{reason}', en: 'Not filmed: {reason}' },
   'video.failedOne': { zh: '有 {n} 条没拍成：{reason}', en: '{n} not filmed: {reason}' },
-  'video.notCharged': { zh: '没有扣。', en: 'Nothing was charged.' },
+  'video.notCharged': { zh: '没有扣。', en: ' Nothing was charged.' },
   'video.tryAgain': { zh: '再试一次', en: 'Try again' },
   'video.strip': { zh: '{n} 段视频在拍', en: '{n} videos filming' },
   'video.stripOne': { zh: '1 段视频在拍', en: '1 video filming' },
@@ -189,6 +201,13 @@ function useTicketFile(sessionId: string, id: string, file: Parameters<typeof vi
 
 // ── 确认卡 ──
 
+/** 卡头「拍视频 ·」后面那句:Agent 刚改过就写改了哪几项。 */
+export function videoWhy(ticket: VideoTicket, t: Tr): string {
+  const parts = (ticket.revised ?? []).map((f) => t(`video.field.${f}`))
+  if (!parts.length) return t('video.why')
+  return t('video.revised', { what: parts.length === 1 ? parts[0] : parts.slice(0, -1).join(t('video.list.sep')) + t('video.list.and') + parts[parts.length - 1] })
+}
+
 function Chip({ label, name, id, disabled, menu }: { label: string; name: string; id: string; disabled?: boolean; menu?: () => SheetMenu }) {
   const [open, setOpen] = useState(false)
   const dismiss = useRef<(() => void) | null>(null)
@@ -201,7 +220,7 @@ function Chip({ label, name, id, disabled, menu }: { label: string; name: string
         if (open) { dismiss.current?.(); return }
         const el = e.currentTarget, r = el.getBoundingClientRect()
         setOpen(true)
-        dismiss.current = openMenu({ menu: menu(), x: r.left, y: r.bottom + 4, trigger: el, align: 'start', className: 'ctx-video-param', onClose: () => { dismiss.current = null; setOpen(false) } })
+        dismiss.current = openMenu({ menu: menu(), x: r.left, y: r.bottom + 4, trigger: el, align: 'start', prefer: 'above', className: 'ctx-video-param', onClose: () => { dismiss.current = null; setOpen(false) } })
       }}
     ><span>{label}</span><ChevronDown size={12} aria-hidden="true" /></button>
   )
@@ -448,7 +467,7 @@ function Failed({ ticket, sessionId }: { ticket: VideoTicket; sessionId: string 
   return (
     <div className="t2v-fail" role="status">
       <CircleAlert size={14} aria-hidden="true" />
-      <span>{bad.length < ticket.clips.length ? t('video.failedOne', { n: bad.length, reason }) : t('video.failed', { reason })}{free ? ` ${t('video.notCharged')}` : ''}</span>
+      <span>{bad.length < ticket.clips.length ? t('video.failedOne', { n: bad.length, reason }) : t('video.failed', { reason })}{free ? t('video.notCharged') : ''}</span>
     </div>
   )
 }
@@ -459,7 +478,8 @@ function shapeOf(ratio: string): number {
   const [w, h] = ratio.split(':').map(Number)
   return w > 0 && h > 0 ? w / h : 16 / 9
 }
-const screenStyle = (shape: number): CSSProperties => ({ width: shape >= 1 ? LONG_SIDE : Math.round(LONG_SIDE * shape), aspectRatio: String(shape) })
+// 写成 min() 而不是固定宽 + max-width:后者会把窄列的外层撑宽,画面右边被切掉
+const screenStyle = (shape: number): CSSProperties => ({ width: `min(${shape >= 1 ? LONG_SIDE : Math.round(LONG_SIDE * shape)}px, 100%)`, aspectRatio: String(shape) })
 
 function elapsed(ms: number, t: Tr): string {
   const s = Math.max(0, Math.floor(ms / 1000))

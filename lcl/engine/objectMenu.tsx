@@ -32,9 +32,11 @@ export interface MenuAt {
   trigger?: HTMLElement
   /** 和 trigger 对齐哪一边。缺省 end(「⋯」往左展开);start = 左缘对齐(药丸、下拉)。 */
   align?: 'start' | 'end'
+  /** 先往哪边开,那边放不下翻到另一边。缺省 below;贴着输入框的按钮用 above,免得菜单盖住输入框。 */
+  prefer?: 'below' | 'above'
 }
 
-export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, align = 'end', managed }: MenuAt & { managed?: boolean; menu: SheetMenu; onClose: () => void }): React.ReactElement {
+export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, align = 'end', prefer, managed }: MenuAt & { managed?: boolean; menu: SheetMenu; onClose: () => void }): React.ReactElement {
   useMenuSession(!managed, onClose)
   const ref = useRef<HTMLDivElement | null>(null)
   const anchor = useMemo(() => trigger ? rectAnchor(trigger, () => trigger.getBoundingClientRect()) : null, [trigger])
@@ -77,6 +79,7 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       y={y}
       anchor={anchor}
       gap={4}
+      prefer={prefer}
       alignEnd={!!trigger && align === 'end'}
       style={zIndex != null ? { zIndex } : undefined}
       innerRef={(el) => { ref.current = el }}

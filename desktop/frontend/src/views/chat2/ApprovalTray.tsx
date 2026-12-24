@@ -22,7 +22,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import type { TrayItem } from './approvalQueue'
 import type { PendingCreation, PendingHuman, PendingTask } from './pendingTasks'
 import { useFocusedTicket, type PendingVideo } from './videoTickets'
-import { VideoTicketCard } from './VideoCards'
+import { VideoTicketCard, videoWhy } from './VideoCards'
 import { HumanUpdateCard } from '../../components/HumanUpdateCard'
 import { CreationCardView } from './CreationCards'
 import { useApp } from '../../stores/appStore'
@@ -430,7 +430,7 @@ function deckHead(cur: DeckItem, t: Tr): { kind: string; why: string; whyAttrs?:
   if (cur.kind === 'notice') return { kind: t('deck.kind.notice'), why: '' }
   if (cur.kind === 'video') {
     const { from } = cur.ticket
-    return { kind: t('video.kind'), why: join(from ? (from.title ? t('video.fromChild', { title: from.title }) : t('video.fromChildUntitled')) : '', t('video.why')) }
+    return { kind: t('video.kind'), why: join(from ? (from.title ? t('video.fromChild', { title: from.title }) : t('video.fromChildUntitled')) : '', videoWhy(cur.ticket, t)) }
   }
   if (cur.kind === 'human') return { kind: t('deck.kind.human'), why: cur.agentName ? t('deck.from', { name: cur.agentName }) : '' }
   return { kind: t('deck.kind.creation'), why: '' }

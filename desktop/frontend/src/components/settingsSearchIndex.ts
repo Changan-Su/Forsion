@@ -66,7 +66,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'memory-emoji', tab: 'memory', anchor: 'memory-emoji', labelKey: 'memoryUi.autoEmoji', keywords: '图标 emoji 会话图标 icon' },
   { id: 'memory-summary', tab: 'memory', anchor: 'memory-summary', labelKey: 'memoryUi.summary', keywords: '摘要 会话摘要 summary', needs: ['desktop'] },
   { id: 'memory-title-follows', tab: 'memory', anchor: 'memory-title-follows', labelKey: 'memoryUi.titleFollows', keywords: '更新标题 随对话 title update', needs: ['desktop'] },
-  { id: 'default-models', tab: 'model', sub: 'm-models', labelKey: 'modelsettings.defaults', keywords: '默认模型 后台任务 图像识别 图像生成 翻译 跟随 default model background vision image translate 额度用完 后备 换模型 quota fallback 通道 并发 同时请求 限流 排队 channel concurrency rate limit' },
+  { id: 'default-models', tab: 'model', sub: 'm-models', labelKey: 'modelsettings.defaults', keywords: '默认模型 后台任务 图像识别 图像生成 视频生成 翻译 跟随 default model background vision image video translate 额度用完 后备 换模型 quota fallback 通道 并发 同时请求 限流 排队 channel concurrency rate limit' },
   // 提供方、联网搜索 11-26 并进「模型与服务」(m-display);id 不变 —— 引擎的提示词与 Agent 的 open-settings 清单按 id 找
   { id: 'model-providers', tab: 'model', sub: 'm-display', anchor: 'model-sources', labelKey: 'modelsettings.providers', keywords: '提供方 服务商 连接 apikey provider connection 添加模型 add model' },
   { id: 'masking', tab: 'model', sub: 'm-display', anchor: 'masking', labelKey: 'maskset.title', keywords: '脱敏 遮住 密钥 令牌 隐私 占位符 mask redact secret privacy placeholder' },

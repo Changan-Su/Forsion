@@ -137,7 +137,7 @@ export const videoProvider: ToolProvider = {
           const changes = prompt !== undefined || first !== undefined || last !== undefined || PARAMS.some((k) => args[k] !== undefined);
           if (!changes) return status(row);
           if (row.state !== 'draft') return `Error: ${status(row)} It can no longer be changed. Make a new card (without ticket_id) if the user wants another version.`;
-          const { row: next, quote } = await editTicket(ctx.userId, row.id, { prompt, params, firstFrame: first, lastFrame: last });
+          const { row: next, quote } = await editTicket(ctx.userId, row.id, { prompt, params, firstFrame: first, lastFrame: last }, 'agent');
           return `Updated video card ${next.id}: ${describe(next)}.${adjustedNote(next, quote.adjusted)} ${WAIT}`;
         }
 

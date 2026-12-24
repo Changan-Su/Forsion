@@ -111,6 +111,14 @@ it('① 出卡后自己报价;报价回来、过了冷却才能点;点了带着�
   expect(q('[data-video-strip]')?.textContent).toBe('1 段视频在拍')
 })
 
+it('① 卡头:刚出的写「你点开拍才开始」,Agent 改过的写改了哪几项', async () => {
+  const head = () => q('.t2c-apv-top')?.textContent
+  await open(ticket()); expect(head()).toContain('你点开拍才开始')
+  for (const [revised, says] of [[['duration'], '按你说的改了时长'], [['model', 'duration', 'prompt'], '按你说的改了模型、时长和描述']] as const) {
+    V.resetVideoTickets(); await open(ticket({ revised: [...revised] })); expect(head()).toContain(says)
+  }
+})
+
 it('① 回车不开拍', async () => {
   await open(ticket()); await settle(400)
   const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
@@ -214,7 +222,7 @@ it('④ 自带 Key:不写预计,没有报价 id 也能开拍', async () => {
 
 it('⑤ 没拍成写原因和「没有扣」;排队中能取消;放了 7 天的不进卡片堆,点一下放回来', async () => {
   await open(ticket({ state: 'failed', clips: [{ index: 0, state: 'failed', error: { code: 'content_rejected', message: 'DataInspectionFailed' } }] }))
-  expect(q('.t2v-fail')?.textContent).toBe('没拍成：内容没有通过模型厂商的审核。（DataInspectionFailed） 没有扣。')
+  expect(q('.t2v-fail')?.textContent).toBe('没拍成：内容没有通过模型厂商的审核。（DataInspectionFailed）没有扣。')
   V.resetVideoTickets(); await open(ticket({ rev: 4, state: 'shooting', clips: [{ index: 0, state: 'queued' }] }))
   expect(q('.t2v-wait')?.textContent).toBe('排队中')
   expect(q('[data-video-cancel]')?.textContent).toBe('取消')

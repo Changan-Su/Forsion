@@ -13,7 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { VideoClipView, VideoParams, VideoQuote, VideoTicket, VideoTicketState } from '../contracts/videoTickets.js';
+import type { VideoClipView, VideoParams, VideoQuote, VideoTicket, VideoTicketField, VideoTicketState } from '../contracts/videoTickets.js';
 import { query } from '../core/db.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { tanguHome } from '../core/tanguHome.js';
@@ -51,6 +51,7 @@ interface TicketData {
   frames: { first?: Frame; last?: Frame };
   anchorId: string; openedAt: number; attempt: number; notWaiting?: boolean;
   notice?: { code: string; message: string };
+  revised?: VideoTicketField[];
   /** 会话已经删了,等在拍的存好就删这张单。 */
   orphan?: boolean;
   shot?: Shot;
@@ -164,8 +165,18 @@ export async function createTicket(where: { userId: string; sessionId: string; s
   return { row: (await getTicket(where.userId, id))!, adjusted: quoted.adjusted };
 }
 
-/** 改单(工具)和报价(界面)共用:合并改动、让云端归一参数,参数变了才存。patch 里没有的不动。 */
-export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}): Promise<{ row: TicketRow; quote: VideoQuote }> {
+/** 卡上看得见的哪几项变了。画幅跟着首帧走时不单独算一项。 */
+function changedFields(from: TicketData, to: TicketData): VideoTicketField[] {
+  const params = (['model', 'duration', 'ratio', 'resolution', 'count', 'audio'] as const)
+    .filter((k) => from.params[k] !== to.params[k] && !(k === 'ratio' && to.frames.first));
+  return [
+    ...params, ...(from.prompt === to.prompt ? [] : ['prompt' as const]),
+    ...(from.frames.first?.sha256 === to.frames.first?.sha256 ? [] : ['firstFrame' as const]),
+    ...(from.frames.last?.sha256 === to.frames.last?.sha256 ? [] : ['lastFrame' as const]),
+  ];
+}
+/** 改单(工具,by = agent)和报价(界面)共用:合并改动、让云端归一参数,参数变了才存。patch 里没有的不动。 */
+export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}, by: 'user' | 'agent' = 'user'): Promise<{ row: TicketRow; quote: VideoQuote }> {
   const videos = videosBrain();
   const prompt = patch.prompt === undefined ? undefined : cleanPrompt(patch.prompt);
   const start = await getTicket(userId, id);
@@ -188,6 +199,8 @@ export async function editTicket(userId: string, id: string, patch: { prompt?: s
     const data = apply(row.data);
     const quote = await videos.quote(wanted(data, patch.params));
     const next: TicketData = { ...data, params: quote.params, ...(quote.params.model === data.params.model ? {} : { modelName: await modelName(videos, quote.params.model) }) };
+    const fields = changedFields(row.data, next);
+    if (fields.length) { if (by === 'agent') next.revised = fields; else delete next.revised; }
     if (JSON.stringify(next) === JSON.stringify(row.data)) return { row, quote };
     delete next.notice;
     let raced = false;
@@ -506,7 +519,7 @@ export function ticketView(row: TicketRow, viewedFrom = row.sessionId): VideoTic
     frames: { ...(data.frames.first ? { first: shownFrame(data.frames.first) } : {}), ...(data.frames.last ? { last: shownFrame(data.frames.last) } : {}) },
     clips: clipsOf(row), ...(data.notWaiting ? { notWaiting: true } : {}), ...(data.notice ? { notice: { ...data.notice, message: noLinks(data.notice.message) } } : {}),
     ...(row.state === 'shooting' && troubles.has(row.id) ? { trouble: noLinks(troubles.get(row.id)!) } : {}),
-    openedAt: data.openedAt, createdAt: row.createdAt,
+    ...(data.revised ? { revised: data.revised } : {}), openedAt: data.openedAt, createdAt: row.createdAt,
   };
 }
 export async function ticketFrame(userId: string, id: string, slot: 'first' | 'last'): Promise<{ mime: string; bytes: Buffer }> {

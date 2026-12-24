@@ -71,6 +71,7 @@ export interface VideoClipView {
   /** Present once the clip is on this computer. `path` is absolute. */
   file?: { name: string; path: string; bytes: number };
 }
+export type VideoTicketField = 'prompt' | 'model' | 'duration' | 'ratio' | 'resolution' | 'count' | 'audio' | 'firstFrame' | 'lastFrame';
 export type VideoTicketState = 'draft' | 'shooting' | 'done' | 'failed' | 'dismissed';
 export interface VideoTicket {
   id: string;
@@ -94,6 +95,8 @@ export interface VideoTicket {
   trouble?: string;
   /** Why the last press did not start anything (nothing was filmed or charged). */
   notice?: { code: string; message: string };
+  /** What the agent changed the last time it edited this card. Gone once the user changes something themselves. */
+  revised?: VideoTicketField[];
   /** When the card was last put in front of the user (ms). After VIDEO_TICKET_TTL_MS it folds into one line. */
   openedAt: number;
   createdAt: number;

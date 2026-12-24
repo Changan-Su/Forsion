@@ -111,6 +111,19 @@ describe('generate_video 只写单', () => {
     await card({ another: true });
     expect((await list()).tickets).toHaveLength(2);
   });
+  it('记下 Agent 改了哪几项;只看预计不动它,用户自己一改就清掉', async () => {
+    const id = await card();
+    const revised = async () => (await call('GET', '/agent/sessions/main/video-tickets')).body.tickets.find((t: VideoTicket) => t.id === id).revised;
+    expect(await revised(), '刚出的卡').toBeUndefined();
+    await say({ ticket_id: id, duration: 8, prompt: 'a cat stops and looks back' });
+    expect(await revised()).toEqual(['duration', 'prompt']);
+    await call('POST', `/agent/video-tickets/${id}/quote`, {});
+    expect(await revised(), '重新报价').toEqual(['duration', 'prompt']);
+    await say({ ticket_id: id, count: 2 });
+    expect(await revised(), '写最近那次').toEqual(['count']);
+    await call('POST', `/agent/video-tickets/${id}/quote`, { params: { duration: 5 } });
+    expect(await revised(), '用户自己改过').toBeUndefined();
+  });
   it('超出模型能力的值收进来并告诉模型', async () => {
     const id = await card();
     expect(await say({ ticket_id: id, duration: 99 })).toContain('duration (now 30)');
