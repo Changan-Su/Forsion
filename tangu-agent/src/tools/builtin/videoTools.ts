@@ -6,7 +6,7 @@ import { isMultiAccount } from '../../core/accountScope.js';
 import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { deps } from '../../seams/runtime.js';
-import type { VideoParams } from '../../contracts/videoTickets.js';
+import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
 import { createTicket, editTicket, getTicket, listTickets, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -114,7 +114,7 @@ export const videoProvider: ToolProvider = {
         last_frame: { type: 'string', description: 'Optional closing picture, same forms as first_frame. Needs a first frame.' },
         duration: { type: 'integer', description: 'Length in seconds. Omit unless the user asked for a length.' },
         aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], description: 'Only without a first frame; with one the clip takes its shape.' },
-        resolution: { type: 'string', enum: ['480p', '720p', '1080p', '4k'], description: 'Omit unless the user asked for one.' },
+        resolution: { type: 'string', enum: [...VIDEO_RESOLUTIONS], description: 'Omit unless the user asked for one.' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: 'How many takes of this same clip. Default 1.' },
         sound: { type: 'boolean', description: 'false for a silent clip. Default true.' },
         model: { type: 'string', description: 'Video model id. Omit to use the default.' },
