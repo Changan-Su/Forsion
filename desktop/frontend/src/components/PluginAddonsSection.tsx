@@ -588,7 +588,7 @@ function commandRows(base: AmadeusPlugin, plugins: AmadeusPlugin[], locale: 'zh'
 type SectionProps = {
   base: AmadeusPlugin
   grantAccount?: string | null
-  /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
+  /** 拓展的开关:和插件卡同一颗(按意图翻、亲手打开时解开熔断)。 */
   renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
   blockedLabel: (p: AmadeusPlugin) => string
 }

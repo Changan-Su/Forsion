@@ -366,8 +366,8 @@ interface PluginState {
   init(plugins?: AmadeusPlugin[]): void
   /** opts.quiet:调用方自己报了 plugin_lifecycle(带主进程半身的内置包开关),这里不再报。 */
   enable(id: string, opts?: { quiet?: boolean }): boolean
-  /** opts.reason:用户手拨停用时选的理由(遥测 v3,可不选);opts.quiet 同上。熔断等自动停用不带。 */
-  disable(id: string, opts?: { reason?: string; quiet?: boolean }): boolean
+  /** opts.quiet 同上。 */
+  disable(id: string, opts?: { quiet?: boolean }): boolean
   toggle(id: string): void
   /** Reconcile another window's persisted preference without replaying user-side automation effects. */
   syncDisabledPreferences(): void
@@ -4349,14 +4349,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     return null
   }
 
-  function disablePlugin(id: string, opts?: { reason?: string; quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
+  function disablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
     const saved = saveSwitch(id, true, saveDecision)
     if (!saved) localStops.add(id)
     const disabledIds = saved ?? withLocalStops(get().disabledIds)
     clearNoteRendererReload(id)
     const plugin = get().plugins.find((p) => p.id === id)
     const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
-    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
+    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable' })
     set({ disabledIds })
     const before = get().activeIds
     reconcile() // 依赖它的先停,再停它
