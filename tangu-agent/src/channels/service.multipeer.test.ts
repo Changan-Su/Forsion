@@ -150,6 +150,7 @@ beforeEach(() => {
   state.db = new Database(':memory:');
   state.db.exec(`
     CREATE TABLE tangu_wechat_bindings (id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, session_id TEXT, remote_approval_mode TEXT, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE tangu_channel_replies (run_id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, binding_id TEXT, state TEXT, attempts INTEGER, created_at TIMESTAMP);
     CREATE TABLE tangu_wechat_accounts (id TEXT PRIMARY KEY, user_id TEXT, wx_user_id TEXT, channel TEXT, status TEXT, created_at TIMESTAMP, updated_at TIMESTAMP);
     CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, model_id TEXT, agent_config TEXT, project_path TEXT, projectless BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
   `);

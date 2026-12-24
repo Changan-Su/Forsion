@@ -12,6 +12,7 @@ import { CHANNEL_DIR_NAME, channelHasCredentials, channelSettings, saveChannelSe
 import type { ChannelKind, ChannelOwner, ChannelSettings, PluginChannelSpec, SendResult } from './types.js';
 import { CHANNEL_KINDS } from './types.js';
 import { CHANNEL_NAME } from './messages.js';
+import { isProcessExiting } from '../services/runProgress.js';
 
 class ChannelHub {
   readonly wechatDriver = new WechatChannel();
@@ -140,14 +141,25 @@ class ChannelHub {
     // receive 立即返回 '':入站按 peer 串行分派后放手,run 回复经 driver.send 推送 —— 不占住驱动的轮询循环
     // (微信 / Telegram 的轮询都 await 这个回调;旧版 await 到 run 出第一条回复,期间的「停止」/status 读不到)。
     await svc.driver.start((msg) => svc.receive(msg));
+    svc.startSettling();
   }
 
-  /** 通道**完全停止**(禁用 / 断开 / 引擎退出):停传输层 + 兑现并释放全部挂起(待批审批按拒绝、询问答「通道已停止」)。 */
+  /** 启动恢复处理完上次留下的 run 之后调:各通道照欠账表接回 / 补发(还没起来的通道由 startChannel 自己开始)。 */
+  settleOwed(): void {
+    for (const svc of this.services.values()) svc.kickSettling();
+  }
+
+  /**
+   * 通道**完全停止**(禁用 / 断开):停传输层 + 中止并释放全部挂起(待批审批按拒绝、询问答「通道已停止」)。
+   * 引擎退出时只放手(detachForExit):在飞 run 由 drainRunsForExit 按停因收尾、排队的留在库里,下次启动续上后把结果发回来。
+   * 退出时也中止的话,run 会记上取消请求,重启后按「有人要它停」收尾,任务既不续、联系人也等不到回话。
+   */
   stopChannel(kind: ChannelKind): void {
     const svc = this.services.get(kind);
     if (!svc) return;
     svc.driver.stop();
-    svc.releasePending();
+    if (isProcessExiting()) svc.detachForExit();
+    else svc.releasePending();
   }
 
   /**
@@ -287,6 +299,10 @@ export const channelHub = new ChannelHub();
 
 export async function startChannels(): Promise<void> {
   await channelHub.startAll();
+}
+
+export function settleOwedChannelReplies(): void {
+  channelHub.settleOwed();
 }
 
 export function stopChannels(): void {
