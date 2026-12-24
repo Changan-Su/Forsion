@@ -1088,7 +1088,7 @@ const tabCountText = (list) => {
     await tapId('nativeChrome.close', r.nodes)
     assert.ok(await h.waitPage(cdp, `!(${settingsOpen})`, 5000), '× did not close settings')
     await shellBack('shell bar did not return after ×')
-    // system back from the settings home closes it (useAndroidBack) and stays in the app
+    // system back from the settings home closes it (useNativeBack) and stays in the app
     await settingsPageMode('zh', null)
     await tapId('nativeChrome.back') // detail → home
     await h.waitNodes((l) => (!h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 4000 })

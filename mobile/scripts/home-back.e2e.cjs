@@ -3,7 +3,7 @@
  *
  * 2026-08-30 用户实报「默认 Homepage View 空白,没有内容」。根因**不是主页渲染坏了**(它在任何
  * 尺寸/主题/冷热启动下都渲染得出内容,探针逐个证伪过),而是:
- *   `MobileRoot.useAndroidBack` 里判「已经在链底」的条件写的是 `active.type !== 'home'`,
+ *   `MobileRoot.useNativeBack` 里判「已经在链底」的条件写的是 `active.type !== 'home'`,
  *   而 v2.9.0 的主页落地页类型叫 **`homepage`** —— 于是在主页上按一下系统返回 = `closeLeaf`,
  *   单列壳的 closeLeaf 对唯一主 leaf 是「就地变 `home` 空态占位」(只有 logo 和一个新建按钮),
  *   随后被 200ms 节流的 saveCurrent 存进 `lcl_sc_layout_v1` → **重启也回不来**。
