@@ -1185,13 +1185,13 @@ function useMuseBackground(on: boolean, running: boolean) {
   const saveModel = (model: string) => {
     if (writing.current) return
     writing.current = true; setBusy(true); setError(undefined)
-    const id = ++serial.current
+    serial.current++ // 在途的读作废;写期间不会有新的读,写的响应一定是最新的
     void superSettings(homeTarget(), 'muse', { model })
-      .then((v) => { if (id === serial.current) setData(v) })
-      .catch(() => { if (id === serial.current) setError('save') })
+      .then(setData)
+      .catch(() => setError('save'))
       .finally(() => { writing.current = false; setBusy(false) })
   }
-  return { data, busy, error, saveModel }
+  return { data: on ? data : undefined, busy, error, saveModel } // 切到别的 Agent 后不带出卜算子的状态
 }
 
 /** 概览里的「后台模型」:改了立即生效,和 Super 页签那个是同一份。没读到就说没读到,不拿「跟随默认」顶。 */

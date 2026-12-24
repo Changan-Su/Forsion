@@ -74,6 +74,8 @@ async function main() {
     check('别的 Agent 概览照旧', await win.locator('[data-agent-profile=aria] [data-profile-field=model]').count() === 1 && await win.locator('[data-agent-profile=aria] [data-profile-field=museModel]').count() === 0)
 
     view.model = ''; view.failure = failure
+    await pick('卜算子', 'muse'); await pick('浣溪沙', 'aria')
+    check('从失败中的卜算子切走,别的 Agent 页头仍是待命', await text('.agent-character-title .agent-state') === '待命')
     await open('en'); await pick('Muse', 'muse')
     const en = await text('.agent-character-title .agent-state')
     check('英文文案', /^ChatGPT quota used up · resets /.test(en), en)
