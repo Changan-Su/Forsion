@@ -7,6 +7,7 @@
 //   F4 整板序列化:400 笔的板子上写一笔、双指平移 30 帧,期间都不许逐帧序列化整块白板。
 //   F5 停手后仍要核对一次盘面:外部写入盖掉的笔迹靠这一下补存。
 //   F6 写到一半关掉白板,已经写的部分在盘上。
+//   F8 抬手事件丢了:上一笔停在原处,后来的触摸不许一直被当成手掌。紧接着的那一笔被引擎用来收尾、写不出来(引擎原样),再下一笔要能写。
 //   F7 笔画的压感取法和引擎原来一致(手指没有压感,不许改走笔的那套)。
 //
 // F1–F3 每次都另跑一遍原版引擎(node_modules 里没打补丁的那份),必须红,否则台架量不出补丁。
@@ -45,6 +46,8 @@ async function open(browser, { seeds = 0, original = false } = {}) {
       const scene = { type: 'excalidraw', version: 2, source: 'check', elements, appState: { viewBackgroundColor: '#ffffff' }, files: {} }
       sessionStorage.setItem(file, `---\nexcalidraw-plugin: parsed\n---\n\n# Excalidraw Data\n\n## Drawing\n\`\`\`json\n${JSON.stringify(scene)}\n\`\`\`\n%%`)
     }
+    // F8: the page never hears this lift. Registered before the board loads, so nothing in it does either.
+    window.addEventListener('pointerup', (e) => { if (window.__dropUp && e.pointerType === 'touch') { window.__dropUp = false; e.stopImmediatePropagation() } }, true)
     // Whole-board serializations: anything this long is the scene.
     const stringify = JSON.stringify
     window.__serialized = 0
@@ -175,6 +178,20 @@ const scenarios = {
     for (const e of await s.saved()) out.push({ sim: e.simulatePressure, same: e.simulatePressure ? e.pressures.length === 0 : e.pressures.length === e.points.length })
     await s.close()
     return { ok: out.length === 2 && out[0].sim && !out[1].sim && out.every((x) => x.same), detail: JSON.stringify(out) }
+  },
+  async F8(b, o) {
+    const s = await open(b, o)
+    await s.p.evaluate(() => { window.__dropUp = true })
+    const line = async (y) => {
+      const q = (i) => ({ x: 80 + i * 6, y, id: 1 })
+      await s.touch('touchStart', [q(0)])
+      for (let i = 1; i <= 14; i++) { await s.touch('touchMove', [q(i)]); await s.frame() }
+      await s.touch('touchEnd', []); await s.p.waitForTimeout(400)
+    }
+    await line(300); await line(420); await line(500)
+    const els = await s.saved()
+    await s.close()
+    return { ok: els.length === 2 && els.every((e) => Math.abs(e.width - 84) < 3 && e.height < 3) && Math.abs(els[1].y - els[0].y - 200) < 3, detail: `三笔里留下 ${els.length} 笔(应为第 1、3 笔),${JSON.stringify(els.map((e) => [Math.round(e.width), Math.round(e.height)]))}` }
   },
 }
 
