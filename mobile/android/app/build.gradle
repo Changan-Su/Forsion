@@ -111,6 +111,8 @@ android {
                 resValue 'string', 'title_activity_main', 'Forsion Preview'
             }
             buildConfigField 'boolean', 'NATIVE_PREVIEW_SAMPLE', project.hasProperty('nativePreviewSample') ? 'true' : 'false'
+            // 并装预览包才有的试用开关(我 → 切换动画)认它:AppActivity 只在它为真时注册 NativeSlidePlugin。
+            buildConfigField 'boolean', 'NATIVE_PREVIEW', previewId ? 'true' : 'false'
             //   -PnativePreviewFast    = 同上的并装预览,但不带「可调试」标记(签名仍是 debug 的):可调试的包里 ART 不做优化,
             //                            原生那几块(半屏、Dock、胶囊)比正式包慢,拿它感受「手感」会冤枉原生层。给人上手试的包用这个。
             //                            WebView 的远程调试照旧开着(AppActivity 认 WEBVIEW_INSPECTABLE):台架要连页面,
@@ -121,6 +123,7 @@ android {
         }
         release {
             buildConfigField 'boolean', 'NATIVE_PREVIEW_SAMPLE', 'false'
+            buildConfigField 'boolean', 'NATIVE_PREVIEW', 'false'
             buildConfigField 'boolean', 'WEBVIEW_INSPECTABLE', 'false'
             if (System.getenv("ANDROID_KEYSTORE_PATH")) {
                 signingConfig signingConfigs.release
