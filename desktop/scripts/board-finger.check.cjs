@@ -3,7 +3,8 @@
 //
 //   F1 丢点:一帧里连发好几下移动,每个采样都要留下。
 //   F2 断笔:写开以后手掌落下 / 抬起,这一笔接着画完,视口不动。
-//   F3 双指缩放:画笔工具下照样能缩放,先落的那根手指不留墨点,撤销里也没有多出一步。
+//   F3 双指缩放:画笔工具下照样能缩放,先落的那根手指不留墨点,撤销里也没有多出一步,文件里不多元素(每次缩放都走这里)。
+//   F9 先落的手指停久了、那一点已经存进文件:再落第二根时要留删除标记,撤销里同样不多一步。
 //   F4 整板序列化:400 笔的板子上写一笔、双指平移 30 帧,期间都不许逐帧序列化整块白板。
 //   F5 停手后仍要核对一次盘面:外部写入盖掉的笔迹靠这一下补存。
 //   F6 写到一半关掉白板,已经写的部分在盘上。
@@ -128,7 +129,20 @@ const scenarios = {
     const marks = await s.tombstones()
     const zoomed = before !== (await pixels())
     await s.close()
-    return { ok: left.length === 0 && marks === 1 && zoomed && !undo, detail: `留下 ${left.length} 笔,删除标记 ${marks} 个,缩放生效:${zoomed},撤销可点:${undo}` }
+    return { ok: left.length === 0 && marks === 0 && zoomed && !undo, detail: `留下 ${left.length} 笔,删除标记 ${marks} 个,缩放生效:${zoomed},撤销可点:${undo}` }
+  },
+  async F9(b, o) {
+    const s = await open(b, { ...o, seeds: 6 })
+    const one = (k) => ({ x: 160 - k * 0.3, y: 420, id: 1 })
+    await s.touch('touchStart', [one(0)]); await s.frame()
+    for (let k = 1; k <= 20; k++) { await s.touch('touchMove', [one(k)]); await s.frame() }
+    const inFile = (await s.saved(2000)).length
+    await s.touch('touchStart', [one(20), { x: 230, y: 420, id: 2 }]); await s.frame()
+    for (let i = 1; i <= 12; i++) { await s.touch('touchMove', [{ x: 154 - i * 4, y: 420, id: 1 }, { x: 230 + i * 4, y: 420, id: 2 }]); await s.frame() }
+    await s.touch('touchEnd', [])
+    const left = (await s.saved()).length, marks = await s.tombstones(), undo = await s.undoable()
+    await s.close()
+    return { ok: inFile === 1 && left === 0 && marks === 1 && !undo, detail: `落第二指前文件里 ${inFile} 笔,之后 ${left} 笔、删除标记 ${marks} 个,撤销可点:${undo}` }
   },
   async F4(b, o) {
     const s = await open(b, { ...o, seeds: 400 })
