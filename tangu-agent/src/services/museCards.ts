@@ -184,7 +184,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
     const counts = new Map<InboxCategory, number>();
     for (const r of rows || []) {
       const c = inboxCategory(r);
-      if (cfg.inboxIgnored.includes(c)) continue;
+      if (c === 'quota-pause' || cfg.inboxIgnored.includes(c)) continue;
       if (listedBefore(r, listings, now)) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
     }

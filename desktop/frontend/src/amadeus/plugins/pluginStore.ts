@@ -199,6 +199,9 @@ import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
 import { createStageApi } from './stageCtx'
+import { createClipboardApi } from './clipboardCtx'
+import { createFilesApi } from './filesCtx'
+import { CHAT_IMAGE_MAX_COUNT, normalizeChatImages } from '../../../../shared/chatHandoff'
 import { addRibbonAction } from './ribbonAction'
 import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
@@ -2563,11 +2566,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const release = scope.own('subscription', () => { if (ownEngines.get(id) === token) ownEngines.delete(id); off() }, 'translationEngine')
       return release
     } : undefined
+    // 剪贴板与真实文件(2026-12-24):只有本机 Electron 桌面有桥;剪贴板还要清单声明,主进程再核一遍盘上的清单
+    const caps = get().plugins.find((p) => p.id === pluginId)?.capabilities ?? []
+    const clipboardApi = isElectronHost() && caps.includes('clipboard')
+      ? createClipboardApi({ pluginId, capabilities: caps, alive: ctxAlive, own: (off) => scope.own('subscription', off, 'clipboard') }) : undefined
+    const filesApi = isElectronHost() ? createFilesApi(ctxAlive) : undefined
     const ctx: PluginContext = {
     app: appApi,
     account: scopedAccount,
     ...(net ? { net } : {}),
     ...(secrets ? { secrets } : {}),
+    ...(clipboardApi ? { clipboard: clipboardApi } : {}),
+    ...(filesApi ? { files: filesApi } : {}),
     // 包内资产(2026-12-18):每次调用现查插件表,升级后拿到的是新版本的根;停用后一律 null。
     // 只有本机 Electron 桌面有 forsion-plugin: 协议:别的端显式返回 null,不靠「恰好没下发字段」
     assets: { url: (rel) => (ctxAlive() && isElectronHost() ? pluginAssetUrl(get().plugins.find((p) => p.id === pluginId), rel) : null) },
@@ -3804,10 +3814,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
             ...(readTangu()?.startChat
               ? {
                   chatSelection: true as const,
-                  startChat: async (o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<TanguStartChatResult> => {
+                  chatImages: true as const,
+                  startChat: async (o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']; images?: ReadonlyArray<{ bytes: Uint8Array; name?: string; mime?: string }> }): Promise<TanguStartChatResult> => {
                     if (!ctxAlive()) return { ok: false, error: 'plugin disabled' }
                     const probe = readTangu()
                     if (!probe?.startChat) return { ok: false, error: 'startChat is not available on this host' }
+                    const images = normalizeChatImages(o?.images)
+                    if (!images) return { ok: false, error: `images must be up to ${CHAT_IMAGE_MAX_COUNT} PNG / JPEG / WebP / GIF pictures of at most 20 MB` }
                     const agent = typeof o?.agent === 'string' ? o.agent.trim() : ''
                     // 「本插件的 Agent」= 清单里有 **且** 引擎当初是从本插件播种的它(主进程比 .bundle-origin 标记)。
                     // 只看清单会放行撞名:同 slug 已存在(用户自建 / xyra / 别家插件先播)时引擎永不覆盖,
@@ -3820,10 +3833,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
                     }
                     const folder = typeof o?.folder === 'string' ? o.folder.trim().replace(/[\\/]+$/, '') : ''
                     const cwd = (folder && appApi.hostPath?.(folder)) || undefined
+                    // 小窗没有完整的对话界面:草稿交给主窗,在那边走同一个函数(multiWindow.ts 的 onChatHandoff)
+                    if (windowKind() === 'mini' && window.tangu?.chatHandoff && (images.length || !(o?.send && own))) {
+                      const prompt = String(o?.prompt ?? '')
+                      if (!prompt.trim() && !images.length) return { ok: false, error: 'prompt is required' }
+                      window.tangu.chatHandoff({ prompt, files: images, ...(agent ? { agent } : {}), ...(o?.modelId ? { modelId: o.modelId } : {}), ...(o?.thinkingLevel ? { thinkingLevel: o.thinkingLevel } : {}), ...(cwd ? { cwd } : {}) })
+                      return { ok: true }
+                    }
                     return probe.startChat({
                       ...(agent ? { agent } : {}),
                       prompt: String(o?.prompt ?? ''),
                       send: !!o?.send && own,
+                      ...(images.length ? { images } : {}),
                       ...(o?.modelId ? { modelId: o.modelId } : {}),
                       ...(o?.thinkingLevel ? { thinkingLevel: o.thinkingLevel } : {}),
                       ...(cwd ? { cwd } : {}),

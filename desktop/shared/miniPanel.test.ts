@@ -51,4 +51,9 @@ describe('miniEntityKey (Mini 多开:按实体复用)', () => {
     expect('pin' in normalizeMiniOpenOptions({ view: { type: 'v' }, pin: 'no' })!).toBe(false)
     expect(miniEntityKey(normalizeMiniOpenOptions({ view: { type: 'v' }, pin: false }))).toBe(miniEntityKey({ view: { type: 'v' } }))
   })
+  it('height: only a number inside the window limits survives; not part of identity', () => {
+    expect(normalizeMiniOpenOptions({ spaceId: 'a', height: 520.4 })?.height).toBe(520)
+    for (const height of [159, 901, NaN, '520', null]) expect('height' in normalizeMiniOpenOptions({ spaceId: 'a', height })!).toBe(false)
+    expect(miniEntityKey(normalizeMiniOpenOptions({ spaceId: 'a', height: 520 }))).toBe(miniEntityKey({ spaceId: 'a' }))
+  })
 })

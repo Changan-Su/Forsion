@@ -59,12 +59,14 @@ import { MUSE_ONBOARDING_DAILY_CAP, MUSE_ONBOARDING_MS, ensureMuseOnboarding, on
 import { readActivityLines, readUserActivityStamps, activityRhythm, activitySince, parseActivityTs, type ActivityRhythm } from './userActivity.js';
 import { notRemoteTaintedSql } from './remoteTaint.js';
 import { museStateFile, readLastCycleAt, readMuseSessionId, patchMuseState, getMuseSleep, setMuseSleep, readSpaceLayoutToldAt, type MuseSleep } from './museState.js';
-import { loadTriggers, evaluateTriggers, markTriggersFired, triggerEpoch, disableTriggers, disableTriggersWithReasons, buildTriggerKickoff, type MuseTrigger, type EventCursor, type DbLike } from './museTriggers.js';
+import { loadTriggers, peekTriggers, evaluateTriggers, markTriggersFired, triggerEpoch, disableTriggers, disableTriggersWithReasons, buildTriggerKickoff, type MuseTrigger, type EventCursor, type DbLike } from './museTriggers.js';
 import { loadCursors, setCursors, pruneCursors } from './dbCursors.js';
 import { readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { launchAutomationTriggers, launchDueSchedules, advanceSelfCursors } from './automation.js';
-import { drainAutomation } from './automationDrain.js';
+import { drainAutomation, isAgentRule } from './automationDrain.js';
+import { buildCarry, catchUpNote, currentPause, dbTimeMs, isBlocked, liveOwedRules, noteOwed, notePauseLaunch, roundQuotas, settleQuota, shouldResume, splitOwed, type MuseCarry, type Pause } from './museQuota.js';
+import type { QuotaPauseView, RoundQuota } from '../contracts/quotaPause.js';
 import { remoteLocked } from './remoteLock.js'; // P1-K2
 import { noteRemoteEntriesCarried } from './remoteCreated.js'; // P1-K2
 import { ledger } from './telemetryLedger.js';
@@ -246,13 +248,6 @@ async function flushJournal(): Promise<void> {
   }
 }
 
-/** 库里的时间列 → epoch ms:SQLite 的 CURRENT_TIMESTAMP 是不带时区的 UTC 串,PG 回 Date。读不出 → NaN。 */
-function dbTimeMs(v: unknown): number {
-  if (v instanceof Date) return v.getTime();
-  const s = String(v || '');
-  return s ? Date.parse(s.replace(' ', 'T') + (/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(s) ? '' : 'Z')) : NaN;
-}
-
 /** 周期收尾的计数(遥测账本):结果、token、耗时(run 最后一次更新 − 周期开始)、没产出的周期。 */
 function noteCycleEnd(pj: { runId: string; startedAt: number }, run: { status: string; tokens_total: unknown; updated_at: unknown }): void {
   const status = String(run.status);
@@ -391,7 +386,7 @@ function log(msg: string): void {
 function isLocal(): boolean {
   try { return !!deps().profile.capabilities.hostExec; } catch { return false; }
 }
-function museUserId(): string {
+export function museUserId(): string {
   return process.env.TANGU_USER_ID || 'local';
 }
 function nowHour(): number {
@@ -883,7 +878,7 @@ function cacheScope(owner = museOwner()): string {
   return JSON.stringify([museUserId(), amadeusVaultPath(), memoryUse().remember, owner]);
 }
 
-async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date(), scheduledOnly = false, lease?:HeartbeatLease): Promise<string> {
+async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbeat', quietSince = false, due: ScheduleEntry[] = [], tickAt = new Date(), scheduledOnly = false, lease?:HeartbeatLease, carry?: MuseCarry): Promise<string> {
   const userId = museUserId();
   const owner = museOwner();
   const hadCycle = lastCycleAt > 0;
@@ -957,6 +952,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       ...(lease && {cloudHeartbeat:true}),
       museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
       ...(scheduledOnly && { museScheduleOnly: true }),
+      ...(carry && { museCarry: carry }), // 带走了哪些规则和日程、标记之前的样子:撞上额度用完时按它退回(museQuota.ts)
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)
       agentConfig: museAgentConfig(cfg, agentThinking),
       ...(retries.length && { scheduleRetries: retries }),
@@ -1054,6 +1050,24 @@ export function getAutomationNotices(): Record<string, string> { return automati
 /** P1-K2:锁定期间整轮暂停的提示只打一次(每个锁定时段一次),解锁后复位。 */
 let lockPauseLogged = false;
 
+/** 额度停摆算到哪了(museQuota.ts)。读不出 = 不知道 → null,照常起跑。 */
+async function settleQuotaPause(): Promise<Pause | null> {
+  try {
+    const { enabled, modelId } = loadSpecialAgentsConfig().muse;
+    const model = enabled ? await resolveBackgroundModelId(modelId) : '';
+    if (!model) return null;
+    const pause = await settleQuota(museUserId(), model, recentMuseRuns, { load: peekTriggers, isMuse: (t) => !isAgentRule(t) });
+    quotaNextTryAt = pause?.state.nextTryAt ?? 0;
+    return pause;
+  } catch (e: any) {
+    quotaNextTryAt = 0;
+    log(`额度停摆状态读不出,这次照常:${e?.message || e}`);
+    return null;
+  }
+}
+/** 停着时下一次再试的时刻:巡检间隔缩到它,额度一回来就接着跑。0 = 没停。 */
+let quotaNextTryAt = 0;
+
 /** 手聊 Muse 也会改 Space(10-13):聊天那一轮收尾 → run 终态 kickMuse → tick → 这里。**任何** run 都不在跑才刷新戳 ——
  *  写到一半的 manifest.json / main.js 不该被桌面重载(同 spaceDirStamp 头注:不监听文件)。不分会话种类:
  *  Muse 也可能作为讨论 / 团队成员在别的会话里写 Space。 */
@@ -1103,6 +1117,9 @@ async function tickOutsideRun(): Promise<void> {
     // 评估 → 分流 → 起跑 → 提交游标 → (有 db 写入就)重评估,整段在 automationDrain 里循环到无命中/封顶。
     let museFired: MuseTrigger[] = [];
     let trigCursors: Record<string, EventCursor> = {};
+    // 停不停要在评估规则之前知道:停着时唤醒 Muse 的数据库改动不推进游标。
+    const pause = await settleQuotaPause();
+    const holdMuse = !!pause && !wakeRequestedAt && isBlocked(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
     try {
       const triggers = await loadTriggers();
       if (triggers.length) {
@@ -1122,6 +1139,7 @@ async function tickOutsideRun(): Promise<void> {
           disableTriggers,
           disableTriggersWithReasons,
           activityLines,
+          holdMuse,
           currentVault: vaultPath,
           // 缺 → null(表没了,静默);坏 → 抛(评估侧按规则留痕、不推游标)。折成 null 会让坏表长得像空表。
           readDbFile: async (rel: string): Promise<DbLike | null> => vaultPath ? (await readDbOrNull(rel, vaultPath)) as DbLike | null : null,
@@ -1178,8 +1196,20 @@ async function tickOutsideRun(): Promise<void> {
     }
     if (!manual && !isWithinActiveHours(cfg, nowHour())) { ledger.inc('daily_muse', 'skipOutsideHours'); log(`不在运行时段(当前 ${nowHour()} 时),跳过`); return; }
 
+    if (pause) {
+      // 先记账再过后面的闸:让位、预算挡住的这一轮也别让「看到某个活动」过了时效就没了。
+      const now = new Date();
+      const due = await museDueSchedules(now).then((d) => pendingMuseEntries(userId, d, now)).catch((e: any) => { log(`读自己的日程失败:${e?.message || e}`); return null; });
+      await noteOwed(pause, museFired, trigCursors, due, now);
+    }
     await sendDailyDigestIfDue(cfg, userId);
     await postObservedRuleCards(userId).catch((e: any) => log(`观察结果卡发送失败:${e?.message || e}`));
+    if (pause && !manual && isBlocked(pause, cfg.modelId)) {
+      clearMuseCache(); // 续缓存也是一次模型调用
+      lastRunning = false;
+      log(`后台模型的额度用完了,停着(${pause.state.resetAt ? `${new Date(pause.state.resetAt).toISOString()} 恢复` : '没说几点恢复,每小时试一次'})`);
+      return;
+    }
     // 后台让位：用户有进行中的 run → 不与之抢模型账号/速率，本轮跳过（下次巡检再来）。
     if (await anyUserRunActive()) {
       lastRunning = false;
@@ -1193,13 +1223,23 @@ async function tickOutsideRun(): Promise<void> {
     const tickAt = new Date();
     let dueMuse: ScheduleEntry[] = [];
     try { dueMuse = await pendingMuseEntries(userId, await museDueSchedules(tickAt), tickAt); } catch (e: any) { log(`读自己的日程失败:${e?.message || e}`); }
-    const priority=manual || museFired.length>0 || dueMuse.length>0;
+    // 规则表读不出而又欠着规则:不知道要补什么,先不起补跑,读得到了再起
+    const allRules = pause ? await peekTriggers() : undefined;
+    const resume = !!pause && (!!allRules || !pause.state.owed.some((i) => i.kind === 'rule')) && shouldResume(pause, cfg.modelId);
+    let passed: { rules: MuseTrigger[]; entries: ScheduleEntry[] } = { rules: [], entries: [] };
+    if (pause) {
+      // 欠着的合成一轮:这次命中的和之前记下的规则并在一起,过时的挑出来不交给它做。
+      const owed = liveOwedRules(pause, allRules ?? [], (t) => !isAgentRule(t));
+      const split = splitOwed(pause, [...new Map([...owed, ...museFired].map((t) => [t.id, t])).values()], dueMuse, tickAt);
+      museFired = split.rules; dueMuse = split.entries; passed = split.skipped;
+    }
+    const priority=manual || resume || museFired.length>0 || dueMuse.length>0;
     const advice=priority?undefined:await readHeartbeat(cfg);
     if(!priority&&cfg.heartbeatFirstRun){pendingKick=true;return;}
     if(!manual&&wakeRequestedAt){pendingKick=true;return;}
     Object.assign(cfg,effectiveHeartbeat(cfg,advice));
     const heartbeatDue = heartbeatDecision({ heartbeatMinutes: cfg.heartbeatMinutes, lastCycleAt, now: Date.now(), sleep }) === 'due';
-    let trigger = cycleTrigger({ manual, fired: museFired, due: dueMuse, heartbeatDue });
+    let trigger = !manual && resume ? 'catchup' : cycleTrigger({ manual, fired: museFired, due: dueMuse, heartbeatDue });
     const poll = () => { if (timer) void tick(); };
     if (!trigger && (!cfg.cacheKeepalive || pendingJournal || (sleep && sleep.until > Date.now()) || !museCacheDue(cfg, cacheScope(), poll))) {
       lastRunning = false; ledger.inc('daily_muse', 'skipNothingDue'); return;
@@ -1254,6 +1294,7 @@ async function tickOutsideRun(): Promise<void> {
       if (ownerFile !== statePath() || remoteLocked()) return;
       dueMuse = calendar;
       museFired = [];
+      passed = { rules: [], entries: [] };
       trigger = cycleTrigger({ manual: false, fired: [], due: calendar, heartbeatDue: false });
     } else if (paused(policy, 'muse')) { clearMuseCache(); dropWake('disabled'); return; }
     if (deferForWake()) return; // 上面一串 await 期间机器睡过去又 DarkWake:这时起的周期同样白发
@@ -1296,8 +1337,8 @@ async function tickOutsideRun(): Promise<void> {
       if(lease&&(!lease.valid()||!unchanged(policy,readSuper(),'muse')||deferForWake()||remoteLocked()))return;
       restartsThisWindow += 1;
       log(`启动第 ${restartsThisWindow}/${cfg.maxRestartsPerWindow} 个思考周期(模型 ${cfg.modelId},档位 ${cfg.mode},触发 ${trigger},计费 ${spent.billable+pool.total}/${cfg.maxTokensPerWindow},毛量 ${spent.gross+pool.gross}/${grossCap})`);
-      cycleRunId = await startCycle(cfg, scheduledOnly ? '' : (manual ? MANUAL_WAKE_NOTE : '') + buildTriggerKickoff(museFired),
-        trigger, quietSince, dueMuse, tickAt, scheduledOnly,lease);
+      cycleRunId = await startCycle(cfg, scheduledOnly ? '' : (manual ? MANUAL_WAKE_NOTE : '') + (pause ? catchUpNote(pause, tickAt.getTime()) + buildTriggerKickoff(museFired, 30) : buildTriggerKickoff(museFired)),
+        trigger, quietSince, dueMuse, tickAt, scheduledOnly,lease, buildCarry(userId, tickAt, trigCursors, { rules: museFired, entries: dueMuse }, passed, pause?.state.owed));
       handedOff=true;
     } finally {
       if(!handedOff) await lease?.finish(false);
@@ -1310,11 +1351,15 @@ async function tickOutsideRun(): Promise<void> {
       else { wakeRequestedAt = 0; wakeBlocked = null; }
     }
     // lastFiredAt / lastRun 只在周期真正启动后写回:被上面任何闸挡住 → 下轮重试,不白烧 cooldown。
-    if (museFired.length) {
-      const epochs = new Map(museFired.map((t) => [t.id, triggerEpoch(t)]));
-      await markTriggersFired([...epochs.keys()], undefined, trigCursors, epochs);
+    // 时刻一律用 tickAt:额度用完退回时按它认「是不是这一轮标的」。过时不补的(passed)一样标成处理过,结果信里会列出来。
+    const marked = [...museFired, ...passed.rules];
+    if (marked.length) {
+      const epochs = new Map(marked.map((t) => [t.id, triggerEpoch(t)]));
+      await markTriggersFired([...epochs.keys()], tickAt, trigCursors, epochs);
     }
     await markMuseEntriesFired(cycleRunId, dueMuse, tickAt);
+    for (const e of passed.entries) await markEntryFired(MUSE_AGENT_SLUG, e.id, tickAt, e).catch((err: any) => log(`日程 ${e.id} 写回 lastRun 失败:${err?.message || err}`));
+    if (pause) await notePauseLaunch(pause, tickAt.getTime()).catch((err: any) => log(`额度停摆状态没写成:${err?.message || err}`));
   } catch (e: any) {
     lastError = e?.message || String(e);
     log(`tick 失败:${lastError}`);
@@ -1350,7 +1395,10 @@ export function pollIntervalMs(pollMinutes: number, heartbeatMinutes: number): n
   return Math.max(1, Math.min(pollMinutes, hb)) * 60_000;
 }
 function nextPollMs(): number {
-  try { const m = loadSpecialAgentsConfig().muse; return pollIntervalMs(m.supervisorPollMinutes, m.heartbeatMinutes); } catch { return 5 * 60_000; }
+  let ms = 5 * 60_000;
+  try { const m = loadSpecialAgentsConfig().muse; ms = pollIntervalMs(m.supervisorPollMinutes, m.heartbeatMinutes); } catch { /* 用缺省 */ }
+  const wait = quotaNextTryAt - Date.now();
+  return wait > 0 ? Math.min(ms, Math.max(wait + 5_000, 15_000)) : ms;
 }
 
 export function startMuseSupervisor(): void {
@@ -1433,6 +1481,8 @@ export interface MuseStatus {
   wakePending: boolean;
   /** 上一次叫醒为什么没起来 / 还在等什么;null = 没挡。 */
   wakeBlocked: MuseWakeBlock | null;
+  /** 后台模型的额度用完、停着;null = 没停;读不出就没有这个字段(界面不猜)。 */
+  quotaPause?: QuotaPauseView | null;
 }
 
 export async function museStatus(): Promise<MuseStatus> {
@@ -1452,6 +1502,7 @@ export async function museStatus(): Promise<MuseStatus> {
   const sleep = await getMuseSleep().catch(() => null);
   const onboarding = await readMuseOnboarding().catch(() => null);
   const advice=cfg?await heartbeatStatus(cfg):undefined;
+  const quotaPause = cfg?.enabled ? await currentPause(museUserId(), await resolveBackgroundModelId(cfg.modelId).catch(() => cfg.modelId)) : null;
   return {
     enabled: !!cfg?.enabled,
     hasModel: !!cfg?.modelId,
@@ -1473,6 +1524,7 @@ export async function museStatus(): Promise<MuseStatus> {
     feedbackUntil: onboarding ? onboarding.startedAt + MUSE_ONBOARDING_MS : null,
     wakePending: wakeRequestedAt > 0,
     wakeBlocked,
+    ...(quotaPause !== undefined && { quotaPause }),
   };
 }
 
@@ -1489,13 +1541,16 @@ export interface MuseRound {
   files: number;
   todos: number;
   error: string | null;
+  quota?: RoundQuota['quota'];
+  stopped?: RoundQuota['stopped'];
+  caught?: RoundQuota['caught'];
 }
 
 /** 最近几轮周期(新 → 旧)。只取带 `input.background === 'muse'` 的后台周期:手聊进 Muse 会话的 run、
  *  input 读不出的老行都不算。按页往回翻(每页 40、最多 5 页),手聊再多也挤不掉后台轮次;
  *  input 在 PG 是 JSONB、在 SQLite 是文本,过滤放在 JS 里,SQL 两边通用。 */
 async function recentMuseRuns(limit: number) {
-  const n = Math.min(20, Math.max(1, Math.floor(limit) || 3));
+  const n = Math.min(200, Math.max(1, Math.floor(limit) || 3));
   const userId = museUserId();
   const PAGE = 40;
   const picked: { r: any; input: any }[] = [];
@@ -1593,7 +1648,7 @@ export async function museRuntimeLog() {
       endedAt: ['queued', 'running'].includes(r.status) ? null : dbTimeMs(r.updated_at),
       status: r.status,
       model: r.model_id,
-      trigger: ['manual', 'heartbeat', 'rule', 'schedule'].includes(trigger) ? trigger : 'unknown',
+      trigger: ['manual', 'heartbeat', 'rule', 'schedule', 'catchup'].includes(trigger) ? trigger : 'unknown',
       settings: cfg ? { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive,
         cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes } : null,
       ...byRun.get(r.id)!,
@@ -1603,7 +1658,7 @@ export async function museRuntimeLog() {
 
 export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
   const userId = museUserId();
-  const picked = await recentMuseRuns(limit);
+  const picked = await recentMuseRuns(Math.min(20, limit));
   if (!picked.length) return [];
   // 待办按「这一轮」算:同一会话里、这轮开始到结束(在跑 = 到现在)后 60 秒内落的。老版本一个会话跑多轮、
   // 或这轮之后在会话里手聊又提的待办,都不算到这一轮头上。
@@ -1614,6 +1669,7 @@ export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
   ).catch(() => []);
   const todosIn = (sid: string, from: number, to: number): number =>
     (todoRows || []).filter((t) => String(t.source_session_id) === sid && (() => { const at = dbTimeMs(t.created_at); return at >= from - 5_000 && at <= to + 60_000; })()).length;
+  const quotas = await roundQuotas(userId, picked);
   return Promise.all(picked.map(async ({ r, input }) => {
     const live = r.status === 'queued' || r.status === 'running';
     const startedAt = dbTimeMs(r.created_at);
@@ -1628,6 +1684,7 @@ export async function museRecentRounds(limit = 3): Promise<MuseRound[]> {
       files: await filesTouched(String(r.session_id), String(r.id)),
       todos: Number.isFinite(startedAt) ? todosIn(String(r.session_id), startedAt, endedAt != null && Number.isFinite(endedAt) ? endedAt : Date.now()) : 0,
       error: r.error ? displayText(String(r.error), 200) : null,
+      ...quotas.get(String(r.id)),
     };
   }));
 }

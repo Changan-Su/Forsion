@@ -215,6 +215,8 @@ export interface MuseStatusInfo {
   wakePending?: boolean
   /** 上一次叫醒在等什么(userActive / locked,请求还留着)或为什么作废(budget / restartCap / noModel / disabled)。 */
   wakeBlocked?: 'locked' | 'userActive' | 'budget' | 'restartCap' | 'disabled' | 'noModel' | null
+  /** 后台额度用完、停着;null = 没停。旧引擎、读不出、远程来源 = 没有这个字段。 */
+  quotaPause?: import('../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView | null
 }
 
 /** Muse Space「今日简报」的布局协议(引擎与宿主共用一份契约,见 tangu-agent/src/contracts/museSpace.ts)。 */
@@ -238,8 +240,8 @@ export interface MuseRuntimeRound {
   lastRefreshAt: number | null
 }
 /** GET /agent/special/muse/rounds 的一行(面板「最近几轮」,2026-11-08)。trigger = 引擎 cycleTrigger 的原串:
- *  manual / heartbeat / rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
-export interface MuseRoundInfo {
+ *  manual / heartbeat / catchup(额度恢复后补跑)/ rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
+export interface MuseRoundInfo extends Partial<import('../../../tangu-agent/src/contracts/quotaPause').RoundQuota> {
   runId: string
   sessionId: string
   status: string
@@ -1374,6 +1376,24 @@ declare global {
       miniEntity?(target: import('../../shared/miniPanel').MiniOpenOptions): void
       onMiniNudge?(cb: () => void): () => void
       /** Open/focus a native Floating Panel window. Undefined on Web/mobile. */
+      /** ctx.clipboard / ctx.files 的桥(仅桌面宿主;shared/pluginClipboard.ts、shared/pluginFiles.ts)。 */
+      pluginClipboard?: {
+        status(pluginId: string): Promise<import('../../shared/pluginClipboard').ClipboardStatus>
+        watch(pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../../shared/pluginClipboard').ClipboardWatchReply>
+        unwatch(pluginId: string): void
+        exclude(pluginId: string, apps: readonly string[]): Promise<boolean>
+        write(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+        paste(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<import('../../shared/pluginClipboard').ClipboardPasteReply>
+        allowPaste(): void
+        revoke(pluginId: string): Promise<boolean>
+        onEvent(cb: (pluginId: string, event: import('../../shared/pluginClipboard').ClipboardEvent) => void): () => void
+      }
+      pluginFiles?: {
+        stat(paths: string[]): Promise<import('../../shared/pluginFiles').HostFileInfo[]>
+        thumbnail(path: string, size?: number): Promise<string | null>
+        dragPrepare(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragPrepared>
+        dragBegin(ready: number): Promise<import('../../shared/pluginFiles').DragReply>
+      }
       /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
       desktopWindow?: {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
@@ -1407,6 +1427,9 @@ declare global {
       miniSessionReady?(sessionId: string): void
       showMainPanel?(target: import('../../shared/miniPanel').MainPanelTarget): void
       onMainPanelTarget?(cb: (target: import('../../shared/miniPanel').MainPanelTarget) => void): () => void
+      /** 小窗里发起的对话草稿交给主窗打开(shared/chatHandoff.ts)。 */
+      chatHandoff?(draft: import('../../shared/chatHandoff').ChatHandoff): void
+      onChatHandoff?(cb: (draft: import('../../shared/chatHandoff').ChatHandoff) => void): () => void
       mainPanelReady?(): void
       requestMainAction?(action: import('../../shared/floatingPanel').MainAction, payload?: string): void
       onMainAction?(cb: (action: import('../../shared/floatingPanel').MainAction, payload?: string) => void): () => void

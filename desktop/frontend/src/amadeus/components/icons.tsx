@@ -3,7 +3,7 @@
  *  刻意不装 npm 依赖:渲染层三端共享(desktop/web/mobile),本地文件零外部解析。
  *  增补图标照原样从 @blocksuite/icons 摘录,保持 currentColor 不带死色。 */
 import type { ComponentType, ReactElement, ReactNode, SVGProps } from 'react'
-import {  Activity, Archive, ArchiveRestore, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clock, Cloud, Coins, Copy, Download, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, GraduationCap, Globe, Hand, HardDrive, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, MousePointer2, Music, NotebookPen, NotebookText, Package, PenLine, Pencil, Plug, RefreshCw, Search, Server, ServerCog, Settings, Shapes, Shield, Sparkles, Star, StickyNote, Strikethrough, Target, Tent, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
+import {  Activity, Archive, ArchiveRestore, AudioLines, Bell, BookOpen, Bot, Boxes, Briefcase, CalendarDays, Check, Circle, CircleCheck, Clipboard, ClipboardPaste, Clock, Cloud, Coins, Copy, Download, Eraser, ExternalLink, FileText, FolderOpen, Gauge, Gift, GraduationCap, Globe, Hand, HardDrive, Heading4, Heading5, Heading6, Heart, Highlighter, Home, Inbox, Languages, Laptop, Layers, LayoutGrid, ListChecks, ListTodo, ListTree, Lock, Mail, MailOpen, MessageCircle, MessageSquare, Monitor, MousePointer2, Music, NotebookPen, NotebookText, Package, Palette, Pause, PenLine, Pencil, Play, Plug, RefreshCw, Search, Server, ServerCog, Settings, Shapes, Shield, Smartphone, Sparkles, Star, StickyNote, Strikethrough, Tablet, Target, Tent, Terminal, TextQuote, Trash2, Type, Underline, Upload, User, Video, Volume2, Workflow, X, Zap, type LucideIcon, type LucideProps  } from 'lucide-react'
 
 const I = (children: ReactElement) => (props: SVGProps<SVGSVGElement>) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" aria-hidden {...props}>
@@ -212,6 +212,17 @@ export const PLUGIN_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>
   x: L(X),
   settings: L(Settings),
   'external-link': L(ExternalLink),
+  // 剪贴板、设备与播放控制(2026-12-24)
+  clipboard: L(Clipboard),
+  'clipboard-paste': L(ClipboardPaste),
+  smartphone: L(Smartphone),
+  tablet: L(Tablet),
+  laptop: L(Laptop),
+  monitor: L(Monitor),
+  layers: L(Layers),
+  palette: L(Palette),
+  play: L(Play),
+  pause: L(Pause),
   // 工具岛(ctx.ui.mountToolIsland,2026-11-04):PDF 批注 / 白板一类视图的工具,lucide 原名。highlight / annotate 是旧名,并存
   hand: L(Hand),
   'mouse-pointer-2': L(MousePointer2),
