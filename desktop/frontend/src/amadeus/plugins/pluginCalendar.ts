@@ -78,6 +78,10 @@ const icsUrl = (raw: unknown): string => {
   try { return ['http:', 'https:', 'webcal:'].includes(new URL(u).protocol) ? u : '' } catch { return '' }
 }
 
+/** 导入 / 替换用的 .ics 文本:字符串且不超过导入上限(得像日历由 store 判)。 */
+const icsText = (raw: unknown): string | null =>
+  typeof raw === 'string' && new TextEncoder().encode(raw).length <= MAX_IMPORT_BYTES ? raw : null
+
 export function createCalendarApi(scope: DataScope): CalendarApi {
   // 设置按 vaultRoot 存(calendarConfigStore 的键),不是 pluginData 的 `side:root` —— 键对不上,插件改的颜色宿主看不见。
   const vault = (): string | null => (scope.alive() ? usePageStore.getState().vaultRoot : null)
@@ -189,8 +193,13 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
         return (st.subs.find((x) => x.url === url) ?? st.add(url)).id // 同一个地址不订两份
       },
       importText: (name, text) => {
-        if (!scope.alive() || typeof text !== 'string' || new TextEncoder().encode(text).length > MAX_IMPORT_BYTES) return null
-        return useIcsCalendars.getState().importText(typeof name === 'string' ? name.slice(0, 200) : '', text)?.id ?? null
+        const body = scope.alive() ? icsText(text) : null
+        if (body === null) return null
+        return useIcsCalendars.getState().importText(typeof name === 'string' ? name.slice(0, 200) : '', body)?.id ?? null
+      },
+      replaceText: (id, text) => {
+        const body = scope.alive() && typeof id === 'string' ? icsText(text) : null
+        return body !== null && useIcsCalendars.getState().replaceText(id, body)
       },
       rename: (id, name) => {
         const st = useIcsCalendars.getState()

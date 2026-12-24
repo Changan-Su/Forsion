@@ -75,24 +75,74 @@ export function displayName(sub: IcsSub): string {
   }
 }
 
-const loadJson = <T,>(key: string, fallback: T): T => {
-  try {
-    const v = JSON.parse(localStorage.getItem(key) || 'null')
-    return v && typeof v === 'object' ? (v as T) : fallback
-  } catch {
-    return fallback
+/**
+ * localStorage 里的一份 JSON,所有窗口共用。每次改动都在**刚读的盘**上重放再写回,不拿本窗口内存整份覆盖 ——
+ * 日历可以开在独立窗口,内存里那份可能不知道别的窗口刚加了什么。
+ *  · 读不出来(取值抛错 / 解析不了 / 形状不对)≠ 空:以内存为底,原文另存到 `<key>.unreadable` 成功了才覆盖主键。
+ *  · 没写进去的改动(配额满等)留在 pending,本次会话照常可用,下次写入一并重放。
+ * 「读 → 写」之间没有跨进程的锁:两个窗口在同一瞬间写,仍是后写的赢。
+ */
+function sharedSlot<T extends object>(key: string, parse: (v: unknown) => T | null) {
+  type Op = (base: T) => T
+  let pending: Array<{ op: Op; id?: string }> = []
+  const read = (): { ok: true; value: T } | { ok: false; raw: string | null } => {
+    let raw: string | null = null
+    try {
+      raw = localStorage.getItem(key)
+      const value = parse(raw === null ? undefined : JSON.parse(raw))
+      return value ? { ok: true, value } : { ok: false, raw }
+    } catch {
+      return { ok: false, raw }
+    }
+  }
+  const write = (k: string, text: string): boolean => {
+    try {
+      localStorage.setItem(k, text)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const replay = (base: T): T => pending.reduce((v, p) => p.op(v), base)
+  return {
+    /** 盘上那份 + 本窗口没写进去的改动;读不出来 → null(不知道,调用方保留内存)。 */
+    latest(): T | null {
+      const disk = read()
+      return disk.ok ? replay(disk.value) : null
+    },
+    /** 落一次改动,返回该放进内存的那份。op 没改任何东西就原样返回它的入参,此时不写盘。
+     *  supersedes:这次改动完全取代同一 id 之前没写进去的那些(整份换内容),免得写不进去时越攒越多。 */
+    commit(memory: T, op: Op, supersedes?: string): T {
+      if (supersedes !== undefined) pending = pending.filter((p) => p.id !== supersedes)
+      const disk = read()
+      const base = disk.ok ? disk.value : memory
+      const next = op(disk.ok ? replay(base) : base)
+      if (next === base) return next
+      const mayWrite = disk.ok || (disk.raw !== null && write(`${key}.unreadable`, disk.raw))
+      if (mayWrite && write(key, JSON.stringify(next))) pending = []
+      else pending.push({ op, id: supersedes })
+      return next
+    },
   }
 }
-const save = (key: string, v: unknown): void => {
-  try {
-    localStorage.setItem(key, JSON.stringify(v))
-  } catch {
-    /* 配额满:本次会话仍可用 */
-  }
+
+type IcsEvents = Record<string, IcsEvent[]>
+const subsSlot = sharedSlot<IcsSub[]>(KEY, (v) =>
+  v === undefined ? [] : Array.isArray(v) ? v.filter((s) => s && typeof s.url === 'string') : null)
+const eventsSlot = sharedSlot<IcsEvents>(CACHE_KEY, (v) =>
+  v === undefined ? {} : v && typeof v === 'object' && !Array.isArray(v) ? (v as IcsEvents) : null)
+
+const addSub = (sub: IcsSub) => (subs: IcsSub[]): IcsSub[] => (subs.some((s) => s.id === sub.id) ? subs : [...subs, sub])
+const patchSub = (id: string, patch: (s: IcsSub) => IcsSub) => (subs: IcsSub[]): IcsSub[] => {
+  const next = subs.map((s) => (s.id === id ? patch(s) : s))
+  return next.some((s, i) => s !== subs[i]) ? next : subs
 }
-const loadSubs = (): IcsSub[] => {
-  const v = loadJson<IcsSub[]>(KEY, [])
-  return Array.isArray(v) ? v.filter((s) => s && typeof s.url === 'string') : []
+const dropSub = (id: string) => (subs: IcsSub[]): IcsSub[] => (subs.some((s) => s.id === id) ? subs.filter((s) => s.id !== id) : subs)
+const putEvents = (id: string, list: IcsEvent[]) => (all: IcsEvents): IcsEvents => ({ ...all, [id]: list })
+const dropEvents = (id: string) => (all: IcsEvents): IcsEvents => {
+  if (!(id in all)) return all
+  const { [id]: _gone, ...rest } = all
+  return rest
 }
 
 interface IcsState {
@@ -109,41 +159,40 @@ interface IcsState {
   refreshAll(): Promise<void>
   /** 本地 .ics 文件内容 → 直接当成一个订阅源(url 为空,不会被自动刷新)。 */
   importText(name: string, text: string): IcsSub | null
+  /** 把一份导入件的内容整份换掉,编号不变(名字 / 颜色 / 显隐都按编号记,跟着不变)。
+   *  不是日历、编号不在、或它有订阅地址 → false,什么都不动。 */
+  replaceText(id: string, text: string): boolean
 }
 
 let seq = 0
 let lastAll = 0 // refreshAll 的节流水位(模块级:多个组件共用同一份)
 const inflight = new Map<string, number>() // 订阅 id → 最新一次请求的序号,用来丢弃后到的旧响应
-const newId = (): string => `ics${Date.now().toString(36)}${(seq++).toString(36)}`
+// 随机段:seq 只在本窗口内递增,两个窗口同一毫秒各加一条会撞号,撞了就被当成同一条
+const newId = (): string => `ics${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 8)}`
 
 export const useIcsCalendars = create<IcsState>((set, get) => ({
-  subs: loadSubs(),
-  events: loadJson<Record<string, IcsEvent[]>>(CACHE_KEY, {}),
+  subs: subsSlot.latest() ?? [],
+  events: eventsSlot.latest() ?? {},
   errors: {},
   loading: {},
 
   add(url) {
     const u = url.trim()
     const sub: IcsSub = { id: newId(), name: u, url: u } // 名字先占位;首拉拿到 X-WR-CALNAME 会替换
-    const subs = [...get().subs, sub]
-    save(KEY, subs)
-    set({ subs })
+    set({ subs: subsSlot.commit(get().subs, addSub(sub)) })
     void get().refresh(sub.id)
     return sub
   },
 
   rename(id, name) {
-    const subs = get().subs.map((s) => (s.id === id ? { ...s, name: name.trim() || s.name } : s))
-    save(KEY, subs)
-    set({ subs })
+    const next = name.trim()
+    set({ subs: subsSlot.commit(get().subs, patchSub(id, (s) => (next && next !== s.name ? { ...s, name: next } : s))) })
   },
 
   remove(id) {
-    const subs = get().subs.filter((s) => s.id !== id)
-    const { [id]: _e, ...events } = get().events
     const { [id]: _r, ...errors } = get().errors
-    save(KEY, subs)
-    save(CACHE_KEY, events)
+    const subs = subsSlot.commit(get().subs, dropSub(id))
+    const events = eventsSlot.commit(get().events, dropEvents(id), id)
     set({ subs, events, errors })
   },
 
@@ -160,21 +209,17 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
     set((s) => ({ loading: { ...s.loading, [id]: true } }))
     const res = await fetchIcs(sub.url).catch((e: unknown) => ({ ok: false, error: String(e) }))
     if (inflight.get(id) !== ticket) return // 已有更新的请求发出/回来了,这条作废
-    set((s) => {
-      const loading = { ...s.loading, [id]: false }
-      const fail = (msg: string): Partial<IcsState> => ({ loading, errors: { ...s.errors, [id]: msg } })
-      if (!res.ok || !('text' in res) || !res.text) return fail(res.error || translate('ics.errFetchFailed'))
-      // 订阅地址失效后常见的是「200 + 登录页 HTML」。当成功处理会把已有事件清空 —— 宁可留旧数据。
-      if (!looksLikeIcs(res.text)) return fail(translate('ics.errNotCalendar'))
-      const { [id]: _drop, ...errors } = s.errors
-      // 名字还是占位的地址 → 用日历自己报的 X-WR-CALNAME(用户手动改过就不动)
-      const calName = icsCalendarName(res.text)
-      const subs = calName ? s.subs.map((x) => (x.id === id && x.name === x.url ? { ...x, name: calName } : x)) : s.subs
-      if (subs !== s.subs) save(KEY, subs)
-      const events = { ...s.events, [id]: parseIcs(res.text) }
-      save(CACHE_KEY, events)
-      return { loading, errors, subs, events }
-    })
+    const settle = (patch: Partial<IcsState>): void => set((s) => ({ loading: { ...s.loading, [id]: false }, ...patch }))
+    const fail = (msg: string): void => settle({ errors: { ...get().errors, [id]: msg } })
+    if (!res.ok || !('text' in res) || !res.text) return fail(res.error || translate('ics.errFetchFailed'))
+    // 订阅地址失效后常见的是「200 + 登录页 HTML」。当成功处理会把已有事件清空 —— 宁可留旧数据。
+    if (!looksLikeIcs(res.text)) return fail(translate('ics.errNotCalendar'))
+    // 名字还是占位的地址 → 用日历自己报的 X-WR-CALNAME(用户手动改过就不动)
+    const calName = icsCalendarName(res.text)
+    const subs = subsSlot.commit(get().subs, patchSub(id, (x) => (calName && x.name === x.url ? { ...x, name: calName } : x)))
+    if (!subs.some((x) => x.id === id)) return settle({ subs }) // 拉取期间被删了(可能是别的窗口删的):别把事件写回去
+    const { [id]: _drop, ...errors } = get().errors
+    settle({ errors, subs, events: eventsSlot.commit(get().events, putEvents(id, parseIcs(res.text)), id) })
   },
 
   async refreshAll() {
@@ -190,14 +235,31 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
     // 无名时**存空串**而不是落一句本地化文案:落盘的名字会把语言冻在导入那一刻,
     // 留空则由 displayName() 每次按当前语言给回退名(url 也为空,不会被当成占位地址)。
     const sub: IcsSub = { id: newId(), name: name.trim(), url: '' }
-    const subs = [...get().subs, sub]
-    const events = { ...get().events, [sub.id]: parseIcs(text) }
-    save(KEY, subs)
-    save(CACHE_KEY, events)
+    // 先落事件再落订阅:别的窗口看到这条订阅时,它的事件已经在盘上了
+    const events = eventsSlot.commit(get().events, putEvents(sub.id, parseIcs(text)), sub.id)
+    const subs = subsSlot.commit(get().subs, addSub(sub))
     set({ subs, events })
     return sub
   },
+
+  replaceText(id, text) {
+    if (!looksLikeIcs(text)) return false
+    const subs = subsSlot.latest() ?? get().subs // 别的窗口可能刚删了它
+    const sub = subs.find((s) => s.id === id)
+    if (!sub || sub.url) return false
+    set({ subs, events: eventsSlot.commit(get().events, putEvents(id, parseIcs(text)), id) })
+    return true
+  },
 }))
+
+// 别的窗口改了订阅或事件 → 本窗口跟上(storage 事件只发给别的窗口;key 为 null = 整个存储被清空)。读不出来就保留内存里那份。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e) => {
+    const subs = e.key === KEY || e.key === null ? subsSlot.latest() : null
+    const events = e.key === CACHE_KEY || e.key === null ? eventsSlot.latest() : null
+    if (subs || events) useIcsCalendars.setState({ ...(subs ? { subs } : {}), ...(events ? { events } : {}) })
+  })
+}
 
 /** 事件 → 只读 AggDb(path=`ics://<id>`,colorForDb/isHidden 按 path 字符串键,天然可用)。 */
 export function icsToAggDb(sub: IcsSub, events: IcsEvent[]): AggDb {

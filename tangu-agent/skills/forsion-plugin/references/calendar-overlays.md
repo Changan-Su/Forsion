@@ -45,10 +45,15 @@ ctx.calendar?.removeMember?.(db.path)           // 只撤成员,不删表
 ```js
 const id = ctx.calendar?.ics?.add('webcal://example.com/holidays.ics')   // 只收 http(s) / webcal,≤2048 字;同一 URL 已在 → 返回原来那条的 id
 const id2 = ctx.calendar?.ics?.importText('课表', icsText)               // 本地 .ics 文本导入(不联网),≤ 宿主的导入上限;解析不出来 → null
+const done = ctx.calendar?.ics?.replaceText?.(id2, newIcsText)           // 2026-12-24+:原地换掉导入件的内容,编号 / 名字 / 颜色 / 隐藏都不变;返回是否换了
 ctx.calendar?.ics?.rename(id, '节假日')
 const ok = await ctx.calendar?.ics?.refresh(id)  // 立刻联网拉一次;拉成功才 true,导入的(没有 URL)恒 false
 ctx.calendar?.ics?.remove(id)
 // 快照里:icsSubscriptions: [{ id, path: 'ics://<id>', name, url, error? }];事件本身在 overlays(origin 'ics')里
 ```
 
+- **内容会更新的导入件用 `replaceText`**,别每次导入新的再删旧的:颜色和隐藏按编号记,换一次编号就丢一次,本机还会多留一条颜色记录。
+  只认 `importText` 加的那种(`url` 为空),文本限制同 `importText`。返回 `false` 时内容没动:编号不在(用户可能删了那本)、它是有地址的订阅,
+  或文本不像日历 / 太大。旧宿主没有这个方法,先判 `ctx.calendar?.ics?.replaceText`,没有再退回「导入新的 → 把颜色和隐藏带过去 → 删旧的」。
+- 订阅表是本机所有窗口共用的一份:在独立窗口里加、改、删,别的窗口随即跟上,不用自己防覆盖(2026-12-24 起;更早的宿主上,后写的窗口会盖掉别的窗口刚加的订阅)。
 - 不收的一律返回 `null` / `false`,不抛;插件停用后全部不做。删订阅不会删任何库文件(它本来就不在库里)。
