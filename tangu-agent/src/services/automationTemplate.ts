@@ -20,7 +20,7 @@
  * 动作失败即停,绝不把脏值写进表。
  */
 import type { TriggerContext, TriggerRow } from './museTriggers.js';
-import { evalFormula, FormulaError } from './dbFormula.js';
+import { evalFormula, FormulaError, nowStr } from './dbFormula.js';
 import type { CellValue } from './amadeusDb.js';
 
 const VAR_RE = /\{\{\s*([a-zA-Z0-9_.\-一-龥]+)\s*\}\}/g;
@@ -129,7 +129,7 @@ export function expandTemplate(input: string, ctx: TriggerContext | undefined, n
     if (!found) throw new FormulaError(`算术模板未闭合:${input.slice(at, at + 40)}`);
     const src = input.slice(at + 3, found.exprEnd).trim();
     if (!src) throw new FormulaError('空的算术模板 {{= }}');
-    const v = evalFormula(src, (name) => typedLookup(name, ctx), { today: localDate(now) });
+    const v = evalFormula(src, (name) => typedLookup(name, ctx), { today: localDate(now), now: nowStr(now) });
     out += sanitize(cellToStr(v));
     i = found.end;
   }
