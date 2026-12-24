@@ -44,6 +44,8 @@ import channelsRouter from './routes/channels.js';
 import browserExtensionRouter from './routes/browserExtension.js';
 import inboxRouter from './routes/inbox.js';
 import ttsRouter from './routes/tts.js';
+import videoTicketsRouter from './routes/videoTickets.js';
+import { resumeVideoTickets, stopVideoTickets } from './services/videoTickets.js';
 import inlineRouter from './routes/inline.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import adminRouter from './routes/admin.js';
@@ -61,7 +63,7 @@ import { startRunEventRetention, stopRunEventRetention } from './services/runEve
 import { startTelemetrySnapshots, stopTelemetrySnapshots } from './services/telemetrySnapshot.js';
 import { startMuseSupervisor, stopMuseSupervisor } from './services/muse.js';
 import { startInboxPull, stopInboxPull } from './services/inboxPull.js';
-import { startChannels, stopChannels } from './channels/hub.js';
+import { settleOwedChannelReplies, startChannels, stopChannels } from './channels/hub.js';
 import { startBrowserExtensionBridge, stopBrowserExtensionBridge } from './services/browserExtension.js';
 import { disposeAllProcesses } from './tools/processRegistry.js';
 import { startDeviceRenameWatch } from './services/deviceTagContext.js';
@@ -131,6 +133,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   dataRouter.use(browserExtensionRouter);
   dataRouter.use(inboxRouter);
   dataRouter.use(ttsRouter);
+  dataRouter.use(videoTicketsRouter);
   dataRouter.use(inlineRouter); // 正文生成式 AI(G3-07):POST /agent/inline
   dataRouter.use(linkPreviewRouter); // Chat 链接悬停卡的富卡数据:GET /agent/link-preview
   dataRouter.use(remoteRouter);
@@ -160,9 +163,13 @@ export function createTanguModule(d: TanguDeps): TanguModule {
       recoverQueuedRuns()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
         .catch(() => {})
+        .then(() => settleOwedChannelReplies()) // 通道里发起的任务续上了:接回卡片与「停止」,跑完把结果发回原联系人
         .then(() => deliverPendingChildReports()) // 上次退出时没送出去的子会话回报(services/childSessions.ts)
         .catch(() => {});
     }
+
+    // 没拍完的视频接着等(services/videoTickets.ts)。只在会做启动恢复的本机引擎里:TUI 共用同一个库,让桌面那边等。
+    if (opts?.recoverRuns !== false && deps().profile.capabilities.hostExec) resumeVideoTickets().catch((e: any) => console.warn('[video] could not resume:', e?.message || e));
 
     // 系统睡眠检测(llm/sleepDetector.ts):睡着的时间不算进模型调用的重试预算,睡前发出、醒来才报错的请求按断网处理。
     startSleepDetector();
@@ -221,6 +228,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
     stopSessionReaper();
     stopHistorian();
     stopRunEventRetention();
+    stopVideoTickets();
     stopTelemetrySnapshots();
     stopMuseSupervisor();
     stopInboxPull();
