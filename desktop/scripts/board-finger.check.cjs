@@ -72,8 +72,11 @@ async function open(browser, { seeds = 0, original = false } = {}) {
       return m ? JSON.parse(m[1]).elements.filter((e) => e.type === 'freedraw' && !e.isDeleted && !e.id.startsWith('seed')) : []
     }, FILE)
   }
+  /** Deleted strokes still marked in the file. Without the mark, a sync merge brings the stroke back from another copy. */
+  const tombstones = () => p.evaluate((file) => JSON.parse(sessionStorage.getItem(file).match(/```json\n([\s\S]*?)\n```/)[1])
+    .elements.filter((e) => e.type === 'freedraw' && e.isDeleted).length, FILE)
   const undoable = () => p.evaluate(() => document.querySelector('.amx-vsa-undo button, [data-testid="button-undo"]')?.disabled === false)
-  return { ctx, p, touch, frame, saved, undoable, errs, close: () => ctx.close() }
+  return { ctx, p, touch, frame, saved, tombstones, undoable, errs, close: () => ctx.close() }
 }
 
 const at = (i) => ({ x: 80 + i * 6, y: 400 + Math.sin(i / 3) * 30, id: 1 })
@@ -122,9 +125,10 @@ const scenarios = {
     await s.touch('touchEnd', [])
     const left = await s.saved()
     const undo = await s.undoable()
+    const marks = await s.tombstones()
     const zoomed = before !== (await pixels())
     await s.close()
-    return { ok: left.length === 0 && zoomed && !undo, detail: `留下 ${left.length} 笔,缩放生效:${zoomed},撤销可点:${undo}` }
+    return { ok: left.length === 0 && marks === 1 && zoomed && !undo, detail: `留下 ${left.length} 笔,删除标记 ${marks} 个,缩放生效:${zoomed},撤销可点:${undo}` }
   },
   async F4(b, o) {
     const s = await open(b, { ...o, seeds: 400 })
