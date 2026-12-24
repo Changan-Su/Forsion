@@ -102,7 +102,7 @@ import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsW
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
+import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -6031,14 +6031,13 @@ app.whenReady().then(async () => {
     refreshTelemetryChannel()
     return { ok: true }
   })
-  // 下载来源:auto(按地区:大陆官网、其他地区 GitHub)/ website / github。同样落 updater 段、每次现读。
+  // 更新来源:auto(官网和 GitHub 都看)/ website / github,规则见 shared/updateSource.ts。同样落 updater 段、每次现读;改完马上重查一次。
   ipcMain.handle('updater:getSource', () => updateSourcePref())
   ipcMain.handle('updater:setSource', async (_e, v: unknown) => {
     await saveHomeSection('updater', (sec: any) => ({ ...sec, source: parseSourcePref(v) }))
-    sourcePrefChanged()
+    if (MACHINE_OWNER) sourcePrefChanged() // 更新是整机的,只有默认那台查(同 updater:check)
     return { ok: true }
   })
-  ipcMain.handle('updater:region', () => detectMainland())
   ipcMain.handle('updater:switchSource', () => switchUpdateSource())
   ipcMain.handle('updater:openInstaller', () => openUpdateInstaller())
   // What's new 弹窗:官网更新动态的已发布快照(拿不到回 null,渲染层退回打包的 CHANGELOG)
