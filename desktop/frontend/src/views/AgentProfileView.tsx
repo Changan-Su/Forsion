@@ -391,6 +391,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const followModel = useApp((a) => focusRef().kind === 'home' ? defaultModelOf(a) || a.modelsResp?.defaultModelId || undefined : undefined)
   // 不显示 Super 的场合照旧(12-18):委托管理员、跑在外部引擎上的、分身、云端主页
   const superHere = !creating && !delegated && !agentEngineOf(agent) && !agent.standInOf && homeKind() !== 'cloud'
+  // 卜算子有两个模型:和它聊天用的(Agent 定义里的 model)、后台自动运行用的(muse.modelId)。概览只放后台那个,和 Super 页签是同一份
+  const museHere = superHere && agent.slug === 'muse'
+  const museBg = useMuseBackground(museHere, s.running)
   const allowedSections = sectionsFor()
   // 草稿态只有「配置」「技能」能点;概览 / Super 不出,其余灰着排在后面
   const sections = creating ? allowedSections.filter((x) => x.id === 'config' || x.id === 'skills') : allowedSections.filter((x) => x.id !== 'super' || superHere)
@@ -893,12 +896,13 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const modelField = draftEngine
     ? <><ProfileSelectField field="engineModel" label={t('agentProfile.model')} value={draft.engineModel || ''} options={engineModelOptions} disabled={delegated} onChange={(engineModel) => patch({ engineModel })} />
       <p className="agent-profile-muted">{t('agentEngine.modelHint', { name: agentEngineLabel(draftEngine) })}</p></>
-    : <ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t('agentProfile.model')} followModelId={delegated ? undefined : followModel} onChange={(model) => patch({ model })} />
+    : <ProfileModelField field="model" models={s.models || []} value={draft.model || ''} label={t(museHere ? 'agentProfile.chatModel' : 'agentProfile.model')} followModelId={delegated ? undefined : followModel} onChange={(model) => patch({ model })} />
   /* 委托管理员:只列不超过那台设备远程上限的三档,不给「跟随会话」(远端写空值会被钳成上限本身);存值为空时显示成上限那档(不写回);存着「自定义」时只读。 */
   const approvalField = delegated ? (() => { const f = delegatedApprovalField(draft.approvalMode, approvalCap, approvalOptions(t)); return <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={f.value} disabled={f.disabled} options={f.options} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} /> })()
     : <ProfileSelectField field="approval" label={t('agentProfile.approval')} value={draft.approvalMode || ''} options={approvalOptions(t)} onChange={(v) => patch({ approvalMode: v as NormalAgentDef['approvalMode'] })} />
   const runSettings = <>
     {modelField}
+    {museHere && <p className="agent-profile-muted">{t('agentProfile.chatModelHint')}</p>}
     {/* 三个同级下拉一种控件(10-25 第四轮 4.3):模型那颗触发器 + 就地展开;审批档的名字与输入框模式菜单同一套。 */}
     {!draftEngine && <ProfileSelectField field="thinking" label={t('agentProfile.thinking')} value={draft.thinkingLevel || ''} options={thinkingOptions(t)} onChange={(v) => patch({ thinkingLevel: v as NormalAgentDef['thinkingLevel'] })} />}
     {approvalField}
@@ -953,7 +957,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   // 概览(12-18):一屏行式清单。模型 / 审批模式原位改(走下面同一个草稿保存栏),其余每行带当前值、点行跳到对应页签
   const overview = <div className="profile-overview" data-profile-overview>
     <ProfileGroup title={t('agentProfile.quickSettings')}>
-      <div className="profile-overview-field"><Cpu size={15} aria-hidden="true" />{modelField}</div>
+      <div className="profile-overview-field"><Cpu size={15} aria-hidden="true" />{museHere ? <MuseModelField bg={museBg} models={s.models || []} /> : modelField}</div>
       <div className="profile-overview-field"><ShieldCheck size={15} aria-hidden="true" />{approvalField}</div>
     </ProfileGroup>
     {(has('skills') || has('mcp') || has('schedule')) && <ProfileGroup title={t('agentProfile.overview.capabilities')}>
@@ -987,6 +991,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
         <div className="agent-character-title">
           <input readOnly={fixed} autoFocus={creating} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={automatic ? suggestion[mainKey] : t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patchName(mainKey, e.target.value)} />
           {creating ? <button type="button" className="profile-text-action agent-name-shuffle" disabled={!automatic || busy} onClick={shuffleNames} title={t('agentProfile.shuffle')} aria-label={t('agentProfile.shuffle')}><Dices size={15} /></button>
+            : s.connected && !s.running && museBg.data?.enabled && museBg.data.failure ? <span className="agent-state failing" title={museBg.data.failure.error}><i />{failureText(t, museBg.data.failure)}</span>
             : <span className={`agent-state${s.running ? ' working' : ''}`}><i />{t(!s.connected ? 'agentProfile.offline' : s.running ? 'agentProfile.working' : 'agentProfile.standby')}</span>}
         </div>
         <div className="agent-character-alt">
@@ -1144,6 +1149,60 @@ function NextSchedule({ slug, cfg }: { slug: string; cfg: unknown }) {
   return <>{entries === undefined ? '—' : next ? t('automation.nextRun', { time: formatDateTime(next.getTime()) }) : t('agentProfile.overview.noSchedule')}</>
 }
 
+type Failure = NonNullable<SuperSettings['failure']>
+/** 这几种状态说的都是「没事,在等」,真相是上一轮失败了,换成失败原因;暂停、额度限制、休息时段等照旧。 */
+const FAILURE_OVER = new Set(['idle', 'waiting', 'hold'])
+/** 「ChatGPT 额度用完 · 12 月 26 日 22:03 恢复 · 连续失败 29 次」;页头位置窄,不带次数。 */
+function failureText(t: (key: string, vars?: Record<string, string | number>) => string, f: Failure, withCount = false): string {
+  return [
+    t(f.kind !== 'quota' ? 'super.fail.other' : f.chatgpt ? 'super.fail.chatgpt' : 'super.fail.quota'),
+    f.resetAt && t('super.fail.reset', { at: formatDateTime(f.resetAt) }),
+    withCount && f.count > 1 && t('super.fail.count', { count: `${f.count}${f.capped ? '+' : ''}` }),
+  ].filter(Boolean).join(' · ')
+}
+
+/** 卜算子的后台设置(概览页的模型、页头状态共用)。每轮收尾和每分钟重读一次,失败原因不会停在旧的。 */
+function useMuseBackground(on: boolean, running: boolean) {
+  const [data, setData] = useState<SuperSettings>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<'read' | 'save'>()
+  const serial = useRef(0)
+  const writing = useRef(false)
+  useEffect(() => {
+    if (!on) return
+    const load = () => {
+      if (writing.current) return
+      const id = ++serial.current
+      void superSettings(homeTarget(), 'muse')
+        .then((v) => { if (id === serial.current) { setData(v); setError(undefined) } })
+        .catch(() => { if (id === serial.current) setError('read') })
+    }
+    load()
+    const timer = window.setInterval(load, 60_000)
+    const off = onSuperChange(load)
+    return () => { serial.current++; window.clearInterval(timer); off() }
+  }, [on, running])
+  const saveModel = (model: string) => {
+    if (writing.current) return
+    writing.current = true; setBusy(true); setError(undefined)
+    serial.current++ // 在途的读作废;写期间不会有新的读,写的响应一定是最新的
+    void superSettings(homeTarget(), 'muse', { model })
+      .then(setData)
+      .catch(() => setError('save'))
+      .finally(() => { writing.current = false; setBusy(false) })
+  }
+  return { data: on ? data : undefined, busy, error, saveModel } // 切到别的 Agent 后不带出卜算子的状态
+}
+
+/** 概览里的「后台模型」:改了立即生效,和 Super 页签那个是同一份。没读到就说没读到,不拿「跟随默认」顶。 */
+function MuseModelField({ bg, models }: { bg: ReturnType<typeof useMuseBackground>; models: ModelInfo[] }) {
+  const { t } = useI18n()
+  if (!bg.data) return <div className="profile-model-field agent-field" data-profile-field="museModel"><span>{t('super.model')}</span>
+    <small className={bg.error ? 'sa-warn' : 'agent-profile-muted'}>{bg.error ? t('super.modelUnread') : t('common.loading')}</small></div>
+  return <><ProfileModelField field="museModel" label={t('super.model')} models={models} value={bg.data.model} followModelId={bg.data.followModel} disabled={bg.busy} onChange={bg.saveModel} />
+    {bg.error === 'save' && <small className="sa-warn" role="alert">{t('super.modelSaveFail')}</small>}</>
+}
+
 /** 概览里 Super Agent 那一行:开关立即生效(和总览、Super 页签同一个 enabled),点行跳 Super 页签。 */
 function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }) {
   const { t } = useI18n()
@@ -1159,9 +1218,11 @@ function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }
     return onSuperChange(load)
   }, [slug])
   const status = data?.enabled ? data.overview?.agents.find((r) => r.slug === slug)?.status : undefined
+  const failure = status && FAILURE_OVER.has(status) ? data?.failure : undefined
   return <div className="profile-overview-row" data-overview-row="super" role="group" aria-label={t('agentProfile.super')}>
     <button type="button" className="profile-overview-open" onClick={onOpen}><Activity size={15} /><span>{t('agentProfile.super')}</span>
-      {failed ? <small className="sa-warn" role="alert">{t('center.error')}</small> : status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
+      {failed ? <small className="sa-warn" role="alert">{t('center.error')}</small> : failure ? <small className="sa-state sa-warn" title={failure.error}>{failureText(t, failure, true)}</small>
+        : status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
     <SuperSwitch checked={!!data?.enabled} label={t('super.enabled')} disabled={!data || busy} field="superEnabledOverview" onChange={(enabled) => {
       setBusy(true); setFailed(false); writing.current = true; const id = ++serial.current
       void superSettings(homeTarget(), slug, { enabled }).then((v) => { if (id === serial.current) setData(v) }).catch(() => setFailed(true)).finally(() => { writing.current = false; setBusy(false) })
@@ -1195,7 +1256,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
         retry(undefined)
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip,
+        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => {
         if (id === generation.current) retry(Date.now() + (retryAt ? 30000 : 3000))
@@ -1309,7 +1370,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         <div className="super-enable">
           <SuperSwitch checked={!!data.enabled} label={t('super.enabled')} disabled={busy} field="superEnabled" onChange={(enabled) => void save({ enabled })} />
           <strong>{t('super.enabled')}</strong>
-          {data.enabled && current && <span className={'sa-state' + (current.status === 'hold' ? ' sa-warn' : '')} data-status={current.status}>
+          {data.enabled && current && FAILURE_OVER.has(current.status) && data.failure ? <span className="sa-state sa-warn" data-status="failed" title={data.failure.error}>{failureText(t, data.failure, true)}</span>
+          : data.enabled && current && <span className={'sa-state' + (current.status === 'hold' ? ' sa-warn' : '')} data-status={current.status}>
             {t(`super.status.${current.status}`)}{current.wake && <> · {t('super.check', { at: formatDateTime(current.wake) })}</>}
           </span>}
         </div>
@@ -1327,7 +1389,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       </>}
       {muse && !data.enabled && group==='activity' &&
         <ProfileGroup title={t('super.group.use')}>
-          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models}
+          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models} followModelId={data.followModel}
             value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />
         </ProfileGroup>}
       {data.enabled && (!muse||group==='activity') && <>
@@ -1354,6 +1416,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             label={t('super.model')}
             disabled={busy}
             models={models}
+            followModelId={data.followModel}
             value={data.model}
             onChange={(model) => void save(model?{model}:{model,localOnly:false})}
           />

@@ -11,7 +11,7 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -22,6 +22,7 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import specialRouter from '../src/routes/special.js';
+import { museFailureOf } from '../src/services/muse.js';
 import { saveSpecialAgentsConfig } from '../src/services/specialAgentsConfig.js';
 
 let server: Server;
@@ -120,5 +121,46 @@ describe('POST /agent/special/muse/wake', () => {
     // 远程投影不加这两个字段(远端不出「叫醒」)
     const remote = await call('GET', '/agent/special/muse/status', REMOTE);
     expect(remote.body.status).not.toHaveProperty('wakePending');
+  });
+});
+
+describe('museFailureOf(资料页的连续失败提示)', () => {
+  const now = Date.parse('2026-12-24T06:00:00Z');
+  const quota = 'The usage limit has been reached (resets in ~3900 min, at 2026-12-26T22:03:40.000Z)';
+  const row = (status: string, error: string | null = null, model_id = 'codex/gpt-6-luna') => ({ status, error, model_id });
+  const of = (rows: ReturnType<typeof row>[], at = now) => museFailureOf(rows, 'codex/gpt-6-luna', at);
+
+  it('额度用完:数到上一次成功为止,带恢复时刻;在跑 / 被停下的不打断', () => {
+    expect(of([row('running'), row('failed', quota), row('aborted'), row('failed', quota), row('done'), row('failed', quota)]))
+      .toMatchObject({ kind: 'quota', chatgpt: true, count: 2, capped: false, resetAt: Date.parse('2026-12-26T22:03:40.000Z') });
+  });
+  it('最近一轮成功、换过模型、恢复时刻已过:都不报', () => {
+    expect(of([row('done'), row('failed', quota)])).toBeUndefined();
+    expect(of([row('failed', quota, 'codex/gpt-5.5')])).toBeUndefined();
+    expect(of([row('failed', quota)], Date.parse('2026-12-27T00:00:00Z'))).toBeUndefined();
+    expect(of([])).toBeUndefined();
+  });
+  it('别的错误:带原文,没有恢复时刻;回看到顶标 capped', () => {
+    const f = of(Array.from({ length: 20 }, () => row('failed', 'upstream 529')));
+    expect(f).toMatchObject({ kind: 'other', count: 20, capped: true, error: 'upstream 529' });
+    expect(f).not.toHaveProperty('resetAt');
+  });
+});
+
+describe('GET /agent/special/super 带实际模型与失败', () => {
+  it('「跟随默认」先落本机后台任务槽;换成没失败过的模型后不再报旧失败', async () => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ models: { background: 'codex/local-slot' } }));
+    saveSpecialAgentsConfig({ muse: { enabled: true, modelId: '' } } as any);
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, kind) VALUES ('mf', 'u1', 'tangu', 'Muse', 'muse')`);
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, status, error, model_id, input, created_at, updated_at) VALUES
+      ('rf', 'mf', 'u1', 'failed', 'upstream 529', 'codex/local-slot', ?, '2026-11-09 08:00:00', '2026-11-09 08:00:01')`, [cycleInput('heartbeat')]);
+    await query(`UPDATE agent_runs SET status = 'aborted' WHERE id = 'r4'`);
+    const a = await call('GET', '/agent/special/super?slug=muse');
+    expect(a.status).toBe(200);
+    expect(a.body).toMatchObject({ model: '', followModel: 'codex/local-slot', failure: { kind: 'other', count: 1 } });
+    saveSpecialAgentsConfig({ muse: { modelId: 'cloud-auto' } } as any);
+    const b = await call('GET', '/agent/special/super?slug=muse');
+    expect(b.body).toMatchObject({ model: 'cloud-auto', followModel: 'codex/local-slot' });
+    expect(b.body).not.toHaveProperty('failure');
   });
 });
