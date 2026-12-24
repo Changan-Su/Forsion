@@ -2,7 +2,7 @@ import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
 /**
  * 账号面板上半的「Unit」段:
  *   这台电脑 → 我的设备(在线在前、离线折成「离线 N 台」、正在看的那台掉线了也不折)
- *   → 别人共享给当前账号的 Unit(按组分,组标题 + 行尾灰字;不折进「离线」;没有新窗口 / 桌面 / 改名 / 改图标 / 通路)
+ *   → 我的岛(自己的云端 Unit,cloudUnit.ts:开通 / 进去 / 暂停 / 恢复)→ 别人共享给当前账号的 Unit(按组分,组标题 + 行尾灰字;不折进「离线」;没有新窗口 / 桌面 / 改名 / 改图标 / 通路)
  *   → 公共 Unit(入口在系统浏览器打开;自己开的那台走设备通路)→ 管理 Unit…
  * 数据来自账号的 Unit 目录(unitRoster → shared/unitDirectory.ts);某来源这次没读到,组标题旁写「可能不是最新」。
  * 一台设备一行;点下去走哪条路只由 pickUnitRoute 决定(unitPanelModel.ts:记住的通路 → 中转 → 只剩直连通时走直连),切换复用 runUnitRoute。
@@ -13,15 +13,16 @@ import { moveMenuFocus, useMenuSession } from '@lcl/engine/menuController'
 import { cloudApiBaseOf } from '../services/engine/cloudBase'
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArrowUpRight, Building2, Check, ChevronDown, ChevronRight, FolderSearch, Globe, Laptop, MonitorDown, Pencil, Plus, Settings2, SmilePlus, Trash2, Users } from 'lucide-react'
+import { AppWindow, ArrowUpRight, Building2, Check, ChevronDown, ChevronRight, FolderSearch, Globe, Laptop, MonitorDown, Pause, Pencil, Plus, Settings2, SmilePlus, Trash2, TreePalm, Users } from 'lucide-react'
 import { OverlayAt, UI_MODE, nativeSheetPresenter, switchSpace, useSpaceStore } from '@lcl/engine'
 import { registerMessages, useI18n, translate } from '../i18n'
 import { windowKind } from '../windowKind'
 import { useApp } from '../stores/appStore'
 import { askString } from '../amadeus/components/askString'
-import { deviceIcon, leaveUnitRemote, openSharedUnit, runUnitRoute, sayUnit, useUnitRemote } from './UnitSwitcher'
-import { readRememberedVia, resolvePluginSpace, unitPanelModel, type LocalFolderPanelRow, type PublicPanelRow, type SharedPanelRow, type UnitPanelRow } from './unitPanelModel'
+import { deviceIcon, dropCloudUnit, leaveUnitRemote, openCloudUnit, openSharedUnit, runUnitRoute, sayUnit, useUnitRemote } from './UnitSwitcher'
+import { cloudUnitPanelRow, readRememberedVia, resolvePluginSpace, unitPanelModel, type CloudUnitPanelRow, type LocalFolderPanelRow, type PublicPanelRow, type SharedPanelRow, type UnitPanelRow } from './unitPanelModel'
 import { blockedText } from './unitDirectoryText'
+import { cloudUnitControls, cloudUnitFailText, useCloudUnit } from './cloudUnit'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { useUnitRoster } from './unitRoster'
@@ -70,8 +71,8 @@ export function unitPanelForcesMenu(): boolean {
 
 const VIA_KEY = { lan: 'unit.viaLan', p2p: 'unit.viaP2p', tunnel: 'unit.viaTunnel' } as const
 
-/** 右键菜单挂在哪种行上:设备行、共享过来的行、本机的文件夹 Unit 行。 */
-type CtxRow = Extract<UnitPanelRow, { kind: 'unit' }> | SharedPanelRow | LocalFolderPanelRow
+/** 右键菜单挂在哪种行上:设备行、我的岛、共享过来的行、本机的文件夹 Unit 行。 */
+type CtxRow = Extract<UnitPanelRow, { kind: 'unit' }> | CloudUnitPanelRow | SharedPanelRow | LocalFolderPanelRow
 /** 本机行有没有菜单:能用的行都有;自己那一行要是找不到 / 对不上,既不能开也不能移除自己 → 没有可做的,不开菜单。 */
 const localMenuOpens = (row: LocalFolderPanelRow): boolean => row.usable || !row.self
 
@@ -87,6 +88,10 @@ export function AccountUnitSection({ onClose, onToast, me }: {
   const shared = useUnitRoster((s) => s.shared)
   const publicRows = useUnitRoster((s) => s.publicRows)
   const stale = useUnitRoster((s) => s.directory?.stale)
+  const cloudRow = useUnitRoster((s) => s.cloudRow)
+  const cloudOffered = useUnitRoster((s) => s.directory?.sources.personal === 'ok')
+  const cloudStatus = useCloudUnit((s) => s.status)
+  const cloudPhase = useCloudUnit((s) => s.phase)
   // enter = none 的共享行要找插件的主 Space:插件 / Space 晚到时行跟着变成可点
   const plugins = usePluginStore((s) => s.plugins)
   const spaces = useSpaceStore((s) => s.spaces)
@@ -144,6 +149,8 @@ export function AccountUnitSection({ onClose, onToast, me }: {
     pluginSpace: (manifestId) => resolvePluginSpace(manifestId, plugins, spaces.map((x) => x.id), (sid) => pluginSpaceOwner.get(sid)),
   })
 
+  const cloud = cloudUnitPanelRow({ row: cloudRow, offered: cloudOffered, status: cloudStatus, phase: cloudPhase, controls: cloudUnitControls(), viewingKey: active ? target?.key ?? null : null })
+
   // 菜单开着时名册变了:那一行没了、本机行变得找不到 / 对不上(或反过来)、名册读不出、共享行不能进了 → 收起菜单,
   // 不拿打开那一刻的旧行去改名 / 移除。
   const ctxRow = ((): CtxRow | null => {
@@ -153,6 +160,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
       const r = model.local.rows.find((x) => x.key === ctx.key)
       return r && r.usable === ctx.usable && localMenuOpens(r) ? r : null
     }
+    if (ctx.kind === 'cloud') return cloud?.canPause ? cloud : null
     if (ctx.kind === 'shared') {
       const r = model.shared.flatMap((g) => g.rows).find((x) => x.key === ctx.key)
       return r?.action?.kind === 'frame' ? r : null
@@ -168,7 +176,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
   }, [ctxStale])
   const openCtx = (row: CtxRow, x: number, y: number, from?: HTMLElement): void => {
     ctxReturn.current = from ?? null
-    setCtx({ kind: row.kind, key: row.key, x, y, ...(row.kind === 'local' ? { usable: row.usable } : {}) })
+    setCtx({ kind: row.kind, key: row.kind === 'cloud' ? 'cloud' : row.key, x, y, ...(row.kind === 'local' ? { usable: row.usable } : {}) })
   }
   /** 键盘开菜单:Shift+F10 / 菜单键(行是不能点开的灰行时,Enter / 空格也开)。菜单贴在那一行下面,焦点进第一项。 */
   const keyMenu = (e: React.KeyboardEvent<HTMLElement>, row: CtxRow, enterOpens: boolean): void => {
@@ -223,6 +231,28 @@ export function AccountUnitSection({ onClose, onToast, me }: {
       switchSpace(a.spaceId)
     }
     onClose()
+  }
+  /** 我的岛那一行:能进就整窗进去;没开通 / 暂停着 = 开通 / 恢复,面板不收,行上写着进行到哪一步。 */
+  const openCloud = (row: CloudUnitPanelRow): void => {
+    if (row.current) { onClose(); return }
+    if (row.action === 'enter' && row.row && row.webUrl) { openCloudUnit({ id: row.row.id, webUrl: row.webUrl }); onClose(); return }
+    if (row.action !== 'open' && row.action !== 'resume') return
+    const opening = row.action === 'open'
+    void useCloudUnit.getState().start(opening ? 'opening' : 'resuming').then((r) => {
+      if (!r) return
+      toast(r.ok ? translate(opening ? 'unit.cloud.opened' : 'unit.cloud.resumed') : cloudUnitFailText(r.reason), !r.ok)
+      void useUnitRoster.getState().refresh()
+    })
+  }
+  const pauseCloud = (): void => {
+    dropCloudUnit() // 正看着它:先回到这台电脑
+    void useCloudUnit.getState().pause().then((r) => {
+      if (!r) return
+      // 目录这次要是没读到,也不再画成能进
+      if (r.ok) useUnitRoster.setState((s) => (s.cloudRow ? { cloudRow: { ...s.cloudRow, paused: true, enter: [] } } : {}))
+      toast(r.ok ? translate('unit.cloud.pausedNow') : cloudUnitFailText(r.reason), !r.ok)
+      void useUnitRoster.getState().refresh()
+    })
   }
   /** 系统浏览器打开云端相对路径(成员网页)或绝对地址(公共入口)。 */
   const openInBrowser = (target: string): void => {
@@ -468,6 +498,55 @@ export function AccountUnitSection({ onClose, onToast, me }: {
     )
   }
 
+  const cloudRowEl = (row: CloudUnitPanelRow): React.ReactElement => {
+    const state = row.phase ? t(`unit.cloud.${row.phase}`)
+      : row.state === 'online' ? t('unit.entries.onlineBare')
+      : row.state === 'asleep' ? t('unit.panel.sleeping')
+      : row.state === 'offline' ? t('unit.offline')
+      : row.state === 'paused' || row.state === 'closed' ? t(`unit.cloud.${row.state}`) : null
+    const act = row.action === 'open' || row.action === 'resume' ? t(`unit.cloud.${row.action}`) : null
+    const inner = (
+      <>
+        <span className="ap-unit-ic"><TreePalm size={14} /></span>
+        <span className="ap-unit-name">{t('unit.cloud.name')}</span>
+        <span className="grow" />
+        {row.current
+          ? <Check size={14} className="ap-unit-check" />
+          : <span className="ap-dim ap-unit-state" role={row.phase ? 'status' : undefined}>{[state, model.stale.personal ? t('unit.directory.stale') : null].filter(Boolean).join(' · ')}</span>}
+        {act && <span className="ap-unit-act">{act}</span>}
+      </>
+    )
+    if (!row.action && !row.current) {
+      return <div className="ap-item ap-unit ap-unit--inert" data-cloud-unit={row.phase ?? row.state ?? ''} aria-disabled="true" onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}>{inner}</div>
+    }
+    return (
+      <div className="ap-unit-wrap">
+        <button
+          className={`ap-item ap-unit${row.current ? ' ap-unit--current' : ''}`}
+          data-cloud-unit={row.action ?? ''}
+          aria-current={row.current || undefined}
+          onClick={() => openCloud(row)}
+          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (row.canPause) openCtx(row, e.clientX, e.clientY) }}
+          onKeyDown={(e) => { if (row.canPause) keyMenu(e, row, false) }}
+        >
+          {inner}
+        </button>
+        {row.canPause && (
+          <button
+            type="button"
+            className="ap-unit-newwin"
+            data-cloud-pause=""
+            title={t('unit.cloud.pauseHint')}
+            aria-label={`${t('unit.cloud.pause')} · ${t('unit.cloud.name')}`}
+            onClick={(e) => { e.stopPropagation(); pauseCloud() }}
+          >
+            <Pause size={13} />
+          </button>
+        )}
+      </div>
+    )
+  }
+
   const sharedRowEl = (row: SharedPanelRow): React.ReactElement => {
     const u = row.unit
     const note = blockedText(row.blocked)
@@ -583,6 +662,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
           </button>
         )}
         {offlineOpen && model.offline.map(rowEl)}
+        {cloud && cloudRowEl(cloud)}
         {model.shared.map((g) => (
           <React.Fragment key={`shared:${g.id}`}>
             <div className="ap-sec" data-shared-group={g.id}>{g.title}{staleMark(model.stale.orgs)}</div>
@@ -611,7 +691,12 @@ export function AccountUnitSection({ onClose, onToast, me }: {
       </button>
       {ctx && ctxRow && createPortal(
         <OverlayAt className="ctx-menu ap-unit-ctx" role="menu" x={ctx.x} y={ctx.y} innerRef={(el) => { ctxEl.current = el }} onPointerDown={(e) => e.stopPropagation()} onKeyDown={moveMenuFocus}>
-          {ctxRow.kind === 'shared' ? (() => {
+          {ctxRow.kind === 'cloud' ? (
+            <>
+              <button role="menuitem" data-unit-act="switch" onClick={() => { setCtx(null); openCloud(ctxRow) }}><ArrowUpRight size={14} />{t('unit.panel.switchTo')}</button>
+              <button role="menuitem" data-unit-act="pause" title={t('unit.cloud.pauseHint')} onClick={() => { setCtx(null); pauseCloud() }}><Pause size={14} />{t('unit.cloud.pause')}</button>
+            </>
+          ) : ctxRow.kind === 'shared' ? (() => {
             // 共享过来的:只有「切换到这台」(没有新窗口 / 桌面 / 改名 / 改图标)
             const row = ctxRow
             return <button role="menuitem" data-unit-act="switch" onClick={() => { setCtx(null); openShared(row) }}><ArrowUpRight size={14} />{t('unit.panel.switchTo')}</button>

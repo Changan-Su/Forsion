@@ -4947,6 +4947,8 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-unit-ic .unitsw-emoji { font-size: 13px; }
 .account-pop .ap-unit-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-pop .ap-unit-state { flex: none; white-space: nowrap; }
+/* 行尾的动作字(开通 / 恢复):点整行就是它 */
+.account-pop .ap-unit-act { flex: none; white-space: nowrap; color: var(--accent-ink); font-size: var(--ui-font-caption, 11px); }
 .account-pop .ap-unit.ap-unit--off { color: var(--text-muted); }
 .account-pop .ap-unit.ap-unit--off .ap-unit-ic { opacity: 0.6; }
 /* 共享过来的、点不动的那一行(不能进、也没有能打开的 Space):不是按钮,悬停不变色 */
