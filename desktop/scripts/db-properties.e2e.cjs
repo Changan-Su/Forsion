@@ -192,8 +192,12 @@ async function main() {
       await win.keyboard.press('ControlOrMeta+End')
       await win.keyboard.type(' [[Dee')
       const suggestion = win.locator('.wiki-suggest').first()
-      await suggestion.waitFor({ timeout: 5000 }).catch(() => {})
+      await suggestion.waitFor({ timeout: 5000 })
       await shoot('9-complete')
+      check('the page suggestions are drawn above the record', await suggestion.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return !!document.elementFromPoint(r.x + r.width / 2, r.y + 12)?.closest('.wiki-suggest')
+      }))
       await win.keyboard.press('Enter')
       await until('the completed link is saved', async () => /\[\[[^\]]*Deep page\]\][^[]*$/.test(disk().rows[0].body))
       await win.getByRole('button', { name: text('关闭记录', 'Close record'), exact: true }).click()

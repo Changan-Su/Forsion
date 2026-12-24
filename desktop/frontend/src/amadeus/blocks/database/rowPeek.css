@@ -19,6 +19,8 @@
   outline: none;
   pointer-events: auto;
 }
+/* 正文里的 [[ / @ / : 补全列表和这一层一样挂在 .am-app 下,层级要比它高,不然列表被面板盖住。 */
+.am-app:has(> .amx-db-peek-shade) > .wiki-suggest { z-index: 310; }
 .amx-db-peek-shade[data-mode='side'] { pointer-events: none; background: transparent; }
 .amx-db-peek-shade[data-mode='side'] .amx-db-peek { border-left: 1px solid var(--border); }
 .amx-db-peek-shade[data-mode='center'] { align-items: center; justify-content: center; }
