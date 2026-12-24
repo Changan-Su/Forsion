@@ -323,7 +323,7 @@ import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
-import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
+import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
@@ -594,6 +594,7 @@ OPT_IN.add('webpublish'); // --only webpublish:三个 run,同用 account 那个�
 // 但 Connect 换成本地真 server(scripts/connect-local.mts:PGlite + 真 Connect 模块,文件走 bytea、不经蓬洲);给了 --extend-pkg 再加一段
 // 真 Electron 旅程(desktop/scripts/webpages-real.live.cjs):聊天里发布 → 界面点批准 → 我的网页里上架 / 下架 / 下线。
 OPT_IN.add('webpublishreal'); KEYS.push('webpublishreal');
+OPT_IN.add('webpublishcheck'); KEYS.push('webpublishcheck'); // --only webpublishcheck:发布工具报的问题,模型改了或说了没有(三个 run,假云端)。
 // --only webcardsreal --connect-server <server 检出> --extend-pkg <签好的 Extend 包目录>(10-28):只跑真 Electron 那段 ——
 // 同一个本机项目会话里写页 / 起服务 / 发布 / 问列表,看本地网页卡、服务卡和 Extend 画的「网页」「我的网页」卡(desktop/scripts/webcards-real.live.cjs)。
 OPT_IN.add('webcardsreal'); KEYS.push('webcardsreal');
@@ -1975,7 +1976,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -12739,6 +12740,11 @@ Then reply with only the command output.`,
   await scenario('webpublish', 'webpublish 「发布成网页」:工作 / 聊天会话各发一次,逐次确认,再列出已发布', async () => {
     if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
     return webPublishLive({ run, cloud: FAKE_CLOUD, workspace });
+  });
+  // webpublishcheck:发布工具报出「存不住 / 外部库 / 文件太大」,模型改了再发或告诉用户没有。判据与负对照见 lib/webpublish-live.mjs。
+  await scenario('webpublishcheck', 'webpublishcheck 发布前检查报的问题:改掉或告诉用户', async () => {
+    if (!FAKE_CLOUD) return { ok: false, detail: '给了 TANGU_LIVE_CLOUD_URL:这个场景要用台架自带的假云端,去掉那个环境变量再跑' };
+    return webPublishCheckLive({ run, cloud: FAKE_CLOUD, workspace });
   });
   // webpublishreal(10-24):同上三段 + 第 4 段公开链接实开,Connect 是本地真 server;再接一段真 Electron「我的网页」旅程。
   await scenario('webpublishreal', 'webpublishreal 「发布成网页」× 本地真 Connect:三段 + 公开链接真能打开', async () => {

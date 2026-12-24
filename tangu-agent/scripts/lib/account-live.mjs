@@ -28,6 +28,7 @@ const MARKET = [
 export async function startFakeCloud(token, { connect } = {}) {
   const seen = [];
   const apps = new Map(); // Forsion Connect(webpublish 场景):slug → 发布体;形状照 server microserver/connect 的响应
+  const connectList = {}; // extra top-level fields of the list response (webpublishcheck: pageStorage)
   let url = '';
   const server = createServer((req, res) => {
     let body = '';
@@ -64,7 +65,7 @@ export async function startFakeCloud(token, { connect } = {}) {
       if (key === 'POST /api/token-quota/background/convert') return send(200, { success: true, converted: { daily: 1, weekly: 1 }, quota: QUOTA });
       if (key === 'GET /api/connect/apps') {
         return send(200, { apps: [...apps.values()].map((a) => ({ slug: a.slug, name: a.name, entry: a.entry, status: 'active', total_bytes: a.files.reduce((n, f) => n + f.size, 0), updated_at: new Date().toISOString(), listing_status: null })),
-          used: apps.size, limit: 5, tier: 'pro', handle: 'livetester', publicBase: url });
+          used: apps.size, limit: 5, tier: 'pro', handle: 'livetester', publicBase: url, ...connectList });
       }
       if (key === 'POST /api/connect/apps') {
         let b; try { b = JSON.parse(body); } catch { return send(400, { code: 'invalid', detail: 'bad json' }); }
@@ -80,7 +81,7 @@ export async function startFakeCloud(token, { connect } = {}) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   server.unref();
   url = `http://127.0.0.1:${server.address().port}`;
-  return { url, seen, apps, connect, token, urlFor: (slug) => `${url}/apps/livetester/${slug}/`, posts: (path) => seen.filter((r) => r.method === 'POST' && r.path === path) };
+  return { url, seen, apps, connect, connectList, token, urlFor: (slug) => `${url}/apps/livetester/${slug}/`, posts: (path) => seen.filter((r) => r.method === 'POST' && r.path === path) };
 }
 
 const CHAT = { preset: 'chat', execMode: 'sandbox', cwd: undefined };
