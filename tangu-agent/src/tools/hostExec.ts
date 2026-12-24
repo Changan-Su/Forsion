@@ -185,6 +185,7 @@ function relDisplay(ctx: ToolContext, abs: string): string {
 // ⚠️ import + export 两行都要:纯 `export … from` 不会把名字带进本模块作用域,
 //    下面三个工具里的 withWriteLock(...) 会解析不到。
 import { withWriteLock } from './writeLock.js';
+import { replaceUnique } from './applyPatch.js';
 import { headChars, tailChars } from '../core/util/textCut.js';
 export { withWriteLock };
 
@@ -597,15 +598,13 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         if (hostSandboxEnabled(ctx)) return `Error: ${e?.message || e}`;
         return `Error: file not found: ${args.path} (check the path with list_dir, or use write_file to create it)`;
       }
-      const first = text.indexOf(oldStr);
-      if (first === -1) {
+      const { count, next } = replaceUnique(text, oldStr, newStr);
+      if (count === 0) {
         return 'Error: old_string not found in the file. It must match the RAW text exactly — including whitespace/indentation, and without the "<number>\\t" line-number prefix that read_file shows. Re-read the exact region and retry with a smaller unique snippet.';
       }
-      if (text.indexOf(oldStr, first + oldStr.length) !== -1) {
-        const count = text.split(oldStr).length - 1;
+      if (next === undefined) {
         return `Error: old_string matches ${count} places in the file — add surrounding lines to make it unique, or use multi_edit for several regions.`;
       }
-      const next = text.slice(0, first) + newStr + text.slice(first + oldStr.length);
       try {
         await hostSandboxFs(ctx).writeFile(abs, next, 'utf-8');
       } catch (e: any) {
@@ -726,12 +725,12 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         const oldStr = String(edits[i]?.old_string ?? '');
         const newStr = String(edits[i]?.new_string ?? '');
         if (!oldStr) return `Error: edits[${i}].old_string is empty; file unchanged`;
-        const first = next.indexOf(oldStr);
-        if (first === -1) return `Error: edits[${i}].old_string not found (note: earlier edits in this batch were already applied to the working text; whitespace/indentation must match exactly, without read_file's line-number prefix). File unchanged — re-read the region and retry.`;
-        if (next.indexOf(oldStr, first + oldStr.length) !== -1) {
+        const r = replaceUnique(next, oldStr, newStr);
+        if (r.count === 0) return `Error: edits[${i}].old_string not found (note: earlier edits in this batch were already applied to the working text; whitespace/indentation must match exactly, without read_file's line-number prefix). File unchanged — re-read the region and retry.`;
+        if (r.next === undefined) {
           return `Error: edits[${i}].old_string matches multiple places — add surrounding lines to make it unique. File unchanged.`;
         }
-        next = next.slice(0, first) + newStr + next.slice(first + oldStr.length);
+        next = r.next;
       }
       try {
         const io = hostSandboxFs(ctx);
