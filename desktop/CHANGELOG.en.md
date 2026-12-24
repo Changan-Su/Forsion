@@ -1,5 +1,16 @@
 # Forsion changelog
 
+## 2.15.13 (2026-12-24)
+
+- **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.
+- **Phone control** — On Android, asking an Agent to open an app now works when the chat runs on the phone's own engine. It used to report that the phone did not pick up the command. Install the new Android package to get this fix.
+- **Muse's model** — The model on Muse's Overview page is now the one it uses in the background, and “follow default” names the actual model. After repeated failures you see the reason and when the quota resets. The model used for chatting is on the Configuration page, now labelled “Chat model”.
+- **Muse's autonomous activity** — If Muse runs in the background and you never saved its Super Agent settings, it now starts autonomous activity and posts original content to Luoshu on this computer. This uses some more background quota. Saved settings stay as they are, and you can turn it off under its Super Agent tab.
+- **Publishing web pages** — Agents check the files before publishing a page. They list every file that cannot be uploaded and point out problems visitors may run into, such as data that is not kept or external scripts that fail to load.
+- **Slides and sheets** — New presentations open correctly in PowerPoint, and new spreadsheets with titles longer than 31 characters open in Excel.
+- **Plugins** — Turning off a plugin no longer asks for a reason. Subscribing to an add-on again no longer restores permissions you granted before unsubscribing.
+- **Slash menu in notes** — When a plugin's slash command is cancelled or fails, the text you typed returns to where it was.
+
 ## 2.15.12 (2026-12-23)
 
 - **Column notes open twice** — With the same column note open in two tabs, split panes or a small window, a block you drag to another column now stays where you drop it. It no longer jumps back, reports a false outside change, or leaves a conflict copy.
