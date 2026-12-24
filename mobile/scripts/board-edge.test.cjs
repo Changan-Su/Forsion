@@ -38,8 +38,9 @@ run('at most 200, inside the canvas, around the last stroke, without the rows of
   assert.deepEqual(p.last().left, p.last().right)
   p.fire('pointerdown', 200, 90); p.fire('pointerup', 200, 90); p.settle()
   assert.deepEqual(p.px(), [[80, 280]])
-  p.fire('pointerdown', 200, 690); p.fire('pointerup', 200, 690); p.settle()
-  assert.deepEqual(p.px(), [[590, 696], [760, 790]])
+  p.fire('pointerdown', 200, 690); p.s.dirty(); p.settle(); assert.deepEqual(p.px(), [[80, 280]]) // not in the middle of a stroke
+  p.fire('pointerup', 200, 690); p.settle()
+  assert.deepEqual(p.px(), [[590, 704], [752, 790]])
 })
 run('taken back with the tool, and with the page', (p) => {
   p.s.drawing = false; p.s.dirty(); p.settle()
@@ -55,6 +56,14 @@ run('and none after a new touch, on the page or on the native bar', (p) => {
   p.edge.touchElsewhere(); assert.ok(!p.edge.holdsBack())
   p.fire('pointerdown', 3, 300); p.fire('pointercancel', 20, 300)
   p.fire('pointerdown', 200, 720); assert.ok(!p.edge.holdsBack())
+})
+run('nor long after: a gesture given up is not reported before Android 14', (p) => {
+  const now = Date.now
+  try {
+    p.fire('pointerdown', 3, 300); p.fire('pointercancel', 20, 300)
+    Date.now = () => now() + 3000; assert.ok(p.edge.holdsBack())
+    Date.now = () => now() + 6000; assert.ok(!p.edge.holdsBack())
+  } finally { Date.now = now }
 })
 run('a finished stroke, one cancelled in the middle of the canvas, and the gap beside the island hold nothing', (p) => {
   p.fire('pointerdown', 3, 300); p.fire('pointerup', 90, 300); assert.ok(!p.edge.holdsBack())

@@ -7,7 +7,7 @@
  *    不离开白板(`holdsBack`)。它只看页面自己收到的触摸,所有 Android 版本走同一条路。
  *
  *  ⚠️ 返回事件到的时候笔画早已被取消(取消在手指划出十几像素时,返回在松手时),不能问「现在有没有在画」。认的是:
- *     从画布的边上落下、以取消收尾、之后没有新的落点。原生顶栏上的落点页面收不到,由原生补报(`touchElsewhere`)。
+ *     从画布的边上落下、以取消收尾、之后没有新的落点、也没过 CANCELLED_TTL。画布上还没抬起的笔画(笔在写、手指碰了边)也算。原生顶栏上的落点页面收不到,由原生补报(`touchElsewhere`)。
  *  ⚠️ 工具岛两侧留着十来像素的画布,从那里侧滑仍要是返回:贴边的一行只要在 EDGE 之内碰到别的东西,整行都不算画布。 */
 
 const HOST = '.amx-boardhost[data-draws]'
@@ -15,13 +15,17 @@ const HOST = '.amx-boardhost[data-draws]'
 const EDGE = 48
 /** 系统给每条边的上限(dp)。超出的部分由系统挑着丢,所以这里自己挑好再报。 */
 const LIMIT = 200
-const STEP = 8
+/** 隔多高探一行。一次测量是几百次命中测试,探得更密会占掉写字的帧。 */
+const STEP = 16
+/** 被取消的笔画算数多久(ms)。返回在松手时才到,手指通常不到一秒就松;放弃的手势在 Android 13 及更早没有通知,
+ *  手掌误触也会以取消收尾,不设时限的话,很久以后按一下返回键会被白吞掉。Android 14 起手势开始时就已问过,不受它限制。 */
+const CANCELLED_TTL = 5000
 
 export type Side = 'left' | 'right'
 /** 占视口高度的比例:原生按 WebView 的实际高度换算,不受页面缩放和密度影响。 */
 export interface EdgeBand { top: number; bottom: number }
 export type EdgeBands = Record<Side, EdgeBand[]>
-interface Contact { type: string; draws: boolean; edge: boolean; cancelled: boolean }
+interface Contact { type: string; draws: boolean; edge: boolean; cancelledAt: number | null }
 
 /** 可以让出去的行 → 最多 LIMIT 高的一段,尽量以 `around` 为中心;中间被挡住的行挖掉。单位 px。 */
 export function pickBands(rows: number[], around: number): Array<[number, number]> {
@@ -63,7 +67,10 @@ export function installBoardEdge(send: (bands: EdgeBands) => void, onScreenChang
     y >= (parseFloat(document.body.style.getPropertyValue('--nc-top')) || 0) &&
     [2, EDGE / 2, EDGE - 1].every((x) => onCanvas(document.elementFromPoint(side === 'left' ? x : window.innerWidth - 1 - x, y)))
 
+  /** 手指或笔还在屏上:这时不量,免得卡住正在写的一笔,抬起时会再量 */
+  const touching = (): boolean => [...contacts.values()].some((c) => c.cancelledAt === null)
   const measure = (): void => {
+    if (touching()) return
     const h = window.innerHeight
     const bands: EdgeBands = { left: [], right: [] }
     if (h > 0 && document.querySelector(HOST)) {
@@ -78,7 +85,7 @@ export function installBoardEdge(send: (bands: EdgeBands) => void, onScreenChang
     if (key !== sent) { sent = key; send(bands) }
     // 让着边的时候每秒核一次:画布可能不经手指就被盖住(弹出的浮层、设置页)。没让边就不跑。
     const on = bands.left.length + bands.right.length > 0
-    if (on && !tick) tick = setInterval(() => { if (!contacts.size) measure() }, 1000)
+    if (on && !tick) tick = setInterval(measure, 1000)
     else if (!on && tick) { clearInterval(tick); tick = undefined }
   }
   /** 下一帧量一次,过渡动画走完再量一次 */
@@ -87,7 +94,7 @@ export function installBoardEdge(send: (bands: EdgeBands) => void, onScreenChang
     clearTimeout(late)
     late = setTimeout(measure, 450)
   }
-  const dropCancelled = (): void => { for (const [id, c] of contacts) if (c.cancelled) contacts.delete(id) }
+  const dropCancelled = (): void => { for (const [id, c] of contacts) if (c.cancelledAt !== null) contacts.delete(id) }
 
   const down = (e: PointerEvent): void => {
     dropCancelled()
@@ -95,14 +102,14 @@ export function installBoardEdge(send: (bands: EdgeBands) => void, onScreenChang
     if (e.isPrimary) for (const [id, c] of contacts) if (c.type === e.pointerType) contacts.delete(id)
     const side: Side | null = e.clientX < EDGE ? 'left' : e.clientX > window.innerWidth - EDGE ? 'right' : null
     const draws = onCanvas(e.target as Element | null) && (!side || rowIsCanvas(side, e.clientY))
-    contacts.set(e.pointerId, { type: e.pointerType, draws, edge: !!side, cancelled: false })
+    contacts.set(e.pointerId, { type: e.pointerType, draws, edge: !!side, cancelledAt: null })
     if (draws) lastY = e.clientY
   }
   const up = (e: PointerEvent): void => { contacts.delete(e.pointerId); soon() }
   const cancel = (e: PointerEvent): void => {
     const c = contacts.get(e.pointerId)
     // 从画布中间起的笔不会是返回手势;它被取消另有原因(手掌、锁屏),不能留着吃掉后面一下返回
-    if (c?.draws && c.edge) c.cancelled = true
+    if (c?.draws && c.edge) c.cancelledAt = Date.now()
     else contacts.delete(e.pointerId)
     soon()
   }
@@ -122,7 +129,7 @@ export function installBoardEdge(send: (bands: EdgeBands) => void, onScreenChang
   soon()
 
   return {
-    holdsBack: () => [...contacts.values()].some((c) => c.draws),
+    holdsBack: () => [...contacts.values()].some((c) => c.draws && (c.cancelledAt === null || Date.now() - c.cancelledAt < CANCELLED_TTL)),
     settle: dropCancelled,
     touchElsewhere: dropCancelled,
     dispose() {
