@@ -63,7 +63,7 @@ import { startRunEventRetention, stopRunEventRetention } from './services/runEve
 import { startTelemetrySnapshots, stopTelemetrySnapshots } from './services/telemetrySnapshot.js';
 import { startMuseSupervisor, stopMuseSupervisor } from './services/muse.js';
 import { startInboxPull, stopInboxPull } from './services/inboxPull.js';
-import { startChannels, stopChannels } from './channels/hub.js';
+import { settleOwedChannelReplies, startChannels, stopChannels } from './channels/hub.js';
 import { startBrowserExtensionBridge, stopBrowserExtensionBridge } from './services/browserExtension.js';
 import { disposeAllProcesses } from './tools/processRegistry.js';
 import { startDeviceRenameWatch } from './services/deviceTagContext.js';
@@ -163,6 +163,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
       recoverQueuedRuns()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
         .catch(() => {})
+        .then(() => settleOwedChannelReplies()) // 通道里发起的任务续上了:接回卡片与「停止」,跑完把结果发回原联系人
         .then(() => deliverPendingChildReports()) // 上次退出时没送出去的子会话回报(services/childSessions.ts)
         .catch(() => {});
     }

@@ -275,6 +275,23 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_user ON tangu_wechat_bindings(user_id, is_active)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_account_peer ON tangu_wechat_bindings(account_id, peer_id, is_active)`);
 
+  // 通道还欠哪些任务一句回话(channels/owedReplies.ts):run 的内存跟踪随重启消失,重启后照它接回 / 补发。
+  // state:owed = 还没回;sending = 补发认领了;sent = 已回;dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS tangu_channel_replies (
+      run_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      channel VARCHAR(16) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      peer_id VARCHAR(128) NOT NULL,
+      binding_id VARCHAR(36) NOT NULL,
+      state VARCHAR(12) NOT NULL DEFAULT 'owed',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_tangu_channel_replies_owed ON tangu_channel_replies(channel, state)`);
+
   // 用户收件箱(Inbox Space;本地特性,云端建空表零写入,同 muse_todos 纪律)。不进 StateStore,全程直连 query()。
   // 到期投递无定时器:读端过滤 deliver_at IS NULL OR deliver_at <= now 即「已投递」。
   // DELETE=软删(deleted_at):广播行硬删会破坏去重锚(唯一索引)与 MAX(created_at) 拉取游标 → 消息复活。
