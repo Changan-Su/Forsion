@@ -83,7 +83,7 @@ export function runErrorClass(error: unknown, aborted = false): RunErrorClass {
   return 'other'
 }
 
-/** 卸载 / 停用时可选的理由(plugin_lifecycle.reason)。 */
+/** 卸载时让用户可选的理由(plugin_lifecycle.reason)。 */
 export const LIFECYCLE_REASONS = ['unused', 'broken', 'slow', 'mistake'] as const
 export type LifecycleReason = typeof LIFECYCLE_REASONS[number]
 
