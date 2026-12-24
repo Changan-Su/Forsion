@@ -6,7 +6,7 @@
  *   { mode: 'stream_overflow', match }   —— 第一次命中(body 含 match 且带 tools)记下它的体积;之后同样命中、体积不小于它 95% 的
  *        都回 200 + 流里 error / response.failed(context_length_exceeded)。等于一个真实窗口:压缩变小了才放行,原样重发照旧超长。
  *   { mode: 'summary_overflow', maxBytes } —— 压缩的摘要请求(按内置摘要指令认)体积超过 maxBytes 就回 200 + 流里的超长,没有发给真上游;
- *        不超过的摘要请求和所有主对话请求照常打真上游(compactshrink 场景)。
+ *        不超过的摘要请求和所有主对话请求照常打真上游,放行的摘要另记一行 { t, summaryText }(compactshrink 场景)。
  *   { mode: 'invalid_encrypted_content', match } —— 第一次命中(body 含 match 且带回灌的加密推理)记下这批 encrypted_content,
  *        之后任何请求只要还带着其中一份就回 400 invalid_encrypted_content。等于换了账号:旧推理一律被拒,新产出的照常可用。
  *   { mode: 'cut_after', match, chars }  —— 第一次命中(body 含 match)照常打真上游、原样转发它的流,正文(output_text.delta)累计到 chars 字后
@@ -139,6 +139,13 @@ if (FILE) {
     if (fired === 'invalid_encrypted_content') {
       return new Response(JSON.stringify({ error: UNVERIFIABLE }), { status: 400, headers: { 'content-type': 'application/json' } });
     }
-    return realFetch(input, init);
+    const res = await realFetch(input, init);
+    // 放行的摘要请求把摘要正文也记下来:答错时要分得清是摘要丢了还是回答时丢了
+    if (rule?.mode === 'summary_overflow' && summary && res.ok) {
+      const text = [...(await res.clone().text()).matchAll(/^data: (.*)$/gm)].map((m) => { try { return JSON.parse(m[1]); } catch { return null; } })
+        .filter((e) => e?.type === 'response.output_text.delta').map((e) => e.delta).join('');
+      appendFileSync(`${FILE}.log`, `${JSON.stringify({ t: Date.now(), summaryText: text })}\n`);
+    }
+    return res;
   };
 }

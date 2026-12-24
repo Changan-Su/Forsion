@@ -71,6 +71,8 @@ describe('摘要请求被上游以输入过长拒收', () => {
     const [first, second, ...rest] = transcripts();
     expect(rest).toEqual([]);
     expect(first).not.toContain('chars omitted');
+    expect(first).not.toContain('Do not reply to the conversation above');
+    expect(second.endsWith('Write the summary described in the system instructions now.')).toBe(true);
     expect(second.length).toBeLessThan(first.length);
     expect(second).toContain(GOAL);
     for (let i = 0; i < 6; i++) { expect(second).toContain(`HEAD${i} `); expect(second).toContain(` TAIL${i}`); }
