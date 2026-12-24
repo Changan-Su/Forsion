@@ -248,6 +248,8 @@ export function AccountUnitSection({ onClose, onToast, me }: {
     dropCloudUnit() // 正看着它:先回到这台电脑
     void useCloudUnit.getState().pause().then((r) => {
       if (!r) return
+      // 目录这次要是没读到,也不再画成能进
+      if (r.ok) useUnitRoster.setState((s) => (s.cloudRow ? { cloudRow: { ...s.cloudRow, paused: true, enter: [] } } : {}))
       toast(r.ok ? translate('unit.cloud.pausedNow') : cloudUnitFailText(r.reason), !r.ok)
       void useUnitRoster.getState().refresh()
     })

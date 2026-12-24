@@ -77,6 +77,21 @@ describe('useCloudUnit', () => {
     expect(await done).toBeNull()
     expect(useCloudUnit.getState()).toMatchObject({ status: null, phase: null })
   })
+  it('a slow read that started before an action does not overwrite what the action found', async () => {
+    let late: (v: { status: number; json: unknown }) => void = () => {}
+    cloudFetch.mockImplementationOnce(() => new Promise((r) => { late = r }))
+    const read = useCloudUnit.getState().refresh()
+    replies = [{ status: 200, json: status('running') }]
+    expect(await useCloudUnit.getState().start('opening')).toEqual({ ok: true })
+    late({ status: 200, json: { eligible: true, island: null } })
+    await read
+    expect(useCloudUnit.getState().status?.state).toBe('running')
+  })
+  it('paused only when the reply says paused', async () => {
+    replies = [{ status: 200, json: status('paused') }, { status: 200, json: null }, { status: 200, json: status('running') }, { status: 0 }]
+    expect(await useCloudUnit.getState().pause()).toEqual({ ok: true })
+    for (let i = 0; i < 3; i++) expect(await useCloudUnit.getState().pause()).toEqual({ ok: false, reason: 'other' })
+  })
   it('a reply of another shape is unknown, not "not opened"', () => {
     for (const j of [null, {}, { eligible: true }, { eligible: true, island: { state: 'new-state' } }]) expect(parseCloudUnitStatus(j)).toBeNull()
     expect(parseCloudUnitStatus({ eligible: true, island: null })).toEqual({ eligible: true, state: 'none', error: null })

@@ -121,15 +121,14 @@ export type UnitFrameRosterRead =
 export type UnitFrameCloudRead = { ok: true; units: Array<{ id: string; webUrl: string }> } | { ok: false; code: string }
 
 /** `units:directory` 的回包 → 自己的云端 Unit。只取这一类:组织和公共的行带着同样的地址也不从这里进。
- *  404 / 不是 v1 = 老服务端,没有这一类。 */
+ *  404 = 老服务端没有目录接口,也就没有这一类;别的读不懂的回包 = 不知道。 */
 export function cloudUnitsFromDirectory(res: unknown): UnitFrameCloudRead {
   const r = (res && typeof res === 'object' ? res : {}) as { status?: unknown; json?: unknown }
   if (r.status === 401) return { ok: false, code: 'signed_out' }
   if (r.status === 404) return { ok: true, units: [] }
   if (r.status !== 200 || !r.json || typeof r.json !== 'object') return { ok: false, code: 'roster_unavailable' }
   const dir = parseUnitDirectory(r.json)
-  if (!dir) return { ok: true, units: [] }
-  if (dir.sources.personal === 'unavailable' || dir.incomplete?.personal) return { ok: false, code: 'roster_unavailable' }
+  if (!dir || dir.sources.personal === 'unavailable' || dir.incomplete?.personal) return { ok: false, code: 'roster_unavailable' }
   return { ok: true, units: dir.rows.flatMap((row) => { const webUrl = cloudUnitUrl(row); return webUrl ? [{ id: row.id, webUrl }] : [] }) }
 }
 

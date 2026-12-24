@@ -217,7 +217,7 @@ describe('handleUnitFrameBind × 自己的云端 Unit', () => {
     }
   })
   it('目录没读到 = 不知道,不是没有;老服务端 404 = 没有', async () => {
-    for (const res of [null, { status: 0 }, { status: 500, json: {} }, { status: 200, json: null }, reply([], 'unavailable'), reply([row({ role: '?' })])]) {
+    for (const res of [null, { status: 0 }, { status: 500, json: {} }, { status: 200, json: null }, { status: 200, json: { units: [] } }, reply([], 'unavailable'), reply([row({ role: '?' })])]) {
       expect((await bindWith(res)).r).toEqual({ ok: false, code: 'roster_unavailable' })
     }
     expect((await bindWith(null, { readCloudUnits: async () => { throw new Error('net') } })).r).toEqual({ ok: false, code: 'roster_unavailable' })

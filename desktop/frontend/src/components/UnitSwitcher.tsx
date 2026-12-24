@@ -404,8 +404,8 @@ export function UnitRemoteSurface(): React.ReactElement | null {
       httpErr = status >= 400
       if (!httpErr) { wakeTries.current = 0; wakeSince.current = null; return }
       setFail('pending') // 先盖住:错误回包画出来之前就不让它露
-      // 暂停或停用了:重读目录,确认进不去就退回这台电脑(onCloudUnitRoster)
-      if (target.cloud && (status === 409 || status === 403)) { setFail('forbidden'); void useUnitRoster.getState().refresh(); return }
+      // 暂停、停用或不再归这个账号:重读目录,确认进不去就退回这台电脑(onCloudUnitRoster)
+      if (target.cloud && (status === 409 || status === 403 || status === 404)) { setFail('forbidden'); void useUnitRoster.getState().refresh(); return }
       const st = sharedLoadState(status)
       if (st !== 'waking') { setFail(st ?? 'unreachable'); return }
       const timing = wakeTiming()

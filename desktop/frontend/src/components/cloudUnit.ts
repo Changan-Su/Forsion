@@ -17,11 +17,11 @@ registerMessages({
   'unit.cloud.resuming': { zh: '正在恢复…', en: 'Resuming…' },
   'unit.cloud.pausing': { zh: '正在暂停…', en: 'Pausing…' },
   'unit.cloud.paused': { zh: '已暂停', en: 'Paused' },
-  'unit.cloud.closed': { zh: '已停用', en: 'Turned off' },
+  'unit.cloud.closed': { zh: '现在不能用', en: 'Not available now' },
   'unit.cloud.opened': { zh: '「我的岛」开好了，在头像面板里点它进去', en: 'Your cloud Unit is ready. Open it from the account panel' },
   'unit.cloud.resumed': { zh: '「我的岛」已恢复', en: 'Your cloud Unit is running again' },
   'unit.cloud.pausedNow': { zh: '「我的岛」已暂停', en: 'Your cloud Unit is paused' },
-  'unit.cloud.left': { zh: '「我的岛」已暂停或停用，已回到这台电脑', en: 'Your cloud Unit was paused or turned off. Back on this computer' },
+  'unit.cloud.left': { zh: '「我的岛」已暂停或不能用了，已回到这台电脑', en: 'Your cloud Unit was paused or is no longer available. Back on this computer' },
   'unit.cloud.fail.full': { zh: '现在没有空位，过一会儿再试', en: 'There is no room right now. Try again later' },
   'unit.cloud.fail.no_manager': { zh: '云端还没准备好，过一会儿再试', en: 'The cloud side is not ready yet. Try again later' },
   'unit.cloud.fail.not_invited': { zh: '这个账号现在不能使用云端的岛', en: 'This account cannot use a cloud Unit right now' },
@@ -75,8 +75,11 @@ interface CloudUnitStore {
 }
 
 let generation = 0
-const call = async (method: string, path = ''): Promise<{ status: number; json?: unknown }> =>
-  await window.tangu?.cloudFetch?.({ path: `/islands/personal${path}`, method, timeoutMs: 30_000 }).catch(() => null) ?? { status: 0 }
+/** +1 on every action and every status written: a read that started before it is out of date. */
+let writes = 0
+const REQUEST_MS = 30_000
+const call = async (method: string, path = '', timeoutMs = REQUEST_MS): Promise<{ status: number; json?: unknown }> =>
+  await window.tangu?.cloudFetch?.({ path: `/islands/personal${path}`, method, timeoutMs }).catch(() => null) ?? { status: 0 }
 
 export const cloudUnitControls = (): boolean => !!window.tangu?.cloudFetch
 
@@ -84,14 +87,16 @@ export const useCloudUnit = create<CloudUnitStore>((set, get) => ({
   status: null,
   phase: null,
   refresh: async () => {
-    const g = generation
+    if (get().phase) return // the action in progress reads it itself
+    const at = ++writes
     const r = await call('GET')
     const status = r.status === 200 ? parseCloudUnitStatus(r.json) : null
-    if (g === generation && status) set({ status }) // a failed read keeps what was known
+    if (at === writes && status) set({ status }) // a failed read keeps what was known
   },
   start: async (phase) => {
     if (get().phase) return null
     const g = generation
+    writes++
     set({ phase })
     const end = (result: CloudUnitResult): CloudUnitResult | null => {
       if (g !== generation) return null
@@ -115,18 +120,20 @@ export const useCloudUnit = create<CloudUnitStore>((set, get) => ({
       if (Date.now() >= until) return end({ ok: false, reason: 'slow' })
       await new Promise((done) => setTimeout(done, CLOUD_UNIT_POLL_MS))
       if (g !== generation) return null
-      r = await call('GET')
+      r = await call('GET', '', Math.max(1_000, Math.min(REQUEST_MS, until - Date.now())))
     }
   },
   pause: async () => {
     if (get().phase) return null
     const g = generation
+    writes++
     set({ phase: 'pausing' })
     const r = await call('POST', '/pause')
     if (g !== generation) return null
     const status = r.status === 200 ? parseCloudUnitStatus(r.json) : null
     set({ phase: null, ...(status ? { status } : {}) })
-    return r.status === 200 ? { ok: true } : { ok: false, reason: reasonOf(r.json) ?? 'other' }
+    // only its own word that it is paused counts; any other reply leaves the row as it was until the next read
+    return status?.state === 'paused' ? { ok: true } : { ok: false, reason: reasonOf(r.json) ?? 'other' }
   },
-  clear: () => { generation++; set({ status: null, phase: null }) },
+  clear: () => { generation++; writes++; set({ status: null, phase: null }) },
 }))
