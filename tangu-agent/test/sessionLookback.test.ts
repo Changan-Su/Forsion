@@ -198,6 +198,16 @@ describe('搜索', () => {
     expect(await search('E_PIPE_7731', {}, { after: '2026-12-01' })).toContain('S-m1');
     expect(await search('')).not.toMatch(/THIS conversation/);
   });
+  it('到处都有的词不会把真正相关的那条挤掉;片段围着少见的词截', async () => {
+    await session('S');
+    await message('hit', 'S', 'user', `upload refused ${'-'.repeat(400)} ticket`, T);
+    for (let i = 0; i < 20; i++) await message(`noise${i}`, 'S', 'user', `ticket number ${i}`, T + 1 + i);
+    await checkpoint('S', T + 20, { id: 'noise19' });
+    const out = await search('ticket number refused zebra');
+    expect(out.indexOf('message_id=hit')).toBeGreaterThan(0);
+    expect(out.indexOf('message_id=hit')).toBeLessThan(out.indexOf('message_id=noise'));
+    expect(out).toContain('upload refused');
+  });
   it('读失败说清楚是没查成,不说没有;别的会话照常返回', async () => {
     await seed();
     await seed('OTHER');
@@ -337,6 +347,16 @@ describe('摘要旁的提示(真 agentLoop)', () => {
     const file = configFile();
     writeFileSync(file, JSON.stringify({ specialAgents: { memory: { pastSessions: false } } }));
     try { expect(JSON.stringify(await wireOf())).not.toContain(HINT); } finally { rmSync(file, { force: true }); }
+  });
+  it('边界还没落库:门放行就先给同一句(与落库后逐字相同);门不放行不给', async () => {
+    await seed();
+    const settled = await lookbackHint(ctx(), false);
+    await query('DELETE FROM session_summaries');
+    expect(await lookbackHint(ctx(), false)).toBe('');
+    expect(await lookbackHint(ctx(), false, true)).toBe(settled);
+    await query(`UPDATE chat_sessions SET agent_config = ?`, [JSON.stringify({ remoteOrigin: { via: 'tunnel', marked: true } })]);
+    expect(await lookbackHint(ctx({ runOrigin: 'unattended' }), false, true)).toBe('');
+    expect(await lookbackHint(ctx({ subAgentDepth: 1 }), false, true)).toBe('');
   });
   it('不发工具的末轮不提示', async () => {
     await seed();

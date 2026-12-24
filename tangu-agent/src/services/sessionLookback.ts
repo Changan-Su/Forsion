@@ -45,6 +45,18 @@ export function lookbackBlocked(ctx: ToolContext): boolean {
   return !!(!ctx.compactedLookback || ctx.pastSessionsOff || (ctx.subAgentDepth ?? 0) >= 1 || ctx.inDiscussion || ctx.teamSessionId || ctx.ephemeral);
 }
 
+/** 唯一的读取口:门都在这一次调用里(不变量 2)。 */
+async function readGated(ctx: ToolContext, page: { limit: number; perMessageChars: number; charOffset: number; messageId?: string; beforeMessageId?: string }): Promise<SessionTranscript> {
+  const t = await deps().state.readSessionTranscript({
+    sessionId: ctx.sessionId!, userId: ctx.userId, appId: ctx.appId, toolScope: sessionToolScope(ctx.agentSlug), ...page,
+    excludeSessionsWithTool: computerHistoryRecallHide(ctx.profile ?? deps().profile, ctx),
+    ...(remoteRecallHide(ctx) ? { excludeRemoteSessions: true } : {}),
+    signal: ctx.signal,
+  });
+  ctx.signal?.throwIfAborted();
+  return t;
+}
+
 /** 读本会话被压缩的消息,最新在前。 */
 export async function readCompactedMessages(ctx: ToolContext, q: LookbackQuery): Promise<LookbackRead> {
   if (lookbackBlocked(ctx) || !ctx.sessionId) return { status: 'blocked' };
@@ -53,17 +65,8 @@ export async function readCompactedMessages(ctx: ToolContext, q: LookbackQuery):
   const anchor = cp?.throughMessageId;
   if (!cp || !anchor) return { status: 'none' };
   const covered = (r: SessionTranscriptRow): boolean => rowCoverage({ id: r.id, timestamp: tsNum(r.timestamp) }, cp) === 'covered';
-  const read = async (page: { limit: number; messageId?: string; beforeMessageId?: string }): Promise<SessionTranscript> => {
-    const t = await deps().state.readSessionTranscript({
-      sessionId: ctx.sessionId!, userId: ctx.userId, appId: ctx.appId, toolScope: sessionToolScope(ctx.agentSlug),
-      perMessageChars: q.perMessageChars, charOffset: q.charOffset ?? 0, ...page,
-      excludeSessionsWithTool: computerHistoryRecallHide(ctx.profile ?? deps().profile, ctx),
-      ...(remoteRecallHide(ctx) ? { excludeRemoteSessions: true } : {}),
-      signal: ctx.signal,
-    });
-    ctx.signal?.throwIfAborted();
-    return t;
-  };
+  const read = (page: { limit: number; messageId?: string; beforeMessageId?: string }) =>
+    readGated(ctx, { perMessageChars: q.perMessageChars, charOffset: q.charOffset ?? 0, ...page });
 
   const named = q.messageId || q.beforeMessageId;
   if (named) {
@@ -109,7 +112,7 @@ export async function searchCompactedMessages(ctx: ToolContext, terms: string[],
   }
   if (r.status !== 'ok') return '';
   const low = terms.map((t) => t.toLowerCase());
-  const found = new Set<string>();
+  const seenIn = new Map<string, number>(); // 每个词出现在几条里
   const hits: Array<{ row: SessionTranscriptRow; matched: string[] }> = [];
   for (const row of r.rows) {
     const day = tsDate(row.timestamp);
@@ -117,31 +120,37 @@ export async function searchCompactedMessages(ctx: ToolContext, terms: string[],
     const text = String(row.content ?? '').toLowerCase();
     const matched = low.filter((t) => text.includes(t));
     if (!matched.length) continue;
-    matched.forEach((t) => found.add(t));
+    matched.forEach((t) => seenIn.set(t, (seenIn.get(t) ?? 0) + 1));
     hits.push({ row, matched });
   }
   const scope = `searched the ${r.more ? `newest ${r.rows.length}` : r.rows.length} compacted message(s), first ${LOOKBACK_SEARCH_CHARS} characters of each`;
   if (!hits.length) return `No match in the compacted part of this conversation (${scope}).\n\n`;
   // 词没有凑齐时也给最接近的几条:模型常一次放五个词,里面混着原文没有的说法
-  const partial = found.size < low.length;
-  const lines = hits.sort((a, b) => b.matched.length - a.matched.length).slice(0, partial ? LOOKBACK_PARTIAL_HITS : LOOKBACK_SEARCH_HITS).map(({ row, matched }) =>
-    `- ${row.role === 'model' ? 'assistant' : row.role} ${tsDate(row.timestamp)}: "${snippetAround(String(row.content ?? ''), matched[0], 220)}" [message_id=${row.id}]`);
+  const partial = seenIn.size < new Set(low).size;
+  // 到处都有的词(「编号」)几乎不加分,只在一两条里出现的词说了算;同分时新的在前
+  const score = (matched: string[]) => matched.reduce((n, t) => n + 1 / seenIn.get(t)!, 0);
+  const lines = hits.sort((a, b) => score(b.matched) - score(a.matched)).slice(0, partial ? LOOKBACK_PARTIAL_HITS : LOOKBACK_SEARCH_HITS).map(({ row, matched }) =>
+    `- ${row.role === 'model' ? 'assistant' : row.role} ${tsDate(row.timestamp)}: "${snippetAround(String(row.content ?? ''), matched.reduce((a, b) => (seenIn.get(b)! < seenIn.get(a)! ? b : a)), 220)}" [message_id=${row.id}]`);
   return `Earlier in THIS conversation, compacted out of your context (${scope}${partial ? `; not every word was found, these are the closest` : ''}). Read one in full with \`read_session\`, session_id "${CURRENT_SESSION_ALIAS}" plus its message_id.\n`
     + `${fenceEarlierMessages(lines.join('\n'))}\n\n`;
 }
 
 /**
  * 摘要旁边的那句提示。真读一次边界附近的消息:读得到才说有这条路(门禁、会话种类、检查点形状都由那次读取判)。
+ * pending = 刚压缩出来的边界要等这一段助手消息落库才写检查点(agentLoop 的 recordBoundary):此刻多半读不到,但下一个 run 就读得到。
+ * 门放行就现在给同一句,两个 run 发出的摘要字节才相同(前缀缓存)。
  * 没查成 → null,调用方下一轮再判。
  */
-export async function lookbackHint(ctx: ToolContext, needsLoad: boolean): Promise<string | null> {
+export async function lookbackHint(ctx: ToolContext, needsLoad: boolean, pending = false): Promise<string | null> {
   try {
     const r = await readCompactedMessages(ctx, { limit: 1, perMessageChars: 80 });
-    if (r.status !== 'ok' || !r.rows.length) return '';
+    const ready = r.status === 'ok' && r.rows.length > 0;
+    const soon = !ready && r.status !== 'blocked' && pending && !!(await readGated(ctx, { limit: 1, perMessageChars: 80, charOffset: 0 })).session;
+    if (!ready && !soon) return '';
   } catch { ctx.signal?.throwIfAborted(); return null; }
   return '\n\n[Looking back] The original messages behind this summary are still stored. If you need something exact that neither this summary nor the messages below contain '
     + '(an error text, an ID, a number, what someone actually said), look it up instead of guessing or saying it is lost. These tools normally cover other sessions, but they also reach the summarized part of this one: '
-    + `\`search_sessions\` with a few distinctive words, then \`read_session\` with session_id "${CURRENT_SESSION_ALIAS}" and the message_id it shows gives that message in full. Do not page through everything.`
+    + `\`search_sessions\` with a few distinctive words, then \`read_session\` with session_id "${CURRENT_SESSION_ALIAS}" and the message_id it shows gives that message in full. Do not page through everything. Messages summarized just now may only become readable after the current reply ends.`
     + (needsLoad ? ' Load both with `load_tools` first if they are not in your tool list.' : '')
     + ' When the summary or the messages below already answer, do not look back.';
 }

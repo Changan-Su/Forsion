@@ -5069,7 +5069,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const catalog = new Set(currentCatalog.map((t) => t.name)); // 按需加载的;没有 load_tools 时是空的
         const names = ['search_sessions', 'read_session'];
         const offered = !!summaryText && names.every((n) => currentStep.bindings.has(n) || catalog.has(n));
-        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n))) : '';
+        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n)), !!checkpoint.pending) : '';
         // null = 没查成:这一轮不提示,也不记,下一轮再判
         lookback = hint === null ? { summary: '', hint: '' } : { summary: summaryText, hint };
       }
