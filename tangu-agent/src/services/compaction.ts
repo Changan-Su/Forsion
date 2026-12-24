@@ -31,7 +31,7 @@ import { messageEvidence, messageSource, tagMessageSource, tagMessageEvidence, t
 export { messageEvidence, messageSource, tagMessageSource, tagMessageEvidence, type MessageEvidence, type MessageSource, type MessageProducer } from './compactionSources.js';
 import { historyRevision } from './historyRevision.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
-import { isContextOverflowError, learnFromUpstreamError, parseContextLimit } from './contextWindowStore.js';
+import { isSummaryInputOverflow, learnFromUpstreamError, parseContextLimit } from './contextWindowStore.js';
 import { NO_VISION_NOTE } from './visionService.js';
 import { TOOL_IMAGE_DESCRIPTION_FAILED } from './toolImages.js';
 import type { ChatMessage, LlmError, ThinkingLevel } from '../core/types.js';
@@ -373,11 +373,14 @@ export async function persistCheckpoint(
 // pi 式行格式:tool_calls 写成 name(args…) 而不是整段 JSON.stringify。首发的转写放工具内容全文;摘要请求被上游以
 // 输入过长拒收后重发时(summarizeMessages)才把工具结果头尾各留一截(报错/汇总几乎都在结尾)、参数只留开头。
 // 文件清单另有机械通道,转写截掉的部分不影响清单。
-const TRANSCRIPT_TOOL_RESULT_HEAD = 3_000;
-const TRANSCRIPT_TOOL_RESULT_TAIL = 1_000;
-const TRANSCRIPT_ARGS_MAX = 600;
-/** 这些工具的参数 / 结果装着用户原话(ask_user 的回答、对计划的意见)或未完成动作(待办、计划),截短转写时留全文。 */
-const TRANSCRIPT_KEEP_TOOLS = new Set(['ask_user', 'exit_plan_mode', 'todo_write', 'todo_read', 'add_muse_todo', 'hand_off_task', 'remember']);
+/** 工具内容的截短档。只读工具的结果多在 5k 字符上下,第一档几乎省不下什么,才需要第二档。 */
+const TOOL_TRIMS = {
+  light: { head: 3_000, tail: 1_000, args: 600 },
+  tight: { head: 800, tail: 400, args: 300 },
+} as const;
+type ToolTrim = keyof typeof TOOL_TRIMS;
+/** 这些工具的参数 / 结果装着用户原话、偏好(ask_user 的回答、对计划的意见、人物资料)或未完成动作(待办、计划),截短转写时留全文。 */
+const TRANSCRIPT_KEEP_TOOLS = new Set(['ask_user', 'exit_plan_mode', 'todo_write', 'todo_read', 'add_muse_todo', 'hand_off_task', 'remember', 'manage_human']);
 const TRANSCRIPT_MIN_BUDGET = 4_000;
 const TRANSCRIPT_OVERHEAD_TOKENS = 1_500; // 系统提示 + 分隔 + 安全边
 
@@ -395,10 +398,10 @@ function middle(text: string, head: number, tail: number): string {
   return `${text.slice(0, head)}\n…[${text.length - head - tail} chars omitted]…\n${text.slice(-tail)}`;
 }
 
-function callLine(c: any, full: boolean): string {
+function callLine(c: any, trim?: ToolTrim): string {
   const name = String(c?.function?.name || c?.name || 'tool');
   let args = typeof c?.function?.arguments === 'string' ? c.function.arguments : JSON.stringify(c?.function?.arguments ?? c?.arguments ?? '');
-  if (!full && !TRANSCRIPT_KEEP_TOOLS.has(name) && args.length > TRANSCRIPT_ARGS_MAX) args = `${args.slice(0, TRANSCRIPT_ARGS_MAX)}…`;
+  if (trim && !TRANSCRIPT_KEEP_TOOLS.has(name) && args.length > TOOL_TRIMS[trim].args) args = `${args.slice(0, TOOL_TRIMS[trim].args)}…`;
   return `${name}(${args})`;
 }
 
@@ -457,7 +460,7 @@ export interface TranscriptEntry extends MessageEvidence {
   callIds?: string[];
   loss?: 'budget' | 'truncated' | 'tool-result' | 'arguments';
 }
-function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, full: boolean) {
+function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, trim?: ToolTrim) {
   const entries: string[] = [];
   const refs: TranscriptEntry[] = [];
   const callNames = new Map<string, string>();
@@ -497,9 +500,9 @@ function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, full: boolean)
       if (calls.length) {
         extractFileOps(calls, fileOps);
         for (const c of calls) if (c?.id) callNames.set(String(c.id), String(c?.function?.name || 'tool'));
-        add(`[Assistant tool calls]\n${defang(calls.map(c => callLine(c, full)).join('\n'))}`, {
+        add(`[Assistant tool calls]\n${defang(calls.map(c => callLine(c, trim)).join('\n'))}`, {
           callIds: calls.map(c => c.id),
-          ...(!full && calls.some(c => callLine(c, false) !== callLine(c, true)) ? { loss: 'arguments' as const } : {}),
+          ...(trim && calls.some(c => callLine(c, trim) !== callLine(c)) ? { loss: 'arguments' as const } : {}),
         });
       }
     } else if (m.role === 'tool') {
@@ -509,7 +512,7 @@ function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, full: boolean)
       // 声明了 persistPlaceholder 的工具(read_computer_history):run 内 workingMessages 里是全文,但摘要会落
       // session_summaries —— 转写只给占位,与落库/回放同一形态,全文绝不借检查点落盘。
       const placeholder = declaredPersistPlaceholder(rawName);
-      const body = placeholder ?? (full || TRANSCRIPT_KEEP_TOOLS.has(rawName) ? text : middle(text, TRANSCRIPT_TOOL_RESULT_HEAD, TRANSCRIPT_TOOL_RESULT_TAIL));
+      const body = placeholder ?? (!trim || TRANSCRIPT_KEEP_TOOLS.has(rawName) ? text : middle(text, TOOL_TRIMS[trim].head, TOOL_TRIMS[trim].tail));
       add(`[Tool result: ${name}]\n${defang(body)}`, !placeholder && body !== text ? { loss: 'tool-result' } : {});
     }
   }
@@ -519,10 +522,10 @@ function transcriptEntries(msgs: ChatMessage[], fileOps: FileOps, full: boolean)
 /**
  * 组装喂给摘要模型的转写。[Existing Summary] 块**永不被截**;新对话超预算时从最旧的条目开始丢并
  * 留标记(旧实现整体 slice(-MAX) 会把头部的上一检查点切掉,增量压缩静默丢失既有目标/约束——
- * Codex 评审 07-30 #7)。budgetTokens = 摘要模型可用的输入预算;trimTools = 工具结果和参数截短。导出仅为测试。
+ * Codex 评审 07-30 #7)。budgetTokens = 摘要模型可用的输入预算;trim = 工具结果和参数截短到哪一档。导出仅为测试。
  */
-export function buildTranscript(msgs: ChatMessage[], fileOps: FileOps, budgetTokens: number, full = false, trimTools = !full) {
-  const { prevSummary, entries, refs } = transcriptEntries(msgs, fileOps, !trimTools);
+export function buildTranscript(msgs: ChatMessage[], fileOps: FileOps, budgetTokens: number, full = false, trim: ToolTrim | undefined = full ? undefined : 'light') {
+  const { prevSummary, entries, refs } = transcriptEntries(msgs, fileOps, trim);
   const prevBlock = prevSummary ? `[Existing Summary]\n${prevSummary}\n\n[New Conversation]\n` : '';
   const prevTokens = estimateTokensRough(prevBlock);
   const room = Math.max(budgetTokens - prevTokens, full ? 0 : TRANSCRIPT_MIN_BUDGET);
@@ -633,6 +636,9 @@ const SUMMARY_MAX_REQUESTS = 3;
 const SHRINK_WORTH_RATIO = 0.8;
 /** 缩前缀时新对话部分留多少。取 0.6 而不是一半:分批的两路带着上一份摘要,两批就能走完;一半必然要三批。 */
 const SHRINK_PREFIX_RATIO = 0.6;
+/** run 内缩前缀时,新对话部分至少要用掉允许量的这个比例。只覆盖开头一两句的摘要省不出地方,白花一次请求。
+ *  要落库的两路不设:它们会接着压下一批,有进展就行。 */
+const SHRINK_MIN_FILL = 0.25;
 
 /**
  * 一次压缩操作共用的缩小进度。compactSession / 话题记忆会分批调 summarizeMessages:前一批试出来的大小要带给
@@ -658,20 +664,20 @@ function narrowTarget(target: SummaryTarget, limit: number | undefined, reserveT
 }
 
 /** 组一份完整覆盖 msgs 某个前缀的转写,并核对没有漏掉的消息、工具调用与结果成对。装不下任何完整前缀就抛。 */
-function prepareTranscript(target: SummaryTarget, msgs: ChatMessage[], ctx: SummarizeContext, cap: number, trimTools: boolean) {
+function prepareTranscript(target: SummaryTarget, msgs: ChatMessage[], ctx: SummarizeContext, cap: number, trim?: ToolTrim) {
   const fresh = (): FileOps => ({ read: new Set(), modified: new Set() });
   // A failed attempt cannot donate file operations or a boundary to a retry.
   const prompt = compactSystemPrompt(isSummaryMessage(msgs[0]), ctx.settings, ctx.focus);
   const budget = Math.min(target.budgetTokens, target.windowTokens - target.maxTokens - estimateTokensRough(prompt) - 64, cap);
   let ops = fresh();
-  let transcript = buildTranscript(msgs, ops, budget, true, trimTools);
+  let transcript = buildTranscript(msgs, ops, budget, true, trim);
   let count = transcript.prefixLength;
   // Keep tool rounds and user rows with their runtime snapshots together.
   while (count > 0 && count < msgs.length && (msgs[count].role === 'tool'
     || (messageEvidence(msgs[count]).producer === 'runtime' && messageSource(msgs[count])?.id === messageSource(msgs[count - 1])?.id))) count--;
   if (count < msgs.length) {
     ops = fresh();
-    transcript = buildTranscript(msgs.slice(0, count), ops, budget, true, trimTools);
+    transcript = buildTranscript(msgs.slice(0, count), ops, budget, true, trim);
   }
   if (!transcript.entries.length || transcript.omitted || transcript.entries.some(e => e.loss === 'truncated') || transcript.prefixLength !== count) {
     throw new Error('no complete transcript prefix fits the summarizer window');
@@ -694,13 +700,13 @@ function prepareTranscript(target: SummaryTarget, msgs: ChatMessage[], ctx: Summ
     }
   }
   if (calls.size) throw new Error('missing tool result');
-  return { transcript, ops, count, covered, trimTools };
+  return { transcript, ops, count, covered, trim, budget };
 }
 type PreparedTranscript = ReturnType<typeof prepareTranscript>;
 
 /**
  * 上游以输入过长拒收了 last → 下一份更小的转写。覆盖范围只会是 last 的前缀,没进转写的消息原样留在上下文里。
- * 顺序:截短工具内容 → 只套用报错里写明的上限 → 按 SHRINK_PREFIX_RATIO 缩前缀 → 缩前缀并截短。上一份摘要、用户和助手的正文始终是全文。
+ * 顺序:截短工具内容(先第一档,省得不够用第二档)→ 只套用报错里写明的上限 → 按 SHRINK_PREFIX_RATIO 缩前缀 → 缩前缀并截到第二档。上一份摘要、用户和助手的正文始终是全文。
  * 缩多少以真正发出去的那份转写为准,不用预算:窗口猜大时预算远大于转写,缩了预算请求也一字不变。
  * 做不出更小的 → undefined,调用方停止重发。
  */
@@ -708,17 +714,19 @@ function shrinkTranscript(state: SummaryState, target: SummaryTarget, last: Prep
   const { tokens, prevTokens, text } = last.transcript;
   const worth = tokens * SHRINK_WORTH_RATIO;
   const less = prevTokens + Math.floor((tokens - prevTokens) * SHRINK_PREFIX_RATIO);
-  const steps = [
-    { trim: true, cap: state.cap, below: worth },
-    { trim: last.trimTools, cap: state.cap, below: worth },
-    { trim: last.trimTools, cap: less, below: tokens },
-    { trim: true, cap: less, below: tokens },
+  const steps: Array<{ trim?: ToolTrim; cap: number; below: number }> = [
+    // 截短只作为第一步:已经截过还被拒,就轮到缩前缀
+    ...(state.allowTrim && !last.trim ? [{ trim: 'light' as const, cap: state.cap, below: worth }, { trim: 'tight' as const, cap: state.cap, below: worth }] : []),
+    { trim: last.trim, cap: state.cap, below: worth },
+    { trim: last.trim, cap: less, below: tokens },
+    ...(state.allowTrim ? [{ trim: 'tight' as const, cap: less, below: tokens }] : []),
   ];
   for (const { trim, cap, below } of steps) {
-    if (trim && !state.allowTrim) continue;
     try {
       const next = prepareTranscript(target, last.covered, ctx, cap, trim);
-      if (next.transcript.tokens < below && next.transcript.text.length < text.length) return { next, cap };
+      const t = next.transcript;
+      const floor = state.allowTrim ? (Math.min(next.budget, less) - prevTokens) * SHRINK_MIN_FILL : 0;
+      if (t.tokens < below && t.text.length < text.length && t.tokens - prevTokens >= floor) return { next, cap };
     } catch { /* 这一档装不下完整前缀,试下一档 */ }
   }
   return undefined;
@@ -728,7 +736,7 @@ function shrinkTranscript(state: SummaryState, target: SummaryTarget, last: Prep
  * 组转写并总结。正常写得完的摘要只发一次。两种失败会重发,合计不超过 SUMMARY_MAX_REQUESTS 次请求:
  *  - 撞输出上限(多半是推理 token 吃掉了额度:DeepSeek V4 思考缺省开,托管 prefix 档不发关闭字段)→ 放宽到
  *    SUMMARY_RETRY_MAX_TOKENS 重试一次,转写按新上限重组(输入 + 输出仍装得进窗口)。还截断就照旧拒收。
- *  - 上游明确以输入过长拒收(isContextOverflowError)→ 缩小转写重发,每次都比上一次小。只认上游的拒绝,不按估算
+ *  - 上游明确以输入过长拒收(isSummaryInputOverflow)→ 缩小转写重发,每次都比上一次小。只认上游的拒绝,不按估算
  *    的窗口预判:窗口有一部分是猜的。
  * 返回的 count 是最后成功那份转写真正覆盖的条数;trimmed = 其中有工具内容被截短过。
  */
@@ -738,7 +746,7 @@ async function summarizeMessages(state: SummaryState, msgs: ChatMessage[], ctx: 
   let shrunk = false;
   signal?.throwIfAborted();
   let target = state.target;
-  let current = prepareTranscript(target, msgs, ctx, state.cap, false);
+  let current = prepareTranscript(target, msgs, ctx, state.cap);
   let text = '';
   for (let sent = 1; ; sent++) {
     try {
@@ -753,10 +761,10 @@ async function summarizeMessages(state: SummaryState, msgs: ChatMessage[], ctx: 
         console.warn(`[agent-core] compaction summary hit the ${target.maxTokens}-token output cap; retrying once with ${wider}`);
         widened = true;
         target = withMaxTokens(state.target, wider);
-        current = prepareTranscript(target, shrunk ? current.covered : msgs, ctx, state.cap, current.trimTools);
+        current = prepareTranscript(target, shrunk ? current.covered : msgs, ctx, state.cap, current.trim);
         continue;
       }
-      if (!isContextOverflowError(e)) throw e;
+      if (!isSummaryInputOverflow(e)) throw e;
       const { status, message } = e as LlmError;
       learnFromUpstreamError(state.target.modelId, status, message);
       if (state.resends <= 0) throw e;
@@ -767,7 +775,7 @@ async function summarizeMessages(state: SummaryState, msgs: ChatMessage[], ctx: 
       state.resends--;
       state.cap = smaller.cap;
       console.warn(`[agent-core] compaction request rejected as too long; resending ${smaller.next.transcript.text.length} of ${current.transcript.text.length} chars` +
-        ` (${smaller.next.count}/${msgs.length} messages${smaller.next.trimTools ? ', tool output shortened' : ''})`);
+        ` (${smaller.next.count}/${msgs.length} messages${smaller.next.trim ? ', tool output shortened' : ''})`);
       current = smaller.next;
       shrunk = true;
     }

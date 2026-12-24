@@ -4922,10 +4922,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             contextUsage.invalidate();
             const persisted = await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
-            // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次:这次就要让余下部分放得下,
-            // 否则 run 直接失败。检查点已在上面按摘要的边界落了,折叠 / 裁掉的行都在它之后,下个 run 照样原样回放。
-            // 次数还没用过时(越线压缩)不动余下的原文,放不放得下由上游说了算。
-            if (cr.shrunk && overflowRecovered && contextUsage.estimate(workingMessages, toolsOverhead) * scale > compactAt * 0.7) {
+            // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
+            // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
+            // 折叠 / 裁掉的行都在它之后,下个 run 照样原样回放。次数还没用过时不动余下的原文,放不放得下由上游说了算。
+            const left = contextUsage.estimate(workingMessages, toolsOverhead) * scale;
+            if (cr.shrunk && overflowRecovered && left > (reason === 'overflow' ? compactAt * 0.7 : compactAt)) {
               receipt = { ...receipt, ...mechanicalFallback(() => true) };
             }
           } else {
@@ -4933,7 +4934,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (fell) {
               changed = true;
               receipt = { phase: 'compacted', changed, ...fell };
-            } else console.warn(`[agent-core] run=${runId} compaction did not change context: ${cr.reason}`);
+            }
+            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : 'context unchanged'}: ${cr.reason}`);
           }
           const afterTokens = contextUsage.estimate(workingMessages, toolsOverhead);
           compactionGuard.record(afterTokens, ctxWindowTokens, workingMessages, compactAt);

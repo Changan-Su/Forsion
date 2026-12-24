@@ -136,6 +136,24 @@ describe('摘要请求被上游以输入过长拒收', () => {
     expect(open.size).toBe(0);
   });
 
+  it('工具结果本来就不长(5k 上下)→ 用更短的一档,仍覆盖整段;一整批并行调用拆不开也不会退成只总结第一句', async () => {
+    maxChars = 30_000;
+    const calls = Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, type: 'function', function: { name: 'read_file', arguments: '{}' } }));
+    const src = { id: 'batch', ts: 5 };
+    const batch = [tagMessageSource({ role: 'assistant', content: '', tool_calls: calls } as any, src),
+      ...calls.map((c) => tagMessageSource({ role: 'tool', tool_call_id: c.id, content: `${c.id} ` + 'r'.repeat(5_000) } as any, src))];
+    const msgs = [row('user', GOAL, 'u'), ...batch, row('user', 'tail', 'z')];
+    expect(await compact(msgs)).toMatchObject({ ok: true, summarizedCount: 10 });
+    expect(transcripts()).toHaveLength(2);
+    for (const c of calls) expect(transcripts()[1]).toContain(`${c.id} rrr`);
+    // 同样的一批换成截不短的正文:缩完只剩第一句 → 不发这种请求
+    fake.build.mockClear();
+    maxChars = 0;
+    const text = [row('user', GOAL, 'u'), row('assistant', 'r'.repeat(40_000), 'big'), row('user', 'tail', 'z')];
+    expect((await compact(text)).ok).toBe(false);
+    expect(transcripts()).toHaveLength(1);
+  });
+
   it('用户对 ask_user 的回答、待办和计划截短时留全文', async () => {
     maxChars = 60_000;
     const answer = 'a'.repeat(4_000) + ' NEVER-DELETE-PROD ' + 'a'.repeat(4_000);
@@ -166,11 +184,14 @@ describe('摘要请求被上游以输入过长拒收', () => {
   it.each([
     ['普通 400', () => new LlmError(400, 'invalid temperature')],
     ['额度', () => new LlmError(402, 'insufficient balance')],
+    ['以 400 送来的限流', () => new LlmError(400, 'too many tokens per minute')],
+    ['以 400 送来的额度', () => new LlmError(400, 'Monthly token budget exceeded: 90000 tokens > 50000 maximum')],
     ['权限', () => new LlmError(403, 'prompt is too long')],
   ])('%s 不重发', async (_name, make) => {
     maxChars = 0; error = make;
     expect((await compact(toolHeavy())).ok).toBe(false);
     expect(fake.stream).toHaveBeenCalledTimes(1);
+    expect(learnedWindow('m')).toBeUndefined();
   });
 
   it('首发就成功:只发一次,工具内容是全文', async () => {
