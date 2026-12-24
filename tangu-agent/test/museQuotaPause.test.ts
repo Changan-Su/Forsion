@@ -10,7 +10,8 @@
  * 跑:cd Forsion-Genesis/tangu-agent && npx vitest run test/museQuotaPause.test.ts
  */
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -44,6 +45,7 @@ vi.mock('../src/services/specialAgentsConfig.js', async (orig) => {
   };
 });
 
+const realRead = fsp.readFile.bind(fsp);
 const home = mkdtempSync(join(tmpdir(), 'muse-quota-'));
 const user = 'local';
 const T0 = Date.parse('2026-12-21T21:00:00Z');
@@ -179,7 +181,7 @@ it('停住:撞上额度后不起新轮;那一轮带的规则和日程退回未�
   expect(input.scheduleOccurrences).toHaveLength(1);
   expect(input.scheduleOccurrences[0].dueAt).toBe('2026-12-21T21:00:00.000Z');
   expect(input.ephemeralHint).toContain('Do Weekly review');
-  expect(input.ephemeralHint).not.toContain('rule once'); // 五天前的一次性提醒:过时,不交给它做
+  expect(input.ephemeralHint).not.toContain('[Watch triggers fired'); // 五天前的一次性提醒:过时,不交给它做
   await succeed();
   expect(await ruleById('once')).toMatchObject({ enabled: false }); // 没补 = 标成已处理
   expect(await pause()).toBeNull();
@@ -252,7 +254,7 @@ it('已经动过工具的那一轮不退回、不重做,结果里列为做到一
   await go(RESET + 30_000);
   const input = await inputOf();
   expect(input.scheduleOccurrences).toBeUndefined();
-  expect(input.ephemeralHint).not.toContain('rule once');
+  expect(input.ephemeralHint).not.toContain('[Watch triggers fired');
   await succeed();
   expect((await letters())[0].body).toMatch(/做到一半 2 件/);
 });
@@ -541,6 +543,77 @@ it('状态读不到的那段时间连着两轮撞上额度:读得到之后,每�
   expect((await entryByName('Weekly review')).lastRun).toBe('');
   expect((await pause())!.owed).toHaveLength(1);
   expect(cfg.launched).toHaveLength(2);
+});
+
+it('状态读不到的那段时间,撞上额度之后又有一轮因为别的原因没成:读得到之后,撞上额度那轮带走的事照样退回', async () => {
+  await weekly();
+  await tick();
+  db.exec('ALTER TABLE muse_quota_pauses RENAME TO muse_quota_pauses_gone');
+  try {
+    await hitQuota(RESET);
+    await go(T0 + 3 * H);
+    expect(cfg.launched).toHaveLength(2);
+    await stampCreated();
+    await finish('failed', 'fetch failed');
+  } finally { db.exec('ALTER TABLE muse_quota_pauses_gone RENAME TO muse_quota_pauses'); }
+  await tick();
+  expect((await entryByName('Weekly review')).lastRun).toBe('');
+  expect((await pause())!.owed).toHaveLength(1);
+  await go(RESET + 30_000);
+  expect((await inputOf()).museCarry.items).toMatchObject([{ name: 'Weekly review' }]);
+  await succeed();
+  expect((await entryByName('Weekly review')).lastRun).not.toBe('');
+});
+
+it('规则表读不出:欠着的规则留着,不起一轮不带规则的补跑;读得到了再补', async () => {
+  cfg.heartbeatMinutes = 0;
+  await rules(rule('w', { type: 'every', interval: '7d' }));
+  await tick();
+  await hitQuota(RESET);
+  const file = join(home, 'agents', 'muse', 'triggers.json');
+  const good = readFileSync(file, 'utf8');
+  const real = mods.trig.peekTriggers;
+  const spy = vi.spyOn(fsp, 'readFile').mockImplementation(((path: any, ...rest: any[]) =>
+    String(path) === file ? Promise.reject(Object.assign(new Error('EIO'), { code: 'EIO' })) : (realRead as any)(path, ...rest)) as any);
+  try {
+    expect(await real()).toBeUndefined();
+    await go(RESET + 30_000);
+    await go(RESET + 10 * M);
+    expect(cfg.launched).toHaveLength(1);
+  } finally { spy.mockRestore(); }
+  expect(readFileSync(file, 'utf8')).toBe(good);
+  await go(RESET + 20 * M);
+  expect(cfg.launched).toHaveLength(2);
+  expect((await inputOf()).museCarry.items).toMatchObject([{ id: 'w' }]);
+});
+
+it.each(['Upstream error: 402 Payment Required', 'token_quota_exceeded'])('只写状态码或代号的额度报错也认:%s', async (error) => {
+  await tick();
+  await stampCreated();
+  await finish('failed', error);
+  await tick();
+  expect(await pause()).toMatchObject({ phase: 'stopped', resetAt: null });
+});
+
+it('设着后备却没换过去的额度失败(接力不认的报错):按停下处理,不每次巡检都起一轮', async () => {
+  cfg.relay = { quotaFallback: 'deepseek/v4' };
+  await tick();
+  await stampCreated();
+  await finish('failed', 'Upstream error: 402 Payment Required');
+  await tick();
+  expect(await pause()).toMatchObject({ phase: 'stopped' });
+  await go(T0 + 10 * M);
+  expect(cfg.launched).toHaveLength(1);
+});
+
+it('补跑那一轮的简报点名哪些已经做到一半,不许再做', async () => {
+  await weekly();
+  await tick();
+  await hitQuota(RESET, { tool: true });
+  await go(RESET + 30_000);
+  const input = JSON.stringify(await inputOf());
+  const [msg] = await query<any[]>("SELECT content FROM chat_messages ORDER BY timestamp DESC LIMIT 1");
+  expect(input + String(msg?.content ?? '')).toMatch(/already started before the quota ran out[^"]*Weekly review/);
 });
 
 it('恢复后的第一轮因为别的原因没成:没有心跳也会隔一小时再起一轮,成了才收尾', async () => {

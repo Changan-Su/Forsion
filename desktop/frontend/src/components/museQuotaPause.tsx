@@ -47,7 +47,7 @@ registerMessages({
   'quotaPause.changeHint.chatgpt': { zh: '选不走 ChatGPT 订阅的，选好马上接着跑', en: 'Pick one outside your ChatGPT plan to start right away' },
   'quotaPause.changeHint.other': { zh: '选别的来源的，选好马上接着跑', en: 'Pick one from another source to start right away' },
   'quotaPause.sameQuota': { zh: '同一份额度，用完了', en: 'Same quota, used up' },
-  'quotaPause.modelNote.chatgpt': { zh: '{model} 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', en: '{model} uses your ChatGPT plan, which is out of quota. Pick one that doesn’t to continue now.' },
+  'quotaPause.modelNote.chatgpt': { zh: '{model} 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', en: '{model} uses your ChatGPT plan, which is out of quota. To continue now, pick one that doesn’t.' },
   'quotaPause.modelNote.other': { zh: '{model} 的额度用完了。换一个别的来源的，马上接着跑。', en: '{model} is out of quota. Pick one from another source to continue now.' },
   'quotaPause.dm.chatgpt': { zh: '后台停着：ChatGPT 额度用完，{back}。在这里聊天不受影响', en: 'Background runs paused: ChatGPT quota used up, {back}. Chatting here still works' },
   'quotaPause.dm.other': { zh: '后台停着：后台模型的额度用完，{back}。在这里聊天不受影响', en: 'Background runs paused: model quota used up, {back}. Chatting here still works' },

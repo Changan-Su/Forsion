@@ -3,7 +3,7 @@
  *
  * 一次停摆 = 第一次因额度失败的那一轮,到下一轮跑成为止;一行 muse_quota_pauses,一封信。
  * 巡检(muse.ts tick)是唯一的写者:settleQuota 按 agent_runs 里收尾了的轮次推进状态,noteOwed 记下被挡住的事。
- * 界面(状态、信里的卡、最近几轮)只经 readPause / pausesFor 读这一行,不各算各的。
+ * 界面(状态、信里的卡、最近几轮)只经 currentPause / readPause / roundQuotas 读这一行,不各算各的。
  *
  * 不变量:
  *  1. 被挡下的规则和日程不标成处理过。标成「没补」的先记进 skipped,结尾的信里一定列出来。
@@ -20,7 +20,7 @@ import { v5 as uuidv5 } from 'uuid';
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { relaySettings } from '../llm/quotaRelay.js';
-import { quotaExhaustedText } from '../contracts/runErrorKind.js';
+import { classifyRunErrorText } from '../contracts/runErrorKind.js';
 import { isChatgptPlan, quotaSource } from '../contracts/quotaSource.js';
 import type { QuotaItemView, QuotaPauseView, RoundQuota } from '../contracts/quotaPause.js';
 import { MUSE_SENDER_ID, sendInboxMessage } from '../tools/builtin/inboxSend.js';
@@ -68,7 +68,7 @@ interface PauseState {
   resumeAt: number | null;
   /** 用户最近一次「试一次」没成的时刻。 */
   triedAt: number | null;
-  /** 最近一次失败时已经换过的后备模型(它也用完了)。 */
+  /** 最近一次失败时没接住的后备模型:换过去它也用完了,或者设着却没换过去(接力不认的报错)。 */
   fallback: string | null;
   /** 额度回来的时刻:迟到算到这里为止。 */
   clearedAt: number | null;
@@ -105,7 +105,7 @@ export function quotaResetFrom(error: unknown): number | null {
   const at = Date.parse(/\bat (\d{4}-\d\d-\d\dT[\d:.]+Z)\)/.exec(String(error || ''))?.[1] || '');
   return Number.isFinite(at) ? at : null;
 }
-const isQuotaFailure = (run: QuotaRun): boolean => run.r.status === 'failed' && quotaExhaustedText(String(run.r.error || ''));
+const isQuotaFailure = (run: QuotaRun): boolean => run.r.status === 'failed' && classifyRunErrorText(String(run.r.error || '')) === 'quota';
 
 // ── 存取 ────────────────────────────────────────────────────────────────────
 
@@ -222,10 +222,12 @@ export async function notePauseLaunch(p: Pause, now: number): Promise<void> {
 
 // ── 停不停 ──────────────────────────────────────────────────────────────────
 
-/** 现在设着的后备模型接不接得住:没设、开着「换之前先问我」(后台没人可问)、和后台模型同一份额度、或者它也用完了 → 接不住。 */
+/** 现在设着的后备模型;没设、开着「换之前先问我」(后台没人可问)→ null。 */
+const usableFallback = (): string | null => { const { fallback, ask } = relaySettings(); return ask ? null : fallback; };
+/** 它接不接得住:没有、和后台模型同一份额度、或者上次就没接住 → 接不住。 */
 function fallbackCovers(state: PauseState, modelId: string): boolean {
-  const { fallback, ask } = relaySettings();
-  return !!fallback && !ask && quotaSource(fallback) !== quotaSource(modelId) && fallback !== state.fallback;
+  const fallback = usableFallback();
+  return !!fallback && quotaSource(fallback) !== quotaSource(modelId) && fallback !== state.fallback;
 }
 /** 额度还没回来(界面显示「停着」)。换了来源或有后备接着 = 不停。 */
 export function isPaused(p: Pause, modelId: string, now = Date.now()): boolean {
@@ -276,7 +278,7 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
     s.owed = touched ? without(s.owed, items) : [...new Map([...s.owed, ...items].map((i) => [itemKey(i), i])).values()];
     const reset = quotaResetFrom(run.r.error);
     s.modelId = model;
-    s.fallback = relayed;
+    s.fallback = relayed ?? usableFallback();
     s.resetAt = reset !== null && reset > at ? reset : null;
     s.nextTryAt = s.resetAt ?? at + RETRY_EVERY_MS;
     s.clearedAt = null;
@@ -316,14 +318,14 @@ async function release(p: Pause, run: QuotaRun): Promise<void> {
   await restoreTriggers(carry.rules, carry.firedAt);
 }
 
-/** 从最近的轮次里认出一次新的停摆:最近收尾的那轮是额度失败,往回找到上一次跑成之后的第一次额度失败。
+/** 从最近的轮次里认出一次新的停摆:往回找到上一次跑成之后的第一次额度失败。
  *  runs = 那一轮起的所有轮次(新 → 旧),逐轮算进来:状态读不到的那段时间可能已经失败过好几轮,每一轮带走的事都要退回。 */
 function detect(userId: string, runs: readonly QuotaRun[]): { pause: Pause; runs: QuotaRun[] } | null {
   const ended = runs.filter((x) => !['queued', 'running'].includes(x.r.status));
-  if (!ended.length || !isQuotaFailure(ended[0])) return null;
   const ok = ended.findIndex((x) => x.r.status === 'done');
   const since = ok < 0 ? ended : ended.slice(0, ok);
-  const first = since.filter(isQuotaFailure).at(-1)!;
+  const first = since.filter(isQuotaFailure).at(-1);
+  if (!first) return null;
   const startedAt = dbTimeMs(first.r.created_at) || Date.now();
   return { runs: since.slice(0, since.indexOf(first) + 1), pause: {
     id: uuidv5(`${userId}:${first.r.id}`, PAUSE_NS), userId, endedAt: null,
@@ -339,21 +341,21 @@ function detect(userId: string, runs: readonly QuotaRun[]): { pause: Pause; runs
 export async function settleQuota(userId: string, modelId: string, runs: (n: number) => Promise<QuotaRun[]>,
   rules: { load: () => Promise<MuseTrigger[] | undefined>; isMuse: (t: MuseTrigger) => boolean }): Promise<Pause | null> {
   let p = await openPause(userId);
-  const recent = await runs(p ? 20 : 1);
+  const recent = await runs(20);
   let fresh: QuotaRun[];
   if (p) {
     const seen = recent.findIndex((x) => x.r.id === p!.state.lastRunId);
     fresh = seen < 0 ? recent.filter((x) => dbTimeMs(x.r.created_at) > p!.state.startedAt) : recent.slice(0, seen);
   } else {
-    if (!recent.length || !isQuotaFailure(recent[0])) return null;
-    const history = await runs(200);
-    const found = detect(userId, history);
+    // 不能只看最近一轮:状态读不到的那次巡检会照常起跑,额度失败后面可能已经跟着一轮别的失败。
+    if (!detect(userId, recent)) return null;
+    const found = detect(userId, await runs(200));
     if (!found) return null;
     p = found.pause;
     fresh = found.runs;
-    const { r } = fresh[0];
+    const { r } = fresh.find(isQuotaFailure)!;
     // 早就过去的失败(升级前的、关机期间恢复了的),又没有要退回的事:没什么可停的。
-    if (!fresh.some((x) => (x.input.museCarry as MuseCarry | undefined)?.items.length) &&
+    if (!fresh.some((x) => isQuotaFailure(x) && (x.input.museCarry as MuseCarry | undefined)?.items.length) &&
       (quotaResetFrom(r.error) ?? (dbTimeMs(r.updated_at) || 0) + RETRY_EVERY_MS) <= Date.now()) return null;
   }
   const pause = p;
@@ -517,4 +519,5 @@ export async function roundQuotas(userId: string, runs: readonly QuotaRun[]): Pr
 /** 补跑那一轮的简报附言(英文,给模型)。 */
 export const catchUpNote = (p: Pause, now: number): string =>
   `\n\n(Your background runs were paused from ${new Date(p.state.startedAt).toISOString()} to ${new Date(now).toISOString()} because the model quota ran out. ` +
-  'Anything listed below that came due during the pause is overdue, not repeated: handle each item once, for its latest due time.)';
+  'Anything listed below that came due during the pause is overdue, not repeated: handle each item once, for its latest due time.' +
+  (p.state.half.length ? ` These were already started before the quota ran out and may be half done. Do not redo or continue them this cycle: ${p.state.half.map((i) => i.name).join('; ')}.` : '') + ')';

@@ -118,7 +118,7 @@ async function main() {
       check(`${locale} 换成别的来源 → 保存且说明收起,页头回到待命`, saves.length === 1 && saves[0][1].model === 'cloud-auto' && await win.locator('[data-quota-note]').count() === 0 && await text('.agent-character-title .agent-state') === say.idle)
     }
     await pauseCase('zh', '卜算子', { head: /^停着 · ChatGPT 额度用完 · \d+月\d+日 \d\d:\d\d 恢复$/, row: /^停着 · .+ 恢复后自己接着跑 · 欠着 1 件$/, note: 'GPT 6 Luna 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', tried: /^试过了，额度还没回来，仍按 .+ 等$/, tag: '同一份额度，用完了', idle: '待命' })
-    await pauseCase('en', 'Muse', { head: /^Paused · ChatGPT quota used up · resets \w+ \d+, \d\d:\d\d$/, row: /^Paused · resumes by itself .+ · 1 item waiting$/, note: 'GPT 6 Luna uses your ChatGPT plan, which is out of quota. Pick one that doesn’t to continue now.', tried: /^Tried again\. Still no quota, waiting until .+$/, tag: 'Same quota, used up', idle: 'Standby' })
+    await pauseCase('en', 'Muse', { head: /^Paused · ChatGPT quota used up · resets \w+ \d+, \d\d:\d\d$/, row: /^Paused · resumes by itself .+ · 1 item waiting$/, note: 'GPT 6 Luna uses your ChatGPT plan, which is out of quota. To continue now, pick one that doesn’t.', tried: /^Tried again\. Still no quota, waiting until .+$/, tag: 'Same quota, used up', idle: 'Standby' })
 
     readable = false
     await open('zh'); await pick('卜算子', 'muse')

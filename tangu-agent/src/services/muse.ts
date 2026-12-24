@@ -1223,11 +1223,13 @@ async function tickOutsideRun(): Promise<void> {
     const tickAt = new Date();
     let dueMuse: ScheduleEntry[] = [];
     try { dueMuse = await pendingMuseEntries(userId, await museDueSchedules(tickAt), tickAt); } catch (e: any) { log(`读自己的日程失败:${e?.message || e}`); }
-    const resume = !!pause && shouldResume(pause, cfg.modelId);
+    // 规则表读不出而又欠着规则:不知道要补什么,先不起补跑,读得到了再起
+    const allRules = pause ? await peekTriggers() : undefined;
+    const resume = !!pause && (!!allRules || !pause.state.owed.some((i) => i.kind === 'rule')) && shouldResume(pause, cfg.modelId);
     let passed: { rules: MuseTrigger[]; entries: ScheduleEntry[] } = { rules: [], entries: [] };
     if (pause) {
       // 欠着的合成一轮:这次命中的和之前记下的规则并在一起,过时的挑出来不交给它做。
-      const owed = liveOwedRules(pause, (await peekTriggers()) ?? [], (t) => !isAgentRule(t));
+      const owed = liveOwedRules(pause, allRules ?? [], (t) => !isAgentRule(t));
       const split = splitOwed(pause, [...new Map([...owed, ...museFired].map((t) => [t.id, t])).values()], dueMuse, tickAt);
       museFired = split.rules; dueMuse = split.entries; passed = split.skipped;
     }
