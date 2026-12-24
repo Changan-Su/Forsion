@@ -559,7 +559,7 @@ export const NOT_STARTED = {
   undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
-type DispatchBlock = Exclude<NotStartedReason, 'progress'>;
+type DispatchBlock = Exclude<NotStartedReason, 'progress' | 'command_running'>;
 
 /** Re-resolve through the live visibility gates. A newly unlocked tool, another
  * registration of the same name or a changed schema cannot inherit the old call. */
@@ -675,6 +675,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let shellRunning = false;
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
@@ -685,6 +686,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
           shellTimedOut ||= !!failure.timedOut;
+        } else if (failure.reason === 'shell_still_running') {
+          shellRunning = true;
         } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
@@ -773,6 +776,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
+        : shellRunning ? { shellRunning: true as const }
         : !isError && webSources?.length ? { sources: webSources } : undefined;
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
