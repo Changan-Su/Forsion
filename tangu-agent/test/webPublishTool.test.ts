@@ -152,7 +152,7 @@ describe('publish_web_page 发布', () => {
     routes['GET /api/connect/apps'] = { status: 0, error: 'network' } as any;
     const unknown = await run();
     expect(unknown).toContain('could not be confirmed');
-    expect(unknown).not.toMatch(/keep it for each visitor|cannot keep data yet/);
+    expect(unknown).not.toMatch(/keep it for each visitor|cannot keep data yet|use localStorage/);
   });
 
   it('没有问题就不加话', async () => {

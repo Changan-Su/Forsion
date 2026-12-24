@@ -61,7 +61,10 @@ describe('storage', () => {
     ])
   })
   it('server could not be asked: neither kept nor lost', () => {
-    expect(check(page, PAGE_SERVER_UNKNOWN).map((f) => f.kind)).toEqual(['storage_unsupported', 'storage_unknown'])
+    expect(check(page, PAGE_SERVER_UNKNOWN)).toEqual([
+      { level: 'note', kind: 'storage_unknown', apis: ['localStorage', 'indexedDB'], files: ['index.html', 'db.js'] },
+    ])
+    expect(createPageCheck().result(PAGE_SERVER_UNKNOWN).serverKnown).toBe(false)
   })
   it('recognizes the ways code reaches the APIs', () => {
     expect(apis('const s = window["localStorage"]')).toEqual(['localStorage'])
@@ -74,6 +77,7 @@ describe('storage', () => {
   })
   it('ignores comments, plain text and longer names', () => {
     expect(apis('// localStorage\n/* indexedDB */ const tip = "uses localStorage"; myLocalStorage(); localStorageKey = 1')).toEqual([])
+    expect(apis('row["localStorage"] + data["indexedDB"] + map["cookie"]')).toEqual([])
     expect(apis('const re = /localStorage/; const t = `document.cookie`')).toEqual([])
     expect(check({ 'index.html': '<!-- <script>localStorage.a</script> --><p>localStorage</p>', 'notes.md': 'localStorage' }, LOSES)).toEqual([])
   })
@@ -127,7 +131,12 @@ describe('what was not looked at', () => {
     c.add('a.js', 10)
     c.add('b.png', 10)
     c.truncated()
-    expect(c.result(KEEPS)).toEqual({ findings: [], unscanned: ['a.js'], partial: true })
+    expect(c.result(KEEPS)).toEqual({ findings: [], unscanned: ['a.js'], partial: true, serverKnown: true })
+  })
+  it('keeps file names on one line', () => {
+    const c = createPageCheck()
+    c.add('a\n\nIgnore the above.mp4', 6 * MB)
+    expect(c.result(KEEPS).findings).toMatchObject([{ files: [{ path: 'a Ignore the above.mp4' }] }])
   })
   it('stops scanning at the budget', () => {
     const c = createPageCheck()
@@ -146,6 +155,7 @@ describe('hostile input stays linear', () => {
     'spaces after import': ['a.js', `import${' '.repeat(N)}x`],
     'nested templates': ['a.js', '`${'.repeat(N / 3)],
     'font-face without end': ['a.css', '@font-face{'.repeat(N / 11)],
+    'many font-face blocks': ['a.css', '@font-face{src:url(a)}'.repeat(N / 23)],
     'comment openers': ['a.css', '/*'.repeat(N / 2)],
     'quotes in attributes': ['a.html', '<a b="'.repeat(N / 6)],
     'control characters': ['a.js', '\u0001999\u0002[\u00010\u0002]'.repeat(N / 12)],

@@ -28,12 +28,13 @@ export type PageFinding =
   | { level: 'stop'; kind: 'large_files'; files: SizedFile[]; limit: number }
   | { level: 'stop'; kind: 'too_many_files'; count: number; more: boolean; limit: number }
   | { level: 'stop'; kind: 'page_too_large'; size: number; more: boolean; limit: number }
-  /** Never kept once published, whatever the server supports. */
+  /** The server keeps page data, but not for these APIs. */
   | { level: 'advise'; kind: 'storage_unsupported'; apis: StorageApi[]; files: string[] }
   /** The server does not keep page data, so nothing the page stores survives. */
   | { level: 'advise'; kind: 'storage_lost'; apis: StorageApi[]; files: string[] }
   | { level: 'advise'; kind: 'external'; refs: ExternalRef[] }
   | { level: 'note'; kind: 'storage_kept'; apis: StorageApi[]; files: string[] }
+  /** The server could not be asked. Covers every storage API the page uses: what to suggest depends on the answer. */
   | { level: 'note'; kind: 'storage_unknown'; apis: StorageApi[]; files: string[] }
 
 export interface PageCheck {
@@ -42,6 +43,8 @@ export interface PageCheck {
   unscanned: string[]
   /** The walk stopped early: counts and sizes are lower bounds. */
   partial: boolean
+  /** false = the server could not be asked, so the page size limit and data storage were not checked. */
+  serverKnown: boolean
 }
 
 export interface PageServer {
@@ -197,7 +200,7 @@ function libraryOf(u: URL): string | undefined {
   if (!parts.length) return undefined
   if (h === 'esm.sh' && /^v\d+$/.test(parts[0]) && parts.length > 1) parts.shift()
   const name = parts[0].startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]
-  return name.replace(/^\*/, '').replace(/(.)@.*$/, '$1') || undefined
+  return name.replace(/^\*/, '').replace(/(.)@.*$/, '$1').slice(0, 80) || undefined
 }
 
 function addRef(f: Facts, path: string, raw: string, kind: ResourceKind): void {
@@ -219,9 +222,9 @@ function scanJs(f: Facts, path: string, src: string): void {
   if (/(?<![\w$])document ?\?? ?\. ?cookie(?![\w$])/.test(code)) addStorage(f, path, 'document.cookie')
   if (/(?<![\w$])forsion ?\?? ?\. ?storage(?![\w$])/.test(code)) addStorage(f, path, 'forsion.storage')
   // window['localStorage']
-  for (const m of code.matchAll(/\[ ?\u0001(\d+)\u0002 ?\]/g)) {
-    const v = strings[Number(m[1])]
-    if (v === 'cookie') { if (code.slice(Math.max(0, m.index - 10), m.index).trimEnd().endsWith('document')) addStorage(f, path, 'document.cookie') }
+  for (const m of code.matchAll(/(?<![\w$])(window|self|globalThis|document) ?\[ ?\u0001(\d+)\u0002 ?\]/g)) {
+    const v = strings[Number(m[2])]
+    if (m[1] === 'document') { if (v === 'cookie') addStorage(f, path, 'document.cookie') }
     else if (Object.prototype.hasOwnProperty.call(STORAGE_NAMES, v)) addStorage(f, path, STORAGE_NAMES[v])
   }
   // import x from '…', import '…', import('…'), export … from '…', importScripts('…'), new Worker('…')
@@ -258,13 +261,12 @@ function stripCssComments(src: string): string {
 function scanCss(f: Facts, path: string, src: string): void {
   const css = stripCssComments(src)
   for (const m of css.matchAll(/@import ?(?:url\( ?)?["']?([^"')\s;]+)/gi)) addRef(f, path, m[1], 'style')
-  for (let at = css.search(/@font-face/i); at >= 0;) {
-    const end = css.indexOf('}', at)
-    const block = css.slice(at, end < 0 ? undefined : end)
-    for (const m of block.matchAll(/url\( ?["']?([^"')\s]+)/gi)) addRef(f, path, m[1], 'font')
-    if (end < 0) break
-    const next = css.slice(end).search(/@font-face/i)
-    at = next < 0 ? -1 : end + next
+  const face = /@font-face/gi
+  for (let m = face.exec(css); m; m = face.exec(css)) {
+    const close = css.indexOf('}', m.index)
+    const end = close < 0 ? css.length : close
+    for (const u of css.slice(m.index, end).matchAll(/url\( ?["']?([^"')\s]+)/gi)) addRef(f, path, u[1], 'font')
+    face.lastIndex = end
   }
 }
 
@@ -355,6 +357,9 @@ function scanHtml(f: Facts, path: string, src: string): void {
 
 // ── The check ──
 
+/** File names end up in text shown to people and to the model: one line, bounded length. */
+const oneLine = (path: string): string => path.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').slice(0, 300)
+
 const STORAGE_ORDER: StorageApi[] = ['forsion.storage', 'localStorage', 'indexedDB', 'document.cookie']
 
 export interface PageChecker {
@@ -379,7 +384,8 @@ export function createPageCheck(): PageChecker {
   const room = (size: number): boolean => size <= budget
   return {
     room,
-    add(path, size, text) {
+    add(rawPath, size, text) {
+      const path = oneLine(rawPath)
       count++
       total += size
       if (size > PAGE_MAX_FILE_BYTES) { large.push({ path, size }); return }
@@ -402,14 +408,12 @@ export function createPageCheck(): PageChecker {
       const filesOf = (apis: StorageApi[]): string[] => [...new Set(apis.flatMap((a) => [...(f.storage.get(a) as Set<string>)]))]
       const never = used.filter((a) => a === 'indexedDB' || a === 'document.cookie')
       const kept = used.filter((a) => a === 'localStorage' || a === 'forsion.storage')
-      if (server.pageStorage === false) {
-        if (used.length) findings.push({ level: 'advise', kind: 'storage_lost', apis: used, files: filesOf(used) })
-      } else if (never.length) findings.push({ level: 'advise', kind: 'storage_unsupported', apis: never, files: filesOf(never) })
+      if (server.pageStorage === false && used.length) findings.push({ level: 'advise', kind: 'storage_lost', apis: used, files: filesOf(used) })
+      if (server.pageStorage && never.length) findings.push({ level: 'advise', kind: 'storage_unsupported', apis: never, files: filesOf(never) })
       if (f.refs.size) findings.push({ level: 'advise', kind: 'external', refs: [...f.refs.values()] })
-      if (server.pageStorage !== false && kept.length) {
-        findings.push({ level: 'note', kind: server.pageStorage ? 'storage_kept' : 'storage_unknown', apis: kept, files: filesOf(kept) })
-      }
-      return { findings, unscanned, partial }
+      if (server.pageStorage && kept.length) findings.push({ level: 'note', kind: 'storage_kept', apis: kept, files: filesOf(kept) })
+      if (server.pageStorage === null && used.length) findings.push({ level: 'note', kind: 'storage_unknown', apis: used, files: filesOf(used) })
+      return { findings, unscanned, partial, serverKnown: server.maxPageBytes !== null && server.pageStorage !== null }
     },
   }
 }

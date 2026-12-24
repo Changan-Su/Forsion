@@ -158,7 +158,7 @@ export function describeFinding(f: PageFinding): string {
     case 'storage_unsupported': return `${f.apis.join(' and ')} (in ${some(f.files)}) cannot keep data on a published page, although it works in a local preview. Fix: use localStorage, or include /forsion-connect.js and use forsion.storage (get, set, remove and list return promises; values are JSON; 1 MB per visitor).`;
     case 'storage_lost': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}), but published pages cannot keep data yet: storage calls throw, and visitors start over every time they open it, although it works in a local preview.${f.apis.includes('forsion.storage') ? ' forsion.storage does not exist on published pages yet, so calls to it fail.' : ''} No change to the page can make the data last. Tell the user that progress is lost; make sure the page still works when storage throws, and consider export and import buttons. This item stays in the list after that.`;
     case 'storage_kept': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}). Published pages keep it for each visitor, and visitors are told so.`;
-    case 'storage_unknown': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}). It could not be confirmed whether this Forsion server keeps data for published pages; do not promise the user that it does.`;
+    case 'storage_unknown': return `The page stores data with ${f.apis.join(' and ')} (in ${some(f.files)}). It could not be confirmed whether this Forsion server keeps data for published pages, so do not promise the user that it does.`;
   }
 }
 
@@ -238,7 +238,7 @@ async function publish(c: CloudAccountBrain, ctx: ToolContext, a: Extract<Parsed
   if (packed.uncompiled.length) lines.push(`Note: ${packed.uncompiled.length} TypeScript/JSX file(s) were uploaded as-is and browsers cannot run them (${packed.uncompiled.slice(0, 5).join(', ')}). If the page needs them, build it and publish the build output folder instead.`);
   const found = describeCheck(packed.check);
   lines.push(...found);
-  if (packed.check.findings.some((f) => f.level === 'advise')) lines.push('Fix what you can in the source files and publish again with the same slug, or tell the user about these problems. Do not leave them out of your reply.');
+  if (packed.check.findings.some((f) => f.level === 'advise')) lines.push('Tell the user about these problems. If you can fix them, do it in the source files and then publish once more with the same slug. Do not leave them out of your reply.');
   return lines.join('\n');
 }
 
