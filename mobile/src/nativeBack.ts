@@ -25,10 +25,24 @@ interface NativeBackPlugin {
 
 const plugin = Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeBack') ? registerPlugin<NativeBackPlugin>('NativeBack') : null
 
+/** 安卓的系统接管返回手势时会给页面发 touchcancel;iOS 的 WKWebView 不发,那根手指在页面里接着拖,
+ *  页内横滑和这一下返回会各退一步。所以手势一起手就替系统补发,后面的移动和抬手由收到取消的那一方自己忽略。 */
+let touched: EventTarget | null = null
+if (plugin && Capacitor.getPlatform() === 'ios') {
+  window.addEventListener('touchstart', (e) => { touched = e.target }, { capture: true, passive: true })
+}
+const voidTouch = (): void => {
+  touched?.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true }))
+  touched = null
+}
+
 /** 订阅手势过程;没有原生宿主时是空操作。返回值取消订阅。 */
 export function onBackGesture(cb: (e: BackGesture) => void): () => void {
   if (!plugin) return () => {}
-  const sub = plugin.addListener('gesture', cb)
+  const sub = plugin.addListener('gesture', (e) => {
+    if (e.phase === 'start') voidTouch()
+    cb(e)
+  })
   return () => { void sub.then((h) => h.remove()).catch(() => {}) }
 }
 

@@ -54,6 +54,12 @@ class NativeBackPlugin: CAPPlugin, CAPBridgedPlugin, UIGestureRecognizerDelegate
         }
     }
 
+    /// The web view's own recognizers wait for this one, as everything does for UINavigationController's. Left to race,
+    /// the page's horizontal drag wins some swipes and the page is never told how those ended.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let view = gestureRecognizer.view, view.bounds.height > 0 else { return true }
         let y = gestureRecognizer.location(in: view).y / view.bounds.height
