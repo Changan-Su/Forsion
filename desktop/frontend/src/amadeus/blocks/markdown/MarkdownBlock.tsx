@@ -2422,7 +2422,7 @@ export function MarkdownBlock({
  *  双链建议无候选(输入 [[ 仅作纯文本)。资源不做 display/stored 变换 —— 外部文件原文往返无损。
  *  缩进编解码(indentIo)**要**做:它绕过 toDisplay/toStoredMarkdown,不包一层的话行首制表符
  *  段落在悬浮预览/工作区编辑里仍会被 remark 读成缩进代码块。 */
-/** 插件视图里点双链:笔记开在旁边那半屏(⌘/Ctrl → 新标签页),别就地换掉插件那个标签;文件 / PDF / 未解析交 openWikiLink(同样开在旁边)。 */
+/** 插件视图、多维表记录的正文里点双链:笔记开在旁边那半屏(⌘/Ctrl → 新标签页),不换掉当前这个标签;文件 / PDF / 未解析交 openWikiLink(同样开在旁边)。 */
 function openVaultWiki(name: string, o?: { newTab?: boolean }, source?: string): void {
   const ps = usePageStore.getState()
   const note = resolveRenderPage(linkTarget(name), ps.pages, source)

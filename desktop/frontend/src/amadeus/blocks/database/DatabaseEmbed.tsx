@@ -429,7 +429,7 @@ const NUMBER_AGGS = new Set<string>(['sum', 'avg', 'median', 'min', 'max'])
 /** 汇总方式的名字;不认识的(新版本写的)显示原文。 */
 const aggLabel = (agg: string, t: (key: string) => string): string => ((LOOKUP_AGGS as readonly string[]).includes(agg) ? t(`dbembed.agg.${agg}`) : agg)
 /** 汇总菜单列哪些方式:按目标列类型滤掉一定算不出东西的;公式列的结果类型说不准,全列。
- *  notempty 与 count 是同一个数,只在已经选着它时列出来(导入的表会写它);不认识的方式也照列,别让菜单里没有当前值。 */
+ *  notempty 与 count 算出来是同一个数,所以平时只列 count;当前值是 notempty 或不认识的方式时照列,菜单里总要有当前值。 */
 const lookupAggsFor = (target: DbColumn | undefined, current: string): string[] => {
   const base = target ? resolveBaseType(target.type) : null
   const any = !target || target.type === 'formula'
@@ -2513,7 +2513,7 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
   const raw = row.cells[col.id]
   const v = coerceForDisplay(raw, base)
   const blank = <span className="amx-db-blank">{t('dbembed.blank')}</span>
-  // from:select / 多选按选项池顺序或自选颜色取色(chipClass);关联行标题不传,照旧哈希。
+  // from = 选项所在的列:select / 多选按自选颜色或选项顺序取色(chipClass);关联行标题没有选项列,按文字哈希取色。
   const chips = (arr: string[], from?: DbColumn): ReactNode => arr.map((x) => <span key={x} className={`amx-db-chip ${chipClass(x, from?.options, from?.optionColors)}`}>{x}</span>)
 
   const body = ((): ReactNode => {
