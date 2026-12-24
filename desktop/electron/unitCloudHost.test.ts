@@ -129,6 +129,63 @@ describe('Unit resume watch', () => {
   })
 })
 
+describe('Unit relay across credential changes', () => {
+  const token = (userId: string, n: number) => `h.${Buffer.from(JSON.stringify({ userId, n })).toString('base64url')}.s`
+  const boot = async () => {
+    const { createCloudRuntime } = await import('../../unit/cloudHost')
+    const { signDir, testKeyPair } = await import('./bundleSignature.testutil')
+    const key = testKeyPair(), pkg = join(dir, 'pkg'), data = join(dir, 'data'), cloud = join(data, 'cloud'), url = 'http://127.0.0.1:9'
+    await mkdir(join(pkg, 'dist'), { recursive: true })
+    await writeFile(join(pkg, 'manifest.json'), JSON.stringify({ id: 'forsion-extend', version: '9.0.0', apiVersion: 1, main: 'dist/main.js' }))
+    await writeFile(join(pkg, 'dist', 'main.js'), '')
+    // Like the real relay, it reads the credentials when it dials.
+    await writeFile(join(pkg, 'dist', 'desktop.mjs'), `export function registerCloud(host) { host.setUnitHubFactory((deps) => {
+      const t = globalThis.__relay; t.built++; deps.getCreds()
+      return { start() {}, stop() { t.stopped++ }, reconnect(why) { t.redialed.push(why); deps.getCreds() }, engineChanged() {},
+        status: () => ({ running: true, connected: t.connected, unitId: 'u', lastError: null }) } }) }`)
+    await signDir(pkg, key.privateKey)
+    await mkdir(cloud, { recursive: true })
+    const { createHash } = await import('node:crypto')
+    const { forsionAccountId } = await import('./forsionAuth')
+    const signIn = (t: string) => writeFile(join(cloud, 'auth.json'), JSON.stringify({ cloudUrl: url, token: t }))
+    const pair = (t: string, secret: string) => writeFile(join(cloud, 'unit-pairing.json'),
+      JSON.stringify({ [createHash('sha256').update(forsionAccountId(url, t)!).digest('hex')]: { unitId: 'unit-1', secret } }))
+    const relay = { built: 0, stopped: 0, redialed: [] as string[], connected: true }
+    ;(globalThis as { __relay?: unknown }).__relay = relay
+    await signIn(token('u1', 1)); await pair(token('u1', 1), 'a')
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const runtime = await createCloudRuntime({ packageDir: pkg, dataDir: data, workspaceDir: join(dir, 'ws'), version: '9.9.9', relay: true, syncVault: false,
+      vault: () => null, engine: () => undefined, web: () => ({ url: 'http://127.0.0.1:1', internalSecret: 's', proxyCallerKey: 'k' }), log: () => {} },
+      { pkg: '@forsion/extend', id: 'forsion-extend', platforms: ['darwin', 'win32', 'linux'], desktop: { entry: 'dist/desktop.mjs', signingKey: key.publicKeyPem } } as never)
+    return { relay, signIn, pair, seen: () => vi.advanceTimersByTimeAsync(5400), close: async () => { await runtime.close(); vi.useRealTimers() } }
+  }
+
+  it('keeps the relay, and the replies in flight, when only the token of the same account changes', async () => {
+    const { relay, signIn, seen, close } = await boot()
+    try {
+      expect(relay).toMatchObject({ built: 1, stopped: 0 })
+      await signIn(token('u1', 2)); await seen()
+      expect(relay).toEqual({ built: 1, stopped: 0, redialed: [], connected: true })
+      relay.connected = false // refused while the old token was in use: redial once, not on a later look at the same token
+      await signIn(token('u1', 3)); await seen(); await seen()
+      expect(relay).toMatchObject({ built: 1, stopped: 0, redialed: ['credentials'] })
+    } finally { await close() }
+  })
+  it('rebuilds the relay for another account, a rotated device secret or an unreadable registration', async () => {
+    const { relay, signIn, pair, seen, close } = await boot()
+    try {
+      await pair(token('u1', 1), 'b'); await signIn(token('u1', 2)); await seen()
+      expect(relay).toMatchObject({ built: 2, stopped: 1 })
+      await signIn(token('u2', 1)); await seen()
+      expect(relay).toMatchObject({ built: 3, stopped: 2 })
+      await writeFile(join(dir, 'data', 'cloud', 'unit-pairing.json'), '{'); await signIn(token('u2', 2)); await seen()
+      expect(relay).toMatchObject({ built: 3, stopped: 3 })
+      await signIn(''); await seen()
+      expect(relay).toMatchObject({ built: 3, stopped: 3 })
+    } finally { await close() }
+  })
+})
+
 describe('Unit relay caps features', () => {
   // A signed stand-in for the account bundle: its registerCloud captures the deps the Unit hands the relay factory.
   const boot = async (capsFeatures?: () => readonly string[]) => {
