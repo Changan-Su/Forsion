@@ -24,6 +24,7 @@ describe('Kimi Code', () => {
     remoteOnly: { command: 'x', executor: 'sandbox' },
     elsewhere: { command: 'x', environment_id: 'box-1' },
     odd: { transport: 'websocket', url: 'wss://x' },
+    proto: { transport: 'constructor', url: 'https://x.example.com' }, // 对象原型上有的名字也算认不出
     broken: 'nope',
   } }
   const want = [
@@ -71,6 +72,11 @@ describe('Antigravity', () => {
   it('它自己建的零字节文件 = 没有 server', async () => {
     expect(await scan(await homeWith({ '.gemini/antigravity/mcp_config.json': '' }))).toEqual([])
   })
+})
+
+it('名字过不了引擎校验的不列:原型键、控制字符、双向排版字符', async () => {
+  const home = await homeWith({ '.claude.json': '{"mcpServers":{"__proto__":{"command":"x"},"constructor":{"command":"x"},"a\\u202eb":{"command":"x"},"a\\nb":{"command":"x"},"ok":{"command":"x"}}}' })
+  expect((await scan(home)).map((m) => m.name)).toEqual(['ok'])
 })
 
 describe('自定义主目录', () => {

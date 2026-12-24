@@ -1,5 +1,5 @@
 /**
- * 发现的 MCP 导入 config.json 的 mcp 段(技能 11-03 起归引擎 services/externalImport,同名绝不覆盖):
+ * 发现的 MCP 导入 config.json 的 mcp 段(技能归引擎 services/externalImport):
  * **enabled:false 默认停用**(绝不自动运行外来命令),同名加 -imported 后缀避免覆盖用户已有;用户在 MCP 页显式启用。
  *
  * 写盘只走 lockedUpdateJson,和引擎写这一段(tangu-agent core/config.ts updateSection)是同一把跨进程锁、同一套备份与原子落位。

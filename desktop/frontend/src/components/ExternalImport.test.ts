@@ -55,7 +55,7 @@ it('focus moves into the sheet, Tab wraps inside it, and closing gives focus bac
   expect(document.activeElement).toBe(opener)
 })
 
-/** 直接到审阅单:引擎没整理出东西,只有一个 MCP(来自 Kimi Code);勾上、导入。written = 引擎那边另外写成了几条画像。 */
+/** 直接到审阅单,单上只有一个 MCP(来自 Kimi Code);勾上、导入,MCP 那一步报 error。written = 同一次导入里引擎写成的画像条数。 */
 async function importOneMcp(error: string, written = 0) {
   const ledger = { id: 'l1', at: Date.now(), sources: [], counts: { person: written, agent: 0, project: 0, skill: 0 } }
   backend.getImportPlan.mockResolvedValueOnce({ state: 'done', done: 1, total: 1, error: null, plan: { id: 'p1', createdAt: Date.now(), items: [], skills: [], notices: [] } } as any)

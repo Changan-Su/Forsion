@@ -1,5 +1,5 @@
 /**
- * 用户级 MCP 配置是一份 JSON 的几家,路径和键名照它们自己的读法(参照 DeepSeek Harness client-ui-connectors 的导入适配器):
+ * 用户级 MCP 配置是一份 JSON 的几家,路径和键名照它们自己的读法:
  * - Kimi Code:$KIMI_CODE_HOME(缺省 ~/.kimi-code)/mcp.json 的 mcpServers,类型写在 transport
  * - ZCode:~/.zcode/cli/config.json 的 mcp.servers,类型写在 type
  * - Antigravity:~/.gemini/config/mcp_config.json 的 mcpServers,旧版在 ~/.gemini/antigravity/(两处都读,按名去重,先到先得);
@@ -16,11 +16,11 @@ const isTable = (v: unknown): v is Table => !!v && typeof v === 'object' && !Arr
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined)
 
 /** 各家写的类型 → Tangu transport;没写按 command / url 推断,认不出的(undefined)整条跳过。 */
-const TRANSPORTS: Record<string, DiscoveredMcpConfig['transport']> = { stdio: 'stdio', http: 'http', remote: 'http', streamableHttp: 'http', 'streamable-http': 'http', sse: 'sse' }
+const TRANSPORTS = new Map<unknown, DiscoveredMcpConfig['transport']>([['stdio', 'stdio'], ['http', 'http'], ['remote', 'http'], ['streamableHttp', 'http'], ['streamable-http', 'http'], ['sse', 'sse']])
 
 function toConfig(def: Table, type: unknown, url = text(def.url)): DiscoveredMcpConfig | null {
   const command = text(def.command)
-  const transport = type === undefined ? (command ? 'stdio' : 'http') : TRANSPORTS[String(type)]
+  const transport = type === undefined ? (command ? 'stdio' : 'http') : TRANSPORTS.get(type)
   if (transport === 'stdio') return command ? { command, args: asStringArray(def.args), cwd: text(def.cwd), env: asStringRecord(def.env), transport } : null
   return transport && url ? { url, transport, headers: asStringRecord(def.headers) } : null
 }

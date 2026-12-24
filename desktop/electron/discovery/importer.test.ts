@@ -7,6 +7,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { lockedUpdateJson } from '../configWrite'
 import { importMcp } from './importer'
 
 /** 一个装了 Claude Code 的家目录(默认只有 github 一个 server)+ 一个空的 Forsion 目录。 */
@@ -138,9 +139,19 @@ describe('importMcp × config.json 有 mcp 段', () => {
     expect(await readFile(s.configFile, 'utf8')).toBe(before)
   })
 
-  it('server 名撞上对象原型上的名字(constructor)也按没有同名算', async () => {
-    const s = await setup({ constructor: { command: 'c-mcp' } })
-    expect((await s.run(['constructor'])).imported).toEqual(['constructor'])
+  it('server 名撞上对象原型上的名字(toString)也按没有同名算', async () => {
+    const s = await setup({ toString: { command: 'c-mcp' } })
+    expect((await s.run(['toString'])).imported).toEqual(['toString'])
+  })
+
+  it('两次导入和别处的写入同时进行:谁的都不丢', async () => {
+    const s = await setup()
+    await writeFile(s.configFile, JSON.stringify({ mcp: { mcpServers: own } }))
+    const elsewhere = lockedUpdateJson(s.configFile, (c) => { c.mcp.mcpServers.late = { command: 'late' }; c.cloud = { token: 't' }; return c })
+    await Promise.all([s.run(['github']), elsewhere, s.run(['github'])])
+    const c = await s.config()
+    expect(names(c.mcp.mcpServers)).toEqual(['github', 'github-imported', 'late', 'mine', 'other'])
+    expect(c.cloud).toEqual({ token: 't' })
   })
 
   it.skipIf(process.platform === 'win32')('写出来的 config.json 是 0600', async () => {
