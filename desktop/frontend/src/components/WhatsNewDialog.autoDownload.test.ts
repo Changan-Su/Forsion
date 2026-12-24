@@ -162,3 +162,20 @@ it('when the skip record cannot be read, a newer release is not downloaded over 
     expect(download).not.toHaveBeenCalled() // 读失败 ≠ 没跳过
   } finally { vi.unstubAllGlobals() }
 })
+
+it('a version that failed while only GitHub had it is offered again once the website has it, and only once', async () => {
+  const website = { ...available, source: 'website', sourceVersions: { website: '2.14.4', github: '2.14.4' } }
+  const close = () => act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })) })
+  const open = () => !!host.querySelector('.wn-modal') && !host.querySelector('[data-lcl-exit]')
+  await emit({ ...available, autoDownload: false, sourceVersions: { website: '2.14.3', github: '2.14.4' } })
+  expect(open()).toBe(true)
+  await emit({ ...available, phase: 'error', error: 'github-only' })
+  await close()
+  await emit({ ...available, autoDownload: false, sourceVersions: { website: '2.14.3', github: '2.14.4' } }) // 官网还是没有:不打扰
+  expect(open()).toBe(false)
+  await emit(website)
+  expect(open()).toBe(true)
+  await close()
+  await emit(website)
+  expect(open()).toBe(false)
+})

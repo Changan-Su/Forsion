@@ -145,7 +145,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 | `ctx.account` | **云端**：用户的 Forsion 账号 | 登录 / 登出 | 沙箱、舞台里都是未登录 | 否 |
 | `ctx.agent` | 引擎里 Muse 的接口；只给 Agent 自己的 Space 插件（今天只有 Muse） | 改它的待办 | 未核实 | 要引擎 |
 | `ctx.internals` | 宿主状态的冻结副本；`internals-raw` 是活的宿主模块；只在 Electron 桌面 | raw 什么都能动 | 沙箱算桌面 | 否 |
-| `ctx.net` | 主进程代发请求，按 manifest `network` 放行 | 发网络请求 | 沙箱读开发副本里的 `network` | 否 |
+| `ctx.net` | 主进程代发请求，按 manifest `network` 放行 | 发网络请求；`download` 往当前本机智库里新建文件 | 沙箱读开发副本里的 `network` | 否 |
 
 ### 身份与路由
 
@@ -567,6 +567,27 @@ if (res.status === 200) render(res.json())
 - 响应解压后不超过 10 MB；`timeoutMs` 缺省 30 秒、最多 60 秒；每个插件同时最多 8 个请求；插件被停用时，还没回来的请求会失败。
 - 返回的 `res` 带 `status`、`headers`（小写的头名）、`bytes`、`url`（重定向后的地址）以及 `text()`、`json()`。4xx、5xx 照常返回，只有连不上之类的问题才失败；失败时错误的 `code` 是 `net_domain_not_declared`（名单里没有）、`net_blocked_address`、`net_timeout`、`net_too_large`、`net_bad_url`、`net_bad_request` 或 `net_failed`。
 - 返回了跨域许可头的 https 接口，照旧可以直接 `fetch`。
+
+### 下载大文件到智库：`ctx.net.download`（2026-12-24 起）
+
+`ctx.net.request` 把整个响应读进内存，上限 10 MB。更大的文件用 `ctx.net.download`，它边下边写进当前打开的本机智库：
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- 只在桌面版、并且当前打开的是本机智库时才有这个方法；在线智库、网页版、手机版和旧宿主上不存在。换智库之后结果会变，每次用之前现判断。
+- 能访问哪些主机、只走 https、重定向逐跳核对，都和 `ctx.net.request` 一样。只发 GET，不能自己加请求头。
+- `path` 是库内相对路径，缺的文件夹会建好。已经有同名文件时报 `net_exists`，不会覆盖。
+- 文件下完整了才出现在 `path`。取消、断网、磁盘写满、换智库时调用会失败，不留半截文件，也不留空文件夹。
+- `maxBytes` 是允许的最大字节数，缺省 1 GiB，最多 5 GiB。总时长不限，60 秒没有新数据就报 `net_timeout`。每个插件同时最多下 3 个，所有插件合计最多 6 个，再多的直接失败，要排队请自己排。
+- `onProgress` 大约每秒叫五次；服务器没说文件多大时 `total` 是 `null`。`contentType` 是服务器给的类型，没给就是 `null`。
+- 用 `signal` 取消时抛 `AbortError`。其余失败看 `err.code`：上面那些之外，多了 `net_exists` 和 `net_write_failed`（网络没问题，是存不下来：磁盘满、没权限、智库被关掉或换掉，重试同一个链接没有用）。服务器回了 4xx、5xx 时是 `net_failed`，`err.status` 是状态码；带签名的链接过期通常是 403，重新取一个链接再下。
 
 网页版和手机版的 CSP 不一样，要在那两端单独试。
 

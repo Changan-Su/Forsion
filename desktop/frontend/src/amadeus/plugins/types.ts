@@ -2102,24 +2102,35 @@ export interface PluginAccountStatus {
   workspaceId?: string
 }
 
-/** Error codes `ctx.net.request` rejects with (on `err.code`). */
+/** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
   /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
   | 'net_blocked_address'
-  /** The whole request — every redirect hop and the response body — took longer than `timeoutMs`. */
+  /** request: the whole request — every redirect hop and the response body — took longer than `timeoutMs`.
+   *  download: no new data for 60 seconds. */
   | 'net_timeout'
-  /** The response body (after decompression) or the request body is larger than 10 MB. */
+  /** request: the response body (after decompression) or the request body is larger than 10 MB.
+   *  download: the file is larger than `maxBytes`. */
   | 'net_too_large'
   /** Not an absolute `https:` URL on the default port, or it carries user:password@. */
   | 'net_bad_url'
   /** Bad `init`: unsupported method, a body on GET/HEAD, a header the host sets itself (Host, Content-Length,
-   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. */
+   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. download: `path` is not a file path
+   *  inside the vault or cannot be a file name here (too long, forbidden characters), or `maxBytes` is not a positive
+   *  number. */
   | 'net_bad_request'
-  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects. `err.message` says which. */
+  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects, too many requests at once.
+   *  `err.message` says which. download: also any answer that is not a whole file (4xx, 5xx, 204, 206 …); then
+   *  `err.status` holds the HTTP status — 403 usually means a signed link has expired and needs fetching again. */
   | 'net_failed'
+  /** download only: something already exists at `path`. It was not touched. */
+  | 'net_exists'
+  /** download only: the network was fine but the file could not be saved — disk full, no permission, or the vault was
+   *  closed or switched meanwhile. Trying the same link again will not help. */
+  | 'net_write_failed'
 
 /** What `ctx.net.request` resolves with — any HTTP status, including 4xx / 5xx (only transport problems reject). */
 export interface PluginNetResponse {
@@ -2161,6 +2172,37 @@ export interface PluginNetApi {
     body?: string | Uint8Array
     timeoutMs?: number
   }): Promise<PluginNetResponse>
+
+  /**
+   * GET a file and stream it into the current vault, for files too large for `request`. Desktop with a local vault only:
+   * the method is absent on online vaults, on web and mobile, and on older hosts, so check `if (ctx.net?.download)`
+   * right before using it (opening another vault changes the answer).
+   *
+   * Same network rules as `request` (manifest `network`, https, every redirect re-checked). `path` is vault-relative;
+   * missing folders are created. An existing file is never overwritten: `net_exists`, checked before anything is
+   * downloaded and again when the file is put in place. The file appears at `path` only once it is complete; when the
+   * promise rejects, nothing is left behind.
+   *
+   * There is no limit on the total time; it fails with `net_timeout` after 60 seconds without new data. At most 3
+   * downloads per plugin run at once (6 for all plugins together); one more rejects with `net_failed`.
+   * Disabling the plugin or opening another vault stops its downloads.
+   */
+  download?(url: string, path: string, opts?: {
+    /** Called about five times a second. `total` is null when the server does not say how large the file is. */
+    onProgress?: (p: { bytes: number; total: number | null }) => void
+    /** Aborting rejects with an `AbortError`, once the partial file is gone. An abort that comes while the finished file
+     *  is being put in place is too late: the promise resolves. */
+    signal?: AbortSignal
+    /** Largest file to accept, in bytes. Default 1 GiB (1 073 741 824); anything above 5 GiB counts as 5 GiB. */
+    maxBytes?: number
+  }): Promise<{
+    /** Where it was saved, vault-relative with `/`. */
+    path: string
+    /** Size on disk. */
+    bytes: number
+    /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
+    contentType: string | null
+  }>
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */

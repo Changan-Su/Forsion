@@ -22,6 +22,7 @@ import { SKIP_KEY } from './updateSkip'
 import { OverlayAt, rectAnchor, type TextAnchor } from '@lcl/engine'
 import { useNativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { isPrerelease, parseReleaseVersion } from '../../../shared/updateVersion'
+import { websiteBehind } from '../../../shared/updateSource'
 import { UpdateFooter, type UpdateLayer } from './UpdateFooter'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import type { UpdaterStatusInfo } from '../types'
@@ -54,6 +55,8 @@ registerMessages({
 const shownThisRun = new Set<string>()
 /** 本次运行里交给后台自动下载过的版本:下好(downloaded)那一下必弹一次 */
 const autoStarted = new Set<string>()
+/** GitHub 下不动、当时官网还没有的版本('github-only'):报错里说了官网上传后再提醒,所以官网有了要再弹一次 */
+const awaitingWebsite = new Set<string>()
 
 // status:bootstrap 收到的每一次更新状态都记在这里,弹窗直接读(触发弹出的那次广播在弹窗挂载之前就到了)
 const useWhatsNew = create<{ open: boolean; status: UpdaterStatusInfo }>(() => ({ open: false, status: { phase: 'idle' } }))
@@ -74,6 +77,7 @@ export function openWhatsNew(): void {
  */
 export function maybeAutoOpenWhatsNew(st: UpdaterStatusInfo): void {
   useWhatsNew.setState({ status: st })
+  if (st.phase === 'error' && st.error === 'github-only' && st.version) awaitingWebsite.add(st.version)
   if ((st.phase !== 'available' && st.phase !== 'downloaded') || !st.version || windowKind() !== 'main') return
   // 已下好、等重启时又出了更新的一版(GitHub、能应用内装):没跳过它就交给后台下,主进程真开始下那一刻才换掉手上这份,
   // 下好新版时照常弹一次;跳过了就当没有,手上这份照旧(往下按它本身走)
@@ -97,7 +101,9 @@ export function maybeAutoOpenWhatsNew(st: UpdaterStatusInfo): void {
     useWhatsNew.setState({ open: true })
     return
   }
-  if (shownThisRun.has(st.version)) return
+  const onWebsiteNow = awaitingWebsite.has(st.version) && !!st.sourceVersions?.website && !websiteBehind(st.version, st.sourceVersions)
+  if (onWebsiteNow) awaitingWebsite.delete(st.version)
+  else if (shownThisRun.has(st.version)) return
   shownThisRun.add(st.version)
   useWhatsNew.setState({ open: true })
 }
