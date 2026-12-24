@@ -75,7 +75,7 @@ describe('回来的不是摘要', () => {
     replies(DRIFTED[0], summaryReply('port the parser, never push'));
     expect(await compactSession('s', 'm')).toMatchObject({ ok: true });
     const [first, second] = sent();
-    expect(first).toMatch(/\[End of the conversation to summarize\]\n[^\n]*and put all of it between <context_summary> and <\/context_summary>\.$/);
+    expect(first).toMatch(/\[End of the conversation to summarize\]\n[^\n]*and put all of it between <context_summary> and <\/context_summary>\. This closing note is not part of the conversation\.$/);
     expect(second.startsWith(first)).toBe(true); // 前面一字不变,只在末尾多一句
     expect(second.slice(first.length)).toContain('previous attempt was discarded');
     expect(inserted()).toHaveLength(1);

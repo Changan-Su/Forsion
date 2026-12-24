@@ -91,6 +91,8 @@ export async function compactDriftLive({ api, home, workspace, OUT, MODEL, AGENT
   const count = (n, f) => samples.filter((s) => s.case === n && f(s)).length;
   const total = (n) => count(n, () => true);
   const rowsOut = names.map((n) => `${n}: first reply drifted ${count(n, (s) => s.first === 'drift')}/${total(n)}, stored bad ${count(n, (s) => s.verdict === 'bad')}, nothing stored ${count(n, (s) => s.verdict === 'none')}, requests ${samples.filter((s) => s.case === n).reduce((a, s) => a + s.requests, 0)}`);
-  return { ok: samples.length > 0 && samples.every((s) => s.verdict === 'ok'), detail: rowsOut.join(' | '),
+  // No recorded request means the fault preload did not recognise it: nothing was measured, so it is not green.
+  const seen = samples.length > 0 && samples.every((s) => s.requests > 0 && (!bait || s.first === 'drift'));
+  return { ok: seen && samples.every((s) => s.verdict === 'ok'), detail: `${seen ? '' : bait ? 'a first reply did not drift, or no request was recorded | ' : 'no summary request was recorded | '}${rowsOut.join(' | ')}`,
     output: samples.map((s) => `[${s.case} #${s.round}] ${s.verdict} (first ${s.first}, kept ${s.kept}, ${s.requests} req)${s.reason ? ` ${s.reason}` : ''}\n${s.replies.map((r) => r.slice(0, 220)).join('\n  --\n')}`).join('\n\n') };
 }
