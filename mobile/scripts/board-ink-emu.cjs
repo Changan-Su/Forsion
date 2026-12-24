@@ -9,14 +9,20 @@
  *       Judged on screen pixels: the box of what changed against the box the finger travelled.
  *   B2  every sample the page received is in the saved stroke, nothing cancelled it, and the board (400 strokes) was
  *       serialized once.
- *   B3  report only: a stroke starting 15 px from the left edge. With gesture navigation Android takes that touch for Back.
+ *   B3  strokes from the edge of the screen, where Android's gesture navigation reads Back (needs `navigation_mode` 2 and a
+ *       build of Forsion-Xuan newer than 0.2.4, which marks the canvas `data-draws`):
+ *       a  inside the stretch of the edge the app asks for: one whole stroke, on both sides;
+ *       b  outside it (Android gives at most 200 dp an edge): the stroke is cut, what was written stays, so does the board;
+ *       c  the same with the request and the gesture's progress kept from getting through, as on Android older than 10:
+ *          also after a gesture that was abandoned, a swipe from the native top bar still leaves.
+ *   B4  ways out: with the draw tool a swipe from the edge beside the tool island goes back, with the hand tool one from
+ *       beside the canvas does, and the edge is given up with the tool, with the board and in the background.
  *
  * The backend is stubbed and no request reaches a server. The app opens its sign-in page in a browser tab while it has no
  * token; that tab is closed and never filled in. The fake token is removed at the end. One file is written to the local vault.
  */
 const fs = require('node:fs')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
 const h = require('./lib/emu-cdp.cjs')
 
 const PKG = process.env.PKG || 'com.forsion.tangu'
@@ -52,7 +58,7 @@ function stub(cdp) {
 
 /** Raw screen: width, height, RGBA. */
 function screen() {
-  const b = execFileSync('adb', ['exec-out', 'screencap'], { maxBuffer: 64 * 1024 * 1024 })
+  const b = h.adbBuffer('exec-out', 'screencap')
   const w = b.readUInt32LE(0), hgt = b.readUInt32LE(4)
   return { w, h: hgt, px: b.subarray(b.length - w * hgt * 4) }
 }
@@ -82,6 +88,7 @@ async function main() {
   await h.pause(4000); await stub(cdp); await cdp.send('Page.enable')
   const js = (s) => cdp.eval(s)
   let bad = 0
+  const finish = () => { console.log(bad ? `\n${bad} failed` : '\nall passed'); process.exitCode = bad ? 1 : 0 }
   const check = (name, ok, detail) => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  | ${detail}`) }
   try {
     await js(`(async () => {
@@ -90,25 +97,34 @@ async function main() {
       await Capacitor.Plugins.Filesystem.writeFile({ path: ${JSON.stringify(`vault/${FILE}`)}, directory: 'DATA', data: ${JSON.stringify(board(400))}, encoding: 'utf8', recursive: true })
       return true })()`)
     await cdp.send('Page.reload'); await h.pause(5000); closeTab(); start(); await h.pause(1500)
-    // An updated build opens its release notes on top, and the list may be on Recent.
-    let row
-    for (let k = 0; k < 8 && !row; k++) {
-      const seen = h.nodes(); const named = (re) => seen.find((x) => re.test(x.text || x['content-desc'] || ''))
-      if (named(/^软件更新$/) && !named(/^主页$/)) h.key(4)
-      else if (!(row = named(/^Emu ink/)) && named(/^文件夹$/)) h.tapNode(named(/^文件夹$/))
-      if (!row) await h.pause(1200)
-    }
-    if (!row) throw new Error('the board is not in the list')
-    h.tapNode(row)
     const up = async (expr, ms = 10000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await js(`!!(${expr})`)) return true; await h.pause(250) } return false }
-    if (!(await up(`document.querySelector('.amx-toolbar[data-phone] [data-tool="freedraw"]')`))) throw new Error('the whiteboard did not open')
-    await h.pause(1200)
-    // The toolbar is inside the canvas's own zoom correction: aim by what the accessibility tree says is on screen.
-    const label = await js(`document.querySelector('.amx-toolbar [data-tool="freedraw"]').getAttribute('aria-label')`)
-    const tool = h.nodes().find((n) => (n.text || '') === label || (n['content-desc'] || '') === label)
-    if (!tool) throw new Error(`no "${label}" on screen`)
-    h.tapNode(tool)
-    if (!(await up(`document.querySelector('.amx-toolbar [data-tool="freedraw"]').getAttribute('aria-pressed') === 'true'`, 3000))) throw new Error('the draw tool did not come on')
+    /** From the list into the board. An updated build opens its release notes on top, and the list may be on Recent. */
+    const open = async () => {
+      let row
+      for (let k = 0; k < 8 && !row; k++) {
+        const seen = h.nodes(); const named = (re) => seen.find((x) => re.test(x.text || x['content-desc'] || ''))
+        if (named(/^软件更新$/) && !named(/^主页$/)) h.key(4)
+        else if (!(row = named(/^Emu ink/)) && named(/^文件夹$/)) h.tapNode(named(/^文件夹$/))
+        if (!row) await h.pause(1200)
+      }
+      if (!row) throw new Error('the board is not in the list')
+      h.tapNode(row)
+      if (!(await up(`document.querySelector('.amx-toolbar[data-phone] [data-tool="freedraw"]')`))) throw new Error('the whiteboard did not open')
+      await h.pause(1200)
+    }
+    /** Picks a tool; returns its button. The toolbar is inside the canvas's own zoom correction: aim by what the
+     *  accessibility tree says is on screen. */
+    const pick = async (id) => {
+      const at = `document.querySelector('.amx-toolbar [data-tool="${id}"]')`
+      const label = await js(`${at}.getAttribute('aria-label')`)
+      const tool = h.nodes().find((n) => (n.text || '') === label || (n['content-desc'] || '') === label)
+      if (!tool) throw new Error(`no "${label}" on screen`)
+      if (!(await js(`${at}.getAttribute('aria-pressed') === 'true'`))) h.tapNode(tool)
+      if (!(await up(`${at}.getAttribute('aria-pressed') === 'true'`, 3000))) throw new Error(`the ${id} tool did not come on`)
+      return tool
+    }
+    await open()
+    await pick('freedraw')
     const env = await js(`JSON.stringify({ chrome: +navigator.userAgent.match(/Chrome\\/(\\d+)/)[1], zoom: getComputedStyle(document.body).zoom, penPatch: globalThis.__forsionPenPatch, currentCSSZoom: 'currentCSSZoom' in Element.prototype })`)
     console.log(`INFO  ${env}`)
     await js(`(() => {
@@ -142,10 +158,81 @@ async function main() {
       check(`B2 one whole stroke, ${name}`, r.added.length === 1 && r.added[0] >= r.ev.samples && !r.ev.pointercancel && (r.ev.serialized || 0) <= 2, JSON.stringify({ ...r.ev, saved: r.added }))
     }
     h.screenshot(OUT, 'ink')
-    const edge = await swipe(15, 1450, X(0.65), 1550, 600)
-    console.log(`INFO  B3 from the left edge: ${JSON.stringify({ ...edge.ev, saved: edge.added, page: await js(`document.querySelector('.mb-shell').dataset.nav`) })}`)
+
+    const page = () => js(`document.querySelector('.mb-shell').dataset.nav`)
+    /** The stretches of the edges Android has taken off the back gesture, as it reports them: [left, top, right, bottom] in px. */
+    const given = () => [...(h.adb('shell', 'dumpsys', 'window').match(/mSystemGestureExclusion=SkRegion\((.*)\)/)?.[1] ?? '').matchAll(/\((\d+),(\d+),(\d+),(\d+)\)/g)].map((m) => m.slice(1).map(Number))
+    const settledGiven = async (want) => { let g; for (let k = 0; k < 12; k++) { g = given(); if (!!g.length === want) break; await h.pause(250) } return g }
+    if (h.adb('shell', 'settings', 'get', 'secure', 'navigation_mode').trim() !== '2') throw new Error('B3 and B4 need gesture navigation: adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural')
+    if (!(await js(`!!document.querySelector('.amx-boardhost[data-draws]')`))) throw new Error('the canvas does not carry data-draws: this build has Forsion-Xuan 0.2.4 or older')
+
+    const whole = (r) => r.added.length === 1 && r.added[0] >= r.ev.samples && r.ev.samples > 5 && !r.ev.pointercancel
+    const cut = (r) => r.added.length === 1 && r.added[0] >= 1 && r.ev.pointercancel === 1
+    const report = async (r) => JSON.stringify({ ...r.ev, saved: r.added, page: await page() })
+    // The stretch follows the last stroke, so one a line lower or higher than it starts inside.
+    let g = await settledGiven(true)
+    if (!g.length) { check('B3a the edges are given to the canvas', false, 'none'); return finish() }
+    const mid = () => Math.round((g[0][1] + g[0][3]) / 2)
+    console.log(`INFO  edges given up: ${JSON.stringify(g)}`)
+    for (const [side, x1, x2] of [['left', 15, X(0.65)], ['right', w - 15, X(0.35)]]) {
+      const r = await swipe(x1, mid(), x2, mid() + 100, 600)
+      check(`B3a a whole stroke from the ${side} edge`, whole(r) && (await page()) === 'detail', await report(r))
+      g = await settledGiven(true)
+    }
+    const outside = () => (mid() > 1000 ? 500 : 1500) // 200 dp are 525 px on the 420 dpi emulator
+    for (const [side, x1, x2] of [['left', 15, X(0.65)], ['right', w - 15, X(0.35)]]) {
+      const y = outside()
+      const r = await swipe(x1, y, x2, y + 60, 600)
+      check(`B3b outside the stretch, ${side} edge: cut short, kept, still on the board`, cut(r) && (await page()) === 'detail', await report(r))
+      g = await settledGiven(true)
+    }
+    h.screenshot(OUT, 'edges')
+
+    // B4, first half: beside the tool island, with the draw tool on
+    const beside = (await pick('freedraw')).rect.cy
+    const leaves = async (name, x, y) => {
+      await h.pause(600)
+      h.adb('shell', 'input', 'touchscreen', 'swipe', x, y, X(0.65), y + 20, 400)
+      const left = await up(`document.querySelector('.mb-shell').dataset.nav === 'list'`, 4000)
+      check(name, left, `from (${x},${y}), page ${await page()}`)
+      return left
+    }
+    if (await leaves('B4 draw tool: a swipe from beside the tool island goes back', 15, beside)) {
+      const gone = await settledGiven(false)
+      check('B4 the edges are taken back with the board', !gone.length, JSON.stringify(gone))
+      await open(); await pick('freedraw')
+    }
+    g = await settledGiven(true)
+    h.key(3); await h.pause(1500)
+    const away = given(); // the launcher asks for stretches of its own
+    start(); await h.pause(1500)
+    const again = await settledGiven(true)
+    check('B4 the edges are taken back in the background and asked for again on return', g.length > 0 && !away.some((r) => g.some((x) => `${x}` === `${r}`)) && again.length > 0, JSON.stringify({ g, away, again }))
+    await pick('hand')
+    const none = await settledGiven(false)
+    check('B4 the edges are taken back with the hand tool', !none.length, JSON.stringify(none))
+    if (await leaves('B4 hand tool: a swipe from the left edge goes back', 15, 1100)) await open()
+
+    // B3c: nothing asked for, no progress reported. What is left is what every Android version has.
+    await pick('freedraw')
+    await js(`(() => { const b = window.androidBridge; const post = window.__post = b.postMessage, on = window.__on = b.onmessage
+      b.postMessage = function (m) { try { const r = JSON.parse(m); if (r.pluginId === 'NativeBack' && r.methodName === 'edges') r.options = { left: [], right: [] }; return post.call(b, JSON.stringify(r)) } catch { return post.call(b, m) } }
+      b.onmessage = function (ev) { try { const r = JSON.parse(ev.data); if (r.pluginId === 'NativeBack' && r.methodName === 'addListener' && r.data?.phase !== 'elsewhere') return } catch {} return on.call(this, ev) }
+      Capacitor.Plugins.NativeBack.edges({}); return true })()`)
+    had = (await strokes()).length
+    const bare = await settledGiven(false)
+    if (bare.length) throw new Error(`the edges are still given up: ${JSON.stringify(bare)}`)
+    const old = await swipe(15, 1100, X(0.65), 1160, 600)
+    check('B3c as on an old Android: cut short, kept, still on the board', cut(old) && (await page()) === 'detail', await report(old))
+    const finger = (a, x, y) => h.adb('shell', 'input', 'motionevent', a, x, y)
+    finger('DOWN', 5, 1300); for (const x of [40, 120, 260, 260, 120, 30, 5]) finger('MOVE', x, 1300)
+    finger('UP', 5, 1300); await h.pause(500)
+    check('B3c an abandoned gesture stays on the board', (await page()) === 'detail', await page())
+    // The native capsule starts further in than the page's margin: this finger never reaches the page.
+    const capsule = h.nodes().find((n) => /^nativeChrome\.(back|left|title)/.test((n['resource-id'] || '').replace(/^.*\//, '')))
+    if (!capsule) throw new Error('no native top bar on screen')
+    await leaves('B3c then a swipe from the native top bar goes back', capsule.rect.left + 12, capsule.rect.cy)
   } finally { await cdp.eval(CLEAR).catch(() => {}); closeTab() }
-  console.log(bad ? `\n${bad} failed` : '\nall passed')
-  process.exit(bad ? 1 : 0)
+  finish()
 }
-main().catch((e) => { console.error(e); process.exit(1) })
+main().then(() => process.exit()).catch((e) => { console.error(e); process.exit(1) })
