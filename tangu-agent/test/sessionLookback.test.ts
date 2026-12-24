@@ -295,6 +295,12 @@ describe('删掉和编辑掉的查不回来', () => {
     expect(await read({ message_id: 'S-m1' })).toMatch(/no longer exists/);
     expect(await search('stage')).toMatch(/^No match in the compacted part/);
   });
+  it('原地更正过的用户消息(语音转写改字)→ 只给改后的', async () => {
+    await seed();
+    await deps().state.correctUserMessage!({ id: 'S-m1', sessionId: 'S', content: 'the build died with E_FIXED_1' } as any);
+    expect(await read({ message_id: 'S-m1' })).toContain('E_FIXED_1');
+    expect(await search('stage')).toMatch(/^No match in the compacted part/);
+  });
   it('编辑重发(删到末尾再写新的)→ 只有新文本', async () => {
     await seed();
     expect((await del(['S-m3', 'S-m4', 'S-m5', 'S-m6'])).status).toBe(200);

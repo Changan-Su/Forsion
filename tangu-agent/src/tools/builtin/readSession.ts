@@ -14,7 +14,7 @@ import { deps } from '../../seams/runtime.js';
 import { sessionToolScope } from '../../services/sessionSearch.js';
 import { computerHistoryRecallHide } from '../../services/computerHistory.js';
 import { remoteRecallHide } from '../../services/remoteTaint.js';
-import { CURRENT_SESSION_ALIAS, fenceEarlierMessages, readCompactedMessages, type LookbackQuery } from '../../services/sessionLookback.js';
+import { CURRENT_SESSION_ALIAS, fenceEarlierMessages, readCompactedMessages, unsavedCompactionNote, type LookbackQuery } from '../../services/sessionLookback.js';
 import type { ToolContext } from '../toolTypes.js';
 
 const OUTPUT_BUDGET_CHARS = 24_000;
@@ -42,6 +42,8 @@ export function formatSessionRow(
 async function readCurrentSession(ctx: ToolContext, q: LookbackQuery): Promise<string> {
   const r = await readCompactedMessages(ctx, q);
   if (r.status === 'blocked') return 'read_session: that is the current session, and its earlier messages cannot be looked up from this run. Work from what is in your context.';
+  const unsaved = unsavedCompactionNote(ctx);
+  if (unsaved && r.status !== 'ok') return `read_session: that cannot be read back yet. ${unsaved}`;
   if (r.status === 'none') return 'read_session: that is the current session. No compacted part that can be read back was found; its recent messages are in your context.';
   if (r.status === 'not_covered') return 'read_session: that message is not in the compacted part of the current session: it is still in your context, or it no longer exists.';
   const lines: string[] = [];
@@ -54,7 +56,7 @@ async function readCurrentSession(ctx: ToolContext, q: LookbackQuery): Promise<s
   if (!lines.length) return 'read_session: no earlier compacted messages before that point.';
   const older = !q.messageId && (r.more || lines.length < r.rows.length)
     ? ` Older ones exist: pass before_message_id "${r.rows[lines.length - 1].id}".` : '';
-  return `Current session, part already compacted out of your context: ${lines.length} message(s), oldest first.${older}\n${fenceEarlierMessages(lines.reverse().join('\n'))}`;
+  return `Current session, part already compacted out of your context: ${lines.length} message(s), oldest first.${older}${unsaved && !q.messageId ? ` ${unsaved}` : ''}\n${fenceEarlierMessages(lines.reverse().join('\n'))}`;
 }
 
 export const readSessionProvider: ToolProvider = {

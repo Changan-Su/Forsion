@@ -4119,6 +4119,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
     };
     const toolCtx: ToolContext = {
+      compactionUnsaved: () => !!checkpoint.pending,
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
       timeZone: requestZone,

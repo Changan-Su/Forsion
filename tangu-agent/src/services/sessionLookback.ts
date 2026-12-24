@@ -39,6 +39,13 @@ export type LookbackRead =
   /** 点名的那条消息不在被压缩的部分里(仍在上下文、已删除、或属于别的会话,不区分)。 */
   | { status: 'not_covered' };
 
+/** 刚压缩、还没落库时的实话:不能说「没有」,也不能说「还在上下文里」。没有这回事 → ''。 */
+export function unsavedCompactionNote(ctx: ToolContext): string {
+  return !lookbackBlocked(ctx) && ctx.compactionUnsaved?.()
+    ? 'Part of this conversation was summarized during this reply, and those messages become readable only after the reply ends. Do not retry now: work from the summary, and say so if an exact detail is missing.'
+    : '';
+}
+
 export interface LookbackQuery { limit: number; perMessageChars: number; charOffset?: number; messageId?: string; beforeMessageId?: string }
 
 export function lookbackBlocked(ctx: ToolContext): boolean {
@@ -102,6 +109,12 @@ export function fenceEarlierMessages(text: string, nonce = randomBytes(6).toStri
 /** search_sessions 带词检索时附在最前面的「本会话被压缩部分」;没压缩过 / 不许查 → ''。 */
 export async function searchCompactedMessages(ctx: ToolContext, terms: string[], before: string | null, after: string | null): Promise<string> {
   if (!terms.length) return '';
+  const unsaved = unsavedCompactionNote(ctx);
+  const hits = await searchCovered(ctx, terms, before, after);
+  return `${hits}${unsaved ? `${unsaved}\n\n` : ''}`;
+}
+
+async function searchCovered(ctx: ToolContext, terms: string[], before: string | null, after: string | null): Promise<string> {
   let r: LookbackRead;
   try {
     r = await readCompactedMessages(ctx, { limit: LOOKBACK_SEARCH_MESSAGES, perMessageChars: LOOKBACK_SEARCH_CHARS });
