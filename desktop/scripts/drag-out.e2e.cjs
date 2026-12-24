@@ -47,8 +47,9 @@ async function main() {
     env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
   })
   const ping = (ms = 3000) => Promise.race([app.evaluate(() => true).catch(() => false), sleep(ms).then(() => false)])
+  let win
   try {
-    const win = await app.firstWindow()
+    win = await app.firstWindow()
     await win.waitForSelector('#root', { timeout: 30_000 })
     if (!(await skipOnboarding(win))) throw new Error('still in onboarding')
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
@@ -126,6 +127,10 @@ async function main() {
       document.body.append(el)
     }, file)
     await both('a path still on its way', win.locator('#late-path'))
+  } catch (e) {
+    const shot = path.join(os.tmpdir(), 'forsion-dragout.png')
+    if (await Promise.race([win?.screenshot({ path: shot }).then(() => true, () => false), sleep(5000)])) console.error(`screenshot: ${shot}`)
+    throw e
   } finally {
     await Promise.race([app.close().catch(() => {}), sleep(5000)])
     try { app.process().kill('SIGKILL') } catch { /* already gone */ }
