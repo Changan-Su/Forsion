@@ -2,6 +2,7 @@
  * 卜算子资料页的「后台模型」与失败提示:真 Electron × 桩引擎。截图进 ../outputs/muse-model/。
  * 守住的事:概览改的是后台运行真正用的模型(写 /agent/special/super,不写 Agent 定义);「跟随默认」带出实际模型名;
  * 连着失败时页头和 Super 行写原因与恢复时间;读不到后台设置时不冒充「跟随默认」;别的 Agent 照旧。
+ * 额度停摆(引擎带 quotaPause):页头、概览行、Super 页签改写成「停着」,后台模型下面说明原因,菜单标出同一份额度的模型;换成别的来源后恢复。
  * 用法:先 npm run build,再 node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="卜算子后台模型" --eta=2 -- npm run check:musemodel
  */
 const fs = require('fs'), path = require('path')
@@ -15,10 +16,13 @@ const AGENTS = [['muse', '卜算子', 'Muse'], ['aria', '浣溪沙', 'Aria']].ma
   slug, name: nameZh, nameZh, nameEn, description: '', model: '', tools: [], thinkingLevel: '', maxIterations: null, approvalMode: '', systemPrompt: 'p', soul: '', createdBy: 'user', libraryDir: `/tmp/muse-model/${slug}/Library` }))
 const MODELS = [{ id: 'cloud-auto', name: 'Auto', provider: 'forsion', source: 'forsion' }, { id: 'codex/gpt-6-luna', name: 'GPT 6 Luna', provider: 'codex', source: 'direct' }]
 const RESET = Date.now() + 2 * 86_400_000
+const OWED = { name: '每周装备巡检', dueAt: Date.now() - 86_400_000, lasting: true }
+const quotaPause = { id: '33333333-3333-4333-8333-333333333333', phase: 'stopped', chatgpt: true, modelId: 'codex/gpt-6-luna', startedAt: Date.now() - 3 * 86_400_000, resetAt: RESET, triedAt: null, owed: [OWED], result: null }
 const failure = { kind: 'quota', chatgpt: true, count: 20, capped: true, resetAt: RESET, error: 'The usage limit has been reached' }
 
 async function main() {
   const saves = [], agentSaves = []
+  let wakes = 0
   let readable = true
   const view = { enabled: true, model: '', followModel: 'codex/gpt-6-luna', failure, entries: [], impressions: {}, spent: 0, total: 1_000_000, hours: 5, cap: 0, life: 15, socialShare: 15, pace: 60, autonomy: 'work', focus: '', reading: '',
     overview: { remaining: 1, legacy: 0, agents: [{ slug: 'muse', status: 'idle', used: 0, pending: 0, cached: 0, gross: 0, left: 1, projected: 0 }] } }
@@ -28,12 +32,13 @@ async function main() {
       if (p === '/agent/models') return { models: MODELS, defaultModelId: 'cloud-auto', directProviders: [] }
       const ag = /^\/agent\/agents\/([^/]+)$/.exec(p)
       if (ag && method === 'PATCH') { const b = await body(); agentSaves.push([ag[1], b]); return { agent: Object.assign(AGENTS.find((a) => a.slug === ag[1]), b) } }
+      if (p === '/agent/special/muse/wake' && method === 'POST') { wakes++; view.quotaPause = { ...quotaPause, triedAt: Date.now() }; return { status: { enabled: true, running: false, lastCycleAt: null, sessionId: null, wakePending: true, wakeBlocked: null, quotaPause } } }
       if (p !== '/agent/special/super') return
       const u = new URL(String(url), 'http://stub')
       if (u.searchParams.has('flags')) return { enabled: ['muse'] }
       if (method === 'POST') {
         const { slug, patch } = await body(); saves.push([slug, patch])
-        Object.assign(view, patch); if (patch.model !== undefined) view.failure = patch.model ? undefined : failure
+        Object.assign(view, patch); if (patch.model !== undefined) { view.failure = patch.model ? undefined : failure; if (patch.model) view.quotaPause = undefined }
         return view
       }
       if (u.searchParams.get('slug') !== 'muse') return { ...view, enabled: false, failure: undefined }
@@ -90,6 +95,30 @@ async function main() {
     const en = await text('.agent-character-title .agent-state')
     check('英文文案', /^ChatGPT quota used up · resets /.test(en), en)
     await captureWindow(app, path.join(OUT, 'failing-en.png'))
+
+    // ── 额度停摆 ──
+    const pauseCase = async (locale, name, say) => {
+      view.model = ''; view.failure = failure; view.quotaPause = quotaPause; saves.length = 0
+      await open(locale); await pick(name, 'muse')
+      const head = await text('.agent-character-title .agent-state'), line = await text('[data-overview-row=super] small'), note = await text('[data-quota-note] .sa-warn')
+      check(`${locale} 停摆:页头`, say.head.test(head), head)
+      check(`${locale} 停摆:概览行写自己接着跑和欠几件`, say.row.test(line), line)
+      check(`${locale} 停摆:后台模型下面说明原因`, note === say.note, note)
+      await captureWindow(app, path.join(OUT, `paused-${locale}.png`))
+      const before = wakes
+      await win.locator('[data-quota-note] [data-action=quota-try]').click()
+      await win.locator('[data-quota-note] .quota-tried').waitFor()
+      const tried = await text('[data-quota-note] .quota-tried')
+      check(`${locale} 试一次 → 叫醒一次,没成写「试过了」`, wakes === before + 1 && say.tried.test(tried), tried)
+      await win.locator('[data-profile-field=museModel] .profile-model-trigger').click(); await win.waitForTimeout(300)
+      const tags = await win.locator('.model-select-menu .menu-item').evaluateAll((els) => els.filter((e) => e.querySelector('.quota-same-tag')).map((e) => e.textContent))
+      check(`${locale} 菜单:跟随默认和 GPT 6 Luna 标「同一份额度」,Auto 不标`, tags.length === 2 && tags.every((x) => x.includes(say.tag) && /GPT 6 Luna/.test(x)), JSON.stringify(tags))
+      await captureWindow(app, path.join(OUT, `paused-menu-${locale}.png`))
+      await win.locator('.model-select-menu .model-menu-option').filter({ hasText: /Auto/ }).first().click(); await win.waitForTimeout(500)
+      check(`${locale} 换成别的来源 → 保存且说明收起,页头回到待命`, saves.length === 1 && saves[0][1].model === 'cloud-auto' && await win.locator('[data-quota-note]').count() === 0 && await text('.agent-character-title .agent-state') === say.idle)
+    }
+    await pauseCase('zh', '卜算子', { head: /^停着 · ChatGPT 额度用完 · \d+月\d+日 \d\d:\d\d 恢复$/, row: /^停着 · .+ 恢复后自己接着跑 · 欠着 1 件$/, note: 'GPT 6 Luna 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', tried: /^试过了，额度还没回来，仍按 .+ 等$/, tag: '同一份额度，用完了', idle: '待命' })
+    await pauseCase('en', 'Muse', { head: /^Paused · ChatGPT quota used up · resets \w+ \d+, \d\d:\d\d$/, row: /^Paused · resumes by itself .+ · 1 item waiting$/, note: 'GPT 6 Luna uses your ChatGPT plan, which is out of quota. Pick one that doesn’t to continue now.', tried: /^Tried again\. Still no quota, waiting until .+$/, tag: 'Same quota, used up', idle: 'Standby' })
 
     readable = false
     await open('zh'); await pick('卜算子', 'muse')

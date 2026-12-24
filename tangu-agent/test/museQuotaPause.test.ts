@@ -566,7 +566,7 @@ it('信里的卡:列表带停摆编号,按编号读得到现状;远程来源不�
     expect((await call('/agent/special/muse/pause/none')).status).toBe(404);
     await go(RESET + 30_000);
     await succeed();
-    expect((await call(url)).body.pause).toMatchObject({ phase: 'done', result: { via: 'quota', done: [{ name: 'Weekly review' }], skipped: [] } });
+    expect((await call(url)).body.pause).toMatchObject({ phase: 'done', result: { via: 'quota', sessionId: expect.stringMatching(/.+/), done: [{ name: 'Weekly review' }], skipped: [] } });
     const after = (await call('/agent/inbox/unread-count')).body;
     expect(after.revision).toBeTruthy(); // 改写过:桌面据此重拉列表
     expect(after.latestAt).toBe(before.latestAt); // 全补上了:不重新提醒

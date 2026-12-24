@@ -22,6 +22,7 @@ import { deps } from '../seams/runtime.js';
 import { relaySettings } from '../llm/quotaRelay.js';
 import { quotaExhaustedText } from '../contracts/runErrorKind.js';
 import { isChatgptPlan, quotaSource } from '../contracts/quotaSource.js';
+import type { QuotaItemView, QuotaPauseView, RoundQuota } from '../contracts/quotaPause.js';
 import { MUSE_SENDER_ID, sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { executionRevision, scheduleInput, type MuseReceipt } from './agentScheduleExecution.js';
@@ -54,7 +55,7 @@ export interface MuseCarry {
   entries: Record<string, { epoch: string; lastRun: string }>;
 }
 
-interface PauseResult { runId: string; at: number; via: 'quota' | 'model' | 'fallback' }
+interface PauseResult { runId: string; sessionId: string; at: number; via: 'quota' | 'model' | 'fallback' }
 interface PauseState {
   /** 最近一次因额度失败的模型。 */
   modelId: string;
@@ -83,7 +84,7 @@ interface PauseState {
 export interface Pause { id: string; userId: string; endedAt: number | null; state: PauseState }
 
 /** 收尾了的后台轮次(recentMuseRuns 的一行)。 */
-export interface QuotaRun { r: { id: string; status: string; error: unknown; model_id: unknown; created_at: unknown; updated_at: unknown }; input: Record<string, any> }
+export interface QuotaRun { r: { id: string; session_id: unknown; status: string; error: unknown; model_id: unknown; created_at: unknown; updated_at: unknown }; input: Record<string, any> }
 
 const PAUSE_NS = uuidv5('tangu:muse-quota-pause', uuidv5.URL);
 const letterIdOf = (pauseId: string): string => uuidv5(`letter:${pauseId}`, PAUSE_NS);
@@ -281,7 +282,7 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
     s.owed = without(s.owed, items);
     if (run.r.status === 'done') {
       s.done = merge(s.done, items);
-      s.result = { runId: run.r.id, at: dbTimeMs(run.r.created_at) || at, via: quotaSource(model) !== quotaSource(s.modelId) ? 'model' : await relayedTo(run.r.id) ? 'fallback' : 'quota' };
+      s.result = { runId: run.r.id, sessionId: String(run.r.session_id || ''), at: dbTimeMs(run.r.created_at) || at, via: quotaSource(model) !== quotaSource(s.modelId) ? 'model' : await relayedTo(run.r.id) ? 'fallback' : 'quota' };
       s.nextTryAt = null;
     } else {
       s.half = merge(s.half, items);
@@ -467,27 +468,13 @@ async function closePause(p: Pause): Promise<void> {
 
 // ── 给界面 ──────────────────────────────────────────────────────────────────
 
-export interface QuotaItemView { name: string; dueAt: number; lasting: boolean }
-export interface QuotaPauseView {
-  id: string;
-  /** stopped = 停着;resuming = 可以跑了,还没跑成;done = 已经恢复。 */
-  phase: 'stopped' | 'resuming' | 'done';
-  chatgpt: boolean;
-  modelId: string;
-  startedAt: number;
-  /** 上游报的恢复时刻;没报 = null(每小时试一次)。 */
-  resetAt: number | null;
-  triedAt: number | null;
-  owed: QuotaItemView[];
-  result: { runId: string; at: number; via: PauseResult['via']; done: QuotaItemView[]; skipped: QuotaItemView[]; half: QuotaItemView[] } | null;
-}
 const viewItem = ({ name, dueAt, lasting }: QuotaItem): QuotaItemView => ({ name, dueAt, lasting });
 export function pauseView(p: Pause, modelId: string, now = Date.now()): QuotaPauseView {
   const s = p.state;
   return {
     id: p.id, phase: p.endedAt ? 'done' : isPaused(p, modelId, now) ? 'stopped' : 'resuming',
     chatgpt: isChatgptPlan(s.modelId), modelId: s.modelId, startedAt: s.startedAt, resetAt: s.resetAt, triedAt: s.triedAt, owed: s.owed.map(viewItem),
-    result: p.endedAt && s.result ? { runId: s.result.runId, at: s.result.at, via: s.result.via, done: s.done.map(viewItem), skipped: s.skipped.map(viewItem), half: s.half.map(viewItem) } : null,
+    result: p.endedAt && s.result ? { ...s.result, done: s.done.map(viewItem), skipped: s.skipped.map(viewItem), half: s.half.map(viewItem) } : null,
   };
 }
 /** 状态口用:停着 → 视图;没停 → null;读不出 → undefined(界面照没有这回事显示)。 */
@@ -498,14 +485,6 @@ export async function currentPause(userId: string, modelId: string): Promise<Quo
   } catch { return undefined; }
 }
 
-export interface RoundQuota {
-  /** 这一轮因为额度没跑成。 */
-  quota?: 'chatgpt' | 'other';
-  /** 从这一轮停下,停到几点(还停着 = null)。 */
-  stopped?: { until: number | null };
-  /** 恢复后补跑的那一轮:补了什么、没补什么。 */
-  caught?: { done: QuotaItemView[]; skipped: QuotaItemView[]; half: QuotaItemView[] };
-}
 /** 最近几轮要写的停摆信息,runId → 说明。读不出 → 空,那几轮照旧只写失败原因。 */
 export async function roundQuotas(userId: string, runs: readonly QuotaRun[]): Promise<Map<string, RoundQuota>> {
   const out = new Map<string, RoundQuota>();

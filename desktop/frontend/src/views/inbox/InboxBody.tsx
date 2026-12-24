@@ -22,6 +22,8 @@ import type { PendingApprovalInfo } from '../../types'
 import { readTanguInboxTasks } from '@amadeus/plugins/tanguSeam'
 import { homeTarget } from '../../services/engine/targets'
 import { previewNeedsScrollHint } from '../../components/approvalText'
+import { QuotaPauseCard } from './QuotaPauseCard'
+import { quotaPauseThreadOf } from '../../stores/inboxStore'
 import { inboxCardOf, useInboxCards, type PluginInboxCard } from '@amadeus/plugins/inboxCards'
 
 const UnifiedPageLazy = lazyRetry(() => import('@amadeus/unified/UnifiedPage').then((m) => ({ default: m.UnifiedPage })))
@@ -72,6 +74,7 @@ export function InboxBody({ msg }: { msg: InboxMessage }) {
           </Suspense>
         </div>
       )}
+      {cardsOk && quotaPauseThreadOf(msg) && <QuotaPauseCard id={quotaPauseThreadOf(msg)!} />}
       {pluginCard?.mount && <PluginCard key={msg.id} card={pluginCard} id={msg.id} />}
       {hasCards && (
         <div className="ibx-cards" data-inbox-cards>

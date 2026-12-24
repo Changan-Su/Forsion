@@ -16,6 +16,7 @@
 .mv-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
 .mv-dot[data-state='running'] { background: var(--accent-ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-ink) 20%, transparent); }
 .mv-dot[data-state='pending'] { background: var(--accent-ink); }
+.mv-dot[data-state='paused'] { background: var(--warning); }
 .mv-dot[data-state='sleeping'] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
 .mv-meta { padding-left: 14px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 
@@ -25,7 +26,8 @@
 .mv-sh b { color: var(--text-muted); font-size: var(--ui-font-meta); font-weight: 600; }
 .mv-sh span { color: var(--text-muted); font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); }
 .mv-link { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); font-weight: 500; cursor: pointer; }
-.mv-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.mv-link:disabled { color: var(--text-muted); cursor: default; }
+.mv-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
 .mv-link.r { margin-left: auto; }
 .mv-hint { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 
@@ -72,4 +74,6 @@
 /* 最近几轮:整行是一颗按钮(点开那一轮的会话),长得和别的行一样 */
 .mv-round { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mv-round:focus-visible { outline: var(--focus-ring, 2px) solid var(--signal-line); outline-offset: -2px; }
+/* 补跑那一轮:补了什么、没补什么各一行,写全 */
+.mv-round[data-round-quota] .mv-rt i { display: block; overflow: visible; white-space: pre-line; }
 .mv-round[data-round-status='failed'] .mv-rt i { color: var(--danger, var(--text-muted)); }
