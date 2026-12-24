@@ -158,11 +158,11 @@ describe.skipIf(process.platform === 'win32')('rg exit codes', () => {
   });
 
   it('a flood of diagnostics neither eats the match budget nor grows the note', async () => {
-    const matches = Array.from({ length: 1500 }, (_, i) => `./src/a.txt:${i + 1}:needle\n`).join('');
-    const noise = Array.from({ length: 20_000 }, (_, i) => `rg: ./locked-${i}/${'d'.repeat(300)}: ${DENIED}\n`).join('');
-    await fakeRg(matches, noise, 2);
+    const matches = Array.from({ length: 20 }, (_, i) => `./src/a.txt:${i + 1}:needle\n`).join('');
+    const noise = Array.from({ length: 600 }, (_, i) => `rg: ./locked-${i}/${'d'.repeat(300)}: ${DENIED}\n`).join('');
+    await fakeRg(matches, noise, 2); // noise alone is over twice the 80 KB cap on matches
     const out = await search({ pattern: 'needle' });
-    expect(out).toContain('1500 matching line(s)');
+    expect(out).toContain('20 matching line(s)');
     const note = out.split('\n').at(-1)!;
     expect(note).toMatch(/^\[Incomplete: could not read locked-0\/.* and other paths\./);
     expect(note.length).toBeLessThan(1500);

@@ -52,6 +52,7 @@ function dropCredentialLines(text: string, baseDir: string): string {
 /** A file or directory the search could not open. `path` is relative and posix; absent when it is unknown or must not be shown. */
 export interface Unreadable { path?: string; reason: string }
 const MAX_UNREADABLE_SHOWN = 5;
+const MAX_UNREADABLE_CHECKED = 50;
 const MAX_UNREADABLE_PATH_CHARS = 200;
 const MAX_STDERR_BYTES = 64 * 1024;
 const MAX_PATTERN_ERROR_CHARS = 300;
@@ -85,9 +86,13 @@ export function readRgDiagnostics(stderr: string): { unreadable: Unreadable[]; p
 
 /** Names the first few unreadable paths. Credential files and names with control characters are counted but not named. */
 function describeUnreadable(unreadable: Unreadable[], baseDir: string): string {
-  const shown = unreadable.filter((u) => u.path && !/[\x00-\x1f\x7f]/.test(u.path) && !credentialReadTarget(path.resolve(baseDir, u.path)))
-    .slice(0, MAX_UNREADABLE_SHOWN)
-    .map((u) => `${u.path!.length > MAX_UNREADABLE_PATH_CHARS ? u.path!.slice(0, MAX_UNREADABLE_PATH_CHARS) + '…' : u.path} (${u.reason})`);
+  const shown: string[] = [];
+  // The credential check resolves real paths synchronously, so look at a bounded number of entries.
+  for (const u of unreadable.slice(0, MAX_UNREADABLE_CHECKED)) {
+    if (shown.length >= MAX_UNREADABLE_SHOWN) break;
+    if (!u.path || /[\x00-\x1f\x7f]/.test(u.path) || credentialReadTarget(path.resolve(baseDir, u.path))) continue;
+    shown.push(`${u.path.length > MAX_UNREADABLE_PATH_CHARS ? u.path.slice(0, MAX_UNREADABLE_PATH_CHARS) + '…' : u.path} (${u.reason})`);
+  }
   if (!shown.length) return 'some paths';
   return shown.join(', ') + (shown.length < unreadable.length ? ' and other paths' : '');
 }
