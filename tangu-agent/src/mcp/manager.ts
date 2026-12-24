@@ -26,7 +26,7 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  */
 import { CatalogClient } from './toolPages.js';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { TailingStdioTransport } from './stdioTransport.js';
+import { TailingStdioTransport, hideConfigured } from './stdioTransport.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { sameOriginFetch } from './sameOriginFetch.js';
@@ -259,6 +259,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   const logins = new AbortController();
   /** 报错 / 日志 / 结果里的 Key 换回 `{userKey}`,配置里的密钥值按值遮掉(D30)。 */
   const red = (entry: ServerEntry, text: string): string => redactSecrets(redactKey(text, entry.userKey), entry.cfg);
+  /** 连接失败的报错:先按更严的口径遮(变量名不像密钥的也遮),再截短。 */
+  const redStart = (entry: ServerEntry, e: any): string => hideConfigured(red(entry, String(e?.message || e)), entry.cfg).slice(0, ERROR_CAP_CHARS);
   // 连接器目录的 alwaysAsk:桥接名 → 持有它的 mcp.json 条目 → 目录缓存。认领时才有 remoteName,所以由这里答、不在审批侧反推。
   const unregisterApproval = setMcpApprovalLookup((bridged) => {
     const serverName = owner.get(bridged);
@@ -495,7 +497,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       const text = await output();
       entry.serverOutput = text;
       entry.status = entry.needsLogin ? 'needs-login' : 'error';
-      entry.error = entry.needsLogin ? undefined : red(entry, e?.message || String(e));
+      entry.error = entry.needsLogin ? undefined : redStart(entry, e);
       entry.client = null;
       // 超时 / 失败的 client 要关掉:否则超时后才起来的 stdio 子进程成了孤儿
       if (client) await client.close().catch(() => {});
@@ -541,7 +543,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       } catch (e: any) {
         if (entry.needsLogin) return { ok: false, needsLogin: true, error: 'needs-login' };
         const text = transport instanceof TailingStdioTransport ? await transport.tail() : '';
-        return { ok: false, error: [red(entry, String(e?.message || e)).slice(0, 500), text].filter(Boolean).join('\n') };
+        return { ok: false, error: [redStart(entry, e), text].filter(Boolean).join('\n') };
       } finally {
         if (timer) clearTimeout(timer);
         if (client) probing.delete(client);

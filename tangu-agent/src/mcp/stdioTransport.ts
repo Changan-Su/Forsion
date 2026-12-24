@@ -14,58 +14,83 @@ export const STDERR_SHOWN_CHARS = 1500;
 const FLUSH_WAIT_MS = 200;
 
 const PLAIN_VALUE = /^(?:true|false|yes|no|on|off|\d{1,3})$/i;
-const SECRET_FLAG = /^--?[\w-]*(?:token|secret|passw|key|auth|credential|cookie)[\w-]*/i;
+const SECRET_NAME = /token|secret|passw|key|auth|credential|cookie|session/i;
 /** Stands for a hidden value until all are replaced, so that no value can match inside an earlier replacement. */
 const HOLE = '\0';
 
 /**
- * Every configured value that must not be shown, in the forms a program may print it. Stricter than the redaction of
- * tool results: a crashing program may dump its whole environment, and names such as DATABASE_URL do not look secret.
+ * Configured values that must not be shown, in the forms a program may print them: env and header values, credentials
+ * inside URLs, and arguments that carry a credential. Stricter than the redaction of tool results: a crashing program
+ * may dump its whole environment, and names such as DATABASE_URL do not look secret.
+ * Values under three characters and plain switches (`true`, `80`) stay: replacing those would garble the text.
  */
 function hiddenForms(cfg: McpServerConfig): string[] {
   const values = new Set<string>();
+  const addUrls = (v: string): void => {
+    for (const [raw] of v.matchAll(/[a-z][\w+.-]*:\/\/[^\s"'<>]+/gi)) {
+      const userinfo = /:\/\/([^/?#]*)@/.exec(raw)?.[1] ?? '';
+      const query = raw.split('?')[1]?.split('#')[0] ?? '';
+      for (const part of [...userinfo.split(':'), ...query.split('&').map((pair) => pair.slice(pair.indexOf('=') + 1))]) {
+        if (part.includes('{')) continue; // `{userKey}`: the template, not a value
+        values.add(part);
+        try { values.add(decodeURIComponent(part)); } catch { /* not percent-encoded */ }
+      }
+    }
+  };
   const add = (v: string): void => {
     values.add(v);
     values.add(v.trim());
     for (const line of v.split(/\r?\n/)) if (line.trim().length >= 8) values.add(line.trim());
-    if (!v.includes('://')) return;
-    try {
-      const u = new URL(v);
-      for (const part of [u.password, u.username, ...u.searchParams.values()]) {
-        values.add(part);
-        try { values.add(decodeURIComponent(part)); } catch { /* not percent-encoded */ }
-      }
-    } catch { /* not a URL */ }
+    addUrls(v);
+  };
+  const addHeader = (v: string): void => {
+    add(v);
+    const [, scheme, rest] = /^\s*(bearer|basic|token)\s+(.+)$/i.exec(v) ?? [];
+    if (rest) add(rest);
+    if (scheme?.toLowerCase() === 'basic') {
+      const plain = Buffer.from(rest, 'base64').toString('utf8');
+      add(plain);
+      add(plain.slice(plain.indexOf(':') + 1));
+    }
+    if (v.includes('=')) for (const pair of v.split(/[;,]/)) add(pair.slice(pair.indexOf('=') + 1));
   };
   for (const v of Object.values(cfg.env ?? {})) add(String(v));
-  for (const v of Object.values(cfg.headers ?? {})) {
-    add(String(v));
-    add(String(v).replace(/^(?:bearer|basic|token)\s+/i, ''));
-    for (const pair of String(v).split(';')) add(pair.slice(pair.indexOf('=') + 1));
-  }
+  for (const v of Object.values(cfg.headers ?? {})) addHeader(String(v));
   const args = (cfg.args ?? []).map(String);
-  args.forEach((a, i) => {
-    if (SECRET_FLAG.test(a)) {
-      if (a.includes('=')) add(a.slice(a.indexOf('=') + 1));
-      else if (args[i + 1] !== undefined) add(args[i + 1]);
-    }
-    if (a.includes('://')) add(a);
+  args.forEach((arg, i) => {
+    addUrls(arg);
+    const before = args[i - 1] ?? '';
+    // `--api-key V`, `--token=V`, `--header "X-Token: V"`, `-e NAME=V`
+    if (/^-/.test(before) && !/^-/.test(arg) && SECRET_NAME.test(before)) addHeader(arg);
+    const [, name, value] = /^([\w.-]+)\s*[:=]\s*([^]+)$/.exec(arg.replace(/^(?:--?header=|-H)\s*/i, '')) ?? [];
+    if (value && !value.startsWith('//') && (SECRET_NAME.test(name) || /^(?:-e|--env)$/.test(before))) addHeader(value);
   });
+  if (cfg.url) addUrls(cfg.url);
   const forms = new Set<string>();
   for (const v of values) {
     if (v.length < 3 || PLAIN_VALUE.test(v)) continue;
     forms.add(v);
     forms.add(JSON.stringify(v).slice(1, -1));
-    try { forms.add(encodeURIComponent(v)); } catch { /* lone surrogate */ }
+    try {
+      const encoded = encodeURIComponent(v);
+      forms.add(encoded);
+      forms.add(encoded.replace(/%[0-9A-F]{2}/g, (x) => x.toLowerCase()));
+    } catch { /* lone surrogate */ }
   }
   return [...forms].sort((a, b) => b.length - a.length);
+}
+
+const hide = (text: string, forms: string[]): string => forms.reduce((t, form) => t.replaceAll(form, HOLE), text.replaceAll(HOLE, ''));
+
+/** The connection error of a failed start: the server writes part of it, so it gets the same treatment as stderr. */
+export function hideConfigured(text: string, cfg: McpServerConfig): string {
+  return hide(text, hiddenForms(cfg)).replaceAll(HOLE, '<redacted>');
 }
 
 /** Redact first, cut afterwards: a value split by a cut no longer matches. */
 export function presentStderr(raw: Buffer, cut: boolean, cfg: McpServerConfig): string {
   const forms = hiddenForms(cfg);
-  let text = stripVTControlCharacters(raw.toString('utf8')).replaceAll(HOLE, '');
-  for (const form of forms) text = text.replaceAll(form, HOLE);
+  let text = hide(stripVTControlCharacters(raw.toString('utf8')), forms);
   if (cut) {
     // The buffer may start in the middle of a hidden value: drop the longest leftover, then the rest of that word.
     text = text.replace(/^\ufffd+/, '');
@@ -116,7 +141,7 @@ export class TailingStdioTransport extends StdioClientTransport {
     this.raw = Buffer.alloc(0);
   }
 
-  /** What the server printed last, with every configured value removed. */
+  /** What the server printed last, with the values from hiddenForms removed. */
   async tail(): Promise<string> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.flushed, new Promise<void>((resolve) => { timer = setTimeout(resolve, FLUSH_WAIT_MS); })]);

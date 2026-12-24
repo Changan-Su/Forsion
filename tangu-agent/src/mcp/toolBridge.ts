@@ -108,7 +108,7 @@ function schemaIssue(root: any): string | undefined {
 
 /**
  * Anthropic 拒收带其他字符或超过 64 字符的参数名,而且是拒掉整个请求:一个工具有这种名字,带着它的每次请求都 400。
- * (官方文档没写;依据是接口报错原文 `Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'`。报错没说只查顶层,所以各层都处理。)
+ * (依据是接口报错原文 `Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'`。报错没说只查顶层,所以各层都处理。)
  */
 const PARAM_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
 
@@ -198,7 +198,13 @@ export function bridgeTool(
     console.warn(`[mcp] ${serverName}/${remote.name}: ${issue}; skipping tool`);
     return null;
   }
-  const { schema, paramNames } = aliasParamNames(declared);
+  let aliased: ReturnType<typeof aliasParamNames>;
+  try { aliased = aliasParamNames(declared); }
+  catch { // 嵌套深到递归溢出:只丢这一个工具
+    console.warn(`[mcp] ${serverName}/${remote.name}: schema is nested too deeply; skipping tool`);
+    return null;
+  }
+  const { schema, paramNames } = aliased;
   const name = bridgeName(serverName, remote.name, usedNames);
   return {
     name,

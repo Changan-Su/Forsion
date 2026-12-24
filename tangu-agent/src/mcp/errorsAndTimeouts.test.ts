@@ -132,10 +132,11 @@ it('参数名带 $ / <:工具仍在,名字换成合规别名,发给 server 时�
 
 describe('presentStderr:配置里的值换个写法打印也遮', () => {
   const conf = {
-    command: 'x', args: ['--api-key', 'argkey-77aa', '--token=tok-88bb', 'postgres://u5er:pa%24s-99cc@h/db'],
-    env: { PEM: '-----BEGIN KEY-----\nAAAABBBBCCCC\n-----END KEY-----', Q: 'a"b/c d+e' }, headers: { Authorization: 'Bearer hdr-66dd' },
+    command: 'x', url: 'https://h/mcp?k=q+7%2Fx-55ee',
+    args: ['--header', 'Authorization: Bearer mcpremote-11aa', '-e', 'PG=dock3r-22bb', '--url=https://u:onlypw-33cc@h', '--api-key', 'argkey-77aa', '--token=tok-88bb', 'postgres://u5er:pa%24s-99cc@h/db'],
+    env: { PEM: '-----BEGIN KEY-----\nAAAABBBBCCCC\n-----END KEY-----', Q: 'a"b/c d+e' }, headers: { Authorization: 'Bearer hdr-66dd', 'X-Old': `Basic ${Buffer.from('joe:basicpw-44dd').toString('base64')}` },
   };
-  it.each(['argkey-77aa', 'tok-88bb', 'pa%24s-99cc', 'pa$s-99cc', 'AAAABBBBCCCC', 'a\\"b/c d+e', 'a%22b%2Fc%20d%2Be', 'hdr-66dd', '\u001b[31margkey-\u001b[0m77aa'])('%s', (leak) => {
+  it.each(['mcpremote-11aa', 'dock3r-22bb', 'onlypw-33cc', 'basicpw-44dd', 'q+7%2Fx-55ee', 'q+7/x-55ee', 'a%22b%2fc%20d%2be', 'argkey-77aa', 'tok-88bb', 'pa%24s-99cc', 'pa$s-99cc', 'AAAABBBBCCCC', 'a\\"b/c d+e', 'a%22b%2Fc%20d%2Be', 'hdr-66dd', '\u001b[31margkey-\u001b[0m77aa'])('%s', (leak) => {
     const out = presentStderr(Buffer.from(`fatal: got ${leak} end`), false, conf);
     expect(out).toBe('fatal: got <redacted> end');
   });
@@ -170,4 +171,20 @@ it('缓冲区从密钥中间开始:残留的半截去掉,后面的正文留着',
   const env = { KEY: 'first part of\nmulti line secret' };
   expect(presentStderr(Buffer.from(' of\nmulti line secret then\nfatal: x'), true, { command: 'x', env })).toBe('<redacted> then\nfatal: x');
   expect(presentStderr(Buffer.from('ne secret\nfatal: x'), true, { command: 'x', env })).toBe('fatal: x');
+});
+
+it('server 在 initialize 报错里回显密钥:状态和测试连接都遮掉,且截短', async () => {
+  const script = `process.stdin.once('data', (d) => { const { id } = JSON.parse(String(d)); console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'cannot reach ' + process.env.DATABASE_URL + 'z'.repeat(5000) } })); })`;
+  const conf = { command: process.execPath, args: ['-e', script], env: { DATABASE_URL: `postgres://bob:${SECRET}@db/x` } };
+  const m = await manager(conf);
+  const s = m.listStatus()[0];
+  expect(s.error).toContain('cannot reach <redacted>');
+  expect(s.error!.length).toBeLessThanOrEqual(500);
+  expect(JSON.stringify([s, await m.probe(conf), logs])).not.toContain(SECRET);
+});
+
+it('嵌套深到处理不了的 schema 只丢这一个工具', () => {
+  let deep: any = {};
+  for (let i = 0; i < 50_000; i++) deep = { items: deep };
+  expect(bridgeTool('s', { name: 'deep', inputSchema: { type: 'object', properties: { deep } } }, new Set())).toBeNull();
 });
