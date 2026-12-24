@@ -142,6 +142,26 @@ it('① 额度不够、没定价、描述空着、只能看:都点不了', async
   expect(api.quoteVideoTicket, '也不替它改单、报价').not.toHaveBeenCalled()
 })
 
+it('① 额度不够但能用积分:没登录的设备不给按钮;点两下才打开,打开后重新报价,不会顺带开拍', async () => {
+  estimate = () => ({ source: 'insufficient', canEnablePoints: true })
+  const points = () => q<HTMLButtonElement>('[data-video-points]')
+  await open(ticket()); await settle(400)
+  expect(points(), '没登录').toBeNull()
+  const quota = { dailyLimit: 100, dailyRemaining: 0, weeklyLimit: 100, weeklyRemaining: 0, pointsBalance: 50, modelMultiplierCap: 3 }
+  const cloudInvoke = vi.fn(async () => ({ status: 200, json: { success: true, pointsAutoDeduct: true, quota } }))
+  vi.stubGlobal('tangu', { accountQuota: async () => ({ status: 200, json: quota }), cloudInvoke })
+  V.resetVideoTickets(); await open(ticket({ rev: 5 })); await settle(400)
+  expect([points()?.textContent, film().disabled]).toEqual(['用积分继续', true])
+  await click(points()); await settle()
+  expect(points()?.textContent).toBe('确认用积分继续')
+  expect(cloudInvoke, '第一下只是问').not.toHaveBeenCalled()
+  estimate = () => ({ source: 'points', points: 12 })
+  await click(points()); await settle(400)
+  expect(cloudInvoke).toHaveBeenCalledTimes(1)
+  expect([est(), points(), film().disabled]).toEqual(['预计 12 积分', null, false])
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+})
+
 it('② 换时长:先按不动,新预计回来才行;发的是新版本', async () => {
   await open(ticket()); await settle(400)
   await click(q('[data-video-param="duration"]')); await settle()
