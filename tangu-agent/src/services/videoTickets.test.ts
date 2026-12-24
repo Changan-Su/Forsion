@@ -386,7 +386,9 @@ describe('卡片', () => {
     await until(id, (x) => x.clips[0].state === 'running');
     await deleteSessionVideoTickets('main');
     await query(`DELETE FROM chat_sessions WHERE id = 'main'`);
-    for (let i = 0; i < 200 && (await query<any[]>(`SELECT id FROM video_tickets`)).length; i++) await new Promise((r) => setTimeout(r, 10));
+    // 先删单子、后删它的文件夹,两样都等
+    const left = async () => (await query<any[]>(`SELECT id FROM video_tickets`)).length > 0 || existsSync(join(home, 'video-tickets', id));
+    for (let i = 0; i < 200 && await left(); i++) await new Promise((r) => setTimeout(r, 10));
     expect(await query<any[]>(`SELECT id FROM video_tickets`)).toEqual([]);
     expect([readdirSync(join(cwd, 'generated')).filter((f) => f.endsWith('.mp4')).length, existsSync(join(home, 'video-tickets', id))]).toEqual([1, false]);
   });
