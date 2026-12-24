@@ -2,7 +2,7 @@
  * 用户级 MCP 配置是一份 JSON 的几家,路径和键名照它们自己的读法:
  * - Kimi Code:$KIMI_CODE_HOME(缺省 ~/.kimi-code)/mcp.json 的 mcpServers,类型写在 transport
  * - ZCode:~/.zcode/cli/config.json 的 mcp.servers,类型写在 type
- * - Antigravity:~/.gemini/config/mcp_config.json 的 mcpServers,旧版在 ~/.gemini/antigravity/(两处都读,按名去重,先到先得);
+ * - Antigravity:~/.gemini/config/ 与 ~/.gemini/antigravity/ 下的 mcp_config.json 的 mcpServers(两处都读,同名取前者);
  *   远端地址可以写成 serverUrl
  */
 import { readFileSync } from 'node:fs'

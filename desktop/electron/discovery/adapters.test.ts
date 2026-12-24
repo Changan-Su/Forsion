@@ -58,13 +58,13 @@ it('ZCode:~/.zcode/cli/config.json 的 mcp.servers,remote / streamableHttp 都�
 })
 
 describe('Antigravity', () => {
-  it('新旧两个位置都读,同名取新位置;serverUrl 也是地址', async () => {
+  it('config/ 与 antigravity/ 两处都读,同名取 config/ 的;serverUrl 也是地址', async () => {
     const home = await homeWith({
-      '.gemini/config/mcp_config.json': { mcpServers: { a: { command: 'new' }, b: { serverUrl: 'https://b.example.com' } } },
-      '.gemini/antigravity/mcp_config.json': { mcpServers: { a: { command: 'old' }, c: { command: 'c-mcp' } } },
+      '.gemini/config/mcp_config.json': { mcpServers: { a: { command: 'first' }, b: { serverUrl: 'https://b.example.com' } } },
+      '.gemini/antigravity/mcp_config.json': { mcpServers: { a: { command: 'second' }, c: { command: 'c-mcp' } } },
     })
     expect(await scan(home)).toEqual([
-      { ecosystem: 'antigravity', name: 'a', config: { command: 'new', transport: 'stdio' } },
+      { ecosystem: 'antigravity', name: 'a', config: { command: 'first', transport: 'stdio' } },
       { ecosystem: 'antigravity', name: 'b', config: { url: 'https://b.example.com', transport: 'http' } },
       { ecosystem: 'antigravity', name: 'c', config: { command: 'c-mcp', transport: 'stdio' } },
     ])

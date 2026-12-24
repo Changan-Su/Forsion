@@ -64,6 +64,7 @@ describe('importMcp × config.json 没有 mcp 段,mcp.json 还是真源', () => 
     ['顶层不是对象', '[]'],
     ['mcpServers 是数组', '{"mcpServers":["mine"]}'],
     ['mcpServers 是字符串', '{"mcpServers":"mine"}'],
+    ['mcpServers 是 null', '{"mcpServers":null}'],
   ])('mcp.json 坏了(%s):报 mcp-config-corrupt,什么都不写', async (_label, before) => {
     const s = await setup()
     await writeFile(s.legacyFile, before)
@@ -104,6 +105,14 @@ describe('importMcp × config.json 有 mcp 段', () => {
     expect(c.mcp.mcpServers['mine-imported']).toMatchObject({ command: 'theirs', enabled: false })
   })
 
+  it('段在、里面没写 mcpServers:就是没有 server,照常导入', async () => {
+    const s = await setup()
+    await writeFile(s.configFile, JSON.stringify({ mcp: {} }))
+    await writeFile(s.legacyFile, JSON.stringify({ mcpServers: own })) // 段在就不看它,和引擎读法一致
+    await s.run(['github'])
+    expect(names((await s.config()).mcp.mcpServers)).toEqual(['github'])
+  })
+
   it('段才是真源:旁边的 mcp.json 坏了不拦导入,也不去动它', async () => {
     const s = await setup()
     await writeFile(s.configFile, JSON.stringify({ mcp: { mcpServers: own } }))
@@ -116,6 +125,8 @@ describe('importMcp × config.json 有 mcp 段', () => {
   it.each([
     ['mcpServers 是数组', { mcp: { mcpServers: ['mine'] } }],
     ['mcp 段是字符串', { mcp: 'mine' }],
+    ['mcp 段是 null', { mcp: null }],
+    ['mcpServers 是 null', { mcp: { mcpServers: null } }],
   ])('%s:报 mcp-config-corrupt,config.json 一个字节不动', async (_label, config) => {
     const s = await setup()
     const before = JSON.stringify(config)

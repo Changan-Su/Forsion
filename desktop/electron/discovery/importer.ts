@@ -48,8 +48,8 @@ export async function importMcp(
   if (!picked.length) return { imported, reserved }
   await lockedUpdateJson(configFile, (config) => {
     const fromLegacy = config.mcp === undefined
-    const base = fromLegacy ? readLegacy(legacyFile) : config.mcp ?? {}
-    const servers = isObject(base) ? base.mcpServers ?? {} : undefined
+    const base = fromLegacy ? readLegacy(legacyFile) : config.mcp
+    const servers = isObject(base) ? (base.mcpServers === undefined ? {} : base.mcpServers) : undefined // 没写 = 没有 server;写了别的形状(含 null)= 读不懂
     if (!isObject(servers)) throw new Error(`${MCP_CONFIG_CORRUPT}: ${fromLegacy ? legacyFile : configFile}`)
     const taken = new Set(Object.keys(servers))
     const added = picked.map((mcp) => {
