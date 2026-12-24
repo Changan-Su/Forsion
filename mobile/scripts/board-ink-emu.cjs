@@ -11,6 +11,9 @@
  *       serialized once.
  *   B5  pen mode, turned on by a real stylus stroke: with the pen still picked, two fingers zoom the board, the content stays
  *       under them and nothing is drawn. (Forsion-Xuan newer than 0.2.5.)
+ *   B6  opened again and again: the page slides in, and a board that comes up while it moves used to keep the place it had
+ *       at that moment, so every touch landed up to a screen's width away. One stroke per visit, judged as in B1; the slip
+ *       depends on timing (about half of the visits), hence five. (Forsion-Xuan newer than 0.2.5.)
  *   B3  strokes from the edge of the screen, where Android's gesture navigation reads Back (needs `navigation_mode` 2 and a
  *       build of Forsion-Xuan newer than 0.2.4, which marks the canvas `data-draws`):
  *       a  inside the stretch of the edge the app asks for: one whole stroke, on both sides;
@@ -97,6 +100,7 @@ async function main() {
       await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-board-ink.fake.token' })
       for (const [k, v] of Object.entries({ forsion_tangu_onboarding_done: '1', amadeus_vault_mode: 'local', forsion_default_space: 'amadeus', tangu_locale: 'zh', forsion_theme_pref: 'light' })) localStorage.setItem(k, v)
       localStorage.removeItem('amx.phonePen') // pen mode turned off by an earlier run: a stylus would not turn it on again
+      for (const k of Object.keys(localStorage)) if (k.startsWith('amx.fileView.v1:')) localStorage.removeItem(k) // an earlier run left the board zoomed in
       await Capacitor.Plugins.Filesystem.writeFile({ path: ${JSON.stringify(`vault/${FILE}`)}, directory: 'DATA', data: ${JSON.stringify(board(400))}, encoding: 'utf8', recursive: true })
       return true })()`)
     await cdp.send('Page.reload'); await h.pause(5000); closeTab(); start(); await h.pause(1500)
@@ -199,6 +203,18 @@ async function main() {
     had = (await strokes()).length
 
     const page = () => js(`document.querySelector('.mb-shell').dataset.nav`)
+    const slips = []
+    for (let k = 0; k < 5; k++) {
+      h.key(4)
+      if (!(await up(`document.querySelector('.mb-shell').dataset.nav === 'list'`, 4000))) throw new Error('Back did not leave the board')
+      await h.pause(700); await open(); await pick('freedraw'); await h.pause(1200)
+      const [x1, y1, x2, y2] = [X(0.4), 900 + k * 90, X(0.7), 950 + k * 90]
+      const { box } = await swipe(x1, y1, x2, y2, 400)
+      slips.push(box.x1 < 0 ? Infinity : Math.round(Math.hypot((box.x0 + box.x1 - x1 - x2) / 2, (box.y0 + box.y1 - y1 - y2) / 2)))
+    }
+    check('B6 the ink is under the finger each time the board is opened', slips.every((d) => d <= 16), `off by ${slips.map((d) => (d === Infinity ? 'no ink on screen' : `${d} px`)).join(' · ')}`)
+    had = (await strokes()).length
+
     /** The stretches of the edges Android has taken off the back gesture, as it reports them: [left, top, right, bottom] in px. */
     const given = () => [...(h.adb('shell', 'dumpsys', 'window').match(/mSystemGestureExclusion=SkRegion\((.*)\)/)?.[1] ?? '').matchAll(/\((\d+),(\d+),(\d+),(\d+)\)/g)].map((m) => m.slice(1).map(Number))
     const settledGiven = async (want) => { let g; for (let k = 0; k < 12; k++) { g = given(); if (!!g.length === want) break; await h.pause(250) } return g }

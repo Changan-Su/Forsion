@@ -9,10 +9,12 @@
 //   F5 停手后仍要核对一次盘面:外部写入盖掉的笔迹靠这一下补存。
 //   F6 写到一半关掉白板,已经写的部分在盘上。
 //   F8 抬手事件丢了:上一笔停在原处,后来的触摸不许一直被当成手掌。紧接着的那一笔被引擎用来收尾、写不出来(引擎原样),再下一笔要能写。
+//   F10 白板尺寸不变、只是挪了位置(手机上页面靠 transform 滑进来、抽屉把主区推开):挪完的第一笔就要落在触点上,
+//      手指、手写笔都量,没缩放和双指缩放之后各量一次。看的是画布上的像素,不看引擎自己报的位置。
 //   F7 笔画的压感取法和引擎原来一致(手指没有压感,不许改走笔的那套)。
 //
 // F1–F3 每次都另跑一遍原版引擎(node_modules 里没打补丁的那份),必须红,否则台架量不出补丁。
-// F4 的那一半在 renderer.js:XUAN_ASSETS=<旧版 assets 目录> 跑一遍,F1–F4 都该红。
+// F4 的那一半在 renderer.js:XUAN_ASSETS=<旧版 assets 目录> 跑一遍,F1–F4 都该红(0.2.5 及更早的 F10 也该红)。
 //
 // 用法:npm run check:boardfinger;或 HARNESS_URL=… node scripts/board-finger.check.cjs
 'use strict'
@@ -84,7 +86,7 @@ async function open(browser, { seeds = 0, original = false } = {}) {
   const tombstones = () => p.evaluate((file) => JSON.parse(sessionStorage.getItem(file).match(/```json\n([\s\S]*?)\n```/)[1])
     .elements.filter((e) => e.type === 'freedraw' && e.isDeleted).length, FILE)
   const undoable = () => p.evaluate(() => document.querySelector('.amx-vsa-undo button, [data-testid="button-undo"]')?.disabled === false)
-  return { ctx, p, touch, frame, lift, saved, tombstones, undoable, errs, close: () => ctx.close() }
+  return { ctx, p, cdp, touch, frame, lift, saved, tombstones, undoable, errs, close: () => ctx.close() }
 }
 
 const at = (i) => ({ x: 80 + i * 6, y: 400 + Math.sin(i / 3) * 30, id: 1 })
@@ -218,6 +220,57 @@ const scenarios = {
     await s.close()
     return { ok: els.length === 2 && els.every((e) => Math.abs(e.width - 84) < 3 && e.height < 3) && Math.abs(els[1].y - els[0].y - 200) < 3, detail: `三笔里留下 ${els.length} 笔(应为第 1、3 笔),${JSON.stringify(els.map((e) => [Math.round(e.width), Math.round(e.height)]))}` }
   },
+  async F10(b, o) {
+    const s = await open(b, o)
+    const out = []
+    /** 画布上多出来的墨迹的中心,屏幕坐标。 */
+    const ink = () => s.p.evaluate(() => {
+      const c = document.querySelector('.excalidraw canvas.excalidraw__canvas.static'), r = c.getBoundingClientRect(), k = c.width / r.width
+      const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      const seen = window.__inkSeen || [], now = []
+      let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1
+      for (let i = 0; i < px.length; i += 4) {
+        const dark = px[i + 3] > 128 && px[i] < 110; now.push(dark)
+        if (!dark || seen[i / 4]) continue
+        const x = (i / 4) % c.width, y = Math.floor(i / 4 / c.width)
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+      }
+      window.__inkSeen = now
+      return x1 < 0 ? null : [r.left + (x0 + x1) / 2 / k, r.top + (y0 + y1) / 2 / k]
+    })
+    const stroke = async (name, kind, y) => {
+      await ink()
+      const from = { x: 190, y }, to = { x: 270, y: y + 24 }, step = (i) => ({ x: from.x + (to.x - from.x) * i / 12, y: from.y + (to.y - from.y) * i / 12 })
+      if (kind === 'pen') {
+        const pen = (type, q, buttons) => s.cdp.send('Input.dispatchMouseEvent', { type, ...q, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 })
+        await pen('mousePressed', step(0), 1)
+        for (let i = 1; i <= 12; i++) { await pen('mouseMoved', step(i), 1); await s.frame() }
+        await pen('mouseReleased', step(12), 0)
+      } else {
+        await s.touch('touchStart', [{ ...step(0), id: 1 }])
+        for (let i = 1; i <= 12; i++) { await s.touch('touchMove', [{ ...step(i), id: 1 }]); await s.frame() }
+        await s.touch('touchEnd', [])
+      }
+      await s.p.waitForTimeout(500)
+      const at = await ink()
+      out.push({ name, off: at ? Math.hypot(at[0] - (from.x + to.x) / 2, at[1] - (from.y + to.y) / 2) : Infinity })
+    }
+    /** 挪开一个祖先:尺寸不变,引擎的 ResizeObserver 不会来。 */
+    const slide = async (x, y) => { await s.p.evaluate(({ x, y }) => { document.querySelector('.amx-boardhost').parentElement.style.transform = `translate(${x}px, ${y}px)` }, { x, y }); await s.p.waitForTimeout(200) }
+    await stroke('原位,手指', 'touch', 300)
+    await slide(48, 30); await stroke('挪开后,手指', 'touch', 360)
+    await slide(0, 0); await stroke('挪回来,手指', 'touch', 420)
+    const two = (d) => [{ x: 150 - d, y: 480, id: 1 }, { x: 240 + d, y: 480, id: 2 }]
+    await s.touch('touchStart', [two(0)[0]]); await s.touch('touchStart', two(0)); await s.frame()
+    for (let i = 1; i <= 12; i++) { await s.touch('touchMove', two(i * 4)); await s.frame() }
+    await s.touch('touchEnd', []); await s.p.waitForTimeout(600)
+    await stroke('缩放后,手指', 'touch', 560)
+    await slide(-40, 24); await stroke('缩放后挪开,手指', 'touch', 620)
+    await stroke('缩放后挪开,笔', 'pen', 320)
+    await slide(30, -20); await stroke('再挪,笔', 'pen', 380)
+    await s.close()
+    return { ok: out.every((r) => r.off < 4), detail: out.map((r) => `${r.name} ${r.off === Infinity ? '画布上没有墨' : `${r.off.toFixed(1)}px`}`).join(' · ') }
+  },
 }
 
 async function main() {
@@ -228,7 +281,7 @@ async function main() {
   const run = async (id, o) => { try { return await scenarios[id](browser, o) } catch (e) { return { ok: false, detail: `抛错:${e.message.split('\n')[0]}` } } }
   try {
     // 三个一批:互不相干的页面,量的是次数和笔画,不是毫秒
-    const jobs = [...Object.keys(scenarios).map((id) => ({ id, o: {} })), ...['F1', 'F2', 'F3'].map((id) => ({ id, o: { original: true }, control: true }))]
+    const jobs = [...Object.keys(scenarios).filter((id) => !process.env.ONLY || process.env.ONLY.split(',').includes(id)).map((id) => ({ id, o: {} })), ...(process.env.ONLY ? [] : ['F1', 'F2', 'F3']).map((id) => ({ id, o: { original: true }, control: true }))]
     for (let i = 0; i < jobs.length; i += 3) {
       const batch = jobs.slice(i, i + 3)
       const res = await Promise.all(batch.map((j) => run(j.id, j.o)))
