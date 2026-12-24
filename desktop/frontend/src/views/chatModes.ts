@@ -25,6 +25,22 @@ export interface EnginePluginMode {
   facing: Array<'project' | 'none'>
   off: string[]
   contract: string
+  /** 引擎按安装包签名判的。老引擎没有这两个字段 = 不是官方、没有名单。 */
+  official?: boolean
+  grant?: ModeGrant
+}
+
+/** 一份声明给了什么:实际能用的工具和审批上限。会话里存着用户点头的那份(agent_config.modeGrant)。 */
+export interface ModeGrant { host: string[]; own: string[]; approvalCeiling: string }
+
+/** 新版本比 `had` 多了哪些工具、审批上限是不是更松。`had` 读不出(老会话没存过)→ known: false,列出新版本的全部。 */
+export function modeAdditions(had: unknown, mode: EnginePluginMode): { known: boolean; tools: string[]; ceiling: string | null } {
+  const now = mode.grant ?? { host: mode.tools.host, own: mode.tools.own, approvalCeiling: mode.approvalCeiling }
+  const h = had as Partial<ModeGrant> | null | undefined
+  const known = !!h && Array.isArray(h.host) && Array.isArray(h.own) && typeof h.approvalCeiling === 'string'
+  const before = new Set(known ? [...h.host!, ...h.own!] : [])
+  const looser = !known || (now.approvalCeiling === 'auto-edit' && h!.approvalCeiling !== 'auto-edit')
+  return { known, tools: [...now.host, ...now.own].filter((x) => !before.has(x)), ceiling: looser ? now.approvalCeiling : null }
 }
 
 type Text = { zh: string; en: string }

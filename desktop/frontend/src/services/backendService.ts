@@ -684,6 +684,10 @@ export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent
 export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean> =>
   request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, () => false)
 
+/** 官方插件升级后,让这条会话改认现在的声明。fingerprint = 用户看到的那份,引擎那边已经不是它就拒。 */
+export const continueSessionMode = (t: EngineTarget, sessionId: string, fingerprint: string) =>
+  request<{ agent_config: Record<string, unknown> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/mode/continue`, { method: 'POST', body: JSON.stringify({ fingerprint }) })
+
 export const listPluginModes = (t: EngineTarget) =>
   request<{ enabled?: boolean; modes?: import('../views/chatModes').EnginePluginMode[] }>(t, '/agent/plugin-modes')
     .then((r) => (r.enabled ? r.modes || [] : []), () => [])
