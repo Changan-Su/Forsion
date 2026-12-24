@@ -78,7 +78,7 @@ beforeAll(async () => {
     llm: {
       resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
       buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
-      streamProviderCompletion: async (o: any) => { llmPayloads.push(o.payload); const call = nextToolCall; nextToolCall = null; const topic = /The topic is: (.+)/.exec(String(o.payload.messages[0]?.content))?.[1]; return { content: call ? '' : topic ? `${topic} 的记忆\n- 要点` : 'ok', reasoning: '', toolCalls: call ? [call] : [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }; },
+      streamProviderCompletion: async (o: any) => { llmPayloads.push(o.payload); const call = nextToolCall; nextToolCall = null; const topic = /The topic is: (.+)/.exec(String(o.payload.messages[0]?.content))?.[1]; return { content: call ? '' : topic ? `<context_summary>${topic} 的记忆\n- 要点</context_summary>` : 'ok', reasoning: '', toolCalls: call ? [call] : [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' }; },
     },
     users: { getUserById: async () => ({ id: USER, username: 'u' }) },
     memory: { getMemory: async () => ({ content: '' }), appendLogEntry: async () => ({ date: '2026-12-01', time: '09:00' }) },
