@@ -106,6 +106,8 @@ export interface TanguStartChatOptions {
   /** true = 直接送出(只对**插件自己捆绑包里**的 Agent 生效,宿主在 pluginStore 那层把关);
    *  false / 不给 = 只预填进输入框,由用户按回车。 */
   send?: boolean
+  /** Pictures for the input box, checked by pluginStore (shared/chatHandoff.ts). With any, the chat is only drafted. */
+  images?: import('../../../../shared/chatHandoff').ChatHandoffFile[]
   /** Explicit Chat Box selection; applied after Agent defaults and before draft/send. */
   modelId?: string
   thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']

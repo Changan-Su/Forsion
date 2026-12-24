@@ -240,7 +240,7 @@ router.get('/agent/tools', authMiddleware, async (req: AuthRequest, res) => {
             server: s.name,
             transport: s.transport,
             status: s.status,
-            error: s.error || null,
+            error: [s.error, s.serverOutput].filter(Boolean).join('\n') || null,
             ...(s.signedIn ? { signedIn: true } : {}),
             ...(s.auth ? { auth: s.auth } : {}),
             ...(s.connector ? { connector: s.connector } : {}),

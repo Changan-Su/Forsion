@@ -232,6 +232,6 @@ export function classifyUpdateError(raw: unknown): UpdateErrorClass {
   if (DISK.test(m)) return 'disk'
   if (/\bHTTP \d{3}\b|HttpError|status code \d{3}/.test(m)) return 'http'
   if (/^package is .+, not |not newer|versions? differ/i.test(m)) return 'version'
-  if (NETWORK.test(m) || /timeout|stalled/i.test(m)) return 'network'
+  if (NETWORK.test(m) || /timeout|stalled|^github-only$/i.test(m)) return 'network'
   return 'other'
 }
