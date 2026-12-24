@@ -8,7 +8,7 @@ vi.mock('./listFirst', async (original) => ({ ...(await original<object>()), lis
 import { useWorkspace } from './singleColumnStore'
 import { useSpaceStore } from './spaceRegistry'
 import { drawerPreview, useDrawerDrag } from './SingleColumnHost'
-import { installPageSlideHost, usePageSlide, useShownLeft, type PageSlideHost } from './pageSlide'
+import { followedLeft, installPageSlideHost, pageSlideBack, usePageSlide, useShownLeft, type PageSlideHost } from './pageSlide'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let div: HTMLDivElement
@@ -169,4 +169,79 @@ it.each(['data-phone-page', 'data-native-sheet'])('壳上盖着别的(%s):不接
   await flip(false)
   expect(nav()).toBe('detail')
   expect(log).toEqual([])
+})
+
+/** 进到主区,装一个能跟手的宿主。 */
+async function followable(over: Partial<PageSlideHost> = {}) {
+  await flip(false)
+  const covers: Array<ReturnType<typeof defer<void>>> = []
+  const it = install({ uncover: () => { log.push(`uncover ${nav()}`); const x = defer<void>(); covers.push(x); return x.promise }, ...over })
+  log = []
+  return { ...it, covers }
+}
+const refused = vi.fn()
+
+it('返回手势:盖板底下先画成列表,store 不动;成了才翻', async () => {
+  const { shots, runs } = await followable()
+  await act(async () => { expect(pageSlideBack.begin(refused)).toBe(true) })
+  expect([nav(), followedLeft()]).toEqual(['detail', false])
+  await act(async () => { shots[0].resolve(true) })
+  expect([nav(), followedLeft(), useWorkspace.getState().leftVisible]).toEqual(['list', true, false])
+  await act(async () => { expect(pageSlideBack.commit()).toBe(true) })
+  expect(useWorkspace.getState().leftVisible).toBe(true)
+  await act(async () => { runs[0].resolve() })
+  expect([nav(), followedLeft(), body().hasAttribute('data-slide')]).toEqual(['list', null, false])
+  expect(log).toEqual(['capture back detail', 'run back list', 'settle'])
+})
+
+it('返回手势取消:宿主退完,页面画回主区,再撤盖板', async () => {
+  const { shots, runs, covers } = await followable()
+  await act(async () => { pageSlideBack.begin(refused) })
+  await act(async () => { shots[0].resolve(true) })
+  await act(async () => { pageSlideBack.cancel() })
+  expect(nav()).toBe('list')
+  await act(async () => { runs[0].resolve() })
+  expect(log.at(-1)).toBe('uncover detail')
+  expect(body().hasAttribute('data-slide')).toBe(true)
+  await act(async () => { covers[0].resolve() })
+  expect([nav(), body().hasAttribute('data-slide'), useWorkspace.getState().leftVisible]).toEqual(['detail', false, false])
+})
+
+it('还没拍完就松手:成了照样翻,取消就当没发生', async () => {
+  const { shots, runs } = await followable()
+  await act(async () => { pageSlideBack.begin(refused); pageSlideBack.commit() })
+  expect(useWorkspace.getState().leftVisible).toBe(false)
+  await act(async () => { shots[0].resolve(true) })
+  expect([nav(), useWorkspace.getState().leftVisible]).toEqual(['list', true])
+  await act(async () => { runs[0].resolve() })
+  await flip(false)
+  await act(async () => { shots[1].resolve(false) })
+  await act(async () => { pageSlideBack.begin(refused); pageSlideBack.cancel() })
+  await act(async () => { shots[2].resolve(true) })
+  expect([nav(), useWorkspace.getState().leftVisible, body().hasAttribute('data-slide')]).toEqual(['detail', false, false])
+  expect(runs).toHaveLength(1)
+})
+
+it('返回手势拍不了:交还给原来的预览;宿主不支持跟手则起手就不接', async () => {
+  refused.mockClear()
+  const { shots } = await followable()
+  await act(async () => { pageSlideBack.begin(refused) })
+  await act(async () => { shots[0].resolve(false) })
+  expect(refused).toHaveBeenCalledTimes(1)
+  expect([nav(), followedLeft()]).toEqual(['detail', null])
+  uninstall!(); install()
+  expect(pageSlideBack.begin(refused)).toBe(false)
+})
+
+it('跟着手的时候改做别的 / 别处翻了 store:立即落定,这一下返回交回调用方', async () => {
+  const { shots } = await followable()
+  await act(async () => { pageSlideBack.begin(refused) })
+  await act(async () => { shots[0].resolve(true) })
+  await act(async () => { pageSlideBack.abort() })
+  expect([nav(), body().hasAttribute('data-slide'), log.at(-1)]).toEqual(['detail', false, 'settle'])
+  await act(async () => { pageSlideBack.begin(refused) })
+  await act(async () => { shots[1].resolve(true) })
+  await flip(true)
+  expect(nav()).toBe('list')
+  expect(pageSlideBack.commit()).toBe(false)
 })

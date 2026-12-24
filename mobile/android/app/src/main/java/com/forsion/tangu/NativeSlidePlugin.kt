@@ -35,6 +35,8 @@ import com.getcapacitor.WebViewListener
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /**
@@ -47,6 +49,11 @@ import kotlin.math.roundToInt
  * page's. "Live page" is every child of the WebView's parent at elevation 0: the WebView, the capsules, the dock. They
  * belong to their page and go with it; the notification banner (raised) stays where it is.
  *
+ * Following the system's back gesture is the same slide with another clock: NativeBackPlugin reports the finger here
+ * directly (`gestureStarted` / `gestureMoved` / `gestureEnded`), the page only says that this back is one (`capture` with
+ * `follow`) and changes what it draws. Let go, a spring takes over the finger's speed. Abandoned, everything returns, the
+ * live page goes back under the picture, the page redraws the old state and calls `uncover`.
+ *
  * ⚠️ Nothing may be left behind: `land` is the only way out, puts everything back and is safe to call at any time. It is
  *    also what the watchdog, a touch, a resize, leaving the foreground, a page reload and a dead renderer call.
  * ⚠️ The live page stays where it is, under the picture, until its new frame is there. Moved off screen before that, a
@@ -55,7 +62,16 @@ import kotlin.math.roundToInt
  */
 @CapacitorPlugin(name = "NativeSlide")
 class NativeSlidePlugin : Plugin() {
-    private class Slide(val token: Int, val open: Boolean, val background: Int, val ms: Float, val stage: ViewGroup) {
+    /** One back gesture. `at` = how far the finger went, 0..1 of the page; `speed` per ms. */
+    private class Gesture {
+        var at = 0f
+        var speed = 0f
+        var movedAt = 0L
+        var released = false
+        var commit = false
+    }
+
+    private class Slide(val token: Int, val open: Boolean, val background: Int, val ms: Float, val stage: ViewGroup, val gesture: Gesture?) {
         var cover: View? = null
         var board: View? = null
         var captureMs = 0f
@@ -74,6 +90,7 @@ class NativeSlidePlugin : Plugin() {
 
     private val main = Handler(Looper.getMainLooper())
     private var slide: Slide? = null
+    private var gesture: Gesture? = null
     private val waiting = ArrayList<() -> Unit>()
     /** uptime ms of the last landing: the window still shows the slide until its next frame. */
     private var landedAt = 0L
@@ -110,6 +127,23 @@ class NativeSlidePlugin : Plugin() {
         }
     }
 
+    // From NativeBackPlugin, main thread. Kept whether or not a slide follows yet: its picture may still be on the way.
+    fun gestureStarted() { gesture = Gesture() }
+    fun gestureMoved(at: Float) {
+        val g = gesture?.takeUnless { it.released } ?: return
+        val now = SystemClock.uptimeMillis()
+        if (g.movedAt in 1 until now) g.speed = (at - g.at) / (now - g.movedAt)
+        g.at = at
+        g.movedAt = now
+    }
+    fun gestureEnded(commit: Boolean) {
+        val g = gesture?.takeUnless { it.released } ?: return
+        g.released = true
+        g.commit = commit
+        if (SystemClock.uptimeMillis() - g.movedAt > HELD_MS) g.speed = 0f
+        if (slide?.gesture === g) main.postDelayed(watchdog, FOLLOW_WATCHDOG_MS)
+    }
+
     /** A slide has the screen: a change of the native bars is part of the new page and is to be there at once. */
     val active get() = slide != null
 
@@ -124,14 +158,18 @@ class NativeSlidePlugin : Plugin() {
         val open = call.getString("direction") == "open"
         val background = pageColor(call.getString("background"))
         val ms = (call.getFloat("ms") ?: 340f).coerceIn(50f, 5000f)
+        val follow = call.getBoolean("follow") == true
         main.post {
             land("replaced")
             val stage = bridge.webView?.parent as? ViewGroup
             val why = refusal(stage)
             if (why != null || stage == null) { refuse(call, why ?: "stage"); return@post }
-            val s = Slide(token, open, background, ms, stage)
+            val g = if (follow) gesture else null
+            if (follow && g == null) { refuse(call, "no gesture"); return@post }
+            val s = Slide(token, open, background, ms, stage, g)
             slide = s
-            main.postDelayed(watchdog, ms.toLong() + WATCHDOG_MS)
+            // a finger may rest as long as it likes: the time runs from its release (gestureEnded)
+            if (g == null) main.postDelayed(watchdog, ms.toLong() + WATCHDOG_MS) else if (g.released) main.postDelayed(watchdog, FOLLOW_WATCHDOG_MS)
             // just landed: what the window shows is still the picture half way
             val settled = SystemClock.uptimeMillis() - landedAt > LANDED_MS
             afterFrames(if (settled) 0 else 2) {
@@ -168,6 +206,23 @@ class NativeSlidePlugin : Plugin() {
         }
     }
 
+    /** After an abandoned gesture: the page draws the old state again. The picture goes once that is there to be seen. */
+    @PluginMethod
+    fun uncover(call: PluginCall) {
+        val token = call.getInt("token")
+        main.post {
+            val s = slide
+            if (s == null || s.token != token) { call.resolve(); return@post }
+            s.call = call
+            afterFrames(1) {
+                if (slide !== s) return@afterFrames
+                bridge.webView.postVisualStateCallback(s.token.toLong(), object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) { if (slide === s) land("cancelled") }
+                })
+            }
+        }
+    }
+
     @PluginMethod
     fun settle(call: PluginCall) { main.post { land("settled"); call.resolve() } }
 
@@ -182,13 +237,14 @@ class NativeSlidePlugin : Plugin() {
     }
 
     private fun ready(s: Slide) {
+        if (s.arrived && s.gesture?.commit == false) return // came too late: already back where it started
         s.readyAt = SystemClock.uptimeMillis()
         s.joined = true
         main.removeCallbacks(late)
         val board = s.board
         if (board == null) { start(s); return }
         place(s)
-        board.animate().alpha(0f).setDuration(BOARD_FADE_MS).withEndAction { s.board = null; s.stage.removeView(board); if (s.arrived) land("done") }
+        board.animate().alpha(0f).setDuration(BOARD_FADE_MS).withEndAction { s.board = null; s.stage.removeView(board); if (s.arrived) arrive(s) }
     }
 
     private fun board(s: Slide) {
@@ -197,6 +253,7 @@ class NativeSlidePlugin : Plugin() {
     }
 
     private fun start(s: Slide) {
+        s.gesture?.let { follow(s, it); return }
         Choreographer.getInstance().postFrameCallback(object : Choreographer.FrameCallback {
             override fun doFrame(now: Long) {
                 if (slide !== s) return
@@ -209,6 +266,52 @@ class NativeSlidePlugin : Plugin() {
                 else { s.arrived = true; if (s.board == null) land("done") } // else: the board goes first (ready), or the watchdog
             }
         })
+    }
+
+    private fun follow(s: Slide, g: Gesture) {
+        // The finger is ahead by the time the page is ready; the distance is made up over a few frames, not in one jump.
+        val missed = g.at
+        var shown = 0f
+        var let = 0L
+        var from = 0f
+        var push = 0f
+        Choreographer.getInstance().postFrameCallback(object : Choreographer.FrameCallback {
+            override fun doFrame(now: Long) {
+                if (slide !== s || s.arrived) return
+                if (s.startNs == 0L) s.startNs = now
+                val end = if (g.commit) 1f else 0f
+                var there = false
+                if (!g.released) shown = (g.at - missed * exp(-(now - s.startNs) / 1e6f / CATCH_UP_MS)).coerceIn(0f, 1f)
+                else {
+                    if (let == 0L) { let = now; from = shown - end; push = g.speed + SPRING * from }
+                    val t = (now - let) / 1e6f
+                    shown = (end + (from + push * t) * exp(-SPRING * t)).coerceIn(0f, 1f)
+                    there = abs(shown - end) * s.stage.width < 0.5f && t > 0f
+                    if (there) shown = end
+                }
+                s.page = -(s.stage.width * (1f - shown)).roundToInt().toFloat()
+                place(s)
+                if (there) { s.arrived = true; if (s.board == null || !g.commit) arrive(s) } else Choreographer.getInstance().postFrameCallback(this)
+            }
+        })
+    }
+
+    /** At the end of the way: done, or (abandoned gesture) back at the start, where the picture stays until `uncover`. */
+    private fun arrive(s: Slide) {
+        if (s.gesture == null || s.gesture.commit) { land("done"); return }
+        s.board?.let { s.board = null; it.animate().withEndAction(null).cancel(); s.stage.removeView(it) }
+        live(s).forEach { it.translationX = 0f }
+        s.joined = false
+        main.removeCallbacks(late)
+        flush()
+        s.call?.resolve()
+        s.call = null
+    }
+
+    private fun flush() {
+        val held = ArrayList(waiting)
+        waiting.clear()
+        held.forEach { it() }
     }
 
     private fun place(s: Slide) {
@@ -234,13 +337,11 @@ class NativeSlidePlugin : Plugin() {
         } finally {
             if (s.cover != null) landedAt = SystemClock.uptimeMillis()
             s.call?.resolve()
-            val held = ArrayList(waiting)
-            waiting.clear()
-            held.forEach { it() }
+            flush()
         }
         if (s.cover != null) frames.report(
             "system", if (s.open) "open" else "back", s.inputAt, s.startNs, end,
-            String.format(Locale.US, " capture=%.1f wait=%d board=%d end=%s", s.captureMs, if (s.readyAt > 0) s.readyAt - s.coverAt else -1, if (s.boarded) 1 else 0, why.replace(' ', '-')),
+            String.format(Locale.US, " capture=%.1f wait=%d board=%d follow=%d end=%s", s.captureMs, if (s.readyAt > 0) s.readyAt - s.coverAt else -1, if (s.boarded) 1 else 0, if (s.gesture != null) 1 else 0, why.replace(' ', '-')),
         )
     }
 
@@ -362,6 +463,12 @@ class NativeSlidePlugin : Plugin() {
         private const val COVER_Z_DP = 12f
         private const val LATE_MS = 120L
         private const val WATCHDOG_MS = 1150L
+        private const val FOLLOW_WATCHDOG_MS = 1500L
+        /** No movement for this long before letting go = no push. */
+        private const val HELD_MS = 100L
+        private const val CATCH_UP_MS = 40f
+        /** Per ms. The page's own spring after a drag (lcl release(), response 0.32 s), critically damped. */
+        private const val SPRING = 0.0196f
         private const val BOARD_FADE_MS = 120L
         private const val LANDED_MS = 50L
         private const val SLACK_NS = 8_000_000L

@@ -10,9 +10,11 @@ import { useQuickFind } from '@/quickFind'
 export type SlideDriver = 'page' | 'system'
 interface NativeSlidePlugin {
   /** 拍下整屏并盖上。`background` = 页面底色,新一帧来不及时垫在真页面那一侧。 */
-  capture(o: { token: number; direction: PageSlideDirection; background: string; ms: number }): Promise<{ ok: boolean; why?: string }>
+  capture(o: { token: number; direction: PageSlideDirection; background: string; ms: number; follow: boolean }): Promise<{ ok: boolean; why?: string }>
   /** 页面已换好;滑完、盖板撤掉之后 resolve。 */
   run(o: { token: number }): Promise<void>
+  /** 手势取消、页面已画回旧状态:新一帧就绪后撤盖板。 */
+  uncover(o: { token: number }): Promise<void>
   settle(): Promise<void>
   /** 页面自己推的一次切换的起止(`performance.now()` 的时基换成墙上时钟,毫秒)。 */
   mark(o: { direction: PageSlideDirection; start: number; end: number }): Promise<void>
@@ -42,21 +44,27 @@ const cssMs = (v: string): number => { const n = parseFloat(v); return Number.is
 export function installNativeSlide(chromeSent: () => Promise<void>): void {
   if (!plugin) return
   let token = 0
+  const chromeIn = (): Promise<unknown> => Promise.race([chromeSent(), new Promise((r) => setTimeout(r, CHROME_LIMIT_MS))])
   installPageSlideHost({
     // 整页浮层占着顶栏、搜索 / 命令面板 / 查找条开着:切换时它们也在收,各走各的淡出,不拍进快照
     ready: () => slideDriver() === 'system' && !reducedMotion() && nativeChromeState()?.mode === 'shell'
       && !useQuickFind.getState().open && !useCommandStore.getState().paletteOpen && !useFind.getState().open,
-    async capture(direction) {
+    async capture(direction, follow) {
       const shell = document.querySelector('.mb-shell')
       const style = shell ? getComputedStyle(shell) : null
-      const asked = plugin.capture({ token: ++token, direction, background: style?.backgroundColor ?? '', ms: cssMs(style?.getPropertyValue('--mb-dur') ?? '') })
+      const asked = plugin.capture({ token: ++token, direction, background: style?.backgroundColor ?? '', ms: cssMs(style?.getPropertyValue('--mb-dur') ?? ''), follow: !!follow })
       const mine = shot = asked.catch(() => {})
       try { return (await asked).ok } finally { if (shot === mine) shot = null }
     },
     async run() {
       const mine = token
-      await Promise.race([chromeSent(), new Promise((r) => setTimeout(r, CHROME_LIMIT_MS))])
+      await chromeIn()
       await plugin.run({ token: mine })
+    },
+    async uncover() {
+      const mine = token
+      await chromeIn()
+      await plugin.uncover({ token: mine })
     },
     settle() { shot = null; void plugin.settle().catch(() => {}) },
   })
