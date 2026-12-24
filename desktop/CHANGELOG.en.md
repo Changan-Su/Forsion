@@ -1,5 +1,16 @@
 # Forsion changelog
 
+## Unreleased (2026-12-24)
+
+- **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+
+## 2.15.14 (2026-12-24)
+
+- **Unread in organizations** — When an organization has messages you have not read, a red dot appears on your avatar at the bottom left in Personal, and that organization's row in the account panel shows how many. Both clear once you read them in the organization. The count needs version 0.5.5 of the Business plugin; earlier versions show only the dot.
+- **Media player** — Run “Open media player” from the command palette to play a local audio or video file, or paste a public HTTPS video URL (m3u8, mp4 or webm). You can choose the quality, audio track and subtitles, and use picture in picture. Online videos play only if the website allows it.
+- **External calendars** — With the calendar open in two windows, an .ics subscription added in one is no longer overwritten by the other.
+- **Error box on Mac** — A suddenly dropped network connection no longer opens “A JavaScript error occurred in the main process” (setTypeOfService EINVAL).
+
 ## 2.15.13 (2026-12-24)
 
 - **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.

@@ -512,13 +512,14 @@ export const SettingsModal: React.FC<{
   // 测试版通道(真源在主进程 config.json 的 updater.beta,这里只是它的镜像;开面板时拉一次)。
   const [betaChannel, setBetaChannel] = useState(false)
   useEffect(() => { void window.tangu?.getUpdateBeta?.().then((v) => setBetaChannel(!!v)) }, [])
-  // 下载来源(updater.source 的镜像)+ 这台电脑探出来的地区(只用来在说明里告诉用户「自动」会走哪边)。
+  // 更新来源(updater.source 的镜像)。
   const [updateSource, setUpdateSource] = useState<'auto' | 'website' | 'github'>('auto')
-  const [updateRegion, setUpdateRegion] = useState<boolean | null>(null)
-  useEffect(() => {
-    void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto'))
-    void window.tangu?.getUpdateRegion?.().then((v) => setUpdateRegion(v ?? null)).catch(() => {})
-  }, [])
+  useEffect(() => { void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto')) }, [])
+  // 两边现在各是什么版本(最近一次检查的):没答上的那边不写,都没有(含老主进程不带这一格)整行不出
+  const sourceVersions = [
+    upd.sourceVersions?.website && `${t('about.update.sourceWebsite')} ${upd.sourceVersions.website}`,
+    upd.sourceVersions?.github && `${t('about.update.sourceGithub')} ${upd.sourceVersions.github}`,
+  ].filter(Boolean).join(' · ')
   // 开发者模式:关于页连点版本号 10 次解锁(持久化);解锁后多出「开发者选项」tab。
   const [devMode, setDevMode] = useState<boolean>(() => {
     try { return localStorage.getItem(DEV_MODE_KEY) === '1' } catch { return false }
@@ -1644,6 +1645,7 @@ export const SettingsModal: React.FC<{
     const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜
     // 并页后这几块只在桌面画(联网搜索还要引擎报了端点),和旧子页的门控一致
     if (e.id === 'web-search' && !(isDesktop && wsRed)) return false
+    if (e.id === 'update-source' && !window.tangu?.setUpdateSource) return false // 网页版没有应用更新
     if ((e.id === 'model-providers' || e.id === 'masking') && !isDesktop) return false
     if (subKey && !subItemsForTab(e.tab as Tab).some(([k]) => k === subKey)) return false
     return (e.needs ?? []).every((need) => need === 'stored' ? !!stored
@@ -3604,8 +3606,8 @@ export const SettingsModal: React.FC<{
                       </div>
                     ) : null}
                     {window.tangu?.setUpdateSource ? (
-                      <div className="field" data-testid="about-update-source">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div className="field" data-testid="about-update-source" data-setting-anchor="update-source">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                           <div style={{ fontWeight: 600 }}>{t('about.update.source')}</div>
                           <span style={{ flex: 1 }} />
                           <div className="seg" role="group" aria-label={t('about.update.source')}>
@@ -3616,8 +3618,9 @@ export const SettingsModal: React.FC<{
                                 aria-pressed={updateSource === v}
                                 className={updateSource === v ? 'active' : ''}
                                 onClick={() => {
-                                  setUpdateSource(v) // 先动 UI:落盘是异步的
-                                  void window.tangu?.setUpdateSource?.(v)
+                                  setUpdateSource(v) // 先动 UI:落盘是异步的;没存上就按存着的值显示
+                                  const reread = () => void window.tangu?.getUpdateSource?.().then(setUpdateSource)
+                                  void window.tangu?.setUpdateSource?.(v).then((r) => { if (!r.ok) reread() }, reread)
                                 }}
                               >
                                 {t(v === 'auto' ? 'about.update.sourceAuto' : v === 'website' ? 'about.update.sourceWebsite' : 'about.update.sourceGithub')}
@@ -3626,7 +3629,7 @@ export const SettingsModal: React.FC<{
                           </div>
                         </div>
                         <div className="hint" style={{ marginTop: 4 }}>{t('about.update.sourceHint')}</div>
-                        {updateRegion !== null && <div className="hint" style={{ marginTop: 2 }}>{t(updateRegion ? 'about.update.regionMainland' : 'about.update.regionAbroad')}</div>}
+                        {sourceVersions && <div className="hint" style={{ marginTop: 2 }}>{t('about.update.sourceNow', { versions: sourceVersions })}</div>}
                       </div>
                     ) : null}
                     {window.tangu?.mobile ? (

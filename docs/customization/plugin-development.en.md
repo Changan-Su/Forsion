@@ -145,7 +145,7 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.account` | **cloud**: the user's Forsion account | sign in / out | signed out in the sandbox and the stage | no |
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
-| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests | the sandbox reads `network` from your dev manifest | no |
+| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
 
 ### Identity and routes
 
@@ -578,6 +578,27 @@ if (res.status === 200) render(res.json())
 - The response is at most 10 MB after decompression; `timeoutMs` defaults to 30 seconds and is capped at 60; each plugin can have at most 8 requests in flight; requests still pending when the plugin is disabled fail.
 - `res` has `status`, `headers` (lower-case names), `bytes`, `url` (the final URL after redirects), `text()` and `json()`. 4xx and 5xx responses resolve normally; only transport problems reject, with an error whose `code` is `net_domain_not_declared` (not in your list), `net_blocked_address`, `net_timeout`, `net_too_large`, `net_bad_url`, `net_bad_request` or `net_failed`.
 - https APIs that send cross-origin headers can still be called with plain `fetch`.
+
+### Downloading large files into the vault: `ctx.net.download` (2026-12-24+)
+
+`ctx.net.request` reads the whole response into memory and stops at 10 MB. For larger files use `ctx.net.download`, which writes to the open local vault as the data arrives:
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- The method exists only on desktop while a local vault is open; it is absent on online vaults, web, mobile and older hosts. Switching vaults changes the answer, so check right before each use.
+- The hosts you can reach, https only and the check on every redirect are the same as for `ctx.net.request`. It always sends a GET, and you cannot add request headers.
+- `path` is relative to the vault, and missing folders are created. If something already exists there it fails with `net_exists`; nothing is overwritten.
+- The file appears at `path` only when it is complete. When it is cancelled, the connection drops, the disk is full or the vault is switched, the call fails and leaves no partial file and no empty folders.
+- `maxBytes` is the largest size to accept: 1 GiB by default, 5 GiB at most. There is no limit on the total time; 60 seconds without new data fails with `net_timeout`. A plugin can run 3 downloads at once, all plugins together 6; any more fail immediately, so queue them yourself.
+- `onProgress` is called about five times a second; `total` is `null` when the server does not say how large the file is. `contentType` is what the server sent, or `null`.
+- Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
 
 The web and mobile versions have different CSPs; test there separately.
 

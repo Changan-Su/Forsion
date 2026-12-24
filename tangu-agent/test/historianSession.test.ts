@@ -1,3 +1,4 @@
+import { summaryReply } from './summaryReply.js';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { configureTangu } from '../src/seams/runtime.js';
 import { createTanguProfile } from '../src/profiles/index.js';
@@ -26,7 +27,7 @@ beforeEach(async () => {
       maxInFlight = Math.max(maxInFlight, ++inFlight);
       await new Promise((r) => setTimeout(r, 2));
       inFlight--;
-      return { content: 'Remember the project constraints and pending work.', usage: {} };
+      return { content: summaryReply('Remember the project constraints and pending work.'), usage: {} };
     },
   } } as any, billing: { calculateCost: async () => 0 } as any });
   await runMigration();
