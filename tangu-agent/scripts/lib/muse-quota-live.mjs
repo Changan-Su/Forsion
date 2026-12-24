@@ -28,6 +28,10 @@ export async function museQuotaLive({ api, home, MODEL, MUSE_MODE, until, sleep,
   const status = () => api('/agent/special/muse/status').then((x) => (x && typeof x.status === 'object' ? x.status : x));
   const dm = await api('/agent/solo/agent/muse/open', { method: 'POST', body: '{}' });
   const dmId = dm?.session?.id || dm?.sessionId || dm?.id;
+  // 每周装备巡检会抢这一轮的注意力,跟这里要看的无关
+  writeFileSync(join(home, 'agents', 'muse', '.seeded-loadout-review-v1'), 'live');
+  // 引擎起来 15 秒后的首次巡检先算停摆、后读开关:种子和开关正好落在它中间,这次巡检就会当没停摆起一轮。等它过去再种
+  await sleep(20_000);
   const now = Date.now();
   const firedAt = [now - 20 * HOUR, now - 19 * HOUR].map((ms) => new Date(ms).toISOString());
   const createdAt = new Date(now - 30 * 24 * HOUR).toISOString();
@@ -55,7 +59,7 @@ export async function museQuotaLive({ api, home, MODEL, MUSE_MODE, until, sleep,
         const [sid, rid, at] = [randomUUID(), randomUUID(), Date.parse(firedAt[i])];
         db.prepare("INSERT INTO chat_sessions (id, user_id, title, model_id, kind, created_at, updated_at) VALUES (?, ?, 'Muse', ?, 'muse', ?, ?)").run(sid, userId, MODEL, utc(at), utc(at));
         db.prepare("INSERT INTO agent_runs (id, session_id, user_id, app_id, model_id, status, input, error, created_at, updated_at) VALUES (?, ?, ?, 'tangu', ?, 'failed', ?, ?, ?, ?)")
-          .run(rid, sid, userId, MODEL, JSON.stringify({ message: 'Start this round.', museTrigger: `trigger:${list[0].desc}`, museCarry: carry(list, firedAt[i]) }), error, utc(at), utc(at + 20_000));
+          .run(rid, sid, userId, MODEL, JSON.stringify({ message: 'Start this round.', background: 'muse', museTrigger: `trigger:${list[0].desc}`, museCarry: carry(list, firedAt[i]) }), error, utc(at), utc(at + 20_000));
         if (i === 0) db.prepare("INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 1, 'tool_call', ?)").run(rid, JSON.stringify({ id: 'c1', name: 'write_file', arguments: '{"path":"invoices.md"}' }));
       }
     } finally { db.close(); }
