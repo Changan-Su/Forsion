@@ -32,7 +32,6 @@ const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { engineProc, engineObserver } = require('./lib/engine-proc.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const ENGINE = path.resolve(ROOT, '../tangu-agent/dist/standalone/main.js')
@@ -334,7 +333,6 @@ async function runOn(tmp, store, shots) {
     const on = []
     for (let i = 0; i < 5; i++) {
       await sw.first().click()
-      await skipDisableReason(fl)
       off.push(await settle(absent))
       await sw.first().click()
       on.push(await settle(present))
