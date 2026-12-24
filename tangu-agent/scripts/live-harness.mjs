@@ -47,7 +47,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   app_settings 的返回文本后跑)。--settingsnav-no-voice = 负对照(落点清单里没有语音页,开不到 → 必须红)
  *   npm run live:harness -- --only pluginui                  # 改 skills/forsion-plugin 的「Desktop plugin UI」一节 / tools/ui-reinvent.mjs / plugin_sandbox 的界面体检后跑:写一个带 Space 的小插件,下拉 / 菜单 / 确认 / 空状态须用宿主零件
  *   npm run live:harness -- --only pluginmotion              # 改 skills/forsion-plugin 的动画要求(SKILL.md「Motion is part of the view」/ references/host-ui-mounts.md「Motion」)后跑:写一个能翻页的行李清单,话里不提动画;
- *                                                           #   产物在无头浏览器里真翻一页、真打一次勾:翻页要动、打勾不整页重放、减少动效时不晚一拍。只量某个插件目录:node scripts/lib/plugin-motion-live.mjs <目录>。对照 = --forsion-plugin-skill <旧版技能目录>
+ *                                                           #   产物在无头浏览器里真翻一页、真打一次勾:翻页和进度条要动、打勾不整页重放、减少动效时不晚一拍。只量某个插件目录:node scripts/lib/plugin-motion-live.mjs <目录>。对照 = --forsion-plugin-skill <旧版技能目录>
  *   npm run live:harness -- --only taskskill                 # 改任务卡「在这里做」交技能的方式(desktop views/chat2/taskLanding.ts)或引擎 requestedSkillIds 的尾部指令后跑:
  *                                                           #   只带任务书 + requestedSkillIds,模型须先 use_skill 取回 forsion-plugin,落库的用户消息就是原文。--taskskill-neg = 不带 id 的对照
  *   npm run live:harness -- --only pluginlook                # 改 skills/forsion-plugin 的「外观开关:跟着宿主走」一节后跑:须经 use_skill 取回正文并答出那一节的三样

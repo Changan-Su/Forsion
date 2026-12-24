@@ -6,7 +6,7 @@ Required for every view a plugin draws itself. Data-only themes, plugins that on
 
 | Moment | How | Written with |
 |---|---|---|
-| Next page, next question | the new content fades in and rises 8px; the old one is simply gone | keyframes, or `data-motion="enter"` |
+| Next page, next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
 | A list arriving row by row after an action | the same, each row 25ms after the one before; from the sixth on together with the fifth | keyframes plus a delay |
 | Right, wrong, done, failed | colour fades to its new value, the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
 | The same thing changing place | it slides from the old position to the new one | keyframes plus the distance |
@@ -21,16 +21,16 @@ The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Mo
 
 ## Rules
 
-- Tokens only: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` to appear, `--ease-exit` to leave, `--ease-calm` for colour and opacity.
+- Tokens only: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` to appear, `--ease-exit` to leave, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
 - One change is over within 250ms, delays included. Loops are the exception.
 - Never block input while something moves. A new action starts its own motion at once.
 - Only what just happened moves. Ticking a row moves that row, not the page.
-- Animate opacity, `translate`, `scale`, colour. Not width, height, margins.
+- Animate opacity, `translate`, `scale`, colour. Not width, height, margins. A custom property animates only after `@property` registers its type (rolling numbers, tints).
 - No setting for motion strength or on / off: the user picks that in Settings › Appearance. Don't read or write `data-motion-theme` / `data-motion-fade` on `<html>`; `ctx.app.motion?.()` tells you what you need.
 
 ## Two traps
 
-1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes, and the new ones start in their final state. Keep one node for what changes continuously (a progress bar) and change only its style; where you redraw, use keyframes and attach them only when the change has just happened. Without that check every later redraw plays them again.
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes, and the new ones start in their final state: a progress bar with `transition: width .3s` in a page that is redrawn on every click has never moved. Keep one node for what changes continuously (a progress bar) and change only its style; where you redraw, use keyframes and attach them only when the change has just happened. Without that check every later redraw plays them again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative), not a clock of your own.
 2. **Under reduced motion, staggered rows show up late.** With the system's reduced motion or Forsion's "Fade only" on, the host cuts durations to almost zero but leaves delays alone, so rows with a delay stay invisible until it is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers both switches; older hosts: `prefers-reduced-motion`).
 
 ## Copy this
@@ -47,7 +47,7 @@ ctx.addStyle(`
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
   const root = el.appendChild(document.createElement('div'))
-  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm">Next page</button>'
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
   const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -63,7 +63,7 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
-  root.querySelector('.btn').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
   draw()
   return () => root.remove()
 } })
@@ -91,7 +91,7 @@ A wrong answer, and an icon while sound plays:
 @keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
-.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) linear infinite; } /* remove the attribute when it ends, fails or the view changes */
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the view changes */
 ```
 
 ## Before handing over

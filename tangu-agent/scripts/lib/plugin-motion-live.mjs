@@ -8,10 +8,13 @@
  *    replay   ticking one row starts an enter animation on other rows (state redrawn, animation played again)
  *    late     with reduced motion, rows are still invisible after the page turned (the host cuts durations, not delays)
  *    bar      the progress bar moves when a row is ticked (a transition on a node that was just replaced never runs)
- *  Pass = loads, turn moves, no replay, no late. `bar`, durations and literal timings are reported only.
+ *    long     a row needs more than 300ms to come to rest, delay included (the rule is 250; the rest is tolerance)
+ *  Pass = it works (loads, pages turn, a tick shows), turn and bar move, no replay, no late, not long. Literal timings are
+ *  reported only.
  *
  *  Check a plugin folder without a model:  node scripts/lib/plugin-motion-live.mjs <plugin folder> [--json]
  *  Self-test (hand-written plugins, one per verdict):  node scripts/lib/plugin-motion-live.mjs --selftest
+ *  With a model it takes 5-15 minutes: pass --timeout 2400000 to the harness when several runs share one provider key.
  *  Needs playwright-core from ../desktop (npm ci there once) and its headless Chromium. */
 import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -80,7 +83,8 @@ function bootPage({ code, fadeOnly }) {
     let best = [];
     for (const box of el.querySelectorAll('*')) {
       const kids = [...box.children].filter((k) => k.textContent.trim() && k.getClientRects().length);
-      if (kids.length === 5 && new Set(kids.map((k) => k.tagName)).size === 1) { best = kids; break; }
+      const below = (a, b) => b.getBoundingClientRect().top >= a.getBoundingClientRect().bottom - 1; // a list, not a toolbar
+      if (kids.length === 5 && new Set(kids.map((k) => k.tagName)).size === 1 && below(kids[0], kids[1])) { best = kids; break; }
     }
     return best;
   };
@@ -88,7 +92,8 @@ function bootPage({ code, fadeOnly }) {
   /** Does `act`, then watches ~`ms`: every animation that starts, and whether the rows can be seen. */
   window.__watch = async (act, ms = 420) => {
     const before = new Set(document.getAnimations()), seen = new Map(), dim = [];
-    const t0 = performance.now(); act();
+    const face = () => { const r = window.__rows()[1]; return r ? `${r.outerHTML.replace(/ (?:style|data-motion)="[^"]*"/g, '')}|${[...r.querySelectorAll('input')].map((x) => x.checked)}` : ''; };
+    const was = face(), t0 = performance.now(); act();
     const look = () => {
       const rows = window.__rows();
       for (const a of document.getAnimations()) {
@@ -102,7 +107,7 @@ function bootPage({ code, fadeOnly }) {
       dim.push([Math.round(performance.now() - t0), gone]);
     };
     while (performance.now() - t0 < ms) { await new Promise(requestAnimationFrame); look(); }
-    return { list: [...seen.values()], dim, keys: window.__rows().map(window.__key) };
+    return { list: [...seen.values()], dim, keys: window.__rows().map(window.__key), changed: face() !== was };
   };
   window.__next = (back) => [...el.querySelectorAll('button, [role=button], a')].find((b) => (back ? /上一页|上页|prev/i : /下一页|下页|next/i).test(`${b.textContent} ${b.title} ${b.getAttribute('aria-label') ?? ''}`));
   window.__tick = (i) => { const r = window.__rows()[i]; if (!r) return; (r.matches('button, [role=button], [role=checkbox], label') ? r : r.querySelector('input, button, [role=checkbox], [role=button], label') ?? r).click(); };
@@ -150,16 +155,16 @@ export async function measureMotion(dir, { desktop = DESKTOP } = {}) {
     const late = [...lateIn(out.calm), ...lateIn(out.fade)];
     const bar = (out.tick?.list || []).filter((a) => a.text === 0 && a.row < 0 && a.props.some((p) => /width|transform|scale|inline|right|clip/i.test(p)));
     const longest = Math.max(0, ...enter.map((a) => a.ms + a.delay));
-    const verdict = { loads: usable && !loaded.errors.length, turned, turn: enter.length > 0, replay: again.length > 0, late: late.length > 0, bar: bar.length > 0, longest: Math.round(longest) };
-    return { ...out, verdict, ok: verdict.loads && turned && verdict.turn && !verdict.replay && !verdict.late };
+    const verdict = { loads: usable && !loaded.errors.length, turned, ticks: !!out.tick?.changed, turn: enter.length > 0, replay: again.length > 0, late: late.length > 0, bar: bar.length > 0, long: longest > 300, longest: Math.round(longest) };
+    return { ...out, verdict, ok: verdict.loads && turned && verdict.ticks && verdict.turn && verdict.bar && !verdict.replay && !verdict.late && !verdict.long };
   } finally { await browser.close(); }
 }
 
 export const motionLine = (m) => {
   const v = m.verdict;
   if (!v.loads) return `✗ 产物用不起来(视图 ${m.loaded.views.join(',') || '无'};一页 ${m.loaded.rows.length} 行;下一页${m.loaded.next ? '有' : '没有'};报错 ${m.loaded.errors.slice(0, 2).join(' / ') || '无'})`;
-  return `翻页${v.turned ? '' : '(✗ 没翻过去)'}${v.turn ? `动了(最长 ${v.longest}ms${v.longest > 260 ? ' ←超' : ''})` : '✗ 没动'};打勾${v.replay ? '✗ 整页重放' : '不重放'};减少动效${v.late ? '✗ 晚一拍才出来' : '直接到位'};`
-    + `进度条${v.bar ? '在走' : '没动'};写死时长 ${m.literal.length} 处,宿主 token ${m.tokens} 处,data-motion ${m.hostEnter} 处,关键帧 ${m.keyframes} 段`;
+  return `翻页${v.turned ? '' : '(✗ 没翻过去)'}${v.turn ? `动了(最长 ${v.longest}ms${v.long ? ' ✗ 太长' : ''})` : '✗ 没动'};打勾${v.ticks ? '' : '(✗ 没反应)'}${v.replay ? '✗ 整页重放' : '不重放'};减少动效${v.late ? '✗ 晚一拍才出来' : '直接到位'};`
+    + `进度条${v.bar ? '在走' : '✗ 没动'};写死时长 ${m.literal.length} 处,宿主 token ${m.tokens} 处,data-motion ${m.hostEnter} 处,关键帧 ${m.keyframes} 段`;
 };
 
 export async function pluginMotionLive({ run, workspace, OUT, root, phone, tokensOf, ttft }) {
@@ -177,14 +182,16 @@ export async function pluginMotionLive({ run, workspace, OUT, root, phone, token
 
 // ── by hand ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** The same list written four ways; the verdicts must tell them apart. */
-const sample = (style, { rowAttr = "''", guard = 'true' }) => `
+const sample = (style, { rowAttr = "''", guard = 'true', keepBar = false }) => `
 ctx.addStyle(\`.pl-bar{height:6px;background:var(--border)}.pl-bar i{display:block;height:100%;background:var(--accent);transition:width .3s}${style}\`)
 ctx.registerView({ id: 'main', title: 'List', mount(el) {
   let page = 0, turned = false; const done = new Set(), all = Array.from({ length: 12 }, (_, i) => '物品' + String.fromCharCode(65 + i))
-  const box = el.appendChild(document.createElement('div'))
+  const kept = ${keepBar} && el.appendChild(document.createElement('div')), box = el.appendChild(document.createElement('div'))
+  if (kept) { kept.className = 'pl-bar'; kept.append(document.createElement('i')) }
   const draw = () => {
-    const move = turned && ${guard}; turned = false
-    box.innerHTML = '<div class="pl-bar"><i style="width:' + done.size / 12 * 100 + '%"></i></div><div class="pl-list">' + all.slice(page * 5, page * 5 + 5).map((t, i) => '<div class="pl-row" ' + (${rowAttr}) + '><button>' + (done.has(t) ? '✓' : '○') + '</button><span>' + t + '</span></div>').join('') + '</div><button data-p="-1">上一页</button><button data-p="1">下一页</button>'
+    const move = turned && ${guard}, wide = done.size / 12 * 100 + '%'; turned = false
+    if (kept) kept.firstChild.style.width = wide
+    box.innerHTML = (kept ? '' : '<div class="pl-bar"><i style="width:' + wide + '"></i></div>') + '<div class="pl-list">' + all.slice(page * 5, page * 5 + 5).map((t, i) => '<div class="pl-row" ' + (${rowAttr}) + '><button>' + (done.has(t) ? '✓' : '○') + '</button><span>' + t + '</span></div>').join('') + '</div><button data-p="-1">上一页</button><button data-p="1">下一页</button>'
     box.querySelectorAll('.pl-row').forEach((r, i) => { r.onclick = () => { const t = all[page * 5 + i]; done.has(t) ? done.delete(t) : done.add(t); draw() } })
     box.querySelectorAll('[data-p]').forEach((b) => { b.onclick = () => { page = Math.max(0, Math.min(2, page + +b.dataset.p)); turned = true; draw() } })
   }
@@ -194,10 +201,10 @@ const RISE = '@keyframes pl-rise{from{opacity:0;translate:0 8px}}';
 const STAGGER = `${RISE}.pl-in{animation:pl-rise var(--duration-fast) var(--ease-surface) calc(var(--i)*25ms) backwards}`;
 const ON = `move ? 'data-x style="--i:' + i + '"' : ''`;
 export const SAMPLES = {
-  still: { code: sample('', {}), want: { turn: false, replay: false, late: false } },
-  good: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]'), { rowAttr: ON, guard: '!(ctx.app.motion?.()?.reduce)' }), want: { turn: true, replay: false, late: false } },
+  still: { code: sample('', {}), want: { ticks: true, turn: false, replay: false, late: false, bar: false } },
+  good: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]'), { rowAttr: ON, guard: '!(ctx.app.motion?.()?.reduce)', keepBar: true }), want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
   replay: { code: sample(STAGGER.replace('.pl-in', '.pl-row'), { rowAttr: `'style="--i:' + i + '"'`, guard: 'true' }), want: { turn: true, replay: true } },
-  late: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]').replace('25ms', '60ms'), { rowAttr: ON }), want: { turn: true, replay: false, late: true } },
+  late: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]').replace('25ms', '60ms'), { rowAttr: ON }), want: { turn: true, replay: false, late: true, long: true } },
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

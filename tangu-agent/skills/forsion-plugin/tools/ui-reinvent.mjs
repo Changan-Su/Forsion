@@ -72,14 +72,14 @@ export function scanUi(files, maxAt = 20) {
   return [...groups.values()].sort((a, b) => b.count - a.count);
 }
 
-const MOTION = /@keyframes|(?<![\w-])(?:animation|transition)(?:-[a-z]+)?['"`]?\s*[:=]|data-motion|dataset\.motion|\.animate\(|AnimatedCollapse|<(?:details|dialog)\b|(['"`])(?:details|dialog)\1/;
+const MOTION = /@keyframes|(?<![\w-])(?:animation|transition)(?:-[a-z]+)?['"`]?\s*[:=](?!\s*['"`]?none)|data-motion(?!-)|dataset\.motion(?!\w)|\.animate\(|AnimatedCollapse|<(?:details|dialog)\b|(['"`])(?:details|dialog)\1/;
 /** What is drawn elsewhere: a web page, a canvas. Its motion cannot be seen from here. */
 const DRAWN_ELSEWHERE = /<iframe|<canvas|(['"`])(?:iframe|canvas|webview)\1|getContext\(|mountWebSurface/;
 /** A plugin that registers a view and reacts to clicks, with no motion of any kind in its code (hover transitions and
- *  <details> count as motion): → { at, what, use }, otherwise null. Says nothing about motion that is there but wrong.
- *  Of 80 plugins checked while writing this rule, 47 have a view and 13 are reported; all 13 redraw whole sections. */
+ *  <details> count as motion): → { at, what, use }, otherwise null. It reads the plugin as a whole: one moving view hides a
+ *  still one, motion that is there but wrong goes unmentioned, and a view made only of host parts can be reported. */
 export function scanMotion(files) {
-  const code = files.map(([f, t]) => [f, t.split('\n').map((l) => (/^\s*(\/\/|\/\*|\*)/.test(l) ? '' : l))]);
+  const code = files.map(([f, t]) => [f, t.split('\n').map((l) => (/^\s*(\/\/|\/\*|\*)|forsion-style:\s*off/.test(l) ? '' : l))]);
   const all = code.map(([, lines]) => lines.join('\n')).join('\n');
   if (!/\bregisterView\(/.test(all) || !/onclick|(['"`])click\1/i.test(all) || MOTION.test(all) || DRAWN_ELSEWHERE.test(all)) return null;
   const [file, lines] = code.find(([, ls]) => ls.some((l) => l.includes('registerView(')));

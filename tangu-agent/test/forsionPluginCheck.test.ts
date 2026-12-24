@@ -356,6 +356,7 @@ describe('forsion-plugin 技能的 check-plugin.mjs', () => {
     const still = check(view(flip, '// transition: a comment is not motion'), '--style');
     expect(still.out).toMatch(/- no motion anywhere in the views this plugin draws \(main\.js:2\) → .*references\/motion\.md/);
     expect(still.code).toBe(0);
+    expect(check(view(`${flip}; el.style.transition = 'none'; delete document.documentElement.dataset.motionTheme`), '--style').out).toContain('no motion anywhere');
     for (const dir of [
       view(`${flip}; el.dataset.motion = 'enter'`), view(flip, "ctx.addStyle('.a:hover { transition: color var(--duration-fast) }')"),
       view(`${flip}; el.append(document.createElement('details'))`), view("el.textContent = 'static'"),

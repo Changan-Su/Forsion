@@ -181,7 +181,7 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 | 时刻 | 怎么动 | 用什么写 |
 |---|---|---|
-| 换一页、换一题 | 新内容淡入，从下方 8px 上来；旧的直接消失 | 关键帧，或 `data-motion="enter"` |
+| 换一页、换一题 | 新内容淡入，从下方 8px 上来；旧的直接消失 | 关键帧；整块一起来就用 `data-motion="enter"`（宿主的是 4px） |
 | 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | 关键帧加延迟 |
 | 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 关键帧 |
 | 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | 关键帧加位置差 |
@@ -198,16 +198,16 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 ### 自己写时的规矩
 
-- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-slow`（100 / 150 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`。
+- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-slow`（100 / 150 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
 - 一次变化从开始到停下不超过 250ms，错开的延迟也算在内。「正在播放」这种循环除外。
 - 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
 - 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
-- 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。
+- 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
 - 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
 
 ### 两个容易踩的坑
 
-1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。两种办法：会连续变的东西（进度条）留着同一个节点，只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。漏了「刚发生」这个判断，后面每次重画都会把动画再放一遍。
+1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）留着同一个节点，只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。漏了「刚发生」这个判断，后面每次重画都会把动画再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
 2. **减少动态效果时，错开的动画会晚一拍才冒出来。** 用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」，宿主会把动画时长压到接近 0，但不压延迟，错开的那几行要空等一会儿才出现。这时一条都不要挂。用 `ctx.app.motion?.().reduce` 判断（两个开关都算在内），旧宿主没有这个接口就看 `prefers-reduced-motion`。
 
 ### 最小例子
@@ -224,7 +224,7 @@ ctx.addStyle(`
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `物品 ${i + 1}`, done: false }))
   const root = el.appendChild(document.createElement('div'))
-  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm">下一页</button>'
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">下一页</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just：刚刚发生了什么，下一次重画用掉
   const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -240,7 +240,7 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
-  root.querySelector('.btn').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
   draw()
   return () => root.remove()
 } })
@@ -268,7 +268,7 @@ if (was && word && !calm()) {
 @keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* 只在答完后的那次重画写上 */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
-.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) linear infinite; } /* 放完、出错或换页时去掉这个属性 */
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
 ```
 
 ### 交付前自己过一遍

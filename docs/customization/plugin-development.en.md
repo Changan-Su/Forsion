@@ -192,7 +192,7 @@ In Forsion's own interface, whatever just changed moves a little, so people see 
 
 | Moment | How it moves | Written with |
 |---|---|---|
-| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes, or `data-motion="enter"` |
+| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
 | A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
 | Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
 | The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
@@ -209,16 +209,16 @@ The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion=
 
 ### Rules for your own motion
 
-- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity.
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
 - One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
 - Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
 - Only the thing that just happened moves. Ticking a row moves that row, not the page.
-- Animate opacity, `translate`, `scale` and colour, not width, height or margins.
+- Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
 - No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
 
 ### Two common traps
 
-1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. Either keep one node for things that change continuously (a progress bar), change only its style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again.
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either keep one node for things that change continuously (a progress bar), change only its style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
 2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
 
 ### Smallest example
@@ -235,7 +235,7 @@ ctx.addStyle(`
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
   const root = el.appendChild(document.createElement('div'))
-  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm">Next page</button>'
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
   const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -251,7 +251,7 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
-  root.querySelector('.btn').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
   draw()
   return () => root.remove()
 } })
@@ -279,7 +279,7 @@ A shake for a wrong answer, and an icon that pulses while sound plays:
 @keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
-.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) linear infinite; } /* remove the attribute when it ends, fails or the page changes */
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
 ```
 
 ### Before you ship
