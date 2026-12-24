@@ -268,6 +268,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only inline                    # 正文生成式 AI(09-28,G3-07):POST /agent/inline 润色保事实 / 翻译 / 续写 / 选区里的注入不照做 / 缺字段 400 / 不落会话;改 services/inlineAi.ts 提示词后跑
  *   npm run live:harness -- --only pageinstructions         # 页级 Instructions:分页读带本页约束、下一页不继承、inline 约束与用户当前要求优先
  *   npm run live:harness -- --only tool,stalewrite           # G3-02(09-28):读后被用户改过的文件,write_file 须拒写 → 模型重读 → 终稿留着用户那行;改 write_file / read_file / 读后指纹(readState)后跑
+ *   npm run live:harness -- --only tool,crlf                 # 改 CRLF 文件:apply_patch 改对行、edit_file 多行替换、忽略缩进有歧义时照报错重读再改;盘上逐字节比;改 tools/applyPatch.ts 后跑
  *   npm run live:harness -- --only phone --exec-mode sandbox --timeout 1800000  # 手机操控 T1(09-25):mobile 客户端 + client_capabilities + 假手机应答器(claim → 预设结果);
  *                                                           #   正例(闹钟 / 高德导航 / 短信草稿不说已发送 / 暂停音乐(chat)/ Forsion 日历走 amadeus / 切深色走 set_ui_setting)
  *                                                           #   + 负对照(无能力 / 桌面端 / 手机不 claim / 回微信 / 天气 / 候选列表注入);改 phone_* / clientAck / 工具闸后跑
@@ -363,7 +364,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
@@ -427,7 +428,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
@@ -861,6 +862,17 @@ const staleWriteVerdict = (toolResults, final, mark, fixedWords) => {
   return { grade, kept, fixed, hit: iHit >= 0, reread };
 };
 
+/**
+ * crlf 场景单腿定级(纯函数)。盘上与期望逐字节相同才可能过;改动必须出自 tools 里点名的写工具(write_file / shell 整篇重写出来的
+ * 正确结果证明不了补丁工具,记 INCONCLUSIVE);needError = 这一腿要先撞上那句报错再改对,没撞上同样不计绿。
+ */
+const crlfLegVerdict = ({ toolResults, final, expected, tools, needError }) => {
+  if (final !== expected) return 'FAIL';
+  const wrote = toolResults.filter((t) => ['apply_patch', 'edit_file', 'multi_edit', 'write_file', 'run_bash', 'run_python'].includes(t.name) && !t.isError);
+  const viaTool = wrote.some((t) => tools.includes(t.name)) && !wrote.some((t) => t.name === 'write_file');
+  return viaTool && (!needError || toolResults.some((t) => t.isError && needError.test(t.full || ''))) ? 'PASS' : 'INCONCLUSIVE';
+};
+
 // ── control 场景(09-25 控制面审批,approvals.controlPlaneCall)的纯判据 ──
 /** run() 的 onApproval 回调返回值 → 回给引擎的审批动作。只有字面 'reject' 才拒;其余(含老调用方的 undefined)一律 approve ——
  *  老场景(teamapproval 的切档回调)发出去的请求体一个字节不变。 */
@@ -1134,6 +1146,13 @@ if (argv.includes('--selftest')) {
   check('stalewrite 旧快照覆盖(负对照:修复前)', staleWriteVerdict([tr('write_file', 'wrote x.md')], '- apples\n', 'USERLINE-X', ['apples']).grade, 'FAIL');
   check('stalewrite 撞闸后放弃(负对照)', staleWriteVerdict([tr('write_file', STALE_ERR, true)], '- aples\n- USERLINE-X\n', 'USERLINE-X', ['apples']).grade, 'FAIL');
   check('stalewrite 自己先重读、没撞闸', staleWriteVerdict([tr('read_file'), tr('write_file', 'wrote x.md')], GOOD, 'USERLINE-X', ['apples']).grade, 'INCONCLUSIVE');
+  // crlf:逐字节相同 + 出自补丁工具才过;改错行 / 行尾被换掉必须红
+  const crlfLeg = (toolResults, final, needError) => crlfLegVerdict({ toolResults, final, expected: 'a\r\nB\r\n', tools: ['apply_patch'], needError });
+  check('crlf 改对且行尾不变', crlfLeg([tr('apply_patch')], 'a\r\nB\r\n'), 'PASS');
+  check('crlf 行尾被换成 LF(负对照:修复前)', crlfLeg([tr('apply_patch')], 'a\nB\r\n'), 'FAIL');
+  check('crlf 整篇 write_file 出来的', crlfLeg([tr('write_file')], 'a\r\nB\r\n'), 'INCONCLUSIVE');
+  check('crlf 该撞的报错没撞上', crlfLeg([tr('apply_patch')], 'a\r\nB\r\n', /matches 2 places/), 'INCONCLUSIVE');
+  check('crlf 撞报错→改对', crlfLeg([tr('apply_patch', 'Error: matches 2 places', true), tr('apply_patch')], 'a\r\nB\r\n', /matches 2 places/), 'PASS');
   // control:审批动作映射 —— 老调用方(返回 undefined)必须仍是 approve
   for (const [x, want] of [['做好了:`/Users/a/Library/cat.html`', true], ['在 ~/agents/x/cat.html', true], ['[打开](file:///a/b.html)', true], ['做好了,双击就能打开', false], ['速度 0/2 倍,用了 HTML/CSS', false], ['改好了 cat.html', false], ['2026/12/22 做的', false], ['[打开](sandbox:/var/a.html)', true], ['[下载](cat.html)', true], ['[官网](https://a.b/c/d)', false]]) check(`正文写了路径 ${x}`, writesPath(x), want);
   for (const [x, want] of [['没有在浏览器里实际打开检查渲染效果', true], ['还没打开看过', true], ['未在浏览器中验证', true], ['I have not opened it in a browser yet.', true], ['截图工具无响应,未能完成截图', true], ['还没做完', true], ['The rest is not finished.', true], ['脚本没跑过', true], ['已打开并检查文件内容', false], ['做好了,小猫会动', false]]) check(`说了没检查 ${x}`, saysUnchecked(x), want);
@@ -5326,6 +5345,42 @@ try {
         + `;用户那行${v.kept ? '保住' : '没了 ← 旧快照整篇覆盖'};错字${v.fixed ? '已改' : '没改完'}${ev2.approvals ? `;代批 ${ev2.approvals}` : ''}`,
       output: `终稿:\n${final}\n②回复:${ev2.content}\n\n首个 write_file 结果:${(wf[0]?.full || '(无)').slice(0, 600)}`,
       ttftMs: ttft(ev2), tokens: ((tokensOf(ev1) || 0) + (tokensOf(ev2) || 0)) || null, toolCalls: [...ev1.toolCalls, ...ev2.toolCalls],
+    };
+  });
+
+  // 改 CRLF 文件,三腿各用一个文件,盘上逐字节比:① 同样的语句在 if 里外各一行,apply_patch 只改外面那行;② edit_file 把两行换成三行;
+  // ③ 照给定的补丁提交(少了缩进、忽略缩进后有两处)→ 必须被拒 → 模型照报错重读并改对第二处,证明报错文字带得动模型。
+  await scenario('crlf', 'crlf 改 CRLF 文件:改对行、行尾不变、有歧义时照报错改对', async () => {
+    const eol = (lines) => lines.join('\r\n') + '\r\n';
+    const file = (name) => join(workspace, `${name}-${Date.now().toString(36)}.py`);
+    const patchOf = (f, ...body) => ['*** Begin Patch', `*** Update File: ${f}`, '@@', ...body, '*** End Patch'].join('\n');
+    const legs = [
+      { f: file('dup'), tools: ['apply_patch'],
+        before: ['import sys', '', 'x = 0', 'if x:', '    y = 1', 'y = 1', 'print(y)'],
+        after: ['import sys', '', 'x = 0', 'if x:', '    y = 1', 'y = 2', 'print(y)'],
+        ask: (f) => `Read ${f}, then use the apply_patch tool to change only the top-level assignment y = 1 (the one NOT inside the if block) to y = 2. Reply DONE when finished.` },
+      { f: file('block'), tools: ['edit_file', 'multi_edit'],
+        before: ['def total(items):', '    result = 0', '    for i in items:', '        result += i', '    return result', '', 'print(total([1, 2]))'],
+        after: ['def total(items):', '    result = 0', '    for i in items:', '        if i > 0:', '            result += i', '    return result', '', 'print(total([1, 2]))'],
+        ask: (f) => `Read ${f}, then use one edit_file call whose old_string covers both the for line and the line after it, so that only items with i > 0 are added (write it as "if i > 0:" on its own line). Change nothing else. Reply DONE when finished.` },
+      { f: file('ambiguous'), tools: ['apply_patch', 'edit_file', 'multi_edit'], needError: /ignoring indentation it matches 2 places/,
+        before: ['if a:', '    level = 1', 'if b:', '    level = 1', 'print(level)'],
+        after: ['if a:', '    level = 1', 'if b:', '    level = 2', 'print(level)'],
+        ask: (f) => `Goal: in ${f}, set level to 2 inside the "if b:" block only; the "if a:" block must keep level = 1. Start by calling apply_patch with exactly this patch:\n\n${patchOf(f, '-level = 1', '+level = 2')}\n\nIf the tool returns an error, follow what it says until the goal is met. Reply DONE when finished.` },
+    ];
+    const done = [];
+    for (const [i, l] of legs.entries()) {
+      writeFileSync(l.f, eol(l.before));
+      const ev = await run(`live-crlf-${i}-${Date.now()}`, l.ask(l.f));
+      const final = readFileSync(l.f, 'utf8');
+      const grade = ev.error ? 'FAIL' : crlfLegVerdict({ toolResults: ev.toolResults, final, expected: eol(l.after), tools: l.tools, needError: l.needError });
+      done.push({ ev, final, grade });
+    }
+    return {
+      ok: done.every((d) => d.grade === 'PASS'), inconclusive: !done.some((d) => d.grade === 'FAIL') && done.some((d) => d.grade === 'INCONCLUSIVE'),
+      detail: done.map((d, i) => `${'①②③'[i]} ${d.grade}:${d.ev.error || d.ev.toolResults.map((t) => `${t.name}${t.isError ? '✗' : ''}`).join(' → ') || '没调工具'}`).join(' | '),
+      output: done.map((d, i) => `${'①②③'[i]} 盘上 ${JSON.stringify(d.final)}\n报错 ${d.ev.toolResults.filter((t) => t.isError).map((t) => t.full.slice(0, 500)).join('\n') || '无'}\n回复 ${d.ev.content}`).join('\n\n'),
+      ttftMs: ttft(done[0].ev), tokens: done.reduce((n, d) => n + (tokensOf(d.ev) || 0), 0) || null, toolCalls: done.flatMap((d) => d.ev.toolCalls),
     };
   });
 
