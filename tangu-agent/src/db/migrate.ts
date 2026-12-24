@@ -167,6 +167,37 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
+  // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS video_tickets (
+      id VARCHAR(32) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      session_id VARCHAR(36) NOT NULL,
+      source_session_id VARCHAR(36) NOT NULL,
+      state VARCHAR(16) NOT NULL,
+      rev INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
+
+  // 后台模型额度用完的停摆(services/museQuota.ts):一次停摆一行,state = JSON。界面、那封信里的卡、最近几轮都按 id 读它。
+  // 本地特性,云端建空表零写入(同 muse_todos 纪律)。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS muse_quota_pauses (
+      id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      started_at BIGINT NOT NULL,
+      ended_at BIGINT,
+      state TEXT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_muse_quota_pauses_user ON muse_quota_pauses(user_id, ended_at, started_at)`);
+
   // 无人值守 run 的**异步审批**清单(2026-09-10,Muse 权限档 ask/agent):越界写 / 跑命令不再卡死 run,
   // 而是落这里 → 用户(或代批 agent)裁决 → 引擎按**原参数**直接执行(services/pendingApprovals.ts)。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。args=工具参数 JSON 原文;cwd=当时的工作目录(相对路径同解)。
@@ -257,6 +288,23 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_user ON tangu_wechat_bindings(user_id, is_active)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_account_peer ON tangu_wechat_bindings(account_id, peer_id, is_active)`);
 
+  // 通道还欠哪些任务一句回话(channels/owedReplies.ts):run 的内存跟踪随重启消失,重启后照它接回 / 补发。
+  // state:owed = 还没回;sending = 补发认领了;sent = 已回;dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS tangu_channel_replies (
+      run_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      channel VARCHAR(16) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      peer_id VARCHAR(128) NOT NULL,
+      binding_id VARCHAR(36) NOT NULL,
+      state VARCHAR(12) NOT NULL DEFAULT 'owed',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_tangu_channel_replies_owed ON tangu_channel_replies(channel, state)`);
+
   // 用户收件箱(Inbox Space;本地特性,云端建空表零写入,同 muse_todos 纪律)。不进 StateStore,全程直连 query()。
   // 到期投递无定时器:读端过滤 deliver_at IS NULL OR deliver_at <= now 即「已投递」。
   // DELETE=软删(deleted_at):广播行硬删会破坏去重锚(唯一索引)与 MAX(created_at) 拉取游标 → 消息复活。
@@ -310,6 +358,8 @@ export async function runMigration(): Promise<void> {
   // 谁标的已读:'muse' = Muse 替用户标的(收件箱行尾「Muse 已读」、撤回只认这个);用户自己碰过就清掉。
   await addColumnIfMissing('inbox_messages', 'read_by VARCHAR(16)');
   await addColumnIfMissing('inbox_messages', 'broadcast_kind VARCHAR(16)');
+  // 发出后改写过的时刻(目前只有后台额度那封信):未读数接口据此告诉桌面「列表里有一封变了」。
+  await addColumnIfMissing('inbox_messages', 'revised_at TIMESTAMP');
   // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
   await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
   const inboxIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency

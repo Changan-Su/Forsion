@@ -77,6 +77,8 @@ router.get('/agent/models', authMiddleware, async (req: AuthRequest, res) => {
       defaultModelId: cat.defaultModelId,
       backgroundModelId: cat.backgroundModelId,
       imageModelId: cat.imageModelId,
+      videoModels: cat.videoModels,
+      videoModelId: cat.videoModelId,
       asrModelId: cat.asrModelId,
       fileTranscriptionModelId: cat.fileTranscriptionModelId,
       visionModelId: cat.visionModelId,

@@ -1,6 +1,6 @@
 {
   "name": "forsion-desktop",
-  "version": "2.15.13",
+  "version": "2.15.14",
   "description": "Forsion Desktop — AI 驱动的应用生态系统的桌面端(Electron):Tangu Agent 引擎 + LCL 可停靠工作区框架 + 可插拔功能空间(对话/笔记/日历/收件箱/编码),按产品档案裁出全家桶与单品发行版",
   "author": "Forsion",
   "private": true,
@@ -100,6 +100,7 @@
     "check:pluginbirth": "node scripts/plugin-birth-race.check.cjs",
     "e2e:recall": "node scripts/recall-rewind.e2e.cjs",
     "e2e:chatevents": "node scripts/chat-events.e2e.cjs",
+    "e2e:inquirydraft": "node scripts/inquiry-draft.e2e.cjs",
     "check:agentstream": "node scripts/agent-stream-performance.check.cjs",
     "check:chatlayoutblocks": "node scripts/chat-block-layout.check.cjs",
     "e2e:nested": "node scripts/nested-sessions.e2e.cjs",
@@ -608,6 +609,7 @@
     "e2e:humanhost": "HUMAN_HOST_E2E=1 vitest run electron/humanHost.e2e.test.ts",
     "e2e:contentsync": "GENESIS_DESKTOP=. node scripts/content-sync.e2e.cjs",
     "e2e:syncrelease": "node scripts/sync-release.e2e.cjs --all",
+    "e2e:video-card": "node scripts/video-card.e2e.cjs",
     "test:security-deps": "node --test scripts/dependency-security.test.cjs build/runtime-policy.test.cjs scripts/release-security.test.cjs",
     "check:critical": "node scripts/critical-contracts.cjs",
     "bench:vault": "vite-node --config vitest.config.ts scripts/vault-index.bench.ts",

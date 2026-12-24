@@ -17,7 +17,7 @@ import type { ToolProvider } from '../toolRegistry.js';
  * a no-replace rename (Node has no RENAME_NOREPLACE) one window stays open: a non-empty file put under this task's
  * fresh name between the reservation and the rename would be replaced. Nothing but this delivery knows the name yet.
  */
-async function publishWithoutReplacing(temp: string, file: string) {
+export async function publishWithoutReplacing(temp: string, file: string) {
   try { await fs.link(temp, file); await syncDirectory(path.dirname(file)); return; }
   catch (error: any) {
     if (error?.code === 'EEXIST' && !(await isReservation(file))) throw error;

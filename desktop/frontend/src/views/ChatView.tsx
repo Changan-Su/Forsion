@@ -48,7 +48,9 @@ import { useMusePendingCards } from './chat2/MuseCards'
 import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, pendingPromptsOf } from './chat2/approvalQueue'
 import { isContinuationRow, type TurnResumeReason } from '../../../../tangu-agent/src/contracts/turnResume'
 import { turnHasOutput } from './chat2/continueTurn'
-import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN } from './chat2/ChildSessions'
+import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
+import { VideoStrip } from './chat2/VideoCards'
+import { pendingVideoCardsOf, useVideoTicketDriver } from './chat2/videoTickets'
 import { SessionPeekHost } from '../components/ChatWikiLink'
 import { RunStatsLine } from './chat2/RunStatsLine'
 import { SessionTraceLines, useSessionTraces } from '../components/SessionTraces'
@@ -112,6 +114,7 @@ import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } fr
 import { agentName, agentNames } from '../agentName'
 import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
 import { CHAT_TOPIC_PREFIX, isAgentDm, dmTimeRows, useDmTagSync, useDmTags, useDmTopics } from './chat2/dm'
+import { QuotaPauseLine } from './chat2/QuotaPauseLine'
 import { DmContactBar, DmEmpty, DmHero, DmTimeRow, jumpToTopic, useDmNativeChrome } from './chat2/DmParts'
 import { effectiveApproval } from './chat2/approvalModes'
 import { ConfirmDialog } from '../amadeus/components/Dialogs'
@@ -418,6 +421,9 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const humanAckV = useHumanAckVersion()
   const pendingHuman = useMemo(() => (activeId ? pendingHumanCardsOf(cardRows) : []), [cardRows, activeId, humanAckV])
   const sessionInCreation = useSessionCreation(activeId ?? undefined).inCreation
+  // 视频确认卡:单子在引擎里,这里读列表、算每张画在哪条消息下面
+  const videos = useVideoTicketDriver(activeId, cardRows, !!running, childIdsOf)
+  const pendingVideos = useMemo(() => pendingVideoCardsOf(videos), [videos])
   const pendingCreations = useMemo(() => (activeId && creationCardsSupported() && !sessionInCreation ? pendingCreationCardsOf(cardRows, activeId) : []), [cardRows, activeId, taskHandledV, sessionInCreation])
   // 对话末尾那一行任务清单:只放这一轮的(在跑那条回答自己的;没在跑时最后一条回答还没做完的),其余几份在各自回答里收成一行。见 tailTodo.ts
   const tailTodo = useMemo(() => tailTodoOf(activeMessages, running, isHiddenInList), [activeMessages, running])
@@ -1077,8 +1083,9 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     ...pendingTasks,
     ...pendingHuman.map((h) => (h.agentName || !chatAgentName ? h : { ...h, agentName: chatAgentName })), // 同流里那张的署名
     ...pendingCreations,
+    ...pendingVideos,
     ...museCards.map((card) => ({ kind: 'muse-card' as const, id: `muse-card:${card.id}`, messageId: '', card })),
-  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, museCards, chatAgentName])
+  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, pendingVideos, museCards, chatAgentName])
   // 卡片堆进退场只给「刚发生的」:同一个会话里从没有到有、从有到没有;换会话、恢复的直接出现 / 消失
   const deckShown = useDeckPresence(deckItems, activeId ?? '')
   const deck = deckShown.items.length ? (
@@ -1355,6 +1362,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
                 {deck}
               </div>
             )}
+            {dmSlug === 'muse' && activeId && anyShown && !canvasOn && !transcript.hasNewer && <QuotaPauseLine sessionId={activeId} />}
             {!params.childSurface && <div ref={setQuotaTailHost} className="t2-thread-quota-slot" />}
             </div>
           </div>
@@ -1476,12 +1484,12 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           activityReply={activityReply}
           // 卡片堆在对话末尾时这里只放「↓ N 件等你」药丸(滚出视野才露);画布模式下卡片堆本身回到这里。
           // 「N 件等你」与子会话药丸(借鉴 Comma 2.2)同一排;两颗都不露时这一排是空的(CSS :empty 收掉)
-          approvalTray={canvasOn ? (deck ?? undefined) : (
+          approvalTray={<>{canvasOn ? deck : (
             <div className="t2-deckpill-row">
               {deckItems.length > 0 && <DeckPill key={activeId ?? ''} rootRef={chatScrollRef} composerRef={composerRef} count={deckItems.length} todos={tailTodo?.todos} onClick={() => { transcript.reset(); scrollToBottom(true) }} />}
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
-          )}
+          )}<VideoStrip sessionId={activeId} /></>}
           perch={snowman ? <XyraSnowman /> : undefined}
           advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话

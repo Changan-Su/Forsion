@@ -59,6 +59,10 @@ import { addonSampleAdapterFields } from './addonSamples'
 import { checkAddonAbsorbedShared } from './addonAbsorbs'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
+import { normalizeChatHandoff, type ChatHandoff } from '../shared/chatHandoff'
+import { registerPluginClipboard } from './clipboard'
+import { registerPluginFiles } from './pluginFiles'
+import { findInstalledPlugin } from './pluginStage'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
 import { miniSessionState, type MiniSessionEntry } from './miniSessionState'
 import { normalizeFloatingPanelOpenOptions, normalizeMainAction, pointSuggestionRecipient, type FloatingPanelOpenOptions } from '../shared/floatingPanel'
@@ -102,7 +106,7 @@ import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsW
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
+import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -633,6 +637,7 @@ interface DirectProviderConfig {
   apiKey?: string
   modelIds?: string[]
   imageModelIds?: string[]
+  videoModelIds?: string[]
   ttsModelIds?: string[]
   asrModelIds?: string[]
   /** 该 provider 里**没有**多模态的模型(黑名单;默认认为都能看图)。命中的模型遇图会转交辅助视觉模型。 */
@@ -825,6 +830,8 @@ interface TanguStoredConfig {
   /** 辅助模型 · LLM(后台/特殊 agent 用;落 config.json models.background;缺省=跟随 app 级槽)。 */
   backgroundModelId: string
   imageModelId: string
+  /** 默认视频模型(generate_video 出单时用;落 config.json models.video;缺省 = 云端默认)。 */
+  videoModelId: string
   /** 辅助模型 · 图像识别(主模型无原生视觉时的看图兜底 + 非聊天识图;落 config.json models.vision)。 */
   visionModelId: string
   /** 图像识别何时介入:auto(仅主模型无视觉)/ always(所有图先转文字)/ off。落 config.json models.visionMode。 */
@@ -961,6 +968,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   modelId: '',
   backgroundModelId: '',
   imageModelId: '',
+  videoModelId: '',
   visionModelId: '',
   visionMode: 'auto',
   translateModelId: '',
@@ -1256,6 +1264,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     ...(home.models !== undefined ? {
       backgroundModelId: auxModels.background || '',
       imageModelId: auxModels.image || '',
+      videoModelId: auxModels.video || '',
       visionModelId: auxModels.vision || '',
       translateModelId: auxModels.translate || '',
       fimModelId: auxModels.fim || '',
@@ -1340,6 +1349,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('asrBackend' in patch) { asr.backend = patch.asrBackend; aT = true }
   if ('backgroundModelId' in patch) { auxModels.background = patch.backgroundModelId; mT = true }
   if ('imageModelId' in patch) { auxModels.image = patch.imageModelId; mT = true }
+  if ('videoModelId' in patch) { auxModels.video = patch.videoModelId; mT = true }
   if ('visionModelId' in patch) { auxModels.vision = patch.visionModelId; mT = true }
   if ('visionMode' in patch) { auxModels.visionMode = patch.visionMode; mT = true }
   if ('translateModelId' in patch) { auxModels.translate = patch.translateModelId; mT = true }
@@ -1937,6 +1947,7 @@ async function doRefreshUnitHost(): Promise<void> {
       providerId: p.providerId,
       modelIds: p.modelIds || [],
       imageModelIds: p.imageModelIds || [],
+      videoModelIds: p.videoModelIds || [],
       ttsModelIds: p.ttsModelIds || [],
       asrModelIds: p.asrModelIds || [],
       noVisionModelIds: p.noVisionModelIds || [],
@@ -3041,6 +3052,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
 
 let pendingMainPanelTarget: MainPanelTarget | null = null
 let mainPanelReady = false
+const pendingChatHandoffs: ChatHandoff[] = []
 
 let miniSession: MiniSessionContext = { sessionId: null, runId: null }
 type ComputerChat = { window: BrowserWindow; sessionId: string; runId: string | null }
@@ -3367,7 +3379,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const wa = screen.getPrimaryDisplay().workArea
   // 位置和大小按实体键各记各的;新实体用缺省大小。记住的大小也要放得进这块屏(四周留 24px):伸出工作区的卡片一挪就会被判成贴边、折起来
   const remembered = restored?.bounds ?? miniLayouts.get(key)
-  const width = Math.min(remembered?.width ?? MINI_CARD_WIDTH, wa.width - 48), height = Math.min(remembered?.height ?? MINI_CARD_HEIGHT, wa.height - 48)
+  const width = Math.min(remembered?.width ?? MINI_CARD_WIDTH, wa.width - 48), height = Math.min(remembered?.height ?? opts?.height ?? MINI_CARD_HEIGHT, wa.height - 48)
   // 藏起来的也占位:再叫出来时不能和新开的叠在一处
   const occupied = liveMinis().map(miniBounds)
   const back = remembered && { x: remembered.x, y: remembered.y, width, height }
@@ -4866,7 +4878,7 @@ app.whenReady().then(async () => {
     // before 与写入同一队位读出(见 saveConfig);下面的内存镜像紧跟本次落盘赋值,先于下一个排队的写 → 顺序与盘面一致。
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
     if (mainWindow && !mainWindow.isDestroyed() && [
-      'modelId', 'imageModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
+      'modelId', 'imageModelId', 'videoModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
       'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',
     ].some(key => key in patch)) mainWindow.webContents.send('config:changed')
     if (patch.activityLogEnabled !== undefined) setActivityLogEnabled(patch.activityLogEnabled !== false)
@@ -5752,6 +5764,13 @@ app.whenReady().then(async () => {
     return { url: voiceInputCloudUrl(cloudUrl.replace(/\/+$/, '') + '/api', modelId, `desktop/${app.getVersion()}`), token: creds.token }
   })
   // 全局语音输入(LCL 表面规范第四期):快捷键、语音胶囊(桌面作用域浮层)、往别的应用写字都在 electron/dictation/,这里只接线。
+  // 插件的剪贴板(ctx.clipboard)与真实文件(ctx.files):规矩分别在 electron/clipboard/service.ts、electron/pluginFiles.ts
+  registerPluginClipboard({
+    isTrustedSender, userData: app.getPath('userData'), enabled: !SANDBOX,
+    isMainWindow: (id) => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id,
+    installed: (id) => findInstalledPlugin(forsionHomeDir(), id),
+  })
+  registerPluginFiles({ isTrustedSender })
   registerDictation({ isTrustedSender, globalHotkeyPause, machineOwner: MACHINE_OWNER, dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, userData: app.getPath('userData') })
 
   ipcMain.handle('asr:transcribe', async (_e, req: { audioBase64: string; dictation?: boolean; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) =>
@@ -6005,14 +6024,13 @@ app.whenReady().then(async () => {
     refreshTelemetryChannel()
     return { ok: true }
   })
-  // 下载来源:auto(按地区:大陆官网、其他地区 GitHub)/ website / github。同样落 updater 段、每次现读。
+  // 更新来源:auto(官网和 GitHub 都看)/ website / github,规则见 shared/updateSource.ts。同样落 updater 段、每次现读;改完马上重查一次。
   ipcMain.handle('updater:getSource', () => updateSourcePref())
   ipcMain.handle('updater:setSource', async (_e, v: unknown) => {
     await saveHomeSection('updater', (sec: any) => ({ ...sec, source: parseSourcePref(v) }))
-    sourcePrefChanged()
+    if (MACHINE_OWNER) sourcePrefChanged() // 更新是整机的,只有默认那台查(同 updater:check)
     return { ok: true }
   })
-  ipcMain.handle('updater:region', () => detectMainland())
   ipcMain.handle('updater:switchSource', () => switchUpdateSource())
   ipcMain.handle('updater:openInstaller', () => openUpdateInstaller())
   // What's new 弹窗:官网更新动态的已发布快照(拿不到回 null,渲染层退回打包的 CHANGELOG)
@@ -6916,6 +6934,11 @@ app.whenReady().then(async () => {
     if (key === m.key) { m.target = { ...m.target, ...entity }; return }
     m.key = key
     m.target = entity // 页面重载(崩溃自愈)回到现在显示的,而不是最初打开的那个
+    // 换到一个从没单独开过的 Space,它又说了要多高:照它的高度来(和直接打开它一样)。记过大小的不动。
+    if (target.height && !miniLayouts.has(key) && !m.dock && !m.resizeFrom) {
+      const b = miniBounds(m), wa = screen.getDisplayMatching(b).workArea, height = Math.min(target.height, wa.height - 48)
+      setMiniBounds(m, { ...b, height, y: Math.max(wa.y, Math.min(b.y, wa.y + wa.height - height - 24)) })
+    }
   })
   // 插件桌面小窗(只认主窗那份插件实例;pluginDesktopWindows 里逐条核 sender 是主窗)
   ipcMain.handle(DESKTOP_WINDOW_CHANNELS.prepare, (e, raw: unknown) => (isTrustedSender(e) ? desktopWindows().prepare(e.sender, raw) : { ok: false, reason: 'unavailable' }))
@@ -7062,9 +7085,18 @@ app.whenReady().then(async () => {
       pendingMainPanelTarget = null
     }
   })
+  // 从小窗发起的「带着内容去对话」:小窗没有完整的对话界面,草稿(可带图片)交给主窗打开。
+  ipcMain.on('window:chatHandoff', (e, raw: unknown) => {
+    const draft = isTrustedSender(e) ? normalizeChatHandoff(raw) : null
+    if (!draft) return
+    showMainWindow()
+    if (mainPanelReady && mainWindow) mainWindow.webContents.send('window:chatHandoff', draft)
+    else pendingChatHandoffs.push(draft)
+  })
   ipcMain.on('window:mainPanelReady', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
     mainPanelReady = true
+    for (const draft of pendingChatHandoffs.splice(0)) e.sender.send('window:chatHandoff', draft)
     if (pendingMainPanelTarget) { e.sender.send('window:mainPanelTarget', pendingMainPanelTarget); pendingMainPanelTarget = null }
   })
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {

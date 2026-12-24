@@ -346,10 +346,9 @@ const api = {
   /** 测试版通道:开了才会收到 x.y.z-beta.N;关着连看都看不到(feed/端点两层都隔离)。 */
   getUpdateBeta: (): Promise<boolean> => ipcRenderer.invoke('updater:getBeta'),
   setUpdateBeta: (on: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setBeta', on),
-  /** 下载来源:auto(按地区)/ website / github;region = 这台电脑在不在中国大陆(null = 没探出来)。 */
+  /** 更新来源:auto(官网和 GitHub 都看)/ website / github;改完主进程马上重查一次。 */
   getUpdateSource: (): Promise<'auto' | 'website' | 'github'> => ipcRenderer.invoke('updater:getSource'),
   setUpdateSource: (v: 'auto' | 'website' | 'github'): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setSource', v),
-  getUpdateRegion: (): Promise<boolean | null> => ipcRenderer.invoke('updater:region'),
   /** 下载中换到另一边;mac 在浏览器里开这一版 .dmg 的下载链接。 */
   switchUpdateSource: (): Promise<boolean> => ipcRenderer.invoke('updater:switchSource'),
   openUpdateInstaller: (): Promise<boolean> => ipcRenderer.invoke('updater:openInstaller'),
@@ -917,6 +916,28 @@ const api = {
     ipcRenderer.on('window:miniNudge', listener)
     return () => ipcRenderer.removeListener('window:miniNudge', listener)
   },
+  /** ctx.clipboard(shared/pluginClipboard.ts)与 ctx.files(shared/pluginFiles.ts)的桥。 */
+  pluginClipboard: {
+    status: (pluginId: string): Promise<import('../shared/pluginClipboard').ClipboardStatus> => ipcRenderer.invoke('pluginClipboard:status', pluginId),
+    watch: (pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../shared/pluginClipboard').ClipboardWatchReply> => ipcRenderer.invoke('pluginClipboard:watch', pluginId, opts),
+    unwatch: (pluginId: string): void => ipcRenderer.send('pluginClipboard:unwatch', pluginId),
+    exclude: (pluginId: string, apps: readonly string[]): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:exclude', pluginId, apps),
+    write: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:write', pluginId, item),
+    paste: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<import('../shared/pluginClipboard').ClipboardPasteReply> => ipcRenderer.invoke('pluginClipboard:paste', pluginId, item),
+    allowPaste: (): void => ipcRenderer.send('pluginClipboard:allowPaste'),
+    revoke: (pluginId: string): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:revoke', pluginId),
+    onEvent: (cb: (pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent) => void): (() => void) => {
+      const listener = (_e: unknown, pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent): void => cb(pluginId, event)
+      ipcRenderer.on('pluginClipboard:event', listener)
+      return () => ipcRenderer.removeListener('pluginClipboard:event', listener)
+    },
+  },
+  pluginFiles: {
+    stat: (paths: string[]): Promise<import('../shared/pluginFiles').HostFileInfo[]> => ipcRenderer.invoke('pluginFiles:stat', paths),
+    thumbnail: (path: string, size?: number): Promise<string | null> => ipcRenderer.invoke('pluginFiles:thumbnail', path, size),
+    dragPrepare: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragPrepared> => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
+    dragBegin: (ready: number): Promise<import('../shared/pluginFiles').DragReply> => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
+  },
   /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
   desktopWindow: {
     prepare: (req: import('../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../shared/desktopWindow').DesktopWindowPrepareReply> =>
@@ -989,6 +1010,13 @@ const api = {
     return () => ipcRenderer.removeListener('window:mainPanelTarget', listener)
   },
   mainPanelReady: (): void => ipcRenderer.send('window:mainPanelReady'),
+  /** 小窗里发起的对话草稿(可带图片)交给主窗打开。 */
+  chatHandoff: (draft: import('../shared/chatHandoff').ChatHandoff): void => ipcRenderer.send('window:chatHandoff', draft),
+  onChatHandoff: (cb: (draft: import('../shared/chatHandoff').ChatHandoff) => void): (() => void) => {
+    const listener = (_e: unknown, draft: import('../shared/chatHandoff').ChatHandoff): void => cb(draft)
+    ipcRenderer.on('window:chatHandoff', listener)
+    return () => ipcRenderer.removeListener('window:chatHandoff', listener)
+  },
   requestMainAction: (action: import('../shared/floatingPanel').MainAction, payload?: string): void => ipcRenderer.send('window:mainAction', action, payload),
   onMainAction: (cb: (action: import('../shared/floatingPanel').MainAction, payload?: string) => void): (() => void) => {
     const listener = (_e: unknown, action: import('../shared/floatingPanel').MainAction, payload?: string): void => cb(action, payload)

@@ -1,9 +1,10 @@
+import { summaryReply } from '../../../test/summaryReply.js';
 import { afterEach, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => ({ state: null as any, query: vi.fn(() => { throw new Error('thin worker has no SQL'); }) }));
 vi.mock('../../core/db.js', () => ({ query: fake.query }));
 vi.mock('../../seams/runtime.js', () => ({ deps: () => ({ state: fake.state,
   brain: { llm: { resolveModelAndKey: async () => ({ model: {}, apiKey: 'test', baseUrl: 'test', apiModelId: 'test' }),
-    buildProviderPayload: async (x: any) => x, streamProviderCompletion: async () => ({ content: '## Goal\nKeep the exact project marker CLOUD-STATE-42 and continue the conversation.' }) } },
+    buildProviderPayload: async (x: any) => x, streamProviderCompletion: async () => ({ content: summaryReply('Keep the exact project marker CLOUD-STATE-42 and continue the conversation.') }) } },
   billing: { calculateCost: async () => 0 },
 }) }));
 vi.mock('../eventBus.js', () => ({ publish: async () => 0 }));
