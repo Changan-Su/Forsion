@@ -52,6 +52,8 @@ const suites = {
   ],
   desktop: [
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
+    // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
+    'frontend/src/views/chat2/VideoCards.test.ts',
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',

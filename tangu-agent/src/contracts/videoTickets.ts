@@ -85,7 +85,8 @@ export interface VideoTicket {
   prompt: string;
   params: VideoParams;
   modelName: string;
-  frames: { first?: { name: string }; last?: { name: string } };
+  /** `version` changes with the picture, so clients know when to fetch it again. */
+  frames: { first?: { name: string; version: string }; last?: { name: string; version: string } };
   clips: VideoClipView[];
   /** The user stopped waiting; the clip is still saved when it is finished. */
   notWaiting?: boolean;

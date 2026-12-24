@@ -1,0 +1,72 @@
+/* 视频单子(VideoCards.tsx):确认卡在对话末尾的卡片堆里,在拍 / 拍好 / 没拍成画在要片子的那条消息下面。
+   尺寸照方案图 r2-card.html;窄列(≤520px)按钮 40px 高、参数换到整行。 */
+.t2v-main { display: flex; gap: 14px; align-items: flex-start; margin-top: 4px; }
+.t2v-thumb { position: relative; flex: none; width: 148px; height: 83px; overflow: hidden; border-radius: var(--radius-sm); background: var(--overlay-light); }
+.t2v-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.t2v-badge { position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: var(--radius-xs); background: rgba(15, 20, 26, .58); color: #fff; font-size: var(--ui-font-caption); line-height: 16px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.t2v-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.t2v-prompt { display: block; width: 100%; margin: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-body); line-height: 1.55; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+button.t2v-prompt { cursor: text; border-radius: var(--radius-xs); }
+button.t2v-prompt:hover { background: var(--overlay-light); box-shadow: 0 0 0 4px var(--overlay-light); }
+button.t2v-prompt:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-line); outline-offset: 3px; }
+.t2v-prompt[data-empty] { color: var(--text-muted); }
+textarea.t2v-prompt { resize: none; outline: none; min-height: 1.55em; max-height: 40vh; border-radius: var(--radius-xs); box-shadow: 0 0 0 4px var(--overlay-light); background: var(--overlay-light); }
+textarea.t2v-prompt::placeholder { color: var(--text-muted); }
+.t2v-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.t2v-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); white-space: nowrap; cursor: pointer; }
+.t2v-btn:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
+.t2v-btn:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-line); outline-offset: 1px; }
+.t2v-btn:disabled { opacity: .4; cursor: default; }
+.t2v-btn.soft { background: var(--overlay-light); color: var(--text); }
+.t2v-btn.soft:hover:not(:disabled) { background: var(--overlay-medium); }
+.t2v-btn.fill { padding: 0 14px; background: var(--action-fill); color: var(--on-action); font-weight: 500; }
+.t2v-btn.fill:hover:not(:disabled) { background: var(--action-fill-hover); color: var(--on-action); }
+.t2v-chips .t2v-btn { height: 26px; padding: 0 6px 0 9px; gap: 3px; max-width: 100%; font-variant-numeric: tabular-nums; }
+.t2v-chips .t2v-btn > span { overflow: hidden; text-overflow: ellipsis; }
+.t2v-chips .t2v-btn[aria-expanded='true'] { background: var(--overlay-medium); }
+.t2v-chips .t2v-btn[data-fixed] { padding-right: 9px; cursor: default; }
+.t2v-chips .t2v-btn[data-fixed]:disabled { opacity: 1; color: var(--text-muted); }
+.t2v-foot { display: flex; align-items: center; gap: 6px; margin-top: 11px; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.t2v-foot > .t2v-est { flex: 1; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.t2v-est[data-short] { color: var(--danger); }
+.t2v-note { margin-top: 9px; font-size: var(--ui-font-meta); line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+.t2c-apv-body.is-arming .t2v-foot { pointer-events: none; }
+.t2c-apv-body.is-arming .t2v-foot > .t2v-btn { opacity: .55; }
+
+/* 消息里 */
+.t2v { display: flex; flex-direction: column; gap: 10px; }
+.t2v .inline-set-meta { flex-wrap: wrap; }
+.t2v .inline-set-name { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.t2v .inline-set-name:hover { color: var(--text); }
+.t2v .inline-set-link:disabled { opacity: .5; cursor: default; }
+/* 长边 372;竖着拍的按同一条长边收窄 */
+.t2v-screen { position: relative; display: block; box-sizing: border-box; max-width: 100%; overflow: hidden; border-radius: var(--radius-md); background: var(--overlay-light); }
+.t2v-screen > img, .t2v-screen > video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.t2v-play { position: absolute; left: 50%; top: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(15, 20, 26, .52); color: #fff; cursor: pointer; }
+.t2v-play:hover { background: rgba(15, 20, 26, .7); }
+.t2v-play:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.t2v-play > svg { fill: currentColor; margin-left: 2px; }
+.t2v-wait > img { opacity: .42; filter: saturate(.55); object-fit: cover; }
+.t2v-wait > span { position: absolute; left: 12px; bottom: 10px; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 7px; padding: 4px 9px; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text); font-size: var(--ui-font-meta); font-variant-numeric: tabular-nums; }
+.t2v-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-ink); }
+.t2v-thumbvid { display: block; width: 100%; height: 100%; object-fit: cover; }
+.t2v .inline-set-thumb { width: 84px; height: 48px; }
+.t2v-fail { display: flex; align-items: flex-start; gap: 6px; font-size: var(--ui-font-meta); line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+.t2v-fail > svg { flex: none; margin-top: 2px; color: var(--danger); }
+/* 输入框上方那一行 */
+.t2v-strip { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; height: 26px; margin: 0 0 8px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: var(--bg-card); box-shadow: var(--card-shadow-low); color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); cursor: pointer; }
+.t2v-strip:hover { color: var(--text); }
+
+@container (max-width: 520px) {
+  .t2v-main { flex-wrap: wrap; gap: 10px; }
+  .t2v-col { display: contents; }
+  .t2v-thumb { width: 98px; height: 55px; }
+  .t2v-prompt { flex: 1; min-width: 0; font-size: var(--ui-font-meta); }
+  .t2v-chips { flex-basis: 100%; }
+  .t2v-chips .t2v-btn { height: 34px; padding: 0 9px 0 12px; }
+  .t2v-foot { flex-wrap: wrap; }
+  .t2v-foot > .t2v-est { flex: 1 0 100%; margin-bottom: 4px; }
+  .t2v-foot > .t2v-btn { height: 40px; }
+  .t2v-foot > .t2v-btn.fill { flex: 1; justify-content: center; }
+  .t2v .inline-set-link { min-height: 32px; }
+}

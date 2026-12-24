@@ -21,6 +21,8 @@ import { motion } from '../../theme/motionTokens'
 import { registerMessages, useI18n } from '../../i18n'
 import type { TrayItem } from './approvalQueue'
 import type { PendingCreation, PendingHuman, PendingTask } from './pendingTasks'
+import { useFocusedTicket, type PendingVideo } from './videoTickets'
+import { VideoTicketCard } from './VideoCards'
 import { HumanUpdateCard } from '../../components/HumanUpdateCard'
 import { CreationCardView } from './CreationCards'
 import { useApp } from '../../stores/appStore'
@@ -48,11 +50,11 @@ export interface EngineNoticeItem { kind: 'notice'; id: string; messageId: strin
  *  审批仍挂在子会话自己的消息上、按子会话的 run 兑现;私聊只是多了一个看得见、点得着的地方。 */
 export interface ChildApprovalItem { kind: 'child-approval'; id: string; messageId: string; childId: string; childTitle: string; req: ApprovalRequest }
 
-/** 卡片堆里的一项:挡着 agent 的(审批 / 提问 / 计划,Muse 的后台审批)在前;不挡的(任务卡、协作请求、作品卡)垫底。 */
-export type DeckItem = TrayItem | MuseApprovalItem | PendingTask | PendingHuman | PendingCreation | MuseCardItem | EngineNoticeItem | ChildApprovalItem
+/** 卡片堆里的一项:挡着 agent 的(审批 / 提问 / 计划,Muse 的后台审批)在前;不挡的(任务卡、协作请求、作品卡、视频卡)垫底。 */
+export type DeckItem = TrayItem | MuseApprovalItem | PendingTask | PendingHuman | PendingCreation | PendingVideo | MuseCardItem | EngineNoticeItem | ChildApprovalItem
 
 /** 挡着 agent(或 Muse)往下走的:来了就顶到最上面。 */
-const blocks = (i: DeckItem): boolean => i.kind !== 'task' && i.kind !== 'human' && i.kind !== 'creation' && i.kind !== 'muse-card'
+const blocks = (i: DeckItem): boolean => i.kind !== 'task' && i.kind !== 'human' && i.kind !== 'creation' && i.kind !== 'video' && i.kind !== 'muse-card'
 
 const ARM_MS = 350
 
@@ -222,6 +224,10 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
   // 钉住展开项:缺省那项一显示就钉住 —— 之后插到它前面的新条目(并行团队里排在前面的成员晚来的审批 / 提问)
   // 只垫到后面,不把正在看的这项顶掉(草稿会丢,冷却过后还会点到顶上来的那张)。它离开列表才回落到最早那项。
   useEffect(() => { if (curId && curId !== openId) setOpenId(curId) }, [curId, openId])
+  // 「再来一条」「放回来」出的视频卡:直接翻到它
+  const focused = useFocusedTicket()
+  const focusId = focused && items.some((i) => i.id === `video:${focused}`) ? `video:${focused}` : null
+  useEffect(() => { if (focusId) setOpenId(focusId) }, [focusId])
   // 换卡冷却:批完一项,下一项原地顶上来 —— 连点两下不能把没看过的下一项也批了 / 答了。
   // 展开项一换(含新出现),编号行先不接收点击和按键(ChoiceRows 读 ChoiceDeck.armed),ARM_MS 后才生效。
   // 每次换上都重新冷却:A → B → 冷却没过又翻回 A,armedId 还是 A 的话 A 会立刻能批(Codex 12-19)。布局期先撤,绘制前就锁上
@@ -362,6 +368,9 @@ export function ApprovalTray({ items, onDecide, onDecideIn, onAnswer, onTask, se
                 <HumanUpdateCard key={cur.id} changes={cur.changes} cfg={cfg} sessionId={sessionId || ''} agentName={cur.agentName} inDeck />
               ) : cur.kind === 'creation' ? (
                 <div className="t2-tasks"><CreationCardView key={cur.id} card={cur.card} sessionId={sessionId} /></div>
+              ) : cur.kind === 'video' ? (
+                // 冷却由卡自己接(ChoiceDeck.armed);开拍 / 不拍了之后单子换状态,它离开卡片堆
+                sessionId ? <VideoTicketCard key={cur.id} ticket={cur.ticket} sessionId={sessionId} /> : null
               ) : cur.kind === 'task' ? (
                 // 落点与锁都在 TaskCards 里(按会话 + 内容记处理过没);处理完它离开卡片堆,写卡那条回答下面留一行结局。
                 // Muse 提的待办按引擎里的真状态给按钮(MuseTodoCards,同流里与收件箱)
@@ -419,6 +428,10 @@ function deckHead(cur: DeckItem, t: Tr): { kind: string; why: string; whyAttrs?:
   if (cur.kind === 'muse-card') return { kind: t('deck.kind.task'), why: '' }
   if (cur.kind === 'muse-approval') return { kind: t('deck.kind.muse'), why: '' }
   if (cur.kind === 'notice') return { kind: t('deck.kind.notice'), why: '' }
+  if (cur.kind === 'video') {
+    const { from } = cur.ticket
+    return { kind: t('video.kind'), why: join(from ? (from.title ? t('video.fromChild', { title: from.title }) : t('video.fromChildUntitled')) : '', t('video.why')) }
+  }
   if (cur.kind === 'human') return { kind: t('deck.kind.human'), why: cur.agentName ? t('deck.from', { name: cur.agentName }) : '' }
   return { kind: t('deck.kind.creation'), why: '' }
 }

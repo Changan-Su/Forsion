@@ -29,16 +29,17 @@ export function maySpend(headers: AuthRequest['headers']): boolean {
 }
 const owner = (req: AuthRequest, res: Response, next: NextFunction) => {
   if (maySpend(req.headers)) return next();
-  res.status(403).json({ code: 'view_only', detail: 'Sign in to the same Forsion account on this device to change or start a video.' });
+  res.status(403).json({ code: 'view_only', error: 'view_only', detail: 'Sign in to the same Forsion account on this device to change or start a video.' });
 };
 const answer = (fn: (req: AuthRequest, res: Response) => Promise<unknown>) => async (req: AuthRequest, res: Response) => {
   try { const body = await fn(req, res); if (!res.headersSent) res.json(body); }
   catch (error: any) {
     if (res.headersSent) return;
-    if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, detail: error.message });
-    if (error instanceof VideoRefusedError) return void res.status(409).json({ code: error.code, detail: error.message, ...(error.quote ? { quote: error.quote } : {}) });
+    if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, error: error.code, detail: error.message });
+    if (error instanceof VideoRefusedError) return void res.status(409).json({ code: error.code, error: error.code, detail: error.message, ...(error.quote ? { quote: error.quote } : {}) });
     const offline = error instanceof LlmError || error?.name === 'TimeoutError' || error instanceof TypeError; // fetch 连不上抛 TypeError
-    res.status(offline ? 502 : 500).json({ code: offline ? 'unreachable' : 'failed', detail: error?.message || 'video request failed' });
+    const code = offline ? 'unreachable' : 'failed';
+    res.status(offline ? 502 : 500).json({ code, error: code, detail: error?.message || 'video request failed' });
   }
 };
 const me = (req: AuthRequest) => req.user!.userId;

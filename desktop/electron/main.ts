@@ -631,6 +631,7 @@ interface DirectProviderConfig {
   apiKey?: string
   modelIds?: string[]
   imageModelIds?: string[]
+  videoModelIds?: string[]
   ttsModelIds?: string[]
   asrModelIds?: string[]
   /** 该 provider 里**没有**多模态的模型(黑名单;默认认为都能看图)。命中的模型遇图会转交辅助视觉模型。 */
@@ -823,6 +824,8 @@ interface TanguStoredConfig {
   /** 辅助模型 · LLM(后台/特殊 agent 用;落 config.json models.background;缺省=跟随 app 级槽)。 */
   backgroundModelId: string
   imageModelId: string
+  /** 默认视频模型(generate_video 出单时用;落 config.json models.video;缺省 = 云端默认)。 */
+  videoModelId: string
   /** 辅助模型 · 图像识别(主模型无原生视觉时的看图兜底 + 非聊天识图;落 config.json models.vision)。 */
   visionModelId: string
   /** 图像识别何时介入:auto(仅主模型无视觉)/ always(所有图先转文字)/ off。落 config.json models.visionMode。 */
@@ -959,6 +962,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   modelId: '',
   backgroundModelId: '',
   imageModelId: '',
+  videoModelId: '',
   visionModelId: '',
   visionMode: 'auto',
   translateModelId: '',
@@ -1254,6 +1258,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     ...(home.models !== undefined ? {
       backgroundModelId: auxModels.background || '',
       imageModelId: auxModels.image || '',
+      videoModelId: auxModels.video || '',
       visionModelId: auxModels.vision || '',
       translateModelId: auxModels.translate || '',
       fimModelId: auxModels.fim || '',
@@ -1338,6 +1343,7 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('asrBackend' in patch) { asr.backend = patch.asrBackend; aT = true }
   if ('backgroundModelId' in patch) { auxModels.background = patch.backgroundModelId; mT = true }
   if ('imageModelId' in patch) { auxModels.image = patch.imageModelId; mT = true }
+  if ('videoModelId' in patch) { auxModels.video = patch.videoModelId; mT = true }
   if ('visionModelId' in patch) { auxModels.vision = patch.visionModelId; mT = true }
   if ('visionMode' in patch) { auxModels.visionMode = patch.visionMode; mT = true }
   if ('translateModelId' in patch) { auxModels.translate = patch.translateModelId; mT = true }
@@ -1935,6 +1941,7 @@ async function doRefreshUnitHost(): Promise<void> {
       providerId: p.providerId,
       modelIds: p.modelIds || [],
       imageModelIds: p.imageModelIds || [],
+      videoModelIds: p.videoModelIds || [],
       ttsModelIds: p.ttsModelIds || [],
       asrModelIds: p.asrModelIds || [],
       noVisionModelIds: p.noVisionModelIds || [],
@@ -4862,7 +4869,7 @@ app.whenReady().then(async () => {
     // before 与写入同一队位读出(见 saveConfig);下面的内存镜像紧跟本次落盘赋值,先于下一个排队的写 → 顺序与盘面一致。
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
     if (mainWindow && !mainWindow.isDestroyed() && [
-      'modelId', 'imageModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
+      'modelId', 'imageModelId', 'videoModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
       'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',
     ].some(key => key in patch)) mainWindow.webContents.send('config:changed')
     if (patch.activityLogEnabled !== undefined) setActivityLogEnabled(patch.activityLogEnabled !== false)

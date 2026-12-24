@@ -454,13 +454,14 @@ function clipsOf(row: TicketRow): VideoClipView[] {
   }));
 }
 /** viewedFrom = 正在看的那条对话:别的会话替它要的才写 from。 */
+const shownFrame = (f: Frame) => ({ name: f.name, version: f.sha256.slice(0, 12) });
 export function ticketView(row: TicketRow, viewedFrom = row.sessionId): VideoTicket {
   const { data } = row;
   return {
     id: row.id, sessionId: row.sessionId, anchorId: data.anchorId, rev: row.rev, state: row.state,
     ...(row.sourceSessionId !== viewedFrom ? { from: { sessionId: row.sourceSessionId, title: row.sourceTitle ?? '' } } : {}),
     prompt: data.prompt, params: data.params, modelName: data.modelName,
-    frames: { ...(data.frames.first ? { first: { name: data.frames.first.name } } : {}), ...(data.frames.last ? { last: { name: data.frames.last.name } } : {}) },
+    frames: { ...(data.frames.first ? { first: shownFrame(data.frames.first) } : {}), ...(data.frames.last ? { last: shownFrame(data.frames.last) } : {}) },
     clips: clipsOf(row), ...(data.notWaiting ? { notWaiting: true } : {}), ...(data.notice ? { notice: data.notice } : {}),
     ...(row.state === 'shooting' && troubles.has(row.id) ? { trouble: troubles.get(row.id) } : {}),
     openedAt: data.openedAt, createdAt: row.createdAt,

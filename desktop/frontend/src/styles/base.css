@@ -1125,6 +1125,7 @@ a:hover { color: var(--accent-ink); }
 .ctx-menu .ctx-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-menu .ctx-detail { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
 .ctx-menu .ctx-check { margin-left: auto; color: var(--text-muted); }
+.ctx-menu .ctx-check:has(+ .ctx-shortcut) { margin-left: -2px; } /* 行尾有短值时勾跟着文字,短值占右边 */
 /* 带两行项的是选择菜单,走 select 宽度(操作菜单的 184px 会把「打开文件夹作为智库…」挤折行) */
 .ctx-menu:has(.ctx-detail) { width: var(--menu-select-width); max-width: min(var(--menu-select-width), calc(100vw - 16px)); }
 

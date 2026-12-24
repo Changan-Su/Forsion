@@ -84,7 +84,7 @@ async function notify(ctx: ToolContext, row: TicketRow): Promise<void> {
   if (ctx.runOrigin !== 'unattended' && ctx.runOrigin !== 'channel') return;
   const body = row.data.prompt.slice(0, 600);
   await sendInboxMessage(ctx.userId, {
-    title: '有一段视频等你开拍 · A video is waiting for you to start it', body: `${body}\n\n打开这条对话,在卡上点「开拍」才会拍。\nOpen the conversation and press Shoot on the card; nothing is filmed until you do.`,
+    title: '有一段视频等你开拍 · A video is waiting for you to start it', body: `${body}\n\n打开这条对话,在卡上点「开拍」才会拍。\nOpen the conversation and press Film on the card; nothing is filmed until you do.`,
     senderId: ctx.agentSlug || DEFAULT_AGENT_SLUG, ...(ctx.runOrigin === 'channel' ? { forward: false } : {}),
   }).then((r) => { if (!r.ok) console.warn('[generate_video] notice not delivered:', r.error); }, () => {});
 }
