@@ -476,9 +476,9 @@ export interface GitSettings {
   identityEmail: string
 }
 
-// ── 跨生态 MCP 发现(desktop discovery:scan;~/.claude、~/.codex、~/.hermes)──
+// ── 跨生态 MCP 发现(desktop discovery:scan;electron/discovery/types.ts)──
 
-export type DiscoveryEcosystem = 'claude-code' | 'codex' | 'hermes'
+export type DiscoveryEcosystem = 'claude-code' | 'codex' | 'hermes' | 'kimi-code' | 'zcode' | 'antigravity'
 
 export interface DiscoveredMcp {
   ecosystem: DiscoveryEcosystem
