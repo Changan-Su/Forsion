@@ -13,7 +13,7 @@ import { fileReferenceKey } from '../../store/fileIdentity'
  *  数据经 dbStore 按 ref 共享 → 同一 db 的多处嵌入(同页多块/多标签)实时互通、写穿防抖落盘。
  *  排序仅视图态不写盘(文件 rows 顺序即规范顺序);列类型切换非破坏(coerceForDisplay 宽容显示)。
  *  弹层(选项/列菜单)用 fixed 定位:表格外层是 overflow 滚动层,absolute 会被裁剪。 */
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   COLUMN_TYPES,
@@ -37,7 +37,7 @@ import {
   type DbViewType,
 } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, OP_LABEL, STAT_LABEL, UNARY_OPS, applyFilters, applySorts, computeStat, statOptionsFor } from '@amadeus-shared/db/viewQuery'
-import { evalRowFormulas, renameColumnAndFormulas, todayStr } from '@amadeus-shared/db/formula'
+import { evalRowFormulas, isErrorValue, LOOKUP_AGGS, nowStr, renameColumnAndFormulas, todayStr } from '@amadeus-shared/db/formula'
 import { computeRowsLookups, isBackLookup } from '@amadeus-shared/db/lookup'
 import { backLinkEdit, backLinkSet, isLinksProjection, projectionIssue } from '@amadeus-shared/db/backlink'
 import { orderColumns } from '@amadeus-shared/db/viewCols'
@@ -51,6 +51,7 @@ import './menuSurface.css'
 import { dbIcon } from './databaseIcons'
 import './databaseSurface.css'
 import { RowPeek } from './RowPeek'
+import { OPTION_COLOR_NAMES, optionColorClass, optionColorOf, withOptionColor, type OptionColorName } from './optionColors'
 import { ListBody } from './ListBody'
 import { cellDraftValue, nextGridCellIndex, type GridMove } from './cellInteraction'
 import { buildTree } from '@amadeus-shared/db/tree'
@@ -135,6 +136,21 @@ registerMessages({
   'dbembed.agg.sum': { zh: '求和', en: 'Sum' },
   'dbembed.agg.avg': { zh: '平均', en: 'Average' },
   'dbembed.agg.join': { zh: '拼接', en: 'Join' },
+  'dbembed.agg.showunique': { zh: '去重后拼接', en: 'Join unique values' },
+  'dbembed.agg.unique': { zh: '去重计数', en: 'Count unique values' },
+  'dbembed.agg.empty': { zh: '空值计数', en: 'Count empty' },
+  'dbembed.agg.notempty': { zh: '非空计数', en: 'Count not empty' },
+  'dbembed.agg.pctempty': { zh: '空值占比', en: 'Percent empty' },
+  'dbembed.agg.pctnotempty': { zh: '非空占比', en: 'Percent not empty' },
+  'dbembed.agg.median': { zh: '中位数', en: 'Median' },
+  'dbembed.agg.min': { zh: '最小值', en: 'Min' },
+  'dbembed.agg.max': { zh: '最大值', en: 'Max' },
+  'dbembed.agg.earliest': { zh: '最早日期', en: 'Earliest date' },
+  'dbembed.agg.latest': { zh: '最晚日期', en: 'Latest date' },
+  'dbembed.agg.checked': { zh: '已勾选计数', en: 'Count checked' },
+  'dbembed.agg.unchecked': { zh: '未勾选计数', en: 'Count unchecked' },
+  'dbembed.agg.pctchecked': { zh: '已勾选占比', en: 'Percent checked' },
+  'dbembed.agg.pctunchecked': { zh: '未勾选占比', en: 'Percent unchecked' },
   'dbembed.chartKind.bar': { zh: '条形', en: 'Bar' },
   'dbembed.chartKind.line': { zh: '折线', en: 'Line' },
   'dbembed.chartKind.donut': { zh: '环形', en: 'Donut' },
@@ -229,6 +245,19 @@ registerMessages({
   // 选项弹层
   'dbembed.optMulti': { zh: '多选（点击切换）', en: 'Multi-select (click to toggle)' },
   'dbembed.optSingle': { zh: '选择一项', en: 'Pick one' },
+  'dbembed.optColorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
+  'dbembed.optColorAuto': { zh: '自动（按选项顺序）', en: 'Automatic (by option order)' },
+  'dbembed.optColor.red': { zh: '红', en: 'Red' },
+  'dbembed.optColor.orange': { zh: '橙', en: 'Orange' },
+  'dbembed.optColor.yellow': { zh: '黄', en: 'Yellow' },
+  'dbembed.optColor.green': { zh: '绿', en: 'Green' },
+  'dbembed.optColor.teal': { zh: '青', en: 'Teal' },
+  'dbembed.optColor.blue': { zh: '蓝', en: 'Blue' },
+  'dbembed.optColor.purple': { zh: '紫', en: 'Purple' },
+  'dbembed.optColor.magenta': { zh: '粉', en: 'Pink' },
+  'dbembed.optColor.grey': { zh: '灰', en: 'Gray' },
+  'dbembed.optColor.brown': { zh: '棕', en: 'Brown' },
+  'dbembed.backToOptions': { zh: '返回选项', en: 'Back to options' },
   'dbembed.optEmpty': { zh: '还没有选项，在下面输入并回车创建。', en: 'No options yet — type below and press Enter to create one.' },
   'dbembed.clear': { zh: '清空', en: 'Clear' },
   'dbembed.optNewPlaceholder': { zh: '回车新增选项…', en: 'Press Enter to add an option…' },
@@ -244,7 +273,7 @@ registerMessages({
   'dbembed.formulaSec': { zh: '公式', en: 'Formula' },
   'dbembed.formulaSecHint': { zh: '公式（列引用写 {列名}）', en: 'Formula (reference a column as {column name})' },
   'dbembed.formulaPlaceholder': { zh: '如 {单价}*{数量} 或 if（{完成},"✓","…"）', en: 'e.g. {unit price}*{item count} or if({is done},"✓","…")' },
-  'dbembed.formulaHelp': { zh: '支持 + - * / % 比较逻辑与 if / round / len / concat / contains / days / today 等', en: 'Supports + - * / %, comparisons and logic, plus if / round / len / concat / contains / days / today and more' },
+  'dbembed.formulaHelp': { zh: '支持 + - * / % 比较逻辑与 if / ifs / round / len / concat / contains 等；日期用 today / now / dateAdd / dateBetween / format，如 dateAdd({开始日期}, 7, "days")', en: 'Supports + - * / %, comparisons and logic, plus if / ifs / round / len / concat / contains and more. For dates: today / now / dateAdd / dateBetween / format, e.g. dateAdd({start date}, 7, "days")' },
   'dbembed.numFmtSec': { zh: '数字格式', en: 'Number format' },
   'dbembed.precision': { zh: '小数位', en: 'Decimals' },
   'dbembed.precisionPlaceholder': { zh: '跟随原值', en: 'Match the value' },
@@ -393,8 +422,25 @@ const EXTRA_META: Record<string, { icon: ReactNode; labelKey: string }> = {
 }
 /** 计算列(公式/引用):单元格只读,值由渲染管道物化,不落盘(判据单源在 rowLink.ts,芯片显示列禁选也用它)。 */
 const isComputed = isComputedCol
-const LOOKUP_AGGS = ['first', 'count', 'sum', 'avg', 'join'] as const
-const LOOKUP_AGG_KEY: Record<string, string> = { first: 'dbembed.agg.first', count: 'dbembed.agg.count', sum: 'dbembed.agg.sum', avg: 'dbembed.agg.avg', join: 'dbembed.agg.join' }
+/** 只对日期 / 勾选 / 数字目标列有意义的汇总方式;其余的对任何列都能算。 */
+const DATE_AGGS = new Set<string>(['earliest', 'latest'])
+const CHECK_AGGS = new Set<string>(['checked', 'unchecked', 'pctchecked', 'pctunchecked'])
+const NUMBER_AGGS = new Set<string>(['sum', 'avg', 'median', 'min', 'max'])
+/** 汇总方式的名字;不认识的(新版本写的)显示原文。 */
+const aggLabel = (agg: string, t: (key: string) => string): string => ((LOOKUP_AGGS as readonly string[]).includes(agg) ? t(`dbembed.agg.${agg}`) : agg)
+/** 汇总菜单列哪些方式:按目标列类型滤掉一定算不出东西的;公式列的结果类型说不准,全列。
+ *  notempty 与 count 是同一个数,只在已经选着它时列出来(导入的表会写它);不认识的方式也照列,别让菜单里没有当前值。 */
+const lookupAggsFor = (target: DbColumn | undefined, current: string): string[] => {
+  const base = target ? resolveBaseType(target.type) : null
+  const any = !target || target.type === 'formula'
+  const date = !!target && isDateish(target)
+  const list = LOOKUP_AGGS.filter((a) => a === current
+    || (a !== 'notempty'
+      && (!DATE_AGGS.has(a) || any || date || base === 'text')
+      && (!CHECK_AGGS.has(a) || any || base === 'checkbox')
+      && (!NUMBER_AGGS.has(a) || any || (!date && base !== 'checkbox'))))
+  return (list as string[]).includes(current) ? list : [...list, current]
+}
 const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i
 
 /** 列元数据(图标/名):自定义注册类型优先,否则内置扩展/primitive,再否则回退显示 type 字符串。 */
@@ -443,14 +489,22 @@ const kindOfIn = (cols: DbColumn[]) => (colId: string): ColumnType | null => {
 const CHIP_ORDER = [8, 5, 3, 2, 6, 1, 4, 7, 0]
 /** chip 色板类。select / 多选:按选项在列选项池里的**顺序**取色(第一个选项一般是起点「计划中 / 待办」,给中性灰);
  *  拖动选项顺序就换色。不在池里的值(老数据、关联行标题)照旧按 label 字符串哈希 → 同名恒同色。
- *  色板是内容色(区分选项)而非主题色,定义在 amadeus-host.css 的 .amx-db 段;宿主给了 meta.tone 的不走这里。 */
-export const chipClass = (label: string, options?: readonly string[]): string => {
+ *  色板是内容色(区分选项)而非主题色,定义在 amadeus-host.css 的 .amx-db 段;宿主给了 meta.tone 的不走这里。
+ *  colors = 列上的自选颜色(DbColumn.optionColors),选过的压过上面两条。 */
+export const chipClass = (label: string, options?: readonly string[], colors?: Record<string, string>): string => {
+  const picked = optionColorOf(label, colors)
+  if (picked) return optionColorClass(picked)
   const i = options ? options.indexOf(label) : -1
   if (i >= 0) return `amx-chip-c${CHIP_ORDER[i % CHIP_ORDER.length]}`
   let h = 0
   for (let i = 0; i < label.length; i++) h = (h * 31 + label.charCodeAt(i)) | 0
   return `amx-chip-c${Math.abs(h) % 10}`
 }
+
+/** 计算列(公式 / 引用)一格的显示文字:数字照本列的显示格式,日期时刻的 T 换成空格(同「创建时间」列),其余原样。 */
+const computedText = (raw: CellValue | undefined, col: DbColumn): string =>
+  raw == null ? '' : Array.isArray(raw) ? raw.join(', ') : typeof raw === 'boolean' ? (raw ? '✓' : '✗')
+  : typeof raw === 'number' ? formatNumber(raw, col) : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw) ? raw.replace('T', ' ') : String(raw)
 
 /** 列宽夹取:太窄列头没法点,太宽失控;与 CSS 弹性列 minmax(140px,1fr) 并存。 */
 const clampW = (w: number): number => Math.min(800, Math.max(100, w))
@@ -1055,6 +1109,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     }))
   }
 
+  const setOptionColor = (colId: string, label: string, color?: OptionColorName): void => {
+    if (readOnly) return
+    m((d) => ({ ...d, columns: d.columns.map((c) => (c.id === colId ? { ...c, optionColors: withOptionColor(c.optionColors, label, color) } : c)) }))
+  }
+
   /** 卡片/事件标题 = 首列(身份列)显示值;待办清单的标题列是行内 Markdown,这里读纯文字(不露 `**`)。 */
   const rowTitle = (r: DbRow): string => (mdTitleCol ? inlineMarkdownToPlain(dbRowTitle(db, r)) : dbRowTitle(db, r)) || t('dbembed.untitled')
   /** 单元格环境(附件/关联表列用);env 身份跟 refDbs 走,目标库更新时 Cell 重渲染。 */
@@ -1164,19 +1223,31 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     return () => clearTimeout(timer)
   }, [dayKey])
 
+  // now() 按分钟换键;没有公式用到它(含引用列指到的目标表)就不起计时器,省得整表每分钟白算一遍。
+  const usesNow = [db, ...(db.columns.some((c) => c.type === 'lookup') ? refDbs : [])]
+    .some((d) => d?.columns.some((c) => c.type === 'formula' && /\bnow\s*\(/i.test(c.formula ?? '')))
+  const [nowKey, setNowKey] = useState(nowStr)
+  useEffect(() => {
+    if (!usesNow) return
+    setNowKey(nowStr())
+    const timer = setInterval(() => setNowKey(nowStr()), 15_000)
+    return () => clearInterval(timer)
+  }, [usesNow])
+  const minuteKey = usesNow ? nowKey : undefined
+
   // 计算列物化:lookup 先(公式可引用其结果)再整行公式;只进呈现管道,绝不落盘。
   const compRows: DbRow[] = useMemo(() => {
     const lookupCols = db.columns.filter((c) => c.type === 'lookup')
     if (!lookupCols.length && !db.columns.some((c) => c.type === 'formula')) return baseRows
     // 正向/多值/反向三种 lookup 都在 shared/db/lookup.ts(引擎物化同一份);这里只负责喂目标库。
-    const opts = { today: dayKey }
+    const opts = { today: dayKey, now: minuteKey }
     const lookups = lookupCols.length ? computeRowsLookups(db, baseRows, refDbByPath, opts) : null
     return baseRows.map((r, i) => {
       const cells = { ...r.cells, ...lookups?.[i] }
       return { ...r, cells: { ...cells, ...evalRowFormulas(db.columns, cells, opts) } }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refDbByPath 只依赖 refPaths/refDbs(已在列)
-  }, [baseRows, db.columns, refDbs, refPaths, dayKey])
+  }, [baseRows, db.columns, refDbs, refPaths, dayKey, minuteKey])
 
   // 行管道:每视图筛选(AND/OR)→ 每视图排序(多列逐层;都存在视图配置里,不动文件 rows 顺序)。
   // 行拖拽重排。⚠️ 只在「无排序、无筛选/搜索、无分组、无层级」时开放:呈现出来的 rows 是合成结果,
@@ -1366,10 +1437,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         return { ...common, text: fileRefs(raw).map((ref) => ref.replace(/\\/g, '/').split('/').pop() || ref).join(', ') }
       }
       if (isComputed(col.type)) {
-        const text = raw == null ? '' : Array.isArray(raw) ? raw.join(', ')
-          : typeof raw === 'boolean' ? (raw ? '✓' : '✗')
-          : typeof raw === 'number' ? formatNumber(raw, col) : String(raw)
-        return { ...common, text }
+        return { ...common, text: computedText(raw, col) }
       }
       if (base === 'number') {
         const number = value as number | null
@@ -1649,7 +1717,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           view={view}
           colIcon={(ct) => colMeta(ct).icon}
           renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
-          renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} onClose={p.onClose} />}
+          renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={p.onClose} />}
           onSubmit={(draft) => addRow(draft)}
           onGoTable={() => { const tv = views.find((v) => !['kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(v.type)); if (tv) pickView(tv) }}
         />
@@ -1912,7 +1980,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     aria-expanded={!collapsed}
                   >
                     <span className="amx-db-groupcaret" data-open={!collapsed || undefined}>▸</span>
-                    <span className={g.value === null ? 'amx-db-lane-none' : `amx-db-chip ${typeof g.value === 'string' ? chipClass(g.value, tableGroupCol?.options) : chipClass(groupLabel(g))}`}>{groupLabel(g)}</span>
+                    <span className={g.value === null ? 'amx-db-lane-none' : `amx-db-chip ${typeof g.value === 'string' ? chipClass(g.value, tableGroupCol?.options, tableGroupCol?.optionColors) : chipClass(groupLabel(g))}`}>{groupLabel(g)}</span>
                     <span className="amx-db-lane-count">{g.rows.length}</span>
                   </button>
                   {!collapsed && renderFolded(g.rows)}
@@ -1971,7 +2039,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         </PopShell>
       )}
       {pop && popCol && popRow && pop.kind === 'options' && (
-        <OptionsPop x={pop.x} y={pop.y} anchorTop={pop.anchorTop} col={popCol} row={popRow} setCell={setCell} createOption={createOption} onClose={() => setPop(null)} />
+        <OptionsPop x={pop.x} y={pop.y} anchorTop={pop.anchorTop} col={popCol} row={popRow} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={() => setPop(null)} />
       )}
       {pop && pop.kind === 'folder' && (
         <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
@@ -2122,10 +2190,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           body={isNoteView ? undefined : popRow.body}
           onBodyChange={isNoteView || readOnly ? undefined : (body) => m((d) => ({ ...d, version: Math.max(d.version, 2), rows: d.rows.map((r) => r.id === popRow.id ? { ...r, body } : r) }))}
           readOnly={readOnly}
+          linkSource={vault && !readOnly && !memory ? dbPath : undefined}
         >
           <RowEditor key={popRow.id}
             db={db} row={popRow} pagePath={pagePath} env={cellEnv} setCell={setCell}
-            createOption={createOption} readOnly={readOnly} titleColId={peekTitleCol}
+            createOption={createOption} setOptionColor={setOptionColor} readOnly={readOnly} titleColId={peekTitleCol}
             onDelete={() => { delRow(popRow.id); setPop(null) }}
           />
         </RowPeek>
@@ -2347,9 +2416,8 @@ function Cell({
       if (isLinksProjection(col)) return <BackLinkCell row={row} col={col} env={env} setCell={setCell} />
       // 计算列:物化值只读展示(#错误/#循环 是哨兵,标红;公式源挂 title 便于排查)。
       const raw = row.cells[col.id]
-      // 结果是数字时照本列的显示格式走(公式列/引用聚合也能配 ¥ 与小数位);其余形态原样。
-      const s = raw == null ? '' : Array.isArray(raw) ? raw.join(', ') : typeof raw === 'boolean' ? (raw ? '✓' : '✗') : typeof raw === 'number' ? formatNumber(raw, col) : String(raw)
-      const bad = s === '#错误' || s === '#循环'
+      const s = computedText(raw, col)
+      const bad = isErrorValue(raw)
       return (
         <span className="amx-db-computed" data-err={bad || undefined} title={bad && col.type === 'formula' ? col.formula : undefined}>
           {s || <span className="amx-db-blank">–</span>}
@@ -2380,7 +2448,7 @@ function Cell({
       const s = v as string
       return (
         <button className="amx-db-cellbtn" onClick={openOptions}>
-          {s ? <span className={`amx-db-chip ${chipClass(s, col.options)}`}>{s}</span> : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
+          {s ? <span className={`amx-db-chip ${chipClass(s, col.options, col.optionColors)}`}>{s}</span> : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </button>
       )
     }
@@ -2388,7 +2456,7 @@ function Cell({
       const arr = v as string[]
       return (
         <button className="amx-db-cellbtn" onClick={openOptions}>
-          {arr.length ? arr.map((tag) => <span key={tag} className={`amx-db-chip ${chipClass(tag, col.options)}`}>{tag}</span>) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
+          {arr.length ? arr.map((tag) => <span key={tag} className={`amx-db-chip ${chipClass(tag, col.options, col.optionColors)}`}>{tag}</span>) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </button>
       )
     }
@@ -2445,8 +2513,8 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
   const raw = row.cells[col.id]
   const v = coerceForDisplay(raw, base)
   const blank = <span className="amx-db-blank">{t('dbembed.blank')}</span>
-  // options:select / 多选按选项池顺序取色(chipClass);关联行标题不传,照旧哈希。
-  const chips = (arr: string[], options?: readonly string[]): ReactNode => arr.map((x) => <span key={x} className={`amx-db-chip ${chipClass(x, options)}`}>{x}</span>)
+  // from:select / 多选按选项池顺序或自选颜色取色(chipClass);关联行标题不传,照旧哈希。
+  const chips = (arr: string[], from?: DbColumn): ReactNode => arr.map((x) => <span key={x} className={`amx-db-chip ${chipClass(x, from?.options, from?.optionColors)}`}>{x}</span>)
 
   const body = ((): ReactNode => {
     // select 芯片:meta.text 只换文案(option 的 label),不换形态 —— 放在下面那条短路之前,否则「显示 label」把芯片压成裸文本。
@@ -2456,7 +2524,7 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
       if (!label) return blank
       if (meta?.tone) return <span className={`amx-db-chip amx-db-chip--${meta.tone}`}>{label}</span>
       // 取色按存的选项值(meta.text 只换文案),换了显示名颜色不跟着变。
-      return <span className={`amx-db-chip ${chipClass((v as string) || label, col.options)}`}>{label}</span>
+      return <span className={`amx-db-chip ${chipClass((v as string) || label, col.options, col.optionColors)}`}>{label}</span>
     }
     // meta.text 压过一切:复合格(cell 里放的是排序键)的显示只能由宿主给。
     if (meta?.text !== undefined) return String(meta.text)
@@ -2472,8 +2540,7 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
       return refs.length ? refs.map((r, i) => <span className="amx-db-rofile" key={`${r}#${i}`}>{r.replace(/\\/g, '/').split('/').pop() || r}</span>) : blank
     }
     if (isComputed(col.type)) {
-      const sV = raw == null ? '' : Array.isArray(raw) ? raw.join(', ') : typeof raw === 'boolean' ? (raw ? '✓' : '✗') : typeof raw === 'number' ? formatNumber(raw, col) : String(raw)
-      return sV || blank
+      return computedText(raw, col) || blank
     }
     // ⚠️ checkbox 给了 checked 就必须给 onChange:`readOnly` 只对文本框消警,勾选框照样每次渲染都往控制台
     //    刷一条 React 警告(插件面板里 = check:extendview 的「零 console 错误」直接红)。空 onChange 是正解,
@@ -2485,7 +2552,7 @@ function ReadOnlyCell({ row, col, env, meta, pagePath }: {
       const plain = col.precision == null && !col.unitPrefix && !col.unitSuffix
       return plain && typeof v === 'number' ? v.toLocaleString() : formatNumber(v as number, col)
     }
-    if (base === 'multiselect') return (v as string[]).length ? chips(v as string[], col.options) : blank
+    if (base === 'multiselect') return (v as string[]).length ? chips(v as string[], col) : blank
     if (base === 'date') {
       if (meta?.format) return fmtMetaDate(raw, meta.format) || blank
       if (col.type === 'calendarDate') return fmtCalDateL(parseCalDate(typeof raw === 'string' ? raw : '')) || blank
@@ -2891,6 +2958,7 @@ function OptionPopover({
   onPick,
   onToggle,
   onCreate,
+  onColor,
 }: {
   col: DbColumn
   value: CellValue
@@ -2898,9 +2966,12 @@ function OptionPopover({
   onPick: (label: string) => void
   onToggle: (label: string) => void
   onCreate: (label: string) => void
+  onColor: (label: string, color?: OptionColorName) => void
 }) {
   const { t } = useI18n()
   const [draft, setDraft] = useState('')
+  /** 正在给哪个选项换色(弹层换成颜色列表,与列菜单的「更改类型」同一种子菜单)。 */
+  const [coloring, setColoring] = useState<string | null>(null)
   const [active, setActive] = useState(0)
   const list = useRef<HTMLDivElement>(null)
   const selected = multi ? (value as string[]) : typeof value === 'string' && value ? [value] : []
@@ -2915,6 +2986,25 @@ function OptionPopover({
     if (option !== undefined) { if (multi) onToggle(option); else onPick(option) }
   }
   useEffect(() => { list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' }) }, [active])
+  if (coloring !== null) {
+    const picked = optionColorOf(coloring, col.optionColors)
+    const pick = (color?: OptionColorName): void => { onColor(coloring, color); setColoring(null) }
+    return <div className="amx-db-type-menu" onKeyDown={(event) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setColoring(null) }
+    }}>
+      <button type="button" autoFocus className="amx-db-opt amx-db-menu-back" onClick={() => setColoring(null)}>
+        {dbIcon('moveLeft')}{t('dbembed.backToOptions')}
+      </button>
+      <div className="amx-db-pop-sec">{t('dbembed.optColorOf', { name: coloring })}</div>
+      <div className="amx-db-pop-list">
+        {[undefined, ...OPTION_COLOR_NAMES].map((color) => <button type="button" key={color ?? 'auto'} className="amx-db-opt" aria-pressed={picked === color} data-color={color ?? 'auto'} onClick={() => pick(color)}>
+          <span className={`amx-db-opt-swatch ${color ? optionColorClass(color) : chipClass(coloring, col.options)}`} aria-hidden />
+          {color ? t(`dbembed.optColor.${color}`) : t('dbembed.optColorAuto')}
+          {picked === color && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
+        </button>)}
+      </div>
+    </div>
+  }
   return (
     <>
       <input
@@ -2930,13 +3020,14 @@ function OptionPopover({
         }} />
       <div className="amx-db-pop-sec">{multi ? t('dbembed.optMulti') : t('dbembed.optSingle')}</div>
       <div className="amx-db-pop-list" ref={list} role="listbox" aria-multiselectable={multi}>
-        {filtered.map((option, index) => <button type="button" key={option} className="amx-db-opt" role="option"
+        {filtered.map((option, index) => <div key={option} className="amx-db-opt-row" role="presentation"><button type="button" className="amx-db-opt" role="option"
           aria-selected={selected.includes(option)} data-active={active === index || undefined}
           onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(index)}>
           {multi && <span className="amx-db-opt-check" aria-hidden>{dbIcon(selected.includes(option) ? 'checked' : 'unchecked')}</span>}
-          <span className={`amx-db-chip ${chipClass(option, col.options)}`}>{option}</span>
+          <span className={`amx-db-chip ${chipClass(option, col.options, col.optionColors)}`}>{option}</span>
           {!multi && selected.includes(option) && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-        </button>)}
+        </button><button type="button" className="amx-db-opt-color" title={t('dbembed.optColorOf', { name: option })} aria-label={t('dbembed.optColorOf', { name: option })}
+          onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => setColoring(option)}>{dbIcon('color')}</button></div>)}
         {canCreate && <button className="amx-db-opt" data-active={active === filtered.length || undefined}
           onMouseEnter={() => setActive(filtered.length)} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(filtered.length)}>
           <Plus size={14} />{t('dbembed.createOption', { name: needle })}
@@ -2995,6 +3086,12 @@ function ColMenu({
 }) {
   const { t } = useI18n()
   const [typesOpen, setTypesOpen] = useState(false)
+  const [aggsOpen, setAggsOpen] = useState(false)
+  const aggTrigger = useRef<HTMLButtonElement>(null)
+  const closeAggs = (): void => {
+    setAggsOpen(false)
+    requestAnimationFrame(() => aggTrigger.current?.focus())
+  }
   // Keep the unfinished lookup direction when visiting the type submenu and returning.
   const [lookupBack, setLookupBack] = useState(() => isBackLookup(col) || (!!col.refDb && !col.lookupRel))
   const typeTrigger = useRef<HTMLButtonElement>(null)
@@ -3019,6 +3116,27 @@ function ColMenu({
       ))}
     </div>
   </div>
+  if (aggsOpen && !readOnly) {
+    const refDb = lookupBack ? col.refDb : columns.find((c) => c.id === col.lookupRel && c.type === 'rowlink')?.refDb
+    const target = refDb ? targetColsOf(refDb).find((c) => c.id === col.lookupCol) : undefined
+    const current = col.lookupAgg ?? 'first'
+    return <div className="amx-db-type-menu" onKeyDown={(event) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeAggs() }
+    }}>
+      <button autoFocus className="amx-db-opt amx-db-menu-back" onClick={closeAggs}>
+        {dbIcon('moveLeft')}{t('dbembed.backToProperty')}
+      </button>
+      <div className="amx-db-pop-sec">{t('dbembed.aggSec')}</div>
+      <div className="amx-db-pop-list" data-sec="agg">
+        {lookupAggsFor(target, current).map((a) => (
+          <button key={a} className="amx-db-opt" data-agg={a} aria-pressed={current === a} onClick={() => { onPatchCol({ lookupAgg: a === 'first' ? undefined : a }); closeAggs() }}>
+            {aggLabel(a, t)}
+            {current === a && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
+          </button>
+        ))}
+      </div>
+    </div>
+  }
   return (
     <>
       {!readOnly && (
@@ -3049,7 +3167,7 @@ function ColMenu({
       {readOnly ? null : (
         <ColMenuConfig
           col={col} locked={locked} onRename={onRename} onDelete={onDelete}
-          back={lookupBack} setBack={setLookupBack}
+          back={lookupBack} setBack={setLookupBack} aggTrigger={aggTrigger} onOpenAggs={() => setAggsOpen(true)}
           onMove={onMove} canMoveLeft={canMoveLeft} canMoveRight={canMoveRight}
           columns={columns} dbPath={dbPath} dbFiles={dbFiles} targetColsOf={targetColsOf} targetDbOf={targetDbOf} onPatchCol={onPatchCol}
         />
@@ -3059,7 +3177,7 @@ function ColMenu({
 }
 
 /** ColMenu 的配置区(改名之外的一切:列序/公式/数字格式/关联/引用/类型/删除)。只读表整段不渲染。 */
-function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRight, columns, dbPath, dbFiles, targetColsOf, targetDbOf, onPatchCol, back, setBack }: {
+function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRight, columns, dbPath, dbFiles, targetColsOf, targetDbOf, onPatchCol, back, setBack, aggTrigger, onOpenAggs }: {
   col: DbColumn
   locked?: boolean
   onRename: (name: string) => void
@@ -3075,6 +3193,8 @@ function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRigh
   onPatchCol: (patch: Partial<DbColumn>) => void
   back: boolean
   setBack: (back: boolean) => void
+  aggTrigger: RefObject<HTMLButtonElement | null>
+  onOpenAggs: () => void
 }) {
   const { t } = useI18n()
   const relCols = columns.filter((c) => c.type === 'rowlink')
@@ -3322,13 +3442,11 @@ function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRigh
                 {lookupTargets.length === 0 && <div className="amx-db-blank">{t('dbembed.targetNotReady')}</div>}
               </div>
               <div className="amx-db-pop-sec">{t('dbembed.aggSec')}</div>
-              <div className="amx-db-pop-list amx-db-pop-row">
-                {LOOKUP_AGGS.map((a) => (
-                  <button key={a} className="amx-db-opt" data-dim={(col.lookupAgg ?? 'first') !== a || undefined} onClick={() => onPatchCol({ lookupAgg: a === 'first' ? undefined : a })}>
-                    {t(LOOKUP_AGG_KEY[a])}
-                    {(col.lookupAgg ?? 'first') === a && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-                  </button>
-                ))}
+              <div className="amx-db-pop-list">
+                <button ref={aggTrigger} className="amx-db-opt" data-sec="agg-trigger" onClick={onOpenAggs}>
+                  {aggLabel(col.lookupAgg ?? 'first', t)}
+                  <span className="amx-db-opt-check">{dbIcon('submenu')}</span>
+                </button>
               </div>
             </>
           )}
@@ -3371,7 +3489,7 @@ function FolderPopover({ current, onPick }: { current: string; onPick: (f: strin
 // ── 多视图:选项弹层复用 / 视图菜单 / 行编辑器 / 卡片 / 看板 / 日历 / 画廊 ─────────────
 
 /** select/multiselect 选项弹层连同取值/切换/新增语义:表格单元格与行编辑器两处共用。 */
-function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, onClose }: {
+function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptionColor, onClose }: {
   x: number
   y: number
   anchorTop?: number
@@ -3379,6 +3497,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, onClose 
   row: DbRow
   setCell: (rowId: string, colId: string, v: CellValue | undefined) => void
   createOption: (colId: string, label: string) => void
+  setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
   onClose: () => void
 }) {
   const multi = col.type === 'multiselect'
@@ -3397,6 +3516,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, onClose 
           const next = cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]
           setCell(row.id, col.id, next.length ? next : undefined)
         }}
+        onColor={(label, color) => setOptionColor(col.id, label, color)}
         onCreate={(label) => {
           createOption(col.id, label)
           if (multi) {
@@ -3832,13 +3952,14 @@ function FilterRowsEditor({ filters, mode, columns, kindOf, targetOf, onChange, 
 }
 
 /** 行详情编辑:全列纵排,复用表格同款 Cell(看板/日历/画廊点卡即编辑);select 选项开嵌套弹层。 */
-function RowEditor({ db, row, pagePath, env, setCell, createOption, readOnly, titleColId, onDelete }: {
+function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, readOnly, titleColId, onDelete }: {
   db: DbFile
   row: DbRow
   pagePath: string
   env: CellEnv
   setCell: (rowId: string, colId: string, v: CellValue | undefined) => void
   createOption: (colId: string, label: string) => void
+  setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
   /** 只读挂载:格子换只读渲染 + 砍掉删除行(只读表若没给 onRowOpen,卡片视图仍会开到这里)。 */
   readOnly?: boolean
   /** 记录页(走查续六 6.14):这一列就是页面大标题 —— 排第一、不写列名,标题本身就是它的编辑框(不再在属性里重复一行)。
@@ -3880,7 +4001,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, readOnly, ti
       ))}
       {!readOnly && <button className="amx-db-opt amx-db-opt-danger" onClick={onDelete}>{t('dbembed.deleteRow')}</button>}
       {opt && optCol && (
-        <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} onClose={() => setOpt(null)} />
+        <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} onClose={() => setOpt(null)} />
       )}
     </div>
   )
@@ -3891,13 +4012,14 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, readOnly, ti
 function cellPreview(col: DbColumn, v: CellValue | undefined): ReactNode | null {
   // ponytail: rowlink 存的是行 id、file 存的是路径,裸串上卡片只添乱 —— 预览先跳过,标题化再说。
   if (col.type === 'rowlink' || col.type === 'file') return null
+  if (isComputed(col.type) && (typeof v === 'number' || typeof v === 'string')) return v === '' ? null : <span className="amx-db-card-text">{computedText(v, col)}</span>
   const base = resolveBaseType(col.type)
   const d = coerceForDisplay(v, base)
   if (base === 'checkbox') return d === true ? <span className="amx-db-card-check">✓ {col.name}</span> : null
-  if (base === 'select') return d ? <span className={`amx-db-chip ${chipClass(d as string, col.options)}`}>{d as string}</span> : null
+  if (base === 'select') return d ? <span className={`amx-db-chip ${chipClass(d as string, col.options, col.optionColors)}`}>{d as string}</span> : null
   if (base === 'multiselect') {
     const arr = d as string[]
-    return arr.length ? <>{arr.map((t) => <span key={t} className={`amx-db-chip ${chipClass(t, col.options)}`}>{t}</span>)}</> : null
+    return arr.length ? <>{arr.map((t) => <span key={t} className={`amx-db-chip ${chipClass(t, col.options, col.optionColors)}`}>{t}</span>)}</> : null
   }
   let s = Array.isArray(d) ? d.join(', ') : d == null ? '' : String(d)
   if (col.type === 'calendarDate') s = fmtCalDateL(parseCalDate(s)) || s
@@ -3989,7 +4111,7 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
         return (
           <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt)}>
             <div className="amx-db-lane-head">
-              {opt ? <span className={`amx-db-chip ${chipClass(opt, groupCol.options)}`}>{opt}</span> : <span className="amx-db-lane-none">{t('dbembed.laneNone')}</span>}
+              {opt ? <span className={`amx-db-chip ${chipClass(opt, groupCol.options, groupCol.optionColors)}`}>{opt}</span> : <span className="amx-db-lane-none">{t('dbembed.laneNone')}</span>}
               <span className="amx-db-lane-count">{cards.length}</span>
             </div>
             <div className="amx-db-lane-cards">
