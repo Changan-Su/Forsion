@@ -2832,5 +2832,5 @@ async function main() {
   if (fails.length) console.error(`FAIL\n${fails.join('\n')}`); else console.log('ok')
   process.exit(fails.length ? 1 : 0) // a dev server left up (KEEP) would otherwise hold the process open
 }
-module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, SCREEN, LAYOUT }
+module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, findChromium, SCREEN, LAYOUT }
 if (require.main === module) main()

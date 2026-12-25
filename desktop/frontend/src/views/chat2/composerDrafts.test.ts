@@ -2,9 +2,10 @@
 import React, { act } from 'react'
 import { Composer2 } from './Composer2'
 import '../../tangu/store/standalone'
+import { useApp } from '../../stores/appStore'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
 let host: HTMLDivElement
@@ -177,6 +178,52 @@ it('serializes Activity submits by session through rejection and retry', async (
   resolve(false)
   expect(await first).toBe(false)
   expect(await sendReplyOnce('A', async () => true)).toBe(true)
+})
+
+it('a first message keeps its text and its lock when the new session replaces the new-chat draft', async () => {
+  let finish!: (ok: boolean) => void
+  const sent: string[] = []
+  const before = { sessions: useApp.getState().sessions, activeId: useApp.getState().activeId }
+  const composer = (sessionId: string | null) => act(async () => {
+    root.render(React.createElement(Composer2, {
+      sessionId, disabled: false, running: false, execConfig: { execMode: 'host', approvalMode: 'auto-edit' },
+      onExecConfigChange() {}, onStop() {},
+      onSend(text) { sent.push(text); return new Promise<boolean>(resolve => { finish = resolve }) },
+    }))
+  })
+  const button = () => host.querySelector<HTMLButtonElement>('.t2c-send')!
+  try {
+    setDraftField(NEW_CHAT_DRAFT, 'text', 'first words')
+    await composer(null)
+    await act(async () => { button().click() })
+    // what sendNow does once the engine has created the session
+    await act(async () => { useApp.setState((s) => ({ sessions: [{ id: 'fresh' } as (typeof s.sessions)[number], ...s.sessions] })); useApp.setState({ activeId: 'fresh' }) })
+    await composer('fresh')
+    expect(shown()).toBe('first words')
+    expect(button().getAttribute('aria-busy')).toBe('true')
+    await act(async () => { button().click() })
+    expect(sent).toEqual(['first words'])
+
+    // the new-chat slot is free again: another chat can be started meanwhile
+    expect(await sendReplyOnce(NEW_CHAT_DRAFT, async () => true)).toBe(true)
+
+    await act(async () => { setDraftField('fresh', 'text', 'typed while waiting') })
+    await act(async () => { finish(true) })
+    expect(shown()).toBe('typed while waiting')
+    expect(button().getAttribute('aria-busy')).toBeNull()
+  } finally { useApp.setState(before) }
+})
+
+it('a failed first message stays in the new session, ready to send again', async () => {
+  let finish!: (ok: boolean) => void
+  setDraftField(NEW_CHAT_DRAFT, 'text', 'keep me')
+  const sending = sendReplyOnce(NEW_CHAT_DRAFT, () => new Promise<boolean>(resolve => { finish = resolve }))
+  moveDraftSend(NEW_CHAT_DRAFT, 'fresh')
+  expect(await sendReplyOnce('fresh', async () => true)).toBe(false)
+  finish(false)
+  await sending
+  expect(useComposerDrafts.getState().fresh.text).toBe('keep me')
+  expect(await sendReplyOnce('fresh', async () => true)).toBe(true)
 })
 
 it('keeps only new or re-edited picks when an older send settles, scoped to its draft', async () => {
