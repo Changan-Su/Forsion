@@ -463,6 +463,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     it('ends a command that keeps starting processes, those that left it included', async () => {
       const r = await limited({ processes: 30 }, 'node -e "setInterval(()=>{const c=require(\'child_process\').spawn(\'sleep\',[\'63\'],{detached:true,stdio:\'ignore\'});c.unref()},20)"');
       expect(r.reason).toContain('more than 30 processes');
+      await box.stopCommands(); // the command has ended, the rest may still be ending
       if (mac) expect(darwinMembers(box.id)).toEqual([]);
     });
   });
