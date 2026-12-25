@@ -3442,17 +3442,22 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const listBeforeWrite = appliedSessionRefresh
     const write = () => api.updateSession(target, id, { title, title_source: auto ? 'auto' : 'user' })
     // The automatic title follows a send, not a rename. When the relay is over its per-minute limit it waits and tries again;
-    // null = given up because the title or the account changed meanwhile.
+    // null = given up because the user renamed the chat or the account changed meanwhile. A list refresh may have put the old empty title back.
     const writeAuto = async (tries = 3): Promise<unknown> => {
       try { return await write() } catch (e: any) {
         if (e?.status !== 429 || tries <= 1) throw e
         await new Promise((done) => setTimeout(done, AUTO_TITLE_RETRY_MS))
         const now = [...get().sessions, ...get().archivedSessions].find((x) => x.id === id)
-        return now?.title === title && generation === host.authGen() ? writeAuto(tries - 1) : null
+        const untouched = !!now && (!now.title || now.title === 'New Chat' || now.title === title)
+        return untouched && generation === host.authGen() ? writeAuto(tries - 1) : null
       }
     }
     try {
       if (await (auto ? writeAuto() : write()) === null) return
+      if (auto) { // same reason: show the saved title again if a refresh dropped it
+        const saved = (x: SessionRecord) => (x.id === id && (!x.title || x.title === 'New Chat') ? { ...x, title } : x)
+        set((s) => ({ sessions: s.sessions.map(saved), archivedSessions: s.archivedSessions.map(saved) }))
+      }
       // A refresh started before the PATCH committed may have read the old title.
       if (target.ref.kind === 'home' && generation === host.authGen() && listBeforeWrite !== sessionRefreshSequence) {
         void get().refreshSessions(get().cfg).catch(() => {})

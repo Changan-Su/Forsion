@@ -1690,6 +1690,16 @@ describe('automatic title when the relay is over its per-minute limit', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 
+  it('still saves the title when a list refresh put the empty one back while waiting', async () => {
+    updateSessionMock.mockRejectedValueOnce(limited())
+    const done = useApp.getState().renameSession('s1', 'Hello', true)
+    await vi.advanceTimersByTimeAsync(1000)
+    useApp.setState({ sessions: [{ id: 's1', title: '' } as SessionRecord] })
+    await vi.advanceTimersByTimeAsync(30_000); await done
+    expect(updateSessionMock).toHaveBeenCalledTimes(2)
+    expect(useApp.getState().sessions[0].title).toBe('Hello')
+  })
+
   it('drops the automatic title when the user renamed meanwhile', async () => {
     updateSessionMock.mockRejectedValueOnce(limited())
     const done = useApp.getState().renameSession('s1', 'Hello', true)
