@@ -1911,7 +1911,7 @@ const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-n
 // Local scheduled work needs a recognizable, per-run fixture identity.
 // Keep external services and explicit test credentials on their original path.
 const localScheduleFixture = !process.env.TANGU_LIVE_CLOUD_URL && !SIM && !ONLINE_VAULT_LIVE &&
-  [...ONLY].some(k => k.startsWith('muse') || k === 'selfschedule')
+  [...ONLY].some(k => k.startsWith('muse') || k.startsWith('storepicks') || k === 'selfschedule')
   ? await import('./lib/onlinevault-notes-live.mjs') : null;
 const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || localScheduleFixture?.onlineVaultToken('schedule-' + randomUUID()) || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });

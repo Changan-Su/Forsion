@@ -632,7 +632,7 @@ async function forYou(browser, errors) {
   check('首页顶上「为你推荐」最多四个,写理由;下面「全部」不重复列', s.group.join() === 'mindmap,research-agent,writing-space,glass-theme' && s.rest.length === 4 && s.heads.join() === '为你推荐,全部' && s.why === REASONS.mindmap, JSON.stringify(s))
   await p.locator('[data-for-you] .mk-card').nth(1).hover()
   await p.waitForTimeout(250)
-  check('鼠标移上去才露出「不感兴趣」', await p.evaluate(() => [...document.querySelectorAll('.mk-not-interested')].map((el) => getComputedStyle(el).opacity).join()) === '0,1,0,0')
+  check('鼠标移上去才露出「不感兴趣」', await p.evaluate(() => [...document.querySelectorAll('.mk-not-interested')].map((el) => getComputedStyle(el).display !== 'none').join()) === 'false,true,false,false')
   await p.screenshot({ path: SHOTS.forYou })
   await p.locator('[data-for-you-dismiss="research-agent"]').click()
   await p.locator('[data-panel-notice]').waitFor()
@@ -648,7 +648,8 @@ async function forYou(browser, errors) {
   const searching = (await state(p)).group.length
   await p.locator('.mk-search input').fill('')
   check('选热门、搜索时收起,回来还在', popular === 0 && searching === 0 && (await state(p)).group.length === 4, `${popular}/${searching}`)
-  await p.locator('[data-for-you-dismiss="mindmap"]').click({ force: true })
+  await p.locator('[data-for-you] [data-list-id="mindmap"]').hover()
+  await p.locator('[data-for-you-dismiss="mindmap"]').click()
   await p.locator('[data-for-you] [data-for-you-settings], .mk-for-you-head [data-for-you-settings]').first().click()
   const dialog = p.locator('[data-for-you-dialog]')
   await dialog.waitFor()

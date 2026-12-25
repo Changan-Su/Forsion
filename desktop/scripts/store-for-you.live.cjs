@@ -57,6 +57,7 @@ async function main() {
     const names = await cards.allTextContents()
     check('the group shows the list in its order, with reasons', names.length === Math.min(4, list.length) && await group.locator('[data-for-you-why]').first().textContent() === list[0].reason)
     await shot(store, '1-for-you')
+    await group.locator('.mk-card').first().hover(); await shot(store, '1-for-you-hover')
     await group.locator('[data-for-you-dismiss]').first().click()
     await until(async () => !(await cards.allTextContents()).includes(names[0]), 10_000, 'the turned-down card leaves')
     check('Not interested is kept by the engine', (await api('/agent/store/picks')).dismissed.length === 1)

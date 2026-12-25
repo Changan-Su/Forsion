@@ -41,7 +41,7 @@ async function main() {
       await group.waitFor({ timeout: 15_000 })
       const got = await page.evaluate(() => ({ group: document.querySelectorAll('[data-for-you] .mk-card').length, all: new Set([...document.querySelectorAll('.mk-discover .mk-card')].map((c) => c.dataset.listId)).size, over: document.documentElement.scrollWidth - innerWidth }))
       check(got.group === 3 && got.over <= 0, `${theme}: three picks in one column, nothing wider than the screen`, JSON.stringify(got))
-      check(await group.locator('.mk-not-interested').first().evaluate((e) => getComputedStyle(e).opacity) === '1', `${theme}: "Not interested" is visible without hovering`)
+      check(await group.locator('.mk-not-interested').first().evaluate((e) => getComputedStyle(e).display) !== 'none', `${theme}: "Not interested" is visible without hovering`)
       await shot('for-you')
       const first = await cards.first().getAttribute('data-list-id')
       await group.locator('[data-for-you-dismiss]').first().tap(); await page.locator(`[data-for-you] [data-list-id="${first}"]`).waitFor({ state: 'detached' })
