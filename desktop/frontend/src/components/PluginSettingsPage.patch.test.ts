@@ -167,3 +167,47 @@ it('saves go out one at a time in the order they were made', async () => {
   expect(fx.puts).toEqual([{ visible: true }, { visible: false }])
   expect(fx.stored.visible).toBe(false)
 })
+
+it('leaving while an earlier save is still going out does not lose that edit if it fails', async () => {
+  fx.stored.pics = [{ file: 'a.png' }]
+  await render()
+  let open!: () => void
+  fx.gate = new Promise((r) => { open = r })
+  fx.fail = 1
+  await type('edited')
+  await blur()
+  vi.stubGlobal('confirm', () => true)
+  await act(async () => { host.querySelector<HTMLButtonElement>('.plugin-settings-image .icon-btn')!.click() })
+  await settle()
+  await act(async () => root.render(null))
+  open()
+  await settle()
+  vi.unstubAllGlobals()
+  expect(fx.puts[0]).toEqual({ note: 'edited' })
+  expect(fx.stored).toEqual({ visible: false, note: 'edited', approval: 'never', pics: [] })
+})
+
+it('an edit already saved is not sent again by a save queued behind it', async () => {
+  await render()
+  let open!: () => void
+  fx.gate = new Promise((r) => { open = r })
+  await type('edited')
+  await blur()
+  await act(async () => root.render(null))
+  open()
+  await settle()
+  expect(fx.puts).toEqual([{ note: 'edited' }])
+})
+
+it('a switch flipped twice with both saves failing goes back to the stored value', async () => {
+  await render()
+  let open!: () => void
+  fx.gate = new Promise((r) => { open = r })
+  fx.fail = 2
+  await flip()
+  await flip()
+  open()
+  await settle()
+  expect(fx.stored.visible).toBe(false)
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+})

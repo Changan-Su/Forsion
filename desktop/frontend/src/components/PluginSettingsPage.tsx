@@ -124,6 +124,9 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
   const [busy, setBusy] = useState(false)
   const [slots, setSlots] = useState<Record<string, HTMLElement>>({})
   const latest = useRef<Record<string, unknown>>({})
+  /** 已知存在盘上的值:读到的,加上存成功的。即时存失败时弹回到它。 */
+  const saved = useRef<Record<string, unknown>>({})
+  /** 改过、还没存成功的键(输入框和图片列表);存成功才移除。 */
   const dirty = useRef<Set<string>>(new Set())
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   const alive = useRef(true)
@@ -135,7 +138,7 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     setLoadError(null)
     setValues(null)
     void getPluginSettings(homeTarget(), pluginId, scope).then(
-      (v) => { if (!alive.current) return; latest.current = v && typeof v === 'object' ? v : {}; dirty.current.clear(); setValues(latest.current) },
+      (v) => { if (!alive.current) return; latest.current = saved.current = v && typeof v === 'object' ? v : {}; dirty.current.clear(); setValues(latest.current) },
       (e) => { if (alive.current) setLoadError(errText(e)) },
     )
     if (hasImageList) void listPluginFiles(homeTarget(), pluginId, scope).then((f) => { if (alive.current) setFiles(f) })
@@ -143,44 +146,45 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
   useEffect(() => { alive.current = true; load(); return () => { alive.current = false } }, [load])
 
   /**
-   * 只发 patch 里这几个键(PUT 按键合并)。整份发会把页面打开时读到的旧值写回去,盖掉插件之后在别处改过的键。
-   * 排队发,后改的不会被先改的晚到覆盖。没存上的键标回未保存,下次失焦再发一次(这期间又改过的不标)。
+   * 只发改过的键(PUT 按键合并)。整份发会把页面打开时读到的旧值写回去,盖掉插件之后在别处改过的键。
+   * 排队发,后改的不会被先改的晚到覆盖;body 轮到自己发时才求值。
    */
-  const write = (patch: Record<string, unknown>): Promise<unknown> => {
-    latest.current = { ...latest.current, ...patch }
-    for (const key of Object.keys(patch)) dirty.current.delete(key)
-    if (alive.current) setValues(latest.current)
-    const sent = chain.current.then(() => putPluginSettings(homeTarget(), pluginId, scope, patch))
-    chain.current = sent.catch(() => {})
-    return sent.catch((e) => {
-      for (const [key, v] of Object.entries(patch)) if (Object.is(latest.current[key], v)) dirty.current.add(key)
-      panelToast(t('plugsettings.saveFailed', { error: errText(e) }), true)
-      throw e
+  const send = (body: () => Record<string, unknown>): Promise<unknown> => {
+    const sent = chain.current.then(async () => {
+      const patch = body()
+      if (Object.keys(patch).length === 0) return
+      await putPluginSettings(homeTarget(), pluginId, scope, patch)
+      saved.current = { ...saved.current, ...patch }
+      for (const [key, v] of Object.entries(patch)) if (Object.is(latest.current[key], v)) dirty.current.delete(key)
     })
+    chain.current = sent.catch(() => {})
+    return sent.catch((e) => { panelToast(t('plugsettings.saveFailed', { error: errText(e) }), true); throw e })
+  }
+  const setLocal = (key: string, v: unknown): void => {
+    latest.current = { ...latest.current, [key]: v }
+    if (alive.current) setValues(latest.current)
   }
   const save = (key: string, v: unknown): Promise<unknown> => {
-    const prev = latest.current[key]
-    return write({ [key]: v }).catch((e) => {
-      // 没存上:弹回原值(开关 / 下拉跟着回去),除非这期间又改过
-      if (Object.is(latest.current[key], v)) {
-        latest.current = { ...latest.current, [key]: prev }
-        dirty.current.delete(key)
-        if (alive.current) setValues(latest.current)
-      }
+    setLocal(key, v)
+    return send(() => ({ [key]: v })).catch((e) => {
+      // 没存上:弹回盘上的值(开关 / 下拉跟着回去),除非这期间又改过
+      if (Object.is(latest.current[key], v)) setLocal(key, saved.current[key])
       throw e
     })
   }
   const edit = (key: string, v: unknown): void => {
-    latest.current = { ...latest.current, [key]: v }
+    setLocal(key, v)
     dirty.current.add(key)
-    setValues(latest.current)
   }
-  const flush = (): void => {
-    if (dirty.current.size === 0) return
-    void write(Object.fromEntries([...dirty.current].map((key) => [key, latest.current[key]]))).catch(() => {})
+  /** 存下所有未保存的键。正在发的也排进来:前一笔成功就跳过,失败就由这一笔补发(离开页面后没有下一次失焦)。 */
+  const flush = (): Promise<unknown> => {
+    if (dirty.current.size === 0) return Promise.resolve()
+    const edits = [...dirty.current].map((key) => [key, latest.current[key]] as const)
+    return send(() => Object.fromEntries(edits.filter(([key]) => dirty.current.has(key))))
   }
-  const flushRef = useRef(flush)
-  flushRef.current = flush
+  const flushQuietly = (): void => { void flush().catch(() => {}) }
+  const flushRef = useRef(flushQuietly)
+  flushRef.current = flushQuietly
   useEffect(() => () => flushRef.current(), []) // 离开页面(失焦之前就卸了)时把没存的存上
 
   const mountSlot = useCallback((slot: string) => (el: HTMLElement) => {
@@ -197,7 +201,8 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     setBusy(true)
     try {
       await addPluginFile(homeTarget(), pluginId, scope, file.name, await fileToBase64(file))
-      await write({ [key]: [...listOf(key).filter((it) => it.file !== file.name), { file: file.name }] })
+      edit(key, [...listOf(key).filter((it) => it.file !== file.name), { file: file.name }])
+      await flush()
       const next = await listPluginFiles(homeTarget(), pluginId, scope)
       if (alive.current) setFiles(next)
     } catch (err) {
@@ -208,7 +213,8 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     if (!window.confirm(t('settings.plugins.deleteConfirm', { name }))) return
     try {
       await deletePluginFile(homeTarget(), pluginId, scope, name)
-      await write({ [key]: listOf(key).filter((it) => it.file !== name) })
+      edit(key, listOf(key).filter((it) => it.file !== name))
+      await flush()
       const next = await listPluginFiles(homeTarget(), pluginId, scope)
       if (alive.current) setFiles(next)
     } catch (err) { panelToast(errText(err), true) }
@@ -232,7 +238,7 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
     : schema
 
   return (
-    <div className="plugin-settings-engine" data-plugin-settings-engine={pluginId} onBlur={flush}>
+    <div className="plugin-settings-engine" data-plugin-settings-engine={pluginId} onBlur={flushQuietly}>
       <SettingsPage schema={anchoredSchema} host={pluginId === 'computer-use'} />
       {values != null && fields.map((f) => {
         if (f.type === 'textarea' && !f.secret) {
