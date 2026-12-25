@@ -18,6 +18,16 @@ export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, A
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, MuseTriggerOrigin, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
+/** Answer of a Unit's /unit/notes-link (unit/notesLink.ts). */
+export interface UnitNotesLink {
+  state: 'connected' | 'disconnected' | 'unknown'
+  localFiles?: number
+  cloud?: { files: number; bytes: number } | null
+  merging?: true
+  progress?: { done: number; total: number | null } | null
+  error?: 'offline' | 'sign-in' | 'failed' | null
+}
+
 /** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 export interface AsrTimedResult { text: string; segments?: Array<{ start: number; end: number; text: string }> }
 
@@ -736,6 +746,10 @@ declare global {
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */
       unitPage?: boolean
+      /** Unit page opened by the account owner through the relay: the Unit's link to the account's cloud notes, and the call
+       *  that connects it (rejects with `code`). null = nothing to show. `details` also asks the cloud for its size. */
+      notesLink?: (details?: boolean) => Promise<UnitNotesLink | null>
+      connectNotes?: () => Promise<UnitNotesLink>
       /** Explicit target accepted by the Unit projection, for this launch only. */
       unitLaunchSpace?: string
       /** 服务器 Unit 自己的网页主入口(/web/ 这类 projection=public 的投射,unitShim 注入;与 unitPage 同在)。
