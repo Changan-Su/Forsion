@@ -1709,6 +1709,21 @@ describe('automatic title when the relay is over its per-minute limit', () => {
     expect(updateSessionMock.mock.calls.map((c) => (c[2] as { title: string }).title)).toEqual(['Hello', 'Mine'])
   })
 
+  it('drops the automatic title when the chat turned out to live on this computer meanwhile', async () => {
+    const { bindSession, clearSessionBindings, yieldToHomeListing } = await import('../services/engine/targets')
+    try {
+      expect(bindSession('moved', { kind: 'unit', unitId: '11111111-1111-4111-8111-111111111111' })).toBe('bound')
+      useApp.setState({ sessions: [{ id: 'moved', title: '' } as SessionRecord] })
+      updateSessionMock.mockRejectedValueOnce(limited())
+      const done = useApp.getState().renameSession('moved', 'Hello', true)
+      await vi.advanceTimersByTimeAsync(1000)
+      yieldToHomeListing(['moved'])
+      await vi.advanceTimersByTimeAsync(30_000); await done
+      expect(updateSessionMock).toHaveBeenCalledTimes(1)
+      expect(toast).not.toHaveBeenCalled()
+    } finally { clearSessionBindings() }
+  })
+
   it('still reports a rename the user made', async () => {
     updateSessionMock.mockRejectedValueOnce(limited())
     await useApp.getState().renameSession('s1', 'Mine')

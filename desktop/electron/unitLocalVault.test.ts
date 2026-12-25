@@ -270,11 +270,12 @@ describe('index rebuilds while files keep arriving', () => {
   const arrive = async (root: string, name: string, text: string) => { await writeFile(join(root, name), text); announce() }
   /** Rebuilds that take `ms`, as a large vault on a small machine does; the real one still runs. */
   function slowRebuilds(ms: number) {
-    const build = VaultIndex.prototype.build, runs: { from: number; to: number }[] = []
+    const build = VaultIndex.prototype.build, runs: { from: number; read: number; to: number }[] = []
     vi.spyOn(VaultIndex.prototype, 'build').mockImplementation(async function (this: VaultIndex) {
-      const run = { from: Date.now(), to: 0 }
+      const run = { from: Date.now(), read: 0, to: 0 }
       runs.push(run)
       await build.call(this)
+      run.read = Date.now()
       await pause(ms)
       run.to = Date.now()
     })
@@ -307,8 +308,7 @@ describe('index rebuilds while files keep arriving', () => {
     const vault = await open(), root = vault.root()!
     const runs = slowRebuilds(600)
     await arrive(root, 'First.md', 'first')
-    await vi.waitFor(() => expect(runs.length).toBe(1), { timeout: 3000, interval: 10 })
-    await pause(300) // the real rebuild has read the folder by now
+    await vi.waitFor(() => expect(runs[0]?.read ?? 0).toBeGreaterThan(0), { timeout: 5000, interval: 10 })
     await arrive(root, 'Second.md', 'needle-in-the-second-file')
     await vi.waitFor(async () => {
       expect(JSON.stringify(await vault.call(IPC.search, ['needle-in-the-second-file']))).toContain('Second')

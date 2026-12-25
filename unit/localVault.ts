@@ -125,7 +125,7 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
 
   // Vault calls share the queue with rebuilds, and a download adds files for minutes: one rebuild per burst would line up
   // faster than they finish. So at most one is scheduled, and a rest three times the last rebuild separates two of them.
-  // A change that arrives once a rebuild has started schedules the next one, so the last change is always indexed.
+  // The rest is capped at 15 s and counts from the end of that rebuild. A change reported once a rebuild has started schedules the next one.
   const scheduleRebuild = (): void => {
     if (closed || structureTimer) return
     if (rebuildQueued) { changedWhileQueued = true; return }

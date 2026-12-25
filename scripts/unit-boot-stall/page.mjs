@@ -5,7 +5,7 @@ import http from 'node:http'
 const args = process.argv.slice(2)
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
 const base = option('--base', 'http://127.0.0.1:4000/page'), seconds = Number(option('--seconds', 60))
-const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity }) // browsers multiplex over one HTTP/2 connection: no per-host queue
+const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity }) // HTTP/1.1 with no connection limit, standing in for a browser's HTTP/2 multiplexing: no per-host queue
 const started = Date.now(), rows = []
 const get = (path, { method = 'GET', body, kind = 'asset' } = {}) => new Promise((done) => {
   const at = Date.now(), chunks = []
