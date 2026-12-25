@@ -4,6 +4,9 @@
 
 - **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
 - **Genesis 1.0 theme** — The old Genesis theme has been removed. Anyone still on it, phones included, moves to Genesis 2.0 automatically. The Classic palette changes to the Genesis 2.0 palette; colors you picked yourself stay. To get the old colors back, choose Classic under Settings → Appearance.
+
+## 2.15.15 (2026-12-25)
+
 - **First install** — The built-in engine now also starts for people who skip the first-run guide. Until now, anyone who skipped it and signed in later from the bottom left kept seeing “Connect a backend in settings first” and stayed on the classic home; opening the app after updating fixes this. If you saved an external connection under Settings → General → Connection, it stays external. To use the built-in engine instead, click Change there, pick Managed (built-in), then Switch to managed and start.
 
 ## 2.15.14 (2026-12-24)
