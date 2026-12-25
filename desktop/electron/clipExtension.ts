@@ -7,7 +7,7 @@
  *   microsoft-edge: 协议一律落到 newtab)→ 只能替用户开个新窗口、把地址放进剪贴板,由界面请用户粘贴。
  * - Edge 与 Chrome 装的是同一份已解压扩展:扩展 ID 由 manifest.key 定、Origin 同为 chrome-extension://(Edge 155 实测),
  *   引擎白名单与配对门铃不用改。Edge 扩展页的拖入同样只在「开发人员模式」开着时挂上(isDeveloperMode ? attach : detach)。
- * 拖拽把手复用 fs:startDrag(原生拖出,文件夹也行)。拖进扩展页只在开发者模式下生效(扩展页 drag-enabled = inDevMode)。
+ * 拖拽把手复用 startHostDrag(原生拖出,文件夹也行)。拖进扩展页只在开发者模式下生效(扩展页 drag-enabled = inDevMode)。
  */
 import { app, clipboard, ipcMain } from 'electron'
 import { execFile, spawn } from 'child_process'

@@ -151,7 +151,7 @@ async function attach({ stub = true } = {}) {
 }
 async function elPoint(expr) {
   const measure = () => cdp.eval(`(() => { const el = ${expr}; if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect()
-    let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+    let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
     return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
   let r = await measure()
   for (let i = 0; i < 20 && r; i++) {
@@ -168,7 +168,7 @@ async function elPoint(expr) {
 async function tapEl(expr) { const p = await elPoint(expr); h.tapAt(p.x, p.y) }
 /** Device-pixel rect of a page element. */
 const elRect = (expr) => cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect()
-  let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+  let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
   const k = z * devicePixelRatio; return { top: r.top * k, bottom: r.bottom * k, left: r.left * k, right: r.right * k } })()`)
 
 const STEP = "document.querySelector('.ob-shell.ob-flow')?.dataset.step || ''"
