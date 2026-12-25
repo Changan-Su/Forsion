@@ -284,6 +284,8 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   setShareItem: (id: string, path: string, included: boolean) => collabCall('setShareItem', id, path, included),
   sharedWithMe: () => collabCall('sharedWithMe'),
   leaveShare: (id: string, vaultId?: string) => collabCall('leaveShare', id, vaultId),
+  // 下面三个地址是同步拼的,用这份缓存;启动以后才登录、换了服务器时靠它重取
+  linkBase: async () => (linkBase = String((await collabCall('linkBase')) ?? '')),
   inviteUrl: (token: string) => `${linkBase}/invite/${token}`,
   publishes: () => collabCall('publishes'),
   listAllShares: () => collabCall('listAllShares'),
@@ -320,7 +322,7 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   myUserId: () => cachedUserId,
 })
 
-// linkBase / userId:preload 加载时一次性取(登录态变化重启 app 生效;sync 面同款语义)。
+// userId:preload 加载时一次性取(登录态变化重启 app 生效;sync 面同款语义)。linkBase 加载时先取一次,分享动作发请求前再取。
 let linkBase = ''
 let cachedUserId: string | null = null
 let hbTimer: ReturnType<typeof setInterval> | null = null

@@ -5,14 +5,16 @@ import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
  * - 发布:公开只读链接,任何人可访问,Unpublish 即失效。
  * 配额随套餐(服务端强制;此处仅展示与报错透传):free 共享不可用/发布3;plus 2/10;pro 10/∞。
  */
-import { entryLabel, isFullSyncNow, runEntry, useV2EntrySync } from '../sync/v2/entries'
+import { entryLabel, runEntry, useV2EntrySync } from '../sync/v2/entries'
+import { openSyncSettings } from '../sync/v2/openSyncSettings'
 import { useLegacySync } from '../sync/v2/mode'
 import React, { useEffect, useRef, useState } from 'react'
 import { X, Copy, Check, Link2, Globe2, Trash2, RotateCw, Cloud, CloudOff, FileText, Paperclip } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useEntrySync, isSyncedEntry } from '../stores/entrySyncStore'
-import { useSharePath } from '../stores/sharePath'
+import { useShareTarget, type ShareTarget } from '../stores/shareTarget'
+import { shareStopOf, type ShareStop } from '../services/desktopShare'
 import { openCloudSyncDialog } from './CloudSyncDialog'
 import { DbPublishTab } from './DbPublishTab'
 import { OverlayAt } from '@lcl/engine'
@@ -83,11 +85,24 @@ registerMessages({
   'share.syncOn': { zh: '开启云同步（同步到云端工作区）', en: 'Turn on cloud sync (sync to your cloud vault)' },
   'share.notUploaded': { zh: '云端还没有这一页（同步尚未完成或失败），稍后再试', en: 'This page is not in the cloud yet (sync pending or failed). Try again later.' },
   'share.notInCloud': { zh: '这一页还没有同步到云端 —— 共享和发布的都是云端副本，先在下方开启云同步，再回来生成链接。', en: 'This page is not synced to the cloud yet. Sharing and publishing work on the cloud copy, so turn on cloud sync below first, then come back for a link.' },
+  'share.checking': { zh: '正在查看云端那一份…', en: 'Checking the cloud copy…' },
+  'share.stop.not-synced': { zh: '这一篇还没有同步到云端。', en: 'This page is not synced to the cloud yet.' },
+  'share.stop.remote': { zh: '这个库同步在网盘上，共享和发布只能用于蓬洲云里的库。', en: 'This vault syncs to a drive or folder. Sharing and publishing only work for vaults in Penzor Cloud.' },
+  'share.stop.stopped': { zh: '这个库的同步停着，云端那份可能是旧的。', en: 'Sync is stopped for this vault, so the cloud copy may be out of date.' },
+  'share.stop.syncing': { zh: '正在同步，完成后就能共享。', en: 'Syncing. You can share once it finishes.' },
+  'share.stop.held': { zh: '这一篇两边不一样，先选留哪一份。', en: 'This page is different on this computer and in the cloud. Choose which copy to keep first.' },
+  'share.stop.mismatch': { zh: '云端这个位置已经是另一个文件，没有建立链接。', en: 'The cloud now has a different file at this location, so no link was created.' },
+  'share.stop.outdated': { zh: '需要更新 Forsion Extend。', en: 'Forsion Extend needs an update.' },
+  'share.stop.failed': { zh: '没有查到这一篇在云端的位置。', en: 'Could not find this page in the cloud.' },
+  'share.act.sync': { zh: '同步这篇…', en: 'Sync this page…' },
+  'share.act.settings': { zh: '同步设置…', en: 'Sync settings…' },
+  'share.act.resolve': { zh: '去处理', en: 'Review' },
+  'share.act.resync': { zh: '重新同步', en: 'Sync again' },
+  'share.act.retry': { zh: '重试', en: 'Try again' },
 })
 
 const fmtQuota = (n: number): string => (Number.isFinite(n) ? String(n) : translate('share.unlimited'))
 const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.(md|db)$/i, '')
-const currentVaultKind = () => vaultKindOf(usePageStore.getState?.())
 
 interface ShareCardProps {
   path: string
@@ -100,22 +115,28 @@ interface ShareCardProps {
 const isDbFile = (p: string): boolean => /\.db$/i.test(p)
 
 export function ShareCard({ path: localPath, anchor, onClose, viewId, initialTab }: ShareCardProps): React.ReactElement | null {
-  // 共享/发布操作的对象是**云端文件**:本地侧路径要按注册表翻成 `<云名>/<path>`(服务端不校验路径
-  // 存在性,拿本地路径建 share 会生成一条 404 的链接);没开同步的页根本没有云端对象 → 只给引导。
+  // 共享 / 发布的对象是**云端文件**,先查清是哪个库、哪个路径(stores/shareTarget.ts);查不准就说明原因,不建链接。
   const identity = usePageStore(vaultScopeKey)
-  const path = useSharePath(localPath)
+  const { target, recheck } = useShareTarget(localPath)
+  const [tab, setTab] = useState<'share' | 'publish'>(initialTab ?? 'share')
   // 文件移动、切库或同步映射改变时,旧 token、参与者和进行中的操作都属于旧目标。
   // 用完整目标身份重建内部状态,避免新路径首帧仍能点击旧页面的取消发布/共享按钮。
-  return <ShareCardTarget key={JSON.stringify([identity, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} viewId={viewId} initialTab={initialTab} />
+  return <ShareCardTarget key={JSON.stringify([identity, localPath, target.kind === 'ready' ? [target.vaultId, target.path] : target.kind])} target={target} recheck={recheck}
+    tab={tab} setTab={setTab} localPath={localPath} anchor={anchor} onClose={onClose} viewId={viewId} />
 }
 
-function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab }: ShareCardProps & { localPath: string }): React.ReactElement | null {
-  const collab = window.amadeusCollab
+function ShareCardTarget({ target, recheck, tab, setTab, localPath, anchor, onClose, viewId }: Pick<ShareCardProps, 'anchor' | 'onClose' | 'viewId'> & {
+  target: ShareTarget; recheck: () => void; tab: 'share' | 'publish'; setTab: (tab: 'share' | 'publish') => void; localPath: string
+}): React.ReactElement | null {
+  const collab = target.kind === 'ready' ? target.api : null
+  const path = target.kind === 'ready' ? target.path : ''
+  const links = window.amadeusCollab // 只拼地址,不发请求
+  /** 建链接时才发现不能建:写明原因,这一次什么都没建。 */
+  const [halted, setHalted] = useState<ShareStop | null>(null)
   const { t } = useI18n()
   const toast = (msg: string, err = false): void => useApp.getState().toast(msg, err)
   const alive = useRef(false)
   const requestSequence = useRef(0)
-  const [tab, setTab] = useState<'share' | 'publish'>(initialTab ?? 'share')
   const isDb = isDbFile(localPath)
   const [share, setShare] = useState<AmadeusPageShare | null>(null)
   const [quota, setQuota] = useState<AmadeusCollabQuota | null>(null)
@@ -143,7 +164,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
         setQuota(r.quota)
         setPubCount(r.shares.length)
         const direct = publishStateFor(path, r.shares.filter((row) => row.mode === 'page'), r.target)
-        setPub(direct.kind === 'direct' ? { token: direct.token, url: collab.publishUrl(direct.token), vaultId: r.target?.vaultId } : null)
+        setPub(direct.kind === 'direct' ? { token: direct.token, url: links?.publishUrl(direct.token) ?? '', vaultId: r.target?.vaultId } : null)
         setPubState(publishStateFor(path, r.shares, r.target))
       })
       .catch(() => {})
@@ -172,7 +193,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
     return () => { live = false }
   }, [collab, shareId, shareVaultId])
 
-  if (!collab) return null
+  if (!links) return null
 
   const copy = (text: string, key: string): void => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -182,6 +203,8 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
     })
   }
   const err = (e: unknown, fallback: string): void => {
+    const stop = shareStopOf(e)
+    if (stop) { setHalted(stop); return }
     const anyE = e as { code?: string; message?: string; status?: number }
     if (anyE?.status === 404) { toast(t('share.notUploaded'), true); return } // 注册表说在范围内 ≠ 已上传:服务端校验存在性
     toast(anyE?.code === 'QUOTA' ? (anyE.message || t('share.quotaReached')) : fallback, true)
@@ -196,6 +219,14 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
       .finally(() => { if (alive.current) setBusy(false) })
   }
 
+  /** 停手以后再试:本机库先存盘、同步、核对一遍,通过了才放回原来的卡片。 */
+  const retry = (): void => {
+    const verify = target.kind === 'ready' ? target.verify : undefined
+    if (!halted || !verify) { recheck(); return }
+    setBusy(true)
+    void verify().then(() => { if (alive.current) { setHalted(null); recheck(); refresh() } }, (e) => { if (alive.current) setHalted(shareStopOf(e) ?? 'failed') })
+      .finally(() => { if (alive.current) setBusy(false) })
+  }
   const toggleAlong = (item: AmadeusRelatedItem): void => {
     // 同一项的请求不并发:后发先到时界面和服务端会对不上。
     if (alongInFlight.current.has(item.path)) return
@@ -203,12 +234,12 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
     const flip = (included: boolean): void => setRelated((r) => r && { ...r, items: r.items.map((i) => (i.path === item.path ? { ...i, included } : i)) })
     flip(!item.included)
     setFresh((list) => list.filter((p) => p !== item.path))
-    void collab.setShareItem(share!.id, item.path, !item.included, item.vaultId)
+    void collab!.setShareItem(share!.id, item.path, !item.included, item.vaultId)
       .catch(async (e) => {
         if (!alive.current) return
         flip(item.included)
         // 文件刚被移动:清单已过时,按服务端的结果重画。
-        if ((e as { status?: number })?.status === 409) setRelated(await collab.relatedItems!(share!.id, item.vaultId).catch(() => null))
+        if ((e as { status?: number })?.status === 409) setRelated(await collab!.relatedItems!(share!.id, item.vaultId).catch(() => null))
         else err(e, t('share.opFailed'))
       })
       .finally(() => alongInFlight.current.delete(item.path))
@@ -226,8 +257,12 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
           <button className="amxc-x" onClick={onClose}><X size={14} /></button>
         </div>
 
-        {!path ? (
-          <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t(isFullSyncNow() && currentVaultKind() === 'local' ? 'ssync.share.v2Later' : 'share.notInCloud')}</div>
+        {target.kind === 'checking' ? (
+          <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t('share.checking')}</div>
+        ) : target.kind === 'stopped' && target.why === 'legacy' ? (
+          <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t('share.notInCloud')}</div>
+        ) : target.kind === 'stopped' || halted || !collab ? (
+          <ShareStopped why={halted ?? (target.kind === 'stopped' && target.why !== 'legacy' ? target.why : 'failed')} busy={busy} localPath={localPath} onClose={onClose} onRetry={retry} />
         ) : notOwner ? (
           <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t('share.ownerOnly')}</div>
         ) : tab === 'share' ? (
@@ -245,8 +280,8 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
           ) : (
             <div className="amxc-body">
               <div className="amxc-frow">
-                <input className="amxc-input" readOnly value={collab.inviteUrl(share.inviteToken)} />
-                <button className="amxc-ic" title={t('share.copyInvite')} onClick={() => copy(collab.inviteUrl(share.inviteToken), 'inv')}>
+                <input className="amxc-input" readOnly value={links.inviteUrl(share.inviteToken)} />
+                <button className="amxc-ic" title={t('share.copyInvite')} onClick={() => copy(links.inviteUrl(share.inviteToken), 'inv')}>
                   {copied === 'inv' ? <Check size={13} /> : <Copy size={13} />}
                 </button>
                 <button className="amxc-ic" title={t('share.rotate')} onClick={() => run(collab.updatePageShare(share.id, { rotate: true }, shareVaultId), t('share.rotated'))}>
@@ -320,7 +355,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
             </div>
           )
         ) : isDb ? (
-          <DbPublishTab path={path} localPath={localPath} viewId={viewId} toast={toast} fail={(e) => { if (alive.current) err(e, t('share.opFailed')) }} />
+          <DbPublishTab collab={collab} path={path} localPath={localPath} viewId={viewId} toast={toast} fail={(e) => { if (alive.current) err(e, t('share.opFailed')) }} />
         ) : (
           <div className="amxc-body">
             {pub ? (
@@ -343,8 +378,8 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
                   })}
                 </div>
                 <div className="amxc-frow">
-                  <input className="amxc-input" readOnly value={`${collab.publishUrl(pubState.token)}#${encodeURIComponent(path)}`} />
-                  <button className="amxc-ic" title={t('share.copyPageLink')} onClick={() => copy(`${collab.publishUrl(pubState.token)}#${encodeURIComponent(path)}`, 'pub')}>
+                  <input className="amxc-input" readOnly value={`${links.publishUrl(pubState.token)}#${encodeURIComponent(path)}`} />
+                  <button className="amxc-ic" title={t('share.copyPageLink')} onClick={() => copy(`${links.publishUrl(pubState.token)}#${encodeURIComponent(path)}`, 'pub')}>
                     {copied === 'pub' ? <Check size={13} /> : <Copy size={13} />}
                   </button>
                 </div>
@@ -361,8 +396,36 @@ function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab 
             {quota && <div className="amxc-hint">{t('share.publishCount', { used: pubCount, total: fmtQuota(quota.publish) })}</div>}
           </div>
         )}
-        <CloudSyncRow path={localPath} onClose={onClose} />
+        {(target.kind === 'ready' ? !halted : target.kind === 'stopped' && target.why === 'legacy') && <CloudSyncRow path={localPath} onClose={onClose} />}
       </OverlayAt>
+    </div>
+  )
+}
+
+/** 不能共享 / 发布时:写明原因,给一个能往下走的按钮。 */
+function ShareStopped({ why, busy, localPath, onClose, onRetry }: { why: ShareStop; busy: boolean; localPath: string; onClose: () => void; onRetry: () => void }): React.ReactElement {
+  const { t } = useI18n()
+  const vaultRoot = usePageStore((s) => s.vaultRoot)
+  const retry = useRef(onRetry)
+  retry.current = onRetry
+  useEffect(() => {
+    if (why !== 'syncing' || busy) return
+    const timer = setTimeout(() => retry.current(), 4000)
+    return () => clearTimeout(timer)
+  }, [why, busy])
+  const toSettings = (focus: { path?: string; kind?: 'file' | 'page' } = {}): void => { onClose(); openSyncSettings({ ...(vaultRoot ? { root: vaultRoot } : {}), ...focus }) }
+  const act: Partial<Record<ShareStop, [label: string, run: () => void]>> = {
+    'not-synced': ['share.act.sync', () => toSettings({ path: localPath, kind: isDbFile(localPath) ? 'file' : 'page' })],
+    stopped: ['share.act.settings', () => toSettings()],
+    held: ['share.act.resolve', () => toSettings()],
+    mismatch: ['share.act.resync', onRetry],
+    failed: ['share.act.retry', onRetry],
+  }
+  const button = act[why]
+  return (
+    <div className="amxc-body" data-share-stop={why}>
+      <div className="amxc-hint" style={{ padding: '12px 0 4px' }}>{t(`share.stop.${why}`)}</div>
+      {button && <button className="amxc-primary" disabled={busy} onClick={button[1]}>{t(button[0])}</button>}
     </div>
   )
 }
