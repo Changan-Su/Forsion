@@ -1624,6 +1624,18 @@ export const getStoreOffers = (t: EngineTarget, ids: string[]) =>
 export const answerStoreOffer = (t: EngineTarget, id: string, action: 'dismiss' | 'undo' | 'installed') =>
   request<{ status: StoreOfferStatus }>(t, `/agent/store/offers/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) })
 
+/** 每周的推荐名单和推荐设置(引擎 services/storePicks.ts)。 */
+export interface StorePicksInfo { on: boolean; picks: { id: string; reason: string }[]; madeAt: number; making: boolean; model: string; dismissed: string[] }
+export const getStorePicks = (t: EngineTarget, version: string, platform: string) =>
+  request<StorePicksInfo>(t, `/agent/store/picks?${new URLSearchParams({ version, platform })}`)
+/** 立即重做一份;等到做完才返回,用的是默认模型,可能要一两分钟。 */
+export const refreshStorePicks = (t: EngineTarget) =>
+  request<{ outcome: 'made' | 'kept' | 'fresh' | 'off' }>(t, '/agent/store/picks/refresh', { method: 'POST' }, { timeoutMs: 200_000 })
+export const setStoreSuggestions = (t: EngineTarget, on: boolean) =>
+  request<{ on: boolean }>(t, '/agent/store/suggestions', { method: 'PUT', body: JSON.stringify({ on }) })
+export const setPluginDismissed = (t: EngineTarget, id: string, dismissed: boolean) =>
+  request<{ dismissed: string[] }>(t, `/agent/store/dismissed/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ dismissed }) })
+
 export const editMuseSummary = (t: EngineTarget, id: string, body: { index: number; expected: string; text: string }) =>
   request<{ ok: boolean; card: MuseCardInfo }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/summary-edit`, { method: 'POST', body: JSON.stringify(body) })
 
