@@ -46,6 +46,7 @@
     "web": "vite frontend",
     "gallery": "echo '→ http://localhost:8100/lcl/gallery/' && python3 -m http.server 8100 --bind 127.0.0.1 --directory ..",
     "check:lcl-layout:electron": "node scripts/lcl-layout.electron.cjs",
+    "check:aiimportmcp:electron": "node scripts/ai-import-mcp.electron.cjs",
     "check:lcl-layout": "node scripts/lcl-layout.check.cjs",
     "check:sidebar-default-width": "node scripts/sidebar-default-width.check.cjs",
     "test": "npm run check:shadowcontract && npm run check:motion && npm run check:zindex && npm run check:radius && npm run check:colorrole && vitest run",

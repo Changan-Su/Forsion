@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKe
 import { createPortal } from 'react-dom'
 import { CircleCheck, Copy, Download, FolderInput, Loader2, Undo2, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
+import { ipcErrorText } from '../ipcError'
 import { formatRelative } from '../format/time'
 import type { EngineTarget } from '../services/engine/targets'
 import type { DiscoveredMcp } from '../types'
@@ -85,6 +86,7 @@ registerMessages({
   'aiImport.done.summary': { zh: '导入了 {n} 项：画像 {person} · 协作说明 {agent} · 项目记忆 {project} · 技能 {skill}', en: 'Imported {n} items: Portrait {person} · Collaboration {agent} · Project memory {project} · Skills {skill}' },
   'aiImport.done.mcpOnly': { zh: '导入了 {n} 个 MCP 服务器，是停用的，在 MCP 页打开', en: 'Imported {n} MCP servers, turned off; turn them on in the MCP page' },
   'aiImport.done.mcp': { zh: '另有 MCP {n} 个，是停用的，在 MCP 页管理（撤销不含它们）', en: "Plus {n} MCP servers, turned off; manage them in the MCP page (undo doesn't include them)" },
+  'aiImport.done.mcpFailed': { zh: 'MCP 服务器没有导入，原有的 MCP 设置没有改动。{e}', en: "MCP servers weren't imported, and your existing MCP settings weren't changed. {e}" },
   'aiImport.done.skipped': { zh: '{n} 项没写：已经有了，或者放不下了', en: "{n} items weren't saved: already there, or no room left" },
   'aiImport.done.from': { zh: '来自 {sources} · {time}', en: 'From {sources} · {time}' },
   'aiImport.done.undo': { zh: '撤销这次导入', en: 'Undo this import' },
@@ -126,7 +128,7 @@ registerMessages({
   },
 })
 
-const TOOL_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', hermes: 'Hermes', cursor: 'Cursor', windsurf: 'Windsurf' }
+const TOOL_LABEL: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'gemini-cli': 'Gemini CLI', hermes: 'Hermes', cursor: 'Cursor', windsurf: 'Windsurf', 'kimi-code': 'Kimi Code', zcode: 'ZCode', antigravity: 'Antigravity' }
 const ECO_TOOL: Record<string, ImportTool> = { 'claude-code': 'claude-code', codex: 'codex', hermes: 'hermes' }
 const FACT_MAX = 300 // 和引擎 cleanEdit 一样:超了引擎会退回原文,这里先挡住
 const off = (e: any): boolean => e?.status === 404 || e?.code === 'IMPORT_LOCAL_ONLY' || e?.code === 'IMPORT_REMOTE_DENIED'
@@ -220,7 +222,7 @@ export function ExternalImportSheet({ engine, onClose, target }: { engine: Engin
   const [edits, setEdits] = useState<Record<string, string>>({}), [editing, setEditing] = useState('')
   const [mcp, setMcp] = useState<DiscoveredMcp[]>([])
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const [result, setResult] = useState<{ ledger: ImportLedger; skipped: number; mcp: number } | null>(null)
+  const [result, setResult] = useState<{ ledger: ImportLedger; skipped: number; mcp: number; mcpError: string } | null>(null)
   const [undone, setUndone] = useState<ImportLedger | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -300,12 +302,12 @@ export function ExternalImportSheet({ engine, onClose, target }: { engine: Engin
       const items = plan.items.filter((i) => picked.has(i.id) && !i.locked).map((i) => (edits[i.id] !== undefined && edits[i.id].trim() && edits[i.id] !== i.text ? { id: i.id, text: edits[i.id] } : { id: i.id }))
       const r = await applyImport(engine, { planId: plan.id, items, skills: plan.skills.filter((s) => picked.has(s.key)).map((s) => s.key) })
       const names = [...new Set(mcp.filter((m) => picked.has(`mcp:${m.ecosystem}:${m.name}`)).map((m) => m.name))]
-      let mcpN = 0
-      if (names.length && window.tangu?.discoveryImportMcp) { try { mcpN = (await window.tangu.discoveryImportMcp(names)).imported.length } catch { /* MCP 导不进不影响已写的 */ } }
+      let mcpN = 0, mcpError = ''
+      if (names.length && window.tangu?.discoveryImportMcp) { try { mcpN = (await window.tangu.discoveryImportMcp(names)).imported.length } catch (e) { mcpError = ipcErrorText(e) } } // 记忆和技能已经写了,不因它整次报失败;完成页单独说
       window.dispatchEvent(new Event(HUMAN_CHANGED_EVENT))
       if (r.ledger.counts.skill) { window.dispatchEvent(new Event('forsion:skills-changed')); window.tangu?.requestMainAction?.('skills-changed') }
       window.dispatchEvent(new Event(DONE_EVENT))
-      if (alive.current) { setResult({ ...r, mcp: mcpN }); setStep('done') }
+      if (alive.current) { setResult({ ...r, mcp: mcpN, mcpError }); setStep('done') }
     } catch (e) { fail(e); if (alive.current && (e as any)?.code === 'IMPORT_PLAN_GONE') setStep('sources') }
     finally { if (alive.current) setBusy(false) }
   }
@@ -444,12 +446,15 @@ export function ExternalImportSheet({ engine, onClose, target }: { engine: Engin
   }
   if (step === 'done' && result) {
     const c = result.ledger.counts
+    const wrote = c.person + c.agent + c.project + c.skill
+    // 只勾了 MCP 又没导成:什么都没写,不摆一条打勾的「导入了 0 项」
     body = undone
       ? <div className="imp-done" role="status"><CircleCheck size={16} /><span className="grow">{t('aiImport.done.undone')}{!!undone.kept?.length && <small>{t('aiImport.done.kept', { list: undone.kept.join(t('aiImport.join')) })}</small>}</span></div>
-      : <div className="imp-done" role="status" data-ai-import-result><CircleCheck size={16} /><span className="grow">{c.person + c.agent + c.project + c.skill || !result.mcp ? t('aiImport.done.summary', { n: c.person + c.agent + c.project + c.skill, ...c }) : t('aiImport.done.mcpOnly', { n: result.mcp })}
+      : !wrote && !result.skipped && result.mcpError ? null
+      : <div className="imp-done" role="status" data-ai-import-result><CircleCheck size={16} /><span className="grow">{wrote || !result.mcp ? t('aiImport.done.summary', { n: wrote, ...c }) : t('aiImport.done.mcpOnly', { n: result.mcp })}
         {!!result.skipped && <small>{t('aiImport.done.skipped', { n: result.skipped })}</small>}
-        {!!result.mcp && !!(c.person + c.agent + c.project + c.skill) && <small>{t('aiImport.done.mcp', { n: result.mcp })}</small>}</span>
-        {!!(c.person + c.agent + c.project + c.skill) && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void undo()}>{busy ? <Loader2 size={13} className="spin" /> : <Undo2 size={13} />} {t('aiImport.done.undo')}</button>}</div>
+        {!!result.mcp && !!wrote && <small>{t('aiImport.done.mcp', { n: result.mcp })}</small>}</span>
+        {!!wrote && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void undo()}>{busy ? <Loader2 size={13} className="spin" /> : <Undo2 size={13} />} {t('aiImport.done.undo')}</button>}</div>
     foot = <><span className="grow" /><button type="button" className="btn primary sm" onClick={onClose}>{t('aiImport.done.finish')}</button></>
   }
   return createPortal(
@@ -460,6 +465,7 @@ export function ExternalImportSheet({ engine, onClose, target }: { engine: Engin
           <button type="button" className="icon-btn" aria-label={t('aiImport.close')} onClick={onClose} disabled={busy}><X size={15} /></button></div>
         {sum && <p className="imp-sum">{sum}</p>}
         {error && <p className="imp-sum imp-error" role="alert">{error}</p>}
+        {step === 'done' && result?.mcpError && <p className="imp-sum imp-error" role="alert" data-ai-import-mcp-error>{t('aiImport.done.mcpFailed', { e: result.mcpError })}</p>}
         <div className="imp-body">{body}</div>
         {foot && <div className={`imp-foot${toAgent && step === 'review' ? ' is-stacked' : ''}`}>{foot}</div>}
       </div>
