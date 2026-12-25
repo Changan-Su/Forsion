@@ -8,12 +8,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import express from 'express';
-import { configureTangu } from '../seams/runtime.js';
+import { configureTangu, deps } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { createHttpBrain } from '../adapters/standalone/httpBrain.js';
@@ -31,7 +31,7 @@ import type { VideoTicket, VideoTicketList } from '../contracts/videoTickets.js'
 import { gateToolCall, toolNeedsApproval } from './approvals.js';
 import { _resetPluginModesForTest, attachPluginModes, modeToolFace, pluginModeSpec } from './pluginModes.js';
 import { deleteSessionCascade } from './sessionCleanup.js';
-import { changeStoryboard, readStoryboard } from './storyboard.js';
+import { changeStoryboard, joinDerived, placeAgentCard, readStoryboard } from './storyboard.js';
 import { createTicket, editTicket, getTicket, resumeVideoTickets, stopVideoTickets, videoTiming } from './videoTickets.js';
 
 const USER = 'local', STUDIO = 'studio-engine', MODE = `plugin:${STUDIO}/create`;
@@ -85,6 +85,7 @@ const did = async (change: StoryboardChange, sid = 'mine'): Promise<Storyboard> 
 const list = async (sid = 'mine') => (await call('GET', `/agent/sessions/${sid}/video-tickets?plugins=${STUDIO}`)).body as VideoTicketList;
 const file = (sid = 'mine') => join(cwd, 'generated', `storyboard-${sid}.json`);
 const onDisk = (sid = 'mine') => JSON.parse(readFileSync(file(sid), 'utf8'));
+const tickets = async (): Promise<VideoTicket[]> => (await list()).tickets;
 const names = (b: Storyboard) => b.shots.map((s) => s.name);
 const three = async () => { for (const name of ['a', 'b', 'c']) await did({ do: 'add', name }); return readStoryboard(USER, 'mine'); };
 const film = async (id: string) => {
@@ -224,13 +225,13 @@ describe('读不到不等于没有', () => {
     await did({ do: 'add', name: 'd' });
     rmSync(join(`${cwd}-moved`, 'generated', 'storyboard-mine.json'));
     await stays('missing');
-    expect((await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], forget: true })).status).toBe(200);
+    expect((await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], settle: true })).status).toBe(200);
     expect((await list()).storyboard).toBeUndefined();
     expect(names(await did({ do: 'add', name: 'again' }))).toEqual(['again']);
   });
   it('文件还在时「重新来」什么都不做;从没写过、文件夹不在:也算读不到', async () => {
     await three();
-    await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], forget: true });
+    await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], settle: true });
     expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
     rmSync(cwd, { recursive: true });
     expect((await list('second')).storyboard).toEqual({ trouble: 'missing' });
@@ -289,7 +290,6 @@ describe('谁能动', () => {
 });
 
 describe('Agent', () => {
-  const tickets = async (): Promise<VideoTicket[]> => (await list()).tickets;
   it('只要一段:只有一张单子;第二张来了,两张按写的次序排进去;以后的接在后面', async () => {
     expect(await say({ prompt: 'one' })).not.toContain('storyboard');
     expect((await list()).storyboard).toBeUndefined();
@@ -357,7 +357,139 @@ describe('Agent', () => {
   });
 });
 
+describe('写到一半、隔着别的事情', () => {
+  const repoint = (to: string) => query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'mine'`, [JSON.stringify({ mode: MODE, execMode: 'host', cwd: to })]);
+  const settle = async () => (await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], settle: true })).status;
+  /** 云端问价那一步换成这个;传进来的是真的那个。 */
+  const pricing = (fn: (real: (p: any, s?: any) => Promise<any>, p: any, s: any) => Promise<any>): (() => void) => {
+    const videos = deps().brain.videos as any, real = videos.quote.bind(videos);
+    videos.quote = (p: any, s: any) => fn(real, p, s);
+    return () => { videos.quote = real; };
+  };
+  const card = async (over: object = {}) => (await createTicket({ userId: USER, sessionId: 'mine', sourceSessionId: 'mine', cwd, byAgent: true, ...over }, { prompt: 'p', params: { model: 'wan-hosted' } })).row;
+
+  it('新的那份没了、只剩复制出来的旧副本:说是旧的,不往上写;用户说就用它,版本号接着数', async () => {
+    await three();
+    cpSync(cwd, `${cwd}-copy`, { recursive: true }); await repoint(`${cwd}-copy`);
+    await did({ do: 'add', name: 'd' }); await did({ do: 'add', name: 'e' });
+    rmSync(cwd, { recursive: true });
+    expect((await list()).storyboard).toEqual({ trouble: 'older' });
+    expect(await post({ do: 'add', name: 'f' })).toMatchObject({ status: 409, body: { code: 'storyboard_older' } });
+    const copy = () => JSON.parse(readFileSync(join(`${cwd}-copy`, 'generated/storyboard-mine.json'), 'utf8'));
+    expect(copy().rev, '一个字没写').toBe(3);
+    expect(await settle()).toBe(200);
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
+    expect(copy().rev).toBe(6);
+  });
+  it('第一次写完就断、库里没记上版本:换了文件夹也找得到;记账失败不说成没写成', async () => {
+    await did({ do: 'add', name: 'a' });
+    await query(`UPDATE storyboards SET rev = 0`);
+    const other = `${cwd}-other`; mkdirSync(other); await repoint(other);
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a']);
+    expect((await query<any[]>(`SELECT rev FROM storyboards`))[0].rev, '读到时补上').toBe(1);
+    await query(`CREATE TRIGGER full BEFORE UPDATE ON storyboards BEGIN SELECT RAISE(FAIL, 'disk full'); END`);
+    expect(names(await did({ do: 'add', name: 'b' }))).toEqual(['a', 'b']);
+    expect((await list()).tickets.map((t) => t.state)).toEqual(['draft', 'draft']);
+    await query(`DROP TRIGGER full`);
+  });
+  it('位置没记下就不写文件', async () => {
+    await query(`CREATE TRIGGER full BEFORE INSERT ON storyboards BEGIN SELECT RAISE(FAIL, 'disk full'); END`);
+    expect((await post({ do: 'add', name: 'a' })).status).toBe(500);
+    expect([existsSync(file()), (await list()).storyboard]).toEqual([false, undefined]);
+  });
+  it('「重新来」以后版本号接着数,Agent 不会把新的一份当成看过的', async () => {
+    await three(); await arrange({ action: 'list' });
+    rmSync(file()); expect(await settle()).toBe(200);
+    for (const name of ['x', 'y', 'z']) await did({ do: 'add', name });
+    expect(onDisk().rev).toBe(6);
+    expect(await arrange({ action: 'settings', resolution: '1080p' })).toMatch(/^Not changed: the storyboard is different/);
+  });
+  it('整片设置逐张问价时用户自己改了一张:那张留着用户的;两次挨着发,单子跟着后一次', async () => {
+    const b = await three(), last = b.shots[2].cards[0], res = async () => (await tickets()).map((t) => t.params.resolution);
+    let n = 0;
+    let back = pricing(async (real, p, s) => { const q = await real(p, s); if (++n === 2) { back(); await editTicket(USER, last, { params: { resolution: '480p' } }); } return q; });
+    const mid = await changeStoryboard(USER, 'mine', { do: 'film', set: { resolution: '1080p' }, was: b.film }, 'agent');
+    expect(await res()).toEqual(['1080p', '1080p', '480p']);
+    back = pricing(async (real, p, s) => { await new Promise((r) => setTimeout(r, 30)); return real(p, s); });
+    const one = changeStoryboard(USER, 'mine', { do: 'film', set: { resolution: '720p' }, was: mid.film });
+    while (onDisk().film.resolution !== '720p') await new Promise((r) => setTimeout(r, 2)); // 整片换好了,单子还在一张张跟
+    await Promise.all([one, changeStoryboard(USER, 'mine', { do: 'film', set: { resolution: '1080p' }, was: (await readStoryboard(USER, 'mine')).film })]);
+    back();
+    expect([(await readStoryboard(USER, 'mine')).film.resolution, await res()]).toEqual(['1080p', ['1080p', '1080p', '480p']]);
+  });
+  it('写出来自己读不回来的,一个字都不写;以后才有的清晰度读得回来', async () => {
+    const back = pricing(async (real, p, s) => { const q = await real(p, s); return { ...q, params: { ...q.params, resolution: '1440p' } }; });
+    await did({ do: 'add', name: 'a' }); back();
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a']);
+    const before = readFileSync(file(), 'utf8'), row = await card();
+    await query(`UPDATE video_tickets SET id = 'vt_odd' WHERE id = ?`, [row.id]);
+    expect(await post({ do: 'add', card: 'vt_odd' })).toMatchObject({ status: 409, body: { code: 'storyboard_invalid' } });
+    expect(readFileSync(file(), 'utf8')).toBe(before);
+  });
+  it('建单之后、进分镜之前用户先放进去了:不放第二次', async () => {
+    const [a] = (await three()).shots, row = await card(), made = await card();
+    await did({ do: 'add', card: row.id }); await did({ do: 'add', card: made.id });
+    expect((await placeAgentCard(row, 'x'))!.shots).toHaveLength(5);
+    await joinDerived(USER, a.cards[0], made, 'again');
+    expect((await readStoryboard(USER, 'mine')).shots.map((s) => s.cards.length)).toEqual([1, 1, 1, 1, 1]);
+  });
+  it('认完镜头 id 之后用户删了它:不拿 id 当新镜头的名字', async () => {
+    const [a] = (await three()).shots, row = await card();
+    await did({ do: 'remove', shot: a.id, cards: a.cards });
+    await expect(placeAgentCard(row, a.id)).rejects.toMatchObject({ code: 'changed' });
+    expect(names(await readStoryboard(USER, 'mine'))).toEqual(['b', 'c']);
+  });
+  it('Agent 删镜头时用户抢先点了开拍:镜头留着;单子不在了的镜头它也删不了', async () => {
+    const [a, b] = (await three()).shots;
+    await write(a.cards[0], 'waves');
+    const q = (await call('POST', `/agent/video-tickets/${a.cards[0]}/quote`, {})).body;
+    const host = deps().host as any, real = host.query.bind(host);
+    let armed = true;
+    host.query = async (sql: string, p: any[]) => { const r = await real(sql, p); if (armed && /t\.id IN/.test(sql)) { armed = false; await call('POST', `/agent/video-tickets/${a.cards[0]}/shoot`, { rev: q.ticket.rev, quote_id: q.quote.quote.id }); } return r; };
+    await expect(changeStoryboard(USER, 'mine', { do: 'remove', shot: a.id, cards: a.cards }, 'agent')).rejects.toMatchObject({ code: 'already_filmed' });
+    host.query = real;
+    await query(`DELETE FROM video_tickets WHERE id = ?`, [b.cards[0]]);
+    await expect(changeStoryboard(USER, 'mine', { do: 'remove', shot: b.id, cards: b.cards }, 'agent')).rejects.toMatchObject({ code: 'already_filmed' });
+    expect(names(await readStoryboard(USER, 'mine'))).toEqual(['a', 'b', 'c']);
+    // 分镜没写成:先收起来的单子放回去
+    const [, , c] = (await readStoryboard(USER, 'mine')).shots;
+    await expect(changeStoryboard(USER, 'mine', { do: 'remove', shot: 'sh_000000000000', cards: c.cards }, 'agent')).rejects.toMatchObject({ code: 'changed' });
+    expect((await getTicket(USER, c.cards[0]))!.state).toBe('draft');
+  });
+  it('用户收起来的,Agent 不能放回来;说了不进分镜的,以后也不会被一起排进去', async () => {
+    await say({ prompt: 'aside', shot: 'none' }); await say({ prompt: 'two', another: true });
+    expect((await list()).storyboard, '只有一张算数,还排不成分镜').toBeUndefined();
+    for (const shot of ['a', 'b']) await say({ prompt: shot, shot });
+    const b = (await readStoryboard(USER, 'mine')).shots.at(-1)!;
+    await did({ do: 'remove', shot: b.id, cards: b.cards });
+    expect(await arrange({ action: 'add', card: b.cards[0] }), '先看到用户改过').toMatch(/^Not changed/);
+    expect(await arrange({ action: 'add', card: b.cards[0] })).toMatch(/^Error: The user put this card aside/);
+    expect((await getTicket(USER, b.cards[0]))!.state).toBe('dismissed');
+  });
+  it('早过最近 200 张的单子,分镜里的照样给', async () => {
+    const [a] = (await three()).shots;
+    await query(`UPDATE video_tickets SET created_at = 1 WHERE id = ?`, [a.cards[0]]);
+    for (let i = 0; i < 200; i++) await query(`INSERT INTO video_tickets (id, user_id, session_id, source_session_id, state, rev, data, created_at, updated_at) SELECT ?, user_id, session_id, source_session_id, 'dismissed', 1, data, ?, 1 FROM video_tickets WHERE id = ?`, [`vt_${String(i).padStart(20, '0')}`, Date.now() + i, a.cards[0]]);
+    const got = await list();
+    expect([got.tickets.length, got.tickets[0].id]).toEqual([203, a.cards[0]]);
+  });
+  it('分镜只给这台电脑上的界面;别的设备上照样能看单子、能再来一条', async () => {
+    const [a] = (await three()).shots;
+    await write(a.cards[0], 'waves'); await film(a.cards[0]);
+    const tunnel = { 'x-forsion-remote': 'tunnel', 'x-forsion-remote-mark': 'mark-for-tests' };
+    const got = await call('GET', '/agent/sessions/mine/video-tickets', undefined, tunnel);
+    expect([got.status, got.body.storyboard, got.body.tickets.length]).toEqual([200, undefined, 3]);
+    expect((await call('POST', `/agent/video-tickets/${a.cards[0]}/derive`, { kind: 'again' }, tunnel)).status).toBe(200);
+    expect((await readStoryboard(USER, 'mine')).shots[0].cards).toHaveLength(2);
+  });
+});
+
 describe('派生的单子', () => {
+  it('不是插件模式的对话(会话 id 也不一定能当文件名):照样能再来一条', async () => {
+    await session('muse:dm', { execMode: 'host', cwd });
+    const { row } = await createTicket({ userId: USER, sessionId: 'muse:dm', sourceSessionId: 'muse:dm', cwd }, { prompt: 'p', params: { model: 'wan-hosted' } });
+    expect((await call('POST', `/agent/video-tickets/${row.id}/derive`, { kind: 'again' })).status).toBe(200);
+  });
   it('再来一条进同一个镜头;接着拍是后面的新镜头;不在分镜里的不进;排不进去就不留单子', async () => {
     const [a] = (await three()).shots;
     await write(a.cards[0], 'waves'); await film(a.cards[0]);

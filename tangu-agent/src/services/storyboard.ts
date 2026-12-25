@@ -5,21 +5,23 @@
  * 必须一直成立:
  * - 只有 write() 写这份文件。界面和 Agent 的工具交来的都是「一步改动」,在锁里套到此刻盘上那一份上再写,所以别人刚改的不会被旧的一份盖掉;
  *   改动里带着「我看到的旧值」(was / cards),对不上就一个字都不写,把最新的一份给回去。
- * - 读不到(文件或文件夹不见了、解析不了、版本太新)不等于没有镜头:抛 StoryboardError,谁也不会拿着空的一份往下写。
- *   库里那一行(storyboards)记着「写过、在哪」,用来分清没写过和不见了。
- * - 先写临时文件、刷盘、再改名换上:断电留下的是旧的那份完整文件。
+ * - 读不到(文件或文件夹不见了、解析不了、版本太新、找到的比写过的旧)不等于没有镜头:抛 TroubleError,谁也不会拿着空的或旧的一份往下写。
+ *   库里那一行(storyboards)记着「在哪、写到第几版」,用来分清没写过、不见了和旧的一份(复制出来的文件夹、还原的备份)。
+ *   第一次写之前先把位置记下(版本记 0),写完再记版本;中间断了,下次读到时补上。
+ * - 先写临时文件、刷盘、再改名换上:断电留下的是旧的那份完整文件。换上之前拿要写的那份原样读一遍,读不回来就不写。
  * - 只存次序和引用。描述、参数留在单子上;单子或片子不在了,镜头照样留着。
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { clipRef, followsFilm, type Storyboard, type StoryboardChange, type StoryboardFilm, type StoryboardShot, type StoryboardTrouble, type StoryboardView } from '../contracts/storyboard.js';
-import { FOLLOW_FRAME, VIDEO_RESOLUTIONS, type VideoParams } from '../contracts/videoTickets.js';
+import { FOLLOW_FRAME, type VideoParams } from '../contracts/videoTickets.js';
 import { withConfigLock, writeAtomic } from '../core/config.js';
+import { withKeyLock } from '../core/keyLock.js';
 import { query } from '../core/db.js';
 import { tanguHome } from '../core/tanguHome.js';
 import { rawConfigIsPluginMode, storedConfigForAdmission } from './pluginModes.js';
-import { createTicket, dismissTicket, editTicket, getTicket, isBlankTicket, listTickets, pickVideoModel, reopenTicket, ticketView, videosBrain, VideoTicketError, type TicketRow } from './videoTickets.js';
+import { createTicket, dismissTicket, editTicket, getTicket, getTickets, isBlankTicket, listTickets, pickVideoModel, reopenTicket, ticketView, videosBrain, VideoTicketError, type TicketRow } from './videoTickets.js';
 
 const KIND = 'forsion-storyboard';
 const VERSION = 1;
@@ -43,8 +45,9 @@ const SAYS: Record<StoryboardTrouble, string> = {
   missing: 'The storyboard file or its folder is not there right now.',
   damaged: 'The storyboard file cannot be read.',
   too_new: 'The storyboard was written by a newer version of Forsion.',
+  older: 'The storyboard file that is there now is older than the last one written here.',
 };
-class TroubleError extends StoryboardError { constructor(readonly trouble: StoryboardTrouble) { super(`storyboard_${trouble}`, SAYS[trouble]); } }
+export class TroubleError extends StoryboardError { constructor(readonly trouble: StoryboardTrouble) { super(`storyboard_${trouble}`, SAYS[trouble]); } }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const view = (b: Storyboard): Storyboard => ({
@@ -62,7 +65,8 @@ function parse(text: string, sessionId: string): OnDisk {
   const optional = (x: unknown): boolean => x === undefined || typeof x === 'string';
   const cards = new Set<string>(), ids = new Set<string>();
   const good = v.session === sessionId && Number.isSafeInteger(v.rev) && v.rev > 0
-    && isObj(v.film) && optional(v.film.model) && optional(v.film.ratio) && (v.film.resolution === undefined || VIDEO_RESOLUTIONS.includes(v.film.resolution))
+    && isObj(v.film) && optional(v.film.model) && optional(v.film.ratio) && optional(v.film.resolution) // 以后多出来的清晰度也要读得回来
+   
     && Array.isArray(v.shots) && v.shots.every((s: unknown) => {
       if (!isObj(s) || !SHOT_ID.test(s.id) || ids.has(s.id) || typeof s.name !== 'string' || !Array.isArray(s.cards) || !s.cards.length) return false;
       ids.add(s.id);
@@ -72,6 +76,7 @@ function parse(text: string, sessionId: string): OnDisk {
   if (!good) throw new TroubleError('damaged');
   return v as OnDisk;
 }
+const readsBack = (text: string, sessionId: string): boolean => { try { parse(text, sessionId); return Buffer.byteLength(text) <= MAX_BYTES; } catch { return false; } };
 /** null = 没有这个文件。别的读不出来都抛。 */
 function load(file: string, sessionId: string): OnDisk | null {
   let text: string;
@@ -87,7 +92,7 @@ function load(file: string, sessionId: string): OnDisk | null {
 const isFolder = (dir: string): boolean => { try { return statSync(dir).isDirectory(); } catch { return false; } };
 const homeFile = (name: string): string => path.join(tanguHome(), 'storyboards', name);
 
-interface Place { name: string; /** 上次写在哪;没写过是空。 */ recorded: string | null; /** 没写过时该写在哪。 */ fresh: string; folder: string | null }
+interface Place { name: string; /** 上次写在哪;没写过是空。 */ recorded: string | null; /** 写到第几版;0 = 记了位置,还没确认写成。 */ rev: number; /** 没写过时该写在哪。 */ fresh: string; folder: string | null }
 async function placeOf(userId: string, sessionId: string): Promise<Place> {
   if (!/^[\w-]{1,64}$/.test(sessionId)) throw new VideoTicketError(400, 'bad_request', 'This chat cannot have a storyboard.');
   const [session] = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [sessionId, userId]);
@@ -95,62 +100,79 @@ async function placeOf(userId: string, sessionId: string): Promise<Place> {
   const cfg = storedConfigForAdmission(session.agent_config);
   if (cfg !== null && !isObj(cfg)) throw new TroubleError('missing'); // 会话的设置读不出来 = 不知道文件夹在哪
   const folder = typeof cfg?.cwd === 'string' && cfg.cwd ? cfg.cwd as string : null;
-  const [row] = await query<any[]>(`SELECT path FROM storyboards WHERE session_id = ? AND user_id = ?`, [sessionId, userId]);
+  const [row] = await query<any[]>(`SELECT path, rev FROM storyboards WHERE session_id = ? AND user_id = ?`, [sessionId, userId]);
   const name = `storyboard-${sessionId}.json`;
-  return { name, recorded: row?.path ?? null, fresh: folder ? path.join(folder, 'generated', name) : homeFile(name), folder };
+  return { name, recorded: row?.path || null, rev: Number(row?.rev ?? 0), fresh: folder ? path.join(folder, 'generated', name) : homeFile(name), folder };
 }
+/** 记下在哪、第几版。只往前记:两次写挨着时,晚到的旧版本不盖新的。 */
+const remember = (userId: string, sessionId: string, file: string, rev: number): Promise<unknown> => query(
+  `INSERT INTO storyboards (session_id, user_id, path, rev, updated_at) VALUES (?, ?, ?, ?, ?)
+   ON CONFLICT (session_id) DO UPDATE SET path = excluded.path, rev = excluded.rev, updated_at = excluded.updated_at WHERE excluded.rev >= storyboards.rev`,
+  [sessionId, userId, file, rev, Date.now()]);
 /** 文件夹改了名、对话重新指过去以后,按现在的文件夹也找得到。null = 真的没写过。 */
 function find(at: Place, sessionId: string): { file: string; board: OnDisk } | null {
+  let older = false;
   for (const file of new Set([at.recorded, at.fresh])) {
     const board = file ? load(file, sessionId) : null;
-    if (board) return { file: file!, board };
+    if (board && board.rev >= at.rev) return { file: file!, board };
+    older ||= !!board;
   }
-  if (at.recorded || (at.folder && !isFolder(at.folder))) throw new TroubleError('missing');
+  if (older) throw new TroubleError('older');
+  if ((at.recorded && at.rev) || (at.folder && !isFolder(at.folder))) throw new TroubleError('missing');
   return null;
 }
-const empty = (sessionId: string): OnDisk => ({ kind: KIND, version: VERSION, rev: 0, session: sessionId, film: {}, shots: [] });
+/** 版本号接着上一份数:「重新来」以后的新一份不会和旧的撞号。 */
+const empty = (sessionId: string, rev: number): OnDisk => ({ kind: KIND, version: VERSION, rev, session: sessionId, film: {}, shots: [] });
+/** 文件已经写好了,这一步只是记账:没记成下次读到时再补,不把写成的说成没写成。 */
+async function note(userId: string, sessionId: string, at: Place, found: { file: string; board: OnDisk }): Promise<void> {
+  if (found.file === at.recorded && found.board.rev === at.rev) return;
+  await remember(userId, sessionId, found.file, found.board.rev).catch((error) => console.warn('[storyboard] could not note where it is:', error?.message));
+}
 
 /** 唯一写这份文件的地方。edit 在锁里、对着盘上最新的一份做,不能等待;返回 false = 不用写,抛错 = 不写。 */
 async function write(userId: string, sessionId: string, edit: (board: Storyboard) => void | false): Promise<Storyboard> {
   const at = await placeOf(userId, sessionId);
-  const { file, board } = withConfigLock(homeFile(at.name), (stillMine) => {
-    const found = find(at, sessionId);
-    const next = found ?? { file: at.fresh, board: empty(sessionId) };
+  if (!find(at, sessionId) && at.recorded !== at.fresh) await remember(userId, sessionId, at.fresh, 0);
+  const done = withConfigLock(homeFile(at.name), (stillMine) => {
+    const next = find(at, sessionId) ?? { file: at.fresh, board: empty(sessionId, at.rev) };
     const before = view(next.board);
     try { if (edit(next.board) === false) return next; } catch (error) { if (error instanceof StoryboardError) error.latest = before; throw error; }
     if (next.board.shots.length > MAX_SHOTS || next.board.shots.some((s) => s.cards.length > MAX_CARDS)) throw new StoryboardError('storyboard_full', `A storyboard holds up to ${MAX_SHOTS} shots, with up to ${MAX_CARDS} cards each.`);
     next.board.rev += 1;
-    writeAtomic(next.file, `${JSON.stringify(next.board, null, 2)}\n`, stillMine);
+    const text = `${JSON.stringify(next.board, null, 2)}\n`;
+    if (!readsBack(text, sessionId)) throw new StoryboardError('storyboard_invalid', 'This change would leave a storyboard that cannot be read again, so nothing was written.');
+    writeAtomic(next.file, text, stillMine);
     return next;
   });
-  if (at.recorded !== file && board.rev > 0) {
-    await query(`INSERT INTO storyboards (session_id, user_id, path, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET path = excluded.path, updated_at = excluded.updated_at`,
-      [sessionId, userId, file, Date.now()]);
-  }
-  return view(board);
+  if (done.board.shots.length || done.board.rev > at.rev) await note(userId, sessionId, at, done);
+  return view(done.board);
 }
 
-/** 读不到就抛。没写过是 rev 0、没有镜头。 */
+/** 读不到就抛。没写过是没有镜头的一份。 */
 export async function readStoryboard(userId: string, sessionId: string): Promise<Storyboard> {
-  return view(find(await placeOf(userId, sessionId), sessionId)?.board ?? empty(sessionId));
+  const at = await placeOf(userId, sessionId), found = find(at, sessionId);
+  if (found) await note(userId, sessionId, at, found);
+  return view(found?.board ?? empty(sessionId, at.rev));
 }
 /** 随单子列表一起给界面的那份。没写过 = undefined;普通对话没有分镜,不去碰盘。 */
 export async function listedStoryboard(userId: string, sessionId: string, agentConfig: unknown): Promise<StoryboardView | undefined> {
   if (!rawConfigIsPluginMode(agentConfig)) return undefined;
   try {
     const board = await readStoryboard(userId, sessionId);
-    return board.rev ? board : undefined;
+    return board.shots.length || board.film.model ? board : undefined;
   } catch (error) {
     if (error instanceof TroubleError) return { trouble: error.trouble };
     throw error;
   }
 }
-/** 文件不见了,用户说不要了、重新来:忘掉「写过」。文件还在(哪怕坏了)时不动。 */
-export async function forgetMissingStoryboard(userId: string, sessionId: string): Promise<void> {
+/** 用户定了:文件不见了 → 重新来(版本号接着数);找到的是旧的一份 → 就用它。别的情况(文件在、哪怕坏了)不动。 */
+export async function settleStoryboard(userId: string, sessionId: string): Promise<void> {
   const at = await placeOf(userId, sessionId);
   try { find(at, sessionId); } catch (error) {
-    if (!(error instanceof TroubleError && error.trouble === 'missing')) throw error;
-    await query(`DELETE FROM storyboards WHERE session_id = ? AND user_id = ?`, [sessionId, userId]);
+    const trouble = error instanceof TroubleError ? error.trouble : null;
+    if (trouble !== 'missing' && trouble !== 'older') throw error;
+    await query(`UPDATE storyboards SET ${trouble === 'older' ? 'rev = 0' : `path = ''`} WHERE session_id = ? AND user_id = ?`, [sessionId, userId]);
+    if (trouble === 'older') await write(userId, sessionId, (b) => { b.rev = Math.max(b.rev, at.rev); }); // 版本号接着新的那份数
   }
 }
 /** 删对话:忘掉这一行,引擎自己文件夹里的那份删掉。项目文件夹里的不动。 */
@@ -178,7 +200,8 @@ function insert(b: Storyboard, shot: StoryboardShot, after: string | null | unde
   if (after !== null && !at) throw changed();
   b.shots.splice(at, 0, shot);
 }
-const unused = (b: Storyboard, card: string): void => { if (b.shots.some((s) => s.cards.includes(card))) throw new StoryboardError('already_in', 'This clip is already in the storyboard.'); };
+const has = (b: Storyboard, card: string): boolean => b.shots.some((s) => s.cards.includes(card));
+const unused = (b: Storyboard, card: string): void => { if (has(b, card)) throw new StoryboardError('already_in', 'This clip is already in the storyboard.'); };
 const cardIn = async (userId: string, sessionId: string, id: string): Promise<TicketRow> => {
   const row = await getTicket(userId, id);
   if (!row || row.sessionId !== sessionId) throw new VideoTicketError(404, 'ticket_not_found', 'This video card is not in this chat.');
@@ -190,6 +213,7 @@ export async function changeStoryboard(userId: string, sessionId: string, c: Sto
   switch (c.do) {
     case 'add': {
       const row = c.card ? await cardIn(userId, sessionId, c.card) : await emptyCard(userId, sessionId);
+      if (by === 'agent' && row.state === 'dismissed') throw new VideoTicketError(409, 'put_aside', 'The user put this card aside, so only the user can bring it back.');
       if (c.pick && !hasClip(row, c.pick)) throw new VideoTicketError(400, 'bad_request', 'pick must name a clip of this card.');
       let board: Storyboard;
       try {
@@ -221,14 +245,24 @@ export async function changeStoryboard(userId: string, sessionId: string, c: Sto
       b.shots.sort((x, y) => c.order.indexOf(x.id) - c.order.indexOf(y.id));
     });
     case 'remove': {
-      const rows = (await Promise.all(c.cards.map((id) => getTicket(userId, id)))).filter((r): r is TicketRow => !!r);
-      if (by === 'agent' && rows.some((r) => r.data.shot)) throw new VideoTicketError(409, 'already_filmed', 'This shot has been filmed, so only the user can remove it.');
-      const board = await write(userId, sessionId, (b) => {
-        const s = shotIn(b, c.shot);
-        if (s.cards.join() !== c.cards.join()) throw changed();
-        b.shots.splice(b.shots.indexOf(s), 1);
-      });
-      for (const r of rows) if (r.state === 'draft') await dismissTicket(userId, r.id).catch(() => {}); // 刚好被点了开拍:照样拍
+      const rows = await getTickets(userId, c.cards);
+      const mine = () => new VideoTicketError(409, 'already_filmed', 'This shot has been filmed, or one of its cards is gone, so only the user can remove it.');
+      if (by === 'agent' && (rows.some((r) => r.data.shot) || rows.length < c.cards.length)) throw mine();
+      // Agent 删:先把没拍的单子收起来占住。用户抢先点了开拍,这里就收不起来,镜头也就不删
+      const put: string[] = [];
+      const putBack = async (): Promise<void> => { for (const id of put) await reopenTicket(userId, id).catch(() => {}); };
+      if (by === 'agent') for (const r of rows) {
+        if (r.state === 'draft') try { await dismissTicket(userId, r.id); put.push(r.id); } catch { await putBack(); throw mine(); }
+      }
+      let board: Storyboard;
+      try {
+        board = await write(userId, sessionId, (b) => {
+          const s = shotIn(b, c.shot);
+          if (s.cards.join() !== c.cards.join()) throw changed();
+          b.shots.splice(b.shots.indexOf(s), 1);
+        });
+      } catch (error) { await putBack(); throw error; }
+      if (by === 'user') for (const r of rows) if (r.state === 'draft') await dismissTicket(userId, r.id).catch(() => {}); // 刚好被点了开拍:照样拍
       return board;
     }
     case 'pick': {
@@ -236,7 +270,7 @@ export async function changeStoryboard(userId: string, sessionId: string, c: Sto
       if (!card || !hasClip(await cardIn(userId, sessionId, card), c.clip)) throw new VideoTicketError(400, 'bad_request', 'clip must name a clip in this chat.');
       return write(userId, sessionId, (b) => { const s = shotIn(b, c.shot); if (!s.cards.includes(card)) throw changed(); if (s.pick === c.clip) return false; s.pick = c.clip; });
     }
-    case 'film': return changeFilm(userId, sessionId, c, by);
+    case 'film': return withKeyLock(`storyboard-film:${sessionId}`, () => changeFilm(userId, sessionId, c, by)); // 上一次的单子跟完了再换下一次
     default: throw new VideoTicketError(400, 'bad_request', 'Unknown change.');
   }
 }
@@ -255,10 +289,10 @@ async function changeFilm(userId: string, sessionId: string, c: Extract<Storyboa
     b.film = film;
   });
   if (sameFilm(old, film)) return board;
-  const cards = new Set(board.shots.flatMap((s) => s.cards));
-  const follow = (await listTickets(userId, sessionId)).filter((t) => cards.has(t.id) && t.state === 'draft' && followsFilm(t.data.params, old));
-  for (const t of follow) {
-    await editTicket(userId, t.id, { params: { model: film.model, resolution: film.resolution, ...(film.ratio ? { ratio: film.ratio } : {}) } }, by)
+  // 逐张问价要一会儿,这期间用户可能自己改了哪张:写之前再看一眼还跟着旧的设置才换
+  const follows = (t: TicketRow): boolean => t.state === 'draft' && followsFilm(t.data.params, old);
+  for (const t of (await getTickets(userId, board.shots.flatMap((s) => s.cards))).filter(follows)) {
+    await editTicket(userId, t.id, { params: { model: film.model, resolution: film.resolution, ...(film.ratio ? { ratio: film.ratio } : {}) } }, by, follows)
       .catch((error) => console.warn('[storyboard]', t.id, 'kept its own settings:', error?.message));
   }
   return board;
@@ -276,17 +310,18 @@ async function emptyCard(userId: string, sessionId: string): Promise<TicketRow> 
 /** 从一条片子派生的单子跟着它进分镜:「再来一条」「改一改」是同一个镜头的另一条,「接着拍」是它后面的新镜头。 */
 export async function joinDerived(userId: string, source: string, made: TicketRow, kind: 'again' | 'edit' | 'next'): Promise<void> {
   const at = { userId, sessionId: made.sessionId };
-  const board = await readStoryboard(at.userId, at.sessionId).catch((error) => { if (error instanceof TroubleError) return null; throw error; });
-  if (!board?.shots.some((s) => s.cards.includes(source))) return;
+  const [session] = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [at.sessionId, userId]);
+  const board = await listedStoryboard(userId, at.sessionId, session?.agent_config); // 普通对话没有分镜;读不到时照样能再来一条
+  if (!board || !('shots' in board) || !board.shots.some((s) => s.cards.includes(source))) return;
   await write(at.userId, at.sessionId, (b) => {
     const s = b.shots.find((x) => x.cards.includes(source));
-    if (!s) return false;
+    if (!s || has(b, made.id)) return false;
     if (kind === 'next') insert(b, newShot('', made.id), s.id); else s.cards.push(made.id);
   });
 }
 
 // ── Agent 写的单子怎么变成镜头 ───────────────────────────────────────────
-//   shot 写 "none"              → 不进分镜
+//   shot 写 "none"              → 不进分镜,以后也不会被一起排进去(单子上记着 noShot)
 //   shot 是已有镜头的 id 或名字    → 那个镜头的另一条
 //   shot 是新名字                → 排在最后的新镜头
 //   没写 shot,分镜里已经有镜头     → 排在最后的新镜头,没有名字
@@ -303,13 +338,15 @@ export function existingShot(board: Storyboard, tickets: TicketRow[], shot: stri
 export async function placeAgentCard(row: TicketRow, shot: string | undefined): Promise<Storyboard | null> {
   if (shot?.trim().toLowerCase() === 'none') return null;
   const { userId, sessionId } = row;
-  const waiting = (await listTickets(userId, sessionId)).filter((t) => t.id !== row.id && t.sessionId === sessionId && t.state === 'draft' && t.data.byAgent && !isBlankTicket(t));
+  const waiting = (await listTickets(userId, sessionId)).filter((t) => t.id !== row.id && t.sessionId === sessionId && t.state === 'draft' && t.data.byAgent && !t.data.noShot && !isBlankTicket(t));
   let placed = false;
   const board = await write(userId, sessionId, (b) => {
     if (!b.shots.length && !shot && !waiting.length) return false;
     placed = true;
+    if (has(b, row.id)) return false; // 建单之后、到这里之前,用户已经把它放进去了
     const same = existingShot(b, [], shot)?.shot;
     if (same) { same.cards.push(row.id); return; }
+    if (shot && SHOT_ID.test(shot)) throw changed(); // 指名的那个镜头刚被删掉:别拿它的 id 当新镜头的名字
     if (!b.shots.length) for (const t of waiting) b.shots.push(newShot('', t.id));
     b.shots.push(newShot(shot, row.id));
     if (!b.film.model) b.film = filmOf((waiting[0] ?? row).data.params);

@@ -1,6 +1,6 @@
 /**
  * 视频单子(services/videoTickets.ts)。单子由 generate_video 或插件(ctx.media)写,拍不拍由用户在这里点。
- *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot, storyboard? }
+ *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot, storyboard? }  分镜只给这台电脑上的界面
  *   POST /agent/video-tickets/:id/quote  { prompt?, params? } → { ticket, quote }  改动先存下再报价;不带改动 = 只重新报价
  *   POST /agent/video-tickets/:id/shoot  { rev, quote_id }    → { ticket, quote? }  唯一会花钱的一条
  *   POST /agent/video-tickets/:id/cancel | dismiss | reopen   → { ticket }
@@ -10,7 +10,7 @@
  *   GET  /agent/video-models                          → { models, defaultModelId }
  *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
  *   POST /agent/sessions/:id/storyboard { plugins, change } → { storyboard }  改分镜的一步(services/storyboard.ts);对不上时 409 带最新的一份
- *   POST /agent/sessions/:id/storyboard { plugins, forget: true } → 文件不见了,重新来
+ *   POST /agent/sessions/:id/storyboard { plugins, settle: true } → 文件不见了就重新来;找到的是旧的一份就用它
  *   GET  /agent/sessions/:id/pictures?plugins=、/pictures/:picture → { batches } / 图片字节  插件看自己模式的对话里 Agent 画过的图,只读
  *
  * 替插件办事的请求带 plugins(它那个包里的引擎插件 id,桌面宿主填):只放行这些插件自己的模式的会话,见 forPlugin。
@@ -29,9 +29,9 @@ import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
 import { decodeImage } from '../tools/builtin/imageEdit.js';
 import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
 import type { StoryboardChange } from '../contracts/storyboard.js';
-import { changeStoryboard, forgetMissingStoryboard, joinDerived, listedStoryboard, StoryboardError } from '../services/storyboard.js';
+import { changeStoryboard, joinDerived, listedStoryboard, settleStoryboard, StoryboardError } from '../services/storyboard.js';
 import { listSessionPictures, sessionPictureFile } from '../services/sessionPictures.js';
-import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, listTickets, lookAtPrice, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
+import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, getTickets, listTickets, lookAtPrice, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
 
 const router = Router();
 
@@ -82,9 +82,12 @@ router.get('/agent/sessions/:id/video-tickets', authMiddleware, answer(async (re
   const [own] = await query<any[]>(`SELECT id, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [req.params.id, me(req)]);
   if (!own) return void res.status(404).json({ detail: 'Session not found', error: 'session_not_found' });
   const plugin = await forPlugin(req, req.params.id);
-  const rows = (deps().brain.videos ? await listTickets(me(req), req.params.id) : []).filter((r) => !plugin || r.sessionId === req.params.id);
+  const storyboard = parseRemoteOrigin(req.headers) ? undefined : await listedStoryboard(me(req), req.params.id, own.agent_config);
+  let rows = (deps().brain.videos ? await listTickets(me(req), req.params.id) : []).filter((r) => !plugin || r.sessionId === req.params.id);
+  // 列表只取最近 200 张;分镜里更早的那些补上,不然镜头会说单子不在了
+  const listed = new Set(rows.map((r) => r.id)), early = storyboard && 'shots' in storyboard ? storyboard.shots.flatMap((s) => s.cards).filter((id) => !listed.has(id)) : [];
+  if (early.length && deps().brain.videos) rows = [...(await getTickets(me(req), early)).filter((r) => r.sessionId === req.params.id), ...rows];
   const models = rows.length ? (await deps().brain.videos!.models().catch(() => null))?.models ?? [] : [];
-  const storyboard = await listedStoryboard(me(req), req.params.id, own.agent_config);
   return { tickets: rows.map((r) => ticketView(r, req.params.id)), models, canShoot: maySpend(req.headers), ...(storyboard ? { storyboard } : {}) };
 }));
 
@@ -151,9 +154,9 @@ const CHANGES: { [K in StoryboardChange['do']]: (c: any) => boolean } = {
   film: (c) => filmIn(c.set) && filmIn(c.was),
 };
 router.post('/agent/sessions/:id/storyboard', authMiddleware, owner, answer(async (req) => {
-  const { change, forget } = req.body || {};
+  const { change, settle } = req.body || {};
   if (!await forPlugin(req, req.params.id)) throw new VideoTicketError(400, 'bad_request', 'plugins is required.');
-  if (forget === true) { await forgetMissingStoryboard(me(req), req.params.id); return {}; }
+  if (settle === true) { await settleStoryboard(me(req), req.params.id); return {}; }
   if (!change || !Object.hasOwn(CHANGES, change.do) || !CHANGES[change.do as StoryboardChange['do']](change)) throw new VideoTicketError(400, 'bad_request', 'change is not a storyboard change.');
   return { storyboard: await changeStoryboard(me(req), req.params.id, change) };
 }));

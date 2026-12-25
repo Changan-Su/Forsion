@@ -5,7 +5,7 @@
 import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
-import { createTicket, editTicket, getTicket, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
+import { createTicket, editTicket, getTicket, getTickets, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
 import { existingShot, placeAgentCard, readStoryboard } from '../../services/storyboard.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -89,7 +89,7 @@ async function intoStoryboard(row: TicketRow, shot: string | undefined): Promise
     const board = await placeAgentCard(row, shot);
     if (!board) return '';
     agentWrote(row.sessionId, board.rev);
-    if (board.rev === 1 && board.shots.length > 1) return ` This chat now has a storyboard, because it has more than one shot. ${await describeStoryboard(row.userId, row.sessionId, board)}\n`;
+    if (board.rev === 1 && board.shots.length > 1) return ` This chat now has a storyboard, because it has more than one shot. ${await describeStoryboard(row.userId, board)}\n`;
     const at = board.shots.findIndex((s) => s.cards.includes(row.id)), s = board.shots[at];
     return ` It is ${s.cards.length > 1 ? 'another take of ' : ''}shot ${at + 1} of the storyboard (${s.id}).`;
   } catch (error) {
@@ -165,9 +165,9 @@ export const videoProvider: ToolProvider = {
         const board = hasStoryboard(ctx) && !loose ? await readStoryboard(ctx.userId, ctx.sessionId).catch((error: Error) => error) : null;
         const film = board && !(board instanceof Error) ? board.film : {};
         if (board && !(board instanceof Error) && shot) {
-          const same = existingShot(board, await listTickets(ctx.userId, ctx.sessionId), shot);
+          const same = existingShot(board, await getTickets(ctx.userId, board.shots.flatMap((s) => s.cards)), shot);
           if (same?.draft) return `Error: That shot already has a card that has not been filmed. To change it, call again with ticket_id "${same.draft}".`;
-          if (!same && /^sh_[0-9a-f]+$/.test(shot)) { agentSaw(ctx.sessionId, board.rev); return `Error: There is no shot ${shot}. ${await describeStoryboard(ctx.userId, ctx.sessionId, board)}`; }
+          if (!same && /^sh_[0-9a-f]+$/.test(shot)) { agentSaw(ctx.sessionId, board.rev); return `Error: There is no shot ${shot}. ${await describeStoryboard(ctx.userId, board)}`; }
         }
         const waiting = (await listTickets(ctx.userId, ctx.sessionId)).filter((t) => t.state === 'draft' && t.sourceSessionId === ctx.sessionId && !isBlankTicket(t));
         if (waiting.length && args.another !== true && !(board && shot)) {
@@ -181,7 +181,7 @@ export const videoProvider: ToolProvider = {
           return 'Error: No first_frame was given. Draw the opening picture with generate_image first and pass its file name as first_frame. If the user said to skip the picture or to film it directly, call again with first_frame: "none".';
         }
         const { row, adjusted } = await createTicket(
-          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true },
+          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true, ...(loose ? { noShot: true as const } : {}) },
           { prompt, params: { ...(pick === film.model ? film : {}), ...params, model: pick }, firstFrame: first, lastFrame: last });
         await notify(ctx, row);
         return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${board ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;

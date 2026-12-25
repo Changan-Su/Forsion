@@ -54,6 +54,8 @@ interface TicketData {
   revised?: VideoTicketField[];
   /** Agent 用 generate_video 写的(插件界面里建的、从片子派生的都不算)。 */
   byAgent?: true;
+  /** Agent 写它时说了不进分镜。 */
+  noShot?: true;
   /** 会话已经删了,等在拍的存好就删这张单。 */
   orphan?: boolean;
   shot?: Shot;
@@ -87,6 +89,11 @@ function toRow(r: any): TicketRow {
 export async function getTicket(userId: string, id: string): Promise<TicketRow | null> {
   const [r] = await query<any[]>(`SELECT ${COLS} FROM ${FROM} WHERE t.id = ? AND t.user_id = ?`, [id, userId]);
   return r ? toRow(r) : null;
+}
+/** 按 id 一次取几张;不在了的不给。 */
+export async function getTickets(userId: string, ids: string[]): Promise<TicketRow[]> {
+  if (!ids.length) return [];
+  return (await query<any[]>(`SELECT ${COLS} FROM ${FROM} WHERE t.user_id = ? AND t.id IN (${ids.map(() => '?').join(', ')}) ORDER BY t.created_at`, [userId, ...ids])).map(toRow);
 }
 /** 这条对话里摆着的单子:自己要的,加上它的子会话(或 Muse)替它要的。 */
 export async function listTickets(userId: string, sessionId: string): Promise<TicketRow[]> {
@@ -156,7 +163,7 @@ export function pickVideoModel(catalog: { models: VideoModel[]; defaultModelId?:
 const wanted = (data: TicketData, patch: Partial<VideoParams> = {}) => ({ ...data.params, ...patch, firstFrame: !!data.frames.first, lastFrame: !!data.frames.last });
 const modelName = async (videos: VideosBrain, id: string) => (await videos.models().catch(() => null))?.models.find((m) => m.id === id)?.name ?? id;
 
-export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null; byAgent?: true }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
+export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null; byAgent?: true; noShot?: true }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
   const videos = videosBrain();
   const prompt = cleanPrompt(draft.prompt);
   const quoted = await videos.quote({ ...draft.params, firstFrame: !!draft.firstFrame, lastFrame: !!draft.lastFrame });
@@ -168,7 +175,7 @@ export async function createTicket(where: { userId: string; sessionId: string; s
       ...(draft.firstFrame ? { first: await storeFrame(id, 'first', draft.firstFrame) } : {}),
       ...(draft.lastFrame ? { last: await storeFrame(id, 'last', draft.lastFrame) } : {}),
     },
-    anchorId: anchorId ?? id, openedAt: now, attempt: 0, ...(where.byAgent ? { byAgent: true } : {}),
+    anchorId: anchorId ?? id, openedAt: now, attempt: 0, ...(where.byAgent ? { byAgent: true } : {}), ...(where.noShot ? { noShot: true } : {}),
   };
   await query(`INSERT INTO video_tickets (id, user_id, session_id, source_session_id, state, rev, data, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, ?)`,
     [id, where.userId, where.sessionId, where.sourceSessionId, JSON.stringify(data), now, now]);
@@ -185,8 +192,9 @@ function changedFields(from: TicketData, to: TicketData): VideoTicketField[] {
     ...(from.frames.last?.sha256 === to.frames.last?.sha256 ? [] : ['lastFrame' as const]),
   ];
 }
-/** 改单(工具,by = agent)和报价(界面)共用:合并改动、让云端归一参数,参数变了才存。patch 里没有的不动。 */
-export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}, by: 'user' | 'agent' = 'user'): Promise<{ row: TicketRow; quote: VideoQuote }> {
+/** 改单(工具,by = agent)和报价(界面)共用:合并改动、让云端归一参数,参数变了才存。patch 里没有的不动。
+ *  still = 单子此刻还要满足的条件,每次重读都问一遍,不满足就不改。 */
+export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}, by: 'user' | 'agent' = 'user', still?: (row: TicketRow) => boolean): Promise<{ row: TicketRow; quote: VideoQuote }> {
   const videos = videosBrain();
   const prompt = patch.prompt === undefined ? undefined : cleanPrompt(patch.prompt);
   const start = await getTicket(userId, id);
@@ -206,6 +214,7 @@ export async function editTicket(userId: string, id: string, patch: { prompt?: s
     const row = await getTicket(userId, id);
     if (!row) throw missing();
     asDraft(row);
+    if (still && !still(row)) throw new VideoTicketError(409, 'changed', 'The card changed in the meantime.');
     const data = apply(row.data);
     const quote = await videos.quote(wanted(data, patch.params));
     const next: TicketData = { ...data, params: quote.params, ...(quote.params.model === data.params.model ? {} : { modelName: await modelName(videos, quote.params.model) }) };

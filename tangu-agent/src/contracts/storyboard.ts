@@ -17,8 +17,9 @@ export interface StoryboardShot {
 }
 export interface Storyboard { rev: number; film: StoryboardFilm; shots: StoryboardShot[] }
 /** `missing`: there was a storyboard and its file or folder is not there now. `damaged`: it cannot be read or understood.
- *  `too_new`: written by a later version. None of these means "no shots", and nothing is written until it reads again. */
-export type StoryboardTrouble = 'missing' | 'damaged' | 'too_new';
+ *  `too_new`: written by a later version. `older`: the file that is there is older than the last one this computer wrote (a copy of the
+ *  folder, a restored backup). None of these means "no shots", and nothing is written until it reads again or the user decides. */
+export type StoryboardTrouble = 'missing' | 'damaged' | 'too_new' | 'older';
 export type StoryboardView = Storyboard | { trouble: StoryboardTrouble };
 
 /** One change. It is applied to the newest storyboard, so changes made by others in the meantime stay. `was` / `cards` say what

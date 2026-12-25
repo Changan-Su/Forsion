@@ -6,8 +6,8 @@
  */
 import type { Storyboard } from '../../contracts/storyboard.js';
 import { VIDEO_RESOLUTIONS } from '../../contracts/videoTickets.js';
-import { changeStoryboard, readStoryboard, StoryboardError } from '../../services/storyboard.js';
-import { listTickets, ticketView, VideoTicketError, type TicketRow } from '../../services/videoTickets.js';
+import { changeStoryboard, readStoryboard, StoryboardError, TroubleError } from '../../services/storyboard.js';
+import { getTickets, ticketView, VideoTicketError, type TicketRow } from '../../services/videoTickets.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 import { cardsAvailable } from './videoCards.js';
@@ -32,9 +32,9 @@ function shotLine(b: Storyboard, i: number, tickets: Map<string, TicketRow>): st
       : last.state === 'draft' ? 'not filmed' : last.state === 'dismissed' ? 'the user put its card aside' : last.state === 'failed' ? 'filming failed' : 'being filmed';
   return `${i + 1}. ${s.id}${quoted(s.name)}: ${status}. Card ${last?.id ?? s.cards[s.cards.length - 1]}${last?.state === 'draft' ? `, ${last.data.params.duration}s, ${last.data.frames.first ? 'has a first frame' : 'no first frame'}. Description: ${last.data.prompt.slice(0, 120) || '(empty)'}` : ''}`;
 }
-export async function describeStoryboard(userId: string, sessionId: string, b: Storyboard): Promise<string> {
+export async function describeStoryboard(userId: string, b: Storyboard): Promise<string> {
   if (!b.shots.length) return 'The storyboard has no shots.';
-  const tickets = new Map((await listTickets(userId, sessionId)).map((t) => [t.id, t]));
+  const tickets = new Map((await getTickets(userId, b.shots.flatMap((s) => s.cards))).map((t) => [t.id, t]));
   const { model, ratio, resolution } = b.film;
   return `Storyboard, ${b.shots.length} shot(s). Film settings: ${[model, ratio ?? 'shape from the first frames', resolution].filter(Boolean).join(', ')}.\n${b.shots.map((_s, i) => shotLine(b, i, tickets)).join('\n')}`;
 }
@@ -64,12 +64,12 @@ export const storyboardProvider: ToolProvider = {
     } },
     execute: async (args: Record<string, any>, ctx: ToolContext): Promise<string> => {
       const { userId, sessionId } = ctx;
-      const show = async (b: Storyboard, lead: string): Promise<string> => { agentSaw(sessionId, b.rev); return `${lead}${lead ? '\n' : ''}${await describeStoryboard(userId, sessionId, b)}`; };
+      const show = async (b: Storyboard, lead: string): Promise<string> => { agentSaw(sessionId, b.rev); return `${lead}${lead ? '\n' : ''}${await describeStoryboard(userId, b)}`; };
       try {
         if (!hasStoryboard(ctx)) return 'Error: This chat has no storyboard.';
         const b = await readStoryboard(userId, sessionId);
         if (args.action === 'list') return await show(b, '');
-        if (args.action !== 'add' && seen.get(sessionId) !== b.rev) return await show(b, 'Not changed: the storyboard is different from what you last saw, probably because the user changed it. This is how it is now. Call again only if the change still makes sense.');
+        if ((seen.get(sessionId) ?? 0) !== b.rev) return await show(b, 'Not changed: the storyboard is different from what you last saw, probably because the user changed it. This is how it is now. Call again only if the change still makes sense.');
         const did = async (next: Storyboard, what: string): Promise<string> => show(next, `${what} Nothing was filmed.`);
         switch (args.action) {
           case 'order': {
@@ -100,7 +100,7 @@ export const storyboardProvider: ToolProvider = {
         if (error instanceof StoryboardError && error.latest) return show(error.latest, `Not changed: ${error.message} This is how it is now.`);
         const said = error instanceof Error ? error.message : String(error);
         if (!(error instanceof VideoTicketError)) console.warn(`[${STORYBOARD_TOOL}]`, said);
-        return `Error: ${said}${error instanceof StoryboardError && error.code.startsWith('storyboard_') ? ' Its shots are not lost. Tell the user, and do not build a new one.' : ''}`;
+        return `Error: ${said}${error instanceof TroubleError ? ' Its shots are not lost. Tell the user, and do not build a new one.' : ''}`;
       }
     },
   }],
