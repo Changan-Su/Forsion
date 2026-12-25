@@ -58,7 +58,7 @@ export const workspaceToolsProvider: ToolProvider = {
       { path: { type: 'string', description: 'Limit the diff to this file or folder' } }, [],
       (h, a, c) => h.changes!({ path: text(a.path, 500) || undefined, signal: c.signal })),
     tool('workspace_push',
-      'Hand the work over: commits what is left, shows the owner the change, and pushes it to a new branch if they agree. Existing and shared branches are refused. Call it once, when the work is finished and tested.',
+      'The way to push to the remote; git push in a command cannot. Hands the work over: commits what is left, shows the owner the change, and pushes it to a new branch if they agree. Existing and shared branches are refused. Call it once, when the work is finished and tested.',
       { branch: { type: 'string', description: 'New branch name, e.g. "fix/date-format"' }, message: { type: 'string', description: 'Commit message for changes that are not committed yet' } },
       ['branch', 'message'], (h, a, c) => h.push!({ branch: text(a.branch, 100), message: text(a.message, 2000), signal: c.signal })),
     tool('workspace_delete', 'Ask the owner to delete one file or folder of the workspace, and delete it if they agree.',

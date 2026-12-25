@@ -330,6 +330,17 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await until('done', () => last('a').state === 'done');
     expect(last('a').result).toMatchObject({ pushed: false, tests: 'not_run', files: 1 });
   });
+  it('points a failed git push at workspace_push', async () => {
+    const { id, handle } = await begin('a', project);
+    const said = await handle.run!({ command: 'git push -u origin fix/one' });
+    expect(said).toContain('call workspace_push');
+    expect(said).not.toContain('[Exit code 0]');
+    expect(await handle.run!({ command: 'echo git push; exit 3' })).toContain('[Exit code 3]');
+    expect(await handle.run!({ command: 'git status; exit 3' })).not.toContain('workspace_push');
+    expect(await handle.run!({ command: 'git push origin x || true' })).toContain('workspace_push');
+    await tasks.cancel('a');
+    expect(existsSync(taskDir(id))).toBe(true);
+  });
   it('withdrawing ends a running command and what it started', async () => {
     const { id, handle } = await begin('a', project);
     const beat = path.join(taskDir(id), 'copy', 'beat');

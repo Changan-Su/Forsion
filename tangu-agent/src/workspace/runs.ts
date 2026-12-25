@@ -63,6 +63,6 @@ export function workspaceSection(d: WorkspaceDomain): string {
     (d.shell
       ? `- Commands run with workspace_run. They see this folder, the installed toolchains and a temporary folder: no network, not even local ports, and no other files of this computer.${d.git ? '' : ' They can read this folder but write only the temporary one; change files with the file tools.'} Everything a command starts ends with it.\n- Run the project's tests through workspace_run with "test": true. The result shown to the owner is taken from that run, and any later change to the files makes it count as not run.\n`
       : '- There is no command line on this computer, only file tools. Say that nothing was run.\n') +
-    (d.git ? '- To hand over code, call workspace_push once with a new branch name. The owner sees the change and decides. Without a push the work stays in the copy.\n' : '- Files that are already here can be deleted only with workspace_delete, which asks the owner.\n') +
+    (d.git ? '- The copy has no remote: git push, fetch and pull cannot work in it. When the request says to push, or when code is to be handed over, call workspace_push once with a new branch name. It reaches the remote of the owner\'s repository; the owner sees the change and decides. Without it the work stays in the copy.\n' : '- Files that are already here can be deleted only with workspace_delete, which asks the owner.\n') +
     '- When the owner declines something, do not try another way to do the same thing. Finish what is possible and say so.';
 }

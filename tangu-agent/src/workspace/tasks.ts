@@ -68,6 +68,7 @@ interface Live {
 }
 
 const vaults = (): string[] => { const v = amadeusVaultPath(); return v ? [v] : []; };
+const GIT_REMOTE = /\bgit\b[^\n;&|]*\s(push|fetch|pull)\b/;
 const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The folder the owner picked, checked. Throws with a sentence for the owner. */
@@ -379,7 +380,7 @@ export class WorkspaceTasks {
       run: alive(async (input: CommandInput) => {
         const r = await runCommand(l.sandbox!, input, l.stop.signal);
         if (input.test && !r.stopped) l.rec.tests = { tree: l.rec.git ? await workingTree(l.sandbox!) : '', passed: r.code === 0, command: clip(input.command, 200) };
-        return r.text;
+        return l.rec.git && GIT_REMOTE.test(input.command) ? `${r.text}\n[This copy has no remote. To push, call workspace_push with the name of the new branch; it asks the owner and then pushes.]` : r.text;
       }),
       runOnline: alive((input) => this.runOnline(l, input)),
       changes: alive(async (input) => clipMiddle(await showChanges({ sandbox: l.sandbox, dir: taskDir(l.rec.id), base: l.rec.base!, path: input.path }))),
