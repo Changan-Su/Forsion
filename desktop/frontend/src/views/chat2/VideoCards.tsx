@@ -131,6 +131,7 @@ registerMessages({
   'video.err.storage_unavailable': { zh: '云端现在存不了视频，先不拍。', en: 'The cloud can’t store videos right now, so nothing was filmed.' },
   'video.err.signed_out': { zh: '登录 Forsion 账号后才能拍。', en: 'Sign in to your Forsion account to film.' },
   'video.err.frame_missing': { zh: '首帧或尾帧的图读不到了，让 Agent 换一张。', en: 'The first or last frame can’t be read. Ask the agent for another one.' },
+  'video.err.bad_frame': { zh: '这个模型收不了首帧或尾帧的图，换一张 10 MB 以内的 PNG 或 JPEG。', en: 'This model can’t use the first or last frame. Pick a PNG or JPEG of 10 MB or less.' },
   'video.err.unreachable': { zh: '连不上视频服务，检查网络后再试。', en: 'Couldn’t reach the video service. Check your connection and try again.' },
   'video.err.prompt_too_long': { zh: '描述太长了。', en: 'The description is too long.' },
   'video.err.busy': { zh: '这张卡正在被改，再试一次。', en: 'The card is being changed. Try again.' },
@@ -153,7 +154,7 @@ const surface = (e: unknown): void => { notifyApp({ text: say(e), level: 'error'
 
 const seconds = (n: number, t: Tr): string => t('video.val.seconds', { n })
 const clips = (n: number, t: Tr): string => (n === 1 ? t('video.val.countOne') : t('video.val.count', { n }))
-const sharpness = (r: string): string => (r === '4k' ? '4K' : r)
+const sharpness = (r: string): string => r.replace(/k$/, 'K')
 const percent = (e: { percent: number; underOne: boolean }, t: Tr): string => (e.underOne ? t('video.menu.low') : `${e.percent}%`)
 /** 卡左下那句。不限额度、用自己的 Key:不写。 */
 export function estimateText(e: VideoEstimate, t: Tr): string {
