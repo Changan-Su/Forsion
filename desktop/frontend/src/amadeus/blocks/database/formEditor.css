@@ -65,7 +65,7 @@
 .amx-fe-submit::placeholder { color: var(--on-action); }
 
 .amx-fe-panel {
-  position: absolute; z-index: var(--z-menu); left: calc(50% + 302px); width: 232px; box-sizing: border-box; padding: 6px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow);
+  position: absolute; z-index: var(--z-menu); left: calc(50% + 302px); width: 232px; box-sizing: border-box; padding: 6px; border-radius: var(--radius-md); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow);
   border: var(--border-width) solid var(--border); font-size: var(--ui-font-meta); color: var(--text); animation: amx-fe-in var(--menu-enter-duration) var(--ease-surface);
 }
 @keyframes amx-fe-in { from { opacity: 0; transform: translateX(-6px); } }
