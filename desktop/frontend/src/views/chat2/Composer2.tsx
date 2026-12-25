@@ -1,6 +1,7 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { chatModeRender, isPluginModeId } from '../chatModes'
+import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
@@ -1946,7 +1947,9 @@ export const Composer2: React.FC<{
   const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
   // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
   const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
-  const modeLabel = pluginModeStale ? t('input.mode.updated')
+  // 官方插件的不用另开:在这条对话里换到新版本(ModeContinue)
+  const modeContinue = useModeContinue(storeActiveSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
+  const modeLabel = pluginModeStale ? t(activePluginMode?.official ? 'modeContinue.pill' : 'input.mode.updated')
     : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
     : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
@@ -2485,7 +2488,8 @@ export const Composer2: React.FC<{
                   data-danger={dangerPill || undefined}
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
                     if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
@@ -2685,6 +2689,7 @@ export const Composer2: React.FC<{
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>
       {sendMenu && <ContextMenu menu={sendMenu} onClose={() => setSendMenu(null)} autoFocus />}
+      {modeContinue.dialog}
       {rulesOpen && <ApprovalRulesModal cfg={liveCfg} onClose={() => setRulesOpen(false)} />}
       {ultraAsk && (
         <UltraConfirmDialog

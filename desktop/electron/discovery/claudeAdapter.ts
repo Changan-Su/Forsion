@@ -2,6 +2,7 @@
  * Claude Code 生态扫描(裁剪移植自 Agents-Manager ClaudeCodeAdapter,只取 MCP):
  * - MCP:~/.claude.json 顶层 mcpServers + ~/.claude/mcp-servers.json + ~/.claude/.mcp.json
  *   (存在哪个读哪个,按名去重,先到先得)
+ * - 设了 $CLAUDE_CONFIG_DIR 就只看那个目录,.claude.json 也在它里面(Claude Code 自己就是这么放的)
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -11,9 +12,9 @@ import { asStringArray, asStringRecord } from './scanUtil'
 
 const ECOSYSTEM = 'claude-code' as const
 
-export function scanClaude(home = homedir()): DiscoveryResult {
-  const root = join(home, '.claude')
-  return { mcpServers: scanMcp(home, root) }
+export function scanClaude(home = homedir(), env: NodeJS.ProcessEnv = process.env): DiscoveryResult {
+  const custom = env.CLAUDE_CONFIG_DIR?.trim()
+  return { mcpServers: custom ? scanMcp(custom, custom) : scanMcp(home, join(home, '.claude')) }
 }
 
 function scanMcp(home: string, root: string): DiscoveredMcp[] {

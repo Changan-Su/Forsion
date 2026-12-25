@@ -106,7 +106,7 @@ import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseT
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, MODE_UPDATED_DETAIL, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
+import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, modeUpdatedDetail, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -123,11 +123,12 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, rowCoverage, idleCompactionDue,
+  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
   tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
+import { lookbackHint, withLookbackHint } from './sessionLookback.js';
 import { releaseRunCompaction, runCompactionOperation, type CompactionCommitResult } from './runCompaction.js';
 import { isContextOverflowError, learnFromUpstreamError } from './contextWindowStore.js';
 import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, getAgent, isKnownAgentEngine, isValidSlug, libDirOf, MUSE_AGENT_SLUG, probeAgentApprovalMode, resolveMemorySlug, type NormalAgentDef } from '../agents/agentRegistry.js';
@@ -834,7 +835,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         releaseRefusedRun(runId, run.session_id);
       };
       const modeDenied = modeEntryDenied(storedForMode, foreground ? 'turn' : 'background');
-      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? MODE_UPDATED_DETAIL : MODE_UNAVAILABLE_DETAIL);
+      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? modeUpdatedDetail((storedForMode as { mode?: unknown }).mode) : MODE_UNAVAILABLE_DETAIL);
       // 插件模式(存值或这一轮带的)不交给外部引擎:ACP / 跑在外部引擎上的 Agent 不装 modeFace、契约和审批上限。判定放在分流之前。
       const storedModeObj = storedForMode && typeof storedForMode === 'object' ? storedForMode as Record<string, unknown> : null;
       if (parsePluginMode(storedModeObj?.mode) || parsePluginMode(input?.agentConfig?.mode)) {
@@ -2209,7 +2210,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   if (agentConfig.mode && !modeSpec) throw new Error(MODE_UNAVAILABLE_DETAIL);
   if (modeSpec) {
     // 声明 / 实现在建会话之后变过:不按新声明接着跑(用户点头的是旧的那份),另开一条
-    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(MODE_UPDATED_DETAIL);
+    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(modeUpdatedDetail(modeSpec.id));
     // 只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
     if (!(agentConfig.execMode === 'host' && profile.capabilities.hostExec)) throw new Error('Modes added by plugins only run on this computer, not in a sandbox.');
     trackModeRun(runId, modeSpec.plugin, () => abortRun(runId, { reason: 'mode_unavailable' }));
@@ -3439,6 +3440,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
+        compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
         remote,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
@@ -4122,6 +4124,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
     };
     const toolCtx: ToolContext = {
+      compactionUnsaved: () => !!checkpoint.pending,
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
       timeZone: requestZone,
@@ -4963,6 +4966,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
     };
+    // 摘要旁「可以查回原话」的提示:按摘要正文记住判过的结果,同一份摘要下每次请求字节相同(前缀缓存)
+    let lookback = { summary: '', hint: '' };
     let modelFallbackNoted = false; // 服务端「停用模型已改用 X」的提示,一个 run 只记一次
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (ac.signal.aborted) throw new AbortLikeError();
@@ -5093,14 +5098,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const musePrompt = input.background === 'muse' ? estimateMessagesTokens(workingMessages) + toolsOverhead : 0;
       const museLimit = input.background === 'muse'
         ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
+      const summaryText = String(workingMessages.find(isSummaryMessage)?.content ?? '');
+      if (summaryText !== lookback.summary) {
+        const catalog = new Set(currentCatalog.map((t) => t.name)); // 按需加载的;没有 load_tools 时是空的
+        const names = ['search_sessions', 'read_session'];
+        const offered = !!summaryText && names.every((n) => currentStep.bindings.has(n) || catalog.has(n));
+        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n)), !!checkpoint.pending) : '';
+        // null = 没查成:这一轮不提示,也不记,下一轮再判
+        lookback = hint === null ? { summary: '', hint: '' } : { summary: summaryText, hint };
+      }
       const payload = await withLlmRetry(
         () => buildProviderPayload({
         model,
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
-          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
+        messages: withLookbackHint(withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lastIter ? '' : lookback.hint), // 末轮不发工具
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,

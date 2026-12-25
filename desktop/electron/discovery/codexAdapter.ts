@@ -1,6 +1,6 @@
 /**
  * Codex 生态扫描:
- * - MCP:~/.codex/config.toml 的 [mcp_servers.<name>] 块(command/args/env/url)
+ * - MCP:$CODEX_HOME(缺省 ~/.codex)/config.toml 的 [mcp_servers.<name>] 块(command/args/env/url)
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -11,8 +11,8 @@ import { asStringArray, asStringRecord } from './scanUtil'
 
 const ECOSYSTEM = 'codex' as const
 
-export function scanCodex(home = homedir()): DiscoveryResult {
-  const root = join(home, '.codex')
+export function scanCodex(home = homedir(), env: NodeJS.ProcessEnv = process.env): DiscoveryResult {
+  const root = env.CODEX_HOME?.trim() || join(home, '.codex')
   return { mcpServers: scanMcp(join(root, 'config.toml')) }
 }
 

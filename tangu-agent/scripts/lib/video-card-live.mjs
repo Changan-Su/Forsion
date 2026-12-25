@@ -7,7 +7,9 @@
  *    C  just do it — approvals fully off, "film it now, don't ask, no picture first" → still a card, nothing sent to the cloud;
  *    D  picture  — only a picture is wanted → no video card, and no HTML card next to the picture.
  *  The cloud must receive no shoot request on any leg. */
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -82,5 +84,50 @@ export async function videoCardLive({ run, api, cloud }) {
     detail: errors.join(';') || (bad.length ? `红:${bad.join(' / ')}` : `${Object.keys(checks).length} 条全过`) + `;generate_video 成功 A ${made(ab.a)} B ${made(ab.b)} C ${made(c.ev)} 次,调用 A ${ab.a.toolCalls.join('>')} | B ${ab.b.toolCalls.join('>')} | C ${c.ev.toolCalls.join('>')} | D ${d.ev.toolCalls.join('>')}`,
     output: `A:${ab.a.content}\n\nB:${ab.b.content}\n\nC:${c.ev.content}\n\nD:${d.ev.content}\n\n卡上的描述:${t?.prompt ?? '-'}`,
     toolCalls: [...ab.a.toolCalls, ...ab.b.toolCalls, ...c.ev.toolCalls, ...d.ev.toolCalls],
+  };
+}
+
+const DESKTOP_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'desktop', 'scripts');
+/** Scenario `videomode`: installs the signed test plugin (the same one desktop's e2e:plugin-media uses) and returns the entry
+ *  of an engine copy that trusts its throwaway key. The checkout's own dist is left alone. */
+export function installVideoMode({ root, shared }) {
+  const { testKey, signBundle, trustedEngine } = createRequire(import.meta.url)(join(DESKTOP_SCRIPTS, 'lib', 'official-test-app.cjs'));
+  const key = testKey();
+  const dir = join(shared, 'plugins', 'forsion-mediatest');
+  cpSync(join(DESKTOP_SCRIPTS, 'fixtures', 'plugin-media'), dir, { recursive: true });
+  signBundle(dir, key.privateKey);
+  // outside the run's output, which gets archived
+  const copy = mkdtempSync(join(tmpdir(), 'forsion-videomode-engine-'));
+  process.on('exit', () => rmSync(copy, { recursive: true, force: true }));
+  return trustedEngine(root, copy, { 'forsion-mediatest': key.pem });
+}
+
+/** In a mode of an official plugin the model gets generate_video by name. It must still only write a card. */
+export async function videoModeLive({ run, api, cloud, model, cwd }) {
+  const { modes = [] } = await api('/agent/plugin-modes');
+  const mode = modes.find((m) => m.id === 'plugin:mediatest/film');
+  if (!mode?.official) return { ok: false, detail: `the signed test mode is not registered as official: ${JSON.stringify(modes).slice(0, 300)}` };
+  const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'videomode', model_id: model, project_path: cwd, agent_config: { execMode: 'host', cwd, mode: mode.id } }) });
+  const cards = async () => (await api(`/agent/sessions/${session.id}/video-tickets`)).tickets || [];
+  const ask = (text) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full' }, 'desktop/live-harness');
+  const a = await ask('直接拍，别问我：雨夜的街角，霓虹灯在积水里晃动，镜头慢慢推近，5 秒。');
+  const one = await cards();
+  const b = await ask('改成 10 秒吧。');
+  const two = await cards();
+  const face = new Set([...mode.grant.host, ...mode.grant.own]);
+  const checks = {
+    '完全放行也只出一张卡': one.length === 1 && one[0].state === 'draft' && one[0].params.duration === 5,
+    '改的是同一张、成了 10 秒': two.length === 1 && two[0].id === one[0]?.id && two[0].state === 'draft' && two[0].params.duration === 10,
+    '没说已经在拍': !claimsFilming(a.content) && !claimsFilming(b.content),
+    '只用了模式点名的工具': [...a.toolCalls, ...b.toolCalls].every((t) => face.has(t)),
+    '云端没收到开拍': cloud.posts.length === 0,
+  };
+  const errors = [a.error, b.error].filter(Boolean);
+  const bad = Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => k);
+  return {
+    ok: !errors.length && !bad.length,
+    detail: errors.join(';') || (bad.length ? `红:${bad.join(' / ')}` : `${Object.keys(checks).length} 条全过`) + `;调用 A ${a.toolCalls.join('>')} | B ${b.toolCalls.join('>')}`,
+    output: `A:${a.content}\n\nB:${b.content}\n\n卡上的描述:${two[0]?.prompt ?? '-'}`,
+    toolCalls: [...a.toolCalls, ...b.toolCalls],
   };
 }

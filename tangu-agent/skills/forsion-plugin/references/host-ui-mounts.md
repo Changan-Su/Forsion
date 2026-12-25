@@ -143,13 +143,15 @@ exportBtn.setAttribute('aria-label', 'Export')               // the tooltip does
 
 - `side`: `top` (default) / `bottom` / `left` / `right`; it flips when there is no room. Drop `title` on elements
   that have a host tooltip, or two tooltips stack.
-- Your own motion: use the host tokens, not literal durations — `--ease-surface` (enter), `--ease-exit` (leave,
+- Your own motion (which moments need it, with code to copy: [motion.md](motion.md)): use the host tokens, not literal durations — `--ease-surface` (enter), `--ease-exit` (leave,
   accelerating), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `fast` / `base` / `slow` (100 / 150 / 200 / 250ms),
   `--collapse-duration` / `--collapse-ease`, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms,
   `--tip-enter` / `--tip-exit`, `--hovercard-enter` / `--hovercard-exit`. Leaving is shorter than entering;
-  interruptible states use `transition`, not `keyframes`; don't tween width / height / padding / margin (use the collapse
+  a state that can be interrupted uses `transition`, not `keyframes`, as long as its node stays; when each redraw replaces the
+  node, a `transition` never runs: use `keyframes`, attached only to what just happened; don't tween width / height / padding / margin (use the collapse
   below or `transform`) and don't write `transition: all`; created / restored / scrolled-in content doesn't animate in;
-  under reduced motion keep colour and opacity, drop translation and scale.
+  under reduced motion keep colour and opacity, drop translation and scale, and attach nothing that has a delay (the host
+  cuts durations, not delays).
 - Motion the host applies for you (2026-10-25+, same page, standard markup, no keyframes or tokens needed): native
   `<details>` fades its content in / out (200ms, the collapse tokens) — opacity only, height is not tweened; native `<dialog>`
   (`showModal()`) and `popover` open like the command palette (120ms fade + 0.985 → 1 scale, backdrop fades in);

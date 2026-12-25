@@ -1,0 +1,14 @@
+/* 待批操作的说明块(收件箱审批卡 / Muse 面板待批清单)。 */
+.apv-summary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--overlay-subtle);
+  font-size: var(--ui-font-meta, 12px);
+  overflow-wrap: anywhere;
+}
+.apv-summary-label { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
+.apv-summary-danger { color: var(--danger); }
