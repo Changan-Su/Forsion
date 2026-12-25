@@ -1321,6 +1321,8 @@ export interface VaultInfo {
 export interface AmadeusHostCaps {
   /** Remote Units expose this only after negotiating the original-path write contract. */
   batchReplace?: boolean
+  /** 多维表按视图取:readDatabase 的 ref 带视图段(`x.db|视图`),宿主只回那个视图的内容(公开分享页)。 */
+  dbViewRefs?: boolean
   /** 在系统文件管理器里显示(桌面才有文件管理器)。 */
   revealInFileManager?: boolean
   /** 导出 PDF(桌面走主进程 printToPDF;网页走浏览器打印)。 */

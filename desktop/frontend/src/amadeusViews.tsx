@@ -603,7 +603,7 @@ function SharedByMeSection() {
   useEffect(() => {
     if (!collab?.listAllShares) return
     const load = (): void => {
-      void collab.listAllShares().then((r) => { setShares(r.pageShares.filter((s) => !s.expired).sort(byExpiry)); setPubs(r.publishes) }).catch(() => {})
+      void collab.listAllShares().then((r) => { setShares(r.pageShares.filter((s) => !s.expired).sort(byExpiry)); setPubs(r.publishes.filter((p, i, all) => all.findIndex((x) => x.vaultId === p.vaultId && x.path === p.path) === i)) }).catch(() => {})
     }
     load()
     window.addEventListener('amadeus:shares-changed', load)
@@ -625,7 +625,7 @@ function SharedByMeSection() {
   const row = (key: string, icon: ReactNode, path: string, vaultId: string, meta: string, warn = false): ReactNode => (
     <button key={key} className="t2s-special" onClick={(ev) => open(vaultId, path, ev)}>
       <span className="t2s-special-ic">{icon}</span>
-      <span className="t2s-special-title">{baseName(path)}</span>
+      <span className="t2s-special-title">{isDbPath(path) ? dbBaseName(path) : baseName(path)}</span>
       <span className={`amx-share-meta${warn ? ' is-warn' : ''}`}>{meta}</span>
     </button>
   )
@@ -1147,6 +1147,7 @@ export function AmadeusPagesView() {
     </div>
   )
   const [menu, setMenu] = useState<Ctx | null>(null)
+  const [shareFile, setShareFile] = useState<{ path: string; x: number; y: number } | null>(null)
   const [move, setMove] = useState<ReturnType<typeof useNoteClipboard.getState>['clip']>(null)
   // 本地侧 <Vault名> 分区:树就在里面 → **唯一默认展开**的分区(用户点名);手动折叠仍会被记住。
   const [vaultOpen, toggleVault] = useSectionOpen('vault', true)
@@ -1711,9 +1712,11 @@ export function AmadeusPagesView() {
     const many = !!paths && paths.length > 1
     const refs = (many ? paths : [path]).map(noteRef)
     const k = fileKind(path)
+    const at = { x: e.clientX, y: e.clientY }
     const here: SheetMenuItem[] = many ? [] : [
       ...(k === 'page' && !isNotebookPath(path) ? [{ id: 'new-child', label: t('amadeus.new.childNote'), icon: <SquarePen size={13} />, run: () => newChild(path) }] : []),
       ...(k === 'page' || k === 'db' ? [{ id: 'rename', label: t('amxv.menu.rename'), icon: <Pencil size={13} />, run: () => startRename(path) }] : []),
+      ...(k === 'db' && !onlineVault && window.amadeusCollab ? [{ id: 'share', label: t('amxv.shareOrPublish'), icon: <Share2 size={13} />, run: () => setShareFile({ path, x: at.x, y: at.y }) }] : []),
     ]
     const objectMenu = buildObjectMenu({
       refs,
@@ -1731,14 +1734,15 @@ export function AmadeusPagesView() {
     const organize = take('note.duplicate', 'note.star', 'new-child')
     if (canTransfer(vaultRoot)) organize.unshift(moveItem(refs.map(r => r.id)))
     const reveal = take('note.reveal')
-    const primary = [...common, ...modes, ...edits, ...organize, ...links, ...reveal]
+    const share = take('share')
+    const primary = [...share, ...common, ...modes, ...edits, ...organize, ...links, ...reveal]
     const more = rows.filter(it => !primary.includes(it) && !it.danger)
     const group = (id: string, label: string, icon: ReactNode, items: SheetMenuItem[]): SheetMenuItem[] =>
       items.length < 2 ? items : [{ id, label, icon, children: [{ items }] }]
     objectMenu.sections = [
       { items: [...common, ...group('open-with', t('objects.file.openGroup'), <FolderOpen size={13} />, modes)] },
       { items: [...edits, ...group('organize', t('treeMenu.organize'), <FolderInput size={13} />, organize)] },
-      { items: [...reveal, ...group('links', t('objects.file.copyGroup'), <Copy size={13} />, links),
+      { items: [...share, ...reveal, ...group('links', t('objects.file.copyGroup'), <Copy size={13} />, links),
         ...group('more', t('treeMenu.more'), <MoreHorizontal size={13} />, more)] },
       { items: rows.filter(it => it.danger) },
     ]
@@ -2201,6 +2205,7 @@ export function AmadeusPagesView() {
       {menu && webTreeMenu && <MenuSurface x={menu.x} y={menu.y} menu={treeMenu(menu)}
         returnFocus={Date.now() - lastContextTarget.at < 1000 ? lastContextTarget.el : document.activeElement}
         onClose={() => setMenu(null)} />}
+      {shareFile && <ShareCard path={shareFile.path} anchor={shareFile} onClose={() => setShareFile(null)} />}
 
       {cloudPanel && <CloudVaultPanel onClose={() => setCloudPanel(false)} />}
     </div>

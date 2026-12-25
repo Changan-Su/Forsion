@@ -15,7 +15,9 @@ registerMessages({
   'sharepage.loadFailed': { zh: '加载失败', en: 'Failed to load' },
 })
 
-interface ShareMeta { mode: 'page' | 'subtree'; path: string; title: string }
+type ShareMeta =
+  | { mode: 'page' | 'subtree'; path: string; title: string }
+  | { mode: 'view'; kind: 'read' | 'form'; title: string }
 
 function showMessage(text: string): void {
   const el = document.getElementById('root') ?? document.body.appendChild(document.createElement('div'))
@@ -38,6 +40,12 @@ async function boot(token: string, api = getApiBase()): Promise<void> {
     meta = (await r.json()) as ShareMeta
   } catch {
     showMessage(translate('sharepage.loadFailed'))
+    return
+  }
+  if (meta.mode === 'view') {
+    installShareBridge({ apiBase: api, token, tree: () => ({ root: '', pages: [], folders: [] }), currentPage: () => null, view: true })
+    const m = await import('./shareDbPage')
+    m.mountShareDbPage({ token, title: meta.title })
     return
   }
   // page 模式也拿 /tree(根页 + <stem>.fd 子页):[[链接]] / 跨笔记嵌入 / 悬停预览都靠这份名册解析。
