@@ -256,7 +256,7 @@ export interface OrgUnitWatchDeps {
   login(): OrgUnitLogin | null
   orgs(login: OrgUnitLogin): Promise<OrgMembership[] | null>
   /** 问到了这个账号所在的组织(能用的都建过了)。 */
-  onOrgs?(accountId: string, orgs: OrgMembership[]): void
+  onOrgs?(accountId: string, orgs: OrgMembership[], askedAt: number): void | Promise<void>
   ensure(org: OrgSummary, accountId: string): Promise<EnsureOrgUnitResult>
   log(message: string): void
   now?(): number
@@ -272,6 +272,7 @@ export function createOrgUnitWatch(d: OrgUnitWatchDeps): { check(minGapMs?: numb
     let login: OrgUnitLogin | null
     try { login = d.login() } catch { return }
     if (!login) return
+    const askedAt = now()
     const orgs = await d.orgs(login)
     if (!orgs) return
     for (const { usable, ...org } of orgs) {
@@ -280,7 +281,7 @@ export function createOrgUnitWatch(d: OrgUnitWatchDeps): { check(minGapMs?: numb
       if (r.state === 'created') d.log(`[org-units] created a Unit for organization ${org.id}: ${r.unitId}`)
       else if (r.state === 'unknown' || r.state === 'failed') d.log(`[org-units] organization ${org.id}: ${r.state}, ${r.reason}`)
     }
-    d.onOrgs?.(login.accountId, orgs)
+    await d.onOrgs?.(login.accountId, orgs, askedAt)
   }
   return {
     check(minGapMs = 0) {

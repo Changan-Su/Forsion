@@ -266,7 +266,7 @@ export async function startForsionMcp(
   // 引擎桥的发现文件:常驻、每次启动重写(端口/密钥都会变);外部面的 forsion-mcp.json 由 createMcpLifecycle 按开关发布/删除。
   writeEndpointFile(join(deps.homeDir, 'desktop-bridge.json'), endpoint, deps.bridgeSecret, log, !!deps.browserControl)
   log(`[mcp] Forsion Desktop MCP on ${endpoint}`)
-  return { url: endpoint, port, close: () => httpServer.close() }
+  return { url: endpoint, port, close: () => { httpServer.close(); httpServer.closeAllConnections() } }
 }
 
 type McpHandle = Awaited<ReturnType<typeof startForsionMcp>>
@@ -281,13 +281,15 @@ export function createMcpLifecycle(o: {
   homeDir: () => string
   localSecret: () => string
   log?: (m: string) => void
-}): { apply: (enabled: boolean | (() => Promise<boolean>)) => Promise<void>; externalUrl: () => string | null } {
+}): { apply: (enabled: boolean | (() => Promise<boolean>)) => Promise<void>; externalUrl: () => string | null; close: () => void } {
   const queue = createSerialQueue()
   let handle: McpHandle | null = null
   let externalOn = false
   let latest = 0
+  let closed = false
   return {
     apply(enabled) {
+      if (closed) return Promise.resolve()
       const me = ++latest
       if (typeof enabled === 'boolean') externalOn = enabled
       return queue(async () => {
@@ -297,10 +299,19 @@ export function createMcpLifecycle(o: {
         externalOn = on
         if (!on) unpublishExternalEndpoint(o.homeDir(), o.log)
         const h = (handle ??= await o.start(() => externalOn))
+        if (closed) { h.close(); return } // 启动途中被停掉的
         if (on && me === latest) publishExternalEndpoint(o.homeDir(), h.url, o.localSecret(), o.log)
       })
     },
     /** 外部面开着且服务已起 → 端点;启动中 / 关着 → null(设置页据此才显示连接信息) */
     externalUrl: () => (externalOn && handle ? handle.url : null),
+    /** 停掉服务、撤掉发现文件,之后也不再起(组织的 Unit 被锁、正在退出)。 */
+    close() {
+      closed = true
+      externalOn = false
+      latest++
+      unpublishExternalEndpoint(o.homeDir(), o.log)
+      handle?.close()
+    },
   }
 }

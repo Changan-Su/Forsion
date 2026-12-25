@@ -91,6 +91,8 @@ import { resolveTools, declaredApproval } from '../tools/toolRegistry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
 import { MUSE_AGENT_SLUG, ensureMuseAgent, getAgent, listAgents, isValidSlug } from '../agents/agentRegistry.js';
+import { answerOffer, offerStates } from '../services/storeOffers.js';
+import { marketplaceId } from '../shared/marketplace.js';
 import { listApprovals, decideApproval, getApproval } from '../services/pendingApprovals.js';
 import { APPROVAL_LOCAL_ONLY_BODY } from '../services/approvals.js';
 import { museLibraryDir } from '../services/muse.js';
@@ -1270,6 +1272,25 @@ router.patch('/agent/special/muse/automation-suggestions/:id', authMiddleware, a
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'suggestion update failed' });
   }
+});
+
+// 对话里主动推荐过的商店插件:读状态与回应。只改这一个插件的一行状态,对远端放行(手机上点「不感兴趣」)。
+router.get('/agent/store/offers', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  try {
+    const ids = String(req.query.ids || '').split(',').filter(marketplaceId);
+    res.json({ offers: await offerStates(req.user!.userId, ids) });
+  } catch (e: any) { res.status(500).json({ detail: e?.message || 'offers failed' }); }
+});
+router.post('/agent/store/offers/:id', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  const action = req.body?.action;
+  if (!marketplaceId(req.params.id) || (action !== 'dismiss' && action !== 'undo' && action !== 'installed')) return res.status(400).json({ detail: 'invalid offer action' });
+  try {
+    const status = await answerOffer(req.user!.userId, req.params.id, action);
+    if (!status) return res.status(404).json({ detail: 'offer not found' });
+    res.json({ status });
+  } catch (e: any) { res.status(500).json({ detail: e?.message || 'offer update failed' }); }
 });
 
 // 私聊里的卡:读与点。点卡对远端放行(手机私聊同一张卡),客户端只传 action,改什么在引擎里定。
