@@ -31,15 +31,15 @@ let watching = false
 export function showDetails(subject: DetailsSubject): void {
   if (!watching) { watching = true; useApp.subscribe(expire); useWorkspace.subscribe(expire) }
   useDetailsSubject.setState({ subject: { ...subject, from: mainSessionIdNow() } })
-  revealRightView('tangu-details')
+  revealRight(5)
 }
 
-/** 展开右栏并激活其中一个视图。收起补间(~200ms)期间 rightVisible 已是 false、面板却还在:这时 toggle 会被判成「还开着」再收一次
+/** 展开右栏并激活详情视图。收起补间(~200ms)期间 rightVisible 已是 false、面板却还在:这时 toggle 会被判成「还开着」再收一次
  *  (lcl 已知局限),所以等它收完再展开。收起态的视图在 stash 里:先 toggle 恢复那一份再激活,直接 openView 会另开一份。 */
-export function revealRightView(type: string, retries = 5): void {
+function revealRight(retries: number): void {
   const ws = useWorkspace.getState()
   const closing = !ws.rightVisible && !!ws.api?.panels.some((p) => p.params?.__loc === 'right')
-  if (closing && retries > 0) { setTimeout(() => revealRightView(type, retries - 1), 120); return }
+  if (closing && retries > 0) { setTimeout(() => revealRight(retries - 1), 120); return }
   if (!ws.rightVisible) ws.toggleSidebar('right')
-  useWorkspace.getState().openView(type, {}, 'right')
+  useWorkspace.getState().openView('tangu-details', {}, 'right')
 }

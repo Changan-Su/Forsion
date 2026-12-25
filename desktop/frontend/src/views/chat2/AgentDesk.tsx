@@ -21,7 +21,6 @@ import { WsFileView } from '../WsFileView'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { findFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
-import { isNotebookPath } from '@amadeus-shared/notebook'
 import { ensureAmadeusReady } from '../../amadeusPlugins'
 import { useDeskCompanion } from '@amadeus/plugins/deskCompanion'
 import { DeskCompanionHost } from './DeskCompanionHost'
@@ -176,6 +175,9 @@ export function vaultRelOf(path: string, root: string | null): string | null {
   const q = norm(path)
   return q.startsWith(r + '/') ? q.slice(r.length + 1) : null
 }
+
+/** 笔记本的目录文件。照抄 shared/amadeus/notebook.ts 的后缀,不 import:Tangu 模块的宿主依赖表只许缩(check:tanguboundary)。 */
+const isNotebookPath = (p: string): boolean => /\.notebook\.md$/i.test(p)
 
 /** 认领全局单活页的类型(stage-1):普通笔记走全局 pageStore,双格最多一格认领。
  *  白板/插件文件类型/.db 走各自的独立视图,不占认领位 —— 其中插件文件类型(如思维导图)若也吃

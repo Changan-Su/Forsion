@@ -3,6 +3,8 @@
 ## Unreleased (2026-12-24)
 
 - **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+- **Notebooks** — A new kind of file for handwriting page by page. Choose New notebook from the New menu in the note list, pick lined, grid, dotted, Cornell or blank paper, and start writing. Swipe sideways to turn pages; keep swiping on the last page and let go to add one. On a computer, scroll past the edge of the page or use the arrow keys. Tap the page number to open Pages, where you can drag to reorder, insert, duplicate, change paper and delete.
+- **Paper on whiteboards** — On phones a paper board opens at page width with the top of the page below the toolbar. New page adds one page per tap and moves you to it. Changing the paper size or orientation keeps everything on its own page, and undo brings back both the paper and the content. Dotted and Cornell papers are new.
 
 ## 2.15.14 (2026-12-24)
 
