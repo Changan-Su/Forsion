@@ -6,6 +6,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { VIDEO_TICKET_ID_RE, VIDEO_TICKET_TTL_MS, type VideoModel, type VideoParams, type VideoQuote, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
+import type { StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
@@ -18,12 +19,15 @@ export interface SessionVideos {
   canShoot: boolean
   /** 单子 → 画在哪条消息下面(ChatView 按已加载的消息算)。 */
   places: ReadonlyMap<string, string>
+  /** 这条对话的分镜。没有 = null。 */
+  board: StoryboardView | null
 }
-const NONE: SessionVideos = { tickets: [], models: [], canShoot: false, places: new Map() }
+const NONE: SessionVideos = { tickets: [], models: [], canShoot: false, places: new Map(), board: null }
 const bySession = new Map<string, SessionVideos>()
 const quotes = new Map<string, { rev: number; at: number; quote: VideoQuote }>()
 const listeners = new Set<() => void>()
-const emit = (): void => { for (const f of listeners) f() }
+let version = 0
+const emit = (): void => { version++; for (const f of listeners) f() }
 const subscribe = (f: () => void): (() => void) => { listeners.add(f); return () => { listeners.delete(f) } }
 
 export const videosOf = (sessionId: string | null | undefined): SessionVideos => (sessionId && bySession.get(sessionId)) || NONE
@@ -34,6 +38,11 @@ export function quoteOf(ticket: VideoTicket): VideoQuote | null {
   return q && q.rev === ticket.rev ? q.quote : null
 }
 export const useTicketQuote = (ticket: VideoTicket): VideoQuote | null => useSyncExternalStore(subscribe, () => quoteOf(ticket))
+/** 最近一次没问到价的单子(卡上有「再算一次」)。 */
+const unpriced = new Set<string>()
+export const quoteFailed = (ticket: VideoTicket): boolean => unpriced.has(ticket.id) && !quoteOf(ticket)
+/** 一次要看好几张单子的报价时用:什么变了都重画。 */
+export const useVideosVersion = (): number => useSyncExternalStore(subscribe, () => version)
 /** 报价云端认 10 分钟,提前 1 分钟换新的。按收到的时刻数,不拿本机的钟去比云端写的到期时间。 */
 export const quoteFreshMs = (ticket: VideoTicket): number => Math.max(0, (quotes.get(ticket.id)?.at ?? 0) + 9 * 60_000 - Date.now())
 
@@ -52,10 +61,22 @@ function absorb(sessionId: string, ticket: VideoTicket, quote?: VideoQuote): voi
   if (!h || h.rev <= ticket.rev) {
     const merged = { ...ticket, from: h ? h.from : ticket.from }
     bySession.set(sessionId, { ...s, tickets: h ? s.tickets.map((t) => (t === h ? merged : t)) : [...s.tickets, merged] })
-    if (quote) quotes.set(ticket.id, { rev: ticket.rev, at: Date.now(), quote })
+    if (quote) { quotes.set(ticket.id, { rev: ticket.rev, at: Date.now(), quote }); unpriced.delete(ticket.id) }
   }
   emit()
 }
+
+/** 分镜换过几次。问列表的工夫里自己刚改过的,那份列表里的分镜是旧的。 */
+const boardTurn = new Map<string, number>()
+/** 改分镜的回包、插件列表里的分镜。`asked` = 问列表那时的 boardTurn。 */
+export function takeBoard(sessionId: string, board: StoryboardView | null, asked?: number): void {
+  const s = videosOf(sessionId), turn = boardTurn.get(sessionId) ?? 0
+  if (asked !== undefined && asked !== turn) return
+  if (asked === undefined) boardTurn.set(sessionId, turn + 1)
+  if (same(s.board, board)) return
+  bySession.set(sessionId, { ...s, board }); emit()
+}
+export const boardTurnOf = (sessionId: string): number => boardTurn.get(sessionId) ?? 0
 
 const loading = new Map<string, Promise<void>>()
 /** 没有这组接口的引擎(老版本、网页版的多账号引擎):几分钟内不再问。 */
@@ -67,13 +88,14 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
     const t = targetForSession(sessionId)
     if (Date.now() - (unsupported.get(t.key) ?? -Infinity) < 5 * 60_000) return
     try {
-      const before = new Set(videosOf(sessionId).tickets.map((x) => x.id))
+      const before = new Set(videosOf(sessionId).tickets.map((x) => x.id)), turn = boardTurnOf(sessionId)
       const got = await listVideoTickets(t, sessionId)
       const s = videosOf(sessionId)
       // 问的工夫里刚建的:这份列表里可能还没有,不当成删掉了
       const late = s.tickets.filter((x) => !before.has(x.id) && !got.tickets.some((g) => g.id === x.id))
-      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places }
-      if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot) { bySession.set(sessionId, next); emit() }
+      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places,
+        board: turn !== boardTurnOf(sessionId) || same(s.board, got.storyboard ?? null) ? s.board : got.storyboard ?? null }
+      if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot || next.board !== s.board) { bySession.set(sessionId, next); emit() }
     } catch (e) {
       const { status, code } = e as { status?: number; code?: string }
       if ((status === 404 && !code) || status === 405 || status === 501 || (status === 403 && (code === 'LOCAL_ONLY' || !code))) unsupported.set(t.key, Date.now())
@@ -84,11 +106,33 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
   return run
 }
 
+/** 要的是从现在起读到的那份:正在路上的那次可能是改之前问的,等它完了再问一次。 */
+export async function freshVideoTickets(sessionId: string): Promise<void> {
+  await loading.get(sessionId)
+  await refreshVideoTickets(sessionId)
+}
+
+/** 同时最多问这么多张的价:分镜页一打开每个镜头都要问。 */
+const PRICING = 3
+let pricing = 0
+const inLine: Array<() => void> = []
+async function inTurn<T>(run: () => Promise<T>): Promise<T> {
+  if (pricing >= PRICING) await new Promise<void>((go) => { inLine.push(go) })
+  else pricing++
+  try { return await run() } finally { const next = inLine.shift(); if (next) next(); else pricing-- }
+}
+
 // ── 动作。都会抛(带 code),由点的那张卡写原因 ──
-/** 改参数 / 改描述 / 只重新报价。plugins = 替插件改(ctx.media),引擎按它核归属。 */
+/** 改参数 / 改描述 / 什么都不带 = 只重新报价。plugins = 替插件改(ctx.media),引擎按它核归属。 */
 export async function quoteTicket(sessionId: string, id: string, patch: VideoTicketPatch = {}, plugins?: readonly string[]): Promise<VideoTicket> {
-  const { ticket, quote } = await quoteVideoTicket(targetForSession(sessionId), id, plugins ? { ...patch, plugins } : patch)
-  absorb(plugins ? ticket.sessionId : sessionId, ticket, quote)
+  const target = targetForSession(sessionId)
+  if (!Object.keys(patch).length && !plugins) {
+    const { ticket, quote } = await inTurn(() => quoteVideoTicket(target, id, { look: true })).catch((e) => { unpriced.add(id); emit(); throw e })
+    if (quote) { absorb(sessionId, ticket, quote); return ticket }
+    // 单子上的参数现在拍不了(模型少了一档):往下走,让引擎挪到能拍的那一档
+  }
+  const { ticket, quote } = await quoteVideoTicket(target, id, plugins ? { ...patch, plugins } : patch)
+  absorb(plugins ? ticket.sessionId : sessionId, ticket, quote ?? undefined)
   return ticket
 }
 /** 开拍。只从卡上的按钮调(videoShootGate 那条测试盯着引擎侧;这里没有别的入口)。 */
@@ -109,6 +153,9 @@ export async function deriveTicket(sessionId: string, id: string, kind: 'again' 
   const { ticket } = await deriveVideoTicket(targetForSession(sessionId), id, kind, lastFrame)
   if (kind !== 'again') writeFirst = ticket.id
   focused = ticket.id
+  // 分镜里的片子:新单子已经跟着进了镜头,和分镜一起读回来,别让它先当成一张零散的单子露一下
+  const { board } = videosOf(sessionId)
+  if (board && 'shots' in board && board.shots.some((s) => s.cards.includes(id))) await freshVideoTickets(sessionId)
   absorb(sessionId, ticket)
 }
 
@@ -212,6 +259,14 @@ export function holdInView(sessionId: string): () => void {
     emit()
   }
 }
+/** 没拍的单子 → 分镜页里宿主画着它的那块(look: 'shot')。「拍剩下的」只拍这里有的:没画出来的,用户看不见要拍什么。 */
+const onScreen = new Map<string, { el: HTMLElement; hold: boolean }>()
+export function showsShot(id: string, el: HTMLElement, hold: boolean): () => void {
+  const it = { el, hold }
+  onScreen.set(id, it); emit()
+  return () => { if (onScreen.get(id) === it) { onScreen.delete(id); emit() } }
+}
+export const shotOnScreen = (id: string): { el: HTMLElement; hold: boolean } | undefined => onScreen.get(id)
 export const useInView = (sessionId: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!sessionId && inView.has(sessionId))
 
 const SHOOTING_MS = 3_000
@@ -220,7 +275,7 @@ const OPEN_MS = 30_000
 export function useVideoTicketDriver(sessionId: string | null, rows: UiMessage[], running: boolean, childIdsOf: (events: ToolEvent[] | undefined) => string[]): SessionVideos {
   const videos = useSessionVideos(sessionId)
   // 一条结果只算一次:流式里消息对象每帧都换,不能每帧都去问引擎
-  const wrote = rows.reduce((n, m) => n + (m.toolEvents || []).filter((e) => e.name === 'generate_video' && e.done).length, 0)
+  const wrote = rows.reduce((n, m) => n + (m.toolEvents || []).filter((e) => (e.name === 'generate_video' || e.name === 'edit_storyboard') && e.done).length, 0)
   useEffect(() => { if (sessionId) void refreshVideoTickets(sessionId) }, [sessionId, wrote, running])
   useEffect(() => {
     if (!sessionId || !videos.tickets.length) return
@@ -271,5 +326,5 @@ export function watchVideos(sessionId: string, cb?: () => void): () => void {
 export function resetVideoTickets(): void {
   for (const w of watching.values()) clearInterval(w.timer)
   watching.clear()
-  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); inView.clear(); mineOf.clear(); focused = null; writeFirst = null
+  bySession.clear(); quotes.clear(); unpriced.clear(); loading.clear(); unsupported.clear(); inView.clear(); onScreen.clear(); boardTurn.clear(); mineOf.clear(); inLine.length = 0; pricing = 0; focused = null; writeFirst = null
 }

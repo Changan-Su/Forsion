@@ -4047,8 +4047,36 @@ export interface PluginPictureBatch {
   pictures: Array<{ id: string; name: string; mime: string; path?: string }>
 }
 export interface PluginPictureForm { sessionId: string; references?: PluginVideoFrame[]; onSent?(ask: { prompt: string; ratio: string; count: number }): void }
-/** `hold: true` keeps Film off while you are still putting something on the card, such as a frame that is being uploaded. */
-export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolean }
+/** `hold: true` keeps Film off while you are still putting something on the card, such as a frame that is being uploaded.
+ *  `open` is for `look: 'shot'`: the description and settings can be edited. */
+export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolean; open?: boolean }
+/** What the shots of a storyboard use unless a card has settings of its own. `ratio` is absent while the shape comes from first frames. */
+export interface PluginStoryboardFilm { model?: string; ratio?: string; resolution?: string }
+export interface PluginStoryboardShot {
+  id: string
+  /** Empty when nobody named it. */
+  name: string
+  /** Ids of its video cards, oldest first. Every clip of every card is a take. Some may be missing from `listVideos`. */
+  cards: string[]
+  /** The take the user chose: `video:<card id>/<clip index>`. */
+  pick?: string
+}
+/** The storyboard of a chat: shots in order. Descriptions, settings and clips are on the cards. */
+export interface PluginStoryboard { rev: number; film: PluginStoryboardFilm; shots: PluginStoryboardShot[] }
+/** One change to a storyboard. `was` / `cards` are what you were showing; when someone else has changed that part since, the
+ *  call rejects with `changed` and nothing is written. */
+export type PluginStoryboardChange =
+  /** Without `card`, a new empty card. `after`: a shot id, null = first, absent = last. `pick` needs `card`. */
+  | { do: 'add'; name?: string; card?: string; pick?: string; after?: string | null }
+  | { do: 'rename'; shot: string; name: string; was: string }
+  | { do: 'move'; shot: string; after: string | null }
+  /** Every shot id in its new place. */
+  | { do: 'order'; order: string[]; was: string[] }
+  /** Its unfilmed cards are put aside; clips stay in the chat. Adding one of the cards again brings it back. */
+  | { do: 'remove'; shot: string; cards: string[] }
+  | { do: 'pick'; shot: string; clip: string }
+  /** Unfilmed shots that used the old settings follow. */
+  | { do: 'film'; set: PluginStoryboardFilm; was: PluginStoryboardFilm }
 /** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them, list finished clips and drawn pictures.
  *
  *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
@@ -4061,6 +4089,10 @@ export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolea
  *  Calls reject with an Error that carries a `code`: `not_your_mode`, `not_draft` (already filmed or put aside),
  *  `bad_frame`, `prompt_too_long`, `no_model`, `ticket_not_found`, `file_missing`, `unavailable` (no local engine),
  *  `closed` (your plugin was stopped).
+ *
+ *  **Storyboards** (hosts after 2.15.15; check that `changeStoryboard` is there). A chat has at most one. The engine keeps it in a file
+ *  of its own and is the only one that writes it, so your view, the agent and other windows change the same one. Read it
+ *  from `subscribeVideos`; change it one step at a time with `changeStoryboard`.
  *
  *  **You never draw either.** The agent in your mode makes pictures (`generate_image` / `edit_image`). `mountPicture` puts a
  *  picture form drawn by the host into your view; when the user presses Draw on it, the host sends what the form says to the
@@ -4082,15 +4114,37 @@ export interface PluginMediaApi {
   videoFile(id: string, what: { clip: number } | { frame: 'first' | 'last' }): Promise<Blob>
   /** Calls back with the chat's cards once they are read and again whenever one changes. Returns a function that stops it;
    *  the host also stops it when your plugin is disabled or reloaded. */
-  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[]) => void): () => void
+  /** `storyboard` (hosts with `changeStoryboard`) is null when the chat has none. `trouble` says why it cannot be shown: its file is
+   *  gone (`missing`), cannot be understood (`damaged`), comes from a later version (`too_new`), or is older than the last one
+   *  written here, such as a copy of the folder (`older`). None of them means "no shots": say so and offer what can be done.
+   *  The host keeps reading it, so it comes back by itself. */
+  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[], storyboard?: PluginStoryboard | { trouble: 'missing' | 'damaged' | 'too_new' | 'older' } | null) => void): () => void
+  /** Make one change to the chat's storyboard and get the result; the first `add` makes one. Films nothing. Rejects with
+   *  `changed` when it no longer fits (`error.storyboard` is the newest one: draw it and let the user try again),
+   *  `already_in` (the card is in a shot already), `storyboard_full` (100 shots), or `storyboard_missing` /
+   *  `storyboard_damaged` / `storyboard_too_new` / `storyboard_older`. */
+  changeStoryboard(sessionId: string, change: PluginStoryboardChange): Promise<PluginStoryboard>
+  /** When the user has decided: after `missing`, start over (the next `add` makes a new storyboard); after `older`, go on with the
+   *  older one. Anything else is left alone. */
+  settleStoryboard(sessionId: string): Promise<void>
   /** Put a card into your own view. The host draws all of it — description, settings, cost, Film, progress, the finished
    *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
    *  Nothing is drawn for a card that is not in one of your chats.
    *  `look: 'form'` is for the input area of your own view: no card background, no first-frame thumbnail, no Not now button; the
    *  description is always editable and saved while typing. If the agent changes the description of the card the user has
    *  written on, its text is offered next to the user's own. What the user writes is kept while your view is closed or shows another card. Draw the frames yourself (`updateVideo`, `videoFile`). An empty card
-   *  (`createVideo(sessionId, {})`) gives a blank form; until something is written on it, it appears nowhere else. */
-  mountVideo(el: HTMLElement, at: PluginVideoPlace, opts?: { look?: 'card' | 'form' }): { update(at: PluginVideoPlace): void; dispose(): void }
+   *  (`createVideo(sessionId, {})`) gives a blank form; until something is written on it, it appears nowhere else.
+   *  `look: 'shot'` (hosts with `changeStoryboard`) is one shot of a storyboard. The host draws two parts, `[data-part="text"]` (the
+   *  description) and `[data-part="foot"]` (settings, cost, the button that films this shot, progress, another take). Give it
+   *  a container with `display: contents` inside your own grid and place the parts with `grid-area`; you draw the title,
+   *  the picture and the takes. With `open: true` the description and settings can be edited. */
+  mountVideo(el: HTMLElement, at: PluginVideoPlace, opts?: { look?: 'card' | 'form' | 'shot' }): { update(at: PluginVideoPlace): void; dispose(): void }
+  /** The row above a storyboard (hosts with `changeStoryboard`), drawn by the host in three parts: `[data-part="film"]` (model, shape and
+   *  resolution of the film), `[data-part="pay"]` (what all shots left would cost, and the button that films the first shot,
+   *  then the others) and `[data-part="note"]` (what could not be filmed and why, when there is something to say). Place them
+   *  as in `look: 'shot'`. The host takes the shots from the storyboard itself. The button only works while every shot it
+   *  would film is on your page as a `look: 'shot'` card, so the user can see what is about to be filmed. */
+  mountStoryboardBar(el: HTMLElement, at: { sessionId: string }): { update(at: { sessionId: string }): void; dispose(): void }
   /** Pictures the agent drew in a chat, oldest first, one batch per request. */
   listPictures(sessionId: string): Promise<PluginPictureBatch[]>
   /** The bytes of one picture (`id` from `listPictures`). Rejects with `file_missing` when the file is gone or was changed. */

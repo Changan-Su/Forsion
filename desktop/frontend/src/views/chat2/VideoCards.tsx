@@ -6,11 +6,15 @@
  *   - 左边写着预计,没报价、正在重新报、余额不够时按不动;换上来或预计变了的头 350ms 也按不动。
  *   - 回车不算点,脚本模拟的点击也不算(lib/userPress)。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
  *   - 「再来一条」「改一改」「接着拍下一段」都只是再出一张卡。
+ *
+ * 分镜页里的两样(ctx.media):一个镜头(VideoShot,描述和下面那行由宿主画,画面和标题是插件的),
+ * 和主按钮那一行(VideoBoardBar:整片设置、总预计、「先拍第 1 个」「拍剩下的 N 个」)。一次拍几张的规矩在 videoBoard.ts。
  */
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowDown, ChevronDown, CircleAlert, Clapperboard, Play, RefreshCw, RotateCcw, SlidersHorizontal, StepForward, X } from 'lucide-react'
 import { openMenu, type SheetMenu } from '@lcl/engine'
-import { FOLLOW_FRAME, type VideoClipView, type VideoEstimate, type VideoOption, type VideoParams, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
+import { followsFilm, type StoryboardFilm } from '../../../../../tangu-agent/src/contracts/storyboard'
+import { FOLLOW_FRAME, type VideoClipView, type VideoEstimate, type VideoOption, type VideoParams, type VideoQuote, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { ChoiceDeck } from '../../components/ChoiceRows'
 import { saveVideoClip, videoTicketFile } from '../../services/backendService'
@@ -21,9 +25,10 @@ import { useUserPress } from './userPress'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {
-  actOnTicket, deriveTicket, isOpen, isShooting, keepMine, mineOf, mineSees, mineUnsaved, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, saveMine, shootTicket, takeTheirs, takeWriteFirst, useSessionVideos,
-  useTicketQuote, videosOf, writeMine,
+  actOnTicket, deriveTicket, isOpen, isShooting, keepMine, mineOf, mineSees, mineUnsaved, quoteFailed, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, saveMine, shootTicket, shotOnScreen, takeTheirs,
+  takeWriteFirst, useSessionVideos, useTicketQuote, useVideosVersion, videosOf, writeMine,
 } from './videoTickets'
+import { batchOf, planBoard, pressed, shootBoard, totalOf, type Batch } from './videoBoard'
 import './videoCards.css'
 
 registerMessages({
@@ -54,6 +59,7 @@ registerMessages({
   'video.inView': { zh: '视频卡 · 在右边', en: 'Video card · on the right' },
   'video.promptEmpty': { zh: '写一写画面和镜头怎么动', en: 'Describe the scene and how the camera moves' },
   'video.frame.first': { zh: '首帧', en: 'First frame' },
+  'video.param.lastFrame': { zh: '尾帧', en: 'Last frame' },
   'video.frame.alt': { zh: '首帧画面', en: 'First frame of the video' },
   'video.param.model': { zh: '模型', en: 'Model' },
   'video.param.duration': { zh: '时长', en: 'Length' },
@@ -69,6 +75,13 @@ registerMessages({
   'video.est.daily': { zh: '预计用今天额度的 {p}', en: 'About {p} of today’s quota' },
   'video.est.weeklyLow': { zh: '预计占本周额度不到 1%', en: 'Less than 1% of your weekly quota' },
   'video.est.dailyLow': { zh: '预计占今天额度不到 1%', en: 'Less than 1% of today’s quota' },
+  'video.est.brief': { zh: '预计 {p}', en: 'About {p}' },
+  'video.est.briefLow': { zh: '预计不到 1%', en: 'Under 1%' },
+  'video.est.briefPoints': { zh: '预计 {n} 积分', en: 'About {n} points' },
+  'video.est.briefBoth': { zh: '预计额度 + {n} 积分', en: 'Quota + {n} points' },
+  'video.est.split': { zh: '预计用{list}', en: 'About {list}' },
+  'video.est.splitWeekly': { zh: '本周额度的 {p}', en: '{p} of your weekly quota' },
+  'video.est.splitDaily': { zh: '今天额度的 {p}', en: '{p} of today’s quota' },
   'video.menu.low': { zh: '不到 1%', en: 'under 1%' },
   'video.est.points': { zh: '预计 {n} 积分', en: 'About {n} points' },
   'video.est.both': { zh: '预计用完剩下的额度，再扣 {n} 积分', en: 'Uses the rest of your quota, then {n} points' },
@@ -116,6 +129,24 @@ registerMessages({
   'video.failedOne': { zh: '有 {n} 条没拍成：{reason}', en: '{n} not filmed: {reason}' },
   'video.notCharged': { zh: '没有扣。', en: ' Nothing was charged.' },
   'video.tryAgain': { zh: '再试一次', en: 'Try again' },
+  // 分镜页
+  'video.only': { zh: '只拍这个', en: 'Film just this one' },
+  'video.follow': { zh: '跟整片一致', en: 'Same as the film' },
+  'video.film': { zh: '整片设置', en: 'Film settings' },
+  'video.board.first': { zh: '先拍第 {n} 个', en: 'Film shot {n} first' },
+  'video.board.rest': { zh: '拍剩下的 {n} 个', en: 'Film the other {n}' },
+  'video.board.last': { zh: '拍剩下的 1 个', en: 'Film the last one' },
+  'video.board.wait': { zh: '第一个拍好再拍剩下的', en: 'The rest can follow once the first is done' },
+  'video.board.each': { zh: '预计写在每个镜头旁边', en: 'The cost is next to each shot' },
+  'video.board.noPrice': { zh: '有 {n} 个镜头没算出预计', en: 'No estimate yet for {n} of the shots' },
+  'video.board.short': { zh: '另有 {n} 个现在拍不了', en: '{n} more can’t be filmed now' },
+  'video.board.unsaved': { zh: '有描述还没存好', en: 'A description is not saved yet' },
+  'video.board.sent': { zh: '先拍了 {n} 个，还剩 {m} 个。', en: '{n} started, {m} left. ' },
+  'video.board.none': { zh: '还没开拍，{m} 个都留着。', en: 'Nothing was filmed. All {m} are still here. ' },
+  'video.board.why': { zh: '第 {list} 个：{why}', en: 'Shot {list}: {why}' },
+  'video.board.unsure': { zh: '第 {n} 个还没得到回音，正在接着问；后面的先没拍。', en: 'No reply yet for shot {n}. Still asking; the ones after it were not filmed. ' },
+  'video.err.shotChanged': { zh: '刚被改过，看一眼再拍。', en: 'It just changed. Check it before filming.' },
+  'video.err.late': { zh: '等得太久，没有接着拍。', en: 'It took too long, so it was not filmed.' },
   'video.strip': { zh: '{n} 段视频在拍', en: '{n} videos filming' },
   'video.stripOne': { zh: '1 段视频在拍', en: '1 video filming' },
   // 原因:引擎 / 云端给的机器码 → 一句人话。没列的用对方的原话
@@ -172,6 +203,22 @@ export function estimateText(e: VideoEstimate, t: Tr): string {
     case 'unpriced': return t('video.est.unpriced')
     default: return ''
   }
+}
+/** 镜头卡上的短写法:一排镜头各写各的,周期只写在最上面那句总预计里。全句在 title。 */
+function estimateBrief(e: VideoEstimate, t: Tr): string {
+  switch (e.source) {
+    case 'quota': return e.underOne ? t('video.est.briefLow') : t('video.est.brief', { p: `${e.percent}%` })
+    case 'points': return t('video.est.briefPoints', { n: e.points })
+    case 'quota_points': return t('video.est.briefBoth', { n: e.points })
+    default: return estimateText(e, t)
+  }
+}
+/** 总预计。扣法或周期不同的分开写,不合成一个数。 */
+export function totalText(all: VideoEstimate[], t: Tr): string {
+  const total = totalOf(all)
+  if ('each' in total) return t('video.board.each')
+  if (total.parts.length < 2) return total.parts.map((e) => estimateText(e, t)).join('')
+  return t('video.est.split', { list: total.parts.map((e) => (e.source === 'quota' ? t(e.period === 'weekly' ? 'video.est.splitWeekly' : 'video.est.splitDaily', { p: percent(e, t) }) : estimateShort(e, t))).join(' + ') })
 }
 /** 菜单每一档行尾的短写法。 */
 export function estimateShort(e: VideoEstimate | null, t: Tr): string {
@@ -237,12 +284,14 @@ export function Chip({ label, name, id, disabled, menu }: { label: string; name:
 const HOT_MS = 350
 /** 描述停笔多久就存一次(form 样式)。 */
 const SAVE_MS = 600
-/** form:摆在插件视图里的那种(ctx.media.mountVideo 的 look: 'form')。描述一直可写、边写边存,没有卡底、缩略图和「不拍了」;
+/** look 'form':摆在插件视图里的那种(ctx.media.mountVideo)。描述一直可写、边写边存,没有卡底、缩略图和「不拍了」;
+ *  'shot':分镜里的一个镜头,分成描述和下面那行两块,插件用自己的格子摆;open = 展开着,描述和参数能改,收起时只读。
  *  报价、开拍和卡是同一份代码。hold:插件还在往这张单子上放东西(首帧在上传),放好之前不能拍。 */
-export function VideoTicketCard({ ticket, sessionId, form = false, hold = false }: { ticket: VideoTicket; sessionId: string; form?: boolean; hold?: boolean }) {
+export function VideoTicketCard({ ticket, sessionId, look = 'card', open = false, hold = false }: { ticket: VideoTicket; sessionId: string; look?: 'card' | 'form' | 'shot'; open?: boolean; hold?: boolean }) {
+  const form = look !== 'card' // 用户写的字记在组件外、边写边存
   const { t } = useI18n()
   const { armed } = useContext(ChoiceDeck)
-  const { models, canShoot } = useSessionVideos(sessionId)
+  const { models, canShoot, board } = useSessionVideos(sessionId)
   const quote = useTicketQuote(ticket)
   const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first && !form ? 'frames/first' : null, ticket.frames.first?.version)
   const draft = ticket.state === 'draft' // form 里刚开拍、插件还没换上新单子的那一下不是
@@ -281,6 +330,8 @@ export function VideoTicketCard({ ticket, sessionId, form = false, hold = false 
 
   // ── 描述 ──
   const [local, setText] = useState<string | null>(() => (!form && canShoot && takeWriteFirst(ticket.id) ? ticket.prompt : null))
+  useEffect(() => { if (look === 'shot' && open && canShoot && takeWriteFirst(ticket.id)) area.current?.focus({ preventScroll: true }) }, [look, open, canShoot, ticket.id])
+  useEffect(() => { if (look === 'shot' && !open && mineOf.get(ticket.id)?.theirs === null) void saveNow.current() }, [look, open, ticket.id]) // 收起时正写着:存下,拍的就是收起后看见的这版
   // form:一直可写,边写边存。写的字记在组件外(videoTickets.ts 的 mineOf)
   const mine = mineOf.use(ticket.id)
   const theirs = form ? mine?.theirs ?? null : null
@@ -294,7 +345,7 @@ export function VideoTicketCard({ ticket, sessionId, form = false, hold = false 
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [text])
+  }, [text, open])
   useEffect(() => {
     const el = area.current
     if (form || !editing || !el) return
@@ -341,6 +392,7 @@ export function VideoTicketCard({ ticket, sessionId, form = false, hold = false 
       run: () => { if (o.value !== params[key]) change({ [key]: o.value }) },
     })) }],
   })
+  const film: StoryboardFilm = board && 'film' in board ? board.film : {}
   const off = !draft || !canShoot || !quote
   const modelName = (id: string): string => models.find((m) => m.id === id)?.name ?? (id === ticket.params.model ? ticket.modelName : id)
 
@@ -376,46 +428,67 @@ export function VideoTicketCard({ ticket, sessionId, form = false, hold = false 
   const dismiss = (): void => { setLeaving(true); actOnTicket(sessionId, ticket.id, 'dismiss').catch((e) => { setLeaving(false); setError(e) }) }
 
   const refused = error ? say(error) : ticket.notice ? say(ticket.notice) : ''
+  const chip = (id: 'duration' | 'count') => (id === 'duration'
+    ? <Chip id="duration" name={t('video.param.duration')} label={seconds(params.duration, t)} disabled={off} menu={menuOf(t('video.param.duration'), quote?.options.duration ?? [], (n) => seconds(n, t), 'duration')} />
+    : <Chip id="count" name={t('video.param.count')} label={clips(params.count, t)} disabled={off} menu={menuOf(t('video.param.count'), quote?.options.count ?? [], (n) => clips(n, t), 'count')} />)
   const chips = (
     <div className="t2v-chips">
       <Chip id="model" name={t('video.param.model')} label={modelName(params.model)} disabled={off} menu={menuOf(t('video.param.model'), quote?.options.model ?? [], modelName, 'model')} />
-      <Chip id="duration" name={t('video.param.duration')} label={seconds(params.duration, t)} disabled={off} menu={menuOf(t('video.param.duration'), quote?.options.duration ?? [], (n) => seconds(n, t), 'duration')} />
+      {chip('duration')}
       {params.ratio === FOLLOW_FRAME
         ? <Chip id="ratio" name={t('video.param.ratio')} label={t('video.val.follow')} />
         : <Chip id="ratio" name={t('video.param.ratio')} label={params.ratio} disabled={off || !model} menu={menuOf(t('video.param.ratio'), (model?.capabilities.ratios ?? []).map((value) => ({ value, estimate: null })), (r) => r, 'ratio')} />}
       <Chip id="resolution" name={t('video.param.resolution')} label={sharpness(params.resolution)} disabled={off} menu={menuOf(t('video.param.resolution'), quote?.options.resolution ?? [], sharpness, 'resolution')} />
-      <Chip id="count" name={t('video.param.count')} label={clips(params.count, t)} disabled={off} menu={menuOf(t('video.param.count'), quote?.options.count ?? [], (n) => clips(n, t), 'count')} />
+      {chip('count')}
     </div>
   )
   const cost = (
-    <span className="t2v-est" data-video-estimate={est?.source ?? ''} data-short={est?.source === 'insufficient' || undefined}>
-      {!canShoot ? t('video.viewOnly') : est ? estimateText(est, t) : settling || needsQuote && !error ? t('video.est.loading') : ''}
+    <span className="t2v-est" title={look === 'shot' && est ? estimateText(est, t) : undefined} data-video-estimate={est?.source ?? ''} data-short={est?.source === 'insufficient' || undefined}>
+      {!canShoot ? t('video.viewOnly') : est ? (look === 'shot' ? estimateBrief(est, t) : estimateText(est, t)) : settling || needsQuote && !error ? t('video.est.loading') : ''}
     </span>
   )
   const press = <>
     {est?.source === 'insufficient' && est.canEnablePoints && <UsePoints onOn={() => void ask()} onError={setError} />}
     {draft && !settling && !quote && !!error && <button type="button" className="t2v-btn soft" onClick={() => void ask()} data-video-requote="">{t('video.retryQuote')}</button>}
     <button
-      ref={shootButton} type="button" className="t2v-btn fill" data-video-shoot="" disabled={!ready}
+      ref={shootButton} type="button" className={look === 'shot' ? 't2v-btn soft' : 't2v-btn fill'} data-video-shoot="" disabled={!ready}
       onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} // 回车不开拍(空格和鼠标算)
-    >{t(starting ? 'video.starting' : 'video.shoot')}</button>
+    >{t(starting ? 'video.starting' : look === 'shot' ? 'video.only' : 'video.shoot')}</button>
+  </>
+  const write = (
+    <textarea
+      ref={area} className="t2v-write" rows={2} value={text ?? ''} maxLength={5000} disabled={!draft || !canShoot || starting} aria-label={t('video.field.prompt')} placeholder={t('video.formEmpty')} data-video-prompt="editing"
+      onChange={(e) => writeMine(ticket, e.target.value)} onBlur={commit}
+      onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit() } }}
+    />
+  )
+  const twoVersions = theirs !== null && (
+    <div className="t2v-theirs" role="status" data-motion="enter" data-video-theirs="">
+      <span>{t('video.theirs')}</span><p>{theirs}</p>
+      <button type="button" className="t2v-btn soft" onClick={() => takeTheirs(ticket.id)} data-video-theirs-use="">{t('video.theirs.use')}</button>
+      <button type="button" className="t2v-btn" onClick={() => keepMine(ticket.id)} data-video-theirs-keep="">{t('video.theirs.keep')}</button>
+    </div>
+  )
+  const why = refused && <div className="t2v-note" role="alert" data-video-note="">{refused}</div>
+  const pay = <span className="t2v-pay">{prompt || est?.source === 'insufficient' || est?.source === 'unpriced' ? cost : null}{canShoot && press}</span>
+  if (look === 'shot') return <>
+    <ShotText why={ticket.revised?.length ? videoWhy(ticket, t) : ''} text={open ? null : prompt}>{open && write}{twoVersions}</ShotText>
+    <div className="t2v-shot-foot" data-part="foot">
+      {why}
+      <div className="t2v-foot">
+        {open
+          ? <div className="t2v-chips"><FollowFilm film={film} ticket={ticket} params={params} quote={quote} disabled={off} modelName={modelName} onChange={change} />{chip('duration')}{chip('count')}</div>
+          : <span className="t2v-shot-meta">{shotMeta({ ...ticket, params }, film, modelName, t)}</span>}
+        {pay}
+      </div>
+    </div>
   </>
   if (form) return (
     <div className="t2v-form" data-video-form={ticket.id}>
-      <textarea
-        ref={area} className="t2v-write" rows={2} value={text ?? ''} maxLength={5000} disabled={!draft || !canShoot || starting} aria-label={t('video.field.prompt')} placeholder={t('video.formEmpty')} data-video-prompt="editing"
-        onChange={(e) => writeMine(ticket, e.target.value)} onBlur={commit}
-        onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit() } }}
-      />
-      {theirs !== null && (
-        <div className="t2v-theirs" role="status" data-motion="enter" data-video-theirs="">
-          <span>{t('video.theirs')}</span><p>{theirs}</p>
-          <button type="button" className="t2v-btn soft" onClick={() => takeTheirs(ticket.id)} data-video-theirs-use="">{t('video.theirs.use')}</button>
-          <button type="button" className="t2v-btn" onClick={() => keepMine(ticket.id)} data-video-theirs-keep="">{t('video.theirs.keep')}</button>
-        </div>
-      )}
-      {refused && <div className="t2v-note" role="alert" data-video-note="">{refused}</div>}
-      <div className="t2v-foot">{chips}<span className="t2v-pay">{prompt || est?.source === 'insufficient' || est?.source === 'unpriced' ? cost : null}{canShoot && press}</span></div>
+      {write}
+      {twoVersions}
+      {why}
+      <div className="t2v-foot">{chips}{pay}</div>
     </div>
   )
   return (
@@ -557,28 +630,38 @@ function elapsed(ms: number, t: Tr): string {
 }
 const unfinished = (c: VideoClipView): boolean => c.state === 'queued' || c.state === 'running' || c.state === 'saving'
 
-function Waiting({ ticket, sessionId, canShoot, busy, onLetGo }: { ticket: VideoTicket; sessionId: string; canShoot: boolean; busy: boolean; onLetGo: () => void }) {
+/** 在拍的单子此刻走到哪一步,一秒走一次字。 */
+function useWaiting(ticket: VideoTicket): { says: string; more: string; letGo: string | null } {
   const { t } = useI18n()
   const [, tick] = useState(0)
   useEffect(() => { const timer = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(timer) }, [])
-  const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first ? 'frames/first' : null, ticket.frames.first?.version)
-  const [shape, setShape] = useState(() => shapeOf(ticket.params.ratio))
   const left = ticket.clips.filter(unfinished)
   const running = left.filter((c) => c.state === 'running')
   const since = Math.min(...running.map((c) => Date.parse(c.startedAt ?? '') || Date.now()))
   const state = running.length ? t('video.wait.running', { time: elapsed(Date.now() - since, t) }) : left.some((c) => c.state === 'saving') ? t('video.wait.saving') : t('video.wait.queued')
-  const queued = left.some((c) => c.state === 'queued')
+  return {
+    says: left.length > 1 ? t('video.wait.many', { n: left.length, state }) : state,
+    more: ticket.trouble ? t('video.wait.trouble') : '',
+    letGo: left.some((c) => c.state !== 'saving') ? t(left.some((c) => c.state === 'queued') && !running.length ? 'video.cancel' : 'video.letGo') : null,
+  }
+}
+
+function Waiting({ ticket, sessionId, canShoot, busy, onLetGo }: { ticket: VideoTicket; sessionId: string; canShoot: boolean; busy: boolean; onLetGo: () => void }) {
+  const { t } = useI18n()
+  const { says, more, letGo } = useWaiting(ticket)
+  const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first ? 'frames/first' : null, ticket.frames.first?.version)
+  const [shape, setShape] = useState(() => shapeOf(ticket.params.ratio))
   return (
     <div>
       <div className="t2v-screen t2v-wait" style={screenStyle(shape)}>
         {frame.src && <img src={frame.src} alt="" draggable={false} onLoad={(e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) setShape(w / h) }} />}
-        <span role="status"><i className="t2v-dot" />{left.length > 1 ? t('video.wait.many', { n: left.length, state }) : state}</span>
+        <span role="status"><i className="t2v-dot" />{says}</span>
       </div>
       <div className="inline-set-meta">
-        {ticket.trouble && <span>{t('video.wait.trouble')}</span>}
+        {more && <span>{more}</span>}
         {ticket.notWaiting
           ? <span data-video-letgo="">{t(billedByUs(sessionId, ticket) ? 'video.wait.letGo' : 'video.wait.letGoOwn')}</span>
-          : canShoot && left.some((c) => c.state !== 'saving') && <button type="button" className="inline-set-link" disabled={busy} onClick={onLetGo} data-video-cancel=""><X size={12} />{t(queued && !running.length ? 'video.cancel' : 'video.letGo')}</button>}
+          : canShoot && letGo && <button type="button" className="inline-set-link" disabled={busy} onClick={onLetGo} data-video-cancel=""><X size={12} />{letGo}</button>}
       </div>
     </div>
   )
@@ -697,6 +780,192 @@ async function lastFrameOf(src: string): Promise<string> {
   c.getContext('2d')!.drawImage(v, 0, 0)
   v.removeAttribute('src')
   return c.toDataURL('image/jpeg', 0.92)
+}
+
+// ── 分镜页 ──
+
+/** 镜头的描述那一块。text = 收起时只读的那版(拍的就是它);展开时里面是能写的框。 */
+function ShotText({ why, text, children }: { why: string; text: string | null; children?: ReactNode }) {
+  const { t } = useI18n()
+  return (
+    <div className="t2v-shot-text" data-part="text">
+      {why && <div className="t2v-placed-why">{why}</div>}
+      {text !== null && <p className="t2v-shot-prompt" data-video-prompt="" data-empty={text ? undefined : ''} title={text || undefined}>{text || t('video.promptEmpty')}</p>}
+      {children}
+    </div>
+  )
+}
+/** 这张单子和整片不一样的那几项。整片的设置写在页顶。 */
+function ownSettings({ params }: Pick<VideoTicket, 'params'>, film: StoryboardFilm, modelName: (id: string) => string): string[] {
+  return [
+    ...(params.model !== film.model ? [modelName(params.model)] : []),
+    ...(params.ratio !== FOLLOW_FRAME && film.ratio && params.ratio !== film.ratio ? [params.ratio] : []),
+    ...(params.resolution !== film.resolution ? [sharpness(params.resolution)] : []),
+  ]
+}
+/** 收起时那行小字:「5 秒 · 首帧」,几条、和整片不一样的也写。 */
+function shotMeta(ticket: Pick<VideoTicket, 'params' | 'frames'>, film: StoryboardFilm, modelName: (id: string) => string, t: Tr): string {
+  const { params, frames } = ticket
+  return [
+    seconds(params.duration, t), ...(params.count > 1 ? [clips(params.count, t)] : []),
+    ...(frames.first ? [t('video.frame.first')] : []), ...(frames.last ? [t('video.param.lastFrame')] : []), ...ownSettings(ticket, film, modelName),
+  ].join(' · ')
+}
+const filmText = (film: StoryboardFilm, modelName: (id: string) => string): string => [film.model && modelName(film.model), film.ratio, film.resolution && sharpness(film.resolution)].filter(Boolean).join(' · ')
+
+/** 「跟整片一致」:这个镜头的模型、画幅、清晰度跟着页顶那份走,也能单独挑。 */
+function FollowFilm({ film, ticket, params, quote, disabled, modelName, onChange }: { film: StoryboardFilm; ticket: VideoTicket; params: VideoParams; quote: VideoQuote | null; disabled: boolean; modelName: (id: string) => string; onChange: (patch: Partial<VideoParams>) => void }) {
+  const { t } = useI18n()
+  const { models } = useSessionVideos(ticket.sessionId)
+  const follows = followsFilm(params, film)
+  const rows = <T extends string>(title: string, key: 'model' | 'ratio' | 'resolution', options: VideoOption<T>[], label: (v: T) => string): SheetMenu['sections'][number] => ({
+    title, items: options.map((o) => ({
+      id: `${key}:${o.value}`, label: label(o.value), checked: !follows && o.value === params[key], disabled: o.estimate?.source === 'unpriced', aside: estimateShort(o.estimate, t) || undefined,
+      run: () => { if (o.value !== params[key]) onChange({ [key]: o.value }) },
+    })),
+  })
+  const ratios = params.ratio === FOLLOW_FRAME ? [] : (models.find((m) => m.id === params.model)?.capabilities.ratios ?? []).map((value) => ({ value, estimate: null }))
+  return <Chip id="follow" name={t('video.film')} disabled={disabled} label={follows ? t('video.follow') : ownSettings({ params }, film, modelName).join(' · ')} menu={() => ({
+    title: t('video.film'),
+    sections: [
+      { items: film.model ? [{ id: 'follow', label: t('video.follow'), detail: filmText(film, modelName), checked: follows, run: () => { if (!follows) onChange({ model: film.model, ...(film.ratio && params.ratio !== FOLLOW_FRAME ? { ratio: film.ratio } : {}), ...(film.resolution ? { resolution: film.resolution } : {}) }) } }] : [] },
+      rows(t('video.param.model'), 'model', quote?.options.model ?? [], modelName),
+      rows(t('video.param.ratio'), 'ratio', ratios, (r) => r),
+      rows(t('video.param.resolution'), 'resolution', quote?.options.resolution ?? [], sharpness),
+    ],
+  })} />
+}
+
+/** 分镜里的一个镜头此刻的样子(ctx.media.mountVideo 的 look: 'shot')。没拍 = 能开拍的单子;其余各画各的。外面没有卡底,两块摆在哪归插件。 */
+export function VideoShot({ ticket, sessionId, open, hold }: { ticket: VideoTicket; sessionId: string; open: boolean; hold: boolean }) {
+  return ticket.state === 'draft' ? <VideoTicketCard ticket={ticket} sessionId={sessionId} look="shot" open={open} hold={hold} /> : <ShotFilmed ticket={ticket} sessionId={sessionId} open={open} />
+}
+function ShotFilmed({ ticket, sessionId, open }: { ticket: VideoTicket; sessionId: string; open: boolean }) {
+  const { t } = useI18n()
+  const { canShoot, models, board } = useSessionVideos(sessionId)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { mineOf.set(ticket.id, undefined) }, [ticket.id]) // 拍掉或收掉了,写的字不再记着
+  const act = (what: () => Promise<void>): void => {
+    if (busy) return
+    setBusy(true)
+    void what().catch((e) => { surface(e); void refreshVideoTickets(sessionId) }).finally(() => setBusy(false))
+  }
+  const button = (id: string, label: string, what: () => Promise<void>, soft = false) => canShoot && <button type="button" className={soft ? 't2v-btn soft' : 't2v-btn'} disabled={busy} data-video-shot-act={id} onClick={() => act(what)}>{label}</button>
+  const again = (label: string) => button('reopen', label, () => actOnTicket(sessionId, ticket.id, 'reopen'))
+  const failed = ticket.clips.some((c) => c.state === 'failed')
+  const modelName = (id: string): string => models.find((m) => m.id === id)?.name ?? (id === ticket.params.model ? ticket.modelName : id)
+  return <>
+    <ShotText why="" text={ticket.prompt} />
+    <div className="t2v-shot-foot" data-part="foot" data-video-state={ticket.state}>
+      {failed && <Failed ticket={ticket} sessionId={sessionId} />}
+      <div className="t2v-foot">
+        {isShooting(ticket)
+          ? <ShotWaiting ticket={ticket} sessionId={sessionId} button={(label) => button('cancel', label, () => actOnTicket(sessionId, ticket.id, 'cancel'))} />
+          : <>
+              <span className="t2v-shot-meta">{ticket.state === 'dismissed' ? t(ticket.clips.length ? billedByUs(sessionId, ticket) ? 'video.cancelled' : 'video.cancelledOwn' : 'video.dismissed') : shotMeta(ticket, board && 'film' in board ? board.film : {}, modelName, t)}</span>
+              <span className="t2v-pay">
+                {ticket.state === 'dismissed' ? again(t('video.putBack')) : ticket.state === 'failed' ? again(t('video.tryAgain')) : <>
+                  {open && button('edit', t('video.edit'), () => deriveTicket(sessionId, ticket.id, 'edit'))}
+                  {button('again', t('video.again'), () => deriveTicket(sessionId, ticket.id, 'again'))}
+                </>}
+              </span>
+            </>}
+      </div>
+    </div>
+  </>
+}
+function ShotWaiting({ ticket, sessionId, button }: { ticket: VideoTicket; sessionId: string; button: (label: string) => ReactNode }) {
+  const { t } = useI18n()
+  const { says, more, letGo } = useWaiting(ticket)
+  const note = more || (ticket.notWaiting ? t(billedByUs(sessionId, ticket) ? 'video.wait.letGo' : 'video.wait.letGoOwn') : '')
+  return <>
+    <span className="t2v-shot-meta" role="status"><i className="t2v-dot" />{says}{note && ` · ${note}`}</span>
+    <span className="t2v-pay">{!ticket.notWaiting && letGo && button(letGo)}</span>
+  </>
+}
+
+/** 这块此刻真的摊在页面上(滚到外面算,藏起来的不算)。 */
+const laidOut = (el: HTMLElement): boolean => (typeof el.checkVisibility === 'function' ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : el.isConnected)
+
+/** 分镜页的主按钮那一行(ctx.media.mountStoryboardBar)。拍哪几张由宿主从自己手上的分镜算,插件只定摆在哪。
+ *  按不动的时候:有镜头宿主没画出来、有描述没存好、有一张没算出预计、预计刚变、上一轮还在交。 */
+export function VideoBoardBar({ sessionId, changeFilm }: { sessionId: string; changeFilm: (set: StoryboardFilm, was: StoryboardFilm) => Promise<void> }) {
+  const { t } = useI18n()
+  useVideosVersion()
+  const { tickets, models, canShoot, board } = videosOf(sessionId)
+  const batch = batchOf.use(sessionId)
+  const film: StoryboardFilm = board && 'film' in board ? board.film : {}
+  const modelName = (id: string): string => models.find((m) => m.id === id)?.name ?? tickets.find((x) => x.params.model === id)?.modelName ?? id
+
+  // ── 整片设置 ──
+  const [saving, setSaving] = useState<StoryboardFilm | null>(null)
+  const [error, setError] = useState<unknown>(null)
+  const shownFilm = saving ?? film
+  const set = (patch: StoryboardFilm): void => {
+    setError(null); setSaving({ ...film, ...patch })
+    void changeFilm(patch, film).catch(setError).finally(() => setSaving(null))
+  }
+  const model = models.find((m) => m.id === film.model)
+  const pickRow = <T extends string>(title: string, key: keyof StoryboardFilm, options: readonly T[], label: (v: T) => string): SheetMenu['sections'][number] => ({
+    title, items: options.map((v) => ({ id: `${key}:${v}`, label: label(v), checked: film[key] === v, run: () => { if (film[key] !== v) set({ [key]: v }) } })),
+  })
+  const filmMenu = (): SheetMenu => ({
+    title: t('video.film'),
+    sections: [
+      pickRow(t('video.param.model'), 'model', models.filter((m) => !m.priced || m.priced.length).map((m) => m.id), modelName),
+      pickRow(t('video.param.ratio'), 'ratio', model?.capabilities.ratios ?? [], (r) => r),
+      pickRow(t('video.param.resolution'), 'resolution', (model?.capabilities.resolutions ?? []).filter((r) => !model?.priced || model.priced.includes(r)), sharpness),
+    ],
+  })
+
+  // ── 总预计和主按钮 ──
+  const plan = planBoard(board, tickets)
+  const all = plan?.shots ?? []
+  const priced = all.map((s) => ({ ...s, quote: quoteOf(s.ticket) }))
+  const canPay = (q: VideoQuote | null): boolean => !!q && (q.estimate.source === 'own_key' || !!q.quote)
+  const go = priced.filter((s) => canPay(s.quote)), blocked = priced.filter((s) => s.quote && !canPay(s.quote))
+  const missing = priced.filter((s) => !s.quote)
+  const seen = all.every((s) => shotOnScreen(s.ticket.id) && !shotOnScreen(s.ticket.id)!.hold)
+  const unsaved = mineOf.pick(() => all.some(({ ticket }) => { const m = mineOf.get(ticket.id); return !!m && (m.theirs !== null || m.flying.length > 0 || mineUnsaved(m, ticket.prompt)) }))
+  const key = JSON.stringify([plan?.kind, go.map((s) => [s.ticket.id, s.ticket.rev, s.quote!.estimate])])
+  const [hotKey, setHotKey] = useState('')
+  useEffect(() => { const timer = setTimeout(() => setHotKey(key), HOT_MS); return () => clearTimeout(timer) }, [key]) // 刚变:先让人看见,再收点击
+  const ready = canShoot && !!plan && plan.kind !== 'wait' && go.length > 0 && !missing.length && seen && !unsaved && !saving && !batch?.running && hotKey === key
+  const shoot = useUserPress(() => {
+    if (!ready || !go.every((s) => { const at = shotOnScreen(s.ticket.id); return at && laidOut(at.el) })) return
+    void shootBoard(sessionId, go.map(pressed))
+  })
+  const says = !canShoot ? t('video.viewOnly')
+    : !plan ? ''
+    : plan.kind === 'wait' ? t('video.board.wait')
+    : missing.length ? (missing.some((s) => quoteFailed(s.ticket)) ? t('video.board.noPrice', { n: missing.length }) : t('video.est.loading'))
+    : unsaved ? t('video.board.unsaved')
+    : go.length ? [totalText(go.map((s) => s.quote!.estimate), t), blocked.length ? t('video.board.short', { n: blocked.length }) : ''].filter(Boolean).join(' · ')
+    : estimateText(blocked[0].quote!.estimate, t)
+  const count = missing.length ? all.length : go.length || all.length
+  const label = !plan ? '' : plan.kind === 'first' ? t('video.board.first', { n: all[0].n }) : count === 1 ? t('video.board.last') : t('video.board.rest', { n: count })
+  const note = error ? say(error) : batch && !batch.running ? batchText(batch, t) : ''
+  return <>
+    {film.model && <div className="t2v-chips" data-part="film"><Chip id="film" name={t('video.film')} label={filmText(shownFilm, modelName)} disabled={!canShoot || !!saving || batch?.running} menu={filmMenu} /></div>}
+    <div className="t2v-pay" data-part="pay">
+      {says && <span className="t2v-est" data-video-board-estimate="">{says}</span>}
+      {plan && canShoot && (
+        <button
+          ref={shoot} type="button" className="t2v-btn fill" data-video-shoot-board={plan.kind} disabled={!ready}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} // 回车不开拍(空格和鼠标算)
+        >{batch?.running ? t('video.starting') : label}</button>
+      )}
+    </div>
+    {note && <div className="t2v-note" role="status" data-part="note" data-motion="enter" data-video-board-note="">{note}</div>}
+  </>
+}
+/** 上一轮没全拍成时那句:拍了几个、还剩几个、各是为什么。全拍成了什么都不写。 */
+function batchText(b: Batch, t: Tr): string {
+  const why = new Map<string, number[]>()
+  for (const l of b.left) if (l.code !== 'unsure') { const s = l.code === 'changed' ? t('video.err.shotChanged') : say(l); why.set(s, [...(why.get(s) ?? []), l.n]) }
+  if (!b.left.length && b.unsure === undefined) return ''
+  const head = b.unsure !== undefined ? t('video.board.unsure', { n: b.unsure }) : b.sent ? t('video.board.sent', { n: b.sent, m: b.left.length }) : t('video.board.none', { m: b.left.length })
+  return (head + [...why].map(([s, ns]) => t('video.board.why', { list: ns.join(t('video.list.sep')), why: s })).join(' ')).trim()
 }
 
 /** 输入框上方「N 段视频在拍」,点了滚到那一条。点过「不等了」的不算。 */
