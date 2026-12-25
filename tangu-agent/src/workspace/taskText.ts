@@ -2,6 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { tanguHome } from '../core/tanguHome.js';
+import type { RemoteWorkspaceReason } from '../channels/types.js';
 
 /**
  * Titles, steps and results are read by other people. Paths inside the workspace become relative, any other absolute path keeps
@@ -31,6 +32,19 @@ export const visible = (text: string, multiline = false): string => text.replace
 });
 
 export type Locale = 'zh' | 'en';
+const REMOTE: Record<RemoteWorkspaceReason, [zh: string, en: string]> = {
+  no_room: ['云端现在没有空位，过一会儿再派一次', 'The cloud has no free place right now. Ask again later'],
+  hours_used_up: ['这个组织本月的云端时长用完了，下个月 1 号恢复。已经做好的文件还能取出来', 'This organization has used its cloud hours for the month. They reset on the 1st. Finished files can still be handed over'],
+  offline: ['组织的设备现在连不上，过一会儿再试', 'The device of the organization cannot be reached right now. Try again later'],
+  outdated: ['组织设备上的版本太旧，要管理员更新后才能用云端工作间', 'The device of the organization runs a version that is too old for this. An administrator has to update it'],
+  network_unavailable: ['云端那台机器没有配好联网，这条命令没有运行，别的照常可用', 'The computer in the cloud is not set up for network access, so the command did not run. Everything else still works'],
+  not_approved: ['这次联网的批准已经失效，命令没有运行', 'The approval to go online is no longer valid, so the command did not run'],
+  too_large: ['文件超过 20 MB，放不进云端也取不出来', 'The file is larger than 20 MB, which is the limit in the cloud'],
+  not_found: ['没有这个文件', 'There is no such file'],
+  removed: ['这个 Agent 的云端工作间已经关掉或删除了', 'The cloud workspace of this agent was closed or removed'],
+  failed: ['云端工作间出错了，过一会儿再试', 'Something went wrong in the cloud workspace. Try again later'],
+};
+export const remoteSentence = (locale: Locale, reason: RemoteWorkspaceReason): string => REMOTE[reason][locale === 'zh' ? 0 : 1];
 const TEXT = {
   look: ['查看文件', 'Looking at files'],
   edit: ['修改 {x}', 'Editing {x}'],
@@ -38,13 +52,17 @@ const TEXT = {
   move: ['移动 {x}', 'Moving {x}'],
   run: ['运行 {x}', 'Running {x}'],
   test: ['跑测试：{x}', 'Running tests: {x}'],
+  files: ['查看群里的文件', 'Looking at the files of the chat'],
+  take: ['取用群里的文件', 'Taking a file from the chat'],
+  handOver: ['交回文件', 'Handing files over'],
   online: ['申请联网运行 {x}', 'Asking to run online: {x}'],
   push: ['申请推送分支 {x}', 'Asking to push branch {x}'],
   prepare: ['准备独立副本', 'Preparing a separate copy'],
+  wake: ['打开云端工作间', 'Opening the cloud workspace'],
   begin: ['开始做', 'Starting'],
   continued: ['继续做', 'Continuing'],
   restarted: ['引擎重启时这件事还没做完，已停下，没有自动重跑。', 'The engine restarted before this was finished. It was stopped and not run again.'],
-  timedOut: ['做了 {x} 分钟还没做完，已停下。副本还在，可以继续。', 'Stopped after {x} minutes of work. The copy is kept, so it can be continued.'],
+  timedOut: ['做了 {x} 分钟还没做完，已停下。文件还在，可以继续。', 'Stopped after {x} minutes of work. The files are kept, so it can be continued.'],
   failed: ['没做成：{x}', 'This did not work: {x}'],
   cancelled: ['已取消。', 'Cancelled.'],
   stopping: ['正在停下', 'Stopping'],
@@ -59,6 +77,8 @@ const TEXT = {
   cardChanged: ['上一张卡之后内容变了，上一次的批准作废，请重新看', 'This changed after the previous card, so that approval no longer counts. Please check it again'],
   more: ['还有 {x} 项', '{x} more'],
   cardOnline: ['联网运行一条命令，只能连 {x}', 'Run one command online, with access to {x} only'],
+  cardNetwork: ['在云端工作间联网运行一条命令，最多 {x} 分钟，期间能连公网上的任何地址', 'Run one command online in the cloud workspace, for at most {x} minutes, with access to any public address'],
+  noPush: ['云端还不能直接推代码，这次的改动没有推送。', 'Code cannot be pushed from the cloud yet, so these changes were not pushed.'],
   cardDelete: ['删除 {x}', 'Delete {x}'],
   cardFiles: ['{x} 个文件，新增 {a} 行，删除 {b} 行', '{x} files, {a} lines added, {b} removed'],
   testsPassed: ['测试通过：{x}', 'Tests passed: {x}'],
@@ -77,13 +97,17 @@ export function stepText(locale: Locale, tool: string, args: Record<string, any>
   const one = (v: unknown): string => visible(String(v ?? '').replace(/\s+/g, ' ').trim());
   const target = one(args.path ?? args.file_path ?? args.from ?? args.source);
   switch (tool) {
-    case 'read_file': case 'list_dir': case 'glob_files': case 'search_files': case 'view_image': case 'read_document': case 'workspace_changes': return say(locale, 'look');
-    case 'write_file': case 'edit_file': case 'multi_edit': case 'copy_path': return say(locale, 'edit', { x: target });
+    case 'read_file': case 'list_dir': case 'glob_files': case 'search_files': case 'view_image': case 'read_document': case 'workspace_changes':
+    case 'workspace_read': case 'workspace_list': case 'workspace_search': return say(locale, 'look');
+    case 'write_file': case 'edit_file': case 'multi_edit': case 'copy_path': case 'workspace_write': case 'workspace_edit': return say(locale, 'edit', { x: target });
     case 'apply_patch': return say(locale, 'edit', { x: [...one(args.patch ?? args.input).matchAll(/\*\*\* (?:Add|Update|Delete) File: (\S+)/g)].map((m) => m[1]).slice(0, 3).join(', ') });
     case 'delete_path': case 'workspace_delete': return say(locale, 'remove', { x: target });
     case 'move_path': return say(locale, 'move', { x: target });
     case 'workspace_run': return say(locale, args.test === true ? 'test' : 'run', { x: one(args.command) });
-    case 'workspace_run_online': return say(locale, 'online', { x: one(args.command) });
+    case 'workspace_chat_files': return say(locale, 'files');
+    case 'workspace_take_file': return say(locale, 'take');
+    case 'workspace_hand_over': return say(locale, 'handOver');
+    case 'workspace_run_online': case 'workspace_network_run': return say(locale, 'online', { x: one(args.command) });
     case 'workspace_push': return say(locale, 'push', { x: one(args.branch) });
     default: return null;
   }

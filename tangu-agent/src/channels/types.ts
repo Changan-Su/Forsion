@@ -32,8 +32,10 @@ export interface ChannelInbound {
 
 /** The owner's permission for one message. The engine keeps `taskKey` durably: the same key delivered again starts nothing. */
 export interface ChannelWorkspaceGrant {
-  /** The owner's folder, absolute. A repository is worked on in a separate copy, any other folder in place. */
-  root: string;
+  /** The owner's folder, absolute. A repository is worked on in a separate copy, any other folder in place. Exactly one of `root` and `remote`. */
+  root?: string;
+  /** The work is done on another computer, reached through ChannelDriver.openRemoteWorkspace. No tool of it reaches a file of this one. */
+  remote?: true;
   /** `ask`: the driver asked the owner before handing this message over. Pushing, deleting and going online ask the owner either way. */
   autonomy: 'ask' | 'workspace';
   requester: { id: string; name: string };
@@ -42,6 +44,45 @@ export interface ChannelWorkspaceGrant {
   maxMinutes?: number;
   /** The driver's own note on why it granted this. The engine keeps it and hands it back to workspaceStillGranted, also after a restart. */
   ref?: string;
+}
+
+/** Why something could not be done in a remote workspace. The engine has a sentence for each; `failed` also stands for everything else. */
+export type RemoteWorkspaceReason = 'no_room' | 'hours_used_up' | 'offline' | 'outdated' | 'network_unavailable' | 'not_approved' | 'too_large' | 'not_found' | 'removed' | 'failed';
+/**
+ * A command line and a folder on another computer. Every method that fails rejects with an Error that has a `reason`
+ * (RemoteWorkspaceReason). Its message is never shown or logged. The driver waits out short trouble (busy, a broken connection, a
+ * workspace that fell asleep) before it rejects.
+ */
+export interface RemoteWorkspace {
+  /** Work with the same id shares its files, also after a restart. The engine does one task per id at a time. */
+  id: string;
+  /** The working folder over there, a posix path such as `/work`. Every path given to this object is inside it. */
+  root: string;
+  /** Creates or wakes it. May take a minute. */
+  ensure(signal?: AbortSignal): Promise<void>;
+  /**
+   * Runs one command, not through a shell. `id` is chosen by the engine and stored before the call: after a lost connection the driver goes
+   * on reading that same command and never starts it twice. `stopped` = it did not end by itself. After an abort this settles only when the
+   * command is known to be over, and rejects when that cannot be told.
+   */
+  exec(input: { id: string; argv: string[]; cwd?: string; stdin?: string; timeoutMs: number }, onChunk: (text: string) => void, signal?: AbortSignal): Promise<{ code: number | null; truncated: boolean; stopped?: 'timeout' | 'cancelled' | 'lost' }>;
+  /** Resolves when that command is known to be over, also when it never started. */
+  stop(id: string): Promise<void>;
+  read(path: string, signal?: AbortSignal): Promise<Uint8Array>;
+  write(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void>;
+  /** `approvalId` is the one of a card with action `network` that was approved. */
+  openNetwork(approvalId: string, signal?: AbortSignal): Promise<{ untilMs: number }>;
+  /** Resolves when it is known to be offline. */
+  closeNetwork(): Promise<void>;
+  /** No task needs it for now. The files stay. */
+  sleep(): Promise<void>;
+  /** The files of the chat the work came from: only those the agent may see there. */
+  chatFiles?: {
+    list(signal?: AbortSignal): Promise<Array<{ id: string; name: string; size: number }>>;
+    get(id: string, signal?: AbortSignal): Promise<Uint8Array>;
+    /** Posts them in that chat, all or none. */
+    post(files: Array<{ name: string; data: Uint8Array }>, signal?: AbortSignal): Promise<void>;
+  };
 }
 export type ChannelTaskState = 'queued' | 'waiting_owner' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out' | 'rejected';
 /** Progress of work started under a grant. Texts carry no paths of this computer outside the folder. */
@@ -88,6 +129,9 @@ export interface ChannelApprovalCard {
   ownerOnly?: boolean;
   taskKey?: string;
   change?: ChannelTaskChange;
+  /** `network`: the command goes online in a remote workspace, for at most `minutes` (1 to 60). */
+  action?: 'network';
+  minutes?: number;
 }
 export type ChannelApprovalAction = 'approve' | 'reject';
 /** 卡片怎么结束的:approved / rejected = 别处答的(桌面等);cancelled = run 结束 / 被停 / 通道停止。 */
@@ -125,6 +169,8 @@ export interface ChannelDriver {
    * settings anew; anything but `true` (an error, no answer within 15 s) and the work does not start. Without it the grant stands as it came.
    */
   workspaceStillGranted?(accountId: string, peerId: string, grant: ChannelWorkspaceGrant): boolean | Promise<boolean>;
+  /** Needed for grants with `remote`. Asked when work starts and again after a restart; connects to nothing yet. Throws when it cannot tell. */
+  openRemoteWorkspace?(accountId: string, peerId: string, task: { taskKey: string; ref?: string }): RemoteWorkspace;
 }
 
 /** 每通道设置(config.json channels 段;见 channels/config.ts)。 */

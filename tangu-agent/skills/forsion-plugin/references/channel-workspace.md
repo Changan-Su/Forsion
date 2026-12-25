@@ -19,3 +19,15 @@
 - 回给对方的文字都去掉本机路径;Agent 配了工作文件夹之后,普通回复也一样。
 - 主人原来就放在文件夹里的硬链接,就地干活时读得到;不想给的别放进去。
 - `ctx.channelWorkspace` 有 `inspect(folder)`(存设置前验文件夹)、`capabilities()`(没有沙箱的电脑只有文件工具)、`cancelTask(taskKey)`、`continueTask(taskKey)`(后两个回 `'unknown'` = 引擎没有这件活,不会再有事件,对方还等着下文就由驱动自己报)。
+
+## 在另一台电脑上做
+
+先判 `ctx.channelCapabilities?.remoteWorkspace`。入站的 `workspace` 不带 `root`,改带 `remote: true`(二选一,都带或都不带就当普通消息),`workspaceStillGranted` 收到的也是这样。驱动实现 `openRemoteWorkspace(accountId, peerId, { taskKey, ref })`,回 `RemoteWorkspace`:
+
+- 它在收下消息、开工、续做、重启收尾时都会被调,所以只造对象,不连网;认不出这件活就抛错。
+- `id` 相同的活共用文件,引擎让它们一次做一件;`root` 是那边的工作目录(posix 绝对路径)。
+- `exec` 的 `id` 由引擎起,调用前已经落盘。断线后接着读同一条,**不能再跑一遍**;被取消时等那边确认停了才返回,确认不了就抛错。`stop(id)` 和 `closeNetwork()` 也是确认了才返回,没开始过的命令算已经停了。引擎会反复调到成功,成功之前这件活不报结束。
+- 出错抛带 `reason` 的 Error(`no_room` / `hours_used_up` / `offline` / `outdated` / `network_unavailable` / `not_approved` / `too_large` / `not_found` / `removed` / `failed`),引擎按它写一句中英文说明;`message` 不会给任何人看,也不进日志。忙、断线、睡着这类过一会儿会好的,驱动自己等完再抛。
+- 联网:引擎先发 `action: 'network'` 加 `minutes` 的卡(不带 `ownerOnly`,谁能批由通道定),批准后调 `openNetwork(approvalId)`,命令一结束就 `closeNetwork()`。
+- `chatFiles`(可选):`list` 只列这个 Agent 在派活那个会话里看得到的文件,`get` / `post` 取用和发回。没有它,Agent 会如实说够不着群里的文件。
+- 后台那次运行没有任何工具能打开引擎这台电脑的文件,技能也不给;提示词里没有本机路径。没有推送工具,交回补丁时结果末尾写明没有推送。

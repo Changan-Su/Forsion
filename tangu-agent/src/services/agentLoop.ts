@@ -2235,6 +2235,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   if (standIn && workspace) standIn.workspace = workspace.domain;
   // What this run gets and leaves behind is only the folder of the task: no memory, notes, logs, schedule or personal folder of the stand-in, and nothing about the user.
   const workRun = workspace?.domain.role === 'work';
+  /** The work is on another computer: nothing about this one goes into the prompt. */
+  const farWork = workRun && !!workspace?.domain.remote;
   if (input.workspaceTask && workspace?.domain.role !== 'work') throw new Error('This workspace task has ended. Ask for the work again to start a new one.');
   ac.signal.throwIfAborted();
   // A valid local snapshot serves immediately. Only a first hydrate waits for cloud files.
@@ -3276,7 +3278,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     专属文件夹之前:它随 cwd 变化(半稳定),且应当压过通用指引、但不越过用户本轮的话。
     //     仅 host —— 云端 sandbox 的 cwd 是临时工作区,没有用户的项目约定可读。
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
-    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
+    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !farWork && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
       (!!cwd || amadeusVault?.kind !== 'online');
     const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
@@ -3497,7 +3499,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       systemParts.push(`## Computer control is unavailable\n${computerUseUnavailableReason(toolGateCtx.computerUseUnavailable)}\nThe tools this covers are not in your tool list: ${hiddenForNoImages.join(', ')}.`);
     }
     segAt('system:env');
-    systemParts.push(...promptSections.environment);
+    if (!farWork) systemParts.push(...promptSections.environment); // this computer, its folders and tools
 
     // 8a2) 当前日期(易变区):只到"天"粒度、刻意不含时刻——同一天内字节恒定,护前缀缓存
     //     (同 8c 日程段的纪律)。此前系统提示零日期,模型只能靠 get_datetime 现问,不问就用

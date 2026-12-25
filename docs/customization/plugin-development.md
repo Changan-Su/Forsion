@@ -1628,6 +1628,8 @@ off?.()
 
 驱动可以让别人派来的活在主人的一个文件夹里做:先判 `ctx.channelCapabilities?.workspace`,入站消息带上 `workspace: { root, autonomy, requester, taskKey }`,并实现 `onTaskEvent` 接收进度和结果。谁能用、用哪个文件夹由驱动按主人在本机的设置核对,宿主看到这个字段就当主人已经放行。git 仓在单独的副本里做,只含已提交的内容;其他文件夹就地做,一次一件。推送只推新分支。推送、删除已有文件和联网每次都经 `sendApproval` 问主人,卡上带 `ownerOnly`,不能让派活的人答;推送卡要把 `change` 里的远端地址、分支、提交号和提交说明都给主人看。再实现 `workspaceStillGranted`:引擎开工前会问一次,重新读主人的设置,仍然允许才回 `true`。`onTaskEvent` 抛错表示稍后再送,永远送不到的要正常返回。`ctx.channelWorkspace` 用来验文件夹、查这台电脑有没有命令行、取消和续做。同一个 `taskKey` 只做一次。
 
+活也可以在另一台电脑上做:先判 `ctx.channelCapabilities?.remoteWorkspace`,入站的 `workspace` 不带 `root`,改带 `remote: true`,并实现 `openRemoteWorkspace`。它回一个对象,负责在那台电脑上跑命令、读写文件和开关网络;排队、计时、进度、取消和重启后的收尾仍由引擎做。这种活没有任何工具能打开本机的文件。命令缺省断网,要联网时引擎先发一张带 `action: 'network'` 和 `minutes` 的卡,批准后才放行这一条命令。对象上带 `chatFiles` 时,Agent 能取用派活那个会话里的文件,也能把做好的文件发回去。不能推送代码,结果里会写明。
+
 ## 自动化触发事件
 
 插件可以给自动化加一种自己的「当…」:用 `ctx.automation.registerTrigger` 登记,事件发生时用 `ctx.automation.emit` 发一条。登记之后它出现在自动化画布触发节点的「外部 · 插件」组,规则由用户自己写,可以加时段、星期、冷却和每天次数;用户选「直接提醒」不花额度,选「叫醒 Muse」照常过额度。

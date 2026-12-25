@@ -33,6 +33,7 @@ const COMMAND = {
   command: { type: 'string', description: 'Shell command, run by /bin/sh in the workspace folder' },
   timeout_seconds: { type: 'number', description: 'Stop the command after this long. Default 300, at most 1200' },
 };
+const PATH = { type: 'string', description: 'Path inside the workspace' };
 const command = (args: Record<string, any>, ctx: ToolContext) => ({
   command: text(args.command, 20_000), timeoutMs: Math.min(1200, Math.max(1, Number(args.timeout_seconds) || 300)) * 1000, signal: ctx.signal,
 });
@@ -41,7 +42,7 @@ export const workspaceToolsProvider: ToolProvider = {
   id: 'builtin:workspace',
   tools: () => [
     tool('start_workspace_task',
-      'Start the work the person asked for, in the background, in the folder the owner opened for them. Use it when the request needs files or commands there. It works on its own and cannot ask back, so the brief has to be complete. Its result is posted in this chat. One call per message.',
+      'Start the work the person asked for, in the background, in the workspace that was opened for them. Use it when the request needs files or commands there. It works on its own and cannot ask back, so the brief has to be complete. Its result is posted in this chat. One call per message.',
       { title: { type: 'string', description: 'What this is, in a few words, in the language of the chat. Everyone in the chat sees it' },
         brief: { type: 'string', description: 'The complete task: what to do, what counts as done, and every detail from the chat that matters. The original message is added automatically' } },
       ['title', 'brief'],
@@ -64,5 +65,31 @@ export const workspaceToolsProvider: ToolProvider = {
     tool('workspace_delete', 'Ask the owner to delete one file or folder of the workspace, and delete it if they agree.',
       { path: { type: 'string', description: 'Path inside the workspace' }, reason: { type: 'string', description: 'Why, one sentence for the owner' } },
       ['path', 'reason'], (h, a, c) => h.remove!({ path: text(a.path, 1000), reason: text(a.reason, 300), signal: c.signal })),
+    // Work on another computer (workspace/remote.ts).
+    tool('workspace_network_run',
+      'Ask for one command to go online, for example to install dependencies, and run it if that is approved. People see the exact command and the minutes. The agreement covers this one run; a different command asks again.',
+      { command: COMMAND.command, minutes: { type: 'integer', description: 'How long it may run and be online, 1 to 30. It is stopped after that' }, reason: { type: 'string', description: 'Why it is needed, one sentence for the people who decide' } },
+      ['command', 'minutes', 'reason'], (h, a, c) => h.remote!.runOnline({ command: text(a.command, 20_000), minutes: Number(a.minutes), reason: text(a.reason, 300), signal: c.signal })),
+    tool('workspace_read', 'Read a text file of the workspace, with line numbers.',
+      { path: PATH, offset: { type: 'integer', description: 'First line, from 1' }, limit: { type: 'integer', description: 'Number of lines, at most 2000' } },
+      ['path'], (h, a, c) => h.remote!.read({ path: text(a.path, 1000), offset: Number(a.offset) || undefined, limit: Number(a.limit) || undefined, signal: c.signal })),
+    tool('workspace_write', 'Write a text file of the workspace. An existing file is replaced as a whole; folders are made as needed.',
+      { path: PATH, content: { type: 'string', description: 'The complete content' } },
+      ['path', 'content'], (h, a, c) => (typeof a.content === 'string' ? h.remote!.write({ path: text(a.path, 1000), content: a.content, signal: c.signal }) : Promise.resolve('Error: content is required.'))),
+    tool('workspace_edit', 'Replace text in a file of the workspace.',
+      { path: PATH, old_text: { type: 'string', description: 'The text to replace, exactly as it is in the file. It must be there once' }, new_text: { type: 'string', description: 'What to put there' }, replace_all: { type: 'boolean', description: 'Replace every place it is found' } },
+      ['path', 'old_text', 'new_text'], (h, a, c) => h.remote!.edit({ path: text(a.path, 1000), oldText: String(a.old_text ?? ''), newText: String(a.new_text ?? ''), all: a.replace_all === true, signal: c.signal })),
+    tool('workspace_list', 'List a folder of the workspace.', { path: { type: 'string', description: 'Folder inside the workspace. Default: the working directory' } }, [],
+      (h, a, c) => h.remote!.list({ path: text(a.path, 1000), signal: c.signal })),
+    tool('workspace_search', 'Search the text files of the workspace.',
+      { pattern: { type: 'string', description: 'Extended regular expression' }, path: { type: 'string', description: 'File or folder to search. Default: everything' } },
+      ['pattern'], (h, a, c) => h.remote!.search({ pattern: text(a.pattern, 1000), path: text(a.path, 1000), signal: c.signal })),
+    tool('workspace_chat_files', 'List the files of the chat this work came from: id, size and name.', {}, [], (h, _a, c) => h.remote!.chatFiles({ signal: c.signal })),
+    tool('workspace_take_file', 'Copy a file of the chat into the workspace.',
+      { id: { type: 'string', description: 'Its id from workspace_chat_files' }, path: { type: 'string', description: 'Where to put it. Default: its own name in the working directory' } },
+      ['id'], (h, a, c) => h.remote!.take({ id: text(a.id, 200), path: text(a.path, 1000), signal: c.signal })),
+    tool('workspace_hand_over', 'Post files of the workspace in the chat this work came from. Everyone there can open them.',
+      { paths: { type: 'array', items: { type: 'string' }, description: 'Files to post, at most 10' }, patch: { type: 'boolean', description: 'Also post everything that changed since this task started, as changes.patch' } },
+      [], (h, a, c) => h.remote!.handOver({ paths: Array.isArray(a.paths) ? a.paths.filter((p: unknown): p is string => typeof p === 'string' && !!p).map((p) => p.slice(0, 1000)) : [], patch: a.patch === true, signal: c.signal })),
   ],
 };

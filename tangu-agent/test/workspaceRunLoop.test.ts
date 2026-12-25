@@ -118,6 +118,16 @@ describe('the prompt of a workspace task', () => {
     expect(readFileSync(join(own, 'MEMORY.md'), 'utf8')).toBe(before);
     expect(existsSync(join(own, 'LOG'))).toBe(false);
   });
+  it('work on another computer is not told where the engine keeps its files, nor anything of the folder it runs in', async () => {
+    const cwd = await setup();
+    writeFileSync(join(cwd, 'LISTED_DUNLIN.txt'), 'x'); writeFileSync(join(cwd, 'AGENTS.md'), 'PROJECT_DUNLIN');
+    const { sent, tools } = await run(cwd, { taskId: 'a'.repeat(32), role: 'work', folder: '', root: '', git: false, shell: true, online: true, remote: '/work' });
+    for (const [where, marker] of Object.entries(PRIVATE)) expect(sent, where).not.toContain(marker);
+    expect(sent).not.toContain('DUNLIN'); expect(sent).not.toContain(home!); expect(sent).not.toContain('This computer:');
+    expect(sent).toContain('Your working directory there is /work');
+    expect(tools).toEqual(expect.arrayContaining(['workspace_run', 'workspace_read', 'workspace_hand_over']));
+    for (const n of ['read_file', 'write_file', 'list_dir', 'use_skill', 'workspace_push']) expect(tools, n).not.toContain(n);
+  });
 });
 
 describe('what a chat can read of other conversations', () => {

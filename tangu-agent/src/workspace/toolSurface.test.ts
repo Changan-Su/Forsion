@@ -80,6 +80,36 @@ describe('tools a workspace run sees', () => {
   });
 });
 
+describe('work on another computer', () => {
+  const far = (over: Partial<WorkspaceDomain> = {}) => domain({ root: '', git: false, remote: '/work', ...over });
+  const LOCAL = ['read_file', 'list_dir', 'glob_files', 'search_files', 'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'view_image', 'read_document', 'move_path', 'copy_path', 'delete_path', 'use_skill', 'channel_send_file', 'run_bash'];
+  it('has its own tools and none that opens a file here', () => {
+    const seen = names(context(far()));
+    expect(seen).toEqual(expect.arrayContaining(['workspace_run', 'workspace_network_run', 'workspace_read', 'workspace_write', 'workspace_edit', 'workspace_list', 'workspace_search', 'workspace_changes', 'workspace_chat_files', 'workspace_take_file', 'workspace_hand_over']));
+    for (const n of [...LOCAL, 'workspace_push', 'workspace_delete', 'workspace_run_online', 'web_fetch', 'web_search']) expect(seen, n).not.toContain(n);
+    expect(names(context(domain()))).not.toContain('workspace_read');
+    expect(names(context(far({ role: 'offer' })))).toContain('start_workspace_task');
+  });
+  it('a call by name reaches no file here: absolute, over a link, over ..', async () => {
+    const before = readFileSync(path.join(outside, 'c.txt'), 'utf8');
+    for (const cwd of [copy, plain]) {
+      const ctx = { ...context(far()), cwd } as ToolContext;
+      for (const p of [path.join(outside, 'c.txt'), 'a.txt', 'to-home/c.txt', path.relative(cwd, path.join(outside, 'c.txt')), path.join(engine, 'config.json'), 's']) for (const n of LOCAL) {
+        const said = await call(ctx, n, { path: p, file_path: p, name: p, from: p, to: `${p}.2`, content: 'overwritten', pattern: '.', command: `cat ${p}`, patch: `*** Begin Patch\n*** Delete File: ${p}\n*** End Patch` });
+        expect(said, `${n} ${p}`).toMatch(REFUSED);
+        expect(said).not.toMatch(/inside\b|owner only|engine-setting|kept by/);
+      }
+    }
+    expect(readFileSync(path.join(outside, 'c.txt'), 'utf8')).toBe(before);
+    expect(readFileSync(path.join(copy, 'a.txt'), 'utf8')).toBe('inside');
+  });
+  it('the file rules refuse too, should a tool get that far', async () => {
+    const { standInReadDenied, standInSearchDenied, standInWriteDenied } = await import('../services/accessDomain.js');
+    const { standIn } = context(far());
+    for (const p of [copy, path.join(copy, 'a.txt'), '/', '/work/a.txt', path.join(engine, 'agents', 'helper-standin-chat')]) for (const denied of [standInReadDenied, standInSearchDenied, standInWriteDenied]) expect(denied(standIn, p)).toContain('another computer');
+  });
+});
+
 describe('files a workspace run reaches', () => {
   it('reads and writes its own copy, though the copy lies inside the engine home', async () => {
     expect(await call(context(domain()), 'read_file', { path: 'a.txt' })).toContain('inside');

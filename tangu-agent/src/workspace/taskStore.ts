@@ -45,7 +45,9 @@ export interface TaskRecord {
   root?: string;
   base?: string;
   ownerBranch?: string;
-  /** Ids of sandboxes that may still have processes (WorkspaceSandbox.id). */
+  /** Set when the work is on another computer: which workspace (RemoteWorkspace.id and root). `source` is empty then. */
+  remote?: { id: string; root: string };
+  /** What may still be going on: ids of sandboxes with processes (WorkspaceSandbox.id), of remote commands, or `network` while a remote workspace is online. */
   sandboxes: string[];
   seq: number;
   steps: number;
@@ -58,7 +60,7 @@ export interface TaskRecord {
   pushed?: { branch: string; sha: string };
   noticeAt?: number;
   /** The folder and autonomy of the grant as they came, and the channel's own note about it, to ask again before the work starts. */
-  grant?: { root: string; autonomy: 'ask' | 'workspace'; ref?: string };
+  grant?: { root?: string; autonomy: 'ask' | 'workspace'; ref?: string };
   /** Disk the copy takes: measured before copying and again at the end. */
   bytes?: number;
   /** The outcome is decided, but not everything the task started is known to be gone. Reported once it is. */
