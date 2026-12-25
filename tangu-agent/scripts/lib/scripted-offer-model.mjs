@@ -19,8 +19,8 @@ const TABLE = `上个月共花 **277 元**：
 const textOf = (m) => typeof m?.content === 'string' ? m.content : (m?.content || []).map((p) => p.text || '').join('\n');
 /** The weekly shortlist: [words in a listing, words in a chat title, the reason shown]. */
 const PICKS = [
-  [/会议|录音|转写/, /会|录音/, '你常整理会议和录音'], [/单词|背诵|记忆卡|闪卡/, /单词|速记/, '你在分组背考研单词'],
-  [/论文|文献|Zotero|PDF/i, /论文|文献/, '你最近在读论文、改引用'], [/公式|LaTeX|手写/i, /公式|推导/, '你最近在推导和整理公式'], [/导图|流程图/, /提纲|梳理/, '你常把内容梳理成提纲'],
+  [/meeting|audio/i, /会|录音/, '你常整理会议和录音'], [/flashcard/i, /单词|速记/, '你在分组背考研单词'],
+  [/citation|zotero/i, /论文|文献/, '你最近在读论文、改引用'], [/formula|latex/i, /公式|推导/, '你最近在推导和整理公式'], [/mind ?map/i, /提纲|梳理/, '你常把内容梳理成提纲'],
 ];
 function picks(input) {
   const used = new Set();

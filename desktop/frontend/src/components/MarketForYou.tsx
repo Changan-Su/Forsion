@@ -158,7 +158,7 @@ export function ForYouSettings({ forYou, catalog, onClose }: { forYou: ForYou; c
   const act = (key: string, run: () => Promise<void>) => { if (!busy) { setBusy(key); void run().finally(() => setBusy('')) } }
   const model = models?.find((m) => m.id === info.model)?.name || info.model || t('market.forYou.defaultModel')
   return createPortal(<div className="am-app tangu-lovable" style={{ display: 'contents' }}><DialogFrame title={t('market.forYou.settings')} onClose={onClose} sheet={!!window.tangu?.mobile} panelClass="mk-for-you-dialog"
-    footer={<button className="btn sm primary" data-initial-focus onClick={onClose}>{t('market.forYou.done')}</button>}>
+    footer={<div className="dialog-actions"><button className="dialog-btn primary" data-initial-focus onClick={onClose}>{t('market.forYou.done')}</button></div>}>
     <div data-for-you-dialog>
       <SettingsRow fit="inline" label={t('market.forYou.switch')} description={t(remote && !info.on ? 'market.forYou.turnOnThere' : 'market.forYou.switchHint')}
         control={<SettingsSwitch data-for-you-switch checked={info.on} disabled={!!busy || (remote && !info.on)} label={t('market.forYou.switch')} onChange={(on) => act('on', () => forYou.setOn(on))} />} />

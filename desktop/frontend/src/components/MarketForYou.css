@@ -11,6 +11,10 @@
 @keyframes mk-for-you-in { from { opacity: 0; translate: 0 4px; } }
 @media (prefers-reduced-motion: reduce) { .mk-for-you .mk-list-row { animation: none; } }
 
+/* The rows below lose their side padding at this width (MarketBrowse.css). */
+@container market (max-width: 460px) { .mk-for-you-head { padding-inline: 0; } }
+
+.mk-for-you-dialog .settings-control-row { padding-inline: 0; }
 .mk-for-you-dialog { width: min(480px, calc(100vw - 32px)); }
 .mk-for-you-sent, .mk-for-you-off { margin-top: 18px; font-size: var(--ui-font-body); line-height: 1.6; color: var(--text-muted); }
 .mk-for-you-sent strong, .mk-for-you-off strong { display: block; font-weight: 600; color: var(--text); }
