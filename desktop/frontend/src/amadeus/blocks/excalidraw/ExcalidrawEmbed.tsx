@@ -130,7 +130,7 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
       if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().flush(target)
     }
   }, [target, generation, readOnly])
-  const mode = useTheme((s) => s.mode) // 注意:themeStore 的 lang 是**设计语言**(lovable/echo…),不是界面语言
+  const mode = useTheme((s) => s.mode) // 注意:themeStore 的 lang 是**设计语言**(genesis-2/soft…),不是界面语言
   const { locale, t } = useI18n()
   return (
     <div className="amx-draw" onPointerDown={(e) => e.stopPropagation()}>

@@ -23,7 +23,7 @@ const params = new URLSearchParams(location.search)
 const PATHS = params.has('two') ? ['Shell-A.excalidraw.md', 'Shell-B.excalidraw.md'] : ['Shell.excalidraw.md']
 
 const setTheme = (mode: 'light' | 'dark', skin = params.get('skin') ?? 'cream'): void => {
-  applyTheme('lovable', skin, 'cream', mode)
+  applyTheme('genesis-2', skin, 'cream', mode)
   useVisualTheme.setState({ mode })
 }
 
