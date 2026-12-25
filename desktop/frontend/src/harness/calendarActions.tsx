@@ -18,7 +18,7 @@ import { TANGU_SLICE } from '@tangu/ui/tangu/store/tanguSlice'
 installTanguSlice(TANGU_SLICE)
 const q = new URLSearchParams(location.search)
 setLocaleGlobal(q.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
 const now = new Date(), pad = (n: number) => String(n).padStart(2, '0')
 const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 usePageStore.setState({ vaultRoot: '/calendar-actions-harness', files: ['Events.db'], status: 'ready' })

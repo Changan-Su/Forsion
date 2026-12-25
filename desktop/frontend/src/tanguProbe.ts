@@ -48,7 +48,7 @@ import { activeTranslationEngine } from './amadeus/plugins/translationEngines'
 import { engineTranslate } from './services/engineTranslate'
 
 import { submitDocumentTask } from './services/documentTasks'
-import { openSession } from './sessionNav'
+import { openSession, showSession } from './sessionNav'
 import { createAgentForPlugin, importSessionsForPlugin, type AgentImportDeps } from './services/pluginAgentImport'
 import { connectionTarget } from './services/engine/targets'
 import { CATALOG_TTL_MS, catalogFor, ensureCatalog, ensureCatalogModels } from './services/engine/catalog'
@@ -661,7 +661,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'vid
       if (!alive()) return;
       useChildChat.getState().remember(session);
       useApp.setState(s => ({ configBySession: { ...s.configBySession, [id]: session.agent_config || {} } }));
-      openSession(id, { newTab: true });
+      showSession(id);
     } } : {}),
     ...(hasNativeFeature('tangu') && typeof window !== 'undefined' && window.tangu?.documentTasks ? {
       submitDocumentTask: async (o: Parameters<typeof submitDocumentTask>[0]) => {

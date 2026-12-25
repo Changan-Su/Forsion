@@ -389,6 +389,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/tts/voices/delete', access: 'deny-remote', src: 'routes/tts.ts', why: 'deletes a provider voice' },
   { method: 'POST', path: '/agent/tts/voices/design', access: 'deny-remote', src: 'routes/tts.ts', why: 'creates a provider voice' },
   { method: 'POST', path: '/agent/tts/voices/list', access: 'deny-remote', src: 'routes/tts.ts', why: 'posts to a caller-chosen baseUrl from the host network and echoes the reply (SSRF pivot into the host LAN)' },
+  { method: 'GET', path: '/agent/sessions/:id/pictures', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'pictures drawn in a chat, for the plugin media API; plugin modes only run on this computer' },
+  { method: 'GET', path: '/agent/sessions/:id/pictures/:picture', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'the bytes of one of them, for the plugin media API; plugin modes only run on this computer' },
   { method: 'GET', path: '/agent/sessions/:id/video-tickets', access: 'allow', src: 'routes/videoTickets.ts', why: 'video cards of a session (read; own session only)' },
   { method: 'POST', path: '/agent/sessions/:id/video-tickets', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'a plugin writes a video card in a chat of its own mode; plugin modes only run on this computer' },
   { method: 'GET', path: '/agent/video-models', access: 'deny-remote', src: 'routes/videoTickets.ts', why: 'video models for the plugin media API; plugin modes only run on this computer' },

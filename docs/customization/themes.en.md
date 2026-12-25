@@ -5,7 +5,7 @@ description: Mix design languages, palettes and light or dark mode, tune a theme
 
 # Appearance and themes
 
-Appearance lives in Settings → Appearance. The default is the Genesis classic palette with "Raised" shadows, and menus and popovers share a soft shadow. Switch to "Flat" to hide decorative shadows; the choice is saved and synced to your other windows. Flat doesn't change focus rings, selection or menu motion. Design language, palette, light or dark mode, glass and fonts can each be changed on their own.
+Appearance lives in Settings → Appearance. The default is Genesis 2.0 and its own palette with "Raised" shadows, and menus and popovers share a soft shadow. Switch to "Flat" to hide decorative shadows; the choice is saved and synced to your other windows. Flat doesn't change focus rings, selection or menu motion. Design language, palette, light or dark mode, glass and fonts can each be changed on their own.
 
 Submenus open with a short fade and a slight expand, and follow your system's Reduce motion setting.
 
@@ -13,15 +13,17 @@ Submenus open with a short fade and a slight expand, and follow your system's Re
 
 Themes are made of three independent axes that combine freely:
 
-- **Design language** sets the **character**: fonts, density, texture. Genesis and Genesis 2.0 are built in, and a first install also adds Soft. More languages come from the Store or the themes folder. A language only shapes structure; colors come from the palette.
+- **Design language** sets the **character**: fonts, density, texture. Genesis 2.0 and Soft are built in. More languages come from the Store or the themes folder. A language only shapes structure; colors come from the palette.
 - **Palette** sets the **colors**. Classic, Coral, Teal, Lavender and Sky are built in, plus **Custom**: the accent color drives buttons, selection and links, and the background color drives the base surface. The two are tuned separately, so a personal mix such as "off-white paper with an ink-teal accent" is just two color picks. Older "Zhi blue" preferences keep their stored id and now show as Sky.
 - **Light or dark**: Light, Dark or Follow system. Every design language and palette works in both.
 
 ## Genesis 2.0
 
-Uses the same rounded panels and layout as Genesis. On macOS, with glass turned on, the ribbon and sidebar show the system glass behind the window; the main paper surface stays opaque, so text never shows the background through it. Menus and dialogs get a light frost while glass is on.
+Rounded panels, with the sidebar and frame forming one surface. On macOS, with glass turned on, the ribbon and sidebar show the system glass behind the window; the main paper surface stays opaque, so text never shows the background through it. Menus and dialogs get a light frost while glass is on.
 
 Selecting it switches to the Genesis 2.0 palette (in dark mode the main view is darkest, with a lighter sidebar and lighter cards again; light mode matches Classic). You can still change the palette afterwards. Light and dark follow your own setting.
+
+The original Genesis (1.0) has been removed. If you were using it, you are moved to Genesis 2.0 automatically: the Classic palette changes to the Genesis 2.0 palette, and colors you picked yourself stay as they are. To get the old colors back, choose Classic under Palette.
 
 ## Tune in place
 
