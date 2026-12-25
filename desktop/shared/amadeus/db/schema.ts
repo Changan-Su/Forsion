@@ -203,6 +203,16 @@ export interface DbViewForm {
   submitText?: string
   /** 提交后:stay = 留在表单并清空(缺省);table = 跳到本库第一个表格视图。 */
   after?: 'stay' | 'table'
+  /** 题目清单和顺序(列 id)。缺 = 老表单,按 view.hidden 推;规则见 formView.ts。 */
+  fields?: string[]
+  /** 和列名分开的题目文字(colId → 文案);缺 = 跟着列名。 */
+  labels?: Record<string, string>
+  /** 标题下面的说明。 */
+  intro?: string
+  /** 单选 / 多选的选项平铺还是收成下拉;缺 = 按选项个数定。 */
+  layout?: Record<string, 'tiles' | 'menu'>
+  /** 写提交人名字的列(问卷要求登录时)。 */
+  submitterCol?: string
 }
 
 /** 「笔记视图」数据源(Bases 式):行 = folder 里的笔记(实时)。 */
@@ -223,6 +233,8 @@ export interface DbFile {
   /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
    *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
   tableId?: string
+  /** 问卷:链接 → 已经并进来第几份(formView.ts 的 mergeResponses)。只增不减。 */
+  intake?: Record<string, number>
 }
 
 /** 用户可选的列类型(picker 列表)。'page' 不在内:它是笔记视图自动创建的唯一身份列(Page Name),系统专用。 */
@@ -313,6 +325,11 @@ const dbViewSchema = z.object({
     title: z.string().optional(),
     submitText: z.string().optional(),
     after: z.enum(['stay', 'table']).optional(),
+    fields: z.array(z.string()).optional(),
+    labels: z.record(z.string(), z.string()).optional(),
+    intro: z.string().optional(),
+    layout: z.record(z.string(), z.enum(['tiles', 'menu'])).optional(),
+    submitterCol: z.string().optional(),
   }).optional(),
   // 甘特视图嵌套配置:接口 DbViewGantt 加字段必须同步到这里(strip 陷阱同上)。
   gantt: z.object({
@@ -330,6 +347,7 @@ export const dbFileSchema = z.object({
   views: z.array(dbViewSchema).optional(),
   // Without this key zod strips it on every read and write, and a renamed table loses its identity.
   tableId: z.string().min(1).optional(),
+  intake: z.record(z.string(), z.number()).optional(),
 })
 
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */

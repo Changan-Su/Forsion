@@ -1,7 +1,7 @@
 // Owns the filesystem and the vault security boundary: path clamping, atomic writes,
 // page discovery, and a self-write ledger so the watcher can ignore our own writes.
 
-import { constants as fsConstants, promises as fs, lstatSync } from 'node:fs'
+import { promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
@@ -9,6 +9,7 @@ import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
 import { vaultRel } from './vaultRel'
+import { publishNew } from './publishNew'
 import { renameAtomic, writeFileDurable } from './renameAtomic'
 
 export interface VaultManagerHost {
@@ -303,14 +304,8 @@ export class VaultManager {
     const handle = await fs.open(tmp, 'wx')
     try {
       try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
-      try { await fs.link(tmp, abs) }
-      catch (e) {
-        const code = (e as NodeJS.ErrnoException)?.code
-        if (code === 'EEXIST') return false
-        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e
-        try { await fs.copyFile(tmp, abs, fsConstants.COPYFILE_EXCL) }
-        catch (e2) { if ((e2 as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e2 }
-      }
+      try { await publishNew(tmp, abs) }
+      catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e }
     } finally { await fs.rm(tmp, { force: true }).catch(() => {}) }
     if (this.root) this.host.logActivity?.('file.create', { f: path.relative(this.root, abs), b: bytes.byteLength })
     this.emitMutate(abs, 'write')

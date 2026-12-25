@@ -13,6 +13,7 @@ import { useInbox } from '@/stores/inboxStore'
 import { connectNativeBanner, type NativeBannerPayload } from '@/stores/notificationBanner'
 import { installKeyboardRise, keyboardRise, type ImeRise } from './keyboardRise'
 import { reducedMotion } from '@lcl/engine/spring'
+import { installNativeSlide, slideCapturing } from './nativeSlide'
 
 /** Android-only host for the native top bar seam (lcl/engine/nativeChrome.ts). Kotlin: NativeChromePlugin.
  *  Pushes the effective state + live theme + serialized icons; relays bar actions back to the seam.
@@ -333,8 +334,15 @@ export function installNativeChrome(): void {
   // lives in notificationBanner.ts with its tests).
   const banner = connectNativeBanner(plugin, { theme: readNativeTheme, live: () => !!uninstall })
 
+  // Settles when the latest state has been handed to the bridge, before the bar has answered. Calls arrive in the order they
+  // were made, so whoever calls next (the slide's `run`) comes after it; waiting for the answer costs the slide a round trip.
+  let handed: Promise<void> = Promise.resolve()
   const send = (): void => {
+    let done = (): void => {}
+    handed = new Promise((r) => { done = r })
     chain = chain.then(async () => {
+      // the system-driven slide is still photographing the old page: the new bar must not get into that picture
+      for (let shot = slideCapturing(); shot; shot = slideCapturing()) await shot
       if (!state || !uninstall) return
       const current = state
       const base = await icons
@@ -357,7 +365,9 @@ export function installNativeChrome(): void {
       const key = JSON.stringify(payload)
       if (key === lastSent) return
       try {
-        await plugin.setState(payload)
+        const answer = plugin.setState(payload)
+        done()
+        await answer
         lastSent = key
       } catch (e) {
         // Broken native side: never leave the user without a top bar.
@@ -367,7 +377,7 @@ export function installNativeChrome(): void {
         applyChromeLayout(null) // the web bar's shell must not keep room for capsules that are not there
         void plugin.clear().catch(() => {})
       }
-    })
+    }).finally(done)
   }
 
   void plugin.addListener('action', (e) => {
@@ -400,4 +410,5 @@ export function installNativeChrome(): void {
     render: (next) => { state = next; send() },
     haptic: (kind) => { void plugin.haptic({ kind }).catch(() => {}) },
   })
+  installNativeSlide(() => handed)
 }

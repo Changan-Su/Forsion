@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 
 const env = vi.hoisted(() => ({ root: '' }))
 vi.mock('electron', () => ({ app: { getPath: () => env.root }, ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] } }))
@@ -37,7 +37,7 @@ beforeEach(async () => {
   vi.resetModules()
   mod = await import('./legacyRetirementFacts')
   settings = await import('./amadeus/settings')
-  env.root = realpathSync(mkdtempSync(join(tmpdir(), 'retire-facts-')))
+  env.root = realpathSync.native(mkdtempSync(join(tmpdir(), 'retire-facts-')))
   dir('work/Amadeus')
   dir('home')
 })
@@ -54,7 +54,7 @@ describe('legacy retirement facts', () => {
     expect(facts.workspaceSkipped).toBe(true)
     expect(facts.workspaceDetached).toBe(true)
     expect(roots(facts)).toEqual([p('elsewhere'), p('entry')])
-    expect(facts.protectedRoots[0].ancestorIdentities.length).toBe(p('elsewhere').split('/').length - 1)
+    expect(facts.protectedRoots[0].ancestorIdentities.length).toBe(p('elsewhere').split(sep).length - 1)
   })
 
   it('fences classification when a reserved directory moved and its parent may be a writer', async () => {
@@ -67,6 +67,35 @@ describe('legacy retirement facts', () => {
     await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
     q([{ txId, root: original, account }])
     expect(roots(await read())).toEqual([moved])
+  })
+
+  it.each([
+    ['its own directory', 'shared/entry'],
+    ['a parent it shares with our reservation', 'shared'],
+  ])('throws when a registered entry root cannot be compared because of %s', async (_name, unreadable) => {
+    const entry = dir('shared/entry'), notes = dir('shared/notes')
+    const { dev, ino } = statSync(notes)
+    q([{ txId, root: notes, account, identity: { dev, ino } }])
+    put('amadeus-config.json', { entrySync: [{ vaultRoot: entry, entries: [] }] })
+    expect(roots(await read())).toEqual([entry])
+    // Only the directory ID is unreadable: the path still resolves.
+    vi.resetModules()
+    vi.doMock('node:fs', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs')>()
+      const denied = (target: unknown) => { if (target === p(unreadable)) throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
+      return { ...fs, statSync: (...args: Parameters<typeof fs.statSync>) => { denied(args[0]); return fs.statSync(...args) } }
+    })
+    try {
+      mod = await import('./legacyRetirementFacts')
+      await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
+    } finally { vi.doUnmock('node:fs') }
+  })
+
+  it('refuses a dangling link registered as an entry root', async () => {
+    q([{ txId, root: p('work/Amadeus'), account }])
+    symlinkSync(p('nowhere'), p('dangling'))
+    put('amadeus-config.json', { entrySync: [{ vaultRoot: p('dangling'), entries: [] }] })
+    await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
   })
 
   it('returns the raw configured roots without promoting lastVault', async () => {

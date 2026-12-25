@@ -72,6 +72,7 @@ import { ActivityDashboardCard, InboxDashboardCard } from './views/DashboardComp
 import { initCloudAchievements, track } from './achievements/store'
 import { openLetterReference } from './views/activity/letterReference'
 import { installDeepLinks, registerDeepLinkOpener } from './deepLinkInstall'
+import { installFormIntake } from './amadeus/store/formIntake'
 import { installOpenFiles } from './openFileInstall'
 import { FILE_VIEW_PARAM } from './viewFileMatch'
 import { installFileTabMenu } from './fileTabMenu'
@@ -730,6 +731,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void, options:
 
   // forsion:// deep link(仅桌面主窗;内部自门控 window.tangu?.onDeepLink,web/mobile 各有通道)。
   installDeepLinks()
+  installFormIntake()
   // 外部文件打开(Finder 打开方式 / 拖到 Dock / 命令行参数;同上仅桌面主窗,内部自门控 window.tangu?.onOpenFile)。
   installOpenFiles()
 }

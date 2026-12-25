@@ -95,10 +95,13 @@ import {
   FilterIcon, FolderIcon, PlusIcon,
 } from '../../components/icons'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
-import { FormBody, FormDefaultInput } from './FormBody'
+import { FormBody } from './FormBody'
+import { FormEditor } from './FormEditor'
+import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
+import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
-import { formFields } from './formLogic'
+import { keepNewColumnsOut, pinFields } from '@amadeus-shared/db/formView'
 import { CHART_AGGS, CHART_KINDS, chartAggOf, chartKindOf } from '@amadeus-shared/dashboardData'
 import { autoColumnWidths, type AutoWidthSample } from './autoColumnWidth'
 import { openAppRefInner } from '../../../components/appRefs'
@@ -356,17 +359,9 @@ registerMessages({
   'dbembed.needNumberCol': { zh: '需要一个数字列', en: 'Needs a number column' },
   'dbembed.chartValueSec': { zh: '数值列（{agg}）', en: 'Value column ({agg})' },
   'dbembed.noNumberCol': { zh: '还没有数字列', en: 'No number column yet' },
-  'dbembed.formTitleSec': { zh: '表单标题 / 提交按钮', en: 'Form title / submit button' },
-  'dbembed.formTitlePlaceholder': { zh: '标题（缺省 = {name}）', en: 'Title (defaults to {name})' },
-  'dbembed.formSubmitPlaceholder': { zh: '提交按钮文案（缺省 = 提交）', en: 'Submit button label (defaults to Submit)' },
   'dbembed.formAfterSec': { zh: '提交后', en: 'After submitting' },
   'dbembed.formStay': { zh: '留在表单', en: 'Stay on the form' },
   'dbembed.formGoTable': { zh: '跳到表格', en: 'Go to the table' },
-  'dbembed.formFieldsSec': { zh: '表单字段', en: 'Form fields' },
-  'dbembed.formFieldsSecHint': { zh: '字段（点名字切换必填；默认值 / 说明随填随存；计算列与盖章列不进表单）', en: 'Fields (click a name to toggle required; defaults and hints save as you type; computed and stamped columns stay out of the form)' },
-  'dbembed.required': { zh: '必填', en: 'Required' },
-  'dbembed.descPlaceholder': { zh: '说明', en: 'Hint' },
-  'dbembed.noFormFields': { zh: '没有可填写的字段', en: 'No fillable fields' },
   'dbembed.ownColsSec': { zh: '列序 / 列宽', en: 'Column order / width' },
   'dbembed.ownColsOn': { zh: '关：本视图回到跟全局列序/列宽', en: 'Turn off: this view goes back to the global column order and widths' },
   'dbembed.ownColsOff': { zh: '开：把当前列序/列宽拷成本视图专属，之后拖列拖宽只改本视图', en: 'Turn on: copy the current order and widths into this view; dragging then changes this view only' },
@@ -614,6 +609,10 @@ interface DbSurfaceProps {
   /** 规则行折叠的汇总行装饰:宿主按成员行给(colId → 装饰),给了的列压过通用汇总的显示(排序键仍是通用汇总值)。
    *  渲染期按**当前**成员调 —— 筛选会改成员,预先算好的一份会对不上。 */
   foldMeta?: (rows: DbRow[]) => Record<string, CellMeta>
+  /** 视图条右端、「视图设置」旁边的宿主按钮(单独打开的多维表放「共享 / 发布」)。 */
+  viewActions?: (view: DbView) => ReactNode
+  /** 打开这张视图的发布设置(问卷编辑页的状态条用)。没有 = 不给入口。 */
+  onPublishView?: (e: ReactMouseEvent, view: DbView) => void
 }
 
 /** 分发器:内存源直挂 DbTable,其余走 store 四态分支。
@@ -632,13 +631,15 @@ export function DatabaseEmbed({ target, pagePath, initialView, onViewChange, db,
   return <StoreDatabaseEmbed {...surface} target={target ?? ''} pagePath={pagePath ?? ''} initialView={initialView} onViewChange={onViewChange} />
 }
 
-function StoreDatabaseEmbed({ target, pagePath, initialView, onViewChange, ...surface }: {
+function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange, ...surface }: {
   target: string
   pagePath: string
   initialView?: string | null
   onViewChange?: (viewName: string | null) => void
 } & Omit<DbSurfaceProps, 'db'>) {
   const { t } = useI18n()
+  // 公开分享页按视图取表:同一张表嵌两个视图是两份内容
+  const target = initialView && amadeus.hostCaps?.dbViewRefs ? `${file}|${initialView}` : file
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   // gen:缓存被整片作废(切库 / 启动时 vault 落地)后重读 —— 见 dbStore 的 gen 注释。
   const gen = useDbStore((s) => s.gen)
@@ -692,7 +693,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions, onPublishView }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -740,7 +741,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   const m = (fn: (d: DbFile) => DbFile): void => {
     if (localMode) { setLocal(fn); return } // 内存源 / 只读挂载:视图态写本地,永不落盘
-    useDbStore.getState().mutate(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? fn(d) : d : fn)
+    const next = (d: DbFile): DbFile => keepNewColumnsOut(d, fn(d))
+    useDbStore.getState().mutate(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
   }
   const dbPath = useDbStore((s) => (memory ? undefined : s.entries[dbRef]?.path)) ?? dbRef // 规范文件路径(= 日历成员键 / openDb 用)
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
@@ -772,6 +774,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }, [localMode, initialView, upgraded, onViewChange, card?.opts.dashViewId])
   const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
   const view = bound ?? views.find((v) => v.id === viewId) ?? views[0]
+  const formView = view.type === 'form' && !readOnly
+  const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
+  const formPublish = useFormPublish(formView && !localMode && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
     || (initialView && !selected && !bound)
@@ -795,7 +800,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const addView = (type: DbViewType): void => {
     if (readOnly) return
     const v: DbView = { id: dbId(), name: t(VIEW_META[type].labelKey), type }
-    m((d) => ({ ...d, views: [...viewsOf(d), v] }))
+    if (type === 'form') seedFormMode(formScope(dbPath, pagePath), v.id, 'edit')
+    m((d) => ({ ...d, views: [...viewsOf(d), type === 'form' ? pinFields(d.columns, v) : v] }))
     pickView(v)
     setPop(null)
   }
@@ -1644,6 +1650,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         )}
         </div>
         {!combined && <div className="amx-db-viewtools">
+        {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} /> : <>
         <button
           className="amx-db-filterbtn"
           data-on={(view.filters?.length ?? 0) > 0 || undefined}
@@ -1658,8 +1665,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           <ArrowRightLeft size={14} />{t('dbembed.sort')}{sorts.length > 0 ? ` ${sorts.length}` : ''}
         </button>
         <TableSearch value={q} onChange={setQ} />
-        {/* 内存源没有 dbPath 可开;插件面板里这颗按钮也只会把用户弹去别处 */}
-        {!memory && !hideHead && (
+        {/* 内存源没有 dbPath 可开;插件面板里这颗按钮也只会把用户弹去别处;公开链接的访客页(dbViewRefs)没有工作台 */}
+        {!memory && !hideHead && !amadeus.hostCaps?.dbViewRefs && (
           <button className="amx-db-iconbtn" onClick={(e) => openDb(dbPath, newTabOf(e))} title={t('dbembed.openAsPage')} aria-label="open as page"><ExternalLink size={15} /></button>
         )}
         {/* 导出 CSV:导的是**当前视图看到的那张表**(visCols × 已筛选/排序的 rows),不是整表。
@@ -1673,10 +1680,13 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             aria-label="export csv"
           ><Download size={15} /></button>
         )}
+        </>}
         <button className="amx-db-iconbtn" onClick={(e) => openPop(e, { kind: 'viewmenu', viewId: view.id })} title={t('dbembed.viewSettings')} aria-label="view settings"><Settings2 size={15} /></button>
+        {viewActions?.(view)}
         {/* 表单视图没有通用「新建」:直接 addRow() 会绕过表单的必填与默认值,建行只走 FormBody 的提交(Codex 评审抓的) */}
         {view.type !== 'form' && !readOnly && <button className="amx-db-newbtn" onClick={() => addRow()} title={t('dbembed.new')}><Plus size={14} /> {t('dbembed.new')}</button>}
         </div>}
+        {combined && viewActions && <div className="amx-db-viewtools">{viewActions(view)}</div>}
       </div>
       )}
 
@@ -1710,7 +1720,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         <ChartViewBody db={db} rows={rows} view={view} kindOf={kindOf} />
       ) : view.type === 'gantt' ? (
         <GanttBody db={db} rows={rows} view={view} openRow={openRow} rowTitle={rowTitle} addDateCol={addDateCol} patchView={(p) => patchView(view.id, p)} colIcon={(ct) => colMeta(ct).icon} />
-      ) : view.type === 'form' && !readOnly ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
+      ) : formView && formMode === 'edit' && !hideTools && !opts ? (
+        <FormEditor key={view.id} db={db} view={view} publish={formPublish} mutate={m} Menu={PopShell}
+          colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
+          onPublish={onPublishView && ((e) => onPublishView(e, view))} />
+      ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
           key={view.id}
           db={db}
@@ -2058,6 +2072,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             onClearSorts={() => clearSorts(popView)}
             onRename={(name) => patchView(popView.id, { name })}
             onPatch={(patch) => patchView(popView.id, patch)}
+            onPatchForm={(patch) => m((d) => ({ ...d, views: viewsOf(d).map((v) => (v.id === popView.id ? { ...v, form: { ...v.form, ...patch } } : v)) }))}
             onPickGroupBy={(id) => patchView(popView.id, { groupBy: id })}
             onPickDateCol={(id) => patchView(popView.id, { dateCol: id })}
             onToggleHidden={(colId) => {
@@ -3533,7 +3548,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
 }
 
 /** 视图 tab 菜单:改名 + 按类型的配置(看板/表格分组列/日历日期列)+ 列显隐 + 多列排序 + 删除。 */
-function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
+function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
   view: DbView
   columns: DbColumn[]
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>
@@ -3546,6 +3561,8 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onClearSorts: () => void
   onRename: (name: string) => void
   onPatch: (patch: Partial<DbView>) => void
+  /** 只改 form 里的几项:在写入那一刻的配置上合并,不盖掉别处刚改的题目。 */
+  onPatchForm: (patch: Partial<DbViewForm>) => void
   onPickGroupBy: (colId: string) => void
   onPickDateCol: (colId: string) => void
   onToggleHidden: (colId: string) => void
@@ -3702,64 +3719,23 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
       )}
       {view.type === 'form' && (() => {
         const cfg = view.form ?? {}
-        const patchForm = (p: Partial<DbViewForm>): void => onPatch({ form: { ...cfg, ...p } })
-        const fields = formFields(columns, view)
-        const required = cfg.required ?? []
         const after = cfg.after === 'table' ? 'table' : 'stay'
         return (
           <>
-            <div className="amx-db-pop-sec">{t('dbembed.formTitleSec')}</div>
-            <input className="amx-db-pop-input" placeholder={t('dbembed.formTitlePlaceholder', { name: view.name })} defaultValue={cfg.title ?? ''} data-form="title"
-              onBlur={(e) => patchForm({ title: e.target.value.trim() || undefined })} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-            <input className="amx-db-pop-input" placeholder={t('dbembed.formSubmitPlaceholder')} defaultValue={cfg.submitText ?? ''} data-form="submit"
-              onBlur={(e) => patchForm({ submitText: e.target.value.trim() || undefined })} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
             <div className="amx-db-pop-sec">{t('dbembed.formAfterSec')}</div>
             <div className="amx-db-pop-list amx-db-pop-row">
               {(['stay', 'table'] as const).map((a) => (
-                <button key={a} className="amx-db-opt" data-dim={after !== a || undefined} onClick={() => patchForm({ after: a === 'stay' ? undefined : a })}>
+                <button key={a} className="amx-db-opt" data-dim={after !== a || undefined} onClick={() => onPatchForm({ after: a === 'stay' ? undefined : a })}>
                   {a === 'stay' ? t('dbembed.formStay') : t('dbembed.formGoTable')}
                   {after === a && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
                 </button>
               ))}
             </div>
-            <div className="amx-db-pop-sec" title={t('dbembed.formFieldsSecHint')}>{t('dbembed.formFieldsSec')}</div>
-            <div className="amx-db-pop-list">
-              {fields.map((c) => {
-                const req = required.includes(c.id)
-                return (
-                  <div key={c.id} className="amx-db-formcfg" data-col={c.id}>
-                    <button className="amx-db-opt" onClick={() => patchForm({ required: req ? required.filter((x) => x !== c.id) : [...required, c.id] })} data-dim={!req || undefined}>
-                      <span className="amx-db-th-icon" aria-hidden>{colMeta(c.type).icon}</span>
-                      {c.name}
-                      {req && <span className="amx-db-opt-check">{t('dbembed.required')}</span>}
-                    </button>
-                    <FormDefaultInput
-                      col={c}
-                      value={cfg.defaults?.[c.id]}
-                      onChange={(v) => {
-                        const d = { ...cfg.defaults }
-                        if (v === undefined) delete d[c.id]
-                        else d[c.id] = v
-                        patchForm({ defaults: Object.keys(d).length ? d : undefined })
-                      }}
-                    />
-                    <input className="amx-db-pop-input" placeholder={t('dbembed.descPlaceholder')} defaultValue={cfg.desc?.[c.id] ?? ''}
-                      onBlur={(e) => {
-                        const d = { ...cfg.desc }
-                        const hint = e.target.value.trim()
-                        if (hint) d[c.id] = hint
-                        else delete d[c.id]
-                        patchForm({ desc: Object.keys(d).length ? d : undefined })
-                      }}
-                      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
-                  </div>
-                )
-              })}
-              {fields.length === 0 && <div className="amx-db-blank">{t('dbembed.noFormFields')}</div>}
-            </div>
           </>
         )
       })()}
+      {/* 表单没有列序、排序和筛选;放哪些题在编辑页里改 */}
+      {view.type !== 'form' && <>
       {!readOnly && (() => {
         // 开态 = 两字段任一存在(`{}` 是「开了没拖过」,不是空值;别按键数判)
         const own = view.order !== undefined || view.widths !== undefined
@@ -3807,6 +3783,7 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
         {sorts.length > 0 && <button className="amx-db-opt amx-db-opt-clear" onClick={onClearSorts}>{dbIcon('clear')}{t('dbembed.clearSort')}</button>}
       </div>
       <button className="amx-db-opt" onClick={onOpenFilters}>{dbIcon('filter')}{t('dbembed.filterMore')}{(view.filters?.length ?? 0) > 0 && <span className="amx-db-opt-check">{view.filters!.length}</span>}</button>
+      </>}
       {!readOnly && <button className="amx-db-opt" onClick={onOpenCalendar}>{dbIcon('calendar')}{calendarActive ? t('dbembed.calendarSettings') : t('dbembed.addToCalendar')}</button>}
       </>}
       {!readOnly && <button className="amx-db-opt" onClick={onDuplicate}>{dbIcon('duplicate')}{t('dbembed.duplicateView')}</button>}

@@ -13,6 +13,7 @@ vi.mock('../stores/entrySyncStore', () => ({
   cloudPathFor: (_v: unknown, _root: unknown, _side: unknown, path: string) => path,
   isSyncedEntry: () => false,
 }))
+vi.mock('./DbPublishTab', () => ({ DbPublishTab: () => null })) // 多维表那一半自己有测试
 vi.mock('./CloudSyncDialog', () => ({ openCloudSyncDialog: vi.fn() }))
 // 智库同步第 2 步的入口(entries → 设置落点 → syncSetup 一长串):这里只测分享卡的竞态,入口按旧同步在管画
 vi.mock('../sync/v2/entries', () => ({ entryLabel: () => '', isFullSyncNow: () => false, runEntry: vi.fn(), useV2EntrySync: () => null }))

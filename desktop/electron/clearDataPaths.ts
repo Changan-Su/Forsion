@@ -13,10 +13,10 @@
  *     文件夹 Unit 的 userData 就是本文件夹的 app-data/)。
  * 计划只算一次;真删前每条只核它自己(verifyClearTarget):已经没了不算失败、软链只删链接、目录要还是原来那一个。
  */
-import { lstatSync } from 'node:fs'
+import { lstatSync, type BigIntStats } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { LOCAL_UNIT_DIRS } from '../shared/localUnits'
-import { dirIdentity, sameDevIno, type DirIdentity } from './dirIdentity'
+import { dirIdentity, dirIdentityFromStat, sameDevIno, type DirIdentity } from './dirIdentity'
 import { guardConflict, pathRelation, realPathLoose, type PathGuard } from './pathOverlap'
 
 export interface ClearDataInput {
@@ -34,7 +34,7 @@ export interface ClearDataInput {
   home: string
   /** 文件夹 Unit 的文件夹(role = folder 时必填)。 */
   folderDir?: string
-  /** 文件夹 Unit 启动时这个文件夹的身份:清数据时对不上(被换成了别的目录 / 软链)→ 不删。 */
+  /** 文件夹 Unit 启动时这个文件夹的身份:清数据时对不上(被换成了别的目录 / 软链)、或启动时没读到 → 不删。 */
   folderIdentity?: DirIdentity | null
   /** 名册里的文件夹 Unit(文件夹 Unit 自己那份除外)。null = 名册读不出(不知道 ≠ 没有)→ owner / folder 都不删。 */
   unitDirs?: readonly string[] | null
@@ -47,7 +47,7 @@ export interface ClearRefusal { path: string; reason: 'not_absolute' | 'link' | 
  * 要删的一条,连同算计划那一刻它在盘上是什么:dir(带 dev + ino)/ link(软链,只删链接本身,绝不跟进去)/ file / absent(那时还没有)。
  * scope 决定真删前要不要再核沾边:folder = 文件夹 Unit 的 home / Forsion;owner = 默认那台的 home / 工作区;plain = 不核(沙箱、壳层文件)。
  */
-export interface ClearTarget { path: string; kind: 'dir' | 'link' | 'file' | 'absent'; id?: { dev: number; ino: number }; scope: 'folder' | 'owner' | 'plain' }
+export interface ClearTarget { path: string; kind: 'dir' | 'link' | 'file' | 'absent'; id?: DirIdentity; scope: 'folder' | 'owner' | 'plain' }
 export interface ClearPlan { remove: string[]; targets: ClearTarget[]; refused: ClearRefusal[] }
 
 /** 默认那台的数据根:文件夹 Unit 的清理绝不碰到它们(含它们里面的任何东西)。 */
@@ -58,12 +58,12 @@ export function machineDataRoots(home: string): string[] {
 export const legacyDevUnitsParent = (home: string): string => join(home, '.forsion-dev', 'units')
 
 const missing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
-/** 盘上此刻是什么(不跟软链);读不出(没权限之类)→ null。 */
+/** 盘上此刻是什么(不跟软链);读不出(没权限之类)、或目录没有编号(ino 为 0,之后认不出它有没有被换掉)→ null。 */
 function snapshot(path: string, scope: ClearTarget['scope']): ClearTarget | null {
-  let st: ReturnType<typeof lstatSync>
-  try { st = lstatSync(path) } catch (e) { return missing(e) ? { path, kind: 'absent', scope } : null }
+  let st: BigIntStats
+  try { st = lstatSync(path, { bigint: true }) } catch (e) { return missing(e) ? { path, kind: 'absent', scope } : null }
   if (st.isSymbolicLink()) return { path, kind: 'link', scope }
-  if (st.isDirectory()) return { path, kind: 'dir', id: { dev: st.dev, ino: st.ino }, scope }
+  if (st.isDirectory()) return st.ino === 0n ? null : { path, kind: 'dir', id: dirIdentityFromStat(st), scope }
   return { path, kind: 'file', scope }
 }
 
@@ -82,8 +82,9 @@ function folderSelf(i: ClearDataInput): DirIdentity | ClearRefusal {
   if (i.unitDirs === null) return { path: dir, reason: 'registry_unreadable' }
   const t = snapshot(dir, 'folder')
   if (!t || t.kind === 'link') return { path: dir, reason: t ? 'link' : 'unverifiable' }
+  if (!i.folderIdentity) return { path: dir, reason: 'unverifiable' } // 启动时没读到身份:无从知道现在这个是不是原来那个
   const id = dirIdentity(dir)
-  if (!id || (i.folderIdentity && !sameDevIno(id, i.folderIdentity))) return { path: dir, reason: 'moved' }
+  if (!id || !sameDevIno(id, i.folderIdentity)) return { path: dir, reason: 'moved' }
   return id
 }
 const isRefusal = (v: DirIdentity | ClearRefusal): v is ClearRefusal => 'reason' in v
@@ -152,14 +153,16 @@ export function clearDataPaths(i: ClearDataInput): ClearPlan {
  *  · gone:已经没了(含前面删目录时连带没的)—— 跳过,不算失败;
  *  · unlink:软链或普通文件 —— 只删它本身,绝不跟进去;
  *  · rmdir:目录,而且还是算计划时那一个(dev + ino),按身份再核一次沾边 —— 整个删;
- *  · changed:算计划之后被换掉了(目录换成软链 / 另一个目录、文件夹被挪走、名册读不出……)—— 不删,算清理不完整。
+ *  · changed:算计划之后被换掉了(目录换成软链 / 另一个目录、文件夹被挪走、名册读不出……)、或目录没有编号核不了—— 不删,算清理不完整。
  * i 传删之前现读的输入(名册可能变了)。
  */
 export function verifyClearTarget(t: ClearTarget, i: ClearDataInput): 'gone' | 'unlink' | 'rmdir' | 'changed' {
-  let st: ReturnType<typeof lstatSync>
-  try { st = lstatSync(t.path) } catch (e) { return missing(e) ? 'gone' : 'changed' }
+  let st: BigIntStats
+  try { st = lstatSync(t.path, { bigint: true }) } catch (e) { return missing(e) ? 'gone' : 'changed' }
   if (st.isSymbolicLink() || !st.isDirectory()) return t.kind === 'dir' ? 'changed' : 'unlink'
-  if (t.kind === 'dir' ? !t.id || st.dev !== t.id.dev || st.ino !== t.id.ino : t.kind !== 'absent') return 'changed'
+  if (st.ino === 0n) return 'changed' // 没有编号:核不了是不是原来那一个
+  // The preflight and the last check must compare the same full-width directory IDs.
+  if (t.kind === 'dir' ? !t.id || !sameDevIno(t.id, dirIdentityFromStat(st)) : t.kind !== 'absent') return 'changed'
   if (t.scope === 'folder') {
     const self = folderSelf(i)
     if (isRefusal(self) || folderDirProblem(t.path, self, i)) return 'changed'

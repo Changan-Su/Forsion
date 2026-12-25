@@ -404,6 +404,9 @@ PKG=com.forsion.tangu.nativepreview npm run emu:boardink   # 约 1.5 分钟；�
 ```
 
 用 `adb shell input` 滑两笔，拿屏幕像素比对墨迹和手指经过的范围，再核对采样有没有全部存进文件、有没有被取消。
+接着用真的手写笔事件打开笔模式，在画笔工具下双指张开：要放大、内容贴着手指、不留笔画（B5，要 0.2.5 之后的 Forsion-Xuan）。
+再连着离开、打开白板五次，每次写一笔，墨迹都要在手指下面（B6，也要 0.2.5 之后的）：页面是滑进来的，滑到一半装好的白板会记住半路上的位置，
+每次记没记错要看时机，所以跑五次。竖屏平板走同一套滑入，横屏平板的列表停在旁边，没有这个问题。
 模拟器的系统 WebView 是 Chrome 124，页面整体又放大到 1.15 倍，正好是墨迹会偏离手指的那种组合：白板靠 `src/cssZoom.ts`
 （Forsion-Xuan）抵消页面缩放，`currentCSSZoom` 要 Chrome 128 才有。桌面 Chromium 上的手指用例是 `check:boardfinger` 和 `check:boardphone`。
 
@@ -450,6 +453,17 @@ PKG=com.forsion.tangu.nativepreview npm run emu:perf     # 约 4 分钟；RATES=
 - 隔离跑分包用 `PKG=com.forsion.tangu.phonefirstopen PERF_TEST_ORIGIN=https://api.forsion.invalid`，APK 的构建网关 `VITE_API_ORIGIN` 要一致。装包、核对版本和采样放在同一次 `devlock.cjs run` 内。
 - 已经量出来、定成规矩的几条：进度 / 让位这类**逐帧或每次切页都变的量不要写成会继承的自定义属性**（整棵子树重算）；
   两级导航的样式挂 `[data-list-first]` 不挂 `[data-nav]`；`:has(…)` 后面不接没有类名可认的结尾；探针元素别往 `<body>` 下插。
+
+### 列表 ↔ 对话的整屏切换：由系统推（`emu:slide`）
+
+安卓上这一处切换由系统推：先拍整屏盖住，网页在底下一步换好，再由原生同时推快照和真页面（`NativeSlidePlugin.kt` + `src/nativeSlide.ts` + `lcl/engine/pageSlide.ts`）。
+边缘返回手势走同一条路；页面中间横滑返回仍由网页推。拍不了屏、键盘弹着、系统关了动画、开着读屏、通知横幅在屏上时，原生不接，走网页自己的过渡。
+
+新一帧没到就先起跑，空着的一侧要有东西垫：回列表时盖板上屏 60 ms 后用离开时拍下的列表画面，进对话时等到 200 ms 才用纯色底。列表画面只给同一次进出用，Space、账号、外观、语言、尺寸变了或内存紧张就不用。
+
+台架要并装预览包（`-PnativePreview -PnativePreviewFast`；正式包里仪器全关）。`STEP=probe,smoke npm run emu:slide` 量抓屏耗时并走一遍；`STEP=check` 逐个走进出，
+`STEP=breaks` 逐个走打断和不接的情况，`STEP=edges` 反复边缘滑，`STEP=compare REPS=10` 交替跑系统推和网页推并出对照表（`OUT/compare.md`），`THROTTLE=4` 给页面降速。预览包在真机上看 `adb logcat -s ForsionSlide`，每切一次一行：
+`lift` 抬手到开始动，`capture` 抓屏，`page` / `wait` 盖板上屏到页面换好 / 新一帧就绪，`board` 垫没垫（`no` / `list` / `plain`）。不碰设备的部分：`npm run test:boardedge`、lcl 的 `pageSlide.test.ts`。
 
 ### 桌面图标（应用图标的入口别名）
 
