@@ -2,7 +2,7 @@
  * `ctx.files`, main-process half: look at files the user dropped on a plugin and drag them back out as real files.
  * Dragging goes through webContents.startDrag: HTML5 dataTransfer cannot hand other apps a file.
  */
-import { promises as fs, rmSync } from 'node:fs'
+import { promises as fs, existsSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { app, ipcMain, nativeImage, type IpcMainInvokeEvent, type NativeImage, type WebContents } from 'electron'
@@ -70,13 +70,10 @@ async function fileImage(p: string, size: number): Promise<NativeImage | null> {
   return typeIcon(p)
 }
 
-type Exists = (p: string) => boolean | Promise<boolean>
-const isThere = (p: string): Promise<boolean> => fs.access(p).then(() => true, () => false)
 /** Every path the plugin asked for ends up in one of the two lists: what is not in `missing` was dragged. */
-export async function splitDragPaths(raw: unknown[], exists: Exists = isThere): Promise<{ paths: string[]; missing: string[] }> {
+export function splitDragPaths(raw: unknown[], exists: (p: string) => boolean = existsSync): { paths: string[]; missing: string[] } {
   const asked = [...new Set(raw.filter((p): p is string => typeof p === 'string'))]
-  const there = await Promise.all(asked.map((p) => isHostPath(p) && exists(p)))
-  const paths = asked.filter((_, i) => there[i]).slice(0, PLUGIN_FILES_MAX)
+  const paths = asked.filter((p) => isHostPath(p) && exists(p)).slice(0, PLUGIN_FILES_MAX)
   return { paths, missing: asked.filter((p) => !paths.includes(p)) }
 }
 
@@ -88,7 +85,7 @@ interface PreparedDrag { id: number; paths: string[]; missing: string[]; fromDat
 type DragSender = Pick<WebContents, 'id' | 'isDestroyed' | 'startDrag' | 'on' | 'removeListener' | 'once'>
 
 /** One drag at a time per window. See DragPrepared for why it takes two steps. */
-export function createDrags(d: { icon(p: string, typeOnly: boolean): Promise<NativeImage>; write?: typeof writeDragFiles; exists?: Exists }) {
+export function createDrags(d: { icon(p: string, typeOnly: boolean): Promise<NativeImage>; write?: typeof writeDragFiles; exists?: (p: string) => boolean }) {
   const pending = new Map<number, PreparedDrag>()
   let last = 0
   return {
@@ -121,19 +118,17 @@ export function createDrags(d: { icon(p: string, typeOnly: boolean): Promise<Nat
           liveDragDirs.add(made.dir)
           setTimeout(() => { liveDragDirs.delete(made.dir); void fs.rm(made.dir, { recursive: true, force: true }).catch(() => {}) }, DRAG_KEEP_MS).unref()
         }
-      } else if (Array.isArray(r.paths)) ({ paths: job.paths, missing: job.missing } = await splitDragPaths(r.paths, d.exists))
+      } else if (Array.isArray(r.paths)) ({ paths: job.paths, missing: job.missing } = splitDragPaths(r.paths, d.exists))
       if (!job.paths.length) { job.drop(); return { ready: null, missing: job.missing } }
       job.icon = await d.icon(job.paths[0], r.icon === 'type')
       return { ready: id, missing: job.missing }
     },
-    async begin(sender: DragSender, id: unknown): Promise<DragReply> {
+    begin(sender: DragSender, id: unknown): DragReply {
       const job = pending.get(sender.id)
       if (!job || job.id !== id) return { started: 0, missing: [], released: true }
-      // One may have gone meanwhile. Looking takes long on a network drive, so it must not block: the release has to get through.
-      const now = job.fromData ? { paths: job.paths, missing: [] } : await splitDragPaths(job.paths, d.exists)
-      const current = pending.get(sender.id) === job
       job.drop()
-      if (job.released || !current) return { started: 0, missing: job.missing, released: true }
+      if (job.released) return { started: 0, missing: job.missing, released: true }
+      const now = job.fromData ? { paths: job.paths, missing: [] } : splitDragPaths(job.paths, d.exists) // one may have gone meanwhile
       const missing = [...job.missing, ...now.missing]
       if (!now.paths.length) return { started: 0, missing }
       sender.startDrag({ file: now.paths[0], files: now.paths, icon: job.icon }) // Windows: returns when the drag ends
