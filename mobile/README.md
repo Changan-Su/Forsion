@@ -57,7 +57,7 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 | | Android | iOS |
 |---|---|---|
 | 顶部胶囊、Dock、半屏菜单 | 原生画(`NativeChrome*` / `NativeSheet*`) | 页面画,与手机网页版同一套(`browserChrome.tsx` / `browserSheet.tsx`) |
-| 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
+| 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `Native/NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
 | 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
 | 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
 | 更新 | 查官网 / GitHub 的 APK | 不查,经 App Store / TestFlight |
