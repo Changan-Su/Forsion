@@ -91,6 +91,25 @@ describe('app:clearData 要删的路径', () => {
     })
   })
 
+  it('两台 Unit 共用的上级读不到编号(如 exFAT 盘的根)→ 不影响清除;其中一台自己读不到 → 不删', async () => {
+    const units = join(T, 'Units')
+    const dir = mkUnit(join(units, 'A'))
+    const other = mkUnit(join(units, 'B'))
+    const input = folder(dir, { unitDirs: [other] })
+    const ids = new Map<string, bigint | Error>()
+    await withFileIds(ids, (rules) => {
+      for (const id of [0n, denied()]) {
+        ids.clear()
+        ids.set(T, id) // 盖住两台 Unit 和家目录
+        const plan = rules.clearDataPaths(input)
+        expect(plan.refused).toEqual([])
+        expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('rmdir')
+        ids.set(other, id)
+        expect(rules.clearDataPaths(input).refused).toContainEqual({ path: join(dir, 'home'), reason: 'overlap', with: other })
+      }
+    })
+  })
+
   it('要删的目录没有编号(ino 为 0)、或启动时没读到文件夹身份 → 不删', async () => {
     const dir = mkUnit(join(H, 'Sample'))
     const target = join(dir, 'home')
@@ -102,6 +121,15 @@ describe('app:clearData 要删的路径', () => {
       ids.set(target, 0n)
       expect(rules.clearDataPaths(input)).toMatchObject({ remove: [], refused: [{ path: target, reason: 'unverifiable' }] })
       expect(rules.verifyClearTarget({ ...plan.targets[0], id: { dev: plan.targets[0].id!.dev, ino: 0 } }, input)).toBe('changed')
+      // 计划时还没有、删之前才建出来的目录:没有编号也不删(名册为空,没有沾边核对兜着)
+      const home = join(H, '.forsion')
+      const owner: ClearDataInput = { ...input, role: 'owner', forsionHome: home, envTanguHome: undefined }
+      const absent = rules.clearDataPaths(owner).targets[0]
+      expect(absent).toMatchObject({ path: home, kind: 'absent' })
+      mkdirSync(home)
+      expect(rules.verifyClearTarget(absent, owner)).toBe('rmdir')
+      ids.set(home, 0n)
+      expect(rules.verifyClearTarget(absent, owner)).toBe('changed')
     })
     expect(clearDataPaths({ ...input, folderIdentity: null })).toMatchObject({ remove: [], refused: [{ path: dir, reason: 'unverifiable' }] })
   })

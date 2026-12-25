@@ -153,7 +153,7 @@ export function clearDataPaths(i: ClearDataInput): ClearPlan {
  *  · gone:已经没了(含前面删目录时连带没的)—— 跳过,不算失败;
  *  · unlink:软链或普通文件 —— 只删它本身,绝不跟进去;
  *  · rmdir:目录,而且还是算计划时那一个(dev + ino),按身份再核一次沾边 —— 整个删;
- *  · changed:算计划之后被换掉了(目录换成软链 / 另一个目录、文件夹被挪走、名册读不出……)—— 不删,算清理不完整。
+ *  · changed:算计划之后被换掉了(目录换成软链 / 另一个目录、文件夹被挪走、名册读不出……)、或目录没有编号核不了—— 不删,算清理不完整。
  * i 传删之前现读的输入(名册可能变了)。
  */
 export function verifyClearTarget(t: ClearTarget, i: ClearDataInput): 'gone' | 'unlink' | 'rmdir' | 'changed' {

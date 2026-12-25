@@ -50,14 +50,17 @@ const idOf = (p: string): DevIno | 'absent' | 'unknown' => {
 /** 是不是同一个目录。同一个卷上有一边的编号是 0(文件系统不给编号)→ unknown。 */
 const same = (a: DevIno, b: DevIno): boolean | 'unknown' =>
   a.dev !== b.dev ? false : a.ino === 0n || b.ino === 0n ? 'unknown' : a.ino === b.ino
-/** p 自己或它的某一级祖先是不是 id 那个目录;没找到、但有哪一级说不准 → unknown。 */
-function chainHas(p: string, id: DevIno): boolean | 'unknown' {
+/**
+ * p 自己或它的某一级祖先是不是 target 那个目录(id 是它的编号,两条都是真实路径);没找到、但有哪一级说不准 → unknown。
+ * 说不准的那一级按路径就盖住 target 时不算:目录不会是它自己里面的东西,两边共用的上级(如 exFAT 盘的根)读不出编号不影响判断。
+ */
+function chainHas(p: string, target: string, id: DevIno): boolean | 'unknown' {
   let unsure = false
   for (let cur = p; ; cur = dirname(cur)) {
     const at = idOf(cur)
     const hit = at === 'absent' ? false : at === 'unknown' ? at : same(at, id)
     if (hit === true) return true
-    if (hit === 'unknown') unsure = true
+    if (hit === 'unknown' && !norm(target).startsWith(withSep(norm(cur)))) unsure = true
     if (dirname(cur) === cur) return unsure ? 'unknown' : false
   }
 }
@@ -75,9 +78,9 @@ export function pathRelation(a: string, b: string): PathRelation {
   if (ida === 'unknown' || idb === 'unknown') return 'unknown'
   const equal = ida !== 'absent' && idb !== 'absent' && same(ida, idb)
   if (equal === true) return 'equal'
-  const inside = idb !== 'absent' && chainHas(dirname(ra), idb)
+  const inside = idb !== 'absent' && chainHas(dirname(ra), rb, idb)
   if (inside === true) return 'inside'
-  const contains = ida !== 'absent' && chainHas(dirname(rb), ida)
+  const contains = ida !== 'absent' && chainHas(dirname(rb), ra, ida)
   if (contains === true) return 'contains'
   return equal || inside || contains ? 'unknown' : 'none'
 }
@@ -122,7 +125,8 @@ export interface ReservedRoot { root: string; identity?: DirectoryIdentity }
 
 /** Could `current` be the directory a reservation recorded? Without a volume id the device number must match too.
  *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide: a false hit only
- *  refuses a registration. */
+ *  refuses a registration. Both sides stay JS numbers: the saved one was already rounded when written, so a bigint read
+ *  here would never match a large ID. */
 function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number; ino: number; birthtimeMs: number }): boolean {
   return saved.ino === current.ino
     && (saved.birthtimeMs === undefined || saved.birthtimeMs === current.birthtimeMs)
