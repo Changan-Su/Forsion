@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => {
   const app = { sessions: [] as unknown[], configBySession: {}, activeId: null as string | null, setActiveId: (id: string) => { app.activeId = id } }
-  const ws = { api: null as { panels: unknown[] } | null, focusedChatLeafId: null as string | null, pinned: {}, getActiveLeaf: () => undefined, openView: () => {}, activateLeaf: () => {}, leafById: () => undefined }
+  const ws = { api: null as { panels: unknown[] } | null, focusedChatLeafId: null as string | null, pinned: {}, getActiveLeaf: () => undefined, openView: vi.fn(), activateLeaf: vi.fn(), leafById: () => undefined }
   const listeners = new Set<(st: unknown) => void>()
   return { app, ws, listeners }
 })
@@ -14,7 +14,7 @@ vi.mock('@lcl/engine', () => ({
   setActiveSpace: () => {}, isPinned: () => false, mainOpensBeside: () => false,
 }))
 
-import { openSession, openSessionHome, taskJumpLeaf, useDmTaskJump } from './sessionNav'
+import { openSession, openSessionHome, showSession, taskJumpLeaf, useDmTaskJump } from './sessionNav'
 
 const row = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `title ${id}`, project_path: null, parent_session_id: null, fork_message_id: null, agent_config: null, ...over })
 
@@ -80,5 +80,31 @@ describe('taskJumpLeaf:同一段私聊开在几块聊天里只让一块去跳', 
     h.app.activeId = 'dm'
     h.ws.api = { panels: [chat('a', 'plain'), { id: 'f', params: { __type: 'chat' } }] }
     expect(taskJumpLeaf('dm')).toBe('f')
+  })
+})
+
+describe('showSession:插件开一段对话', () => {
+  const chat = (id: string, params: Record<string, unknown>) => ({ id, params: { __type: 'chat', __loc: 'main', ...params } })
+  beforeEach(() => { h.ws.openView.mockClear(); h.ws.activateLeaf.mockClear() })
+  it('主聊天正显示它 → 切到主聊天,不多开一个标签', () => {
+    h.app.activeId = 'plain'
+    h.ws.api = { panels: [chat('main', { followActive: true }), { id: 'x', params: { __type: 'plugin:a:b', __loc: 'main' } }] }
+    showSession('plain')
+    expect(h.ws.activateLeaf).toHaveBeenCalledWith('main')
+    expect(h.ws.openView).not.toHaveBeenCalled()
+  })
+  it('钉住它的标签在 → 切过去,活动会话跟着换', () => {
+    h.app.activeId = 'dm'
+    h.ws.api = { panels: [chat('main', { followActive: true }), chat('pin', { followActive: false, sessionId: 'plain' })] }
+    showSession('plain')
+    expect(h.ws.activateLeaf).toHaveBeenCalledWith('pin')
+    expect(h.ws.openView).not.toHaveBeenCalled()
+    expect(h.app.activeId).toBe('plain')
+  })
+  it('没有标签在显示它(侧栏里的不算)→ 新开一个', () => {
+    h.app.activeId = 'dm'
+    h.ws.api = { panels: [chat('main', { followActive: true }), chat('side', { followActive: true, __loc: 'right' })] }
+    showSession('plain')
+    expect(h.ws.openView).toHaveBeenCalledWith('chat', { sessionId: 'plain', followActive: false }, 'main', { newTab: true })
   })
 })
