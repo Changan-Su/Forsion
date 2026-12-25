@@ -1,7 +1,7 @@
 /** The update dialog on a real WebView: whole on the screen, every button in reach.
  *  `PKG=com.forsion.tangu.nativepreview ANDROID_SERIAL=… npm run emu:dialogbounds` with a debuggable build installed.
- *  Run it on a WebView older than Chrome 128 (API 35 image revision 9 has 124). Those engines have no
- *  currentCSSZoom and report rects unzoomed. update-remind.e2e.cjs only covers the missing property.
+ *  Run it on a WebView older than Chrome 128 (API 35 image revision 9 has 124). Those engines have no currentCSSZoom
+ *  and report rects unzoomed, which src/legacyZoom.ts corrects. e2e:oldkernel imitates them in current Chromium.
  *  Replaces the app's sign-in with a fake one: for an emulator, not a phone in use. */
 const fs = require('node:fs')
 const os = require('node:os')
@@ -39,11 +39,12 @@ async function main() {
     }
     await h.pause(1500) // its entrance
     const m = await cdp.eval(MEASURE)
-    console.log((await cdp.eval('navigator.userAgent')).match(/Chrome\/\S+/)[0], JSON.stringify(m))
+    const chrome = (await cdp.eval('navigator.userAgent')).match(/Chrome\/(\d+)\S*/)
+    console.log(chrome[0], JSON.stringify(m))
     console.log('screenshot', h.screenshot(OUT, 'update-dialog'))
     const bad = faults(m)
     for (const b of bad) console.log('FAIL ', b)
-    if (!bad.length) console.log(`PASS  the update dialog is whole on the screen (${m.native ? 'has currentCSSZoom: the old-engine case was not tested' : 'no currentCSSZoom'})`)
+    if (!bad.length) console.log(`PASS  the update dialog is whole on the screen (${chrome[1] < 128 ? 'old engine' : 'current engine: the old one was not tested'})`)
     process.exitCode = bad.length ? 1 : 0
   } finally { cdp.close() }
 }

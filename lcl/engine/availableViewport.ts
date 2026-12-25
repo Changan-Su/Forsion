@@ -1,17 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react'
-import { dockIsHidden, UI_ZOOM_EVENT } from './menuAnchor'
+import { dockIsHidden, UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
 import './availableViewport.css'
-
-// Visual viewport sizes are screen px on every engine, so the divisor must be the
-// real zoom. menuAnchor's zoomOf reads 1 where currentCSSZoom is missing (Chrome
-// before 128, still the system WebView on many phones). That is right for its rects,
-// which those engines report unzoomed, but here it made the layer 1.15x the screen.
-function layerZoom(el: HTMLElement) {
-  if (el.currentCSSZoom) return el.currentCSSZoom
-  let zoom = 1
-  for (let n: Element | null = el; n; n = n.parentElement) zoom *= parseFloat(getComputedStyle(n).zoom) || 1
-  return zoom
-}
 
 // For a fixed, window-wide surface. The visual viewport already excludes the
 // keyboard, including hosts which also resize their layout viewport.
@@ -37,7 +26,7 @@ export function observeViewport(el: HTMLElement) {
       active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }
   const measure = () => {
-    const zoom = layerZoom(el)
+    const zoom = zoomOf(el)
     const style = el.style
     style.setProperty('--viewport-zoom', String(zoom))
     if (dockIsHidden(el.ownerDocument)) style.setProperty('--viewport-dock', '0')

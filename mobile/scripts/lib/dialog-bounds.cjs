@@ -1,7 +1,7 @@
 /** Is the update dialog whole on the screen? Asked by hit testing, not by getBoundingClientRect: engines before
  *  Chrome 128 report rects unzoomed, so under `body { zoom: 1.15 }` a dialog that runs off the screen measures as if
  *  it fitted. What elementFromPoint finds is on the screen on every engine.
- *  Used by update-remind.e2e.cjs (current Chromium) and dialog-bounds-emu.cjs (the WebView of a device). */
+ *  Used by dialog-bounds-emu.cjs. */
 const STEP = 3
 
 function measure(step) {
@@ -16,7 +16,7 @@ function measure(step) {
   }
   const zoom = parseFloat(getComputedStyle(document.body).zoom) || 1
   return {
-    zoom, screen: [innerWidth, innerHeight], native: 'currentCSSZoom' in Element.prototype,
+    zoom, screen: [innerWidth, innerHeight],
     layer: modal.parentElement.style.width, compact: modal.classList.contains('wn-compact'),
     parts: parts.map((el) => ({ name: el === modal ? 'dialog' : (el.getAttribute('aria-label') || el.textContent).trim(), want: [el.offsetWidth * zoom, el.offsetHeight * zoom], seen: seen.get(el) })),
   }
