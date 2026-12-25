@@ -542,6 +542,53 @@ export function reconcilePins(pins: Dash3Pins, ids: string[]): Dash3Pins | null 
   return out
 }
 
+/** 用户亲手定过尺寸的卡(卡片菜单选档 / 拖把手改大小)。布局里的 [w, h] 恰好等于缺省档时分不出「没动过」
+ *  还是「选的就是缺省档」(列表卡缺省 = 中 4×3,选「中」会被自动排版换成小档)—— 另起一个键记下来,
+ *  不往 [order, w, h] 里加位(那会让旧版本把整板判坏)。旧版本不认这个键 = 原样留着、照旧自动换档。 */
+export const DASH3_SIZED_KEY = 'dashboard3s'
+export type Dash3SizedRead = { ok: true; ids: string[] } | { ok: false; error: string }
+
+/** 读「定过尺寸」的卡。三态同 readDash3Pins:读不懂 = 不知道 → 视图按旧规则排、不写这个键。 */
+export function readDash3Sized(fmExtra: string): Dash3SizedRead {
+  if (!fmExtra.trim()) return { ok: true, ids: [] }
+  const doc = parseDocument(fmExtra)
+  if (doc.errors.length) return { ok: false, error: doc.errors[0].message.split('\n')[0] }
+  const obj = doc.toJS() as unknown
+  if (obj === null || obj === undefined) return { ok: true, ids: [] }
+  if (typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, error: 'frontmatter 根节点不是映射' }
+  const raw = (obj as Record<string, unknown>)[DASH3_SIZED_KEY]
+  if (raw === undefined || raw === null) return { ok: true, ids: [] }
+  if (!Array.isArray(raw)) return { ok: false, error: `${DASH3_SIZED_KEY} 不是列表` }
+  const out: string[] = []
+  for (const v of raw) {
+    if (typeof v === 'string' && v) out.push(v)
+    else if (typeof v === 'number' && Number.isFinite(v)) out.push(String(v))
+    else return { ok: false, error: `${DASH3_SIZED_KEY} 含非 id 项` }
+  }
+  return { ok: true, ids: [...new Set(out)] }
+}
+
+/** 写「定过尺寸」的卡(与 setDash3InFm / setDash3PinsInFm 同构,可串在同一份 fmExtra 上一次落笔)。 */
+export function setDash3SizedInFm(fmExtra: string, ids: readonly string[]): string | null {
+  const doc = fmExtra.trim() ? parseDocument(fmExtra) : new Document({})
+  if (doc.errors.length) return null
+  const sorted = [...new Set(ids)].sort((a, b) => (Number(a) || 0) - (Number(b) || 0) || a.localeCompare(b))
+  if (!sorted.length) {
+    doc.delete(DASH3_SIZED_KEY)
+  } else {
+    const node = doc.createNode(sorted)
+    ;(node as { flow?: boolean }).flow = true
+    doc.set(DASH3_SIZED_KEY, node)
+  }
+  return String(doc).replace(/\n+$/, '')
+}
+
+/** 自愈:只清孤儿(块没了)。返回 null = 无需改动。 */
+export function reconcileSized(sized: readonly string[], ids: string[]): string[] | null {
+  const present = new Set(ids)
+  return sized.some((id) => !present.has(id)) ? sized.filter((id) => present.has(id)) : null
+}
+
 /** 读布局模式。`null` = 文件没表态(新文件 → 网格;有 dashboard2: 的老文件 → 由视图给迁移横幅)。 */
 export function readDashMode(fmExtra: string): DashMode | null {
   if (!fmExtra.trim()) return null

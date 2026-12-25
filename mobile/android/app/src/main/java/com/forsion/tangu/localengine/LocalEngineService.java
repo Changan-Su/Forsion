@@ -64,7 +64,8 @@ public class LocalEngineService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             // Stop from the notification: stop the engine off the main thread (it waits up to ~6 s for a clean exit)
-            new Thread(() -> LocalEngine.get(getApplicationContext()).stopEngine("notification"), "local-engine-stop").start();
+            LocalEngine engine = LocalEngine.get(getApplicationContext());
+            engine.queueSettingOrStop(() -> engine.stopEngine("notification"));
             return START_NOT_STICKY;
         }
         NotificationManager nm = getSystemService(NotificationManager.class);

@@ -10,10 +10,11 @@
  *
  * ⚠️ 私有契约,随官方变动易碎。account_id 缺失会 401(登录时从 id_token JWT 解出,见 providerOAuth)。
  */
+import { sendWithEffort, confirmEffort } from './effortWire.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { StreamOpts, StreamResult } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
-import { withRetryAfter } from './retry.js';
+import { isOverloadedLlmError, providerErrorMessage, withRetryAfter } from './retry.js';
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { ACCOUNT_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
@@ -50,6 +51,43 @@ export function stableSessionUuid(cacheKey?: unknown): string {
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)) return k.toLowerCase();
   const h = createHash('md5').update(k).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+/**
+ * 过载换路由(只管带账号的订阅请求,即发 session_id 的那条路):session_id 决定请求落到哪一组后端。
+ * 那组过载时,同一把键原样重发多半还会撞上它,每次要等十几到二十几秒才失败;换一把新键通常一秒内成功。
+ * 于是过载一次就给这把键换一个随机后缀,之后用这把键的请求(本次重试、后续轮次、同 Agent 的别的会话)都走新路由,
+ * 新路由的前缀缓存从这次起重新积累;没过载的键照旧用原值。映射按「端点 + 账号 + 键」分开,只存在本进程内存里:
+ * 进程重启,或映射超过 OVERLOAD_REROUTE_MAX 条被挤掉最早的一条,这把键就回到原值,再过载再换。
+ */
+const overloadReroutes = new Map<string, string>();
+const OVERLOAD_REROUTE_MAX = 200;
+
+const baseRoutingKey = (cacheKey: unknown): string => (typeof cacheKey === 'string' ? cacheKey.trim() : '');
+const rerouteScope = (baseUrl: string, payload: any, k: string): string => `${baseUrl}\n${String(payload?.[ACCOUNT_MARK] ?? '')}\n${k}`;
+
+/** 这次请求实际用的路由键:这把键在这个端点、这个账号下过载过,就用换过的那把。 */
+export function routedSessionKey(baseUrl: string, payload: any): string | undefined {
+  const k = baseRoutingKey(payload?.prompt_cache_key);
+  if (!k) return undefined;
+  return overloadReroutes.get(rerouteScope(baseUrl, payload, k)) ?? k;
+}
+
+/** sentKey = 这次请求发出时用的路由键。并发的请求各自过载时只换一次:映射已经被别人换过(当前值 ≠ sentKey),迟到的失败不再动它。 */
+function rerouteAfterOverload(baseUrl: string, payload: any, sentKey: string | undefined, runId: string | undefined, err: unknown): void {
+  if (!payload?.[ACCOUNT_MARK] || !sentKey || !isOverloadedLlmError(err)) return;
+  if (routedSessionKey(baseUrl, payload) !== sentKey) return;
+  const k = baseRoutingKey(payload.prompt_cache_key);
+  const scope = rerouteScope(baseUrl, payload, k);
+  overloadReroutes.delete(scope);
+  overloadReroutes.set(scope, `${k}#overload-${randomUUID().slice(0, 8)}`);
+  if (overloadReroutes.size > OVERLOAD_REROUTE_MAX) {
+    const oldest = overloadReroutes.keys().next().value;
+    if (oldest !== undefined) overloadReroutes.delete(oldest);
+  }
+  // turn-state 也是粘性路由凭据:回带旧值会把换了键的请求又带回原来那组后端
+  if (runId) turnStateByRun.delete(runId);
+  console.warn('[codex] upstream overloaded; later requests with this routing key use a new session_id');
 }
 
 function contentToText(content: unknown): string {
@@ -149,10 +187,17 @@ export function openaiToResponsesBody(payload: any): any {
 
 /** Codex 订阅流式调用(OAuth Bearer + chatgpt-account-id);归一回 OpenAI 形态。 */
 export async function streamOpenAiResponses(opts: StreamOpts): Promise<StreamResult> {
-  return withStreamIdle(opts.signal, (guard) => runOpenAiResponsesStream(opts, guard));
+  const sentKey = routedSessionKey(opts.baseUrl, opts.payload);
+  try {
+    return await withStreamIdle(opts.signal, (guard) => runOpenAiResponsesStream(opts, guard, sentKey));
+  } catch (err) {
+    const runId = (opts.payload as any)?.[RUN_MARK];
+    rerouteAfterOverload(opts.baseUrl, opts.payload, sentKey, typeof runId === 'string' && runId ? runId : undefined, err);
+    throw err;
+  }
 }
 
-async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard): Promise<StreamResult> {
+async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard, sentKey: string | undefined): Promise<StreamResult> {
   const { apiKey, baseUrl, payload, onToken, onReasoning, onToolCallDelta } = opts;
   const accountId = (payload as any)?.[ACCOUNT_MARK];
   const runIdMark = (payload as any)?.[RUN_MARK];
@@ -172,7 +217,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
     headers.originator = ORIGINATOR;
     // session_id 按会话粘住(codex-rs 用整场会话同一 conversation UUID):每请求随机会打散
     // 服务端的缓存/路由粘性。cacheKey(=sessionId)非 UUID 形状时降级为哈希出的稳定 UUID。
-    headers.session_id = stableSessionUuid((payload as any)?.prompt_cache_key);
+    // 这把键过载过就换成新路由(routedSessionKey)。
+    headers.session_id = stableSessionUuid(sentKey);
     headers['chatgpt-account-id'] = String(accountId);
     // 同 run 内回带上一次响应给的路由态(实验闸)。
     const prevTurnState = turnStateOn && runId ? turnStateByRun.get(runId) : undefined;
@@ -181,12 +227,12 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   // OpenCode Go 的 /responses 同样要求会话头(缺了 400,见 opencodeGo.ts):导入的 Codex 配置可能把它挂成 openai-responses。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders((payload as any)?.[SESSION_MARK] || runId));
 
-  const response = await fetch(`${baseUrl}/responses`, {
+  const response = await sendWithEffort('responses', baseUrl, apiKey, body, wire => fetch(`${baseUrl}/responses`, {
     method: 'POST',
     headers,
-    body: stringifyWellFormed(body),
+    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  });
+  }));
   // 取证:这个头**在不在**永远记一行(不记取值——它是路由凭据)。否则「上游根本没这个头」与
   // 「回带了但没效果」在实验报表里长得一模一样,B4① 判不了。
   const turnState = accountId ? response.headers?.get?.(TURN_STATE_HEADER) : null;
@@ -196,7 +242,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         ` run=${runId || 'n/a'} echo=${turnStateOn ? 'on' : 'off'}`,
     );
   }
-  if (turnStateOn) rememberTurnState(runId, turnState);
+  // 请求在路上时这把键已被换路由(并发的另一次过载了):它带回的 turn-state 属于旧路由,不记
+  if (turnStateOn && routedSessionKey(baseUrl, payload) === sentKey) rememberTurnState(runId, turnState);
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {
@@ -215,8 +262,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         detail += ` (resets in ~${Math.max(1, Math.round((resetsAtMs - Date.now()) / 60_000))} min, at ${new Date(resetsAtMs).toISOString()})`;
       }
     } catch { /* keep empty */ }
-    const status = response.status === 401 || response.status === 403 ? 502 : response.status || 502;
-    throw withRetryAfter(Object.assign(new LlmError(status, detail || `Codex upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
+    const status = response.status || 502;
+    throw withRetryAfter(Object.assign(new LlmError(status, providerErrorMessage(code, detail) || `Codex upstream error ${response.status}`), code ? { code } : {}, resetsAtMs ? { resetsAt: resetsAtMs } : {}), response.headers);
   }
 
   let content = '';
@@ -359,7 +406,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         // 超长(HTTP 200 的流里送来 context_length_exceeded,借 magpie #4040)按 400 抛:走 agentLoop 的压缩后重试、学真实上限;
         // 按 502 抛会被当成网关抖动原样重发 3 次。额度类带着 code 仍是 502(retry.ts 按 code 认),其余照旧 502。
         const overflow = isStreamContextOverflow(code, msg);
-        throw Object.assign(new LlmError(overflow ? 400 : 502, msg), { code }, resetsAt ? { resetsAt: resetsAt * 1000 } : {});
+        throw Object.assign(new LlmError(overflow ? 400 : 502, providerErrorMessage(code, msg)), { code }, resetsAt ? { resetsAt: resetsAt * 1000 } : {});
       }
     }
   }
@@ -375,5 +422,6 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   if (usage.completion_tokens === 0 && content) usage.completion_tokens = Math.ceil(content.length / 4);
 
   const orderedItems = outputItems.sort((a, b) => a.__idx - b.__idx).map((o) => o.item);
+  if (terminal) confirmEffort(response, finishReason, content, toolCalls.length);
   return { content, reasoning, toolCalls, usage, finishReason, ...(!terminal ? { streamEndedEarly: true } : {}), ...(filtered || incomplete || !orderedItems.length ? {} : { outputItems: orderedItems }) };
 }

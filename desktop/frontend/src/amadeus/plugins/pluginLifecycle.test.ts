@@ -16,7 +16,7 @@ const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
 vi.mock('../api', () => ({
   amadeus: { listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [] },
 }))
-const { usePluginStore, pluginFootprint, unmetPluginDeps, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
+const { usePluginStore, pluginFootprint, unmetPluginDeps, windowPluginStatus, writePluginSetting, verifiedPluginSwitch, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
 const { createEffectScope } = await import('./effectScope')
 
 type Log = string[]
@@ -214,4 +214,113 @@ describe('差量重载', () => {
     expect(st().plugins.map((p) => p.id)).toEqual(['app'])
     expect(st().activeIds).toEqual([])
   })
+})
+
+describe('windowPluginStatus', () => {
+  it('keeps the activation version through metadata refresh and detects same-version replacements', async () => {
+    const first = src('comparison', LOGGED('first'))
+    env.sources = [first]
+    await st().loadExternal()
+    const read = () => windowPluginStatus(first.id, env.sources[0])
+    expect(read()).toEqual({ status: 'same', loaded: '1.0.0' })
+    env.sources = [{ ...first, version: '2.0.0' }]
+    await st().reloadExternal()
+    expect(read()).toEqual({ status: 'manifest', loaded: '1.0.0' })
+    env.sources = [{ ...first, code: LOGGED('other') }]
+    expect(read()).toEqual({ status: 'different', loaded: '1.0.0' })
+    await st().reloadExternal()
+    expect(read().status).toBe('same')
+    env.sources = [first]
+    await st().reloadExternal()
+    expect(read().status).toBe('same')
+    expect(windowPluginStatus(first.id, { ...first, inventoryIncomplete: true }).status).toBe('unknown')
+    env.sources = []
+    await st().reloadExternal()
+    expect(read().loaded).toBeUndefined()
+  })
+
+  it('does not carry a setting receipt through same-version code replacement, old callbacks or rollback', async () => {
+    const id = 'window-setting'
+    const v1 = src(id, LOGGED('original'))
+    const v2 = src(id, 'ctx.registerSetting({key:"flag",label:"Only here",type:"boolean",default:false})')
+    env.sources = [v2]
+    await st().loadExternal()
+    const setting = st().settings.find(o => o.pluginId === id && o.item.key === 'flag')!.item
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    expect(writePluginSetting(id, setting, 'true')).toBe(true)
+    expect(verifiedPluginSwitch(id)).toBe('Only here')
+    env.sources = [v1]
+    await st().reloadExternal()
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    env.sources = [v2]
+    await st().reloadExternal()
+    expect(writePluginSetting(id, setting, 'false')).toBe(false)
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    expect(localStorage.getItem('plugin.window-setting.flag')).toBe('true')
+  })
+
+  it('ignores stale success after replacement and never confirms a failed setup', async () => {
+    const pending = src('delayed', 'return new Promise(resolve => {globalThis.__finishSetup = resolve})')
+    env.sources = [pending]
+    await st().loadExternal()
+    expect(windowPluginStatus(pending.id, pending).status).toBe('starting')
+    env.sources = [{ ...pending, version: '2', code: LOGGED('replacement') }]
+    await st().reloadExternal()
+    const host = globalThis as unknown as { __finishSetup?: () => void }
+    host.__finishSetup!()
+    delete host.__finishSetup
+    await Promise.resolve()
+    expect(windowPluginStatus(pending.id, env.sources[0])).toEqual({ status: 'same', loaded: '2' })
+    env.sources = [{ ...pending, code: 'return Promise.reject(new Error("failed"))' }]
+    await st().reloadExternal()
+    await Promise.resolve()
+    expect(windowPluginStatus(pending.id, env.sources[0])).toEqual({ status: 'failed' })
+  })
+  it('keeps two renderer generations and their feature receipts separate across shared storage', async () => {
+    const id = 'window-pair'
+    env.sources = [src(id, LOGGED('old'), { dir: 'folder' })]
+    await st().loadExternal()
+    // Each window gets a fresh module graph; disk and preferences remain shared.
+    vi.resetModules()
+    const other = await import('./pluginStore')
+    const second = other.usePluginStore.getState()
+    await second.loadExternal()
+    const latest = src(id, 'ctx.registerSetting({key:"onlyV2",label:"V2",type:"boolean",default:false})', { version: '2', dir: 'folder' })
+    env.sources = [latest]
+    await second.reloadOne(id)
+    expect(windowPluginStatus(id, latest)).toEqual({ status: 'different', loaded: '1.0.0' })
+    expect(other.windowPluginStatus(id, latest)).toEqual({ status: 'same', loaded: '2' })
+    const setting = other.usePluginStore.getState().settings.find(o => o.item.key === 'onlyV2')!.item
+    other.writePluginSetting(id, setting, 'true')
+    expect(other.verifiedPluginSwitch(id)).toBe('V2')
+    await st().reloadOne(id)
+    expect(windowPluginStatus(id, latest)).toEqual({ status: 'same', loaded: '2' })
+    expect(verifiedPluginSwitch(id)).toBeUndefined()
+    env.sources = [{ ...latest, dir: 'moved' }]
+    await second.reloadOne(id)
+    expect(other.windowPluginStatus(id, env.sources[0]).status).toBe('same')
+    expect(other.verifiedPluginSwitch(id)).toBeUndefined()
+  })
+
+})
+
+it('maps a member accent in both modes and only lets its own disposer restore it', async () => {
+  const { memberAccent } = await import('./memberAccent')
+  const theme = { id: 'palette', label: 'Example', swatch: '#123456',
+    css: "[data-theme='palette'][data-mode='light']{--primary:#123456}[data-theme='palette'][data-mode='dark']{--primary:#abcdef}" }
+  const one = memberAccent(theme)!, two = memberAccent(theme)!
+  expect(memberAccent({ ...theme, css: '' })).toBeUndefined()
+  one.toggle()
+  expect(one.active()).toBe(true)
+  expect(document.head.textContent).toContain('#123456')
+  expect(document.head.textContent).toContain('#abcdef')
+  two.toggle()
+  one.clear()
+  expect(two.active()).toBe(true)
+  expect(document.head.textContent).toContain('--action-fill:var(--accent-ink)')
+  expect(document.head.textContent).toContain('--on-action:var(--on-accent-ink)')
+  document.documentElement.style.setProperty('--accent', '#998877')
+  await vi.waitFor(() => expect(two.active()).toBe(false))
+  document.documentElement.style.removeProperty('--accent')
+  expect(document.head.textContent).not.toContain('#abcdef')
 })

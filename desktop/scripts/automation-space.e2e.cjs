@@ -5,6 +5,7 @@ const path = require('path')
 const assert = require('node:assert/strict')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
+const { openAutomation } = require('./lib/uiux-electron.cjs')
 const ROOT = path.resolve(__dirname, '..')
 const OUT = process.env.AUTOMATION_ARTIFACT_DIR || path.join(os.tmpdir(), 'forsion-automation-space')
 const results = []
@@ -66,23 +67,20 @@ async function main() {
     }
     await win.waitForSelector('.dv-groupview', { timeout: 40000 })
     await win.locator('#tangu-splash').waitFor({ state: 'detached' })
-    const openSpace = async () => { await win.locator('button.rb-space').filter({ hasText: /^自动化$|^Automation$/ }).first().click() }
-    // Ribbon labels may be visually collapsed, so use the accessible title when needed.
-    const autoButton = win.locator('button.rb-space[aria-label="自动化"], button.rb-space[aria-label="Automation"]').first()
-    // 10-02 起上区只常驻 5 个 Space,自动化缺省收在「…」里:先点「…」展开再点,点完 collapse() 收起。
-    const revealAuto = async () => { if (!(await autoButton.isVisible().catch(() => false))) { await win.locator('.rb-top .rb-more').first().click().catch(() => {}); await win.waitForTimeout(300) } }
-    const collapse = () => win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click())
-    await revealAuto()
-    if (await autoButton.count()) { await autoButton.click(); await collapse() } else await openSpace()
+    // 12-12 起自动化并进 Tangu:左栏头「自动化」行下钻到规则列表,主区开 automation-detail(不再是 ribbon 上的 Space)。
+    assert.ok(await openAutomation(win), 'Tangu 左栏有「自动化」入口行')
     await win.waitForSelector('.auto-home')
+    // 11-22 起「入门与模板」菜单撤了(0cd81bc84):列表工具栏的「新建自动化」= 回首页,模板就在首页上。
     const showGuide = async () => {
-      await win.getByRole('button', { name: '自动化操作', exact: true }).click()
-      await win.getByRole('menuitem', { name: '入门与模板', exact: true }).click()
+      await win.locator('.t2sw-plug').getByRole('button', { name: /^(新建自动化|New automation)$/ }).first().click()
+      await win.locator('.auto-home').waitFor()
     }
     check('shared workspace collects navigation above the list in two compact rows', await win.locator('.t2sw-plug-list').evaluate((el) => el.getBoundingClientRect().top - el.closest('.t2sw-plug').getBoundingClientRect().top < 90))
     check('first visit offers four real starter templates', await win.locator('.auto-starter').count() === 4)
     await win.screenshot({ path: path.join(OUT, 'home-zh.png') })
-    for (const label of ['Muse 巡检', '史官记忆维护']) {
+    // 12-05 史官退场:「史官记忆维护」并进卜算子那一行(详情里看记忆补记)
+    check('no separate Historian system row', await win.locator('.t2sw-plug').getByText('史官记忆维护', { exact: true }).count() === 0)
+    for (const label of ['Muse 巡检']) {
       await win.locator('.t2sw-plug').getByText(label, { exact: true }).click()
       await win.getByRole('button', { name: '运行结果', exact: true }).click()
       await win.locator('.wb-extend .auto-runs').waitFor()
@@ -285,9 +283,7 @@ async function main() {
     await win.reload({ waitUntil: 'domcontentloaded' })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
     await win.waitForSelector('.dv-groupview', { timeout: 40000 })
-    await revealAuto()
-    await autoButton.click()
-    await collapse()
+    assert.ok(await openAutomation(win), 'Tangu 左栏有「自动化」入口行(重载后已在下钻态就不再点)')
     await win.locator('.auto-home').waitFor({ timeout: 30000 })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
     await win.locator('.auto-starter').first().click()

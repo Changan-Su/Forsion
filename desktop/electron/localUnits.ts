@@ -11,6 +11,7 @@
  *   · 标记文件分四种:不存在(ENOENT / ENOTDIR)、有效、对不上(别的 id / 通道)、读不出(没权限、坏 JSON)。
  *     只有「不存在」才可能当搬家;读不出一律当「不知道」,不据此改名册。名册里那一条照样留着,不替用户删。
  */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   accessSync, closeSync, constants as fsConstants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
@@ -19,7 +20,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
-  LOCAL_UNIT_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
+  LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
   isValidLocalUnitName, localUnitFolderName, parseLocalUnitMarker, parseLocalUnitRegistry,
   type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
@@ -128,15 +129,18 @@ export interface LocalUnitArgs {
   /** 合法的 id;写法不对 / 不是 id = null(按拒绝处理,不回落成默认那台)。 */
   id: string | null
   quit: boolean
+  background: boolean
 }
-/** 只认 `--forsion-unit=<id>` 与 `--forsion-unit-quit`;参数里从不带路径。 */
+/** 只认 `--forsion-unit=<id>`、`--forsion-unit-quit` 与 `--forsion-unit-background`;参数里从不带路径。 */
 export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
   let present = false
   let id: string | null = null
   let quit = false
+  let background = false
   for (const a of argv) {
     if (typeof a !== 'string') continue
     if (a === LOCAL_UNIT_QUIT_ARG) { quit = true; continue }
+    if (a === LOCAL_UNIT_BACKGROUND_ARG) { background = true; continue }
     if (a === LOCAL_UNIT_ARG) { present = true; continue }
     if (a.startsWith(`${LOCAL_UNIT_ARG}=`)) {
       const v = a.slice(LOCAL_UNIT_ARG.length + 1)
@@ -145,16 +149,16 @@ export function parseLocalUnitArgs(argv: readonly string[]): LocalUnitArgs {
       present = true
     }
   }
-  return { present, id: present ? id : null, quit }
+  return { present, id: present ? id : null, quit, background }
 }
 
 // ── 原子写 / 跨进程锁 ─────────────────────────────────────────────────────────────────
 
-function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true): void {
+export function writeAtomicSync(file: string, text: string, mine: () => boolean = () => true, mode = 0o644): void {
   const tmp = `${file}.${process.pid}-${randomUUID()}.tmp`
   let fd: number | undefined
   try {
-    fd = openSync(tmp, 'wx', 0o644)
+    fd = openSync(tmp, 'wx', mode)
     writeFileSync(fd, text, 'utf8')
     fsyncSync(fd)
     const closing = fd; fd = undefined; closeSync(closing)
@@ -208,37 +212,45 @@ function reclaimIfStale(lock: string, o: RegistryLockOptions): void {
   try { rmSync(aside, { force: true }) } catch { /* 留个孤儿文件,不影响锁 */ }
 }
 
-/** 持名册锁跑一段**同步**的读改写(持锁期间不让出事件循环)。等锁超过 5 秒抛错,绝不无锁硬写。 */
-export async function withRegistryLock<T>(file: string, fn: (mine: () => boolean) => T, o: RegistryLockOptions = {}): Promise<T> {
+function tryRegistryLock(file: string, o: RegistryLockOptions = {}): { mine(): boolean; release(): void } | null {
   const lock = `${file}.lock`
   const token = `${process.pid}-${randomUUID()}`
-  const deadline = Date.now() + (o.waitMs ?? REGISTRY_LOCK_WAIT_MS)
   mkdirSync(dirname(file), { recursive: true })
-  for (;;) {
-    let fd: number
-    try {
-      fd = openSync(lock, 'wx')
-    } catch (e) {
-      if (!LOCK_BUSY.has((e as NodeJS.ErrnoException).code ?? '')) throw e
-      reclaimIfStale(lock, o)
-      if (Date.now() > deadline) throw new Error(`${basename(file)} is locked by another Forsion process`)
-      await new Promise((r) => setTimeout(r, 10))
-      continue
-    }
-    try { writeSync(fd, token) } catch (e) {
-      try { closeSync(fd) } catch { /* ignore */ }
-      rmSync(lock, { force: true })
-      throw e
-    }
-    closeSync(fd)
-    break
-  }
-  const mine = (): boolean => { try { return readFileSync(lock, 'utf8') === token } catch { return false } }
+  let fd: number
   try {
-    return fn(mine)
-  } finally {
-    try { if (mine()) rmSync(lock, { force: true }) } catch { /* 删不掉就留给陈旧回收 */ }
+    fd = openSync(lock, 'wx')
+  } catch (e) {
+    if (!LOCK_BUSY.has((e as NodeJS.ErrnoException).code ?? '')) throw e
+    reclaimIfStale(lock, o)
+    return null
   }
+  try { writeSync(fd, token) } catch (e) {
+    try { closeSync(fd) } catch { /* ignore */ }
+    rmSync(lock, { force: true })
+    throw e
+  }
+  closeSync(fd)
+  const mine = (): boolean => { try { return readFileSync(lock, 'utf8') === token } catch { return false } }
+  return {
+    mine,
+    release() { try { if (mine()) rmSync(lock, { force: true }) } catch { /* 删不掉就留给陈旧回收 */ } },
+  }
+}
+
+async function acquireRegistryLock(file: string, o: RegistryLockOptions = {}): Promise<NonNullable<ReturnType<typeof tryRegistryLock>>> {
+  const deadline = Date.now() + (o.waitMs ?? REGISTRY_LOCK_WAIT_MS)
+  for (;;) {
+    const lock = tryRegistryLock(file, o)
+    if (lock) return lock
+    if (Date.now() > deadline) throw new Error(`${basename(file)} is locked by another Forsion process`)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+/** 持名册锁跑一段同步的读改写。等锁超过 5 秒抛错。 */
+export async function withRegistryLock<T>(file: string, fn: (mine: () => boolean) => T, o: RegistryLockOptions = {}): Promise<T> {
+  const lock = await acquireRegistryLock(file, o)
+  try { return fn(lock.mine) } finally { lock.release() }
 }
 
 // ── 名册 ─────────────────────────────────────────────────────────────────────────────
@@ -338,9 +350,9 @@ export function sameFolder(a: string, b: string): boolean {
 
 // ── 运行记录 ──────────────────────────────────────────────────────────────────────────
 
-export function writeLocalUnitRunRecord(appData: string, pid: number, startedAt = Date.now()): void {
+export function writeLocalUnitRunRecord(appData: string, pid: number, startedAt = Date.now(), mine?: () => boolean): void {
   mkdirSync(appData, { recursive: true })
-  writeAtomicSync(join(appData, LOCAL_UNIT_RUN_FILE), JSON.stringify({ pid, startedAt }))
+  writeAtomicSync(join(appData, LOCAL_UNIT_RUN_FILE), JSON.stringify({ pid, startedAt }), mine)
 }
 /** 只删自己写的那份(pid 对得上);同步,能在 process 'exit' 里调。 */
 export function clearLocalUnitRunRecord(appData: string, pid: number): void {
@@ -368,17 +380,101 @@ export type LocalUnitRunState = { state: 'running'; pid: number } | { state: 'st
  * 记录读不出 / 写坏了 = unknown(不知道 ≠ 没在跑:装更新与「从列表移除」都按在跑处理)。
  * 文件夹 Unit 启动时写不进运行记录就不往下跑(main.ts),所以「没有记录」才敢当没在跑。
  */
-export function localUnitRunState(appData: string, alive: (pid: number) => boolean = pidAlive): LocalUnitRunState {
+type UnitRunRecord = { state: 'record'; pid: number; raw: string }
+type UnitRunRead = UnitRunRecord | Exclude<LocalUnitRunState, { state: 'running' }>
+
+function readLocalUnitRunRecord(appData: string): UnitRunRead {
   let raw: string
   try { raw = readFileSync(join(appData, LOCAL_UNIT_RUN_FILE), 'utf8') } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     return code === 'ENOENT' || code === 'ENOTDIR' ? { state: 'stopped' } : { state: 'unknown', error: (e as Error).message }
   }
-  let pid: unknown
-  try { pid = (JSON.parse(raw) as { pid?: unknown })?.pid } catch (e) { return { state: 'unknown', error: `invalid JSON: ${(e as Error).message}` } }
+  let record: { pid?: unknown } | null
+  try { record = JSON.parse(raw) } catch (e) { return { state: 'unknown', error: `invalid JSON: ${(e as Error).message}` } }
+  const pid = record?.pid
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return { state: 'unknown', error: 'run record has no pid' }
-  return alive(pid) ? { state: 'running', pid } : { state: 'stopped' }
+  return { state: 'record', pid, raw }
 }
+
+export function localUnitRunState(appData: string, alive: (pid: number) => boolean = pidAlive): LocalUnitRunState {
+  const record = readLocalUnitRunRecord(appData)
+  if (record.state !== 'record') return record
+  return alive(record.pid) ? { state: 'running', pid: record.pid } : { state: 'stopped' }
+}
+
+/** Every running Unit was started with this literal switch. Unknown command
+ * line data stays busy. This does not rely on the wall clock or PID age. */
+function processCommandLine(pid: number): Promise<string | null> {
+  const windows = process.platform === 'win32'
+  const exe = windows
+    ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : '/bin/ps'
+  const args = windows
+    ? ['-NoProfile', '-NonInteractive', '-Command',
+        `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop).CommandLine`]
+    : ['-ww', '-o', 'command=', '-p', String(pid)]
+  return new Promise((resolve) => {
+    execFile(exe, args, { windowsHide: true, timeout: 8_000 }, (err, stdout) => {
+      resolve(err ? null : stdout.trim() || null)
+    })
+  })
+}
+
+export async function localUnitsRunning(
+  file: string, commandLine: (pid: number) => Promise<string | null> = processCommandLine,
+): Promise<boolean> {
+  const read = readLocalUnitRegistry(file)
+  if (read.state !== 'ok') return true
+  for (const unit of read.registry.units) {
+    const appData = localUnitPaths(unit.path).appData
+    const record = readLocalUnitRunRecord(appData)
+    if (record.state === 'unknown') return true
+    if (record.state !== 'record' || !pidAlive(record.pid)) continue
+    const argv = await commandLine(record.pid)
+    // Windows WMI returns the raw command line. Quoting the value (or pieces of
+    // it) is valid, so treat any occurrence of this Unit ID as possible liveness.
+    if (!argv || argv.replace(/"/g, '').toLowerCase().includes(unit.id.toLowerCase())) return true
+    // The process probe ran outside the lock. A new Unit may have replaced the record.
+    const unchanged = await withRegistryLock(file, (mine) => {
+      const now = readLocalUnitRunRecord(appData)
+      if (now.state === 'stopped') return true
+      if (now.state !== 'record' || now.raw !== record.raw || !mine()) return false
+      rmSync(join(appData, LOCAL_UNIT_RUN_FILE), { force: true })
+      return true
+    })
+    if (!unchanged) return true
+  }
+  return false
+}
+
+/** Synchronous recheck after draining. The earlier probe already handled
+ * stale PIDs, so any remaining live or unknown record blocks the hand-off. */
+export function localUnitsMayBeRunning(file: string): boolean {
+  const read = readLocalUnitRegistry(file)
+  return read.state !== 'ok' || read.registry.units.some((u) => localUnitRunState(localUnitPaths(u.path).appData).state !== 'stopped')
+}
+
+/** Prevent a shortcut launch between the last Unit check and the installer call.
+ * A Windows hand-off keeps this owner lock until the old app actually exits. */
+export async function reserveLocalUnitInstall(file: string): Promise<{ release(): void } | null> {
+  const lock = await acquireRegistryLock(file)
+  try {
+    if (!localUnitsMayBeRunning(file) && lock.mine()) {
+      const release = (): void => {
+        process.removeListener('exit', release)
+        lock.release()
+      }
+      process.once('exit', release)
+      return { release }
+    }
+  } catch (err) {
+    lock.release()
+    throw err
+  }
+  lock.release()
+  return null
+}
+
 /** 记录里的 pid 还活着 → pid;别的 → null(只给「显示」用;要做决定的地方用 localUnitRunState)。 */
 export function localUnitRunningPid(appData: string, alive: (pid: number) => boolean = pidAlive): number | null {
   const s = localUnitRunState(appData, alive)
@@ -388,7 +484,7 @@ export function localUnitRunningPid(appData: string, alive: (pid: number) => boo
 // ── 启动时的核对(只读,不建任何目录) ──────────────────────────────────────────────────
 
 /** 启动被拒的原因(各有中英文说明);overlap = 文件夹和默认那台的数据沾边;unwritable = 运行记录写不进去;env_outside = 自己 .env 里的路径指出了文件夹(见 main.ts)。 */
-export type LocalUnitLaunchRefusal = 'bad_arg' | 'registry_unreadable' | 'not_found' | 'missing' | 'mismatch' | 'channel_mismatch' | 'unsafe' | 'overlap' | 'unwritable' | 'env_outside'
+export type LocalUnitLaunchRefusal = 'bad_arg' | 'registry_unreadable' | 'not_found' | 'missing' | 'mismatch' | 'channel_mismatch' | 'unsafe' | 'overlap' | 'unwritable' | 'env_outside' | 'registry_busy'
 export type LocalUnitLaunch =
   | { ok: true; id: string; marker: LocalUnitMarker; paths: LocalUnitPaths }
   | { ok: false; reason: LocalUnitLaunchRefusal }
@@ -410,6 +506,32 @@ export function resolveLocalUnitLaunch(o: { id: string | null; registryFile: str
   if (!localUnitFolderSafe(dir)) return { ok: false, reason: 'unsafe' }
   if (localUnitOverlap(dir, o.guard)) return { ok: false, reason: 'overlap' }
   return { ok: true, id: o.id, marker: m.marker, paths: localUnitPaths(dir) }
+}
+
+/** Called after acquiring the Unit's Electron singleton, before starting any work.
+ * Resolve again under the registry lock so removal and run publication cannot both win. */
+export function registerLocalUnitRun(
+  options: Parameters<typeof resolveLocalUnitLaunch>[0] & { paths: LocalUnitPaths },
+): LocalUnitLaunchRefusal | null {
+  // The main process must finish registration before Electron becomes ready.
+  // A brief bounded wait lets ordinary concurrent roster edits finish first.
+  const deadline = performance.now() + 500
+  const sleeper = new Int32Array(new SharedArrayBuffer(4))
+  let lock = tryRegistryLock(options.registryFile)
+  while (!lock && performance.now() < deadline) {
+    Atomics.wait(sleeper, 0, 0, 10)
+    lock = tryRegistryLock(options.registryFile)
+  }
+  if (!lock) return 'registry_busy'
+  try {
+    const unit = resolveLocalUnitLaunch(options)
+    if (!unit.ok) return unit.reason
+    if (unit.paths.dir !== options.paths.dir) return 'mismatch'
+    writeLocalUnitRunRecord(unit.paths.appData, process.pid, Date.now(), lock.mine)
+    return null
+  } finally {
+    lock.release()
+  }
 }
 
 // ── 列表 ─────────────────────────────────────────────────────────────────────────────
@@ -437,7 +559,7 @@ const TEXT_FALLBACK: Record<LocalUnitsTextKey, string> = {
 }
 const textOf = (ctx: LocalUnitsContext, k: LocalUnitsTextKey): string => ctx.text?.(k) ?? TEXT_FALLBACK[k]
 
-function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
+export function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): LocalUnitRow {
   const home = ctx.home ?? homedir()
   const current = ctx.self?.id === entry.id
   const base = { id: entry.id, path: entry.path, displayPath: localUnitDisplayPath(entry.path, home), current }
@@ -448,7 +570,7 @@ function rowFor(entry: { id: string; path: string }, ctx: LocalUnitsContext): Lo
   if (marker.id !== entry.id || marker.channel !== ctx.channel) return { ...base, name: marker.name, icon: marker.icon, state: 'mismatch' }
   // 运行记录读不出 = 不知道:按在跑显示(和装更新、从列表移除同一口径)
   const running = current || localUnitRunState(localUnitPaths(entry.path).appData, ctx.alive).state !== 'stopped'
-  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped' }
+  return { ...base, name: marker.name, icon: marker.icon, state: running ? 'running' : 'stopped', ...(marker.org ? { org: marker.org } : {}) }
 }
 
 export function listLocalUnits(ctx: LocalUnitsContext & { defaultParent: string }): LocalUnitsSnapshot {
@@ -492,6 +614,18 @@ export function lookupLocalUnit(ctx: LocalUnitsContext, id: unknown):
 
 const cleanIcon = (v: unknown): string => (typeof v === 'string' ? Array.from(v.trim()).slice(0, ICON_MAX).join('') : '')
 
+/** 放 Unit 文件夹的父目录:真实路径;不是目录 / 写不了 = null。只有缺省父目录替用户建。 */
+export function localUnitParent(dir: unknown, defaultParent: string): string | null {
+  if (typeof dir !== 'string' || !isAbsolute(dir)) return null
+  const abs = resolve(dir)
+  try {
+    if (abs === resolve(defaultParent)) mkdirSync(abs, { recursive: true })
+    if (!statSync(abs).isDirectory()) return null
+    accessSync(abs, fsConstants.W_OK)
+  } catch { return null }
+  return realOrNull(abs)
+}
+
 /** 新建:名字 → 文件夹名;目标已存在 → path_exists;写标记、建三个子目录、登记。不打开。登记失败 → 把刚建的文件夹收掉。 */
 export async function createLocalUnit(ctx: LocalUnitsContext & {
   name: unknown; icon: unknown; parentDir?: unknown; defaultParent: string; now?: number; newId?: () => string
@@ -502,15 +636,7 @@ export async function createLocalUnit(ctx: LocalUnitsContext & {
   if (!folder) return fail('name_invalid')
   const pre = readLocalUnitRegistry(ctx.registryFile)
   if (pre.state !== 'ok') return fail('registry_unreadable', pre.error) // 先判,不在读不出名册时往盘上建东西
-  const parentIn = ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir
-  if (typeof parentIn !== 'string' || !isAbsolute(parentIn)) return fail('parent_invalid')
-  const parentAbs = resolve(parentIn)
-  try {
-    if (parentAbs === resolve(ctx.defaultParent)) mkdirSync(parentAbs, { recursive: true }) // 只有缺省父目录替用户建
-    if (!statSync(parentAbs).isDirectory()) return fail('parent_invalid')
-    accessSync(parentAbs, fsConstants.W_OK)
-  } catch { return fail('parent_invalid') }
-  const parent = realOrNull(parentAbs)
+  const parent = localUnitParent(ctx.parentDir === undefined || ctx.parentDir === null || ctx.parentDir === '' ? ctx.defaultParent : ctx.parentDir, ctx.defaultParent)
   if (!parent) return fail('parent_invalid')
   const target = join(parent, folder)
   if (dirname(target) !== parent || basename(target) !== folder) return fail('name_invalid')
@@ -667,7 +793,7 @@ export async function quitLocalUnitsForInstall(o: {
  *     TANGU_USER_ID;
  *   · 连到这一份的进程 / 端口:TANGU_BACKEND_URL、TANGU_PORT、TANGU_HOST、TANGU_MCP_OAUTH_PORT、TANGU_BROWSER_EXTENSION(_PORT)、
  *     PI_CU_SOCKET_PATH、FORSION_HOST_STDIN;
- *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、ELECTRON_RUN_AS_NODE。
+ *   · 身份 / 角色:FORSION_SANDBOX*、TANGU_SANDBOX、FORSION_UNIT*、FORSION_ACCOUNT_SYNC、ELECTRON_RUN_AS_NODE。
  * 留着的是整机通用的(云端地址、Node / bash / Python 路径、台架开关、开发版的渲染层地址……)。
  */
 export const SPAWN_ENV_STRIP = new RegExp(`^(${[
@@ -677,7 +803,7 @@ export const SPAWN_ENV_STRIP = new RegExp(`^(${[
   'TANGU_TOKEN', 'TANGU_TOKEN_FILE', 'TANGU_LOCAL_TOKEN', 'TANGU_REMOTE_MARK_SECRET', 'TANGU_USER_ID',
   'TANGU_BACKEND_URL', 'TANGU_PORT', 'TANGU_HOST', 'TANGU_MCP_OAUTH_PORT', 'TANGU_BROWSER_EXTENSION', 'TANGU_BROWSER_EXTENSION_PORT',
   'PI_CU_SOCKET_PATH', 'FORSION_HOST_STDIN',
-  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'ELECTRON_RUN_AS_NODE',
+  'FORSION_SANDBOX.*', 'TANGU_SANDBOX', 'FORSION_UNIT.*', 'FORSION_ACCOUNT_SYNC', 'ELECTRON_RUN_AS_NODE',
 ].join('|')})$`)
 export function localUnitSpawnEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
@@ -736,13 +862,14 @@ export const FOLDER_UNIT_PATH_ENV = ['FORSION_DEFAULT_CALENDAR', 'TANGU_TOKEN_FI
 
 /** 拉起参数:开发版的 appPath、这一家实例共用的 --user-data-dir(只在本进程启动时就带着它时才转交:它定的是「哪一台是默认那台」,
  *  台架靠它隔离;安装版平时没有)、目标 Unit 的 id、退出请求、要转交给默认那台的链接 / 文件。 */
-export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; forward?: readonly string[] }): string[] {
+export function localUnitSpawnArgs(o: { appArgs: readonly string[]; userDataDirSwitch?: string | null; unitId?: string; quit?: boolean; background?: boolean; forward?: readonly string[] }): string[] {
   if (o.unitId !== undefined && !isLocalUnitId(o.unitId)) throw new Error('invalid local Unit id')
   return [
     ...o.appArgs,
     ...(o.userDataDirSwitch ? [`--user-data-dir=${o.userDataDirSwitch}`] : []),
     ...(o.unitId ? [`${LOCAL_UNIT_ARG}=${o.unitId}`] : []),
     ...(o.quit ? [LOCAL_UNIT_QUIT_ARG] : []),
+    ...(o.background ? [LOCAL_UNIT_BACKGROUND_ARG] : []),
     ...(o.forward ?? []),
   ]
 }

@@ -70,7 +70,8 @@ const fetchAs = async (path: string, ctx: any): Promise<string> => String(await 
 describe('web_fetch on a script-rendered page', () => {
   it('says the text is missing, points at browser_navigate, and says a refetch is useless', async () => {
     const r = await fetchAs('/shell', host);
-    expect(r).toContain(`\n${TITLE}\n\n[note] `); // 抽出来的只有标题,尾注紧跟其后
+    // 抽出来的只有标题;它在网页围栏里(12-07,webFence.ts),尾注是引擎的话、紧跟在收尾标签后面
+    expect(r).toMatch(new RegExp(`\\n${TITLE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n</web_data_[0-9a-f]{12}>\\n\\n\\[note\\] `));
     expect(r.endsWith(jsShellNote('ready'))).toBe(true);
     expect(r).toMatch(/most likely rendered by JavaScript/);
     expect(r).toMatch(/open this URL with browser_navigate/);

@@ -72,6 +72,9 @@ export const fs = {
       else await Filesystem.deleteFile({ path, directory: DIR })
     } catch (e) { if (!opts?.force) throw e }
   },
+  async rmdir(abs: string): Promise<void> {
+    await Filesystem.rmdir({ path: cap(abs), directory: DIR, recursive: false })
+  },
   async unlink(abs: string): Promise<void> {
     await Filesystem.deleteFile({ path: cap(abs), directory: DIR })
   },

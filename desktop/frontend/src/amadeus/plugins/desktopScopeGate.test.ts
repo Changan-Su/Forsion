@@ -44,6 +44,7 @@ describe('defaultOff built-ins', () => {
   const builtin = (id: string, defaultOff = true): Plugin => ({ id, name: id, version: '1', builtin: true, defaultOff, setup: () => {} })
 
   it('first sight: switched off and remembered', () => {
+    localStorage.setItem('amadeus.plugins.disabled', JSON.stringify(['x']))
     const next = seedDefaultOff([builtin('voice-input'), builtin('other', false)], ['x'])
     expect(next).toEqual(['x', 'voice-input'])
     expect(JSON.parse(localStorage.getItem('amadeus.plugins.disabled')!)).toEqual(['x', 'voice-input'])

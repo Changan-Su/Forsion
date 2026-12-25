@@ -222,7 +222,7 @@ export function VoiceSamplePicker({ onChange, disabled }: { onChange: (s: VoiceS
   const r = sample?.report
   const line = (kind: 'ok' | 'warn' | 'block', text: string, key: string) => (
     <div key={key} className={`voice-sample-check voice-sample-check--${kind}`} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--ui-font-meta, 12px)', lineHeight: 1.5 }}>
-      <span style={{ flex: 'none', marginTop: 2, color: kind === 'ok' ? 'var(--ok)' : kind === 'warn' ? 'var(--warning)' : 'var(--danger)' }}>
+      <span style={{ flex: 'none', marginTop: 2, color: kind === 'ok' ? 'var(--green)' : kind === 'warn' ? 'var(--warning)' : 'var(--danger)' }}>
         {kind === 'ok' ? <Check size={12} /> : kind === 'warn' ? <AlertTriangle size={12} /> : <XCircle size={12} />}
       </span>
       <span>{text}</span>

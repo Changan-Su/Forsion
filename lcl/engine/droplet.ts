@@ -28,6 +28,7 @@
  *  源被关在别的层叠上下文里、z-index 抬不过液体层时(账号卡的头像),液体层按源的轮廓挖洞,源照样露在上面。 */
 import { UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
 import { reducedMotion } from './spring'
+import { dropletFilter, FILTER_ID } from './dropletFilter'
 
 export interface DropletOptions {
   /** 液体颜色;缺省 = 面板自身的 background-color。 */
@@ -48,7 +49,6 @@ export interface Droplet {
   reopen?(): boolean
 }
 
-const FILTER_ID = 'lcl-droplet-goo'
 const POURING = 'lcl-droplet-pouring'
 const PAD = 24 // 液体层比源 + 面板的外接框大一圈:模糊和鼓起都不被裁
 
@@ -59,9 +59,7 @@ function ensureFilter(): void {
   svg.setAttribute('width', '0')
   svg.setAttribute('height', '0')
   svg.style.position = 'absolute'
-  svg.innerHTML = `<filter id="${FILTER_ID}" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">`
-    + '<feGaussianBlur in="SourceGraphic" stdDeviation="7" result="b"/>'
-    + '<feColorMatrix in="b" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"/></filter>'
+  svg.innerHTML = dropletFilter
   document.body.appendChild(svg)
 }
 
@@ -254,12 +252,15 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   const fill = splitAlpha(opts.color ?? pcs.backgroundColor)
   const radius = parseFloat(pcs.borderTopLeftRadius) || 12
   let pz = zoomOf(panel)
+  // Read the live computed styles before inserting children or changing the source.
+  const panelZ = parseInt(pcs.zIndex, 10) || 1
+  const staticSource = getComputedStyle(source).position === 'static'
 
   // 液体层:面板前面的兄弟节点,框住源 + 面板;层级比面板低一档(源按钮压在它上面,见 engine.css)
   const layer = document.createElement('div')
   layer.className = 'lcl-droplet'
   layer.setAttribute('aria-hidden', 'true')
-  layer.style.zIndex = String((parseInt(pcs.zIndex, 10) || 1) - 1)
+  layer.style.zIndex = String(panelZ - 1)
   if (fill.alpha < 1) layer.style.opacity = String(fill.alpha)
   panel.parentElement.insertBefore(layer, panel)
   const blob = (): HTMLElement => {
@@ -270,8 +271,8 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   }
   // 源压在液体层上面(图标 / 「+N」字样始终看得见),收尾还原
   const srcWas = { position: source.style.position, zIndex: source.style.zIndex }
-  if (getComputedStyle(source).position === 'static') source.style.position = 'relative'
-  source.style.zIndex = String((parseInt(pcs.zIndex, 10) || 1) + 1)
+  if (staticSource) source.style.position = 'relative'
+  source.style.zIndex = String(panelZ + 1)
   // 只还原一次:倒放中途被 cancel() 后马上又对同一个源流出新的一滴,旧倒放的 finally 晚一拍才到,不能把新那滴抬的层级撤掉
   let restored = false
   const restoreSource = (): void => {
@@ -282,7 +283,7 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   }
   const srcBlob = blob()
   const body = blob()
-  const placeSurface = (): void => {
+  const placeSurface = () => {
     const x = Math.min(s.left, pr.left) - PAD, y = Math.min(s.top, pr.top) - PAD
     const width = Math.max(s.right, pr.right) + PAD - x, height = Math.max(s.bottom, pr.bottom) + PAD - y
     const z = positionMotionLayer(layer, x, y, width, height)
@@ -292,11 +293,13 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
     const srcR = (radiusOf(source, source.offsetWidth, source.offsetHeight) || 8) * zoomOf(source)
     place(srcBlob, s, srcR)
     place(body, pr, 0)
-    if ('hole' in layer.dataset) {
+    const cutHole = (): void => {
       layer.style.maskImage = holeMask(width / z, height / z, { x: (s.left - x) / z, y: (s.top - y) / z, w: s.width / z, h: s.height / z, r: srcR / z })
     }
+    if ('hole' in layer.dataset) cutHole()
+    return cutHole
   }
-  placeSurface()
+  const cutInitialHole = placeSurface()
   // 源被自己的层叠上下文关在液体层下面(账号卡:头像在 .shell-host 的 isolation 里,面板 portal 在 body 上,
   // 上面抬的 z-index 出不了那个上下文):命中测试看源中心最上面是不是液体,是就在液体层上按源的轮廓挖个洞,
   // 源从洞里露出来 —— 看起来仍是「源压在液体上」。能压上去的(悬停预览、「+N」、目录)不挖,液体照常垫在图标底下。
@@ -306,7 +309,7 @@ export function emergeDroplet(source: HTMLElement, panel: HTMLElement, opts: Dro
   if (hit && layer.contains(hit)) {
     Object.assign(layer.style, { maskSize: '100% 100%', maskRepeat: 'no-repeat' })
     layer.dataset.hole = ''
-    placeSurface()
+    cutInitialHole()
   }
 
   // 三段同一时间轴:源鼓起再缩没(丝在 0.6 断)/ 液体从一滴胀成面板 / 面板的裁切跟着液体

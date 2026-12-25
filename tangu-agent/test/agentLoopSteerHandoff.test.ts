@@ -8,12 +8,13 @@
  *   ④ 移交后到上限 → 停掉,起一轮告诉模型 [timed_out]
  *   ⑤ 停掉那一轮 → 被移交的命令一并停,不起轮
  *   ⑥ run_background 起的进程结束 → 不唤醒
- *   ⑦ 同一批两条串行命令:一条插话只移交正在跑的那条,后一条照常前台跑完(不并发)
+ *   ⑦ 同一批两条串行命令:一条插话只移交正在跑的那条,后一条须先看插话再决定(不并发)
  *   ⑧ 远端发来的插话不移交本机前台命令
+ *   到时限(没有插话)走同一条移交路:结局交回、同批后面的命令不并发、停止一并停、无人值守仍停掉
  *   ⑨ 交回那一轮的审批跟那一轮同口径(TUI 快照档不被换成会话档、发方上限照抄),Agent 跟会话此刻选着的
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -27,6 +28,7 @@ import { createRun, getRun } from '../src/services/runStore.js';
 import { subscribe } from '../src/services/eventBus.js';
 import { enqueueRun, enqueueSteer, abortRun } from '../src/services/agentLoop.js';
 import { BACKGROUND_UPDATE_OPEN } from '../src/services/steerHandoff.js';
+import { BACKGROUND_UPDATE_HEADERS } from '../src/contracts/approvalQueue.js';
 import { disposeAllProcesses, listProcesses } from '../src/tools/processRegistry.js';
 
 const USER = 'u1';
@@ -79,9 +81,9 @@ afterEach(async () => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const usage = { prompt_tokens: 10, completion_tokens: 10 };
-const bash = (id: string, command: string) => () => ({
+const bash = (id: string, command: string, timeout_ms?: number) => () => ({
   content: '', reasoning: '', finishReason: 'stop', usage,
-  toolCalls: [{ id, type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ command }) } }],
+  toolCalls: [{ id, type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ command, timeout_ms }) } }],
 });
 const background = (id: string, command: string) => () => ({
   content: '', reasoning: '', finishReason: 'stop', usage,
@@ -257,7 +259,7 @@ describe('长命令不挡插话', () => {
     expect(payloads.length).toBe(2);
   });
 
-  it('⑦ 同一批两条串行命令:插话只移交正在跑的那条,后一条照常前台跑完', async () => {
+  it('⑦ 同一批两条串行命令:插话只移交正在跑的那条,后一条须先看插话再决定', async () => {
     script = [
       () => ({
         content: '', reasoning: '', finishReason: 'stop', usage,
@@ -266,6 +268,7 @@ describe('长命令不挡插话', () => {
           { id: 'c-b', type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ command: 'sleep 1.5; echo B-DONE' }) } },
         ],
       }),
+      bash('fresh-b', 'echo B-DONE'),
       finalStep('Port 22.'),
       finalStep('A finished too.'),
     ];
@@ -273,9 +276,8 @@ describe('长命令不挡插话', () => {
     expect((await r.settled()).status).toBe('done');
     const tools = toolMsgs(payloads[1]);
     expect(tools[0]).toMatch(/Moved to the background/);
-    // 后一条没被同一句插话挤进后台:前台跑完、带退出码
-    expect(tools[1]).toContain('B-DONE');
-    expect(tools[1]).toMatch(/exit_code: 0/);
+    expect(tools[1]).toMatch(/not run/i);
+    expect(toolMsgs(payloads[2]).at(-1)).toContain('B-DONE');
     expect(tools[1]).not.toMatch(/Moved to the background/);
     expect(listProcesses('S').filter((p) => p.handoff).map((p) => p.handoff!.toolCallId)).toEqual(['c-a']);
     const [proc] = listProcesses('S');
@@ -328,5 +330,81 @@ describe('长命令不挡插话', () => {
     const wake = await wakeRun();
     expect(inputOf(wake).bgFollowSession).toBe(true);
     expect(inputOf(wake).approvalCap).toBeUndefined();
+  }, 30_000);
+});
+
+describe('到时限移交', () => {
+  const updateIn = (p: any) => userMsgs(p).find((u) => u.startsWith(BACKGROUND_UPDATE_OPEN));
+
+  it('这一轮已收尾 → 命令跑完后起一轮交回真实结局;命令只跑一次', async () => {
+    script = [bash('c-slow', "echo run >> count; sleep 2; printf 'SLOW-%s' MARK; exit 5", 500), finalStep('Still running.'), finalStep('It failed with 5.')];
+    const r = await start();
+    expect((await r.settled()).status).toBe('done');
+    expect(toolMsgs(payloads[1])[0]).toContain('Still running: this command reached its 500ms time limit');
+    const [proc] = listProcesses('S');
+    expect(proc).toMatchObject({ status: 'running', handoff: { reason: 'timeout', toolCallId: 'c-slow' } });
+    expect((await wakeRun()).status).toBe('done');
+    const update = updateIn(payloads[2])!;
+    expect(update).toContain(BACKGROUND_UPDATE_HEADERS.any);
+    expect(update).toContain('exited with code 5');
+    expect(update).not.toContain('SLOW-MARK');
+    expect(readFileSync(join(ws, 'count'), 'utf8')).toBe('run\n');
+    expect((await runsOf()).length).toBe(2);
+    const rows = await query<any[]>(`SELECT tool_results FROM chat_messages WHERE session_id = 'S' AND tool_results LIKE '%c-slow%'`);
+    const saved = rows.flatMap((x) => (typeof x.tool_results === 'string' ? JSON.parse(x.tool_results) : x.tool_results)).find((x: any) => x.tool_call_id === 'c-slow');
+    expect(saved).toMatchObject({ isError: false, metadata: { shellRunning: true } });
+  }, 30_000);
+
+  it('同一批里后面的命令和改文件不与它并发,读文件照常;下一批不受影响', async () => {
+    const call = (id: string, name: string, args: unknown) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+    script = [
+      () => ({ content: '', reasoning: '', finishReason: 'stop', usage, toolCalls: [
+        call('c-build', 'run_bash', { command: 'sleep 3', timeout_ms: 300 }),
+        call('c-test', 'run_bash', { command: 'touch ran-too-early' }),
+        call('c-write', 'write_file', { path: 'early.txt', content: 'x' }),
+        call('c-list', 'list_dir', { path: '.' }),
+      ] }),
+      bash('c-other', 'echo INDEPENDENT'),
+      finalStep('Still building.'),
+      finalStep('Built.'),
+    ];
+    const r = await start();
+    expect((await r.settled()).status).toBe('done');
+    const [build, test, write, list] = toolMsgs(payloads[1]);
+    expect(build).toContain('Still running:');
+    expect(test).toContain('Not run: an earlier command in this same batch is still running');
+    expect(write).toContain('Not run: an earlier command in this same batch is still running');
+    expect(list).not.toContain('Not run');
+    expect(existsSync(join(ws, 'ran-too-early'))).toBe(false);
+    expect(existsSync(join(ws, 'early.txt'))).toBe(false);
+    expect(toolMsgs(payloads[2]).at(-1)).toContain('INDEPENDENT');
+    await wakeRun();
+  }, 30_000);
+
+  it('用户停掉这一轮 → 移交的命令一并停,不起轮', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    script = [bash('c-hang', 'sleep 30', 300), async () => { await held; return finalStep('never')(); }];
+    const r = await start();
+    for (let i = 0; i < 200 && payloads.length < 2; i++) await sleep(20);
+    const [proc] = listProcesses('S');
+    expect(proc.status).toBe('running');
+    abortRun(r.runId, { byUser: true });
+    release();
+    expect((await r.settled()).status).toBe('aborted');
+    for (let i = 0; i < 200 && !proc.handoff?.closed; i++) await sleep(20);
+    expect(proc.killRequested).toBe(true);
+    await sleep(300);
+    expect((await runsOf()).length).toBe(1);
+  }, 30_000);
+
+  // Muse 与自动化同归 runCategory 的 unattended(remoteActivity.test.ts 钉着),Muse 的 run 另要预算环境才起得来,这里用自动化代表。
+  it('无人值守的 run → 到时限仍停掉,不留后台进程', async () => {
+    script = [bash('c-auto', 'sleep 20', 300), finalStep('Timed out.')];
+    const r = await start({ input: { agentConfig: { execMode: 'host', cwd: ws, approvalMode: 'full-auto', automationOrigin: 'rule-1' } } });
+    const run = await r.settled();
+    expect(run.status).toBe('done');
+    expect(toolMsgs(payloads[1])[0]).toContain('timed out after 300ms; process group killed');
+    expect(listProcesses('S')).toEqual([]);
   }, 30_000);
 });

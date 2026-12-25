@@ -3,8 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- frame-src:Extend 安全页内嵌的微信扫码框(应用内绑定),扫完在框里导航到 api.forsion.net 的回调,两个源都要;同桌面 frontend/index.html。 -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' http://localhost:* http://127.0.0.1:* https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:* https://liteapp.weixin.qq.com; media-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' https://open.weixin.qq.com https://api.forsion.net" />
+    <!-- frame-src:Extend 安全页内嵌的微信扫码框(应用内绑定),扫完在框里导航到 api.forsion.net 的回调,两个源都要;同桌面 frontend/index.html。
+         youtube-nocookie / player.bilibili.com 是笔记里 ![[视频链接]] 的播放器和插件里的视频播放(两家官方外链播放器,只放这两个源),
+         同桌面那份;缺了页面不报错,播放器位置只剩浏览器的「内容已拦截」。www.bilibili.com/blackboard/webplayer/ 是手机浏览器里
+         B 站播放器自己跳去的手机版(player.html 用脚本换到 mbplayer.html),只写这个路径;注意路径只管直接导航,经 3xx 跳转后
+         浏览器只比对主机,所以实际是 www.bilibili.com 的页面经跳转都进得来(落点仍是第三方站)。桌面 Electron 不是手机 UA,用不到。
+         手机 App 有意不放(见 mobile/index.html),
+         三份的口径由 desktop/frontend/src/amadeus/components/videoEmbed.test.ts 钉住。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' http://localhost:* http://127.0.0.1:* https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:* https://liteapp.weixin.qq.com; media-src 'self' blob: data: https: http://localhost:* http://127.0.0.1:*; frame-src 'self' https://www.youtube-nocookie.com https://player.bilibili.com https://www.bilibili.com/blackboard/webplayer/ https://open.weixin.qq.com https://api.forsion.net" />
     <title>Forsion</title>
     <!-- /shared 由 dev 代理与 nginx 一并转到 server(同 auth/pay 等页),省一份副本、永不走样。 -->
     <link rel="icon" type="image/svg+xml" href="/shared/Forsion-LOGO3.svg" />
@@ -14,14 +20,24 @@
       (function () {
         try {
           var mode = localStorage.getItem('forsion_theme') === 'dark' ? 'dark' : 'light';
-          var glass = localStorage.getItem('forsion_glass') === 'off' ? 'off' : 'on';
+          // 毛玻璃:存过就照用户的;没存过按平台缺省 —— Windows 桌面关,其余开(同 desktop theme/glassDefault.ts)。
+          var glassRaw = localStorage.getItem('forsion_glass');
+          var glassWin = !!(window.tangu && window.tangu.platform === 'win32');
+          var glass = glassRaw === 'off' ? 'off' : glassRaw === 'on' ? 'on' : (glassWin ? 'off' : 'on');
           var flat = localStorage.getItem('forsion_theme_flat') === '1' ? '1' : '0';
           var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
           var legacy = MIG[localStorage.getItem('forsion_theme_preset')] || null;
-          var lang = localStorage.getItem('forsion_theme_lang') || (legacy ? legacy[0] : 'lovable');
+          // 退役的设计语言(表同 desktop theme/retiredLanguage.ts,四处一起改):首帧按迁移后的语言画,写回由启动迁移做。
+          var RETIRED = { 'genesis-glass': 'genesis-2' };
+          var langRaw = localStorage.getItem('forsion_theme_lang');
+          if (localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw)) langRaw = RETIRED[langRaw];
+          // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
+          // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
+          var unchosen = !langRaw && !legacy && (localStorage.getItem('forsion_tangu_onboarding_done') === null || localStorage.getItem('forsion.onboarding.genesis2.v1') !== null);
+          var lang = langRaw || (legacy ? legacy[0] : (unchosen ? 'genesis-2' : 'lovable'));
           if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';
-          var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'custom'];
-          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : 'cream');
+          var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2', 'custom'];
+          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
           if (SKINS.indexOf(skin) < 0) skin = 'cream';
           // 背景色轴:未设过 = 承接主题色 id(= 拆轴前的整套配色),与 registry.resolveInitialBg 同口径。
           var bg = localStorage.getItem('forsion_theme_bg') || skin;
@@ -37,7 +53,7 @@
           // 首帧安全底色:值须与 desktop/frontend/index.html 的同名表一致(那份是真源)。
           var BG = {
             cream: ['#f8f7f6', '#2a292b'], coral: ['#f6ede6', '#2b2520'], teal: ['#f5f5f7', '#1c1c1e'],
-            lavender: ['#f1edf7', '#26252b'], zhi: ['#eaf3f9', '#21272c'], sage: ['#ecf3e9', '#232723'], ink: ['#f7f6f3', '#201f1d'], custom: ['#f6f6f7', '#1b1b1d']
+            lavender: ['#f1edf7', '#26252b'], zhi: ['#eaf3f9', '#21272c'], sage: ['#ecf3e9', '#232723'], ink: ['#f7f6f3', '#201f1d'], genesis2: ['#f8f7f6', '#1a1a1a'], custom: ['#f6f6f7', '#1b1b1d']
           };
           root.style.background = (BG[bg] || BG.cream)[mode === 'dark' ? 1 : 0];
         } catch (e) { /* private mode */ }

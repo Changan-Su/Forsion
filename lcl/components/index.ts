@@ -24,3 +24,5 @@ export { UploadRing, UploadBar, createUploadRing, createUploadBar } from './Uplo
  *  插件走 ctx.ui.mountToolIsland(宿主摆位置、那一排、四角)。 */
 export { ToolIsland } from './ToolIsland'
 export type { ToolIslandTool, ToolIslandItem } from './ToolIsland'
+export { Surface } from './Surface'
+export type { SurfaceProps, SurfaceType, SurfaceElevation } from './Surface'

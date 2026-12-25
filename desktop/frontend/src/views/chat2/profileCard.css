@@ -7,7 +7,7 @@
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-body); line-height: 1.45; text-align: left;
   -webkit-app-region: no-drag;
 }
@@ -40,7 +40,7 @@
 .pc-menu {
   position: absolute; right: 0; top: 32px; min-width: 168px; padding: var(--menu-shell-padding);
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
-  border: var(--border-width) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md); box-shadow: var(--card-shadow);
+  border: var(--border-width) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md); box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .pc-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 9px; border-radius: var(--radius-sm); text-align: left; white-space: nowrap; }
 .pc-menu button svg { flex: none; color: var(--text-muted); }
@@ -82,3 +82,20 @@
 .t2-name-hit, .t2-username[data-profile] { cursor: pointer; border-radius: var(--radius-xs); transition: background var(--duration-fast) var(--ease-calm), box-shadow var(--duration-fast) var(--ease-calm); }
 .t2-name-hit:hover, .t2-name-hit[aria-expanded="true"], .t2-username[data-profile]:hover, .t2-username[data-profile][aria-expanded="true"] { background: var(--overlay-light); box-shadow: 0 0 0 3px var(--overlay-light); }
 .t2-name-hit:focus-visible, .t2-username[data-profile]:focus-visible { outline: var(--focus-ring, 2px) solid var(--signal-line); outline-offset: 2px; }
+
+/* 私聊自己的卡下面两行(私聊聊天化方案 A,12-18):审批(右端写生效的档,完全放行用危险色)、从头开始(普通字色,它不删东西) */
+.pc-dm { display: flex; flex-direction: column; gap: 1px; margin: 6px 4px 0; padding: 6px 0 2px; border-top: var(--border-width) solid var(--border); }
+.pc-dm-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: var(--radius-sm); color: var(--text); text-align: left; }
+.pc-dm-row:hover:not(:disabled) { background: var(--menu-hover); }
+.pc-dm-row:disabled { cursor: default; opacity: .45; }
+.pc-dm-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pc-dm-val { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.pc-dm-val.danger { color: var(--danger); }
+.pc-dm-chev { color: var(--text-faint); }
+.pc-dm-row[aria-expanded='true'] .pc-dm-chev { transform: rotate(90deg); }
+.pc-dm-desc { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.pc-dm-opts { display: flex; flex-direction: column; gap: 1px; padding: 2px 0 4px 8px; }
+.pc-dm-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm); color: var(--text); text-align: left; }
+.pc-dm-opt:hover { background: var(--menu-hover); }
+.pc-dm-opt .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pc-dm-opt.danger .approval-ic { color: var(--danger); }

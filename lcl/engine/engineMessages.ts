@@ -11,6 +11,19 @@ export const LCL_MESSAGES: Record<string, { zh: string; en: string }> = {
   // 通用:「名称(快捷键)」拼接,快捷键按平台格式化后填入 {key}
   'lcl.withHotkey': { zh: '{label}（{key}）', en: '{label} ({key})' },
 
+  'lcl.preview.label': { zh: '预览', en: 'Preview' },
+  'lcl.preview.from': { zh: '来自 {name}', en: 'From {name}' },
+  'lcl.preview.back': { zh: '后退', en: 'Back' },
+  'lcl.preview.forward': { zh: '前进', en: 'Forward' },
+  'lcl.preview.current': { zh: '当前页', en: 'Open here' },
+  'lcl.preview.open': { zh: '打开', en: 'Open' },
+  'lcl.preview.tab': { zh: '新标签页', en: 'New tab' },
+  'lcl.preview.openInTab': { zh: '在新标签页打开', en: 'Open in new tab' },
+  'lcl.preview.split': { zh: '分屏', en: 'Split' },
+  'lcl.preview.window': { zh: '新窗口', en: 'New window' },
+  'lcl.preview.saveError': { zh: '保存失败。请检查更改后重试。', en: 'Could not save. Check your edits and try again.' },
+  'lcl.preview.openError': { zh: '未能打开，已保留预览。', en: 'Could not open. Your preview is still here.' },
+
   // Ribbon
   'lcl.ribbon.showLabels': { zh: '显示名称', en: 'Show labels' },
   'lcl.ribbon.iconsOnly': { zh: '只显示图标', en: 'Icons only' },
@@ -31,6 +44,7 @@ export const LCL_MESSAGES: Record<string, { zh: string; en: string }> = {
   'lcl.ribbon.dissolveFolder': { zh: '解散收纳夹', en: 'Dissolve folder' },
   'lcl.ribbon.setIcon': { zh: '设置图标', en: 'Set icon' },
   'lcl.ribbon.removeCommand': { zh: '从 Ribbon 移除', en: 'Remove from ribbon' },
+  'lcl.ribbon.moveTo': { zh: '移动到收纳夹', en: 'Move to folder' },
   'lcl.ribbon.moveOut': { zh: '移出收纳夹', en: 'Move out of folder' },
   'lcl.ribbon.folderEmpty': { zh: '把图标拖到收纳夹图标上即可放入', en: 'Drag icons onto the folder to collect them' },
   'lcl.peek.enter': { zh: '进入「{name}」', en: 'Go to {name}' },
@@ -50,6 +64,7 @@ export const LCL_MESSAGES: Record<string, { zh: string; en: string }> = {
   'lcl.nav.back': { zh: '后退', en: 'Back' },
   'lcl.nav.failed': { zh: '无法打开目标，请重试或选择其他内容', en: 'Could not open the destination. Try again or choose another item.' },
   'lcl.nav.forward': { zh: '前进', en: 'Forward' },
+  'lcl.edge.more': { zh: '更多', en: 'More' },
   'lcl.edge.left': { zh: '左侧栏', en: 'Toggle left panel' },
   'lcl.edge.right': { zh: '右侧栏', en: 'Toggle right panel' },
   'lcl.edge.bottom': { zh: '底部面板', en: 'Toggle bottom panel' },

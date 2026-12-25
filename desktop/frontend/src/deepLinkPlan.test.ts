@@ -50,6 +50,39 @@ describe('parseDeepLink 实体短径', () => {
   })
 })
 
+describe('parseDeepLink 桌面小组件 widget', () => {
+  it('带 id:白形态 id 收,非法字符 / 超长拒', () => {
+    expect(parseDeepLink('forsion://widget/w-1_a')).toEqual({ kind: 'widget', ref: 'w-1_a', params: {} })
+    expect(parseDeepLink('forsion://widget/a b')).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + 'x'.repeat(129))).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + 'x'.repeat(128))?.ref).toBe('x'.repeat(128))
+  })
+
+  it('插件卡 id:斜杠编码成 %2F,解出来对上主页的 data-home-id', () => {
+    expect(parseDeepLink('forsion://widget/plugin%3Aforsion-calendar%2Ftodo')?.ref).toBe('plugin:forsion-calendar/todo')
+    expect(parseDeepLink('forsion://widget/builtin%3Amuse')?.ref).toBe('builtin:muse')
+    // 系统桌面上选的插件组件实例:只收参数摘要(pwh:),带参数原文的旧形态 pw: 不收
+    const pwh = 'pwh:demo/posts~' + '0123456789abcdef'.repeat(2)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent(pwh))?.ref).toBe(pwh)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pw:demo/posts~' + 'A'.repeat(300)))).toBe(null)
+    expect(parseDeepLink('forsion://widget/' + encodeURIComponent('pwh:demo/posts~a.b'))).toBe(null)
+    expect(parseDeepLink('forsion://widget/builtin%3Atasks')?.ref).toBe('builtin:tasks')
+  })
+
+  it('点段 / 多段一律拒,不归一化成别的 id 或空 id', () => {
+    expect(parseDeepLink('forsion://widget/a/..')).toBe(null)
+    expect(parseDeepLink('forsion://widget/%2E%2E/foo')).toBe(null)
+    expect(parseDeepLink('forsion://widget/a/b')).toBe(null)
+    expect(parseDeepLink('forsion://widget/a%2Fb%2Fc')).toBe(null)
+    expect(parseDeepLink('forsion://widget/%2E%2E')).toBe(null)
+  })
+
+  it('不带 id:只回主页(ref 缺省)', () => {
+    expect(parseDeepLink('forsion://widget/')).toEqual({ kind: 'widget', params: {} })
+    expect(parseDeepLink('forsion://widget')).toEqual({ kind: 'widget', params: {} })
+  })
+})
+
 describe('parseDeepLink 通用径 open', () => {
   it('用户原例:open?space=xxx&view=xxx(space 先切再开)', () => {
     const got = parseDeepLink('forsion://open?space=amadeus&view=calendar')

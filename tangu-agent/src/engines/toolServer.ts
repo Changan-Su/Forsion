@@ -29,7 +29,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
-import { executeTool, getToolCapabilities, toolPluginOwnerOf, toolSourceOf } from '../tools/registry.js';
+import { executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf } from '../tools/registry.js';
 import { gateToolCall, type ApprovalDecision } from '../services/approvals.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { deps } from '../seams/runtime.js';
@@ -192,7 +192,8 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   const settleCard = (id: string, name: string, startedAt: number, origin: ToolEventOrigin, text: string, isError: boolean, extra: { metadata?: any; artifactPath?: string } = {}): void => {
     if (!opts.cards || !unsettled.delete(id)) return;
     const elapsedMs = Date.now() - startedAt;
-    results.push({ tool_call_id: id, name, content: text, isError, startedAt, elapsedMs, outputChars: text.length, ...(extra.artifactPath ? { artifactPath: extra.artifactPath } : {}) });
+    results.push({ tool_call_id: id, name, content: text, isError, startedAt, elapsedMs, outputChars: text.length, ...(extra.artifactPath ? { artifactPath: extra.artifactPath } : {}),
+      ...(extra.metadata?.computerUse ? { metadata: { computerUse: extra.metadata.computerUse } } : {}) });
     opts.cards.publish('tool_result', { id, name, result: text, isError, startedAt, elapsedMs, outputChars: text.length, ...origin, ...extra });
   };
   const budget = opts.budgetMs && opts.budgetMs > 0 ? opts.budgetMs : undefined;
@@ -248,10 +249,10 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           return false;
         }
       : undefined;
-    const finish = (text: string, isError: boolean, extra: { metadata?: any; artifactPath?: string } = {}): Outcome => {
+    const finish = (text: string, isError: boolean, extra: { metadata?: any; artifactPath?: string } = {}, resolvedOrigin = origin): Outcome => {
       // 截断只给交接的桥(卡片 + 落库);插件任务那条路原样回,别把它原来能拿到的长输出截掉
       const capped = opts.cards && text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n\n[Output truncated: ${text.length} characters in total.]` : text;
-      settleCard(id, wireName(name), startedAt, origin, capped, isError, extra);
+      settleCard(id, wireName(name), startedAt, resolvedOrigin, capped, isError, extra);
       return { text: capped, isError, ...(images.length ? { images: [...images] } : {}) };
     };
     const caps = (() => { try { return getToolCapabilities(name, toolCtx); } catch { return undefined; } })();
@@ -272,6 +273,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           sessionId: ctx.sessionId, userId: ctx.userId, execMode: 'host', cwd: ctx.cwd, approvalMode: ctx.approvalMode,
           // 交接的桥照 Tangu 循环:只有输入框发的轮才按会话现档读(approvalModeSessionId);插件任务那条路照旧跟会话
           modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath,
+          ...(() => { try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; } })(), // 来自拓展的工具:审批卡写来路(只作展示)
         }, life.signal);
         if (decision.action === 'reject') return finish(decision.rejectReason || BRIDGE_USER_REJECT_REASON, true);
         life.signal.throwIfAborted();
@@ -287,7 +289,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
-        return finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath });
+        return finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
       } catch (e: any) {
         const stopped = life.signal.aborted;
         return finish(stopped ? STOPPED_TEXT : `Error: ${e?.message || e}`, true);

@@ -19,8 +19,8 @@ vi.mock('../src/services/localHistorian.js', async (orig) => {
   const actual = await orig<any>();
   return {
     ...actual,
-    onUserRunDone: vi.fn(async (sessionId: string, u: string, m?: string, f?: unknown, r?: boolean, signals?: unknown) => {
-      if (calls.real) return actual.onUserRunDone(sessionId, u, m, f, r, signals);
+    onUserRunDone: vi.fn(async (sessionId: string, u: string, m?: string, r?: boolean, signals?: unknown) => {
+      if (calls.real) return actual.onUserRunDone(sessionId, u, m, r, signals);
       calls.list.push({ sessionId, signals: Array.isArray(signals) ? [...signals] : signals });
     }),
     // run 起点的「首帧标题」也走同一个假模型:③ 里不让它吃掉脚本的第一步
@@ -72,7 +72,7 @@ async function boot(historian: Record<string, unknown> = {}): Promise<void> {
   writeFileSync(join(home, 'agents', 'yolo', 'config.toml'), 'name = "yolo"\n');
   writeFileSync(join(home, 'agents', 'yolo', 'SOUL.md'), 'You are yolo.');
   writeFileSync(join(home, 'config.json'), JSON.stringify({
-    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', ...historian } },
+    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', ...historian }, muse: { modelId: 'm1' } },
   }));
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
@@ -169,7 +169,7 @@ describe('② 判官层', () => {
     await createRun({ id: `R${n}`, sessionId: sid, userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `a${n}`, input: { message: userText, userMessageId: `u${n}`, attachments: [], agentConfig: {} } });
     await updateRunStatus(`R${n}`, 'done');
   }
-  const done = (signals?: string[], remote = false, sid = 'S') => onUserRunDone(sid, USER, undefined, undefined, remote, signals);
+  const done = (signals?: string[], remote = false, sid = 'S') => onUserRunDone(sid, USER, undefined, remote, signals);
 
   beforeEach(async () => {
     await boot();
@@ -183,7 +183,7 @@ describe('② 判官层', () => {
     payloads.length = 0;
   });
 
-  it('不到点的一轮:没信号不评(负对照);有信号评一次,只收记忆 / 进化记录,标题 / 摘要 / 日志不动', async () => {
+  it('不到点的一轮:没信号不补记(负对照);有信号补记一次,只收记忆 / 进化记录,标题 / 摘要不动', async () => {
     await round();
     await done();
     expect(payloads).toHaveLength(0);
@@ -200,10 +200,11 @@ describe('② 判官层', () => {
     expect(sys).not.toContain('"summary": an updated summary');
     expect(sys).not.toContain('"log": if this conversation');
     expect(raw()).toContain('用户要求命令一律用 pnpm,不用 npm');
-    expect(await sessionRow()).toEqual({ title: '装依赖', summary: '问了安装依赖的命令。' });
+    expect(await sessionRow()).toEqual({ title: '旧标题', summary: '问了安装依赖的命令。' }); // 标题只在起点那一路起
     const acts = await activity();
     expect(acts).toContain('memory_candidates');
-    expect(acts.filter((a) => a === 'log_appended' || a === 'title_updated' || a === 'summary_updated')).toEqual(['title_updated', 'summary_updated']); // 只有第 1 轮那次
+    expect(acts.filter((a) => a === 'log_appended' || a === 'title_updated' || a === 'summary_updated')).toEqual(['summary_updated']); // 只有第 1 轮那次
+    expect(acts.filter((a) => a === 'memory_fillin')).toHaveLength(2); // 第 1 轮 + 这次加评,都算补过
   });
 
   it('同一会话十分钟内只加评一次;过了冷却再有信号照评', async () => {
@@ -217,6 +218,10 @@ describe('② 判官层', () => {
     const realNow = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(realNow + SIGNAL_REVIEW_COOLDOWN_MS + 1);
     try {
+      // 同一轮的 done 重报:这一轮已经补过,过了冷却也不再看
+      await done([NUDGE_SIGNAL]);
+      expect(payloads).toHaveLength(1);
+      await round('还是不对', '再改');
       script.push(JSON.stringify({ memory_candidates: [], harness_candidates: [] }));
       await done([NUDGE_SIGNAL]);
       expect(payloads).toHaveLength(2);
@@ -283,17 +288,12 @@ describe('② 判官层', () => {
     } finally { vi.restoreAllMocks(); }
   });
 
-  it('辅助模式:信号加评不拉讨论(讨论只跟到点轮)', async () => {
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'assist' } } }));
+  it('主模型这一轮自己 remember 过:有信号也不补记(这一轮已经记了)', async () => {
     await round();
-    script.push(JSON.stringify({ harness_candidates: [] }));
-    await done([NUDGE_SIGNAL]);
-    expect(payloads).toHaveLength(1);
-    const sys = sysOf(payloads[0]);
-    expect(sys).toContain('harness_candidates entry');
-    expect(sys).not.toContain('"memory_candidates": an array'); // 辅助模式下记忆归主 Agent 定夺,判官不采
-    expect(await activity()).not.toContain('assist_discussion');
-    expect((await query<any[]>(`SELECT id FROM chat_sessions WHERE kind = 'discussion'`)).length).toBe(0);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES ('R2', 1, 'tool_result', ?)`,
+      [JSON.stringify({ id: 'c1', name: 'remember', isError: false, result: JSON.stringify({ ok: true, action: 'add', scope: 'agent', version: 'v1' }) })]);
+    await done([CORRECTION_SIGNAL]);
+    expect(payloads).toHaveLength(0);
   });
 });
 

@@ -1,7 +1,7 @@
 /** 默认日历 = 引擎家目录里的 human/CALENDAR.db(10-21 用户:「新的默认 Calendar 文件应该是 human 文件夹里面用户的 calendar」)。
  *  它不在笔记库里:dbStore 遇到 HUMAN_CAL 这个 ref 就改走这里的两条引擎接口,防抖、比对交换写、冲突重放、撤销都照原样复用。
- *  桌面走本机引擎，网页和手机走云端的同名接口；两端使用相同的 human/ 文件。 */
-import type { DbFile } from '@amadeus-shared/db/schema'
+ *  桌面走本机引擎，普通网页和手机走云端的同名接口。组织岛成员页使用岛内个人日历，按成员隔离。 */
+import { withDbFormatVersion, type DbFile } from '@amadeus-shared/db/schema'
 import { engineFetch, homeTarget } from '../../services/engine/targets'
 import { registerMessages, translate } from '../../i18n'
 
@@ -50,6 +50,15 @@ async function absentByResponse(r: Response): Promise<boolean> {
 }
 
 export async function readHumanCal(): Promise<HumanCalRead> {
+  const member = globalThis.window?.amadeus?.memberCalendar
+  if (member) {
+    legacyAbs = null
+    try {
+      const value = await member.read()
+      return value.status === 'empty' ? { status: 'ok', path: HUMAN_CAL, data: emptyCalendar(), version: '' }
+        : { ...value, path: HUMAN_CAL }
+    } catch { return { status: 'missing', reason: 'unknown' } }
+  }
   let r: Response
   try { r = await engineFetch(homeTarget(), ENDPOINT, { method: 'GET' }) } catch { return { status: 'missing', reason: 'unknown' } }
   if (r.status === 422) return { status: 'corrupt', path: HUMAN_CAL, message: 'human/CALENDAR.db is not valid JSON' }
@@ -64,7 +73,9 @@ export async function readHumanCal(): Promise<HumanCalRead> {
 
 /** 比对交换写:ok:false = 引擎那份在我们读过之后变了(同步拉下来 / 镜像合进来 / 别的窗口写了),由 dbStore 重读再重放。 */
 export async function writeHumanCalCas(data: DbFile, version: string): Promise<{ ok: true; version: string } | { ok: false }> {
-  const r = await engineFetch(homeTarget(), ENDPOINT, { method: 'PUT', body: JSON.stringify({ data, version: version || null }) })
+  const member = globalThis.window?.amadeus?.memberCalendar
+  if (member) return member.write(withDbFormatVersion(data), version)
+  const r = await engineFetch(homeTarget(), ENDPOINT, { method: 'PUT', body: JSON.stringify({ data: withDbFormatVersion(data), version: version || null }) })
   if (r.status === 409) return { ok: false }
   if (!r.ok) throw new Error(`human calendar write failed: HTTP ${r.status}`) // dbStore 留着改动、重新武装定时器
   const body = await r.json()

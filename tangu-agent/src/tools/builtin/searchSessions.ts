@@ -19,6 +19,7 @@ import {
 } from '../../services/sessionSearch.js';
 import { computerHistoryRecallHide } from '../../services/computerHistory.js';
 import { remoteRecallHide } from '../../services/remoteTaint.js';
+import { searchCompactedMessages } from '../../services/sessionLookback.js';
 import { deps } from '../../seams/runtime.js';
 
 // 纯函数面从服务层原样再导出:既有单测(searchSessions.test.ts)与其它 import 点不变。
@@ -54,6 +55,8 @@ export const searchSessionsProvider: ToolProvider = {
     {
       name: 'search_sessions',
       mode: 'both',
+      // 「设置 › 记忆」关了「搜索和引用过去的对话」不给(门禁工具,另在 toolRegistry.LOADOUT_GATED 登记,按 Agent 的工具名单照样能关)
+      isEnabledFor: (_profile, ctx) => !ctx.pastSessionsOff,
       capabilities: { sideEffect: 'read', parallel: true, defaultTimeoutMs: 15_000 },
       deferHint: "Find the user's past chat sessions by keyword or recency (then read one with read_session).",
       definition: {
@@ -94,11 +97,13 @@ export const searchSessionsProvider: ToolProvider = {
         }
         const before = dayArg(args.before);
         const after = dayArg(args.after);
+        // 本会话被压缩的部分(services/sessionLookback.ts):单列在最前面;没压缩过 / 不许查时是空串
+        const earlier = await searchCompactedMessages(ctx, terms, before, after);
 
         const hits = await searchSessions({
           userId: ctx.userId,
           appId: ctx.appId,
-          // 当前会话已在模型上下文里,而且最近列表必被它霸榜 → 服务端排除(别指望提示词)
+          // 当前会话必霸榜最近列表 → 服务端排除(别指望提示词);它被压缩的部分由上面的 earlier 单独查
           excludeSessionId: ctx.sessionId,
           terms,
           limit,
@@ -124,11 +129,11 @@ export const searchSessionsProvider: ToolProvider = {
         }
 
         if (!hits.length) {
-          return `No past sessions matched "${terms.join(' ')}". Try fewer or broader keywords, `
+          return `${earlier}No past sessions matched "${terms.join(' ')}". Try fewer or broader keywords, `
             + 'or call search_sessions without `query` to list recent sessions. ' + FOOTER;
         }
         const lines = hits.map(formatHit);
-        return `${hits.length} past session(s) matching "${terms.join(' ')}", ranked by keyword relevance:\n${lines.join('\n')}\n${FOOTER}`;
+        return `${earlier}${hits.length} past session(s) matching "${terms.join(' ')}", ranked by keyword relevance:\n${lines.join('\n')}\n${FOOTER}`;
       },
     },
   ],

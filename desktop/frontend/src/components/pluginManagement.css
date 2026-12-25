@@ -6,11 +6,12 @@
 .plugin-management-group[open] summary { margin-bottom: 6px; }
 .plugin-management-group .plugin-card + .plugin-card { margin-top: 6px; }
 .plugin-management .plugin-card--link { outline-offset: 2px; }
-.plugin-management .plugin-card--link:focus-visible { outline: 2px solid var(--signal-line); }
+.plugin-management .plugin-card--link:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); }
 .core-plugin-updates { font-size: var(--ui-font-meta); }
 .core-plugin-update-row { justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; }
 .plugin-update-status { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; color: var(--text-faint); font-size: var(--ui-font-caption); }
-.plugin-update-status[data-core-phase="error"], .plugin-update-status[data-core-phase="incompatible"] { color: var(--warn); }
+.plugin-update-status[data-core-phase="error"] { color: var(--danger); }
+.plugin-update-status[data-core-phase="incompatible"] { color: var(--warning); }
 .plugin-update-status[data-core-phase="staged"] { color: var(--accent-ink); }
 .plugin-core-native { display: flex; align-items: center; gap: 10px; }
 .plugin-core-native-copy { flex: 1; min-width: 0; }
@@ -37,3 +38,88 @@
   .trash-item { flex-wrap: wrap; }
   .trash-left { flex-basis: 100%; order: 3; padding-left: 46px; }
 }
+
+/* 设置 › 插件 › 详情页「拓展」一节(插件拓展第 5 步):样子照同页「数据」—— 一行小标题 + 一张卡,行用设置零件 SettingsRow,
+ * 行与行之间细分隔线(零件自带),控件在右。卡本身不再加内衬,内衬交给行。状态小标签和页头「外部」同一种(细描边、小圆角)。 */
+.plugin-card.plugin-addons { padding: 0; overflow: hidden; }
+.plugin-addons .settings-control-row { min-height: 52px; padding: 9px 14px; }
+/* 窄窗时控件那一格换到下一行:按行宽封顶,里面的按钮 / 标签 / 开关再自己换行(不然开关被卡片切掉) */
+.plugin-addons .settings-row-control { flex: 0 0 auto; max-width: 100%; min-width: 0; }
+.plugin-addons-only { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
+.plugin-addon-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 500; }
+.plugin-addons .settings-control-copy strong { font-weight: 400; }
+.plugin-addons .settings-control-copy small { max-width: none; }
+.plugin-addon-controls { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; max-width: 100%; }
+/* 拓展那一行(F2 返修第二轮):按钮多于两颗、或控件那一格和说明并排放不下时,控件整排换到说明下面一行(靠右),
+ * 不把左边说明压成一条窄列。说明那一格至少留 20em 才和控件并排(flex-basis 参与换行判断);只管这一行,不动别的设置行。 */
+.plugin-addons .settings-control-row.plugin-addon-row { flex-wrap: wrap; row-gap: 8px; }
+.plugin-addons .plugin-addon-row > .settings-control-copy { flex: 1 1 20em; }
+.plugin-addons .plugin-addon-row:has(> .settings-row-control > .plugin-addon-controls > button.btn:nth-of-type(3)) > .settings-row-control { flex: 1 1 100%; }
+.plugin-addon-badge { font-size: var(--ui-font-caption); font-weight: 400; color: var(--text-faint); border: var(--border-width) solid var(--overlay-medium, rgba(127, 127, 127, 0.12)); border-radius: var(--radius-xs); padding: 0 4px; white-space: nowrap; line-height: 1.5; }
+.plugin-addon-badge--warn { color: var(--warning); border-color: var(--warning); }
+.plugin-addon-badge--danger { color: var(--danger, #c0392b); border-color: var(--danger, #c0392b); }
+.plugin-addon-row--faded .settings-control-copy { opacity: 0.55; }
+.plugin-addon-row--dragging { opacity: 0.5; }
+.plugin-addon-row--drop-before { box-shadow: inset 0 2px 0 var(--signal-line); }
+.plugin-addon-row--drop-after { box-shadow: inset 0 -2px 0 var(--signal-line); }
+.plugin-addon-grip { display: inline-grid; place-items: center; width: 16px; height: 18px; margin-left: -4px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-faint); cursor: grab; opacity: 0.4; }
+.plugin-addon-row:hover .plugin-addon-grip, .plugin-addon-grip:focus-visible { opacity: 1; }
+.plugin-addon-grip:active { cursor: grabbing; }
+.plugin-addons-notice { display: flex; flex-direction: column; gap: 10px; }
+.plugin-addons-notice-item { display: flex; flex-direction: column; gap: 8px; }
+.plugin-addons-notice-item + .plugin-addons-notice-item { padding-top: 10px; border-top: var(--border-width) solid var(--border); }
+.plugin-addons-notice-text { display: flex; align-items: flex-start; gap: 8px; font-size: var(--ui-font-meta); line-height: 1.5; }
+.plugin-addons-notice-text svg { flex: none; margin-top: 2px; }
+.plugin-addons-notice-icon--danger { color: var(--danger, #c0392b); }
+.plugin-addons-notice-icon--warn { color: var(--warning); }
+.plugin-addons-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 22px; }
+.plugin-addons-errors { margin: 0 0 0 22px; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); white-space: pre-wrap; word-break: break-word; }
+/* 第 2 期第 3 步:「有拓展对不上时先别更新」没存上时那行说明换成原因 */
+.plugin-addons-hold-error { color: var(--danger, #c0392b); }
+/* 样例没法自动检查(插件拓展第 2 期第 4 步):「它碰了什么」下面另起一行小字 */
+.plugin-addon-note { display: block; margin-top: 2px; font-size: var(--ui-font-caption); color: var(--text-faint); }
+/* 拓展带自己的工具和技能(第 5 期第 4 步,方案图 B):工具 / 技能 / MCP 服务各一行等宽小标签,只垫底色不描边;没装上的那个名字和原因用警告色 */
+.plugin-addon-note--warn { color: var(--warning); }
+.plugin-addon-engine { display: flex; flex-direction: column; gap: 4px; margin-top: 5px; }
+.plugin-addon-engine-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.plugin-addon-engine-label { min-width: 4.5em; font-size: var(--ui-font-caption); color: var(--text-faint); }
+.plugin-addon-engine-name { padding: 0 5px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); line-height: 1.6; white-space: nowrap; }
+.plugin-addon-engine-name--warn { color: var(--warning); }
+.plugin-addon-engine-inline { font-family: var(--font-mono); font-size: inherit; }
+.plugin-addon-engine-more { padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-caption); line-height: 1.6; cursor: pointer; }
+.plugin-addon-engine-more:hover { background: var(--overlay-light); color: var(--text); }
+
+.addon-point-ask { display: grid; gap: 7px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.addon-point-ask b { font-size: var(--ui-font-body); font-weight: 600; }
+.addon-point-ask p { margin: 0; color: var(--text-muted); }
+.addon-point-ask dl {
+  display: flex; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; gap: 10px 18px;
+  margin: 0; padding: 9px 12px; background: var(--overlay-light); border-radius: var(--radius-sm);
+}
+.addon-point-ask dt, .addon-point-actions { font-size: var(--ui-font-caption); color: var(--text-faint); }
+.addon-point-ask dd { margin: 0; font-weight: 550; }
+.addon-point-actions { align-items: center; }
+.addon-point-actions > span { flex: 1 1 235px; }
+.addon-point-actions > div { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.plugin-addons .choose-row { flex-wrap: wrap; }
+.plugin-addons .choose-row > .settings-control-copy { flex: 1 1 246px; }
+.plugin-addons .choose-error { background: var(--danger-light); }
+.plugin-addons .stop-note {
+  display: flex; align-items: flex-start; gap: 6px; flex-basis: 100%;
+  font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); color: var(--danger);
+}
+.plugin-addons .stop-note > svg { flex-shrink: 0; margin-top: 2px; }
+[data-addon-deep] .impact { line-height: var(--ui-line-heading); overflow-wrap: anywhere; }
+[data-addon-deep] .impact code { font-family: var(--font-mono); font-size: var(--ui-font-meta); }
+[data-addon-deep] .impact p { color: var(--text-muted); }
+[data-addon-deep] .trial {
+  width: 100%; border-spacing: 0; font-size: var(--ui-font-body); line-height: var(--ui-line-body);
+  text-align: left; font-variant-numeric: tabular-nums; background: var(--overlay-light);
+  border-radius: var(--radius-sm); overflow-wrap: anywhere; table-layout: fixed;
+}
+[data-addon-deep] .trial tr > * { padding: 7px 12px; font-weight: 400; vertical-align: middle; }
+[data-addon-deep] .trial tr > *:not(:first-child) { text-align: right; width: 25%; }
+[data-addon-deep] .trial th { font-size: var(--ui-font-meta); color: var(--text-muted); }
+[data-addon-deep] .trial td { border-top: var(--border-width) solid var(--border); }
+[data-addon-deep] .trial b { font-weight: 630; color: var(--accent-ink); }
+[data-addon-deep] .warn { color: var(--warning); }

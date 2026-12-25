@@ -3,9 +3,15 @@
  *  白板/插件文件/.db),任意注册视图(item.view,含插件注册)按 LCL 注册表挂载,其余走 WsFileView
  *  通用预览。状态在 appStore.deskBySession(会话级快照落 localStorage)。宽度=size 档位或用户
  *  拖出的 fraction —— 一律比例制,对 body 端级 zoom 免疫(px 会被 zoom 缩放,% 不会)。 */
+import { targetForSession } from '../../services/engine/targets'
+import { superSettings, type SuperSettings } from '../../services/backendService'
+import { ForkBlock } from './ChildSessions'
+import '../agentProfileMessages'
 import React, { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, Sparkles, SquarePen, X } from 'lucide-react'
-import { getView, subscribeViews, useWorkspace } from '@lcl/engine'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, Eraser, Loader2, Maximize2, Minimize2, NotebookPen, Pin, Rows2, SquarePen, X } from 'lucide-react'
+import { AgentDeskIcon } from './AgentDeskIcon'
+import { useSummaryInFront } from '../../stores/summaryHost'
+import { getView, layoutCoordinator, subscribeViews, useWorkspace } from '@lcl/engine'
 import type { ViewProps } from '@lcl/engine'
 import { useApp, type DeskItem } from '../../stores/appStore'
 import { DESK_DRAFT_KEY, clampSplit, deskItemFor, deskMenuRows, extractLiveBody, extractStreamingString, visibleSlots } from '../../stores/deskPlan'
@@ -28,6 +34,9 @@ import { CardAction, SummaryCard } from './TaskSummary'
 import { bumpOpen, openOf, setUserOpen, touchDesk, useSummaryOpen } from './summaryOpen'
 import { DeskSqueezeContext } from './TaskSummary'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
+const pluginTakeoverSuffix = (p: string): boolean => /\.(docx|xlsx|pptx)$/i.test(p)
 
 registerMessages({
   'desk.writing': { zh: '正在编辑 {name}', en: 'Editing {name}' },
@@ -36,6 +45,8 @@ registerMessages({
   'desk.collapse': { zh: '收起为卡片', en: 'Collapse to card' },
   'desk.empty': { zh: 'Agent 会在这里展示成果', en: 'Agent will present work here' },
   'desk.idle': { zh: '空着', en: 'Empty' },
+  'desk.topics': { zh: '委托与自主任务', en: 'Delegated and autonomous tasks' },
+  'desk.none': { zh: '暂无进行中的任务', en: 'No active tasks' },
   'desk.clear': { zh: '清空 Desk', en: 'Clear Desk' },
   'desk.more': { zh: '更多', en: 'More' },
   'desk.switch': { zh: '切换 Desk 上的内容', en: 'Switch Desk item' },
@@ -73,13 +84,16 @@ const clearDesk = (sessionId: string, keepOpen = false): void => {
 const MUSE_HOME_VIEW = 'muse-library'
 export function useDeskHome(sessionId: string | null | undefined): DeskItem | null {
   const { t } = useI18n()
-  const muse = useApp((s) => !!sessionId && s.configBySession[sessionId]?.soloAgentSlug === 'muse')
+  const slug = useApp((s) => sessionId && s.configBySession[sessionId]?.soloAgentSlug)
+  const muse = slug === 'muse'
   const [, bump] = useReducer((x: number) => x + 1, 0)
   useEffect(() => (muse ? subscribeViews(bump) : undefined), [muse])
   const registered = muse && !!getView(MUSE_HOME_VIEW)
   const name = t('view.museHome')
   const home = useMemo<DeskItem | null>(
-    () => (registered ? { key: 'home:muse', path: '', name, at: 0, view: { type: MUSE_HOME_VIEW } } : null),
+    () => (registered ? { key: 'home:muse', path: '', name, at: 0, view: { type: MUSE_HOME_VIEW } } :
+      // 私聊里原来的「委托与自主任务」(home:topics)让给概览里的话题卡(私聊聊天化方案 A,12-18),这里不再演它
+      null),
     [registered, name],
   )
   // 缺省是右侧车道里的一张小卡(用户 10-14 定;起初做成第一次进来自动展开成侧板,被改回):展开 / 收起全由用户点。
@@ -90,6 +104,39 @@ export function useDeskHome(sessionId: string | null | undefined): DeskItem | nu
 const shimLeaf = (id: string, type: string, params: Record<string, unknown>): ViewProps['leaf'] => ({
   id, type, loc: 'main', params, setTitle: () => {}, setParams: () => {}, close: () => {},
 })
+
+function TopicPanel({sessionId}:{sessionId:string}) {
+  const {t}=useI18n()
+  const slug=useApp(s=>s.configBySession[sessionId]?.soloAgentSlug)
+  const sessions=useApp(s=>s.sessions)
+  const ids=sessions.filter(x=>x.parent_session_id===sessionId && !x.fork_message_id).map(x=>x.id)
+  const [data,set]=useState<SuperSettings>()
+  const [error,fail]=useState(false)
+  const [revision,refresh]=useReducer(x=>x+1,0)
+  useEffect(()=>{
+    set(undefined)
+    if(!slug || targetForSession(sessionId).via!=='local')return
+    let disposed=false
+    const target=targetForSession(sessionId)
+    const load=()=>void superSettings(target,slug).then(v=>{
+      if(!disposed && targetForSession(sessionId)===target){set(v);fail(false)}
+    }).catch(()=>{if(!disposed){set(undefined);fail(true)}})
+    load()
+    const timer=window.setInterval(()=>{if(!document.hidden)load()},30000)
+    return ()=>{disposed=true;window.clearInterval(timer)}
+  },[slug,sessionId,revision])
+  if(!slug || targetForSession(sessionId).via!=='local')return null
+  return <div style={{padding:12,overflow:'auto',maxHeight:'100%',overflowWrap:'anywhere'}}>
+    <strong>{t('desk.topics')}</strong>
+    <ForkBlock sessionId={sessionId} messageId={'desk-'+sessionId} childIds={ids}/>
+    {error && <button className="btn" onClick={refresh}>{t('super.retry')}</button>}
+    {data?.enabled && data.goal && <details open>
+      <summary>{t('super.research')} · {t(`super.phase.${data.goal.phase}`)} · {data.goal.cursor}/{data.goal.sources.length}</summary>
+      {data.goal.notes.map(n=><p key={n.observation.url}>{n.observation.title} · {n.note}</p>)}
+    </details>}
+    {!ids.length && data && (!data.enabled || !data.goal) && <p>{t('desk.none')}</p>}
+  </div>
+}
 
 function DeskPane({ item }: { item: DeskItem }) {
   const leaf = useMemo<ViewProps['leaf']>(
@@ -112,7 +159,7 @@ export function DeskShimView({ type, params, k }: { type: string; params: Record
   if (!def) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{type}</span>
       </div>
     )
@@ -180,8 +227,8 @@ export function DeskFilePane({ item, allowNative }: { item: DeskItem; allowNativ
   const fileTypes = usePluginStore((s) => s.fileTypes)
   const rel = vaultRelOf(item.path, vaultRoot)
   if (!rel) {
-    // 库外本机 .pdf 听「默认打开方式」:声明了 external 的插件认领了就进它的视图(findFileType 自己看本机路径 + external)
-    if (/\.pdf$/i.test(item.path) && findFileType(fileTypes, item.path)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: item.path }} k={`desk-ft:${item.path}`} />
+    // 库外本机 .pdf / Office 三种听「默认打开方式」:声明了 external 的插件认领了就进它的视图(findFileType 自己看本机路径 + external + 桥)
+    if (isExternalBridgeType(item.path) && findFileType(fileTypes, item.path)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: item.path }} k={`desk-ft:${item.path}`} />
     return <DeskPane item={item} />
   }
   const kind = claimKind(rel, fileTypes)
@@ -236,7 +283,7 @@ export function DeskViewPane({ item, k }: { item: DeskItem; k?: string }) {
   if (!to.path) {
     return (
       <div className="agent-desk-card-empty">
-        <Sparkles size={18} />
+        <AgentDeskIcon size={18} />
         <span>{name}</span>
       </div>
     )
@@ -299,8 +346,22 @@ function DeskLivePane({ sessionId, item }: { sessionId: string; item: DeskItem }
   )
 }
 
+const deskRange = { min: 0.25, max: 0.72 }
+
+export function useExpandedDeskWidth(sessionId: string, root: React.RefObject<HTMLDivElement | null>, fraction: number | undefined, resized: boolean): void {
+  const api = useWorkspace(s => s.api)
+  const front = useSummaryInFront()
+  React.useLayoutEffect(() => {
+    if (!front || !fraction || !root.current?.parentElement?.classList.contains('t2-summary-host')) return
+    return layoutCoordinator(api)?.expandRight?.({
+      ...deskRange, fraction, resized,
+      commit: value => useApp.getState().patchDesk(sessionId, { fraction: value, userResized: true }),
+    })
+  }, [api, front, sessionId, root, fraction, resized])
+}
+
 /** 侧板拖宽(比例制,zoom 免疫);AgentDesk 与 TeamDesk 共用同一段手势与同一份 deskBySession.fraction。 */
-export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivElement | null>): (e: React.PointerEvent<HTMLDivElement>) => void {
+export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivElement | null>, onResize?: (fraction: number) => void): (e: React.PointerEvent<HTMLDivElement>) => void {
   return useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const host = rootRef.current?.parentElement // .t2-chat-view(row 容器)
     if (!host) return
@@ -310,8 +371,9 @@ export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivE
     rootRef.current?.classList.add('no-anim') // 拖宽期间关掉 flex-basis 过渡,否则不跟手
     const rect = host.getBoundingClientRect() // 拖动中总宽不变,只有分割线在动
     const move = (ev: PointerEvent): void => {
-      const f = Math.min(0.72, Math.max(0.25, (rect.right - ev.clientX) / rect.width))
-      useApp.getState().patchDesk(sessionId, { fraction: f, userResized: true })
+      const f = Math.min(deskRange.max, Math.max(deskRange.min, (rect.right - ev.clientX) / rect.width))
+      if (onResize) onResize(f)
+      else useApp.getState().patchDesk(sessionId, { fraction: f, userResized: true })
     }
     // pointercancel / 失去捕获也要收场,否则残留的 move 监听会在下次拖动叠加
     const done = (): void => {
@@ -325,7 +387,7 @@ export function useDeskGrip(sessionId: string, rootRef: React.RefObject<HTMLDivE
     el.addEventListener('pointerup', done)
     el.addEventListener('pointercancel', done)
     el.addEventListener('lostpointercapture', done)
-  }, [sessionId, rootRef])
+  }, [sessionId, rootRef, onResize])
 }
 
 /** 「在主区打开」(方案 C 那一项):库内文件走 Amadeus 的打开方式(同「在 Amadeus 中打开」),库外文件开 wsfile 标签,
@@ -346,6 +408,8 @@ export function openDeskItemInMain(it: DeskItem, vaultRoot: string | null): void
   }
   const ws = useWorkspace.getState()
   if (it.view) ws.openView(it.view.type, it.view.params ?? {}, 'main', { newTab: true })
+  // 库外 Office 三种与 Desk 格子同口径:插件(声明了 external)认领了就进它的视图,否则 wsfile。PDF 这条暂不动(仍是 wsfile)。
+  else if (it.path && pluginTakeoverSuffix(it.path) && findFileType(usePluginStore.getState().fileTypes, it.path)) openFile(it.path, { newTab: true })
   else if (it.path) ws.openView('wsfile', { path: it.path, name: it.name }, 'main', { newTab: true })
 }
 
@@ -642,10 +706,12 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
   const humanShown = side === 'human' && !!humanPanel
   const emptyAgent = side === 'agent' && !!human && !!switcher
 
-  if (!desk?.items.length && !always && !home && !humanShown && !emptyAgent) return null
+  const empty = !desk?.items.length && !always && !home && !humanShown && !emptyAgent
   const open = side !== null && (side === 'agent' || humanShown)
   // Human Desk 的宽度只认你拖出来的比例:Agent 的 size 档(wide)不撑你那块
   const frac = desk?.fraction ?? (desk?.size === 'wide' && side === 'agent' ? 0.62 : 0.46)
+  useExpandedDeskWidth(sessionId, rootRef, !empty && open ? frac : undefined, desk?.fraction !== undefined)
+  if (empty) return null
   // 空闲面:自己没有条目时演它(见 useDeskHome)。只看一格时只演那一格。
   const cells = own.length || !home ? shownSlots.map((i) => ({ it: own[i], slot: i })) : [{ it: home, slot: 0 }]
   const clearable = (comp?.mode === 'idle' || !!home) && !always && own.length > 0
@@ -681,13 +747,14 @@ export function AgentDesk({ sessionId, onQuote, humanPanel, switcher }: { sessio
                 <DeskCaps key={it.key} sessionId={sessionId} item={it} slot={slot} panel={i === 0 ? panelBtns : null} lead={i === 0 ? switcher : undefined}>
                   {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                     : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} onQuote={onQuote} />
+                    : it.key==='home:topics' ? <TopicPanel key={sessionId} sessionId={sessionId} />
                     : it.view ? <DeskViewPane item={it} />
                       : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
                 </DeskCaps>
               )) : (
                 <DeskCaps sessionId={sessionId} panel={panelBtns} lead={switcher}>
                   <div className="agent-desk-card-empty agent-desk-empty-open">
-                    <Sparkles size={18} />
+                    <AgentDeskIcon size={18} />
                     <span>{t('desk.empty')}</span>
                   </div>
                 </DeskCaps>
@@ -778,7 +845,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
     if (!reveal.current || gone || !open) return
     reveal.current = false
     const id = window.setTimeout(() => {
-      const el = document.querySelector(`[data-desk-session="${CSS.escape(sessionId)}"]`)
+      const el = document.querySelector(`.agent-desk-card[data-desk-session="${CSS.escape(sessionId)}"]`) // 侧板 .agent-desk 也带这个属性,卡在右栏时排在它后面
       const st = el?.closest('.t2-tsum')
       if (!el || !st) return
       const below = el.getBoundingClientRect().bottom - st.getBoundingClientRect().bottom
@@ -795,7 +862,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
       open={open}
       onToggle={(o) => { touchDesk(sessionId, 'desk'); if (hasContent) setUserOpen(sessionId, 'desk', o); else setPeek(o) }}
       head={<>
-        <Sparkles size={13} className="agent-desk-spark" />
+        <AgentDeskIcon size={13} className="agent-desk-spark" />
         <span>{t('desk.title')}</span>
         {!companion && <span className="t2-card-hint agent-desk-card-title">{items[0]?.name || t('desk.idle')}</span>}
       </>}
@@ -817,13 +884,14 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
               <div className="agent-desk-pane" key={it.key} style={items.length === 2 && i === 0 ? splitStyle(desk?.split) : undefined}>
                 {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                   : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} />
+                  : it.key==="home:topics" ? <TopicPanel key={sessionId} sessionId={sessionId} />
                   : it.view ? <DeskViewPane item={it} />
                     : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
               </div>
             ))
           ) : (
             <div className="agent-desk-card-empty">
-              <Sparkles size={18} />
+              <AgentDeskIcon size={18} />
               <span>{t('desk.empty')}</span>
             </div>
           )}

@@ -1,11 +1,12 @@
 /**
- * check:first-run —— 首启引导四屏(开始 / 外观 / 关于你 / 认识你的 Agents 团队,11-05 定稿,11-06 第四轮 A4)在真 Electron 里走一遍。
+ * check:first-run —— 首启引导六屏(欢迎 / 开始 / 外观 / 关于你 / 插件 / 团队)在真 Electron 里走一遍。
+ * 外观屏的「毛玻璃质感」:空存储时初值等于平台缺省;走完 / 跳过引导而没碰它时 forsion_glass 仍为空;点另一档会写进存储并马上生效。
  * 跳过引导 → 主页输入框下面「电脑历史还没开」那一行(出现、同意说明、✕ 不再提醒;动过电脑历史的不出)也在这里。
  * 隔离 home + 桩引擎(模型、卜算子配置、human/MEMORY.md、Agent 名单都由桩回,写入全记下来核对)。不登录、不授任何权限。
  * - 电脑历史连的是真主进程:macOS 指向不存在的 socket,Windows 指向不存在的助手可执行文件,绝不拉起这台机器上真的
  *   Computer Use 助手;「开始使用」之后那一下请辅助功能(permissions:request)在主进程里换成只记账的桩,不弹系统设置。
  *   本机没有电脑历史(非 macOS / Windows,或产品不带 Computer Use)时,相关断言整段跳过并打一行 SKIP。
- * - 每个语言 × 三个窗口尺寸量一遍四屏:底栏在窗口里、没有横向溢出;1280×800 下四屏都不用滚。
+ * - 每个语言 × 三个窗口尺寸量一遍六屏:底栏在窗口里、没有横向溢出;1280×800 下六屏都不用滚。
  * 先 npx electron-vite build;跑的时候占 GUI 锁(node ../../.claude/hooks/devlock.cjs run --vehicle=e2e -- npm run check:first-run)。
  */
 const fs = require('fs')
@@ -42,8 +43,25 @@ async function main() {
   const human = { scope: 'human', path: 'human/MEMORY.md', content: SEEDED, version: 'h1', exists: true, updatedAt: null, history: [], maxLength: 2000 }
   const specialWrites = [], introWrites = [], humanWrites = [], agentPatches = []
   let failIntro = false
+  let customizedAgent = false
+  let migrationWrites = 0
+  let multipleAgents = false
+  const current = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const builtin = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUQAOw=='
   let signedIn = false // ④b 起:主进程回「已登录」,/agent/models 带云端后台模型(后台额度只计它)
   const stub = await startStubEngine({ models, override: async ({ path: p, method, body }) => {
+    if (p === '/agent/persona-migration') {
+      if (method === 'POST') migrationWrites++
+      return { plan: customizedAgent ? { token: 'fixture', coding: false, supportsInPlace: true, taken: [],
+        portraits: { xyra: { currentName: 'My Xyra', currentNameEn: 'My Xyra', current, builtin } },
+        items: [{ slug: 'xyra', name: 'My Xyra', nameEn: 'My Xyra', original: 'Xyra', originalEn: 'Xyra', id: 'my-xyra', memory: true, skills: false, changed: ['name'] },
+          ...(multipleAgents ? [
+            { slug: 'aria', name: 'Skiff', nameEn: 'Skiff', original: 'Aria', originalEn: 'Aria', id: 'skiff', memory: true, skills: true },
+            { slug: 'muse', name: 'Muse', nameEn: 'Muse', original: 'Muse', originalEn: 'Muse', blocked: true },
+          ] : [])],
+      } : null }
+    }
+    if (p === '/health') return { ok: true }
     if (p === '/agent/models' && signedIn) return { models, defaultModelId: models[0].id, backgroundModelId: 'cloud-0', directProviders: [] }
     if (p === '/agent/special/config') {
       if (method === 'POST') {
@@ -80,6 +98,10 @@ async function main() {
     }
     return undefined
   } })
+  for (const dir of ['userdata', 'userdata-dev']) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true })
+    fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+  }
   let app
   try {
     app = await electron.launch({ args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', APP_ROOT], cwd: ROOT,
@@ -93,6 +115,14 @@ async function main() {
     // 请权限只记账:不装助手、不开系统设置、不弹引导窗。等界面出来再换(主进程这时已注册过自己的 handler;抢在它前面注册会让它启动时抛错)
     await app.evaluate(({ ipcMain }) => {
       globalThis.__permissionRequests = []
+      globalThis.__installs = []
+      for (const key of ['market:list', 'market:installed', 'market:install']) ipcMain.removeHandler(key)
+      ipcMain.handle('market:installed', () => ({}))
+      ipcMain.handle('market:list', () => ({ items: ['Memo', 'Flashcards', 'Diary', 'Meeting'].map((name, i) => ({
+        id: 'fixture-' + i, type: 'amadeus-plugin', installSlug: 'fixture-' + i, name,
+        latestVersion: '1.0.0', author: 'Fixture', downloads: 10-i, tags: [], summary: name,
+      })) }))
+      ipcMain.handle('market:install', (_event, id) => { globalThis.__installs.push(id); return { ok: false } })
       ipcMain.removeHandler('permissions:request')
       ipcMain.handle('permissions:request', (_event, id) => {
         globalThis.__permissionRequests.push(id)
@@ -146,14 +176,17 @@ async function main() {
     }
     /** 每屏等它的数据读回来再量:量「读取中」的空态会假绿。 */
     const ready = {
+      plugins: () => win.waitForSelector('.ob-suggestion'),
       start: () => win.waitForSelector('[data-ob-channels]'),
       theme: () => win.waitForSelector('.ob3-styles'),
       you: () => win.waitForSelector('[data-ob-you] [data-ob-you-name]:not([disabled])'),
       team: async () => { await win.waitForSelector('[data-ob-muse-model] .model-select-btn:not([disabled])'); await win.waitForSelector('[data-agent="coder"]') },
     }
-    async function fresh() {
+    async function fresh(prefix) {
       await win.evaluate(() => { localStorage.removeItem('forsion_tangu_onboarding_done'); localStorage.removeItem('forsion_tangu_onboarding_version') })
-      await win.reload(); await win.waitForSelector('.ob-flow[data-step="start"]'); await settle()
+      await win.reload(); await win.waitForSelector('.ob-flow[data-step="intro"]'); await settle()
+      if (prefix) await geometry(prefix + '-intro')
+      await next()
       await ready.start()
     }
     const historyEnabled = () => win.evaluate(() => window.tangu.computerHistory?.get().then((v) => v.state.enabled) ?? null)
@@ -161,15 +194,15 @@ async function main() {
       await win.evaluate((l) => localStorage.setItem('tangu_locale', l), locale)
     }
 
-    // ① 每个语言 × 三个尺寸,四屏各量一张
+    // ① 每个语言 × 三个尺寸,六屏各量一张
     for (const locale of ['zh', 'en']) {
       await setLocale(locale)
       for (const dimensions of [[1280, 800], [1024, 720], [900, 640]]) {
         await size(...dimensions)
         const prefix = `${locale}-${dimensions.join('x')}`
         const mustFit = dimensions[0] === 1280
-        await fresh()
-        for (const step of ['start', 'theme', 'you', 'team']) {
+        await fresh(prefix)
+        for (const step of ['start', 'theme', 'you', 'plugins', 'team']) {
           assert.equal(await stepNow(), step)
           await ready[step]()
           await geometry(`${prefix}-${step}`, { mustFit })
@@ -180,10 +213,12 @@ async function main() {
 
     // ①b 跳过引导 → 主页输入框下面再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
     await setLocale('zh'); await size(1280, 800); await fresh()
-    await next(); await ready.theme(); await next(); await ready.you(); await next(); await ready.team()
+    await next(); await ready.theme(); await next(); await ready.you(); await next(); await ready.plugins(); await next(); await ready.team()
     const historyOffered = await win.locator('[data-ob-history]').count() > 0
     await win.locator('.ob-skip').click(); await win.waitForSelector('.ob-flow', { state: 'detached' })
     assert.equal(await win.evaluate(() => localStorage.getItem('forsion_ch_ask')), 'pending', 'skipping the guide marks computer history as not asked')
+    // 上面六轮「继续」走完外观屏、这一轮跳过,都没碰毛玻璃:不许落下平台缺省
+    assert.equal(await win.evaluate(() => localStorage.getItem('forsion_glass')), null, 'continuing or skipping without touching glass stores nothing')
     if (historyOffered) {
       const ask = win.locator('[data-ch-ask]')
       await ask.waitFor({ timeout: 20000 })
@@ -217,13 +252,31 @@ async function main() {
     const anims = await win.evaluate(() => window.__obAnims)
     for (const name of animNames) assert(anims.includes(name), `screen change animates (${name}): ${anims.join(', ')}`)
     console.log('PASS screen changes slide: Continue forwards, Back backwards, the old screen slides out')
-    assert.equal(await win.locator('[data-ob-title]').innerText(), '欢迎使用 Forsion')
+    assert.equal(await win.locator('[data-ob-title]').innerText(), '接入你的 AI')
     assert.equal(await win.locator('[data-ob-account]').count() + await win.locator('[data-ob-channels]').count() >= 1, true)
     assert.match(await win.locator('[data-ob-primary]').innerText(), /先不接/)
     await win.locator('[data-channel="key"]').click(); await win.waitForSelector('[data-ob-keyform]')
     await geometry('zh-start-keyform', { mustFit: true })
     await win.locator('[data-ob-keyform] button', { hasText: '返回' }).click(); await win.waitForSelector('[data-ob-keyform]', { state: 'detached' })
-    await next(); await ready.theme(); await next(); await ready.you()
+    await next(); await ready.theme()
+    {
+      const platform = await win.evaluate(() => window.tangu?.platform)
+      assert(['win32', 'darwin', 'linux'].includes(platform), `preload reports the platform: ${platform}`)
+      const winDefault = platform === 'win32'
+      const stored = () => win.evaluate(() => localStorage.getItem('forsion_glass'))
+      const picked = () => win.locator('[data-ob-glass] [role="radio"][aria-checked="true"]').innerText()
+      assert.equal(await stored(), null, 'a new user has no stored glass value')
+      assert.equal((await picked()).trim(), winDefault ? '关' : '开', `glass starts at the platform default (${platform})`)
+      await geometry('zh-theme-glass', { mustFit: true })
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '开' : '关' }).click()
+      assert.equal(await stored(), winDefault ? 'on' : 'off', 'picking writes forsion_glass')
+      assert.equal(await win.evaluate(() => document.documentElement.dataset.glass), winDefault ? 'on' : 'off', 'picking applies right away')
+      assert.equal((await picked()).trim(), winDefault ? '开' : '关')
+      await win.locator('[data-ob-glass] [role="radio"]', { hasText: winDefault ? '关' : '开' }).click()
+      await win.evaluate(() => localStorage.removeItem('forsion_glass'))
+      console.log(`PASS onboarding glass: empty storage starts ${winDefault ? 'off' : 'on'} on ${platform}; a pick is stored and applied`)
+    }
+    await next(); await ready.you()
     // 关于你(方案 A):新装机的英文模板当空 —— 三问都是空的、占位看得见、自由框折叠着
     assert.equal(await win.locator('[data-ob-you-name]').inputValue(), '', 'the seeded template reads as empty')
     assert.equal(await win.locator('[data-ob-you] textarea').count(), 0, 'the free box starts folded')
@@ -254,7 +307,7 @@ async function main() {
     await win.locator('[data-ob-you-more]').click()
     await win.locator('[data-ob-you] textarea').fill('晚上 10 点以后别提醒我工作的事。')
     await geometry('zh-you-filled') // 自由框展开后可以滚(折叠着的缺省态在 ① 里按 mustFit 量过);底栏仍须在窗里
-    await next(); await ready.team()
+    await next(); await ready.plugins(); await next(); await ready.team()
     assert.deepEqual(humanWrites.map((w) => [w.content, w.expectedVersion]), [['## 关于我\n- 称呼：小鹿\n- 在做：设计；独立开发一个记账 App\n- 回答：简短直接\n\n晚上 10 点以后别提醒我工作的事。\n', 'h1']],
       'About you saved once as one zh section (the seeded template replaced whole) with the version it was read at')
     const museText = await win.locator('[data-ob-muse]').innerText()
@@ -320,6 +373,22 @@ async function main() {
     assert.equal(await win.locator('[data-ob-you] textarea').inputValue(), '晚上 10 点以后别提醒我工作的事。')
     await size(390, 844); await geometry('en-narrow-you'); await size(1024, 720)
     const writesBefore = humanWrites.length
+    await next(); await ready.plugins()
+    await win.locator('.ob-goals button').nth(1).click()
+    await win.locator('.ob-suggestion').first().click()
+    assert.deepEqual(await app.evaluate(() => globalThis.__installs), [])
+    // a picked plugin with code: the permission line sits in the footer, right above Install
+    assert.equal(await win.locator('.ob3-foot [data-market-permission-note]').count(), 1, 'permission line above Install')
+    await win.screenshot({ path: path.join(OUT, 'en-plugins-permission-note.png') })
+    await win.evaluate(() => document.activeElement?.blur?.())
+    await win.keyboard.press('Enter')
+    assert.equal(await stepNow(), 'plugins')
+    assert.deepEqual(await app.evaluate(() => globalThis.__installs), [])
+    await win.locator('[data-ob-primary]').click()
+    await win.waitForSelector('.ob-recommend [role=status]')
+    assert.equal(await stepNow(), 'plugins')
+    assert.equal((await app.evaluate(() => globalThis.__installs)).length, 1)
+    await win.locator('.ob-recommend .ob3-pill').click()
     await next(); await ready.team()
     assert.equal(humanWrites.length, writesBefore, 'About you is not rewritten when nothing changed')
     // ② 里开过又关掉(真主进程:开 → 关让 dataGen +1 并落盘):这台不再算「从没动过」,团队屏不替他预开
@@ -343,14 +412,86 @@ async function main() {
       assert.equal(await win.locator('[data-ch-ask]').count(), 0, 'someone who has touched computer history is not asked on Home')
     }
 
-    // ④ 升级:上次看引导早于 2.13.8 → 完整引导、「欢迎回来」;2.13.8 及以后 → 只有「更新了什么」
-    await win.evaluate(() => { localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('forsion_tangu_onboarding_version', '2.13.4') })
-    await win.reload(); await win.waitForSelector('.ob-flow[data-mode="full"][data-step="start"]'); await settle()
-    assert.equal(await win.locator('[data-ob-title]').innerText(), 'Welcome back')
+    customizedAgent = true
+    // ④ 老版本也只看升级。主动恢复的主题在以后的版本里不再被覆盖。
+    await win.evaluate(() => {
+      localStorage.setItem('forsion_tangu_onboarding_done', '1')
+      localStorage.setItem('forsion_tangu_onboarding_version', '2.13.4')
+      localStorage.removeItem('forsion.onboarding.genesis2.v1')
+      localStorage.setItem('forsion_theme_lang', 'soft')
+    })
+    await win.reload(); await win.waitForSelector('.ob-flow[data-mode="update"][data-step="intro"]'); await settle()
     await geometry('en-dark-welcome-back')
-    await win.locator('.ob-skip').click(); await win.waitForSelector('.ob-flow', { state: 'detached' })
+    await next()
+    await win.waitForSelector('[data-ob-restore]')
+    const language = () => win.evaluate(() => localStorage.getItem('forsion_theme_lang'))
+    assert.equal(await language(), 'genesis-2')
+    await win.waitForSelector('.ob-migration')
+    await geometry('en-dark-upgrade')
+    await win.locator('.ob-migration').click()
+    const migration = win.locator('.persona-move')
+    await migration.waitFor()
+    const checkPortraits = async (labels) => {
+      const pair = migration.locator('.persona-pair')
+      assert.deepEqual(await pair.locator('small').allTextContents(), labels)
+      assert.deepEqual(await pair.locator('img').evaluateAll(async imgs => {
+        await Promise.all(imgs.map(img => img.decode()))
+        return imgs.map(img => img.currentSrc)
+      }), [current, builtin])
+    }
+    assert.equal(await migration.locator('.persona-bulk').count(), 0)
+    await checkPortraits(['Your current agent', 'New built-in agent'])
+    await migration.locator('input[type=radio]').last().check()
+    await migration.locator('[data-primary]').click()
+    await migration.locator('.persona-mode').waitFor({ state: 'detached' })
+    await checkPortraits(['Will be replaced', 'After the update'])
+    await win.screenshot({ path: path.join(OUT, 'en-review-migration.png') })
+    await win.keyboard.press('Escape'); await win.keyboard.press('Escape')
+    await migration.waitFor({ state: 'detached' })
+    multipleAgents = true
+    await win.locator('.ob-migration').click()
+    const bulk = migration.locator('.persona-bulk button')
+    const modes = migration.locator('.persona-mode')
+    const selected = () => modes.evaluateAll(nodes => nodes.map(n => n.querySelectorAll('input')[1].checked))
+    await bulk.first().waitFor()
+    assert.deepEqual(await selected(), [false, false], 'blocked agent excluded')
+    const ids = migration.locator('.persona-move-id input')
+    await ids.first().fill('custom-id')
+    await bulk.last().click()
+    assert.deepEqual(await selected(), [true, true])
+    assert.equal(await migration.locator('.persona-fold[aria-expanded=false]').count(), 2)
+    await bulk.first().click()
+    assert.deepEqual(await selected(), [false, false])
+    await migration.locator('.persona-fold').first().click()
+    assert.equal(await ids.first().inputValue(), 'custom-id')
+    await ids.first().fill('invalid id')
+    await bulk.first().click()
+    assert.equal(await ids.first().getAttribute('aria-invalid'), 'true', 'do not hide invalid copy IDs')
+    await ids.first().fill('custom-id')
+    await bulk.last().click()
+    await modes.first().locator('input').first().check()
+    assert.deepEqual(await selected(), [false, true])
+    assert.equal(await ids.first().inputValue(), 'custom-id')
+    assert.equal(await bulk.evaluateAll(nodes => nodes.every(n => n.getAttribute('aria-pressed') === 'false')), true)
+    await migration.locator('[data-primary]').click()
+    await migration.locator('.persona-replace').waitFor()
+    assert.equal(await migration.locator('.persona-bulk').count(), 0)
+    assert.equal(await migration.locator('.persona-pair').count(), 1, 'only the direct update is marked for replacement')
+    await win.keyboard.press('Escape')
+    assert.deepEqual(await selected(), [false, true])
+    await win.keyboard.press('Escape')
+    await migration.waitFor({ state: 'detached' })
+    assert.equal(migrationWrites, 0, 'reviewing and deferring does not migrate')
+    customizedAgent = false
+    await win.locator('[data-ob-restore]').click()
+    assert.equal(await language(), 'soft')
+    await win.locator('[data-ob-primary]').click()
+    await win.waitForSelector('.ob-flow', { state: 'detached' })
     await win.evaluate(() => localStorage.setItem('forsion_tangu_onboarding_version', '2.13.8'))
-    await win.reload(); await win.waitForSelector('.ob-flow[data-mode="update"][data-step="welcome"]'); await settle()
+    await win.reload(); await win.waitForSelector('.ob-flow[data-mode="update"]'); await settle()
+    assert.equal(await stepNow(), 'welcome', 'subsequent upgrades skip the intro')
+    assert.equal(await win.locator('.ob-upgrade').count(), 0, 'the one-time feature tour stays dismissed')
+    assert.equal(await language(), 'soft')
     await win.waitForSelector('.ob3-update .changelog-entry')
     assert.equal(await win.locator('.ob3-dots button').count(), 0, 'what changed only')
     await geometry('en-dark-update-welcome')
@@ -361,7 +502,7 @@ async function main() {
     await win.waitForTimeout(1500)
     assert.equal(await win.locator('.ob-flow').count(), 0, 'the update guide does not come back on the next launch')
     assert.equal(errors.length, 0, errors.join('\n'))
-    console.log('PASS upgrade paths: before 2.13.8 = full guide, after = what changed only, once')
+    console.log('PASS upgrade paths: short guide, rollback survives, once')
 
     // ④b 已登录 × 后台额度(11-09 方案 A):主进程换成「已登录」,账号额度说后台额度只计 cloud-0(GPT-6 Luna)。
     // 跟随云端 → 提示行开头带「后台额度」;菜单里它和「跟随云端 · 它」两处贴;换成别的 Forsion 模型 → 黄字 + ⚠ 点开讲额度组成
@@ -377,9 +518,10 @@ async function main() {
     await setLocale('zh')
     await size(1280, 800)
     await win.evaluate(() => { localStorage.removeItem('forsion_tangu_onboarding_done'); localStorage.removeItem('forsion_tangu_onboarding_version') })
-    await win.reload(); await win.waitForSelector('.ob-flow[data-step="start"]'); await settle()
+    await win.reload(); await win.waitForSelector('.ob-flow[data-step="intro"]'); await settle()
+    await next()
     await win.waitForSelector('[data-ob-channels], [data-ob-account]'); await next()
-    await ready.theme(); await next(); await ready.you(); await next(); await ready.team()
+    await ready.theme(); await next(); await ready.you(); await next(); await ready.plugins(); await next(); await ready.team()
     const bgRow = win.locator('[data-ob-muse-model]')
     await win.waitForSelector('[data-ob-muse-model] [data-ob-bgq="counts"]')
     assert.match(await bgRow.locator('small').innerText(), /后台额度\s*AI 额度之外另送的一份，只有 GPT-6 Luna 计入/)
@@ -402,7 +544,7 @@ async function main() {
     await pop.waitFor()
     await win.waitForTimeout(300)
     const popText = await pop.innerText()
-    assert(popText.includes('AI 额度的 15%') && popText.includes('只在卜算子和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
+    assert(popText.includes('AI 额度的 15%') && popText.includes('只在 Super Agent（含卜算子）和自动化用 GPT-6 Luna 时扣') && popText.includes('从 AI 额度转入') && popText.includes('额度与积分'), `quota details: ${popText}`)
     const popFits = await pop.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth })
     assert(popFits, 'quota details fit inside the window')
     await win.screenshot({ path: path.join(OUT, 'zh-team-bgquota-details.png') })

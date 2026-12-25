@@ -2,6 +2,9 @@
  * sketch —— agent 在对话流里画一张可交互的 HTML 卡片(GUI 三端内联渲染)。
  * 载荷走工具**参数**:tool_calls 原样落 JSONB 不截断,前端从持久化参数 back-fill 重建
  * (exit_plan_mode 同款),零 schema 变更零迁移;result 只回短确认(display_file 同款)。
+ * 确认只说「收到了」(#1089):真正画卡在客户端、而且要等 tool_result 到了才跑卡里的脚本,工具这里没法知道画没画成。
+ * 客户端报了 intelligent-ui-receipts.v1 时登记一条渲染回执(services/renderReceipts.ts),卡跑完由渲染层异步回报;
+ * 失败的那张在 run 收尾前回灌一次修复提示(agentLoop,与文档写成正文的那道纠正共用一次预算)。
  * 渲染面契约(前端 SketchCard):sandbox iframe 仅 allow-scripts allow-forms + 内层 CSP default-src 'none' + form-action 'none' + 中间壳 frame-src 'none'(挡自身导航)
  * —— JS 可跑,无网络、无宿主 API、无导航;描述里必须把这个能力包络讲给模型。
  * 门禁:sketchEnabledFor 按 ctx.client 白名单(desktop|web)+ 排除子代理。CLI/TUI/自动化等无
@@ -10,6 +13,8 @@
  * ⚠️移动端(Capacitor 原生 App,client=mobile/*)刻意排除:其 WebView 的 addJavascriptInterface
  * 原生桥(Filesystem/Preferences/Browser 插件)对子 iframe 可见,sandbox/CSP 拦不住 JS 桥对象——
  * 卡内脚本能直接删文件/清 token。渲染层(SketchCard)另有 Capacitor-native 拒渲染兜底(跨端看历史卡)。
+ * 原生声明式文档(intelligent_ui)不跟这道门走(#1085):它有自己的门 intelligentUiEnabledFor(按 intelligent-ui.v1 握手,
+ * 手机也在内),两道门只共用 run 级边界 visualSurfaceOpen。手机上只有原生那一道开着时,提示里不能提 intelligent_ui_html。
  * ⚠️子代理排除:runSubAgent 展开父 ctx 会带上 client,但子代理的卡进不了主消息(画了用户看不见)。
  * ⚠️描述里的 --fs-* token 名与前端 `desktop/frontend/src/components/sketchWrapper.ts` 的
  * SKETCH_VARS **必须逐字一致**(跨仓两份,没有共享包;改一边就得改另一边,否则模型写的变量解析不出来)。
@@ -19,6 +24,7 @@ import type { ToolContext } from '../toolTypes.js';
 import type { Tool } from '../../core/types.js';
 import { presetOf } from '../../core/presetTable.js';
 import { saveCardWidget, WIDGET_EDITS_PARAM, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget.js';
+import { RENDER_RECEIPTS_CAP, registerRenderReceipt } from '../../services/renderReceipts.js';
 
 /** GUI 客户端面(routes/runs.ts CLIENT_TAG_RE 的子集;移动原生 App 见头注刻意排除)。 */
 const GUI_CLIENT_RE = /^(desktop|web)\//;
@@ -80,11 +86,17 @@ export function visualsPrefOf(uiSettings?: Record<string, { value: string }> | n
  *  排除,是为了让「提示段在场 ⟺ 工具在场」这条不变式在计划模式下也成立(否则模型照着提示段
  *  去调一个不存在的工具,白烧一轮)。单测钉住两边配对。 */
 export function sketchEnabledFor(ctx: Pick<ToolContext, 'client' | 'subAgentDepth' | 'planMode' | 'channelSession' | 'preset' | 'uiSettings' | 'visuals'>): boolean {
+  return GUI_CLIENT_RE.test(ctx.client || '') && visualSurfaceOpen(ctx);
+}
+
+/** 两种卡(HTML 卡与原生文档)共用的 run 级边界:子代理、计划模式、通道会话、preset 位、可视化档位。
+ *  各自的门只在此之上加「哪个端 / 报了什么能力」,所以 off / 计划模式 / 通道 / 子代理对两种卡永远一起生效(#1085)。 */
+export function visualSurfaceOpen(ctx: Pick<ToolContext, 'subAgentDepth' | 'planMode' | 'channelSession' | 'preset' | 'uiSettings' | 'visuals'>): boolean {
   // preset 位(PRESET_TABLE.sketch):chat 今天保留 sketch(D15),TTFT 验收线不达标时第一刀就是翻这一位——
   // 段与工具经同一判定一起关,不许只裁一头。visuals=off 同理:用户关了可视化,工具与段一起缺席。
   // ⚠️ 档位读 run 冻结的 ctx.visuals(agentLoop 拼提示时取一次),不读会被 set_ui_setting 回执就地改掉的 uiSettings:
   //    否则 run 中途 auto→off 会变成「提示段还在催画、工具执行却拒绝」。没冻结的调用方(子代理展开 / 老路径)才现算。
-  return GUI_CLIENT_RE.test(ctx.client || '') && !((ctx.subAgentDepth ?? 0) >= 1) && !ctx.planMode && !ctx.channelSession
+  return !((ctx.subAgentDepth ?? 0) >= 1) && !ctx.planMode && !ctx.channelSession
     && presetOf(ctx.preset).sketch && (ctx.visuals ?? visualsPrefOf(ctx.uiSettings)) !== 'off';
 }
 
@@ -114,7 +126,7 @@ Decide the one question the card answers, then choose one visual grammar:
 - change over time -> a line/area or milestone timeline with an honest scale and labelled extrema
 - part to whole -> a 100-unit field or one stacked strip; show the denominator
 - flow/process -> a left-to-right path with numbered stages and restrained connectors
-- hierarchy/architecture -> aligned layers or a tree; make direction and boundaries unambiguous
+- hierarchy/architecture: layered stacks -> \`fs-layers\`; trees, decision branches, loops or arbitrary links -> inline SVG
 - choice/decision -> a matrix with explicit criteria and one clearly explained emphasis
 
 Choose the smallest useful composition. A chart needs a concise title, units, readable labels and
@@ -126,7 +138,8 @@ rows. Use one accent for one measure, neutral guides and meaningful labels. Neve
 Compose from the built-in parts so every card looks like one family: \`fs-chart\` (bar or line),
 \`fs-flow\` (process), \`fs-compare\` (options side by side, each with an optional follow-up button),
 \`fs-choice\` (a question with answer buttons or checkboxes that send the pick as the user's next
-message) and \`fs-checklist\` (tickable list, ticks persist on this device). Each takes one JSON
+message), \`fs-checklist\` (tickable list, ticks persist on this device) and \`fs-layers\` (layered
+structure: columns of stacked boxes). Each takes one JSON
 script; load the bundled \`visualize\` skill for the schemas. Prefer them over hand-built markup,
 and never add inline \`style\` attributes, custom colors or your own button/checkbox styling: the host
 owns typography, spacing, theme and responsive layout. Use inline SVG for geometry, paths or vectors that change with an input,
@@ -150,7 +163,8 @@ This state is local to this card on this device; it does not reach the model or 
 Listen for \`forsion:themechange\` when canvas needs repainting; SVG CSS updates automatically.
 
 The card renders progressively while you write it: put the headline and the markup first and every
-\`<script>\` block last, so the structure is visible before the behavior arrives.
+behavior \`<script>\` last, so the structure is visible before the behavior arrives. A built-in part's
+JSON \`<script>\` stays inside its own tag.
 
 Buttons that change the answer: in a click handler call \`window.forsionIntelligentUi.ask("...")\` with the
 follow-up the user would type ("explain the second stage", "show the pessimistic case"). It is sent as
@@ -165,6 +179,11 @@ that benefits from seeing or operating it. Do not duplicate the same content in 
 /** visuals=less 时追加在 SKETCH_SECTION 之后:常驻段仍在(用户点名要图时成品下限不变),但「不等用户说画」那条让位。 */
 export const SKETCH_LESS_NOTE = `The user has set interface visuals to "less": call \`intelligent_ui_html\` only when they explicitly ask for a
 chart, diagram, card, or interactive view in this turn; otherwise answer in prose.`;
+/** 只有原生文档、没有 HTML 卡的客户端(手机 App)那份:不提不存在的工具。 */
+export const NATIVE_UI_LESS_NOTE = `The user has set interface visuals to "less": call \`intelligent_ui\` only when they explicitly ask for a
+card, checklist, comparison, calculator or other interactive view in this turn; otherwise answer in prose.`;
+/** visuals=less 的那句,按这一发有没有 HTML 卡选。 */
+export const visualsLessNote = (html: boolean): string => html ? SKETCH_LESS_NOTE : NATIVE_UI_LESS_NOTE;
 
 export type SketchTurnSignal = {
   /** explicit = 用户点名要图;implicit = 比较 / 流程 / 数据形状;actionable = 要照着做、逐项勾、从里面挑的回答(计划、清单、几样里选一个、做法);
@@ -173,7 +192,7 @@ export type SketchTurnSignal = {
   section: string;
 };
 
-const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
+export const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)先?(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
 const SKETCH_EXPLICIT_RE = /(?:画|绘制|生成|做|给我|用)[^。！？\n]{0,48}(?:图|图表|示意图|架构图|流程图|时序图|关系图|时间线|看板|可视化|sketch)|(?:请|帮我)?可视化|\b(?:draw|visuali[sz]e|make|create|render|show)\b.{0,32}\b(?:chart|diagram|flowchart|timeline|wireframe|mockup|visual|sketch)\b|\b(?:diagram|flowchart|wireframe)\s+(?:this|it|the)\b/i;
 // A changing condition plus an outcome question is a presentation cue. Neither a subject
 // name nor a change verb alone decides whether there is anything spatial to display.
@@ -191,31 +210,46 @@ const SKETCH_ACTIONABLE_RE = /(?:行程|攻略|日程|安排|清单|采购|准�
 const SKETCH_ACTIONABLE_SKIP_RE = /(?:修复|改代码|重构|编译|报错|调试|翻译|译成|润色|改写|校对|总结|概括|摘要)|(?:解释|讲解|分析|看看|读)[^。！？\n]{0,12}(?:代码|函数|脚本)|\b(?:fix|refactor|compile|typecheck|unit test|bug|debug|translate|proofread|rewrite|rephrase|paraphrase|summari[sz]e)\b|\b(?:explain|review|walk me through|go through)\b[^.?!\n]{0,40}\b(?:code|function|class|script|diff|commit)\b|\.(?:[cm]?[jt]sx?|py|rs|go|java|swift)\b/i;
 const SKETCH_CODE_FOCUS_RE = /(?:修复|改代码|重构|实现|写代码|编译|测试|报错)|\b(?:fix|refactor|implement|code|function|class|compile|typecheck|unit test|bug)\b|\.(?:[cm]?[jt]sx?|py|rs|go|java|swift)\b/i;
 
-/**
- * 本轮视觉信号:常驻段负责通识,这里用很窄的语义启发式给当前请求一次额外提醒。
- * 不返回用户原文,不做 LLM 分类器,不因文中单个数字或代码里的 compare 误触发。
- */
-export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false): SketchTurnSignal | undefined {
-  const tool = nativeUi ? '`intelligent_ui` or `intelligent_ui_html`' : '`intelligent_ui_html`';
-  const text = String(message || '')
+export function changingConditions(text: string): boolean {
+  return VARY_CONDITION_RE.test(text) && ASK_EFFECT_RE.test(text) && !SPECIFIC_FORMAT_RE.test(text) && !SKETCH_ACTIONABLE_SKIP_RE.test(text) && !SKETCH_CODE_FOCUS_RE.test(text);
+}
+
+/** Both generations of turn hints ignore code samples before matching the request. */
+export function sketchRequestText(message: string): string {
+  return String(message || '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]+`/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * 本轮视觉信号:常驻段负责通识,这里用很窄的语义启发式给当前请求一次额外提醒。
+ * 不返回用户原文,不做 LLM 分类器,不因文中单个数字或代码里的 compare 误触发。
+ * html=false:这一发只有原生文档(手机 App,#1085)。各段不提 intelligent_ui_html;点名要图时不逼模型出卡
+ * (原生文档画不了流程图 / 图表),「条件变化」那条(要的是图)不发,落到后面的通用判断。
+ */
+/** data:客户端报了 intelligent-ui-data.v1(#1088),原生能画条形 / 折线图与时间线;改没有 HTML 卡那端的「明确要图」提醒和有 HTML 卡那端本轮提醒里「图表走 HTML 卡」那句,其余逐字不动。 */
+/** layers:没有 HTML 卡的端报了 intelligent-ui-layers.v1,「明确要图」提醒里分层结构类指给 layers 块;缺省逐字不变。 */
+export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true, data = false, layers = false): SketchTurnSignal | undefined {
+  if (!html && !nativeUi) return undefined;
+  const tool = nativeUi ? '`intelligent_ui` or `intelligent_ui_html`' : '`intelligent_ui_html`';
+  const text = sketchRequestText(message);
   if (!text || SKETCH_OPTOUT_RE.test(text)) return undefined;
 
   if (SKETCH_EXPLICIT_RE.test(text)) {
     return {
       kind: 'explicit',
-      section:
-        '## Visual-first note for this turn\n' +
-        `The user explicitly asked for a visual deliverable. Call ${tool} before finishing; do not substitute an ASCII diagram, a Markdown table, or a prose description unless the user also explicitly requested that format.`,
+      section: html
+        ? '## Visual-first note for this turn\n' +
+          `The user explicitly asked for a visual deliverable. Call ${tool} before finishing; do not substitute an ASCII diagram, a Markdown table, or a prose description unless the user also explicitly requested that format.`
+        : '## Visual request in this turn\n' + (data && computed ? (layers ? NATIVE_DATA_LAYERS_EXPLICIT : NATIVE_DATA_EXPLICIT) : layers ? NATIVE_ONLY_LAYERS_EXPLICIT : NATIVE_ONLY_EXPLICIT),
     };
   }
   // less:只认明确要求;隐式信号(比较 / 流程 / 数据形状)不再提醒,收尾补催也随之缺席(它只看这个信号)。
   if (visuals === 'less') return undefined;
 
-  if (VARY_CONDITION_RE.test(text) && ASK_EFFECT_RE.test(text) && !SPECIFIC_FORMAT_RE.test(text) && !SKETCH_ACTIONABLE_SKIP_RE.test(text) && !SKETCH_CODE_FOCUS_RE.test(text)) {
+  if (html && changingConditions(text)) {
     return {
       kind: 'implicit',
       section: '## Changing conditions in this question\n' +
@@ -233,34 +267,53 @@ export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'aut
       section:
         '## Presentation choice for this turn\n' +
         'A relationship or interaction may be relevant, but keywords such as structure, steps or distribution are not a reason to draw. ' +
-        PRESENTATION_CHOICE +
-        (nativeUi && computed ? ' If a useful local calculator is warranted, use a computed `intelligent_ui` document (version 2); use HTML for diagrams and simulations.' : ''),
+        presentationChoice(html) +
+        (nativeUi && computed ? (html ? ' If a useful local calculator is warranted, use a computed `intelligent_ui` document (version 2); use HTML for diagrams and simulations.' : ' If a useful local calculator is warranted, use a computed `intelligent_ui` document (version 2).') : ''),
     };
   }
   const skip = SKETCH_ACTIONABLE_SKIP_RE.test(text);
   if (!SKETCH_ACTIONABLE_RE.test(text) || skip) {
     // 改 / 查 / 讲代码的、处理现成文字的、和「继续」「好的」这种三个字以内的应答不发:它们在 agent 对话里天天出现,答案不会是一份可读的东西。
-    return nativeUi && !skip && !SKETCH_CODE_FOCUS_RE.test(text) && [...text].length >= 4 ? { kind: 'shape', section: computed ? SHAPE_NOTE_COMPUTED : SHAPE_NOTE } : undefined;
+    const shape = html ? (computed ? (data ? SHAPE_NOTE_DATA : SHAPE_NOTE_COMPUTED) : SHAPE_NOTE) : (computed ? NATIVE_SHAPE_NOTE + '\n' + COMPUTED_SHAPES : NATIVE_SHAPE_NOTE);
+    return nativeUi && !skip && !SKETCH_CODE_FOCUS_RE.test(text) && [...text].length >= 4 ? { kind: 'shape', section: shape } : undefined;
   }
   return {
     kind: 'actionable',
     section:
-      '## Presentation choice for this turn\n' + PRESENTATION_CHOICE +
+      '## Presentation choice for this turn\n' + presentationChoice(html) +
       (nativeUi ? ' Use `intelligent_ui` for useful local controls or progress tracking.' : ' Use `intelligent_ui_html` only for a useful visual or interaction.') +
       (computed ? ' ' + COMPUTED_SHAPES : ''),
   };
 }
 
 // Advisory only: the model sees the task and history; keywords never require a card.
-export const PRESENTATION_CHOICE = `Choose the form afresh for the question the user is trying to answer. Honor their format and visual preference. Use a view when seeing or operating it materially helps.
-${MECHANISM_CHOICE}
-For a one-off quantitative decision with fixed inputs, compute the result before composing the first sentence. For a discrete threshold, check the candidate and its adjacent attainable value against the condition. For continuous inputs, state the inequality and whether its boundary is included. Then lead with that verified action and value; a tie counts only if the question allows equality. A short calculation or Markdown table can justify it; add a calculator only if exploring other inputs is part of the task.
+const PRESENTATION_HEAD = 'Choose the form afresh for the question the user is trying to answer. Honor their format and visual preference. Use a view when seeing or operating it materially helps.';
+const PRESENTATION_TAIL = `For a one-off quantitative decision with fixed inputs, compute the result before composing the first sentence. For a discrete threshold, check the candidate and its adjacent attainable value against the condition. For continuous inputs, state the inequality and whether its boundary is included. Then lead with that verified action and value; a tie counts only if the question allows equality. A short calculation or Markdown table can justify it; add a calculator only if exploring other inputs is part of the task.
 Use normal chat Markdown for reading, definitions, notes, derivations and static comparisons. Never invent controls to justify a card or repeat the full explanation in it.`;
+export const PRESENTATION_CHOICE = `${PRESENTATION_HEAD}
+${MECHANISM_CHOICE}
+${PRESENTATION_TAIL}`;
+/** 没有 HTML 卡时去掉「画出机理」那句(它点名 intelligent_ui_html),其余逐字相同。 */
+export const presentationChoice = (html: boolean): string => html ? PRESENTATION_CHOICE : `${PRESENTATION_HEAD}\n${PRESENTATION_TAIL}`;
 const SHAPE_NOTE = `## Presentation choice for this turn
 ${PRESENTATION_CHOICE}
 Use intelligent_ui for useful native interactions; intelligent_ui_html for charts, diagrams or simulations. Otherwise answer with no view.`;
+const NATIVE_SHAPE_NOTE = `## Presentation choice for this turn
+${presentationChoice(false)}
+Use intelligent_ui for useful native interactions. Otherwise answer with no view.`;
 const COMPUTED_SHAPES = 'When interaction is useful, version 2 supports local calculators, flashcards and quizzes. A request to teach or explain step by step alone does not ask for a quiz or stepper.';
 const SHAPE_NOTE_COMPUTED = SHAPE_NOTE + '\n' + COMPUTED_SHAPES;
+/** #1088:报了 intelligent-ui-data.v1 的客户端原生画得了条形 / 折线图,本轮提醒里「图表走 HTML 卡」那句换掉;其余逐字同 SHAPE_NOTE_COMPUTED。 */
+const SHAPE_NOTE_DATA = `## Presentation choice for this turn
+${PRESENTATION_CHOICE}
+Use intelligent_ui for useful native interactions and for bar or line charts of figures; intelligent_ui_html for diagrams or simulations. Otherwise answer with no view.
+${COMPUTED_SHAPES}`;
+/** 手机 App 上点名要图:能用原生组件表达的才出卡,画图类如实说这台设备画不了,不逼模型拿清单凑一张流程图。 */
+const NATIVE_DATA_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators, bar and line charts, and timelines); it cannot draw flowcharts or diagrams. If what they asked for is one of those native views, including a chart of figures, call `intelligent_ui` before finishing. For a flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps or a list) and say in one short sentence that drawn diagrams are not available on this device.';
+const NATIVE_ONLY_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources and calculators); it cannot draw charts, flowcharts or diagrams. If what they asked for is one of those native views, call `intelligent_ui` before finishing. For a chart, flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that drawn charts and diagrams are not available on this device.';
+/** 同上,端还报了 intelligent-ui-layers.v1:分层结构(架构、一摞层、框里套框)走 layers 块;回环 / 分支 / 任意连线照旧 Markdown + 一句说明。 */
+const NATIVE_DATA_LAYERS_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators, bar and line charts, timelines and layered structure figures); it cannot draw flowcharts or other diagrams. If what they asked for is one of those native views, including a chart of figures or a layered structure (an architecture, stacks of layers, boxes inside boxes: the layers block), call `intelligent_ui` before finishing. For a flowchart with loops or branches, or a diagram with arbitrary arrows, do not imitate it with native blocks: answer in Markdown (numbered steps or a list) and say in one short sentence that such diagrams are not available on this device.';
+const NATIVE_ONLY_LAYERS_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators and layered structure figures); it cannot draw charts, flowcharts or other diagrams. If what they asked for is one of those native views, including a layered structure (an architecture, stacks of layers, boxes inside boxes: the layers block), call `intelligent_ui` before finishing. For a chart, a flowchart with loops or branches, or a diagram with arbitrary arrows, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that such charts and diagrams are not available on this device.';
 
 const SKETCH_DEFINITION: Tool = {
   type: 'function',
@@ -268,13 +321,14 @@ const SKETCH_DEFINITION: Tool = {
     name: HTML_CARD_TOOL,
     // E1 三段式(§五):何时用 → 策略 → 何时别用。构图/视觉语法**不重复**在这里 ——
     // 它们是 SKETCH_SECTION 的正文,而段与工具同门禁(sketchEnabledFor),工具在场 ⟺ 段在场。
-    // ponytail: 上限≈1.6KB(10-09 二轮加 PARTS / copy 后靠删 fs-eyebrow / fs-chip / fs-panel / 折叠那句抵回来)。`--fs-*` 变量表与
+    // ponytail: 上限≈1.6KB(10-09 二轮加 PARTS / copy 后靠删 fs-eyebrow / fs-chip / fs-panel / 折叠那句抵回来;
+    //           12-18 加 fs-layers / --fs-signal 靠压短开头、SIZE、INTERACTION 三句抵回来,1687→1690 字符)。`--fs-*` 变量表与
     //           `fs-*` 类名表留全(§六 P08:SKETCH_SECTION 里没有这两张表,SKETCH_SECTION 反过来让模型「从工具描述取 .fs-* 类」)。
     //           报了 intelligent-ui-libs.v1 的客户端那份再多 ~420 字符(随包库那句,见下方 WITH_LIBS),知情超过,只发给能用库的客户端。
     description:
       'Draw a visual card inline in the chat from self-contained HTML: charts, diagrams, comparisons, ' +
-      'timelines, layouts, small interactive widgets. The "Visual cards" section of your instructions ' +
-      'covers when to draw and how to compose.\n' +
+      'timelines, layouts, small interactive widgets. Your "Visual cards" instructions cover when to ' +
+      'draw and how to compose.\n' +
       'SANDBOX: JavaScript runs, but there is NO network, host API or navigation. Inline all CSS/JS, ' +
       'embed images as data: URIs, no external scripts/styles/fonts or charting libraries (draw with ' +
       'inline SVG or divs), no eval/new Function. Links do nothing; <form> fires submit for your script ' +
@@ -282,15 +336,16 @@ const SKETCH_DEFINITION: Tool = {
       'THEME: use the injected CSS variables, never hardcode colors — they track the live theme: ' +
       '--fs-bg (transparent card canvas), --fs-surface, --fs-text, --fs-muted, --fs-faint, --fs-border, ' +
       '--fs-rule (hairline for gridlines/axes), --fs-accent, --fs-accent-soft, --fs-green, --fs-danger, ' +
-      '--fs-radius, --fs-font, --fs-mono, and the series ramp --fs-s1..--fs-s5 (s1 = accent for the focus ' +
+      '--fs-radius, --fs-font, --fs-mono, --fs-signal (recommended-pick marker), and the series ramp ' +
+      '--fs-s1..--fs-s5 (s1 = accent for the focus ' +
       'value; s2..s5 fade for context). body inherits background/color/font.\n' +
-      'PARTS: fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist (JSON-driven, see the visualize ' +
+      'PARTS: fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist, fs-layers (JSON-driven, see the visualize ' +
       'skill); classes fs-header, fs-title, fs-subtitle, fs-plot, fs-source, fs-stat-grid, fs-stat, fs-value, ' +
       'fs-label, fs-row, fs-grid, fs-actions, fs-callout, fs-bar-track; no inline style attributes.\n' +
       'SIZE: ~700px wide, auto height. It streams in while you write (markup first, scripts last). ' +
-      'Each call appends a NEW card; the result is only a confirmation, the user sees the card.\n' +
-      'INTERACTION: click handlers may call window.forsionIntelligentUi.ask(text) (sends that follow-up as ' +
-      'the user\'s next message) or .copy(text).\n' +
+      'Each call appends a NEW card; the user sees it, the result only confirms.\n' +
+      'INTERACTION: click handlers may call window.forsionIntelligentUi.ask(text) (sent as the user\'s ' +
+      'next message) or .copy(text).\n' +
       'Not for source code, files, or one-number answers — those stay in prose.',
     parameters: {
       type: 'object',
@@ -367,19 +422,29 @@ export const sketchProvider: ToolProvider = {
         const wantsWidget = args.widget != null || args.edits != null;
         // 定义里没有也挡得住:模型可能照着历史或别处的写法自己带上这几个参数
         if (wantsWidget && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Draw the card without widget and edits.';
+        // Both inline HTML and committed edits render in chat. Register only after a successful save.
+        const accepted = (): string => {
+          if (!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) || !ctx.runId || !ctx.toolCallId)
+            return 'HTML card accepted and sent to the conversation.';
+          registerRenderReceipt(ctx.runId, ctx.toolCallId, typeof args.title === 'string' ? args.title : undefined);
+          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
+        };
         if (args.edits != null) {
           if (!Array.isArray(args.edits)) return 'Error: edits must be a list of { find, replace }.';
           if (html.trim()) return 'Error: send edits or html, not both.';
           // agentLoop 已把参数换成线上旧接口名,原件和模型读到的历史都用新名,find 才对得上
-          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) });
+          return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, edits: args.edits.map((e: any) => ({ find: toCardName(e?.find), replace: toCardName(e?.replace) })) })
+            .then((result) => {
+              if (result.startsWith('Updated widget ')) accepted();
+              return result;
+            });
         }
         if (!html.trim()) return 'Error: html is required';
         if (html.length > MAX_SKETCH_HTML_CHARS) {
           return `Error: html too large (${html.length} chars, max ${MAX_SKETCH_HTML_CHARS}). Slim the card down or split it into multiple intelligent_ui_html calls.`;
         }
-        if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `HTML card rendered in the conversation. ${r}`);
-        // 渲染发生在前端:tool_result 事件(done 且非 Error)触发 SketchCard 从本调用的参数取 HTML 画卡。
-        return 'HTML card rendered in the conversation.';
+        if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `${accepted()} ${r}`);
+        return accepted();
       },
     },
   ],

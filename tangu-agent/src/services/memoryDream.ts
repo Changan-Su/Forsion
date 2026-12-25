@@ -2,6 +2,8 @@
  *
  *  Why default-on: Historian only ever writes *candidates*; this job is the single path that promotes them into
  *  MEMORY.md. While it was opt-in, a stock install collected candidates forever and never remembered any of them. */
+import { pluginSourceOf } from '../contracts/modeProvenance.js';
+import { backgroundClientTag } from '../core/version.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { isStandInSlug } from '../agents/standIn.js';
 import { deps } from '../seams/runtime.js';
@@ -19,7 +21,8 @@ import { mutatePortrait, notePortraitOverflow, PortraitFullError } from '../agen
 import { deviceNameKey, rawTagLabel, tagOf, withTag, type DeviceTagContext } from '../contracts/deviceTags.js';
 import { NO_DEVICE, runTagContext } from './deviceTagContext.js';
 import { agentRoleOf, ledger } from './telemetryLedger.js';
-import { normalizeMemoryFact, splitMark, stripMark, withMark } from '../contracts/entryMark.js';
+import { memoryIdentityKey, splitMark, stripMark, withMark } from '../contracts/entryMark.js';
+import { parsePluginMode } from '../core/modeTable.js';
 import { AGENT_RESIDENT_LIMIT } from '../contracts/memoryLayers.js';
 import { memoryQueryTerms } from './memoryRecall.js';
 
@@ -116,6 +119,8 @@ export function validateDreamProposal(raw: unknown, sources: Source[], gate: Dre
   for (const group of p.groups) {
     if (typeof group?.fact !== 'string' || !group.fact.trim() || /[\r\n]/.test(group.fact) || group.fact.length > 4000 || !Array.isArray(group.sourceIds) || !group.sourceIds.length) throw new Error('Invalid memory fact');
     group.fact = redactSecrets(group.fact.trim());
+    // 行尾记号(钉住、谁写的、插件来源)只由宿主写:模型写出带记号的新句,整份提议作废(不然能冒充插件来源、自己钉住)
+    if (splitMark(group.fact).marked) throw new Error('Memory fact carries an entry mark; only the host writes marks');
     const evidence = group.sourceIds.map(claim);
     if (evidence.some((s) => s.kind === 'candidate' && !s.evidence)) throw new Error('Candidate has no verifiable source conversation');
     // 适用范围(11-06,contracts/deviceTags.ts):行首 `[设备名]` / `[系统]` 是事实的一部分。标签不同的不许合成一条;
@@ -166,6 +171,8 @@ async function candidateEvidence(userId: string, slug: string, candidate: Memory
   const sessions = await query<any[]>(`SELECT id, agent_config FROM chat_sessions WHERE user_id = ? AND (id = ? OR id LIKE ?) LIMIT 2`, [userId, candidate.sessionId, `${candidate.sessionId}%`]);
   if (sessions.length !== 1) return undefined;
   const config = typeof sessions[0].agent_config === 'string' ? JSON.parse(sessions[0].agent_config || '{}') : sessions[0].agent_config;
+  // 插件模式会话里的候选不落成普通记忆:插件模式只经 remember 写带来源的条目。留在收件箱里,游标越过它
+  if (config && typeof config === 'object' && parsePluginMode(config.mode) !== null) return undefined;
   const identity = config?.agentSlug || DEFAULT_AGENT_SLUG;
   if (identity !== slug) {
     const agent = await getAgent(String(identity));
@@ -218,9 +225,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const layers = brain.memory.getMemoryLayers ? await brain.memory.getMemoryLayers(userId).catch(() => null) : null; check();
       const shadowed = new Set(layers?.resident.filter((r) => r.shadowed).map((r) => r.entry.id) ?? []);
       const detailFacts = [...(layers?.topics ?? []), ...(layers?.archive ? [layers.archive] : [])].flatMap((t) => t.entries.map((e) => e.text));
-      const detailKeys = new Set(detailFacts.map((f) => normalizeMemoryFact(f)));
+      const detailKeys = new Set(detailFacts.map((f) => memoryIdentityKey(f)));
       const processed = new Set([...(snapshot.processedCandidateIds || []), ...snapshot.entries.flatMap((e) => e.evidenceIds)]);
-      const known = readCandidates(slug).filter((c) => detailKeys.has(normalizeMemoryFact(c.text)));
+      const known = readCandidates(slug).filter((c) => detailKeys.has(memoryIdentityKey(c.text)));
       if (known.length) consumeCandidates(slug, new Set(known.map((c) => c.id)));
       const inbox = readCandidates(slug);
       const recovered = new Set(inbox.filter((c) => processed.has(c.id)).map((c) => c.id));
@@ -236,7 +243,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const realId = new Map<string, string>();
       let memoryAliases = 0; let candidateAliases = 0;
       const withAlias = (s: Source): Source => { const id = s.kind === 'memory' ? `m${++memoryAliases}` : `c${++candidateAliases}`; realId.set(id, s.id); return { ...s, id }; };
-      const residentEntries = snapshot.entries.filter((e) => !shadowed.has(e.id));
+      // 插件模式记下的条目(行尾 from=p.<哈希>)不进整理:不改写、不合并、不提进画像,原样写回(来源跟着这一行走,一键清才找得到)
+      const pluginKept = snapshot.entries.filter((e) => !shadowed.has(e.id) && pluginSourceOf(e.content));
+      const residentEntries = snapshot.entries.filter((e) => !shadowed.has(e.id) && !pluginSourceOf(e.content));
       const sources: Source[] = residentEntries.map((e) => withAlias({ id: e.id, fact: stripMark(e.content).trim().replace(/^[-*+]\s+/, ''), kind: 'memory' as const }));
       if (snapshot.content.trim() && !snapshot.entries.length) throw new Error('Canonical memory has no source entries; cannot safely consolidate');
       // 候选证据按输入余量裁(锚点在尾,留尾)。从前 12 条 × 8k 证据不看余量:记忆稍大整轮就报「超预算」且 calls=0,
@@ -273,7 +282,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       if (!sources.length) { status.state = 'skipped'; status.detail = pending ? `${pending} candidates retained for source review or blocked by explicit forgetting; no verified sources to consolidate.` : 'No memory or candidates to consolidate.'; return; }
       const input = JSON.stringify(sources);
       if (input.length > INPUT_BUDGET) throw new Error('Evidence exceeds this run’s input budget; split or review memory manually');
-      const modelId = await resolveBackgroundModelId(data.config.modelId || opts.modelId || loadSpecialAgentsConfig().historian.modelId); check();
+      // 12-04:整理归卜算子(方案 B),模型跟卜算子那一格(跟随时 = 后台模型),调用打 muse/ 进后台额度 —— 自动的和面板上「立即整理」的都是
+      const modelId = await resolveBackgroundModelId(data.config.modelId || opts.modelId || loadSpecialAgentsConfig().muse.modelId); check();
+      const client = backgroundClientTag('muse');
       // An install with no background model is a normal default-on state, not a failure to show the user every interval.
       if (!modelId && opts.automatic) { status.state = 'skipped'; status.detail = 'No background model is available; candidates retained.'; return; }
       if (!modelId) throw new Error('Choose a background model before running memory maintenance');
@@ -281,7 +292,7 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const complete = async (system: string, content: string, maxTokens: number): Promise<unknown> => {
         check();
         const payload = await brain.llm.buildProviderPayload({ model: model.model, apiModelId: model.apiModelId,
-          messages: [{ role: 'system', content: system }, { role: 'user', content }], projectSource: '', usageSource: 'tangu', temperature: 0,
+          messages: [{ role: 'system', content: system }, { role: 'user', content }], projectSource: '', usageSource: 'tangu', client, temperature: 0,
           // 设置里的 maxOutputTokens 是两次调用的**正文**预算;原生思考的模型另留推理的余量(不留的话核验那 1024 会先被推理吃掉,截断即整轮失败)。
           maxTokens: maxTokens + thinkingHeadroom(model, DREAM_THINKING), thinkingLevel: DREAM_THINKING, stream: true, signal });
         check(); status.calls = (status.calls || 0) + 1;
@@ -290,7 +301,7 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
         if (result.finishReason === 'length' || result.toolCalls?.length) throw new Error('Incomplete memory proposal; candidates retained');
         try {
           const cost = await deps().billing.calculateCost(modelId, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0);
-          await (deps().billing.logApiUsage as any)(userId, modelId, (model.model as any)?.name || modelId, (model.model as any)?.provider, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0, true, undefined, 'tangu-memory-dream', cost);
+          await (deps().billing.logApiUsage as any)(userId, modelId, (model.model as any)?.name || modelId, (model.model as any)?.provider, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0, true, undefined, 'tangu-memory-dream', cost, undefined, client);
         } catch { /* Accounting must not change transaction semantics. */ }
         check();
         if (result.content.length > 64_000) throw new Error('Provider output exceeds the memory parsing budget');
@@ -342,13 +353,14 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const originalOf = new Map(residentEntries.map((e) => [e.id, e.content]));
       const lineOf = (g: DreamProposal['groups'][number]): string => {
         const own = g.sourceIds.map((alias) => originalOf.get(realId.get(alias) ?? alias)).filter((x): x is string => x !== undefined);
-        if (g.sourceIds.length === 1 && own.length === 1 && normalizeMemoryFact(own[0]) === normalizeMemoryFact(g.fact)) return /^\s*[-*+]\s/.test(own[0]) ? own[0] : `- ${own[0].trim()}`;
+        if (g.sourceIds.length === 1 && own.length === 1 && memoryIdentityKey(own[0]) === memoryIdentityKey(g.fact)) return /^\s*[-*+]\s/.test(own[0]) ? own[0] : `- ${own[0].trim()}`;
         return own.some((c) => splitMark(c).meta.pin) ? `- ${withMark(g.fact, { pin: true })}` : `- ${g.fact}`;
       };
       // 被详情盖过的常驻副本不当来源,但原样留着(R4 + Codex 评审 11-09):这台把它删了、另一台同时撤销整理删了详情那份,
       // 两份文件各自「删除优先」合并会两边都没了。藏着不显示,不动它
       const shadowedLines = snapshot.entries.filter((e) => shadowed.has(e.id)).map((e) => (/^\s*[-*+]\s/.test(e.content) ? e.content : `- ${e.content.trim()}`));
-      const content = [...memoryGroups.map(lineOf), ...shadowedLines].join('\n');
+      const pluginLines = pluginKept.map((e) => (/^\s*[-*+]\s/.test(e.content) ? e.content : `- ${e.content.trim()}`));
+      const content = [...memoryGroups.map(lineOf), ...shadowedLines, ...pluginLines].join('\n');
       const committed = await brain.memory.commitMemory(userId, { expectedVersion: snapshot.version, content,
         source: { kind: 'dream' }, provenance: memoryGroups.map(group => ({ fact: group.fact, sourceIds: [...new Set(group.sourceIds.flatMap(alias => {
           const source = sources.find(s => s.id === alias);

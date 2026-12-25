@@ -1,5 +1,7 @@
 // 白板手写笔输入的真 Excalidraw 契约(harness ?board 模式,CDP 发真的笔 / 触摸事件)。
-// 补丁原理见 frontend/src/amadeus/blocks/excalidraw/penInput.ts;补丁本体在 build/copy-excalidraw-assets.cjs。
+// 笔输入补丁 12-03 起随白板迁到 Forsion-Xuan:原理见该仓 src/penInput.ts,引擎补丁本体在 build/engine.cjs。
+// 这里量的是随包 Xuan 的成品;负对照用的原版引擎来自本仓 devDependency @excalidraw/excalidraw,
+// 其版本必须与 Xuan 的 fork 版本一致(否则负对照量的不是同一个引擎)。
 //
 //   P0 回归:从没见过笔时手指照常能画(补丁只管笔;这条原版补丁版都必须过,放最前 = 笔模式还没被打开)。
 //   P1 丢点:一帧里连发好几下笔移动,笔画要把每个采样都收下(引擎原样每帧只留最后一个)。
@@ -438,7 +440,12 @@ async function writeThroughRemoteUpdate(s) {
 }
 
 async function shortFlickPressure(s) {
-  await s.p.locator('.amx-penrow label[title="手写"], .amx-penrow label[title="Handwriting"]').click()
+  // 再点一下已经选中的画笔 = 开笔尖菜单(Xuan 0.2.3 起);「手写」可能收在「更多」里
+  await s.p.locator('.amx-toolbar [data-tool="freedraw"]').click()
+  const nib = s.p.locator('.ink-choice', { hasText: /^(手写|Handwriting)/ })
+  if (!(await nib.count())) await s.p.locator('.ink-choice[aria-expanded="false"]').click({ timeout: 5000 })
+  await nib.click({ timeout: 5000 })
+  await s.p.keyboard.press('Escape')
   const x = s.box.x + 480, y = s.box.y + 410
   for (const force of [0.15, 0.85]) {
     await s.pen('mousePressed', x, y, { force: 0.5 })
@@ -494,16 +501,19 @@ async function writingSave(browser) {
     await p.evaluate(() => window.closeBoard())
     await p.waitForSelector(CANVAS, { state: 'detached' })
     await pen('mouseReleased', 416, 366)
-    await p.waitForFunction(() => sessionStorage.getItem('Tablet.excalidraw.md')?.includes('"freedraw"'))
+    await p.waitForFunction(() => /"type":\s*"freedraw",\s*"x"|"points"/.test(sessionStorage.getItem('Tablet.excalidraw.md') ?? ''))
     const exports = await p.evaluate(() => window.boardExports)
     await p.reload()
     await p.waitForSelector(CANVAS)
-    await p.mouse.click(800, 550)
-    await p.keyboard.press('p')
+    // 重开会恢复画笔工具:这时在画布上点一下拿焦点,本身就画了一个点
     await p.waitForSelector('[data-tool="freedraw"][aria-pressed="true"]')
     await pen('mousePressed', 480, 400)
     await pen('mouseReleased', 480, 400)
-    await p.waitForFunction(() => (sessionStorage.getItem('Tablet.excalidraw.md')?.match(/"freedraw"/g) ?? []).length >= 2)
+    // 按解析后的笔画数等:文件头的工具设置里也有 "freedraw" 这个词
+    await p.waitForFunction(() => {
+      const json = sessionStorage.getItem('Tablet.excalidraw.md')?.match(/`{3}json\s*([\s\S]*?)`{3}/)?.[1]
+      return json && JSON.parse(json).elements.filter(e => e.type === 'freedraw' && !e.isDeleted).length >= 2
+    }, null, { timeout: 5000 }).catch(() => {})
     const strokes = await p.evaluate(() => {
       const source = sessionStorage.getItem('Tablet.excalidraw.md')
       const scene = JSON.parse(source.match(/`{3}json\s*([\s\S]*?)`{3}/)[1])
@@ -524,7 +534,7 @@ async function writingSave(browser) {
   for (const patched of [true, false]) {
     const s = await open(browser, patched)
     const tag = patched ? '补丁版' : '原版引擎(负对照)'
-    if (patched && s.marker !== 5) {
+    if (patched && !(s.marker >= 5)) {
       console.log(`FAIL  ${tag}:副本没打补丁(__forsionPenPatch=${s.marker}),先跑 node build/copy-excalidraw-assets.cjs`)
       failed++
     }

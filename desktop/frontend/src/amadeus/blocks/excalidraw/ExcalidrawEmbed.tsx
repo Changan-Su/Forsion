@@ -12,29 +12,26 @@ import type { BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { usePageStore } from '../../store/pageStore'
 import { fileViewKey, readFileView, writeFileView } from '../../lib/fileViewMemory'
 
-// 必须在 @excalidraw/excalidraw 的模块体执行之前设好这两个全局:
-// - ASSET_PATH:它默认去 CDN(esm.sh)现拉字体 —— 本 App 的 CSP 是 default-src 'self',且桌面端要能离线用
-//   → 指向自托管副本(build/copy-excalidraw-assets.cjs 把 dist/prod/fonts 拷进 public/excalidraw/)。
-//   **别照抄官方文档的 '/'**:打包后渲染器是 file://,'/' 会指到文件系统根;而它内部对 './' 开头的值是拿
-//   location.origin 去解析的,file:// 下同样不可靠。用 document.baseURI 拼绝对 URL,dev(http)/prod(file) 通吃。
-// - EXPORT_SOURCE:它在模块初始化时就读(`window.EXCALIDRAW_EXPORT_SOURCE || location.origin`),
-//   不设的话每个文件的 source 字段都会记上 dev 端口/file origin 这种没意义的值。
-// 本模块被 BlockHost 静态 import(应用启动即执行),画布走 lazy → 先后顺序天然成立。
+import { usePluginStore } from '../../plugins/pluginStore'
+import { XUAN_ID } from './xuanSource'
+import { sendToTanguProps } from './boardSendToTangu'
+import type { ShellProps } from './boardShell'
 declare global {
   interface Window {
     EXCALIDRAW_ASSET_PATH?: string
     EXCALIDRAW_EXPORT_SOURCE?: string
   }
 }
-if (typeof window !== 'undefined') {
-  window.EXCALIDRAW_ASSET_PATH = new URL('excalidraw/', document.baseURI).href
-  window.EXCALIDRAW_EXPORT_SOURCE = 'Forsion Amadeus'
-}
 
-const ExcalidrawCanvas = lazyRetry(() => import('./ExcalidrawCanvas'))
+const ExcalidrawCanvasLazy = lazyRetry(() => import('./ExcalidrawCanvas'))
+/** Xuan 的 `chrome` 档(笔记卡片里的精简工具岛)。Genesis 钉的 npm 版类型里还没有它 —— 放宽类型传;
+ *  旧 Xuan 忽略这个 prop,编辑态退回整套界面,照样能用。 */
+type CanvasWithChrome = React.ComponentType<React.ComponentProps<typeof ExcalidrawCanvasLazy> & { chrome?: 'full' | 'embed' }>
+const ExcalidrawCanvas = ExcalidrawCanvasLazy as unknown as CanvasWithChrome
 
 // 嵌入层(unified/embedLayer)的独立 React 根也渲染本组件 —— 那里靠 HostLocaleProvider 拿到 useI18n(评审 R-15)。
 registerMessages({
+  'drawembed.disabled': { zh: '在插件设置中启用 Forsion-Xuan 即可打开白板。', en: 'Enable Forsion-Xuan in plugin settings to open this drawing.' },
   'drawembed.loading': { zh: '读取画板…', en: 'Loading drawing…' },
   'drawembed.missing': { zh: '画板文件缺失：', en: 'Drawing file not found: ' },
   'drawembed.corrupt': { zh: '画板文件读不出场景数据，已进入只读保护。', en: "Can't read the drawing's scene data, so it is open read-only." },
@@ -42,8 +39,18 @@ registerMessages({
   'drawembed.loadingEditor': { zh: '加载画板编辑器…', en: 'Loading drawing editor…' },
 })
 
-/** preview:Desk 磁贴的只读缩略(整张适配、引擎界面全收);同样一笔不写。 */
-export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false }: { target: string; pagePath: string; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+/** preview:Desk 磁贴 / 笔记卡片的只读缩略(整张适配、引擎界面全收);同样一笔不写。
+ *  chrome:交给 Xuan 的界面档(笔记卡片编辑态 = 'embed');不传 = 引擎缺省(整套)。
+ *  rememberViewport=false:不读也不写 fileViewMemory 的视口(笔记卡片每次从整张适配开始)。 */
+export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false, chrome, rememberViewport = true, ...shell }: {
+  target: string
+  pagePath: string
+  readOnly?: boolean
+  preview?: boolean
+  chrome?: 'full' | 'embed'
+  rememberViewport?: boolean
+} & ShellProps): React.JSX.Element {
+  const disabled = usePluginStore(s => s.disabledIds.includes(XUAN_ID))
   const entry = useDrawStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   const generation = useDrawStore((s) => s.gen)
   const { t } = useI18n()
@@ -51,6 +58,7 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
     void useDrawStore.getState().load(pagePath, target) // 幂等,多处嵌入共用一次载入
   }, [pagePath, target, generation])
 
+  if (disabled) return <div className="amx-draw amx-draw-state">{t('drawembed.disabled')}</div>
   if (!entry || entry.status === 'loading') {
     return <div className="amx-draw amx-draw-state">{t('drawembed.loading')}</div>
   }
@@ -75,19 +83,29 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
       </div>
     )
   }
-  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} />
+  return <Board key={`${generation}:${entry.identity ?? target}`} target={entry.identity ?? fileReferenceKey(pagePath, target)} settings={entry.settings} context={pagePath === entry.path ? '' : pagePath} generation={generation} readOnly={readOnly || preview} preview={preview} chrome={chrome} rememberViewport={rememberViewport} {...shell} />
 }
 
 /** 只在 entry 成 ok 后挂载,好把 initialData 一次性定种:<Excalidraw> 挂载后自持编辑态,
  *  initialData 之后再变它也不看。种子必须取 seedFor(最新落盘态,含防抖窗内的 pending)——
  *  取初次载入的旧 scene 就是「白板关掉重开回到旧内容」,旧种子再画一笔还会盖掉磁盘新内容。 */
-function Board({ target, settings, context, generation, readOnly = false, preview = false }: { target: string; settings: BoardSettings; context: string; generation: number; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+function Board({ target, settings, context, generation, readOnly = false, preview = false, chrome, rememberViewport = true, ...shell }: {
+  target: string
+  settings: BoardSettings
+  context: string
+  generation: number
+  readOnly?: boolean
+  preview?: boolean
+  chrome?: 'full' | 'embed'
+  rememberViewport?: boolean
+} & ShellProps): React.JSX.Element {
   const owner = useRef({})
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
+  const [initialTools] = useState(() => useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
   const memoryKey = fileViewKey('drawing', root, path, context)
-  const [viewport] = useState(() => readFileView('drawing', memoryKey))
+  const [viewport] = useState(() => (rememberViewport ? readFileView('drawing', memoryKey) : null))
   // 卸载即冲刷:防抖里的最后一笔立即落盘,scene 种子随之推进,下次挂载才拿得到最新内容。
   // 只读(分享页)一笔都没写过,不冲刷也不接任何写回调 —— 桥的 writeDrawing 本就会拒,这里在源头就不发。
   useEffect(() => () => {
@@ -100,8 +118,9 @@ function Board({ target, settings, context, generation, readOnly = false, previe
       <Suspense fallback={<div className="amx-draw-state">{t('drawembed.loadingEditor')}</div>}>
         <ExcalidrawCanvas
           initialData={seed}
+          initialTools={initialTools}
           initialViewport={viewport}
-          onViewportChange={(view) => { if (!readOnly && useDrawStore.getState().gen === generation) writeFileView('drawing', memoryKey, view) }}
+          onViewportChange={(view) => { if (rememberViewport && !readOnly && useDrawStore.getState().gen === generation) writeFileView('drawing', memoryKey, view) }}
           theme={mode}
           // ⚠️ 画布加载语言包时会伸手改 `document.documentElement` 的 lang 与 dir(它自己的全局约定)。
           // 而本 App 的 i18n(i18n.tsx:1910)也在写 html[lang] —— 必须喂同一个 locale,两边才不打架。
@@ -109,12 +128,16 @@ function Board({ target, settings, context, generation, readOnly = false, previe
           settings={settings}
           viewMode={readOnly}
           preview={preview}
+          {...shell}
+          {...(chrome ? { chrome } : {})}
           onSettings={(patch) => { if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().setSettings(target, patch) }}
           onSceneChange={(readScene, penDown) => {
             const store = useDrawStore.getState()
             if (!readOnly && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
           }}
           registerApplier={(fn) => useDrawStore.getState().gen === generation ? registerDrawingApplier(target, fn) : () => {}}
+          // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。
+          {...sendToTanguProps(path, readOnly)}
         />
       </Suspense>
     </div>

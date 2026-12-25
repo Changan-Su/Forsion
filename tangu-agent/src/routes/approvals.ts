@@ -4,7 +4,7 @@
  * 审批登记表是进程内的(approvals.ts),与 loop 同进程——fleet 模式下本路由按 session 亲和
  * 代理到对应 worker(见 fleetDispatch)。
  *
- *   POST /agent/runs/:runId/approvals/:approvalId { action: 'approve'|'approve_always'|'reject', argsOverride? }
+ *   POST /agent/runs/:runId/approvals/:approvalId { action: 'approve'|'approve_always'|'approve_site'|'reject', argsOverride? }
  *     → 200 { ok: true } | 400 非法 action | 404 run 不存在/非本人 | 410 该审批已不在等待(过期/重复/已被 TUI 处理)
  *       或不属于 URL 里这条 run(与「不在等待」同一回包,不泄露存在性)
  *
@@ -24,10 +24,17 @@ import { normalizeClientResult, normalizeUiValues, sanitizeText } from './runs.j
 import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, taintRunRemote, type RemoteInfo } from '../services/remoteOrigin.js';
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
+import { resolveRenderReceipt } from '../services/renderReceipts.js';
+import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
+
+/** 远端回执落到插件模式会话的 run 上:统一准入按「远端」判(拒绝原因;内置模式放行 = null)。 */
+async function remoteModeDenied(run: { session_id?: unknown }): Promise<string | null> {
+  return modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'remote');
+}
 
 const router = Router();
 
-const ACTIONS: ApprovalAction[] = ['approve', 'approve_always', 'reject'];
+const ACTIONS: ApprovalAction[] = ['approve', 'approve_always', 'approve_site', 'reject'];
 
 // ── custom 档规则的读写(H2:此前只能手写 config.json)。────────────────────────────────
 //   GET  /agent/approval-rules → { base, allow[], ask[], deny[] }
@@ -176,7 +183,13 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     if (remoteArgsOverrideRejected(req.headers, req.body)) return res.status(400).json(remoteArgsOverrideBody);
     const remote = parseRemoteOrigin(req.headers);
     const remoteAnswer = !!remote;
-    const effective: ApprovalAction = remoteAnswer && action === 'approve_always' ? 'approve' : action;
+    // 插件模式的会话只认本机:远端不能替本机用户批准(也不收远端的拒绝,条目照旧在等本机)
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
+    // 「允许这个网站」同理(12-07):远端答的只算这一次,不写本机的网站放行名单。
+    const effective: ApprovalAction = remoteAnswer && (action === 'approve_always' || action === 'approve_site') ? 'approve' : action;
     // P1 · K3(方案 §6.3):受保护路径(凭据 / ~/.forsion 配置)的审批只在执行设备本机批准 —— 远端的批准(含降级后的总允许)
     // 一律 403,条目照旧在等;拒绝照收。不在等 / 不属于这条 run(null)落到下面的 410,不在这里泄露存在性。
     if (remoteAnswer && effective !== 'reject' && approvalLocalOnly(req.params.approvalId, req.params.runId) === true) {
@@ -218,6 +231,20 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
       if (!out) return res.status(410).json({ detail: 'client action is no longer pending' });
       return res.json({ ok: true, ...out });
     }
+    // HTML 卡的渲染回执(#1089):rr_<callId>,电文 { phase, stage?, message?, count?, rev?, beforeAccept?, blank? }。同样没有 answer,
+    // 同样排在 answer 必填判定之前。404 = run 不属于调用者;不在等待 / 已终态 / 次数用完 / 迟到(run 已收尾)一律 410。
+    if (req.params.inquiryId.startsWith('rr_')) {
+      const run0 = await getRunForUser(req.params.runId, userId);
+      if (!run0) return res.status(404).json({ detail: 'Run not found' });
+      const callId = req.params.inquiryId.slice(3);
+      if (!callId || callId.length > 256 || !resolveRenderReceipt(req.params.runId, callId, req.body)) {
+        return res.status(410).json({ detail: 'render receipt is no longer pending' });
+      }
+      // 失败回执里的诊断文本会进这条 run 后续的模型上下文 → 与 ui_ 分支同理染色。
+      const remoteRr = parseRemoteOrigin(req.headers);
+      if (remoteRr) taintRunRemote(req.params.runId, remoteRr);
+      return res.json({ ok: true });
+    }
     // 界面动作回执(set_ui_setting / run_ui_command)搭这条路进来 —— **只借路由,不借电文**。
     // 为什么不自开一条:云端网关(server/microserver/agent-core/fleetDispatch.ts)只代理
     // runs / abort / approvals / inquiries 四条,新路由在 web 与移动端根本到不了 worker。
@@ -251,6 +278,11 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
     const run = await getRunForUser(req.params.runId, userId);
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入:远端的 ask_user 回答是一段自由文本,等于远端发言
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
     const ok = resolveInquiry(req.params.inquiryId, answer.slice(0, 4000), req.params.runId, answerByOf(remote));
     if (!ok) return res.status(410).json({ detail: 'inquiry is no longer pending' });
     // 远端的答案(最长 4000 字自由文本)从这一刻起就在驱动这条 run —— 与远端 steer 同理染色(P0 第三轮 E8,评审 F#1):

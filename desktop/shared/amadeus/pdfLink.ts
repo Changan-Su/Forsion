@@ -328,6 +328,27 @@ export function withEmbedWidth(target: string, w: number | null): string {
   return w == null ? base : `${base}|${w}`
 }
 
+// ── 白板卡片的尺寸 `![[x.excalidraw.md|720x420]]`(2026-12-11,卡片视图方案 A)──────────────
+// 写法沿用 Obsidian 的嵌入尺寸口径:`|W` = 宽、`|WxH` = 宽×高 —— 库要和 Obsidian 互开,所以写全 `|宽x高`。
+// Forsion 只读 H(卡宽永远跟栏宽);老文件里的 `|N` 是 Obsidian 的宽,不当高度,照缺省按内容比例算。
+// ⚠️ 只在判成白板(draw)的形态上读,理由同 embedWidthOf。
+const EMBED_SIZE_RE = /^(\d{2,4})(?:x(\d{2,4}))?$/
+
+/** `|WxH` 里的 H(px);没有 / 只有宽 / 位数越界 → undefined。 */
+export function embedHeightOf(target: string): number | undefined {
+  const segs = target.split('|')
+  if (segs.length < 2) return undefined
+  const m = EMBED_SIZE_RE.exec(segs[segs.length - 1].trim())
+  return m?.[2] ? Number(m[2]) : undefined
+}
+
+/** 换掉(或补上)末段尺寸,写成 `|宽x高`;老的 `|宽` 一并换掉。拿回可回写的 `![[…]]` 内文。 */
+export function withEmbedSize(target: string, w: number, h: number): string {
+  const segs = target.split('|')
+  if (segs.length > 1 && EMBED_SIZE_RE.test(segs[segs.length - 1].trim())) segs.pop()
+  return `${segs.join('|')}|${Math.round(w)}x${Math.round(h)}`
+}
+
 /** `![[https://…]]` 的 URL(不是网址 → null)。
  *  ⚠️ **只剥末段宽度,不许 `split('|')[0]`**:`|` 在 URL 里是合法字符(浏览器不编码就直接发),
  *  `![[https://x.test/?q=a|b]]` 一刀切会加载半条地址,而「转为书签卡」把截断后的那半条写回正文

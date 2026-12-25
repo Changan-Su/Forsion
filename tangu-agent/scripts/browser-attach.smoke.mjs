@@ -77,7 +77,9 @@ try {
 
   const ctx = { userId: 'smoke', sessionId: 'smoke', appId: 'tangu', execMode: 'host' };
   const tool = (p, n) => p.tools().find((t) => t.name === n);
-  const run = async (p, n, args) => JSON.parse(await tool(p, n).execute(args, ctx));
+  // 网页字段在不可信围栏里(12-07,webFence.ts):合回一个对象再断言
+  const { readFencedJson } = await import(join(root, 'dist', 'tools', 'webFence.js'));
+  const run = async (p, n, args) => readFencedJson(await tool(p, n).execute(args, ctx)).value;
 
   const listed = await timed('browser_tabs(list)', () => run(browserTabsProvider, 'browser_tabs', {}));
   const bili = (listed.tabs || []).find((t) => t.title.includes('哔哩哔哩'));
@@ -107,7 +109,7 @@ try {
 
   // ④ 跨会话:所有会话共用一个守护进程、一个「当前标签」游标 —— 各自只能动自己选中 / 打开的标签
   const ctxB = { ...ctx, sessionId: 'smoke-b' };
-  const runB = async (p, n, args) => JSON.parse(await tool(p, n).execute(args, ctxB));
+  const runB = async (p, n, args) => readFencedJson(await tool(p, n).execute(args, ctxB)).value;
   const blind = await runB(browserToolsProvider, 'browser_snapshot', {});
   check('④ 没选过标签的会话不能操作(不会落到别人的页上)', blind.success === false && /browser_tabs/.test(blind.error || ''), blind.error);
   const bSel = await runB(browserTabsProvider, 'browser_tabs', { select: '/inbox' });

@@ -70,6 +70,7 @@ async function main() {
     await win.waitForSelector('.dv-groupview')
     await win.evaluate((trial) => {
       localStorage.setItem('forsion_tangu_active_space', 'home')
+      localStorage.setItem('forsion_tangu_achievements_visible', '1') // 本用例覆盖成就入口已打开的状态
       if (trial) localStorage.setItem('forsion.dev.coreTrial', 'forsion-home') // 插件档:同这次 reload 一起接管主页视图芯
     }, !!HOME_PLUGIN_DIR)
     await win.reload()

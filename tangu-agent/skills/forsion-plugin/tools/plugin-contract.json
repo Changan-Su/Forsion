@@ -62,7 +62,10 @@
       "--radius-pill": "Fully rounded"
     },
     "shadow": {
-      "--card-shadow": "Card / popover shadow",
+      "--card-shadow": "Raised card or composer",
+      "--card-shadow-low": "Quiet content card",
+      "--card-shadow-front": "Foreground menu or dialog",
+      "--card-shadow-lift": "Held item during drag",
       "--btn-shadow": "Button shadow (may be none)",
       "--shadow-sm": "Small raised element",
       "--shadow-panel": "Floating panel"

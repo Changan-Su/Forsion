@@ -1,3 +1,5 @@
+import { businessSections, useBusinessMenu } from '../components/CtxMenuButtons'
+import {useDashboardBackground} from './DashboardBackground'
 /**
  * 结构化网格版 Dashboard(2026-08-27 拍板:「用户能简单拼凑出一个统一、美观的复合 view」)。
  *
@@ -15,13 +17,18 @@
  *
  * 落盘防线与前两版同源:换页不写 / 坏 YAML 冻结 / 布局与块全不相交停手 / 迁移绝不自动跑。
  */
+import { lazy, Suspense, useContext } from 'react'
+import { LinkedCards, HomeVault, Binding, type Drill } from '@amadeus/blocks/database/linkedCards'
+import { patchViewFields } from './widgetModes'
+import { DatabaseDirectory } from '@amadeus/blocks/database/DatabaseDirectory'
+import { useDatabaseCore } from '@amadeus/plugins/databaseCore'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
-  BarChart3, Check, Clock, CloudSun, ExternalLink, Hash, Heading, LayoutGrid,
+  BarChart3, Check, Clock, CloudSun, ExternalLink, Hash, Heading, LayoutGrid, FileText, Link2,
   MoreHorizontal, Pencil, Pin, Plus, Trash2, Type,
 } from 'lucide-react'
 import type { DashboardCardSize, DashboardCardSurface, ViewProps } from '@lcl/engine'
-import { allViews, getView, label, useEdgeNudge, useWorkspace } from '@lcl/engine'
+import { allViews, getView, subscribeViews, label, rectAnchor, type TextAnchor, useEdgeNudge, useWorkspace } from '@lcl/engine'
 import {
   DndContext, DragOverlay, MouseSensor, TouchSensor, pointerWithin, useSensor, useSensors,
   type Announcements, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type UniqueIdentifier,
@@ -35,17 +42,25 @@ import { PageScopeCtx, setActivePageScope, usePageStore, useScopedPageStore } fr
 import { BlockHost } from '@amadeus/components/BlockHost'
 import { askString } from '@amadeus/components/askString'
 import { dashBaseName, parseWidget, webviewUrlAllowed, widgetSource } from '@amadeus-shared/dashboard'
-import { parseWidgetRef } from '@amadeus-shared/widgetBoard'
+import { homeIdOfBlock, parseWidgetRef, widgetRefSource } from '@amadeus-shared/widgetBoard'
+import { componentKey, looksLikeComponentKey, parseComponentKey } from '@amadeus-shared/componentRef'
+import { findWidget, widgetTitle as pluginWidgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { findListWidget, TIER_DASH_DEFAULT, TIER_DASH_SIZES } from '../amadeus/plugins/pluginWidgets'
+import { widgetDefaultTier, widgetTiers, type PluginWidgetSpec } from '@amadeus-shared/ipc'
+import { pluginDisplayName } from '../amadeus/plugins/display'
+import { launchSpace } from '../objects/space'
 import { WidgetHost } from '../components/WidgetHost'
-import { useWidgets } from '../services/widgetClient'
+import { HomeWidgetPicker } from './HomeWidgetPicker'
+import { useWidgets, invalidateWidgets } from '../services/widgetClient'
 import {
   DASH3_COLS, DASH3_DEFAULT, DASH3_DEFAULT_MINI, DASH3_DEFAULT_TEXT, DASH3_GAP_PX,
   DASH3_MAX_ROWS, DASH3_ROW_PX, DASH3_SIZES, colsForWidth, dash3BucketOf, dash3MinCell, dash3Size,
   dropIntoRow, grid3IsStale, layoutDash3Rows, moveBeside, nextPinRow, orderedIds, readDash3Layout, readDash3Pins,
-  reconcileGrid, reconcilePins, renumber, setDash3InFm, setDash3PinsInFm, setDashModeInFm, spanFor,
+  reconcileGrid, reconcilePins, renumber, setDash3InFm, setDash3PinsInFm, readDash3Sized, reconcileSized, setDash3SizedInFm, setDashModeInFm, spanFor,
   type Cell, type Dash3Layout, type Dash3Pins, type Dash3SizeKey,
 } from '@amadeus-shared/dashboard3'
-import { DashFiltersCtx } from '@amadeus/dashboard/dashFiltersCtx'
+import { DashFiltersCtx, DashFieldsCtx, useDashSources } from '@amadeus/dashboard/dashFiltersCtx'
 import { registerMessages, useI18n, translate } from '../i18n'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { useApp } from '../stores/appStore'
@@ -55,12 +70,19 @@ import { importToPage } from '../amadeusImport'
 import { WidgetCard, localTimeZone } from '@amadeus/dashboard/widgets'
 import { readDashFilters, setDashFiltersInFm, type DashFilter } from '@amadeus-shared/dashboardData'
 import { EMBED_DENY, ViewCard, ensureChartView, pickSpecOf, viewCardTitle } from './dashboardViewCard'
+import { WidgetLibrary, type LibraryItem } from './WidgetLibrary'
+import { availableSizes, modeOf, orderLibrary, presentations, fullSizes } from '../builtins/widgetCatalog'
+import { BriefText, caption } from './HomeMaintenance'
+import { fullViewFor, configureView, defaultTaskView } from './widgetModes'
 import { DashFilterBar } from './dashFilterBar'
 import '@amadeus/blocks'
 import './dashGrid.css'
 import { useVaultRelParam } from './vaultRelParam'
 
+const SharedHomeWidget = lazy(()=>import('./SharedHomeWidget'))
 registerMessages({
+  'homeSync.missing':{zh:'未找到可用的组件原件。请检查智库同步或原件版本。',en:'Widget unavailable. Check vault sync and the original version.'},
+  'homeSync.title':{zh:'同步组件',en:'Synced widget'},
   // 7.25 拖卡片的读屏提示(dnd-kit accessibility;界面上看不见)
   'dashgrid.a11y.instructions': { zh: '按空格拿起这张卡片。拿起后用方向键移动，再按空格放下；按 Esc 取消。', en: 'Press Space to pick up this card. Use the arrow keys to move it, then Space to drop it, or Esc to cancel.' },
   'dashgrid.a11y.pickedUp': { zh: '已拿起「{card}」。', en: 'Picked up “{card}”.' },
@@ -103,6 +125,7 @@ registerMessages({
   'dashgrid.editLayoutTip': { zh: '编辑布局（拖动排序 / 改大小 / 增删卡片）', en: 'Edit layout (drag to reorder, resize, add or remove cards)' },
   'dashgrid.done': { zh: '完成', en: 'Done' },
   'dashgrid.addCard': { zh: '添加卡片', en: 'Add card' },
+  'dashgrid.dbViews': { zh: '选择多维表视图…', en: 'Choose database view…' },
   'dashgrid.menuViews': { zh: '视图', en: 'Views' },
   'dashgrid.more': { zh: '更多操作', en: 'More actions' },
   // 横幅与空态
@@ -137,6 +160,12 @@ registerMessages({
   // 卡片外壳
   'dashgrid.viewUnavailable': { zh: '视图「{type}」不可用', en: 'View "{type}" is unavailable' },
   'dashgrid.viewNotEmbeddable': { zh: '视图「{type}」不支持嵌入卡片', en: 'View "{type}" cannot be embedded in a card' },
+  'dashgrid.nativeWidget': {zh:'Agent 小组件', en:'Agent widget'},
+  'dashgrid.relink': {zh:'重新关联', en:'Reconnect'},
+  'dashgrid.reload': {zh:'重新检查原件', en:'Check original again'},
+  'dashgrid.upgrade': { zh: '需要更新 Forsion 才能使用此组件。配置已保留。', en: 'Update Forsion to use this widget. Its settings are preserved.' },
+  'dashgrid.reconnect': { zh: '来源未连接，请在卡片菜单中重新关联。', en: 'Source unavailable. Reconnect from the card menu.' },
+  'dashgrid.bindHere': { zh: '数据源与联动', en: 'Source and linked cards' },
   'dashgrid.openInTab': { zh: '在标签页里打开', en: 'Open in a tab' },
   'dashgrid.openInTabAria': { zh: '在标签页里打开{title}', en: 'Open {title} in a tab' },
   'dashgrid.dragToReorder': { zh: '拖动排序', en: 'Drag to reorder' },
@@ -231,15 +260,42 @@ const minOf = (profile: CardProfile): { w: number; h: number } => profile.min ??
 
 /** 卡片类型 → 真正支持的尺寸与视觉表面。未知 view 缺省 lg/full 两档 + 视图通用下界。 */
 /** 小组件(对话里做的卡,```widget 围栏只写 id):和内置卡分开,表格 / 合计要地方,缺省「大」。 */
+/** 插件自绘组件的插件没在运行时:不知道它允许哪些档,一律放行,存着的格子原样。 */
+const PLUGIN_OFF_PROFILE: CardProfile = { sizes: ['sm', 'md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary' }
 const WIDGET_REF_PROFILE: CardProfile = { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', min: { w: 3, h: 3 } }
 
+/** 插件列表卡在仪表盘上能停的档:manifest 写的三档换成仪表盘的具名档,缺省档同理。 */
+function listProfile(spec: PluginWidgetSpec): CardProfile {
+  const sizes = widgetTiers(spec).flatMap((tier) => TIER_DASH_SIZES[tier]) as DashboardCardSize[]
+  return { sizes, defaultSize: TIER_DASH_DEFAULT[widgetDefaultTier(spec)], surface: 'summary' }
+}
+
 function profileOf(content: string): CardProfile {
-  if (parseWidgetRef(content)) return WIDGET_REF_PROFILE
+  const ref = parseWidgetRef(content)
+  if (ref) {
+    // 插件组件:尺寸按它注册时声明的(没在运行 = 照小组件的缺省,摆放不变)
+    if (!looksLikeComponentKey(ref.id)) return WIDGET_REF_PROFILE
+    const c = parseComponentKey(ref.id)
+    const sizes = c ? findWidget(usePluginStore.getState().widgetFaces, c.pluginId, c.widgetId)?.item.sizes : undefined
+    // 插件 manifest 的列表卡先认(小 / 中 / 大 → sm / md·wide / lg·full;仪表盘上同 id 的自绘组件让开)
+    const list = findListWidget(usePluginStore.getState().plugins, c)?.spec
+    if (list) return listProfile(list)
+    if (sizes?.length) return { sizes: sizes as DashboardCardSize[], defaultSize: sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1], surface: 'summary' }
+    // 插件没在运行:放开所有档、下界取最小档 —— 占位不把存着的格子撑大,也不挤动邻居
+    return PLUGIN_OFF_PROFILE
+  }
   const widget = parseWidget(content)
   if (widget?.kind === 'view') {
+    if (widget.opts.type === 'home-agent-note' || widget.opts.type === 'home-widget-file') return { sizes:['md','wide','lg','full'], defaultSize:'md', surface:'summary', min:{w:3,h:2} }
+    if (widget.opts.type === 'amadeus-db' && ['list','number','chart'].includes(widget.opts.dashFace)) {
+      return { sizes: ['md', 'wide', 'lg', 'full'], defaultSize: 'md', surface: 'summary', min: VIEW_MIN }
+    }
+    if (widget.opts.dashMode === 'full' && fullViewFor(widget.opts.type)) {
+      return { ...DEFAULT_VIEW_PROFILE, sizes: fullSizes, defaultSize: 'workspace' }
+    }
     const card = getView(widget.opts.type ?? '')?.dashboard
     return card
-      ? { sizes: card.sizes, defaultSize: card.defaultSize, surface: card.surface ?? 'workspace', min: card.min ?? VIEW_MIN }
+      ? { sizes: availableSizes(modeOf(widget.opts.dashMode), card.sizes, widget.opts.type), defaultSize: card.defaultSize, surface: card.surface ?? 'workspace', min: card.min ?? VIEW_MIN }
       : DEFAULT_VIEW_PROFILE
   }
   return WIDGET_PROFILES[widget?.kind ?? 'text'] ?? WIDGET_PROFILES.text
@@ -282,7 +338,8 @@ const samePins = (a: Dash3Pins | null, b: Dash3Pins): boolean => {
   return ka.length === Object.keys(b).length && ka.every((k) => b[k] && a[k].row === b[k].row && a[k].col === b[k].col)
 }
 
-export function DashboardGridView(props: ViewProps) {
+/** footer:卡片网格下面、同一滚动区里的附加节(主页的「Space」一节由 Surface 传进来)。 */
+export function DashboardGridView(props: ViewProps & { footer?: ReactNode; toolbarStart?: ReactNode }) {
   return (
     <PageScopeCtx.Provider value={props.leaf.id}>
       <GridInner {...props} />
@@ -290,11 +347,17 @@ export function DashboardGridView(props: ViewProps) {
   )
 }
 
-function GridInner({ leaf }: ViewProps) {
-  const { t } = useI18n()
+function GridInner({ leaf, footer, toolbarStart }: ViewProps & { footer?: ReactNode; toolbarStart?: ReactNode }) {
+  const { t, locale } = useI18n()
+  const widgetFaces = usePluginStore((s) => s.widgetFaces)
+  const pluginsList = usePluginStore((s) => s.plugins)
   const store = useScopedPageStore()
   const dashPath = useVaultRelParam(leaf, 'dashPath')
-  const locked = leaf.params.locked !== false
+  const isObject = dashPath.startsWith('plugin:')
+  const isMuse = dashPath.startsWith('plugin:forsion-home/agent/') || dashPath === 'plugin:forsion-home/muse/Muse.dashboard.md'
+  // frozen:主页正画着缓存副本,没读到真文件前不许进排版
+  const frozen = leaf.params.frozen === true
+  const locked = isMuse || frozen || leaf.params.locked !== false
   const mode = useTheme((s) => s.mode)
   const manifest = usePageStore((s) => s.manifest)
   const blocks = usePageStore((s) => s.blocks)
@@ -303,17 +366,33 @@ function GridInner({ leaf }: ViewProps) {
   const pinned = useAmadeusPrefs((s) => !!dashPath && s.pins.includes(dashPath))
   const reduceMotion = useReducedMotionPref()
 
-  const [addMenu, setAddMenu] = useState(false)
+  const [directory, setDirectory] = useState<boolean | string>(false)
+  const homeVault = useContext(HomeVault)
+  const art = useDashboardBackground(dashPath, homeVault ?? '')
+  const [widgetPicker, chooseOriginal] = useState<string>()
+  const [point, pick] = useState<Drill>()
+  useEffect(() => { pick(undefined); chooseOriginal(undefined) }, [dashPath,locked])
+  const supported = (opts: Record<string,string>) => !opts.dashVersion || opts.dashVersion === '1'
+  const boundOptions = (id: string) => {
+    const opts = parseWidget(blocks[id]?.content || '')?.opts
+    return opts && supported(opts) ? opts : undefined
+  }
+  const rebind = typeof directory === 'string' ? directory : ''
+  const databaseCore = useDatabaseCore(s => s.context)
+  const [addMenu, setAddMenu] = useState<TextAnchor | null>(null)
   const [noteMenu, setNoteMenu] = useState<{ x: number; y: number } | null>(null)
-  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string } | null>(null)
-  const addMenuFix = useEdgeNudge(addMenu)
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string; nonce: unknown } | null>(null)
+  const [configure, setConfigure] = useState<string | null>(null)
+  useEffect(() => {
+    setConfigure(null); setAddMenu(null); setCardMenu(null); setDirectory(false)
+  }, [dashPath, locked])
   const noteMenuFix = useEdgeNudge(noteMenu ? `${noteMenu.x},${noteMenu.y}` : '')
-  const cardMenuFix = useEdgeNudge(cardMenu ? `${cardMenu.x},${cardMenu.y}` : '')
+
   const [dragOver, setDragOver] = useState(false)
 
   useEffect(() => { if (dashPath) leaf.setTitle(dashBaseName(dashPath)) }, [dashPath]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (dashPath && dashPath !== store.getState().activePage) void store.getState().loadPage(dashPath)
+    if (!isObject && dashPath && dashPath !== store.getState().activePage) void store.getState().loadPage(dashPath)
   }, [dashPath]) // eslint-disable-line react-hooks/exhaustive-deps
   const isActiveLeaf = useWorkspace((s) => s.mainTabs.find((t) => t.id === leaf.id)?.active ?? false)
   useEffect(() => { if (isActiveLeaf) setActivePageScope(leaf.id) }, [isActiveLeaf, leaf.id])
@@ -330,7 +409,8 @@ function GridInner({ leaf }: ViewProps) {
   const read3 = useMemo(() => readDash3Layout(fmExtra), [fmExtra])
   const layout: Dash3Layout = read3.ok ? read3.layout : {}
   // 板上的小组件:卡头标题读原件(同一份缓存,原件改了跟着变)
-  const refIds = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? [])
+  // 插件组件的引用键不进这张表(它们不是引擎里的原件,名字和卡身按注册现取)
+  const refIds: string[] = ids.flatMap((id) => parseWidgetRef(blocks[id]?.content ?? '')?.id ?? []).filter((id) => !looksLikeComponentKey(id))
   const refStates = useWidgets(refIds)
   // 「自由摆位 → 自动排版」的迁移横幅住在**画布版**里(路由把带 dashboard2: 的老文件送去那边),
   // 这里不会遇到待迁移的文件。
@@ -338,7 +418,11 @@ function GridInner({ leaf }: ViewProps) {
   /** 手工行位。读不懂只**停掉 pin 的写入**、整页按自动排版渲染 —— 卡一张不少,不像布局键那样必须冻结。 */
   const readPins = useMemo(() => readDash3Pins(fmExtra), [fmExtra])
   const pins: Dash3Pins = readPins.ok ? readPins.pins : NO_PINS
+  /** 用户亲手定过尺寸的卡(选档 / 拖把手):自动排版不再给它换档。读不懂 = 不知道:按旧规则排、不写这个键。 */
+  const readSized = useMemo(() => readDash3Sized(fmExtra), [fmExtra])
+  const sized = useMemo(() => new Set(readSized.ok ? readSized.ids : []), [readSized])
   /** 页面级筛选:一处改、全页跟随。读不懂就当没有筛选 —— 它只影响取数,不像布局那样丢了就回不来。 */
+  const fields = useDashSources()
   const readFilters = useMemo(() => readDashFilters(fmExtra), [fmExtra])
   const dashFilters: DashFilter[] = readFilters.ok ? readFilters.filters : NO_FILTERS
 
@@ -364,6 +448,14 @@ function GridInner({ leaf }: ViewProps) {
   }
   const applyLayout = (next: Dash3Layout, expect?: unknown): boolean =>
     writeFm(setDash3InFm(store.getState().manifest?.fmExtra ?? '', next), expect)
+  /** 用户亲手改尺寸(菜单选档 / 拖把手):布局和「定过尺寸」一次落笔。选的恰好是缺省档也算定过 ——
+   *  否则和「没动过」分不出来,自动排版会把它换掉(列表卡选「中」被缩回小档)。标记键读不懂就只写布局。 */
+  const applySize = (id: string, cur: Dash3Layout, w: number, h: number, expect?: unknown, mark = true): boolean => {
+    let fm = setDash3InFm(store.getState().manifest?.fmExtra ?? '', { ...cur, [id]: { ...cur[id], w, h } })
+    const marks = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
+    if (mark && fm !== null && marks.ok && !marks.ids.includes(id)) fm = setDash3SizedInFm(fm, [...marks.ids, id]) ?? fm
+    return writeFm(fm, expect)
+  }
   /** 布局现读:落笔要对**当下**磁盘那份判,不能用渲染闭包里的旧值(画布版同源纪律)。 */
   const freshLayout = (): Dash3Layout | null => {
     const r = readDash3Layout(store.getState().manifest?.fmExtra ?? '')
@@ -374,15 +466,20 @@ function GridInner({ leaf }: ViewProps) {
   // 布局与 pin 串在**同一份 fmExtra** 上一次写完:两笔会拆两个 undo 步,中间态还会被外部回灌撞上。
   useEffect(() => {
     if (!manifest || activePage !== dashPath || !ids.length) return
-    if (!read3.ok || stale) return
+    // 只读画面(主页缓存、重读中)不自愈:写进去也落不了盘,只会把它标成「改过」而换掉整个 store
+    if (frozen || !read3.ok || stale) return
     const nextLayout = reconcileGrid(layout, ids)
     const nextPins = readPins.ok ? reconcilePins(pins, ids) : null
-    if (!nextLayout && !nextPins) return
+    // 标记按落笔这一刻的 frontmatter 现算(渲染快照可能已旧:同步回灌 / 刚选的档会被旧列表盖掉)
+    const liveSized = readDash3Sized(store.getState().manifest?.fmExtra ?? '')
+    const nextSized = liveSized.ok ? reconcileSized(liveSized.ids, ids) : null
+    if (!nextLayout && !nextPins && !nextSized) return
     let fm = store.getState().manifest?.fmExtra ?? ''
     if (nextLayout) fm = setDash3InFm(fm, nextLayout) ?? fm
     if (nextPins) fm = setDash3PinsInFm(fm, nextPins) ?? fm
+    if (nextSized) fm = setDash3SizedInFm(fm, nextSized) ?? fm
     writeFm(fm)
-  }, [ids, layout, pins, manifest, activePage, dashPath, read3.ok, readPins.ok, stale]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ids, layout, pins, readSized, manifest, activePage, dashPath, read3.ok, readPins.ok, stale, frozen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 响应式列数:唯一的「几何计算」。窗口宽度 → 12 的偶因数里放得下的最大那档。
   const hostRef = useRef<HTMLDivElement>(null)
@@ -399,7 +496,9 @@ function GridInner({ leaf }: ViewProps) {
     setGridW(el.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0'))
     return () => ro.disconnect()
   }, [])
-  const cols = colsForWidth(gridW)
+  // Reflow only the narrow Home surface. Keep the saved grid intact on other devices.
+  const homeSurface = leaf.id.startsWith('plugin:portable-home:') || leaf.id.startsWith('home-vault-')
+  const cols = homeSurface && gridW < 520 ? 1 : colsForWidth(gridW)
   const cellW = cols > 0 ? (gridW - DASH3_GAP_PX * (cols - 1)) / cols : 0
 
   const ordered = useMemo(() => orderedIds(layout, ids), [layout, ids])
@@ -455,7 +554,8 @@ function GridInner({ leaf }: ViewProps) {
     if (live.w === s.w && live.h === s.h) return
     const cur = freshLayout()
     if (!cur || !cur[s.id]) return // 手势期间这张卡没了 → 别把它写回来
-    applyLayout({ ...cur, [s.id]: { ...cur[s.id], w: live.w, h: live.h } }, s.nonce)
+    // 被系统取消的手势(pointercancel)照旧落几何,但不算用户定过档
+    applySize(s.id, cur, live.w, live.h, s.nonce, e?.type !== 'pointercancel')
   }
 
   /** 手工行的回头路(pin 否则是单行道):把这一行整行交回自动编排器。 */
@@ -471,7 +571,7 @@ function GridInner({ leaf }: ViewProps) {
   const setCardSize = (id: string, w: number, h: number): void => {
     const cur = freshLayout()
     if (!cur || !cur[id]) return
-    applyLayout({ ...cur, [id]: { ...cur[id], w, h } })
+    applySize(id, cur, w, h)
   }
 
   // ── 拖拽重排:拖动中按指针实时改**预览序**,编排重跑、其它卡由弹簧真实让位(RGL/Home Assistant
@@ -731,7 +831,7 @@ function GridInner({ leaf }: ViewProps) {
   }
 
   const addCard = (kindKey: (typeof ADD_MENU)[number]['key']): void => {
-    setAddMenu(false)
+    setAddMenu(null)
     void (async () => {
       if (kindKey === 'text') { insertCard('', DASH3_DEFAULT_TEXT); return }
       if (kindKey === 'section') {
@@ -796,27 +896,128 @@ function GridInner({ leaf }: ViewProps) {
   }
 
   /** 可嵌视图清单:宿主 `embeddable` 白名单(插件自声明不足信 → 插件 view 目前恒不在列)。 */
+  const [registryVersion, setRegistryVersion] = useState(0)
+  useEffect(() => subscribeViews(() => setRegistryVersion(v => v + 1)), [])
   const viewItems = useMemo(
     () => allViews()
       .filter((v) => v.embeddable && !EMBED_DENY.has(v.type))
       .map((v) => ({ type: v.type, name: label(v.displayName), Icon: v.icon ?? LayoutGrid, spec: pickSpecOf(v, fileMatchViewType) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    [addMenu], // eslint-disable-line react-hooks/exhaustive-deps
+    [addMenu, configure, cardMenu, locale, registryVersion], // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  const addViewCard = (item: (typeof viewItems)[number]): void => {
-    setAddMenu(false)
-    const def = getView(item.type)
-    const initial = cellForSize((def?.dashboard?.defaultSize ?? DEFAULT_VIEW_PROFILE.defaultSize) as Dash3SizeKey)
-    if (!item.spec) { insertCard(widgetSource('view', { type: item.type }), initial); return }
-    const { param, accept } = item.spec
-    useQuickFind.getState().openPicker({
-      title: t('dashgrid.pickFileFor', { name: item.name }),
-      accept,
-      onPick: (path) => { insertCard(widgetSource('view', { type: item.type, [param]: path }), initial) },
-    })
+  const viewItem = (item: (typeof viewItems)[number], id?: string): LibraryItem => {
+    const { type, name, Icon, spec } = item
+    const def = getView(type)
+    const opts = id ? parseWidget(blocks[id]?.content ?? '')?.opts : undefined
+    const target = fullViewFor(type)
+    const canExpand = !!target && !!getView(target)?.embeddable && !EMBED_DENY.has(target)
+    const profile = def?.dashboard ?? DEFAULT_VIEW_PROFILE
+    const presentation = presentations.get(type)
+    const display = canExpand && !id ? 'auto' : modeOf(opts?.dashMode)
+    const current = id && layout[id]
+    return {
+      id: type, title: name, Icon, canExpand, display, presentation, opts, sizes: profile.sizes, summarySize: profile.defaultSize,
+      initial: current ? DASH3_SIZES.find(v => v.w === current.w && v.h === current.h)?.key : profile.defaultSize,
+      source: (spec && opts?.[spec.param]) || opts?.db || undefined,
+      group: presentation?.group ?? (type.includes('muse') ? 'agent'
+        : type.startsWith('home-') ? 'daily' : type === 'amadeus-db' ? 'data' : 'views'),
+      next: spec && !id ? 'choose' : undefined,
+      apply(size, requested, filters) {
+        if (!getView(type)?.embeddable || EMBED_DENY.has(type)) return
+        const mode = canExpand ? requested ?? display : 'summary'
+        if (mode !== 'summary' && (!target || !getView(target)?.embeddable || EMBED_DENY.has(target))) return
+        const initial = cellForSize(size ?? (mode === 'full' ? 'workspace' : profile.defaultSize))
+        if (id) {
+          const st = store.getState()
+          const before = st.blocks[id]?.content
+          if (!before || !supported(parseWidget(before)?.opts ?? {}) || st.activePage !== dashPath || !freshLayout() || parseWidget(before)?.opts.type !== type) return
+          const changed = canExpand && display !== mode
+          const currentOpts = parseWidget(before)!.opts
+          const next = configureView(before, currentOpts, changed ? mode : modeOf(currentOpts.dashMode), filters?.src ? { ...filters,dashUnbound:'',dashVault:filters.db && homeVault ? homeVault : '' } : filters)
+          if (next !== before) st.setBlockContent(id, next)
+          if (size || (changed && mode !== 'auto')) setCardSize(id, initial.w, initial.h)
+          return
+        }
+        const defaults = type === 'home-tasks' ? { view: 'today' } : undefined
+        const add = (params: Record<string, string>) =>
+          insertCard(widgetSource('view', { type, dashVersion:'1', ...defaults, ...params, ...filters, ...(filters?.db && homeVault ? {dashVault:homeVault} : {}), ...(mode !== 'summary' ? { dashMode: mode } : {}) }), initial)
+        if (!spec) { add({}); return }
+        useQuickFind.getState().openPicker({
+          title: t('dashgrid.pickFileFor', { name }), accept: spec.accept,
+          onPick: (path) => { add({ [spec.param]: path }) },
+        })
+      },
+    }
+  }
+  const libraryItems = (): LibraryItem[] => {
+    const items = viewItems.map(v => viewItem(v))
+    items.push({id:'native-widget',title:t('dashgrid.nativeWidget'),group:'agent',Icon:LayoutGrid,
+      next:'choose',apply:() => chooseOriginal('')})
+    // One tile per family. Existing native faces remain selectable and searchable.
+    for (const item of [...items]) {
+      const target = item.presentation?.workspace
+      if (!target || target === item.id) continue
+      const index = items.findIndex(other => other.id === target)
+      if (index < 0) continue
+      const [other] = items.splice(index, 1)
+      item.alias = other.title + ' ' + other.id
+      if (item.presentation?.alternate) item.alternate = other
+    }
+    if (databaseCore && items.some(item => item.id === 'amadeus-db')) {
+      items.push({ id: 'directory', title: t('dashgrid.dbViews').replace(/…$/, ''), group: 'data', Icon: LayoutGrid,
+        next: 'choose', apply: () => setDirectory(true) })
+    }
+    // 插件自绘组件里声明了 library 的(带固定参数就能摆;只对某个对象有意义的组件从聊天里固定,不在这里)
+    for (const { pluginId, item } of widgetFaces) {
+      if (!item.library) continue
+      const key = componentKey(pluginId, item.id, item.library.params ?? {})
+      if (!key) continue
+      const plugin = pluginsList.find((p) => p.id === pluginId)
+      // 同一个键在仪表盘上画成 manifest 列表卡(下面那一组列出来):这里不再重复一块
+      if (plugin && findListWidget([plugin], parseComponentKey(key))) continue
+      const sizes = (item.sizes?.length ? item.sizes : ['md', 'wide', 'lg', 'full']) as DashboardCardSize[]
+      const size = sizes.includes('lg') ? 'lg' : sizes[sizes.length - 1]
+      items.push({ id: `plugin-widget:${pluginId}/${item.id}`, title: pluginWidgetTitle(item, locale), Icon: LayoutGrid, group: 'content',
+        alias: plugin ? pluginDisplayName(plugin, locale) : pluginId, sizes, initial: size,
+        apply: (picked) => {
+          // 同一组参数板上已有一张:不再摆第二张(拿掉时按键拿,两张会一起没)
+          if (Object.keys(blocks).some((b) => parseWidgetRef(blocks[b]?.content ?? '')?.id === key)) return
+          insertCard(widgetRefSource({ id: key }), cellForSize(picked && sizes.includes(picked) ? picked : size))
+        } })
+    }
+    // 插件 manifest 的列表卡(2026-12-19 起也能摆进仪表盘,按小 / 中 / 大取数)
+    for (const plugin of pluginsList) {
+      if (plugin.blocked) continue
+      for (const spec of plugin.widgets ?? []) {
+        const key = componentKey(plugin.id, spec.id, {})
+        if (!key) continue
+        const profile = listProfile(spec)
+        items.push({ id: `plugin-list:${plugin.id}/${spec.id}`, title: locale === 'en' && spec.titleEn ? spec.titleEn : spec.title, Icon: LayoutGrid, group: 'content',
+          alias: pluginDisplayName(plugin, locale), sizes: profile.sizes, initial: profile.defaultSize,
+          apply: (picked) => {
+            if (Object.keys(blocks).some((b) => parseWidgetRef(blocks[b]?.content ?? '')?.id === key)) return
+            insertCard(widgetRefSource({ id: key }), cellForSize(picked && profile.sizes.includes(picked) ? picked : profile.defaultSize))
+          } })
+      }
+    }
+    for (const { key, labelKey, icon } of ADD_MENU) {
+      items.push({ id: key, title: t(labelKey).replace(/…$/, ''), Icon: icon,
+        group: key === 'stat' || key === 'chart' ? 'data' : 'content',
+        next: key === 'stat' || key === 'chart' ? 'choose' : key === 'text' || key === 'clock' ? undefined : 'setup',
+        apply: () => addCard(key) })
+    }
+    return orderLibrary(items)
+  }
+  const configFor = (id: string | null) => {
+    if (!id) return
+    const widget = parseWidget(blocks[id]?.content ?? '')
+    if (widget?.kind !== 'view' || !supported(widget.opts)) return
+    const item = viewItems.find(v => v.type === widget.opts.type)
+    return item && viewItem(item, id)
   }
 
+  const editingItem = configFor(configure)
   const applyTemplate = (tpl: (typeof TEMPLATES)[number]): void => {
     const st = store.getState()
     if (st.activePage !== dashPath || !tpl.cards.length) return
@@ -840,6 +1041,34 @@ function GridInner({ leaf }: ViewProps) {
     if (store.getState().activePage !== dashPath) return
     void store.getState().deleteBlock(id) // 布局键交给自愈清(deleteBlock 有反链二次确认)
   }
+
+  const cardActions = (id: string) => {
+    const options = boundOptions(id)
+    const content = blocks[id]?.content ?? ''
+    const choices = DASH3_SIZES.filter(s => profileOf(content).sizes.includes(s.key))
+    const items: import('@lcl/engine').SheetMenuItem[] = []
+    if (options?.type === 'home-slot' || !looksLikeComponentKey(parseWidgetRef(content)?.id ?? 'pw:')) {
+      // 选择器只列 Agent 原件，插件卡片误用会被替换。
+      items.push({ id: 'relink', label: t('dashgrid.relink'), icon: <ExternalLink size={14} />, run: () => chooseOriginal(id) })
+    }
+    if (databaseCore && options?.type === 'amadeus-db') {
+      items.push({ id: 'directory', label: t('dashgrid.bindHere'), icon: <LayoutGrid size={14} />, run: () => setDirectory(id) })
+    }
+    if (configFor(id)) items.push({ id: 'configure', label: t('widgets.configure'), icon: <Pencil size={14} />, run: () => setConfigure(id) })
+    if (choices.length) items.push({
+      id: 'size', label: t('dashgrid.menuSize'), icon: <LayoutGrid size={14} />,
+      children: [{ items: choices.map(s => ({
+        id: `size-${s.key}`, label: `${t(SIZE_LABEL_KEY[s.key])} ${s.w}×${s.h}`,
+        run: () => setCardSize(id, s.w, s.h),
+      })) }],
+    })
+    if (pins[id]) items.push({ id: 'auto', label: t('dashgrid.restoreAuto'), icon: <Pin size={14} />, run: () => releaseRow(id) })
+    items.push({ id: 'remove', label: t('dashgrid.deleteCard'), icon: <Trash2 size={14} />, danger: true,
+      run: () => { if (cardMenu?.nonce === store.getState().loadNonce) removeCard(id) } })
+    return businessSections(items, ['configure', 'directory', 'relink'])
+  }
+  useBusinessMenu(cardMenu, cardMenu && !locked && blocks[cardMenu.id] && cardMenu.nonce === store.getState().loadNonce
+    ? { sections: cardActions(cardMenu.id) } : null, () => setCardMenu(null))
 
   const setFilters = (next: DashFilter[]): void => {
     writeFm(setDashFiltersInFm(store.getState().manifest?.fmExtra ?? '', next))
@@ -872,36 +1101,81 @@ function GridInner({ leaf }: ViewProps) {
 
   const cardOf = (id: string): { widget: ReturnType<typeof parseWidget>; title: string | null; Icon: typeof LayoutGrid | null; openable: null | (() => void) } => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
+    if (ref && looksLikeComponentKey(ref.id)) {
+      const c = parseComponentKey(ref.id)
+      const list = findListWidget(pluginsList, c)
+      const reg = c && !list ? findWidget(widgetFaces, c.pluginId, c.widgetId) : undefined
+      const listTitle = list ? (locale === 'en' && list.spec.titleEn ? list.spec.titleEn : list.spec.title) : ''
+      const space = list?.spec.space
+      return { widget: null, title: reg ? pluginWidgetTitle(reg.item, locale) : listTitle || t('widget.kind'), Icon: LayoutGrid, openable: space ? () => launchSpace(space) : null }
+    }
     if (ref) {
       const st = refStates[refIds.indexOf(ref.id)]
       return { widget: null, title: st?.status === 'ok' ? st.widget.title || st.widget.name : t('widget.kind'), Icon: LayoutGrid, openable: null }
     }
     const widget = parseWidget(blocks[id]?.content ?? '')
     if (widget?.kind !== 'view') return { widget, title: null, Icon: null, openable: null }
+    if (!supported(widget.opts)) return { widget, title: t('widget.kind'), Icon: LayoutGrid, openable:null }
     const vt = widget.opts.type ?? ''
+    if (vt==='home-widget-file') return {widget,title:t('homeSync.title'),Icon:Link2,openable:null}
+    if (vt==='home-agent-note') return {widget,title:caption(widget.opts.caption),Icon:widget.opts.link?Link2:FileText,openable:null}
     const def = getView(vt)
     if (!def) return { widget, title: t('dashgrid.viewUnavailable', { type: vt }), Icon: LayoutGrid, openable: null }
     const { type: _t, ...params } = widget.opts
+    const openType = fullViewFor(vt)
+    if (openType) delete params.dashMode
+    if (vt === 'amadeus-db' && widget.opts.dashViewId) {
+      for (const key of Object.keys(params)) if (key.startsWith('dash')) delete params[key]
+      params.view = '@view/' + encodeURIComponent(widget.opts.dashViewId)
+      params.requiredTable = widget.opts.dashTableId
+      params.requiredRevision = widget.opts.dashRevision
+    }
+    if (vt === 'home-tasks' && !params.view) params.view = defaultTaskView(vt, widget.opts.dashMode)
     return {
       widget,
-      title: viewCardTitle(widget.opts, label(def.displayName)),
+      title: widget.opts.dashFace && !widget.opts.title ? (widget.opts.dbPath || label(def.displayName)).replace(/\.db$/i,'') : viewCardTitle(widget.opts, label(def.displayName)),
       Icon: def.icon ?? LayoutGrid,
-      openable: () => useWorkspace.getState().openView(vt, params, 'main', { newTab: true }),
+      openable: widget.opts.dashUnbound || (widget.opts.dashVault && widget.opts.dashVault !== homeVault) ? null : () => useWorkspace.getState().openView(openType && getView(openType)?.embeddable ? openType : vt, params, 'main', { newTab: true }),
     }
   }
 
-  const renderBody = (id: string, size: DashboardCardSize): ReactNode => {
+  const renderBody = (id: string, size: DashboardCardSize, width: number, height: number, open: (() => void) | null): ReactNode => {
     const ref = parseWidgetRef(blocks[id]?.content ?? '')
-    if (ref) return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} onRemove={() => removeCard(id)} /></div>
+    if (ref && looksLikeComponentKey(ref.id)) {
+      // 锁着 / 冻结的板不给占位上的「从这里拿掉」(和卡片菜单一样)
+      return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} surface="dashboard" size={size as WidgetSize} onRemove={locked ? undefined : () => removeCard(id)} /></div>
+    }
+    if (ref) {
+      const state = refStates[refIds.indexOf(ref.id)]
+      const raw = blocks[id]?.content || ''
+      const owner = /^homeOwner: (.+)$/m.exec(raw)?.[1]
+      const rev = Number(/^homeRev: (.+)$/m.exec(raw)?.[1] || 0)
+      if (state && state.status !== 'loading' && (state.status !== 'ok' || (owner &&
+        (owner !== state.widget.scope+'/'+(state.widget.agentSlug || state.widget.scope) || state.widget.rev < rev)))) {
+        return <div className="dash-widget"><button onClick={() => invalidateWidgets()}>{t('dashgrid.reload')}</button></div>
+      }
+      return <div className="dash-widget wgt-dash-body"><WidgetHost id={ref.id} onRemove={() => removeCard(id)} /></div>
+    }
     const widget = parseWidget(blocks[id]?.content ?? '')
     if (widget?.kind === 'view') {
       const vt = widget.opts.type ?? ''
+      if (!supported(widget.opts)) return <div className="dash-widget-note">{t('dashgrid.upgrade')}</div>
+      if (vt==='home-widget-file') return <div className="dash-widget wgt-dash-body"><Suspense fallback={null}><SharedHomeWidget token={widget.opts.key||''}/></Suspense></div>
+      if (vt === 'home-agent-note') return <BriefText opts={widget.opts} local={dashPath.startsWith('plugin:forsion-home/human/')}/>
+      if (vt === 'home-slot') return <div className="dash-widget"><button disabled={locked}
+        onClick={() => chooseOriginal(id)}>{t('dashgrid.relink')}</button></div>
       // ⚠️ 白名单必须在**渲染入口**复查:卡片源码是 md 文本,同步/共享/手写都能塞任意注册键。
       const def = getView(vt)
       if (!def || EMBED_DENY.has(vt) || !def.embeddable) {
         return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.viewNotEmbeddable', { type: vt })}</div></div>
       }
-      return <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} onClose={() => removeCard(id)} />
+      const opts = widget.opts
+      const bound = vt === 'amadeus-db' && !!opts.dashFace
+      if (opts.dashUnbound || (opts.dashVault && opts.dashVault !== homeVault)) {
+        return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.reconnect')}</div></div>
+      }
+      const body = <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} frame={{ width, height, open, moving: !!sizing || !!dragId }} onClose={() => removeCard(id)} />
+      return bound ? <Binding.Provider value={{ id, opts, open: () => open?.() }}>{body}</Binding.Provider> : body
     }
     if (widget) return <WidgetCard widget={widget} filters={dashFilters} />
     // 布局锁只控制排版控件；内容在两态里都可编辑。拖拽只从专用把手开始，不再覆盖正文。
@@ -932,9 +1206,10 @@ function GridInner({ leaf }: ViewProps) {
     // choices 只剩它自己 —— DP 只排版,绝不把手调宽高换成「更合群」的档(此前空列代价 2.25/列
     // vs 距离 2/格,拼行几乎恒赢 → 松手弹回,resize 形同虚设 = 用户实报)。
     // 还在默认档的卡(从没动过/模板刚落)保留具名档备选,自动拼行照旧(拍板保留的 DP 观感)。
+    // 选的恰好就是默认档也算表过态:dashboard3s: 里记着(applySize),不然「中」会被换成小档。
     // 摆过位置(有 pin)同样蕴含「尺寸是铁的」:DP 换档会当场把手工行的列位算错。
     const def = dash3Size(profile.defaultSize)
-    const untouched = !rowPins[id] && (!layout[id] || (layout[id].w === def.w && layout[id].h === def.h))
+    const untouched = !rowPins[id] && !sized.has(id) && (!layout[id] || (layout[id].w === def.w && layout[id].h === def.h))
     const choices = sizing?.id === id || !untouched
       ? [custom]
       : [custom, ...profile.sizes.map((key) => dash3Size(key)).filter((s) => s.w !== custom.w || s.h !== custom.h)]
@@ -1015,7 +1290,7 @@ function GridInner({ leaf }: ViewProps) {
         }
       }}
       onDragOver={(e) => {
-        if (locked || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
+        if (isObject || locked || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return
         e.preventDefault()
         setDragOver(true)
       }}
@@ -1023,24 +1298,28 @@ function GridInner({ leaf }: ViewProps) {
       onDrop={(e) => {
         setDragOver(false)
         const files = Array.from(e.dataTransfer?.files ?? [])
-        if (locked || !files.length) return
+        if (isObject || locked || !files.length) return
         e.preventDefault()
         setActivePageScope(leaf.id)
         void importToPage(files, dashPath)
       }}
     >
-      <div className="amx-toolbar">
-        <Breadcrumb />
+      {art.layer}
+      {!isMuse && <div className="amx-toolbar">
+        {toolbarStart}
+        {!isObject && <><Breadcrumb />
         <button
           className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}
           title={pinned ? t('dashgrid.unpin') : t('dashgrid.pin')}
           onClick={() => useAmadeusPrefs.getState().togglePin(dashPath)}
         >
           <Pin size={14} />
-        </button>
+        </button></>}
+        {art.button}
         <button
           className={`amx-mode-btn dash3-mode-btn${locked ? '' : ' amx-pin-on'}`}
           title={locked ? t('dashgrid.editLayoutTip') : t('dashgrid.done')}
+          disabled={frozen}
           onClick={() => leaf.setParams({ ...leaf.params, locked: !locked })}
         >
           {locked ? <Pencil size={13} /> : <Check size={14} />}
@@ -1055,31 +1334,32 @@ function GridInner({ leaf }: ViewProps) {
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9, x: -4 }}
             transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
           >
-            <button className="amx-mode-btn" title={t('dashgrid.addCard')} onClick={(e) => { e.stopPropagation(); setAddMenu((v) => !v) }}>
-              <Plus size={14} />
+            <button className="amx-mode-btn wl-trigger amx-pin-on" title={t('widgets.add')} aria-expanded={!!addMenu} onClick={(e) => {
+              e.stopPropagation()
+              const button = e.currentTarget
+              setAddMenu(addMenu ? null : rectAnchor(button, () => button.isConnected ? button.getBoundingClientRect() : null))
+            }}>
+              <Plus size={14} /><span>{t('widgets.add')}</span>
             </button>
-            {addMenu && (
-              <>
-                <div className="dash-menu-scrim" onClick={() => setAddMenu(false)} />
-                <div ref={addMenuFix.ref} className="dash-add-menu" style={addMenuFix.style}>
-                  {ADD_MENU.map((a) => (
-                    <button key={a.key} onClick={() => addCard(a.key)}>
-                      <a.icon size={13} /> {t(a.labelKey)}
-                    </button>
-                  ))}
-                  {viewItems.length > 0 && <div className="dash-menu-sep">{t('dashgrid.menuViews')}</div>}
-                  {viewItems.map((v) => (
-                    <button key={v.type} onClick={() => addViewCard(v)} title={v.type}>
-                      <v.Icon size={13} /> {v.name}{v.spec ? '…' : ''}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
+            {directory && databaseCore && <DatabaseDirectory key={dashPath} close={() => setDirectory(false)}
+              binding={boundOptions(rebind) ?? {}}
+              choose={(dbPath, _, view, config) => {
+                if (isObject && !homeVault) return
+                const patch = { dbPath, view, dashVersion:'1', ...config, ...(homeVault ? {dashVault: homeVault} : {}) }
+                if (!rebind) {
+                  insertCard(widgetSource('view', { type: 'amadeus-db', ...Object.fromEntries(Object.entries(patch).filter(([,v]) => !!v)) }),
+                    cellForSize(config?.dashFace === 'native' ? 'lg' : 'md'))
+                  return
+                }
+                const st = store.getState()
+                const old = st.blocks[rebind]?.content
+                if (!freshLayout() || !old || !supported(parseWidget(old)?.opts ?? {}) || st.activePage !== dashPath || parseWidget(old)?.opts.type !== 'amadeus-db') return
+                st.setBlockContent(rebind, patchViewFields(old, { ...patch, dashUnbound: '' }))
+              }}/>}
           </motion.div>
           )}
         </AnimatePresence>
-        <button
+        {!isObject && <button
           className="amx-mode-btn amx-more-btn"
           title={t('dashgrid.more')}
           onClick={(e) => {
@@ -1089,8 +1369,8 @@ function GridInner({ leaf }: ViewProps) {
           }}
         >
           <MoreHorizontal size={14} />
-        </button>
-      </div>
+        </button>}
+      </div>}
 
       {!read3.ok && (
         <div className="dash-banner dash-banner-warn">
@@ -1104,11 +1384,14 @@ function GridInner({ leaf }: ViewProps) {
         </div>
       )}
 
-      <DashFilterBar filters={dashFilters} editable={!locked} onChange={setFilters} />
+      <DashFilterBar sources={fields.sources} filters={dashFilters} editable={!locked} onChange={setFilters} />
 
       {/* 页面级筛选下发接缝:卡里的多维表 chart 视图经 DashFiltersCtx 消费(围栏数据卡走
           WidgetCard 的 filters prop,两条都吃 —— 一处改、全页跟随)。 */}
+      <LinkedCards.Provider value={{point,pick}}>
+      <DashFieldsCtx.Provider value={fields.register}>
       <DashFiltersCtx.Provider value={dashFilters}>
+      <div className="da-scene">
       <div ref={hostRef} className="dash3-host" data-locked={locked || undefined} onPointerMove={onGripMove} onPointerUp={onGripUp} onPointerCancel={onGripUp}>
         <DndContext
           sensors={sensors}
@@ -1146,6 +1429,7 @@ function GridInner({ leaf }: ViewProps) {
                         locked={locked}
                         chrome={isChrome(meta.widget?.kind)}
                         kind={parseWidgetRef(blocks[id]?.content ?? '') ? 'widget' : meta.widget?.kind ?? 'text'}
+                        homeId={homeIdOfBlock(blocks[id]?.content ?? '')}
                         surface={profileOf(blocks[id]?.content ?? '').surface}
                         size={size}
                         dragging={dragId === id}
@@ -1157,10 +1441,10 @@ function GridInner({ leaf }: ViewProps) {
                         onOpen={meta.openable}
                         onInteract={() => setInteractId(id)}
                         onDelete={() => removeCard(id)}
-                        onMenu={(x, y) => setCardMenu({ x, y, id })}
+                        onMenu={(x, y) => setCardMenu({ x, y, id, nonce: store.getState().loadNonce })}
                         onGripDown={(e) => onGripDown(e, id)}
                       >
-                        {renderBody(id, size)}
+                        {renderBody(id, size, colSpan * stepX - DASH3_GAP_PX, rowSpan * stepY - DASH3_GAP_PX, meta.openable)}
                       </GridCard>
                     )
                   })}
@@ -1177,6 +1461,7 @@ function GridInner({ leaf }: ViewProps) {
             {overlayShell}
           </DragOverlay>
         </DndContext>
+        {footer && ids.length > 0 && <div className="dash3-footer">{footer}</div>}
 
         {!ids.length && (
           <div className="dash3-empty">
@@ -1204,30 +1489,20 @@ function GridInner({ leaf }: ViewProps) {
           </div>
         )}
       </div>
+      {art.panel}
+      </div>
       </DashFiltersCtx.Provider>
+      </DashFieldsCtx.Provider></LinkedCards.Provider>
 
-      {cardMenu && !locked && (
-        <>
-          <div className="dash-menu-scrim" onClick={() => setCardMenu(null)} />
-          <div ref={cardMenuFix.ref} className="dash-add-menu" style={{ position: 'fixed', left: cardMenu.x, top: cardMenu.y, ...cardMenuFix.style }}>
-            <div className="dash-menu-sep">{t('dashgrid.menuSize')}</div>
-            {DASH3_SIZES.filter((s) => profileOf(blocks[cardMenu.id]?.content ?? '').sizes.includes(s.key)).map((s) => (
-              <button key={s.key} onClick={() => { setCardSize(cardMenu.id, s.w, s.h); setCardMenu(null) }}>
-                {t(SIZE_LABEL_KEY[s.key])} <span className="dash3-size-dim">{s.w}×{s.h}</span>
-              </button>
-            ))}
-            {pins[cardMenu.id] && (
-              <>
-                <div className="dash-menu-sep" />
-                <button onClick={() => { releaseRow(cardMenu.id); setCardMenu(null) }}>{t('dashgrid.restoreAuto')}</button>
-              </>
-            )}
-            <div className="dash-menu-sep" />
-            <button className="dash-danger" onClick={() => { removeCard(cardMenu.id); setCardMenu(null) }}>{t('dashgrid.deleteCard')}</button>
-          </div>
-        </>
-      )}
-
+      {addMenu && !locked &&
+        <WidgetLibrary items={libraryItems()} anchor={addMenu} dismiss={() => setAddMenu(null)}/>}
+      {widgetPicker !== undefined && !locked && <HomeWidgetPicker close={() => chooseOriginal(undefined)} choose={content => {
+        if (!freshLayout() || store.getState().activePage !== dashPath) return
+        if (!widgetPicker) insertCard(content,cellForSize('lg'))
+        else if (store.getState().blocks[widgetPicker]) store.getState().setBlockContent(widgetPicker,content)
+      }}/>}
+      {editingItem && !locked &&
+        <WidgetLibrary items={[]} editing={editingItem} dismiss={() => setConfigure(null)}/>}
       {noteMenu && (
         <>
           <div className="dash-menu-scrim" onClick={() => setNoteMenu(null)} />
@@ -1324,10 +1599,12 @@ function useCellSpring(ref: RefObject<HTMLElement | null>, cell: string, box: re
 /** 统一外壳。**卡片长什么样只由这里决定** —— 圆角、描边、内边距、标题条、把手全在这一层,
  *  卡里装的是日历还是笔记都一个样。这是「统一」的唯一来源。 */
 function GridCard({
-  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
+  id, rowStart, rowSpan, colStart, colSpan, stepX, stepY, snap, locked, chrome, kind, homeId, surface, size, dragging, sizing, interact, reduceMotion, title, Icon, children,
   onOpen, onInteract, onDelete, onMenu, onGripDown,
 }: {
   id: string
+  /** 这张卡在主页上的卡 id(widgetBoard.homeIdOfBlock):系统桌面小组件深链按它在仪表盘主页上找卡。 */
+  homeId?: string | null
   rowStart: number
   rowSpan: number
   colStart: number
@@ -1376,12 +1653,20 @@ function GridCard({
         ref={cardRef}
         className={`dash3-card${chrome ? ' dash3-card--chrome' : ''}`}
         data-key={id}
+        data-dash-home-id={homeId || undefined}
         data-kind={kind}
         data-surface={surface}
         data-size={size}
         data-dragging={isDragging || dragging || undefined}
         data-sizing={sizing || undefined}
         data-interact={interact || undefined}
+        onContextMenu={e => {
+          if (e.defaultPrevented || interact || locked || !window.getSelection()?.isCollapsed ||
+            (e.target as Element).closest('a, input, textarea, button, [contenteditable="true"]')) return
+          e.preventDefault()
+          e.stopPropagation()
+          onMenu(e.clientX, e.clientY)
+        }}
       >
         {title && !chrome && (
           <div className="dash3-card-head">

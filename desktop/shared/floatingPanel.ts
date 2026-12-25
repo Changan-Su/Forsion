@@ -27,7 +27,7 @@ export interface FloatingPanelOpenOptions {
 const BUILTINS = new Set<FloatingPanelBuiltin>(['settings', 'market', 'achievements', 'feedback', 'btw'])
 /** 缺省几何 [宽, 高, 最小宽, 最小高]:反馈与旁聊是窄面板,其余是整页工具。 */
 const DEFAULT_SIZE: Partial<Record<FloatingPanelBuiltin, [number, number, number, number]>> = {
-  feedback: [720, 760, 560, 480],
+  feedback: [660, 546, 440, 460],
   btw: [480, 580, 380, 400],
 }
 const text = (value: unknown, max: number): string | undefined =>
@@ -62,10 +62,16 @@ export function normalizeFloatingPanelOpenOptions(raw: unknown): FloatingPanelOp
  *  带载荷的:space-removed = 已从磁盘删掉的 Space id(主窗撤注册 / ribbon);chat-draft = 预填进主窗聊天输入框的草稿
  *  (覆盖当前草稿);chat-quote = 挂成主窗聊天输入框的引用(不动草稿,旁聊把回答带回主对话用)。skills-changed / agents-changed / extensions-changed 广播给所有窗口;extensions-changed = JSON `{type, ids}`
  *  (市场 / 设置浮窗装卸了插件 · Space · 主题,各窗按 id 自己重载);open-agent = 要打开的 Agent slug;open-link = 插件浮窗里点的 forsion:// 链接,深链只在主窗落地,解析和白名单都在主窗;
- *  open-plugin = JSON `{id, settings?}`,切到插件自己的 Space / 开它的设置页(插件沙箱「在我的 Forsion 打开」,11-28)。 */
-export type MainAction = 'onboarding' | 'dev-commands' | 'test-notification' | 'reset-layout' | 'achievement-toast' | 'space-removed' | 'chat-draft' | 'chat-quote' | 'skills-changed' | 'agents-changed' | 'extensions-changed' | 'open-agents' | 'open-agent' | 'unit-route' | 'open-space' | 'open-link' | 'sessions-changed' | 'open-plugin'
-const MAIN_ACTIONS = new Set<MainAction>(['onboarding', 'dev-commands', 'test-notification', 'reset-layout', 'achievement-toast', 'space-removed', 'chat-draft', 'chat-quote', 'skills-changed', 'agents-changed', 'extensions-changed', 'open-agents', 'open-agent', 'unit-route', 'open-space', 'open-link', 'sessions-changed', 'open-plugin'])
-const MAIN_ACTION_PAYLOAD_MAX: Partial<Record<MainAction, number>> = { 'space-removed': 256, 'chat-draft': 20000, 'chat-quote': 20000, 'open-agent': 64, 'extensions-changed': 20000, 'unit-route': 4096, 'open-space': 64, 'open-link': 4096, 'open-plugin': 200 }
+ *  open-plugin = JSON `{id, settings?}`,切到插件自己的 Space / 开它的设置页(插件沙箱「在我的 Forsion 打开」,11-28)。
+ *  设置 › 记忆(12-05):open-me = 「我」资料页的画像;open-agent-memory = 默认 Agent 的「成长 › 记忆」;open-project-memory = 那个项目路径的详情 › 设置。
+ *  addon-rebase = JSON `{op, addonId?, jobId?}`,设置里「让 Tangu 适配」那一行的动作交主窗做(作业在主窗编排;op = open 才把主窗抢到前面)。
+ *  open-agent-solo = Agent slug:Agent 资料浮动面板里点「发消息」,主窗开和它的私聊(12-18)。
+ *  reveal-in-tree = 库内相对路径:商店浮窗里放好内容拓展后「在文件树里看看」,主窗切到有笔记树的 Space 并定位(C7)。
+ *  open-automation-market = JSON `{itemId, version, rev?, ruleId?}`:商店浮窗里「添加到自动化」,主窗自己重读条目、要只读草稿、开构建器(第 3 步)。 */
+export type MainAction = 'onboarding' | 'dev-commands' | 'test-notification' | 'reset-layout' | 'achievement-toast' | 'space-removed' | 'chat-draft' | 'chat-quote' | 'skills-changed' | 'agents-changed' | 'extensions-changed' | 'open-agents' | 'open-automation' | 'open-artificial' | 'open-coding' | 'open-image-studio' | 'open-studio-item' | 'open-agent' | 'open-agent-solo' | 'unit-route' | 'open-space' | 'open-link' | 'sessions-changed' | 'open-plugin' | 'open-me' | 'open-muse-super' | 'open-agent-memory' | 'open-project-memory' | 'addon-point-suggestion' | 'addon-rebase' | 'reveal-in-tree' | 'open-automation-rule' | 'open-automation-template' | 'open-automation-market'
+// open-automation / open-artificial 只由主进程发给锁在 Tangu 的 Space 窗(createDetachedWindow),渲染层不能请求,所以不进白名单。
+const MAIN_ACTIONS = new Set<MainAction>(['onboarding', 'dev-commands', 'test-notification', 'reset-layout', 'achievement-toast', 'space-removed', 'chat-draft', 'chat-quote', 'skills-changed', 'agents-changed', 'extensions-changed', 'open-agents', 'open-studio-item', 'open-agent', 'open-agent-solo', 'unit-route', 'open-space', 'open-link', 'sessions-changed', 'open-plugin', 'open-me', 'open-muse-super', 'open-agent-memory', 'open-project-memory', 'addon-point-suggestion', 'addon-rebase', 'reveal-in-tree', 'open-automation-rule', 'open-automation-template', 'open-automation-market'])
+const MAIN_ACTION_PAYLOAD_MAX: Partial<Record<MainAction, number>> = { 'open-studio-item': 160, 'space-removed': 256, 'chat-draft': 20000, 'chat-quote': 20000, 'open-agent': 64, 'open-agent-solo': 64, 'extensions-changed': 20000, 'unit-route': 4096, 'open-space': 64, 'open-link': 4096, 'open-plugin': 200, 'open-project-memory': 4096, 'addon-point-suggestion': 1024, 'addon-rebase': 512, 'reveal-in-tree': 1024, 'open-automation-rule': 200, 'open-automation-template': 20000, 'open-automation-market': 512 }
 
 /** 主进程转发前的闸:动作在白名单里;带载荷的要求非空字符串且不超长,不带载荷的动作丢掉载荷。 */
 export function normalizeMainAction(action: unknown, payload: unknown): { action: MainAction; payload?: string } | undefined {
@@ -73,4 +79,10 @@ export function normalizeMainAction(action: unknown, payload: unknown): { action
   const max = MAIN_ACTION_PAYLOAD_MAX[action as MainAction]
   if (!max) return { action: action as MainAction }
   return typeof payload === 'string' && payload && payload.length <= max ? { action: action as MainAction, payload } : undefined
+}
+
+/** Only the workbench and the built-in settings panel exchange previews and answers. */
+export function pointSuggestionRecipient<T>(sender: T, main: T | undefined, settings: T | undefined): T | undefined {
+  if (!main || !settings) return
+  return sender === main ? settings : sender === settings ? main : undefined
 }

@@ -1,10 +1,17 @@
+import { memberCore } from '../desktop/shared/memberCores'
+import { accountJsonRoute, accountWorkspaceRoute } from '../tangu-agent/src/contracts/accountRoutes'
+import { sendNoRoute } from './noRoute'
+import { dispatchTask, taskPath, validTaskRequest, visitorTasks } from './accountTasks'
+import { selectPackages } from './packageProjection'
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startUnitWeb } from '../desktop/electron/unitWeb'
+import { seatServices } from '../desktop/shared/nativeFeatures'
+import { unitProduct } from '../desktop/shared/unitProduct'
 import { resolveProduct } from '../desktop/shared/product'
 import basic from '../desktop/products/basic.json'
 import { readPackage, type InstalledPackage, type CloudServices } from './packages'
@@ -17,8 +24,16 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
-import { createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { relayedSessions } from './relayedSessions'
+import { memberData } from './memberData'
+import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
+import { memberUi } from './memberUi'
+import { memberMarket } from './memberMarket'
+import { accountScheduler } from './accountScheduler'
+import { remoteScheduleGrant, createMemberResolver, MEMBER_ACCESS_FEATURE, type MemberAuthority, accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { assertInstallDir, assertMemberWorkspace } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
+import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
 export { loadPackages } from './packages'
 
@@ -30,10 +45,15 @@ export interface UnitConfig {
   workspace?: { mode: 'local'; path?: string }
   /** relay defaults on once signed in; syncVault also publishes an existing, non-empty vault to the first account.
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
-   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps. */
-  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean }
-  /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept. */
-  management?: { enabled: boolean; trustedKeys?: string[] }
+   *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps.
+   *  relayedSessions (default off): the signed-in account may start and continue Agent sessions through the relay. Desktops ask on
+   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay. */
+  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean; relayedSessions?: boolean }
+  /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
+   *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
+   *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
+   *  POST /api/admin/unit/releases (default 50). */
+  management?: { enabled: boolean; memberUi?: Record<string, { plugin: string; digests: Record<string, string> }>; memberPlugins?: Record<string, { plugin: string; digests: Record<string, string> }>; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
   webEntries?: WebEntry[]
   /** Public Units only: verify Forsion logins with a Forsion server over HTTPS instead of a backend plugin authority. */
   remoteAccount?: RemoteAccountConfig
@@ -55,7 +75,15 @@ interface RecordState { package: InstalledPackage; installation: PluginInstallat
 const matches = (path: string, prefix: string) => prefix === '/' || path === prefix || path.startsWith(prefix + '/')
 const pathname = (url: string | undefined) => (url || '/').split('?')[0]
 
-export async function startBasicUnit(config: UnitConfig, managementOptions: { execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown> } = {}) {
+export async function startBasicUnit(config: UnitConfig, managementOptions: {
+  memberAuthority?: MemberAuthority
+  memberSpaces?: MemberSpaceProvider
+  memberScheduler?: boolean
+  memberModelAutomation?: boolean
+  /** Separate multi-account runtime supplied by the host. Never use the local engine as fallback. */
+  memberEngine?: (user: string, path: string, signal: AbortSignal, body?: unknown, modelTicket?: string, method?: string) => Promise<Response>
+  execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
+} = {}) {
   if (!config.instanceId || !config.name || !config.version) throw new Error('Unit identity is required')
   await readFile(resolve(config.webDist, 'index.html'))
   const dataDir = resolve(config.dataDir || resolve(homedir(), '.forsion', 'units', config.instanceId))
@@ -64,8 +92,12 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   if (config.workspace && config.workspace.mode !== 'local') throw new Error('Invalid workspace mode')
   const local = config.workspace?.mode === 'local'
   if (local && (config.remoteAccount || config.visitorEngine)) throw new Error('remoteAccount and visitorEngine require a public Unit')
+  // Packages copied by install / update land here; refuse a folder that overlaps plugin or visitor data before anything starts.
+  if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
+  // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
+  if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
-  const remoteAccount = remoteAccountConfig ? createRemoteAccount(remoteAccountConfig) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
   if (config.visitorEngine && (typeof visitorEnginePlugin !== 'string' || !visitorEnginePlugin)) throw new Error('visitorEngine.plugin must name an installed plugin')
   // A hosted public Unit names the device credential its host writes into the data directory (modelTickets.ts). Only the Unit
@@ -76,6 +108,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     : deviceCredentialPath(dataDir, config.visitorEngine.deviceCredential)
   if (deviceCredentialFile && !remoteAccountConfig) throw new Error('visitorEngine.deviceCredential requires remoteAccount (the server that issues model tickets)')
   const scriptIsolation = !!deviceCredentialFile
+  // Plugin scripts pass through <data>/plugins to reach their account folders: the credential must not sit under it.
+  if (deviceCredentialFile && !relative(resolve(dataDir, 'plugins'), deviceCredentialFile).startsWith('..')) {
+    throw new Error('visitorEngine.deviceCredential must stay outside the plugins folder, which plugin scripts pass through')
+  }
   const modelTickets: ModelTickets | undefined = deviceCredentialFile && remoteAccountConfig ? await (async () => {
     const initial = await readDeviceCredential(deviceCredentialFile)
     if (initial.state === 'ok') console.log('[unit] Hosted unit device credential loaded')
@@ -83,6 +119,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     else console.log('[unit] Hosted unit device credential is not there yet; visitors get model tickets once it is')
     return createModelTickets({ origin: remoteAccountConfig.origin, credentialFile: deviceCredentialFile, initial })
   })() : undefined
+  // With a device credential, identity lookups also say which Unit asks (the account service may stop a visitor on this Unit).
+  const remoteAccount = remoteAccountConfig ? createRemoteAccount({ ...remoteAccountConfig,
+    ...(modelTickets ? { deviceCredential: (options?: { reload?: boolean }) => modelTickets.credential(options) } : {}) }) : undefined
   // Per-account backups: the Unit signs and moves the bytes (it holds the credential), the engine snapshots and restores
   // behind its own host-only credential. Declared = the engine no longer creates accounts by itself.
   const backup = config.visitorEngine?.backup === undefined ? undefined : backupSettings(config.visitorEngine.backup)
@@ -92,6 +131,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
   const runtimeEngine = () => [...records.values()].find((r) => usable(r) && r.runtime?.engine)?.runtime?.engine
+  if (managementOptions.memberAuthority && managementOptions.memberSpaces) await assertMemberWorkspace(dataDir, workspaceDir)
   const localWorkspace = local ? await createLocalWorkspace(dataDir, workspaceDir, () => runtimeVault()?.root() || null) : null
   const prefix = config.basePath.replace(/\/$/, '') || '/'
   const protectedPaths = ['unit', 'vault', 'engine'].map((name) => (prefix === '/' ? '' : prefix) + '/' + name)
@@ -149,9 +189,11 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const usable = (rec: RecordState): boolean => rec.state === 'active'
     && (rec.package.manifest.requires || []).every((id) => usable(mustGet(id)))
   // On a local Unit the account bundle is a host service: its pages need account channels the owner's page does not have.
-  const visible = (rec: RecordState): boolean => usable(rec) && rec.installation.publish !== false && !(local && cloudBundle(rec.package.manifest.id))
-    && (rec.package.manifest.requires || []).every((id) => !mustGet(id).package.manifest.frontend || visible(mustGet(id)))
-  const published = () => [...records.values()].filter(visible)
+  const published = () => selectPackages([...records.values()].map(r => r.package), pack => {
+    const record = mustGet(pack.manifest.id)
+    return usable(record) && record.installation.publish !== false && !(local && cloudBundle(pack.manifest.id))
+  }, pack => (pack.manifest.requires ?? []).filter(id => mustGet(id).package.manifest.frontend))
+    .map(pack => mustGet(pack.manifest.id))
   const product = resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })
   // Read once from unit.json at start; there is no runtime path that changes it, so the relay caps never need capsChanged().
   const delegatedAdmin = () => local && config.cloud?.delegatedAdmin === true
@@ -171,13 +213,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const entryRecords = (entry: WebEntry) => [...records.entries()].filter(([id, r]) => entry.plugins.includes(id) && usable(r)).map(([, r]) => r)
   const entryProducts = new Map(webEntries.map((entry) => [entry, resolveProduct(undefined, { ...basic, market: false, onboarding: false, nativeFeatures: [] })]))
   const refreshOneProduct = (product: ReturnType<typeof resolveProduct>, visible: RecordState[], defaultSpace?: string) => {
-    const spaces = visible.flatMap((r) => [...r.package.spaceIds])
-    product.nativeFeatures = visible.flatMap((r) => r.package.manifest.frontend?.features || [])
-    product.agentBackend = product.nativeFeatures.includes('tangu')
-    product.spaces = spaces.length ? [] : ['home']
-    product.defaultSpace = spaces.includes(defaultSpace || '') ? defaultSpace! : spaces[0] || 'home'
-    // 网页主入口的商店只装首方包(Forsion Extend)提供的页:装了它才开商店入口,没装(如 /admin/)就没有空商店
-    product.market = visible.some((r) => !!r.package.ui?.locked)
+    Object.assign(product, unitProduct(visible.map(({ package: pack }) => ({
+      ids: [...pack.spaceIds], features: pack.manifest.frontend?.features, locked: pack.ui?.locked === true,
+    })), defaultSpace))
   }
   const refreshProduct = () => {
     refreshOneProduct(product, published(), config.defaultSpace)
@@ -225,6 +263,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
         const factory: RuntimeFactory = module.createRuntime || module.default
         if (typeof factory !== 'function') throw new Error('Local runtime has no factory')
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
+        // Scripts run as a separate user that has to reach its account folder below this engine's folder.
+        if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
           ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
@@ -237,7 +277,12 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
           relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
-          capsFeatures: () => delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : [],
+          capsFeatures: () => [
+            ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
+            ...(members ? [MEMBER_ACCESS_FEATURE] : []),
+            ...(members && config.management?.enabled && config.management.memberUi ? ['member-ui-v1'] : []),
+            ...(members && managementOptions.memberSpaces ? ['member-catalog-v1'] : []),
+          ],
           web: () => ({ url: `http://${localHost}:${web.port}`, internalSecret: web.internalSecret, proxyCallerKey: web.proxyCallerKey }),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
       }
@@ -315,7 +360,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const accountHttp = createAccountHttp({ dataDir, provider: accountProvider,
     pluginActive: (id) => { const rec = records.get(id); return !!rec && usable(rec) } })
   const management = await createManagement({ enabled: config.management?.enabled === true, dataDir, version: config.version,
-    provider: accountProvider, execute: managementOptions.execute, trustedKeys: config.management?.trustedKeys,
+    provider: accountProvider, execute: managementOptions.execute, trustedKeys: config.management?.trustedKeys, maxUploadMB: config.management?.maxUploadMB,
     status: () => {
       // The account authority hosts this administration surface; remote disable / uninstall of it is refused.
       const authority = accountProvider()?.id
@@ -347,14 +392,131 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   }, { port: 0, mountOnly: true }) })))
   // The Server Admin package owns this workspace. Its browser branding is independent of the Unit's device name.
   const adminPanel = config.defaultSpace === 'server-admin' && records.get('server-admin')?.package.spaceIds.has('server-admin')
+  const memberLifetime = new AbortController()
+  const resolveMember = members ? (ticket: string, expectedUser: string, access: 'read' | 'write', signal?: AbortSignal, onModel?: (ticket: string) => void) =>
+    members(ticket, expectedUser, access, signal ? AbortSignal.any([memberLifetime.signal, signal]) : memberLifetime.signal, onModel) : undefined
+  const spaceProvider = managementOptions.memberSpaces
+  const unitId = managementOptions.memberAuthority?.unitId
+  const catalogFor = (user: string, scheduled: boolean, requested?: string) => {
+    const policy = unitId && spaceProvider?.(unitId, user)
+    if (!policy) return null
+    const memberNotesAvailable = !!memberNotes()?.memberNotes
+    const engine = !!managementOptions.memberEngine
+    const clock = engine && managementOptions.memberScheduler === true && scheduled
+    const services = seatServices(memberNotesAvailable, engine, clock)
+    return { ...memberSpaces(published().map(r => r.package), policy, requested, services),
+      memberNotes: memberNotesAvailable, memberEngine: engine, memberScheduler: clock, ...(clock && managementOptions.memberModelAutomation && { modelAutomation: true }) }
+  }
+  const scheduler = managementOptions.memberScheduler && managementOptions.memberEngine && managementOptions.memberAuthority && spaceProvider
+    ? accountScheduler(dataDir, managementOptions.memberAuthority.unitId, memberLifetime.signal,
+      remoteScheduleGrant(managementOptions.memberAuthority), user => {
+      const spaces = catalogFor(user, true)?.spaces
+      if (!spaces) return false
+      return ['automation', 'tangu'].every(id => spaces.some(s => s.id === id && s.plugin === id))
+    }, (user, stamp, signal, ticket) => managementOptions.memberEngine!(user, '/agent/special/automation/kick', signal, { stamp }, ticket))
+    : undefined
+  const ui = config.management?.enabled && config.management.memberUi && members && unitId && spaceProvider
+    ? memberUi({ dir: dataDir, unit: unitId, version: config.version, items: config.management.memberUi,
+      releases: management.releases,
+      workFilesAvailable: () => published().some(r => r.package.manifest.id === 'amadeus' && r.runtime?.memberWorkFiles === true),
+      available: plugin => ![...records.values()].some(r => r.package.manifest.id === plugin || r.package.spaceIds.has(plugin)) &&
+        !Object.values(config.management?.memberPlugins ?? {}).some(entry => entry.plugin === plugin),
+      authorize: async (ticket, user, write, signal) => {
+        if (!delegatedAdmin() || spaceProvider(unitId, user)?.packages !== 'published') return
+        const identity = await members(ticket, user, write ? 'write' : 'read', signal, undefined, undefined, true)
+        return identity?.operator ? identity.uiGrants : undefined
+      } }) : undefined
+  const market = config.management?.enabled && config.management.memberPlugins && delegatedAdmin() && managementOptions.execute && members
+    ? memberMarket({ releases: management.releases, items: config.management.memberPlugins,
+      installed: id => records.get(id)?.package.manifest.version,
+      available: id => id !== accountProvider()?.id && (!records.has(id) || records.get(id)?.state === 'active'),
+      authorize: async (proof, user, signal, selection) => {
+        const identity = await members(proof, user, selection ? 'write' : 'read', signal, undefined, selection)
+        return !!identity?.operator && !!spaceProvider?.(unitId!, user)
+      } })
+    : undefined
+  const readMemberSpaces = resolveMember && spaceProvider && unitId
+      ? async (ticket: string, expectedUser: string, requested?: string, signal?: AbortSignal, access: 'read' | 'write' = 'read', onModel?: (ticket: string) => void, onSchedule?: (stamp: string, paid: boolean) => void) => {
+        const identity = await resolveMember(ticket, expectedUser, access, signal, onModel)
+        if (!identity) return null
+        if (identity.schedule) onSchedule?.(identity.schedule, identity.paid === true)
+        signal?.throwIfAborted()
+        memberLifetime.signal.throwIfAborted()
+        const catalog = catalogFor(identity.userId, !!identity.schedule, requested)
+        if (!catalog) throw new Error('Member space policy unavailable')
+        if (ui && identity.uiGrants) {
+          const policy = spaceProvider(unitId, identity.userId)
+          if (!policy) return null
+          const files = memberNotes()?.memberWorkFiles && catalog.spaces.some(row => row.plugin === 'amadeus' && row.id === 'amadeus')
+          const visible = (await ui.catalog(identity.uiGrants, policy)).filter(row => (!row.profile?.workFolder && !memberCore(row)) || files)
+          for (const row of visible) for (const id of row.profile?.spaces ?? [row.plugin]) {
+            catalog.spaces.push({ id, plugin: row.plugin, version: row.version })
+          }
+          const desired = requested ?? (policy.preferredSpace === undefined ? policy.defaultSpace : policy.preferredSpace)
+          if (desired && visible.some(row => (row.profile?.spaces ?? [row.plugin]).includes(desired))) {
+            catalog.activeSpace = desired!
+            catalog.unavailable = false
+          }
+          return { version: config.version, unitId, userId: identity.userId, memberData: true, ...catalog,
+            memberRecovery: true, memberUi: visible, memberUiAdmin: !!identity.operator && policy.packages === 'published' && !!delegatedAdmin(),
+            memberMarket: !!market && !!identity.operator }
+        }
+        return { version: config.version, unitId, userId: identity.userId, memberData: true,
+          memberMarket: !!market && !!identity.operator, ...catalog }
+      } : undefined
+  const memberNotes = () => {
+    const record = records.get('amadeus')
+    return record && usable(record) ? record.runtime : undefined
+  }
+  // The visitor authority and the member authority supply different proofs to one account runtime.
+  const visitorClocks = visitorEnginePlugin && remoteAccountConfig && modelTickets && remoteAccount
+    ? visitorTasks(dataDir, remoteAccountConfig.origin, () => modelTickets.credential({ reload: true }), memberLifetime.signal, () => {
+      const engine = runtimeEngine()?.endpoint()
+      if (!engine?.multiAccount || !engine.url || !engine.token || accountProvider()?.account !== remoteAccount) return null
+      const features = published().flatMap(r => r.package.manifest.frontend?.features ?? [])
+      return features.includes('automation') && features.includes('tangu') ? { url: engine.url, token: engine.token } : null
+    }, user => visitorBackups?.changed(user)) : undefined
   const web = await startUnitWeb({
+    memberData: readMemberSpaces && unitId ? memberData(dataDir, unitId, readMemberSpaces, memberNotes, memberLifetime.signal, market, ui) : undefined,
+    memberCatalog: readMemberSpaces,
+    memberEngine: readMemberSpaces && managementOptions.memberEngine ? async (ticket, user, path, signal, body, verb) => {
+      if (verb === 'DELETE' && body === undefined) body = {}
+      const write = body !== undefined
+      const [route, query] = path.split('?')
+      if (path.length > 8192 || path.split('?').length > 2) return null
+      const method = verb ?? (write ? 'POST' : 'GET')
+      if ((method !== 'GET') !== write || (write && (!body || typeof body !== 'object' || Array.isArray(body) || query !== undefined))) return null
+      const automation = taskPath(route)
+      if (automation) {
+        if (verb !== undefined || !scheduler || !validTaskRequest(path, body)) return null
+      } else {
+        const workspace = accountWorkspaceRoute(method, route)
+        if (!workspace && !accountJsonRoute(method, route)) return null
+        const params = new URLSearchParams(query)
+        const allowed = workspace ? ['sessionId', 'path', 'appId', 'project'] : ['app_id', 'archived', 'session_id', 'fromSeq', 'limit', 'before', 'view', 'before_id', 'after_id', 'around_id', 'known', 'slug', 'date', 'kind', 'rev']
+        for (const key of params.keys()) if (!allowed.includes(key)) return null
+        path = route + (params.size ? '?' + params : '')
+      }
+      let stamp = ''
+      let approved = false
+      let modelTicket: string | undefined
+      const catalog = await readMemberSpaces(ticket, user, automation ? 'automation' : 'tangu', signal, write ? 'write' : 'read',
+        (write && route === '/agent/runs') || (!write && route === '/agent/models') ? value => { modelTicket = value } : undefined, (value, paid) => { stamp = value; approved = paid })
+      if (!catalog?.spaces.some(row => row.id === 'tangu' && row.plugin === 'tangu')) return null
+      if (automation && !catalog.spaces.some(row => row.id === 'automation' && row.plugin === 'automation')) return null
+      const dispatch = (payload: unknown, grant = modelTicket) => managementOptions.memberEngine!(catalog.userId, path,
+        AbortSignal.any([memberLifetime.signal, signal]), payload, grant, automation ? undefined : method)
+      if (automation && scheduler) return dispatchTask(scheduler, user, path, body, stamp, dispatch, signal, approved)
+      return dispatch(body)
+    } : undefined,
     delegatedAdmin,
     account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },
-    visitorEngine: visitorEnginePlugin ? { identify: async (bearer, signal) => {
+    visitorEngine: visitorEnginePlugin ? { tasks: visitorClocks, identify: async (bearer, signal, fresh) => {
       const provider = accountProvider()
       if (!provider) throw new Error('No account authority is active')
-      const identity = await provider.account.resolve(bearer, { signal })
-      if (!identity) return null
+      const identity = await provider.account.resolve(bearer, { signal, fresh })
+      // The account service stopped this visitor's access to this Unit: a refusal of its own, not "signed out".
+      if (!identity) return accessRefusal(provider.account, bearer) === 'ACCESS_STOPPED' ? { stopped: true as const } : null
       if (accountProvider()?.account !== provider.account) throw new Error('Account provider changed')
       // MCP-style scoped administrator tokens and ids the engine would refuse never reach it.
       if (identity.role === 'ADMIN_SCOPED' || !VISITOR_ACCOUNT_ID.test(identity.userId)) return { forbidden: true as const }
@@ -380,7 +542,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (backend) { backend.handle(req, res); return true }
       // Preserve UI-only gateways. Composed Units project under their declared prefix.
       if ([...records.values()].some((r) => r.package.backendEntry) && !matches(path, prefix)) {
-        res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"detail":"No active plugin route"}'); return true
+        sendNoRoute(req, res); return true
       }
       return false
     },
@@ -392,6 +554,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (!endpoint || (visitorEnginePlugin && endpoint.multiAccount !== true)) return { url: null, token: '' }
       return endpoint
     },
+    ...(local && config.cloud?.relayedSessions === true ? { remoteAccess: relayedSessions } : {}),
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),
@@ -417,7 +580,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
     throw error
   }
-  return { ...web,
+  await visitorClocks?.refresh()
+  return { ...web, resolveMember, readMemberSpaces, tickSchedules: scheduler?.tick ?? visitorClocks?.tick,
     closeManagement: management.close,
     status: () => [...records.values()].map((r) => ({ id: r.package.manifest.id, version: r.package.manifest.version, state: r.state })),
     account: () => {
@@ -429,6 +593,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     restart: (id: string) => serialize(() => restart(id)),
     update: (id: string, path: string) => serialize(async () => {
       const rec = mustGet(id), next = await readPackage(path, config.version)
+      if ([...next.spaceIds].some(space => ui?.owns(space))) throw Error('Reserved Space id')
       if (next.manifest.id !== id) throw new Error('Update changes plugin identity')
       for (const dep of next.manifest.requires || []) if (mustGet(dep).state !== 'active') throw new Error('New dependency is not active')
       for (const other of records.values()) if (other !== rec) for (const space of next.spaceIds) if (other.package.spaceIds.has(space)) throw new Error('Duplicate Space id')
@@ -462,6 +627,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     install: (path: string) => serialize(async () => {
       if (closing) throw new Error('Unit is stopping')
       const next = await readPackage(path, config.version), id = next.manifest.id
+      if (ui?.owns(id) || [...next.spaceIds].some(space => ui?.owns(space))) throw new OperationError('Reserved member UI id')
       if (records.has(id)) throw new OperationError('Plugin is already installed; use update')
       for (const dep of next.manifest.requires || []) {
         if (!records.has(dep)) throw new OperationError(`Required plugin is not installed: ${dep}`)
@@ -522,7 +688,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (!rec.package.backendEntry) throw new Error('Plugin has no backend migration')
       await migrateBackend(options(id, rec))
     }),
-    close: async () => { await management.close(); return serialize(async () => {
+    close: async () => { memberLifetime.abort(); await management.close(); return serialize(async () => {
       if (closing) return
       closing = true
       await web.close()

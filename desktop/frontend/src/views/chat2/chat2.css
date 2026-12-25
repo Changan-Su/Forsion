@@ -61,7 +61,7 @@
   /* 底部留白 = 输入卡实高:滚到底时最后一条完整浮在卡**上方**(用户选的)。渐隐带在视图最底边、
      整条压在卡后面,够不着末行,故不必再加它。 */
   --t2-pad: 28px;
-  padding: 28px var(--t2-pad) calc(var(--t2-composer-h, 96px) + 8px);
+  padding: 28px var(--t2-pad) calc(var(--t2-composer-h, 96px) + 8px + var(--t2-context-space, 0px));
   display: flex;
   flex-direction: column;
   gap: 26px;
@@ -72,6 +72,16 @@
    内容宽算,右栏车道占掉的 padding-right 自动扣掉。属性由 FloatingToc 打,所以目录藏起来的窄栏不让。 */
 .t2-stream[data-lcl-ftoc] .t2-stream-inner {
   padding-left: max(var(--t2-pad), calc(var(--lcl-ftoc-gutter) - max(0px, (100% - 820px) / 2)));
+}
+
+/* During a sidebar resize the masked viewport changes width while the centered
+   transcript often just moves. Let Windows reuse both surfaces. An opacity
+   hint doesn't introduce a containing block for fixed menus as transform does. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream,
+  :root[data-platform='win']:not([data-motion-fade='on']) .dv-render-overlay[data-lcl-loc='main'][data-lcl-visible='true'] .t2-stream-inner {
+    will-change: opacity;
+  }
 }
 
 /* ====== 助手消息(纸面流动) ====== */
@@ -487,6 +497,8 @@
 /* ChatView 空状态由 EmptyState2 实测内容与 composer 高度:优先整列居中,碰撞前向上避让。
    流内的 ChatPreview 仍使用 flex 居中。 */
 .t2-chat-col > .t2-empty { position: absolute; inset: 0 0 auto; z-index: 1; pointer-events: none; padding: 0 24px; }
+/* Count the floating phone header when EmptyState2 fits the welcome content above the keyboard. */
+.mb-shell[data-native-chrome] .t2-chat-col > .t2-empty { padding-top: var(--mb-top, 0px); }
 .t2-chat-col > .t2-empty .t2-empty-title { max-width: 100%; line-height: 1.5; text-wrap: balance; overflow-wrap: anywhere; }
 .t2-chat-col > .t2-empty .t2-empty-sub { max-width: 38ch; line-height: 1.6; text-wrap: pretty; overflow-wrap: anywhere; }
 .t2-chat-col > .t2-empty[data-density="compact"] { gap: 10px; }
@@ -554,7 +566,7 @@
   /* ⚠️ 底部**必须**照抄基础规则那条 calc:输入卡是悬浮的,留白少一点末条就钻到卡底下去。
      原来这里是 `6px` 简写 —— 窄栏(侧栏对话)末条被卡压住 178px,用户 08-14 报的就是它。
      以后改这条:要么只写 padding-inline / padding-block-start,要么把 calc 一起带上。 */
-  .t2-stream-inner { padding: 20px 12px calc(var(--t2-composer-h, 96px) + 8px); gap: 20px; }
+  .t2-stream-inner { padding: 20px 12px calc(var(--t2-composer-h, 96px) + 8px + var(--t2-context-space, 0px)); gap: 20px; }
   .t2-toolbar { padding-inline: 8px; gap: 4px; }
   .t2-toolbar-title { max-width: 120px; }
   .t2-toolbar-pill { display: none; }
@@ -605,14 +617,33 @@
    小窗(lcl/engine/miniCard.css 的 .mini-card-shell .newchat-projectbar,(0,2,0))照旧压过这里。仪器:npm run e2e:projectbar。
    折行朝上(wrap-reverse):放不下的(额外文件夹、开场那一行)排到上一行去,项目胶囊始终贴着输入卡。
    上内边距放在 inner 上:栏里什么都没有(只等开场那一行、而它没东西可说)时 inner 为空,整栏不占高度。 */
-.newchat-projectbar, .t2-starters { max-width: 880px; width: 100%; margin: 0 auto; box-sizing: border-box; padding: 0 28px; }
+.newchat-projectbar, .t2-starters, .t2-bgstrip { max-width: 880px; width: 100%; margin: 0 auto; box-sizing: border-box; padding: 0 28px; }
 .newchat-projectbar-inner { display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 6px; padding-top: 6px; }
 .newchat-projectbar-inner:empty { display: none; }
 @media (max-width: 1040px) {
-  .newchat-projectbar, .t2-starters { padding-inline: 18px; }
+  .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 18px; }
 }
 @container (max-width: 520px) {
-  .newchat-projectbar, .t2-starters { padding-inline: 10px; }
+  .newchat-projectbar, .t2-starters, .t2-bgstrip { padding-inline: 10px; }
+}
+/* ── 站在输入卡上沿的 Xyra(XyraSnowman.tsx,Composer2 的 perch 插槽)──
+   画布 128×80 格,一格固定 1px,不随对话列宽变:列宽会跟着窗口和侧栏变,跟着它换档,人就忽大忽小。
+   第 68 行是地面,对齐卡片上沿,下面 12 格的薄雪压在卡面上。
+   层级低于输入卡的菜单和弹层(30)。 */
+.t2-xyra-snowman {
+  position: absolute; right: 18px; bottom: 100%; z-index: 2;
+  width: 128px; height: 80px; margin-bottom: -12px;
+  pointer-events: none; image-rendering: pixelated;
+}
+/* 上面那一栏给她让位,放不下的照旧往上折。 */
+.newchat-projectbar[data-perch] > .newchat-projectbar-inner { padding-right: 136px; }
+/* 列再窄:开场那一行独占最上面一行、不让位,下边距抬到高过她(高出卡沿 48px),否则会被挤成好几行。
+   项目名的上限 = 列宽 - 两侧内边距 20 - 让位 136 - 胶囊自己的图标与内距 56:网格里居中的字不会自己缩,不设上限会压到图标。 */
+@container (max-width: 620px) {
+  .newchat-projectbar[data-perch] [data-self-opening] { flex: 0 0 calc(100% + 136px); margin-right: -136px; margin-bottom: 30px; }
+  .newchat-projectbar[data-perch] [data-self-opening] .self-act { flex: none; white-space: nowrap; }
+  .newchat-projectbar[data-perch] .project-selector:not(.runloc) .project-pill-name { max-width: min(200px, calc(100cqw - 212px)); }
+  .newchat-projectbar[data-perch] .runloc-label { max-width: 100%; }
 }
 /* ── Muse 的开场建议(MuseStarters.tsx;方案 docs/ToBeImproved/Muse预制提示词方案_2026-10-25):Chat Box 正下方最多三行 ──
    盒子同上面那一栏(和输入卡左缘对齐);行不描边,悬停只垫一层底。链接用 --accent-ink(强调色只给落点与链接),悬停才下划线。
@@ -751,37 +782,28 @@
   cursor: default;
 }
 
-/* ====== 任务概览(固定摘要面板) ======
- * 主区够宽才占位:窄了整块收成 0 宽,正文回全宽 —— 组件常挂着,靠 .show + 容器查询切,
- * 才有进出过渡(display:none 没法过渡)。
- * 阈值 760(2026-07-26 从 860 放宽,用户要求「再窄一点也要有」):1440 屏两侧栏全开
- * = 1440 − ribbon 44 − 左栏 280 − 右栏 300 ≈ 816,860 时这档正好落空。届时正文列 ≈450px,
- * 仍能读(曾定 1120,得关左栏才出来;860 得是 1512 屏)。再往下压正文就挤成条了,别再放。
- * 面板宽只写 --tsum-w 一处:正文、欢迎区、输入框、「回到底部」让位共用,不许各写各的。
- * 依据:WMOS《Forsion-Codex Claude 右侧卡片原型》§17.2 三档响应式的 shift 档。 */
-.t2-chat-view { --tsum-w: 296px; --tsum-gut: 16px; }
-/* 右侧车道:绝对定位叠在滚动区右缘 —— .t2-stream 保持通栏,滚动条因此落在最右边
- * (卡片右侧空出 --tsum-gut,全局 8px thumb 正好住进缝里,不再夹在卡片与正文之间)。
- * pointer-events 只开在卡片上:缝隙与空车道的点击/拖动穿透到底下的滚动条与正文。 */
-.t2-rail {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: var(--tsum-w);
+/* ====== 任务概览(摘要栏卡片栈) ======
+ * 2026-12-18 起住在原生右栏「概览」标签(SummaryView):主区前台那格 ChatView 把栈 portal 进右栏宿主,
+ * 对话正文和输入框不再给它让位(原来的 --tsum-w 让位、≥760 容器查询、画布切换收卡都撤了)。
+ * 卡宽 = 右栏内容区宽 − 左右各 12,顶上留 8;车道高度 = 宿主高度(fitCards 量的是 .t2-rail)。 */
+.t2-summary-pane { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.t2-summary-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.t2-summary-host > .t2-rail {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* 上下必须**同值**(用户口径:概览卡顶到聊天区上缘 = Desk 卡底到聊天区下缘)。
-     底部这 16 背着硬约束 —— Desk 卡底缘与输入框底线同线,所以是顶部服从底部,不是反过来。
-     改一个就得改另一个;desk-rail.check 里有一条专门钉这个对称。 */
-  padding: 16px var(--tsum-gut) 16px 0;
+  padding: 8px 12px 0;
   box-sizing: border-box;
   pointer-events: none;
-  z-index: 5;
 }
+/* 空态:宿主里没有在场的卡(没有主人 / 新对话一张卡都没有)就露出这一行 */
+.t2-summary-empty { position: absolute; inset: 12px 16px auto; font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-faint, var(--text-muted)); pointer-events: none; }
+.t2-summary-pane:has(.t2-rail :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-summary-empty { display: none; }
 /* 摘要栏卡片栈(2026-10-25 用户改为多卡片,方案 A):每段一张卡、Desk 也在栈里,高度 hug 内容,
  * 超出车道整栈滚。栈本身不吃点击(卡片之间的缝穿透到底下),卡片吃;滚轮落在卡上照样沿祖先链滚动栈。
- * 左右各外扩 8px、底部留 20px 给卡片投影(滚动容器会裁掉投影),右侧外扩只伸进 --tsum-gut 的左半,
- * 碰不到住在缝右半的正文滚动条。 */
+ * 左右各外扩 8px、底部留 20px 给卡片投影(滚动容器会裁掉投影)。 */
 .t2-tsum {
   display: none; flex-direction: column; gap: 10px;
   flex: 0 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
@@ -817,64 +839,62 @@
     color var(--duration-fast, 0.15s),
     border-color var(--duration-fast, 0.15s);
 }
-@container (min-width: 760px) {
-  /* .show = Desk 之外有卡在场;只有 Desk 时看它在不在演(.gone = 展开侧板期间卡片隐身) */
-  .t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)) { display: flex; }
-  .t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card { opacity: 1; scale: 1; translate: none; }
-  @starting-style {
-    .t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card { opacity: 0; scale: 0.8; translate: 100% 0; }
-  }
-  /* 原来两卡高度固定 50/50(用户定稿)、Desk 卡钉在下半;2026-10-25 用户改为卡片栈:
-   * 大窗口下 Desk 被拉得很长不好看 → 每张卡 hug 内容,列表卡正文封顶 240、Desk 展开固定 380。 */
+/* .show = Desk 之外有卡在场;只有 Desk 时看它在不在演(.gone = 展开侧板期间卡片隐身)。
+ * 原来挂在对话列的 ≥760 容器查询里;搬进右栏后无条件(右栏收着时视图卸掉,栈根本不在)。 */
+.t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone))) { display: flex; }
+.t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 1; scale: 1; translate: none; }
+@starting-style {
+  .t2-summary-host .t2-rail :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 0; scale: 0.8; translate: 100% 0; }
 }
-/* 正文被车道叠住的部分要让出来,输入框/「回到底部」同步让位,否则中线歪。
- *
- * ⚠️**卡片不在场时让位必须是 0**,否则正文在整个聊天区里不居中、右边空一条(用户裁定)。
- * 所以让位与卡片同一个条件(容器查询 + :has),跟着卡片一起有/无 —— 二值,没有过渡段。
- *
- * ⚠️**故意不加 transition**。曾经这里挂着 250ms 过渡,而右栏是 JS 补间的
- * (dockviewStore.tweenGroupWidth,200ms),两段动画各跑各的:实测**补间停了 padding 还在动
- * 44px、拖到 350ms**,肉眼就是「面板停了字还在窜」。去掉过渡后让位与右栏同帧落位(滞后 0)。
- *
- * 已知代价(取舍,别当 bug 修):跨 760 阈值那一帧,正文列宽会一次性变化 —— 卡片本来就是
- * 那一帧出现/消失的,让位跟着一起变才不会出现「卡片没了但位还让着」。曾试过用
- * clamp(0,100cqi−564px,--tsum-w) 把让位做成连续函数消掉这一跳,代价是卡片退场后右侧
- * 仍留一条收敛的空带 —— 用户看过实机后否了,居中优先。 */
+/* 每张卡 hug 内容,列表卡正文封顶 240、Desk 展开固定 380(2026-10-25 卡片栈)。
+ * 窄右栏(254 宽)下 Agent Desk 卡头让文件名先缩、标题「Agent Desk」留全。 */
+.t2-rail .agent-desk-card .t2-card-title > :not(.agent-desk-card-title) { flex: none; }
+.t2-rail .agent-desk-card .agent-desk-card-title { flex: 0 1 auto; }
+/* 内联形态(.t2-rail--inline,SummarySlot):没注册右栏「概览」的环境(单列 / 平板 / 手机)照搬家前的样子画在对话列里 ——
+ * 绝对定位叠在滚动区右缘,对话列 ≥760 才出来,正文 / 输入框 / 欢迎区 / 回到底部 / toast 让出 --tsum-w;画布 / 审阅(data-off)收卡。
+ * 只认这个类:桌面 / web 宽屏的栈在右栏宿主里,一条都不命中。阈值、让位不加过渡的来由见 git 历史里搬家前的这一段。 */
+.t2-chat-view { --tsum-w: 296px; --tsum-gut: 16px; }
+.t2-rail--inline {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--tsum-w);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px var(--tsum-gut) 16px 0; /* 上下同值:概览卡顶到聊天区上缘 = Desk 卡底到聊天区下缘 */
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 5;
+}
 @container (min-width: 760px) {
-  /* ⚠️过渡**写在容器查询里**,这是本段的全部精髓 —— 它让让位分成两种情形,各走各的:
-   *
-   *   ① 卡片因**内容**出现/消失(会话开跑、任务概览有事实了):容器宽没变、别的东西都不动,
-   *      这条 transition 在场 → 正文与输入框平滑归位。用户要的「丝滑」是这一种。
-   *   ② 卡片因**宽度**跨 760(开/关右栏):容器查询整块失配,padding 规则与这条 transition
-   *      **同一帧一起消失** —— 按规范,过渡要看变更前的样式里有没有挂 transition,没有就是瞬时。
-   *      于是让位与右栏的 JS 补间(dockviewStore.tweenGroupWidth,200ms)同帧落位,不再各跑各的。
-   *
-   * 这个区分是必须的:曾经无差别挂 250ms 过渡,开右栏时正文列宽 820→564→820 折返,
-   * 补间停了 padding 还在动 44px —— 就是用户报的「面板停了字还在窜」。别把它挪出容器查询。
-   * 曲线取苹果那条低回弹 spring 的贝塞尔近似;比卡片自身的 0.3s 慢一档(布局比卡片重)。 */
-  .t2-stream, .composer-anchor, .t2-chat-col > .t2-empty, .t2-jump, .t2-toast-dock {
+  .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone))) { display: flex; }
+  .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 1; scale: 1; translate: none; }
+  @starting-style {
+    .t2-rail--inline :is(.t2-tsum.show, .t2-tsum:has(> :is(.agent-desk-card, .human-desk-card):not(.gone)), .agent-desk-card, .human-desk-card) { opacity: 0; scale: 0.8; translate: 100% 0; }
+  }
+  /* 过渡写在容器查询里:卡片因内容出现 / 消失时平滑让位;因宽度跨 760 时规则与过渡同帧失配,让位与右栏补间同帧落位 */
+  .t2-chat-view:has(.t2-rail--inline) :is(.t2-stream, .composer-anchor, .t2-chat-col > .t2-empty, .t2-toast-dock) {
     transition-property: padding-right, right;
     transition-duration: 0.45s;
     transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
   }
-  /* .t2-jump 还带着 base.css 的 hover 过渡,单写 right 会把悬停变硬切 —— 补回来 */
-  .t2-jump {
+  .t2-chat-view:has(.t2-rail--inline) .t2-jump {
     transition-property: right, color, border-color;
     transition-duration: 0.45s, var(--duration-fast, 0.15s), var(--duration-fast, 0.15s);
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
   }
-  /* .gone(展开侧板期间)不算在场:否则侧板占位 + 车道让位双重挤压正文 */
-  .t2-chat-view:has(.t2-rail:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-stream { padding-right: var(--tsum-w); }
-  .t2-chat-view:has(.t2-rail:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .composer-anchor { padding-right: var(--tsum-w); }
-  /* 欢迎区与输入框共用可用宽度和让位动效,避免 Logo 仍以包含右侧车道的整列居中。 */
-  .t2-chat-view:has(.t2-rail:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-chat-col > .t2-empty { right: var(--tsum-w); }
-  .t2-chat-view:has(.t2-rail:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-jump { right: calc(var(--tsum-w) + 22px); }
-  /* toast 落点跟输入卡同一条中线(走查续六 6.5) */
-  .t2-chat-view:has(.t2-rail:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-toast-dock { right: var(--tsum-w); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) :is(.t2-stream, .composer-anchor) { padding-right: var(--tsum-w); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) :is(.t2-chat-col > .t2-empty, .t2-toast-dock) { right: var(--tsum-w); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off]) :is(.t2-tsum.show, .agent-desk-card:not(.gone), .human-desk-card:not(.gone))) .t2-jump { right: calc(var(--tsum-w) + 22px); }
+  .t2-chat-view:has(.t2-rail--inline:not([data-off])) .t2-bgstrip { display: none; }
+  .t2-chat-col:has(.t2-rail--inline:not([data-off])) .human-desk-side { display: none; }
 }
-/* 退场那一刻卡片还没 display:none(等动画跑完),但已经不该吃点击 */
 @container (max-width: 759.9px) {
-  .t2-tsum, .t2-tsum > .t2-card { pointer-events: none; }
+  .t2-rail--inline .t2-tsum, .t2-rail--inline .t2-tsum > .t2-card { pointer-events: none; }
 }
+.t2-rail--inline[data-off] :is(.t2-tsum, .agent-desk-card, .human-desk-card) { display: none; opacity: 0; scale: 0.8; translate: 100% 0; }
+.t2-chat-view:has(> .pr-side) .t2-rail--inline { visibility: hidden; }
+.child-chat-panel .t2-rail--inline { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .t2-tsum, .agent-desk-card, .human-desk-card, .t2-jump, .t2-stream, .composer-anchor, .t2-chat-col > .t2-empty { transition: none; }
   .t2-tsum, .agent-desk-card, .human-desk-card { scale: 1; translate: none; }
@@ -892,6 +912,7 @@
   font-size: var(--ui-font-meta, 12px); color: var(--text);
   /* 高度 auto 的过渡需要显式开;设在卡上(可继承属性)而不是 :root,免得波及全应用 */
   interpolate-size: allow-keywords;
+  transition: scale var(--land-duration) var(--lcl-drop-ease), box-shadow var(--land-duration) var(--lcl-drop-ease);
 }
 .t2-card[hidden] { display: none; }
 .t2-card-head {
@@ -900,7 +921,7 @@
   cursor: pointer; user-select: none; list-style: none; /* Firefox 的 ▸ */
 }
 .t2-card-head::-webkit-details-marker { display: none; } /* Safari/旧 Chromium 的 ▸ */
-.t2-card-head:focus-visible { outline: 2px solid var(--focus-ring, var(--accent-ink)); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
+.t2-card-head:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-ink); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
 .t2-card-title { display: flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
 /* 折叠箭头紧挨标题(10-29 用户定的卡头 3):标题区 hug 内容,箭头跟在最后一段文字后面,间隔收到 ~4px */
 .t2-card-title > .t2-tsum-chev { margin-left: -3px; }
@@ -924,9 +945,11 @@
 .t2-card-head:hover .t2-card-grip, .t2-card-lifted .t2-card-grip { opacity: 1; }
 .t2-card-head:hover .t2-card-slot > .t2-tsum-count, .t2-card-lifted .t2-card-slot > .t2-tsum-count { opacity: 0; }
 .t2-card-lifted {
-  z-index: 3; cursor: grabbing; scale: 1.015;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14);
+  z-index: 3; cursor: grabbing; scale: 1.008;
+  transition-duration: var(--palette-enter-duration);
+  box-shadow: var(--card-shadow-lift, var(--card-shadow));
 }
+:root[data-motion-fade='on'] .t2-card-lifted { scale: none; }
 .t2-card-lifted .t2-card-grip { opacity: 1; cursor: grabbing; }
 /* 立体感三档(开发者选项,summaryPrefs 的 SummaryElevation;2026-10-28 用户定缺省「半浮」):上面 .t2-card 本身就是「浮」。
  * 半浮:影子收近收淡、圆角降一档,不再和输入卡同族,输入卡做唯一的主浮。平:不投影,只靠卡片色 + 圆角 + 间距。
@@ -959,8 +982,8 @@
   block-size: 0;
   overflow: hidden;
   transition:
-    block-size var(--duration-slow, .25s) var(--ease-spring, ease),
-    content-visibility var(--duration-slow, .25s) allow-discrete;
+    block-size var(--collapse-duration) var(--collapse-ease),
+    content-visibility var(--collapse-duration) allow-discrete;
 }
 .t2-card[open]::details-content { block-size: auto; }
 @media (prefers-reduced-motion: reduce) {
@@ -993,7 +1016,7 @@
 /* 折叠箭头(紧跟在卡头标题后面) */
 .t2-tsum-chev {
   flex-shrink: 0; color: var(--text-faint, var(--text-muted));
-  transition: transform var(--duration-slow, .25s) var(--ease-spring, ease);
+  transition: transform var(--collapse-duration) var(--collapse-ease);
 }
 @media (prefers-reduced-motion: reduce) { .t2-tsum-chev { transition: none; } }
 /* 卡头右侧的小动作(如「＋ 添加工作文件夹」),挨着计数左边 */
@@ -1230,17 +1253,23 @@ button.desk-cap-pick:hover, button.desk-cap-pick[aria-expanded='true'] { backgro
 .t2-bg-dot[data-st="done"] { background: var(--text-faint, var(--text-muted)); opacity: 0.6; }
 .t2-bg-dot[data-st="failed"] { background: var(--danger); }
 .t2-bg-dot[data-st="killed"] { background: transparent; border: 1.5px solid var(--text-faint, var(--text-muted)); }
+/* 窄栏让位次序:命令名优先占位,附注(标记、地址、末行输出)先缩、缩没了才截命令名尾部 ——
+ * 附注 flex-shrink 取极大值,挤压几乎全落在附注上;它们 min-width:0 缩到 0 后剩下的才轮到 .t2-bg-main。
+ * 取 1e6 不取 1000:按比例分给命令名的那一丝(1000 时约 0.04px)也会让它出省略号,1e6 时小于布局最小单位 1/64px。 */
 .t2-bg-tag {
-  flex-shrink: 0; font-size: var(--ui-font-caption, 11px); color: var(--text-muted);
+  flex-shrink: 1000000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-caption, 11px); color: var(--text-muted);
   background: var(--overlay-light, rgba(127, 127, 127, 0.1)); border-radius: var(--radius-pill, 999px); padding: 0 6px;
 }
-.t2-bg-last { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.t2-bg-last { flex: 0 1000000 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .t2-bg-url {
-  flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px;
+  flex-shrink: 1000000; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 2px;
   padding: 1px 4px; border: none; border-radius: var(--radius-sm, 8px); background: transparent;
   font: inherit; font-size: var(--ui-font-meta, 12px); color: var(--link, var(--accent-ink)); white-space: nowrap;
 }
-button.t2-bg-url { cursor: pointer; }
+.t2-bg-url > svg { flex: none; }
+.t2-bg-url-tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 可点的地址:文字缩没了箭头还在(左右内边距 8 + 间距 2 + 图标 12),不留看不见却能 Tab 到的空按钮 */
+button.t2-bg-url { cursor: pointer; min-width: 22px; }
 button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
 /* 停止:在跑的行常驻占位,悬停 / 键盘走到才露 —— 占位是为了在跑的行彼此对齐、悬停不挤动文字 */
 .t2-bg-stop {
@@ -1274,7 +1303,12 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 
 /* 窄窗那一行:输入卡上方的小胶囊;摘要栏在场(够宽、车道没收)时藏掉,后台卡接手 */
-.t2-bgstrip { display: flex; align-items: center; gap: 4px; margin: 0 0 8px 14px; pointer-events: auto; }
+/* 盒子(880 封顶 + 横向内边距,含 ≤1040 / 窄列两个断点)和上面「新对话输入卡上方那一栏」共用同一组选择器,照抄 .t2c-inner:
+   胶囊左缘对齐输入卡左缘,宽对话列里不贴列左缘;小窗在 lcl/engine/miniCard.css 一起压。这里只补自己的排版和下边距。
+   整行不拦指针(它横跨整列,压在正文上方),只有胶囊自己接。 */
+.t2-bgstrip { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.t2-chat-col > .composer-anchor > .t2-bgstrip { pointer-events: none; }
+.t2-chat-col > .composer-anchor > .t2-bgstrip > * { pointer-events: auto; }
 .t2-bgstrip-main {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 9px;
   border: none; border-radius: var(--radius-pill, 999px); background: var(--bg-card, var(--bg)); box-shadow: var(--card-shadow);
@@ -1282,15 +1316,21 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 .t2-bgstrip-main:hover { color: var(--text); }
 .t2-bgstrip-main svg { color: var(--text-faint, var(--text-muted)); }
-@container (min-width: 760px) {
-  .t2-chat-view:has(.t2-rail:not([data-off])) .t2-bgstrip { display: none; }
+/* 概览在前台时整行不画(ChatView 按「概览在不在前台、跟的是不是这格」判)。Desk 胶囊、搬家提示同一行同一种样子 */
+.t2-desk-chip svg { color: var(--text-faint, var(--text-muted)); }
+.t2-desk-chip-tx { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.t2-summary-moved { display: inline-flex; align-items: center; gap: 2px; }
+.t2-summary-moved-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0;
+  border: none; border-radius: var(--radius-pill, 999px); background: transparent; color: var(--text-faint, var(--text-muted)); cursor: pointer;
 }
+.t2-summary-moved-x:hover { color: var(--text); background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
 /* 向上弹的清单:浮层材质照 .ctx-menu,但不借它的类(它的 button 规则会把行里的停止钮撑满) */
 .t2-bgpop {
   position: fixed; z-index: 100; width: 340px; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 8px 10px 8px;
   overflow-y: auto; /* left / top / max-height 由 followAnchor 写:窗口矮到上下都放不下时封顶,在这里滚 */
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border));
-  border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
+  border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px); color: var(--text);
 }
 .t2-bgpop-title { margin: 0 0 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
@@ -1310,7 +1350,14 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
  * 阈值与卡片的 760 对齐:错开会出现「侧板已藏、卡片又因 mode=open 不渲染」的内容消失带(Codex #3)。 */
 /* 子会话 / 顺便问面板借了 .agent-desk 的壳,但不跟 Desk 一起藏:窄了由 childChat.css 让它顶掉聊天列(≤700),
  * 一起藏就是「开右栏后主区整块空白」(10-26)。 */
-@container (max-width: 759.9px) { .agent-desk:not(.child-chat-panel) { display: none; } }
+@container (width < 760px) { .agent-desk:not(.child-chat-panel, .t2-summary-host > .agent-desk) { display: none; } }
+/* 展开时整栏给 Desk 或顺便问。概览留在原处，收起后恢复卡片状态。 */
+.t2-summary-host:has(> .agent-desk.open) > .t2-rail,
+.t2-summary-host:has(> .agent-desk.open) + .t2-summary-empty,
+.t2-summary-host > .agent-desk > .agent-desk-grip { display: none; }
+.t2-summary-host .desk-caps > .desk-cap:last-child:has(.desk-cap-slot:empty) { flex-shrink: 0; }
+.t2-summary-host > .agent-desk.open { flex: 1 1 0; transition: none; }
+.t2-summary-host > .agent-desk > .agent-desk-inner { border-left: 0; }
 
 /* ====== 卡片一律不描边(2026-08-14 用户要求)—— 必须留在文件最末 ==================
  * 输入卡(在 composer2.css 里就地改了)/ 任务概览 / Agent Desk / 工具调用等折叠块:
@@ -1396,8 +1443,9 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 .t2-deckpill > svg { color: var(--accent-ink); flex: none; }
 .t2-deckpill-sep { color: var(--text-faint, var(--text-muted)); }
-/* 子会话药丸(借鉴 Comma 2.2):在跑 / 等你两种点直接用会话行尾的 .t2s-st(在跑 = 主题色转圈,等你 = 警示色点) */
-.t2-childpill .t2s-st { width: 12px; height: 12px; margin-right: -2px; }
+/* 子会话药丸(借鉴 Comma 2.2):在跑 / 等你两种记号直接用会话行尾的 .t2s-st(在跑 = 主题色三点,等你 = 不带字的强调色短胶囊,12-18 方案 1F) */
+.t2-childpill .t2s-st { width: auto; min-width: 12px; height: 12px; margin-right: -2px; }
+.t2-childpill .t2s-st.wait.is-inline { width: 12px; height: 12px; }
 .t2-taskcard.busy .t2-taskcard-actions > button { opacity: .6; cursor: progress; }
 .t2-taskcard-toggle {
   align-self: flex-start; border: none; background: transparent; padding: 0; cursor: pointer;
@@ -1455,10 +1503,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   .image-generation-stage { transition: none; }
 }
 
-/* ====== Quota advisory banner（Chatbox 向上延伸的内联情境提示条）======
- * 它是 .t2c-card 的第一段内容，不是上方另摆的一张警告卡：共享 Chatbox 的实色 / 薄玻璃材质、
- * 外轮廓和高程，只用背景轴的 overlay 做轻微分层。状态色限于 14px 图标，整面绝不染 warning/danger，
- * 才能在任意语言 × skin × bg × 明暗组合下仍然像同一只 Chatbox。 */
+/* 消息流末尾的额度提示和输入框里的连接提示共用字重、图标与操作样式。 */
 .t2-quota-advisory {
   min-height: 34px; display: flex; align-items: center; gap: 9px;
   margin: -12px -14px 10px; padding: 6px 7px 6px 12px; box-sizing: border-box;
@@ -1467,6 +1512,13 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   background: var(--overlay-light);
   color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.35;
 }
+.t2-thread-quota-slot { display: contents; }
+.t2-quota-advisory.t2-thread-quota {
+  margin: -13px 0 0; padding-inline: 46px 0;
+  border: 0; border-radius: 0; background: transparent;
+  font-size: var(--ui-font-meta, 12px);
+}
+.t2-thread-quota[data-level='info'] { color: var(--text-muted); }
 .t2-quota-advisory-copy {
   min-width: 0; flex: 1 1 auto; display: inline-flex; align-items: center; gap: 7px;
   font-weight: 550;
@@ -1475,6 +1527,8 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-quota-advisory[data-level='critical'] .t2-quota-advisory-copy > svg { color: var(--danger); }
 /* 正在用积分继续:普通告知,不是警告 —— 图标退成弱信息色 */
 .t2-quota-advisory[data-level='info'] .t2-quota-advisory-copy > svg { color: var(--text-muted); }
+.t2-quota-advisory-text { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; }
+.t2-quota-advisory-overdraft { flex-basis: 100%; color: var(--text-muted); font-weight: 450; }
 .t2-quota-advisory-sub { flex: none; color: var(--text-muted); font-weight: 450; white-space: nowrap; }
 .t2-quota-advisory-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; }
 .t2-quota-action,
@@ -1488,6 +1542,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 .t2-quota-action.upgrade { color: var(--accent-ink); }
 .t2-quota-action.reset { color: var(--text-muted); }
+.t2-quota-advisory-cards { color: var(--text-muted); font-weight: 400; }
 .t2-quota-action.convert { color: var(--accent-ink); }
 .t2-quota-action.settings { color: var(--text-muted); }
 .t2-quota-action.points, .t2-quota-action.recharge { color: var(--accent-ink); }
@@ -1502,6 +1557,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 @container (max-width: 520px) {
   .t2-quota-advisory { align-items: flex-start; flex-wrap: wrap; gap: 3px 6px; padding-block: 7px; }
+  .t2-quota-advisory.t2-thread-quota { margin-top: -7px; padding-inline: 0; }
   .t2-quota-advisory-copy { flex-basis: calc(100% - 30px); min-height: 24px; }
   .t2-quota-advisory-actions { order: 2; flex: 1 1 auto; flex-wrap: wrap; padding-left: 21px; }
   .t2-quota-dismiss { order: 1; }
@@ -1605,6 +1661,11 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-apv-update-what.is-question + .t2-apv-update-preview { flex: 0 1 auto; max-width: 40%; }
 /* 别处答的(执行的电脑本机 / 另一台设备 / 通道):结局行下一行说明「在哪批的」(M1B)。字号随 .t2-sys,只降一级颜色 */
 .t2-apv-update-by { max-width: 100%; color: var(--text-faint, var(--text-muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 回答提问(<inquiry_update>)画成你的气泡(12-11 方案 answered.html 选 A):气泡只放答案,上方一行引用问题,同「来自顺便问」小标的灰字。 */
+.t2-inquiry-answer { margin: 4px 0; }
+.t2-inquiry-quote { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.6; color: var(--text-faint, var(--text-muted)); }
+.t2-inquiry-quote > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2-inquiry-quote > svg { flex: none; }
 
 /* ====== P1-K6 焦点目标连接态提示(components/TargetHealthNotice)======
  * 完全派生额度提示条 .t2-quota-advisory(同一段 Chatbox 延伸、同材质);只在图标色上分态:
@@ -1634,7 +1695,10 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 }
 .mb-shell[data-native-chrome] .t2-userwrap:not(.t2-userwrap--inline) .t2-user { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn { position: relative; }
+/* Preserve the 28px glyph plates. In the app each adjacent action owns half the gap. */
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions { flex-wrap: wrap; gap: 16px 12px; }
 .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { content: ''; position: absolute; inset: -8px 0; }
+[data-mobile-root] .mb-shell[data-native-chrome] .t2-asst .t2-actions .t2-iconbtn::after { inset-inline: -6px; }
 
 /* ── 手机(Android 原生外壳):键盘弹出时聊天列不换版式;列表给圆点 / 序号留位 ──
    聊天列在手机上吃的是前面两条「细长列」规则(@container aspect-ratio < 9/16:不画头像、短对话贴着输入区)。
@@ -1941,7 +2005,7 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 /* 「?」点开的那几行说明:同菜单的卡面(base.css .ctx-menu) */
 .t2cv-helppop {
   position: fixed; z-index: 100; display: flex; flex-direction: column; gap: 4px; width: 280px; box-sizing: border-box; padding: 10px 12px;
-  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow);
+  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-sec, var(--text-muted)); animation: fade-up var(--duration-fast) var(--ease-out);
 }
 
@@ -1956,8 +2020,6 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .t2cv[data-switch="exit"] { animation: t2cv-out var(--canvas-switch-fade) var(--canvas-switch-cards) ease-in both; pointer-events: none; }
 .t2cv[data-switch="exit"] .t2cv-turn:not([data-anchor]), .t2cv[data-switch="exit"] .t2cv-edges, .t2cv[data-switch="exit"] .amx-stage-hud,
 .t2cv[data-switch="exit"] .amx-stage-minimap, .t2cv[data-switch="exit"] .t2cv-hints, .t2cv[data-switch="exit"] .t2cv-read { animation: t2cv-out var(--canvas-switch-fade) ease-in both; }
-/* 右边车道:刚切到画布那一下卡片收起(走它们自己的离场过渡:缩小 + 往右),收完 ChatView 再卸掉它 */
-.t2-rail[data-off] .t2-tsum, .t2-rail[data-off] .agent-desk-card, .t2-rail[data-off] .human-desk-card { display: none; opacity: 0; scale: 0.8; translate: 100% 0; }
 /* 额度用完接力 / 服务端停用模型:回答前面那一行「改用了」(QuotaRelay.tsx) */
 .t2-fallback-line { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .t2-fallback-line > span { color: var(--text-muted); }
@@ -2215,10 +2277,7 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
  * 省掉「Human Desk」字样、留「你」头像,读作「你 定价调研.md · 在主区」(r3 ⑦ 的写法);名字至少留几个字,不被挤成 0 宽。 */
 .human-desk-card.out .t2-card-title > .human-desk-card-name { display: none; }
 .human-desk-card.out .human-desk-card-title, .human-desk-card.out .human-desk-card-pickwrap, .human-desk-side-head > .human-desk-card-title { flex: 0 1 auto; min-width: 3em; }
-/* 摘要栏(卡片栈)在场时卡已经在栏里,对话顶上这张让掉;栏不在场(右栏、主区里窄过 760、画布)才露出来 */
-@container (min-width: 760px) {
-  .t2-chat-col:has(.t2-rail:not([data-off])) .human-desk-side { display: none; }
-}
+/* 概览在前台、跟着这格时卡已经在右栏里,对话顶上这张不画(ChatView 判);概览不在前台才露出来 */
 /* 主区那个标签拖到对话顶上这张卡上(放回来):同摘要栏那张卡的落点画法 —— 描边换主题色 + 原地淡入一层 5%,不画虚线框 */
 .human-desk-side::after {
   content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
@@ -2228,3 +2287,178 @@ html[data-chat-avatars='off'] .t2-username { display: none; }
 .human-desk-side[data-drop] { border-color: var(--accent-ink); }
 .human-desk-side[data-drop]::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .human-desk-side::after { transition: none; } }
+
+/* ====== Agent 私聊「像聊天」(私聊聊天化方案 A,12-18;views/chat2/DmParts.tsx) ======
+   它的气泡在左、中性浅底(--bg-card,和任务卡 / 文件卡同一级),你的气泡不动;不描边、不加阴影。
+   连续几条只在第一条旁边放头像;名字条不画(顶上联系人条已经写了是谁)。过程行收着,「看过程」再展开。 */
+.t2-dm-bar {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  width: 100%; max-width: 820px; margin: 0 auto; box-sizing: border-box;
+  padding: 8px var(--t2-pad, 28px) 6px; font-family: var(--font-ui);
+}
+.t2-dm-bar > .grow { flex: 1; }
+/* 联系人条下沿:正文从它底下钻进去时淡 12px,不是一刀切(和底边那道渐隐叠着用) */
+.t2-chat-view[data-dm] .t2-stream:not(.t2-chat-view:not([data-dm]) .t2-stream) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to bottom, transparent, #000 12px), var(--t2-fade-mask); mask-composite: intersect;
+}
+.t2-dm-bar-avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; overflow: hidden; cursor: pointer; display: inline-grid; }
+.t2-dm-bar-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.t2-dm-bar-id { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.t2-dm-bar-name { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2-dm-bar-status { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2-dm-bar-status[data-dm-status='waiting'] { color: var(--warning); }
+/* 有后台任务在做或在等用户时,状态小字是按钮,点开看是哪几件 */
+button.t2-dm-bar-status { max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; cursor: pointer; }
+button.t2-dm-bar-status:not([data-dm-status='waiting']):hover, button.t2-dm-bar-status:not([data-dm-status='waiting'])[aria-expanded='true'] { color: var(--text); }
+.t2-dm-bar-avatar:focus-visible, .t2-dm-bar-name:focus-visible, button.t2-dm-bar-status:focus-visible { outline: var(--focus-ring, 2px) solid var(--accent-line); outline-offset: 2px; border-radius: var(--radius-sm, 8px); }
+.t2-dm-bar-topics {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 0; border-radius: var(--radius-pill, 999px);
+  background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
+  transition: background var(--duration-fast, .15s), color var(--duration-fast, .15s);
+}
+.t2-dm-bar-topics:hover { background: var(--overlay-light, rgba(127,127,127,.1)); color: var(--text); }
+.t2-dm-wait-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); flex: none; }
+
+/* 时间行:隔 5 分钟以上才有一行;一天里第一行带日子 */
+.t2-dm-time { align-self: center; font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); font-variant-numeric: tabular-nums; padding: 2px 0; }
+
+/* 助手消息 → 左侧气泡 */
+.t2-asst[data-dm] { gap: 10px; }
+.t2-asst[data-dm] > .t2-asst-col { gap: 6px; align-items: flex-start; }
+.t2-asst[data-dm] > .t2-asst-col > .t2-name { display: none; }
+.t2-asst[data-dm-cont] > .t2-avatar { visibility: hidden; height: 0; }
+.t2-asst[data-dm] .t2-content {
+  max-width: min(560px, 100%); box-sizing: border-box; padding: 9px 14px;
+  background: var(--bg-card, var(--overlay-light)); border-radius: var(--radius-lg, 16px) var(--radius-lg, 16px) var(--radius-lg, 16px) var(--radius-sm, 8px);
+  line-height: 1.6;
+}
+.t2-asst[data-dm] .t2-content > :first-child { margin-top: 0; }
+.t2-asst[data-dm] .t2-content > :last-child { margin-bottom: 0; }
+/* 过程行(思考 / 工具)照常跑、照常记,只是收着;「看过程」展开这一条的 */
+.t2-asst[data-dm-work='closed'] > .t2-asst-col > .tool-group,
+.t2-asst[data-dm-work='closed'] > .t2-asst-col > .tool-proc,
+.t2-asst[data-dm-work='closed'] > .t2-asst-col > .thinking-block { display: none; }
+.t2-dm-work { font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); }
+.t2-dm-work > button { border: 0; padding: 0; background: transparent; font: inherit; color: var(--text-muted); cursor: pointer; }
+.t2-dm-work > button:hover { color: var(--text); }
+/* 还没开口时的「正在输入」气泡 */
+.t2-dm-typing { display: inline-flex; gap: 4px; align-items: center; padding: 12px 14px; border-radius: var(--radius-lg, 16px); background: var(--bg-card, var(--overlay-light)); }
+.t2-dm-typing > i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint, var(--text-muted)); }
+@media (prefers-reduced-motion: no-preference) {
+  /* 一圈 1.2s 是循环节拍,不是界面补间,动效 token 里没有这一档:写成本地变量;三个点依次错开一档 fast */
+  .t2-dm-typing > i { animation: t2-dm-typing var(--t2-dm-typing-cycle, 1.2s) ease-in-out infinite; }
+  .t2-dm-typing > i:nth-child(2) { animation-delay: var(--duration-fast); }
+  .t2-dm-typing > i:nth-child(3) { animation-delay: calc(var(--duration-fast) * 2); }
+}
+@keyframes t2-dm-typing { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
+
+/* 子会话块 → 任务卡(话题):一行一张,前面一个状态点,标题 · 状态 · 最后一句 */
+.t2-asst[data-dm] .t2-childs { background: var(--bg-card, var(--overlay-light)); max-width: min(420px, 100%); width: 100%; box-sizing: border-box; margin-top: 0; padding: 4px; }
+.t2-asst[data-dm] .t2-childs-head { display: none; }
+.t2-asst[data-dm] .t2-child-row { grid-template-columns: 14px auto minmax(0, 1fr) 14px; }
+.t2-asst[data-dm] .t2-child-lead > svg { display: none; }
+.t2-asst[data-dm] .t2-child-lead::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ink); }
+.t2-asst[data-dm] .t2-child-row[data-status='wait'] .t2-child-lead::before { background: var(--warning); }
+.t2-asst[data-dm] .t2-child-row[data-status='failed'] .t2-child-lead::before { background: var(--danger); }
+.t2-asst[data-dm] .t2-child-state { justify-self: start; }
+.t2-asst[data-dm] .t2-child-sub { grid-column: 2 / 4; }
+
+.t2-chat-view[data-dm] .t2-userwrap:not(.t2-chat-view:not([data-dm]) .t2-userwrap) .t2-username { display: none; }
+/* 私聊有时间行,每条消息自己的时刻不再写 */
+.t2-chat-view[data-dm] .t2-msgtime:not(.t2-chat-view:not([data-dm]) .t2-msgtime) { display: none; }
+
+/* 话题列表(联系人条弹出的、概览话题卡里的,同一个组件) */
+.t2-dm-topics { display: flex; flex-direction: column; gap: 1px; font-family: var(--font-ui); }
+.t2-dm-topic {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px;
+  padding: 6px 8px; border: 0; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text);
+  font: inherit; font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer;
+  transition: background var(--duration-fast, .15s);
+}
+.t2-dm-topic:hover { background: var(--overlay-light, rgba(127,127,127,.1)); }
+.t2-dm-topic-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2-dm-topic-state { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.t2-dm-topic-state.wait { color: var(--warning); }
+.t2-dm-topics-older > summary { padding: 6px 8px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); cursor: pointer; list-style: none; }
+.t2-dm-topics-older > summary::-webkit-details-marker { display: none; }
+.t2-dm-topics-pop {
+  /* OverlayAt 只给 left / top:定位和层级由这里给(第一步漏了,浮层落在文档流里、窗口外面) */
+  position: fixed; z-index: var(--z-menu);
+  min-width: 240px; max-width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 4px;
+  background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow));
+}
+.t2-dm-tasks-pop { width: 280px; box-sizing: border-box; }
+.t2-dm-task { display: flex; align-items: center; gap: 8px; padding-right: 8px; border-radius: var(--radius-sm, 8px); }
+.t2-dm-task:hover { background: var(--overlay-light); }
+.t2-dm-task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer; }
+.t2-dm-task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2-dm-task-state { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.t2-dm-task[data-status='wait'] .t2-dm-task-state { color: var(--warning); }
+.t2-dm-task-stop { flex: none; padding: 2px 8px; border: 0; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; }
+.t2-dm-task-stop:hover:not(:disabled) { background: var(--overlay-medium, var(--overlay-light)); }
+.t2-dm-task-stop:disabled { opacity: .5; cursor: default; }
+.t2-dm-topics-head { cursor: pointer; }
+.t2-dm-time-topic { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+button.t2-dm-time-topic { cursor: pointer; }
+button.t2-dm-time-topic:hover { color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; }
+.t2-dm-topic-edit { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+.t2-dm-topic-edit-head { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); padding: 4px 4px 2px; }
+.t2-dm-topic-edit-row { display: flex; gap: 6px; padding: 2px 4px 4px; }
+.t2-dm-topic-edit-row input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle, var(--border)); background: var(--bg-input, transparent); color: var(--text); }
+.t2-dm-topic-edit-row button { font: inherit; padding: 4px 10px; border-radius: var(--radius-sm); border: 0; background: var(--overlay-light); color: var(--text); cursor: pointer; }
+.t2-dm-topic-edit-row button:disabled { opacity: .5; cursor: default; }
+
+/* 没聊过的 Agent:头像、名字、简介,下面一句固定招呼 */
+.t2-dm-empty {
+  position: absolute; left: 0; right: 0; top: 56px; bottom: calc(var(--t2-composer-h, 96px) + 16px);
+  display: flex; flex-direction: column; justify-content: center; gap: 14px;
+  width: 100%; max-width: 820px; margin: 0 auto; box-sizing: border-box; padding: 0 var(--t2-pad, 28px);
+  pointer-events: none;
+}
+.t2-dm-empty > * { pointer-events: auto; }
+.t2-dm-empty-hero { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 18px; }
+.t2-dm-empty-avatar { width: 64px; height: 64px; border-radius: 50%; overflow: hidden; display: inline-grid; font-size: 24px; }
+.t2-dm-empty-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.t2-dm-empty-name { margin-top: 6px; font-size: var(--ui-font-title, 15px); font-weight: 600; color: var(--text); }
+.t2-dm-empty-about { font-size: var(--ui-font-body, 13px); color: var(--text-muted); text-align: center; max-width: 420px; }
+.t2-dm-empty .t2-avatar { overflow: hidden; }
+
+/* 输入栏:完全放行时模型药丸左边那颗红盾牌 */
+.t2c-dm-shield { color: var(--danger); }
+.t2c-dm-shield:hover { color: var(--danger); }
+
+/* ── 插件模式点名的宿主通用排版(components/modeProse.ts + ModeProseBlocks.tsx;没点名的会话不出现) ── */
+.mode-steps { margin: .5em 0 .8em; }
+.mode-steps > ol { list-style: none; padding: 0; margin: 0; counter-reset: mode-step; }
+.mode-steps > ol > li { counter-increment: mode-step; position: relative; margin: 6px 0; padding: 8px 12px 8px 42px;
+  border-radius: var(--radius-md); background: var(--overlay-light); }
+.mode-steps > ol > li::before { content: counter(mode-step); position: absolute; left: 12px; top: 9px; width: 20px; height: 20px;
+  border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: var(--ui-font-caption); font-weight: 600;
+  background: var(--accent-wash); color: var(--accent-ink); }
+.mode-steps > ol > li > p { margin: 0; }
+.mode-hint { margin: .5em 0 .8em; max-width: 560px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--overlay-light); }
+.mode-hint-head { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font: inherit; font-size: .92em;
+  color: var(--text-muted); cursor: pointer; }
+.mode-hint-head:disabled { cursor: default; }
+.mode-hint:not([data-open]) .mode-hint-head:disabled { opacity: .55; }
+.mode-hint-body { margin-top: 6px; color: var(--text); }
+.mode-hint-body > :first-child { margin-top: 0; }
+.mode-hint-body > :last-child { margin-bottom: 0; }
+.mode-cite { margin: .5em 0 .8em; max-width: 620px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); }
+.mode-cite-head { display: flex; align-items: center; gap: 6px; font-size: .88em; color: var(--text-muted); margin-bottom: 6px; min-width: 0; }
+.mode-cite-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mode-cite-page { flex: none; padding: 0 6px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text); }
+.mode-cite-quote { padding-left: 10px; border-left: 2px solid var(--accent-line); color: var(--text); }
+.mode-cite-quote > p { margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.mode-cite-foot { margin-top: 6px; font-size: .88em; }
+.mode-term { padding: 0 3px; border-radius: var(--radius-xs); background: var(--accent-wash); text-decoration: underline solid var(--accent-line); text-underline-offset: 3px; }
+/* 课题条(surround.head = subject):对话 / 画布切换那一行居中;卡 hidden 时整条不挂。窄窗只留卡自己画的内容。 */
+.t2-subject { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1; max-width: min(560px, calc(100% - 200px));
+  display: flex; align-items: center; padding: 3px 12px; border-radius: var(--radius-pill); background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow); overflow: hidden; }
+/* 窄的是这一行自己(分屏里的窄列也算),不看整窗;窄时让出左端的看法切换,挨右放 */
+@container lcl-viewhead (max-width: 480px) {
+  .t2-subject { left: auto; right: 8px; transform: translateY(-50%); max-width: calc(100% - 96px); padding: 0; border-radius: 0; background: none; backdrop-filter: none; box-shadow: none; }
+}
+/* 空会话卡(empty.card):占空状态的位置 */
+.t2-empty-card { pointer-events: auto; width: min(520px, 100%); margin: 0 auto; text-align: left; }

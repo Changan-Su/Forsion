@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { summaryReply } from '../../test/summaryReply.js';
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
@@ -247,13 +248,16 @@ describe('delegate resume', () => {
   it('上下文过线:先压再跑,摘要进请求、追问还在', async () => {
     await insertDelegate(CHILD, {});
     model = { provider: 'test', name: 'test', context_window: 40_000 };
+    const older = 'past '.repeat(7_000); // First row fits the summary input without truncation.
     const bulk = 'word '.repeat(19_000); // 单行不超历史硬帽,否则回放时已被截断、到不了压缩线
-    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('u', ?, 'user', 'old task', 1), ('a', ?, 'model', ?, 2), ('u2', ?, 'user', 'second task', 3), ('a2', ?, 'model', ?, 4), ('u3', ?, 'user', 'third task', 5), ('a3', ?, 'model', 'third answer', 6)`, [CHILD, CHILD, bulk, CHILD, CHILD, bulk, CHILD, CHILD]);
-    script = [() => reply('SUMMARY-OF-OLD-WORK with enough text'), () => reply('ok')];
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES ('u', ?, 'user', 'old task', 1), ('a', ?, 'model', ?, 2), ('u2', ?, 'user', 'second task', 3), ('a2', ?, 'model', ?, 4), ('u3', ?, 'user', 'third task', 5), ('a3', ?, 'model', 'third answer', 6)`, [CHILD, CHILD, older, CHILD, CHILD, bulk, CHILD, CHILD]);
+    script = [() => reply(summaryReply('SUMMARY-OF-OLD-WORK with enough text')), () => reply('ok')];
     expect(await execute({ task: 'next', resume: CHILD }, ctxOf())).toContain('ok');
     expect(requests).toHaveLength(2);
     const wire = requests[1].messages as any[];
     expect(wire.some((m) => JSON.stringify(m.content).includes('SUMMARY-OF-OLD-WORK'))).toBe(true);
+    expect(JSON.stringify(requests[0].messages)).toContain(older.trim());
+    expect(JSON.stringify(wire)).not.toContain(older.trim());
     expect(wire.filter((m) => JSON.stringify(m.content).includes(bulk)), '老的那份进了摘要,最近的留原文').toHaveLength(1);
     expect(wire.at(-1)).toMatchObject({ role: 'user', content: 'next' });
   }, 20_000);
@@ -264,7 +268,7 @@ describe('delegate resume', () => {
       await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, 'user', ?, ?), (?, ?, 'model', ?, ?)`,
         [`u${i}`, CHILD, `question ${i}`, i * 2 + 1, `a${i}`, CHILD, i === 0 ? 'THE-OLDEST-FINDING' : `answer ${i}`, i * 2 + 2]);
     }
-    script = [() => reply('SUMMARY keeps THE-OLDEST-FINDING for later'), () => reply('ok')];
+    script = [() => reply(summaryReply('SUMMARY keeps THE-OLDEST-FINDING for later')), () => reply('ok')];
     expect(await execute({ task: 'next', resume: CHILD }, ctxOf())).toContain('ok');
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[0].messages), '摘要的输入里有最老那行').toContain('THE-OLDEST-FINDING');

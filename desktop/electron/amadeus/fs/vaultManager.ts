@@ -1,7 +1,7 @@
 // Owns the filesystem and the vault security boundary: path clamping, atomic writes,
 // page discovery, and a self-write ledger so the watcher can ignore our own writes.
 
-import { promises as fs, lstatSync } from 'node:fs'
+import { constants as fsConstants, promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
@@ -24,6 +24,12 @@ const fingerprint = (text: string): string => createHash('sha256').update(text).
 // A bounded cache: evicted echoes may trigger a harmless reread, never hide an edit.
 const MAX_SELF_WRITES = 2048
 const trashTransactions = new Map<string, Promise<unknown>>()
+
+/** Windows accepts either separator. On POSIX a backslash can be part of a filename. */
+export function bareAttachmentKey(ref: string): string | null {
+  const r = ref.replace(/^<|>$/g, '').trim()
+  return r.includes('/') || (process.platform === 'win32' && r.includes('\\')) ? null : r.toLowerCase()
+}
 
 export class VaultManager {
   constructor(private readonly host: VaultManagerHost = {}) {}
@@ -63,6 +69,13 @@ export class VaultManager {
     return job
   }
   private onMove: ((fromRel: string, toRel: string, kind?: 'file' | 'folder') => void | Promise<void>) | null = null
+  private moveListeners = new Set<(root: string, fromRel: string, toRel: string) => void>()
+  /** Observers of committed in-app moves (document ids follow them). Called after the move and its registration succeeded;
+   *  an observer's error is logged, never fails the move. Paths are vault-relative with `/`. */
+  addMoveListener(fn: (root: string, fromRel: string, toRel: string) => void): () => void {
+    this.moveListeners.add(fn)
+    return () => { this.moveListeners.delete(fn) }
+  }
 
   setMutationHooks(
     onMutate: (rel: string, kind: 'write' | 'remove') => void,
@@ -133,26 +146,43 @@ export class VaultManager {
     }
   }
 
-  /** All files passing `pred`, vault-relative, ignoring dot-sidecars and node_modules. */
-  private async collectFiles(pred: (name: string) => boolean): Promise<string[]> {
+  /** Bound the number of outstanding directory reads, including across nested folders.
+   * Carry the vault-relative prefix: on Windows this avoids resolving and folding
+   * two full paths per leaf just to turn the result back into forward slashes. */
+  private async scan(want: 'pages' | 'files' | 'folders' | 'tree', strict = false) {
     const root = this.requireRoot()
-    const out: string[] = []
-    const walk = async (dir: string): Promise<void> => {
+    const pages: string[] = [], files: string[] = [], folders: string[] = []
+    const pending = ['']
+    const read = async (dir: string): Promise<void> => {
       let entries: import('node:fs').Dirent[]
       try {
-        entries = await fs.readdir(dir, { withFileTypes: true })
-      } catch {
+        entries = await fs.readdir(dir ? path.join(root, dir) : root, { withFileTypes: true })
+      } catch (error) {
+        // Strict callers must distinguish "unreadable" from "missing".
+        if (strict) throw error
         return
       }
+      const prefix = dir ? dir + '/' : ''
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
-        const abs = path.join(dir, e.name)
-        if (e.isDirectory()) await walk(abs)
-        else if (e.isFile() && pred(e.name)) out.push(vaultRel(path.relative(root, abs)))
+        if (e.isDirectory()) {
+          const child = prefix + e.name
+          pending.push(child)
+          if (want === 'tree' || want === 'folders') folders.push(child)
+        } else if (want !== 'folders' && e.isFile()) {
+          if (this.isPagePath(e.name)) {
+            if (want !== 'files') pages.push(prefix + e.name)
+          } else if (want === 'files') files.push(prefix + e.name)
+        }
       }
     }
-    await walk(root)
-    return out.sort()
+    while (pending.length) await Promise.all(pending.splice(-8).map(read))
+    return { pages: pages.sort(), folders: folders.sort(), files: files.sort() }
+  }
+
+  async listPageTree(): Promise<{ pages: string[]; folders: string[] }> {
+    const { pages, folders } = await this.scan('tree')
+    return { pages, folders }
   }
 
   /** All page (.md) files, vault-relative.
@@ -160,7 +190,7 @@ export class VaultManager {
    *  compiler 当页面解析,一存就把插件的载荷改写成 `<!-- a id -->` 块 + amadeus_* frontmatter
    *  —— 对 Obsidian 侧即毁档。页面侧的消费方(树/索引/搜索/反链/tags)全从这一个口取,挡这里就够。 */
   async listPages(): Promise<string[]> {
-    return this.collectFiles((n) => this.isPagePath(n))
+    return (await this.scan('pages')).pages
   }
 
   /** 「这条路径算不算一篇笔记」的**单一判据** —— listPages 与「写盘后要不要更索引」共用这一份。
@@ -172,10 +202,8 @@ export class VaultManager {
   }
 
   /** All non-page files (attachments/.db/画板/思维导图/插件文件类型/…), vault-relative — for the vault tree. */
-  async listFiles(): Promise<string[]> {
-    return this.collectFiles(
-      (n) => !n.endsWith('.md') || isDrawingPath(n) || this.isPluginFile(n),
-    )
+  async listFiles(strict = false): Promise<string[]> {
+    return (await this.scan('files', strict)).files
   }
 
   /** 由 listPlugins 注入插件声明的文件类型扩展名(见 pluginExts)。 */
@@ -265,6 +293,30 @@ export class VaultManager {
     this.emitMutate(abs, 'write')
   }
 
+  /** Create a binary file that must not exist yet (doc:commit with expected null). Temp file + fsync, then a hard link onto
+   *  the target, which fails with EEXIST instead of replacing a file someone created meanwhile. Volumes without hard links
+   *  fall back to an exclusive copy. Returns false when the target exists. */
+  async createVaultBytes(rel: string, bytes: Uint8Array): Promise<boolean> {
+    const abs = this.resolveInVault(rel)
+    await fs.mkdir(path.dirname(abs), { recursive: true })
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${this.counter++}`
+    const handle = await fs.open(tmp, 'wx')
+    try {
+      try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
+      try { await fs.link(tmp, abs) }
+      catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code
+        if (code === 'EEXIST') return false
+        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e
+        try { await fs.copyFile(tmp, abs, fsConstants.COPYFILE_EXCL) }
+        catch (e2) { if ((e2 as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e2 }
+      }
+    } finally { await fs.rm(tmp, { force: true }).catch(() => {}) }
+    if (this.root) this.host.logActivity?.('file.create', { f: path.relative(this.root, abs), b: bytes.byteLength })
+    this.emitMutate(abs, 'write')
+    return true
+  }
+
   /** Read a vault file's raw bytes by vault-relative path (clamped;供 PDF 阅读器 getDocument({data}))。 */
   async readVaultBytes(rel: string): Promise<Uint8Array> {
     const abs = this.resolveInVault(rel) // 越界即抛
@@ -350,10 +402,8 @@ export class VaultManager {
     // 文件名可含裸 '%'(如 "100% done.png"),decodeURIComponent 会抛 → 原样回退。
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
-    // Windows 的 vault 相对路径以 '\' 分隔(listFiles/listPages 原样输出),同样按路径解析;
-    // mac/linux 上 '\' 是合法文件名字符,不当分隔符。
-    const looksLikePath = r.includes('/') || (process.platform === 'win32' && r.includes('\\'))
-    if (looksLikePath) {
+    const key = bareAttachmentKey(ref)
+    if (key === null) {
       // Standalone views and CAS rereads pass the resolved path twice. This is
       // an exact vault identity, even when A/A/file also happens to exist.
       const pageDirAbs = pagePath.replace(/\\/g, '/') === r.replace(/\\/g, '/')
@@ -373,10 +423,12 @@ export class VaultManager {
         }
       }
     } else {
-      const found = await this.findByBasename(root, r)
-      if (!found) return null
-      abs = found
+      return (await this.resolveBareAttachments(new Set([key])))[0] ?? null
     }
+    return this.checkedAttachment(root, abs)
+  }
+
+  private checkedAttachment(root: string, abs: string): string | null {
     const rel = path.relative(root, abs)
     if (rel.startsWith('..') || path.isAbsolute(rel)) return null
     try { this.assertStrictPath(abs) } catch { return null }
@@ -407,35 +459,12 @@ export class VaultManager {
     return `${stem}-${Date.now().toString(36)}${ext}`
   }
 
-  /** First file with `basename` anywhere in the vault (dot-dirs / node_modules skipped). */
-  private async findByBasename(root: string, basename: string): Promise<string | null> {
-    const target = basename.toLowerCase()
-    const walk = async (dir: string): Promise<string | null> => {
-      let entries: import('node:fs').Dirent[]
-      try {
-        entries = await fs.readdir(dir, { withFileTypes: true })
-      } catch {
-        return null
-      }
-      for (const e of entries) {
-        if (e.name.startsWith('.') || e.name === 'node_modules') continue
-        const abs = path.join(dir, e.name)
-        if (e.isDirectory()) {
-          const hit = await walk(abs)
-          if (hit) return hit
-        } else if (e.isFile() && e.name.toLowerCase() === target) {
-          return abs
-        }
-      }
-      return null
-    }
-    return walk(root)
-  }
-
-  /** All sub-folders, vault-relative, ignoring dot-dirs and node_modules. */
-  async listFolders(): Promise<string[]> {
+  /** One traversal per preview, with the same first-match DFS order as single
+   * attachment reads. Stop as soon as every requested basename has been found. */
+  async resolveBareAttachments(keys: ReadonlySet<string>): Promise<string[]> {
     const root = this.requireRoot()
-    const out: string[] = []
+    const pending = new Set(keys)
+    const found: string[] = []
     const walk = async (dir: string): Promise<void> => {
       let entries: import('node:fs').Dirent[]
       try {
@@ -446,14 +475,21 @@ export class VaultManager {
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         if (e.isDirectory()) {
-          const abs = path.join(dir, e.name)
-          out.push(vaultRel(path.relative(root, abs)))
-          await walk(abs)
+          await walk(path.join(dir, e.name))
+        } else if (e.isFile() && pending.delete(e.name.toLowerCase())) {
+          const abs = this.checkedAttachment(root, path.join(dir, e.name))
+          if (abs) found.push(abs)
         }
+        if (!pending.size) return
       }
     }
-    await walk(root)
-    return out.sort()
+    if (pending.size) await walk(root)
+    return found
+  }
+
+  /** All sub-folders, vault-relative, ignoring dot-dirs and node_modules. */
+  async listFolders(): Promise<string[]> {
+    return (await this.scan('folders')).folders
   }
 
   /** Names (not paths) of the immediate children of a vault-relative dir ('' = root). */
@@ -523,6 +559,12 @@ export class VaultManager {
           if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
           throw error
         }
+      }
+    }
+    if (this.root && this.moveListeners.size) {
+      const from = vaultRel(path.relative(this.root, srcAbs)), to = vaultRel(path.relative(this.root, dstAbs))
+      if (!from.startsWith('..') && !to.startsWith('..')) {
+        for (const fn of this.moveListeners) { try { fn(this.root, from, to) } catch (error) { console.warn('[amadeus] move listener failed', error) } }
       }
     }
     } finally { finishMove?.() }
@@ -603,10 +645,11 @@ export class VaultManager {
     return name
   }
 
-  /** 移入回收站(文件或文件夹)。 */
-  trashEntry(rel: string): Promise<void> { return this.trashTransaction(() => this.performTrashEntry(rel)) }
+  /** 移入回收站(文件或文件夹)。`expectedRoot`:轮到它时打开的必须还是这个库(内容拓展退订按库核过摘要,换了库就不挪)。 */
+  trashEntry(rel: string, expectedRoot?: string): Promise<void> { return this.trashTransaction(() => this.performTrashEntry(rel, expectedRoot)) }
 
-  private async performTrashEntry(rel: string): Promise<void> {
+  private async performTrashEntry(rel: string, expectedRoot?: string): Promise<void> {
+    if (expectedRoot !== undefined && this.getRoot() !== expectedRoot) throw new Error('The vault changed')
     const srcAbs = this.resolveInVault(rel)
     if (srcAbs === this.requireRoot()) throw new Error('Refusing to trash the vault root')
     await fs.mkdir(this.trashDir(), { recursive: true })
@@ -732,9 +775,9 @@ export class VaultManager {
           return []
         }
       },
-      removeDir: async (rel) => {
+      removeEmptyDir: async (rel) => {
         try {
-          await fs.rm(within(rel), { recursive: true, force: true })
+          await fs.rmdir(within(rel))
           this.forgetTree(within(rel))
           this.emitMutate(within(rel), 'remove')
         } catch {

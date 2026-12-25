@@ -1,6 +1,6 @@
 /**
  * 设置 → 模型 → 模型与服务(2026-11-26 方案 C2,`docs/ToBeImproved/自定义模型添加与管理方案_2026-11-26/r2.html`):
- * 模型库里每一行的 ⋯(改类型 / 能看图 / 移除)与「添加模型」弹窗直接改一条直连连接的四张名单,不再经过逐行下拉的编辑器。
+ * 模型库里每一行的 ⋯(改类型 / 能看图 / 移除)与「添加模型」弹窗直接改一条直连连接的五张名单,不再经过逐行下拉的编辑器。
  *
  * 口径:
  *  - 只动被点的那一类的名单,模型在别的类下的归属不碰(同一个 omni 可以既是对话又是识别)。
@@ -11,16 +11,16 @@
 import type { DirectProviderConfig } from '../types'
 import { guessProviderModelKind, type ModelKind } from './modelKinds'
 
-/** 直连连接写盘的四类;朗读 / 识别 / 生图 / 对话之外的(通话、翻译、补全)直连没有名单。 */
-export type ListKind = 'llm' | 'image' | 'tts' | 'asr'
-const FIELD: Record<ListKind, 'modelIds' | 'imageModelIds' | 'ttsModelIds' | 'asrModelIds'> = {
-  llm: 'modelIds', image: 'imageModelIds', tts: 'ttsModelIds', asr: 'asrModelIds',
+/** 直连连接写盘的五类;对话 / 生图 / 视频 / 朗读 / 识别之外的(通话、翻译、补全)直连没有名单。 */
+export type ListKind = 'llm' | 'image' | 'video' | 'tts' | 'asr'
+const FIELD: Record<ListKind, 'modelIds' | 'imageModelIds' | 'videoModelIds' | 'ttsModelIds' | 'asrModelIds'> = {
+  llm: 'modelIds', image: 'imageModelIds', video: 'videoModelIds', tts: 'ttsModelIds', asr: 'asrModelIds',
 }
-export const LIST_KINDS: ListKind[] = ['llm', 'image', 'tts', 'asr']
+export const LIST_KINDS: ListKind[] = ['llm', 'image', 'video', 'tts', 'asr']
 
 /** 模型库的类型标签 → 直连名单;没有名单的类返回 null(那几类的行不给改类型 / 移除)。 */
 export function listKindOf(kind: ModelKind): ListKind | null {
-  return kind === 'llm' ? 'llm' : kind === 'image_gen' ? 'image' : kind === 'tts' ? 'tts' : kind === 'asr' ? 'asr' : null
+  return kind === 'llm' ? 'llm' : kind === 'image_gen' ? 'image' : kind === 'video_gen' ? 'video' : kind === 'tts' ? 'tts' : kind === 'asr' ? 'asr' : null
 }
 
 /** 目录里直连模型的 id 是 `<providerId>/<模型名>`;模型名本身也可能带 `/`(openrouter 的 anthropic/claude-…)。 */
@@ -32,7 +32,7 @@ export function modelsIn(cp: Partial<DirectProviderConfig>, kind: ListKind): str
   return cp[FIELD[kind]] || []
 }
 
-/** 这条连接一共登记了几个模型(四类去重)。 */
+/** 这条连接一共登记了几个模型(各类去重)。 */
 export function providerModelCount(cp: Partial<DirectProviderConfig>): number {
   return new Set(LIST_KINDS.flatMap((k) => modelsIn(cp, k))).size
 }
@@ -131,7 +131,15 @@ export function mutateProvider(providerId: string, fn: (cur: DirectProviderConfi
     if (fallback && found) throw new Error('provider-exists')
     const cur = found ?? fallback
     if (!cur) throw new Error('provider-gone')
-    return api.saveProvider(fn(cur))
+    const expected = found ? structuredClone(found) : null
+    try {
+      return await api.saveProvider(fn(cur), expected)
+    } catch (e) {
+      const msg = String(e)
+      if (msg.endsWith('provider-stale')) throw new Error('stale')
+      if (msg.endsWith('provider-exists')) throw new Error('provider-exists')
+      throw e
+    }
   })
   writeChain = run.catch(() => undefined)
   return run
@@ -171,4 +179,34 @@ export function writeProviderStatus(id: string, status: ProviderStatus | null): 
   try { localStorage.setItem(STATUS_KEY, JSON.stringify(all)) } catch { /* 存不了:这次会话里照样显示 */ }
   try { window.dispatchEvent(new CustomEvent(STATUS_EVENT)) } catch { /* 非浏览器环境 */ }
   return all
+}
+
+/** IDs are case sensitive. An upstream namespace is part of the ID. */
+export function parseModelIds(input: string, exclude: ReadonlySet<string>) {
+  const rows = input.split(/[\r\n,，;；]+/).map(row => row.trim()).filter(Boolean)
+  const ids = [...new Set(rows.filter(id => !/\s/.test(id) && !exclude.has(id)))]
+  return { ids, skipped: rows.length - ids.length }
+}
+
+export interface ModelAddition {
+  before: DirectProviderConfig
+  after: DirectProviderConfig
+  count: number
+}
+
+export function sameConnection(a: DirectProviderConfig, b: DirectProviderConfig) {
+  return a.providerId === b.providerId && a.baseUrl === b.baseUrl && a.apiKey === b.apiKey && a.protocol === b.protocol
+}
+
+/** Undo only this addition. Keep unrelated settings and reject stale model lists. */
+export function restoreModelLists(cur: DirectProviderConfig, { before, after }: ModelAddition): DirectProviderConfig {
+  if (!sameConnection(cur, after)) throw new Error('stale')
+  const next = { ...cur }
+  for (const field of Object.values(FIELD)) {
+    if (JSON.stringify(before[field]) === JSON.stringify(after[field])) continue
+    if (JSON.stringify(cur[field]) !== JSON.stringify(after[field])) throw new Error('stale')
+    if (before[field] === undefined) delete next[field]
+    else next[field] = before[field]
+  }
+  return next
 }

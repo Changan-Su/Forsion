@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 // ── v4 统一实例编辑器(生产路径,spec §9 step 3 绞杀者)────────────────────────────
 // 服务对象:v4 素文件(含一切外来 md)与 v4 结构化文件;v3 标记文件不进这里(router.ts 分流)。
@@ -18,7 +19,7 @@ import { Fragment } from '@milkdown/kit/prose/model'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { undo as pmUndo, redo as pmRedo, closeHistory } from '@milkdown/kit/prose/history'
-import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageCircle, Code2, Info, Link2, FileInput, Check, ChevronRight, LayoutPanelTop } from 'lucide-react'
+import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageCircle, Code2, Info, Link2, FileInput, Check, ChevronRight, LayoutPanelTop, FileText } from 'lucide-react'
 import { isCoarsePointer } from '../../touch'
 import { joinRel, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { amadeus } from '../api'
@@ -30,20 +31,22 @@ import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDra
 import {
   DbLinkPicker, MilkdownInner, normalizeSerializedMd, serializeUnified, stampedFileName,
   PREFIX_TRIGGERS, SLASH_SENTINELS, blockColorFromScaffold, slashTurnFailed, getFocusedBlockApply, setFocusedBlockApply, type SlashItem, type SlashOps,
-  copySelectedImage, selectedImage,
+  copySelectedImage, selectedImage, SLASH_ITEMS,
 } from '../blocks/markdown/MarkdownBlock'
+import { BLOCK_BG_COLORS, BLOCK_TEXT_COLORS } from '../blocks/markdown/colorPaletteValues'
+import { BlockMenuSearch, type MenuSearchItem } from './BlockMenuSearch'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
-import { fdDirOf } from '../lib/fd'
+import { fdDirOf, isFdDir, noteOfFd } from '../lib/fd'
 import { askString } from '../components/askString'
-import { resolvePageName } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../lib/renderPageLink'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
-import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard } from '../store/pageStore'
+import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
-import { announceUnifiedWrite, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
+import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { useNotesSpellcheck } from '../blocks/markdown/spellcheck'
@@ -51,7 +54,7 @@ import { unfoldCalloutsForInsert } from '../blocks/markdown/callout'
 import type { TextWriteResult } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { formatDateTime } from '../../format/time'
-import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, type UnsavedDraft } from './writeSafety'
+import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
 import { docHeadings } from './outline'
 import { revealBlockAtTop } from './revealScroll'
 import { createStatsReader, createStatsTicker } from './noteStats'
@@ -60,8 +63,9 @@ import { createCaretMemory } from './caretMemory'
 import { findTextHit, unfoldToReveal } from './revealText'
 import { isLoneBlockId, trailingBlockId } from '@amadeus-shared/pdfLink'
 import { editorModeOf, useUiOverlay } from '../../amadeusOverlayStore'
+import { NoteCanvasBackground } from '../../views/DashboardBackground'
 import { CanvasSegPortal, canvasModesSpec } from './CanvasModeSeg'
-import { rectAnchor, useViewModes } from '@lcl/engine'
+import { nestedPanelPlacement, rectAnchor, useViewModes } from '@lcl/engine'
 import { claimCanvasToggle, releaseCanvasToggle } from './canvasToggleCommand'
 import { track } from '../../achievements/store'
 import { AmadeusPropertiesPanel, PropsDraftFlushContext } from '../../amadeusProperties'
@@ -72,6 +76,8 @@ import { applyTrigger, codeBlockTurnInto, liftOutOfWrappers, slashRange, type Tr
 import { blockKindOf, turnBlocksInto, turnCalloutInto, turnIntoCallout, turnRangeIntoCode, type BlockKind } from './blockTurn'
 import { columnRowOf, columnSplitApplies } from '../blocks/markdown/menuContext'
 import { NotePicker, blockLinkOf, canMove, copyLink, moveBlocksTo } from './blockLinks'
+import { planTurnIntoPage, runTurnIntoPage, turnPageUndoPlugin } from './turnIntoPage'
+import { restoreBacklinks, retargetBacklinks } from './turnPageLinks'
 import { withFoldedSections } from './foldCarry'
 import { caretMarkUsable, inlineAtCaret, landOnCaretMark, markCaret, sameShape, withoutCaretMark } from './insertAt'
 import { hardBreakRemark } from '../blocks/markdown/softBreak'
@@ -117,7 +123,7 @@ import { LinkHoverCard } from './linkCard'
 import { TableAxisMenu, TableMenuSection, isTableSelected, tableCellAtPoint } from './tableMenu'
 import { ColumnWidthMenu } from './ColumnWidthMenu'
 import { BlockColorMenu } from './BlockColorMenu'
-import { blockColorTr, calloutTokenEditable, colorTargetAtCursor, dispatchBlockColor, setCalloutMeta } from './blockColorCommands'
+import { blockColorTr, calloutTokenEditable, colorTargetAtCursor, colorTargetsOf, dispatchBlockColor, onlyCallouts, setCalloutMeta } from './blockColorCommands'
 import { isCalloutQuote } from '../blocks/markdown/blockColor'
 import { isCalloutIcon } from '../../../../shared/amadeus/calloutToken'
 import { ListNumberingMenu } from './ListNumberingMenu'
@@ -130,7 +136,8 @@ import { createCenterLine } from './centerLine'
 import { fromDisk, toDisk, type Eol } from './eol'
 import { splitFm, composeFm, patchFm, setForeignFm, foreignFmObject, foreignFmText, setAmadeusStructure, layoutLineOf, canvasLineOf, fixStructKeys } from './fm'
 import { readDocumentScroll, readNoteSurfaceMode, remapNoteViewMemory, writeDocumentScroll, writeNoteSurfaceMode } from './viewMemory'
-import { createFoldMemory, remapFoldMemory } from './foldActions'
+import { createFoldMemory, foldAllToggleTr, remapFoldMemory } from './foldActions'
+import { createNotionKeys, turnKeyHint, type NotionKeyHooks, type TurnKey } from './notionKeys'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
@@ -249,7 +256,7 @@ async function saveOneFile(page: string, f: File): Promise<string | null> {
  *  ⚠️ **不能给 PM 渲染出来的节点直接加 class**:ProseMirror 的 DOMObserver 把 contenteditable 里的
  *  外来 DOM 改动当脏数据,同一拍就把节点重绘回去 —— 实测类是挂上了(MutationObserver 抓得到),
  *  但同一个元素在下一个 setTimeout(0) 里已经 isConnected:false,屏幕上一帧都没闪。
- *  所以画一片贴在 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
+ *  所以画一片贴在预览容器或 body 上的 fixed 覆盖片(和 PDF 引语高亮同思路):不碰文档、不碰编辑器 DOM。
  *
  *  三条纪律(Codex 评审):①全局单例,连点两条只留最后一片;②端级 zoom 下 rect 是视口 px 而写进
  *  style 的长度会再乘一次 zoom,必须反补偿(老坑);③fixed 跟不了滚动 —— 用户一滚就撤,比错位地
@@ -265,13 +272,15 @@ function dropCiteTip(): void {
   citeTip.el.remove()
   citeTip = null
 }
-function flashCiteTip(r: DOMRect): void {
+function flashCiteTip(r: DOMRect, target: Element | null): void {
   dropCiteTip()
   if (r.width < 1 || r.height < 1) return
   const el = document.createElement('div')
   el.className = 'am-citeflash'
   el.style.cssText = 'position:fixed;pointer-events:none;z-index:60;left:0;top:0'
-  document.body.appendChild(el)
+  // Keep the flash above its own editor and remove it when the preview changes entry.
+  const layer = target?.closest('.lcl-preview-body') ?? document.body
+  layer.appendChild(el)
   const z = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom || 1
   el.style.left = `${(r.left - 4) / z}px`
   el.style.top = `${(r.top - 2) / z}px`
@@ -430,7 +439,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
   path: string
   pageDir: string
   body: string
@@ -442,6 +451,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   skipFinalFlush: () => boolean
   /** 编辑器此刻被藏着(源码模式,C-06):textarea 才是真源,异步回来的结果不许写进隐藏的 doc(Codex 复核 inst P1-3)。 */
   hidden?: () => boolean
+  /** hidden 时失败 / 取消的 slash 项:先记下,回到可编辑状态再放回原文字。 */
+  deferSlashRestore: (restore: () => boolean) => void
   apiRef: { current: HostApi | null }
   probe?: Record<string, unknown>
   extraPlugins?: MilkdownPlugin[]
@@ -814,15 +825,15 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (!(el instanceof HTMLElement)) return
     const r = el.getBoundingClientRect()
     if (r.top < 0 || r.top > window.innerHeight - 40) revealBlockAtTop(el)
-    flashCiteTip(el.getBoundingClientRect())
+    flashCiteTip(el.getBoundingClientRect(), el)
   }
 
-  /** 异步 slash 项的锚(评审 G3-06,见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
+  /** 异步 slash 项的锚(见 pendingInsert.ts):'/query' 消费掉之后**当场**在光标处钉住,结果回来插到那里 ——
    *  不插在完成那一刻的光标处、不抢别的输入框的焦点、不在唤起处留空段。编辑器已拆 = null。
    *  visible=false:只记位置不画占位(弹对话框问地址的那几项,对话框开着时画「进行中」是噪音)。 */
-  const pinPending = (label: string, visible = true, widget?: PendingWidget): PendingAnchor | null => {
+  const pinPending = (label: string, visible = true, widget?: PendingWidget, afterCancel?: () => void): PendingAnchor | null => {
     let a: PendingAnchor | null = null
-    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget) })
+    getInstance()?.action((ctx) => { a = beginPending(ctx.get(editorViewCtx), label, visible, widget, afterCancel) })
     return a
   }
   const dropPending = (a: PendingAnchor | null): void => {
@@ -874,6 +885,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
    *  登记必须跟着焦点走,而焦点信号在宿主的 `.unified-body` 上。这里只负责把 applySlash
    *  经 HostApi 交出去,并保持 ref 型身份 —— apiRef 是挂载期一次性组装的,直接放 applySlash
    *  会把闭包钉死在首帧。 */
+  const restoreConsumedSlash = (restore: () => boolean): void => {
+    if (hidden?.()) {
+      deferSlashRestore(restore)
+      return
+    }
+    restore()
+  }
   const applySlashRef = useRef<(it: SlashItem) => void>(() => {})
 
   /** slash 选中项 → 统一实例的落地(v3 MarkdownBlock.applySlash 的对位实现)。
@@ -925,7 +943,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
       })
       return
     }
-    ops.consume() // 返回值是「整篇是否空」,统一实例用不着:空块判定在 insertMd 里按当前顶层块算
+    const consumed = ops.consume() // 还带受保护的恢复操作,异步插件失败或取消时恢复原 slash
     if (item.scaffold === S.event) {
       typeAt()
       return
@@ -954,12 +972,13 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     if (item.run) {
       // 插件注册的「先干活再插入」项。插件是 new Function 装载的第三方 JS,返回值一律当外部输入校验
       // (与 v3 同一套闸:非字符串会毒化文档,NUL/控制字符会污染笔记文件)。
-      const a = pinPending(item.label) // 「进行中…」占位 + 取消(G3-06)
+      const a = pinPending(item.label, true, undefined, () => restoreConsumedSlash(consumed.restore)) // 「进行中…」占位
       void (async () => {
         try {
           const md = await item.run!({ pagePath: path, folder: fdDirOf(path) })
           if (md === '' || md == null) {
             dropPending(a)
+            restoreConsumedSlash(consumed.restore)
             return
           }
           if (typeof md !== 'string') throw new Error(translate('unipage.plugin.notString', { type: typeof md }))
@@ -972,6 +991,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
           void store.getState().syncFdChildren(path)
         } catch (e) {
           dropPending(a)
+          restoreConsumedSlash(consumed.restore)
           if (a?.cancelled()) return // 用户已取消:结果与失败一并不提
           console.error('[plugin] slash item failed', e)
           window.dispatchEvent(new CustomEvent('amadeus:toast', {
@@ -1120,15 +1140,15 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         saveFiles={saveFiles}
         uploadImage={(f: File) => uploadIntoBody([f], true)}
         // 没带修饰键的点击 / 「打开光标处链接」:文件类目标开在旁边那半屏(openWikiLink 的 split;笔记目标不认它,照旧就地)。
-        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { split: true })}
+        onOpenWiki={(name, o) => void store.getState().openWikiLink(name, path, o ?? { legacySplit: true })}
         getPageNames={() => store.getState().pages}
         slashOpsRef={slashOps}
         onSlashPick={applySlash}
         getFiles={() => (wikiFilesEnabled() ? store.getState().files : [])}
         isWikiResolved={(n) =>
-          !!resolvePageName(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
+          !!resolveRenderPage(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
         wikiIcon={(n) => {
-          const p = resolvePageName(n, store.getState().pages, path)
+          const p = resolveRenderPage(n, store.getState().pages, path)
           return p ? store.getState().icons[p] : undefined
         }}
         focusPlace={focusPlace}
@@ -1497,6 +1517,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 卸载时同一套语义(同步 / 插入 / 大纲 / 跳转 / 移动端撤销都认 textarea 为唯一真源,隐藏的旧 doc 不许写回 pipe)。
   // 只有回灌与恢复草稿、以及回可视那一下会直接用 hostRaw 去喂隐藏的编辑器。
   const hostRaw = useRef<HostApi | null>(null)
+  const deferredSlashRestores = useRef<Array<() => boolean>>([])
   const srcRef = useRef(mode === 'source')
   const hostApi = useMemo<{ readonly current: HostApi | null }>(() => ({ get current() { return srcRef.current ? null : hostRaw.current } }), [])
   if (srcRef.current !== (mode === 'source')) {
@@ -1584,7 +1605,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  触屏笔记本上分屏两篇 v4,最后挂载的那篇会抢走落点,点「+」插进背景那篇里去。
    *  所以照抄 v3 的口径:挂载先登记一次(新开一篇不点正文也能用「+」),焦点进本页再登记一次。
    *  卸载只撤自己那份;applySlash 经 hostApi 走,实例没了就是 null → fail-closed。 */
-  const stableApply = useRef((it: SlashItem) => { if (!readingRef.current) hostApi.current?.applySlashItem(it) }).current
+  const stableApply = useRef((it: SlashItem) => { if (!pipeRef.current?.readOnly && !readingRef.current) hostApi.current?.applySlashItem(it) }).current
   useEffect(() => {
     setFocusedBlockApply(stableApply)
     return () => { if (getFocusedBlockApply() === stableApply) setFocusedBlockApply(null) }
@@ -1761,6 +1782,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // cell:右键单元格打开时指针下的那一格(K-10 表格区的锚格;打开那一刻记下,浮层一出来就盖住那个点)。
   const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; cell?: number | null; keyboard?: boolean; focus?: 'turnInto' } | null>(null)
   /** 「转换为 ›」子菜单:x / y / anchorTop 是视口 px(交给 OverlayAt 夹取);focus = 键盘打开,焦点进子菜单首项。 */
+  // 块菜单顶上的搜索格(BlockMenuSearch.tsx);菜单每次打开都从空开始。手机抽屉里不放(项少、软键盘挡)。
+  const [menuQuery, setMenuQuery] = useState('')
+  useEffect(() => { setMenuQuery('') }, [blockMenu])
+  const menuSearchOn = !isCoarsePointer()
   const [turnSub, setTurnSub] = useState<{ x: number; y: number; anchorTop: number; focus: boolean } | null>(null)
   const subCloseTimer = useRef(0)
   useEffect(() => { if (!blockMenu) { setTurnSub(null); clearTimeout(subCloseTimer.current) } }, [blockMenu])
@@ -1772,8 +1797,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const m = menu.getBoundingClientRect()
     const r = row.getBoundingClientRect()
     // 右侧放不下就翻到左侧;子菜单与本菜单同一套 ctx-menu 宽度,按本菜单宽估。-5 / +5 = 外壳内边距 + 描边,让首项与该行齐平。
-    const flip = m.right + 4 + m.width > window.innerWidth - 8
-    setTurnSub({ x: flip ? m.left - 4 - m.width : m.right + 4, y: r.top - 5, anchorTop: r.bottom + 5, focus })
+    // 左右都放不下(窄窗口,12-08):往空得多的那侧放,OverlayAt 夹进视口后只压住本菜单靠边的一条。原来一律翻左,
+    // 左边常只剩几 px,被夹到 x=8 整张盖在本菜单上。不叠到上下:子菜单 13 项 500+ px 高,720 高的窗口上下都放不下。
+    const side = nestedPanelPlacement(m.left, m.right, m.width, 0, window.innerWidth, 1, 4, 8)
+    const right = side === 'right' || (side === 'stacked' && window.innerWidth - m.right >= m.left)
+    setTurnSub({ x: right ? m.right + 4 : m.left - 4 - m.width, y: r.top - 5, anchorTop: r.bottom + 5, focus })
   }
   /** 指针移到别的行:稍等再收,斜着划向子菜单时路过下一行不至于把它关掉。 */
   const closeTurnSubSoon = (): void => {
@@ -1877,9 +1905,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const centerLine = useMemo(() => createCenterLine(() => exitCenterLine.current?.(), () => segAnchorRef.current), [])
   const following = !!onExitCenterLine && !readOnly && !reading && !canvasOn && mode === 'wysiwyg'
   useLayoutEffect(() => { centerLine.setEnabled(following) }, [centerLine, following])
+  // ⌘⌥ 数字 / ⌘⌥T / ⌘⇧U(notionKeys.ts):回调经 ref 现读(editorPlugins 只建一次),赋值在 keyTurn 定义处。
+  const notionKeyHooks = useRef<NotionKeyHooks | null>(null)
   const editorPlugins = useMemo(
     () => [
       centerLine.plugin,
+      createNotionKeys(() => notionKeyHooks.current),
       ...layer.plugins,
       ...columnPlugins,
       sectionTb.plugin,
@@ -1897,9 +1928,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 折叠失败时这个回调根本不会被调,清零动作放在它里面就永远等不到。
         (refs) => { for (const r of refs) pipe.ownedCards.add(r) },
       ),
-      ...createEmbedLayer({ path, readOnly, flash: flashCiteTip,
+      ...createEmbedLayer({ path, readOnly, flash: rect => flashCiteTip(rect, bodyRef.current),
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
-        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { split: true }),
+        open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { legacySplit: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
         flush: async () => {
           if (pipe.dead || pipe.retired || pipe.readOnly || srcRef.current) throw new Error(translate('documentTask.sourceGone'))
@@ -1911,6 +1942,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         },
       }),
       touchScrollMarginPlugin(), // 触屏:光标行不滚到悬浮胶囊底下(G2-11)
+      turnPageUndoPlugin, // 转成页面后 ⌘Z / ⌘⇧Z:子页面跟着进回收站 / 建回来(turnIntoPage.ts)
       typingDraftPlugin(() => typingDraft.current?.edit()), // 每个改文档的事务都给草稿节拍报一声
       ...createPendingInsert(), // 异步 slash 项的锚与「进行中」占位(G3-06)
       // 画布模式的两个编辑器侧插件(2026-08-18):跨卡选区夹断 + 统一撤销时间线的 PM 记账。
@@ -1964,8 +1996,14 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const inSub = !!sub && sub.contains(document.activeElement)
       const inside = (!!menu && menu.contains(document.activeElement)) || inSub
       const subRow = menu?.querySelector<HTMLElement>('[data-sub="turnInto"]')
+      const search = menu?.querySelector<HTMLInputElement>('.ubm-search input') ?? null
+      const inSearch = !!search && document.activeElement === search
+      // 输入法组字时的 Esc 是取消组字,不是关菜单 / 清空搜索
+      if (e.key === 'Escape' && (e.isComposing || e.keyCode === 229)) return
       if (e.key === 'Escape') {
         e.stopPropagation()
+        // 搜索格里有字:Esc 先清空(焦点留在搜索格),再按一次才关菜单。
+        if (search?.value) { e.preventDefault(); setMenuQuery(''); search.focus(); return }
         // 子菜单里按 Esc 只退一级,焦点回到「转换为」那一行。
         if (inSub) { setTurnSub(null); subRow?.focus(); return }
         setBlockMenu(null)
@@ -1974,6 +2012,36 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }
       if (!menu || e.isComposing) return
       const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+      if (search && !inSub) {
+        const results = (): HTMLElement[] => [...menu.querySelectorAll<HTMLElement>('.ubm-results button')]
+        if (inSearch) {
+          // 搜索格里:↓ / ↑ 进结果(没在搜就进菜单项),↵ 执行第一条结果;其余键归输入框(左右移光标、退格……)。
+          if (bare && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            e.stopPropagation()
+            const items = search.value.trim() ? results() : [...menu.querySelectorAll<HTMLElement>('button[role="menuitem"]:not([aria-disabled="true"])')]
+            items[e.key === 'ArrowDown' ? 0 : items.length - 1]?.focus()
+            return
+          }
+          if (bare && e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            results()[0]?.click()
+            return
+          }
+          e.stopPropagation()
+          return
+        }
+        // 焦点不在搜索格(点 ⠿ 打开的 / 已在结果里):打字直接进搜索格(Notion ⌘/),不再「关菜单、字落进正文」。
+        // 只挪焦点不拦默认:这一下的字符随之落进搜索格。输入法起手(Process)同样先挪焦点。
+        // 只接焦点在菜单里、或还在打开它的那个编辑器里的打字(焦点去了别处的输入框就不抢)
+        const fromHere = inside || !!layer.getView()?.dom.contains(document.activeElement)
+        if (fromHere && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 && e.key !== ' ' || e.key === 'Process' || (e.key === 'Backspace' && !!search.value && inside))) {
+          e.stopPropagation()
+          search.focus()
+          return
+        }
+      }
       if (bare && inSub && e.key === 'ArrowLeft') {
         e.preventDefault()
         e.stopPropagation()
@@ -1990,7 +2058,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       if (bare && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault()
         e.stopPropagation()
-        const items = [...(inSub ? sub! : menu).querySelectorAll<HTMLElement>('button:not([aria-disabled="true"])')]
+        const searching = !!search?.value.trim() && !inSub
+        const items = searching ? [...menu.querySelectorAll<HTMLElement>('.ubm-results button')]
+          : [...(inSub ? sub! : menu).querySelectorAll<HTMLElement>('button:not([aria-disabled="true"])')]
         const i = items.indexOf(document.activeElement as HTMLElement)
         const n = items.length
         const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : i < 0 ? (e.key === 'ArrowUp' ? n - 1 : 0) : (i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
@@ -2015,6 +2085,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const focusIn = (): void => {
         const menu = document.querySelector<HTMLElement>('.unified-block-menu')
         if (!menu) { if (++tries < 10) focusRaf = requestAnimationFrame(focusIn); return }
+        // 有搜索格(桌面):键盘打开一律把焦点放进搜索格(Notion ⌘/),打字即筛;↓ 进菜单项。
+        const search = menu.querySelector<HTMLInputElement>('.ubm-search input')
+        if (search) { search.focus(); return }
         const row = blockMenu.focus === 'turnInto' ? menu.querySelector<HTMLElement>('[data-sub="turnInto"]') : null
         if (row) { openTurnSub(row, true); return } // 直奔「转换为」= 打开子菜单,焦点落在首项
         menu.querySelector<HTMLElement>('button')?.focus()
@@ -2348,7 +2421,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  在这里归一，再共用 blockToCard 的单事务搬迁与同一套几何/保存链。
    *  **卡里建卡 = 子卡**(2026-08-31 用户拍板:此前 slash 一律 unavailable、块菜单则默默建成顶层卡,
    *  两条入口自相矛盾)。层级写进 fm 的 tree,文档模式立刻呈现为缩进+框,画布模式是父卡右侧一支。 */
-  type TurnItem = { k: BlockKind | 'section'; icon: typeof Pilcrow; label: string; run: () => void }
+  type TurnItem = { k: BlockKind | 'section' | 'page'; icon: typeof Pilcrow; label: string; run: () => void }
   /** 「转换为 ›」子菜单的项。文字类转换对整张表静默无效(K-10):表格上不列出;「卡片」对不支持的节点不露入口。 */
   const turnIntoItems = (): TurnItem[] => {
     const view = layer.getView()
@@ -2379,7 +2452,138 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     // 版块(方向 B):顶层块 / 跨块选区 → 装进 1 栏版块;块在普通分栏里 → 整行转成版块;已在版块里不列
     const sectionTarget = sectionTurnTarget(view)
     if (sectionTarget) out.push({ k: 'section', icon: LayoutPanelTop, label: t('unipage.menu.section'), run: () => turnIntoSection() })
+    // 页面(Notion Turn into › Page):放最后;表格格子里、分栏行 / 卡片容器本身不列。
+    if (!readOnly && planTurnIntoPage(view.state, pageRangeOf(view))) out.push({ k: 'page', icon: FileText, label: t('turnpage.menu'), run: () => turnIntoPage(true) })
     return out
+  }
+  /** 搜索格里的「转换为」组:同子菜单那几项,别名借斜杠菜单的(拼音 / 英文),行尾同样标键位。 */
+  const SLASH_KEY_OF: Record<string, string> = { bullet: 'ul', ordered: 'ol', task: 'todo' }
+  const menuSearchTurnItems = (): MenuSearchItem[] => {
+    if (!menuQuery.trim()) return []
+    const group = t('unipage.menu.turnInto')
+    return turnIntoItems().map(({ k, icon: Icon, label, run }) => ({
+      key: `turn:${k}`, label, icon: <Icon size={13} />, hint: turnKeyHint(k), run,
+      aliases: [`${group} ${label}`, ...(SLASH_ITEMS.find((it) => it.key === (SLASH_KEY_OF[k] ?? k))?.kw ?? '').split(' ').filter(Boolean)],
+    }))
+  }
+  /** 搜索格里的「颜色」组:整块文字色 / 背景色(同「颜色 ›」调色板的预设,标注只有背景);画布卡片不在这里。 */
+  const menuSearchColorItems = (): MenuSearchItem[] => {
+    const view = layer.getView()
+    if (!view || !menuQuery.trim()) return []
+    const targets = colorTargetsOf(view.state, layer.topRangeOf(view))
+    if (!targets.length) return []
+    const apply = (patch: { fg?: string; bg?: string }): void => {
+      setBlockMenu(null)
+      const v = layer.getView()
+      if (!v || !v.editable || !restoreMenuTarget(v)) return
+      const tr = blockColorTr(v.state, colorTargetsOf(v.state, layer.topRangeOf(v)), patch)
+      if (tr) dispatchBlockColor(v, tr)
+      v.focus()
+    }
+    const chip = (swatch: string): ReactNode => <i className="ubm-color-chip" style={{ background: swatch }} />
+    const out: MenuSearchItem[] = []
+    if (!onlyCallouts(targets)) {
+      for (const c of BLOCK_TEXT_COLORS) {
+        const name = t(c.nameKey)
+        out.push({ key: `fg:${c.v}`, label: t('ubm.search.fg', { name }), icon: chip(c.swatch), aliases: [name, 'text color 文字颜色 字色'], run: () => apply({ fg: c.v }) })
+      }
+    }
+    for (const c of BLOCK_BG_COLORS) {
+      const name = t(c.nameKey)
+      out.push({ key: `bg:${c.v}`, label: t('ubm.search.bg', { name }), icon: chip(c.swatch), aliases: [name, 'background color 背景颜色 底色'], run: () => apply({ bg: c.v }) })
+    }
+    return out
+  }
+  /** 转成页面的跨块范围:折起的标题连同藏着的小节一起走(同「移动到…」)。 */
+  const pageRangeOf = (view: EditorView): { from: number; to: number } | null => {
+    const r = layer.topRangeOf(view)
+    return r && { from: r.from, to: withFoldedSections(view.state, r.from, r.to) }
+  }
+  /** 「转换为 › 页面」/ ⌘⌥9:选中的块搬进本笔记 .fd 里的一篇新子页面,原处留一行页面行(turnIntoPage.ts)。
+   *  先建子页面(带内容、仅新建)落盘成功,再换原处;期间原处被改过就只建不删。 */
+  const turnIntoPage = (fromMenu: boolean): void => {
+    if (fromMenu) setBlockMenu(null)
+    const view = layer.getView()
+    if (!view) return
+    if (readOnly || pipe.readOnly || readingRef.current) return
+    if (fromMenu && !restoreMenuTarget(view)) return
+    const plan = planTurnIntoPage(view.state, pageRangeOf(view))
+    if (!plan) {
+      emitAmadeusToast({ text: translate('turnpage.unavailable') })
+      view.focus()
+      return
+    }
+    const store = scoped
+    const root0 = store.getState().vaultRoot
+    void runTurnIntoPage({
+      view,
+      plan,
+      parent: path,
+      childDir: fdDirOf(path),
+      serialize: (c) => hostApi.current?.serializeMd(c) ?? null,
+      pages: [...store.getState().pages].sort(),
+      createChild: (name, body) => store.getState().createChildNote(path, name, { body }),
+      readText: async (p) => (await amadeus.readTextFile?.(p)) ?? null,
+      flush: (p) => flushUnifiedPath(p, true),
+      dirty: (p) => hasDirtyUnifiedPath(p),
+      trash: (p) => store.getState().deletePage(p),
+      rebirth: async (p, text) => {
+        if ((await birthNoteFile(p, { initial: text })) !== 'created') return false
+        await store.getState().syncFdChildren(path)
+        return true
+      },
+      notify: (text, action) => emitAmadeusToast({ text, action }),
+      open: (p) => { void store.getState().loadPage(p) },
+      changed: () => { syncFromEditor(); schedule() },
+      alive: () => store.getState().vaultRoot === root0,
+      retarget: (child, moved) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort(), root0),
+      restore: (notes) => restoreBacklinks(notes, root0),
+    })
+    view.focus()
+  }
+  /** ⌘⌥ 数字(Notion 键位,notionKeys.ts):跨块选区 / 块选中走「转换为」菜单同一条;文字光标转光标所在的块 ——
+   *  文字类同斜杠菜单的转换(applyTrigger,光标留在原处),代码块先选中所在块再走菜单那条。 */
+  const keyTurn = (kind: TurnKey): void => {
+    const view = layer.getView()
+    if (!view || readOnly || pipe.readOnly || readingRef.current) return
+    if (kind === 'page') { turnIntoPage(false); return }
+    const label = translate(`unipage.menu.${kind}`)
+    const sel = view.state.selection
+    const trig: Trigger | null = kind === 'text' ? { kind: 'text' } : kind === 'h1' ? { kind: 'heading', level: 1 } : kind === 'h2' ? { kind: 'heading', level: 2 }
+      : kind === 'h3' ? { kind: 'heading', level: 3 } : kind === 'task' ? { kind: 'task' } : kind === 'bullet' ? { kind: 'bullet' }
+        : kind === 'ordered' ? { kind: 'ordered' } : kind === 'fold' ? { kind: 'fold' } : null
+    if (!layer.topRangeOf(view) && !(sel instanceof NodeSelection)) {
+      if (trig && sel.$from.parent.isTextblock && !sel.$from.parent.type.spec.code) {
+        if (!applyTrigger(view, trig, null)) emitAmadeusToast({ text: translate('mdblock.turn.failed', { kind: label }) })
+        else { syncFromEditor(); schedule() }
+        view.focus()
+        return
+      }
+      const at = layer.caretBlock(view)
+      if (at == null) return
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)))
+    }
+    if (trig) turnInto(trig, label)
+    else turnIntoSpecial('code', label)
+  }
+  /** ⌘⇧U:在 `.fd` 子页面里回父页(`甲.fd/乙.md` → `甲.md`)。父页不在了 → 放行。 */
+  const goParentPage = (): boolean => {
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+    if (!isFdDir(dir)) return false
+    const parent = noteOfFd(dir)
+    if (!scoped.getState().pages.includes(parent)) return false
+    void scoped.getState().loadPage(parent)
+    return true
+  }
+  notionKeyHooks.current = {
+    turn: keyTurn,
+    foldAllToggle: () => {
+      const view = layer.getView()
+      if (!view) return
+      const tr = foldAllToggleTr(view.state)
+      if (tr) view.dispatch(tr.scrollIntoView())
+    },
+    goParent: goParentPage,
   }
   /** 「转换为 → 版块」作用在哪:wrap = 一段顶层块;row = 块所在的普通分栏行。 */
   const sectionTurnTarget = (view: EditorView): { wrap: { from: number; to: number } } | { row: number } | null => {
@@ -3522,7 +3726,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         revealBlockAtTop(el)
         // 引用条落点闪一下 —— 覆盖片走 flashCiteTip(为什么不能直接给标题节点加类,见那边的注释)。
         // 位置同步读:上面的滚动是同步写 scrollTop,此刻的 rect 就是最终位置。
-        if (flash) flashCiteTip(el.getBoundingClientRect())
+        if (flash) flashCiteTip(el.getBoundingClientRect(), el)
       },
       revealBlock: (id, flash) => {
         const v = liveView()
@@ -3548,7 +3752,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(pos))
           if (!el) return false
           revealBlockAtTop(el)
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 先 focus、再放选区、显式贴顶滚动 —— 理由同 revealHeading(C-03)。
@@ -3558,7 +3762,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         if (el instanceof HTMLElement) {
           revealBlockAtTop(el)
           // 位置同步读:滚动是同步写 scrollTop,此刻的 rect 就是最终位置(同标题锚)。
-          if (flash) flashCiteTip(el.getBoundingClientRect())
+          if (flash) flashCiteTip(el.getBoundingClientRect(), el)
         }
         return true
       },
@@ -3584,7 +3788,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const el = readingCounterpart(v.dom, readingRoot.current, v.nodeDOM(hit.block))
           if (!el) return false
           revealBlockAtTop(el)
-          if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+          if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
           return true
         }
         // 顺序是死的(G4-01 / C-03):① 先展开藏着命中的会话折叠 —— 两个折叠插件的光标守卫会把放进隐藏区的
@@ -3602,7 +3806,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         if (!(el instanceof HTMLElement) || el === v.dom) return true
         revealBlockAtTop(el)
-        if (opts?.flash) flashCiteTip(el.getBoundingClientRect())
+        if (opts?.flash) flashCiteTip(el.getBoundingClientRect(), el)
         return true
       },
       retire: (movedTo) => {
@@ -3966,6 +4170,16 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try { host.scrollTop += v.coordsAtPos(sel.head).top - hostTop(host) - r.y } catch { /* 量不出就不校准 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
+  // 源码 / 阅读模式里失败或取消的 slash 项,回到可编辑状态再放回原文字。
+  // readingBusy 也要跟:切进阅读要先存盘,这段时间里登记的,切换失败时 reading 从头到尾没变过。
+  useLayoutEffect(() => {
+    const held = (): boolean => srcRef.current || readingRef.current
+    if (held() || !deferredSlashRestores.current.length) return
+    requestAnimationFrame(() => {
+      if (held()) return
+      for (const restore of deferredSlashRestores.current.splice(0)) restore()
+    })
+  }, [mode, reading, readingBusy])
   // 源码 textarea 自动撑高(v3 SourceEditor 的 grow 同款):.amx-source 是 overflow:hidden,
   // 滚动交给外层容器 —— unified 首版漏带这一手,超过 min-height(60vh) 的尾部被整段裁掉且
   // 滚不到(真机第5振「粘贴图片后源码后面的内容不显示」,文件本身完好)。
@@ -4151,7 +4365,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             if (heading) revealBlockAtTop(heading)
           } else if (hrefKind(href) === 'external') window.open(normalizeHref(href)!, '_blank', 'noopener,noreferrer')
           else if (hrefKind(href) === 'note') void scoped.getState().openWikiLink(noteLinkTarget(href, path, scoped.getState().pages), path)
-          else if (hrefKind(href) === 'file') void amadeus.openAttachment(path, href)
+          else if (hrefKind(href) === 'file' && !requestLink({ inner: href, src: path, attachment: true })) void amadeus.openAttachment(path, href)
         }}
       />}
       {/* Source and reading surfaces leave the owning editor mounted, preserving undo and pending transactions. */}
@@ -4167,6 +4381,20 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         >
           {/* 模式钮(AFFiNE 同位:页面右上)。整篇零画布数据时也照常显示 —— 画布是任意笔记随时
               可用的能力,不是某种文件类型的特权;点进去只是换视角,不写盘(见 toggleCanvas)。 */}
+          {fullCanvas && !readOnly && !compact && <NoteCanvasBackground page={path} binding={{
+            read: () => foreignFmText(pipe.fm),
+            write: async (yaml) => {
+              if (pipe.readOnly || pipe.retired || pipe.dead || pipe.held) throw Error('Inactive document')
+              const next = setForeignFm(pipe.fm, yaml)
+              if (foreignFmText(next).trim() !== yaml.trim()) throw Error('Invalid metadata')
+              pipe.fm = next
+              setFmVer((v) => v + 1)
+              syncSrcDraft()
+              pipe.pending = true
+              await writeNow(true)
+              if (pipe.retired || pipe.dead || pipe.gone != null) throw Error('Document unavailable')
+            },
+          }} />}
           <CanvasStage
             path={path}
             vaultRoot={vaultRoot}
@@ -4211,6 +4439,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 }}
                 skipFinalFlush={() => pipe.reconcileBusy > 0 || srcRef.current}
                 hidden={() => srcRef.current || readingRef.current}
+                deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
                 extraPlugins={editorPlugins}
@@ -4308,8 +4537,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       {/* 只读兜底(B-02):交互层已不在只读下开菜单,这里再挡一层 —— 菜单项全是改文档的动作。 */}
       {blockMenu && !readOnly && (
         <OverlayPortal>
-          <OverlayAt className="ctx-menu unified-block-menu" role="menu" aria-label={t('unipage.menu.aria')} x={blockMenu.x} y={blockMenu.y} onClick={(e) => e.stopPropagation()}
+          <OverlayAt className={`ctx-menu unified-block-menu${menuQuery.trim() ? ' is-searching' : ''}`} role="menu" aria-label={t('unipage.menu.aria')} x={blockMenu.x} y={blockMenu.y} onClick={(e) => e.stopPropagation()}
             onMouseOver={(e) => { if (turnSub && !(e.target as HTMLElement).closest('[data-sub]')) closeTurnSubSoon() }}>
+            {menuSearchOn && (
+              <BlockMenuSearch query={menuQuery} onQuery={(q) => { setMenuQuery(q); if (q.trim()) setTurnSub(null) }}
+                turnItems={menuSearchTurnItems()} colorItems={menuSearchColorItems()} />
+            )}
             {canAskTangu && (
               <>
                 {/* 块级 AI 入口排首位(Notion ⋮⋮ 的 Ask AI 同位)。不走 withBlocks:那条收尾会把焦点拽回编辑器,
@@ -4330,7 +4563,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             )}
             {/* 「转换为 ›」(10-02 用户拍板 c2):12 个转换项不再平铺,收成一行 + 侧拉子菜单(与 Chat「添加会话 ›」同一种二级菜单);
                 行尾灰字 = 当前类型,子菜单里同一项打勾。子菜单是 portal 里的兄弟浮层(不嵌在本菜单里:毛玻璃会让本菜单成为
-                fixed 后代的包含块,见 genesis-glass theme.css 的长警告)。 */}
+                fixed 后代的包含块,见 DESIGN.md §4)。 */}
             {(() => {
               const items = turnIntoItems()
               if (!items.length) return null
@@ -4487,8 +4720,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 x={turnSub.x} y={turnSub.y} anchorTop={turnSub.anchorTop}
                 onClick={(e) => e.stopPropagation()} onMouseEnter={() => clearTimeout(subCloseTimer.current)}>
                 {turnIntoItems().map(({ k, icon: Icon, label, run }) => (
-                  <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}>
-                    <Icon size={13} /> {label}{k === current && <Check size={13} className="ubm-check" />}
+                  // 键位画在 ::after(data-key)里:不进按钮的文字,读菜单文字的地方(台架、读屏的名字)照旧只有「正文」「标题 1」
+                  <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}
+                    data-key={!isCoarsePointer() ? turnKeyHint(k) ?? undefined : undefined}>
+                    <Icon size={13} /> {label}
+                    {k === current && <Check size={13} className="ubm-check" />}
                   </button>
                 ))}
               </OverlayAt>

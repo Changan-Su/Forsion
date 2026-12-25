@@ -9,7 +9,7 @@
     "prepare-board": "node ../desktop/build/copy-excalidraw-assets.cjs --out public/excalidraw",
     "dev": "npm run prepare-assets && vite",
     "build": "npm run prepare-assets && vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit",
     "e2e:inbox": "node scripts/inbox.e2e.cjs",
     "e2e:mobile": "node scripts/mobile-parity.e2e.cjs",
     "preview": "vite preview",
@@ -29,7 +29,6 @@
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
-    "@excalidraw/excalidraw": "npm:@zsviczian/excalidraw@0.18.122",
     "@fontsource-variable/hanken-grotesk": "^5.3.0",
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
@@ -43,6 +42,7 @@
     "dockview-react": "^7.0.2",
     "docx-preview": "^0.3.5",
     "framer-motion": "^12.40.0",
+    "hls.js": "1.7.5",
     "jszip": "^3.10.1",
     "katex": "^0.16.27",
     "lowlight": "^3.3.0",
@@ -52,6 +52,7 @@
     "mdast-util-to-string": "^4.0.0",
     "micromark-extension-llm-math": "^3.1.0",
     "micromark-util-decode-string": "^2.0.1",
+    "mp4box": "2.6.0",
     "nanoid": "^6.0.2",
     "node-diff3": "^3.2.1",
     "pdf-lib": "^1.17.1",
@@ -75,7 +76,8 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yaml": "^2.9.0",
     "zod": "^4.4.3",
-    "zustand": "^5.0.2"
+    "zustand": "^5.0.2",
+    "@forsion/xuan": "0.2.5"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -86,12 +88,13 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitejs/plugin-react": "^5.1.4",
     "chart.js": "^4.6.1",
     "d3": "^7.9.0",
     "gsap": "^3.15.0",
     "three": "^0.186.1",
-    "typescript": "^5.7.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.3.5"
   },
   "overrides": {

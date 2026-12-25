@@ -48,6 +48,11 @@ registerMessages({
   'market.sources.err.version-unavailable': { zh: '来源只提供最新版本。', en: 'The source only offers the latest version.' },
   'market.sources.err.source-package-moved': { zh: '新版本换了下载地址，没有自动更新。请在来源页里手动更新。', en: 'The new version downloads from a different place, so it wasn\'t updated on its own. Update it from the source page.' },
   'market.sources.err.plugin-id-taken': { zh: '已经装了一个同 id 的插件，这一项没有装。', en: 'A plugin with the same ID is already installed, so this one wasn\'t installed.' },
+  // 商店给的过审哈希对不上(锁版 GitHub 条目:作者过审后在同一个 tag 下换了资产)
+  'market.sources.err.integrity': {
+    zh: '下载到的包和商店审核过的那份不一样（作者可能在审核后换了包），为安全起见没有安装。请等商店重新审核后再试。',
+    en: 'The downloaded package isn\'t the one the store reviewed (the author may have replaced it after review), so it wasn\'t installed. Try again after the store reviews it again.',
+  },
   'market.sources.err.checksum': { zh: '下载的文件和目录里写的校验值对不上，没有安装。', en: 'The downloaded file doesn\'t match the checksum in the catalog, so it wasn\'t installed.' },
   'market.sources.err.commit': { zh: '下载到的不是目录写的那个提交，没有安装。', en: 'The download isn\'t the commit named in the catalog, so it wasn\'t installed.' },
   'market.sources.err.folder-missing': { zh: '仓库里找不到目录写的那个文件夹。', en: 'The folder named in the catalog isn\'t in the repository.' },
@@ -70,6 +75,8 @@ registerMessages({
   'market.sources.err.collected-adapt-mismatch': { zh: '适配说明和要装的提交对不上，这次没有安装，稍后再试。', en: 'The adaptation notes don\'t match the commit being installed, so it wasn\'t installed. Try again later.' },
   'market.sources.err.collected-detail-unavailable': { zh: '暂时读不到 Forsion 服务器上的收录详情，稍后再试。', en: 'Couldn\'t read the collected details from the Forsion server. Try again later.' },
   'market.sources.err.skill-invalid': { zh: '这个技能的 SKILL.md 缺少名称或说明，没有安装。', en: 'This skill\'s SKILL.md has no name or description, so it wasn\'t installed.' },
+  // 插件安装记录(2026-12-19,electron/pluginInstallRecord.ts):这个安装目录记着的包 id 和商店这一版的不一样
+  'market.sources.err.plugin-identity-changed': { zh: '商店这一项现在给的是另一个插件，和这里装着的不是同一个包，没有覆盖。先卸载再安装。', en: 'This Store item now ships a different plugin from the one installed here, so it wasn\'t installed over it. Uninstall it first, then install again.' },
   'market.sources.err.destination-link': { zh: '这个技能的安装文件夹是指向别处的链接，为免改到别的文件夹，没有安装。', en: 'This skill\'s install folder is a link to somewhere else, so it wasn\'t installed to avoid changing that folder.' },
 })
 
@@ -80,9 +87,11 @@ const ERROR_CODES: Array<[RegExp, string]> = [
   [/install: skill-invalid/, 'skill-invalid'],
   [/install: destination is a link/, 'destination-link'],
   [/install: plugin id taken/, 'plugin-id-taken'],
+  [/install: plugin identity changed/, 'plugin-identity-changed'],
   [/install: internals-raw-unapproved/, 'internals-raw-unapproved'],
   [/install: stage-unapproved/, 'stage-unapproved'],
   [/install: package checksum mismatch/, 'checksum'],
+  [/install: package integrity mismatch/, 'integrity'],
   [/install: package commit mismatch/, 'commit'],
   [/install: package folder not found/, 'folder-missing'],
   [/resolve: npm version not found/, 'npm-version'],

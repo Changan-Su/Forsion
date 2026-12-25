@@ -69,13 +69,14 @@ async function setup(browser, variant) {
   await page.route('**/excalidraw/excalidraw.js', (route) =>
     route.fulfill({ body: instrument(variant), contentType: 'application/javascript' }),
   )
-  await page.route('**/src/amadeus/blocks/excalidraw/ExcalidrawCanvas.tsx*', async (route) => {
+  // Capture the same onExcalidrawAPI callback after npm packaging. The benchmark only instruments its own response.
+  await page.route('**/excalidraw/renderer.js', async route => {
     const response = await route.fetch()
-    const body = replaceOnce(
-      await response.text(),
-      'onExcalidrawAPI: setApi',
-      'onExcalidrawAPI: api => { window.inkApi = api; setApi(api) }',
-    )
+    const js = await response.text()
+    const calls = [...js.matchAll(/onExcalidrawAPI:\s*([a-zA-Z_$][\w$]*)[,}]/g)]
+    assert.equal(calls.length, 1, 'Xuan canvas API binding changed')
+    const [, setter] = calls[0]
+    const body = js.replace(calls[0][0], match => 'onExcalidrawAPI:(api=>{window.inkApi=api;' + setter + '(api)})' + match.at(-1))
     await route.fulfill({ response, body })
   })
   await page.addInitScript(() => {

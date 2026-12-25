@@ -157,7 +157,7 @@ Click "Amadeus" on the ribbon and the whole workspace becomes the notes layout. 
 | Region | What it holds | How to toggle |
 | --- | --- | --- |
 | Ribbon | The vertical strip on the far left. Spaces on top; Store, Achievements, light/dark, command palette, Settings and your account below | The top-most button collapses / expands it |
-| Left sidebar | Three tabs: "Workspace", "Search", "Tags" | `⌘/Ctrl + /`, or the panel button at the left end of the tab strip (tooltip "Toggle left panel") |
+| Left sidebar | Three tabs: "Workspace", "Search", "Tags" | `⌘/Ctrl + /`, or the panel button at the top left of the workspace (tooltip "Toggle left panel") |
 | Main area | Notes, whiteboards and dashboards live here, opened as tabs, splittable | Always on |
 | Right sidebar | "Chat panel", "Outline", "Backlinks", "Graph" | The floating panel button at the top right (tooltip "Toggle right panel"); collapsed the first time you arrive |
 | Bottom panel | Empty in Amadeus — you drag a view into it | `⌘/Ctrl + J` |
@@ -282,12 +282,12 @@ A tab can be moved out into a window of its own, and tabs can be dragged between
 | Mini card | `⌘/Ctrl + ⇧ + M` (global), or palette → "Open mini card" | Chat only, no note views; if another app already owns that combination, the palette entry is the only way in |
 
 - UI zoom: `⌘/Ctrl + =`, `⌘/Ctrl + -`, `⌘/Ctrl + 0`, from 50% to 200% in 10% steps. It scales the whole interface, not just the text. Settings → Appearance also offers Small (80%), Standard (100%) and Large (120%) presets; the shortcuts (desktop app only) and palette commands still fine-tune or reset it.
-- Themes live under Settings → Appearance → Appearance, split into independent axes: "Design language" (Genesis, Genesis Glass, the included Soft theme, plus anything you drop into the themes folder), "Color scheme" ("Accent" and "Background" are two separate axes, each offering Classic, Coral, Teal, Lavender, Clear blue, Custom), "Light / dark" (Light, Dark, Follow system), "Shadow" (Raised, Flat) and "Frosted glass" (On, Off (low-power mode)).
+- Themes live under Settings → Appearance → Appearance, split into independent axes: "Design language" (Genesis, Genesis 2.0, the included Soft theme, plus anything you drop into the themes folder), "Color scheme" ("Accent" and "Background" are two separate axes, each offering Classic, Coral, Teal, Lavender, Clear blue, Custom), "Light / dark" (Light, Dark, Follow system), "Shadow" (Raised, Flat) and "Frosted glass" (On, Off (low-power mode)).
 - Light and dark also flip in one click: the moon icon at the bottom of the ribbon, or palette → "Toggle light/dark mode".
 - The status bar is the last line of the window: current Space (click = open the palette), cloud-sync state (click = sync now), backlink count, word count. The master switch and the per-item visibility list are under Settings → Appearance → Status bar, and the order is draggable.
 
 > [!warning]
-> Some design languages lock the colour scheme (Genesis Glass · 「琉璃」 is fixed to the system). The moon icon then does nothing and its tooltip changes to "This theme follows the system appearance" — not a fault, that theme simply does not allow the switch.
+> A design language you add to the themes folder may lock the colour scheme (the bundled ones do not). The moon icon then does nothing and its tooltip changes to "This theme follows the system appearance" — not a fault, that theme simply does not allow the switch.
 
 > [!warning]
 > In the palette, "Switch theme style" changes the design language; "Switch language" is the one that switches the interface between Chinese and English. They sit next to each other — do not mix them up.
@@ -1384,7 +1384,7 @@ To open it: expand the right sidebar → the "Graph" tab. The header says "Graph
 When you rename or move a note (or a folder), `[[...]]` and `![[...]]` references across the whole vault are rewritten so they keep pointing at the same target — the bare name if it is unique, the full path otherwise, plus a path qualifier when an incoming same-named file would otherwise shadow the link. Right-click a note in the tree and choose "Rename", or drag it into another folder; the rewrite happens on its own, with no separate command.
 
 > [!warning]
-> Three kinds of reference are not rewritten: Markdown-style links `[text](note.md)`, file references such as `[[doc.pdf]]` and `[[board.excalidraw]]`, and links that were already broken. On top of that, starred and pinned entries are not remapped — after a rename they quietly disappear and have to be starred again.
+> When you rename a file or folder, references with a clear file target can follow the new path, including `![[Assets/board.excalidraw]]`. Check Markdown note links such as `[text](note.md)`, ambiguous file references and previously broken links by hand. You may also need to star or pin the renamed entry again.
 
 A `.fd` sub-note is a note that behaves like a folder: note X can own a folder `X.fd` next to it, holding the notes, databases and drawing boards you create "inside" X. The tree does not show the `X.fd` row itself; its children hang directly off X, and X's row gains a chevron and a child count.
 
@@ -1639,7 +1639,7 @@ The first column is the title column: it cannot be deleted, retyped, hidden or m
 | 「修改时间」 | Re-stamped whenever the row's content actually changes |
 | 「人员」 | A person's name |
 
-Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". An option's colour is derived from its name, so the same name is always the same colour.
+Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". Colours follow the order of the options. To choose one yourself, click the palette icon at the right of an option: red, orange, yellow, green, teal, blue, purple, pink, gray or brown. "Automatic" goes back to the order-based colour.
 
 Attachments: an empty cell shows a paperclip button labelled "Attachment" ("Upload attachments (multiple allowed)"), a filled cell shows a ＋ ("Add another attachment"). Images render as thumbnails, everything else as a filename button that opens in the system app. Each attachment's ✕ is "Remove this attachment (the file stays)" — it drops the reference only, the file stays on disk.
 
@@ -1662,15 +1662,25 @@ A lookup pulls values along a relation:
 
 - "Forward" follows a relation column on this table and reads one column of the linked row.
 - "Reverse" scans the target table for rows pointing back at this row, then aggregates them.
-- There are exactly five aggregates: "First" (the default), "Count", "Sum", "Average", "Join".
+- The aggregate is "First" by default. Click the row under "Aggregate" to change it; the menu lists the ones that suit the target column:
+  - Any column: "Join", "Join unique values", "Count" (cells that are not empty), "Count unique values", "Count empty", "Percent empty", "Percent not empty". On a multi-select column, unique values are counted per tag.
+  - Number columns: "Sum", "Average", "Median", "Min", "Max".
+  - Date columns: "Earliest date", "Latest date". Both ends of a date range take part.
+  - Checkbox columns: "Count checked", "Count unchecked", "Percent checked", "Percent unchecked".
+- Percentages are taken over all linked rows. With no linked rows the cell stays empty.
 - Lookups do not chain — a lookup that targets another lookup column comes out empty. A reverse lookup scans the whole target table per row, so it slows down on big tables.
 - Switch "Purpose" to projection and the column becomes an editable two-way link: it shows the target rows pointing back at this one, the real value still lives only on the target side, and editing here edits that file. This needs the target table to already have a relation column pointing back; otherwise the menu reads "The target table has no Relation column yet (or it is still loading)", and an unfinished setup shows "Needs setup" in the cell.
 
 A formula is a read-only computed column — evaluated, never stored, never written to disk:
 
 - Write the expression in the column menu's "Formula (reference a column as {column name})" section; `Enter` commits, `Shift + Enter` adds a line.
-- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`.
-- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight.
+- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`, plus `ifs now dateAdd dateSubtract dateBetween year month date day hour minute`.
+- `ifs(condition1, value1, condition2, value2, …, default)` returns the value for the first condition that holds.
+- Shift a date: `dateAdd({start}, 7, "days")`, `dateSubtract({due}, 1, "months")`. Units: `years quarters months weeks days hours minutes`. Adding months from the end of a month lands on that month's last day, so January 31 plus one month is February 28 or 29.
+- Time between dates: `dateBetween({due}, now(), "days")` is due minus now, in whole units; it is negative when due is earlier.
+- `year month date day hour minute` read one part of a date; `day` is the weekday, Monday 1 to Sunday 7.
+- These date functions use the start of a date range, and return nothing when the date is empty.
+- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight, `now()` updates every minute.
 
 ```
 if({is done}, "✓", {unit price} * {item count})
@@ -3276,10 +3286,10 @@ Settings → "Appearance" → "Appearance". "Appearance" is both the group name 
 | Design language | What it is |
 |---|---|
 | `Genesis` | The default. Paper feel, charcoal accent, soft shadows instead of rules |
-| `Genesis Glass · 琉璃` | Genesis structure with a native glass shell; body cards stay fully opaque |
+| `Genesis 2.0` | Uses the same rounded panels and layout as Genesis. On macOS the sidebar shows system glass. Selecting it switches to the "Genesis 2.0" palette, which you can still change |
 | `Soft · 柔影` | Included on first install; rounded floating panels and a soft stage |
 
-Two buttons sit at the top right of the panel: "Open themes folder", where third-party themes go, and "Reload themes", which makes a newly added one appear in the list. If the selected theme exposes its own options (Glass has a set for surface opacity, blur and hairlines), an options panel appears under the cards.
+Two buttons sit at the top right of the panel: "Open themes folder", where third-party themes go, and "Reload themes", which makes a newly added one appear in the list. If the selected theme exposes its own options (Genesis 2.0 has "Sidebar opacity" and "Overlay opacity", which apply when glass is on; the sidebar one is macOS only), an options panel appears under the cards.
 
 "Color scheme" is two independent axes, "Accent" and "Background", sharing one swatch row: "Classic", "Coral", "Teal", "Lavender", "Clear blue", "Custom". The same id on both = the original combined scheme; "Custom" adds a colour picker.
 
@@ -3294,7 +3304,7 @@ Two buttons sit at the top right of the panel: "Open themes folder", where third
 
 The command palette has five switches that skip the settings window: "Toggle light/dark mode", "Change accent color", "Switch theme style", "Switch language", "Toggle smooth caret". Note that "Switch theme style" cycles the design language, not the interface language; the interface language is "Switch language", and the palette is its only entry point.
 
-> [!warning] While "Genesis Glass · 琉璃" is active, light/dark is locked to the system: the "Light / dark" buttons are greyed out, the moon icon on the ribbon does nothing, and the hint reads "This theme follows the system appearance". Switch to another design language to control it by hand.
+> [!warning] A design language you add to the themes folder may lock light/dark (the bundled Genesis, Genesis 2.0 and Soft do not). While such a theme is active, the "Light / dark" buttons are greyed out, the moon icon on the ribbon does nothing, and the hint reads "This theme follows the system appearance". Switch to another design language to control it by hand.
 
 ### Fonts and interface zoom
 
@@ -3489,7 +3499,7 @@ Renaming inside the app (tree right-click → "Rename", or editing the name in t
 
 | Symptom | Why | What to do |
 |---|---|---|
-| After a rename some links are broken | The rewrite covers `[[…]]` and `![[…]]` only; Markdown links like `[text](x.md)` and file references like `[[x.pdf]]` or `[[x.excalidraw]]` are not rewritten | Rename through the app's own "Rename", then fix those three kinds by hand; links that were already broken stay broken |
+| After a rename some links are broken | Markdown note links, ambiguous file references and previously broken links can retain the old name | Check the target path in the link source. Include the folder and filename to distinguish files with the same name |
 | After a rename, entries vanished from Starred and Pinned | Starred, Pinned and Collections are keyed by path and are not remapped | Mark them again |
 | PDFs, images and whiteboards have no "Rename" in the tree menu | Only notes, `.db` files and plugin file types can be renamed from the tree | Rename in the file manager, then fix the references by hand |
 | `![[Note#blockId]]` renders as a line of ordinary text | Block ids exist only in legacy-format notes | Use `![[Note]]` to transclude the whole note |

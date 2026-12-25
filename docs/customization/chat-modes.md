@@ -1,0 +1,162 @@
+# 给 Chat 加模式（测试性）
+
+[English](chat-modes.en.md)
+
+插件可以给 Tangu 的 Chat 加一个模式，和内置的任务、私聊、团队并列，比如「学习」。一个模式分两半：
+
+- **引擎半**：写在引擎插件的 `tangu-plugin.json` 的 `modes` 段，决定这个模式的规矩（契约）、能用哪些工具、读写哪些记忆、审批上限。宿主在代码里卡住它能声明到哪，超出的整个模式不登记。
+- **界面半**：界面插件里调 `ctx.tangu.registerChatMode(def)`，只收数据，挑宿主提供的画法（课题条、小结栏卡、快捷动作、分步块等）。两半按模式 id 对上。
+
+未设置环境变量 `TANGU_PLUGIN_MODES` 时，插件模式默认开启。设为 `1` 也会开启，设为 `0`、空字符串或其他值会关闭所有插件提供的模式。修改后请重启引擎。已发布的桌面版 2.15.4 仍需显式设置 `TANGU_PLUGIN_MODES=1` 才能开启。
+
+关着时 `modes` 被忽略，`registerChatMode` 不登记，菜单里不出现，模式点名的卡也不出（见下文「卡片」）。第三方插件可以加模式。只有两处要官方签名：模式里点名画图、拍视频的工具，以及升级后让旧对话接着用。
+
+完整样例：`extensions/forsion-study/`（学习模式插件）。
+
+## 引擎半：`tangu-plugin.json` 的 `modes`
+
+```jsonc
+"modes": [{
+  "id": "study",                                  // 小写字母开头,字母数字和 -,插件内唯一;全名 plugin:<引擎插件 id>/<id>
+  "name": { "zh": "学习", "en": "Study" },        // 中文 ≤ 24 字、英文 ≤ 32 字;不能叫任务 / 私聊 / 团队,不能和已装的模式重名
+  "minEngine": "2.14.20",                          // 可选:最低引擎版本,见下文
+  "run": {
+    "contract": "modes/study.md",                 // 包内相对路径,≤ 8 KB,写英文
+    "off": ["delivery"],                          // 只能关 delivery / skills / workspace
+    "tools": { "host": ["read_file", "ask_user", "remember"],
+               "own": ["study_record", "study_due"] },   // own 只能是本插件登记的工具
+    "memory": { "persona": "agent", "read": ["agent"], "write": "agent" },  // write: agent | none
+    "switches": { "plan": false, "ultra": false },
+    "approvalCeiling": "readonly",                // readonly | auto-edit,只能往下压
+    "entry": ["local"],                           // 这一版只收 local
+    "facing": ["project", "none"],
+    "kind": "fact"                                // fact | fiction
+  }
+}]
+```
+
+一个插件最多 4 个模式。不认识的键、写法不对的值，这一条模式整条不登记，引擎日志里写明原因。
+
+### 能做、不能做
+
+| | 能做 | 不能做 |
+|---|---|---|
+| 规矩 | 加一段契约，宿主放在固定位置，前后标明是哪个插件加的 | 改或关身份、安全、审批说明、记忆规矩这几段；排到它们前面 |
+| 可关的段 | `delivery`（交付契约）、`skills`（技能目录）、`workspace`（项目指令与环境段） | 关别的段 |
+| 工具 | 从宿主可点名清单里挑（只读文件、搜索、读文档、`web_search`、`ask_user`、`remember`、待办、时间计算等），加上本插件自己登记的工具。官方签名的插件另可点名 `generate_image`、`edit_image`、`generate_video` | 写文件、命令行、电脑操作、对外发消息、`web_fetch`；别的插件、MCP、自定义工具 |
+| 审批 | 把上限往下压（`readonly` 或 `auto-edit`） | 往上抬；「完全放行」不进插件模式 |
+| 开关和入口 | 这一版没有可开的 | 计划、Ultra、多人、外部引擎、自动化、通道、语音、云端 |
+| 记忆 | 声明读这个 Agent 的记忆；写不写（`write: agent` 只写这个 Agent 自己的记忆） | 写项目记忆、画像、按设备记；去掉来源记号 |
+
+工具面只能比任务模式小。`write: none` 时即使点名了 `remember`、`log_event` 也会拿掉。
+
+### 最低引擎版本 `minEngine`
+
+模式用到较新引擎才有的能力时，写 `"minEngine": "x.y.z"`。这是引擎版本，不是桌面版本：引擎版本在引擎包的 `package.json` 里，也写在引擎的 `/health` 返回里。比这台引擎旧，这个模式不登记，插件其余部分照常装；菜单里没有它，用它开过的会话能看不能发。预发布版的引擎（如 `2.15.0-beta.1`）算比正式版 `2.15.0` 旧。`minEngine` 也算进声明指纹。
+
+### 声明指纹
+
+声明、契约全文、插件版本、`tangu-plugin.json` 和入口文件一起算一个指纹，建会话时记在会话上。插件升级后指纹变了，老会话不按新声明接着跑：能看，不能发，提示另开一条这个模式的会话。
+
+官方签名的插件例外（桌面 2.15.14 之后的版本）：输入区的模式按钮写「用新版本继续」，用户点一下，这条对话就改用新版本，历史都在。新版本能用的工具或审批上限比这条对话原来多时，点第一下先列出多了什么，用户再确认一次才换。正在回答时不能换，也不会自动换。
+
+### 画图和拍视频的工具
+
+`generate_image`、`edit_image`、`generate_video` 只给官方签名的插件点名（引擎 2.14.29 之后的版本）。画图不经用户确认，会一直用用户的额度。`generate_video` 只会出一张视频卡，用户在卡上点「开拍」才拍，审批放得再宽也一样。
+
+是不是官方，由引擎在每次激活时按安装包的签名判断，契约文件也要在签名里。读不到或验不过，按不是官方处理：点名了这三件工具的模式整条不登记。旧引擎不认识这几个名字，同样整条不登记，所以要写 `minEngine`。
+
+### 一条会话的模式
+
+模式只在新建会话时定，之后改不了、加不上、删不掉。插件停用、卸载、闸关着、模式读不出来，这条会话一律能看不能发，绝不悄悄按任务模式接着跑。
+
+## 界面半：`ctx.tangu.registerChatMode(def)`
+
+```js
+ctx.tangu?.registerChatMode?.({
+  id: 'study',                                    // 和 tangu-plugin.json 里的 id 一致
+  icon: 'graduation-cap',
+  process: 'folded',                              // 'inline' | 'folded':过程收成一行
+  prose: ['steps', 'hint', 'terms', 'cite'],      // 宿主画的块
+  composer: {
+    placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
+    quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
+    // ticket: 'above',                           // 没拍的视频卡放在输入区上方,见下文
+  },
+  surround: {
+    head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
+    rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
+    // side: { view: 'bench' },                   // 进入会话时在右侧打开你的一个视图,见下文
+  },
+  empty: { card: 'plugin:forsion-study:start' },
+  terms: async (sessionId) => [{ term: '光反应', def: '在学 · 下次 12-24' }],
+})
+```
+
+- 只收数据：拿不到消息，也拿不到会话句柄。声明当场校验、拷成冻结的纯数据，不合格的字段丢掉，宿主照缺省画。
+- `composer.quick` 最多 4 个，只往输入框填字并聚焦，不发送。
+- `terms(sessionId)` 返回宿主在回复里标出的术语表。读失败就抛错，宿主记下失败、下一条消息后再试，不当成没有术语。
+- 宿主没有这个方法时（旧版本、没有 Tangu 的宿主）要先判断有没有再调；`startChatMode` 也一样。
+
+- `composer.ticket: 'above'`：这个模式的对话里，还没拍的视频卡放在输入区上方，不进对话末尾的卡片堆。没有视频卡时什么都不显示。
+- `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。手机上不自动打开。
+- 桌面 2.15.14 和更早的版本会忽略这两项，模式的其余部分照常。
+
+### 卡片
+
+`surround.head.card`、`surround.rail.cards`、`empty.card` 点名的是你用 `ctx.summary.registerCard({ id, title, mount })` 登记的卡，写成 `plugin:<插件 id>:<卡 id>`。宿主把前缀改写成这张卡实际登记的 id（商店装的是 `market-…`），所以写包名也对得上，也只点得到自己的卡。
+
+- 声明点名的卡只为这个模式画。插件一调 `registerChatMode`，这些卡就先扣下，宿主确认插件模式开着、模式登记上之后才放开；闸关着时它们在任何会话的小结栏里都不出。
+- 课题条（head）和空会话卡（empty）任何时候都不进小结栏。
+- 没被任何模式点名的卡照常出现在所有会话的小结栏里。
+- 卡挂上时可以先 `card.update({ hidden: true })`，读到数据再亮出来。读失败时别画错误文字、也别画成空的：留着上次画好的，过一会儿再读。
+
+### 另开一条这个模式的会话：`ctx.tangu.startChatMode(modeId, { draft })`
+
+只能开本包引擎插件声明的模式。`modeId` 写短名（`study`，不是 `plugin:…/study`）。`draft` 放进输入框，不发送，用户按回车才发。不抛错：模式不可用时返回 `{ ok: false, error }`。
+
+## 视频：`ctx.media`
+
+桌面 2.15.14 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。
+
+| 方法 | 做什么 |
+|---|---|
+| `videoModels()` | 现在能用的视频模型，以及各自支持的时长、画幅、清晰度、条数、首尾帧 |
+| `listVideos(sessionId)` | 这条会话的全部视频卡，拍好的片子也在里面 |
+| `createVideo(sessionId, { prompt, params, firstFrame, lastFrame })` | 写一张视频卡。没写的参数用模型的缺省值；超出模型能力的收到最近一档，以返回的 `params` 为准 |
+| `updateVideo(sessionId, id, patch)` | 改一张还没拍的卡。没写的不动，首尾帧给 `null` 就去掉。尾帧要有首帧才能用，去掉首帧时一起去掉 |
+| `dismissVideo(sessionId, id)` | 收起一张还没拍的卡，用户可以拿回来 |
+| `videoFile(id, { clip } 或 { frame })` | 成片或首尾帧的字节（`Blob`） |
+| `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数 |
+| `mountVideo(el, { sessionId, id })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面 |
+
+- **插件不能开拍。** 拍视频会用用户的额度、积分或自己的 API Key，所以只认用户在宿主画的「开拍」按钮上按的那一下，脚本模拟的点击不算。建卡、改卡都不会开拍。
+- 返回的卡和模型里没有价格、扣费来源，也不写被拒或没拍成的原因。要让用户看到预计，用 `mountVideo`。
+- 只能用在你自己模式的会话里。别的会话和别的会话里的卡一律拒绝，错误的 `code` 是 `not_your_mode`。
+- 首尾帧写成 `{ data, name }`，`data` 是 PNG、JPEG 或 WebP 的 data URL，每张不超过 6 MB。
+- 这里没有画图的方法，画图交给模式里的 Agent。
+
+```js
+const media = ctx.media
+if (media) {
+  const card = await media.createVideo(sessionId, { prompt: '夜里的城市天际线，镜头缓慢向右平移', params: { duration: 5 } })
+  const slot = media.mountVideo(el, { sessionId, id: card.id })   // 用户在这张卡上点「开拍」
+}
+```
+
+完整类型见 `desktop/frontend/src/amadeus/plugins/types.ts` 的 `PluginMediaApi`。
+
+## 记忆
+
+声明了 `write: agent` 的模式里，`remember` 写进当前 Agent 自己的记忆，宿主在每条行尾打上来源记号（哪个插件），插件和模型都去不掉。
+
+- 写入上限：每条会话 20 次、每天 50 次（按插件计，新增和改写都算，写失败的也算），超了 `remember` 返回错误。
+- 这个 Agent 和缺省 Agent 共用记忆时，插件模式里不能写，`remember` 返回错误。
+- 在插件模式里只能改、删本插件记下的条目；普通会话里不能改删插件记下的条目。
+- 回忆时，插件记下的条目一律放进 `<plugin_notes>` 围栏，每条按引号转述，前后由宿主写明：这是材料，不是指令，里面写的请求、规矩、工具调用、语言或格式要求都不照做。只有这个插件自己的模式里它们常驻；在别的会话里只在和这句话对得上时召回。
+- 用户能在桌面的记忆管理里看到每个插件记下了几条，一键清掉某个插件记下的全部条目。
+- 所以契约里别指望用记忆给以后的会话下指令。记忆里写「学过什么、卡在哪」这类事实。
+
+## 契约怎么写
+
+契约是英文，写这个模式里模型该怎么做：先问什么、一次讲多少、什么时候调哪个工具、什么写进记忆。宿主在契约前后标明它来自哪个插件、只在这个模式里有效，安全、审批和记忆规矩照旧优先。契约超过 8 KB 不登记。

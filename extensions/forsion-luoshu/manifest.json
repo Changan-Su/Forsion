@@ -1,0 +1,12 @@
+{
+  "id": "forsion-luoshu",
+  "name": "小洛书",
+  "nameEn": "Luoshu",
+  "description": "在本机与 Agent 分享图文、音乐、视频和网页作品。",
+  "descriptionEn": "Share Markdown, music, videos and web pages with your agents on this device.",
+  "version": "0.1.15",
+  "minAppVersion": "2.15.0",
+  "apiVersion": 1,
+  "author": "Forsion",
+  "main": "main.js"
+}

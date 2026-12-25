@@ -1,10 +1,9 @@
 /**
  * 小组件的工具面:HTML 卡 / 原生卡带 `widget` 参数存原件、改原件(saveCardWidget),manage_widget 列出、读、软删除、恢复、记一笔。
  * 存储口径见 services/widgetStore.ts。
- * 门禁 widgetsEnabledFor:客户端握手 widget.v1 ∧ 本机执行。⚠️桌面要等 WidgetHost 接好(开工顺序第 3 步)才上报这个能力:
- * 只发 edits 的更新没有 html,现在的 SketchCard 画不出来;云沙箱没有 agents/ 文件夹,带 widget 只会把卡写进一个即将消失的工作区。
+ * 门禁 widgetsEnabledFor:客户端握手 widget.v1 且本机执行。云沙箱里的文件会随工作区消失。
  * 审批:这些工具本身 sideEffect none,带 widget 的调用按写文件档走(approvals.widgetWrite),否则绕过只读档。
- * 远程污点 run 只能读:远端能批自己的审批卡,审批拦不住它。手机上记一笔怎么走留给手机那一步。
+ * 远程污点 run 只能读:远端能批自己的审批卡,审批拦不住它。
  * 本文件不 import sketch.ts / intelligentUi.ts:那两个模块加载时就要用这里的 WIDGET_PARAMS。
  */
 import type { ToolProvider } from '../toolRegistry.js';

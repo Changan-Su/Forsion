@@ -11,11 +11,13 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
-import { createContext, createElement, type ComponentProps, type ComponentType, type ReactElement } from 'react'
+import { Fragment, createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
+import type { mountPluginVideo } from '@tangu/ui/views/chat2/videoSurface'
+import type { actOnTicket, quoteTicket, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -104,6 +106,8 @@ export interface TanguStartChatOptions {
   /** true = 直接送出(只对**插件自己捆绑包里**的 Agent 生效,宿主在 pluginStore 那层把关);
    *  false / 不给 = 只预填进输入框,由用户按回车。 */
   send?: boolean
+  /** Pictures for the input box, checked by pluginStore (shared/chatHandoff.ts). With any, the chat is only drafted. */
+  images?: import('../../../../shared/chatHandoff').ChatHandoffFile[]
   /** Explicit Chat Box selection; applied after Agent defaults and before draft/send. */
   modelId?: string
   thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
@@ -220,7 +224,21 @@ export interface TanguImportSessionResult {
 }
 export type TanguImportSessionsResult = { ok: true; results: TanguImportSessionResult[] } | { ok: false; error: string; results: TanguImportSessionResult[] }
 
+export interface UsageChatMatch {
+  key: string
+  sessionId: string
+  title: string | null
+  projectKey: string | null
+  projectName: string | null
+}
+
+/** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
+export interface TanguVideoCards {
+  quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
+  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo
+}
 export interface TanguProbe {
+  usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
   /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
   createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
   importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
@@ -239,6 +257,7 @@ export interface TanguProbe {
   /** 用户的 Agent 名册(给「把某个东西绑给某个 Agent」的选择器用)。可选:旧宿主 / 台架假探针不给 →
    *  插件退回「只认当前会话的 Agent」。 */
   agents?(): TanguAgentInfo[]
+  localPortrait?(slug: string | null): string | undefined
   /** Native roster consumers; separate from the model/Space-only subscription. */
   subscribeAgents?(cb: () => void): () => void
   /** 当前 Space id(`tangu` / `home` / 用户 Space …);无 Space 时 null。 */
@@ -272,6 +291,12 @@ export interface TanguProbe {
   /** 用指定 Agent 开一个新对话(离开主页 Space → 新对话草稿 → 选 Agent → 预填或送出)。
    *  放行规则(send 只给自家捆绑 Agent、cwd 钳在库内)在 pluginStore 那层,这里只执行。 */
   startChat?(o: TanguStartChatOptions): Promise<TanguStartChatResult>
+  /** 在本机另开一条插件模式的新会话(ctx.tangu.startChatMode),draft 只填进输入框、不发送。
+   *  modes = 候选的完整模式 id(只含本包引擎插件名下的),取引擎清单里有的第一个;一个都没有(闸关 / 没登记)→ ok: false。
+   *  放行(只许本包的模式)在 pluginStore 那层。 */
+  startChatMode?(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult>
+  /** 只在有 Tangu 对话能力的宿主上给;用到时才装。没有 = 不给插件 ctx.media。 */
+  videoCards?(): Promise<TanguVideoCards>
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
@@ -405,10 +430,12 @@ export interface TanguAgentSelf {
 /** 宿主交给 Tangu 入口 `activateTangu(host)` 的东西(界面热更新 3b):只放入口 import 不到的宿主私有件,
  *  其余宿主模块照共享模块表直接 import。**宿主内部接缝,不进 `ctx.tangu`**。 */
 export interface TanguHost {
+  MusePreferences?: ComponentType<{cfg:import('../../types').TanguDesktopConfig;group:'heart'|'activity'|'permissions'|'records';
+    modelId:string;enabled?:boolean;localHost?:boolean;onOpenMemory?:()=>void}>
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
-  installProbe(tangu: Pick<TanguProbe, 'askInChat'>): void
+  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards'>): void
 }
 
 let probe: TanguProbe | null = null
@@ -467,6 +494,8 @@ export function readTanguPrefs(): TanguPrefs | null {
  *  只有文字和长粘贴 —— 附件是 base64,读不出这道缝(attach 只往里放)。key 同 Composer2 的草稿键(会话 id / 'new')。没交 → 不还原草稿。 */
 export interface TanguDraftText { text: string; pastes: string[] }
 export interface TanguDrafts {
+  /** For isolated handoffs, reject drafts containing attachments, references or other user input. */
+  fillBlank?(key: string, text: string, account: string): boolean
   read(): Record<string, TanguDraftText>
   /** 只填空着的那份:那个会话里已经有字 / 长粘贴就不动。 */
   fill(key: string, d: TanguDraftText): void
@@ -539,7 +568,6 @@ export type TanguNewChatDispatch = (
   workspaceFiles?: Attachment[],
   skillIds?: string[],
   mentions?: { priorityAgent?: string; mentionAgents?: string[] },
-  onSessionCreated?: (sessionId: string) => void,
 ) => Promise<boolean>
 
 /** 新对话输入区(核心插件化 2e-3,方案第 5 节 9 号接缝 `mountComposer` 的仓内版):Tangu 在激活时交出来,
@@ -572,11 +600,13 @@ export function readTanguNewChat(): TanguNewChat | null {
   return newChat
 }
 
-/** 工作区侧栏的两种会话模式(核心插件化 2e-5,方案第 5 节 8 号接缝 `registerWorkspaceMode` 的仓内版):轨道(orbits)与
- *  会话列表(sessions)由 Tangu 在激活时交出,宿主的 WorkspaceView 只管放。**宿主内部接缝**。没交 → 这两种模式是空的。 */
+/** 工作区侧栏的会话列表与名册由 Tangu 在激活时交出,宿主的 WorkspaceView 只管放。宿主内部接缝。 */
 export interface TanguSidebarModes {
   Orbits: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
   Sessions: ComponentType<{ sideFilter?: 'local' | 'cloud' }>
+  Agents?: ComponentType
+  /** 自动化下钻的「← 自动化」头;列表体由宿主放进 children(原生列表源 PluginListBody)。 */
+  Automation?: ComponentType<{ children: ReactNode }>
 }
 
 let sidebarModes: TanguSidebarModes | null = null
@@ -615,6 +645,7 @@ export const DeskChromeContext = createContext<DeskChrome | null>(null)
 /** Tangu 的对话视图(核心插件化 2e-7):宿主嵌固定会话的地方(图像工作室、插件聊天 pluginChat、mini 卡片)和
  *  外观预览窗口(#preview)用。Tangu 在激活时交出,**宿主内部接缝**。没交 → 这几处不画对话。 */
 export interface TanguChatViews {
+  OperationPreview?: ComponentType<{ sid: string; run: string; pip: boolean }>
   /** 就是注册成 `chat` 的那个视图;props 同注册视图(leaf + params,嵌固定会话传 followActive: false + sessionId)。 */
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */
@@ -634,6 +665,7 @@ export function readTanguChatViews(): TanguChatViews | null {
 /** Tangu 交给宿主外壳的界面件(界面热更新 3d):宿主不再直引 Tangu 模块,Tangu 激活时交进来。不看档案一律交 ——
  *  这些以前是宿主静态 import 的,任何档案都有。**宿主内部接缝,不进 `ctx.tangu`**。没交(不走激活的台架页)→ 外壳不画旁聊 / 文件树。 */
 export interface TanguShell {
+  PersonaMigration?: ComponentType<{ manual?: boolean; onboarding?: boolean }>
   GithubSkillImport?: ComponentType<{ source?: string }>
   /** 旁聊:主窗 / 手机挂的宿主(page = 手机全屏页)、设置浮窗式的独立旁聊窗口、浮窗参数 → 种子、把回答投成主区对话的引用 */
   BtwHost: ComponentType<{ page?: boolean }>
@@ -649,6 +681,10 @@ export interface TanguShell {
   bumpDir(dir: string): void
   /** 打开 Agents / 项目详情这类特殊视图(新建标签页里的入口) */
   openSpecial(kind: SpecialKind, wsKey?: string): void
+  /** 项目详情 › 配置 › 项目记忆(设置 › 记忆「项目记忆」那行;桌面设置浮窗经主窗代办) */
+  openProjectMemory?(path: string): void
+  /** 头像以外的 Agent 名字入口开的资料卡(agentProfileNav.showAgentCard 的接收方),跟旁聊挂在同一处 */
+  AgentCardHost?: ComponentType
 }
 
 let shell: TanguShell | null = null
@@ -661,9 +697,12 @@ export function readTanguShell(): TanguShell | null {
   return shell
 }
 
-/** 宿主外壳里挂旁聊的那一处(Root / MobileRoot 同名,check:parity 按名字对齐):Tangu 没交就不画。 */
+/** 宿主外壳里挂旁聊的那一处(Root / MobileRoot 同名,check:parity 按名字对齐):Tangu 没交就不画。
+ *  名字入口的资料卡(AgentCardHost)也挂在这里:同样是主窗 / 手机各一份的外壳浮层,不必两边各加一处。 */
 export function TanguBtwHost(props: { page?: boolean }): ReactElement | null {
-  return shell ? createElement(shell.BtwHost, props) : null
+  if (!shell) return null
+  const btw = createElement(shell.BtwHost, props)
+  return shell.AgentCardHost ? createElement(Fragment, null, btw, createElement(shell.AgentCardHost)) : btw
 }
 
 /** 往输入框预填的来源(核心插件化 2e-8,方案第 5 节 10 号接缝「Composer2 扩展槽」的仓内版):造物、图像工作室、插件聊天
@@ -709,3 +748,6 @@ export function claimComposerPrefill(t: ComposerPrefillTarget): ComposerPrefill[
 // Tangu 界面(Agent 配置页、对话侧栏)经这条缝读 —— 它在 check:tanguboundary 的基线里,不另开新的宿主依赖。
 export { collectHarnessRows, engineRailViewType, engineSessionActions, subscribeEngineHarness, useEngineHarnessVersion, type HostEngineHarness } from './engineHarness'
 export { pluginText } from './pluginText'
+
+// Shared URI builder. Navigation and target validation stay on the desktop host.
+export { activityLink } from '../../views/activity/references'

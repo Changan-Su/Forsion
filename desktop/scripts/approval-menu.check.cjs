@@ -1,12 +1,13 @@
 /**
- * 模式胶囊 / 审批档位菜单的布局契约检查(真 Chromium 断言)。
+ * 模式胶囊 / 审批档位菜单的布局契约检查(真 Chromium 断言)。B2(12-18)起四档收进「审批 ›」二级面板。
  *
  * 契约:
- *  A 宽栏模式胶囊像 ModelPill 一样直接展开到 224px,与菜单等宽、右缘对齐、文案居中。
- *  B 审批档位行只放图标 / 标题 / 勾,说明不占菜单布局。
- *  C hover 时说明作为侧边 tooltip 出现,并保留 aria-describedby 键盘/读屏关系；窄 View 改叠到行上方且不越界。
+ *  A 宽栏模式胶囊像 ModelPill 一样直接展开到 224px,与菜单等宽、右缘对齐、中格(字 + 审批小图标)居中。
+ *  B 一级没有小标题;「审批」行单行高,右端是当前档名;行和行容器不定位(二级面板的包含块仍是菜单)。
+ *  C 二级面板里每档名字下面一行说明:字号 / 颜色弱一级、可折行不截断;完全放行整档红字,说明仍是中性弱字。
+ *  D 药丸收窄:字收掉,模式图标和审批小图标两颗留着(容器 ≤480 与 data-compact 两条规则)。
  *
- * 页面注入仓里真实的 base.css + composer2.css,不复制样式。
+ * 页面注入仓里真实的 base.css + composer2.css,不复制样式。落位(右 / 左 / 叠放)是 JS 算的,由 check:teamdesk 6h / 7b 在真窗口里钉。
  * 跑:npm run check:approval   (需 playwright-core 自装的 chromium;CHROMIUM_EXE 可覆盖)
  */
 const fs = require('fs')
@@ -37,19 +38,25 @@ const BASE_CSS = fs.readFileSync(path.join(__dirname, '../frontend/src/styles/ba
 const CHATBOX_CSS = fs.readFileSync(path.join(__dirname, '../../lcl/components/chatBox.css'), 'utf8')
 const COMPOSER_CSS = fs.readFileSync(path.join(__dirname, '../frontend/src/views/chat2/composer2.css'), 'utf8')
 
-// 复刻 Composer2 的真实结构与文案。
+// 复刻 Composer2 / ApprovalModeItem 的真实结构与文案。
 const ROWS = [
   { id: 'readonly', title: '询问我批准', desc: '改文件、跑命令前都先问我' },
   { id: 'auto-edit', title: '替我批准', desc: '工作区内可直接改文件,跑命令、写工作区外才问我', active: true },
   { id: 'full-auto', title: '完全放行', desc: '不受限地访问网络和你电脑上的任何文件', danger: true },
   { id: 'custom', title: '自定义（config.json）', desc: '按 config.json 的 approval 段（allow / ask / deny）判定' },
 ]
+const ic = (n, cls = '', attr = '') => `<svg class="${cls}" ${attr} width="${n}" height="${n}"><rect width="${n}" height="${n}"/></svg>`
+const pill = (extra = '') => `<button class="t2c-pill mode-pill-btn capsule-pill"${extra}>
+      ${ic(13)}
+      <span class="t2c-pill-mid"><span class="t2c-pill-label">任务</span>${ic(12, 't2c-pill-mini', 'data-approval-mini="auto-edit"')}</span>
+      ${ic(10)}
+    </button>`
 
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   :root { --bg-card:#fff; --bg:#fff; --border:#ddd; --border-width:1px; --overlay-light:#eee;
-          --radius-lg:12px; --radius-md:8px; --shadow:rgba(0,0,0,.15);
-          --text:#111; --text-light:#222; --text-muted:#666; --text-faint:#999;
-          --accent-ink:#3b5bdb; --danger:#e03131; --font-ui:system-ui; }
+          --radius-lg:12px; --radius-md:8px; --shadow:rgba(0,0,0,.15); --menu-shell-padding:5px; --menu-hover:#f0f0f0;
+          --text:#111; --text-light:#222; --text-muted:#666; --text-faint:#999; --ui-font-meta:11px;
+          --accent-ink:#3b5bdb; --danger:#e03131; --font-ui:system-ui; --signal-mark:#3b5bdb; }
   body { margin:0; font-family:var(--font-ui); }
   ${BASE_CSS}
   ${CHATBOX_CSS}
@@ -57,26 +64,33 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   /* 药丸容器:菜单是它的 absolute 定位子级。 */
   .approval-stage { position:fixed; inset:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
   .anchor { margin:480px 0 0 80px; }
+  .compact-stage { position:fixed; left:600px; top:40px; width:300px; }
 </style></head><body>
 <div class="approval-stage t2c-card">
   <span class="anchor mode-pill-wrap">
-    <button class="t2c-pill mode-pill-btn">
-      <svg width="13" height="13"><rect width="13" height="13"/></svg>
-      <span class="t2c-pill-label">替我批准</span>
-      <svg width="10" height="10"><rect width="10" height="10"/></svg>
-    </button>
+    ${pill()}
     <div class="composer-menu composer-menu--mode">
-      <div class="menu-section">Tangu 的操作如何批准?</div>
-      ${ROWS.map((r) => `
-        <button data-id="${r.id}" aria-describedby="approval-mode-desc-${r.id}" class="menu-item approval-item${r.active ? ' active' : ''}${r.danger ? ' danger' : ''}">
-          <svg class="approval-ic" width="15" height="15"><rect width="15" height="15"/></svg>
-          <span class="grow approval-title">${r.title}</span>
-          ${r.active ? '<svg class="approval-ck" width="13" height="13"><rect width="13" height="13"/></svg>' : ''}
-          <span id="approval-mode-desc-${r.id}" role="tooltip" class="approval-hover-desc">${r.desc}</span>
-        </button>`).join('')}
+      <div class="mode-normal-row"><button class="menu-item active" data-normal-work>${ic(14)}<span class="grow">任务</span>${ic(13)}</button></div>
+      <button class="menu-item" data-menu-item="group-chat">${ic(14)}<span class="grow">团队…</span></button>
+      <div class="mode-menu-gap" aria-hidden="true"></div>
+      <button class="menu-item mode-switch-row" role="switch" aria-checked="false" data-menu-item="plan-mode">${ic(14)}<span class="grow">计划模式</span><span class="switch" aria-hidden="true"></span></button>
+      <button class="menu-item mode-switch-row" role="switch" aria-checked="true" data-menu-item="no-child-sessions">${ic(14)}<span class="grow">不开子会话</span><span class="switch on" aria-hidden="true"></span></button>
+      <div class="mode-menu-gap" aria-hidden="true"></div>
+      <div class="mode-approval-row">
+        <button class="menu-item" data-approval-row aria-haspopup="menu" aria-expanded="true">${ic(14)}<span class="grow">审批</span><span class="menu-meta">替我批准</span>${ic(13)}</button>
+        <div class="cm-sub right" data-pane="approval" role="menu">
+          ${ROWS.map((r) => `
+            <button data-id="${r.id}" role="menuitemradio" aria-checked="${!!r.active}" class="menu-item mode-approval-opt${r.active ? ' active' : ''}${r.danger ? ' danger' : ''}">
+              ${ic(14, 'approval-ic')}
+              <span class="grow mode-approval-text"><span class="nm">${r.title}</span><span class="mode-approval-desc">${r.desc}</span></span>
+              ${r.active ? ic(13, 'approval-ck') : ''}
+            </button>`).join('')}
+        </div>
+      </div>
     </div>
   </span>
 </div>
+<div class="compact-stage t2c-card"><div class="t2c-row" data-compact><span class="mode-pill-wrap">${pill()}</span></div></div>
 </body></html>`
 
 ;(async () => {
@@ -121,77 +135,74 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   })
 
   const geo = await page.evaluate(() => {
-    const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, bottom: r.bottom, right: r.right } }
-    const menu = document.querySelector('.composer-menu')
-    const pill = document.querySelector('.mode-pill-btn')
-    const label = document.querySelector('.mode-pill-btn .t2c-pill-label')
+    const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, bottom: r.bottom, right: r.right, left: r.left, top: r.top } }
+    const menu = document.querySelector('.approval-stage .composer-menu')
+    const pill = document.querySelector('.approval-stage .mode-pill-btn')
+    const mid = pill.querySelector('.t2c-pill-mid')
+    const row = document.querySelector('[data-approval-row]')
+    const sub = document.querySelector('.cm-sub[data-pane="approval"]')
+    const probe = document.createElement('span'); probe.style.color = 'var(--danger)'; document.body.append(probe)
+    const danger = getComputedStyle(probe).color; probe.remove()
     return {
+      danger,
       menu: box(menu),
       pill: box(pill),
-      centers: { pill: pill.getBoundingClientRect().left + pill.getBoundingClientRect().width / 2, label: label.getBoundingClientRect().left + label.getBoundingClientRect().width / 2 },
-      inlineDescriptions: document.querySelectorAll('.approval-desc').length,
-      rows: [...document.querySelectorAll('.approval-item')].map((el) => ({
-        id: el.dataset.id,
-        row: box(el),
-        ic: box(el.querySelector('.approval-ic')),
-        title: box(el.querySelector('.approval-title')),
-        titleColor: getComputedStyle(el.querySelector('.approval-title')).color,
-        hintColor: getComputedStyle(el.querySelector('.approval-hover-desc')).color,
-        hintOpacity: getComputedStyle(el.querySelector('.approval-hover-desc')).opacity,
-        describedBy: el.getAttribute('aria-describedby'),
-        hintId: el.querySelector('.approval-hover-desc').id,
-      })),
+      centers: { pill: pill.getBoundingClientRect().left + pill.getBoundingClientRect().width / 2, mid: mid.getBoundingClientRect().left + mid.getBoundingClientRect().width / 2 },
+      sections: menu.querySelectorAll(':scope > .menu-section').length,
+      row: { ...box(row), pos: getComputedStyle(row).position, wrapPos: getComputedStyle(row.parentElement).position, meta: row.querySelector('.menu-meta').textContent, cls: row.className + ' ' + row.parentElement.className },
+      gaps: [...menu.querySelectorAll(':scope > .mode-menu-gap')].map((g) => g.getBoundingClientRect().height),
+      sub: { ...box(sub), offsetParentIsMenu: sub.offsetParent === menu },
+      rows: [...sub.querySelectorAll('[data-id]')].map((el) => {
+        const d = el.querySelector('.mode-approval-desc')
+        const cs = getComputedStyle(d)
+        return {
+          id: el.dataset.id, h: el.getBoundingClientRect().height,
+          titleColor: getComputedStyle(el.querySelector('.nm')).color,
+          descColor: cs.color, descSize: parseFloat(cs.fontSize), nameSize: parseFloat(getComputedStyle(el.querySelector('.nm')).fontSize),
+          descLines: Math.round(d.getBoundingClientRect().height / parseFloat(cs.lineHeight)), descClipped: d.scrollWidth > d.clientWidth + 1 || cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap',
+          role: el.getAttribute('role'),
+        }
+      }),
     }
   })
 
   const rows = geo.rows
   check('模式胶囊与菜单等宽且右缘对齐', Math.abs(geo.pill.w - geo.menu.w) < 1 && Math.abs(geo.pill.right - geo.menu.right) < 1,
     `pill=${geo.pill.w.toFixed(1)}/${geo.pill.right.toFixed(1)} menu=${geo.menu.w.toFixed(1)}/${geo.menu.right.toFixed(1)}`)
-  check('展开后模式文字保持居中', Math.abs(geo.centers.pill - geo.centers.label) < 0.6, JSON.stringify(geo.centers))
-  check('四档全在场', rows.length === 4 && rows.map((r) => r.id).join(',') === 'readonly,auto-edit,full-auto,custom',
+  check('展开后中格(字 + 审批小图标)保持居中', Math.abs(geo.centers.pill - geo.centers.mid) < 0.6, JSON.stringify(geo.centers))
+  check('一级没有小标题,两处空一格(菜单内边距高)', geo.sections === 0 && geo.gaps.length === 2 && geo.gaps.every((h) => h >= 3 && h <= 6), JSON.stringify(geo.gaps))
+  check('「审批」行单行高、右端写当前档名;行和行容器不定位、不带 .approval-item', geo.row.h < 34 && geo.row.meta === '替我批准' && geo.row.pos === 'static' && geo.row.wrapPos === 'static' && !/approval-item/.test(geo.row.cls),
+    JSON.stringify(geo.row))
+  check('二级面板的包含块是一级菜单,挂在菜单右侧', geo.sub.offsetParentIsMenu && geo.sub.left >= geo.menu.right, JSON.stringify({ sub: geo.sub, menuRight: geo.menu.right }))
+  check('四档全在场,menuitemradio', rows.length === 4 && rows.map((r) => r.id).join(',') === 'readonly,auto-edit,full-auto,custom' && rows.every((r) => r.role === 'menuitemradio'),
     rows.map((r) => r.id).join(','))
-  check('模式行已移除内联说明且保持单行高度', geo.inlineDescriptions === 0 && rows.every((r) => r.row.h < 34),
-    `inline=${geo.inlineDescriptions}, heights=${rows.map((r) => r.row.h.toFixed(1)).join('/')}`)
-  check('每行 tooltip 与 aria-describedby 一一对应且默认隐藏', rows.every((r) => r.describedBy === r.hintId && r.hintOpacity === '0'),
-    rows.map((r) => `${r.id}:${r.describedBy}/${r.hintId}/${r.hintOpacity}`).join(' | '))
-
-  await page.locator('[data-id="full-auto"]').hover()
-  await page.waitForTimeout(220)
-  const hovered = await page.evaluate(() => {
-    const menu = document.querySelector('.composer-menu').getBoundingClientRect()
-    const tip = document.querySelector('[data-id="full-auto"] .approval-hover-desc')
-    const r = tip.getBoundingClientRect()
-    const cs = getComputedStyle(tip)
-    return { opacity: cs.opacity, visibility: cs.visibility, left: r.left, menuRight: menu.right, text: tip.textContent.trim() }
-  })
-  check('hover 后说明在菜单右侧浮出', hovered.opacity === '1' && hovered.visibility === 'visible' && hovered.left >= hovered.menuRight && !!hovered.text,
-    JSON.stringify(hovered))
-
-  await page.evaluate(() => {
-    const stage = document.querySelector('.approval-stage')
-    stage.style.inset = 'auto'
-    stage.style.left = '100px'
-    stage.style.top = '0'
-    stage.style.width = '420px'
-    stage.style.height = '700px'
-  })
-  await page.locator('[data-id="full-auto"]').hover()
-  await page.waitForTimeout(40)
-  const narrowTip = await page.evaluate(() => {
-    const stage = document.querySelector('.approval-stage').getBoundingClientRect()
-    const row = document.querySelector('[data-id="full-auto"]').getBoundingClientRect()
-    const tip = document.querySelector('[data-id="full-auto"] .approval-hover-desc').getBoundingClientRect()
-    return { stage: { left: stage.left, right: stage.right }, rowTop: row.top, tip: { left: tip.left, right: tip.right, bottom: tip.bottom } }
-  })
-  check('窄 Chat View 中模式说明叠到行上方且不越出 View',
-    narrowTip.tip.bottom < narrowTip.rowTop && narrowTip.tip.left >= narrowTip.stage.left && narrowTip.tip.right <= narrowTip.stage.right,
-    JSON.stringify(narrowTip))
-
-  // 完全放行的行保留 danger 强调,侧边说明回到中性正文色。
+  check('每档名字下面一行说明:--ui-font-meta 字号(不大于名字)、弱字色、折行不截断(长说明至少两行)', rows.every((r) => r.descSize <= r.nameSize && !r.descClipped) && rows.some((r) => r.descLines >= 2) && rows.every((r) => r.descColor === rows[0].descColor),
+    rows.map((r) => `${r.id}:${r.descSize}/${r.nameSize} lines=${r.descLines} clip=${r.descClipped}`).join(' | '))
   const full = rows.find((r) => r.id === 'full-auto')
   const plain = rows.find((r) => r.id === 'readonly')
-  check('完全放行行保持 danger 强调,tooltip 使用中性色', full.titleColor !== plain.titleColor && full.hintColor === plain.hintColor,
-    `title=${full.titleColor}/${plain.titleColor} hint=${full.hintColor}/${plain.hintColor}`)
+  check('完全放行整档 danger 强调,说明仍是中性弱字', full.titleColor !== plain.titleColor && full.titleColor === geo.danger && full.descColor === plain.descColor && full.descColor !== full.titleColor,
+    `title=${full.titleColor}/${plain.titleColor} danger=${geo.danger} desc=${full.descColor}/${plain.descColor}`)
+
+  // D 收窄:data-compact 行里药丸留模式图标 + 审批小图标;容器 ≤480 时收起态药丸的字收掉、小图标留着
+  const compact = await page.evaluate(() => {
+    const b = document.querySelector('.compact-stage .mode-pill-btn')
+    const vis = (e) => !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'
+    return { w: b.getBoundingClientRect().width, label: vis(b.querySelector('.t2c-pill-label')), mini: vis(b.querySelector('.t2c-pill-mini')), icon: vis(b.querySelector(':scope > svg')), chev: vis(b.querySelector(':scope > svg:last-child')) }
+  })
+  check('data-compact:药丸只剩模式图标和审批小图标', !compact.label && compact.mini && compact.icon && !compact.chev && compact.w > 28 && compact.w < 56, JSON.stringify(compact))
+  await page.evaluate(() => {
+    document.querySelector('.approval-stage .mode-pill-wrap').classList.remove('is-open')
+    document.querySelector('.approval-stage .mode-pill-btn').classList.remove('is-open')
+    const stage = document.querySelector('.approval-stage')
+    Object.assign(stage.style, { inset: 'auto', left: '100px', top: '0', width: '420px', height: '700px' })
+  })
+  await page.waitForTimeout(300)
+  const narrow = await page.evaluate(() => {
+    const b = document.querySelector('.approval-stage .mode-pill-btn')
+    const vis = (e) => !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'
+    return { label: vis(b.querySelector('.t2c-pill-label')), mini: vis(b.querySelector('.t2c-pill-mini')), icon: vis(b.querySelector(':scope > svg')) }
+  })
+  check('容器 ≤480:收起态药丸字先收,模式图标和审批小图标留着', !narrow.label && narrow.mini && narrow.icon, JSON.stringify(narrow))
 
   await browser.close()
   const bad = results.filter((r) => !r.ok).length

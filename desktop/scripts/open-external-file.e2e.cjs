@@ -209,6 +209,47 @@ async function main() {
       check('O8 Windows case-only second-instance path focuses the original native note without a duplicate', first === 0 && firstShown && away === 0 && left && second === 0 && returned && count === 1 && content === 1, `nativeTabs=${count} tabs=${(await tabTitles(win)).join('|')}`)
       if (count !== 1 || !returned) await shot('o8')
     }
+    // The chooser supplies disk-backed File objects. No application path resolver is stubbed.
+    const picked = path.join(outside, '外部文稿.md')
+    const dropped = path.join(outside, '外部手记.md')
+    fs.writeFileSync(picked, '# 海岸步道\n\n从灯塔走到旧码头，沿途记录入口和路标。\n')
+    fs.writeFileSync(dropped, '# 路线手记\n')
+    // After reload the splash may still cover the tab strip while its files are ready.
+    await win.locator('#tangu-splash').first().waitFor({ state: 'hidden', timeout: 12000 })
+    const [chooser] = await Promise.all([
+      win.waitForEvent('filechooser', { timeout: 6000 }),
+      win.waitForTimeout(500).then(() => win.keyboard.press(process.platform === 'darwin' ? 'Meta+o' : 'Control+o')),
+    ])
+    await chooser.setFiles(picked)
+    const showing = file => waitFor(async () => (await activeWsfile(win)) === file, 6000)
+    check('Open shortcut opens the selected original', !!await showing(picked))
+    const client = await win.context().newCDPSession(win)
+    async function dropAt(target, file, blank = false) {
+      await win.waitForTimeout(500)
+      const point = await target.evaluate((el, blank) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.left + (blank ? 14 : r.width / 2), y: r.top + r.height / 2 }
+      }, blank)
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await client.send('Input.dispatchDragEvent', {
+          type, ...point, data: { items: [], files: [file], dragOperationsMask: 1 },
+        })
+      }
+    }
+    const plus = win.locator('.dv-new-tab:visible').first()
+    await dropAt(plus, dropped)
+    check('Main tab strip opens a file drop', !!await showing(dropped))
+    await plus.evaluate(el => el.click())
+    const launcher = win.locator('.newtab:visible').first()
+    await launcher.waitFor({ timeout: 5000 })
+    await dropAt(launcher, picked, true)
+    const back = !!await showing(picked)
+    check('Blank launcher drop reuses the original without importing', back && !copiedIntoVault()
+      && (await tabTitles(win)).filter(t => t.includes('外部文稿')).length === 1)
+    await client.detach()
+    await win.waitForTimeout(500)
+    await shot('local-open')
+
     const openPreview = async (file, selector) => {
       await app.evaluate(({ app: a }, p) => { a.emit('open-file', { preventDefault() {} }, p) }, file)
       const viewport = win.locator(`${selector}:visible`).first()

@@ -15,6 +15,7 @@
 //     找不到 = 报错,**绝不静默回退到全表**(无声错数比报错糟)。
 
 import { Document, parseDocument } from 'yaml'
+import { resolveViewSelector } from './db/schema'
 import type { CellValue, ColumnType, DbColumn, DbRow, DbView, DbViewFilter } from './db/schema'
 import { applyFilters, computeStat } from './db/viewQuery'
 
@@ -113,7 +114,7 @@ export function viewByName(views: DbView[] | undefined, name: string): DbView | 
   const want = name.trim()
   if (!want) return null
   const list = views ?? []
-  return list.find((v) => v.name === want) ?? list.find((v) => v.id === want) ?? null
+  return resolveViewSelector(list, want) ?? list.find((v) => v.id === want) ?? null
 }
 
 /** 视图绑定的落地:`spec.view` 缺 = 原样;找到 = 过该视图自己的 filters(带它的 filterMode);

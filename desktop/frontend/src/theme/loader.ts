@@ -4,7 +4,7 @@
  * 明暗 = data-mode + .dark。切换瞬间挂 theme-no-transition 抑制全树过渡抖动。
  */
 import './skins.css';
-import { themeRegistry, getLanguage, listSkins, skinSwatch, DEFAULT_LANG, DEFAULT_SEED, SIGNALS } from './registry';
+import { themeRegistry, getLanguage, listSkins, skinSwatch, FALLBACK_LANG, DEFAULT_SEED, SIGNALS } from './registry';
 import { customAccentVars, customBgVars, CUSTOM_ACCENT_VAR_KEYS, CUSTOM_BG_VAR_KEYS } from './lcl/lovableData';
 import { applyThemeSettings } from './themeSettings';
 
@@ -31,15 +31,29 @@ function resolvedWindowBackground(): string | undefined {
   }
 }
 
-/** 把主题 manifest 的材质意图同步给 Electron 窗口。浏览器/Web 环境无 preload 时自然 no-op。 */
+let materialSeq = 0;
+
+/**
+ * 把主题 manifest 的材质意图同步给 Electron 窗口。浏览器/Web 环境无 preload 时自然 no-op。
+ * 主进程应答后写两个属性:data-native-glass = 这扇窗现在真有原生玻璃垫底('on' / 'off',主题 CSS 据此决定外壳透不透);
+ * data-native-glass-support = 本机能不能开('1' / '0',设置里的「侧栏透出桌面」据此显示原因)。
+ * 只认最后一次请求的应答,连点开关时旧应答不会盖掉新状态。
+ */
 export function syncWindowMaterial(): void {
   const root = document.documentElement;
   const entry = currentCssId ? getLanguage(currentCssId) : null;
-  const wantsGlass = entry?.manifest.windowMaterial === 'system-glass' && root.dataset.glass !== 'off';
+  const wantsGlass = entry?.manifest.windowMaterial === 'system-glass'
+    && root.dataset.glass !== 'off' && root.dataset.glassWindow !== 'off';
   const mode = root.dataset.mode === 'dark' ? 'dark' : 'light';
   const backgroundColor = resolvedWindowBackground();
+  const seq = ++materialSeq;
   try {
-    void window.tangu?.setWindowMaterial?.({ material: wantsGlass ? 'system-glass' : 'opaque', mode, backgroundColor });
+    const pending = window.tangu?.setWindowMaterial?.({ material: wantsGlass ? 'system-glass' : 'opaque', mode, backgroundColor });
+    void pending?.then((res) => {
+      if (seq !== materialSeq || !res?.ok) return;
+      if (typeof res.native === 'boolean') root.dataset.nativeGlass = res.native ? 'on' : 'off';
+      if (typeof res.supported === 'boolean') root.dataset.nativeGlassSupport = res.supported ? '1' : '0';
+    }, () => { /* 主进程没接这条 IPC:保持现状 */ });
   } catch { /* browser/no preload */ }
 }
 
@@ -99,6 +113,13 @@ function ensureFontLink(langId: string): void {
   document.head.appendChild(link);
 }
 
+/** Resolve explicit choices in the target surface's mode. Empty means follow its local palette. */
+export function signalPick(signal: string, dark: boolean): string {
+  const builtIn = SIGNALS.find((x) => x.id === signal);
+  return builtIn ? (dark ? builtIn.dark : builtIn.light)
+    : /^#[0-9a-f]{6}$/i.test(signal) ? customAccentVars(signal, dark)['--accent-ink'] : '';
+}
+
 /** 应用 语言 × 主题色 × 背景色 × 明暗(幂等)。两轴的 `custom` 各骑当前语言结构 + 内联 seed 变量(其余中性色回退 :root)。
  *  opts.customColor/customBg 缺省时回退已存 forsion_theme_seed / forsion_theme_bg_seed,
  *  故明暗/语言切换无需调用方再传;customBg 传空串 = 清除背景色(恢复「背景跟随主题色」单色模式)。 */
@@ -111,8 +132,9 @@ export function applyTheme(
 ): void {
   ensureThemeLinks();
 
-  const entry = getLanguage(langId) ?? Object.values(themeRegistry)[0];
-  const cssId = entry?.manifest.id ?? DEFAULT_LANG;
+  // 不认识的语言落到基底 Genesis(与 registry.resolveInitialLang 的「存着但不可用」同口径),不是缺省 Genesis 2.0。
+  const entry = getLanguage(langId) ?? getLanguage(FALLBACK_LANG) ?? Object.values(themeRegistry)[0];
+  const cssId = entry?.manifest.id ?? FALLBACK_LANG;
 
   const root = document.documentElement;
   const nextKey = `${cssId}/${skinId}/${bgId}/${mode}`;
@@ -171,9 +193,7 @@ export function applyTheme(
   // 自定义 hex 借 customAccentVars 的 ink 那套可读性收敛(暗色自动提亮,浅色太亮会压深)。
   let signal = opts?.signal;
   if (signal === undefined) { try { signal = localStorage.getItem('forsion_theme_signal') || ''; } catch { signal = ''; } }
-  const builtIn = SIGNALS.find((x) => x.id === signal);
-  const pick = builtIn ? (mode === 'dark' ? builtIn.dark : builtIn.light)
-    : /^#[0-9a-f]{6}$/i.test(signal) ? customAccentVars(signal, mode === 'dark')['--accent-ink'] : '';
+  const pick = signalPick(signal, mode === 'dark');
   if (pick) root.style.setProperty('--signal-pick', pick);
   else root.style.removeProperty('--signal-pick');
 

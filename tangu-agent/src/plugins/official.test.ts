@@ -125,6 +125,41 @@ describe('官方判定(签名)', () => {
     expect(await isOfficialEnginePlugin(discovered(market, 'store-tools'), { 'market-0f0e0d0c-0000-4000-8000-000000000000': GOOD_PEM })).toBe(false);
   });
 
+  it('商店目录按钉死的表认:装上、更新成新签名的版本都是官方;没列的目录、签名对不上的更新不是', async () => {
+    const dir = 'market-0f0e0d0c-0000-4000-8000-000000000001';
+    const dirs = { [dir]: 'test-official' };
+    const install = (folder: string, version: string, signed = true) => {
+      const root = path.join(tmp, 'store', folder);
+      rmSync(root, { recursive: true, force: true });
+      writeBundle(path.join(tmp, 'store'), folder, 'store-tools');
+      writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({ id: 'test-official', version }));
+      signBundle(root, signed ? {} : { key: other.privateKey });
+      return discovered(root, 'store-tools');
+    };
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS, dirs)).toBe(true);
+    expect(await isOfficialEnginePlugin(install(dir, '2.0.0'), KEYS, dirs), '更新后').toBe(true);
+    expect(await isOfficialEnginePlugin(install(dir, '3.0.0', false), KEYS, dirs), '别的钥匙签的').toBe(false);
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS), '表里没有').toBe(false);
+    expect(await isOfficialEnginePlugin(install('market-0f0e0d0c-0000-4000-8000-000000000002', '1.0.0'), KEYS, dirs)).toBe(false);
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS, { [dir]: 'someone-else' }), '目录对的是别的包').toBe(false);
+  });
+
+  it('模式的契约文件也得签过名', async () => {
+    const root = writeBundle(tmp, 'test-official', 'store-tools');
+    const contract = 'tangu-plugins/store-tools/modes/create.md';
+    mkdirSync(path.join(root, path.dirname(contract)), { recursive: true });
+    writeFileSync(path.join(root, contract), 'Rules.');
+    const d = discovered(root, 'store-tools');
+    (d.manifest as any).modes = [{ id: 'create', run: { contract: 'modes/create.md' } }];
+    signBundle(root);
+    expect(await isOfficialEnginePlugin(d, KEYS)).toBe(true);
+    signBundle(root, { only: listFiles(root).filter((f) => f !== contract) });
+    expect(await isOfficialEnginePlugin(d, KEYS), '签名里没有契约').toBe(false);
+    signBundle(root);
+    writeFileSync(path.join(root, contract), 'Other rules.');
+    expect(await isOfficialEnginePlugin(d, KEYS), '签完又改').toBe(false);
+  });
+
   it('符号链接一律拒:入口是链接、插件目录是链接、入口指到包外', async () => {
     const root = writeBundle(tmp, 'test-official', 'store-tools');
     const entry = path.join(root, 'tangu-plugins/store-tools/dist/index.js');
@@ -204,6 +239,46 @@ describe('ctx.cloud 路径白名单', () => {
     live = false;
     expect(await c.request({ path: '/api/market/mine' })).toEqual({ status: 0, error: 'plugin_disabled' });
     expect(sent.length).toBe(2);
+  });
+
+  it('首次上架:POST /api/market/submit 放行(无 query / ?dryRun=1),其它 query 与 GET 拒', () => {
+    expect(cloudPathAllowed('/api/market/submit', 'POST')).toBe(true);
+    expect(cloudPathAllowed('/api/market/submit?dryRun=1', 'POST')).toBe(true);
+    for (const [p, m] of [
+      ['/api/market/submit?dryRun=0', 'POST'], ['/api/market/submit?x=1', 'POST'], ['/api/market/submit?dryRun=1&x=1', 'POST'],
+      ['/api/market/submit', 'GET'], ['/api/market/submit', 'PUT'], ['/api/market/submit/', 'POST'],
+    ] as const) expect(cloudPathAllowed(p, m), `${m} ${p}`).toBe(false);
+    expect(cloudPathAllowed('/api/market/submit', 'POST', 'forsion-health')).toBe(false);
+  });
+
+  it('multipart:只给 POST submit、与 body 互斥、超 50MB 拒;合法的拷贝后往下传', async () => {
+    const { configureTangu } = await import('../seams/runtime.js');
+    const { createTanguProfile } = await import('../profiles/index.js');
+    const { CLOUD_MULTIPART_MAX_BYTES } = await import('../seams/cloudBrain.js');
+    const sent: any[] = [];
+    const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
+    const profile = createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ host: stub, brain: { cloud: { request: async (r: any) => { sent.push(r); return { status: 200, json: { ok: 1 } }; } } } as any, billing: stub, profile });
+    const c = createOfficialCloud(() => true);
+    const data = new Uint8Array([1, 2, 3]);
+    const mp = { fields: { kind: 'plugin', name: 'X' }, file: { field: 'file', name: 'x.zip', data } };
+    expect(await c.request({ path: '/api/market/mine/x1/update', method: 'POST', multipart: mp })).toEqual({ status: 0, error: 'multipart_not_allowed' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', body: { a: 1 }, multipart: mp })).toEqual({ status: 0, error: 'body_and_multipart' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: { a: 1 as any } } })).toEqual({ status: 0, error: 'invalid_multipart' });
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { field: '', name: 'x.zip', data } } })).toEqual({ status: 0, error: 'invalid_multipart' });
+    const big = new Uint8Array(CLOUD_MULTIPART_MAX_BYTES + 1);
+    expect(await c.request({ path: '/api/market/submit', method: 'POST', multipart: { fields: {}, file: { field: 'file', name: 'x.zip', data: big } } })).toEqual({ status: 0, error: 'file_too_large' });
+    expect(sent).toEqual([]);
+
+    expect((await c.request({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: mp })).status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({ path: '/api/market/submit?dryRun=1', method: 'POST', multipart: { fields: { kind: 'plugin', name: 'X' }, file: { field: 'file', name: 'x.zip', data: new Uint8Array([1, 2, 3]) } } });
+    expect('body' in sent[0]).toBe(false);
+    expect(sent[0].multipart).not.toBe(mp);
+    expect(sent[0].multipart.fields).not.toBe(mp.fields);
+    expect(sent[0].multipart.file.data).not.toBe(data);
+    data[0] = 9;
+    expect(sent[0].multipart.file.data[0]).toBe(1);
   });
 });
 

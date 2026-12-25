@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../core/types.js';
+import { summaryReply } from '../../test/summaryReply.js';
+import { LlmError, type ChatMessage } from '../core/types.js';
 
 const fake = vi.hoisted(() => ({
   query: vi.fn(), resolve: vi.fn(), build: vi.fn(), stream: vi.fn(),
@@ -36,16 +37,26 @@ beforeEach(() => {
   vi.resetAllMocks();
   fake.resolve.mockResolvedValue({ model: {}, apiKey: 'test', baseUrl: 'test', apiModelId: 'test' });
   fake.build.mockImplementation(async (opts) => opts);
-  fake.stream.mockResolvedValue({ content: '## Goal\nContinue fixing the parser; keep the failing test evidence.' });
+  fake.stream.mockResolvedValue({ content: summaryReply('Continue fixing the parser; keep the failing test evidence.') });
   fake.cost.mockResolvedValue(0.5);
   fake.publish.mockResolvedValue(1);
 });
 
 // A5 / 契约 C-5:后台 LLM 调用必须上台账,否则 Muse 预算与「本 run 花了多少」都有洞。
 describe('compaction 摘要调用的用量台账', () => {
+  it('rechecks the resolved summary model before retrying a truncated response', async () => {
+    fake.resolve.mockResolvedValue({ model: { id: 'summary' }, apiKey: 'test', baseUrl: 'test', apiModelId: 'summary' });
+    fake.stream.mockResolvedValue({ content: 'truncated', finishReason: 'length' });
+    const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new LlmError(409, 'Super Agent paused'));
+    const result = await compactWorkingMessages(history(), 'm', 'tangu', undefined, { ...HIST_OPTS, beforeRequest: check });
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls[1][0]).toMatchObject({ id: 'summary' });
+    expect(fake.stream).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+  });
   it('在 run 上下文里发一条 phase=compaction 的 usage 事件(不发 total/costTotal)', async () => {
     fake.stream.mockResolvedValue({
-      content: '## Goal\nkeep going',
+      content: summaryReply('keep going'),
       usage: { prompt_tokens: 1200, completion_tokens: 300, cached_tokens: 900 },
     });
     enterRunContext('u1', 'run-compact-1');
@@ -60,7 +71,7 @@ describe('compaction 摘要调用的用量台账', () => {
   });
 
   it('provider 没报缓存命中量时 cacheReported=false(「没报」≠「0 命中」)', async () => {
-    fake.stream.mockResolvedValue({ content: '## Goal\nkeep going', usage: { prompt_tokens: 10, completion_tokens: 2 } });
+    fake.stream.mockResolvedValue({ content: summaryReply('keep going'), usage: { prompt_tokens: 10, completion_tokens: 2 } });
     enterRunContext('u1', 'run-compact-2');
     await compactWorkingMessages(history(), 'm', 'tangu', undefined, HIST_OPTS);
     const call = fake.publish.mock.calls.find((c) => c[1] === 'usage');
@@ -108,7 +119,7 @@ describe('current working context compaction', () => {
     vi.clearAllMocks();
     fake.resolve.mockResolvedValue({ model: {}, apiKey: 'test', baseUrl: 'test', apiModelId: 'test' });
     fake.build.mockImplementation(async (opts) => opts);
-    fake.stream.mockResolvedValue({ content: '## Goal\nbatch summarized' });
+    fake.stream.mockResolvedValue({ content: summaryReply('batch summarized') });
     await compactWorkingMessages(whole, 'm', 'tangu', undefined, { settings: keepLast(whole, 2) });
     expect(whole.some((m) => m.role === 'tool')).toBe(false);
     expect(whole[whole.length - 1].content).toBe('next');
@@ -155,7 +166,7 @@ describe('current working context compaction', () => {
     vi.clearAllMocks();
     fake.resolve.mockResolvedValue({ model: {}, apiKey: 'test', baseUrl: 'test', apiModelId: 'test' });
     fake.build.mockImplementation(async (opts) => opts);
-    fake.stream.mockResolvedValue({ content: '## Goal\nagain' });
+    fake.stream.mockResolvedValue({ content: summaryReply('again') });
     const again = history();
     await compactWorkingMessages(again, 'm', 'tangu', undefined, { settings: keepLast(again, 12), runThinking: 'high' });
     expect(fake.build.mock.calls[0][0]).not.toHaveProperty('thinkingLevel'); // 缺省 off = 与改前 wire 一致
@@ -168,7 +179,7 @@ describe('current working context compaction', () => {
     const rowA0 = { id: 'a0', ts: 20 };
     const msgs: ChatMessage[] = [
       message('system', 'stable'),
-      tagMessageSource(message('user', 'first ask'), { id: 'u0', ts: 10 }),
+      tagMessageSource(message('user', 'first ask ' + 'detail '.repeat(60)), { id: 'u0', ts: 10 }),
       tagMessageSource({ role: 'assistant', content: 'r1', tool_calls: [call('x1')] } as any, rowA0),
       tagMessageSource({ role: 'tool', tool_call_id: 'x1', content: 'x1 result' } as any, rowA0),
       tagMessageSource({ role: 'assistant', content: 'r2', tool_calls: [call('x2')] } as any, rowA0),
@@ -197,7 +208,7 @@ describe('current working context compaction', () => {
     const rowA = { id: 'A', ts: 40 };
     const msgs: ChatMessage[] = [
       message('system', 'stable'),
-      tagMessageSource(message('user', 'first ask'), { id: 'u0', ts: 10 }),
+      tagMessageSource(message('user', 'first ask ' + 'detail '.repeat(60)), { id: 'u0', ts: 10 }),
       tagMessageSource({ role: 'assistant', content: 'working', tool_calls: [call('x1')] } as any, rowA),
       tagMessageSource({ role: 'tool', tool_call_id: 'x1', content: 'x1 result' } as any, rowA),
       tagMessageSource(message('user', 'steer: also check B'), { id: 'U', ts: 40 }),
@@ -248,7 +259,7 @@ describe('current working context compaction', () => {
     expect(fake.build).not.toHaveBeenCalled();
 
     const msgs = history();
-    fake.stream.mockImplementationOnce(async () => { msgs[1].content = 'NEW USER REQUIREMENT'; return { content: 'summary is now stale' }; });
+    fake.stream.mockImplementationOnce(async () => { msgs[1].content = 'NEW USER REQUIREMENT'; return { content: summaryReply('summary is now stale') }; });
     const result = await compactWorkingMessages(msgs, 'm', 'tangu', undefined, HIST_OPTS);
     expect(result).toMatchObject({ ok: false, reason: 'working context changed during compaction' });
     expect(msgs[1].content).toBe('NEW USER REQUIREMENT');
@@ -274,7 +285,7 @@ describe('current working context compaction', () => {
   it('R3:摘要调用遇秒级可重试错误(502)重发一次即成功', async () => {
     const { LlmError } = await import('../core/types.js');
     fake.stream.mockRejectedValueOnce(new LlmError(502, 'bad gateway'))
-      .mockResolvedValueOnce({ content: '## Goal\nContinue fixing the parser; keep the failing test evidence.' });
+      .mockResolvedValueOnce({ content: summaryReply('Continue fixing the parser; keep the failing test evidence.') });
     const r = await compactWorkingMessages(history(), 'm', 'tangu', undefined, HIST_OPTS);
     expect(r.ok).toBe(true);
     expect(fake.stream).toHaveBeenCalledTimes(2);
@@ -285,9 +296,41 @@ describe('current working context compaction', () => {
       { role: 'user', content: 'question', timestamp: 1 }, { role: 'assistant', content: 'answer', timestamp: 2 },
     ]).mockResolvedValueOnce([]);
     const ac = new AbortController();
-    fake.stream.mockImplementationOnce(async () => { ac.abort(); return { content: 'stale persisted summary' }; });
+    fake.stream.mockImplementationOnce(async () => { ac.abort(); return { content: summaryReply('stale persisted summary') }; });
     await expect(compactSession('s', 'm', 'tangu', ac.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fake.query).toHaveBeenCalledTimes(2);
     expect(fake.query.mock.calls.every(([sql]) => String(sql).startsWith('SELECT'))).toBe(true);
+  });
+});
+
+describe('checkpoint coverage with the real transcript budget', () => {
+  it('only replaces a contiguous prefix, including when the output retry has less input room', async () => {
+    const msgs = ['NEVER SEND', 'second', 'third'].map((s, i) =>
+      tagMessageSource(message(i ? 'assistant' : 'user', s + 'x'.repeat(12_000)), { id: 'm' + i, ts: i + 1 }));
+    msgs.push(message('user', 'keep'));
+    const original = msgs.slice();
+    fake.stream.mockResolvedValueOnce({ content: 'truncated answer', finishReason: 'length' })
+      .mockResolvedValueOnce({ content: summaryReply('NEVER SEND') });
+    const r = await compactWorkingMessages(msgs, 'm', 'tangu', undefined, {
+      settings: { ...keepLast(msgs, 1), summaryMaxTokens: 512, reserveTokens: 2048 }, windowTokens: 12_000,
+    });
+    expect(r.ok).toBe(true);
+    for (const [request] of fake.build.mock.calls) {
+      expect(request.messages[1].content.includes('NEVER SEND')).toBe(true);
+      expect(request.messages[1].content.includes('omitted')).toBe(false);
+    }
+    expect(r.boundary?.through?.id).toBe('m0');
+    expect(msgs.slice(1)).toEqual(original.slice(1));
+  });
+
+  it('never substitutes a truncated single entry or an expanding wrapped summary', async () => {
+    for (const text of ['x'.repeat(40_000), 'short']) {
+      const msgs = [tagMessageSource(message('user', text), { id: 'u', ts: 1 }), message('assistant', 'tail')];
+      const original = msgs.slice();
+      const r = await compactWorkingMessages(msgs, 'm', 'tangu', undefined, { settings: keepLast(msgs, 1), windowTokens: 8192 });
+      expect(r.ok).toBe(false);
+      expect(r.boundary).toBeUndefined();
+      expect(msgs).toEqual(original);
+    }
   });
 });

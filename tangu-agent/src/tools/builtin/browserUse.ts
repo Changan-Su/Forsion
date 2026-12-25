@@ -23,6 +23,7 @@ import { getRawSection } from '../../core/config.js';
 import { tanguHome } from '../../core/tanguHome.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
+import { fencedJson } from '../webFence.js';
 import { toolSubprocessEnv } from '../../sandbox/credentialEnv.js';
 import { effectiveRemote } from '../../services/remoteOrigin.js';
 
@@ -122,8 +123,13 @@ function runnerCommand(): { cmd: string; preArgs: string[]; missingHint: string 
   };
 }
 
-function toJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+// 子 agent 的结论是照着它看过的网页写的(网页里藏的话可能原样转述进来):结论与原始输出进不可信围栏(webFence.ts),
+// 成败、报错、版本、说明留在外面。
+const REPORT_KEYS: ReadonlySet<string> = new Set(['result', 'raw']);
+const REPORT_SOURCE = 'the report of the browser_task agent, written from the web pages it visited';
+
+function toJson(value: Record<string, any>): string {
+  return fencedJson(value, REPORT_KEYS, { source: REPORT_SOURCE });
 }
 
 function clip(s: string): string {
@@ -477,4 +483,4 @@ if __name__ == "__main__":
     sys.exit(main())
 `;
 
-export const __browserUseInternals = { modelConfig, enabled, notConfiguredHint, spawnRunner, extractResult, RUNNER_PY, STEP_MARKER, RESULT_MARKER };
+export const __browserUseInternals = { modelConfig, enabled, notConfiguredHint, spawnRunner, extractResult, toolResult: toJson, RUNNER_PY, STEP_MARKER, RESULT_MARKER };

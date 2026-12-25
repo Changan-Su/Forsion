@@ -11,9 +11,8 @@
 import { create } from 'zustand'
 import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
-import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
-import { readBoard, writeBoard, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
+import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { mergeScenes, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
 import { onNotePathGone, usePageStore } from './pageStore'
@@ -28,7 +27,7 @@ export interface DrawEntry {
   /** 解析好的场景对象 = 新挂载画布的 initialData 种子。载入时产出,**每次落盘后跟进到最新**:
    *  已挂载的画布自持编辑态不看它,但**下一次挂载**全靠它 —— 不跟进就是「白板关掉重开回到旧内容」
    *  (load 对 ok 态幂等跳过),旧种子上再画一笔还会把磁盘上的新内容盖回去。 */
-  scene: ExcalidrawInitialDataState | null
+  scene: SceneLike | null
   /** 纸张 + 网格,来自 frontmatter(见 shared/amadeus/excalidraw/board)。每次 source 推进都跟着重读。 */
   settings: BoardSettings
 }
@@ -44,7 +43,7 @@ interface DrawStoreState {
   /** 记下最新场景并防抖落盘;非 ok 态 no-op(损坏文件绝不回写)。 */
   save(ref: string, scene: string | (() => string), owner?: object): void
   /** 新挂载画布的种子:优先取还没落盘的 pendingScene(关了秒开、防抖窗内的竞态),否则 entry.scene。 */
-  seedFor(ref: string): ExcalidrawInitialDataState | null
+  seedFor(ref: string): SceneLike | null
   /** 立即冲刷单个画板(画布卸载时调):清防抖计时器,pending 场景即刻落盘。 */
   flush(ref: string): Promise<void>
   /** strict is the account-switch barrier: unresolved writes must reject. */
@@ -52,10 +51,14 @@ interface DrawStoreState {
   /** 改纸张/网格:写 frontmatter,**不碰 Drawing 段**。
    *  收的是**增量**而不是整份快照:面板连点两下(先改纸张、紧接着开网格)时,第二下手里的 settings
    *  还是没落盘的旧值,传整份就会把第一下带回去。增量落在「刚读到的盘面」上合并,两下都留得住。 */
+  toolsFor(ref: string): Record<string, unknown>
   setSettings(ref: string, patch: Partial<BoardSettings>): Promise<void>
 }
 
 let generation = 0
+/** Root generation now: bumps synchronously when the window's vault root changes (subscriber at the end of this file).
+ *  The board agent pins it when it claims a command (boardAgent/surface) and hands it to writeDrawingConfirmed. */
+export const drawingGeneration = (): number => generation
 const identityOf = (ref: string): string => useDrawStore.getState().entries[ref]?.identity ?? ref
 const pendingSettings = new Map<string, Partial<BoardSettings>>()
 function updateEntry(ref: string, patch: Partial<DrawEntry>): void {
@@ -76,8 +79,12 @@ const lastSceneJson = new Map<string, string>()
 const SAVE_DELAY = 800
 
 /** 活画布的「远端场景应用器」:由 ExcalidrawCanvas 注册(合并逻辑在 lazy chunk 内,
- *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。 */
-export type DrawingRemoteApplier = (remote: SceneLike) => void
+ *  这里绝不 import @excalidraw/excalidraw)。同一画板多处嵌入 → 多个应用器。
+ *  第二个参数只在 Agent 写(board_edit / 聊天卡「撤销这次修改」,见 writeDrawingConfirmed)时给:
+ *  新 Xuan 把这次写记进打开白板的画布历史(每次写一步,Ctrl+Z 可撤);旧 Xuan 的应用器只收一个参数,自然忽略。
+ *  agentTurn 必填:与 Xuan 0.2.0 的 RemoteApplyOptions 同形(参数逆变,可选在这边就赋不给它的应用器)。 */
+export interface DrawingApplyHint { agentTurn: string }
+export type DrawingRemoteApplier = (remote: SceneLike, hint?: DrawingApplyHint) => void
 const appliers = new Map<string, Set<DrawingRemoteApplier>>()
 export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): () => void {
   ref = identityOf(ref)
@@ -93,10 +100,10 @@ export function registerDrawingApplier(ref: string, fn: DrawingRemoteApplier): (
   }
 }
 
-const fanoutRemote = (ref: string, remote: SceneLike): void => {
+const fanoutRemote = (ref: string, remote: SceneLike, hint?: DrawingApplyHint): void => {
   for (const fn of appliers.get(ref) ?? []) {
     try {
-      fn(remote)
+      fn(remote, hint)
     } catch {
       /* 画布侧异常不打断 store */
     }
@@ -142,7 +149,7 @@ async function applyExternal(rawPath: string): Promise<void> {
       lastSceneJson.set(ref, parsed.sceneJson)
       // 防抖窗内有未落盘笔画:计划中的那次写升级为合并结果(画布活着时其 onChange 会再覆盖,等价)。
       if (pendingScene.has(ref)) pendingScene.set(ref, JSON.stringify(merged))
-      updateEntry(ref, { source: r.source, scene: merged as ExcalidrawInitialDataState, settings: readBoard(r.source) })
+      updateEntry(ref, { source: r.source, scene: merged as SceneLike, settings: readBoard(r.source) })
       fanoutRemote(ref, remote)
     } catch {
       /* 读失败:保持现状,下次事件再试 */
@@ -216,13 +223,116 @@ async function persistNow(ref: string): Promise<void> {
       const remaining = pendingScene.get(ref)
       const scene = tryParseScene(sceneJson)!
       if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
-      updateEntry(ref, { source: next, scene: scene as ExcalidrawInitialDataState, settings: readBoard(next) })
+      updateEntry(ref, { source: next, scene: scene as SceneLike, settings: readBoard(next) })
       fanoutRemote(ref, scene)
       return
     } catch {
       return // pending is retained; strict flush reports failure.
     }
   }
+}
+
+/** 画布上还没落盘的场景与盘面相比有没有元素级改动:版本 / nonce 不同、盘上没有的新元素、盘上活着的元素画布里没了。
+ *  只差视口 / appState(平移缩放)不算 —— 不该因此拒掉 Agent 的写。 */
+function unsavedElementEdits(pending: SceneLike, disk: SceneLike): boolean {
+  const onDisk = new Map((disk.elements ?? []).map(e => [e.id, e]))
+  const seen = new Set<string>()
+  for (const e of pending.elements ?? []) {
+    const d = onDisk.get(e.id)
+    seen.add(e.id)
+    if (!d || (d.version ?? 0) !== (e.version ?? 0) || (d.versionNonce ?? 0) !== (e.versionNonce ?? 0)) return true
+  }
+  return (disk.elements ?? []).some(d => !d.isDeleted && !seen.has(d.id))
+}
+
+export type ConfirmedDrawingWrite<T> =
+  | { status: 'written'; value: T; scene: SceneLike }
+  | { status: 'declined'; value: T }
+  /** 文件不在 / 被挪走 / 解析出的路径不是请求的那份。 */
+  | { status: 'missing' }
+  /** 文件在,但认不出 Drawing 段:绝不回写。 */
+  | { status: 'corrupt' }
+  /** 算新场景期间画布上有了还没落盘的元素改动(用户在画):没写。调用方按 stale 处理(重读再来)。 */
+  | { status: 'changed' }
+  | { status: 'failed'; reason: 'conflict' | 'deadline' | 'root' | 'error'; error?: string }
+
+/** Agent 写画板(board_edit 与聊天卡的撤销;调用方 amadeus/boardAgent)。与 persistNow 的区别 = **绝不静默合并**:
+ *  persistNow 遇到盘面变了就 mergeScenes 后照写、失败只留 pending 不报;Agent 写必须基于「此刻盘上 + 画布上的全部改动」,
+ *  对不上就不写,并把确切结果告诉调用方(引擎要据此回答模型)。
+ *  1. load 进 store(没开过的板也走同一套 entry / 队列),flush 清计时器、冲掉待写笔画;
+ *  2. 进本路径的写队列(serialize,与 persist / setSettings 互斥),槽内再补冲一次 flush 之后才到的笔画
+ *     (直接调 persistNow —— 在槽内调 flush 会排到自己后面、死锁);
+ *  3. 读盘 → build(盘面场景) —— build 自己做版本比对,返回无 scene = 拒写(stale / invalid);
+ *  4. 写前再看一眼:build 期间画布上又有了元素级改动(unsavedElementEdits)→ changed;过了期限(引擎已不再等)→ deadline;
+ *  5. CAS 写(base = 刚读到原文的 textFingerprint)。输了 → 重读一次、再调一次 build(revision 变了它会拒写);再输 → conflict;
+ *  6. 写成:去重基线、在途笔画并入已提交场景、entry(source / scene / settings)与 persistNow 成功分支一致,再带 hint 扇出给活画布。
+ *  build 在写队列槽内运行:里面不许再调本 store 的 flush / setSettings(同一路径会死锁)。
+ *  opts.generation:调用方更早钉住的根代数(Agent 认领命令那一刻,drawingGeneration());那之后换过库 → 一开始就
+ *  failed/root、一笔不读不写(否则命令等 Xuan 加载期间切到另一个库,就落进那个库里同名的板)。 */
+export async function writeDrawingConfirmed<T>(
+  path: string,
+  build: (disk: { scene: SceneLike; source: string }, attempt: number) => Promise<{ scene?: SceneLike; value: T }>,
+  opts: { hint?: DrawingApplyHint; deadline?: number; generation?: number } = {},
+): Promise<ConfirmedDrawingWrite<T>> {
+  const gen = opts.generation ?? generation
+  if (gen !== generation) return { status: 'failed', reason: 'root' }
+  try {
+    await useDrawStore.getState().load(path, path)
+    if (gen !== generation) return { status: 'failed', reason: 'root' }
+    const e = useDrawStore.getState().entries[path]
+    if (!e || e.path !== path || e.status === 'missing' || e.status === 'loading') return { status: 'missing' }
+    if (e.status !== 'ok') return { status: 'corrupt' }
+    const ref = identityOf(path)
+    await useDrawStore.getState().flush(ref)
+    const out = await serialize(ref, async (): Promise<ConfirmedDrawingWrite<T>> => {
+      const lost = (): ConfirmedDrawingWrite<T> | null =>
+        gen !== generation ? { status: 'failed', reason: 'root' } : useDrawStore.getState().entries[ref]?.path !== path ? { status: 'missing' } : null
+      captureInk(ref)
+      if (pendingScene.has(ref)) await persistNow(ref)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let gone = lost()
+        if (gone) return gone
+        const fresh = await amadeus.readDrawing(path, path)
+        if ((gone = lost())) return gone
+        if (fresh.status !== 'ok' || fresh.path.replace(/\\/g, '/') !== path) return { status: 'missing' }
+        const parsed = parseDrawing(fresh.source)
+        const disk = parsed ? tryParseScene(parsed.sceneJson) : null
+        if (!disk) return { status: 'corrupt' }
+        const built = await build({ scene: disk, source: fresh.source }, attempt)
+        if ((gone = lost())) return gone
+        if (!built.scene) return { status: 'declined', value: built.value }
+        const sceneJson = JSON.stringify(built.scene)
+        const next = withSceneJson(fresh.source, sceneJson)
+        if (!next) return { status: 'corrupt' }
+        captureInk(ref)
+        const pending = pendingScene.has(ref) ? tryParseScene(pendingScene.get(ref)!) : null
+        if (pending && unsavedElementEdits(pending, disk)) return { status: 'changed' }
+        if (opts.deadline !== undefined && Date.now() > opts.deadline) return { status: 'failed', reason: 'deadline' }
+        const result = await amadeus.writeDrawing(path, next, textFingerprint(fresh.source))
+        if ((gone = lost())) return { status: 'failed', reason: 'root', error: 'the vault changed while the board was being written' }
+        if (result?.ok === false) continue
+        // 以下与 persistNow 成功分支同构:新盘面成为去重基线;写的同时画进来的笔画保留为 pending,
+        // 但并入已提交的场景 —— 否则下次 persist 时 fresh.source === entry.source,会把不含 Agent 改动的旧画布整份写回。
+        const scene = tryParseScene(sceneJson)!
+        lastSceneJson.set(ref, sceneJson)
+        captureInk(ref)
+        const remaining = pendingScene.get(ref)
+        if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
+        updateEntry(ref, { source: next, scene, settings: readBoard(next) })
+        fanoutRemote(ref, scene, opts.hint)
+        return { status: 'written', value: built.value, scene }
+      }
+      return { status: 'failed', reason: 'conflict' }
+    })
+    // serialize 在根已换代时不跑 fn、回 undefined:当失败,不当写成。
+    return out ?? { status: 'failed', reason: 'root' }
+  } catch (err) {
+    return { status: 'failed', reason: 'error', error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function uncommittedFields(queued: Record<string, unknown> = {}, written: Record<string, unknown> = {}) {
+  return Object.fromEntries(Object.entries(queued).filter(([key, value]) => written[key] !== value))
 }
 
 async function persistSettings(ref: string): Promise<void> {
@@ -235,18 +345,43 @@ async function persistSettings(ref: string): Promise<void> {
       const fresh = await amadeus.readDrawing(e.path, e.path)
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (fresh.status !== 'ok') return
-      const source = writeBoard(fresh.source, { ...readBoard(fresh.source), ...patch })
+      const parsed = parseDrawing(fresh.source)
+      const scene = parsed ? tryParseScene(parsed.sceneJson) : null
+      if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
+      const { tools, ...paper } = patch
+      const board = Object.keys(paper).length ? writeBoard(fresh.source, { ...readBoard(fresh.source), ...paper }) : fresh.source
+      const source = tools ? withToolChanges(board, tools) : board
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
-      if (pendingSettings.get(ref) === patch) pendingSettings.delete(ref)
-      const parsed = parseDrawing(source)
-      const scene = parsed ? tryParseScene(parsed.sceneJson) : null
-      updateEntry(ref, { source, settings: readBoard(source), ...(scene ? { scene: scene as ExcalidrawInitialDataState } : {}) })
-      if (scene) fanoutRemote(ref, scene)
+      const queued = pendingSettings.get(ref)
+      if (queued === patch) pendingSettings.delete(ref)
+      else if (queued) {
+        const { tools: queuedTools, ...queuedPaper } = queued
+        const rest = uncommittedFields(queuedPaper, paper)
+        const toolChanges = uncommittedFields(queuedTools, tools)
+        if (Object.keys(toolChanges).length) rest.tools = toolChanges
+        if (Object.keys(rest).length) pendingSettings.set(ref, rest)
+        else pendingSettings.delete(ref)
+      }
+      // A stroke can queue while this settings write awaits IPC. Carry remote ink
+      // into it before advancing its disk baseline, even if the canvas just closed.
+      captureInk(ref)
+      const queuedScene = pendingScene.get(ref)
+      if (queuedScene && e.source !== fresh.source && parseDrawing(e.source ?? '')?.sceneJson !== parsed.sceneJson) {
+        const mine = tryParseScene(queuedScene)
+        if (mine) pendingScene.set(ref, JSON.stringify(mergeScenes(mine, scene)))
+      }
+      updateEntry(ref, { source, settings: readBoard(source), scene: scene as SceneLike })
+      fanoutRemote(ref, scene)
       return
     } catch { return }
   }
+}
+
+function scheduleFlush(ref: string): void {
+  clearTimeout(saveTimers.get(ref))
+  saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
 }
 
 export const useDrawStore = create<DrawStoreState>((set, get) => ({
@@ -275,7 +410,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
         if (reuse && existing) entry = existing
         else {
           const parsed = parseDrawing(r.source)
-          const scene = parsed ? tryParseScene(parsed.sceneJson) as ExcalidrawInitialDataState | null : null
+          const scene = parsed ? tryParseScene(parsed.sceneJson) as SceneLike | null : null
           const identity = existing?.identity ?? newFileIdentity()
           entry = { status: scene ? 'ok' : 'corrupt', path: r.path, source: r.source, scene, settings: readBoard(r.source), identity }
           if (scene && parsed) lastSceneJson.set(identity, parsed.sceneJson)
@@ -300,9 +435,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
       inkDrafts.delete(ref)
       if (!rememberScene(ref, scene)) return
     }
-    const t = saveTimers.get(ref)
-    if (t) clearTimeout(t)
-    saveTimers.set(ref, setTimeout(() => { saveTimers.delete(ref); void persist(ref) }, SAVE_DELAY))
+    scheduleFlush(ref)
   },
 
   seedFor(ref) {
@@ -347,10 +480,17 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     }
   },
 
+  toolsFor(ref) {
+    ref = identityOf(ref)
+    return { ...get().entries[ref]?.settings.tools, ...pendingSettings.get(ref)?.tools }
+  },
+
   async setSettings(ref, patch) {
     ref = identityOf(ref)
-    pendingSettings.set(ref, { ...pendingSettings.get(ref), ...patch })
-    await get().flush(ref)
+    const pending = pendingSettings.get(ref)
+    pendingSettings.set(ref, { ...pending, ...patch, ...(patch.tools ? { tools: { ...pending?.tools, ...patch.tools } } : {}) })
+    if (patch.tools) scheduleFlush(ref)
+    else await get().flush(ref)
   },
 }))
 

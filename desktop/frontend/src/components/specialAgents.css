@@ -26,6 +26,13 @@
 .special-toggle-row > div { flex: 1; }
 .special-toggle-row strong { font-size: var(--ui-font-body); font-weight: 500; }
 .special-toggle-row p, .special-field > p { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); margin: 4px 0 0; }
+.special-cache-help { display: inline-flex; vertical-align: middle; padding: 3px; margin-inline-start: 2px; border: 0; border-radius: 50%; color: var(--text-muted); background: transparent; cursor: help; }
+.special-cache-help:hover, .special-cache-help:focus-visible { color: var(--text); background: var(--overlay-strong); }
+.lcl-tip.special-cache-tip { z-index: var(--z-hint); max-width: min(300px, calc(100vw - 24px)); }
+.lcl-tip.special-cache-tip > div { white-space: normal; overflow-wrap: anywhere; }
+.special-cache-interval { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.special-cache-interval input { width: 6em; min-width: 0; font-size: var(--ui-font-body); color: var(--text); }
+.special-cache-interval input:disabled { opacity: .55; }
 .special-field { min-width: 0; display: grid; align-content: start; gap: 7px; }
 .special-field > span { color: var(--text-muted); font-size: var(--ui-font-meta); }
 .special-field input, .special-field textarea { min-width: 0; width: 100%; font: inherit; color: var(--text); }
@@ -54,7 +61,7 @@
 .special-save span, .special-save .btn { display: inline-flex; align-items: center; gap: 6px; }
 .special-save .special-error { color: var(--danger); margin: 0; overflow-wrap: anywhere; }
 .special-loading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text-muted); font-size: var(--ui-font-body); }
-/* Forsion 后台额度:只剩说明、Muse 专属提示与一个跳转(剩余量与操作在「Forsion 云端 → 额度与积分」);不描边(内容块)。 */
+/* Forsion 后台额度:只剩说明、哪些 Super Agent 不计入的提示与一个跳转(剩余量与操作在「Forsion 云端 → 额度与积分」);不描边(内容块)。 */
 .special-bgquota { display: grid; gap: 12px; }
 .special-bgquota > .btn { justify-self: start; }
 .special-bgquota-lead { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
@@ -62,6 +69,8 @@
 @container special-settings (max-width: 480px) {
   .special-agent-nav { grid-template-columns: 1fr; }
   .special-field-grid { grid-template-columns: 1fr; }
+  .special-cache { flex-wrap: wrap; row-gap: 8px; }
+  .special-cache-interval { order: 1; flex-basis: 100%; }
   .special-agent-nav > button, .special-agent-nav > .special-agent-status { padding-block: 10px; }
 }
 @keyframes special-content-enter { from { opacity: .3; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
@@ -80,3 +89,56 @@
   border: var(--border-width) solid var(--border); background: transparent; color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); cursor: pointer;
 }
 .special-inbox-auto > button:hover { background: var(--overlay-light, rgba(127,127,127,.1)); }
+/* 12-05 卜算子页只剩一张卡:设备页的只读状态卡占一列 */
+.special-agent-nav--single { grid-template-columns: minmax(0, 1fr); }
+
+.super-panel .special-agents { max-width: none; }
+.super-panel .special-agent-content { display: flex; flex-direction: column; gap: 14px; }
+.muse-pref-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.muse-pref-row input[type=number] { width:96px; }
+.muse-options { display:inline-flex; flex-wrap:wrap; max-width:100%; padding:3px; gap:2px; background:var(--overlay-light); border-radius:var(--radius-md); }
+.muse-options button { font:inherit; font-size:var(--ui-font-meta); font-weight:500; padding:5px 10px; background:transparent; color:var(--text-muted); border:0; border-radius:var(--radius-sm); cursor:pointer; }
+.muse-options button[aria-pressed=true] { color:var(--text); background:var(--bg-card); box-shadow:0 0 0 var(--border-width) var(--overlay-medium); }
+.muse-options button:hover { color:var(--text); }
+.muse-options button:focus-visible { outline:2px solid var(--signal); outline-offset:1px; }
+.muse-options button:disabled { cursor:default; opacity:0.65; }
+.muse-group-nav { align-self:flex-start; }
+@container special-settings (max-width:440px) {
+  .muse-pref-row { align-items:flex-start; }
+  .muse-pref-row:has(.muse-options) { flex-direction:column; }
+}
+
+.super-panel .special-agent-content .agent-config-fields { gap: 12px; }
+.super-panel .special-agent-content .profile-config-group { gap: 8px; }
+.super-panel .muse-group-nav { margin-bottom: 10px; }
+
+.muse-advice { min-width: 0; }
+.muse-advice summary, .muse-cadence, .muse-week > div:not(.muse-meter), .muse-metrics > div {
+  display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+}
+.muse-advice summary { cursor: pointer; list-style: none; align-items: center; padding-block: 3px; }
+.muse-advice summary::-webkit-details-marker { display: none; }
+.muse-cadence { align-items: center; justify-content: flex-start; color: var(--text-muted); font-size: var(--ui-font-meta); gap: 3px 10px; }
+.muse-cadence strong { color: var(--text); font-size: var(--ui-font-body); font-weight: 600; }
+.muse-why { display: inline-flex; align-items: center; gap: 4px; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.muse-advice summary:hover .muse-why { color: var(--text); }
+.muse-advice[open] .muse-why svg { transform: rotate(180deg); }
+.muse-evidence {
+  margin-top: 10px; display: grid; gap: 14px; padding: 14px 16px; border-radius: var(--radius-md);
+  background: var(--overlay-light); font-size: var(--ui-font-meta); font-variant-numeric: tabular-nums;
+}
+.muse-week { display: grid; gap: 7px; }
+.muse-week strong { font-weight: 600; }
+.muse-meter { display: flex; position: relative; height: 6px; background: var(--overlay-medium); border-radius: var(--radius-pill); overflow: hidden; }
+.muse-meter span { background: var(--signal); border-radius: inherit; }
+.muse-meter i { position: absolute; inset-block: 0; inset-inline-end: 0; background: var(--overlay-medium); border-inline-start: 1px solid var(--text-muted); }
+.muse-meter-labels, .muse-metrics dt, .muse-check { color: var(--text-muted); }
+.muse-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 9px 32px; }
+.muse-metrics:empty { display: none; }
+.muse-metrics dd { margin: 0; font-weight: 600; }
+.muse-check { line-height: 1.6; }
+.muse-week ~ .muse-check, .muse-metrics:not(:empty) + .muse-check { padding-top: 10px; border-top: var(--border-width) solid var(--overlay-medium); }
+@container special-settings (max-width: 380px) {
+  .muse-metrics { grid-template-columns: minmax(0, 1fr); }
+  .muse-evidence { padding: 12px; }
+}

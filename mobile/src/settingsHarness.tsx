@@ -3,9 +3,12 @@
  *   PORT=5284 npm run dev → /settings-harness.html (加 ?dark 看暗色，?desktop 看桌面设置侧栏，
  *   ?onboarding 看首启引导——台架 window.tangu 无 envCheck，走的正是 web/移动端的收缩步骤序)
  *   ?phone 看「高级 → 测试性功能」里的手机操控设置行(真机才注册;台架给 PhoneControl 挂假 web 实现)
+ *   ?phone=missing|signature_mismatch|disabled|proto_mismatch|ready 预置 T2 伴随包状态(&sdk=31 看受限设置引导)
  *   ?tab=notifications 直达某一页(SettingsModal 的 initialTab,手机上也直达二级页)
  *   ?pg=wizard|panel|welcome 看手机首次引导的真组件(假原生能力,参数见 mountPhoneGuideHarness;scripts/phone-guide.e2e.cjs 用)
  *   ?parts 看设置零件(ctx.ui.mountSettingsPage 那套)的演示页:额度条、步进器、输入框 + 按钮、「选了就执行」→ 手机半屏
+ *   ?desktop&vaultsync&tab=sync/s-remote 看「设置 › 同步」(假引擎:三个智库 + 自定义间隔;=old 是老 Extend 的样子),见 vaultSyncHarnessFixture.ts
+ *   ?phoneengine=stopped|running|old|relay-error 看「这台手机」详情里的资料同步开关
  *
  * 裸挂生产 SettingsModal + 生产主题/CSS,绕过移动端登录与后端启动,供两层 IA 截图和触控回归。
  * Vite 的 build 入口只有 index.html,本文件不进 APK 产物。
@@ -29,6 +32,11 @@ import type { PluginSettingsPageSchema } from '../../desktop/shared/settingsPage
 import { setTanguPrefs } from '@/amadeus/plugins/tanguSeam'
 import { isChatAvatarsOn, setChatAvatarsOn } from '@tangu/ui/views/chat2/chatAvatars'
 import { isPromptSuggestOn, setPromptSuggest } from '@tangu/ui/views/chat2/promptSuggest'
+import { installVaultSyncFixture } from './vaultSyncHarnessFixture'
+import { PhoneEngineRow } from './PhoneEngineRow'
+import { setPhoneEngineState, type PhoneEngineState } from '@/services/engine/phoneEngine'
+import '@/components/mobileSheet.css'
+import './unitsSheet.css'
 import '@tangu/ui/tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 store 半身(界面热更新 3c);排在最后,别早于上面那些打桩的 import
 
 // 裸挂绕过了 installEngine:Tangu 交给设置页的偏好槽(核心插件化 2e-2)照 features/tangu.tsx 注入一份,聊天头像 / 输入建议开关才摆得出来
@@ -38,7 +46,10 @@ const dark = new URLSearchParams(location.search).has('dark')
 const desktop = new URLSearchParams(location.search).has('desktop')
 const onboarding = new URLSearchParams(location.search).has('onboarding')
 const phone = new URLSearchParams(location.search).has('phone')
+const phoneHands = new URLSearchParams(location.search).get('phone') || ''
+const phoneSdk = Number(new URLSearchParams(location.search).get('sdk')) || 35
 const parts = new URLSearchParams(location.search).has('parts')
+const phoneEngine = new URLSearchParams(location.search).get('phoneengine')
 const initialTab = new URLSearchParams(location.search).get('tab') ?? undefined
 const initialMode = dark ? 'dark' : 'light'
 const initialLang = resolveInitialLang()
@@ -69,6 +80,41 @@ const mobileConfig = { mode: 'external', backendUrl: `${location.origin}/api`, t
   setConfig: async (patch: Record<string, unknown>) => Object.assign(mobileConfig, patch),
 }
 applyTheme(initialLang, initialSkin, initialBg, initialMode)
+const vaultSyncFlavor = new URLSearchParams(location.search).get('vaultsync')
+if (desktop && vaultSyncFlavor !== null) installVaultSyncFixture(vaultSyncFlavor)
+
+function installPhoneEngineFixture(mode: string) {
+  const phone: PhoneEngineState = {
+    available: true, configured: true, installed: true, signedIn: true, phase: 'idle',
+    engine: mode === 'stopped' ? 'stopped' : 'running', engineVersion: '0.1.0', baseVersion: '1',
+  }
+  let on = true
+  const state = async () => phone
+  const stop = async () => {
+    phone.engine = 'stopped'
+    setPhoneEngineState({ ...phone })
+    return phone
+  }
+  const host = window.tangu
+  if (!host) throw new Error('Settings harness host is missing')
+  host.localEngine = {
+    state, check: state, install: state, update: state, pause: state, resume: state, start: state, stop,
+    remove: async () => undefined,
+    usage: async () => ({ environment: 750, home: 42 }),
+    metered: async () => ({ metered: false }),
+    configure: async () => undefined,
+    onState: () => () => {},
+    humanSync: async () => ({ on, accountSession: 'harness' }),
+    setHumanSync: async (next) => {
+      on = next
+      if (mode === 'relay-error' && phone.engine === 'running') await stop()
+      return { on }
+    },
+  }
+  setPhoneEngineState({ ...phone })
+}
+
+if (phoneEngine) installPhoneEngineFixture(phoneEngine)
 
 function SettingsHarness() {
   const [cfg, setCfg] = useState<TanguDesktopConfig>({ backendUrl: `${location.origin}/api`, token: 'harness', modelId: '' })
@@ -78,6 +124,10 @@ function SettingsHarness() {
   const [flat, setFlat] = useState(false)
   const [glass, setGlass] = useState(true)
   const [seed, setSeed] = useState('#8b7fd6')
+
+  if (phoneEngine) {
+    return <div className="us-section"><PhoneEngineRow selected={false} onPick={() => {}} /></div>
+  }
 
   const onTheme = (nextLang: string, nextSkin: string, nextMode: 'light' | 'dark' | 'system'): void => {
     const effective = nextMode === 'system' ? mode : nextMode
@@ -157,9 +207,9 @@ function PartsDemo() {
       { id: 'credits', icon: 'coins', title: '积分', desc: '积分可以兑换额度重置卡', actions: [{ label: '充值积分', kind: 'primary', onClick: () => setLog('充值') }], items: [
         { type: 'value', id: 'balance', title: '余额', value: '1,280' },
       ] },
-      { id: 'bg', icon: 'clock', title: '后台额度', desc: 'Muse 与自动化使用，和 AI 额度分开计算', items: [
+      { id: 'bg', icon: 'clock', title: '后台额度', desc: 'Super Agent 和自动化使用云端默认后台模型时用，和 AI 额度分开计算', items: [
         { type: 'meters', id: 'm', meters: [{ label: '今日', value: 0.84, caption: '每天 0:00 重置' }, { label: '本周', value: 0.75, caption: '10月20日 0:00 重置' }] },
-        { type: 'switch', id: 'fallback', title: '用完后改用 AI 额度继续', desc: '关着时，后台额度用完后 Muse 与自动化会暂停', value: fallback, onChange: setFallback },
+        { type: 'switch', id: 'fallback', title: '用完后改用 AI 额度继续', desc: '关着时，后台额度用完后，使用云端默认后台模型的 Super Agent 和自动化会暂停', value: fallback, onChange: setFallback },
         { type: 'choice', id: 'convert', title: '从 AI 额度转入', desc: '按 AI 额度上限的比例转入，本周期内有效', button: '转入…', sheetTitle: '从 AI 额度转入（本周期内有效）',
           options: [{ value: '5', label: '转入 5%', detail: '后台额度 +50,000' }, { value: '10', label: '转入 10%', detail: '后台额度 +100,000' }, { value: '20', label: '转入 20%', detail: '后台额度 +200,000' }], onPick: (v) => setLog(`转入 ${v}%`) },
         { type: 'segmented', id: 'mode', title: '转入方式', value: 'manual', options: [{ value: 'manual', label: '手动' }, { value: 'auto', label: '自动' }], onChange: () => undefined },
@@ -178,18 +228,26 @@ function PartsDemo() {
  * 假 web 实现(Capacitor 同名插件先注册者赢),再按生产的组件与状态源登记 surface —— 开关读的仍是「原生」回报。
  */
 async function mountPhoneRow(): Promise<void> {
-  let enabled = false
+  let enabled = !!phoneHands
+  const t2 = phoneHands ? { hands: phoneHands, sdk: phoneSdk } : {}
   registerPlugin('PhoneControl', {
     web: {
-      status: async () => ({ enabled, capabilities: enabled ? ['phone.intents'] : [], foreground: true, proto: 1 }),
+      status: async () => ({
+        enabled,
+        capabilities: enabled ? ['phone.intents', ...(phoneHands === 'ready' ? ['phone.ui'] : [])] : [],
+        foreground: true,
+        proto: 1,
+        ...t2,
+      }),
       setEnabled: async (o: { enabled: boolean }) => { enabled = o.enabled; return { enabled } },
       configure: async () => ({}),
       exec: async () => ({ accepted: false }),
+      openAccessibilitySettings: async () => { console.info('[harness] openAccessibilitySettings') },
     },
   })
   const [{ setPhoneControlEnabled }, { PhoneControlRow }] = await Promise.all([import('./phoneControl'), import('./PhoneControlRow')])
   registerClientSurface('phone', { capabilities: () => [], exec: () => undefined, SettingsRow: PhoneControlRow })
-  await setPhoneControlEnabled(false) // 顺带拉一次状态
+  await setPhoneControlEnabled(enabled) // 顺带拉一次状态
 }
 
 /**

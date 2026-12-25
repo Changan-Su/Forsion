@@ -10,6 +10,7 @@
  *   POST     /agent/special/muse/todos/inject { todoIds, sessionId }  注入选中 TODO 到会话并起 run
  *   GET      /agent/special/muse/status                Muse 运行态 + 本窗口预算余量
  *   POST     /agent/special/muse/wake                  面板「叫醒」:下一次巡检当作到点(清休眠、不看心跳与运行时段;额度 / 次数 / 让位 / 急停照守;只认本机)
+ *   GET      /agent/special/muse/runtime               最近 20 轮的用量和配置快照（本机）
  *   GET      /agent/special/muse/rounds?limit=3        最近几轮周期(怎么醒的 / 用时 / 写了几个文件 / 提了几条待办;只认本机)
  *   GET      /agent/special/muse/space                 今日简报的有效布局(卜算子那份 × 你的摆放合成,契约 contracts/museSpace.ts;只认本机)
  *   POST     /agent/special/muse/space/placement { expectedRev, op }  你在页上做的一下(挪 / 藏 / 显 / 添加 / 接受 / 拒绝提议 / 恢复默认):
@@ -22,6 +23,13 @@
  *   DELETE   /agent/special/automation/plugin-triggers/:pluginId/:key       注销(插件停用 / 卸载 / 重载)
  *   POST     /agent/special/automation/plugin-triggers/:pluginId/:key/emit  插件事件(ctx.automation.emit)
  *   GET      /agent/special/automation/actions          tool_call 动作目录(白名单+automationSafe)
+ *   GET      /agent/special/automation/plugin-templates?plugin=<id>  插件随包自动化模板列表(先跑一次该插件的模板同步;只认本机)
+ *   POST     /agent/special/automation/plugin-templates/enable { plugin, key, params, locale }  按模板建实例(要人看过的不建,回 draft,存成 w- 规则;只认本机)
+ *   POST     /agent/special/automation/plugin-templates/reset { plugin, key }  实例按当前模板重建内容、清 edited,启停不动(只认本机)
+ *   POST     /agent/special/automation/plugin-templates/pause { plugin }  插件停用:关掉它的模板实例,不记 disabledBy(只认本机)
+ *   POST     /agent/special/automation/plugin-templates/resume { plugin }  插件启用:开回没人认领的模板实例(只认本机)
+ *   POST     /agent/special/automation/template-draft { template, params?, source:{kind:'market',itemId,version} }  商店条目的只读草稿(只认本机)
+ *   POST     /agent/special/automation/export { id }  一条规则导出成模板格式,本机值换成参数位(只读,只认本机)
  *   GET      /agent/special/automation/executions       动作链执行账本(?triggerId=&limit=)
  *   POST     /agent/special/muse/triggers              upsert 规则(带 id 改/无 id 建;桌面「自动化」构建器)
  *   DELETE   /agent/special/muse/triggers/:id          删除一条盯任务规则
@@ -50,6 +58,8 @@
  * 本地特性：profile.capabilities.hostExec=false（云端）一律 404；例外 = /agent/special/config(云端返回每用户的按轮 Historian 设置)。
  * 远程来源(x-forsion-remote)读 /agent/special/config 只拿最小投影(开关 + 两个节奏值,remote:true;P1 · K10b)。
  */
+import { configVisible } from '../services/museConfigProposal.js';
+import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
@@ -61,19 +71,22 @@ import { hasHistorianTask } from '../services/historianSession.js';
 import { createRun } from '../services/runStore.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remoteCwdErrorBody, remoteArgsOverrideRejected, remoteArgsOverrideBody } from '../services/remoteOrigin.js';
 import { enqueueRun } from '../services/agentLoop.js';
-import { loadSpecialAgentsConfig, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, resolveBackgroundModelId, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianConfig } from '../services/historianConfig.js';
-import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds } from '../services/muse.js';
+import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
 import { listActiveStarters, markStarter } from '../services/museStarters.js';
 import { listActiveSuggestions, markSuggestion } from '../services/museAutomationSuggestions.js';
-import { loadTriggers, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger } from '../services/museTriggers.js';
+import { loadTriggers, loadTriggersStrict, peekTriggers, setTemplateInstancesEnabled, setTemplateInstanceEnabled, pausedPlugins, StalePluginSeq, removeTrigger, validateTriggerInput, upsertTrigger, nextRunAt, isPluginTriggerId, precheckWatchCols, needsWatchColPrecheck, triggerUnmet, triggerRev, type DbLike, type MuseTrigger, type TriggerOrigin } from '../services/museTriggers.js';
 import { getTriggerSource, listTriggerSources } from '../services/triggerRegistry.js';
 import { emitPluginTrigger, registerPluginTrigger, unregisterPluginTrigger } from '../plugins/automation.js';
+import type { MarketOrigin } from '../services/museTriggers.js';
+import { defaultTemplateEnv, draftMarketTemplate, draftTemplate, enableTemplate, exportRuleTemplate, isTemplatePluginId, originForSave, parseOriginInput, pluginAutomationSafeTools, readPluginTemplates, resetTemplateInstance, syncPluginTemplates, templateListBody } from '../plugins/automationTemplates.js';
+import { phoneMode } from '../core/phoneMode.js';
 import { readDbOrNull } from '../services/amadeusDb.js';
 import { dropCursors } from '../services/dbCursors.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { parseStoredEvidence } from '../tools/builtin/museTodo.js';
-import { listAutomationSessions, fireTrigger, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
+import { listAutomationSessions, fireTrigger, executionReply, listExecutions, isAutomationTool, launchUnattendedRun, automationMessage } from '../services/automation.js';
 import { resolveTools, declaredApproval } from '../tools/toolRegistry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
@@ -88,6 +101,7 @@ import { appendMuseFeedback, applyOnboardingIntro, countObservedHits, decideMuse
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { ledger } from '../services/telemetryLedger.js';
+import { rawConfigIsPluginMode } from '../services/pluginModes.js';
 
 const router = Router();
 
@@ -99,12 +113,35 @@ function ensureLocal(res: any): boolean {
   return true;
 }
 
-/** 云端(web/安卓)只有按轮 Historian,每用户一份。回完整形状(Muse 等取缺省)让前端 dirty 判定稳定;cloud:true 让前端只露 Historian 的五项。 */
+/** 云端(web/安卓)只有按轮的补记 + 第一轮标题,每用户一份。回完整形状(Muse 等取缺省)让前端 dirty 判定稳定;cloud:true 让前端只露云端有的那几项。
+ *  memory 段按每用户那份现算(不能摊 SPECIAL_AGENTS_DEFAULTS.memory:那是桌面的静态缺省 = 全关);云端没有摘要 / 随对话改标题 / 每天整理 /
+ *  工作方法提名;「记住你」「过去的对话」两项云端读不到每人的本机设置,恒开(设置页不露这两行)。 */
 const cloudConfigView = (h: UserHistorianConfig) => ({
-  config: { ...SPECIAL_AGENTS_DEFAULTS, historian: { ...SPECIAL_AGENTS_DEFAULTS.historian, ...h } },
+  config: {
+    ...SPECIAL_AGENTS_DEFAULTS,
+    historian: { ...SPECIAL_AGENTS_DEFAULTS.historian, enabled: h.enabled, modelId: h.modelId, everyRounds: h.everyRounds, firstRoundTrigger: h.firstRoundTrigger, autoEmoji: h.autoEmoji },
+    memory: {
+      ...SPECIAL_AGENTS_DEFAULTS.memory,
+      fillIn: h.fillIn, everyRounds: h.everyRounds, autoTitle: h.autoTitle, autoEmoji: h.autoEmoji,
+      summary: false, titleFollows: false, harnessCandidates: false,
+      remember: true, pastSessions: true, dailyTidy: false,
+    },
+  },
   defaults: { historianPrompt: '' },
   cloud: true,
 });
+
+/** 云端 POST 的两段并成每用户那份的 patch:新界面发 memory(fillIn / everyRounds / autoTitle / autoEmoji),旧界面发 historian(enabled / modelId / …);
+ *  模型只在 historian 段里(补记和起标题用的那一格)。同一个键两段都给了,以 memory 为准。 */
+function cloudConfigPatch(body: any): Partial<UserHistorianConfig> {
+  const h = body?.historian && typeof body.historian === 'object' ? body.historian : {};
+  const m = body?.memory && typeof body.memory === 'object' ? body.memory : {};
+  const pick = (src: any, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => k in src).map((k) => [k, src[k]]));
+  return {
+    ...pick(h, ['enabled', 'modelId', 'everyRounds', 'firstRoundTrigger', 'autoEmoji']),
+    ...pick(m, ['fillIn', 'everyRounds', 'autoTitle', 'autoEmoji']),
+  };
+}
 
 /**
  * 远程来源(unitWeb 盖了 x-forsion-remote:手机经隧道 / 设备页 / 局域网 / P2P)的最小投影(P1 · K10b,INTEGRATION §4 G3)。
@@ -120,7 +157,9 @@ const cloudConfigView = (h: UserHistorianConfig) => ({
  */
 const remoteConfigView = (c: SpecialAgentsConfig) => ({
   config: {
-    historian: { enabled: c.historian.enabled, everyRounds: c.historian.everyRounds },
+    // enabled:史官退场后(12-04)报「后台记忆维护开着没有」= 补记 / 摘要 / 起标题任一项开着(渲染层拿它点亮后台活的指示);
+    // everyRounds 读 memory 段:设置 › 记忆只写那一份
+    historian: { enabled: c.memory.fillIn || c.memory.summary || c.memory.autoTitle, everyRounds: c.memory.everyRounds },
     muse: { enabled: c.muse.enabled, supervisorPollMinutes: c.muse.supervisorPollMinutes },
   },
   remote: true as const,
@@ -147,8 +186,8 @@ router.get('/agent/special/config', authMiddleware, async (req: AuthRequest, res
 
 router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) {
-    // 只收 historian 的五个键;旧版前端整包 POST 的 muse / mode / prompt 等一律忽略。
-    try { res.json(cloudConfigView(await saveUserHistorianConfig(req.user!.userId, (req.body || {}).historian || {}))); } catch (e: any) { res.status(400).json({ detail: e?.message || 'save config failed' }); }
+    // 只收 historian 的五个键 + memory 的四个键;旧版前端整包 POST 的 muse / mode / prompt 等一律忽略。
+    try { res.json(cloudConfigView(await saveUserHistorianConfig(req.user!.userId, cloudConfigPatch(req.body || {})))); } catch (e: any) { res.status(400).json({ detail: e?.message || 'save config failed' }); }
     return;
   }
   try {
@@ -156,6 +195,15 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
     const config = saveSpecialAgentsConfig(patch);
+    if(patch.muse) (await import('../services/museHeartbeat.js')).resetHeartbeat();
+    if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
+      const {state}=await import('../services/superAgent.js');
+      if(state().profiles.muse) state(s=>{
+        if (s.profiles.muse) Object.assign(s.profiles.muse,{enabled:config.muse.enabled,model:config.muse.modelId});
+      });
+    }
+    if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
+        patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
     // modelId 空不再挡:未选模型=跟随 admin 后台默认槽,可用性由 tick 内 resolveBackgroundModelId 判定。
     if (config.muse.enabled) {
@@ -361,6 +409,8 @@ router.post('/agent/special/muse/todos/inject', authMiddleware, async (req: Auth
     const sRows = await query<any[]>(`SELECT user_id, model_id, agent_config FROM chat_sessions WHERE id = ? LIMIT 1`, [sessionId]);
     const s = sRows[0];
     if (!s || s.user_id !== userId) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不收 Muse 待办:不起 run、不写历史,待办也不标成已注入
+    if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     let sessionAgentConfig: any = {};
     try {
       const raw = s.agent_config;
@@ -452,6 +502,144 @@ router.post('/agent/special/muse/wake', authMiddleware, async (req: AuthRequest,
   }
 });
 
+// 收件箱里「后台停下了」那封信的卡:按编号现读这次停摆(停着 / 已恢复、欠着什么、补了什么)。
+router.get('/agent/special/muse/pause/:id', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    const { pauseView, readPause } = await import('../services/museQuota.js');
+    const pause = await readPause(req.user!.userId, String(req.params.id));
+    if (!pause) return void res.status(404).json({ detail: 'pause not found' });
+    res.json({ pause: pauseView(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId)) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'pause failed' });
+  }
+});
+
+async function superView(req:AuthRequest,slug:string,before?:string) {
+  const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
+  const file=statePath();
+  const cfg=loadSpecialAgentsConfig().muse;
+  const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
+  if(file!==statePath())throw Error('Account changed');
+  const { backgroundBucket } = await import('../services/superRuntime.js');
+  const view = await withChannelHolds(state(), cfg, Date.now(), backgroundBucket);
+  const needsLifePool = Object.values(view.minds).some(m => m.skip === 'budget' && m.denied?.lane === 'life');
+  const active = needsLifePool ? (await listAgents()).filter(a =>
+    valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
+  ).map(a => a.slug) : undefined;
+  if (file !== statePath()) throw Error('Account changed');
+  return { ...snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, cfg) };
+}
+/** 资料页要写明的两件事:选「跟随默认」时实际会用哪个模型(本机后台任务槽 → 云端后台默认 → 对话默认),以及卜算子是不是正连着失败。
+ *  读不出就不带这个字段,界面不猜;云端目录慢时不拖住整页。 */
+async function modelFacts(slug: string, cfg: { enabled: boolean; modelId: string }) {
+  const soon = async <T,>(task: Promise<T>): Promise<T | undefined> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([task, new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), 1500); })]); }
+    catch { return undefined; }
+    finally { clearTimeout(timer); }
+  };
+  const [followModel, actual] = await Promise.all([
+    soon(resolveBackgroundModelId('')),
+    slug === 'muse' && cfg.enabled ? soon(resolveBackgroundModelId(cfg.modelId)) : undefined,
+  ]);
+  const { museFailure, museUserId } = await import('../services/muse.js');
+  const failure = actual ? await soon(museFailure(actual)) : undefined;
+  const quotaPause = actual ? await soon((await import('../services/museQuota.js')).currentPause(museUserId(), actual)) : undefined;
+  return { ...(followModel && { followModel }), ...(failure && { failure }), ...(quotaPause && { quotaPause }) };
+}
+router.get('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    if (req.query.center === '1') {
+      const { center } = await import('../services/superCenter.js');
+      return void res.json(await center(req.user!.userId));
+    }
+    if (req.query.flags === '1') {
+      const { enabledSuperAgents, state } = await import('../services/superAgent.js');
+      return void res.json({ enabled: enabledSuperAgents(state(), loadSpecialAgentsConfig().muse.enabled) });
+    }
+    res.json(await superView(req,String(req.query.slug), typeof req.query.before === 'string' ? req.query.before : undefined));
+  } catch {
+    res.sendStatus(503);
+  }
+});
+router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.sendStatus(403);
+  try {
+    if (req.body.center) {
+      const { editCenter } = await import('../services/superCenter.js');
+      await editCenter(req.body.scope, req.body.center);
+      // Lane shares change every member's admission, same as the per-agent route below.
+      if (req.body.center?.key === 'shares')
+        (await import('../services/superRuntime.js')).cancelSuper();
+      kickMuse();
+      return void res.json({ ok: true });
+    }
+    const { slug, patch, approve, command } = req.body;
+    const { state, updatePreferences, valid, bindIdentity } = await import('../services/superAgent.js');
+    if (!valid(slug) || !(await (await import('../agents/agentRegistry.js')).getAgent(slug)))
+      return void res.sendStatus(400);
+    if(typeof command==='string' && !patch && !approve) {
+      const { control }=await import('../services/superAgent.js');
+      const {changeRoom}=await import('../services/superRooms.js');
+      state(s=>{
+        const [op,id]=command.split('/');
+        if(id)changeRoom(s,slug,id,op);
+        else control(s,slug,command);
+      });
+      (await import('../services/superRuntime.js')).cancelSuper(slug);
+      kickMuse();
+      return void res.json(await superView(req,slug));
+    }
+    if (typeof approve === 'string' && !patch) {
+      await (await import('../services/superRuntime.js')).approveActivity(req.user!.userId, slug, approve);
+      return void res.json(await superView(req,slug));
+    }
+    const cfg = loadSpecialAgentsConfig().muse;
+    const { total, ...prefs } = patch;
+    if (total !== undefined && (!Number.isInteger(total) || total < 0 || total > 100000000))
+      return void res.sendStatus(400);
+    const scope=typeof prefs.project==='string' && prefs.project ?
+      (await import('../services/superProject.js')).projectScope((await import('../tools/builtin/amadeus.js')).amadeusVaultPath(),prefs.project).scope:undefined;
+    const next = state((s) => {
+      bindIdentity(s,slug);
+      updatePreferences(s, slug, slug === 'muse' ? { enabled: cfg.enabled, model: cfg.modelId, ...prefs } : prefs);
+      if(scope)s.minds[slug].scope=scope;
+    });
+    const p = next.profiles[slug];
+    if (slug === 'muse' || total !== undefined)
+      saveSpecialAgentsConfig({
+        muse: {
+          ...(slug === 'muse' ? { enabled: p.enabled, modelId: p.model } : {}),
+          ...(total !== undefined ? { maxTokensPerWindow: total } : {}),
+        },
+      });
+    if (slug==='muse' && (prefs.model!==undefined || !p.enabled)) {
+      clearMuseCache();
+      (await import('../services/museHeartbeat.js')).resetHeartbeat();
+    }
+    (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
+    kickMuse();
+    res.json(await superView(req,slug));
+  } catch {
+    res.sendStatus(400);
+  }
+});
+
+router.get('/agent/special/muse/runtime', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (parseRemoteOrigin(req.headers)) return void res.status(403).json({ detail: 'Only on this computer' });
+  try {
+    res.json({ rounds: await museRuntimeLog() });
+  } catch {
+    res.status(500).json({ detail: 'Muse runtime log unavailable' });
+  }
+});
+
 // 最近几轮(面板「最近几轮」):只认本机 —— 带运行错误原文,远程投影本来就不回 lastError。
 router.get('/agent/special/muse/rounds', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
@@ -492,10 +680,15 @@ router.post('/agent/special/muse/space/placement', authMiddleware, async (req: A
 });
 
 // 盯任务规则(manage_automation 工具写入;面板列表+删除)。nextRunAt 服务端权威计算(时区/补发语义都在引擎)。
-router.get('/agent/special/muse/triggers', authMiddleware, async (_req: AuthRequest, res) => {
+router.get('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {
-    const list = await loadTriggers();
+    // 远程(手机经隧道等)读到的列表:模板来源只留 plugin / key / rev(商店来源只留 itemId / version / rev),本机参数与库路径不出去
+    const remote = !!parseRemoteOrigin(req.headers);
+    const list: MuseTrigger[] = (await loadTriggers()).map((t) => (remote && t.origin
+      ? { ...t, origin: t.origin.kind === 'market'
+        ? { kind: 'market' as const, itemId: t.origin.itemId, version: t.origin.version, rev: t.origin.rev }
+        : { kind: 'plugin-template' as const, plugin: t.origin.plugin, key: t.origin.key, rev: t.origin.rev } } : t));
     // notice = 引擎侧**不停用**的暂时性状态位(库不符 / 表暂时读不到 / where 列按名解析不到);
     // 与 disabledReason 互补:那条是「已经停了,为什么」,这条是「还开着,但为什么不动」(H3)。
     // 暂停原因(触发源没了 / 电脑历史关了)现算,关掉的那一刻面板就写明,不等下一 tick。
@@ -540,7 +733,28 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     // 插件给的 rule 对象里多余的键一进一出即蒸发。
     const actor = body.actor === 'plugin-ensure' ? 'plugin-ensure' : body.actor === 'user' ? 'user' : undefined;
     const vaultPath = amadeusVaultPath();
-    const v = validateTriggerInput(body, { allowToolCall: !isPlugin, vaultPath: vaultPath ?? undefined });
+    // 随包自动化模板:origin 只是出处记录,不当权限凭证。要人看过的模板草稿存成普通 w- 规则(带 origin 的请求只认非 plugin: id);
+    // plugin: 前缀的规则一律照旧不许 agent_run / send_message(不看 origin、不看 actor)。
+    let bodyOrigin: TriggerOrigin | undefined;
+    if (body.origin !== undefined && body.origin !== null) {
+      const po = parseOriginInput(body.origin, id);
+      if (!po.ok) return res.status(400).json({ detail: po.error });
+      bodyOrigin = po.value;
+    }
+    // 前置读无副作用(坏文件不改名搬走;是否新建、提交都在 upsertTrigger 的锁里对实际记录判)
+    const prev = id ? (await peekTriggers())?.find((x) => x.id === id) : undefined;
+    if (bodyOrigin?.kind === 'market' && prev) {
+      // 「换成新版」:启停沿用原规则(没写 enabled 就不当成「开」);库沿用原绑定,当前库不是它就拒,让用户切回去再换
+      if (body.enabled === undefined) body.enabled = prev.enabled;
+      const bound = (prev.cond as { vault?: unknown }).vault;
+      if (typeof bound === 'string' && bound && (vaultPath ?? '') !== bound) return res.status(409).json({ error: 'vault-mismatch', detail: 'This rule is bound to another vault; switch back to it first' });
+    }
+    // 插件的规则(plugin: id,或带模板来源的)可以带 tool_call,但只许那个插件自己的 automationSafe 工具(和执行时的归属核对同一口径;
+    // 来源在这里只收紧、不放行)。plugin: 前缀的 ensure 重放照旧不许 tool_call。
+    // 商店来源(origin.kind='market')不归任何插件:照普通用户规则判(用户在构建器里看过、存下 = 预批)。
+    const templatePlugin = (o: TriggerOrigin | undefined): string | undefined => (o?.kind === 'plugin-template' ? o.plugin : undefined);
+    const idPlugin = isPlugin ? id!.split(':')[1] : templatePlugin(bodyOrigin) ?? templatePlugin(prev?.origin);
+    const v = validateTriggerInput(body, { allowToolCall: !isPlugin || actor !== 'plugin-ensure', vaultPath: vaultPath ?? undefined });
     if (!v.ok) return res.status(400).json({ detail: v.error });
     if (v.value.agentSlug && !(await getAgent(v.value.agentSlug))) {
       return res.status(400).json({ detail: `agent "${v.value.agentSlug}" 不存在` });
@@ -548,7 +762,6 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     if (isPlugin && (v.value.agentSlug || v.value.actions?.some((a) => a.type === 'agent_run' || a.type === 'send_message'))) {
       return res.status(400).json({ detail: '插件规则不能起 agent run 或以 Agent 身份发消息' });
     }
-    const prev = id ? (await loadTriggers()).find((x) => x.id === id) : undefined;
     const senderActions = v.value.actions === undefined ? prev?.actions : v.value.actions;
     if (v.value.enabled || !prev) {
       for (const a of senderActions ?? []) {
@@ -561,8 +774,15 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
       if (a.type === 'agent_run' && !(await getAgent(a.agentSlug))) {
         return res.status(400).json({ detail: `agent "${a.agentSlug}" 不存在` });
       }
-      if (a.type === 'tool_call' && !isAutomationTool(a.tool)) {
+      if (a.type !== 'tool_call') continue;
+      // 插件规则里原样留着的步骤只在「关掉」时不再验:关规则 / 插件停用逐条关时工具可能已经不在了,关规则永远不许被挡住
+      // (执行器到点按实际解析到的实现核归属,不是本插件的就停用并说明)。
+      if (idPlugin && !v.value.enabled && prev?.actions?.some((p) => JSON.stringify(p) === JSON.stringify(a))) continue;
+      if (!isAutomationTool(a.tool)) {
         return res.status(400).json({ detail: `工具 "${a.tool}" 不可作自动化动作(不在白名单且未声明 automationSafe)` });
+      }
+      if (idPlugin && !pluginAutomationSafeTools(idPlugin).includes(a.tool)) {
+        return res.status(400).json({ detail: `tool_call step "${a.tool}" is not an automation-safe tool of this plugin` });
       }
     }
     // 监听列不能是公式/引用/投影列:它们的值不落盘,游标恒空 → 规则一次都不会触发(桌面构建器已经过滤,
@@ -582,8 +802,17 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
     // evaluate 都会把积压打出去),而且它兜不住换表那类身份变化(drain 的 setCursors 会把删掉的键合并写回)。
     // 真正与时序无关的防线是读端 museTriggers.cursorMismatch(游标自证 path/event/vault/cols)。
     const expectedRev = typeof body.expectedRev === 'string' && body.expectedRev ? body.expectedRev : undefined;
-    const r = await upsertTrigger(v.value, id, { allowPluginCreate: isPlugin, actor, expectedRev });
-    if (!r.ok && r.conflict) return res.status(409).json({ detail: r.error, trigger: { ...r.conflict, rev: triggerRev(r.conflict) } });
+    // 带 origin:服务端核模板在、版本对得上,补全 origin(参数类型、库),比出是否改过草稿;新建还是「换成新版」的提交、
+    // 同一模板只一条实例、已存的是不是同一份模板,都在 upsertTrigger 的锁里对实际记录判(严格读,坏文件拒绝、不新建)。
+    let originOpts: { origin?: TriggerOrigin; createEdited?: boolean } = {};
+    if (bodyOrigin) {
+      const fo = await originForSave(bodyOrigin, v.value, await defaultTemplateEnv(), prev?.origin?.kind === 'plugin-template' ? prev.origin.vault : undefined);
+      if (!fo.ok) return res.status(fo.status).json({ detail: fo.error, ...(fo.code ? { error: fo.code } : {}) });
+      originOpts = { origin: fo.origin, createEdited: fo.edited };
+    }
+    const r = await upsertTrigger(v.value, id, { allowPluginCreate: isPlugin, actor, expectedRev, ...originOpts });
+    if (!r.ok && r.gone) return res.status(409).json({ detail: 'This rule no longer exists' });
+    if (!r.ok && r.conflict) return res.status(409).json({ ...(r.error === 'instance-exists' ? { error: 'instance-exists' } : {}), detail: r.error, trigger: { ...r.conflict, rev: triggerRev(r.conflict) } });
     if (!r.ok) return res.status(id && !isPlugin ? 404 : 400).json({ detail: r.error });
     if (r.created && !isPlugin && actor !== 'plugin-ensure') ledger.inc('daily_muse', 'ruleCreatedUser');
     kickMuse(); // 新/改规则尽快被下一次巡检评估
@@ -664,6 +893,190 @@ router.post('/agent/special/automation/plugin-triggers/:pluginId/:key/emit', aut
   } catch (e: any) { res.status(404).json({ error: 'unknown_trigger', detail: e?.message }); }
 });
 
+// ── 插件随包自动化模板(plugins/automationTemplates.ts):只认这台电脑上的桌面引擎 ——
+// 云端(hostExec=false)404、手机自带引擎(phoneMode)与经隧道 / 代理来的(远程来源头)403、不是回环直连的 403。
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+function ensureThisComputer(req: AuthRequest, res: any): boolean {
+  if (!ensureLocal(res)) return false;
+  if (phoneMode() || parseRemoteOrigin(req.headers) || !LOOPBACK.has(String(req.socket?.remoteAddress ?? ''))) {
+    res.status(403).json({ ok: false, error: 'forbidden', detail: 'Only on this computer' });
+    return false;
+  }
+  return true;
+}
+const templateKeyOk = (k: unknown): k is string => typeof k === 'string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(k);
+
+router.get('/agent/special/automation/plugin-templates', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const plugin = String(req.query.plugin ?? '');
+  if (!isTemplatePluginId(plugin)) return res.status(400).json({ detail: 'plugin must be a plugin id of lowercase letters, digits and hyphens' });
+  try {
+    // ?sync=0(设置页只用这个):纯读,不同步、不写盘;规则文件 / 暂停账读不出来 → 500,不当成「没有实例」。
+    if (req.query.sync === '0') {
+      const r = await readPluginTemplates(plugin, await defaultTemplateEnv());
+      if (!r.ok) return res.status(500).json({ detail: r.error });
+      return res.json(templateListBody(plugin, r.templates, r.rules, r.blocked, r.paused));
+    }
+    // 不带 sync=0:列表时同步一次(没变化不写),响应用同步那份快照。
+    const sync = await syncPluginTemplates(plugin, await defaultTemplateEnv());
+    if (sync.changed.length) kickMuse();
+    if (sync.error || !sync.templates || !sync.rules) return res.status(500).json({ detail: sync.error ?? 'plugin templates failed' });
+    res.json(templateListBody(plugin, sync.templates, sync.rules, sync.blocked, (await pausedPlugins()).has(plugin)));
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'plugin templates failed' });
+  }
+});
+
+router.post('/agent/special/automation/plugin-templates/enable', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key)) return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin and key are required' });
+  try {
+    // 起 agent run / 以 agent 身份发消息的(代入后判)不在这里建:交回草稿,用户在构建器里看过再存成普通规则(带 origin)。
+    const r = await enableTemplate(plugin, body.key, body.params, body.locale === 'zh' ? 'zh' : 'en', await defaultTemplateEnv(), typeof body.rev === 'string' ? body.rev : undefined);
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, ...(r.detail ? { detail: r.detail } : {}), ...(r.draft ? { draft: r.draft } : {}) });
+    kickMuse();
+    res.json({ ok: true, trigger: { ...r.trigger, rev: triggerRev(r.trigger) } });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'enable template failed' });
+  }
+});
+
+router.post('/agent/special/automation/plugin-templates/reset', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key)) return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin and key are required' });
+  try {
+    const r = await resetTemplateInstance(plugin, body.key, await defaultTemplateEnv(), {
+      ...(typeof body.rev === 'string' ? { rev: body.rev } : {}),
+      ...(typeof body.expectedRev === 'string' ? { expectedRev: body.expectedRev } : {}),
+    });
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, detail: r.detail ?? r.error, ...(r.draft ? { draft: r.draft } : {}) });
+    kickMuse();
+    res.json({ ok: true, trigger: { ...r.trigger, rev: triggerRev(r.trigger) } });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'reset template failed' });
+  }
+});
+
+// 只读草稿(主窗口打开模板草稿只经它):什么都不建、不改,交回代入后的规则输入(带解析出的库)。
+router.post('/agent/special/automation/plugin-templates/draft', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key) || typeof body.rev !== 'string') return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin, key and rev are required' });
+  try {
+    const r = await draftTemplate(plugin, body.key, body.params, body.rev, body.locale === 'zh' ? 'zh' : 'en', await defaultTemplateEnv());
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, ...(r.detail ? { detail: r.detail } : {}) });
+    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'template draft failed' });
+  }
+});
+
+// 商店自动化条目的只读草稿(「添加到自动化」只经它):模板来自商店条目详情,按插件模板同一套校验与代入;什么都不建、不改。
+// 草稿带解析出的库与 origin(kind:'market'),构建器存成普通 w- 规则;origin 不放行任何东西。
+router.post('/agent/special/automation/template-draft', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  try {
+    const r = draftMarketTemplate(body.template, body.params, body.source, body.locale === 'zh' ? 'zh' : 'en', await defaultTemplateEnv());
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error, ...(r.detail ? { detail: r.detail } : {}) });
+    res.json({ ok: true, draft: r.draft, needsReview: r.needsReview, missing: r.missing });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'template draft failed' });
+  }
+});
+
+// 商店查「添加过没有 / 换新版」用的只读严格列表:只回带商店来源的规则摘要;规则文件读不出来 = 500(界面显示「暂时查不到」),
+// 不走普通列表那条会把坏文件挪走、当成空的宽松读。
+router.get('/agent/special/automation/market-rules', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  try {
+    const rules = (await loadTriggersStrict()).filter((t) => t.origin?.kind === 'market').map((t) => {
+      const o = t.origin as MarketOrigin;
+      const vault = (t.cond as { vault?: unknown }).vault;
+      return { id: t.id, ruleRev: triggerRev(t), itemId: o.itemId, version: o.version, rev: o.rev, enabled: t.enabled, observe: !!t.observe, ...(typeof vault === 'string' && vault ? { vault } : {}), ...(o.params ? { params: o.params } : {}) };
+    });
+    res.json({ ok: true, rules });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'rules-unreadable', detail: e?.message || 'rules unreadable' });
+  }
+});
+
+// 「发布到商店」:一条规则导出成模板格式(只读;规则文件读不出来 = 500,不当成没有这条)。
+router.post('/agent/special/automation/export', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const id = typeof req.body?.id === 'string' ? req.body.id : '';
+  if (!id) return res.status(400).json({ ok: false, error: 'bad-request', detail: 'id is required' });
+  try {
+    const t = (await loadTriggersStrict()).find((x) => x.id === id);
+    if (!t) return res.status(404).json({ ok: false, error: 'not-found', detail: 'This rule no longer exists' });
+    const r = exportRuleTemplate(t);
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error, detail: r.detail });
+    res.json({ ok: true, template: r.template, replaced: r.replaced, ...(r.maxParams ? { maxParams: r.maxParams } : {}) });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'export failed' });
+  }
+});
+
+// 设置页「自动化」组的开关:只翻一条模板实例的 enabled(用户语义),不碰内容、不记 edited。规则不在了 / 不是这份模板的 → 409,不重建。
+router.post('/agent/special/automation/plugin-templates/set-enabled', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureThisComputer(req, res)) return;
+  const body = req.body || {};
+  const plugin = String(body.plugin ?? '');
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!isTemplatePluginId(plugin) || !templateKeyOk(body.key) || !id || typeof body.enabled !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'bad-request', detail: 'id, plugin, key and enabled are required' });
+  }
+  try {
+    if (body.enabled) {
+      // 打开 = 让规则更活跃:和规则保存同一套闸(以 Agent 身份发消息的发件人、监听列预检),按现在存着的那份判
+      const prev = (await peekTriggers())?.find((x) => x.id === id);
+      for (const a of prev?.actions ?? []) {
+        if (a.type !== 'send_message') continue;
+        const error = await automationSenderError(a);
+        if (error) return res.status(400).json({ ok: false, error: 'invalid-rule', detail: error });
+      }
+      const vault = (prev?.origin?.kind === 'plugin-template' ? prev.origin.vault : undefined) ?? (prev?.cond as { vault?: string } | undefined)?.vault;
+      const env = await defaultTemplateEnv();
+      if (prev && vault && env.precheck) {
+        const bad = await env.precheck({ ...prev, enabled: true } as unknown as Parameters<NonNullable<typeof env.precheck>>[0], vault, prev);
+        if (bad) return res.status(400).json({ ok: false, error: 'invalid-rule', detail: bad });
+      }
+    }
+    const r = await setTemplateInstanceEnabled(id, plugin, body.key, body.enabled);
+    if (!r.ok) return res.status(409).json({ ok: false, error: 'rule-gone', detail: 'This rule no longer exists' });
+    if (r.trigger.enabled) kickMuse();
+    res.json({ ok: true, trigger: { ...r.trigger, rev: triggerRev(r.trigger) }, pausedByPlugin: !!r.trigger.pausedByPlugin });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'switching the rule failed' });
+  }
+});
+
+// 插件停用 / 启用:只翻该插件模板实例(按 origin.plugin,含 w- id)的开关,不整量重存,先记暂停账(见 setTemplateInstancesEnabled)。
+// seq = 界面点下去那一刻的毫秒时间戳:同一插件只认 ≥ 见过的最大值,旧的回 409 stale-seq、不执行(界面据此销账)。
+const templatesSwitch = (on: boolean) => async (req: AuthRequest, res: any) => {
+  if (!ensureThisComputer(req, res)) return;
+  const plugin = String(req.body?.plugin ?? '');
+  const seq = req.body?.seq;
+  if (!isTemplatePluginId(plugin) || typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) {
+    return res.status(400).json({ ok: false, error: 'bad-request', detail: 'plugin and seq are required' });
+  }
+  try {
+    const ids = await setTemplateInstancesEnabled(plugin, on, seq);
+    if (ids.length && on) kickMuse();
+    res.json({ ok: true, ids });
+  } catch (e: any) {
+    if (e instanceof StalePluginSeq) return res.status(409).json({ ok: false, error: 'stale-seq', detail: 'A newer switch of this plugin already happened' });
+    res.status(500).json({ ok: false, error: 'failed', detail: e?.message || 'switching templates failed' });
+  }
+};
+router.post('/agent/special/automation/plugin-templates/pause', authMiddleware, templatesSwitch(false));
+router.post('/agent/special/automation/plugin-templates/resume', authMiddleware, templatesSwitch(true));
+
 // 触发源目录(自动化画布的类型菜单直接从这里出)。电脑那组:本平台没有电脑历史 = 不给(Linux);关着 = 给但 available:false,界面灰掉。
 router.get('/agent/special/automation/sources', authMiddleware, async (_req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
@@ -700,6 +1113,15 @@ router.get('/agent/special/automation/actions', authMiddleware, async (_req: Aut
 });
 
 // 执行账本(动作链规则的「触发记录」;agent run 类记录仍走 automation/runs)。
+router.get('/agent/special/automation/executions/:executionId/runs/:runId', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const reply = await executionReply(req.query.triggerId, req.params.executionId, req.params.runId);
+    if (!reply) { res.sendStatus(404); return; }
+    res.json(reply);
+  } catch { res.sendStatus(503); }
+});
 router.get('/agent/special/automation/executions', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   try {
@@ -855,7 +1277,8 @@ router.get('/agent/special/muse/cards', authMiddleware, async (req: AuthRequest,
   if (!ensureLocal(res)) return;
   try {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    res.json({ cards: await listMuseCards(req.user!.userId, status) });
+    const cards = await listMuseCards(req.user!.userId, status, !!parseRemoteOrigin(req.headers));
+    res.json({ cards });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'cards failed' }); }
 });
 
@@ -863,7 +1286,8 @@ router.get('/agent/special/muse/cards/:id', authMiddleware, async (req: AuthRequ
   if (!ensureLocal(res)) return;
   try {
     const card = await getMuseCard(req.user!.userId, req.params.id);
-    if (!card) return res.status(404).json({ detail: 'card not found' });
+    if (!card || (card.payload.configProposal && (parseRemoteOrigin(req.headers) || !configVisible(card.payload))))
+      return res.status(404).json({ detail: 'card not found' });
     res.json({ card });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'card failed' }); }
 });
@@ -882,7 +1306,22 @@ router.post('/agent/special/muse/cards/:id/decide', authMiddleware, async (req: 
       reason: b.action === 'dismiss' ? museDismissReason(b.reason) : undefined,
     });
     if (!r.ok) return res.status(r.status).json({ error: r.error, detail: r.detail });
-    if (r.card.kind === 'settings' || r.card.kind === 'intro') kickMuse(); // 心跳 / 作息变了:巡检节奏下一轮就跟上
+    if (r.card.kind === 'settings' && b.action === 'apply_config') {
+      const key = r.card.payload.configProposal.key;
+      if (['enabled', 'modelId', 'cacheKeepaliveMinutes', 'mode', 'addFolder', 'removeFolder'].includes(key)) {
+        clearMuseCache();
+        (await import('../services/museHeartbeat.js')).resetHeartbeat();
+      }
+      if (key === 'enabled' && r.card.payload.configProposal.value) void ensureMuseAgent().catch(() => {});
+      const shared = key === 'maxTokensPerWindow' || key === 'tokenBudgetWindowHours';
+      (await import('../services/superRuntime.js')).cancelSuper(shared ? undefined : 'muse');
+    }
+    if (r.card.kind === 'settings' && (b.action === 'apply_cloud' ||
+        (b.action === 'apply_routine' && r.card.payload.routineProposal?.choice?.heartbeat_minutes !== undefined))) {
+      (await import('../services/museHeartbeat.js')).resetHeartbeat();
+      clearMuseCache();
+    }
+    if ((r.card.kind === 'settings' && b.action !== 'dismiss') || r.card.kind === 'intro') kickMuse(); // 心跳 / 作息变了:巡检节奏下一轮就跟上
     res.json({ ok: true, card: r.card, ...(r.trigger ? { trigger: r.trigger } : {}) });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'decide failed' }); }
 });

@@ -61,6 +61,9 @@ registerMessages({
   'ob3.theme.desc': { zh: '整个 Forsion 跟着变，后面几页就是你选的样子。以后在 设置 › 外观 里改。', en: 'All of Forsion follows it, starting with the next screens. Change it any time in Settings › Appearance.' },
   'ob3.theme.descPhone': { zh: '点了马上生效。以后在 设置 › 外观 里改。', en: 'Changes apply right away. Change them later in Settings › Appearance.' },
   'ob3.theme.style': { zh: '风格', en: 'Style' },
+  'ob3.theme.glassOff': { zh: '关', en: 'Off' },
+  'ob3.theme.glassOn': { zh: '开', en: 'On' },
+  'ob3.theme.glassHint': { zh: '开着时面板半透明，后面的内容会模糊。关掉更省电。', en: 'Panels blur what is behind them. Off saves power.' },
   'ob3.theme.fontHint': { zh: '字体在 设置 › 外观 里', en: 'Fonts are in Settings › Appearance' },
 
   // ③ 关于你
@@ -119,7 +122,7 @@ registerMessages({
   'ob3.muse.modelNotBg': { zh: '{model} 不计入后台额度，用的是 AI 额度', en: '{model} doesn’t count toward the background quota and uses your AI quota' },
   'ob3.quota.title': { zh: '额度怎么算', en: 'How quota works' },
   'ob3.quota.main': { zh: 'AI 额度：账号每天、每周能用的量，聊天和大多数任务都从这里扣。', en: 'AI quota: what your account can use each day and week. Chats and most tasks draw from it.' },
-  'ob3.quota.bg': { zh: '后台额度：Forsion 账号额外赠送，相当于 AI 额度的 {share}%（每天、每周各一份），只在{muse}和自动化用 {model} 时扣。', en: 'Background quota: Forsion accounts get an extra {share}% of the AI quota, daily and weekly. It’s used only when {muse} and automations run on {model}.' },
+  'ob3.quota.bg': { zh: '后台额度：Forsion 账号额外赠送，相当于 AI 额度的 {share}%（每天、每周各一份），只在 Super Agent（含{muse}）和自动化用 {model} 时扣。', en: 'Background quota: Forsion accounts get an extra {share}% of the AI quota, daily and weekly. It’s used only when Super Agents (including {muse}) and automations run on {model}.' },
   'ob3.quota.more': { zh: '不够用时，可以「从 AI 额度转入」一部分，或打开「用完后改用 AI 额度继续」，都在 Forsion 云端 › 额度与积分。', en: 'Running low? Use “Move from AI quota”, or turn on “Continue with AI quota when used up”. Both are in Forsion Cloud › Quota & points.' },
   'ob3.quota.other': { zh: '{muse}用别的模型时，直接扣 AI 额度。', en: 'When {muse} uses another model, it draws on your AI quota directly.' },
   'ob3.muse.modelCloudOption': { zh: '跟随云端', en: 'Follow the cloud' },
@@ -152,8 +155,6 @@ registerMessages({
   'ob3.roster.off': { zh: '已停用', en: 'Off' },
   'ob3.roster.manage': { zh: '在 Agents 里管理', en: 'Manage in Agents' },
   'ob3.roster.manageQueued': { zh: '引导结束后打开 Agents', en: 'Opens Agents after setup' },
-  'ob3.historian.name': { zh: '史官', en: 'Historian' },
-  'ob3.historian.desc': { zh: '后台给会话起标题、写摘要、整理记忆', en: 'Titles chats, writes summaries and tidies memory in the background' },
   'ob3.ch.title': { zh: '电脑历史', en: 'Computer history' },
   'ob3.ch.lead': { zh: '开了它，{muse}才看得到你在 Forsion 之外做的事。默认开启，可随时暂停或清除。', en: 'With this on, {muse} can see what you do outside Forsion. On by default; pause or clear it any time.' },
   'ob3.ch.leadOff': { zh: '开了它，{muse}才看得到你在 Forsion 之外做的事。可随时暂停或清除。', en: 'With this on, {muse} can see what you do outside Forsion. Pause or clear it any time.' },

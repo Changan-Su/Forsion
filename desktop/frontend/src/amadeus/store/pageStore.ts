@@ -1,4 +1,6 @@
+import { requestLink } from '../lib/linkRequest'
 import { vaultKindOf } from '@amadeus/store/vaultKind'
+import { holdInteraction } from '../../services/interactionLock'
 import { createContext, useContext } from 'react'
 import { create, useStore } from 'zustand'
 import type { FocusPlace } from '../blocks/registry'
@@ -51,6 +53,7 @@ registerMessages({
   'pagestore.notify.movedToTrash': { zh: '已移入回收站', en: 'Moved to trash' },
   'pagestore.birth.failed': { zh: '没能新建「{name}」：{reason}', en: 'Couldn’t create "{name}": {reason}' },
   'pagestore.birth.unknown': { zh: '文件没有建成', en: 'the file wasn’t created' },
+  'pagestore.rename.vaultChanged': { zh: '智库已切换，请在原智库里重命名。', en: 'The vault has changed. Rename the note in its original vault.' },
   'pagestore.birth.vaultChanged': { zh: '等插件准备内容时换了智库', en: 'the library changed while a plugin was preparing it' },
   'pagestore.birth.createdAway': { zh: '已新建「{name}」', en: 'Created "{name}"' },
   'pagestore.birth.open': { zh: '打开', en: 'Open' },
@@ -337,7 +340,7 @@ interface PageState {
    *  带时刻的媒体 / 插件接管的文件类型)都在新标签页打开;交给系统程序的附件、外链、未解析的照原路径,newTab 不适用。
    *  opts.split(编辑器里点双链的默认,2026-10-13 用户定):应用内打开的**文件**(PDF / 多维表 / 白板 / 带时刻的媒体 /
    *  插件接管的文件类型)开在旁边那半屏,笔记留在原地;笔记目标不认它(照旧就地打开),图片不算。 */
-  openWikiLink(name: string, sourcePath?: string, opts?: { newTab?: boolean; split?: boolean }): void
+  openWikiLink(name: string, sourcePath?: string, opts?: { newTab?: boolean; split?: boolean; legacySplit?: boolean }): void
   /** 未解析 [[链接]] 点击后的待确认创建请求(确认框据此渲染)。 */
   pendingWikiCreate: { name: string; sourcePath: string | null } | null
   /** 确认创建:裸名 → 源笔记 .fd 子笔记;带路径 → 按链接写明的精确路径;无源 → vault 根。 */
@@ -350,7 +353,9 @@ interface PageState {
   birthAndOpen(path: string): Promise<void>
   /** 在 parentPath 的 .fd 里建子笔记(名字对全库 pageKey 与 .fd 内文件双重去重,同步父 children),
    *  返回新 vault 相对路径;不导航。「在笔记内创建文件」的统一落点。 */
-  createChildNote(parentPath: string, name: string): Promise<string>
+  /** 在父笔记的 .fd 里建子笔记(斜杠「页面」、左栏 ＋、块菜单「转换为 › 页面」共用一个落点)。
+   *  opts.body 给了 = 带内容出生(块转页面):不问插件出生钩子、不抢标题焦点。 */
+  createChildNote(parentPath: string, name: string, opts?: { body?: string }): Promise<string>
   /** 重算并写回 parent 的 frontmatter children(= .fd 直接子文件清单;父笔记开着时走内存路径)。 */
   syncFdChildren(parentNotePath: string): Promise<void>
   /** 对一批路径,找各自所属 .fd 的父笔记并同步 children(去重)。 */
@@ -455,6 +460,8 @@ function hydrate(page: LoadedPage): {
  *  (dashboardSurface)用它把「渲染仪表盘」与「住在库里」解耦:没有打开的笔记库也能开,手排的布局
  *  由插件自己持久化。有 sink 的作用域**绝不**碰 amadeus.savePage/loadPage。 */
 export interface PageStoreOptions {
+  /** A stale listing must never recreate a deleted home on mobile. */
+  existingOnly?: boolean
   sink?: (path: string, manifest: PageManifest, contents: Record<string, string>) => Promise<void> | void
 }
 
@@ -641,6 +648,19 @@ function makePageStore(opts: PageStoreOptions = {}) {
     else set({ activeNotePath: null }) // 空库:清编辑器,防旧库笔记误存新根
   }
 
+  // Relative writes still address the old vault until the main-process switch completes.
+  // Match online switches: finish pending edits and prevent new UI input until remount.
+  const switchFlushedVault = async (open: () => Promise<VaultInfo | null>, side: 'local' | 'cloud') => {
+    const release = typeof document !== 'undefined' && document.body ? holdInteraction() : undefined
+    try {
+      await flushAllScopes(true)
+      const info = await open()
+      if (info) await mountSwitched(info, side)
+    } finally {
+      release?.()
+    }
+  }
+
   return {
     vaultRoot: null,
     onlineVault: null,
@@ -749,10 +769,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         }
         // 与 switchVaultSide 同理:换根前先把各面板的待存内容写回【旧根】。
         // 这里的 flush 放在弹目录选择框之前,用户取消了也无害(本来就该落盘)。
-        await flushAllScopes(true)
-        const info = await amadeus.openVault()
-        // 用户手选文件夹 = 本地侧(主进程记进智库清单)。
-        if (info) await mountSwitched(info, 'local')
+        await switchFlushedVault(() => amadeus.openVault(), 'local')
       } catch (e) {
         set({ error: String(e) })
       }
@@ -765,8 +782,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       if (!amadeus.switchVault || root === get().vaultRoot) return
-      await flushAllScopes(true) // 同 switchVaultSide:先在【旧根】落盘
-      await mountSwitched(await amadeus.switchVault(root), 'local')
+      await switchFlushedVault(() => amadeus.switchVault!(root), 'local')
     },
 
     async createLocalVault(name) {
@@ -776,8 +792,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       if (!amadeus.createVault) return
-      await flushAllScopes(true)
-      await mountSwitched(await amadeus.createVault(name), 'local')
+      await switchFlushedVault(() => amadeus.createVault!(name), 'local')
     },
 
     async restoreVault(opts) {
@@ -867,9 +882,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         // 切根前必须先把待存内容在【旧根】落盘并等掉在途写:保存走「相对路径 + 当前根」,
         // 根先换会把旧库活动页原样写进新库(本地页凭空复制进云端库、再被在线同步推上服务器)。
         // **所有面板**都要 flush —— 分屏后隔壁面板各有一份 store 和一个防抖定时器。
-        await flushAllScopes(true)
-        const info = await api.switchSide(side)
-        if (info) await mountSwitched(info, side)
+        await switchFlushedVault(() => api.switchSide!(side), side)
       } catch (e) {
         set({ error: String(e) })
       }
@@ -917,7 +930,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       checkCancelled()
       if (seq !== loadSeq || get().pendingPage !== path) return
       try {
-        const page = await amadeus.loadPage(path)
+        const page = await (opts.existingOnly ? amadeus.readPage(path) : amadeus.loadPage(path))
         checkCancelled()
         if (seq !== loadSeq || get().pendingPage !== path) return // 新导航或路径变更已经取代本次读取
         set({ activePage: path, pendingPage: null, ...hydrate(page), status: 'ready' })
@@ -1114,18 +1127,20 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 兜底:各处先自己拿完整内文认(窗口标题在别名那一格,多数调用方到这里已经把别名剥掉了,只剩应用)。
       const appRef = parseAppRefInner(raw)
       if (appRef) { void window.tangu?.appRefs?.open(appRef); return }
+      const follow = (): boolean => requestLink({ inner: raw, src, newTab: opts?.newTab, split: opts?.split })
+      const media = parseMediaLinkInner(raw)
+      if (!media && follow()) return
       // PDF 目标 [[report.pdf#page=N]] → 应用内 PDF 阅读器(必须先接住 raw:linkTarget 会砍掉 #page=)。
       const pdf = parsePdfLinkInner(raw)
       if (pdf) {
         const pdfFile = resolveFileName(pdf.target, get().files, src)
-        if (pdfFile) window.dispatchEvent(new CustomEvent('amadeus:open-pdf', { detail: { path: pdfFile, page: pdf.loc?.page, q: pdf.loc?.q, newTab: opts?.newTab, split: opts?.split } }))
+        if (pdfFile) window.dispatchEvent(new CustomEvent('amadeus:open-pdf', { detail: { path: pdfFile, page: pdf.loc?.page, q: pdf.loc?.q, newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit } }))
         return // 是 PDF 链接:命中即开;未命中也不落「创建笔记」兜底(带 # 的名字无意义)
       }
       // 媒体时刻锚 [[lecture.mp4#t=95]] → 先问本页有没有这个播放器(就地 seek,不重建元素);
       // 没人接 → 开独立的 amadeus-media 视图(方案 P1,2026-08-28 落地)。在此之前这里回落系统
       // 播放器,时间戳静默丢失 —— 那是本轮修掉的另一半 bug(聊天引用条是同一个病的第一半)。
       // 必须先接住 raw:linkTarget 会砍掉 `#t=`,与上面 PDF 分支同一个坑。
-      const media = parseMediaLinkInner(raw)
       if (media) {
         const hit = resolveFileName(media.target, get().files, src)
         if (hit && media.loc && !opts?.newTab) { // 新标签页打开:不找本页的播放器,直接另开
@@ -1136,12 +1151,13 @@ function makePageStore(opts: PageStoreOptions = {}) {
           window.dispatchEvent(ev)
           if ((ev.detail as { handled: boolean }).handled) return
         }
+        if (hit && follow()) return
         // 应用内播放器。裸 `[[a.mp4]]` 也走这里(2026-10-13 用户定:文件类双链点了开在旁边的分屏;此前只有带时刻锚的
         // 才开应用内、裸链交系统播放器,那样「开在旁边」对它就是一句空话)。
         // 动态 import:amadeusNav 反向 import 本模块,静态引会绕出模块环。
         if (hit) {
           const loc = media.loc ?? undefined
-          void import('../../amadeusNav').then((m) => m.openMedia(hit, loc, { newTab: opts?.newTab, split: opts?.split }))
+          void import('../../amadeusNav').then((m) => m.openMedia(hit, loc, { newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit }))
         }
         return // 带 # 的名字落「创建笔记」兜底无意义,同 PDF 分支
       }
@@ -1159,7 +1175,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 会把已有画板文件覆盖成空笔记。
       if (isDrawingPath(raw)) {
         const hit = resolveFileLink(raw, get().files, src)
-        window.dispatchEvent(new CustomEvent('amadeus:open-drawing', { detail: { path: hit ?? raw, newTab: opts?.newTab, split: opts?.split } }))
+        window.dispatchEvent(new CustomEvent('amadeus:open-drawing', { detail: { path: hit ?? raw, newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit } }))
         return
       }
       // 笔记内锚点(评审 L-05):`[[笔记#标题]]` / `[[笔记#^块]]` / `[[#标题]]`(笔记名为空 = 本页)。
@@ -1199,9 +1215,9 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 「新标签页 / 开在旁边」对这些文件全是空话。handled 回执:没挂监听的宿主照旧直交系统程序,不能点了没反应。
       const file = resolveFileName(wanted, get().files, src)
       if (file) {
-        if (/\.db$/i.test(file)) window.dispatchEvent(new CustomEvent('amadeus:open-db', { detail: { path: file, newTab: opts?.newTab, split: opts?.split } }))
+        if (/\.db$/i.test(file)) window.dispatchEvent(new CustomEvent('amadeus:open-db', { detail: { path: file, newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit } }))
         else {
-          const ev = new CustomEvent('amadeus:open-file', { detail: { path: file, newTab: opts?.newTab, split: opts?.split, handled: false } })
+          const ev = new CustomEvent('amadeus:open-file', { detail: { path: file, newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit, handled: false } })
           window.dispatchEvent(ev)
           if (!(ev.detail as { handled: boolean }).handled) void amadeus.openVaultFile?.(file)?.catch(() => {})
         }
@@ -1215,7 +1231,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 事件解耦同 open-db:渲染层不 import 宿主的 openFile(无监听的宿主静默)。
       const vaultHit = resolveVaultPath(wanted, get().files, src) ?? resolveVaultPath(`${wanted}.md`, get().files, src)
       if (vaultHit) {
-        window.dispatchEvent(new CustomEvent('amadeus:open-file', { detail: { path: vaultHit, newTab: opts?.newTab, split: opts?.split } }))
+        window.dispatchEvent(new CustomEvent('amadeus:open-file', { detail: { path: vaultHit, newTab: opts?.newTab, split: opts?.split ?? opts?.legacySplit } }))
         return
       }
       // 共享页里的范围外双链:对方看不到这一页,别问要不要新建。
@@ -1270,7 +1286,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       set({ pendingWikiCreate: null })
     },
 
-    async createChildNote(parentPath, name) {
+    async createChildNote(parentPath, name, opts) {
       await get().flushSave() // 父笔记先落盘(正文与新子文件同批可见)
       const fd = fdDirOf(parentPath)
       const stem = name.trim().replace(/[\\/]/g, '').replace(/\.md$/i, '') || translate('amadeus.default.note')
@@ -1285,9 +1301,12 @@ function makePageStore(opts: PageStoreOptions = {}) {
       const path = `${fd}/${base}.md`
       // 素文件出生(G4-12);mkdir -p 语义:desktop atomicWrite / cloud materializeParents / mobile recursive。
       // 没建成(已提示)→ 抛:调用方都会拿这个路径去插链接 / 打开,不许交出一篇不存在的笔记。
-      if ((await birthNoteFile(path, { ask: true })) === 'failed') throw new Error(`create failed: ${path}`)
+      const withBody = opts?.body != null
+      // 带内容出生只认「真由这一次建出来」:'exists' 说明去重之后仍被别人抢先占了这个名字,不能把块写进别人的笔记。
+      const born = await birthNoteFile(path, withBody ? { initial: opts!.body } : { ask: true })
+      if (born === 'failed' || (withBody && born !== 'created')) throw new Error(`create failed: ${path}`)
       await get().syncFdChildren(parentPath) // 内含 refreshStructure
-      requestTitleFocus(path) // 打开后落光标到标题栏(调用方负责导航)
+      if (!withBody) requestTitleFocus(path) // 打开后落光标到标题栏(调用方负责导航)
       return path
     },
 
@@ -1971,7 +1990,7 @@ export function navigateToNote(path: string): boolean {
  *  (birthAndOpen / createChildNote / 没有日记模板的日记)。笔记视图加行不问:调用方随后写属性或整份复制内容进去。
  *  同一路径的出生排成一条队:问插件可能要等用户回答,等的途中别处(插件在 initial 里调 createPage、用户又点一次新建)
  *  按陈旧的 pages 挑中同一个 untitled.md —— 等前一个落定再判,它就看到「已存在」。 */
-export function birthNoteFile(path: string, opts?: { ask?: boolean }): Promise<'created' | 'exists' | 'failed'> {
+export function birthNoteFile(path: string, opts?: { ask?: boolean; initial?: string }): Promise<'created' | 'exists' | 'failed'> {
   // 发起时的库根跟着这一单走(Codex 复核 P1):排在前一单后面的这一单,轮到它时库若已换,就不建 —— 否则落进新库。
   const root = usePageStore.getState().vaultRoot
   const key = `${root ?? ''}\u0000${path}`
@@ -1991,7 +2010,7 @@ function notePluginCreated(pluginId: string, path: string, root: string | null):
   else markPluginCreated(pluginId, path)
 }
 
-async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?: boolean }): Promise<'created' | 'exists' | 'failed'> {
+async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?: boolean; initial?: string }): Promise<'created' | 'exists' | 'failed'> {
   const failed = (reason: string): 'failed' => {
     const name = (path.split('/').pop() ?? path).replace(/\.md$/i, '')
     if (typeof window !== 'undefined') {
@@ -2004,7 +2023,7 @@ async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?
   if (!sameVault()) return failed(translate('pagestore.birth.vaultChanged'))
   const cur = await amadeus.readTextFile?.(path)?.catch(() => null)
   if (cur != null) return 'exists'
-  let initial = ''
+  let initial = opts?.initial ?? '' // 块转页面:内容随出生这一写落盘(仍是仅新建,不覆盖已有文件)
   let filledBy: string | null = null
   let expectedRoot: string | null = null
   if (opts?.ask && hasNoteBirthProviders()) {
@@ -2156,6 +2175,22 @@ export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: b
   ])
 }
 
+/** File tree and database note rows can rename a note being edited in another panel. */
+export async function renameNoteWithEditors(path: string, newName: string): Promise<string> {
+  const root = usePageStore.getState().vaultRoot
+  await flushAllScopes(true)
+  const release = await holdNotePath(path)
+  let to: string | null = null
+  try {
+    if (usePageStore.getState().vaultRoot !== root) throw new Error(translate('pagestore.rename.vaultChanged'))
+    const next = await amadeus.renamePageFile(path, newName)
+    if (next !== path) to = next
+    return next
+  } finally {
+    await release(to)
+  }
+}
+
 /** 多维表(dbStore 500ms)与白板(drawingStore 800ms)的防抖写也不在 scope store 里。动文件之前不冲的话,
  *  计时器照旧烧到**旧路径**:db:write-cas 与白板写都是缺文件即新建 —— 挪走 / 改名留下幽灵文件、删除把
  *  回收站里的文件建回来(2026-09-16)。之后攥着旧路径的条目由两个 store 各自订阅路径广播改指 / 标缺失。 */
@@ -2171,7 +2206,7 @@ async function flushFileStores(strict = false, retainOnlineDb = false): Promise<
  *  (scope store 的 _holdForMove)一起 —— 主进程挪完文件旧路径就没了,渲染层要等 IPC 回来才改指,中间的防抖写会把
  *  旧路径写活(v3:savePage 缺文件即建 = 原文件夹复活一篇)/ 进原文件夹的冲突副本(v4)。返回放手函数,to = 挪成了的
  *  新路径(没挪成给 null);必须在 remapScopePaths **之前** await。面板在按住时取好:期间关掉的照样交接。 */
-async function holdNotePath(path: string, kind: 'file' | 'prefix' = 'file'): Promise<(to: string | null) => Promise<void>> {
+export async function holdNotePath(path: string, kind: 'file' | 'prefix' = 'file'): Promise<(to: string | null) => Promise<void>> {
   movesInFlight++
   const [unified, scoped] = await Promise.all([
     holdUnifiedPath(path, kind),
@@ -2363,7 +2398,7 @@ export function pageStoreFor(scope: string, opts?: PageStoreOptions): PageStoreA
     pendingDispose.delete(scope) // 重领养:取消在途摘表,旧 finalizer 作废
     return s
   }
-  s = makePageStore(opts) // opts 只在首次建店时生效(内存作用域由挂载方先建、再被子树 useScopedPageStore 领用)
+  s = makePageStore(scope.startsWith('home-vault-') ? { ...opts, existingOnly: true } : opts) // opts 只在首次建店时生效(内存作用域由挂载方先建、再被子树 useScopedPageStore 领用)
   const seed = stores.values().next().value // 任取一个已有的:仓库级字段在它们之间恒等
   if (seed) s.setState(vaultSlice(seed.getState()))
   stores.set(scope, s)

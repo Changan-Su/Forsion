@@ -1,5 +1,22 @@
 # More host APIs: list sources, Tangu, calendar, Spaces, home, databases, Floating Panel, Coding Studio sandbox, account, assets, whiteboard, Chat Box, startup appearance, LCL layout
 
+## Access the host through `ctx.host`
+
+Use `ctx.host.commands` for command registration and processors, `ctx.host.signals` for subscriptions,
+`ctx.host.data` for your data and services, `ctx.host.ui` for views and mounts, and `ctx.host.menu` for menus.
+These shallowly frozen groups expose the final context members. For example,
+`ctx.host.commands.registerCommand === ctx.registerCommand` and `ctx.host.ui.surface === ctx.ui`.
+Register once. Check members before use, for example `const storage = ctx.host?.data.storage ?? ctx.storage`.
+Older hosts may omit the handle. Web and mobile share the groups with platform-specific capabilities.
+Desktop issues an identity at activation. Discard old references on reload. The reserved `hostApi` manifest field has no effect.
+If the host cannot issue an identity, `ctx.host` remains available and its methods work as usual.
+Requests for that activation use the legacy bridge and may appear in legacy access records.
+
+Each desktop instance keeps its own local records of legacy attempts.
+Direct cross-plugin storage and JSON access, direct peeks and grant writes may produce local legacy notices.
+Developer mode and dev copies show counts of attempts, including failures. Stack attribution is approximate.
+Unknown callers stay in the aggregate log. Existing restrictions still apply.
+
 Moved out of SKILL.md (2026-11-23) verbatim. Most sections here point on to a dedicated reference file; read that one for the contract.
 
 **Where "见下 / 见上 / below" pointers in this file land** (the sections moved apart on 2026-11-23): Selection bar, View modes, Tooltips, Drop indicators, Host parts, Settings parts, dashboard, `ctx.table.mount` → `host-ui-mounts.md`; 没有活动库, 外观开关, dispose 契约, 自绘浮层, pointer math → `view-runtime-rules.md`; 只读全库查询, onVaultEvent, 二进制资源, working folder, Templates and new notes → `vault-and-assets.md`; 前置条件 / onboarding.requires, requiresPlugins, 双语与图标, 上手提示 / guide, 主页小组件 / widgets → `manifest-declarations.md`; 统一左栏列表源, Floating Panel, Startup appearance, 共享账号, Whiteboard, Chat Box, LCL layout → `more-host-apis.md`; 当前模型, Agent 状态 / 名册, 开新对话, Agent Desk, 摘要栏, 自动化 → `tangu-host-apis.md`; 日历叠加源 → `calendar-overlays.md`; 日历 / 待办其余入口 → `calendar-todo-entries.md`; Space 与 Ribbon, 主页宿主件 → `spaces-and-home.md`; 全库多维表与笔记任务 → `databases-note-tasks.md`; 编辑器 / loadData / 块表面 → `note-editor-surfaces.md`; Tool result cards, Process-row sentences → `tool-cards.md`; where a surface's data comes from → `host-data-sources.md`. All in `references/`.
@@ -87,7 +104,7 @@ ctx.calendar?.ensureMember(`${ctx.app.workFolder()}/任务表.db`, 'c-date' /* �
 
 ### 日历 / 待办类插件的其余入口(2026-10-17 盘点)
 
-Jump to a heading (`ctx.app.openNote?.(path, { heading })`), open a table (`ctx.app.openFile(db.path)`), mini window, Intelligent UI, dashboards, reminders, notifications with an Undo button (`ctx.notify(msg, { action, key })`) and how they show on phones (a banner under the status bar; `undo` / `urgent`), the host record fields in your card (`ctx.ui?.mountRecord?.(el, { path, rowId, dateCol?, readOnly?, body?, hideColumns? })`, declared `"databases"` only), host parts instead of copied UI, `ctx.calendar?.events` (copy / paste / reschedule / undo) and filtered view params: read [references/calendar-todo-entries.md](references/calendar-todo-entries.md).
+Jump to a heading (`ctx.app.openNote?.(path, { heading })`, add `preview: true` to open it in the link preview card first), open a table (`ctx.app.openFile(db.path)`), mini window, Intelligent UI, dashboards, reminders, notifications with an Undo button (`ctx.notify(msg, { action, key })`) and how they show on phones (a banner under the status bar; `undo` / `urgent`), the host record fields in your card (`ctx.ui?.mountRecord?.(el, { path, rowId, dateCol?, readOnly?, body?, hideColumns? })`, declared `"databases"` only), host parts instead of copied UI, `ctx.calendar?.events` (copy / paste / reschedule / undo) and filtered view params: read [references/calendar-todo-entries.md](references/calendar-todo-entries.md).
 
 ## Space 与 Ribbon 收纳架:ctx.spaces(2026-10-18 起)
 

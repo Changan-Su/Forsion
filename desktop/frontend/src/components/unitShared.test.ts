@@ -89,6 +89,13 @@ describe('unitPanelModel × 共享行', () => {
   const su = (id: string, enter: 'frame' | 'none', o: Partial<SharedUnit> = {}, s: Partial<SharedUnit['shared']> = {}, group: SharedUnit['shared']['group'] = { id: 'g1', title: { zh: '星河', en: 'Galaxy' } }): SharedUnit =>
     ({ id, name: id.slice(9, 13), platform: 'linux', icon: null, online: true, shared: { group, roleLabel: { zh: '管理员', en: 'Admin' }, enter, ...s }, ...o })
   const base = { units: [{ id: OWN, name: 'mine', platform: 'darwin', icon: null, online: true }] as UnitInfo[], hostUnitId: null, lanOk: {}, p2p: false }
+  it('opens a shared workspace without an installed local Space or owner tunnel', () => {
+    const workspacePath = `/units/${S1}/open?member=1`
+    const shared = [su(S1, 'none', {}, { workspacePath })]
+    const model = unitPanelModel({ ...base, remote: { active: false, key: null }, shared, lang: 'en' })
+    expect(model.shared[0].rows[0].action).toEqual({ kind: 'workspace', url: workspacePath })
+    expect(sharedStillEnterable(shared, S1)).toBe(false)
+  })
   it('按 group.id 分组(组按第一次出现的顺序),组标题和灰字按语言取、缺了回落', () => {
     const shared = [
       su(S1, 'frame'),

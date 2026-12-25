@@ -65,7 +65,7 @@ export const CODING_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'browser_task', 'browser_tabs', 'web_search', 'web_fetch',
   'amadeus_list_notes', 'amadeus_list_calendars', 'amadeus_list_events',
   'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event',
-  'inbox_send', 'display_file', 'read_session', 'search_sessions', 'read_document',
+  'inbox_send', 'agent_mail', 'display_file', 'read_session', 'search_sessions', 'read_document',
   'remember', 'log_event', 'read_log', 'read_computer_history',
   // 10-04 起 manage_harness 在 work 面常驻;coding 面保持按需(与此前逐字节一致):同一份取证里 log_event 被反射式调了 80 次,
   // 且默认 agent 在 coding 预设下不注入工作笔记段(人格抑制),常驻一个写它的工具只会带偏任务。
@@ -93,12 +93,14 @@ export const CHAT_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'read_plugin_settings', // Explicit read-only plugin fields; source capability is checked independently.
   'session_status', // 只读:本会话的上下文占用 / 已花 token / 用时(「上下文还剩多少」多半就是在聊天里问的)
   'forsion_account', 'forsion_account_action', 'publish_web_page', // Forsion 账号:读额度 / 积分 / 套餐;动作每次由用户在卡上确认(approval:'always',聊天会话照样问)
-  // 手机操控 T1(clientCapability 中央闸另管可见性;带能力的工具在 chat 面按能力放行,这里列名是让内置五件按需装载)
+  // 手机操控 T1 / T2(clientCapability 中央闸另管可见性;带能力的工具在 chat 面按能力放行)
   'phone_open', 'phone_navigate', 'phone_compose', 'phone_system', 'phone_control',
+  'phone_observe', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key',
   'get_marketplace_plugin', // 商店条目详情:搜完拿到 ID、用户追问才用(搜索结果通常够推荐),不常驻
   // 商店投稿更新(官方 Forsion Extend 捆绑包里的引擎插件提供,见 CHAT_PRESET_OFFICIAL_PLUGIN):查 / 提交作者自己条目的新版本。
   // 提交那件每次由用户在卡上确认(approval:'always');定义与目录行文案(英文)在插件里。
   'store_check_update', 'store_submit_update',
+  'store_check_new', 'store_submit_new', // 首次上架:查 / 提交作者的新条目(同上,提交那件每次卡上确认)
   'read_health_summary', // 官方健康包,经服务端检查该账号的 Agent 读取开关。
   // Agent 起草反馈(官方 Forsion Extend 捆绑包的引擎插件 agent-feedback):碰到 Forsion 自己的问题时起草一张反馈卡,发不发由用户在卡上定。
   'feedback_draft',
@@ -107,12 +109,45 @@ export const CHAT_PRESET_DEFERRED: ReadonlySet<string> = new Set([
 ]);
 
 /** chat 面里由官方插件(而不是核心)提供的工具。第三方插件注册同名工具照旧被 chat 面拒。 */
-export const CHAT_PRESET_OFFICIAL_PLUGIN: ReadonlySet<string> = new Set(['read_health_summary', 'store_check_update', 'store_submit_update', 'feedback_draft']);
+export const CHAT_PRESET_OFFICIAL_PLUGIN: ReadonlySet<string> = new Set(['read_health_summary', 'store_check_update', 'store_submit_update', 'store_check_new', 'store_submit_new', 'feedback_draft']);
 
 /** D11 形态:chat 落在 host execMode 时(桌面 standalone 的 rootless 会话仍是 sandbox,这里是纵深防御),
  *  search_files/glob_files 按 cwd 爬用户真实磁盘且由模型发起 → 一并拒;generate_image 是 mode:'both' 却在 host 下
  *  往 cwd/generated/ 写真实磁盘(creview 二轮 #2)→ 同拒。display_file 不入列(交付原语)。 */
 export const CHAT_HOST_DISK_HIDDEN: ReadonlySet<string> = new Set(['search_files', 'glob_files', 'generate_image', 'edit_image', 'recover_image']);
+
+/** Agent 私聊主对话的正向面:只聊天、派活、转达,干活的工具留给它开的后台任务(toolRegistry.keepDirectChatFace 用)。
+ *  私聊不是 preset(人格、技能、记忆、外接工具都照旧),所以不进 PRESET_TABLE,只和 chat 面用同一种写法:一份正向名单,缺省拒 ——
+ *  新增的内置工具不会自动出现在私聊主对话里(directChatFace.test.ts 要求每件内置工具都归了类)。
+ *  归类标准:一次调用就有结果的查询、设置、提醒、交付留下;产出内容、跑命令、操作电脑 / 浏览器、要连着调好几次的不留。
+ *  数据卡(intelligent_ui)算产出内容:它只活在画它的那条回复里,不是能打开、能保存的文件,当不了成品;成品由后台任务存成文件交回来。
+ *  带 clientCapability 的 phone_* 和 ui 指令留下还有一个原因:后台任务的 run 不带客户端能力,交给它也做不了。 */
+export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
+  // 派活与会话
+  'start_session', 'send_to_session', 'list_linked_sessions', 'start_project_session', 'read_session', 'search_sessions', 'session_status',
+  // 和用户说话、把成品递出去
+  'ask_user', 'message_user', 'deliver_scheduled_file', 'display_file', 'open_path', 'desk_present', 'desk_screenshot',
+  'team_say', 'exit_plan_mode',
+  'agent_mail', 'inbox_send', 'inbox_read', 'inbox_mark', 'channel_send_file', 'channel_send_image',
+  // 记忆与自己的笔记
+  'remember', 'log_event', 'read_log', 'manage_human', 'manage_harness',
+  // 只读的小查询
+  'get_datetime', 'calculator', 'web_search', 'web_fetch', 'read_file', 'list_files', 'list_dir', 'glob_files', 'search_files',
+  'read_document', 'view_image', 'view_video', 'transcribe_audio', 'read_tool_output', 'read_activity', 'read_computer_history',
+  'forsion_account', 'forsion_guide', 'search_marketplace', 'get_marketplace_plugin', 'recommend_marketplace_plugin', 'review_loadout',
+  'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events', 'board_read', 'board_look', 'git_status',
+  'list_processes', 'read_process_output',
+  // 一步到位的设置、日程、提醒、管理
+  'manage_schedule', 'manage_automation', 'manage_agent', 'manage_skill', 'manage_mcp', 'add_muse_todo', 'kill_process',
+  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'forsion_account_action',
+  'list_ui_commands', 'run_ui_command', 'set_ui_setting', 'app_settings', 'update_app_settings', 'session_settings', 'update_session_settings',
+  'read_plugin_settings', 'propose_muse_settings', 'propose_muse_cloud', 'propose_muse_routine', 'propose_muse_config',
+  'set_next_wake', 'set_chat_starters', 'set_automation_suggestions',
+  'phone_open', 'phone_navigate', 'phone_compose', 'phone_system', 'phone_control',
+  'phone_observe', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key',
+  // 技能与按需工具
+  'use_skill', 'load_tools',
+]);
 
 const EMPTY: ReadonlySet<string> = new Set();
 

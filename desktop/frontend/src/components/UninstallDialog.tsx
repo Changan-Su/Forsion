@@ -3,11 +3,10 @@
  * 勾选项挂在对应那行下面、缺省不勾;删了之后 6 秒内能撤销,30 天内能在「设置 › 系统 › 回收站」恢复。
  * Agent / 技能 / 插件三类、名册 / 设置 / 商店三个入口都开这一个框。手机(原生外壳)贴底成半屏。
  */
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
-import { DialogOverlay } from '@amadeus/components/DialogOverlay'
-import { useEscape } from '@amadeus/components/Dialogs'
+import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users, Wrench } from 'lucide-react'
+import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
@@ -91,11 +90,18 @@ registerMessages({
   'uninstall.plugin.moveVault': { zh: '一并移到回收站', en: 'Move to Trash too' },
   'uninstall.plugin.skills': { zh: '它带的技能 · {n} 个', en: 'Skills it ships · {n}' },
   'uninstall.plugin.skillsGo': { zh: '随插件进回收站', en: 'Go with the plugin' },
+  'uninstall.plugin.tools': { zh: '它带的引擎插件 · {n} 个', en: 'Engine plugins it ships · {n}' },
+  'uninstall.plugin.toolsSub': { zh: '{names}：卸载后 Tangu 不再能用它们的工具', en: '{names}: Tangu can no longer use their tools' },
   'uninstall.plugin.agent': { zh: '它带来的 Agent「{name}」', en: 'Agent it added: “{name}”' },
   'uninstall.plugin.agentSub': { zh: '你和它的私聊还在', en: 'Your chats with it are still there' },
   'uninstall.plugin.done': { zh: '已卸载插件「{name}」', en: 'Plugin “{name}” uninstalled' },
   // 商店版取代了同一个包的旧普通目录:卸商店版时那一行 / 单独清理旧副本的对话框
   'uninstall.plugin.superseded': { zh: '本机旧的本地安装 v{version}', en: 'Older local install v{version} on this device' },
+  // 第 2 期第 5 步:叠在两个插件上的拓展(适配拓展)。两个都卸了才跟着进回收站;还剩一个就留着,等它装回来
+  'uninstall.plugin.adapterGoes': { zh: '适配拓展「{name}」', en: 'Adapter add-on “{name}”' },
+  'uninstall.plugin.adapterGoesSub': { zh: '它叠的两个插件都不在了，跟着一起走', en: 'Neither plugin it sits on is left, so it goes too' },
+  'uninstall.plugin.adapterStays': { zh: '适配拓展「{name}」', en: 'Adapter add-on “{name}”' },
+  'uninstall.plugin.adapterStaysSub': { zh: '它还叠在「{other}」上：先留着，再装回来就照常用', en: 'It still sits on “{other}”, so it stays and works again once you reinstall' },
   'uninstall.plugin.supersededSub': { zh: '已停用。不一起移走的话，卸掉商店版后它会重新运行', en: 'Turned off. If you keep it, it starts running again once you uninstall the store version' },
   'uninstall.plugin.keepOld': { zh: '保留旧副本', en: 'Keep the old copy' },
   'uninstall.superseded.title': { zh: '把旧的本地安装「{name} v{version}」移到回收站？', en: 'Move the older local install of “{name}” (v{version}) to the Trash?' },
@@ -134,39 +140,36 @@ export function UninstallDialog({ title, message, rows, confirmLabel, note, bloc
   onClose: () => void
 }) {
   const { t } = useI18n()
-  const titleId = useId()
   const [checks, setChecks] = useState<Record<string, boolean>>({})
   const [reason, setReason] = useState<LifecycleReason | null>(null)
-  useEscape(onClose)
   const ic = { size: 15, strokeWidth: 1.8 }
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-uninstall-dialog>
-      <DialogOverlay className={window.tangu?.mobile ? 'un-sheet' : undefined} onMouseDown={onClose}>
-        <div className="dialog un-dlg" role="dialog" aria-modal="true" aria-labelledby={titleId} onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dialog-title" id={titleId}>{title}</div>
-          {message && <div className="dialog-msg">{message}</div>}
-          {loading
-            ? <div className="un-list"><div className="un-row"><Loader2 {...ic} className="spin" /><div className="un-tx"><small>{t('uninstall.loading')}</small></div></div></div>
-            : rows.length > 0 && <div className="un-list">{rows.map((r) => {
-              const on = !!(r.check && checks[r.check.key])
-              return <div className="un-row" key={r.title} data-un-row={r.check?.key}>
-                {r.icon}
-                <div className="un-tx">{r.title}{r.sub && <small>{r.sub}</small>}
-                  {r.check && <label className="dialog-check"><input type="checkbox" checked={on} onChange={(e) => setChecks({ ...checks, [r.check!.key]: e.target.checked })} /><span>{r.check.label}</span></label>}
-                </div>
-                <span className="un-pill" data-tone={(on ? r.check?.checkedTone : r.tone) || undefined}>{on && r.check?.checkedDest ? r.check.checkedDest : r.dest}</span>
-              </div>
-            })}</div>}
-          {reasons && !blocked && !loading && <UninstallReasonChips value={reason} onChange={setReason} />}
+      <DialogFrame title={title} sheet={!!window.tangu?.mobile} panelClass="un-dlg" onClose={onClose}
+        footer={
           <div className="un-foot">
             <span className="un-note">{!blocked && note}</span>
             <div className="dialog-actions">
-              <button className="dialog-btn" onClick={onClose}>{t(blocked ? 'uninstall.close' : 'amdlg.cancel')}</button>
-              {!blocked && <button className="dialog-btn" data-danger autoFocus disabled={loading} onClick={() => { onConfirm(checks, reason); onClose() }}>{confirmLabel}</button>}
+              <button className="dialog-btn" onClick={onClose}>{t(blocked ? 'uninstall.close' : 'common.cancel')}</button>
+              {!blocked && <button className="dialog-btn" data-danger disabled={loading} onClick={() => { onConfirm(checks, reason); onClose() }}>{confirmLabel}</button>}
             </div>
           </div>
-        </div>
-      </DialogOverlay>
+        }>
+        {message && <div className="dialog-msg">{message}</div>}
+        {loading
+          ? <div className="un-list"><div className="un-row"><Loader2 {...ic} className="spin" /><div className="un-tx"><small>{t('uninstall.loading')}</small></div></div></div>
+          : rows.length > 0 && <div className="un-list">{rows.map((r) => {
+            const on = !!(r.check && checks[r.check.key])
+            return <div className="un-row" key={r.title} data-un-row={r.check?.key}>
+              {r.icon}
+              <div className="un-tx">{r.title}{r.sub && <small>{r.sub}</small>}
+                {r.check && <label className="dialog-check"><input type="checkbox" checked={on} onChange={(e) => setChecks({ ...checks, [r.check!.key]: e.target.checked })} /><span>{r.check.label}</span></label>}
+              </div>
+              <span className="un-pill" data-tone={(on ? r.check?.checkedTone : r.tone) || undefined}>{on && r.check?.checkedDest ? r.check.checkedDest : r.dest}</span>
+            </div>
+          })}</div>}
+        {reasons && !blocked && !loading && <UninstallReasonChips value={reason} onChange={setReason} />}
+      </DialogFrame>
     </div>,
     document.body,
   )
@@ -327,7 +330,7 @@ export function SkillUninstallDialog({ skillKey, agentSlug, name: fallbackName, 
 
 /** 卸载插件(Forsion 插件与引擎插件;设置页与商店共用)。框只收集选择,真正的卸载(停内嵌引擎插件、重载、重扫)由调用方做。
  *  vaultFolder:库里的工作文件夹(pluginStore.pluginVaultFolder 算出,库里没有就不传);skills / agents:捆绑包里带的。 */
-export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, agents = [], superseded, onConfirm, onClose }: {
+export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, tools = [], agents = [], superseded, adapters = [], onConfirm, onClose }: {
   name: string
   /** 还有别的插件依赖它时的提醒,排在正文前面。 */
   warning?: string
@@ -338,9 +341,15 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
    *  null = 这次卸载会连数据一起挪、但大小还没量出来(照样说「与数据」,不带大小);undefined / 0 = 不提数据。 */
   dataBytes?: number | null
   skills?: number
+  /** 带工具和技能的拓展(装载器报了 addonEngineHalf)带的引擎插件(tangu-plugins/ 下):跟着插件文件进回收站、引擎随即不再点它的名。
+   *  只给这种拓展列:普通捆绑包的引擎插件由引擎自己管启停,这一行的说法对它不成立。 */
+  tools?: string[]
   agents?: string[]
   /** 这份商店安装取代的旧普通目录(AmadeusPlugin.supersedes):缺省一起进回收站,勾「保留旧副本」才留下(留下就是重新运行它)。 */
   superseded?: { version: string } | null
+  /** 叠在它上面的适配拓展(第 2 期第 5 步,control.ts adapterUninstallPlan):goes = 两个原插件都不在了,跟着进回收站;
+   *  否则留着(写它还叠在哪一个上)。调用方按同一份计划把 goes 的那几个交给 uninstallForsionPlugin。 */
+  adapters?: { name: string; goes: boolean; other?: string }[]
   /** reason:用户在框里选的卸载理由(可不选 = 不带);调用方原样交给 pluginUninstall,随 plugin_lifecycle 报。 */
   onConfirm: (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: LifecycleReason }) => void
   onClose: () => void
@@ -354,9 +363,13 @@ export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, d
       ...(cloudData ? { sub: t('uninstall.plugin.settingsCloud') } : hasData ? { sub: t('uninstall.plugin.dataSub') } : {}),
       dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t(hasData ? 'uninstall.plugin.keepSettingsData' : 'uninstall.plugin.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
     ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.plugin.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
+    ...(tools.length ? [{ icon: <Wrench {...ic} />, title: t('uninstall.plugin.tools', { n: tools.length }), sub: t('uninstall.plugin.toolsSub', { names: tools.join(t('common.listSep')) }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
     ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
     ...(superseded ? [{ icon: <Package {...ic} />, title: t('uninstall.plugin.superseded', { version: superseded.version }), sub: t('uninstall.plugin.supersededSub'), dest: t('uninstall.trash30'), check: { key: 'keepOld', label: t('uninstall.plugin.keepOld'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' as const } }] : []),
+    ...adapters.map((a) => (a.goes
+      ? { icon: <Package {...ic} />, title: t('uninstall.plugin.adapterGoes', { name: a.name }), sub: t('uninstall.plugin.adapterGoesSub'), dest: t('uninstall.trash30') }
+      : { icon: <Package {...ic} />, title: t('uninstall.plugin.adapterStays', { name: a.name }), sub: t('uninstall.plugin.adapterStaysSub', { other: a.other ?? '' }), dest: t('uninstall.keep'), tone: 'keep' as const })),
   ]
   return <UninstallDialog
     title={t('uninstall.plugin.title', { name })} message={warning ? `${warning} ${t('uninstall.plugin.msg')}` : t('uninstall.plugin.msg')} rows={rows}

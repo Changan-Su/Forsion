@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../seams/runtime.js';
@@ -66,13 +67,13 @@ afterEach(() => {
 });
 
 let runSeq = 0;
-async function runToEnd(): Promise<string> {
+async function runToEnd(muse = false, sessionId = 'S'): Promise<string> {
   const runId = `CW${++runSeq}`;
   await createRun({
-    id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: 'go', userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } },
+    id: runId, sessionId, userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
+    input: { ...(muse ? { background: 'muse' } : {}), message: 'go', userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home } },
   });
-  enqueueRun('S', runId);
+  enqueueRun(sessionId, runId);
   const t0 = Date.now();
   for (;;) {
     const r = await getRun(runId);
@@ -122,6 +123,47 @@ describe('cache-write usage reaches the billing seam', () => {
     const logs = callsWithPrompt(logApiUsage, 4, 1000);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toHaveLength(12);
+  }, 20_000);
+
+  it('a UUID session adds only opaque attribution and measured timing after cache-write billing', async () => {
+    const sessionId = randomUUID();
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, ?, 'tangu', 'local title', 'm1', 'user')`, [sessionId, USER]);
+    script = [reply({ prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 400, cache_write_tokens: 50 })];
+    expect(await runToEnd(false, sessionId)).toBe('done');
+    const [log] = callsWithPrompt(logApiUsage, 4, 1000);
+    expect(log[15]).toEqual({ tokens: 50, longTokens: 0 });
+    expect(log[16]).toEqual({
+      sessionKey: createHash('sha256').update(`forsion-usage-v1:${sessionId}`).digest('hex'),
+      firstResponseMs: expect.any(Number),
+      funding: { ok: true },
+    });
+    expect(JSON.stringify(log[16])).not.toContain(sessionId);
+    expect(JSON.stringify(log[16])).not.toContain('local title');
+  }, 20_000);
+
+  it('Muse records the interrupted attempt separately without billing it twice', async () => {
+    const {saveSpecialAgentsConfig}=await import('./specialAgentsConfig.js');
+    saveSpecialAgentsConfig({muse:{enabled:true}});
+    const outage = new LlmError(502, 'upstream disconnected');
+    outage.partialUsage = { prompt_tokens: 777, completion_tokens: 2 };
+    script = [async () => { throw outage; }, reply({ prompt_tokens: 1000, completion_tokens: 20 })];
+    expect(await runToEnd(true)).toBe('done');
+    const rows = await query<any[]>("SELECT payload FROM agent_run_events WHERE type = 'usage' ORDER BY seq");
+    const partial = rows.map(r => JSON.parse(r.payload)).filter(p => p.phase === 'muse-partial');
+    expect(partial).toEqual([expect.objectContaining({ prompt: 777, completion: 2, cacheReported: false })]);
+    expect(callsWithPrompt(calculateCost, 1, 777)).toHaveLength(1);
+    const {state}=await import('./superAgent.js');
+    const cycles=state().charges.filter(c=>c.phase==='cycle');
+    expect(cycles.map(c=>c.tokens)).toEqual([779,1020]);
+    expect(cycles[0].id).toBe(partial[0].superReceipt);
+    expect(cycles.every(c=>!c.pending)).toBe(true);
+    // No supervisor in this fixture. A run recovered from the queue follows this same entry point.
+    // recordMuseUsage 写台账是发出去不等的(void host.query):run 结束时第二笔可能还没落盘,等它到位再比(12-12 main 上见过 runCalls: 1)。
+    await vi.waitFor(async () => {
+      const counters = await query<any[]>("SELECT field, SUM(n) AS n FROM telemetry_ledger WHERE event = 'daily_muse' GROUP BY field");
+      expect(Object.fromEntries(counters.map(row => [row.field, row.n]))).toMatchObject({ runCalls: 2, runInputTokens: 1777 });
+    }, { timeout: 5_000, interval: 20 });
+
   }, 20_000);
 
   it('retry: partial usage of the failed attempt carries its writes into the run cost', async () => {

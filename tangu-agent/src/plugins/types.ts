@@ -18,7 +18,7 @@ import type { PluginMeta } from './registry.js';
 import type * as PluginStore from './settingsStore.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { HostServices } from '../seams/hostServices.js';
-import type { CloudBrainServices } from '../seams/cloudBrain.js';
+import type { CloudBrainServices, CloudMultipart } from '../seams/cloudBrain.js';
 import type { BillingServices } from '../seams/billing.js';
 import type { createTanguModule } from '../index.js';
 import type { createHttpBrain } from '../adapters/standalone/httpBrain.js';
@@ -68,6 +68,10 @@ export interface TanguPluginManifest {
    * command 里的 `${pluginDir}` 展开成插件目录。随插件启停。见 hooks/pluginHooks.ts。
    */
   hooks?: Record<string, unknown>;
+  /**
+   * 插件加的 Chat 模式(纯数据,宿主校验;格式与规矩见 services/pluginModes.ts)。默认开启,设 `TANGU_PLUGIN_MODES=0` 后重启引擎可关闭。
+   */
+  modes?: unknown[];
 }
 
 /** 插件注册的 CLI 子命令（`tangu <name> ...`）。 */
@@ -115,6 +119,8 @@ export interface PluginCloudRequest {
   path: string;
   method?: 'GET' | 'POST';
   body?: unknown;
+  /** multipart/form-data 上传:只对 `POST /api/market/submit`,与 body 互斥,文件 ≤ 50 MB。 */
+  multipart?: CloudMultipart;
   /** 缺省 15s,上限 120s。 */
   timeoutMs?: number;
   signal?: AbortSignal;

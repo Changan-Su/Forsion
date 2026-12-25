@@ -38,7 +38,7 @@ describe('多维表自适应列宽', () => {
   })
 
   // 实测真值:13px / 400 字重,整串在真浏览器里量(canvas measureText 与 DOM 宽一致),2026-10-10。
-  // 两列 = 默认界面字体 Hanken Grotesk / 系统字体(genesis-glass 主题的 --font-ui,macOS 上是 SF)。
+  // 两列 = 默认界面字体 Hanken Grotesk / 系统字体(-apple-system / system-ui,macOS 上是 SF)。
   // 改字符类别或系数前先重量一遍(DESIGN「自动列宽是排版的一部分」);别为了让列窄一点把这里的数改小。
   const MEASURED: [text: string, hanken: number, system: number][] = [
     ['phone_13900000001_1791006181995', 221.6, 231],

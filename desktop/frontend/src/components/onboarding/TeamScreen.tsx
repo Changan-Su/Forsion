@@ -28,6 +28,7 @@ import type { ModelsResponse, NormalAgentDef, SpecialAgentsConfig } from '../../
 import { SettingsSwitch } from '../SettingsPrimitives'
 import { AgentAvatar } from '../AgentAvatar'
 import { ModelSelect } from '../ModelSelect'
+import { catalogStatusOf } from '../modelDisplayName'
 import { BackgroundQuotaTag } from '../BackgroundQuotaTag'
 import { backgroundQuotaModel, useAccountQuota } from '../../services/useAccountQuota'
 import { usePopDismiss } from './usePopDismiss'
@@ -60,7 +61,8 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
   const [loadError, setLoadError] = useState('')
   const [agents, setAgents] = useState<NormalAgentDef[]>([])
   const [defaultSlug, setDefaultSlug] = useState('xyra')
-  const [models, setModels] = useState<ModelsResponse | null>(null)
+  /** undefined = 还没读;null = 读失败(读失败 ≠ 空) */
+  const [models, setModels] = useState<ModelsResponse | null | undefined>(undefined)
   /** 本机「设置 › 模型 › 后台任务」那一格(config.json models.background):引擎先认它,再认云端(resolveBackgroundModelId)。 */
   const [localBg, setLocalBg] = useState('')
   const quota = useAccountQuota(signedIn)
@@ -119,7 +121,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
   const museName = agentName(muse, locale)
   const roster = agents.filter((a) => a.slug !== 'muse' && a.createdBy !== 'system')
   /** 同屏的名字(首字撞了 AgentAvatar 会换一个字) */
-  const rosterNames = [museName, ...roster.map((a) => agentName(a, locale)), t('ob3.historian.name')]
+  const rosterNames = [museName, ...roster.map((a) => agentName(a, locale))]
   const llms = (models?.models || []).filter((m) => !m.modelType || m.modelType === 'llm')
   const modelOf = (id: string) => llms.find((m) => m.id === id)
 
@@ -234,7 +236,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
           <Cpu size={16} aria-hidden="true" />
           <div><strong>{t('ob3.muse.model', { muse: museName })}</strong><small>{hint}</small></div>
           <ModelSelect models={llms} value={modelId} onChange={(id) => { setModelId(id); setQuotaOpen(false) }} disabled={!museOn || !config} ariaLabel={t('ob3.muse.model', { muse: museName })}
-            defaultLabel={emptyLabel} cloudDefaultId={cloudBg || undefined} tagFor={tagFor} />
+            defaultLabel={emptyLabel} cloudDefaultId={cloudBg || undefined} tagFor={tagFor} namingCatalog={models?.models} catalogStatus={models === undefined ? 'loading' : catalogStatusOf(models, true)} />
           {bgOther && quotaOpen && <div className="ob3-pop ob3-quota-pop" role="dialog" aria-label={t('ob3.quota.title')} data-motion="enter" data-ob-quota-pop="">
             <b>{t('ob3.quota.title')}</b>
             <ul>
@@ -278,10 +280,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
           {a.disabled && <em className="ob3-tag">{t('ob3.roster.off')}</em>}
         </span>
       })}
-      <span className="ob3-member" data-agent="historian" title={t('ob3.historian.desc')}>
-        <span className="ob3-av"><AgentAvatar name={t('ob3.historian.name')} siblings={rosterNames} fill /></span>{t('ob3.historian.name')}<em className="ob3-tag">{t('ob3.roster.background')}</em>
-        {config?.historian?.enabled === false && <em className="ob3-tag">{t('ob3.roster.off')}</em>}
-      </span>
+      {/* 12-05 史官退场:名册里那张史官卡撤掉(记忆补记归卜算子,设置在 设置 › 记忆) */}
       <button type="button" className="ob3-link ob3-manage" data-ob-manage="" aria-pressed={agentsQueued}
         onClick={() => { const next = !agentsQueued; setAgentsQueued(next); onOpenAgents(next) }}>
         {t(agentsQueued ? 'ob3.roster.manageQueued' : 'ob3.roster.manage')}{agentsQueued ? <Check size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}

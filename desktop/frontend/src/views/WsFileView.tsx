@@ -1,3 +1,4 @@
+import { accountStorageId, onAccountStorageChanged } from '../services/engine/targets'
 /** 工作区文件预览标签页(主区多实例视图;替代 chatbox 上方的浮层预览)。
  *  params: {path,name}(本机,随布局持久化,重启恢复)或 {tkey,name}(瞬态:云沙箱/对话内联)。
  *  渲染复用 WorkspaceFilePreview 的导出渲染器;markdown(本机)默认 Amadeus Milkdown 编辑、
@@ -8,6 +9,8 @@ import {
   Download, FileWarning, RefreshCw, WrapText, Code2, Eye, Columns2, AlignJustify,
   ZoomIn, ZoomOut, Maximize, ExternalLink, FolderSearch, Pencil, Clock, NotebookPen,
 } from 'lucide-react'
+import type { WindowBinding } from '../media/windowMove'
+import { useMediaSurface } from '../media/useMediaSurface'
 import type { ViewProps } from '@lcl/engine'
 import { useViewModes, ViewModeSwitch } from '@lcl/engine'
 import { Markdown } from '../components/Markdown'
@@ -25,7 +28,7 @@ import { getTransientTarget, hostTargetFor } from './wsFileNav'
 import { registerOpenMdEditor, trackWrite } from './openMdEditors'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { findFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { claimsFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { openNote } from '../amadeusNav'
 import { newTabOf } from './itemSelect'
 import type { CtxItem } from '../components/RightPanel'
@@ -57,8 +60,9 @@ async function salvageDraft(path: string, content: string): Promise<boolean> {
  *  中间那些都是**过期时刻**(MediaPlayer 里同款,那份是库内媒体的实现)。
  *  刻意不自动 play:引用条是「带我去那一秒」,不是「开始放」;库内那条走 MediaPlayer 的
  *  goto 会 play —— 那是笔记里点链接的语义,两边不必一致。 */
-const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ src, kind, seek }) => {
+const MediaSeek: React.FC<{ binding: WindowBinding; src: string; kind: 'video' | 'audio'; seek: { t: number; to?: number; nonce: number } | null }> = ({ binding, src, kind, seek }) => {
   const ref = useRef<HTMLMediaElement | null>(null)
+  useMediaSurface(ref, 'file', src, undefined, kind, binding)
   useEffect(() => {
     const el = ref.current
     if (!el || !seek) return
@@ -77,7 +81,7 @@ const MediaSeek: React.FC<{ src: string; kind: 'video' | 'audio'; seek: { t: num
     el.addEventListener('timeupdate', onTime)
     return () => el.removeEventListener('timeupdate', onTime)
   }, [seek?.to])
-  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, src, controls: true, preload: 'metadata' as const }
+  const common = { ref: (el: HTMLMediaElement | null) => { ref.current = el }, controls: true, preload: 'metadata' as const }
   return kind === 'video' ? <video {...common} /> : <audio {...common} />
 }
 
@@ -248,7 +252,16 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   )
 }
 
-export function WsFileView({ leaf }: ViewProps) {
+export function WsFileView(props: ViewProps) {
+  const { t } = useI18n()
+  const account = React.useSyncExternalStore(onAccountStorageChanged, accountStorageId)
+  const key = props.leaf.params.tkey
+  const expected = typeof key === 'string' ? getTransientTarget(key)?.accountScope : undefined
+  if (expected !== undefined && expected !== account) return <div className="wsfile-body">{t('preview.expired')}</div>
+  return <WsFileContent {...props}/>
+}
+
+function WsFileContent({ leaf }: ViewProps) {
   const { t } = useI18n()
   const desk = useContext(DeskChromeContext)
   const path = typeof leaf.params.path === 'string' ? leaf.params.path : null
@@ -326,6 +339,12 @@ export function WsFileView({ leaf }: ViewProps) {
   // ⟳ / 冲突横幅的「重新加载」:编辑器先把手里的字存下(CAS;冲突 → 旁路文件),下面的读等这笔写落盘(pendingWrites)
   // 再读 —— 不然读到的是存盘前的旧文和旧 mtime,新编辑器下一次存盘就报假冲突,「覆盖写入」还会盖掉刚存的字。
   const mdLeave = useRef<(() => Promise<void>) | null>(null)
+  useEffect(() => {
+    const preview = leaf.preview
+    if (!preview) return
+    preview.beforeLeave = async () => { await mdLeave.current?.() }
+    return () => { delete preview.beforeLeave }
+  }, [leaf])
   const reload = (): void => {
     void mdLeave.current?.()
     setReloadNonce((n) => n + 1)
@@ -433,7 +452,8 @@ export function WsFileView({ leaf }: ViewProps) {
   // ponytail: 内置特型后缀写死(shared 判定函数在另一会话未提交 WIP 里,不引);插件类型订阅
   // fileTypes 响应晚注册(插件异步装载期不误放行);已禁用插件的文件回归普通 md,与全 app 判定口径一致。
   const fileTypes = usePluginStore((s) => s.fileTypes)
-  const specialMd = !!path && (/\.(excalidraw|mindmap)\.md$/i.test(path) || !!findFileType(fileTypes, path))
+  // 用 claimsFileType 不用 findFileType:后者对库外路径只放行有只读桥的后缀,库外 `.x.md` 插件文件会被当成普通笔记可编辑
+  const specialMd = !!path && (/\.(excalidraw|mindmap)\.md$/i.test(path) || claimsFileType(fileTypes, path))
   const mdEditable = kind === 'markdown' && !!path && !!window.tangu?.writeHostFile && !specialMd
 
   // 文件在当前打开的 Amadeus vault 里 → 原生 view 优先:「在 Amadeus 中打开」交给 openNote 门面
@@ -470,8 +490,8 @@ export function WsFileView({ leaf }: ViewProps) {
   )
   else if (kind === 'image') body = blobUrl ? <ImageView src={blobUrl} alt={name} view={imgView} setView={setImgView} /> : null
   else if (kind === 'pdf') body = <PdfView bytes={data.bytes} download={target.download} />
-  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek src={blobUrl} kind="video" seek={seek} />}</div>
-  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek src={blobUrl} kind="audio" seek={seek} />}</div>
+  else if (kind === 'video') body = <div className="wsfile-media">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="video" seek={seek} />}</div>
+  else if (kind === 'audio') body = <div className="wsfile-media wsfile-audio">{blobUrl && <MediaSeek binding={{ leafId: leaf.id, ticket: leaf.params.mediaMove }} src={blobUrl} kind="audio" seek={seek} />}</div>
   else if (kind === 'markdown') {
     if (mdEditable) body = (
       <MdFileEditor

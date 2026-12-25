@@ -35,6 +35,25 @@ describe('bridgeName', () => {
 });
 
 describe('bridgeTool', () => {
+  it.each([
+    ['item type', '#/properties/item%20type'],
+    ['图/~', '#%2Fproperties%2F%E5%9B%BE%7E1~0'],
+    ['a%20b', '#/properties/a%2520b'],
+  ])('resolves the URI fragment once and points the reference at the renamed parameter for %s', (key, $ref) => {
+    const inputSchema = { type: 'object', properties: { [key]: { type: 'string' }, alias: { $ref } } };
+    const tool = bridgeTool('srv', { name: 'read', inputSchema }, new Set());
+    const [[alias, original]] = Object.entries(tool!.paramNames!);
+    expect(original).toBe(key);
+    expect((tool!.definition.function.parameters as any).properties).toEqual({
+      [alias]: { type: 'string', description: `Server-side name: ${JSON.stringify(key)}.` }, alias: { $ref: `#/properties/${alias}` },
+    });
+  });
+  it.each(['bad%', 'bad%FF', 'bad%20key', 'bad~2'])('rejects a broken reference even if a literal key matches %s', key => {
+    const inputSchema = { properties: { [key]: {}, alias: { $ref: '#/properties/' + key } } };
+    const names = new Set<string>();
+    expect(bridgeTool('srv', { name: 'read', inputSchema }, names)).toBeNull();
+    expect(names.size).toBe(0);
+  });
   it('builds a LoadedMcpTool for a usable schema', () => {
     const used = new Set<string>();
     const t = bridgeTool('srv', { name: 'do', description: 'does', inputSchema: { type: 'object', properties: { a: {} }, required: ['a'] } }, used);
@@ -167,3 +186,18 @@ describe('mcpResultForModel(M6 图片)', () => {
     expect(r).toContain('untrusted');
   });
 });
+
+it('preserves root references and explicit or absent extra property constraints', () => {
+  for (const extra of [{}, { additionalProperties: false }, { additionalProperties: { type: 'number' } }]) {
+    const schema = { type: 'object', properties: { entries: { type: 'array', items: { $ref: '#/$defs/Entry' } } },
+      $defs: { Entry: { type: 'object', properties: { 'field-name': { type: 'string' } } } }, ...extra }
+    expect(bridgeTool('s', { name: 'good', inputSchema: schema }, new Set())?.definition.function.parameters).toEqual(schema)
+  }
+})
+it('rejects only the broken declaration without consuming a name', () => {
+  const names = new Set<string>()
+  for (const child of [{ anyOf: [{ properties: { '': {} } }] }, { $ref: '#/definitions/missing' }, { properties: { 'bad\nname': {} } }]) {
+    expect(bridgeTool('s', { name: 'x', inputSchema: { properties: { a: { items: child } } } }, names)).toBeNull()
+  }
+  expect(bridgeTool('s', { name: 'x', inputSchema: { examples: [{ properties: { '': 1 } }] } }, names)?.name).toBe('mcp__s__x')
+})

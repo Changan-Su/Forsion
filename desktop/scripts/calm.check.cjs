@@ -1,5 +1,5 @@
 // 「呼吸感」三个外观开关(frontend/src/theme/calm.ts + calm.css)的真 Electron 检查。量 out/,先 `npx electron-vite build`。
-//   外围淡出 = Ribbon 图标 / 未选中的标签 / 左栏文字 / 对话右侧卡片平时退后,指针进来恢复
+//   外围淡出 = Ribbon 图标 / 未选中的标签 / 左栏文字 平时退后(对话卡片栈 12-18 搬进右栏「概览」,不淡),指针进来恢复
 //   宽松正文 = 笔记与对话正文的行距、段距、笔记阅读宽度;界面字号与控件不动
 //   舒缓过渡 = 切主视图的淡入、外围恢复的时长
 // 钉四件事:没存过时的缺省(外围淡出关、另两个开)与三个都开着时的数、指针进去真的恢复、在**设置浮窗**里关掉后主窗不重启就回到改动前的数(OFF 常量 = 10-05 改动前
@@ -8,7 +8,7 @@
 //   --baseline 只打印当前产物的度量(改 CSS 前后各跑一遍对数用),不断言
 //   --nc       负对照:启动前把三个开关都存成关,量「开着」的那几组必须红 —— 红了退出码才是 0
 //   --light    浅色下跑一遍(淡出的数与恢复都一样要成立)
-//   --lang=…   换一套设计语言跑(缺省 genesis-glass;出厂缺省语言是 lovable,两套都要绿)
+//   --lang=…   换一套设计语言跑(缺省 genesis-2 = 12-12 起的出厂缺省语言;Genesis = lovable 仍可选,也要绿)
 // 截图落 SHOT_DIR(缺省系统临时目录),断言管数、观感自己看(DESIGN §8)。
 const fs = require('fs')
 const path = require('path')
@@ -17,7 +17,7 @@ const { sleep, shotDir, makeReporter, launch, boot, enterSpace } = require('./li
 const BASELINE = process.argv.includes('--baseline')
 const NC = process.argv.includes('--nc')
 const MODE = process.argv.includes('--light') ? 'light' : 'dark'
-const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '').slice(7) || 'genesis-glass'
+const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '').slice(7) || 'genesis-2'
 const W = 1512, H = 950
 
 const NOTE = `这一版只做一件事：让第一次打开的人，三分钟之内写下第一条笔记。其它的想法先记在后面，不排进这一期。
@@ -44,14 +44,16 @@ const MESSAGES = [
 // 关着时的数 = 2026-10-05 改动前在这份夹具上量到的(--baseline)。关掉任何一个开关都必须逐项回到这里。
 const OFF = {
   note: { lh: 1.6, pGap: 4.5, hTop: 30.38, hBottom: 7.09, liGap: 4.5, width: 824 },
-  chat: { lh: 1.72, pGap: 9.8, hBottom: 7, listAfter: 0, liGap: 0 },
+  // 对话列表的 liGap / listAfter:10-26 (3c4988720,列表照笔记编辑器画)把 chat2.css 里 li 的缺省间隔从 0 改成 .15em(14px ≈ 2.1),
+  // 最后一项的下边距透出列表,listAfter 同值 —— 基础样式的改动,不是开关漏关;这两项按改后的缺省对
+  chat: { lh: 1.72, pGap: 9.8, hBottom: 7, listAfter: 2.1, liGap: 2.1 },
   enter: '0.22s', reveal: '0.15s',
 }
 const ON = {
   note: { lh: 1.8, pGap: 10.5, hTop: 42.53, hBottom: 10.13, liGap: 4.5, width: 720 },
   chat: { lh: 1.8, pGap: 14, hBottom: 10.5, listAfter: 14, liGap: 4.2 },
   enter: '0.45s', reveal: '0.36s',
-  ribbon: 0.42, tab: 0.45, side: 0.6, rail: 0.55,
+  ribbon: 0.42, tab: 0.45, side: 0.6, // 卡片栈 12-18 搬进右栏「概览」后不再淡化(见 calm.css),不在这张表里
 }
 
 const HELPERS = `
@@ -59,6 +61,8 @@ const HELPERS = `
   const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
   const alpha = (s) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = '#000'; cv.fillStyle = s; cv.fillRect(0, 0, 1, 1); return Math.round(cv.getImageData(0, 0, 1, 1).data[3] / 2.55) / 100 }
   const textEl = (root) => { const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); for (let n = tw.nextNode(); n; n = tw.nextNode()) if (n.nodeValue.trim()) return n.parentElement; return root }
+  // 真左栏:看得见(隐藏页签留着 DOM 但没有盒子)、不在 Ribbon 悬停预览(.rb-peek)里
+  const LEFT_VIEW = () => [...document.querySelectorAll('.wb-view--left')].find((v) => !v.closest('.rb-peek') && v.getClientRects().length > 0) || null
   const gap = (a, b) => a && b ? r2(b.getBoundingClientRect().top - a.getBoundingClientRect().bottom) : null
   const box = (sel) => { const e = document.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().height) + '/' + cs(e).fontSize : null }
 `
@@ -77,7 +81,8 @@ const NOTE_SEL = '.wb-view--main .milkdown .ProseMirror', CHAT_SEL = '.wb-view--
 // 外围:Ribbon 上非当前 / 当前 Space 的图标、左栏里未选中的图标页签、左栏未选中 / 选中行的字色透明度、对话右侧车道
 const DIM = `(() => { ${HELPERS}
   const q = (s) => document.querySelector(s), op = (e) => e ? r2(cs(e).opacity) : null
-  const row = q('.dv-groupview:has(.wb-tab--left) .t2s-srow:not(.active)'), cur = q('.dv-groupview:has(.wb-tab--left) .t2s-srow.active')
+  // 左栏视图常驻渲染在 Dockview 的 .dv-render-overlay 里,不在 .dv-groupview 的子树下:行按看得见的那块 .wb-view--left 取(LEFT_VIEW)
+  const lv = LEFT_VIEW(), row = lv && lv.querySelector('.t2s-srow:not(.active)'), cur = lv && lv.querySelector('.t2s-srow.active')
   return { ribbon: op(q('.rb .rb-space:not(.on) > svg')), ribbonOn: op(q('.rb .rb-space.on > svg')),
     tab: op(q('.dv-groupview:has(.wb-tab--left) .dv-tab:not(.dv-active-tab) .wb-tab')), tabOn: op(q('.dv-tab.dv-active-tab .wb-tab')),
     side: row ? alpha(cs(textEl(row)).color) : null, sideOn: cur ? alpha(cs(textEl(cur)).color) : null, rail: op(q('.t2-rail')),
@@ -86,11 +91,11 @@ const DIM = `(() => { ${HELPERS}
 // 左栏里每个元素的字色(归一成 r,g,b,a 四个整数):恢复态必须与关掉开关时逐个相同 —— 兜住「淡出规则顺手改了谁的颜色」
 const LEFT_COLORS = `(() => { ${HELPERS}
   const px = (s) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = '#000'; cv.fillStyle = s; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].join(',') }
-  const v = document.querySelector('.wb-view--left'); return v ? [...v.querySelectorAll('*')].filter((e) => !e.closest('.__calm_probe')).map((e) => px(cs(e).color)) : null
+  const v = LEFT_VIEW(); return v ? [...v.querySelectorAll('*')].filter((e) => !e.closest('.__calm_probe')).map((e) => px(cs(e).color)) : null
 })()`
 // 插件面板最常见的写法:行不写颜色、靠继承;选中行只标 aria-selected / .active,自家插件多数标 .on(与 Ribbon 认的「开着」同一个词)
 const PLUGIN_ROWS = `(() => { ${HELPERS}
-  const v = document.querySelector('.wb-view--left'); let p = v.querySelector('.__calm_probe')
+  const v = LEFT_VIEW(); let p = v.querySelector('.__calm_probe')
   if (!p) { p = document.createElement('div'); p.className = '__calm_probe'; p.style.cssText = 'position:absolute;left:0;bottom:0;pointer-events:none'
     p.innerHTML = '<div data-k="plain">行</div><div data-k="sel" aria-selected="true">行</div><button data-k="btn" class="active">行</button><div data-k="multi" class="sel">行</div><div data-k="on" class="on">行</div><div data-k="ison" class="is-on">行</div><div data-k="tok" style="color:var(--text-muted)">行</div>'; v.appendChild(p) }
   const o = {}; for (const e of p.children) o[e.dataset.k] = alpha(cs(e).color)
@@ -135,7 +140,7 @@ async function main() {
     // 截主窗:设置浮窗开着时 getAllWindows()[0] 是浮窗,lib 的 captureWindow 会截到它
     const shot = async (name) => {
       const png = await app.evaluate(async ({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('window=')); return (await w.capturePage()).toPNG().toString('base64') })
-      fs.writeFileSync(path.join(out, `${name}-${MODE}${LANG === 'genesis-glass' ? '' : '-' + LANG}.png`), Buffer.from(png, 'base64'))
+      fs.writeFileSync(path.join(out, `${name}-${MODE}${LANG === 'genesis-2' ? '' : '-' + LANG}.png`), Buffer.from(png, 'base64'))
     }
 
     // A0 没存过时的缺省:外围淡出关(10-05 用户定,要的人自己开),另两个开。量完把外围淡出存成开,后面各组照旧量「开着」的数。
@@ -158,7 +163,7 @@ async function main() {
     check('A2 Ribbon:非当前 Space 的图标退后,当前的不动', near(n1.dim.ribbon, ON.ribbon, 0.011) && n1.dim.ribbonOn === 1, JSON.stringify(n1.dim))
     check('A3 左栏未选中的图标页签退后,选中的不动', near(n1.dim.tab, ON.tab, 0.011) && n1.dim.tabOn === 1, `${n1.dim.tab} / ${n1.dim.tabOn}`)
     check('A4 左栏文字退后(字色变淡,不是整块降透明度),选中行不动', near(n1.dim.side, ON.side, 0.021) && n1.dim.sideOn === 1, `${n1.dim.side} / ${n1.dim.sideOn}`)
-    check('A5 对话右侧卡片(已完成、没有待处理)退后', near(c1.dim.rail, ON.rail, 0.011), String(c1.dim.rail))
+    check('A5 卡片栈搬进右栏「概览」后不淡化(没挂 = null 也算)', c1.dim.rail === 1 || c1.dim.rail === null, String(c1.dim.rail))
     check('A6 笔记正文:行距 / 段距 / 标题上下 / 阅读宽度', same(n1.body, ON.note, ['lh', 'pGap', 'hTop', 'hBottom'], 0.3) && near(n1.body.width, ON.note.width, 1), JSON.stringify(n1.body))
     check('A7 笔记列表项间隔不跟着段距拉开', near(n1.body.liGap, OFF.note.liGap), String(n1.body.liGap))
     check('A8 对话正文:行距 / 段距 / 标题下 / 列表之后', same(c1.body, ON.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap'], 0.3), JSON.stringify(c1.body))
@@ -166,13 +171,14 @@ async function main() {
 
     // B 指针进去恢复、离开再退后(真鼠标);回到笔记页量左栏
     const hover = async (sel) => { const b = await win.locator(sel).first().boundingBox(); await win.mouse.move(b.x + b.width / 2, b.y + Math.min(b.height / 2, 200)); await sleep(900) }
-    await hover('.t2-rail .t2-tsum')
-    const hr = await win.evaluate(DIM)
-    check('B1 指针进对话右侧卡片 → 恢复', hr.rail === 1, String(hr.rail))
     await toNote()
     await hover('.rb')
     const hb = await win.evaluate(DIM)
     check('B2 指针进 Ribbon → 图标恢复;左栏仍退后(各区各管各的)', hb.ribbon === 1 && near(hb.side, ON.side, 0.021), JSON.stringify(hb))
+    // 指针停在 Ribbon 正中会落在某个 Space 图标上,悬停预览(lcl SpacePeek,.rb-peek)盖到左栏上方;直接挪进左栏进的是预览窗。
+    // 先回正文等预览收掉,再进左栏
+    await park()
+    check('B3 前置:回正文后 Ribbon 悬停预览收掉', await win.locator('.rb-peek').waitFor({ state: 'detached', timeout: 3_000 }).then(() => true, () => false))
     await hover('.dv-groupview:has(.wb-tab--left) .dv-content-container')
     const hs = await win.evaluate(DIM)
     check('B3 指针进左栏 → 文字恢复;Ribbon 退回去', hs.side === 1 && near(hs.ribbon, ON.ribbon, 0.011), JSON.stringify(hs))
@@ -228,7 +234,7 @@ async function main() {
     check('E1 重载后仍然关着,首帧就没有退后', e1.attrs === 'off|off|off' && e1.ribbon === 1, JSON.stringify(e1))
     await sleep(3000); await toChat()
     const e2 = { body: await win.evaluate(BODY(CHAT_SEL)), dim: await win.evaluate(DIM), controls: await win.evaluate(CONTROLS) }
-    check('E2 全关时对话正文与右侧卡片回到改动前', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && e2.dim.rail === 1, JSON.stringify(e2))
+    check('E2 全关时对话正文与右侧卡片回到关闭态基线', same(e2.body, OFF.chat, ['lh', 'pGap', 'hBottom', 'listAfter', 'liGap']) && (e2.dim.rail === 1 || e2.dim.rail === null), JSON.stringify(e2))
     check('E3 开和关之间,对话页界面控件(含输入区)的高度与字号一样', ['ribbonBtn', 'sideRow', 'tab', 'composer'].every((k) => c1.controls[k]) && JSON.stringify(e2.controls) === JSON.stringify(c1.controls), JSON.stringify(e2.controls))
     await shot('chat-all-off')
     note('截图', out)

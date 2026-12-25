@@ -2,18 +2,24 @@
 // class/data-wiki 与编辑器同款 → 全局挂载的 WikiHoverPreview 悬停浮卡直接吃到,零接线。
 import { createContext, isValidElement, useContext, useMemo, type ReactNode } from 'react'
 import { UI_MODE, getView } from '@lcl/engine'
-import { linkTarget, resolvePageName } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../amadeus/lib/renderPageLink'
+import { linkTarget } from '@amadeus-shared/links'
 import { isHostPath, mediaLabel, parseBlockSubpath, parseLineSubpath, parseMediaLinkInner, parsePdfLinkInner, splitLinkInner, webCiteKey, withTextFragment, type LineLoc, type MediaLoc } from '@amadeus-shared/pdfLink'
-import { resolveFileName } from '@amadeus/lib/vaultFiles'
+import { resolveFileName, resolveVaultPath } from '@amadeus/lib/vaultFiles'
+import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
 import { splitWiki, wikiLabel } from './wikiChat'
+import { citationRoot } from './chatFileRefs'
+import { ChatFileContext, ChatFileReference } from './ChatFileReference'
 import { sessionIdOfTarget } from './chatDragRef'
 import { parseAppRefInner } from '../../../shared/appRefs'
 import { AppRefChip } from './appRefs'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { newTabOf } from '../views/itemSelect'
 import { FILE_ICON, fileIconKind, type FileIconKind } from '../amadeus/blocks/markdown/fileIcon'
+// 与 shared/amadeus/builtinTypes 的 isExternalBridgeType 同一张表(Tangu 界面包不新引宿主模块,check:tanguboundary)
+const isExternalBridgeType = (p: string): boolean => /\.(pdf|docx|xlsx|pptx)$/i.test(p)
 
 registerMessages({
   'chatwiki.mediaTipBadAnchor': { zh: '{path}（时刻锚点无效，从头播放）', en: '{path} (invalid time anchor — playing from the start)' },
@@ -23,6 +29,8 @@ registerMessages({
 /** 聊天里的一条 [[…]]。应用 / 窗口引用(目标带 app:// / window://)先认,画成引用芯片;其余才是笔记 / 会话 / 文件那一套。
  *  拆成两个组件是因为后者一上来就是一串 hook,不能在它里面提前返回。 */
 /** 笔记链接开在旁边那半屏(插件视图里的只读 Markdown 开这个:就地打开会把插件那个标签换掉)。缺省 false = 聊天里原样。 */
+/** 会话链接的迷你小窗挂在哪个会话下(= ChatView 正显示的那个会话);null = 这里没有小窗,照旧整页打开(见 sessionNav.peekSession)。 */
+export const SessionPeekHost = createContext<string | null>(null)
 export const WikiOpensBeside = createContext(false)
 
 export function ChatWikiLink({ inner }: { inner: string }) {
@@ -38,13 +46,19 @@ function FileIcon({ kind, children }: { kind: FileIconKind | null; children: str
   return <><span className="wikilink-nb"><svg className="wikilink-ic" viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: FILE_ICON[kind] }} />{first}</span>{rest.join('')}</>
 }
 
-function NoteWikiLink({ inner }: { inner: string }) {
+function NoteWikiLink({ inner: raw }: { inner: string }) {
+  const refs = useContext(ChatFileContext)
+  const target = splitLinkInner(raw).target
+  const canonical = isHostPath(target) && refs?.byName.get(target)
+  const inner = canonical ? raw.replace(target, () => canonical) : raw
+  const remotePath = refs && !refs.source.local && isHostPath(target)
   const { t } = useI18n()
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
-  const root = usePageStore((s) => s.vaultRoot)
+  const root = citationRoot(usePageStore((s) => s.vaultRoot), target, refs)
   const label = wikiLabel(inner)
   const beside = useContext(WikiOpensBeside)
+  const peekHost = useContext(SessionPeekHost)
   // PDF 引用 `[[书.pdf#page=18]]`(read_document 教 agent 这么写):点开就是那一页。
   // ⚠️ 必须吃**原始 inner**——linkTarget 会把 `#page=` 砍掉,页码就此蒸发(pageStore 同款警告)。
   // ⚠️vault 懒引导:files 只在有人调过 ensureAmadeusReady 之后才有值,空了引用条会全判「未解析」。
@@ -80,7 +94,7 @@ function NoteWikiLink({ inner }: { inner: string }) {
     // 的缺口),开出来是个加载不了的播放器 —— 比让 fileCite 用 WsFileView 从 0 秒打开更坏。
     // ⚠️ 所以移动端上「media 让路闸」是**不生效**的(库外媒体照旧被 fileCite 接走、时刻丢失)——
     //    那是缺口补上前能做到的最好,不是保护失效。桌面端才是本分支说了算。
-    if (sessionId || UI_MODE === 'mobile') return null
+    if (sessionId || remotePath || UI_MODE === 'mobile') return null
     const hit = parseMediaLinkInner(inner)
     // ⚠️ **锚点解不开也归本分支**(loc=null),不许掉回 fileCite:方案 §1 写死「非法锚点不许静默
     //    变成 0 秒」。掉回去的形态是库外媒体照样打开、从 0 秒起播、引用条上连个 `@` 都没有,
@@ -96,7 +110,7 @@ function NoteWikiLink({ inner }: { inner: string }) {
     if (!rel.includes('/') && files.filter((f) => f.split('/').pop()?.toLowerCase() === rel.toLowerCase()).length > 1) return null
     const p = resolveFileName(rel, files)
     return p ? { abs: p, vaultRel: p, name, loc: hit.loc } : null
-  }, [inner, root, files, sessionId])
+  }, [inner, root, files, sessionId, remotePath])
   // 行号引用 `[[src/a.ts#L42]]` / 库外任意文件 `[[/abs/x.py#L7-L9]]`(read_file 教 agent 这么写):
   // 点开 = WsFileView 滚到那一行并高亮。同 pdf:必须吃**原始 inner**(linkTarget 会把 #L 砍掉)。
   // .pdf 恒归上面的 pdf 分支(渲染时 pdf 先判),这里直接不认,免得两个 memo 抢同一条。
@@ -140,11 +154,18 @@ function NoteWikiLink({ inner }: { inner: string }) {
     if (sessionId) return null
     const target = linkTarget(inner)
     const rel = root && target.startsWith(root + '/') ? target.slice(root.length + 1) : target
-    return resolvePageName(rel, pages)
-  }, [inner, root, pages, sessionId])
+    // 白板不在 pages 里(listPages 不收画板,在 files 里):按文件找,点开走 openNote → 白板视图。
+    // 白板右键「发给 Tangu」的引用首行 `[[x.excalidraw.md]]`、模型提到的白板都靠这条可点。
+    return resolveRenderPage(rel, pages) ?? (isDrawingPath(rel) ? resolveVaultPath(rel, files) : null)
+  }, [inner, root, pages, files, sessionId])
   if (sessionId) {
     return (
-      <a className="wikilink" onClick={(e) => { const nt = newTabOf(e); void import('../sessionNav').then((m) => m.openSession(sessionId, nt)) }}>
+      // 12-19「随用随走」:有挂点(ChatView 里、不在悬停预览里)→ 右边迷你会话小窗;⌘ 新标签;没挂点照旧整页
+      <a className="wikilink" data-session-link={sessionId} onClick={(e) => {
+        const nt = newTabOf(e)
+        if (peekHost && !beside && !nt) { e.stopPropagation(); void import('../sessionNav').then((m) => m.peekSession(peekHost, sessionId, label)); return }
+        void import('../sessionNav').then((m) => m.openSessionHome(sessionId, nt))
+      }}>
         {label}
       </a>
     )
@@ -156,6 +177,10 @@ function NoteWikiLink({ inner }: { inner: string }) {
     // 全路径挂 title 里(悬停可见)。有别名时永远以别名为准。
     const short = pdf.name.length > 26 ? `${pdf.name.slice(0, 24)}…` : pdf.name
     const text = inner.includes('|') ? label : pdf.page ? `${short} p.${pdf.page}` : short
+    if (refs && isHostPath(pdf.path)) return <ChatFileReference index={refs} inner={inner} path={pdf.path} page={pdf.page} quote={pdf.q}
+      open={nt => openPdfCitation(pdf.path, pdf.page, pdf.q, nt)}>
+      <FileIcon kind="pdf">{text}</FileIcon>
+    </ChatFileReference>
     return (
       <a className="wikilink" data-wiki={pdf.path} title={pdf.path} onClick={(e) => { void openPdfCitation(pdf.path, pdf.page, pdf.q, newTabOf(e)) }}>
         <FileIcon kind="pdf">{text}</FileIcon>
@@ -183,6 +208,12 @@ function NoteWikiLink({ inner }: { inner: string }) {
     const short = fileCite.name.length > 26 ? `${fileCite.name.slice(0, 24)}…` : fileCite.name
     const lineTag = fileCite.line ? `:${fileCite.line.from}${fileCite.line.to ? `-${fileCite.line.to}` : ''}` : ''
     const text = inner.includes('|') ? label : `${short}${lineTag}`
+    if (refs && isHostPath(splitLinkInner(inner).target) && !(root && fileCite.abs.startsWith(root + '/'))) {
+      return <ChatFileReference index={refs} inner={inner} path={fileCite.abs} line={fileCite.line}
+        open={nt => openFileCitation(fileCite.abs, fileCite.name, fileCite.line, nt)}>
+        <FileIcon kind={fileIconKind(inner, fileCite.abs) ?? 'file'}>{text}</FileIcon>
+      </ChatFileReference>
+    }
     return (
       <a className="wikilink" data-wiki={fileCite.abs} title={`${fileCite.abs}${lineTag}`} onClick={(e) => { void openFileCitation(fileCite.abs, fileCite.name, fileCite.line, newTabOf(e)) }}>
         <FileIcon kind={fileIconKind(inner, fileCite.abs) ?? 'file'}>{text}</FileIcon>
@@ -201,10 +232,14 @@ function NoteWikiLink({ inner }: { inner: string }) {
       onClick={(e) => {
         const nt = newTabOf(e) ?? (beside ? { split: true as const } : undefined) // ⌘/Ctrl+点击 → 新标签页(事件对象别带进异步回调,先取出来)
         // 懒加载防 barrel 循环,web 侧同样可用;带标题/块锚点 → 打开后滚到那个位置
-        void import('../amadeusNav').then((m) => (
-          blockId ? m.openNoteAtBlock(path, blockId, nt)
+        void import('../linkNavigation').then(async ({ followFile }) => {
+          const wikiSubpath = blockId ? `^${blockId}` : heading
+          if (followFile(path, wikiSubpath ? { wikiSubpath } : undefined, nt && 'newTab' in nt)) return
+          const m = await import('../amadeusNav')
+          return blockId ? m.openNoteAtBlock(path, blockId, nt)
             : heading ? m.openNoteAtHeading(path, heading, nt)
-              : m.openNote(path, nt)))
+              : m.openNote(path, nt)
+        })
       }}
     >
       <FileIcon kind={fileIconKind(inner, path)}>{noteText}</FileIcon>
@@ -252,6 +287,7 @@ async function openPdfCitation(path: string, page?: number, quote?: string, nt?:
     if (same && page) window.dispatchEvent(new CustomEvent('amadeus:pdf-goto', { detail: { pdfPath: path, page, q: quote } }))
     return
   }
+  if ((await import('../linkNavigation')).followFile(path, { page, q: quote }, nt?.newTab)) return
   const { openFile } = await import('../amadeusNav')
   openFile(path, { page, quote, ...nt })
 }
@@ -264,9 +300,9 @@ export async function openFileCitation(path: string, name: string, line: LineLoc
   const { activeId, desktopConfig } = useApp.getState()
   if (await openElsewhere(activeId, path, name, nt)) return
   if (!nt && UI_MODE !== 'mobile' && deskAcceptsFiles(!!desktopConfig?.agentDeskEnabled) && activeId) {
-    // 本机的 .pdf 听「默认打开方式」(同 openPdfCitation):插件认领了就在这一格开它的视图,没认领照旧 wsfile。
+    // 本机的 .pdf / Office 三种听「默认打开方式」(同 openPdfCitation):插件认领了就在这一格开它的视图,没认领照旧 wsfile。
     // 库里的那份按库内路径开(同 openWsFile:按绝对路径会多出一份库外视图,两份写同一个批注文件)。
-    if (/\.pdf$/i.test(path)) {
+    if (isExternalBridgeType(path)) {
       const [{ matchFileType }, { vaultRelOf }] = await Promise.all([import('../amadeus/plugins/pluginStore'), import('../openFileInstall')])
       const file = vaultRelOf(path) ?? path
       if (matchFileType(file)) {
@@ -289,7 +325,7 @@ export async function openFileCitation(path: string, name: string, line: LineLoc
     return
   }
   const { openWsFile, hostTargetFor } = await import('../views/wsFileNav')
-  openWsFile(hostTargetFor(path, name), { ...(line ? { line: line.from, endLine: line.to } : {}), ...nt })
+  openWsFile(hostTargetFor(path, name), { link: true, ...(line ? { line: line.from, endLine: line.to } : {}), ...nt })
 }
 
 /** 媒体时刻引用点击。两个载体,按**库内/库外**分:
@@ -316,6 +352,7 @@ async function openMediaCitation(m: { abs: string; vaultRel: string | null; name
       if (same && m.loc) window.dispatchEvent(new CustomEvent('amadeus:media-goto', { detail: { path: m.vaultRel, at: m.loc.at, to: m.loc.to, handled: false } }))
       return
     }
+    if ((await import('../linkNavigation')).followFile(m.vaultRel, m.loc ? { ...m.loc } : undefined, nt?.newTab)) return
     const { openMedia } = await import('../amadeusNav')
     openMedia(m.vaultRel, m.loc ?? undefined, nt)
     return
@@ -332,7 +369,7 @@ async function openMediaCitation(m: { abs: string; vaultRel: string | null; name
     return
   }
   const { openWsFile, hostTargetFor } = await import('../views/wsFileNav')
-  openWsFile(hostTargetFor(m.abs, m.name), { ...(m.loc ? { t: m.loc.at, tTo: m.loc.to } : {}), ...nt })
+  openWsFile(hostTargetFor(m.abs, m.name), { link: true, ...(m.loc ? { t: m.loc.at, tTo: m.loc.to } : {}), ...nt })
 }
 
 /** 聊天里的普通网页链接 = 网页引用条。「应用内链接用内置浏览器打开」勾着时:点开在 Agent Desk 的

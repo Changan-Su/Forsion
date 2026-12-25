@@ -21,6 +21,7 @@ export interface DirectProvider {
   apiKey?: string; // 直连厂商的用户自有 key;Ollama 等本地端点可省
   modelIds?: string[]; // 可选:该 provider 的 LLM 模型白名单(支持不带前缀直接用)
   imageModelIds?: string[]; // 可选:该 provider 的生图模型白名单(generate_image 用;OpenAI 兼容 /images/generations)
+  videoModelIds?: string[]; // 可选:该 provider 的视频模型白名单(generate_video 用;厂商按模型名认,见 llm/videoDirect.ts)
   ttsModelIds?: string[]; // 可选:该 provider 的语音合成模型白名单(朗读用;OpenAI 兼容 /audio/speech)
   // 可选:该 provider 里**没有**多模态视觉的模型(黑名单;默认认为都能看图,见 modelSupportsVision)。
   // 命中的模型遇到图片会自动转交「辅助模型 · 图像识别」槽先转文字。
@@ -58,7 +59,7 @@ const OFFICIAL_FAST: Record<string, Array<[RegExp, string]>> = {
     [/^(gpt-4\.1(-mini)?|o3)$/, '1.75'],
     [/^gpt-4o$/, '1.7'],
     [/^gpt-4o-mini$/, '1.67'],
-    [/^(gpt-6(\.[12])?-(astra|sol|luna|terra)|gpt-5\.6-(sol|terra|luna)|gpt-5\.4(-mini)?|gpt-5\.[12]|gpt-5|gpt-5\.3-codex)$/, '2'],
+    [/^(gpt-6(\.[12])?-(astra|sol|luna|terra)|gpt-6\.3-astra|gpt-5\.6-(sol|terra|luna)|gpt-5\.4(-mini)?|gpt-5\.[12]|gpt-5|gpt-5\.3-codex)$/, '2'],
   ],
   'api.anthropic.com': [[/^claude-opus-5-5$/, '2']],
 };

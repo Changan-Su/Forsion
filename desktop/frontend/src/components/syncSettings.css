@@ -9,12 +9,12 @@
 .ssync-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ssync-link {
   border: 0; background: none; padding: 0; cursor: pointer;
-  color: var(--accent); font: inherit; font-size: var(--ui-font-meta);
+  color: var(--accent-ink); font: inherit; font-size: var(--ui-font-meta);
 }
 .ssync-link:hover { text-decoration: underline; }
 .ssync-tag {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; flex: none;
-  border-radius: var(--radius-xs); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+  border-radius: var(--radius-xs); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text);
   font-size: var(--ui-font-caption);
 }
 
@@ -59,6 +59,9 @@
 /* 网盘授权在途(H-9):一行说明 + Dropbox 手动授权码 + 确定 / 取消 */
 .ssync-auth { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ssync-auth-code { flex: 1 1 180px; min-width: 0; }
+/* 这个智库的自定义间隔:「每 [ 5 ] 分钟同步一次  保存 取消」(2026-12-08) */
+.ssync-cadence-edit { align-items: center; gap: 6px; }
+.ssync-cadence-input { width: 72px; flex: none; }
 .ssync-ask { flex-direction: column; align-items: stretch; }
 .ssync-ask-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 
@@ -181,3 +184,8 @@
 .ssync-del-row { display: flex; gap: 8px; min-width: 0; font-size: var(--ui-font-caption); }
 .ssync-del-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssync-del-side { flex: none; color: var(--text-faint); }
+
+/* 「我的资料」行(卡三 §9):在等(旧同步还管着、迁移中、读不出…)时开关开着但不能点,要看得出灰。
+ * 全局 .settings-switch:disabled 只换光标,不压暗就和旁边能点的智库开关一模一样。只管在等:保存中的短暂禁用不闪。
+ * 透明度同设置行的 .is-disabled。 */
+.ssync-human[data-ssync-human='waiting'] .settings-switch:disabled { opacity: .48; }

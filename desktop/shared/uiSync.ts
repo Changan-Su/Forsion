@@ -19,6 +19,8 @@ export interface ThemeAxes {
   seed: string
   bgSeed: string
   glass: boolean
+  /** 侧栏透出桌面(原生窗口玻璃)。Optional for older windows. */
+  glassWindow?: boolean
   /** Optional for older windows that do not yet expose the shadow preference. */
   flat?: boolean
   /** Optional for older windows that do not yet expose the content-tinted chrome preference. */
@@ -52,12 +54,14 @@ function theme(raw: unknown): ThemeAxes | undefined {
   if (!PREFS.has(v.modePref as string)) return undefined
   if (typeof v.glass !== 'boolean') return undefined
   if (v.flat !== undefined && typeof v.flat !== 'boolean') return undefined
+  if (v.glassWindow !== undefined && typeof v.glassWindow !== 'boolean') return undefined
   if (v.ambient !== undefined && typeof v.ambient !== 'boolean') return undefined
   return {
     lang: v.lang as string, skin: v.skin as string, bg: v.bg as string,
     modePref: v.modePref as ThemeAxes['modePref'],
     seed: color(v.seed), bgSeed: color(v.bgSeed), glass: v.glass,
     ...(typeof v.flat === 'boolean' ? { flat: v.flat } : {}),
+    ...(typeof v.glassWindow === 'boolean' ? { glassWindow: v.glassWindow } : {}),
     ...(typeof v.ambient === 'boolean' ? { ambient: v.ambient } : {}),
     ...(typeof v.signal === 'string' && (v.signal === '' || HEX.test(v.signal) || AXIS.test(v.signal)) ? { signal: v.signal } : {}),
   }

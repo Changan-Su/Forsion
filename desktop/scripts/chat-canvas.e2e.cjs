@@ -7,7 +7,7 @@
  * ⊕:回答卡下 = 草稿提问卡(卡里写、Enter 建分支并发进去)/ 末尾那张 = 聚焦输入框,提问卡左右 = 换个问法。最后拍亮 / 暗 / 柔青三张,自己看。
  * 阅读栏 A(画布交互统一方案_2026-10-24 read.html):卡框长出、顶上轮次直接跳、底下一排操作、换轮滑入、关掉淡出、「在对话里打开」;
  * 空白处右键按住拖 = 平移(握紧的抓手),没拖才弹菜单。
- * 第一轮(画布交互统一方案 index.html):卡里 / 阅读栏里划线出划线菜单、顺便问挂到那张卡那一支、挪镜头收起;卡底「从这里分出」只列顺便问;
+ * 第一轮(画布交互统一方案 index.html):卡里 / 阅读栏里划线出划线菜单、顺便问挂到那张卡那一支、挪镜头时划线条跟着那段字走(11-08 起,移出可见区才藏);卡底「从这里分出」只列顺便问;
  * 胶囊 − % + ⤢ 视图 ?、说明只出前 3 次、缩略图缺省关;对话 ↔ 画布镜头拉远 / 推回;空格 / 中键拖平移、⌘0 ⌘− ⇧1、Esc 先退抓手。
  * 量的是 out/ 产物:改了源码先 `npm run build`。
  *   node ../.claude/hooks/devlock.cjs run --vehicle=e2e --what="Chat 画布台架" --eta=4 -- node scripts/chat-canvas.e2e.cjs
@@ -159,6 +159,17 @@ async function main() {
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     await enterSpace(win, 'tangu')
+    // 12-18 起(#1443)新装右栏展开、停在「概览」:1440 宽时画布舞台只剩 ~846,低于 ChatCanvas 的 NARROW(900),
+    // 阅读栏按设计直接盖在画布上不让位。本台架量的是宽舞台上的让位,先把右栏收起(命令面板「切换右侧栏」,同 ⌥⌘B)
+    // 收起时 Dockview 可能留着视图 DOM:按「有没有盒子」判开合,收不起来就当场红(不吞超时)
+    const summaryShown = () => win.evaluate(() => [...document.querySelectorAll('.t2-summary-host')].some((e) => e.getClientRects().length > 0))
+    if (await win.waitForFunction(() => [...document.querySelectorAll('.t2-summary-host')].some((e) => e.getClientRects().length > 0), null, { timeout: 5_000 }).then(() => true, () => false)) {
+      await win.keyboard.press('Meta+k')
+      await win.locator('.cmd-input').fill(process.env.LANG_EN ? 'Toggle right sidebar' : '切换右侧栏')
+      await win.locator('.cmd-item').filter({ hasText: /^(切换右侧栏|Toggle right sidebar)/ }).first().click()
+      await win.waitForFunction(() => ![...document.querySelectorAll('.t2-summary-host')].some((e) => e.getClientRects().length > 0), null, { timeout: 5_000 })
+    }
+    r.check('E0 前置:右栏「概览」收起(画布要宽舞台才量得到让位)', !(await summaryShown()), '')
     const row = (id) => win.locator(`.t2s-srow[data-sel-id="${id}"]`).first()
     await row(R).waitFor({ timeout: 20_000 })
     await row(R).click()
@@ -210,11 +221,13 @@ async function main() {
     const shape = await win.evaluate(() => ({
       cards: [...document.querySelectorAll('.t2cv-turn')].map((e) => e.dataset.cvNode),
       bodyHidden: getComputedStyle(document.querySelector('.t2-chat-body')).visibility === 'hidden',
-      rail: [...document.querySelectorAll('.t2-rail .t2-tsum, .t2-rail .agent-desk-card')].some((e) => getComputedStyle(e).display !== 'none'),
+      // 卡片栈 12-18 搬进右栏「概览」:对话列里不该有在场的卡;概览里画布开着时不给 Desk 卡(点了展开侧板出不来)
+      rail: [...document.querySelectorAll('.t2-chat-view .t2-rail .t2-tsum, .t2-chat-view .t2-rail .agent-desk-card')].some((e) => getComputedStyle(e).display !== 'none'),
+      sumDesk: document.querySelectorAll('.t2-summary-host :is(.agent-desk-card, .human-desk-card)').length,
       edges: document.querySelectorAll('.t2cv-edges path').length,
       segOn: document.querySelector('[data-testid="chat-canvas-seg"] [aria-selected="true"]')?.textContent,
     }))
-    r.check('E2 切到画布:对话流藏起来,右侧车道收起', shape.bodyHidden && !shape.rail, JSON.stringify(shape))
+    r.check('E2 切到画布:对话流藏起来,对话列里没有卡片栈,概览里不给 Desk 卡', shape.bodyHidden && !shape.rail && shape.sumDesk === 0, JSON.stringify(shape))
     r.check('C1 一轮一张卡:主线三轮 + 两支各一轮,复制段不重画', shape.cards.length === 5 && [`${R}:u1`, `${R}:u2`, `${R}:u3`, `${B1}:c1`, `${B2}:d1`].every((k) => shape.cards.includes(k)), JSON.stringify(shape.cards))
     r.check('C2 四根线(每张非根卡一根)', shape.edges === 4, String(shape.edges))
     const q = await card(B1, 'c1').locator('.t2cv-q').textContent()
@@ -249,20 +262,40 @@ async function main() {
       return c && { sel: t.dataset.cvNode, top: Math.round(c.top - s.top), bottom: Math.round(c.bottom - s.top), h: Math.round(s.height) }
     })
     r.check('L1 一打开镜头落在这一支最后一张卡上:整张在视野里、贴着输入框上方(上面露出前几轮,不落进空白)', !!land && land.sel === `${R}:u3` && land.top > 200 && land.bottom <= land.h - 100, JSON.stringify(land))
-    // ── 划线修:卡里拖选 = 划线菜单(引用 / 顺便问);挪镜头就收;顺便问挂到那张卡那一支(不是主区正开着的那一支) ──
+    // ── 划线修:卡里拖选 = 划线菜单(引用 / 顺便问);挪镜头跟着字走;顺便问挂到那张卡那一支(不是主区正开着的那一支) ──
     await show(B2, 'd1')
     const btwBtn = win.locator('[data-testid="selection-btw"]')
     await dragSelect(`.t2cv-turn[data-cv-node="${B2}:d1"] .t2cv-acard .t2-content p`)
     const barUp = await btwBtn.waitFor({ timeout: 3_000 }).then(() => true, () => false)
     const quoteUp = (await win.locator('[data-testid="selection-quote"]').count()) === 1
     const sm = await win.evaluate(() => { const s = document.querySelector('.t2cv-stage').getBoundingClientRect(); return { x: s.left + 60, y: s.top + s.height * 0.7 } }) // 别落在划线菜单上(它就在选区上面、舞台中间)
+    // 11-08 起(edae149ce)划线条锚在那段字上:挪镜头不再收,跟着字走(lcl/engine/textAnchor.ts 听的就是画布派的 selbar:viewport-moved)
+    const anchorAt = () => win.evaluate(() => {
+      const barEl = document.querySelector('[data-testid="selection-btw"]')?.closest('.selbar'), bar = barEl?.getBoundingClientRect()
+      const sel = window.getSelection()
+      const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null
+      const txt = range ? range.getBoundingClientRect() : null
+      // 真看得见:没打 data-anchor-hidden(那段字出了可见区时条淡出、停在原地)、不透明、引用 / 顺便问两颗都在
+      const hidden = !barEl || !!barEl.closest('[data-anchor-hidden]') || Number(getComputedStyle(barEl).opacity) < 0.5
+      const both = !!document.querySelector('[data-testid="selection-quote"]') && !!document.querySelector('[data-testid="selection-btw"]')
+      const inCard = !!range && !!range.commonAncestorContainer.parentElement?.closest('.t2cv-acard')
+      return bar && txt ? { hidden, both, inCard, text: range.toString().slice(0, 20), bar: { x: Math.round(bar.left + bar.width / 2), y: Math.round(bar.top + bar.height / 2), b: Math.round(bar.bottom) }, txt: { x: Math.round(txt.left), y: Math.round(txt.top) } } : null
+    })
+    await win.waitForTimeout(400) // 条的入场动画走完再量
     const wb0 = await worldXY()
+    const at0 = await anchorAt()
     await win.evaluate(() => { window.__vpm = 0; document.addEventListener('selbar:viewport-moved', () => { window.__vpm++ }, true) })
     await win.mouse.move(sm.x, sm.y)
     await win.mouse.wheel(0, 60)
-    const barGone = await btwBtn.waitFor({ state: 'detached', timeout: 2_000 }).then(() => true, () => false)
+    await win.waitForTimeout(400)
     const wb1 = await worldXY(), vpm = await win.evaluate(() => window.__vpm)
-    r.check('SB1 卡里划线出划线菜单(引用 / 顺便问),一挪镜头就收', barUp && quoteUp && barGone, JSON.stringify({ barUp, quoteUp, barGone, wb0, wb1, vpm, btw: await btwBtn.count() }))
+    const at1 = await anchorAt()
+    // 镜头真挪了(舞台世界坐标变了、字至少动了 20px),条还看得见、紧贴在那段字上方,两次是同一段选区
+    const panned = !!wb0 && !!wb1 && (Math.abs(wb1.x - wb0.x) + Math.abs(wb1.y - wb0.y)) >= 20
+    const moved = !!at0 && !!at1 && Math.abs(at1.txt.y - at0.txt.y) + Math.abs(at1.txt.x - at0.txt.x) >= 20
+    const attached = [at0, at1].every((a) => a && !a.hidden && a.both && a.inCard && Math.abs(a.txt.y - a.bar.b) <= 80) && at0.text === at1.text
+    const follows = panned && moved && attached && Math.abs((at1.bar.y - at0.bar.y) - (at1.txt.y - at0.txt.y)) <= 3 && Math.abs((at1.bar.x - at0.bar.x) - (at1.txt.x - at0.txt.x)) <= 3
+    r.check('SB1 卡里划线出划线菜单(引用 / 顺便问),一挪镜头条跟着那段字走(不收)', barUp && quoteUp && vpm > 0 && follows, JSON.stringify({ barUp, quoteUp, vpm, wb0, wb1, at0, at1 }))
     await win.evaluate(() => window.getSelection().removeAllRanges()) // 在选区里按下去是拖走那段字,不是重新选
     await show(B2, 'd1')
     await dragSelect(`.t2cv-turn[data-cv-node="${B2}:d1"] .t2cv-acard .t2-content p`)
@@ -273,7 +306,7 @@ async function main() {
     const btwSid = await btwPanel.getAttribute('data-btw-session')
     const activeNow = await win.evaluate(() => document.querySelector('.t2-chat-view')?.dataset.sessionId)
     r.check('SB2 卡里划线「顺便问」:挂在那张卡那一支上(主区还是主线)', btwSid === B2 && activeNow === R, JSON.stringify({ btwSid, activeNow }))
-    await win.locator('.agent-desk-head:has(+ .btw-panel) .icon-btn').click()
+    await win.locator('.btw-panel > .btw-head').getByRole('button', { name: process.env.LANG_EN ? 'Close' : '关闭', exact: true }).click() // 11-23 起头在 .btw-panel 里面
     await btwPanel.waitFor({ state: 'detached', timeout: 3_000 })
     await win.waitForTimeout(400) // 面板收起后舞台变宽、卡重新露出那一下
 
@@ -385,9 +418,11 @@ async function main() {
       const p = document.querySelector('[data-testid="cv-read"]'), pr = p.getBoundingClientRect()
       const c = document.querySelector(`.t2cv-turn[data-cv-node="${k}"]`).getBoundingClientRect(), s = document.querySelector('.t2cv-stage').getBoundingClientRect()
       return { key: p.dataset.cvRead, text: p.textContent.slice(0, 200), canvas: !!document.querySelector('.t2cv'), cardL: Math.round(c.left - s.left), cardR: Math.round(c.right), paneL: Math.round(pr.left),
+        stageW: Math.round(s.width / (document.querySelector('.t2cv').currentCSSZoom || 1)), // 按产品口径(除掉 CSS zoom);窄于 NARROW(900)阅读栏按设计不让位
+
         hudR: Math.round(document.querySelector('.t2cv .amx-stage-hud').getBoundingClientRect().right), noSel: window.getSelection().isCollapsed }
     }, `${B2}:d1`)
-    r.check('D1 双击 = 右边阅读栏读那一轮,画布还在,卡让到阅读栏左边,缩放胶囊也让开,没顺手选中字', rd.key === `${B2}:d1` && rd.text.includes('砍到三处') && rd.canvas && rd.cardR <= rd.paneL - 8 && rd.cardL >= 0 && rd.hudR <= rd.paneL && rd.noSel, JSON.stringify(rd))
+    r.check('D1 宽舞台(≥900)双击 = 右边阅读栏读那一轮,画布还在,卡让到阅读栏左边,缩放胶囊也让开,没顺手选中字', rd.stageW >= 900 && rd.key === `${B2}:d1` && rd.text.includes('砍到三处') && rd.canvas && rd.cardR <= rd.paneL - 8 && rd.cardL >= 0 && rd.hudR <= rd.paneL && rd.noSel, JSON.stringify(rd))
     await hintsCheck('D1')
     await win.screenshot({ path: path.join(dir, 'canvas-read.png') })
     await win.keyboard.press('ArrowUp')

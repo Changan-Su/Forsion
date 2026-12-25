@@ -16,7 +16,8 @@ import { amadeus } from '@amadeus/api'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
 import { usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
 import { parseFmObject } from '@amadeus-shared/db/pageFrontmatter'
-import { joinRel, toAssetUrl } from '@amadeus-shared/assets'
+import { builtinCover, builtinCovers, coverSource } from './builtinCovers'
+import { joinRel } from '@amadeus-shared/assets'
 import { EMOJI_ALL, EMOJI_GROUPS, searchEmoji } from '@amadeus/lib/emoji'
 import { registerMessages, useI18n } from '../../i18n'
 
@@ -59,7 +60,7 @@ registerMessages({
 
 export const UNTITLED_RE = /^(未命名|untitled)(-\d+)?$/i
 
-/** 活动页 fm 的 cover 值(http URL 或 vault 相对路径);无 = null。 */
+/** 活动页 fm 的 cover 值(内置图、http URL 或 vault 相对路径);无 = null。 */
 export function useActiveCover(): string | null {
   const fmExtra = usePageStore((s) => s.manifest?.fmExtra ?? '')
   return useMemo(() => {
@@ -173,7 +174,7 @@ export function NoteCover({ page, cover: coverProp, coverY, onSetCover, onSetCov
   const setCover = onSetCover ?? ((c: string | null) => { if (target) void scoped.getState().setPageCover(target, c) })
   const setY = onSetCoverY ?? ((y: number) => { if (target) void scoped.getState().setPageCoverY(target, y) })
   setCoverRef.current = setCover
-  const originalSrc = cover ? (/^https?:\/\//i.test(cover) ? cover : toAssetUrl(cover)) : ''
+  const originalSrc = coverSource(cover ?? '')
   const image = useCoverImage(originalSrc, imageAttempt)
   const pending = usePendingCovers((all) => (target ? all[target] : undefined))
   if (target && pending) return <PendingCover page={target} {...pending} />
@@ -182,6 +183,7 @@ export function NoteCover({ page, cover: coverProp, coverY, onSetCover, onSetCov
     <div className={`amx-cover${reposition ? ' amx-cover-repo' : ''}${image.failed ? ' amx-cover--failed' : ''}`}>
       <img
         ref={imgRef}
+        data-builtin-cover={builtinCover(cover)?.id}
         src={image.src || undefined}
         hidden={image.failed || !image.src}
         alt=""
@@ -384,6 +386,20 @@ export function CoverPicker({ page, x, y, onClose, onApply }: {
                 <input aria-label={t('pgchrome.searchPlaceholder')} placeholder={t('pgchrome.searchPlaceholder')} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') search() }} />
                 <button className="amx-coverpick-go" disabled={!q.trim()} onClick={search}>{t('pgchrome.search')}</button>
             </div>
+            {!hits && <>
+              <div className="amx-coverpick-section">{t('dashArt.builtins')}</div>
+              <div className="amx-coverpick-prints">
+                {builtinCovers.map(({ id, cover, src }) => (
+                  <button type="button" key={id} aria-pressed={picked === cover} onClick={() => apply(cover)}>
+                    <span className="amx-coverpick-thumb">
+                      <img data-builtin-cover={id} src={src} alt="" />
+                      {picked === cover && <span className="amx-coverpick-selected"><Check size={14} aria-hidden="true" /></span>}
+                    </span>
+                    <span className="amx-coverpick-cap">{t(`dashArt.${id}`)}</span>
+                  </button>
+                ))}
+              </div>
+            </>}
             <div className="amx-coverpick-section">{t(hits?.length ? 'pgchrome.results' : 'pgchrome.featured')}</div>
             {grid(hits ?? UNSPLASH_COVERS)}
             {hits?.length === 0 && <div className="amx-coverpick-hint">{t('pgchrome.searchEmpty')}</div>}

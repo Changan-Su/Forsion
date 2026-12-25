@@ -7,6 +7,7 @@
  * run 接口与 microserver 同契约:POST /agent/runs、SSE GET /agent/runs/:id/events。
  * 终端交互前端见 tui/main.tsx(`tangu`);二者共用 standalone/assemble.ts 的装配。
  */
+import '../core/socketTos.js'; // 排在最前,见该文件
 import express from 'express';
 import { readFileSync, writeSync } from 'node:fs';
 import { createTanguModule } from '../index.js';
@@ -19,6 +20,7 @@ import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, 
 import { startMultiAccountServer } from './multiAccount.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { phoneMode } from '../core/phoneMode.js';
+import { createPhoneHumanSync } from './phoneHumanSync.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -156,6 +158,11 @@ async function main(): Promise<void> {
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
   mod.startBackgroundTasks();
+  // 插件随包自动化模板:插件都加载完了,把模板升了版的实例跟上一次(用户改过的、参数对不上的不动;规则文件读不出来就不写)。
+  // 手机自带引擎(TANGU_PHONE)不跑:模板只归这台电脑上的桌面引擎管。
+  if (!phoneMode()) void import('../plugins/automationTemplates.js')
+    .then(async (m) => m.syncAllPluginTemplates(await m.defaultTemplateEnv()))
+    .catch((e) => console.warn('[tangu] plugin automation template sync skipped:', e?.message ?? e));
 
   let stopping = false;
   const app = express();
@@ -181,6 +188,8 @@ async function main(): Promise<void> {
   // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
   // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
   const phone = phoneMode();
+  const phoneHuman = phone ? createPhoneHumanSync(cfg) : null;
+  if (phoneHuman) app.put('/agent/phone/human-sync', phoneHuman.setPreference);
   app.get('/health', (_req, res) =>
     res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
@@ -196,6 +205,7 @@ async function main(): Promise<void> {
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version });
     // Hosts without IPC (the Android app under PRoot) take the port from this line, never from the wording below.
     announceReady({ host: cfg.host, port, version });
+    phoneHuman?.ready();
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
@@ -226,8 +236,9 @@ async function main(): Promise<void> {
     const drained = drainRunsForExit(3000, intent?.reason ?? 'engine_stop');
     const flush = (explicit || !!intent) && intent?.reason !== 'account_change';
     const work = amadeusWorkLifecycle()?.shutdown(drained, flush);
+    const phoneSync = phoneHuman?.shutdown(intent?.reason !== 'account_change' && process.env.TANGU_PHONE_SYNC_SAFE_SHUTDOWN === '1');
     try { mod.dispose(); } catch { /* ignore */ }
-    void Promise.allSettled([drained, mcp.dispose(), work]).then(() => process.exit(0));
+    void Promise.allSettled([drained, mcp.dispose(), work, phoneSync]).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref?.();
   };
   shutdownFromHost = () => shutdown(true);

@@ -8,6 +8,9 @@ export interface ViewRef { type: string; params?: Record<string, unknown> }
 
 export interface DetachApi {
   /** 撕出到新独立窗(右键「移到新窗口」;at=拖出落点屏幕坐标,缺省则主进程自定位)。 */
+  openWindow?(view: ViewRef): Promise<boolean>
+  /** A host-owned move may wait for the receiving window to acknowledge its resources. */
+  move?(id: string, view: ViewRef, drop: boolean): Promise<boolean> | undefined
   detach(views: ViewRef[], at?: { screenX: number; screenY: number }): void
   /** 把整个 Space 开到它自己的窗口里(一个 Space 一扇,已开着就叫到前面);at 同上。没有 OS 窗口的宿主不提供。 */
   openSpace?(spaceId: string, at?: { screenX: number; screenY: number }): void

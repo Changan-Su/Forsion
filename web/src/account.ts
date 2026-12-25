@@ -40,6 +40,15 @@ export class AccountHttpError extends Error {
   constructor(public readonly status: number, message: string) { super(message); this.name = 'AccountHttpError' }
 }
 
+/** The identity endpoint answered 403 `{ code: "ACCESS_STOPPED" }`: the login is valid, but this Unit's operator stopped
+ *  access for the account. Not "signed out": the page says so instead of sending the visitor to sign in again. */
+export class AccountAccessStoppedError extends AccountHttpError {
+  readonly code = 'ACCESS_STOPPED'
+  /** Set by the Unit page when the stopped login is the stored one: signs it out so another account can sign in. */
+  signOut?: () => Promise<void>
+  constructor() { super(403, 'Access to this Unit is stopped for this account'); this.name = 'AccountAccessStoppedError' }
+}
+
 /** Shared browser adapter for the existing Forsion login/session endpoints.
  * Storage selection is a host decision: Web shares localStorage; Unit visitors
  * use their own sessionStorage key. This module never decodes JWTs for authority.
@@ -57,6 +66,8 @@ export function createBrowserAccount(options: BrowserAccountOptions) {
   const requests = new Set<AbortController>()
   let token = readStorage()
   let identity: BrowserIdentity | null = null
+  // The token whose last verification answered ACCESS_STOPPED (cleared by any other answer).
+  let stoppedToken: string | null = null
   let generation = 0
   let transitions: Promise<unknown> = Promise.resolve()
 
@@ -232,7 +243,13 @@ export function createBrowserAccount(options: BrowserAccountOptions) {
   }
   async function verify(credential: string): Promise<BrowserIdentity> {
     const response = await boundRequest(identityUrl, {}, credential)
-    if (!response.ok) { void response.body?.cancel(); throw new AccountHttpError(response.status, 'Could not verify the account session') }
+    if (!response.ok) {
+      if (response.status === 403) {
+        const body = await response.json().catch(() => null) as { code?: unknown } | null
+        if (body?.code === 'ACCESS_STOPPED') throw new AccountAccessStoppedError()
+      } else void response.body?.cancel()
+      throw new AccountHttpError(response.status, 'Could not verify the account session')
+    }
     return parseIdentity(await response.json())
   }
   async function authStatus(): Promise<BrowserAuthStatus> {
@@ -243,11 +260,13 @@ export function createBrowserAccount(options: BrowserAccountOptions) {
       const verified = await verify(currentToken)
       assertCurrent(expectedGeneration, currentToken)
       identity = verified
+      stoppedToken = null
       return snapshot(true)
     } catch (error) {
       assertCurrent(expectedGeneration, currentToken)
       if (error instanceof AccountHttpError && (error.status === 401 || error.status === 403)) {
         identity = null
+        stoppedToken = error instanceof AccountAccessStoppedError ? currentToken : null
         return snapshot(false)
       }
       if (error instanceof AccountChangedError) throw error
@@ -335,6 +354,8 @@ export function createBrowserAccount(options: BrowserAccountOptions) {
     getIdentity: (): BrowserIdentity | null => { getToken(); return identity ? { ...identity } : null },
     get generation(): number { getToken(); return generation },
     authStatus, adoptToken, signIn,
+    /** The current login's last verification answered ACCESS_STOPPED (see AccountAccessStoppedError). */
+    accessStopped: (): boolean => { const current = getToken(); return !!current && stoppedToken === current },
     login: (username: string, password: string) => signIn({ username, password }),
     logout, clearSession, request,
     subscribe(listener: ChangeListener): () => void { listeners.add(listener); return () => { listeners.delete(listener) } },

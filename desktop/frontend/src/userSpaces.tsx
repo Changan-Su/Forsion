@@ -1,3 +1,6 @@
+import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
+import { accountSyncDisabled } from './services/accountSyncOff'
+import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
 /** 用户自定义 Space(L0 数据 Space):~/.tangu/spaces/<slug>/space.json → registerSpace。
@@ -17,7 +20,7 @@ import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
   useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
   setActiveSpaceCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
-  spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage,
+  spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
 import type { Leaf, SpaceDefinition, SpaceIcon, PersistedPanel } from '@lcl/engine'
 import { SpaceButton } from './components/SpaceButton'
@@ -38,12 +41,14 @@ import { hasBottomPanel } from './pluginViews'
 import { PRODUCT } from './product'
 import { pluginSpaceOwner } from './stores/spaceProgress'
 import { checkPluginIcon, vocabIcon } from '@amadeus/plugins/pluginIcon'
-import { LAST_EXIT_SPACE, awaitedStartupSpace, resolveStartupTarget, startupSpacePref } from './spaces'
+import { asideSpaces, businessPlaceKnown, pluginSetAside } from './businessPlace'
+import { LAST_EXIT_SPACE, resolveStartupLanding, startupSpacePref } from './spaces'
 
 // 保留 id:用户/市场的 space.json 不许占用宿主 Space 的 id。calendar 现在是内置插件(关掉即不注册),
 // 更要留着 —— 否则关掉期间被别人占了 id,重新启用时两份 Space 撞车。
 // home 同理(10-18):内置主页关着时别人占了它,连 Ribbon 主位槽一起被占。
-const BUILTIN_IDS = ['tangu', 'inbox', 'amadeus', 'calendar', 'muse', 'home'] as const
+// agents / automation / artificial 已并进 Tangu,旧 id 照样保留:落点在读取时改成 Tangu 的对应页,被插件占了就会被劫走。
+const BUILTIN_IDS = ['tangu', 'agents', 'automation', 'artificial', 'inbox', 'amadeus', 'calendar', 'muse', 'home'] as const
 
 /** 精选图标表(space.json 的 icon 字段按名取):刻意不做 lucide 全量动态查找(bundle 爆炸)。
  *  这 30 个名字也都在插件图标词表(PLUGIN_ICONS)里;词表里别的名字 Space 同样认(8.17,见 specToDefinition)。 */
@@ -124,6 +129,10 @@ const toPanels = (list: SpacePanelSpec[]): PersistedPanel[] => list.map((p) => (
  *  只在 version 真的变化时动手:用户自己调的布局照常保存,不受影响。 */
 const RECIPE_VER_KEY = 'forsion_space_recipe_ver'
 function migrateRecipeLayout(spec: SpaceSpec): void {
+  if (WINDOW_SPACE_ID && window.tangu?.mobile) {
+    migrateSingleColumnSpaceWindow(spec.id, spec.version)
+    return
+  }
   if (windowKind() === 'mini') return // Mini never migrates or resets full workspace layouts.
   if (!spec.version) return // 没声明版本 = 老配方,不介入(丢布局的代价比不更新大)
   let map: Record<string, string> = {}
@@ -221,6 +230,8 @@ function installUserSpace(spec: SpaceSpec, dirSlug: string = spec.id, iconUrl?: 
 
 /** 插件 Space 注册:同 installUserSpace 但不进 userIds(不可右键删除——生命周期随插件),悬停提示来源。 */
 function installPluginSpace(spec: SpaceSpec, pluginId: string, iconUrl?: string): void {
+  // 蓬洲云摆的是这个账号个人那边的云端文件;不参加账号同步的这份里它的通道也没注册
+  if (spec.id === 'forsion-penzor' && accountSyncDisabled()) return
   migrateRecipeLayout(spec)
   const def = specToDefinition(spec, iconUrl)
   registerSpace(def)
@@ -264,7 +275,9 @@ export function loadUserSpaces(): Promise<void> {
  * A pass that only finds the fallback of a named-but-unregistered startup Space does not count as that once. */
 export function settleAsyncStartupSpace(): void {
   if (asyncStartupSpaceResolved || windowKind() !== 'main' || UI_MODE === 'mobile') return
-  const want = resolveStartupTarget(BOOT_ACTIVE_SPACE_ID)
+  const { id: want, page, waitingFor } = resolveStartupLanding(BOOT_ACTIVE_SPACE_ID)
+  // 内置 Tangu 冷启动时已经就位。旧 Agents / 自动化 / 造物落点无需补定位,尤其不能在用户切走后把活动键写回 Tangu。
+  if (page) { asyncStartupSpaceResolved = true; return }
   const state = useSpaceStore.getState()
   if (!state.spaces.some((space) => space.id === want)) return
 
@@ -273,7 +286,7 @@ export function settleAsyncStartupSpace(): void {
   // 点名的那个到下一趟才注册 —— 以前在这里结了案,它注册上来也没人再把用户带过去,窗口停在回落 Space(10-04 实报)。
   // 它永远不来(插件已删)就一直不结案,每一趟都是空转。等的这段时间里用户接管了导航 → parkOnStartupFallback 的订阅结案,
   // 走不到这里。结案只进不退:下面只在 final 时置真,从不写回假。
-  const final = awaitedStartupSpace() === null
+  const final = waitingFor === null
   // 回落之后才等到它,屏上是回落 Space 的现场(Dockview 没就绪就谈不上现场),用户可能已经在里面动过(多开了标签)。
   const late = final && parkedOnFallback && !!ws().api
 
@@ -344,6 +357,7 @@ export function settleAsyncStartupSpace(): void {
   if (final) asyncStartupSpaceResolved = true
 }
 async function loadUserSpacesOnce(): Promise<void> {
+  await businessPlaceKnown(() => { void loadUserSpaces() })
   const list = await window.tangu?.spacesList?.(readDisabledPluginIds()).catch(() => null)
   if (!list) return // 无桥(Web/移动)→ 不装载;空数组仍需走注销分支(最后一个插件被卸时清干净)
   const appVersion = await window.tangu?.appVersion?.().catch(() => null) ?? null
@@ -358,8 +372,10 @@ async function loadUserSpacesOnce(): Promise<void> {
   for (const { slug, json, plugin, iconUrl: rawIcon } of list) {
     const iconUrl = typeof rawIcon === 'string' && ICON_URL_RE.test(rawIcon) ? rawIcon : undefined
     if (plugin && disabled.has(plugin)) continue
-    if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug)) continue
-    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t), appVersion, reservedIds: BUILTIN_IDS })
+    if (plugin === 'forsion-extend' && slug === 'guide') continue
+    if (replacesNativeSpaceRecipe(usePluginStore.getState(), plugin, slug) &&
+        useSpaceStore.getState().spaces.some(s => s.id === slug)) continue
+    const r = parseSpaceJson(json, { isViewRegistered: (t) => !!getView(t) && !FLOAT_ONLY_VIEWS.has(t), appVersion, reservedIds: BUILTIN_IDS })
     if (!r.ok) {
       console.warn(`[spaces] 跳过 ${slug}: ${r.error}`)
       if (plugin && running.has(plugin)) {
@@ -367,7 +383,13 @@ async function loadUserSpacesOnce(): Promise<void> {
       }
       continue
     }
+    // Only the integrated Calendar has both the task rail and native Mini.
+    if (plugin === 'forsion-calendar' && r.spec.id === 'forsion-todo' &&
+        r.spec.requires?.views?.includes('plugin:forsion-calendar:config') &&
+        useSpaceStore.getState().spaces.some(s => s.id === 'calendar')) continue
     if (!plugin && /^market-[0-9a-f-]{36}$/.test(slug)) r.spec.id = slug
+    if (plugin && pluginSetAside(plugin)) { asideSpaces.add(r.spec.id); continue } // 归组织的 Unit 了
+    asideSpaces.delete(r.spec.id)
     if (!wanted.has(r.spec.id)) wanted.set(r.spec.id, { spec: r.spec, dirSlug: slug, plugin, raw: json, iconUrl })
   }
   setHiddenPluginSpaces(hidden) // 非主窗是空操作:它们跟主窗的记录(见 pluginSpaceHealth)
@@ -477,13 +499,18 @@ export async function createBlankSpace(name: string): Promise<void> {
   app().toast(app().tr('spaces.saved', { name }))
 }
 
-/** 删除用户 Space:先删磁盘目录(按 id→目录映射),成功后再 活动中则切回 tangu + 注销 + 撤 ribbon + 清命名布局。
- *  磁盘先行:删失败(权限 / 占用)时 Space 原样留着、可以重试 —— 反过来先撤界面的话,目录还在、
- *  入口却没了,要重启才冒回来(Codex 评审)。返回是否删成,设置页据此决定报不报「已卸载」。 */
+/** 锁内先记录原档和待删目录,再执行删除。未完成的写入交给启动恢复。目录删除成功后才注销视图和命名布局。 */
 export async function deleteUserSpace(id: string): Promise<boolean> {
   const dirSlug = userIds.get(id)
-  if (!dirSlug) return false
-  try { await window.tangu?.spacesDelete?.(dirSlug) } catch (e) { panelToast(ipcErrorText(e), true); return false }
+  if (!dirSlug || !window.tangu?.spacesDelete) return false
+  const failed = currentLocale() === 'zh' ? '无法保存侧栏设置，请重试。' : 'Could not save sidebar settings. Please retry.'
+  try {
+    const deleted = await useRibbonStore.getState().deleteWithRibbonCleanup(`space:${id}`, dirSlug, async () => {
+      const result = await window.tangu!.spacesDelete!(dirSlug)
+      if (!result?.ok) throw Error(currentLocale() === 'zh' ? '删除空间失败' : 'Could not delete the space')
+    })
+    if (!deleted) { panelToast(failed, true); return false }
+  } catch (e) { panelToast(ipcErrorText(e), true); return false }
   forgetUserSpace(id)
   // 设置是独立浮窗(每窗一份注册表 / ribbon):主窗那份由主窗自己撤。主窗自己删时这条会回到自己,forget 幂等。
   window.tangu?.requestMainAction?.('space-removed', id)

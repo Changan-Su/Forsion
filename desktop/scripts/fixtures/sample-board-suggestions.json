@@ -1,0 +1,41 @@
+{
+  "market": {
+    "checking": false, "autoUpdateAll": false, "local": [],
+    "items": [{
+      "type": "amadeus-plugin", "slug": "market-11111111-1111-4111-8111-111111111111",
+      "id": "11111111-1111-4111-8111-111111111111", "name": "Sample board",
+      "installedVersion": "1.0.0", "autoUpdate": false, "phase": "current"
+    }]
+  },
+  "sources": [
+    {
+      "id": "market-11111111-1111-4111-8111-111111111111", "dir": "market-11111111-1111-4111-8111-111111111111",
+      "packageId": "sample-board", "name": "示例看板", "nameEn": "Sample board", "version": "1.0.0", "apiVersion": 1, "declaredViewIds": ["board"],
+      "code": "ctx.registerView({ id: 'board', title: { zh: '示例看板', en: 'Sample board' }, mount(root) { root.innerHTML = '<header class=\"tools\" data-ext=\"toolbar\"></header>' } })"
+    },
+    {
+      "id": "board-one", "name": "One", "version": "1.0.0", "apiVersion": 2, "dev": true, "extends": [{ "id": "sample-board" }],
+      "code": "ctx.base.view('board').insert('[data-ext=toolbar]', document.createElement('button'), { id: 'one' })"
+    },
+    {
+      "id": "board-two", "name": "Two", "version": "1.0.0", "apiVersion": 2, "dev": true, "extends": [{ "id": "sample-board" }],
+      "code": "ctx.base.view('board').insert('.tools', document.createElement('button'), { id: 'two' })"
+    },
+    {
+      "id": "board-three", "name": "Three", "version": "1.0.0", "apiVersion": 2, "dev": true, "extends": [{ "id": "sample-board" }],
+      "code": "ctx.base.view('board').insert('header', document.createElement('button'), { id: 'three' })"
+    }
+  ],
+  "message": {
+    "id": "sample-suggestion", "sender_kind": "server", "sender_id": "forsion", "origin_broadcast_id": "sample-board-broadcast",
+    "read_at": "2026-12-19 10:01:00", "archived_at": null, "created_at": "2026-12-19 10:00:00",
+    "title": "稳定位置建议 · toolbar", "title_en": "Stable point suggestion · toolbar",
+    "body": "一台设备上有 3 个不同拓展挂在示例看板 1.0.0 的 board › toolbar。", "body_en": "On one device, 3 distinct add-ons used board › toolbar in Sample board 1.0.0.",
+    "thread": {
+      "kind": "addon-point-suggestion", "parent": { "id": "11111111-1111-4111-8111-111111111111", "name": "Sample board" },
+      "parentId": "11111111-1111-4111-8111-111111111111", "parentVersion": "1.0.0", "viewId": "board",
+      "point": { "kind": "mount", "name": "toolbar" }, "count": 3, "source": "device", "selfReported": true,
+      "reportCount": 1, "sampleLine": "ctx.ext.mount('toolbar', toolbarEl)"
+    }
+  }
+}

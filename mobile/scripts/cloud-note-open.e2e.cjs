@@ -219,7 +219,9 @@ async function main() {
     }
     const drawerOpen = async () => {
       if (await page.$('.mb-drawer--left.open')) return
+      await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 15000 })
       await tap(page.locator('.mb-topbar .mb-icon-btn'))
+      await page.locator('.mb-drawer--left.open').waitFor({ timeout: 2500 })
       await page.waitForTimeout(600)
     }
     const enterAmadeus = async () => {

@@ -13,6 +13,15 @@ const pad = (n) => String(n).padStart(2, '0')
 const day = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}` }
 const columns = [{ id: 'name', name: '事项', type: 'text' }, { id: 'date', name: '日期', type: 'calendarDate' }, { id: 'done', name: '完成', type: 'checkbox' }]
 async function space(win, id) {
+  if (id === 'forsion-todo') {
+    return win.evaluate(() => {
+      const a = document.createElement('a')
+      a.href = 'forsion://space/forsion-todo'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    })
+  }
   const button = win.locator(`button.rb-space[data-space-id="${id}"]`)
   if (!await button.isVisible().catch(() => false)) {
     await win.locator('[data-rb-more="top"]').click()
@@ -34,14 +43,7 @@ async function fixture(empty, stub) {
   try {
   win.on('pageerror', (e) => errors.push(e.message))
   await win.setViewportSize({ width: 1440, height: 900 }); await win.waitForSelector('#root')
-  await win.evaluate(() => localStorage.setItem('forsion_tangu_onboarding_done', '1')); await win.reload()
-  // Version-update onboarding is separate from first-run onboarding.
-  for (let i = 0; i < 100; i++) {
-    const skip = win.getByText('跳过引导', { exact: true }).first()
-    if (await skip.isVisible().catch(() => false)) { await skip.click(); break }
-    if (await win.locator('button.rb-space[data-space-id="calendar"]').isVisible().catch(() => false)) break
-    await win.waitForTimeout(200)
-  }
+  assert.ok(await require('./lib/skip-onboarding.cjs').skipOnboarding(win), 'Workspace is visible')
   await win.locator('button.rb-space[data-space-id="calendar"]').waitFor({ timeout: 45000 })
   await win.locator('style[data-plugin="forsion-calendar"]').waitFor({ state: 'attached', timeout: 30000 })
   return { app, win, home, vault, errors, cleanup: async () => { await app.close(); fs.rmSync(home, { recursive: true, force: true }) } }
@@ -49,7 +51,11 @@ async function fixture(empty, stub) {
 }
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
-  const stub = await startStubEngine({ models: [{ id: 'test', name: 'Test', provider: 'stub', contextWindow: 128000, thinkingLevels: ['off'] }] })
+  // This fixture verifies vault writes. The generic stub's empty 200 advertises
+  // a personal calendar that accepts writes without persisting them.
+  const stub = await startStubEngine({
+    override: ({ path }) => path.endsWith('/agent/human/CALENDAR.db') ? { __code: 404, body: {} } : undefined,
+    models: [{ id: 'test', name: 'Test', provider: 'stub', contextWindow: 128000, thinkingLevels: ['off'] }] })
   let f
   try {
     f = await fixture(false, stub); const { win, vault } = f
@@ -58,8 +64,8 @@ async function main() {
     const updates = await win.evaluate(() => window.tangu.getCorePluginUpdates())
     pass('Calendar participates in the core update chain', updates.items.some((p) => p.id === 'forsion-calendar' && p.packageName === '@forsion/calendar'))
     await space(win, 'calendar')
-    await win.locator('.fc-root .amx-cal').waitFor()
-    await win.locator('.fc-root .amx-calside2 .amx-todo').waitFor()
+    await win.locator(':is(.forsion-calendar, .fc-root) .amx-cal').waitFor()
+    await win.locator(':is(.forsion-calendar, .fc-root) .amx-calside2 .amx-todo').waitFor()
     pass('Native Calendar Space keeps the plugin-rendered calendar and Todo companion')
     pass('No duplicate Calendar Space', await win.locator('[data-space-id="forsion-calendar"]').count() === 0)
     await win.getByRole('button', { name: '显示选项', exact: true }).click()
@@ -82,15 +88,15 @@ async function main() {
     await space(win, 'forsion-todo')
     const root = win.locator('.fc-view-todo .amx-todo')
     await root.locator('[data-task="db:Tasks.db:one"]').waitFor()
-    pass('Independent Tasks Space opens the same new renderer')
+    pass('The legacy Tasks link opens the same new renderer')
     const input = root.getByRole('textbox', { name: '添加待办', exact: true })
-    await input.fill('记录一个想法'); await input.press('Enter')
+    await input.click(); await win.keyboard.insertText('记录一个想法'); await win.keyboard.press('Enter')
     await root.getByText('记录一个想法', { exact: true }).waitFor()
     await win.waitForTimeout(900)
     const db = () => JSON.parse(fs.readFileSync(path.join(vault, 'Tasks.db'), 'utf8'))
     pass('Quick add persists without inventing a date', db().rows.some((r) => r.cells.name === '记录一个想法' && !r.cells.date))
-    pass('Input clears and keeps focus for the next task', await input.inputValue() === '' && await input.evaluate((e) => document.activeElement === e))
-    await input.fill('明天 提交材料'); await input.press('Enter')
+    pass('Input clears and keeps focus for the next task', await input.evaluate(e => !(e.isContentEditable ? e.innerText.trim() : e.value) && document.activeElement === e))
+    await win.keyboard.insertText('明天 提交材料'); await win.keyboard.press('Enter')
     await root.getByText('提交材料', { exact: true }).waitFor(); await win.waitForTimeout(800)
     pass('Natural-language date persists', !!db().rows.find((r) => r.cells.name === '提交材料')?.cells.date)
     const one = root.locator('[data-task="db:Tasks.db:one"]')
@@ -113,7 +119,10 @@ async function main() {
     const seg = root.locator('.amx-todo-seg')
     if (await seg.count()) await seg.getByRole('button', { name: '今天', exact: true }).click()
     else { await root.getByRole('button', { name: '待办选项', exact: true }).click(); await win.getByRole('menuitemcheckbox', { name: '今天', exact: true }).click() }
-    await space(win, 'calendar'); await space(win, 'forsion-todo')
+    await space(win, 'tangu')
+    await root.waitFor({ state: 'hidden' })
+    await space(win, 'forsion-todo')
+    await root.waitFor()
     const todayOn = await seg.count() ? await seg.getByRole('button', { name: '今天', exact: true }).getAttribute('aria-pressed') === 'true' : (await root.locator('.amx-todo-title').innerText()).trim() === '今天'
     pass('Filters survive Space navigation', todayOn)
     pass('No renderer exceptions', !f.errors.length)
@@ -121,10 +130,13 @@ async function main() {
     await space(f.win, 'forsion-todo')
     const blank = f.win.locator('.fc-view-todo .amx-todo')
     await blank.getByRole('textbox', { name: '添加待办', exact: true }).fill('我的第一条待办')
-    await blank.getByRole('button', { name: '创建待办清单并添加', exact: true }).click()
-    await blank.getByText('我的第一条待办', { exact: true }).waitFor({ timeout: 20000 })
+    await blank.getByText('创建待办清单并添加', { exact: true }).first().waitFor()
+    await f.win.keyboard.press('Enter')
+    await blank.locator('[data-task]').getByText('我的第一条待办', { exact: true }).first().waitFor({ timeout: 20000 })
     const created = fs.readdirSync(path.join(f.vault, 'Plugins'), { recursive: true }).filter((p) => String(p).endsWith('.db'))
     pass('Empty vault explicitly creates an ordinary task database', created.length === 1)
+    const saved = JSON.parse(fs.readFileSync(path.join(f.vault, 'Plugins', created[0]), 'utf8'))
+    pass('The new list contains the submitted task', saved.rows.some(r => r.cells.name === '我的第一条待办'))
     await f.win.screenshot({ path: path.join(OUT, 'todo-empty-first-task.png') })
     fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify({ vehicle: 'compiled Electron + real IPC and vault files', passed: results, errors: f.errors }, null, 2))
     console.log(`Evidence: ${OUT}`)

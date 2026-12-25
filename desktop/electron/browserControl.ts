@@ -34,6 +34,7 @@ interface Tab {
   busy: boolean
   handedOff: boolean
   state: string
+  researchUrl?: string
   partition: string
   httpStatus?: number
 }
@@ -51,8 +52,13 @@ export function createBrowserControl(main: () => WebContents | null) {
   let proxy: Promise<string> | undefined
   const proxyUrl = () => proxy ??= startBrowserControlProxy(!app.isPackaged && process.env.TANGU_HARNESS_QUIET === '1'
     ? process.env.FORSION_BROWSER_E2E_ORIGIN : undefined).catch(err => { proxy = undefined; throw err })
-  function notify(tab: Tab, phase: BrowserControlEvent['phase']) {
-    if (!tab.host.isDestroyed()) tab.host.send(CHANNEL, { id: tab.id, phase } satisfies BrowserControlEvent)
+  function notify(tab: Tab, phase: BrowserControlEvent['phase'], title?: string) {
+    if (!tab.host.isDestroyed()) tab.host.send(CHANNEL, { id: tab.id, phase, owner: tab.owner, origin: tab.origin, title } satisfies BrowserControlEvent)
+  }
+  function releaseResearch(tab:Tab) {
+    if(!tab.researchUrl || tab.handedOff || tab.busy || !tabs.has(tab.id))return
+    tabs.delete(tab.id)
+    notify(tab,'closed')
   }
   function handoff(tab: Tab, reason?: string): BrowserControlReply {
     tab.handedOff = true
@@ -70,7 +76,7 @@ export function createBrowserControl(main: () => WebContents | null) {
         || guest.session !== session.fromPartition(tab.partition) || guest.getURL() !== 'about:blank') return false
       tab.guest = guest
       const guard = (event: { preventDefault(): void }, url: string) => {
-        if (!tab.handedOff && urlOrigin(url) !== tab.origin) {
+        if (!tab.handedOff && (urlOrigin(url) !== tab.origin || (tab.researchUrl && url !== tab.researchUrl))) {
           event.preventDefault()
           handoff(tab, 'The site needs a cross-site navigation. Continue manually from this tab.')
         }
@@ -81,17 +87,25 @@ export function createBrowserControl(main: () => WebContents | null) {
         if (e.isMainFrame) { tab.state = ''; if (!e.isSameDocument) tab.httpStatus = undefined }
       })
       guest.on('did-navigate', (_e, _url, httpStatus) => { tab.httpStatus = httpStatus })
-      guest.once('destroyed', () => tabs.delete(id))
+      guest.once('destroyed', () => { tabs.delete(id); notify(tab, 'closed') })
       tab.ready(guest)
+      return true
+    })
+    ipcMain.handle('browserControl:take', (event, id: unknown) => {
+      if (!trusted(event) || typeof id !== 'string') return false
+      const tab = tabs.get(id)
+      if (!tab || tab.host !== event.sender || !tab.guest || tab.guest.isDestroyed()) return false
+      handoff(tab)
       return true
     })
     ipcMain.handle('browserControl:resume', (event, id: unknown) => {
       if (!trusted(event) || typeof id !== 'string') return false
       const tab = tabs.get(id)
       if (!tab?.handedOff || tab.host !== event.sender || !tab.guest || tab.guest.isDestroyed()) return false
-      if (urlOrigin(tab.guest.getURL()) !== tab.origin) return false
+      if (urlOrigin(tab.guest.getURL()) !== tab.origin || (tab.researchUrl && tab.guest.getURL() !== tab.researchUrl)) return false
       tab.handedOff = false
       notify(tab, 'resume')
+      if(tab.researchUrl)setTimeout(()=>releaseResearch(tab),5*60_000).unref()
       return true
     })
   }
@@ -102,10 +116,23 @@ export function createBrowserControl(main: () => WebContents | null) {
       const origin = args.url && urlOrigin(args.url)
       const host = main()
       if (!origin || !host || host.isDestroyed()) return error('Forsion browser unavailable or URL invalid.')
+      if(args.owner.startsWith('research-')){
+        const research=[...tabs.values()].filter(x=>x.researchUrl)
+        if(research.length>=8){
+          const oldest=research.find(x=>!x.busy&&!x.handedOff)
+          if(!oldest)return error('Research tabs in use.')
+          releaseResearch(oldest)
+        }
+      }
       if ([...tabs.values()].filter(tab => tab.owner === args.owner).length >= 8) return error('Use an existing task tab or close a tab before opening another.')
       const id = randomUUID()
       const tab: Tab = { id, owner: args.owner, origin, host, busy: true, handedOff: false, state: '', partition: taskBrowserPartition(id) }
+      if (args.owner.startsWith('research-')) tab.researchUrl = args.url
       tabs.set(id, tab)
+      if(tab.researchUrl){
+        const expiry=setTimeout(()=>releaseResearch(tab),5*60_000)
+        expiry.unref()
+      }
       const guest = await new Promise<WebContents | null>((resolve) => {
         const finish = (value: WebContents | null) => {
           clearTimeout(timer)
@@ -121,6 +148,7 @@ export function createBrowserControl(main: () => WebContents | null) {
       })
       if (!guest) {
         tabs.delete(tab.id)
+        notify(tab, 'closed')
         return error('Forsion could not mount a browser tab. Check that the main window is open and Built-in Browser is enabled.')
       }
       const interrupt = () => { if (!guest.isDestroyed()) guest.stop() }
@@ -151,6 +179,7 @@ export function createBrowserControl(main: () => WebContents | null) {
 
     const tab = args.tab ? tabs.get(args.tab) : undefined
     if (!tab || tab.owner !== args.owner || !tab.guest || tab.guest.isDestroyed()) return error('This task tab is unavailable. Open a new tab only if needed.')
+    if (tab.researchUrl && (args.action === 'click' || args.action === 'fill')) return error('Read-only research tab.')
     if (tab.busy) return error('A browser operation is still running on this tab.')
     if (tab.handedOff) return error('This tab is with the user. Wait for them to click Return to assistant.')
     const guest = tab.guest
@@ -176,6 +205,7 @@ export function createBrowserControl(main: () => WebContents | null) {
         if (acted?.error) return error(String(acted.error))
         if (guest.isLoadingMainFrame() || guest.mainFrame !== document || guest.getURL() !== beforeUrl) {
           tab.state = ''
+          notify(tab, 'observed')
           return { text: JSON.stringify({ tab: tab.id, status: 'acted', next: 'Observe this tab after navigation.' }) }
         }
       }
@@ -204,14 +234,19 @@ export function createBrowserControl(main: () => WebContents | null) {
           signal?.throwIfAborted()
           if (observation?.handoff || tab.handedOff) return handoff(tab)
           if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
+          if (tab.researchUrl && beforeUrl !== tab.researchUrl) return handoff(tab)
           if (observation && !observation.pending && sameDocument()) {
+            const title = guest.getTitle().slice(0, 240)
+            notify(tab, 'observed', title)
             return { text: JSON.stringify({ tab: tab.id, state, status: 'ready', origin: tab.origin,
-              httpStatus: tab.httpStatus, title: guest.getTitle().slice(0, 240), ...observation }) }
+              ...(tab.researchUrl ? { observedUrl: beforeUrl } : {}),
+              httpStatus: tab.httpStatus, title, ...observation }) }
           }
         }
         tab.state = ''
         const remaining = deadline - performance.now()
         if (remaining <= 0) {
+          notify(tab, 'observed')
           return { text: JSON.stringify({ tab: tab.id, status: 'content_unavailable', origin: tab.origin,
             httpStatus: tab.httpStatus, reason: 'No readable page content or controls appeared.',
             next: 'Observe this same tab once if the site is still loading. If content remains unavailable, report it or offer manual inspection.' }) }

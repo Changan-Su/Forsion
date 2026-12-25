@@ -1,5 +1,5 @@
 /** 未读轮询单飞(Codex 09-11 P2):并发的 refreshUnread 只跑一个 + 一次尾随重跑;同一条新消息只通知一次。 */
-import { describe, it, expect, vi } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ count: vi.fn(), list: vi.fn(), notify: vi.fn(), patch: vi.fn(() => Promise.resolve()), pull: vi.fn() }))
 vi.mock('../services/backendService', async (importOriginal) => ({
@@ -101,6 +101,49 @@ describe('哪些信弹通知', () => {
     expect(inboxLetterPops({ sender_id: 'automation:t1', body: '' })).toBe(true)
     expect(inboxLetterPops({ sender_id: null, body: '```forsion-approvals\n```' })).toBe(false)
   })
+  it('远程设备的审批信(服务端定向信,thread.kind = approval)也算等你拍板;别人伪造的同形 thread 不算', () => {
+    const thread = { kind: 'approval', event: 'pending', unitId: '11111111-1111-4111-8111-111111111111', sessionId: '22222222-2222-4222-8222-222222222222' }
+    expect(inboxLetterPops({ sender_id: 'srv', body: '设备上有一步等你批', sender_kind: 'server', thread } as never)).toBe(true)
+    expect(inboxLetterPops({ sender_id: 'muse', body: 'x', sender_kind: 'agent', thread } as never)).toBe(false)
+  })
+})
+
+/** 后台额度用完那封信:停下时弹一次;恢复后引擎改写同一封,有事没补上就重新变成未读、排到最前,再弹一次。 */
+describe('额度停摆那封信', () => {
+  const thread = { kind: 'quota-pause', pauseId: '33333333-3333-4333-8333-333333333333' }
+  const letter = (created_at: string, read_at: string | null, title = 'paused') => ({ id: 'q', title, body: '', sender_kind: 'agent', sender_id: 'muse', origin_broadcast_id: null, thread, read_at, archived_at: null, created_at })
+  beforeAll(() => { useApp.setState({ agentDefs: [] } as never) }) // 发件人名字从名册里取
+  const T1 = '2026-12-21 13:00:00', T2 = '2026-12-26 14:04:00'
+  it('要弹;服务端发来的同形 thread 不算', () => {
+    expect(inboxLetterPops(letter(T1, null) as never)).toBe(true)
+    expect(inboxLetterPops({ ...letter(T1, null), sender_kind: 'server' } as never)).toBe(false)
+  })
+  it.each([['没读过(未读数不变)', null, 1], ['已经读过', '2026-12-21 14:00:00', 0]])('改写后重新变成未读:再弹一次 —— %s', async (_n, read, count) => {
+    useInbox.setState({ messages: [letter(T1, read)], unreadCount: count } as any)
+    h.count.mockReset().mockResolvedValue({ count, latestId: 'q', latestAt: T1, revision: 'r1' })
+    h.list.mockReset().mockResolvedValue([letter(T1, read)])
+    await useInbox.getState().refreshUnread()
+    h.notify.mockClear()
+    h.count.mockResolvedValue({ count: 1, latestId: 'q', latestAt: T2, revision: 'r2' })
+    h.list.mockResolvedValue([letter(T2, null, 'resumed')])
+    await useInbox.getState().refreshUnread()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls[0][0]).toMatchObject({ event: 'inbox.message', text: 'resumed' })
+    await useInbox.getState().refreshUnread()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+  })
+  it('全补上了只改内容(时间、已读不动):列表换新,不弹', async () => {
+    useInbox.setState({ messages: [letter(T1, null)], unreadCount: 1 } as any)
+    h.count.mockResolvedValue({ count: 1, latestId: 'q', latestAt: T1, revision: 'r3' })
+    h.list.mockResolvedValue([letter(T1, null)])
+    await useInbox.getState().refreshUnread()
+    h.notify.mockClear()
+    h.count.mockResolvedValue({ count: 1, latestId: 'q', latestAt: T1, revision: 'r4' })
+    h.list.mockResolvedValue([letter(T1, null, 'resumed')])
+    await useInbox.getState().refreshUnread()
+    expect(useInbox.getState().messages[0].title).toBe('resumed')
+    expect(h.notify).not.toHaveBeenCalled()
+  })
 })
 
 describe('点开 Muse 已读的信', () => {
@@ -183,4 +226,64 @@ describe('cloud state revision', () => {
     expect(useInbox.getState().messages[0].attachments?.claimed).toBe(true)
   })
 
+})
+
+/** 12-06:从 Muse 私聊的收件箱清单点「打开」时,收件箱这次启动可能还没拉过列表 —— select 找不到这封就什么都不做,
+ *  信一直未读,Muse 第二天又提一遍(一封群聊回复点了三次「打开」仍未读)。 */
+describe('select 一封还没拉到的信', () => {
+  it('照样 PATCH 已读,再刷列表和红点', async () => {
+    useInbox.setState({ messages: [], archived: [], selectedId: null })
+    h.patch.mockClear(); h.list.mockClear()
+    h.list.mockResolvedValue([{ id: 'far', title: 'far', body: '', sender_kind: 'server', sender_id: 'forsion', origin_broadcast_id: null, read_at: '2026-12-06 10:00:00', archived_at: null, created_at: '2026-12-01 09:00:00' }])
+    h.count.mockResolvedValue({ count: 0, latestId: 'far' })
+    useInbox.getState().select('far')
+    expect(useInbox.getState().selectedId).toBe('far')
+    expect(h.patch).toHaveBeenCalledWith(expect.anything(), 'far', { read: true })
+    await vi.waitFor(() => expect(useInbox.getState().messages.map((m) => m.id)).toEqual(['far']))
+    await vi.waitFor(() => expect(useInbox.getState().unreadCount).toBe(0))
+  })
+  it('手上有、已经读过的不再 PATCH', async () => {
+    useInbox.setState({ messages: [{ id: 'r', title: 'r', body: '', sender_kind: 'agent', sender_id: 'muse', origin_broadcast_id: null, read_at: '2026-12-06 10:00:00', archived_at: null, created_at: '2026-12-01 09:00:00' } as any], archived: [] })
+    h.patch.mockClear()
+    useInbox.getState().select('r')
+    expect(h.patch).not.toHaveBeenCalled()
+  })
+})
+
+describe('refreshList 先后', () => {
+  const mk = (id: string, read: boolean) => ({ id, title: id, body: '', sender_kind: 'server' as const, sender_id: 'forsion', origin_broadcast_id: null, read_at: read ? '2026-12-06 10:00:00' : null, archived_at: null, created_at: '2026-12-01 09:00:00' })
+  it('reading a letter in Activity preserves the Inbox selection', () => {
+    useInbox.setState({ messages: [mk('a', true), mk('b', false)], selectedId: 'a', unreadCount: 1 })
+    h.patch.mockClear()
+    useInbox.getState().select('b', { preserveSelection: true })
+    useInbox.getState().select('b', { preserveSelection: true })
+    expect(useInbox.getState().selectedId).toBe('a')
+    expect(useInbox.getState().unreadCount).toBe(0)
+    expect(h.patch).toHaveBeenCalledTimes(1)
+  })
+  it('两次并发:先发起的晚回来,不盖掉后发起的那份', async () => {
+    useInbox.setState({ messages: [], archived: [] })
+    let releaseOld!: (v: unknown) => void
+    h.list.mockImplementationOnce(() => new Promise((r) => { releaseOld = r }))
+    h.list.mockResolvedValueOnce([mk('a', true)])
+    const older = useInbox.getState().refreshList()
+    await useInbox.getState().refreshList()
+    releaseOld([mk('a', false)])
+    await older
+    expect(useInbox.getState().messages[0].read_at).toBeTruthy()
+    expect(useInbox.getState().loading).toBe(false)
+  })
+  it('拉的时候本地点开了一封:旧快照不落地,再拉一次', async () => {
+    useInbox.setState({ messages: [mk('b', false)], archived: [] })
+    h.list.mockReset()
+    let release!: (v: unknown) => void
+    h.list.mockImplementationOnce(() => new Promise((r) => { release = r }))
+    h.list.mockResolvedValueOnce([mk('b', true)])
+    const p = useInbox.getState().refreshList()
+    useInbox.getState().select('b') // 乐观已读
+    release([mk('b', false)]) // 这份是 PATCH 之前拉的
+    await p
+    expect(h.list).toHaveBeenCalledTimes(2)
+    expect(useInbox.getState().messages[0].read_at).toBeTruthy()
+  })
 })

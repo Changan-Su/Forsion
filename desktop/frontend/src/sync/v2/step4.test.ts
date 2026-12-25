@@ -158,8 +158,8 @@ describe('落盘 ⑧:downloadCheck → 对话框状态(每种一条)', () => {
       .toEqual({ kind: 'blocked', group: 'space', code: 'insufficient_space', bytes: 5000, freeBytes: 10, primary: 'none', canChangeLocation: true })
     expect(classifyDownloadCheck(okCheck({ bytes: 20_000, freeBytes: 10 }))).toMatchObject({ kind: 'blocked', group: 'space' })
   })
-  it('嵌套四种同一种挡法、码各自留着', () => {
-    for (const code of ['root_nested', 'primary_exists', 'mirror_root', 'folder_target_nested']) {
+  it('嵌套四种(加上原来的内容同步还管着这个位置)同一种挡法、码各自留着', () => {
+    for (const code of ['root_nested', 'primary_exists', 'mirror_root', 'folder_target_nested', 'content_sync_active']) {
       expect(classifyDownloadCheck({ ok: false, error: code })).toEqual({ kind: 'blocked', group: 'nested', code, primary: 'none', canChangeLocation: true })
     }
   })

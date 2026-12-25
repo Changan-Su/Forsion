@@ -36,7 +36,7 @@ vi.mock('../activityViewCommand', () => ({}))
 vi.mock('../activeWindowCommand', () => ({}))
 vi.mock('../changelog', () => ({ APP_VERSION: '2.10.1', CHANGELOG: [] }))
 vi.mock('../views/ChangelogView', () => ({ ChangelogEntries: () => null, releaseNotesFor: () => undefined }))
-vi.mock('@lcl/engine', () => ({ UI_MODE: 'desktop', UI_ZOOM_EVENT: 'zoom', useWorkspace: vi.fn(), useNativeChromeClaim: () => {}, useNativeChromeInstalled: () => false }))
+vi.mock('@lcl/engine', () => ({ UI_MODE: 'desktop', UI_ZOOM_EVENT: 'zoom', useWorkspace: vi.fn(), useNativeChromeClaim: () => {}, useNativeChromeInstalled: () => false, linkPreviewEnabled: () => true, setLinkPreviewEnabled: vi.fn() }))
 vi.mock('@amadeus/plugins/pluginStore', () => ({ usePluginStore: (pick: any) => pick({ plugins: [], activeIds: [], settings: {}, settingsViews: [] }) }))
 vi.mock('@amadeus/lib/wikiFiles', () => ({}))
 vi.mock('@amadeus/lib/upgradeV4', () => ({}))
@@ -56,7 +56,6 @@ vi.mock('./RemoteSyncSection', () => ({ RemoteSyncSection: () => null, openPenzo
 vi.mock('./UpdateActions', () => ({ UpdateActions: () => null }))
 vi.mock('./ModelGroupList', () => ({ ModelGroupList: () => null }))
 vi.mock('./ModelSelect', () => ({ ModelSelect: () => null }))
-vi.mock('./AgentsTab', () => ({ AgentsTab: () => null }))
 vi.mock('./SpecialAgentsTab', () => ({ SpecialAgentsTab: () => null }))
 vi.mock('./TtsVoiceStudio', () => ({ TtsVoiceStudio: () => null }))
 vi.mock('./ShortcutsTab', () => ({ ShortcutsTab: () => null }))
@@ -197,4 +196,46 @@ it('token 已过期:地址仍只读,不显示可把残留草稿写回的保存�
   expect(field.querySelector('input')!.value).toBe('https://acct.example')
   expect(saveIn(field)).toBeUndefined()
   expect(setConfig).not.toHaveBeenCalled()
+})
+
+it('公开 Unit 入口:连接键恒为本页值,不给外部连接表单(表单里会预填访客自己的账号令牌);设备页(负对照)照旧给', async () => {
+  getConfig.mockResolvedValue({ mode: 'external', backendUrl: 'https://unit.test/web/engine', token: 'visitor-account-token' })
+  window.tangu = { getConfig, setConfig, unitPage: true, unitPublicEntry: true } as unknown as Window['tangu']
+  await render('connection')
+  expect(externalPanel()).toBeNull()
+  expect(host.innerHTML).not.toContain('visitor-account-token')
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  window.tangu = { getConfig, setConfig, unitPage: true } as unknown as Window['tangu']
+  await render('connection')
+  expect(externalPanel()).not.toBeNull()
+})
+
+/** 12-19 生产联调:成员页「设置 → 常规」连接卡写「账号：未登录」,页面其实登着。网页没有 backendStatus(isDesktop 为假),
+ *  以前只有桌面才问登录态,网页上一直是空 = 画成未登录。 */
+it('web page: the status line asks the page\'s own account, signed in shows signed in', async () => {
+  const strip = async (loggedIn: boolean | 'never') => {
+    window.tangu = { getConfig, setConfig, forsionLogin: vi.fn(), forsionLogout: vi.fn(),
+      authStatus: loggedIn === 'never' ? vi.fn(() => new Promise(() => {})) : vi.fn().mockResolvedValue({ loggedIn, tokenValid: loggedIn ? true : null }) } as unknown as Window['tangu']
+    await render()
+    const text = host.querySelector('.settings-status-strip')?.textContent ?? ''
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    return text
+  }
+  const signedIn = translate('settingsmodal.status.account', { state: translate('settings.overview.signedIn') })
+  const signedOut = translate('settingsmodal.status.account', { state: translate('settings.overview.signedOut') })
+  expect(await strip(true)).toContain(signedIn)
+  expect(await strip(false)).toContain(signedOut)
+  // signed in but the page could not verify it (network / 5xx): no line, not "signed in"
+  window.tangu = { getConfig, setConfig, forsionLogin: vi.fn(), forsionLogout: vi.fn(),
+    authStatus: vi.fn().mockResolvedValue({ loggedIn: true, tokenValid: null }) } as unknown as Window['tangu']
+  await render()
+  expect(host.querySelector('.settings-status-strip')?.textContent ?? '').not.toContain(signedIn)
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  const unknown = await strip('never')
+  expect(unknown, 'not answered yet: no account line rather than a wrong one').not.toContain(signedOut)
+  expect(unknown).not.toContain(signedIn)
+  expect(getConfig, 'the web never reads the desktop config here').not.toHaveBeenCalled()
 })

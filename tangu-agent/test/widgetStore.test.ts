@@ -21,6 +21,7 @@ vi.mock('../src/services/agentSyncPaths.js', async (orig) => {
 import { agentsDir, humanDir } from '../src/core/tanguHome.js';
 import { applyEdits, createWidget, deleteRecord, findWidgetByName, listAllWidgets, listWidgets, locateWidgetAnywhere, purgeExpiredWidgets, readRecords, readWidget, readWidgetContent, restoreWidget, setRecord, softDeleteWidget, updateWidget, WIDGET_DEF_MAX_BYTES, WidgetError, type WidgetPlace } from '../src/services/widgetStore.js';
 import { manageWidgetProvider, widgetsEnabledFor } from '../src/tools/builtin/manageWidget.js';
+import { closeRenderReceipts, hasPendingRenderReceipts, resolveRenderReceipt } from '../src/services/renderReceipts.js';
 import { sketchProvider } from '../src/tools/builtin/sketch.js';
 import { gateToolCall, resolveApproval, toolNeedsApproval, widgetWrite } from '../src/services/approvals.js';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -283,6 +284,28 @@ describe('soft delete', () => {
     expect(existsSync(inP.dir)).toBe(true);
     expect(existsSync(bad.dir)).toBe(true);
   });
+
+  // 卡三(12-09):新同步只凭这份意图把小组件数据的删除传到云端
+  it('records a deletion intent before purging a user widget\'s records, and only for user widgets', async () => {
+    const agent = (await make()).widget;
+    const user = (await make({ name: 'shared', scope: 'user' })).widget;
+    await softDeleteWidget(place(), agent.manifest.id);
+    await softDeleteWidget(place(), user.manifest.id);
+    const when = Date.now() + 31 * day;
+    expect(await purgeExpiredWidgets(when)).toBe(2);
+    const file = join(humanDir(), '.widget-purge-intents.json');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, intents: [{ id: `WidgetData/${user.manifest.id}`, at: when }] });
+  });
+  it('an unreadable intents file stops the purge instead of being overwritten', async () => {
+    const user = (await make({ name: 'shared', scope: 'user' })).widget;
+    await softDeleteWidget(place(), user.manifest.id);
+    const file = join(humanDir(), '.widget-purge-intents.json');
+    writeFileSync(file, '{"version":1,"intents":[');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try { expect(await purgeExpiredWidgets(Date.now() + 31 * day)).toBe(0); } finally { warn.mockRestore(); }
+    expect(existsSync(user.dir)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('{"version":1,"intents":[');
+  });
 });
 
 describe('tools', () => {
@@ -306,12 +329,25 @@ describe('tools', () => {
     expect(await card.execute({ html, widget: { name: 'x' } }, off)).toMatch(/^Error: widgets cannot be saved/);
     expect(await card.execute({ edits: [] }, off)).toMatch(/^Error: widgets cannot be saved/);
     expect(existsSync(join(agentsDir(), 'tester'))).toBe(false);
-    expect(await card.execute({ html }, off)).toBe('HTML card rendered in the conversation.');
+    expect(await card.execute({ html }, off)).toBe('HTML card accepted and sent to the conversation.');
+  });
+
+  it('expects a render receipt for a committed HTML edit only', async () => {
+    const runId = 'widget-edit';
+    const opts = ctx({ runId, toolCallId: 'edit', clientCapabilities: ['widget.v1', 'intelligent-ui-receipts.v1'] });
+    const id = (await createWidget(place(), { name: 'sample', entry: 'widget.html', content: html })).widget.manifest.id;
+    const args = { widget: { id, expectedRev: 1 }, edits: [{ find: 'Ledger', replace: 'Updated' }] };
+    try {
+      expect(await card.execute(args, opts)).toMatch(/^Updated widget /);
+      expect(resolveRenderReceipt(runId, 'edit', { phase: 'ready' })).toBe(true);
+      expect(await card.execute(args, { ...opts, toolCallId: 'stale' })).toMatch(/^Error/);
+      expect(hasPendingRenderReceipts(runId)).toBe(false);
+    } finally { closeRenderReceipts(runId); }
   });
 
   it('creates, refuses a clash, edits with the card API under its model name, and reports a stale rev with the latest version', async () => {
     const created = await card.execute({ html: '<script>window.forsionSketch.ask("hi")</script>', title: '账本', widget: { name: 'ledger', sizes: ['md', 'xl'], rail: true } }, ctx());
-    expect(created).toMatch(/^HTML card rendered in the conversation\. Saved widget "ledger" \(id w_[0-9a-f]{12}, rev 1, saved to you\)/);
+    expect(created).toMatch(/^HTML card accepted and sent to the conversation\. Saved widget "ledger" \(id w_[0-9a-f]{12}, rev 1, saved to you\)/);
     const w = findWidgetByName(place(), 'ledger')!;
     expect(w.manifest).toMatchObject({ title: '账本', sizes: ['md'], rail: true });
     expect(readWidgetContent(w)).toContain('forsionIntelligentUi'); // 线上旧名不进原件:模型读到的历史和它写的 find 都是新名
@@ -323,7 +359,7 @@ describe('tools', () => {
     expect(await card.execute({ widget: { id, expectedRev: 1 }, edits: [{ find: 'window.forsionSketch', replace: 'window.forsionIntelligentUi.copy && window.forsionIntelligentUi' }], summary: 'guard' }, ctx())).toMatch(/^Updated widget .*rev 1 → 2\. Its records are unchanged\./);
     const stale = await card.execute({ widget: { id, expectedRev: 1 }, edits: [{ find: 'hi', replace: 'yo' }] }, ctx());
     expect(stale).toMatch(/^Error: widget .* is at rev 2, not 1\. Nothing was saved\. Latest version:\n<script>/);
-    expect(await card.execute({ html: '<p>new</p>', widget: { id, expectedRev: 2 } }, ctx())).toMatch(/^HTML card rendered in the conversation\. Updated widget/);
+    expect(await card.execute({ html: '<p>new</p>', widget: { id, expectedRev: 2 } }, ctx())).toMatch(/^HTML card accepted and sent to the conversation\. Updated widget/);
     expect(await card.execute({ widget: 'nonsense', html }, ctx())).toMatch(/^Error: widget must be/);
   });
 

@@ -490,7 +490,24 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
     const ro = new ResizeObserver(() => {
       if (dead || !state.doc) return
       const cur = viewer.currentScaleValue
-      if (cur === 'page-width' || cur === 'page-fit' || cur === 'auto') viewer.currentScaleValue = cur
+      if (container.clientWidth && container.clientHeight && (cur === 'page-width' || cur === 'page-fit' || cur === 'auto')) {
+        // pdf.js 按首个露边页的坐标重排。末页适宽时上面常露出前一页的页尾，
+        // 放大后它反而抢走当前页。仅在阅读页被换掉时，同帧按原页内比例纠正。
+        const n = viewer.currentPageNumber
+        const page = viewer.getPageView(n - 1)?.div
+        const top = container.getBoundingClientRect().top + container.clientTop
+        const rect = page?.getBoundingClientRect()
+        const offset = rect?.height ? (top - rect.top) / rect.height : 0
+        viewer.currentScaleValue = cur
+        if (page && rect && rect.bottom > top && rect.top < top + container.clientHeight && viewer.currentPageNumber !== n) {
+          viewer.currentPageNumber = n
+          if (offset > 0) {
+            const next = page.getBoundingClientRect()
+            container.scrollTop += next.top - top + offset * next.height
+          }
+          viewer.update()
+        }
+      }
       if (stale) void reload()
     })
     ro.observe(container)

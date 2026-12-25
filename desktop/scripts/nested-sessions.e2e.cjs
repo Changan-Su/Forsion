@@ -222,8 +222,8 @@ async function main() {
     // 点「开个子会话」→ 卡原地变成子会话行
     // 点不到也别中断整轮:下面 C4 照样记红,D 段(子会话面板)继续跑
     // 10-23 起卡在托盘里:回答里那张找不到就点托盘里的(C4/C5 的断言仍按旧位置写,10-28 记过「台架没跟上」)
-    const inMsg = win.locator('#tocmsg-a2 .t2-taskcard[data-task-state="open"] .t2-taskcard-actions button.primary')
-    await ((await inMsg.count()) ? inMsg : win.locator('.t2-taskcard[data-task-state="open"] .t2-taskcard-actions button.primary').first()).click({ timeout: 10_000 }).catch(() => {})
+    const inMsg = win.locator('#tocmsg-a2 .t2-taskcard[data-task-state="open"] .t2-taskcard-choices .cr-row').first()
+    await ((await inMsg.count()) ? inMsg : win.locator('.t2-taskcard[data-task-state="open"] .t2-taskcard-choices .cr-row').first()).click({ timeout: 10_000 }).catch(() => {})
     await win.locator(`#tocmsg-a2 .t2-tasks .t2-childs .t2-child-row[data-child-session="${NEWKID}"]`).waitFor({ timeout: 10_000 }).catch(() => {})
     r.check('C4 点「开个子会话」后卡原地变成子会话行', await win.locator(`#tocmsg-a2 .t2-child-row[data-child-session="${NEWKID}"]`).count() === 1, '')
     r.check('C5 新开的子会话进了左栏、挂在主会话下面', await row(NEWKID).evaluate((e) => e.classList.contains('t2s-kid')).catch(() => false), '')

@@ -20,6 +20,8 @@ import { describeTool, toolVerb, usePluginToolName } from '../../components/Tool
 import { useToolLabelOf } from '../../amadeus/plugins/toolResultCards'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { humanizeRunError, ReloginChip } from './EditorialMessage'
+import { useDmTopics, type DmTopic } from './dm'
+import { DmTopicRows, jumpToTopic, useTopicsOpener } from './DmParts'
 import { registerMessages, useI18n } from '../../i18n'
 import type { DisplayFile, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { findLiveEdit } from '../../stores/deskPlan'
@@ -30,7 +32,8 @@ import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, use
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
-import { refreshProcesses, useProcessPolling, useSessionProcesses } from './processStore'
+import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
+import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
@@ -167,6 +170,23 @@ export function SummaryCard({ id, head, count, countTitle, actions, open, onTogg
       </summary>
       <div {...bodyProps} className={`t2-card-body ${bodyClassName}`} style={bodyCap ? { ...bodyProps?.style, maxHeight: bodyCap } : bodyProps?.style}>{children}</div>
     </details>
+  )
+}
+
+/** 私聊的话题卡(私聊聊天化方案 A):最多 6 行,等你回复的排最前;卡头数字是总数,点卡头的「话题」出全部(和联系人条「话题 N」同一份列表)。
+ *  点一行 = 对话跳到那一段,不切标签、不动右栏。第一步只读:没有铅笔。 */
+function DmTopicsCard({ sessionId, topics, open, onToggle }: { sessionId: string; topics: DmTopic[]; open: boolean; onToggle: (open: boolean) => void }) {
+  const { t } = useI18n()
+  const { open: openAll, pop } = useTopicsOpener(sessionId, topics)
+  return (
+    <SummaryCard id="topics" className="t2-dm-topics-card" open={open} onToggle={onToggle} count={topics.length}
+      head={<span className="t2-dm-topics-head" role="button" tabIndex={0} aria-haspopup="dialog" data-dm-topics-head=""
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) }}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openAll(e.currentTarget) } }}>{t('dm.topics')}</span>}>
+      <DmTopicRows topics={topics} limit={6} onPick={(x) => jumpToTopic(sessionId, x, t, document.activeElement)} />
+      {pop}
+    </SummaryCard>
   )
 }
 
@@ -317,7 +337,6 @@ const fmtDur = (ms: number): string => {
 const baseName = (p: string): string => p.split(/[/\\]/).filter(Boolean).pop() || p
 /** 内置卡的默认顺序;插件卡按注册顺序插在 Desk 前面(用户定)。 */
 const BUILTIN = ['progress', 'sandbox', 'bg', 'changes', 'outputs', 'sources', 'scope'] as const
-const PROC_TOOLS = new Set(['run_background', 'kill_process'])
 
 /** 卡片区里的一张小组件:卡头 = 名字 + 归属,正文 = 原生文档(240 封顶内滚,开合同别的卡)。 */
 function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string; open: boolean; onToggle: (o: boolean) => void; bodyCap?: number; squeezed?: boolean }) {
@@ -326,12 +345,12 @@ function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string;
   return (
     <SummaryCard id={`widget:${id}`} open={open} onToggle={onToggle} bodyCap={bodyCap} squeezed={squeezed} bodyClassName="wgt-rail-body"
       head={<><LayoutGrid size={13} /><span>{title || t('widget.kind')}</span>{owner && <span className="t2-card-hint">{owner}</span>}</>}>
-      <WidgetHost id={id} onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
+      <WidgetHost id={id} surface="cards" onRemove={() => void removeFromBoard('rail', id).catch(() => {})} />
     </SummaryCard>
   )
 }
 
-export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
+export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
   /** 失败卡的「重试」(同 /retry);只读视图不传。 */
   onRetry?: () => void
   /** 失败卡的「继续生成」(store.continueRun);这一轮有产出才传,传了「重试」就改叫「重新生成」退居次位。 */
@@ -342,6 +361,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
   desk?: React.ReactNode
   /** Human Desk 卡(HumanDeskCard);缺省排在 Agent Desk 卡上面。 */
   humanDesk?: React.ReactNode
+  /** Agent 私聊:概览里加一张话题卡(卡 id topics,顶替私聊 Desk 首页「委托与自主任务」,缺省排在 Agent Desk 卡的位置)。 */
+  dmTopics?: boolean
   teamStatus?: React.ReactNode
   messages: UiMessage[]
   running: boolean
@@ -382,12 +403,14 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
     const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
   }, [running])
-  useProcessPolling()
+  useProcessFeed(messages) // 轮询 + 起 / 停进程后立刻刷(和输入卡上方的后台胶囊共用一份)
   const procs = useSessionProcesses(sessionId)
-  // Agent 起 / 停后台进程(工具结果回来)→ 立刻刷一次,不等下一轮轮询
-  const procToolsDone = useMemo(() => messages.reduce((n, m) => n + (m.toolEvents || []).filter((e) => e.done && PROC_TOOLS.has(e.name)).length, 0), [messages])
-  useEffect(() => { if (procToolsDone) void refreshProcesses() }, [procToolsDone])
-  const plugins = useSummaryCards()
+  // 插件卡按会话的模式筛:内置模式只拿掉被点名为课题条 / 空会话卡的,插件模式按它的声明筛;声明点名、模式还没登记上(闸关着或还在问引擎)的卡不出(规则见 useModeRender.railPluginCards)
+  const allPlugins = useSummaryCards()
+  const railModeId = useSessionModeId(sessionId)
+  const knownModes = useKnownModeRenders(railModeId)
+  const heldCards = useHeldModeCards()
+  const plugins = useMemo(() => railPluginCards(allPlugins, railModeId, knownModes, heldCards), [allPlugins, railModeId, knownModes, heldCards])
   const [pluginState, setPluginState] = useState<Record<string, { count?: number | null; hidden?: boolean }>>({})
   const patchPlugin = useMemo(() => (key: string, patch: { count?: number | null; hidden?: boolean }) =>
     setPluginState((s) => ({ ...s, [key]: { ...s[key], ...patch } })), [])
@@ -427,6 +450,8 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
   if (f.sources.length > 0) sigs.push({ id: 'sources', count: sourceRows, dflt: false })
   // 只数用户自己加的:笔记库根是系统并进来的(异步加载完才到),不算「来了新东西」
   if (cwd) sigs.push({ id: 'scope', count: 1 + extraRoots.filter((r) => !lockedRoots.includes(r)).length, dflt: false })
+  const topics = useDmTopics(dmTopics ? sessionId : null)
+  if (topics.length) sigs.push({ id: 'topics', count: topics.length, dflt: true })
   if (sessionId) for (const p of plugins) if (!pluginState[p.key]?.hidden) sigs.push({ id: p.key, count: pluginState[p.key]?.count ?? 0, dflt: !p.defaultCollapsed })
   // 记一笔多一行 = 计数变多 → 收着的卡自己打开(同其它卡的规则)
   for (const w of railWidgets) sigs.push({ id: `widget:${w.ref.id}`, count: w.st.status === 'ok' && w.st.widget.records.status === 'ok' ? w.st.widget.records.rows.length : 0, dflt: true })
@@ -484,7 +509,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
         {f.todos.map((td, i) => (
           <div key={i} className={`t2-tsum-todo ${td.status}`}>
             <span key={td.status} className="t2-tsum-todo-mark">{td.status === 'completed' ? '✓' : td.status === 'in_progress' ? '●' : '○'}</span>
-            <span className="t2-tsum-todo-tx">{td.content}</span>
+            <span className="t2-tsum-todo-tx" title={td.content}>{td.content}</span>
           </div>
         ))}
       </SummaryCard>
@@ -613,10 +638,13 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
     cards[k] = <RailWidgetCard key={k} id={ref.id} open={isOpen(k, true)} onToggle={toggle(k)} bodyCap={fit.cap[k]} squeezed={fit.squeezed.includes(k)} />
   }
   if (humanDesk) cards.humandesk = humanDesk
+  if (sessionId && topics.length) cards.topics = <DmTopicsCard key="topics" sessionId={sessionId} topics={topics} open={isOpen('topics', true)} onToggle={toggle('topics')} />
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)
-  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'desk']
+  const first = knownModes.find(m => m.id === railModeId)?.surround?.rail?.cards?.[0]
+  const lead = sessionId && plugins.find(p => p.key === first)
+  const defaults = [...(lead ? [lead.key] : []), ...BUILTIN, ...(sessionId ? plugins.filter(p => p !== lead).map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'topics', 'desk']
   // 小组件之间的先后只认板上的顺序(拖动写回板),和别的卡的相对位置照旧记在本机
   let wi = 0
   const ordered = orderCards(Object.keys(cards), defaults, withHumanDeskSlot(prefs.order)).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))
@@ -756,8 +784,9 @@ export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd
           { label: t('tsum.card.reset'), icon: <RotateCcw size={13} />, separatorBefore: true, disabled: !useSummaryPrefs.getState().order,
             run: () => setCardOrder(undefined) },
           ...(id.startsWith('widget:') ? [
-            { label: t('widget.railAll'), icon: <LayoutGrid size={13} />, separatorBefore: true, checked: railScopeRef.current[id] === 'all',
-              run: () => void setRailScope(id.slice(7), railScopeRef.current[id] === 'all' ? undefined : 'all').catch(() => {}) },
+            // 插件组件(pw:…)本来就到处显示,没有「所有会话都显示」这一项
+            ...(id.startsWith('widget:pw:') ? [] : [{ label: t('widget.railAll'), icon: <LayoutGrid size={13} />, separatorBefore: true, checked: railScopeRef.current[id] === 'all',
+              run: () => void setRailScope(id.slice(7), railScopeRef.current[id] === 'all' ? undefined : 'all').catch(() => {}) }]),
             { label: t('widget.removeHere'), icon: <MinusCircle size={13} />, run: () => void removeFromBoard('rail', id.slice(7)).catch(() => {}) },
           ] : []),
         ] })

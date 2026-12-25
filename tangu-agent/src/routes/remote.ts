@@ -18,6 +18,7 @@ import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { abortRun, abortUnregisteredNonLocalRuns, acquireRestartHold, ownRunIds, releaseRestartHold, RESTART_HOLD_MAX_MS, waitForRunSettlement, wouldAutoResume } from '../services/agentLoop.js';
 import { activitySnapshot, notifyActivity, onActivityChange, type RunCategory } from '../services/remoteActivity.js';
+import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { clearRemoteLatch, latchRemoteLock, remoteLatchId, remoteLocked, remoteLockState } from '../services/remoteLock.js';
 import { killProcessesWhere, runningProcessCount } from '../tools/processRegistry.js';
 import { activeDelegateCount } from '../services/delegateTranscript.js';
@@ -120,6 +121,7 @@ router.post('/agent/remote/estop', authMiddleware, async (req, res) => {
   const source = typeof req.body?.source === 'string' && SOURCES.has(req.body.source) ? req.body.source : 'settings';
   // ① 无条件上闩(先于一切 await):此刻起新的非本机 run 在 dispatchRun 被拦 —— 哪怕主进程的锁文件还没写成
   latchRemoteLock();
+  clearMuseCache();
   try {
     // ② 中止全部非本机 run(远程 / 通道 / 无人值守;本机交互 run 不动):
     //    a. 活动表里在飞的(已 dispatch,分类含中途染色)—— 同步先停;

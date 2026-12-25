@@ -11,7 +11,7 @@ import { UploadBar, UploadRing } from '@lcl/components'
 import { extOf, fmtSize } from '../services/fileKinds'
 import { retryUpload, uploadBusy, uploadBytesLabel, uploadFraction, useUploads } from '../services/uploads'
 import { registerMessages, useI18n } from '../i18n'
-import { viewableProps } from './ImageViewer'
+import { viewableProps, type ViewMeta } from './ImageViewer'
 
 registerMessages({
   'atttile.queued': { zh: '等待中', en: 'Waiting' },
@@ -50,7 +50,7 @@ export function splitName(name: string): [string, string] {
   return [chars.slice(0, -4).join(''), chars.slice(-4).join('') + name.slice(base.length)]
 }
 
-export function AttachmentTile({ file, onRemove, removeTitle, note, view, uploadId, preview, sending }: {
+export function AttachmentTile({ file, onRemove, removeTitle, note, view, edit, uploadId, preview, sending }: {
   file: TileFile
   /** 上传台账里的那条(输入卡里刚加进来的附件):读 / 传期间画进度,失败画重试。 */
   uploadId?: string
@@ -60,6 +60,7 @@ export function AttachmentTile({ file, onRemove, removeTitle, note, view, upload
   sending?: boolean
   /** 图片方块点开看图(A2);输入卡里待发的不开 */
   view?: boolean
+  edit?: ViewMeta['edit']
   /** 不传 = 只读(已发消息里) */
   onRemove?: () => void
   removeTitle?: string
@@ -98,7 +99,7 @@ export function AttachmentTile({ file, onRemove, removeTitle, note, view, upload
       onClick={!square && failed ? retry : undefined}
     >
       {square ? (
-        <img src={src} alt={file.name} draggable={false} onError={() => setBroken(true)} {...(view && !busy ? viewableProps({ name: file.name }) : {})} />
+        <img src={src} alt={file.name} draggable={false} onError={() => setBroken(true)} {...(view && !busy ? viewableProps({ name: file.name, edit }) : {})} />
       ) : (
         <>
           {failed

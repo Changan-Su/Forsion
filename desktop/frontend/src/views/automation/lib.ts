@@ -1,3 +1,4 @@
+import { uniqueInstant, validZone, wallMinute } from '../../../../../tangu-agent/src/contracts/requestZone'
 import type { AutomationMessageDelivery, AutomationMessageSource } from '../../../../../tangu-agent/src/contracts/automationMessage'
 /** 「自动化」Space 三个 view 共用的小工具(文案拼装;t 由调用方传入)+ 构建器的 draft ↔ spec 纯映射
  *  (2026-09-02 从 AutomationBuilder.tsx 搬来:desktop vitest 只收 *.test.ts,留在 .tsx 里永远测不到,
@@ -21,9 +22,9 @@ type T = (key: string, vars?: Record<string, string>) => string
 /** 触发条件的人话摘要(未知类型防御回落——新引擎新 cond 不炸旧面板)。 */
 export function condText(t: T, cond: MuseTriggerInfo['cond']): string {
   if (!cond || typeof cond !== 'object') return '—'
-  if (cond.type === 'daily_at') return t('automation.cond.daily', { time: cond.time })
+  if (cond.type === 'daily_at') return t('automation.cond.daily', { time: [cond.time, cond.timeZone].filter(Boolean).join(' ') })
   if (cond.type === 'event_seen') return t('automation.cond.event', { match: cond.match })
-  if (cond.type === 'at') return t('automation.cond.at', { time: String(cond.datetime || '').replace('T', ' ') })
+  if (cond.type === 'at') return t('automation.cond.at', { time: [String(cond.datetime || '').replace('T', ' '), cond.timeZone].filter(Boolean).join(' ') })
   if (cond.type === 'every') return formatRepeat(t, cond.interval)
   if (cond.type === 'file_chars_gte') return t('automation.cond.file', { path: shortPath(cond.path), n: String(cond.n) })
   if (cond.type === 'manual') return t('automation.cond.manual')
@@ -110,10 +111,31 @@ export function parseLocalDatetime(raw: string): Date | null {
   return isNaN(d.getTime()) ? null : d
 }
 
+/** datetime-local 不带时区。按保存时沿用的规则时区取下一整点，跳过夏令时缺失和重复的时刻。 */
+export function initialTimerDatetime(cond: MuseTriggerInfo['cond'] | undefined, expired: boolean, now = Date.now()): string {
+  if (cond?.type === 'at' && !expired) return cond.datetime.replace(' ', 'T')
+  const zone = cond && 'timeZone' in cond ? cond.timeZone : undefined
+  if (zone) {
+    if (!validZone(zone)) return ''
+    // UTC 只用来做日历进位，候选值再按规则所在时区还原为唯一瞬间。
+    const hour = Date.parse(wallMinute(new Date(now), zone).slice(0, 13) + ':00Z')
+    for (let i = 1; i <= 48; i++) {
+      const candidate = new Date(hour + i * 3600_000).toISOString().slice(0, 16)
+      const instant = uniqueInstant(candidate, zone)
+      if (instant && instant.getTime() > now) return candidate
+    }
+    return ''
+  }
+  const d = new Date(now + 3600_000)
+  d.setMinutes(0, 0, 0)
+  const p = (x: number): string => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`
+}
+
 /** 已结束=一次性(at)规则时刻已过且已停用(触发自灭/手动关过期)——重新启用会被引擎拒,归档显示。 */
 export function isFinishedTrigger(tr: MuseTriggerInfo): boolean {
   if (tr.cond?.type !== 'at' || tr.enabled) return false
-  const d = parseLocalDatetime(tr.cond.datetime)
+  const d = tr.cond.timeZone ? uniqueInstant(tr.cond.datetime, tr.cond.timeZone) : parseLocalDatetime(tr.cond.datetime)
   return !!d && d.getTime() <= Date.now()
 }
 
@@ -164,6 +186,7 @@ export function triggerToUpsert(t: MuseTriggerInfo): MuseTriggerUpsert {
     path: t.cond.type === 'file_chars_gte' || t.cond.type === 'db_changed' ? t.cond.path : undefined,
     n: t.cond.type === 'file_chars_gte' ? t.cond.n : undefined,
     match: t.cond.type === 'event_seen' ? t.cond.match : undefined,
+    ...('timeZone' in t.cond && t.cond.timeZone && { time_zone: t.cond.timeZone }),
     time: t.cond.type === 'daily_at' ? t.cond.time : undefined,
     datetime: t.cond.type === 'at' ? t.cond.datetime : undefined,
     interval: t.cond.type === 'every' ? t.cond.interval : undefined,
@@ -180,6 +203,35 @@ export function triggerToUpsert(t: MuseTriggerInfo): MuseTriggerUpsert {
     agent_slug: t.agentSlug,
     enabled: t.enabled,
     actions: t.actions?.length ? t.actions : null,
+  }
+}
+
+/** upsert 入参 → 画布草稿(triggerToUpsert 的逆):插件模板交回的「要过目」草稿是 upsert 形状,构建器吃的是规则形状。
+ *  草稿没有 lastFiredAt / createdAt;模板没写冷却就留空(构建器 initialCooldown 照常取缺省)。 */
+export function upsertToDraft(u: MuseTriggerUpsert): MuseTriggerInfo {
+  const type = String(u.cond_type ?? '') as MuseTriggerInfo['cond']['type']
+  const tz = u.time_zone ? { timeZone: u.time_zone } : {}
+  const cond = (type === 'file_chars_gte' ? { type, path: u.path ?? '', n: Number(u.n ?? 0) }
+    : type === 'event_seen' ? { type, match: u.match ?? '' }
+    : type === 'daily_at' ? { type, time: u.time ?? '', ...tz }
+    : type === 'at' ? { type, datetime: u.datetime ?? '', ...tz }
+    : type === 'every' ? { type, interval: u.interval ?? '' }
+    : type === 'manual' ? { type }
+    : type === 'db_changed' ? {
+      type, path: u.path ?? '', vault: u.vault ?? '', event: u.event ?? 'row_added',
+      ...(u.column_id ? { columnId: u.column_id } : {}), ...(u.column_ids?.length ? { columnIds: u.column_ids } : {}),
+      ...(u.equals !== undefined ? { equals: u.equals } : {}), ...(u.where?.length ? { where: u.where } : {}),
+    }
+    : { type, params: u.params ?? {} }) as MuseTriggerInfo['cond']
+  return {
+    id: u.id ?? '', desc: u.desc ?? '', cond,
+    ...(u.prompt !== undefined ? { prompt: u.prompt } : {}),
+    cooldownHours: u.cooldown_hours ?? (undefined as unknown as number),
+    lastFiredAt: null, enabled: u.enabled ?? false, createdAt: '',
+    ...(u.agent_slug ? { agentSlug: u.agent_slug } : {}),
+    ...(u.actions?.length ? { actions: u.actions } : {}),
+    ...(u.only ? { only: u.only } : {}),
+    ...(u.max_per_day ? { maxPerDay: u.max_per_day } : {}),
   }
 }
 
@@ -242,8 +294,8 @@ const KNOWN_ACTION_KEYS: Record<StepDraft['type'], readonly string[]> = {
 const KNOWN_COND_KEYS: Record<string, readonly string[]> = {
   file_chars_gte: ['type', 'path', 'n'],
   event_seen: ['type', 'match'],
-  daily_at: ['type', 'time'],
-  at: ['type', 'datetime'],
+  daily_at: ['type', 'time', 'timeZone'],
+  at: ['type', 'datetime', 'timeZone'],
   every: ['type', 'interval'],
   manual: ['type'],
   db_changed: ['type', 'path', 'vault', 'event', 'columnId', 'columnIds', 'equals', 'where'],

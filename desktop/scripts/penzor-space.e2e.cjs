@@ -4,9 +4,9 @@
  * (docs/ToBeImproved/蓬洲云Space方案_2026-10-18)。服务端自己的逻辑由 server 仓的 PGlite 测试钉,这里不重复。
  *
  * 钉住:
- *  ① Ribbon 上有「蓬洲云」,点开先是概览(总量 / 四张账卡 / 占用最多),右栏收起(closeView collapse 接缝);
+ *  ① 笔记工作区有「蓬洲云」,点开先是概览(总量 / 四张账卡 / 占用最多),右栏收起(closeView collapse 接缝);
  *  ② 左栏位置树点同步库 → 主区文件表 + 右栏详情,同步库只给下载、右栏写明为什么;
- *  ③ 应用文件右键 → 宿主 .ctx-menu「移到回收站」→ 不弹确认、吐司、回收站多一项;回收站里恢复;
+ *  ③ 右键应用文件和已发布网页文件时只能下载，网页文件夹没有菜单，孤立文件可以移到回收站。
  *  ④ 设置 › 同步 › 远程同步:下拉项叫「蓬洲云 Penzor Cloud(推荐)」,「在蓬洲云中查看 WMOSv11」把主窗切过来停在那个库;
  *  ⑤ 云端说 401 → 登录页。
  * 截图在 $SHOTS_DIR(缺省系统临时目录下 forsion-penzor-space-shots/),交付前人眼看一遍。
@@ -94,37 +94,13 @@ async function pluginSnapshot(page, stage) {
 }
 
 async function openCloud(page) {
-  // Expanded overflow is still a virtual window on short native desktops; use the real wheel to reveal later slots.
-  const cloud = page.locator('.rb-slot[data-id="space:forsion-penzor"] button.rb-btn').first()
-  const more = page.locator('.rb-more[data-rb-more="top"]').first()
-  const deadline = Date.now() + 20000
-  const remaining = () => Math.max(1, deadline - Date.now())
+  const timeout = 20000
   await cloudSnapshot(page, 'open-cloud')
-  if (!(await cloud.isVisible())) {
-    await more.waitFor({ state: 'visible', timeout: remaining() })
-    if (await more.getAttribute('aria-expanded', { timeout: remaining() }) !== 'true') await more.click({ timeout: remaining() })
-  }
-  for (let step = 0; !(await cloud.isVisible()) && step < 30 && Date.now() < deadline; step++) {
-    const before = await cloudSnapshot(page, `wheel-${step}-before`)
-    if (await cloud.isVisible()) break
-    const strip = await page.locator('.rb-top .rb-strip').boundingBox()
-    if (!strip) throw new Error('Cloud navigation has no visible Ribbon strip')
-    await page.mouse.move(strip.x + strip.width / 2, strip.y + strip.height / 2)
-    await page.mouse.wheel(0, 120)
-    // Accept late registration as well as scroll progress: at the current boundary the wheel can do nothing until a plugin appends its cell.
-    await page.waitForFunction(({ ids, entries }) => {
-      const target = document.querySelector('.rb-slot[data-id="space:forsion-penzor"] button.rb-btn')
-      return !!target?.getClientRects().length && getComputedStyle(target).visibility !== 'hidden'
-        || document.querySelector('.rb-top .rb-strip-in')?.children.length !== entries
-        || [...document.querySelectorAll('.rb-top .rb-slot')].map(e => e.dataset.id).join('\n') !== ids
-    }, { ids: before.slots.map(e => e.id).join('\n'), entries: before.entries }, { timeout: remaining() })
-  }
-  await cloud.waitFor({ state: 'visible', timeout: remaining() })
-  await cloudSnapshot(page, 'cloud-visible')
-  const label = await cloud.getAttribute('aria-label', { timeout: remaining() })
-  await cloud.click({ timeout: remaining() })
-  await page.evaluate(() => document.querySelector('.rb-more[data-rb-more="top"][aria-expanded="true"]')?.click())
-  await page.waitForSelector('.pz', { timeout: remaining() })
+  await page.locator('button[data-space-id="amadeus"]:visible').first().click({ timeout })
+  const cloud = page.locator('.amx-tree .t2s-special-title:visible', { hasText: /^(蓬洲云|Penzor Cloud)$/ }).first()
+  const label = await cloud.textContent({ timeout })
+  await cloud.click({ timeout })
+  await page.waitForSelector('.pz', { timeout })
   await cloudSnapshot(page, 'cloud-opened')
   return label
 }
@@ -242,6 +218,13 @@ function startFakeCloud() {
       apps: appTotals(),
       largest: [{ id: 'f-v3', appId: 'ai-studio', parentId: 'ROOT', name: '海报_v3_4k.png', size: 31.2 * MB }, { id: 'raw', appId: 'photo-studio', parentId: 'ROOT', name: '外景 RAW.dng', size: 24.8 * MB }].filter((f) => f.id !== 'f-v3' || appFiles['ai-studio'].some((x) => x.id === 'f-v3')),
     })
+    const preview = p.match(/^\/api\/files\/([^/]+)\/content$/)
+    if (preview) {
+      const file = appFiles.penzor.find(f => f.id === preview[1])
+      if (!file) return json(404, {})
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      return res.end('Preview ' + file.name)
+    }
     if (p === '/api/files' && req.method === 'GET') {
       const pid = u.searchParams.get('parentId') || 'ROOT'
       return json(200, (appFiles[src] || []).filter((f) => f.parentId === pid).map((f) => ({ ...f, appId: src })))
@@ -293,6 +276,10 @@ function startFakeCloud() {
       }) })
     }
     const fid = p.match(/^\/api\/files\/([^/]+)$/)
+    if (fid && req.method === 'GET') {
+      const file = appFiles.penzor.find(f => f.id === fid[1])
+      return file ? json(200, { ...file, appId: 'penzor' }) : json(404, {})
+    }
     if (fid && req.method === 'DELETE') {
       const list = appFiles[src] || []
       const i = list.findIndex((f) => f.id === decodeURIComponent(fid[1]))
@@ -389,8 +376,8 @@ async function main() {
     // 宿主落位时间线(lcl dockTrace:closeView 判定 / 关视图 / 开合 / 补占位 / 右栏标签变化),从开窗就记,① 之后停;① 红时落进 overview-right.json
     await win.evaluate(() => { globalThis.__forsionDockTrace = [] }).catch(() => {})
     if (PACKAGED_EXE) await win.waitForFunction(() => typeof window.tangu?.cloudFetch === 'function')
+    const installed = path.join(home, 'plugins', 'forsion-extend')
     if (PACKAGED_EXE) {
-      const installed = path.join(home, 'plugins', 'forsion-extend')
       const signature = JSON.parse(fs.readFileSync(path.join(EXTEND, 'SIGNATURE'), 'utf8'))
       const sameFiles = ['SIGNATURE', ...Object.keys(signature.files)].every(file => fs.existsSync(path.join(installed, file)) && createHash('sha256').update(fs.readFileSync(path.join(installed, file))).digest('hex') === createHash('sha256').update(fs.readFileSync(path.join(EXTEND, file))).digest('hex'))
       fs.writeFileSync(path.join(SHOTS, 'extend-signature.json'), JSON.stringify({ installedVersion: JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).version,
@@ -427,9 +414,9 @@ async function main() {
     await win.waitForTimeout(3000)
     const later = win.getByRole('button', { name: '稍后', exact: true })
     if (await later.count()) await later.first().click()
-    // ① Ribbon → 概览,右栏收起
+    // ① 笔记工作区 → 概览,右栏收起
     const tOpen = await win.evaluate(() => Math.round(performance.now()))
-    check('① Ribbon 上有「蓬洲云」', await openCloud(win) === '蓬洲云')
+    check('① 笔记工作区有「蓬洲云」', await openCloud(win) === '蓬洲云')
     const tOverviewClick = await win.evaluate(() => Math.round(performance.now()))
     await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
     await win.waitForSelector('.pz-total', { timeout: 20_000 })
@@ -494,18 +481,26 @@ async function main() {
     await shot('sync')
     await setMode('light', 'teal'); await shot('sync-teal'); await setMode('light')
 
-    // Other applications are read-only, including the native context menu.
+    // Look for both the host menu and the Penzor fallback, including menus without ARIA roles.
+    const fileMenus = win.locator('.ctx-menu:is(.plugin-menu,.pz-menu):visible')
+    const fileActions = async () => {
+      await fileMenus.waitFor()
+      return fileMenus.locator('button').allTextContents()
+    }
+    const dismissFileMenu = async () => {
+      await win.keyboard.press('Escape')
+      await fileMenus.waitFor({ state: 'hidden' })
+    }
     await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click()
     const row = win.locator('.pz-table tbody tr', { hasText: '海报_v3_4k.png' }).first()
     await row.click({ button: 'right' })
-    await win.waitForSelector('.ctx-menu.pz-menu')
-    check('③ 应用文件仅下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-    await win.keyboard.press('Escape')
+    check('③ 应用文件仅下载', (await fileActions()).join('|') === '下载')
+    await dismissFileMenu()
     await shot('app-readonly')
 
     // 在线网页的文件夹显示网页名、只读;没人引用的孤儿照常能管
     // Extend 0.9.6 起才有(#34);钉更早版本的打包验收显式跳过这一段
-    const extendVersion = JSON.parse(fs.readFileSync(path.join(EXTEND, 'package.json'), 'utf8')).version
+    const extendVersion = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).version
     if (extendVersion.localeCompare('0.9.6', undefined, { numeric: true }) >= 0) {
       await win.locator('.t2s-srow-title', { hasText: /^Forsion Connect$/ }).first().click()
       const pageRow = win.locator('.pz-table tbody tr', { hasText: '下午茶接龙' }).first()
@@ -514,22 +509,20 @@ async function main() {
       check('③ 有去「我的网页」的入口', await win.locator('.pz-chip', { hasText: '管理我的网页' }).count() === 1)
       await pageRow.click({ button: 'right' })
       await win.waitForTimeout(300)
-      check('③ 网页文件夹没有改名 / 移动 / 删除', await win.locator('.ctx-menu.pz-menu').count() === 0)
-      await win.keyboard.press('Escape')
+      check('③ 网页文件夹没有改名 / 移动 / 删除', await fileMenus.count() === 0)
+      await dismissFileMenu()
       await pageRow.dblclick()
       const pageFile = win.locator('.pz-table tbody tr', { hasText: 'index.html' }).first()
       await pageFile.waitFor()
       await pageFile.click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 网页文件只能下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-      await win.keyboard.press('Escape')
+      check('③ 网页文件只能下载', (await fileActions()).join('|') === '下载')
+      await dismissFileMenu()
       await pageFile.click()
       check('③ 右栏写明去哪管', /已发布网页/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')))
       await shot('hosted-page-file')
       await win.locator('.pz-table tbody tr', { hasText: 'stray.bin' }).first().click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 没人引用的孤儿能删', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).includes('移到回收站'))
-      await win.keyboard.press('Escape')
+      check('③ 没人引用的孤儿能删', (await fileActions()).includes('移到回收站'))
+      await dismissFileMenu()
       await win.locator('.pz-top .pz-ibtn').first().click()
       await pageRow.waitFor()
       await pageRow.click()
@@ -645,7 +638,7 @@ async function main() {
     const backGeo = await floatGeo()
     check('⑥ 切回蓬洲云:传输卡原样出现、云盘还在「我的文件」', backGeo.shown && backGeo.anchor === 'bottom-end' && await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').count() > 0, JSON.stringify(backGeo))
     const ring = await win.evaluate(() => { const r = document.querySelector('.rb .rb-ring'); return r ? r.closest('[aria-label]')?.getAttribute('aria-label') || '?' : '' })
-    check('⑥ Ribbon 上蓬洲云图标外有进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
+    check('⑥ Ribbon 上仍有蓬洲云进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
     check('⑥ 表格里正在传进来的行带进度', await win.locator('.pz-table .pz-txrow').count() > 0)
     await shot('drive-uploading')
     await setMode('dark'); await shot('drive-uploading-dark')
@@ -660,9 +653,27 @@ async function main() {
     check('⑥ 传完进度环收掉', !(await win.locator('.rb .rb-ring').count()))
     await win.waitForFunction(() => document.querySelectorAll('.pz-table td.n b').length >= 5, null, { timeout: 8000 }).catch(() => {})
     check('⑥ 传完表格刷新出四个文件', ['组会纪要.md', 'WMOS 演示录屏.mov', '封面.png', '数据.csv'].every((n) => names1.includes(n)) && (await tableNames()).includes('WMOS 演示录屏.mov'), (await tableNames()).join(' | '))
+    const note = win.locator('.pz-table tbody tr', { hasText: '组会纪要.md' }).first()
+    await note.click()
+    // Extend #219 added inline previews and arrow selection after the signed
+    // 0.10.23 release. A source build can still carry the same version string.
+    const signatureHash = createHash('sha256').update(fs.readFileSync(path.join(installed, 'SIGNATURE'))).digest('hex')
+    if (extendVersion === '0.10.23' && signatureHash === '5768b019eee5706348fe5cdfb4e63ee281ec5ee931f17a2e627f79e054c2ae29') {
+      await win.locator('.pz-side .pz-fname', { hasText: /^组会纪要\.md$/ }).waitFor({ timeout: 5000 })
+      const download = win.locator('.pz-side .pz-acts button', { hasText: /^下载$/ })
+      check('⑥ 已签名 Extend 0.10.23 选中文件显示详情及下载操作', await download.isVisible() && await download.isEnabled())
+      await shot('drive-details')
+    } else {
+      await win.waitForSelector('.pz-preview', { timeout: 5000 })
+      check('⑥ 单击小文件在详情栏预览', await win.locator('.pz-preview').textContent() === 'Preview 组会纪要.md')
+      await shot('drive-preview')
+      await win.keyboard.press('ArrowUp')
+      check('⑥ 方向键切换详情', !(await note.evaluate(el => el.classList.contains('sel'))))
+    }
     await shot('drive-done-fail')
-    await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
-    await win.waitForTimeout(400)
+    await win.locator('.pz-txfoot button', { hasText: /^清除$/ }).click({ timeout: 5000 })
+    // Clearing goes through IPC and a second transfer-list read before rendering.
+    await win.locator('.pz-txcard, .pz-txpill').first().waitFor({ state: 'detached', timeout: 5000 })
     check('⑥ 清除后卡片收掉', !(await win.locator('.pz-txcard, .pz-txpill').count()))
 
     await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[3]])

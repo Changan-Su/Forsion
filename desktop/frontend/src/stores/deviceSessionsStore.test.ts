@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { SessionRecord, UnitInfo } from '../types'
+import { EXISTING_RELAY_CALLER } from '../../../shared/remoteSessions'
 
 // ── appStore 替身(只留本模块读写的那几项)──
 interface FakeApp {
@@ -28,7 +29,7 @@ const fakeApp = create<FakeApp>((set) => ({
 }))
 vi.mock('./appStore', () => ({ useApp: fakeApp }))
 vi.mock('../sessionNav', () => ({
-  openSession: (id: string) => {
+  openSessionHome: (id: string) => {
     // inject-on-open:打开的那一刻记录必须已经在列表里、且已绑好(setActiveId → loadSessionHistory 按绑定路由)
     const st = fakeApp.getState()
     opened.push(`${id}|listed=${st.sessions.some((x) => x.id === id)}`)
@@ -126,6 +127,19 @@ describe('roster', () => {
     await c
     expect(S.useDeviceSessions.getState().units!.map((u) => u.id)).toEqual([PC])
   })
+
+  it('every completed round moves refreshedAt, even two rounds in the same millisecond (subscribers diff it)', async () => {
+    roster = [unit(MAC)]
+    vi.spyOn(Date, 'now').mockReturnValue(1_765_000_000_000)
+    let rounds = 0
+    const off = S.useDeviceSessions.subscribe((st, prev) => { if (st.refreshedAt !== prev.refreshedAt) rounds++ })
+    try {
+      for (let i = 0; i < 3; i++) await S.useDeviceSessions.getState().refresh()
+      expect(rounds).toBe(3)
+      // 撞上时只错开半毫秒,不往前推(时钟回拨时不能停在未来,见 refreshedAt 的注释)
+      expect(Math.abs(S.useDeviceSessions.getState().refreshedAt - 1_765_000_000_000)).toBeLessThan(1)
+    } finally { off(); vi.restoreAllMocks() }
+  })
 })
 
 describe('phone not registered yet (K8: registration only happens when you first pick a computer)', () => {
@@ -152,6 +166,45 @@ describe('per-device lists and status (D6)', () => {
     expect(e.sessions.map((x) => x.id)).toEqual(['r1', 'r2'])
     expect(calls[0].url).toBe(`${API}/units/${MAC}/proxy/engine/agent/sessions?archived=false&limit=50&app_id=tangu`)
     expect(statusOf(MAC)).toBe('ready')
+  })
+
+  it('keeps a verified newer startup report and fetches its sessions', async () => {
+    roster = [unit(MAC, { capsAt: 'before-restart' })]
+    handler = () => new Response(JSON.stringify({ sessions: [sess('cached-before-restart')] }))
+    await S.useDeviceSessions.getState().refresh()
+    let finishPrevious!: (response: Response) => void
+    handler = () => new Promise(resolve => { finishPrevious = resolve })
+    const previous = S.useDeviceSessions.getState().refresh({ force: true })
+    await vi.waitFor(() => expect(finishPrevious).toBeTypeOf('function'))
+
+    roster = [unit(MAC, { capsAt: 'current-startup', caps: { engine: 'starting' } })]
+    await S.useDeviceSessions.getState().refreshRoster()
+    const probe = { ok: true, observedCapsAt: 'current-startup' } as const
+    useDeviceMarks.setState({ probes: { [MAC]: probe } })
+    finishPrevious(new Response(JSON.stringify({ sessions: [sess('outdated')] })))
+    await previous
+
+    expect(useDeviceMarks.getState().probes[MAC]).toEqual(probe)
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['cached-before-restart'])
+    let requestedWithExistingCaller = false
+    handler = (_url, init) => {
+      requestedWithExistingCaller = (init as RequestInit & { [EXISTING_RELAY_CALLER]?: boolean })[EXISTING_RELAY_CALLER] === true
+      throw new TypeError('Failed to fetch')
+    }
+    await S.useDeviceSessions.getState().refresh()
+    expect(requestedWithExistingCaller).toBe(true)
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['cached-before-restart'])
+    handler = () => new Response(JSON.stringify({ sessions: [sess('current')] }))
+    await S.useDeviceSessions.getState().refresh({ force: true })
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['current'])
+    expect(statusOf(MAC)).toBe('ready')
+
+    handler = () => { throw new TypeError('Failed to fetch') }
+    await S.useDeviceSessions.getState().refresh({ force: true })
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['current'])
+    handler = () => new Response(JSON.stringify({ sessions: [sess('after-retry')] }))
+    await S.useDeviceSessions.getState().refresh({ force: true })
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['after-retry'])
   })
 
   it('offline computer: no request, no rows; engine stopped / starting / external: no request, distinct statuses', async () => {

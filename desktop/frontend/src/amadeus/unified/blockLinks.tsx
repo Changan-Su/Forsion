@@ -2,6 +2,7 @@
 //  · 标题链接 = `[[笔记#标题]]`(Obsidian 同形,L-05 起点击能落到标题);
 //  · 块链接只给**已有** `^id` 的块 —— 不为了复制链接去给用户的文件铸块 ID(评审 §3);
 //  · 移动到 = 先把这几块追加到目标笔记末尾,成功了再从本篇删掉(反过来会在写失败时丢内容)。
+import { ViewportLayer } from '../components/Dialogs'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Fragment, Node as ProseNode } from '@milkdown/kit/prose/model'
@@ -137,6 +138,17 @@ export function canMove(content: Fragment): boolean {
   return ok
 }
 
+/** 搬到另一篇里的那段 md(「移动到…」与「转换为 › 页面」共用):按**目标**笔记的目录落成相对路径(图片 `![](…)` 跟着对),
+ *  跨目录时裸名双链按目标位置改写成仍指向原笔记的写法。 */
+export function movedMarkdown(display: string, source: string, target: string, pages?: string[]): string {
+  let md = rebaseRelativeLinks(toStoredMarkdown(display, dirOf(target)).trim(), dirOf(source), dirOf(target))
+  if (pages && dirOf(source) !== dirOf(target)) {
+    // 裸名双链按「源笔记所在处」就近解析:搬到别的目录后可能指向另一篇同名笔记 → 按目标位置改写成仍指向原笔记的写法。
+    md = rewriteNoteRefs(md, source, target, { pairs: new Map(), pagesBefore: pages, pagesAfter: pages })
+  }
+  return md
+}
+
 /**
  * 把 [from, to) 追加到 target 末尾,成功后从本篇删掉。
  *  · target 开着(有活的 v4 实例)→ 走它的 insertMarkdown(进它的撤销栈与保存链,不和它抢写盘);
@@ -160,11 +172,7 @@ export async function moveBlocksTo(opts: {
   const content = view.state.doc.slice(from, to).content
   const display = opts.serialize(content)
   if (!display?.trim()) { toast(translate('blocklinks.moveFailed', { name })); return false }
-  let md = rebaseRelativeLinks(toStoredMarkdown(display, dirOf(target)).trim(), dirOf(source), dirOf(target))
-  if (opts.pages && dirOf(source) !== dirOf(target)) {
-    // 裸名双链按「源笔记所在处」就近解析:搬到别的目录后可能指向另一篇同名笔记 → 按目标位置改写成仍指向原笔记的写法。
-    md = rewriteNoteRefs(md, source, target, { pairs: new Map(), pagesBefore: opts.pages, pagesAfter: opts.pages })
-  }
+  const md = movedMarkdown(display, source, target, opts.pages)
   try {
     if (hasUnifiedInstance(target)) {
       if (!unifiedInsertMarkdown(target, md, 'end')) throw new Error('insert refused')
@@ -208,7 +216,7 @@ export function NotePicker({ pages, exclude, onPick, onClose }: {
   const results = fuzzyRank(query, pages.filter((p) => p !== exclude && /\.md$/i.test(p)), pageKey).slice(0, 30)
   useEffect(() => { setActive(0) }, [query])
   return createPortal(
-    <div className="cmd-overlay" onMouseDown={onClose}>
+    <ViewportLayer className="cmd-overlay" onMouseDown={onClose}>
       <div className="cmd-panel" role="dialog" aria-label={t('blocklinks.pickTitle')} data-testid="note-picker" onMouseDown={(e) => e.stopPropagation()}>
         <input
           className="cmd-input"
@@ -236,7 +244,7 @@ export function NotePicker({ pages, exclude, onPick, onClose }: {
           {!results.length && <div className="cmd-empty">{t('blocklinks.noMatch')}</div>}
         </div>
       </div>
-    </div>,
+    </ViewportLayer>,
     document.body,
   )
 }

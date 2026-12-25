@@ -10,12 +10,13 @@ async function setup() {
   vi.resetModules()
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} })
   const loadPage = vi.fn(async (_path: string) => page('current'))
+  const readPage = vi.fn(async (_path: string) => { throw Error('Missing') })
   const movePage = vi.fn(async (_path: string, _folder: string) => 'folder/A.md')
   vi.stubGlobal('window', {
-    amadeus: { loadPage, movePage, savePage: vi.fn(async () => {}), listPages: async () => [], listFolders: async () => [], listFiles: async () => [], pageIcons: async () => ({}), backlinks: async () => [] },
+    amadeus: { readPage, loadPage, movePage, savePage: vi.fn(async () => {}), listPages: async () => [], listFolders: async () => [], listFiles: async () => [], pageIcons: async () => ({}), backlinks: async () => [] },
     addEventListener: () => {}, removeEventListener: () => {},
   })
-  return { ...(await import('./pageStore')), ...(await import('../unified/lifecycle')), loadPage, movePage }
+  return { ...(await import('./pageStore')), ...(await import('../unified/lifecycle')), readPage, loadPage, movePage }
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -149,6 +150,29 @@ describe('v3 note moved while typing', () => {
     return { ...(await import('./pageStore')), disk, io, savePage, moving: () => !!finishMove, finish: () => finishMove!(), fail: () => failMove!() }
   }
 
+  it.each(['tree', 'note view'])('%s rename keeps typing during the move on the new path', async entry => {
+    const m = await setupDisk()
+    const store = m.pageStoreFor('rename-while-typing')
+    await store.getState().loadPage('A.md')
+    let finish!: () => void
+    window.amadeus.renamePageFile = vi.fn(async () => {
+      m.disk.set('Renamed.md', m.disk.get('A.md')!)
+      m.disk.delete('A.md')
+      await new Promise<void>(resolve => { finish = resolve })
+      return 'Renamed.md'
+    })
+    const rename = entry === 'tree'
+      ? (await import('../lib/noteRename')).renameNoteFile('A.md', 'Renamed')
+      : (await import('./noteViewStore')).useNoteViewStore.getState().renameNote('', 'A.md', 'Renamed')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    store.getState().setBlockContent('1', 'Typed while the rename was in flight')
+    await store.getState().flushSave()
+    finish()
+    expect(await rename).toBe('Renamed.md')
+    expect(m.disk.has('A.md')).toBe(false)
+    expect(m.disk.get('Renamed.md')).toContain('Typed while the rename was in flight')
+  })
+
   it('rebases keystrokes made while a cross-note replacement is in flight into the saved revision', async () => {
     const m = await setupDisk()
     const store = m.pageStoreFor('editing')
@@ -265,4 +289,14 @@ it('a legacy title rename moves current file bytes after another window replaced
     }
     expect(overwrite).not.toHaveBeenCalled()
   } finally { vi.doUnmock('../plugins/pluginStore'); await rm(dir,{recursive:true,force:true}) }
+})
+
+it('never calls load-or-create for a missing dashboard in a home scope', async () => {
+  const {pageStoreFor,readPage,loadPage}=await setup()
+  const store=pageStoreFor('home-vault-stale')
+  await store.getState().loadPage('Gone.dashboard.md')
+  expect(readPage).toHaveBeenCalledWith('Gone.dashboard.md')
+  expect(loadPage).not.toHaveBeenCalled()
+  expect(store.getState().activePage).toBeFalsy()
+  expect(store.getState().error).toContain('Missing')
 })

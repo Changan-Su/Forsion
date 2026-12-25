@@ -30,6 +30,8 @@ const SHOTS = {
   skillSections: shot('skill-sections'),
   skillDetail: shot('skill-collected-detail'),
   skillConfirm: shot('skill-collected-confirm'),
+  sourceCodeConfirm: shot('source-plugin-confirm-light'),
+  sourceCodeConfirmDark: shot('source-plugin-confirm-dark'),
 }
 
 function findChromium() {
@@ -77,30 +79,53 @@ async function main() {
     const SRC_SKILLS = ['src-0a1b2c3d-poster', 'src-0a1b2c3d-ecommerce', 'src-0a1b2c3d-storyboard', 'src-25aae625-quiz-me', 'src-25aae625-trailmap', 'src-25aae625-framecraft'].map((slug) => ({ key: slug, id: slug, slug, scope: 'user', name: slug }))
     await page.route(/:8787\/agent\/(agents|skills\/catalog)(\?|$)/, (route) => route.fulfill({ json: /agents/.test(route.request().url()) ? { agents: [] } : { skills: SRC_SKILLS } }))
     await page.goto(`${ORIGIN}/market-harness.html`, { waitUntil: 'networkidle' })
-    await page.locator('.mk-featured').waitFor({ state: 'visible' })
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
 
     const initial = await page.evaluate(() => {
       const rgb = (value) => (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number)
+      const surface = el => {
+        while (el && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement
+        return el ? getComputedStyle(el).backgroundColor : 'rgb(255,255,255)'
+      }
       const lum = (value) => rgb(value).map((n) => n / 255).map((n) => n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0)
       const contrast = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
-      const hero = document.querySelector('.mk-featured').getBoundingClientRect()
+      const rows = [...document.querySelectorAll('.mk-list-row')]
+      const bounds = rows.map(row => row.getBoundingClientRect())
       const card = getComputedStyle(document.querySelector('.mk-card'))
       const title = getComputedStyle(document.querySelector('.mk-card-title'))
       return {
-        hero: { width: hero.width, height: hero.height },
-        recent: document.querySelectorAll('.mk-recent-grid .mk-card').length,
-        popular: document.querySelectorAll('.mk-section:last-child .mk-card').length,
+        first: rows[0].dataset.listId,
+        cols: new Set(bounds.map(r => r.left)).size,
+        visible: bounds.filter(r => r.bottom <= innerHeight).length,
+        unique: new Set(rows.map(r => r.dataset.listId)).size,
+        rows: rows.length,
         navGroups: document.querySelectorAll('.settings-nav-group').length,
         navLabels: [...document.querySelectorAll('.settings-nav-list button')].map((button) => button.textContent?.trim()),
         brand: document.querySelector('.mk-nav-brand strong')?.textContent?.trim(),
         updateCount: document.querySelector('.mk-nav-count')?.textContent,
         border: card.borderTopColor,
-        titleContrast: contrast(card.backgroundColor, title.color),
+        titleContrast: contrast(surface(document.querySelector('.mk-card')), title.color),
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       }
     })
-    check('发现首页有主精选区', initial.hero.width > 700 && initial.hero.height >= 240, `${Math.round(initial.hero.width)}x${Math.round(initial.hero.height)}`)
-    check('最近上架与热门内容都有真实卡片', initial.recent === 4 && initial.popular >= 4, `recent=${initial.recent} popular=${initial.popular}`)
+    check('首页双栏直接展示全部八项，不重复', initial.cols === 2 && initial.rows === 8 && initial.unique === 8 && initial.visible === 8, JSON.stringify(initial))
+    check('推荐按后台顺序和短介绍展示', initial.first === 'research-agent' && await page.locator('.mk-list-row .mk-card-summary').first().innerText() === '归纳课题资料')
+    await page.locator('[data-market-order="popular"]').click()
+    check('热门按下载量重排', await page.locator('.mk-list-row').first().getAttribute('data-list-id') !== initial.first)
+    await page.locator('[data-market-order="latest"]').click()
+    await page.locator('.mk-topic select').selectOption('agents')
+    check('按用途筛选 Agent', await page.locator('.mk-list-row').count() === 1)
+    await page.locator('.mk-list-row .mk-card-title').click()
+    await page.locator('.mk-detail-hero').waitFor()
+    for (const tab of ['comments', 'versions', 'overview']) {
+      const btn = page.locator(`[data-market-detail-tab="${tab}"]`)
+      await btn.click()
+      check('详情切换 ' + tab, await btn.getAttribute('aria-pressed') === 'true')
+    }
+    await page.locator('.mk-detail-back').click()
+    check('返回保留用途及排序', await page.locator('.mk-topic select').inputValue() === 'agents' && await page.locator('[data-market-order="latest"]').getAttribute('aria-pressed') === 'true')
+    await page.locator('.mk-topic select').selectOption('')
+    await page.locator('[data-market-order="recommended"]').click()
     check('侧栏按发现/分类/来源/管理分成四组', initial.navGroups === 4, String(initial.navGroups))
     check('左上角的名字是「商店」', initial.brand === '商店', String(initial.brand))
     check('插件分类已合并且侧栏不再显示 Forsion 插件', initial.navLabels.filter((label) => label === '插件').length === 1 && !initial.navLabels.includes('Forsion 插件'), initial.navLabels.join(' / '))
@@ -146,8 +171,9 @@ async function main() {
     }))
     check('卡片上不画「未声明版本要求」,兼容标签只在类型那一行', cat.unknown === 0 && cat.outside === 0, JSON.stringify(cat))
     check('分类页不重复画分区标题，计数在副标题里', cat.heads === 0 && /共 5 项内容/.test(cat.subtitle), JSON.stringify(cat))
+    await page.locator('.mk-refine').click()
     const chip = page.locator('[data-market-compat-filter]')
-    const toolbar = { pill: await page.locator('.mk-filter-pill select').count(), checkbox: await page.locator('.mk-upgrade-filters input[type=checkbox]').count(), pressed: await chip.getAttribute('aria-pressed') }
+    const toolbar = { pill: await page.locator('.mk-extra-filters .mk-filter-pill select').count(), checkbox: await page.locator('.mk-upgrade-filters input[type=checkbox]').count(), pressed: await chip.getAttribute('aria-pressed') }
     await chip.click()
     toolbar.on = await chip.getAttribute('aria-pressed')
     toolbar.filtered = await page.locator('.mk-grid .mk-card').count()
@@ -266,24 +292,30 @@ async function main() {
     await page.locator('.mk-detail-actions .mk-wide-btn').first().click()
     await page.locator('[data-store-source-confirm-install]').waitFor()
     const confirmText = await page.locator('[data-store-source-confirm-install]').textContent()
-    check('未信任来源的第一次安装先在侧栏原地确认,点名来源', /图片 Skills 大全/.test(confirmText || '') && /不会自己运行代码/.test(confirmText || ''), (confirmText || '').slice(0, 80))
+    check('未信任来源的第一次安装先在操作区原地确认,点名来源', /图片 Skills 大全/.test(confirmText || '') && /不会自己运行代码/.test(confirmText || ''), (confirmText || '').slice(0, 80))
     await page.mouse.move(1350, 880)
     await page.screenshot({ path: SHOTS.sourceConfirm, fullPage: true })
     await page.locator('[data-store-source-install]').click()
-    const srcInstalled = await page.locator('.mk-detail-sidebar [data-market-uninstall]').waitFor({ timeout: 5000 }).then(() => true, () => false)
-    check('确认后装上,侧栏换成卸载', srcInstalled && await page.locator('[data-store-source-confirm-install]').count() === 0)
+    const srcInstalled = await page.locator('.mk-detail-actions [data-market-uninstall]').waitFor({ timeout: 5000 }).then(() => true, () => false)
+    check('确认后装上,操作区换成卸载', srcInstalled && await page.locator('[data-store-source-confirm-install]').count() === 0)
     await page.locator('.mk-detail-back').click()
     await page.locator('[data-store-source-page] .mk-card-title', { hasText: '电商主图' }).click()
     await page.locator('[data-store-source-trust]').waitFor()
     await page.locator('.mk-detail-actions .mk-wide-btn').first().click()
-    const trustedDirect = await page.locator('.mk-detail-sidebar [data-market-uninstall]').waitFor({ timeout: 5000 }).then(() => true, () => false)
+    const trustedDirect = await page.locator('.mk-detail-actions [data-market-uninstall]').waitFor({ timeout: 5000 }).then(() => true, () => false)
     check('同一来源信任后,文字类条目直接装', trustedDirect && await page.locator('[data-store-source-confirm-install]').count() === 0)
     await page.locator('.mk-detail-back').click()
     await page.locator('[data-store-source-page] .mk-card-title', { hasText: '取色板' }).click()
     await page.locator('[data-store-source-trust]').waitFor()
     await page.locator('.mk-detail-actions .mk-wide-btn').first().click()
     const codeConfirm = await page.locator('[data-store-source-confirm-install]').waitFor({ timeout: 3000 }).then(() => page.locator('[data-store-source-confirm-install]').textContent(), () => '')
-    check('会运行代码的条目每次首装都要确认', /代码/.test(codeConfirm || '') && !/第一次/.test(codeConfirm || ''), (codeConfirm || '').slice(0, 80))
+    check('会运行代码的条目每次首装都要确认:插件写权限那一行 + 来源没经过审核,不叠旧的代码警告', /完整权限/.test(codeConfirm || '') && /没经过 Forsion 审核/.test(codeConfirm || '') && !/可能在 Forsion 里运行代码/.test(codeConfirm || '') && !/第一次/.test(codeConfirm || ''), (codeConfirm || '').slice(0, 80))
+    await page.mouse.move(1350, 880)
+    await page.screenshot({ path: SHOTS.sourceCodeConfirm, fullPage: true })
+    const modeBefore = await page.evaluate(() => { const m = document.documentElement.dataset.mode ?? null; document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark'; return m })
+    await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()))
+    await page.screenshot({ path: SHOTS.sourceCodeConfirmDark, fullPage: true })
+    await page.evaluate((m) => { document.documentElement.classList.remove('dark'); if (m === null) delete document.documentElement.dataset.mode; else document.documentElement.dataset.mode = m }, modeBefore)
     await page.locator('[data-store-source-confirm-install] .btn:not(.primary)').click()
     await page.locator('.mk-detail-back').click()
     // 添加来源:停手后读一次目录再给预览;认不出 / 暂不支持的地址直接说清
@@ -317,7 +349,7 @@ async function main() {
     check('登录后读不到的 Forsion Git 仓库:说没有读权限', /没有读权限/.test(noAccess || '') && await page.locator('.mk-src-pop [data-store-source-signin-btn]').count() === 0, noAccess || '')
     await page.keyboard.press('Escape')
     await page.locator('.settings-nav-list button', { hasText: '商店首页' }).click()
-    await page.locator('.mk-featured').waitFor({ state: 'visible' })
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
 
     const search = page.locator('.mk-search input')
     await search.fill('LaTeX')
@@ -326,8 +358,8 @@ async function main() {
     await page.locator('.mk-card-title', { hasText: 'LaTeX Suite' }).click()
     await page.locator('.mk-detail-sidebar').waitFor()
     check('详情页显示来源、版本与上架审核说明', await page.locator('.mk-facts').isVisible() && await page.locator('.mk-trust-row').isVisible())
-    check('详情页安装动作独立固定在侧栏', await page.locator('.mk-detail-actions .mk-wide-btn').count() >= 1)
-    const detailUi = await page.evaluate(() => ({ uninstall: document.querySelector('.mk-detail-sidebar [data-market-uninstall]')?.textContent?.trim() ?? null, readme: !!document.querySelector('.mk-readme.md-body') }))
+    check('详情页顶部提供安装操作', await page.locator('.mk-detail-hero .mk-detail-actions .mk-wide-btn').count() >= 1)
+    const detailUi = await page.evaluate(() => ({ uninstall: document.querySelector('.mk-detail-actions [data-market-uninstall]')?.textContent?.trim() ?? null, readme: !!document.querySelector('.mk-readme.md-body') }))
     check('详情页「卸载」写成文字按钮，README 套正文排版', detailUi.uninstall === '卸载' && detailUi.readme, JSON.stringify(detailUi))
     await page.screenshot({ path: SHOTS.detail, fullPage: true })
 
@@ -430,10 +462,19 @@ async function main() {
     // 安装反馈(2026-09-21 用户实报:中国用户点 GitHub 插件「安装」只转圈、失败也不吭声)。市场住在浮窗 /
     // 覆盖层里,全局通知在那儿不渲染 → 进度与失败都必须由市场自己画。剧本见 marketHarnessBridge 的 calendar-tools / mindmap。
     await page.locator('.settings-nav-list button', { hasText: '商店首页' }).click()
-    await page.locator('.mk-featured').waitFor({ state: 'visible' })
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     const footBtn = (name) => page.locator('.mk-card', { hasText: name }).first().locator('.mk-card-foot button').first()
-    const labelSeen = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.mk-card-foot button')].some((b) => b.textContent?.includes(t)), text, { timeout: 4000 }).then(() => true, () => false)
+    const labelSeen = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.mk-card-foot button, .mk-detail-actions [data-market-install]')].some((b) => b.textContent?.includes(t)), text, { timeout: 4000 }).then(() => true, () => false)
     await footBtn('Calendar Tools').click()
+    // 带代码的插件:列表卡点安装先展开确认块,权限那一行在视口内,确认前没有发出安装
+    const calConfirm = page.locator('[data-market-code-confirm="calendar-tools"]')
+    await calConfirm.waitFor({ timeout: 3000 }).catch(() => {})
+    const calGate = await page.evaluate(() => {
+      const r = document.querySelector('[data-market-code-confirm="calendar-tools"] [data-market-permission-note]')?.getBoundingClientRect()
+      return { inView: !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight, sent: (window.__marketInstallCalls || []).includes('calendar-tools') }
+    })
+    check('带代码的插件列表卡点安装:权限那一行在视口内,确认前没发出安装', calGate.inView && !calGate.sent, JSON.stringify(calGate))
+    await calConfirm.locator('[data-store-source-install]').click()
     check('安装中按钮显示正在试第几个下载地址', await labelSeen('连接中 2/4'))
     await page.locator('.mk-notice.is-error').waitFor({ timeout: 4000 })
     const fail = await page.evaluate(() => {
@@ -445,6 +486,8 @@ async function main() {
     check('失败提示点名条目并列出各地址原因', fail.text.includes('Calendar Tools') && fail.text.includes('github.com: timeout') && fail.text.includes('gh-proxy.com: not a zip'), fail.text.slice(0, 120))
     check('失败提示剥掉了 Electron 的 IPC 包装前缀', !fail.text.includes('Error invoking remote method'))
     check('GitHub 源失败附带网络指引', fail.text.includes('使用中国大陆镜像源'))
+    await page.locator('.mk-detail-back').click()
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     check('失败后按钮变为「重试」', (await footBtn('Calendar Tools').getAttribute('data-install-state')) === 'failed' && (await footBtn('Calendar Tools').textContent()).includes('重试'))
     await page.screenshot({ path: SHOTS.installFail })
     await page.locator('.mk-notice-close').click()
@@ -458,17 +501,23 @@ async function main() {
       btn('Mindmap').click()
       btn('Calendar Tools').click()
     })
-    await page.locator('.mk-notice.is-error').waitFor({ timeout: 4000 })
-    check('一项失败时另一项仍显示安装中', ['resolve', 'download', 'install'].includes(await footBtn('Mindmap').getAttribute('data-install-state')), String(await footBtn('Mindmap').getAttribute('data-install-state')))
-    await page.waitForFunction(() => [...document.querySelectorAll('.mk-card')].some((c) => c.textContent?.includes('Mindmap') && c.textContent?.includes('重新安装')), null, { timeout: 5000 }).catch(() => {})
+    const overlap = await page.waitForFunction(() => {
+      if (!document.querySelector('.mk-notice.is-error')) return false
+      return document.querySelector('[data-market-install="mindmap"]')?.getAttribute('data-install-state') || 'idle'
+    }, null, { timeout: 4000 })
+    const state = await overlap.jsonValue()
+    check('一项失败时另一项仍显示安装中', ['resolve', 'download', 'install'].includes(state), state)
+    await page.locator('[data-list-id="mindmap"] .mk-list-installed').waitFor({ timeout: 5000 })
     check('后完成的成功提示没有顶掉失败提示', await page.locator('.mk-notice.is-error').count() === 1)
     await page.locator('.mk-notice-close').click()
 
-    await footBtn('Mindmap').click()
+    await page.locator('[data-list-id="mindmap"] .mk-card-title').click()
+    await page.locator('.mk-detail-actions [data-market-install="mindmap"]').click()
+    await page.locator('.mk-detail-back').click()
     check('下载中显示已收字节(无总长时)', await labelSeen('已下载 340 KB'))
     await page.locator('.mk-notice:not(.is-error)').waitFor({ timeout: 4000 })
     check('安装成功在商店内出提示条', (await page.locator('.mk-notice').textContent()).includes('Mindmap'))
-    await page.locator('.mk-featured').waitFor({ state: 'visible' })
+    await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     await page.waitForFunction(() => !document.querySelector('.mk-notice'), null, { timeout: 6000 }).catch(() => {})
     check('成功提示数秒后自动收起', await page.locator('.mk-notice').count() === 0)
 
@@ -481,14 +530,17 @@ async function main() {
     await page.screenshot({ path: SHOTS.dark, fullPage: true })
     const dark = await page.evaluate(() => {
       const rgb = (value) => (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number)
+      const surface = el => {
+        while (el && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement
+        return el ? getComputedStyle(el).backgroundColor : 'rgb(255,255,255)'
+      }
       const lum = (value) => rgb(value).map((n) => n / 255).map((n) => n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0)
       const contrast = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
       const card = document.querySelector('.mk-card')
-      const style = getComputedStyle(card)
       const title = getComputedStyle(card.querySelector('.mk-card-title'))
-      return { bg: style.backgroundColor, text: title.color, titleContrast: contrast(style.backgroundColor, title.color), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }
+      return { bg: surface(card), text: title.color, titleContrast: contrast(surface(card), title.color), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }
     })
-    check('暗色态商品卡仍有独立表面', dark.bg !== dark.text, `${dark.bg} / ${dark.text}`)
+    check('暗色态商品标题与底色不同', dark.bg !== dark.text, `${dark.bg} / ${dark.text}`)
     check('暗色商品标题对比度达到 WCAG AA', dark.titleContrast >= 4.5, dark.titleContrast.toFixed(2))
     check('暗色态没有横向溢出', dark.overflow <= 0, `${dark.overflow}px`)
     // 英文界面(改名与归并都要成对):⚠️ 钉语言只能走 newPage({ locale }),launch 的 --lang 对浏览器台架无效。
@@ -496,7 +548,7 @@ async function main() {
     en.on('console', (message) => { if (message.type() === 'error') errors.push(`[en] ${message.text()}`) })
     en.on('pageerror', (error) => errors.push(`[en] ${error.message}`))
     await en.goto(`${ORIGIN}/market-harness.html`, { waitUntil: 'networkidle' })
-    await en.locator('.mk-featured').waitFor({ state: 'visible' })
+    await en.locator('.mk-list-row').first().waitFor({ state: 'visible' })
     const enNav = await en.evaluate(() => ({
       brand: document.querySelector('.mk-nav-brand strong')?.textContent?.trim(),
       labels: [...document.querySelectorAll('.settings-nav-list button')].map((button) => button.textContent?.trim()),
@@ -520,6 +572,8 @@ async function main() {
     await en.screenshot({ path: SHOTS.pluginsEn, fullPage: true })
     await en.close()
 
+    await installNoticeAndReview(browser, errors)
+
     check('页面运行无 console/page error', errors.length === 0, errors.slice(0, 3).join(' ; '))
 
     for (const file of Object.values(SHOTS)) console.log(`SHOT  ${file}`)
@@ -530,6 +584,64 @@ async function main() {
   const bad = results.filter((item) => !item.ok)
   console.log(`\n${results.length - bad.length}/${results.length} 通过`)
   process.exit(bad.length ? 1 : 0)
+}
+
+/** 安装卡说明插件权限 + 商店审核标(?review 夹具):亮 / 暗各截详情、列表、未审核条目;?mobile 截手机布局的详情。 */
+async function installNoticeAndReview(browser, errors) {
+  const open = async (query, viewport, mode) => {
+    const p = await browser.newPage({ locale: 'zh-CN', viewport, deviceScaleFactor: 1 })
+    p.on('console', (message) => { if (message.type() === 'error') errors.push(`[review] ${message.text()}`) })
+    p.on('pageerror', (error) => errors.push(`[review] ${error.message}`))
+    if (mode === 'dark') await p.addInitScript(() => { document.addEventListener('DOMContentLoaded', () => { document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark' }) })
+    await p.goto(`${ORIGIN}/market-harness.html?${query}`, { waitUntil: 'networkidle' })
+    await p.locator('.mk-list-row').first().waitFor({ state: 'visible' })
+    return p
+  }
+  const settle = (p) => p.evaluate(() => document.getAnimations().forEach((a) => a.finish()))
+  for (const mode of ['light', 'dark']) {
+    const p = await open('review', { width: 1360, height: 900 }, mode)
+    await p.getByRole('button', { name: '插件', exact: true }).click()
+    await p.locator('.mk-grid').waitFor()
+    const marks = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-market-review-id]')].map((el) => [el.getAttribute('data-market-review-id'), el.getAttribute('data-market-review')])))
+    if (mode === 'light') check('列表卡露出审核标:reviewed:false 标未审核,其余标已审核', marks['calendar-tools'] === 'unreviewed' && marks['latex-suite'] === 'reviewed' && marks.mindmap === 'reviewed', JSON.stringify(marks))
+    await settle(p); await p.screenshot({ path: shot(`review-list-${mode}`), fullPage: true })
+    // 列表卡点安装:带代码的插件先打开详情、展开确认块,权限那一行在屏幕上,没有直接装
+    await p.locator('[data-list-id="latex-suite"] [data-market-install]').click()
+    await p.locator('[data-market-code-confirm="latex-suite"]').waitFor({ timeout: 3000 }).catch(() => {})
+    const confirm = await p.evaluate(() => {
+      const note = document.querySelector('[data-market-code-confirm="latex-suite"] [data-market-permission-note]')
+      const r = note?.getBoundingClientRect()
+      return {
+        text: note?.textContent || '',
+        inView: !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight,
+        installing: (window.__marketInstallCalls || []).includes('latex-suite'),
+      }
+    })
+    if (mode === 'light') check('列表卡点安装带代码的首方插件:先展开确认块,写明完整权限的那一行在视口内,确认前没发出安装', /完整权限/.test(confirm.text) && /读写你电脑上的文件/.test(confirm.text) && confirm.inView && !confirm.installing, JSON.stringify(confirm).slice(0, 120))
+    await p.mouse.move(1350, 880); await settle(p)
+    await p.screenshot({ path: shot(`official-plugin-confirm-${mode}`), fullPage: true })
+    await p.locator('[data-market-code-confirm="latex-suite"] .btn:not(.primary)').click()
+    const detail = await p.evaluate(() => ({ note: document.querySelector('.mk-detail-actions [data-market-permission-note="latex-suite"]')?.textContent || '', trust: document.querySelector('.mk-trust-row')?.getAttribute('data-market-review') }))
+    if (mode === 'light') check('取消后详情操作区常显权限那一行,信任行是已审核', /完整权限/.test(detail.note) && detail.trust === 'reviewed', JSON.stringify(detail).slice(0, 120))
+    await p.mouse.move(1350, 880); await settle(p)
+    await p.screenshot({ path: shot(`official-plugin-detail-${mode}`), fullPage: true })
+    await p.locator('.mk-detail-back').click()
+    await p.locator('[data-list-id="calendar-tools"] .mk-card-title').click()
+    await p.locator('.mk-detail-hero').waitFor()
+    const unreviewed = await p.evaluate(() => ({ trust: document.querySelector('.mk-trust-row')?.getAttribute('data-market-review'), text: document.querySelector('.mk-trust-row strong')?.textContent }))
+    if (mode === 'light') check('reviewed:false 的条目详情信任行改标未审核', unreviewed.trust === 'unreviewed' && unreviewed.text === '未审核', JSON.stringify(unreviewed))
+    await p.mouse.move(1350, 880); await settle(p)
+    await p.screenshot({ path: shot(`unreviewed-detail-${mode}`), fullPage: true })
+    await p.close()
+  }
+  const m = await open('review&mobile', { width: 390, height: 844 }, 'light')
+  await m.getByRole('button', { name: '插件', exact: true }).click().catch(() => {})
+  await m.locator('[data-list-id="latex-suite"] .mk-card-title').click()
+  await m.locator('.mk-detail-hero').waitFor()
+  const mobileNote = await m.locator('[data-market-permission-note="latex-suite"]').textContent().catch(() => '')
+  check('手机布局的详情用手机那句(用你的账号操作)', /用你的账号操作/.test(mobileNote || '') && !/电脑上的文件/.test(mobileNote || ''), mobileNote || '')
+  await settle(m); await m.screenshot({ path: shot('mobile-official-plugin-detail-light'), fullPage: true })
+  await m.close()
 }
 
 main().catch((error) => { console.error(error); process.exit(1) })

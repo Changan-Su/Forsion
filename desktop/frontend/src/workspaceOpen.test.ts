@@ -15,12 +15,16 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FloatViews } from '@lcl/engine/FloatViews'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { checkOpenOptions, dockFallback, floatViewsSnapshot, noteFloatParams, planOpen, registerFloatViewRenderer, resetWorkspaceOpenForTest, setDesktopOpener, workspaceOpen, type OpenEnv } from '@lcl/engine/workspaceOpen'
 import { floatPersistence, setFloatLayoutHost } from '@lcl/engine/floatPersistSeam'
 import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStore'
 import { loadNamedLayout, saveNamedLayout, type PersistedFloat } from '@lcl/engine/layoutPersist'
 import { registerView, unregisterView } from '@lcl/engine/viewRegistry'
 import { resetFloatsForTest } from '@lcl/engine/floatLayer'
+import { closePreview, linkMode, movePreview, openLinkMode, previewSnapshot, remapPreview, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
+import { setDetachApi } from '@lcl/engine/detachSeam'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useWorkspace } from '@lcl/engine/workspaceStore'
 import type { ViewForms } from '@lcl/engine/types'
@@ -182,6 +186,106 @@ describe('workspaceOpen', () => {
   const ws0 = useWorkspace.getState()
   afterEach(() => { resetWorkspaceOpenForTest(); resetFloatsForTest(); unregisterView('v'); unregisterView('v.mini'); unregisterView('w'); useWorkspace.setState(ws0, true) })
 
+  it('link preference and explicit placement are independent of view type and Space', async () => {
+    const openView = vi.fn(() => ({ close: vi.fn() }))
+    useWorkspace.setState({ openView } as never)
+    const unmount = registerFloatViewRenderer()
+    expect((await workspaceOpen({ type: 'v' })).ok).toBe(true)
+    expect(previewSnapshot()?.entries[0].type).toBe('v')
+    expect(openView).not.toHaveBeenCalled()
+    expect(floatViewsSnapshot()).toHaveLength(0)
+    await workspaceOpen({ type: 'v' }, { mode: 'current', event: { ctrlKey: true } })
+    expect(openView).toHaveBeenCalledWith('v', {}, 'main', expect.objectContaining({ newTab: true }))
+    expect(previewSnapshot()).toBeNull()
+    setLinkPreviewEnabled(false)
+    expect(linkMode({})).toBeUndefined()
+    await workspaceOpen({ type: 'v' })
+    expect(openView).toHaveBeenCalledTimes(2)
+    expect(linkMode({ mode: 'split' })).toBe('split')
+    expect(linkMode({ layer: { dock: 'main' } })).toBeUndefined()
+    expect(linkMode({ mode: 'preview', event: { metaKey: true } })).toBe('newTab')
+    await workspaceOpen({ type: 'v' }, { mode: 'preview' })
+    expect(previewSnapshot()).not.toBeNull()
+    unmount()
+    expect(() => workspaceOpen({ type: 'v' }, { mode: 'other' as never })).toThrow(TypeError)
+    expect(() => workspaceOpen({ type: 'v' }, { mode: 'preview', form: 'main' })).toThrow(TypeError)
+  })
+
+  it('one ephemeral stack, forward branch discarded, plugin handles scoped to their own entries', async () => {
+    registerFloatViewRenderer()
+    registerView({ type: 'w', displayName: 'W', factory })
+    const a = await workspaceOpen({ type: 'v', params: { i: 1 } })
+    const b = await workspaceOpen({ type: 'w' })
+    movePreview(-1)
+    await Promise.resolve()
+    expect(previewSnapshot()?.index).toBe(0)
+    await workspaceOpen({ type: 'v', params: { i: 3 } })
+    if (b.ok) await b.closed
+    expect(previewSnapshot()?.entries.map(e => e.params.i)).toEqual([1, 3])
+    if (a.ok) a.close?.()
+    expect(previewSnapshot()?.entries.map(e => e.params.i)).toEqual([3])
+    unregisterView('v')
+    expect(previewSnapshot()).toBeNull()
+  })
+
+  it('rename follows inactive history, deletion prunes it without changing the foreground', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v', params: { file: 'a' } })
+    await workspaceOpen({ type: 'v', params: { file: 'b' } })
+    remapPreview((_, params) => params.file === 'a' ? { file: 'new' } : undefined)
+    expect(previewSnapshot()?.entries[0].params.file).toBe('new')
+    remapPreview((_, params) => params.file === 'new' ? null : undefined)
+    expect(previewSnapshot()?.index).toBe(0)
+    expect(previewSnapshot()?.entries[0].params.file).toBe('b')
+    remapPreview(() => null)
+    expect(previewSnapshot()).toBeNull()
+  })
+
+  it('a failed save or transfer leaves the editable preview intact', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v' })
+    const entry = previewSnapshot()!.entries[0]
+    entry.beforeLeave = async () => { throw new Error('disk full') }
+    const fail = await workspaceOpen({ type: 'v' }, { mode: 'current' })
+    expect(fail.ok).toBe(false)
+    expect(previewSnapshot()?.error).toBe('save')
+    entry.beforeLeave = undefined
+    setDetachApi({ detach() {}, openWindow: async () => false })
+    try {
+      await workspaceOpen({ type: 'v' }, { mode: 'newWindow' })
+      expect(previewSnapshot()?.error).toBe('open')
+      expect(previewSnapshot()?.entries[0]).toBe(entry)
+      closePreview()
+      await entry.closed
+      expect(previewSnapshot()).toBeNull()
+    } finally { setDetachApi(null) }
+  })
+
+  it('the preview card shows the source name the caller passes', async () => {
+    registerFloatViewRenderer()
+    await workspaceOpen({ type: 'v' }, { mode: 'preview', from: 'Activity' })
+    expect(previewSnapshot()?.source).toBe('Activity')
+  })
+
+  it('a view can take over the card buttons for current page and new tab', async () => {
+    registerFloatViewRenderer()
+    const openView = vi.fn(() => ({ close: vi.fn() }))
+    useWorkspace.setState({ openView } as never)
+    const openInMain = vi.fn((params: Record<string, unknown>) => params.own === true)
+    registerView({ type: 'w', displayName: 'W', factory, openInMain })
+    for (const mode of ['current', 'newTab'] as const) {
+      await workspaceOpen({ type: 'w', params: { own: true } }, { mode: 'preview' })
+      const entry = previewSnapshot()!.entries[previewSnapshot()!.index]
+      await openLinkMode(entry, mode, 'W')
+      expect(openInMain).toHaveBeenLastCalledWith({ own: true }, mode)
+      expect(previewSnapshot()).toBeNull()
+    }
+    expect(openView).not.toHaveBeenCalled()
+    await workspaceOpen({ type: 'w', params: { own: false } }, { mode: 'preview' })
+    await openLinkMode(previewSnapshot()!.entries[0], 'current', 'W')
+    expect(openView).toHaveBeenCalledTimes(1)
+  })
+
   it('参数不对同步抛(不是 reject)', () => {
     expect(() => workspaceOpen({ type: 'v' }, { form: 'tiny' } as never)).toThrow(TypeError)
     expect(() => workspaceOpen({ type: '' })).toThrow(TypeError)
@@ -221,6 +325,32 @@ describe('workspaceOpen', () => {
     expect(rec.handle.el.hasAttribute('data-bare')).toBe(true)
     expect(rec.handle.el.style.width).toBe('120px')
     expect(rec.handle.el.querySelector('.lcl-float-view-head')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('窗口内浮层的 main 卡认 size:带了按它、没带照旧、超出窗口交给浮层的 max-width / max-height 夹住', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    ;(globalThis as { React?: unknown }).React = React
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(h(FloatViews)))
+    const open = async (key: string, size?: { width?: number; height?: number }) => {
+      let r: Awaited<ReturnType<typeof workspaceOpen>> | undefined
+      await act(async () => { r = await workspaceOpen({ type: 'v' }, { layer: { float: 'window' }, form: 'main', key, ...(size ? { size } : {}) }) })
+      expect(r).toMatchObject({ ok: true, layer: { float: 'window' }, form: 'main' })
+      return floatViewsSnapshot().find((x) => x.key === key)!.handle.el
+    }
+    const sized = await open('sized', { width: 760, height: 720 })
+    expect([sized.dataset.viewFloat, sized.style.width, sized.style.height]).toEqual(['main', '760px', '720px'])
+    const plain = await open('plain')
+    expect([plain.style.width, plain.style.height]).toEqual(['', '']) // 缺省 640 × 480 由 floatLayer.css 给
+    const junk = await open('junk', { width: Number.NaN, height: Infinity })
+    expect([junk.style.width, junk.style.height]).toEqual(['', ''])
+    // 超出窗口:行内尺寸照写,夹在浮层可用区内靠 .lcl-float[data-role='panel'] 的 max-width / max-height(jsdom 不排版,核规则在)
+    const huge = await open('huge', { width: 5000, height: 4000 })
+    expect([huge.style.width, huge.style.height, huge.dataset.role]).toEqual(['5000px', '4000px', 'panel'])
+    const rule = /\.lcl-float\[data-role='panel'\]\s*\{([^}]*)\}/.exec(readFileSync(join(__dirname, '../../../lcl/engine/floatLayer.css'), 'utf8'))?.[1] ?? ''
+    expect(rule).toMatch(/max-width:\s*calc\(100% - 2 \* var\(--lcl-float-inset-x\)\)/)
+    expect(rule).toMatch(/max-height:\s*calc\(100% - var\(--lcl-float-inset-top\) - var\(--lcl-float-inset-bottom\)\)/)
     act(() => root.unmount())
   })
 

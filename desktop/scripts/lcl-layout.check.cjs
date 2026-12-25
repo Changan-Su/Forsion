@@ -70,6 +70,26 @@ async function run(){
    assert(r.after[r.id][k]>vh-560+140,'bottom panel room ignores a parallel taller sidebar',{after:r.after[r.id],vh})}
   await page.evaluate(()=>{const p=probe.ws.getState().api.panels.find(p=>p.params.__type==='tall');p?.api.close()});await page.waitForTimeout(400)
   await page.evaluate(()=>{const ws=probe.ws.getState();ws.toggleSidebar('bottom');ws.api.groups.find(g=>g.panels[0]?.params.__loc==='main').api.setActive()});await page.waitForTimeout(400)
+  // Elastic edges (always on for free sides) must not let readable, retained content paint over Main at zero width.
+  for(const side of ['left','right']){
+   const {x,y,id}=await sashAt(side), start=(await snap())[id].w, min=side==='left'?220:240
+   const move=w=>page.mouse.move(x+(side==='left'?1:-1)*(w-start),y,{steps:4})
+   await page.mouse.move(x,y);await page.mouse.down();await move(min-60)
+   const held=(await snap())[id].w
+   assert(Math.abs(held-(min-16))<1.5,`${side} resists progressively at its minimum`,held)
+   await move(min/2-5);await page.waitForTimeout(230)
+   const folded=await page.evaluate(side=>{
+    const overlay=document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`)
+    return {width:overlay.getBoundingClientRect().width,overflow:getComputedStyle(overlay).overflowX,inert:overlay.inert,
+     clip:overlay.firstElementChild.getBoundingClientRect().width,held:document.documentElement.dataset.lclSashDrag}
+   },side)
+   assert(folded.held==='col'&&folded.inert&&folded.width<1&&folded.clip>=min-1&&folded.overflow==='clip',`${side} stays captured and clips folded content`,folded)
+   await move(min+8);await page.waitForTimeout(230)
+   assert(await page.evaluate(side=>!document.querySelector(`.dv-render-overlay[data-lcl-visible="true"][data-lcl-loc="${side}"]`).inert,side),`${side} accepts focus again after reopening`)
+   assert(Math.abs((await snap())[id].w-min-8)<2,`${side} can reopen before release`)
+   await page.keyboard.press('Escape');await page.mouse.up();await page.waitForTimeout(300)
+   assert(Math.abs((await snap())[id].w-start)<1,`${side} cancellation restores original size`)
+  }
   // The window changes while a sidebar sash is held (the shell squeezes the grid): release must not save the squeezed size.
   {const before=await page.evaluate(()=>probe.ws.getState().sideWidths.left),s=await sashAt('left')
    await page.mouse.move(s.x,s.y);await page.mouse.down();await page.mouse.move(s.x+30,s.y,{steps:3});await page.evaluate(()=>new Promise(r=>requestAnimationFrame(r)))
@@ -77,9 +97,10 @@ async function run(){
    await page.setViewportSize({width:760,height:900});await page.waitForTimeout(350)
    const squeezed=(await snap())[s.id].w
    await page.mouse.up();await page.waitForTimeout(300)
-   const saved=await page.evaluate(()=>probe.ws.getState().sideWidths.left)
+   const saved=await page.evaluate(()=>probe.ws.getState().sideWidths.left),settled=(await snap())[s.id].w
    // No room left for the dragged-out part, but never the shell's squeeze to the minimum (220) saved over the remembered size.
-   assert(squeezed>=before-1&&squeezed>220&&Math.abs(saved-squeezed)<=1,'a held sidebar is not squeezed when the window shrinks, and release saves what is on screen',{before,held,squeezed,saved})
+   // An elastic gesture is discarded when the layout changes under it, so release may keep the remembered width instead.
+   assert(squeezed>=before-1&&squeezed>220&&(Math.abs(saved-squeezed)<=1||Math.abs(saved-before)<=1)&&Math.abs(settled-saved)<=1,'a held sidebar is not squeezed when the window shrinks, and release keeps what it saves on screen',{before,held,squeezed,saved,settled})
    await page.setViewportSize({width:1440,height:900});await page.waitForTimeout(400)}
   // Opening the bottom panel adds its own branch keys; the Main row that the person dragged keeps its proportion.
   const preferred=await page.evaluate(()=>probe.coordinator().exportRatios())
@@ -108,11 +129,67 @@ async function run(){
   assert(await page.locator('.dv-sash.dv-enabled').count()>0,'sashes remain enabled after a layout transaction')
   await page.evaluate(()=>document.documentElement.dataset.theme='soft')
   assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='0px'&&getComputedStyle(e.firstElementChild).borderRadius==='0px'}),'Soft theme keeps its unified paper surface on stable content')
-  await page.evaluate(()=>document.documentElement.dataset.theme='genesis-glass')
-  assert(await page.evaluate(()=>{const e=document.querySelector('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"]');return getComputedStyle(e).paddingLeft==='8px'&&getComputedStyle(e.firstElementChild).borderRadius!=='0px'}),'Genesis Glass theme keeps its inset rounded paper')
-  await page.evaluate(()=>document.documentElement.dataset.theme='light')
+  const frame = async (theme, glass) => {
+    await page.evaluate(({theme,glass}) => {
+      Object.assign(document.documentElement.dataset, {theme, glass, platform:'mac'})
+    }, {theme,glass})
+    await page.waitForTimeout(450)
+    return page.evaluate(() => ({
+      cards: [...document.querySelectorAll('.dv-render-overlay:is([data-lcl-loc="main"],[data-lcl-loc="bottom"])[data-lcl-visible="true"]')].map(e => ({
+        loc: e.dataset.lclLoc, padding: getComputedStyle(e).padding, radius: getComputedStyle(e.firstElementChild).borderRadius,
+      })),
+      handles: [...document.querySelectorAll('.dv-sash')].map(e => getComputedStyle(e,'::before').inset),
+    }))
+  }
+  const compareFrame = async (glass, loc) => {
+    const genesis = await frame('lovable', glass)
+    const current = await frame('genesis-2', glass)
+    assert(genesis.cards.some(c => c.loc===loc && c.radius==='16px' && c.padding.includes('8px')) &&
+      JSON.stringify(current)===JSON.stringify(genesis), 'Genesis 2.0 matches Genesis cards and resize targets: '+loc+' glass '+glass, {genesis,current})
+  }
+  await page.mouse.move(10,10)
+  await compareFrame('off','main')
+  await compareFrame('on','main')
+  const sashLines=()=>page.evaluate(()=>[...document.querySelectorAll('.dockview-theme-lcl .dv-split-view-container')].flatMap(c=>{
+   const vis=[...c.querySelectorAll(':scope>.dv-view-container>.dv-view')].map(v=>v.classList.contains('visible'))
+   return [...c.querySelectorAll(':scope>.dv-sash-container>.dv-sash')].map((s,i)=>{
+    const kind=!vis.slice(i+1).some(Boolean)?'trailing':!vis.slice(0,i+1).some(Boolean)?'leading':vis[i]&&vis[i+1]?'between':'other'
+    return {kind,bg:getComputedStyle(s,'::after').backgroundColor}
+   })}))
+  const CLEAR='rgba(0, 0, 0, 0)',settle=()=>page.waitForTimeout(450)
+  const g2=async(label,need)=>{
+    await settle()
+    const lines=await sashLines()
+    assert(lines.every(l=>l.bg===CLEAR)&&Object.entries(need).every(([k,n])=>lines.filter(l=>l.kind===k).length>=n),
+      'Genesis 2.0 hides idle dividers: '+label,lines)
+  }
+  await page.setViewportSize({width:1920,height:900})
+  await settle()
+  for (const theme of ['lovable','genesis-2']) {
+    await frame(theme,'on')
+    const drag = await dragSide('left',32)
+    const delta = drag.after[drag.id].w - drag.before[drag.id].w
+    assert(Math.abs(delta-32)<=1, theme+' responds to a real sidebar drag', {delta})
+    await dragSide('left',-32)
+    await page.mouse.move(10,10)
+  }
+  await page.setViewportSize({width:1440,height:900})
+  await g2('left open',{between:1})
   await page.emulateMedia({reducedMotion:'reduce'});await sample(false)
   assert(!(await state()).groups.find(g=>g.loc==='left').visible,'reduced motion reaches collapsed state')
+  await g2('collapsed left',{leading:1})
+  // 右栏 / 底栏收起:末位停着的组把 sash 推到窗口右缘 / 底缘,不许露半根线。
+  for(const side of ['right','bottom']){if(!(await page.evaluate(s=>probe.ws.getState()[`${s}Visible`],side))){await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await settle()}await page.evaluate(s=>probe.ws.getState().toggleSidebar(s),side);await settle()}
+  await g2('collapsed right / bottom: no hairline at the window edge',{leading:1,trailing:2})
+  // 底栏向下拆成两格再收起:两根停着的 sash 一根在底缘、一根落到主区顶上,都不许画。
+  await page.evaluate(()=>{const ws=probe.ws.getState();if(!ws.bottomVisible)ws.toggleSidebar('bottom')});await settle()
+  await page.evaluate(()=>{const ws=probe.ws.getState();ws.api.groups.find(g=>g.panels[0]?.params.__loc==='bottom').api.setActive();ws.splitActive('down')});await settle()
+  await compareFrame('on','bottom')
+  await page.evaluate(()=>probe.ws.getState().toggleSidebar('bottom'));await settle()
+  await g2('collapsed split bottom: no stray hairlines',{trailing:3})
+  await page.evaluate(()=>document.documentElement.dataset.theme='light');await settle()
+  const parked=(await sashLines()).filter(l=>l.kind!=='between')
+  assert(parked.length>=3&&parked.every(l=>l.bg===CLEAR),'default theme keeps parked sashes invisible at rest',parked)
   await page.screenshot({path:path.join(out,'workspace.png')})
   assert(!errors.length,'no uncaught runtime errors',errors)
   console.log(`Artifacts: ${out}`)

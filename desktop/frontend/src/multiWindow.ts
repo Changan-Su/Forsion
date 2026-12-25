@@ -1,6 +1,8 @@
+import { moveMediaWindow } from './media/windowMove'
 import { windowKind } from './windowKind'
 import { useApp } from './stores/appStore'
 import { addSpaceToDesktop } from './spaceShortcut'
+import { readTangu } from './amadeus/plugins/tanguSeam'
 import { acceptCrossWindowDrop, previewCrossWindowDrop } from '@lcl/engine/WorkspaceHost'
 /** 桌面多窗接线:把引擎的 detach 缝(detachSeam)接到 window.tangu 多窗 IPC;订阅跨窗拖入(accept-view)
  *  与实时落点预览(drag-preview)。非桌面(web/移动)window.tangu.openDetached 缺省 → 整体 no-op。
@@ -11,7 +13,7 @@ export function installMultiWindow(): void {
   const t = window.tangu
   if (!t?.openDetached) return // 非桌面 → 无 OS 窗口,跳过
   if (windowKind() === 'main' || windowKind() === 'detached') {
-    t.onComputerUseReturn?.(sessionId => { void import('./sessionNav').then(({ openSession }) => openSession(sessionId)) })
+    t.onComputerUseReturn?.(sessionId => { void import('./sessionNav').then(({ openSessionHome }) => openSessionHome(sessionId)) })
   }
   if (windowKind() === 'main') {
     // Keep the OS process informed even before a Mini window has ever existed.
@@ -40,6 +42,8 @@ export function installMultiWindow(): void {
       if (leaf && target.params) leaf.setParams({ ...leaf.params, ...target.params })
     }
     t.onMainPanelTarget?.((target) => { pending = target; apply() })
+    // 小窗交来的对话草稿:和插件在主窗里调 ctx.tangu.startChat 走同一个函数
+    t.onChatHandoff?.(({ files, thinkingLevel, ...draft }) => { void readTangu()?.startChat?.({ ...draft, images: files, thinkingLevel: thinkingLevel as never }) })
     subscribeViews(apply)
     let announced = false
     useWorkspace.subscribe((s) => {
@@ -51,6 +55,10 @@ export function installMultiWindow(): void {
   setDetachApi({
     ribbonPointerDrag: t.platform === 'win32',
     cursorScreenPoint: t.cursorScreenPoint,
+    openWindow: async (view) => !!(await t.openDetached?.([view]))?.id,
+    move: (id, view, drop) => moveMediaWindow(id, view, async target => drop
+      ? (await t.dropView?.(target))?.routed ?? false
+      : !!(await t.openDetached?.([target]))?.id),
     detach: (views, at) => { void t.openDetached?.(views, at) },
     // 整个 Space 开到它自己的窗口(Ribbon:右键 / ⌘·Ctrl 点击 / 拖出条外)。那扇窗第一次打开照这个 Space 存着的布局摆
     // (seedSpaceWindowLayout);它此刻正开在本窗的话,现场只在本窗的布局键里(平时切走才存进槽)→ 先存一份,新窗才是眼前这个样子。

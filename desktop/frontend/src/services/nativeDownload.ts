@@ -25,6 +25,7 @@ registerMessages({
     en: 'File is too large ({size} MB); the phone can save up to {max} MB at a time',
   },
   'nativedl.unsupportedOs': { zh: '保存到「下载」需要 Android 10 及以上', en: 'Saving to Downloads requires Android 10 or later' },
+  'nativedl.unsupportedIos': { zh: 'iPhone 和 iPad 版还不能保存文件', en: 'The iPhone and iPad app cannot save files yet' },
   'nativedl.failed': { zh: '保存到「下载」失败：{err}', en: 'Could not save to Downloads: {err}' },
   'hostdl.failed': { zh: '下载失败（{status}）', en: 'Download failed ({status})' },
   'hostdl.tooLarge': {
@@ -51,6 +52,8 @@ function tooLarge(size: number): Error {
 function localize(err: unknown): Error {
   const code = (err as { code?: unknown } | null)?.code
   if (code === 'unsupported_os') return Object.assign(new Error(translate('nativedl.unsupportedOs')), { code })
+  // Capacitor 自己的代码:这个系统上没有 ForsionDownloads(现在只有安卓写了)
+  if (code === 'UNIMPLEMENTED') return Object.assign(new Error(translate('nativedl.unsupportedIos')), { code })
   const detail = String((err as { message?: unknown } | null)?.message || err || '')
   return Object.assign(new Error(translate('nativedl.failed', { err: detail })), { code: typeof code === 'string' ? code : undefined })
 }

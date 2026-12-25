@@ -1,4 +1,6 @@
 /** 真 loop + 内存 SQLite：重试链预算、中流续写取消、外部引擎沙箱边界。无网络/用户进程。 */
+import { summaryReply } from './summaryReply.js';
+import { settleActivityWrites } from '../src/services/userActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -89,7 +91,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   if (previousHome === undefined) delete process.env.TANGU_HOME;
   else process.env.TANGU_HOME = previousHome;
-  rmSync(home, { recursive: true, force: true });
+  await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 async function launch(agentConfig: any = {}): Promise<void> {
@@ -147,6 +149,26 @@ describe('main loop runtime safety', () => {
     expect(mutate.mock.calls[0][1]).toMatchObject({ fact: 'New name', action: 'update' });
     const events = await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = 'runtime-r' AND type = 'status'`);
     expect(events.some((e) => JSON.parse(e.payload).phase === 'tool_failure_loop')).toBe(false);
+  });
+
+  it('reminds the model about a repeated call without stopping the run or storing the reminder', async () => {
+    const execute = vi.fn(async () => 'status: unchanged');
+    registerToolProvider({ id: 'test:repeat-probe', tools: () => [{ name: 'repeat_probe', definition: { type: 'function', function: { name: 'repeat_probe', description: 'test only', parameters: { type: 'object' } } }, execute }] });
+    for (let i = 0; i < 4; i++) stream.mockResolvedValueOnce({ content: '', toolCalls: [{ id: `probe-${i}`, type: 'function', function: { name: 'repeat_probe', arguments: '{}' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    await launch();
+    expect((await settled()).status).toBe('done');
+    expect(execute).toHaveBeenCalledTimes(4);
+    expect(stream).toHaveBeenCalledTimes(5);
+    const reminded = stream.mock.calls.map(([opts]) => JSON.stringify(opts.payload.messages.at(-1)).includes('repeat_probe'));
+    const payloads = stream.mock.calls.map(([opts]) => JSON.stringify(opts.payload.messages).includes('same result'));
+    expect(payloads).toEqual([false, false, false, true, false]); // 只在第三次同结果后的那一步出现，下一步就撤掉。
+    expect(reminded[3]).toBe(true);
+    expect(stream.mock.calls[3][0].payload.tools.length).toBeGreaterThan(0);
+    const events = (await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = 'runtime-r' AND type = 'status'`)).map((e) => JSON.parse(e.payload));
+    expect(events.filter((e) => e.phase === 'loop_nudge')).toEqual([expect.objectContaining({ kind: 'repeat', count: 3, tool: 'repeat_probe' })]);
+    const stored = await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = 'runtime-s'`);
+    expect(JSON.stringify(stored)).not.toContain('same result');
+    expect(JSON.stringify(await query(`SELECT * FROM agent_steps WHERE run_id = 'runtime-r'`))).not.toContain('same result');
   });
 
   it('restores tools when new user input arrives during failure-loop finalization', async () => {
@@ -407,7 +429,7 @@ describe('screenshot stall and stop/restart regression', () => {
     stream.mockImplementation(async (opts: any) => {
       if (String(opts.payload.messages[0].content).includes('You are performing a context checkpoint')) {
         summaries++;
-        return { content: 'Keep the completed work. Continue the existing task.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 10 } };
+        return { content: summaryReply('Keep the completed work. Continue the existing task.'), toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 10 } };
       }
       turns++;
       return { content: 'finished', toolCalls: turns <= 4
@@ -426,6 +448,7 @@ describe('screenshot stall and stop/restart regression', () => {
     // 明确报错,不再发第二次摘要、也不拿去撞 provider;DB 里的附件一字不动。
     await screenshotHistory();
     contextWindow = 4000;
+    stream.mockResolvedValue({ content: summaryReply('Keep the completed work.'), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
     await launch();
     const result = await settled();
     expect(result.status).toBe('failed');

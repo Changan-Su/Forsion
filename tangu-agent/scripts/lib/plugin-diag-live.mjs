@@ -13,7 +13,7 @@ import { cp } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join, basename, dirname } from 'node:path';
+import { join, basename, dirname, resolve } from 'node:path';
 
 const MARK = '@@plugindiag@@';
 
@@ -90,12 +90,13 @@ function treeHash(dir) {
   return h.digest('hex').slice(0, 16);
 }
 
-/** Copies the plugin (and optionally its plugins-data blob) under `<shared>/plugins` and points `<fakeHome>/.forsion` at `shared`.
+/** Copies the plugin (and optionally its plugins-data blob) under `<shared>/plugins`. The harness puts `shared` at
+ *  `<fakeHome>/.forsion` (a real folder, as on a real machine); only a `shared` elsewhere gets a `<fakeHome>/.forsion` link.
  *  Symlinks are resolved while copying: a link kept as a link would still point at the developer's original files. */
 export async function plantPlugin({ src, data, shared, fakeHome }) {
   if (!src || !existsSync(join(src, 'manifest.json'))) throw new Error('plugindiag: --plugin-src <desktop plugin folder> is required (it must contain manifest.json)');
   mkdirSync(join(fakeHome, 'Forsion'), { recursive: true }); // 工作目录放在家目录下,和真机一样
-  symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
+  if (resolve(shared) !== resolve(fakeHome, '.forsion')) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
   const dir = join(shared, 'plugins', basename(src));
   await cp(src, dir, { recursive: true, dereference: true });
   if (data) { mkdirSync(join(shared, 'plugins-data'), { recursive: true }); await cp(data, join(shared, 'plugins-data', basename(data)), { dereference: true }); }

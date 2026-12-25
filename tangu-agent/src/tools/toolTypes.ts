@@ -10,11 +10,15 @@ import type { Preset } from '../core/presetTable.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 
 export interface ToolContext {
+  timeZone?: string;
   /** Internal read-only PTC bridge; policy checks remain in the agent loop. */
   supportsReadOnlyCode?: boolean;
   canReadToolOutput?: boolean;
   runReadOnlyTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, parentCallId: string) => Promise<string>;
   toolCallId?: string;
+  /** 审批闸认定的网站(ApprovalDecision.expectSite;主循环与子代理执行时按这一次的决定显式给,不从父上下文继承)。
+   *  浏览器工具动手前现读标签的网站,对不上就不动手(按网站放行,12-07)。 */
+  expectSite?: string;
   /** Nested reads return raw text to the isolated reducer, not directly to the model. */
   ptcRead?: boolean;
   userId: string;
@@ -33,9 +37,11 @@ export interface ToolContext {
   /** Set by the run ingress after checking the actual socket and remote provenance. */
   localDesktopBrowser?: true;
   signal?: AbortSignal;
-  /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
+  /** 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
   steerHandoff?: {
+    /** 这条 run 此刻还许不许移交(中途被远端插话染色就不许了)。到时限移交前现问。 */
+    allowed(): boolean;
     /** 有用户插话还在排队、模型没读到,且还没有哪条命令因它移交过。 */
     pending(): boolean;
     /** 这条命令因眼下排着的插话移交了:同一批后面的命令不再因它们移交。 */
@@ -97,6 +103,7 @@ export interface ToolContext {
   chargeRunCost?: (cost: number) => void;
   runCostExceeded?: () => boolean;
   /** 本 run 激活的 Normal Agent 定义 slug(start_discussion 的「分身」据此取主 agent 人设;缺省=默认 agent)。 */
+  agentMailboxKey?: string;
   agentSlug?: string;
   /** 讨论 run 标记:start_discussion 起的后台群聊 run 内,start_discussion/wait_discussion 不可见(防递归)。 */
   inDiscussion?: boolean;
@@ -110,6 +117,24 @@ export interface ToolContext {
   planMode?: boolean;
   /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
   noChildSessions?: boolean;
+  /** 私聊 run（会话配了 soloAgentSlug）：开出去的子会话对用户叫「后台任务」；派往项目的会话不挂在私聊下。 */
+  directChat?: boolean;
+  /** 私聊里这一轮要当场把活做完,主对话的工具面不收窄(promptSections.directChatWorksInline):语音通话委派的活、远程起的轮、Muse 手聊。 */
+  directChatInline?: boolean;
+  /** 这一轮私聊主对话的工具面已收窄(没有画卡、写文件、delegate 等)。只由 resolveTools 在取工具说明(definitionFor)时填,别处不要读。 */
+  directChatNarrowed?: boolean;
+  /** 插件模式的工具面(services/pluginModes.ts modeToolFace):只留宿主核心工具里点名的 + 这个插件自己登记、点名的。
+   *  在 toolRegistry 的 add() 里和其他闸取交集;MCP、自定义工具、别的插件一律不进。 */
+  modeFace?: { plugin: string; host: ReadonlySet<string>; own: ReadonlySet<string> };
+  /** 用户在「设置 › 记忆」关了「让 Agent 记住你」(本机引擎在 run 起点读一次,run 内冻结):remember 不进工具表,直调它的 execute 也拒。 */
+  memoryOff?: boolean;
+  /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
+  pastSessionsOff?: boolean;
+  /** 这个 run 能查回本会话被压缩的原话(services/sessionLookback.ts)。只由 agentLoop 主循环填:它的上下文就是从这个会话的检查点来的,
+   *  而且隐私门要用的字段都在。缺省 = 不能查,别的上下文(外部引擎的工具桥、插件任务、批准后的补执行)不用各自记得关。 */
+  compactedLookback?: boolean;
+  /** 这个 run 刚压缩过、检查点还在等这次回复落库:此刻查不回刚压缩掉的那段,工具据此如实说(主循环填)。 */
+  compactionUnsaved?: () => boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */
@@ -123,6 +148,8 @@ export interface ToolContext {
   activityAccess?: boolean;
   /** 无人值守自动化的来源(triggerKey):活动行加 o= 标记,event_seen 评估据此跳过本规则自己产生的事件(防自激)。 */
   automationOrigin?: string;
+  /** 插件的自动化规则执行 tool_call 时:解析到的 provider id 是否属于这条规则的插件(不是 → 不执行)。 */
+  automationToolOwner?: (providerId: string | undefined) => boolean;
   /** 内置工具黑白名单(config.toml tools_mode/tools_list):'deny'=名单内禁用,'allow'=仅名单内可用;
    *  缺省=不限制。只约束无门禁的内置工具,见 resolveTools。 */
   /** Only registered core tools, even when a plugin claims the same name. */
@@ -166,6 +193,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
+  videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
   visionModelId?: string;
   /**
@@ -243,8 +272,19 @@ export interface ToolContext {
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
+  /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
+  reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
-  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed' }) => void;
+  /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
+  onNoteRead?: (abs: string, text: string) => void;
+  /** Only the native column writer supplies the exact committed text to the checkpoint. */
+  onNoteCommit?: (abs: string, text: string) => void;
+  /** Report only a completed, exclusively created revision, with the bytes supplied by the writer. */
+  onRevisionCommit?: (abs: string, text: string) => Promise<void>;
+  shellProbeTimeoutMs?: number;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed'; timedOut?: boolean }
+    /** 命令移交进后台、还没有结果:不算失败,也不能当成已完成的证据。 */
+    | { reason: 'shell_still_running' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -255,9 +295,11 @@ export interface ToolContext {
   /** Images the model can currently see: this run's attachments, else the originals of the latest image-bearing user message
    *  that hydrate sends to the model (gone once a persisted compaction checkpoint covers it; like this run's own attachments,
    *  it survives in-run compaction). Never a model-supplied path or URL. */
-  getImageInputs?: () => ReadonlyArray<{ url: string }>;
+  getImageInputs?: () => ReadonlyArray<{ url: string; name?: string }>;
   /** Timestamp (ms) of the earlier user message getImageInputs fell back to; undefined = this run's own attachments. */
   getImageInputsSentAt?: () => number | undefined;
+  /** Image tool outputs in this run only, excluding attachments and persisted history. */
+  currentImageOutputs?: () => readonly DisplayFileItem[];
   /** This session's display files, newest first (current run + persisted); edit_image looks up its own outputs here. */
   listDisplayFiles?: () => Promise<DisplayFileItem[]>;
   /** 本 run 实际用的上下文窗口(token;Ultra 不封顶)。self_brainstorm 的超窗护栏与主 loop 同一分母;只有主 agentLoop 装配。 */
@@ -289,9 +331,11 @@ export interface DisplayFileItem {
   /** 内联数据 URL(data:<mime>;base64,...);用于无工作区路径的小文件。 */
   dataUrl?: string;
   /** 生图工具自己产出的图才打;edit_image 的 previous_outputs 只认带这个标记的(display_file 展示的本机文件不算)。 */
-  source?: 'generate_image' | 'edit_image';
+  source?: 'generate_image' | 'edit_image' | 'recover_image';
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
+  /** 这份文件没检查过什么(后台任务自己写的一句话,纯文本)。只有私聊处理任务回报那一轮由引擎填,工具不填。 */
+  note?: string;
 }
 
 export interface ToolResult {
@@ -301,6 +345,8 @@ export interface ToolResult {
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
+  /** Execution-time origin for act_ui, including results without a receipt. */
+  resolvedToolOrigin?: import('./registry.js').ToolOrigin;
 }
 
 export interface ToolCapabilities {
@@ -338,6 +384,10 @@ export interface ToolCapabilities {
    *  其余工具(含第三方插件)一律忽略,卡上照旧是整份参数。返回值过同一道 previewText;抛错或不是字符串 → 退回整份参数。
    *  内置工具有自己的预览分支,这里覆盖不了它们。 */
   approvalPreview?: (args: any) => string;
+  /** 审批前自检(同步,收到本次调用解析后的参数)。**只对官方插件的工具生效**(与 approvalPreview 同一判定):
+   *  返回非空字符串 = 参数不对,不弹审批卡,这句作为错误结果回给模型(没以 `Error:` 开头宿主补上);
+   *  返回 null / undefined / 空串 = 通过;抛错或返回非字符串 = 当作通过(照常弹卡)。只在要弹卡的调用上跑。 */
+  preflight?: (args: any) => string | null | undefined;
 }
 
 export interface ToolImpl {

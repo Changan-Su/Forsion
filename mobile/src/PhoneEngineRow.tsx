@@ -9,10 +9,11 @@
  * ⚠️ 本组件挂在 UnitsSheet 里,而 UnitsSheet 也被网页手机形态复用:不许 import capacitor,原生能力只经
  *    window.tangu.localEngine(phoneEngineHost();网页 / 老包缺席 → 本行不渲染)。
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { SettingsSwitch } from '@/components/SettingsPrimitives'
 import { ArrowRight, Check, ChevronDown, Smartphone } from 'lucide-react'
 import { registerMessages, useI18n } from '@/i18n'
-import { mb, phoneEngineHost, phoneEngineName, phoneEngineOffered, usePhoneEngine, type PhoneEngineState, type PhoneEngineUsage } from '@/services/engine/phoneEngine'
+import { mb, phoneEngineHost, phoneEngineName, phoneEngineOffered, usePhoneEngine, type PhoneEngineState, type PhoneEngineUsage, type PhoneHumanSyncSetting } from '@/services/engine/phoneEngine'
 
 registerMessages({
   'phoneEngine.needDownload': { zh: '需要先下载引擎（约 {size} MB）', en: 'Download the engine first (about {size} MB)' },
@@ -37,6 +38,9 @@ registerMessages({
   'phoneEngine.starting': { zh: '正在启动…', en: 'Starting…' },
   'phoneEngine.updateAvailable': { zh: '可更新', en: 'Update' },
   'phoneEngine.details': { zh: '本机环境详情', en: 'Local environment details' },
+  'phoneEngine.humanSync': { zh: '同步我的资料', en: 'Sync About me' },
+  'phoneEngine.humanSyncHint': { zh: '画像、我的笔记和协作说明在这台手机和云端保持一致。关掉后只留在这台手机上，云端已有的不删。日历一直用账号里的那一本。', en: 'Keeps your portrait, notes and collaboration notes the same on this phone and in the cloud. When off, they stay on this phone only, and nothing already in the cloud is deleted. The calendar always uses the one in your account.' },
+  'phoneEngine.humanSyncSaveFailed': { zh: '没能更改我的资料同步。请重试。', en: "Couldn't change About me sync. Try again." },
   'phoneEngine.usage': { zh: '环境占用 {env} MB · 对话与文件 {data} MB', en: 'Environment {env} MB · chats and files {data} MB' },
   'phoneEngine.usageLoading': { zh: '正在计算占用…', en: 'Calculating storage…' },
   'phoneEngine.version': { zh: '引擎 {engine} · 系统 {base}', en: 'Engine {engine} · system {base}' },
@@ -225,6 +229,7 @@ export function PhoneEngineRow({ selected, onPick }: { selected: boolean; onPick
 
       {panel === 'details' && installed && (
         <div className="us-panel" data-phone-details>
+          {s.signedIn !== false && host.humanSync && host.setHumanSync && <PhoneHumanSync host={host} />}
           <div>{usage ? t('phoneEngine.usage', { env: mb(usage.environment), data: mb((usage.home || 0) + (usage.workspace || 0)) }) : t('phoneEngine.usageLoading')}</div>
           <div>{t('phoneEngine.version', { engine: s.engineVersion || '?', base: s.baseVersion || '?' })}</div>
           {s.needsUpdate && s.engineError === 'needs_update' && <div className="us-panel-warn" role="status">{t('phoneEngine.needsUpdateDetail')}</div>}
@@ -257,5 +262,44 @@ export function PhoneEngineRow({ selected, onPick }: { selected: boolean; onPick
         </div>
       )}
     </div>
+  )
+}
+
+function PhoneHumanSync({ host }: { host: NonNullable<ReturnType<typeof phoneEngineHost>> }) {
+  const { t } = useI18n()
+  const hintId = useId()
+  const [setting, setSetting] = useState<PhoneHumanSyncSetting | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void host.humanSync?.().then((value) => { if (active && typeof value.on === 'boolean') setSetting(value) }, () => {})
+    return () => { active = false }
+  }, [host])
+
+  if (!setting) return null
+  const label = t('phoneEngine.humanSync')
+  return (
+    <>
+      <div className="us-phone-setting">
+        <span className="us-panel-title">{label}</span>
+        <SettingsSwitch checked={setting.on} label={label} aria-describedby={hintId} disabled={saving}
+          onChange={(next) => {
+            setSaving(true)
+            setFailed(false)
+            void host.setHumanSync?.(next, setting.accountSession).then(
+              ({ on }) => setSetting({ ...setting, on }),
+              () => {
+                setFailed(true)
+                void host.humanSync?.().then(setSetting, () => {})
+              },
+            ).finally(() => setSaving(false))
+          }}
+        />
+      </div>
+      <div className="us-panel-muted" id={hintId}>{t('phoneEngine.humanSyncHint')}</div>
+      {failed && <div className="us-panel-warn" role="status">{t('phoneEngine.humanSyncSaveFailed')}</div>}
+    </>
   )
 }

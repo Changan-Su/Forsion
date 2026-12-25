@@ -72,8 +72,8 @@ registerMessages({
     "en": "Thinking · Minimal"
   },
   "input.thinking.low": {
-    "zh": "思考 · Low",
-    "en": "Thinking · Low"
+    "zh": "思考 · Light",
+    "en": "Thinking · Light"
   },
   "input.thinking.medium": {
     "zh": "思考 · Medium",
@@ -92,16 +92,16 @@ registerMessages({
     "en": "Thinking · Max"
   },
   "input.thinkingShort.off": {
-    "zh": "Standard",
-    "en": "Standard"
+    "zh": "Off",
+    "en": "Off"
   },
   "input.thinkingShort.minimal": {
     "zh": "Minimal",
     "en": "Minimal"
   },
   "input.thinkingShort.low": {
-    "zh": "Low",
-    "en": "Low"
+    "zh": "Light",
+    "en": "Light"
   },
   "input.thinkingShort.medium": {
     "zh": "Medium",

@@ -6,8 +6,9 @@ import { Check, GripVertical, LayoutGrid, Minus, Plus, Sparkles } from 'lucide-r
 import { createDropIndicator, land } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { panelToast } from '../components/PanelNotice'
-import { listWidgets, useWidgetListGen, type WidgetListItem } from '../services/widgetClient'
+import { placeableWidget, listWidgets, useWidgetListGen, type WidgetListItem } from '../services/widgetClient'
 import { useWidgetOwner } from '../components/WidgetHost'
+import { componentKey } from '@amadeus-shared/componentRef'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { registerGuideTips } from '../amadeus/plugins/guideTips'
@@ -75,7 +76,7 @@ function WidgetCard({ id, editing, compact, wide, onRemove, extra, grip }: { id:
         {owner && <span className="hp-wcard-owner">{owner}</span>}
         {editing && <EditCtrls onRemove={onRemove} extra={extra} />}
       </header>
-      <div className={`hp-wcard-body${shown.startsWith('w_') ? '' : ' hp-wbody'}`}><HomeWidgetBody id={shown} wide={wide} onRemove={onRemove} /></div>
+      <div className={`hp-wcard-body${shown.startsWith('w_') ? '' : ' hp-wbody'}`}><HomeWidgetBody id={shown} wide={wide} faceSize={compact && !wide ? 'sm' : 'md'} onRemove={onRemove} /></div>
     </section>
   )
 }
@@ -145,7 +146,8 @@ export function HomeRail({ side, ids: stored, mode, editing, onGrip }: { side: '
 function StripIcon({ id, on, onClick }: { id: string; on: boolean; onClick: () => void }): React.JSX.Element {
   const layout = useHomeLayout()
   const { title, icon } = useHomeWidgetHead(useShownWidgetId(id, (x) => isOnHome(layout, x)), 16)
-  return <button type="button" className={`hp-strip-btn${on ? ' on' : ''}`} title={title} aria-label={title} aria-expanded={on} onClick={onClick}>{icon}</button>
+  // data-home-strip-id:系统桌面小组件点按落到主页时按它找到收起的卡(不用 data-home-id,那是拖放落点的键)
+  return <button type="button" className={`hp-strip-btn${on ? ' on' : ''}`} data-home-strip-id={id} title={title} aria-label={title} aria-expanded={on} onClick={onClick}>{icon}</button>
 }
 
 // ── 下排 ──
@@ -277,10 +279,19 @@ export function WidgetLibrary({ layout, onAsk, onDrag }: { layout: HomeLayout; o
   const plugins = usePluginStore((s) => s.plugins)
   useEffect(() => {
     let alive = true
-    listWidgets().then((w) => { if (alive) { setItems(w.filter((x) => x.entry === 'widget.json')); setError('') } }).catch((e) => { if (alive) setError(String(e instanceof Error ? e.message : e)) })
+    listWidgets().then((w) => { if (alive) { setItems(w.filter(placeableWidget)); setError('') } }).catch((e) => { if (alive) setError(String(e instanceof Error ? e.message : e)) })
     return () => { alive = false }
   }, [gen])
-  const pluginTiles = plugins.filter((p) => !p.blocked).flatMap((p) => (p.widgets ?? []).map((w) => ({ p, w, id: pluginWidgetId(p.id, w.id) })))
+  const faces = usePluginStore((s) => s.widgetFaces)
+  // manifest 的 widgets(列表版式)+ 插件自绘组件里声明了 library 的(引用键 = 组件 id + 固定参数)
+  const pluginTiles = [
+    ...plugins.filter((p) => !p.blocked).flatMap((p) => (p.widgets ?? []).map((w) => ({ p, id: pluginWidgetId(p.id, w.id) }))),
+    ...faces.flatMap(({ pluginId, item }) => {
+      const p = plugins.find((x) => x.id === pluginId)
+      const id = item.library && p && !p.blocked ? componentKey(pluginId, item.id, item.library.params ?? {}) : null
+      return id && p ? [{ p, id }] : []
+    }),
+  ]
   const head = (k: string): React.JSX.Element => <div className="hp-lib-h"><b>{t(`home.lib.group.${k}`)}</b><span>{t(`home.lib.group.${k}Note`)}</span></div>
   const dragOf = (id: string): ((e: React.PointerEvent<HTMLElement>) => void) | undefined => (onDrag ? (e) => onDrag(e, { kind: 'widget', id }) : undefined)
   return (

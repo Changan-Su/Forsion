@@ -44,7 +44,7 @@ export { useMiniChrome } from './miniChrome'
 export type { MiniChromePicker } from './miniChrome'
 export { supportsMiniPanel, setMiniMainHandler, showInMainPanel, setMiniViewRouter } from './miniPanel'
 export type { MiniPanelDefinition, MiniViewTarget, MainPanelTarget } from './miniPanel'
-export { UI_MODE, setUiMode, WINDOW_SPACE_ID } from './uiMode'
+export { UI_MODE, setUiMode, WINDOW_SPACE_ID, IS_VIEW_WINDOW } from './uiMode'
 export type { UiMode } from './uiMode'
 export { registerView, unregisterView, getView, allViews, subscribeViews } from './viewRegistry'
 export { setLayoutViewAlias } from './viewAlias'
@@ -54,7 +54,7 @@ export { useCommandStore, addCommand, removeCommand, openCommandPalette, openCom
 export { useShortcuts, effectiveHotkey, eventToHotkey, formatHotkey, isMacPlatform, isPairHotkey, pairHotkeyOf, trackPair, MOD_PAIR } from './shortcutStore'
 export { useRibbonStore, addRibbonIcon, removeRibbonIcon, setRibbonActions, RIBBON_RECENT_MAX, useDotted } from './ribbonRegistry'
 /** 拖拽重排的公共语义(悬停谁就顶掉谁);侧栏等 app 层的可排序列表复用同一个,别再各写一份 splice。 */
-export { moveTo, rankIds } from './ribbonRegistry'
+export { moveTo, rankIds, pinFirst, ensurePinnedTopSeed, isRibbonEditable, PIN_TOP_DEFAULTS } from './ribbonRegistry'
 export type { RibbonFolder, RibbonZone } from './ribbonRegistry'
 export { useSpaceStore, registerSpace, unregisterSpace, setActiveSpace, setActiveSpaceCold, adoptSpaceLayoutCold, seedSpaceWindowLayout, resetSpaceLayouts, spaceLayoutsWereReset, BOOT_ACTIVE_SPACE_ID, getActiveSpace, spaceLayoutName, setSpacePinHandler, pinSpaceToHome, canPinSpaceToHome, openRedirectType, landOnMainPage } from './spaceRegistry'
 export { isPinned } from './pinnedViews'
@@ -84,7 +84,8 @@ export { openFloat, nearestAnchor, savedAnchor, registerSpaceFloatLayer, FLOAT_A
 export type { FloatScope, FloatAnchor, FloatRole, FloatOptions, FloatHandle } from './floatLayer'
 export { SpaceFloatLayer } from './SpaceFloatLayer'
 /** 统一打开入口(第三期):位置(layer)和样子(form)分开写;回落规则在 workspaceOpen.ts 头注。 */
-export { workspace, workspaceOpen, planOpen, dockFallback, setDesktopOpener, WORKSPACE_FORMS } from './workspaceOpen'
+export { linkPreviewEnabled, setLinkPreviewEnabled, previewSnapshot, subscribePreview, remapPreview, closePreview, type LinkMode } from './linkPreview'
+export { canPreview, workspace, workspaceOpen, planOpen, dockFallback, setDesktopOpener, WORKSPACE_FORMS } from './workspaceOpen'
 export type { OpenTarget, OpenOptions, OpenLayer, OpenResult, OpenPlan, OpenEnv, OpenFailure, ResolvedLayer, FloatOpenScope, DesktopOpener, BareDesktopResult } from './workspaceOpen'
 export type { Droplet, DropletOptions } from './droplet'
 /** 落点提示(拖动时的落点线 / 放进去的描边):换落点原地淡出淡入。见 dropIndicator.ts 顶注。 */
@@ -168,5 +169,9 @@ export type {
 } from './nativeChrome'
 
 export type { ViewLayoutHints } from './layoutCoordinator'
+export { layoutCoordinator } from './layoutCoordinator'
 export type { ViewLayoutHandle, ViewLayoutState } from './viewLayout'
 export { createViewLayout } from './viewLayout'
+export { moveMenuFocus, claimMenuSession, useMenuSession, MenuBranch, inMenu } from './menuController'
+export { setMediaHost, mediaCapabilities, mediaForOwner } from './media'
+export type { MediaRef, MediaRequest, MediaSelection, MediaTracks, MediaFeature, MediaFailure, MediaState, MediaCommand, MediaSession, MediaHost } from './media'

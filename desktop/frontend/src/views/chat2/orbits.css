@@ -5,7 +5,7 @@
  * 几何(方案 §3.2,26.797 × 1.5 = 40.2 取整):
  *   一级行 `.t2o-row`            = padding-block 5 + 内容盒 30 = **40px**
  *   项目组头 `.t2s-folder-row`   = padding-block 5 + 槽 30     = **40px**(同一档,靠作用域覆盖抬上来)
- *   二级会话行 `.t2s-srow`       = **26.797px 不动**(本文件一个字节都不碰它)
+ *   二级会话行 `.t2s-srow`       = **26.797px 不动**
  *   头像左边缘 = 滚动区 6 + 行内左内边距 14 = **20px**;二级行图标左边缘 30.5px 落在头像列内
  *   名字左边缘 = 20 + 30 + gap 8 = **58px**(组头 6 + 9.5 + 4.5 + 30 + 8 = 58,逐像素对齐)
  *
@@ -31,6 +31,7 @@
 }
 /* 横向内边距对齐 `.t2s-scroll` 的 6px,头部与列表的左边缘才在同一条竖线上。 */
 .t2o-head { padding-inline: 6px; }
+.t2o > .agents-roster { flex: 1 1 auto; min-height: 0; }
 .t2o-projects {
   display: flex;
   flex: 1 1 auto;
@@ -52,23 +53,6 @@
   margin-inline: 0 4px;
 }
 .t2o .t2s-vaultseg.t2s-mode button { padding: 0; font-size: var(--ui-font-caption, 11px); line-height: 16px; }
-/* 操作菜单档的 24×24 触发钮(§3.6)。 */
-.t2o-plus {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  border: none;
-  border-radius: var(--radius-sm, 8px);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
-}
-.t2o-plus:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }
-
 /* ── 一级行(私聊 / 引擎 / 团队):住在 SidebarPane 的 .t2s-scroll 里(6px 内边距),与项目组头同一条 20px 竖线 ── */
 .t2o-row {
   position: relative;
@@ -196,6 +180,22 @@
   .t2o-row .t2o-tail:hover { opacity: 1; background: var(--overlay-light, rgba(127, 127, 127, 0.12)); }
 }
 
+/* Tangu uses theme ink for session selection and work in progress.
+   Keep the shared sidebar's indicators unchanged outside Orbits. */
+.t2o .t2s-srow.active::before,
+.t2o .t2s-dot.running { background: var(--accent-ink); }
+
+.t2o-super {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm, 8px);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
+  font-size: var(--ui-font-caption, 11px);
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
 /* 「待登录」之类的行尾标记:芯片没有底色,描边就是它的形状(DESIGN.md §5 的不去边四类之一)。 */
 .t2o-badge {
   flex-shrink: 0;
@@ -292,9 +292,9 @@
 .t2o-desk-row > .t2o-bar-avatar { flex-shrink: 0; }
 .t2o-desk-name { flex-shrink: 0; max-width: 42%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t2o-desk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); opacity: 0.45; }
-.t2o-desk-dot[data-status="working"] { background: var(--signal-mark); opacity: 1; animation: t2o-pulse 1.2s ease-in-out infinite; }
+.t2o-desk-dot[data-status="working"] { background: var(--accent-ink); opacity: 1; animation: t2o-pulse 1.2s ease-in-out infinite; }
 .t2o-desk-dot[data-status="waiting"] { background: var(--warning); opacity: 1; }
-.t2o-desk-dot[data-status="done"] { background: var(--signal-mark); opacity: 1; }
+.t2o-desk-dot[data-status="done"] { background: var(--accent-ink); opacity: 1; }
 .t2o-desk-dot[data-status="failed"] { background: var(--danger); opacity: 1; }
 .t2o-desk-activity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 .t2o-desk-strip { display: flex; gap: 4px; padding: 6px 8px; border-bottom: var(--border-width) solid var(--border); overflow: auto; flex-shrink: 0; }
@@ -318,15 +318,16 @@
 .t2-team-summary > summary { cursor: pointer; font-weight: 600; }
 .t2-team-summary .md-body { margin-top: 12px; color: var(--text); }
 
-/* Header uses the same 30px leading slot and 8px gap as first-level orbit rows. */
-.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 40px; }
-.t2o-head .t2s-special-ic { width: 30px; height: 30px; align-items: center; justify-content: center; }
-.t2o-head .t2s-special-group { margin-bottom: 0; }
-/* Keep one 4px gap between the creation row and list, matching the selected round-2 demo. */
-.t2o-head ~ .t2o-projects .t2s-scroll { padding-top: 4px; }
-.t2o-head ~ .t2o-projects .t2s-scroll > .t2s-group:first-child { margin-top: 0; }
+/* Desktop entry rows scroll with the list (12-13): the head is the first child of SidebarPane's .t2s-scroll (via listHead),
+   the filter chips stay outside it, pinned. Chips → first entry row = 4px = chips' 2px bottom margin + the scroller's 2px top
+   pad (`.t2o-filters ~` = desktop only; phone has no .t2o-filters); the 2px inside the scroller keeps the first row's focus
+   ring from being clipped by the scroll viewport. The scroller already pads 6px inline, so the
+   head drops its own 6px; inside .t2s-side --t2s-icon falls back to 13px, so restate the 16.9px entry icon.
+   Then keep one 4px gap between the last entry row and the list, matching the selected round-2 demo. */
+.t2o-filters ~ .t2o-projects .t2s-scroll { padding-top: 2px; }
+.t2s-scroll > .t2o-head + .t2s-group { margin-top: 0; }
 /* 胶囊左右各 12px(5.17,原先对齐 30px 图标左缘的 20px):880 窄窗下四格各只剩 44px、字贴着格边。 */
-.t2o-filters.t2s-vaultseg { width: auto; height: 28px; margin-block: 4px; margin-inline: 12px; flex-shrink: 0; }
+.t2o-filters.t2s-vaultseg { width: auto; height: 28px; margin-block: 4px 2px; margin-inline: 12px; flex-shrink: 0; } /* bottom 2px + scroller's 2px = 4px, see entry-row block above */
 .t2o-filters.t2s-vaultseg button { flex: 1; min-width: 0; padding-inline: 3px; font-size: var(--ui-font-caption, 11px); }
 /* 四格的滑块宽度 / 落点由 OrbitsView 写在胶囊上的 --seg-n: 4 / --seg-i 出(sidebar2.css 按左右两条边定位);
    ⚠️ 别在这里再写 width —— left + right + width 同时有值时 right 被忽略,滑块的后沿就不拉伸了。 */
@@ -339,3 +340,14 @@
  * 不用 display:none —— 那会把实时区域从可访问树里摘掉,内容出现时又成了「新插入的 region」不被播报。
  * 放文件末尾:与上面 .t2o-bar-note 同特异性,须压过它(DESIGN §7)。 */
 .t2o-bar-note:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 私聊行像聊天列表(私聊聊天化方案 A,12-18):名字下面最后一句话,右边时间和未读数;「⋯」悬停时盖在时间那一格上 */
+.t2o-row--dm { min-height: 48px; }
+.t2o-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.t2o-text > .t2o-name { flex: none; }
+.t2o-preview { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t2o-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+.t2o-time { font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); font-variant-numeric: tabular-nums; }
+.t2o-row--dm .t2o-tail { position: absolute; right: 6px; top: 50%; translate: 0 -50%; }
+.t2o-row--dm:hover .t2o-meta { visibility: hidden; } /* 键盘聚焦时照旧露着时间和未读数 */
+.t2o-row--dm { padding-inline-end: 10px; }

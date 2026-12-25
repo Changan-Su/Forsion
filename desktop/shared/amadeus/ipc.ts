@@ -1,6 +1,7 @@
 import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingSealOptions, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
+import type { AddonDeep, DeepReason } from '../addonDeep'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
@@ -31,7 +32,15 @@ export const IPC = {
   saveVaultBytes: 'vault:save-bytes',
   readVaultBytes: 'vault:read-bytes',
   statPath: 'vault:stat',
+  docCommit: 'doc:commit',
+  docRead: 'doc:read',
+  docId: 'doc:id',
+  docVersions: 'doc:versions',
+  docReadVersion: 'doc:read-version',
   readExternalPdf: 'pdf:external-read',
+  readExternalOffice: 'office:external-read',
+  openExternalWithSystem: 'file:external-open-system',
+  openVaultFileWithSystem: 'file:vault-open-system',
   exportExternalPdf: 'pdf:external-export',
   writeExternalPdfAnnotations: 'pdf:external-annotations',
   saveAttachment: 'attachment:save',
@@ -50,6 +59,7 @@ export const IPC = {
   patchMark: 'vault:patch-mark',
   pagesByTag: 'vault:tag-pages',
   deletePage: 'page:delete',
+  transferEntry: 'page:transfer-entry',
   movePage: 'page:move',
   resolveEmbed: 'embed:resolve',
   blockBacklinks: 'embed:backlinks',
@@ -59,12 +69,15 @@ export const IPC = {
   deleteFolder: 'folder:delete',
   moveFolder: 'folder:move',
   trashEntry: 'trash:put',
+  /** 主进程专用(内容拓展退订,C7):每个文件还是给的摘要才进回收站;不进渲染层的桥,也不给远端。 */
+  trashIfSame: 'trash:putIfSame',
   listTrash: 'trash:list',
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',
   emptyTrash: 'trash:empty',
   pageIcons: 'vault:page-icons',
   pageAliases: 'vault:page-aliases',
+  unresolvedLinks: 'vault:unresolved-links',
   unlinkedMentions: 'vault:unlinked-mentions',
   linkMention: 'vault:link-mention',
   fetchLinkMeta: 'web:link-meta',
@@ -84,12 +97,18 @@ export const IPC = {
   bundleAgentOwned: 'plugins:bundle-agent-owned',
   /** ctx.net.request 的主进程代请求(2026-11-16+;electron/pluginNet.ts)。白名单由主进程按插件 id 读磁盘上的 manifest。 */
   pluginNetRequest: 'plugins:net-request',
+  /** ctx.net.download(electron/pluginNetDownload.ts):边下边写进当前本机智库。进度走单独一条推送,按下载 id 对上;取消也单独一条。 */
+  pluginNetDownload: 'plugins:net-download',
+  pluginNetDownloadProgress: 'plugins:net-download-progress',
+  pluginNetDownloadCancel: 'plugins:net-download-cancel',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
   dbRead: 'db:read',
   dbWrite: 'db:write',
   dbWriteCas: 'db:write-cas',
+  /** Find the table that carries a DbFile.tableId (read only; desktop only, not in the Unit RPC allow list). */
+  dbFindByTableId: 'db:find-by-table-id',
   dbChange: 'db:external-change',
   drawingRead: 'drawing:read',
   drawingWrite: 'drawing:write',
@@ -102,11 +121,14 @@ export const IPC = {
   /** 每插件一份 JSON blob(~/.forsion/plugins-data/<id>.json);ctx.loadData/saveData 的落点。 */
   pluginDataRead: 'plugins:data-read',
   pluginDataWrite: 'plugins:data-write',
+  /** 插件拓展只读原插件那份 JSON(2026-12-05,addons/data.ts):同 pluginDataRead,但不记「读不出来」,不影响原插件下一次保存。只在本机桌面。 */
+  pluginDataPeek: 'plugins:data-peek',
   /** 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/ 的读写、列目录、占用、复制进来。一条通道按 op 分。 */
   pluginStorage: 'plugins:storage',
   setPageFrontmatter: 'page:set-frontmatter',
   listPageProps: 'vault:page-props',
   renamePageFile: 'page:rename-file',
+  renameAttachmentFile: 'vault:rename-attachment',
   renameDbFile: 'db:rename-file',
   /** 页面版本历史(评审 C-20):快照存在库外(主进程 tanguDataDir()/amadeus-history),只有桌面主进程实现。 */
   listPageHistory: 'page:history-list',
@@ -349,11 +371,34 @@ export interface PluginWidgetSpec {
   titleEn?: string
   summary?: string
   summaryEn?: string
-  layout: 'list'
+  /** 版式:`list` 行;2026-12-19+ 还有 `stat`(大数字)/ `progress`(进度)/ `item`(图文条目),provide 返回同名 `layout` 的对象。
+   *  不认识的值整张卡丢掉(老宿主同样丢:要兼容老版本的插件只写 list,或写 minAppVersion)。 */
+  layout: PluginWidgetLayout
+  /** 系统桌面小组件上只显示标题和「N 条」(2026-12-19+,缺省 false);App 里照常显示。 */
+  private?: boolean
   /** 卡头 / 收起成条时的图标:插件图标词表里的名字(同 `registerView` 的 icon,如 `date` / `todo`);缺省用插件的 icon.png。 */
   icon?: string
   /** 点卡头 / 点行打开的 Space id(缺省 = 不跳)。 */
   space?: string
+  /** 这张卡支持的档(2026-12-19+,小 / 中 / 大)。只在 manifest 写了时有:写了 = 插件按 `provide` 收到的 size 自己出行,
+   *  宿主不再截;没写 = 三档都给,宿主按档截行(老插件不改也能用)。 */
+  sizes?: WidgetTier[]
+  /** 新放上去时的档。不写 / 写的不在 sizes 里 = m;m 也不在 sizes 里 = sizes 的第一档。 */
+  defaultSize?: WidgetTier
+}
+/** manifest 小组件的版式(2026-12-19+ 加了 stat / progress / item)。 */
+export type PluginWidgetLayout = 'list' | 'stat' | 'progress' | 'item'
+export const PLUGIN_WIDGET_LAYOUTS: readonly PluginWidgetLayout[] = ['list', 'stat', 'progress', 'item']
+/** 小组件的三档:小 / 中 / 大。仪表盘上 s = sm、m = md / wide、l = lg / full(见 widgetTierOf)。 */
+export type WidgetTier = 's' | 'm' | 'l'
+export const WIDGET_TIERS: readonly WidgetTier[] = ['s', 'm', 'l']
+const isTier = (v: unknown): v is WidgetTier => v === 's' || v === 'm' || v === 'l'
+/** 一张卡实际支持的档:写了按写的(三档里的顺序),没写 = 三档。 */
+export const widgetTiers = (spec: Pick<PluginWidgetSpec, 'sizes'>): WidgetTier[] => (spec.sizes?.length ? [...spec.sizes] : [...WIDGET_TIERS])
+/** 一张卡新放上去时的档。 */
+export function widgetDefaultTier(spec: Pick<PluginWidgetSpec, 'sizes' | 'defaultSize'>): WidgetTier {
+  const tiers = widgetTiers(spec)
+  return spec.defaultSize && tiers.includes(spec.defaultSize) ? spec.defaultSize : tiers.includes('m') ? 'm' : tiers[0]
 }
 export const PLUGIN_WIDGET_ID = /^[a-z0-9][a-z0-9-]{0,47}$/
 export const PLUGIN_WIDGETS_MAX = 8
@@ -375,20 +420,27 @@ export function pluginWidgetDirs(raw: unknown): string[] {
 /** 一张小组件目录里的 manifest.json → 宿主认的那份;不合格回 null(只丢这一张,插件别的照常)。 */
 export function sanitizePluginWidget(manifest: unknown): PluginWidgetSpec | null {
   const m = manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? (manifest as Record<string, unknown>) : null
-  if (!m || typeof m.id !== 'string' || !PLUGIN_WIDGET_ID.test(m.id) || m.layout !== 'list') return null
+  if (!m || typeof m.id !== 'string' || !PLUGIN_WIDGET_ID.test(m.id) || !PLUGIN_WIDGET_LAYOUTS.includes(m.layout as PluginWidgetLayout)) return null
   const title = str(m.title, 60)
   if (!title) return null
   const space = typeof m.space === 'string' && REQ_ID.test(m.space) ? m.space : undefined
   const icon = typeof m.icon === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(m.icon) ? m.icon : undefined
+  // 档:不认识的值丢掉(只丢那一项,卡照常);全丢光 = 当没写(三档、宿主截行)
+  const declared = Array.isArray(m.sizes) ? m.sizes.slice(0, 8).filter(isTier) : []
+  const sizes = WIDGET_TIERS.filter((t) => declared.includes(t))
+  const defaultSize = isTier(m.defaultSize) && (!sizes.length || sizes.includes(m.defaultSize)) ? m.defaultSize : undefined
   return {
     id: m.id,
     title,
     titleEn: str(m.titleEn, 60),
     summary: str(m.summary, 200),
     summaryEn: str(m.summaryEn, 200),
-    layout: 'list',
+    layout: m.layout as PluginWidgetLayout,
+    ...(m.private === true ? { private: true } : {}),
     ...(icon ? { icon } : {}),
     ...(space ? { space } : {}),
+    ...(sizes.length ? { sizes } : {}),
+    ...(defaultSize ? { defaultSize } : {}),
   }
 }
 
@@ -449,6 +501,292 @@ export function sanitizeRequiresPlugins(raw: unknown, selfId?: string): PluginDe
   return out.length ? out : undefined
 }
 
+/** Plugin API version an add-on package declares (manifest `extends`, 2026-12-05+, plugin add-ons phase 1).
+ *  Hosts that don't know add-ons gate it as `'api'` and never run its code; the desktop host accepts it only while
+ *  the "Plugin add-ons" switch is on (see `gatePluginManifest`). */
+export const AMADEUS_ADDON_API = 2
+
+export type PluginExtensionPoint =
+  | { name: string; kind: 'menu' | 'mount' | 'collection' }
+  | { name: string; kind: 'data'; version: number }
+
+export type PluginExtensible = false | { data?: false; deep?: false }
+export interface PluginExtensionFields {
+  /** Host observations only. A failed package read must not reuse a previous digest. */
+  addonDigest?: string | null
+  entryHash?: string
+  /** Trial metadata only. Neither field authorizes changing the base at load time. */
+  deep?: AddonDeep
+  deepProblem?: DeepReason
+  /** Static manifest.views IDs only. Runtime view registration is not a public declaration. */
+  declaredViewIds?: string[]
+  /** Absence means unknown. A partial declaration carries its diagnostics alongside the valid entries. */
+  extensionPoints?: PluginExtensionPoint[]
+  extensionPointProblems?: string[]
+  extensible?: PluginExtensible
+}
+
+const POINT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+export function isExtensionPointName(name: unknown): name is string {
+  return typeof name === 'string' && POINT_NAME.test(name)
+}
+
+export function sanitizeExtensionPoints(raw: unknown): Pick<PluginExtensionFields, 'extensionPoints' | 'extensionPointProblems'> {
+  if (raw === undefined) return {}
+  if (!Array.isArray(raw)) return { extensionPoints: [], extensionPointProblems: ['extensionPoints must be an array'] }
+  const extensionPoints: PluginExtensionPoint[] = []
+  const problems: string[] = []
+  const seen = new Set<string>()
+  for (const [i, item] of raw.entries()) {
+    const path = `extensionPoints[${i}]`
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      problems.push(`${path} must be an object with a name and kind`)
+      continue
+    }
+    const { name, kind, version } = item
+    if (!isExtensionPointName(name)) {
+      problems.push(`${path}.name must match [a-z0-9][a-z0-9._-]{0,63}`)
+    } else if (seen.has(name)) {
+      problems.push(`${path}.name duplicates "${name}"`)
+    } else if (kind === 'data') {
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+        problems.push(`${path}.version must be a positive integer`)
+        continue
+      }
+      extensionPoints.push({ name, kind, version: version ?? 1 })
+      seen.add(name)
+    } else if (kind === 'menu' || kind === 'mount' || kind === 'collection') {
+      extensionPoints.push({ name, kind })
+      seen.add(name)
+    } else {
+      problems.push(`${path}.kind must be menu, mount, collection or data`)
+    }
+  }
+  return { extensionPoints, ...(problems.length ? { extensionPointProblems: problems } : {}) }
+}
+
+export function sanitizeExtensible(raw: unknown): PluginExtensible | undefined {
+  if (raw === false) return false
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { data, deep } = raw as Record<string, unknown>
+  if (data !== false && deep !== false) return undefined
+  return { ...(data === false && { data: false as const }), ...(deep === false && { deep: false as const }) }
+}
+
+export function authorAllowsAddonData(policy: PluginExtensible | undefined): boolean {
+  return policy !== false && policy?.data !== false
+}
+
+/** One plugin an add-on sits on (manifest `extends`). The host treats it as a prerequisite (`requiresPlugins`):
+ *  the base starts first, and stopping / uninstalling / replacing the base stops the add-on with it. */
+export interface PluginExtendsBase {
+  /** The base plugin's manifest id (its package name, not the market slug). The host resolves it to the runtime id
+   *  (`market-<UUID>` for a store install) through the same alias index as `requiresPlugins`. */
+  id: string
+  /** Market install slug of the base, when the author knows it (one-click install of the base from the store). */
+  market?: string
+  /** Lowest acceptable base version, compared with cmpVersion. */
+  minVersion?: string
+  /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
+   *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
+  name?: string
+  /** Dependencies on this base, deduplicated per list. Missing tools are reported at upgrade time
+   *  only when add-on tools are enabled. They do not pause the add-on. Points and replacements require minAppVersion. */
+  uses?: { tools?: string[]; points?: string[]; replace?: string[] }
+}
+/** Each list in `extends[].uses` has its own limit. */
+export const ADDON_USES_TOOLS_MAX = 32
+const ADDON_TOOL_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/
+
+export function sanitizeAddonUses(raw: unknown): PluginExtendsBase['uses'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  const uses: NonNullable<PluginExtendsBase['uses']> = {}
+  for (const [key, pattern] of [['tools', ADDON_TOOL_NAME_RE], ['points', POINT_NAME], ['replace', ADDON_OVERLAY_COMMAND_ID]] as const) {
+    const list = obj[key]
+    if (!Array.isArray(list)) continue
+    const names = new Set<string>()
+    for (const name of list) {
+      if (typeof name === 'string' && pattern.test(name)) names.add(name)
+      if (names.size === ADDON_USES_TOOLS_MAX) break
+    }
+    if (names.size) uses[key] = [...names]
+  }
+  return Object.keys(uses).length ? uses : undefined
+}
+
+/** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
+export function declaresExtends(m: { extends?: unknown } | null | undefined): boolean {
+  return !!m && typeof m === 'object' && m.extends !== undefined && m.extends !== null
+}
+
+/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个;第 2 期第 5 步(12-09)起收两个。 */
+export const ADDON_MAX_BASES = 2
+export const ADDON_ACCEPTED_BASES = 2
+
+/** Parse manifest `extends`: one object `{ id, market?, minVersion? }`, or an array of up to two of them.
+ *  `bases` = what parsed (also returned for a package that is then refused, so the settings page can still file it
+ *  under its base); `problem` = why the host can't accept it as written (English: shown to developers and to Tangu as
+ *  `blockedReason`). Two bases parse but are refused in phase 1. */
+export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginExtendsBase[]; problem?: string } {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : null
+  if (!list) return { bases: [], problem: 'extends must be { "id": "<plugin id>" } or an array of them' }
+  if (!list.length) return { bases: [], problem: 'extends lists no plugin' }
+  if (list.length > ADDON_MAX_BASES) return { bases: [], problem: `extends lists more than ${ADDON_MAX_BASES} plugins` }
+  const bases: PluginExtendsBase[] = []
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i] && typeof list[i] === 'object' && !Array.isArray(list[i]) ? (list[i] as Record<string, unknown>) : null
+    const id = typeof o?.id === 'string' ? o.id.trim() : ''
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) return { bases, problem: `extends${Array.isArray(raw) ? `[${i}]` : ''}.id must be a plugin id (lowercase letters, digits and dashes)` }
+    if (id === selfId) return { bases, problem: 'an add-on cannot extend itself' }
+    if (bases.some((b) => b.id === id)) return { bases, problem: `extends lists "${id}" twice` }
+    const base: PluginExtendsBase = { id }
+    const market = str(o?.market, 64)
+    if (market && /^[a-z0-9][a-z0-9-]*$/.test(market)) base.market = market
+    const minVersion = str(o?.minVersion, 32)
+    if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
+    const name = str(o?.name, 80)
+    if (name) base.name = name
+    const uses = sanitizeAddonUses(o?.uses)
+    if (uses) base.uses = uses
+    bases.push(base)
+  }
+  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
+  return { bases }
+}
+
+/** How an add-on changes one of its base's commands without code (manifest `overlay.commands`, 2026-12-05+, plugin
+ *  add-ons step 2). Same shape as `ctx.base.commands.overlay(id, patch)` in an add-on's main.js. */
+export interface AddonCommandOverlaySpec {
+  /** New title: a string, or `{ zh, en }` (follows the interface language). */
+  title?: string | { zh: string; en: string }
+  /** New default key (same spelling as a command's `hotkey`); `null` removes the base's default. A key the user set for
+   *  this command always wins: this only changes the default. */
+  hotkey?: string | null
+  /** Take the command out of the command palette, its keys, the Ribbon, the phone "⋯" and the Agent's command list. */
+  hidden?: boolean
+  /** Optional hook (2026-12-08, plugin add-ons phase 2 step 2): if a later base version drops this command, only this
+   *  overlay is skipped ("1 not matched") instead of pausing the whole add-on. Literal `true` only; on its own (no
+   *  title / hotkey / hidden) the entry still changes nothing and is dropped. */
+  optional?: boolean
+}
+/** What an add-on changes without code (manifest `overlay`). Step 2 reads `commands`; the plan's `style` file belongs in
+ *  this same object when it lands (don't add a second top-level field). */
+export interface AddonManifestOverlay {
+  commands?: Record<string, AddonCommandOverlaySpec>
+}
+const ADDON_OVERLAY_MAX_COMMANDS = 64
+const ADDON_OVERLAY_COMMAND_ID = /^[A-Za-z0-9][\w.:-]{0,127}$/
+
+/** Validate + cap manifest `overlay` (add-ons only; the caller checks that). Malformed entries are dropped one by one,
+ *  never the whole add-on: nothing renderable → undefined. `hidden` counts only as literal `true`. */
+export function sanitizeAddonOverlay(raw: unknown): AddonManifestOverlay | undefined {
+  const cmds = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { commands?: unknown }).commands : undefined
+  if (!cmds || typeof cmds !== 'object' || Array.isArray(cmds)) return undefined
+  const out: Record<string, AddonCommandOverlaySpec> = {}
+  let n = 0
+  for (const [id, v] of Object.entries(cmds as Record<string, unknown>)) {
+    if (n >= ADDON_OVERLAY_MAX_COMMANDS) break
+    if (!ADDON_OVERLAY_COMMAND_ID.test(id) || !v || typeof v !== 'object' || Array.isArray(v)) continue
+    const o = v as Record<string, unknown>
+    const spec: AddonCommandOverlaySpec = {}
+    const plain = str(o.title, 120)
+    if (plain) spec.title = plain
+    else if (o.title && typeof o.title === 'object') {
+      const zh = str((o.title as Record<string, unknown>).zh, 120), en = str((o.title as Record<string, unknown>).en, 120)
+      if (zh || en) spec.title = { zh: zh ?? en!, en: en ?? zh! }
+    }
+    if (o.hotkey === null) spec.hotkey = null
+    else { const hk = str(o.hotkey, 64); if (hk) spec.hotkey = hk }
+    if (o.hidden === true) spec.hidden = true
+    if (!Object.keys(spec).length) continue
+    if (o.optional === true) spec.optional = true
+    out[id] = spec
+    n++
+  }
+  return n ? { commands: out } : undefined
+}
+
+/** overlay 的内容键:和书写顺序无关(manifest 里只是换了键的顺序,不算改了,不重起拓展、不改它和别的拓展谁后登记)。 */
+export function addonOverlayKey(o: AddonManifestOverlay | undefined): string {
+  const norm = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, norm((v as Record<string, unknown>)[k])]))
+    : v)
+  return JSON.stringify(norm(o ?? null))
+}
+
+/** 引擎那一半的标志(引擎扫包认的就是这三样,见 tangu-agent src/plugins/bundles.ts)。spaces/ 由主进程读,不算。 */
+/** 引擎那一半落在插件包的这三个顶层文件夹里(引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/)。 */
+export const ENGINE_HALF_DIRS: readonly string[] = ['tangu-plugins', 'skills', 'agents']
+/** 包内相对路径里有没有引擎那一半。拓展第 1 期从严:这三个顶层文件夹下**有任何文件**就算,名字不分大小写
+ *  (大小写不敏感的盘上 `Skills/s/skill.md` 引擎照样认)、不看里面摆成什么样(引擎认点开头的技能目录、跟符号链接)。
+ *  商店安装在解包前用它拒收带引擎半身的拓展;装好的拓展主进程按目录顶层名判(electron/amadeus/ipc.ts engineHalfIn)。 */
+export function hasEngineHalf(relPaths: readonly string[]): boolean {
+  return relPaths.some((rel) => {
+    const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean)
+    return parts.length >= 2 && ENGINE_HALF_DIRS.includes(parts[0].toLowerCase())
+  })
+}
+/** 拓展包第 1 期不带引擎那一半:已发布的旧引擎扫包不看 extends,装上就会跑它的引擎代码(方案 4.10、检查第 9 条)。 */
+export const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet'
+
+// ── 拓展带自己的工具和技能(插件二次拓展第 5 期,宿主侧开关 pluginAddonEngineEnabled,缺省关) ──────────────
+/** 开关开着时拓展包可以带的引擎那一半:引擎只在宿主点名后才装这两样。`agents/` 任何时候都不收(引擎会播种,点名管不住)。 */
+export const ADDON_ENGINE_ALLOWED_DIRS: readonly string[] = ['tangu-plugins', 'skills']
+/** 带引擎那一半的拓展必须在清单里写 `minAppVersion`,且不低于这个版本:第一个会按拓展状态点名的桌面版本。
+ *  更早的桌面一律拒收这种包(ADDON_ENGINE_HALF_REASON);写上它,商店和旧桌面在装之前就能按版本挡下。 */
+export const ADDON_ENGINE_MIN_APP_VERSION = '2.15.3'
+export const ADDON_AGENTS_REASON = 'add-ons cannot carry agents/'
+export const ADDON_ENGINE_MIN_APP_REASON = `add-ons that carry tangu-plugins/ or skills/ must declare "minAppVersion" of at least ${ADDON_ENGINE_MIN_APP_VERSION}`
+
+export const ADDON_USES_MIN_APP_REASON = 'add-ons declaring "uses.points" or "uses.replace" must declare a valid "minAppVersion" (major.minor.patch)'
+const ADDON_MIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+
+/** The zip installer and the desktop loader must reject the same missing version before reading add-on code. */
+export function addonUsesVersionProblem(m: { extends?: unknown; minAppVersion?: unknown }): string | undefined {
+  if (!declaresExtends(m)) return undefined
+  const list = Array.isArray(m.extends) ? m.extends : [m.extends]
+  const needsVersion = list.some((base) => {
+    const uses = (base as { uses?: { points?: unknown; replace?: unknown } } | null)?.uses
+    return [uses?.points, uses?.replace].some((names) => Array.isArray(names) && names.length > 0)
+  })
+  if (needsVersion && !(typeof m.minAppVersion === 'string' && ADDON_MIN_VERSION.test(m.minAppVersion.trim()))) {
+    return ADDON_USES_MIN_APP_REASON
+  }
+}
+
+/** 包内相对路径里出现了哪几个引擎那一半的顶层文件夹(小写、去重;口径同 hasEngineHalf)。 */
+export function engineHalfDirs(relPaths: readonly string[]): string[] {
+  const out = new Set<string>()
+  for (const rel of relPaths) {
+    const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean)
+    if (parts.length >= 2 && ENGINE_HALF_DIRS.includes(parts[0].toLowerCase())) out.add(parts[0].toLowerCase())
+  }
+  return [...out]
+}
+
+/** 拓展包带的引擎那一半宿主收不收(null = 收)。`dirs` = 顶层引擎目录名(小写);null = 读不出来 = 不知道,照旧拒。
+ *  `allowed` = 本次启动「拓展的工具和技能」开着:关着时原因和以前逐字相同。 */
+export function addonEngineHalfProblem(m: { minAppVersion?: unknown }, dirs: readonly string[] | null, allowed: boolean): string | null {
+  if (dirs && !dirs.length) return null
+  if (!allowed || !dirs) return ADDON_ENGINE_HALF_REASON
+  if (dirs.some((d) => !ADDON_ENGINE_ALLOWED_DIRS.includes(d.toLowerCase()))) return ADDON_AGENTS_REASON
+  const min = typeof m.minAppVersion === 'string' ? m.minAppVersion.trim() : ''
+  if (!ADDON_MIN_VERSION.test(min) || cmpVersion(min, ADDON_ENGINE_MIN_APP_VERSION) < 0) return ADDON_ENGINE_MIN_APP_REASON
+  return null
+}
+/** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
+ *  `ctx.bases["<包名>"].commands.overlay(…)`。 */
+export const ADDON_ADAPTER_OVERLAY_REASON = 'add-ons on two plugins cannot use manifest "overlay": call ctx.bases["<plugin id>"].commands.overlay(...) in code instead'
+
+/** 门禁挡下的拓展包说一句为什么(blocked 'api' 时;界面那行仍是「接口版本不兼容」,这句给开发者、沙箱和 Tangu 看)。 */
+export function addonGateReason(m: { apiVersion?: unknown }, addonsOn: boolean): string {
+  return m.apiVersion !== AMADEUS_ADDON_API
+    ? `add-ons must declare "apiVersion": ${AMADEUS_ADDON_API}`
+    : addonsOn ? 'add-ons are not supported on this host' : 'plugin add-ons are turned off on this computer'
+}
+
 /** Engine-side / cross-domain content embedded in a Forsion plugin folder (捆绑包 bundle)。
  *  识别全靠标志文件(tangu-plugin.json / config.toml / SKILL.md / space.json),manifest 无新增字段。
  *  引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/(见 tangu-agent src/plugins/bundles.ts);
@@ -474,9 +812,10 @@ export interface PluginBundleInfo {
  *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
  *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
  *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ *  `clipboard`(2026-12-24+):`ctx.clipboard` 收到用户复制的内容,第一次还要用户点允许;`pasteToApp`:把内容粘到用户刚才在用的应用。只在桌面版。
  */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow' | 'clipboard' | 'pasteToApp'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow', 'clipboard', 'pasteToApp']
 
 /** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
  *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
@@ -500,11 +839,21 @@ export interface PluginNetRequestInit { method?: string; headers?: Record<string
 export type PluginNetIpcResult =
   | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
   | { ok: false; code: string; message: string }
+/** ctx.net.download 的结果;aborted = 因为取消而没下完。code 同上。 */
+export type PluginNetDownloadIpcResult =
+  | { ok: true; path: string; bytes: number; contentType: string | null }
+  | { ok: false; code: string; message: string; status?: number; aborted?: true }
+export interface PluginNetDownloadProgress { bytes: number; total: number | null }
 /** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
 export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
+/** A scan with no usable sources and at least one read failure. There is no result row to carry the flag. */
+export const EMPTY_INCOMPLETE_PLUGIN_INVENTORY = 'EMPTY_INCOMPLETE_PLUGIN_INVENTORY'
+
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
-export interface ExternalPluginSource {
+export interface ExternalPluginSource extends PluginExtensionFields {
+  /** Desktop list metadata. If set on a source, the scan skipped an installed plugin and absence proves nothing. */
+  inventoryIncomplete?: true
   id: string
   /** 安装目录名(`plugins/<dir>/`)。商店老条目按 install_slug 落目录,可以和插件 id 不同;匿名遥测靠它把已装插件认回商店条目。
    *  只有本机装好的来源带(开发副本 / 远端宿主 / 旧主进程不带)。 */
@@ -530,6 +879,14 @@ export interface ExternalPluginSource {
   requiresApp?: string
   /** Prerequisite Forsion plugins (manifest `requiresPlugins`, sanitized by the main process). */
   requiresPlugins?: PluginDependency[]
+  /** This package is an add-on on these plugins (manifest `extends` with `apiVersion: 2`, 2026-12-05+; `sanitizeExtends`).
+   *  The renderer folds them into `requiresPlugins`. Present on refused add-ons too (blocked 'api' / 'invalid'). */
+  extends?: PluginExtendsBase[]
+  /** An add-on's code-free changes to its base (manifest `overlay`, add-ons only; `sanitizeAddonOverlay`). */
+  overlay?: AddonManifestOverlay
+  /** An add-on's own samples file (manifest `samples`, a relative path inside the package; add-ons only, 2026-12-09+).
+   *  Only its presence matters here: the main process reads and runs it (shared/addonSamples.ts). */
+  samples?: string
   /** Account entitlement this plugin declares (manifest `requires.entitlement`). Informational: the plugin still activates. */
   entitlement?: string
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的
@@ -564,9 +921,16 @@ export interface ExternalPluginSource {
    *  'invalid' = manifest.json missing/broken or main unreadable (agent Space / dev source; reason in `blockedReason`),
    *  'dev-fileext' = dev source declaring `fileExtensions` (see `dev` — the vault's protection only covers the
    *  installed plugins dir, so a dev copy must never mint files the compiler would later rewrite),
-   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android). */
-  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
+   *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android),
+   *  'signature' = a bundle whose signing key is declared in builtinBundles.json, but the installed copy's manifest / entry bytes
+   *  do not match its official SIGNATURE (2026-12-19; reason in `blockedReason`, code is not handed out),
+   *  'identity' = the folder's manifest id does not match the package the host recorded when it installed this folder, or a Store
+   *  folder has no usable install record (2026-12-19, electron/pluginInstallRecord.ts; reason in `blockedReason`, code is not handed out). */
+  blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly' | 'signature' | 'identity'
   blockedReason?: string
+  /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
+   *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */
+  manifestUnreadable?: boolean
   /** Manifest `isDesktopOnly` (Obsidian-style platform flag, 2026-10-02): the plugin relies on desktop-only host
    *  APIs (Electron bridges, local engine, OS shell). Desktop lists and runs it as usual (informational only);
    *  mobile hosts list it as `blocked: 'desktopOnly'`, never evaluate its code and refuse to install it. */
@@ -575,10 +939,19 @@ export interface ExternalPluginSource {
   syncData?: boolean
   /** 捆绑包内嵌内容清单(缺省 = 纯 UI 插件)。 */
   bundle?: PluginBundleInfo
+  /** 包里带随包自动化模板(`automations/*.json`;只看有没有,内容由引擎读)。设置左栏据此给没有别的设置的插件也列一项。 */
+  automations?: true
   /** 随 App 内置(主进程 builtinPlugins.ts 播种的捆绑包):设置页标「内置」、不给卸载按钮(只能停用)。
    *  ⚠️ 名字不叫 builtin:渲染层 pluginStore 用 `builtin` 区分「代码里注册的内置插件」与外置来源(reload 时按它筛),
    *  播种来的仍是外置来源,只是不可卸载。 */
   preinstalled?: boolean
+  /** Host-resolved asset root for a verified, independently updated Xuan core package. */
+  xuanAssetBase?: string
+  /** 包内资产根(electron/pluginAssetProtocol.ts):只给包根 SIGNATURE 用钉死公钥验过的插件,`forsion-plugin://<id>/<版本>/`。
+   *  渲染层 ctx.assets.url 只做拼接和相对路径校验,不自己猜目录。 */
+  assetBase?: string
+  /** 签名清单里能经资产根取到的包内相对路径(不在里面的 ctx.assets.url 返回 null)。 */
+  assetFiles?: string[]
   /** 内置且带主进程半身(Forsion Extend):主进程半身开机前装载、不能热卸,设置页的开关改的是下次开机装不装(bundleOff)。 */
   locked?: boolean
   /** locked 包下次开机不装主进程半身(桌面配置 disabledBundles)。 */
@@ -598,6 +971,17 @@ export interface ExternalPluginSource {
   devProductId?: string
   /** dev 来源正遮蔽全局 plugins 目录里的同 id 安装版(撤下开发副本后安装版会回来)。 */
   shadowsInstalled?: boolean
+  /** 拓展包带了引擎那一半(顶层 tangu-plugins/ 或 skills/),且本次启动「拓展的工具和技能」开着、门禁放行了它。
+   *  只有桌面主进程的装载器报;渲染层按拓展状态决定点不点它的目录名(`dir`)给引擎。开发副本也报(它点不了名:不在共享 plugins/ 下)。 */
+  addonEngineHalf?: boolean
+  /** 宿主的安装记录写着这个目录是从商店装的(pluginInstallRecord.ts,source 'store')。记录没有或读不出就不报。设置页据此标「商店」。 */
+  installedFrom?: 'store'
+  /** 拓展包的顶层目录这一轮读不出来(带没带引擎那一半不知道),只在「拓展的工具和技能」开着时报。
+   *  这一行照样列着,但点名不拿它的目录做增减(读失败 ≠ 没带)。 */
+  addonEngineHalfUnknown?: true
+  /** 开发副本遮住的安装版目录名(共享 plugins/ 下的一层),只在「拓展的工具和技能」开着时报。
+   *  开发副本不点名,也不替它点被遮住的那份;之前点过的,点名据此撤掉。 */
+  shadowedDirs?: string[]
   /** 只在商店安装(market-<uuid>)上:同一个包另有一份普通目录的旧安装,被这份取代、已停用(supersededPlainInstalls)。
    *  设置页据此给一行注记 + 「旧的本地安装」一节;卸载商店版时对话框带上它(uninstallPlugin 的 withSuperseded)。 */
   supersedes?: SupersededInstall
@@ -615,15 +999,45 @@ export interface SupersededInstall {
 /** 宽松的版本序(预发布排在正式版之前、+build.N 有序):本体在引擎契约 contracts/lenientVersion.ts,引擎的插件依赖检查用同一份。 */
 export { cmpVersion }
 
-/** Gate a plugin manifest: apiVersion mismatch → 'api'; app older than minAppVersion → 'minApp'; ok → null. */
+/** Gate a plugin manifest: apiVersion mismatch → 'api'; app older than minAppVersion → 'minApp'; ok → null.
+ *  Add-on packages (manifest `extends`, 2026-12-05+) pass only with `apiVersion: 2` **and** `opts.addons` — which only
+ *  the desktop main process's plugin readers pass, while the "Plugin add-ons" switch is on. Every other caller (Android,
+ *  the device page, store updates, built-in seeding, callers that hand in only `{ apiVersion, minAppVersion }`) gets
+ *  'api' for them: code never read, never run. An `extends` with apiVersion ≠ 2 is refused everywhere: old hosts would
+ *  run it as an ordinary plugin, so the host doesn't give that spelling a second meaning. */
 export function gatePluginManifest(
-  m: { apiVersion?: unknown; minAppVersion?: unknown },
+  m: { apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown },
   appVersion: string | null,
+  opts?: { addons?: boolean },
 ): 'api' | 'minApp' | null {
   const api = m.apiVersion === undefined ? 1 : m.apiVersion
-  if (api !== AMADEUS_PLUGIN_API) return 'api'
+  if (declaresExtends(m)) {
+    if (api !== AMADEUS_ADDON_API || opts?.addons !== true) return 'api'
+  } else if (api !== AMADEUS_PLUGIN_API) return 'api'
   if (typeof m.minAppVersion === 'string' && m.minAppVersion && appVersion && cmpVersion(appVersion, m.minAppVersion) < 0) return 'minApp'
   return null
+}
+
+/** 桌面主进程插件装载器(已安装 + 开发副本)对一份 manifest 的门禁结论:`gatePluginManifest` 之外再判拓展包那几条 ——
+ *  extends 写得对、最多叠两个原插件(第 1 期只收一个,12-09 起收两个)、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)、
+ *  叠两个的不写 manifest `overlay`。
+ *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。
+ *  `engine` = 「拓展的工具和技能」开着(本次启动的值)时调用方按包顶层判出的引擎目录(小写;null = 读不出来):
+ *  只收 tangu-plugins/ 与 skills/,且清单 minAppVersion 不低于门槛(addonEngineHalfProblem)。不传 = 和以前逐字相同。 */
+export function gateDesktopPlugin(
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
+  appVersion: string | null,
+  opts: { addons: boolean; selfId?: string; engineHalf?: boolean; engine?: { dirs: readonly string[] | null } },
+): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
+  const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
+  if (!declaresExtends(m)) return { blocked: gate }
+  if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
+  const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
+  const problem = ext.problem
+    ?? addonUsesVersionProblem(m)
+    ?? (opts.engine ? addonEngineHalfProblem(m, opts.engine.dirs, true) ?? undefined : opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
+    ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
+  return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
 }
 
 /** A full-text search hit (computed by the main-process vault index). */
@@ -716,6 +1130,17 @@ export type DbReadResult =
   | { status: 'missing' }
   | { status: 'corrupt'; path: string; message: string }
 
+/** 4th argument of `db:write-cas`. With `table`, the write only goes to the file at that exact path while it is still that
+ *  table (DbFile.tableId), checked in the same critical section as renames, moves and deletes; the file is never created.
+ *  `claim`: the file may also carry no tableId yet (the write tags it). The data written must carry `tableId === table`. */
+export interface DbWriteCasOptions { table?: string; claim?: boolean }
+/** `table` = refused on identity, nothing written: missing (no file at the path), mismatch (another table or no id there),
+ *  unreadable (the file could not be read or parsed). Without `table`, ok:false is an ordinary version conflict. */
+export interface DbWriteCasResult { ok: boolean; version: string; table?: 'missing' | 'mismatch' | 'unreadable' }
+/** `db:find-by-table-id`. none = every .db read and none carries the id; unknown = some could not be read (or no vault);
+ *  ambiguous = more than one carries it (a copy) and the hint is not one of them. */
+export type DbFindResult = { status: 'found'; path: string } | { status: 'none' } | { status: 'ambiguous' } | { status: 'unknown' }
+
 /** `writeTextFile(…, { base })` 的比对交换结果(仅支持 CAS 的宿主、且调用方传了 base 时才有)。
  *  ok:false = 盘上已不是调用方的基线(别的实例 / 窗口 / 外部写者刚写过),本次**没写**;current 是盘上现文。
  *  current:null = 文件已经不在了(写发出之后被别处删除 / 挪走):宿主绝不按旧路径重建,由调用方另存 / 提示。
@@ -774,6 +1199,43 @@ export interface PageHistoryEntry {
 }
 
 /** 回收站条目:name = .trash 内扁平文件名;original = 删除前的 vault 相对路径。 */
+/** Conditional document write (`ctx.app.commitBytes`). `expected` = sha256 hex of the bytes you last read, or null when you
+ *  expect no file there (create). `root` = the vault root you read from (optional; a different open vault is refused). */
+export interface DocCommitOptions {
+  expected: string | null
+  root?: string
+  /** The `docId` readVersioned gave you. When present, the file must still be that document, not merely the same bytes. */
+  docId?: string
+}
+
+/** Why a conditional write was refused. Nothing was written, except `verify-failed` (`written: true`):
+ *  - `version-mismatch`: the file is not the version you read (`current` = its sha256, null = gone);
+ *  - `not-same-document`: same bytes but a different document (another vault, a copy put in its place);
+ *  - `open-elsewhere`: another program (Word, Excel, LibreOffice) has it open (`lockFile` = its lock file);
+ *  - `vault-changed`: a different vault is open now;
+ *  - `verify-failed`: your bytes were written, but right after the write the file already read differently (another writer
+ *    got in); `current` = what is there now. The host does not write the old bytes back; the replaced version is in the backups. */
+export type DocCommitResult =
+  | { ok: true; version: string; docId?: string; unchanged?: true; created?: true }
+  | { ok: false; reason: 'version-mismatch' | 'not-same-document' | 'vault-changed'; current: string | null }
+  | { ok: false; reason: 'open-elsewhere'; current: string | null; lockFile: string }
+  | { ok: false; reason: 'verify-failed'; current: string | null; written: true }
+
+/** Bytes plus their version (and the document's id). Missing and unreadable are different answers; neither is an empty file. */
+export type DocReadResult =
+  | { ok: true; bytes: Uint8Array; version: string; docId?: string }
+  | { ok: false; reason: 'missing' | 'no-vault' | 'unreadable' | 'unsupported'; error?: string }
+
+/** A backup the host took before overwriting a document. */
+export interface DocVersionEntry {
+  id: string
+  /** sha256 hex of the stored bytes. */
+  version: string
+  size: number
+  at: number
+  path: string
+}
+
 /** `statPath` result: `size` is 0 for folders; times are ms since epoch. */
 export interface VaultStat {
   kind: 'file' | 'folder'
@@ -989,10 +1451,28 @@ export interface AmadeusApi {
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
   statPath?(path: string): Promise<VaultStat | null>
+  /** Desktop only (2026-12-19+): conditional document write, versioned read, document id and pre-write backups.
+   *  Absent on hosts that can't hold the per-path lock (web, mobile, Unit RPC) — never emulated with a blind write. */
+  docCommit?(path: string, bytes: Uint8Array, options: DocCommitOptions): Promise<DocCommitResult>
+  docRead?(path: string): Promise<DocReadResult>
+  docId?(path: string): Promise<string | null>
+  docVersions?(path: string): Promise<DocVersionEntry[]>
+  docReadVersion?(path: string, versionId: string): Promise<Uint8Array | null>
   /** Desktop file-view access; external PDFs are read-only, only their annotation sidecar is writable. */
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Desktop file-view access to an external .docx / .xlsx / .pptx. Read-only: there is no write, sidecar or save-as
+   *  counterpart. Rejects relative paths, other suffixes, symlinks and files over the host's size cap. */
+  readExternalOffice?(path: string): Promise<Uint8Array>
+  /** Desktop file-view access: open an external .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` in plugin file views). Same path checks as the read bridges, suffix re-checked on the
+   *  realpath'd target; true only when the OS accepted the request. */
+  openExternalWithSystem?(path: string): Promise<boolean>
+  /** Desktop local vault only: open a vault .pdf / .docx / .xlsx / .pptx with the system's default app (backs
+   *  `file.openWithSystem` for vault file views). The main process checks the realpath'd target is still inside the
+   *  vault and still one of those suffixes; true only when the OS accepted the request. */
+  openVaultFileWithSystem?(vaultRel: string): Promise<boolean>
   /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
   attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).
@@ -1042,6 +1522,8 @@ export interface AmadeusApi {
   pagesByTag(tag: string): Promise<string[]>
   /** Delete a page and all its sidecar files. */
   deletePage(pagePath: string): Promise<void>
+  /** Inspect, copy or move an entry and report committed paths. */
+  transferEntry?(request: EntryTransfer): Promise<EntryReceipt>
   /** Move a page into another folder ('' = vault root); returns its new path. */
   movePage(pagePath: string, destFolder: string): Promise<string>
   /** Resolve a `![[ ]]` block embed target (by basename) to its content + owning note.
@@ -1083,6 +1565,8 @@ export interface AmadeusApi {
   pageIcons?(): Promise<Record<string, string>>
   /** fm `aliases:` 表(path → 别名;只含设置了的)。`[[` 补全用(L-13);可选:缺位端补全不含别名。 */
   pageAliases?(): Promise<Record<string, string[]>>
+  /** 全库指向还没建的笔记的双链名(`[[` 补全把它们列成「未创建」候选,Obsidian 同款);可选:缺位端补全不含它们。 */
+  unresolvedLinks?(): Promise<import('./linkIndex').UnresolvedLink[]>
   /** 提到 pagePath 的标题 / 别名、却没加 [[ ]] 的笔记(L-16);可选:缺位端反链面板不出这一区。 */
   unlinkedMentions?(pagePath: string): Promise<UnlinkedMention[]>
   /** 把一处未链接提及改写成 `[[inner]]`(按 raw+occ 定位行、再核 col/match,对不上 = false 不写;同 patchMark 的
@@ -1105,6 +1589,9 @@ export interface AmadeusApi {
   onFileExternalChange?(cb: (filePath: string) => void): () => void
   /** 读某插件的私有 JSON blob(不存在 → null)。可选:非桌面宿主缺位,ctx.loadData 降级 null。 */
   readPluginData?(pluginId: string): Promise<string | null>
+  /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
+   *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
+  peekPluginData?(pluginId: string, addonId?: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */
@@ -1116,6 +1603,7 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  inspectLocalPlugins?(): Promise<ExternalPluginSource[]>
   pluginFileExtensions?(): Promise<string[]>
   onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
@@ -1138,6 +1626,11 @@ export interface AmadeusApi {
   /** ctx.net 的底座(2026-11-16+):主进程按 pluginId 读**磁盘上**那份 manifest 的 `network` 白名单,只代请求声明过的 https 域名。
    *  失败不抛,回 `{ ok:false, code }`(invoke 抛出的错误会被包一层,码就丢了)。可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net。 */
   pluginNetRequest?(pluginId: string, url: string, init?: PluginNetRequestInit): Promise<PluginNetIpcResult>
+  /** ctx.net.download 的底座:id 由调用方生成(本窗口内不重复),取消时凭它。结果回来时,没下成的已经清理干净。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net.download。 */
+  pluginNetDownload?(id: string, pluginId: string, url: string, path: string, init: { maxBytes?: number }, onProgress?: (p: PluginNetDownloadProgress) => void): Promise<PluginNetDownloadIpcResult>
+  /** 停掉一个下载;下载那次调用随后按失败返回。vaultSwitch = 因为要换智库(不是插件自己取消的)。 */
+  pluginNetDownloadCancel?(id: string, vaultSwitch?: boolean): Promise<void>
   /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
    *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
   pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>
@@ -1152,7 +1645,10 @@ export interface AmadeusApi {
   writeDatabase(dbPath: string, data: DbFile): Promise<void>
   /** 比对交换写(仅本地 vault 宿主提供;缺席=该宿主没有并发写者,渲染端退回 writeDatabase)。
    *  baseVersion 与磁盘现状不符 → 不写,回 { ok:false } 与磁盘最新 version,由调用方重载+重放。 */
-  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string): Promise<{ ok: boolean; version: string }>
+  writeDatabaseCas?(dbPath: string, data: DbFile, baseVersion: string, opts?: DbWriteCasOptions): Promise<DbWriteCasResult>
+  /** Desktop only: which .db now carries this DbFile.tableId (after a rename or move). Its presence also says this bridge
+   *  honours `opts.table` on writeDatabaseCas; bridges that forward only three arguments must not define it. */
+  findDatabaseByTableId?(tableId: string, hintPath?: string): Promise<DbFindResult>
   /** Excalidraw 画板(`.excalidraw.md` / 裸 `.excalidraw`)读原文;ref 与附件同一 basename 语义。 */
   readDrawing(pagePath: string, ref: string): Promise<DrawingReadResult>
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
@@ -1174,6 +1670,15 @@ export interface AmadeusApi {
   /** create:true = **仅新建**(原子;优先于 base):已存在 → 不写,{ ok:false, current:<现文> };现文取不到 → current:null
    *  (调用方按「没建成」处理,绝不当成已存在)。建成 → ok:true。桌面 / Unit 主进程 `wx`,移动桥锁内判存在,云桥 seq 0 的 PUT。 */
   migrateWorkFolder?(request: WorkFolderMigration): Promise<WorkFolderMigrationResult>
+  memberCalendar?: {
+    read(): Promise<{ status: 'empty' } | { status: 'ok'; data: DbFile; version: string }>
+    write(data: DbFile, version: string): Promise<{ ok: true; version: string } | { ok: false }>
+  }
+  /** Member Web only. The host binds this handle to the current package activation. */
+  memberPluginFiles?(plugin: string, onRecovery?: (completed: boolean) => void): {
+    read(path: string): Promise<string | null>
+    write(path: string, text: string, create: boolean): Promise<boolean>
+  } | undefined
   scopedTextWrites?: true
   writeTextFile(path: string, text: string, opts?: TextWriteOptions): Promise<void | TextWriteResult>
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
@@ -1182,6 +1687,8 @@ export interface AmadeusApi {
   setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
   renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
+  /** Rename a non-note, non-database file in place, preserving its extension. */
+  renameAttachmentFile?(oldPath: string, newName: string): Promise<{ newPath: string; rewriteError?: string }>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。
    *  rewrittenPages = 被改写的笔记(主进程已逐页发 externalChange,渲染端对 activePage 仍须显式 reconcile)。 */
   renameDbFile(oldPath: string, newBaseName: string): Promise<{ newPath: string; rewrittenPages: string[] }>
@@ -1193,4 +1700,20 @@ declare global {
     /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
     amadeusLocal?: AmadeusApi
   }
+}
+
+export interface EntryTransfer {
+  root: string
+  source: string
+  mode: 'inspect' | 'copy' | 'cut'
+  dest?: string
+  stamp?: string
+  skip?: boolean
+}
+export interface EntryReceipt {
+  stamp: string
+  folder: boolean
+  children: boolean
+  paths: Array<[string, string]>
+  warning?: string
 }

@@ -1,0 +1,59 @@
+/**
+ * 模式声明的「进入会话就在右侧打开本插件的一个视图」(ChatModeRender.surround.side)。
+ * 用户把它关掉或把右栏收起来,这条会话以后不再自动打开;记在本机,按会话记。换会话、切 Space、插件停用 / 更新造成的消失不算用户关的。
+ */
+import { useEffect } from 'react'
+import { getActiveSpace, getView, subscribeViews, useWorkspace } from '@lcl/engine'
+import { usePluginStore } from '../../amadeus/plugins/pluginStore'
+
+const key = (sessionId: string): string => `tangu.modeSideClosed.${sessionId}`
+// 存储用不了时只在这次运行里记
+const closedHere = new Set<string>()
+const wasClosed = (sessionId: string): boolean => {
+  if (closedHere.has(sessionId)) return true
+  try { return localStorage.getItem(key(sessionId)) !== null } catch { return false }
+}
+const noteClosed = (sessionId: string): void => { closedHere.add(sessionId); try { localStorage.setItem(key(sessionId), '1') } catch { /* 见 closedHere */ } }
+
+type SidePanel = { id: string; params?: { __type?: string; __loc?: string; sessionId?: unknown } }
+/** 此刻摆在屏上的(收起来的侧栏里的不算)。 */
+const placed = (view: string): SidePanel[] => ((useWorkspace.getState().api?.panels ?? []) as SidePanel[]).filter((p) => p.params?.__type === view)
+/** 只认右侧那份:用户拖到别处、或自己在主区开的不归这里管。 */
+const onSide = (view: string): boolean => placed(view).some((p) => p.params?.__loc === 'right')
+
+/** 消失之后等一等再判:切 Space、插件重载会先撤布局、后换别的状态。 */
+const SETTLE_MS = 300
+
+export function useModeSide(sessionId: string | null, view: string | null): void {
+  useEffect(() => {
+    if (!sessionId || !view || wasClosed(sessionId)) return
+    const space = getActiveSpace()?.id
+    let shown = false, opened = false, timer: ReturnType<typeof setTimeout> | undefined
+    const look = (): void => {
+      if (!opened) return
+      if (onSide(view)) { shown = true; clearTimeout(timer); timer = undefined; return }
+      if (!shown || timer) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (!onSide(view) && getView(view) && getActiveSpace()?.id === space) { noteClosed(sessionId); off() }
+      }, SETTLE_MS)
+    }
+    const off = useWorkspace.subscribe(look)
+    /** 视图可能比模式的声明晚登记,登记了再开。 */
+    const open = (): void => {
+      if (opened || !getView(view)) return
+      opened = true
+      // 已经开着的那份,打开器只把它切到前面、不换参数:换会话要自己把会话号交过去
+      const there = placed(view)
+      for (const p of there) if (p.params?.sessionId !== sessionId) useWorkspace.getState().leafById(p.id)?.setParams({ sessionId })
+      if (!there.length || onSide(view)) usePluginStore.getState().viewOpener?.(view, 'right', { sessionId })
+      look()
+    }
+    const offViews = subscribeViews(open)
+    open()
+    return () => { off(); offViews(); clearTimeout(timer) }
+  }, [sessionId, view])
+}
+
+/** 仅测试用。 */
+export const resetModeSide = (): void => { closedHere.clear() }

@@ -5,6 +5,8 @@
  *  textFingerprint」交给宿主,宿主发现盘上已不是它(编辑器刚存过 / 别的设备刚改过)就不写、交回现文,这里拿现文
  *  重算再试,有限次仍冲突 → 记入 failed。**失败必须交回调用方去提示**,不许静默吞(被重写的笔记里链接断着,用户
  *  却以为改名一切正常)。 */
+import { diffIndices } from 'node-diff3'
+import { fileRenameTargets, markdownAttachmentTarget } from './fileRenameTargets'
 import { rebaseFileRefs } from './assets'
 import { rewriteNoteRefs, type NoteRenamePlan } from './rewriteNoteRefs'
 import { textFingerprint } from './writeConflict'
@@ -43,7 +45,7 @@ export async function propagateNoteRenames(
   io: RenamePropagationIO,
   pairsIn: Record<string, string>,
   pagesBefore: readonly string[],
-  opts: { concurrency?: number; attempts?: number; folder?: readonly [string, string]; only?: ReadonlySet<string> } = {},
+  opts: { concurrency?: number; attempts?: number; filesBefore?: readonly string[]; folder?: readonly [string, string]; only?: ReadonlySet<string> } = {},
 ): Promise<RenamePropagationResult> {
   const out: RenamePropagationResult = { rewritten: [], failed: [] }
   const norm = (p: string): string => p.replace(/\\/g, '/')
@@ -52,11 +54,52 @@ export async function propagateNoteRenames(
   const backMap = new Map([...pairs].map(([o, n]) => [n, o]))
   const before = pagesBefore.map(norm).sort()
   const after = before.map((p) => pairs.get(p) ?? p).sort()
-  const plan: NoteRenamePlan = { pairs, pagesBefore: before, pagesAfter: after }
-  const attempts = Math.max(1, opts.attempts ?? 3)
-  const moved = opts.folder ? movedUnder(opts.folder) : null
+  const moved = opts.folder ? movedUnder(opts.folder) : opts.filesBefore ? (p: string) => pairs.get(p) ?? p : null
+  const fileTarget = opts.filesBefore && moved ? fileRenameTargets(opts.filesBefore, moved) : undefined
+  const attachmentTarget = !opts.folder && opts.filesBefore ? markdownAttachmentTarget(opts.filesBefore) : undefined
+  const plan: NoteRenamePlan = { pairs, pagesBefore: before, pagesAfter: after, fileTarget, attachmentTarget }
   const exists = io.exists?.bind(io)
+  const paths = opts.only ? after.filter((p) => opts.only!.has(p) || backMap.has(p)) : after
+  return rewriteExistingFiles(io, paths, (p) => {
+    const src = backMap.get(p) ?? p
+    const seen = new Set<string>()
+    let original: string[] | undefined
+    let fileEdits: string[] = []
+    return async (raw, attempt) => {
+      // Retry only the originally planned file edits. A link typed later may refer to a replacement file.
+      // Page links and relative Markdown assets still rebase against fresh text using their own rules.
+      if (!attempt && (fileTarget || attachmentTarget)) {
+        original = raw.split('\n')
+        fileEdits = rewriteNoteRefs(raw, src, p, plan, true).split('\n')
+      }
+      const links = attempt && original
+        ? rewriteNoteRefs(rebaseRewrittenLines(original, fileEdits, raw), src, p, { ...plan, fileTarget: undefined, attachmentTarget: undefined })
+        : rewriteNoteRefs(raw, src, p, plan)
+      return exists ? rebaseFileRefs(links, src, p, moved, exists, attempt ? { only: seen } : { seen }) : links
+    }
+  }, opts)
+}
 
+/** Reapply planned line replacements to the latest text, rejecting overlapping concurrent edits. */
+export function rebaseRewrittenLines(original: string[], rewritten: string[], raw: string): string {
+  const lines = [...rewritten]
+  for (const edit of diffIndices(original, raw.split('\n')).reverse()) {
+    const [start, length] = edit.buffer1
+    if (edit.buffer1Content.some((line, i) => line !== rewritten[start + i])) throw new Error('Concurrent reference edit')
+    lines.splice(start, length, ...edit.buffer2Content)
+  }
+  return lines.join('\n')
+}
+
+/** A conflict supplies fresh text to the same transformation. Only existing files may be updated. */
+export async function rewriteExistingFiles(
+  io: RenamePropagationIO,
+  paths: readonly string[],
+  transformFor: (path: string) => (raw: string, attempt: number) => string | Promise<string>,
+  opts: { concurrency?: number; attempts?: number } = {},
+): Promise<RenamePropagationResult> {
+  const out: RenamePropagationResult = { rewritten: [], failed: [] }
+  const attempts = Math.max(1, opts.attempts ?? 3)
   const one = async (p: string): Promise<void> => {
     try {
       let raw = await io.read(p)
@@ -64,12 +107,9 @@ export async function propagateNoteRenames(
         out.failed.push({ path: p, error: 'gone' })
         return
       }
-      const seen = new Set<string>() // 首读时正文里就有的图片 / 附件地址
+      const transform = transformFor(p)
       for (let i = 0; i < attempts; i++) {
-        const src = backMap.get(p) ?? p
-        const links = rewriteNoteRefs(raw, src, p, plan)
-        // 重试时的现文里可能有别的写者按新位置写的引用:只改首读时就有的那些,不拿旧目录去解释别人写的。
-        const next = exists ? await rebaseFileRefs(links, src, p, moved, exists, i ? { only: seen } : { seen }) : links
+        const next = await transform(raw, i)
         if (next === raw) return
         const r = await io.write(p, next, textFingerprint(raw))
         if (r === 'gone') {
@@ -93,7 +133,7 @@ export async function propagateNoteRenames(
   }
 
   // 有界并发:web 端每篇一个往返,全库串行会把改名拖到秒级以上;并发封顶免得一次改名打满连接。
-  const queue = opts.only ? after.filter((p) => opts.only!.has(p) || backMap.has(p)) : [...after]
+  const queue = [...paths]
   const workers = Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 6, queue.length)) }, async () => {
     for (let p = queue.shift(); p !== undefined; p = queue.shift()) await one(p)
   })
@@ -103,7 +143,7 @@ export async function propagateNoteRenames(
 }
 
 /** 会改路径 / 删东西的结构操作(改名 / 移动 / 删除 / 回收站)。 */
-export const STRUCTURE_OPS = ['renamePage', 'renamePageFile', 'movePage', 'renameFolder', 'moveFolder', 'deletePage', 'deleteFolder', 'trashEntry', 'restoreTrash'] as const
+export const STRUCTURE_OPS = ['renamePage', 'renamePageFile', 'renameAttachmentFile', 'renameDbFile', 'movePage', 'renameFolder', 'moveFolder', 'deletePage', 'deleteFolder', 'trashEntry', 'restoreTrash'] as const
 
 /** 把桥上的结构操作排进一条**库级有序队列**(G2-04 复核 P1):一次结构变更连同它的全库链接重写跑完,下一次才开始。
  *  否则 B→C 的重写还在跑,C→D 已按「页表里没有 B」扫完 → 前一次随后写入的 [[C]] 指向已不存在的 C,静默断链。

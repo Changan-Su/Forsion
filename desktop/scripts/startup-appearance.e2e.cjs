@@ -4,7 +4,6 @@ const os = require('node:os')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const electron = require('./lib/launch-electron.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const ROOT = path.resolve(__dirname, '..')
 const APP_ROOT = process.env.FORSION_APP_ROOT || ROOT
@@ -25,6 +24,7 @@ async function main() {
   const stub = await startStubEngine({ sessions: [], messages: [], models: [] })
   for (const dir of [userdata, `${userdata}-dev`]) {
     fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'startup-appearance.json'), JSON.stringify({ version: 1, scene: 'treeShadow', showSplash: true, animation: 'pulse' }))
     fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
   }
   let app, win, settings
@@ -54,6 +54,9 @@ async function main() {
   }
   try {
     await launch()
+    check('the old profile loaded with its motion preference', await win.evaluate(() => window.tangu.startupAppearance.initial.animation === 'pulse'))
+    await win.locator('#tangu-splash .crane .feather').waitFor({ state: 'attached', timeout: 5000 })
+    check('the first startup uses Fusang without opening settings', true)
     await win.evaluate(() => localStorage.setItem('forsion_default_space', 'tangu'))
     await win.reload()
     await openSettings()
@@ -77,10 +80,17 @@ async function main() {
       for (let i = 3; i < data.length; i += 4) if (data[i] > 0 && data[i] < 255) { edge = [...data.slice(i - 3, i + 1)]; break }
       return { width: c.width, height: c.height, edge, corner: [...ctx.getImageData(0, 0, 1, 1).data], center: [...ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data] }
     }, src)
-    check('new installations still use the tree icon despite available built-in artwork', await settings.inputValue('#startup-icon') === '' && await settings.inputValue('#startup-splash') === '')
-    // Two built-in scenes: the tree shadow is the default; the original animated mark stays selectable and stores no image.
+    check('upgrades start with Fusang and retain the default app icon', await settings.inputValue('#startup-icon') === '' && await settings.inputValue('#startup-splash') === '')
+    // Check the default print and the previous scenes through the real picker and preview.
     const sceneFrame = settings.frameLocator('.startup-appearance-preview iframe')
-    await settings.locator('.startup-appearance').screenshot({ path: path.join(OUT, 'tree-shadow-settings-zh-light.png'), animations: 'disabled' })
+    await settings.locator('.startup-appearance').screenshot({ path: path.join(OUT, 'crane-settings-zh-light.png'), animations: 'disabled' })
+    await settings.getByRole('button', { name: '预览开屏', exact: true }).click()
+    await sceneFrame.locator('#tangu-splash .crane .feather').evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)).then(() => true))
+    await settings.locator('.startup-appearance-preview').screenshot({ path: path.join(OUT, 'crane-preview.png') })
+    await settings.getByRole('button', { name: '关闭预览', exact: true }).click()
+    await settings.selectOption('#startup-splash', 'treeShadow')
+    await settings.waitForFunction(() => !document.querySelector('.startup-appearance-fields').disabled)
+    check('tree shadow can be restored', JSON.parse(fs.readFileSync(diskPath, 'utf8')).scene === 'treeShadow')
     await settings.getByRole('button', { name: '预览开屏', exact: true }).click()
     await sceneFrame.locator('#tangu-splash .fts canvas').nth(2).waitFor()
     await settings.waitForTimeout(1500) // The scene emerges from the stage colour; the preview leaves at 2.4s.
@@ -89,7 +99,7 @@ async function main() {
     check('the preview shows that version under the wordmark', await sceneFrame.locator('#tangu-splash .fts-ver').textContent() === version)
     await settings.locator('.startup-appearance-preview').screenshot({ path: path.join(OUT, 'tree-shadow-preview.png') })
     await sceneFrame.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 8000 })
-    check('default preview paints the tree shadow inside the sandboxed frame and leaves on the first frame', true)
+    check('tree shadow preview paints inside the sandboxed frame and leaves on the first frame', true)
     await settings.getByRole('button', { name: '关闭预览', exact: true }).click()
     await settings.selectOption('#startup-splash', 'classic')
     await settings.waitForFunction(() => !document.querySelector('.startup-appearance-fields').disabled)
@@ -101,7 +111,7 @@ async function main() {
     await settings.getByRole('button', { name: '关闭预览', exact: true }).click()
     await settings.selectOption('#startup-splash', '')
     await settings.waitForFunction(() => !document.querySelector('.startup-appearance-fields').disabled)
-    check('choosing Default returns to the tree shadow', JSON.parse(fs.readFileSync(diskPath, 'utf8')).scene === 'treeShadow')
+    check('choosing Default returns to Fusang', JSON.parse(fs.readFileSync(diskPath, 'utf8')).scene === undefined)
     const legacyIcon = await settings.evaluate(() => {
       const c = document.createElement('canvas'); c.width = c.height = 64
       const ctx = c.getContext('2d'); ctx.fillStyle = '#4f8b77'; ctx.fillRect(0, 0, 64, 64)
@@ -328,7 +338,6 @@ async function main() {
     await installedPlugins()
     const pluginCard = settings.locator('.plugin-card--link').filter({ hasText: /开屏与图标示例|Startup appearance sample/ })
     await pluginCard.locator('[role="switch"]').click()
-    await skipDisableReason(settings) // 拨下先问停用理由(遥测 v3):直接停用
     await appearance(settings)
     await settings.waitForFunction(() => document.querySelector('#startup-icon').value === '')
     check('disabling the real plugin clears its selected icon and artwork', JSON.parse(fs.readFileSync(diskPath, 'utf8')).splash === null)
@@ -357,7 +366,7 @@ async function main() {
     await settings.waitForFunction(() => !document.querySelector('.startup-appearance-fields').disabled)
     await settings.getByRole('button', { name: /^(恢复默认|Restore defaults)$/ }).click()
     await settings.waitForFunction(() => document.querySelector('#startup-motion').value === 'default')
-    check('restore defaults persists the full default tree appearance', JSON.parse(fs.readFileSync(diskPath, 'utf8')).splash === null && JSON.parse(fs.readFileSync(diskPath, 'utf8')).icon === null && JSON.parse(fs.readFileSync(diskPath, 'utf8')).scene === 'treeShadow')
+    check('restore defaults persists the full default crane appearance', JSON.parse(fs.readFileSync(diskPath, 'utf8')).splash === null && JSON.parse(fs.readFileSync(diskPath, 'utf8')).icon === null && JSON.parse(fs.readFileSync(diskPath, 'utf8')).scene === undefined)
     console.log(`${checks} checks passed; screenshots: ${OUT}`)
   } catch (error) {
     if (settings && !settings.isClosed()) { await settings.screenshot({ path: path.join(OUT, 'failure.png') }).catch(() => {}); console.error((await settings.locator('body').innerText().catch(() => '')).slice(0, 5000)) }

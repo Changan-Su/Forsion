@@ -15,6 +15,10 @@
  */
 import type { UnitInfo } from '@/types'
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
+import {
+  workspaceHref, deviceUnitInfo, isDeviceRow, isOrgRow, isPublicRow, pickLabel, rowHint,
+  type CachedDirectory, type DirectoryBlocked, type DirectoryEnter, type DirectoryRow, type DirectoryStatus,
+} from '../../desktop/shared/unitDirectory'
 import { describeDevice, isTrustReason, RETRY_SOON_REASONS, type DeviceStatus, type ProbeResult, type RefusalDetail, type StickyRefusal, type TrustReason } from '@/services/deviceStatus'
 
 export interface RunRow {
@@ -182,4 +186,113 @@ export interface RemoveDeps {
 export async function removeThisPhone(deps: RemoveDeps): Promise<{ ok: boolean }> {
   if (deps.current().kind === 'unit') await deps.select(HOME_REF)
   return deps.forget()
+}
+
+// ── 「打开设备界面」段:统一名册(shared/unitDirectory.ts)里的组织行与公共行 ─────────────────────────────
+
+/** 手机这一端能用的进法:成员页、公共入口都开在 app 内网页;插件 Space 只在本机装了那个插件时能进。device / frame 手机不用。 */
+export type DirectoryOpen = { kind: 'url'; url: string } | { kind: 'space'; spaceId: string }
+
+export interface DirectoryOpenRow {
+  id: string
+  name: string
+  icon: string | null
+  platform: string | null
+  /** 公共行(灰字 =「状态 · 地点 · 原因」);组织行灰字 =「角色 · 原因 · 状态」,组名在组标题上不重复。拼法在 unitDirectoryText 的 directoryRowState。 */
+  public: boolean
+  /** 公共行 = 地点,组织行 = 角色;空串 = 没有。 */
+  label: string
+  status: DirectoryStatus
+  /** null = 这一端一个进法都用不了,整行画灰。 */
+  open: DirectoryOpen | null
+  /** 原因灰字(blocked 的值,或 'openOnDesktop');null = 不写。 */
+  hint: DirectoryBlocked | 'openOnDesktop' | null
+}
+
+export interface DirectoryOpenGroup {
+  /** 'org:<组 id>' / 'public'。 */
+  key: string
+  /** 组织组 = 组织名;公共组为空,渲染时用公共组的词条(unit.entries.title)。 */
+  title: string
+  /** 这一组来源这次没读到,行是上次的。 */
+  stale: boolean
+  rows: DirectoryOpenRow[]
+}
+
+export interface DirectoryOpenDeps {
+  lang: 'zh' | 'en'
+  /** 云端 API 基址(含 /api),成员页路径接在它后面。 */
+  apiBase: string
+  /** 插件 manifest id → 本机该插件的主 Space id;没装 / 装不了 → null。 */
+  pluginSpace: (manifestId: string) => string | null
+  /** 读名册时的账号(回包的 accountHint):成员页链接带上它,账号页据此不沿用浏览器里另一个账号的旧登录。 */
+  accountHint?: string | null
+}
+
+/** 一行在这台手机上怎么进:按 enter 的顺序挑第一个能用的。 */
+export function pickDirectoryOpen(row: Pick<DirectoryRow, 'enter'>, deps: Pick<DirectoryOpenDeps, 'apiBase' | 'pluginSpace' | 'accountHint'>): DirectoryOpen | null {
+  for (const e of row.enter) {
+    if (e.via === 'workspace') return { kind: 'url', url: workspaceHref(deps.apiBase, e.path, deps.accountHint) }
+    if (e.via === 'entry') return { kind: 'url', url: e.url }
+    if (e.via === 'space') {
+      const spaceId = deps.pluginSpace(e.plugin)
+      if (spaceId) return { kind: 'space', spaceId }
+    }
+  }
+  return null
+}
+
+function openRow(r: DirectoryRow, deps: DirectoryOpenDeps): DirectoryOpenRow {
+  const open = pickDirectoryOpen(r, deps)
+  // 灰字规则在共享层:能用的进法按这次实际挑到的算(space 只在本机找得到 Space 时算能用)
+  const usable: DirectoryEnter['via'][] = ['workspace', 'entry']
+  if (open?.kind === 'space') usable.push('space')
+  const name = isPublicRow(r) ? pickLabel(r.names, deps.lang) || r.name : r.name
+  const pub = isPublicRow(r)
+  const label = pub ? pickLabel(r.place, deps.lang) : pickLabel(r.roleLabel, deps.lang)
+  return { id: r.id, name, icon: r.icon, platform: r.platform, public: pub, label, status: r.status, open, hint: rowHint(r, usable) }
+}
+
+/**
+ * 「打开设备界面」段里设备行之后的几组:每个组织一组(按名册里第一次出现的先后),最后一组公共 Unit。
+ * 组织行全列(没配成员页的落到插件 Space,找不到就画灰写「在桌面打开」);空组不出。
+ */
+export function directoryOpenGroups(dir: CachedDirectory | null, deps: DirectoryOpenDeps): DirectoryOpenGroup[] {
+  if (!dir) return []
+  deps = { ...deps, accountHint: dir.accountHint ?? null }
+  const orgs = new Map<string, DirectoryOpenGroup>()
+  const pub: DirectoryOpenRow[] = []
+  for (const r of dir.rows) {
+    if (isOrgRow(r) && r.group) {
+      let g = orgs.get(r.group.id)
+      if (!g) { g = { key: 'org:' + r.group.id, title: pickLabel(r.group.title, deps.lang), stale: !!dir.stale.orgs, rows: [] }; orgs.set(r.group.id, g) }
+      g.rows.push(openRow(r, deps))
+    } else if (isPublicRow(r)) pub.push(openRow(r, deps))
+  }
+  const out = [...orgs.values()]
+  if (pub.length) out.push({ key: 'public', title: '', stale: !!dir.stale.public, rows: pub })
+  return out
+}
+
+/**
+ * 「在哪运行」要的自己设备的 UnitInfo[]:所有登记在本账号名下的行(带 device 进法和 device 对象),
+ * 不只设备类 —— 名下的电脑被归成组织 / 公共行时也在这里。kind 原样带出,server 等非电脑照旧被 isRunnableUnit 滤掉。
+ */
+export function directoryDeviceUnits(dir: CachedDirectory): UnitInfo[] {
+  return dir.rows.filter((r) => !!r.device && r.enter.some((e) => e.via === 'device')).map(deviceUnitInfo)
+}
+
+/** 「打开设备界面」直连 / 中转行只画设备类的行(其余名下的行在它的组织 / 公共组里画一次)。null = 还没有名册,不滤。 */
+export function deviceRowIds(dir: CachedDirectory | null): Set<string> | null {
+  return dir ? new Set(dir.rows.filter(isDeviceRow).map((r) => r.id)) : null
+}
+
+/** 新接口桥的时限(同网页桥)。 */
+export const DIRECTORY_DEADLINE_MS = 8000
+
+/** 限时:到点没回 = 读失败(reject),不挂住轮询。 */
+export function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([p, new Promise<never>((_, reject) => { t = setTimeout(() => reject(new Error('timeout')), ms) })])
+    .finally(() => clearTimeout(t))
 }

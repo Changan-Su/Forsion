@@ -11,6 +11,20 @@ const plan = (pairs: Record<string, string>, pagesBefore: string[]): NoteRenameP
   }
 }
 
+it('updates Markdown destinations, preserves labels, titles and anchors, and ignores code, images and web links', () => {
+  const p = plan({ 'sub/Old.md': 'sub/New name.md' }, ['sub/Old.md', 'Old.md', 'sub/Host.md'])
+  const input = '[shown](Old.md?q=1#section "a title")\n\n[id]: <./Old.md> "title"\n\n' +
+    '[root](/Old.md) [web](https://example.org/Old.md) ![image](Old.md) `[example](Old.md)`\n\n~~~\n[code](Old.md)\n~~~'
+  expect(rewriteNoteRefs('[x](Old.md&#35;part)', 'sub/Host.md', 'sub/Host.md', p)).toBe('[x](New%20name.md&#35;part)')
+  const out = rewriteNoteRefs(input, 'sub/Host.md', 'sub/Host.md', p)
+  expect(out).toBe(input.replace('(Old.md?q=', '(New%20name.md?q=').replace('<./Old.md>', '<./New%20name.md>'))
+})
+
+it('preserves a relative Markdown target when the referring note moves', () => {
+  const p = plan({ 'A/Host.md': 'B/Host.md' }, ['A/Host.md', 'A/Old.md', 'B/Old.md'])
+  expect(rewriteNoteRefs('[x](./Old.md)', 'A/Host.md', 'B/Host.md', p)).toBe('[x](../A/Old.md)')
+})
+
 describe('rewriteNoteRefs — 改名', () => {
   const P = plan({ 'Foo.md': 'Bar.md' }, ['Foo.md', 'Other.md', 'S.md'])
 

@@ -1,6 +1,7 @@
 /** 搜索来源编号的引擎整链(真 loop + 内存 SQLite):web_search 的结构化来源随 tool_result 事件发出、落进
- * chat_messages.tool_results,而模型那份 tool 消息(本轮与下一轮回放)逐字是「引用锚点头 + runSearch 的 text」,
- * 来源里独有的标题一个字都进不去。 */
+ * chat_messages.tool_results,而模型那份 tool 消息(本轮与下一轮回放)逐字是「引用锚点头 + 不可信围栏里的 runSearch text」
+ * (12-07 #1061 起网页写的标题 / 摘要进 <web_data_随机码>,锚点头留在框外),来源里独有的标题一个字都进不去。 */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,11 @@ const searches = vi.fn(async () => ({
   provider: 'bocha', text: TEXT,
   results: [{ title: SENTINEL, url: URL_A, snippet: 'gentle slope.', date: '2026-10-28' }],
 }));
+/** 锚点头在框外,runSearch 的 text 原样在框里(随机码每次不同,只核结构)。 */
+function expectHeadThenFencedText(content: string): void {
+  expect(content.startsWith(HEAD)).toBe(true);
+  expect(/\n<(web_data_[0-9a-f]+)>\n([\s\S]*)\n<\/\1>$/.exec(content)?.[2]).toBe(TEXT);
+}
 let home: string;
 let payloads: any[][];
 let runId = '';
@@ -60,7 +66,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 async function turn(n: number) {
@@ -80,7 +86,7 @@ async function turn(n: number) {
 it('sources ride on the tool_result event and the stored row; the model only ever sees head + text', async () => {
   await turn(1);
   expect(searches).toHaveBeenCalledWith('hokkaido', 5, expect.objectContaining({ userId: 'u1', appId: 'tangu', modelId: 'm1' }));
-  const expected = [{ url: URL_A, site: 'hokkaido-ski.jp', title: SENTINEL, date: '2026-10-28', snippet: 'gentle slope.' }];
+  const expected = [{ retrievedAt: expect.any(Number), url: URL_A, site: 'hokkaido-ski.jp', title: SENTINEL, date: '2026-10-28', snippet: 'gentle slope.' }];
 
   const events = await listEventsFrom('web-1', 0);
   const result = events.find((e: any) => e.type === 'tool_result');
@@ -89,16 +95,17 @@ it('sources ride on the tool_result event and the stored row; the model only eve
   const rows = await query<any[]>(`SELECT tool_results FROM chat_messages WHERE id = 'a1'`);
   const stored = typeof rows[0].tool_results === 'string' ? JSON.parse(rows[0].tool_results) : rows[0].tool_results;
   expect(stored[0].metadata).toEqual({ sources: expected });
-  expect(stored[0].content).toBe(HEAD + TEXT);
+  expect(stored[0].metadata).toEqual(result?.payload?.metadata);
+  expectHeadThenFencedText(stored[0].content);
 
-  // 本轮第二发:tool 消息逐字是 head + text
+  // 本轮第二发:tool 消息逐字是落库的那一串(head + 围栏里的 text)
   const toolMsg = payloads[1].find((m: any) => m.role === 'tool');
-  expect(toolMsg.content).toBe(HEAD + TEXT);
+  expect(toolMsg.content).toBe(stored[0].content);
   expect(JSON.stringify(payloads[1])).not.toContain(SENTINEL);
 
   // 下一轮回放上一轮:同一串,来源还是进不去
   await turn(2);
   const replayed = payloads[2].filter((m: any) => m.role === 'tool');
-  expect(replayed[0].content).toBe(HEAD + TEXT);
+  expect(replayed[0].content).toBe(stored[0].content);
   expect(JSON.stringify(payloads[2])).not.toContain(SENTINEL);
 });

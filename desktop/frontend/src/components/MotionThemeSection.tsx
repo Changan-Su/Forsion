@@ -37,13 +37,15 @@ function MotionThemeCard({ id, active, tabIndex, onSelect }: { id: MotionThemeId
 }
 
 /** 四张动效主题卡(单选组)。设置 → 外观的「动效」面板把它当一块 block 放进去(AppearanceSettings.tsx)。 */
-export function MotionThemeGrid(): React.ReactElement {
+export function MotionThemeGrid({ previewOnly = false }: { previewOnly?: boolean } = {}): React.ReactElement {
   const { t } = useI18n()
-  const { theme } = useMotionPrefs()
+  const { theme: current } = useMotionPrefs()
+  const [preview, setPreview] = React.useState(current)
+  const theme = previewOnly ? preview : current
   return (
     <div className="theme-grid motion-theme-grid" role="radiogroup" aria-label={t('settings.motionTheme.title')} onKeyDown={onRadioGroupKeyDown}>
       {MOTION_THEME_IDS.map((id, i) => (
-        <MotionThemeCard key={id} id={id} active={theme === id} tabIndex={radioTabIndex(theme === id, i, true)} onSelect={() => setMotionTheme(id)} />
+        <MotionThemeCard key={id} id={id} active={theme === id} tabIndex={radioTabIndex(theme === id, i, true)} onSelect={() => previewOnly ? setPreview(id) : setMotionTheme(id)} />
       ))}
     </div>
   )

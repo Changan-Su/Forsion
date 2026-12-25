@@ -1,0 +1,296 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
+import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { resizeFromEdge, type Rect } from './windowGeometry'
+
+const start = { x: 100, y: 190, width: 350, height: 290 }
+const area = { x: -200, y: 40, width: 950, height: 760 }
+const min = { width: 260, height: 160 }
+const max = { width: 640, height: 900 }
+
+function resizeFixture() {
+  const setBounds = vi.fn((rect: Rect) => rect)
+  const surface = { setBounds, setShape: vi.fn(), send: vi.fn<(layout: MiniFreeResizeLayout) => void>(), finished: vi.fn() }
+  const gesture = createMiniFreeResize(surface)
+  const envelope = miniFreeResizeEnvelope(start, 'nw', min, max, area)!
+  const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
+  return { gesture, envelope, surface, ack }
+}
+
+describe('Windows Mini free resize surface', () => {
+  it('encloses each legal rect for the eight grips, including the work-area clamps', () => {
+    for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+      const surface = miniFreeResizeEnvelope(start, edge, min, max, area)!
+      expect(surface.x).toBeGreaterThanOrEqual(area.x)
+      expect(surface.y).toBeGreaterThanOrEqual(area.y)
+      expect(surface.x + surface.width).toBeLessThanOrEqual(area.x + area.width)
+      expect(surface.y + surface.height).toBeLessThanOrEqual(area.y + area.height)
+      for (const dx of [-1000, -20, 0, 20, 1000]) {
+        for (const dy of [-1000, -20, 0, 20, 1000]) {
+          const rect = resizeFromEdge(start, edge, dx, dy, min, max, area)
+          expect(rect.x).toBeGreaterThanOrEqual(surface.x)
+          expect(rect.y).toBeGreaterThanOrEqual(surface.y)
+          expect(rect.x + rect.width).toBeLessThanOrEqual(surface.x + surface.width)
+          expect(rect.y + rect.height).toBeLessThanOrEqual(surface.y + surface.height)
+        }
+      }
+    }
+    expect(miniFreeResizeEnvelope({ ...start, x: -500 }, 'nw', min, max, area)).toBeUndefined()
+    expect(miniFreeResizeEnvelope({ ...start, width: 650 }, 'w', min, max, area)).toBeUndefined()
+  })
+
+  it('keeps the native backing fixed, clips only acknowledged layouts, and restores the final rect on release', () => {
+    const { gesture, envelope, surface, ack } = resizeFixture()
+    const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+    const last = resizeFromEdge(start, 'nw', 35, 40, min, max, area)
+    gesture.start(start, envelope, 0, 'nw')
+    const priming = surface.send.mock.lastCall![0].id
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ right: 0, bottom: 0 })
+    expect(surface.setBounds).not.toHaveBeenCalled()
+    expect(gesture.request(first)).toBe(true)
+    ack()
+    expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+    expect(surface.send.mock.lastCall![0].rect).toEqual({ ...first, x: first.x - envelope.x, y: first.y - envelope.y })
+    expect(gesture.request(last)).toBe(true)
+    expect(gesture.bounds()).toEqual(last)
+    expect(gesture.release()).toBe(true)
+    const clipBefore = surface.setShape.mock.calls.length
+    gesture.painted(priming)
+    expect(surface.setShape).toHaveBeenCalledTimes(clipBefore)
+    ack()
+    expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...first, x: first.x - envelope.x, y: first.y - envelope.y }])
+    expect(surface.setBounds).toHaveBeenCalledTimes(1)
+    ack()
+    expect(surface.setBounds.mock.calls).toEqual([[envelope], [last]])
+    expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...last, x: 0, y: 0 }])
+    expect(surface.send.mock.lastCall![0].rect).toBeNull()
+    expect(surface.finished).toHaveBeenCalledWith(last, 0)
+    expect(gesture.bounds()).toBeUndefined()
+  })
+
+  it('restores the requested rect if paint stalls and disregards a late callback', () => {
+    vi.useFakeTimers()
+    try {
+      const { gesture, envelope, surface } = resizeFixture()
+      gesture.start(start, envelope, 0, 'nw')
+      const priming = surface.send.mock.lastCall![0].id
+      gesture.request(envelope)
+      vi.runAllTimers()
+      gesture.painted(priming)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      expect(surface.send.mock.lastCall![0].rect).toBeNull()
+      expect(gesture.request(start)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends a fast gesture without reserving space after the pointer is released', () => {
+    const { gesture, envelope, surface } = resizeFixture()
+    const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+    gesture.start(start, envelope, 0, 'nw')
+    const priming = surface.send.mock.lastCall![0].id
+    gesture.request(requested)
+    expect(gesture.release()).toBe(true)
+    gesture.painted(priming)
+    expect(surface.setBounds.mock.calls).toEqual([[requested]])
+    expect(surface.send.mock.lastCall![0].rect).toBeNull()
+  })
+
+  it('keeps a 125% DPI backing when a non-dragged side rounds out by one DIP', () => {
+    const { gesture, surface, ack } = resizeFixture()
+    const initial = { x: 160, y: 164, width: 340, height: 331 }
+    const logicalBacking = { x: 0, y: 164, width: 500, height: 331 }
+    const first = { x: 105, y: 164, width: 395, height: 331 }
+    const end = { x: 97, y: 164, width: 403, height: 331 }
+    const rounded = { ...logicalBacking, height: 332 }
+    surface.setBounds.mockReturnValueOnce(rounded)
+    gesture.start(initial, logicalBacking, 0, 'w')
+    gesture.request(first)
+    ack()
+    ack()
+    gesture.request(end)
+    ack()
+    gesture.release()
+    expect(surface.setBounds.mock.calls).toEqual([[logicalBacking], [end]])
+    expect(surface.finished).toHaveBeenCalledWith(end, 0)
+  })
+
+  it('uses the actual rounded native origin for each logical layout and clip', () => {
+    const { gesture, envelope, surface, ack } = resizeFixture()
+    const actual = { x: envelope.x - 1, y: envelope.y - 1, width: envelope.width + 1, height: envelope.height + 1 }
+    const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+    const end = resizeFromEdge(start, 'nw', -30, -40, min, max, area)
+    surface.setBounds.mockReturnValueOnce(actual)
+    gesture.start(start, envelope, 0, 'nw')
+    gesture.request(first)
+    ack()
+    const firstLayout = { ...first, x: first.x - actual.x, y: first.y - actual.y }
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: firstLayout, right: 0, bottom: 0 })
+    ack()
+    expect(surface.setShape.mock.lastCall![0]).toEqual([firstLayout])
+    gesture.request(end)
+    const endLayout = { ...end, x: end.x - actual.x, y: end.y - actual.y }
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: endLayout, right: 0, bottom: 0 })
+    ack()
+    expect(surface.setShape.mock.lastCall![0]).toEqual([endLayout])
+    gesture.release()
+    expect(surface.setBounds.mock.calls).toEqual([[envelope], [end]])
+  })
+
+  it('keeps the two origin-moving handoffs covered until the matching viewport is painted', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const visible = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const removeOpening = vi.fn()
+      const removeClosing = vi.fn()
+      const cover = vi.fn().mockResolvedValueOnce(removeOpening).mockResolvedValueOnce(removeClosing)
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
+      gesture.start(start, envelope, 0, 'nw')
+      expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...start, x: 0, y: 0 }])
+      expect(surface.send).not.toHaveBeenCalled()
+      expect(gesture.request(visible)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      ack()
+      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      ack()
+      expect(removeOpening).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeOpening).toHaveBeenCalledTimes(1)
+      expect(surface.setShape.mock.invocationCallOrder.at(-1)!).toBeLessThan(removeOpening.mock.invocationCallOrder[0])
+      ack()
+      gesture.release()
+      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [visible]])
+      expect(surface.send.mock.lastCall![0].rect).toBeNull()
+      ack()
+      expect(removeClosing).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeClosing).toHaveBeenCalledTimes(1)
+      expect(gesture.bounds()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('paints the final card under the backing when a fast release arrives during opening', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const opening = vi.fn(), closing = vi.fn()
+      const cover = vi.fn().mockResolvedValueOnce(opening).mockResolvedValueOnce(closing)
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
+      gesture.start(start, envelope, 16, 'nw')
+      gesture.request(requested)
+      gesture.release()
+      await vi.advanceTimersByTimeAsync(0)
+      const priming = surface.send.mock.lastCall![0].id
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      ack()
+      expect(surface.send.mock.lastCall![0].viewport).toEqual({ width: envelope.width, height: envelope.height })
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(opening).toHaveBeenCalledTimes(1)
+      ack()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cover.mock.lastCall?.[0]).toEqual(requested)
+      const compact = surface.send.mock.lastCall![0].id
+      gesture.release()
+      gesture.painted(priming)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
+        viewport: { width: requested.width, height: requested.height } })
+      expect(closing).not.toHaveBeenCalled()
+      gesture.painted(compact)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(closing).toHaveBeenCalledTimes(1)
+      expect(gesture.bounds()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cleans up one Mini cover independently of another active Mini', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = resizeFixture(), second = resizeFixture()
+      const removeFirst = vi.fn(), removeSecond = vi.fn()
+      const a = createMiniFreeResize({ ...first.surface, cover: vi.fn().mockResolvedValue(removeFirst) })
+      const b = createMiniFreeResize({ ...second.surface, cover: vi.fn().mockResolvedValue(removeSecond) })
+      a.start(start, first.envelope, 16, 'nw')
+      b.start(start, second.envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(0)
+      const firstPaint = first.surface.send.mock.lastCall![0].id
+      a.dispose()
+      a.painted(firstPaint)
+      expect(removeFirst).toHaveBeenCalledTimes(1)
+      expect(first.surface.setBounds).not.toHaveBeenCalled()
+      expect(removeSecond).not.toHaveBeenCalled()
+      b.painted(second.surface.send.mock.lastCall![0].id)
+      expect(second.surface.setBounds).toHaveBeenCalledWith(second.envelope)
+      b.dispose()
+      expect(removeSecond).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('returns a stalled held gesture to the fallback so subsequent moves are not swallowed', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const remove = vi.fn()
+      const gesture = createMiniFreeResize({ ...surface, cover: vi.fn().mockResolvedValue(remove) })
+      gesture.start(start, envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(gesture.request(envelope)).toBe(false)
+      expect(gesture.release()).toBe(false)
+      expect(surface.setBounds.mock.calls).toEqual([[start]])
+      expect(gesture.bounds()).toBeUndefined()
+      expect(remove).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts ordinary paint if a transient cover never prepares', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const cover = vi.fn<(rect: Rect, origin: Rect, radius: number, signal: AbortSignal) => Promise<undefined>>(
+        () => new Promise(() => {}),
+      )
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      gesture.start(start, envelope, 0, 'nw')
+      await vi.advanceTimersByTimeAsync(250)
+      expect(cover.mock.lastCall![3].aborted).toBe(true)
+      expect(surface.send.mock.lastCall![0].rect).toEqual({ ...start, x: 0, y: 0 })
+      gesture.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([{ width: 2, height: 0 }, { width: 0, height: -1 }])(
+    'abandons the fixed surface when native rounding materially changes or clips the envelope (%j)', (delta) => {
+      const { gesture, envelope, surface, ack } = resizeFixture()
+      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      surface.setBounds.mockReturnValueOnce({
+        ...envelope,
+        width: envelope.width + delta.width,
+        height: envelope.height + delta.height,
+      })
+      gesture.start(start, envelope, 0, 'nw')
+      gesture.request(requested)
+      ack()
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.send.mock.lastCall![0].rect).toBeNull()
+      expect(gesture.request(start)).toBe(false)
+    })
+})

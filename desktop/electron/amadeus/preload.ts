@@ -1,3 +1,4 @@
+import { createHostPreload } from '../pluginHostPreload'
 import { ONLINE_LANDING_IPC as LANDING } from '@amadeus-shared/onlineLanding'
 // The only bridge between the sandboxed renderer and the main process.
 // Exposes a minimal, typed `window.amadeusLocal` surface — no raw ipcRenderer, no Node.
@@ -11,6 +12,8 @@ import { ASSET_SCHEME } from '@amadeus-shared/assets'
 import { SYNC_IPC } from './sync/ipcKeys'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { cloudPresent } from '../cloudPresent'
+
+export const hostPreload = createHostPreload(ipcRenderer)
 
 const subscribe = <T>(channel: string, cb: (payload: T) => void): (() => void) => {
   const listener = (_event: IpcRendererEvent, payload: T): void => cb(payload)
@@ -93,8 +96,16 @@ const api: AmadeusApi = {
   saveVaultBytes: (filePath, bytes) => ipcRenderer.invoke(IPC.saveVaultBytes, filePath, bytes),
   readVaultBytes: (filePath) => ipcRenderer.invoke(IPC.readVaultBytes, filePath),
   statPath: (filePath) => ipcRenderer.invoke(IPC.statPath, filePath),
+  docCommit: (filePath, bytes, options) => ipcRenderer.invoke(IPC.docCommit, filePath, bytes, options),
+  docRead: (filePath) => ipcRenderer.invoke(IPC.docRead, filePath),
+  docId: (filePath) => ipcRenderer.invoke(IPC.docId, filePath),
+  docVersions: (filePath) => ipcRenderer.invoke(IPC.docVersions, filePath),
+  docReadVersion: (filePath, versionId) => ipcRenderer.invoke(IPC.docReadVersion, filePath, versionId),
   exportExternalPdf: (p, name, bytes) => ipcRenderer.invoke(IPC.exportExternalPdf, p, name, bytes),
   readExternalPdf: (p, annotations) => ipcRenderer.invoke(IPC.readExternalPdf, p, annotations),
+  readExternalOffice: (p) => ipcRenderer.invoke(IPC.readExternalOffice, p),
+  openExternalWithSystem: (p) => ipcRenderer.invoke(IPC.openExternalWithSystem, p),
+  openVaultFileWithSystem: (rel) => ipcRenderer.invoke(IPC.openVaultFileWithSystem, rel),
   writeExternalPdfAnnotations: (p, bytes, backup) => ipcRenderer.invoke(IPC.writeExternalPdfAnnotations, p, bytes, backup),
   saveAttachment: (pagePath, fileName, bytes, opts) =>
     ipcRenderer.invoke(IPC.saveAttachment, pagePath, fileName, bytes, opts),
@@ -120,6 +131,7 @@ const api: AmadeusApi = {
   patchMark: (pagePath: string, raw: string, occ: number, next: string) => ipcRenderer.invoke(IPC.patchMark, pagePath, raw, occ, next),
   pagesByTag: (tag) => ipcRenderer.invoke(IPC.pagesByTag, tag),
   deletePage: (pagePath) => ipcRenderer.invoke(IPC.deletePage, pagePath),
+  transferEntry: (request) => ipcRenderer.invoke(IPC.transferEntry, request),
   movePage: (pagePath, destFolder) => ipcRenderer.invoke(IPC.movePage, pagePath, destFolder),
   resolveEmbed: (target, sourcePath) => ipcRenderer.invoke(IPC.resolveEmbed, target, sourcePath),
   blockBacklinks: (target) => ipcRenderer.invoke(IPC.blockBacklinks, target),
@@ -138,6 +150,7 @@ const api: AmadeusApi = {
   restorePageHistory: (pagePath, id, base) => ipcRenderer.invoke(IPC.restorePageHistory, pagePath, id, base),
   pageIcons: () => ipcRenderer.invoke(IPC.pageIcons),
   pageAliases: () => ipcRenderer.invoke(IPC.pageAliases),
+  unresolvedLinks: () => ipcRenderer.invoke(IPC.unresolvedLinks),
   unlinkedMentions: (pagePath) => ipcRenderer.invoke(IPC.unlinkedMentions, pagePath),
   linkMention: (pagePath, hit, inner) => ipcRenderer.invoke(IPC.linkMention, pagePath, hit, inner),
   fetchLinkMeta: (url) => ipcRenderer.invoke(IPC.fetchLinkMeta, url),
@@ -171,12 +184,14 @@ const api: AmadeusApi = {
       ipcRenderer.removeListener(IPC.fileChange, listener)
     }
   },
-  readPluginData: (pluginId) => ipcRenderer.invoke(IPC.pluginDataRead, pluginId),
-  pluginStorage: (req) => ipcRenderer.invoke(IPC.pluginStorage, req),
+  readPluginData: hostPreload.data.readPluginData,
+  peekPluginData: hostPreload.data.peekPluginData,
+  pluginStorage: hostPreload.data.pluginStorage,
   // 地址同步拼(img / video 直接用),主进程资源协议按同一格式解:amadeus-asset://plugin-data/<id>/<逐段编码的路径>
   pluginStorageUrl: (pluginId, rootRel) => `${ASSET_SCHEME}://plugin-data/${encodeURIComponent(pluginId)}/${String(rootRel).split('/').map(encodeURIComponent).join('/')}`,
-  writePluginData: (pluginId, text, opts) => ipcRenderer.invoke(IPC.pluginDataWrite, pluginId, text, opts?.backup === true ? { backup: true } : undefined),
+  writePluginData: hostPreload.data.writePluginData,
   listPlugins: () => ipcRenderer.invoke(IPC.listPlugins),
+  inspectLocalPlugins: () => ipcRenderer.invoke(IPC.listPlugins, 'inspect'),
   pluginFileExtensions: () => ipcRenderer.invoke(IPC.pluginFileExtensions),
   onPluginFileExtensionsChanged: (cb) => subscribe(IPC.pluginFileExtensionsChanged, cb),
   openPluginsFolder: (dir) => ipcRenderer.invoke(IPC.openPluginsFolder, dir),
@@ -185,11 +200,17 @@ const api: AmadeusApi = {
   trashRestore: (id) => ipcRenderer.invoke(IPC.trashRestore, id),
   bundleAgentOwned: (pluginId, slug) => ipcRenderer.invoke(IPC.bundleAgentOwned, pluginId, slug),
   pluginNetRequest: (pluginId, url, init) => ipcRenderer.invoke(IPC.pluginNetRequest, pluginId, url, init),
+  pluginNetDownload: (id, pluginId, url, path, init, onProgress) => {
+    const off = onProgress && subscribe<{ id: string; bytes: number; total: number | null }>(IPC.pluginNetDownloadProgress, (p) => { if (p.id === id) onProgress({ bytes: p.bytes, total: p.total }) })
+    return ipcRenderer.invoke(IPC.pluginNetDownload, id, pluginId, url, path, init).finally(() => off?.())
+  },
+  pluginNetDownloadCancel: (id, vaultSwitch) => ipcRenderer.invoke(IPC.pluginNetDownloadCancel, id, vaultSwitch === true),
   pluginSecrets: (op, pluginId, key, value) => ipcRenderer.invoke(IPC.pluginSecrets, op, pluginId, key, value),
   revealInFileManager: (targetPath) => ipcRenderer.invoke(IPC.revealInFileManager, targetPath),
   readDatabase: (pagePath, ref) => ipcRenderer.invoke(IPC.dbRead, pagePath, ref),
   writeDatabase: (dbPath, data) => ipcRenderer.invoke(IPC.dbWrite, dbPath, data),
-  writeDatabaseCas: (dbPath, data, baseVersion) => ipcRenderer.invoke(IPC.dbWriteCas, dbPath, data, baseVersion),
+  writeDatabaseCas: (dbPath, data, baseVersion, opts) => ipcRenderer.invoke(IPC.dbWriteCas, dbPath, data, baseVersion, opts),
+  findDatabaseByTableId: (tableId, hintPath) => ipcRenderer.invoke(IPC.dbFindByTableId, tableId, hintPath),
   readDrawing: (pagePath, ref) => ipcRenderer.invoke(IPC.drawingRead, pagePath, ref),
   writeDrawing: (drawingPath, source, base) => ipcRenderer.invoke(IPC.drawingWrite, drawingPath, source, base),
   readTextFile: (filePath) => ipcRenderer.invoke(IPC.readTextFile, filePath),
@@ -199,6 +220,7 @@ const api: AmadeusApi = {
   listPageProps: (folder) => ipcRenderer.invoke(IPC.listPageProps, folder),
   setPageFrontmatter: (pagePath, patch, strict) => ipcRenderer.invoke(IPC.setPageFrontmatter, pagePath, patch, strict),
   renamePageFile: (oldPath, newBaseName, rememberOpened) => ipcRenderer.invoke(IPC.renamePageFile, oldPath, newBaseName, rememberOpened),
+  renameAttachmentFile: (oldPath, name) => ipcRenderer.invoke(IPC.renameAttachmentFile, oldPath, name),
   renameDbFile: (oldPath, newBaseName) => ipcRenderer.invoke(IPC.renameDbFile, oldPath, newBaseName),
 }
 

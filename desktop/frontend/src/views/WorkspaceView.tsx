@@ -1,13 +1,16 @@
+import { ActivitySide } from './activity/ActivityView'
+import { LibraryBack, LibraryColumn } from './Library'
+import { setActiveSpace, WINDOW_SPACE_ID } from '@lcl/engine'
 import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
 import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
  * 统一「工作区」视图 + 统一「大纲」视图 —— 会话列表 / 工作区文件 / 笔记库(以及 目录 / Amadeus 大纲)
  * 底层合并为两套共享视图。模式体全部**包裹复用**现有组件(SessionsView / FilesPanel / AmadeusPagesView /
- * TocView / AmadeusOutlineView),本文件只负责按档位挑哪一个来渲染。
+ * TocView / AmadeusOutlineView / AgentsRosterView),本文件只负责按档位挑哪一个来渲染。
  *
  * **档位由 Space 写死**(2026-10-03 锁档,用户拍板):条目的 `params.mode`(内置 Space 与配方都这么写)
  * 就是这个视图显示什么,不再跟着主区活动标签换档,头部那个切档菜单也一并撤了 —— 固定 View 的前提是
- * 「左栏永远是这个 Space 的那张列表」。条目没带 mode(老的插件配方)才回落旧的自动规则(workspaceMode.ts):
+ * 「左栏永远是这个 Space 的那张列表」。Tangu 会话列表有名册这一级,随主区的 Agents 标签进出。条目没带 mode(老的插件配方)才回落旧的自动规则(workspaceMode.ts):
  * 主视图硬规则 → 本 Space 的默认档(SpaceDefinition.autoWorkspaceMode);右栏恒为文件。
  */
 import { Fragment, useMemo, useState, useEffect, useReducer, useRef, type ReactNode } from 'react'
@@ -30,7 +33,8 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 import { AmadeusPagesView, AmadeusOutlineView, ScopedPageOutline } from '../amadeusViews'
 import { usePageStore } from '@amadeus/store/pageStore'
 import type { WorkspaceDescriptor } from '../types'
-import { autoWorkspaceMode, resolveWorkspaceModes, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
+import { useActiveMainType } from './activeMainType'
+import { AUTOMATION_WORKSPACE_MODE, autoWorkspaceMode, resolveWorkspaceModes, tanguDrill, workspaceKeyForPath, type WorkspaceModeEx } from './workspaceMode'
 import { useCodeStudio } from '../stores/codeStudioStore'
 import { VaultSideSwitch } from '../components/VaultSideSwitch'
 import { SidebarRow } from '../components/SidebarRow'
@@ -42,6 +46,7 @@ import { ensureAmadeusReady } from '../amadeusPlugins'
 import { EmptyState } from '../components/EmptyState'
 import { hostListEmpty, isEmptySpace } from './hostListEmpty'
 import { AnimatedCollapse } from '../components/AnimatedUI'
+import { useFileLocate } from '../hostFileLocate'
 
 registerMessages({
   'wsview.all': { zh: '全部', en: 'All' },
@@ -67,13 +72,6 @@ registerMessages({
   'wsview.phone.hintBoth': { zh: '向左滑动一行：{actions}。长按右下角的按钮：{more}。', en: 'Swipe a row left: {actions}. Press and hold the button at the bottom right: {more}.' },
 })
 
-/** 当前活动主 leaf 的视图类型(订阅 mainTabs 驱动重算;焦点在侧栏时 activeMainPanel 有组内回退)。 */
-function useActiveMainType(): string | null {
-  useWorkspace((s) => s.mainTabs)
-  const api = useWorkspace.getState().api
-  const am = api ? activeMainPanel(api) : null
-  return am ? (((am.params ?? {}) as { __type?: string }).__type ?? null) : null
-}
 
 /** 当前主区打开的文件绝对路径 —— 文件面板据此把它所在的工作区置顶。
  *  两个来源就够:文件预览标签页(params.path)与 Coding Space 当前文件。
@@ -92,7 +90,8 @@ function useCurrentFilePath(): string | null {
 /** 文件模式体:appStore 接线(≈ 原 FilesView),编辑器场景注入合成的 vault 工作区并定位笔记目录。
  *  vault 场景「进入的工作区」用本地 state(初始/跟随 vault),不写全局 activeWorkspaceKey(那是会话侧的联动)。
  *  sideFilter(左栏胶囊):cloud=只看云端工作区,local=只看本地(不混);undefined=不过滤(右栏)。 */
-function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir: string | null } | null; sideFilter?: 'local' | 'cloud' }) {
+function FilesBody({ vaultCtx, sideFilter, leafId }: { vaultCtx: { root: string; noteDir: string | null } | null; sideFilter?: 'local' | 'cloud'; leafId: string }) {
+  const fileLocate = useFileLocate((s) => s.request?.leafId === leafId ? s.request : null)
   const s = useApp(useShallow((state) => ({
     setFilePreview: state.setFilePreview,
     activeWorkspaceKey: state.activeWorkspaceKey,
@@ -128,30 +127,61 @@ function FilesBody({ vaultCtx, sideFilter }: { vaultCtx: { root: string; noteDir
     : s.setFilePreview
   // 置顶「当前打开文件所在的工作区」;编辑器场景的 vault 工作区本来就排在首位,直接用它。
   const curFile = useCurrentFilePath()
-  const pinnedWorkspaceKey = vaultKey ?? workspaceKeyForPath(workspaces, curFile)
+  const project = useCodeStudio(state => state.activeProject)
+  const studio = mainType === 'code-studio' && project && !sideFilter && !vaultCtx
+    ? { key: project, path: project, kind: 'local' as const, name: project.split(/[\\/]/).pop() || project }
+    : null
+  const pinnedWorkspaceKey = studio?.key ?? vaultKey ?? workspaceKeyForPath(workspaces, curFile)
+  // Files opened outside a registered project get a temporary containing folder in this panel.
+  // It is never registered as a project or assigned to the current conversation.
+  const all = studio ? [studio] : workspaces
+  const filePath = fileLocate?.path
+  const locatedKey = workspaceKeyForPath(all, filePath)
+  const temporary = useMemo<WorkspaceDescriptor | null>(() => {
+    if (!filePath || locatedKey) return null
+    const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+    const parent = filePath.slice(0, index || 1)
+    const path = /^[a-z]:$/i.test(parent) ? filePath.slice(0, index + 1) : parent
+    return { key: `locate:${path}`, path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, kind: 'local' }
+  }, [filePath, locatedKey])
+  const locateKey = locatedKey ?? temporary?.key
   const FilesPanel = readTanguShell()?.FilesPanel
   if (!FilesPanel) return null
   return (
     <FilesPanel
-      workspaces={workspaces}
+      workspaces={temporary ? [temporary, ...all] : all}
       onOpenPreview={onOpenPreview}
-      activeWorkspaceKey={vaultCtx ? localKey : s.activeWorkspaceKey}
-      onEnterWorkspace={(key) => (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key))}
+      activeWorkspaceKey={studio?.key ?? (vaultCtx ? localKey : s.activeWorkspaceKey)}
+      onEnterWorkspace={(key) => { if (key !== temporary?.key) (vaultCtx ? setLocalKey(key) : s.setActiveWorkspaceKey(key)) }}
       expandToPath={vaultCtx?.noteDir ?? null}
-      pinnedWorkspaceKey={pinnedWorkspaceKey}
+      pinnedWorkspaceKey={temporary?.key ?? pinnedWorkspaceKey}
+      locate={fileLocate && !fileLocate.handled && locateKey ? { path: fileLocate.path, key: locateKey, n: fileLocate.n } : undefined}
+      onLocated={(n) => useFileLocate.setState((s) => s.request?.n === n ? { request: { ...s.request, handled: true } } : s)}
     />
   )
 }
 
-export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?: WorkspaceModeEx }) {
+export function WorkspaceView(props: ViewProps & { defaultMode?: WorkspaceModeEx }) {
+  const main = useActiveMainType()
+  const show = props.leaf.loc === 'left' && main === 'activity' && !props.defaultMode
+  return <>
+    {show && <ActivitySide />}
+    <div style={{ display: show ? 'none' : 'contents' }}><WorkspaceContent {...props}/></div>
+  </>
+}
+
+function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: WorkspaceModeEx }) {
   const { t } = useI18n()
   const hasNotes = amadeusAvailable()
   // 轨道 / 会话列表两种模式是 Tangu 交出来的(核心插件化 2e-5)。老档案(products/amadeus.json)上 sessionsAvailable() 缺省为真、
   // Tangu 却没激活:只看前者会落一片空白侧栏,所以两样都要有才算有会话模式,没有就改道到笔记 / 文件
   const tangu = readTanguSidebarModes()
   const hasSessions = sessionsAvailable() && !!tangu
-  const mainType = useActiveMainType()
+  const spaceId = useSpaceStore((s) => s.activeSpaceId)
+  const canReturn = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus'))
+  const compact = useListFirst()
   const loc = leaf.loc
+  const mainType = useActiveMainType((spaceId === 'tangu' || (spaceId === 'amadeus' && !compact)) && loc === 'left')
   // 插件列表源(P2):活着的源集合 —— 写死的档 / 回落档落到已死的源(插件被禁)时回退,
   // 不渲染死模式(与 layoutViewsAllRegistered 同类防线:params.mode 随布局持久化,可能指向已卸载的源)。
   const liveSources = usePluginStore((s) => s.listSources)
@@ -171,12 +201,18 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   // 指向的插件源已死同样回退 auto 常规路。
   const declared = mainType ? getView(mainType)?.workspaceSource ?? null : null
   const declaredLive = declared && (!declared.startsWith('plugin:') || sourceAlive(declared)) ? declared : null
-  const auto = autoWorkspaceMode(loc, mainType, spaceAuto, declaredLive)
+  // 名册只在下方 Tangu 的会话档里临时显示,不能变成其它 Space 的自动档。
+  const auto = autoWorkspaceMode(loc, mainType, spaceAuto, declaredLive === 'agents' ? null : declaredLive)
   const resolvedModes = resolveWorkspaceModes(override, auto, hasNotes)
   const availableMode = (mode: WorkspaceModeEx): WorkspaceModeEx => (mode === 'sessions' || mode === 'orbits') && !hasSessions
     ? hasNotes ? 'notes' : liveSources.length ? `plugin:${liveSources[0].pluginId}:${liveSources[0].item.id}` : 'files'
     : mode
   const mode = availableMode(resolvedModes.active)
+  const drill = tanguDrill(spaceId, loc, mode, declaredLive)
+  const Roster = drill === 'agents' ? tangu?.Agents : null
+  // 自动化下钻:「← 自动化」头 + 原来那份规则列表源(declaredLive 已保证源活着)。
+  const automationSrc = drill === 'automation' ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === AUTOMATION_WORKSPACE_MODE)?.item ?? null : null
+  const AutomationDrill = automationSrc ? tangu?.Automation ?? null : null
 
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultKind = usePageStore(vaultKindOf)
@@ -197,18 +233,29 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
     ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === mode)?.item ?? null
     : null
 
+  const codingRoot = useCodeStudio(s=>s.activeProject)
+  if (loc === 'left' && spaceId === 'tangu' && (mainType === 'code-studio' || mainType === 'image-studio')) {
+    const type = mainType === 'image-studio' ? 'image-studio-assets' : codingRoot ? 'chat' : 'coding-navigation'
+    const Side = getView(type)?.factory
+    if (Side) return <Side key={type} leaf={leaf} params={type === 'chat' ? {studio:true, followActive:true} : {}} />
+  }
   const body: ReactNode =
-    pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
+    Roster ? <Roster />
+    : AutomationDrill && automationSrc ? <AutomationDrill><PluginListBody key={AUTOMATION_WORKSPACE_MODE} src={automationSrc} stateKey={AUTOMATION_WORKSPACE_MODE} /></AutomationDrill>
+    : pluginSrc ? <PluginListBody key={mode} src={pluginSrc} stateKey={mode} />
     : mode === 'orbits' ? (tangu && <tangu.Orbits sideFilter={sideFilter} />)
     : mode === 'sessions' ? (tangu && <tangu.Sessions sideFilter={sideFilter} />)
-    : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} />
+    : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} leafId={leaf.id} />
     : hasNotes ? <AmadeusPagesView />
     : <div className="t2sw-empty">{t('workspace.notesUnavailable')}</div>
 
+  const library = loc === 'left' && spaceId === 'amadeus' && mode === 'notes' && (mainType === 'library-shared' || mainType === 'library-work')
   return (
     <div className="t2sw">
-      {loc === 'left' && <VaultSideSwitch />}
-      <div className="t2sw-body">{body}</div>
+      {loc === 'left' && spaceId === 'forsion-penzor' && canReturn && !WINDOW_SPACE_ID && !compact && <LibraryBack back={() => setActiveSpace('amadeus')} />}
+      {loc === 'left' && !library && !Roster && !AutomationDrill && <VaultSideSwitch />}
+      <div className="t2sw-body" style={library ? { display: 'none' } : undefined}>{body}</div>
+      {library && <LibraryColumn />}
     </div>
   )
 }
@@ -302,7 +349,12 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   //   ②订阅 effect 以 vaultRoot 为键 —— 库落地/切库(Local↔Cloud)都重订阅,插件借机重读。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   useEffect(() => { if (amadeusAvailable()) ensureAmadeusReady() }, [])
-  useEffect(() => src.subscribe(() => force()), [src, vaultRoot])
+  const revision = useRef(0)
+  useEffect(() => src.subscribe(() => {
+    revision.current++
+    setMenu(null)
+    force()
+  }), [src, vaultRoot])
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState<string | null>(null)
   const [menu, setMenu] = useState<CtxMenu>(null)
@@ -319,7 +371,7 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   const [dropAt, setDropAt] = useState<{ key: string; position: ListDropPosition } | null>(null)
   const [more, setMore] = useState<ReadonlySet<string>>(new Set()) // 点过「查看更多」的组
   // 源换了(插件切换/禁用重启)→ 过滤态跟着重置,免得拿旧源的分组键去查新源。
-  useEffect(() => { setQuery(''); setGroup(null); setMenu(null); setRenaming(null); setSearching(false); setMore(new Set()) }, [src])
+  useEffect(() => { setQuery(''); setGroup(null); setMenu(null); setRenaming(null); setSearching(false); setMore(new Set()) }, [src, vaultRoot])
 
   const groups = src.groups?.() ?? []
   const activeGroup = groups.find((item) => item.key === group)
@@ -550,11 +602,18 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
     const cut = own.findIndex((action) => action.danger)
     return cut < 0 ? [...own, rename] : [...own.slice(0, cut), rename, ...own.slice(cut)]
   }
+  const snapshotActions = (actions: ListAction[]) => {
+    const version = revision.current
+    return actions.map(action => ({
+      id: action.id, label: action.label, danger: action.danger, icon: resolveIcon(action.icon),
+      run: () => { if (revision.current === version && vaultRoot === usePageStore.getState().vaultRoot) action.run() },
+    }))
+  }
   const contextMenu = (actions: ListAction[]) => (e: React.MouseEvent<HTMLElement>): void => {
     if (!actions.length) return
     e.preventDefault(); e.stopPropagation()
     menuOpener.current = e.currentTarget
-    setMenu({ x: e.clientX, y: e.clientY, items: actions.map((action) => ({ label: action.label, danger: action.danger, run: action.run })) })
+    setMenu({ x: e.clientX, y: e.clientY, items: snapshotActions(actions) })
   }
   const menuItems = (actions: ListAction[]) => actions.map((action) => ({ id: action.id, label: action.label, danger: action.danger, onSelect: action.run }))
   const finishRename = (it: ListItem, next: string | null): void => {
@@ -729,7 +788,7 @@ export function PluginListBody({ src, stateKey }: { src: HostListSource; stateKe
   })()
   const moreMenu = (at: { x: number; y: number }): void => {
     menuOpener.current = null
-    setMenu({ x: at.x, y: at.y, items: secondary.map((action) => ({ label: action.label, danger: action.danger, run: action.run })) })
+    setMenu({ x: at.x, y: at.y, items: snapshotActions(secondary) })
   }
   const primaryLabelRef = useRef<HTMLSpanElement>(null)
   const fabIcon = ((): ReactNode => { const icon = resolveIcon(primary?.icon); return icon && typeof icon !== 'string' ? icon : <Plus /> })()

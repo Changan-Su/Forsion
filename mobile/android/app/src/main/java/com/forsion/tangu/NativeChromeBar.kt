@@ -173,12 +173,16 @@ internal fun NativeChromeBar(state: ChromeState, insets: Insets, onPlate: PlateS
                     val capMax = if (state.capLeftMax > 0) Modifier.widthIn(max = state.capLeftMax.dp) else Modifier
                     if (state.left || state.title.isNotBlank()) Capsule("capLeft", look, onPlate, Modifier.weight(1f, fill = false).then(capMax)) {
                         if (state.left) CapsuleIconButton("left", state.labels.getValue("left"), state.icons.left, fg) { onAction("left") }
+                        // a direct chat: the contact's avatar and name, its status under the name; a tap opens its profile (`title`)
+                        state.titleAvatar?.let { TitleAvatar(it, Color(theme.muted), lead = !state.left, onClick = if (state.titleTap) ({ onAction("title") }) else null) }
                         CapsuleTitle(
-                            state.title, fg, lead = !state.left, sub = state.titleSub, subColor = Color(theme.muted),
-                            more = state.icons.titleMore.takeIf { state.titleTap }, onTap = if (state.titleTap) ({ onAction("title") }) else null,
+                            state.title, fg, lead = !state.left && state.titleAvatar == null, sub = state.titleSub, subColor = Color(theme.muted),
+                            more = state.icons.titleMore.takeIf { state.titleTap && !state.titleStack }, onTap = if (state.titleTap) ({ onAction("title") }) else null,
+                            stack = state.titleStack,
                         )
                     } else Spacer(Modifier.width(0.dp)) // keeps the other capsule at the trailing edge
                     if (state.rightCapsule(rail)) Capsule("capRight", look, onPlate, Modifier.padding(start = CAPSULE_BETWEEN)) {
+                        if (state.chip.isNotBlank()) ChipButton(state.chip, fg, if (state.chipDot) Color(theme.warning) else null) { onAction("chip") }
                         if (state.search.isNotBlank()) CapsuleIconButton("search", state.search, state.icons.search, fg) { onAction("search") }
                         if (state.right) CapsuleIconButton("right", state.labels.getValue("right"), state.icons.right, fg) { onAction("right") }
                         // One tab = nothing to switch between: the count would only take a slot.
@@ -228,8 +232,22 @@ private fun Capsule(id: String, look: CapsuleLook, onPlate: PlateSink, modifier:
 @Composable
 private fun RowScope.CapsuleTitle(
     title: String, color: Color, lead: Boolean, sub: String = "", subColor: Color = color, more: NativeIconSpec? = null, onTap: (() -> Unit)? = null,
+    stack: Boolean = false,
 ) {
     if (title.isBlank()) return
+    // a direct chat (mock-up A): name on top, its status under it in a quieter, smaller line
+    if (stack) {
+        Column(
+            Modifier.weight(1f, fill = false).height(40.dp)
+                .then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap).testTag("nativeChrome.titleButton") else Modifier)
+                .padding(start = if (lead) 14.dp else 2.dp, end = 14.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(title, Modifier.testTag("nativeChrome.title"), color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp)
+            if (sub.isNotBlank()) Text(sub, Modifier.testTag("nativeChrome.titleSub"), color = subColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+        }
+        return
+    }
     Row(
         Modifier.weight(1f, fill = false).height(40.dp).clip(CircleShape)
             .then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap).testTag("nativeChrome.titleButton") else Modifier)
@@ -305,6 +323,44 @@ private fun AvatarButton(account: ChromeAccount, accent: Color, onClick: () -> U
     }
 }
 
+/** A direct chat's contact avatar at the head of the left capsule: picture, else the initial on a neutral disc. */
+@Composable
+private fun TitleAvatar(contact: ChromeAccount, muted: Color, lead: Boolean, onClick: (() -> Unit)?) {
+    val picture = rememberPng(contact.png)
+    Box(
+        Modifier.padding(start = if (lead) 4.dp else 0.dp).size(36.dp).clip(CircleShape)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .semantics { contentDescription = contact.label }
+            .testTag("nativeChrome.titleAvatar"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(muted.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            val icon = contact.icon
+            when {
+                picture != null -> Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                icon is NativeIconSpec.Text -> Text(icon.text, color = muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                icon != null -> NativeIconView(icon, muted, 18.dp)
+            }
+        }
+    }
+}
+
+/** A short text button at the head of the right capsule (a direct chat's "Topics 3"); [dot] = something behind it waits. */
+@Composable
+private fun ChipButton(label: String, tint: Color, dot: Color?, onClick: () -> Unit) {
+    Row(
+        Modifier.height(40.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 12.dp)
+            .testTag("nativeChrome.chip"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = tint, fontSize = 14.sp, maxLines = 1)
+        if (dot != null) Box(Modifier.padding(start = 6.dp).size(6.dp).clip(CircleShape).background(dot).testTag("nativeChrome.chipDot"))
+    }
+}
+
 /** Rounded square with the tab count (mobile-browser convention, same as the web capsule). */
 @Composable
 private fun TabCountButton(count: Int, label: String, tint: Color, onClick: () -> Unit) {
@@ -363,7 +419,7 @@ internal fun NativeSpaceBar(
     val view = LocalView.current
     val scheme = remember(theme) { theme.colorScheme() }
     val look = remember(theme, state.frosted) { CapsuleLook(theme, state.frosted) }
-    val cell = CellColors(Color(theme.accent), Color(theme.muted), Color(theme.warning), Color(theme.danger), Color(theme.surface))
+    val cell = CellColors(theme, Color(theme.surface))
     val motion = motionOn(theme)
     // the gesture below is started once (pointerInput(Unit)): it reads this, so Fade only turned on mid-session holds at once
     val motionNow by rememberUpdatedState(motion)
@@ -428,7 +484,7 @@ internal fun NativeSpaceBar(
                                     }
                                     break
                                 }
-                                if (scrubbing) { change.consume(); drop.drag(x, cells.size, cross); continue }
+                                if (scrubbing) { change.consume(); drop.drag(scope, x, cells.size, motionNow, cross); continue }
                                 // past that the cell's long-press has it. Going up or down: not a slide along the dock
                                 if (change.uptimeMillis >= longAt) break
                                 if (abs(moved.y) > slop && abs(moved.y) >= abs(moved.x)) break
@@ -436,6 +492,8 @@ internal fun NativeSpaceBar(
                                     change.consume()
                                     scrubbing = true
                                     drop.begin(scope, x, cells.indexOf(selected.key), cells.size, dp, motionNow)
+                                    val first = cellAt(x, drop.width, cells.size)
+                                    if (first != drop.hover) cross(first)
                                 }
                             }
                         } finally {
@@ -560,10 +618,8 @@ private class DockDrop {
     var settling by mutableStateOf(false)
         private set
     private var flow: Job? = null
-    private var finger = 0f
     private var tail = 0f
     private var head = 0f
-    private var offset = 0f
     private var count = 0
     private var dp = 1f
     /** The motion theme, set by the bar at every composition (DockMotion). */
@@ -612,32 +668,40 @@ private class DockDrop {
         flow?.cancel()
         settling = false
         count = cells; dp = density
-        finger = x
-        val fromX = shape?.headX ?: centre(from.coerceAtLeast(0))
+        tail = shape?.headX ?: centre(from.coerceAtLeast(0))
         rest = from
         scrubbing = true
         pivot = if (width > 0f) (x / width).coerceIn(0f, 1f) else 0.5f
-        head = fromX; tail = fromX
-        offset = fromX - clampX(x)
         hover = from
+        track(scope, x, motion)
+    }
+
+    // The pointer sets the head immediately. Only the trailing edge needs a frame clock,
+    // and a stationary finger should stop drawing once the two meet.
+    private fun track(scope: CoroutineScope, x: Float, motion: Boolean) {
+        head = clampX(x)
+        if (!motion || style == DockMotion.GLIDE) {
+            flow?.cancel()
+            tail = head
+        }
+        shape = dragged()
+        if (flow?.isActive == true || head == tail) return
         flow = scope.launch {
-            val start = withFrameNanos { it }
-            var last = start
-            while (scrubbing) {
+            var last = withFrameNanos { it }
+            while (scrubbing && abs(head - tail) > 0.1f * dp) {
                 withFrameNanos { now ->
-                    val dt = (now - last) / 1_000_000f
+                    tail = tailAfter(tail, head, (now - last) / 1_000_000f)
                     last = now
-                    if (!motion) { head = clampX(finger); tail = head; shape = dragShape(head, head, cell(), cellH(), dp); return@withFrameNanos }
-                    head = clampX(finger) + offset * (1f - settleAt((now - start) / 1_000_000f))
-                    tail = tailAfter(tail, head, dt)
                     shape = dragged()
                 }
             }
+            tail = head
+            shape = dragged()
         }
     }
 
-    fun drag(x: Float, cells: Int, onCross: (Int) -> Unit) {
-        finger = x
+    fun drag(scope: CoroutineScope, x: Float, cells: Int, motion: Boolean, onCross: (Int) -> Unit) {
+        track(scope, x, motion)
         val n = cellAt(x, width, cells)
         if (n != hover) onCross(n)
     }
@@ -680,7 +744,6 @@ private class DockDrop {
     }
 }
 
-private const val DROP_SETTLE_MS = 420f
 
 /** Width of the Space rail at the left edge of a wide window (2026-10-20, mock-up A2), where it stands instead of the dock. */
 internal val NATIVE_RAIL_WIDTH = 76.dp
@@ -703,7 +766,7 @@ internal fun NativeSpaceRail(state: ChromeState, insets: Insets, onAll: () -> Un
     val density = LocalDensity.current
     val scheme = remember(theme) { theme.colorScheme() }
     val bg = Color(theme.background)
-    val cell = CellColors(Color(theme.accent), Color(theme.muted), Color(theme.warning), Color(theme.danger), bg)
+    val cell = CellColors(theme, bg)
     MaterialTheme(colorScheme = scheme) { Row(
         Modifier.fillMaxSize().background(bg).semantics { testTagsAsResourceId = true }.testTag("nativeChrome.rail"),
     ) {
@@ -772,7 +835,13 @@ private fun SpaceCells(
 }
 
 /** `bar` = what the dock is filled with (the ring around a badge dot is that colour). */
-private class CellColors(val accent: Color, val muted: Color, val warning: Color, val danger: Color, val bar: Color)
+internal class CellColors(theme: SheetTheme, val bar: Color) {
+    val accent = Color(theme.accentInk).readableOn(bar, Color(theme.text))
+    val selected = accent.readableOn(accent.copy(alpha = SELECTED_ALPHA).compositeOver(bar), Color(theme.text))
+    val muted = Color(theme.muted)
+    val warning = Color(theme.warning)
+    val danger = Color(theme.danger)
+}
 
 /** One cell of the dock / the rail: [icon] over [label]. The name is on screen for every cell, so it is also what a screen reader says. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -784,7 +853,7 @@ private fun SpaceCell(
 ) {
     // The colour moves over to the new cell (spring, Compose's default) instead of jumping there: the switch a tap
     // makes reads as one motion (2026-10-14, "no linear / sudden animation, native liveliness").
-    val tint by animateColorAsState(if (active) colors.accent else colors.muted, label = "cellTint")
+    val tint by animateColorAsState(if (active) colors.selected else colors.muted, label = "cellTint")
     val pill by animateColorAsState(if (active && ownPill) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.accent.copy(alpha = 0f), label = "cellPill")
     // The icon of the cell that just got selected gives a little (it has no filled form to turn into).
     val iconScale = remember { Animatable(1f) }

@@ -1,5 +1,5 @@
 /** 表格「层级树」(DbView.treeCol)的纯逻辑:按自指关联列(cell = 父行 id)把行摊成带缩进的一条序列。
- *  渲染层 DatabaseEmbed 消费;不在引擎 sync-db-shared 的 FILES 表里(引擎不渲染表格)。
+ *  渲染层 DatabaseEmbed 消费。
  *
  *  ⚠️ 铁律:**任何输入下 nodes.length === rows.length**(绝不丢行)。所以形状一有问题就整体退回平铺,
  *  而不是「丢掉坏的那几行」:环(A→B→A / 自指)、深度超上限、重复行 id —— 三者任一命中 → flat=true,

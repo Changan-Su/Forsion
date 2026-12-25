@@ -1,7 +1,6 @@
 // 笔记改名的渲染端编排器:文件树行内改名与插件 ctx.app.renamePath 共用(同 dbFileOps.renameDb 之于 .db)。
 import { useWorkspace } from '@lcl/engine'
-import { amadeus } from '../api'
-import { cascadeFdAfterRename, flushAllScopes, remapScopePaths, usePageStore } from '../store/pageStore'
+import { cascadeFdAfterRename, renameNoteWithEditors, remapScopePaths, usePageStore } from '../store/pageStore'
 import { retireUnifiedPath } from '../unified/lifecycle'
 
 /** 改名后重定向所有开着旧路径的编辑器 leaf(Codex 终审 P1):unified 实例已被退休,
@@ -23,8 +22,7 @@ export function retargetEditorLeaves(oldPath: string, newPath: string): void {
  *  (noteViewStore.renameNote 就是这条链)。
  *  返回新 vault 相对路径(名字没变 = 原路径);失败原样抛,提示与刷新目录由调用方负责。 */
 export async function renameNoteFile(path: string, newName: string): Promise<string> {
-  await flushAllScopes()
-  const newPath = await amadeus.renamePageFile(path, newName)
+  const newPath = await renameNoteWithEditors(path, newName)
   if (newPath !== path) {
     retireUnifiedPath(path, 'file', newPath) // 开着这页的 unified 实例停写旧路径(防幽灵文件);带新路径 = 未落盘的字存成新路径草稿(G2-03)
     remapScopePaths(path, newPath, 'file')

@@ -208,9 +208,12 @@ npm run dev
 | `desktop/` | `npm run dev` | 启动桌面开发环境。 |
 | `desktop/` | `npm run typecheck` | 检查桌面端类型。 |
 | `desktop/` | `npm test` | 运行桌面端单元测试。 |
+| `desktop/` | `npm run bench:vault` | 用临时库测量建索引、连续 16 篇笔记的反链查询和 250 个附件的同步预览。首次耗时（`firstMs`）与预热后的中位数分列。用 `NOTES` 和 `ROUNDS` 调整笔记数与轮次。 |
 | `desktop/` | `npm run build` | 构建 Electron 主进程、preload 与渲染层。 |
 | `desktop/` | `npm run dist` | 为当前平台生成安装包。 |
+| `desktop/` | `npm run e2e:modelcatalog -- --defaults-only` | 构建后在隔离的 Electron 中检查云端默认、语音输入选项与自选模型保存。 |
 | `desktop/` | `npm run e2e:editor` | 运行 Amadeus 编辑器端到端测试。 |
+| `desktop/` | `npm run e2e:humanhost` | 用真实宿主和引擎路由验证有、无 V2 认领时的 Human 库首次迁移。用 `EXTEND_DIR` 指定其他 Extend 源码目录，`EXTEND_VERSION=0.10.22` 模拟装载版本。用 `HUMAN_HOST_NEG=drop-drained`、`ignore-owned` 或 `skip-fold` 复现故障。 |
 
 ### 运行 TUI 或无头服务
 

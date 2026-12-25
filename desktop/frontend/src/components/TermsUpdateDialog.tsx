@@ -10,6 +10,7 @@
  * 通道:桌面(Extend)与 Android 走 cloudFetch,网页版走 webShim 的 termsStatus / termsAgree(网页版不给 cloudFetch,
  * 有它会顺带打开成就 / 插件数据同步这些只给桌面的功能)。老服务端没有这两个端点 → 404 → 不弹。
  */
+import { ModalLayer } from '../amadeus/components/Dialogs'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { useApp } from '../stores/appStore'
@@ -147,7 +148,7 @@ export function TermsUpdateDialog({ status, onDone, onReplace }: { status: Terms
   }
 
   return (
-    <div className="u-backdrop terms-backdrop">
+    <ModalLayer className="u-backdrop terms-backdrop">
       <div className="modal terms-modal" role="dialog" aria-modal="true" aria-labelledby="terms-title" aria-describedby="terms-body">
         <div className="terms-head">
           <b id="terms-title">{t(consent ? 'terms.consentTitle' : 'terms.noticeTitle')}</b>
@@ -166,9 +167,9 @@ export function TermsUpdateDialog({ status, onDone, onReplace }: { status: Terms
         <div className="terms-foot">
           <span className="grow" />
           {consent && <button type="button" className="btn ghost sm" disabled={!!busy} onClick={() => void decline()}>{t('terms.decline')}</button>}
-          <button type="button" className="btn primary sm" autoFocus disabled={!!busy} onClick={() => void agree()}>{t(consent ? 'terms.agree' : 'terms.ok')}</button>
+          <button type="button" className="btn primary sm" disabled={!!busy} onClick={() => void agree()}>{t(consent ? 'terms.agree' : 'terms.ok')}</button>
         </div>
       </div>
-    </div>
+    </ModalLayer>
   )
 }

@@ -1,0 +1,14 @@
+{
+  "id": "flashcards-read-aloud",
+  "name": "闪卡朗读",
+  "nameEn": "Flashcards read aloud",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "description": "在复习台头部加一个朗读按钮,读出当前卡片。",
+  "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
+  "extends": {
+    "id": "flashcards",
+    "minVersion": "1.3.0"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "study",
+  "apiVersion": 1,
+  "name": "Study mode",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "Study mode: one question at a time, a study book that schedules reviews.",
+  "modes": [
+    {
+      "id": "study",
+      "name": { "zh": "学习", "en": "Study" },
+      "run": {
+        "contract": "modes/study.md",
+        "tools": {
+          "host": ["read_file", "read_document", "search_files", "list_dir", "web_search", "ask_user", "remember"],
+          "own": ["study_record", "study_due"]
+        },
+        "memory": { "persona": "agent", "read": ["agent"], "write": "agent" },
+        "off": ["delivery"],
+        "switches": { "plan": false, "ultra": false },
+        "approvalCeiling": "readonly",
+        "entry": ["local"],
+        "facing": ["project", "none"],
+        "kind": "fact"
+      }
+    }
+  ]
+}

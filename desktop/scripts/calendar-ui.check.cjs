@@ -204,6 +204,8 @@ async function main() {
     ['wrap', '整理会议纪要', `${d0}T17:00/${d0}T17:30`],
     ['tomorrow', '准备明日议程', `${d1}T10:00/${d1}T10:45`],
   ].map(([id, name, date]) => ({ id, cells: { name, date } }))
+  const agendaOnly = process.argv.includes('--agenda-fit')
+  if (agendaOnly) rows.push({ id: 'long-id', cells: { name: 'W'.repeat(120), date: d0 } })
   const EVENTS_DB = path.join(vault, 'calendar-demo.db')
   const TASKS_DB = path.join(vault, 'tasks-demo.db')
   fs.writeFileSync(EVENTS_DB, `${JSON.stringify({
@@ -269,10 +271,10 @@ async function main() {
     await win.waitForTimeout(1200)
     if (PLUGIN) {
       const who = await win.evaluate(() => ({
-        plugin: !!document.querySelector('.amx-cal')?.closest('.fc-root'),
-        spaces: [...document.querySelectorAll('button.rb-space')].filter((b) => ['日历', 'Calendar'].includes((b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim())).length,
+        plugin: !!document.querySelector('.amx-cal')?.closest('.forsion-calendar, .fc-root'),
+        spaces: new Set([...document.querySelectorAll('button.rb-space')].filter((b) => ['日历', 'Calendar'].includes((b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim())).map(b => b.dataset.spaceId || b)).size,
       }))
-      check('插件档:屏上的日历是插件画的(.fc-root 里),内置日历已让位(只有一个「日历」Space)', who.plugin && who.spaces === 1, JSON.stringify(who))
+      check('插件档:屏上的日历是插件画的(插件根 .forsion-calendar / 0.1.14 及以前的 .fc-root 里),内置日历已让位(只有一个「日历」Space)', who.plugin && who.spaces === 1, JSON.stringify(who))
     }
 
     // 方案 B 摆法:左 = 小月历 + 日历列表,右 = 待办(选中事件换成详情);头部左边「月份 第 N 周」。
@@ -281,8 +283,46 @@ async function main() {
       return { mini: x('.amx-mini'), cal: x('.amx-cal'), side: x('.amx-calside2'), todo: !!document.querySelector('.amx-calside2 .amx-todo'), week: document.querySelector('.amx-cal-title')?.dataset.week || '' }
     })
     check('方案 B:左栏小月历、右栏待办,标题带周数', sides.mini !== null && sides.cal !== null && sides.side !== null && sides.mini < sides.cal && sides.side > sides.cal && sides.todo && /^第 \d+ 周$/.test(sides.week), JSON.stringify(sides))
+    if (agendaOnly) {
+      // Exercise the popover independently of the legacy calendar membership flow.
+      await win.keyboard.press('m')
+      await win.waitForSelector('.amx-cal-mscroll')
+      await win.locator('.amx-cal-more').first().click()
+      const agenda = win.locator('.amx-cal-agenda')
+      await agenda.waitFor()
+      await forceZoom(win, 1.25)
+      await win.evaluate(() => {
+        Object.defineProperty(visualViewport, 'width', { value: 318 })
+        Object.defineProperty(visualViewport, 'height', { value: 196 })
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await win.waitForTimeout(350)
+      const last = agenda.locator('.amx-cal-agenda-list > button').last()
+      await last.focus()
+      await win.keyboard.press('Tab')
+      check('Agenda Tab wraps to close', await agenda.locator('header button').evaluate(el => el === document.activeElement))
+      await win.keyboard.press('Shift+Tab')
+      check('Agenda Shift+Tab returns to last event', await last.evaluate(el => el === document.activeElement))
+      await last.scrollIntoViewIfNeeded()
+      await win.waitForTimeout(180)
+      const fits = await agenda.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        const list = el.querySelector('.amx-cal-agenda-list')
+        return r.top >= -1 && r.bottom <= 197 && r.left >= 0 && r.right <= 319 &&
+          list.lastElementChild.getBoundingClientRect().top < list.getBoundingClientRect().bottom && list.scrollWidth <= list.clientWidth + 1 && list.textContent.includes('W'.repeat(120))
+      })
+      check('Short agenda contains the long title and stays inside the visual viewport', fits)
+      await win.screenshot({ path: path.join(OUT, 'agenda-fit.png') })
+      await last.click()
+      await agenda.waitFor({ state: 'detached', timeout: 3000 })
+      check('Last event opens from the scrollable agenda', !!await win.locator('.amx-cal-cardwrap').count())
+      if (errors.length || results.some(r => !r.ok)) throw new Error('Agenda fit failed ' + errors.join(' | '))
+      return
+    }
     // 新建落点钉成「产品日历」(⋯ → 设为默认日历):下面建出来的都应落在这张表里。
     const evRow = win.locator('.amx-calcfg-row', { hasText: '产品日历' })
+    const others = win.locator('.amx-calcfg-fold[aria-expanded="false"]')
+    if (!await evRow.isVisible() && await others.isVisible()) await others.click()
     await evRow.hover()
     await evRow.locator('.amx-calcfg-more').click()
     await win.getByRole('button', { name: '设为默认日历', exact: true }).click()
@@ -408,7 +448,7 @@ async function main() {
     // 视图模式标准(10-19):日 / 周 / 3 日 / 月 进了栏最左的看法胶囊,原来那颗下拉剩密度与一周开始,改成「显示选项」⋯(插件版仍是旧下拉)
     await win.locator('.amx-cal-modes').getByRole('button', { name: PLUGIN ? '周' : '显示选项', exact: true }).click()
     await win.waitForFunction(() => document.querySelectorAll(':popover-open').length > 0, null, { timeout: 5000 })
-    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.fc-root'))))
+    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
     else {
       const menuInWrap = await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('div[data-astryx-theme]')))
       check('Astryx 下拉菜单走原生 popover,DOM 仍在包裹层里(作用域罩得到)', menuInWrap)

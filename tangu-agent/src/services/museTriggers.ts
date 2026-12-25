@@ -1,3 +1,5 @@
+import { isMultiAccount } from '../core/accountScope.js';
+import { validZone, wallError, wallInstants, wallMinute, uniqueInstant } from '../contracts/requestZone.js';
 /**
  * Muse 触发规则(watch)—— `~/.tangu/agents/muse/triggers.json`。
  *
@@ -31,9 +33,9 @@ import { ledger } from './telemetryLedger.js';
 export type MuseTriggerCond =
   | { type: 'file_chars_gte'; path: string; n: number }
   | { type: 'event_seen'; match: string }
-  | { type: 'daily_at'; time: string }
+  | { type: 'daily_at'; time: string; timeZone?: string }
   /** 一次性定时(本地 'YYYY-MM-DDTHH:mm');触发后 markTriggersFired 自动 enabled=false,改期再启用即复用。 */
-  | { type: 'at'; datetime: string }
+  | { type: 'at'; datetime: string; timeZone?: string }
   /** 周期定时(`\d+[mhd]`,锚=createdAt,复用日程「只补最近一次」语义;首触=锚+1 个间隔)。 */
   | { type: 'every'; interval: string }
   /**
@@ -286,7 +288,10 @@ export type TriggerDisabledBy = 'engine' | 'user';
 export type UpsertActor = 'user' | 'plugin-ensure';
 
 export interface MuseTrigger {
+  scheduleStamp?: string;
   id: string;
+  /** Hash of the creating tool run and normalized rule. Never shared between independent runs. */
+  creationKey?: string;
   /** 人话描述(面板/列表展示)。 */
   desc: string;
   cond: MuseTriggerCond;
@@ -337,7 +342,45 @@ export interface MuseTrigger {
   observeBy?: 'muse';
   /** 这一段观察的结果卡发过了;「再看 7 天」清掉。 */
   observeReportedAt?: string;
+  /**
+   * 从插件随包模板(`<插件目录>/automations/<key>.json`)建出来的实例:哪个插件的哪个模板、建时的模板版本、代入的参数。
+   * 老规则没有这一位(零迁移)。**不进任何给模型看的文本**(规则摘要、manage_automation 列表、Muse kickoff)。
+   */
+  origin?: TriggerOrigin;
+  /** 插件规则被用户改过内容(见 upsertTrigger):插件 ensure 与模板同步都不再写回内容。同样不给模型看。 */
+  edited?: true;
+  /**
+   * 这条模板实例是被「插件停用」关掉的(2026-12-19,见 pluginPauses):插件启用(resume)只开回带这一位的,并清掉它;
+   * 任何别的保存(用户启停、构建器保存,含「保存为暂停」)都清掉它 = 用户接管了开关。老规则没有这一位(零迁移)。不给模型看。
+   */
+  pausedByPlugin?: true;
 }
+
+/** 模板实例的来源(落盘形状写死,见 plugins/automationTemplates.ts)。 */
+export interface PluginTemplateOrigin {
+  kind: 'plugin-template';
+  plugin: string;
+  key: string;
+  rev: string;
+  params?: Record<string, string | number>;
+  /** 建出来时各参数的类型:模板新版改了类型 / 加了参数就不自动跟(要用户确认)。 */
+  paramTypes?: Record<string, string>;
+  /** 建出来时的库根:同步 / 重置重建时用它,不用「当前库」(两库同名表不会被悄悄改绑)。 */
+  vault?: string;
+}
+/**
+ * 从商店自动化条目添加的规则(2026-12-19):哪个条目、哪一版、模板 rev、代入的参数。只落在用户存的 w- 规则上,
+ * **不赋予任何权限**(规则照普通用户规则判;plugin: 规则照旧拒 agent_run / send_message)。不进给模型看的文本。
+ */
+export interface MarketOrigin {
+  kind: 'market';
+  itemId: string;
+  version: string;
+  rev: string;
+  params?: Record<string, string | number>;
+  paramTypes?: Record<string, string>;
+}
+export type TriggerOrigin = PluginTemplateOrigin | MarketOrigin;
 
 /** 时段是本地小时 [start, end),start > end = 跨夜;weekdays 0=周日(Date.getDay 口径)。 */
 export interface TriggerOnly {
@@ -351,18 +394,51 @@ export async function loadTriggers(): Promise<MuseTrigger[]> {
   let raw: string;
   try {
     raw = await fs.readFile(triggersFile(), 'utf8');
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return []; // 无文件 → 空(manage_automation set 时重建)
   }
   try {
     const arr = JSON.parse(raw);
+    if (isMultiAccount() && (!Array.isArray(arr) || arr.some(t => !t || typeof t.id !== 'string' || !t.cond?.type))) throw Error('Invalid rule storage');
     return Array.isArray(arr) ? arr.filter((t) => t && typeof t.id === 'string' && t.cond?.type) : [];
-  } catch {
+  } catch (error) {
+    if (isMultiAccount()) throw error;
     // 损坏:先把原文挪去备份再空启——否则「读空→下次保存」会把整份规则静默抹成新文件。
     await fs.rename(triggersFile(), `${triggersFile()}.bad-${Date.now()}`).catch(() => {});
     return [];
   }
 }
+
+/**
+ * 严格读(模板 enable / reset / 同步、带 origin 的保存用):没有文件 = 空;读不出、解析不了、不是数组、条目坏了 =
+ * 「不知道」,抛错、**不改名备份**、调用方一律不写回 —— loadTriggers 的「挪去备份再空启」会让下一次保存写出只剩一条的新文件。
+ */
+export async function loadTriggersStrict(): Promise<MuseTrigger[]> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(triggersFile(), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const arr: unknown = JSON.parse(raw);
+  if (!Array.isArray(arr) || arr.some((t) => !t || typeof t.id !== 'string' || !t.cond?.type)) throw new Error('Automation rules file is unreadable');
+  return arr as MuseTrigger[];
+}
+
+/** 无副作用的读(HTTP 前置读用):解析不了也不改名备份,返回 undefined = 不知道。 */
+export async function peekTriggers(): Promise<MuseTrigger[] | undefined> {
+  try { return await loadTriggersStrict(); } catch { return undefined; }
+}
+
+/** 带模板来源的规则,插件代码(ensure 重放 / 引擎插件 SDK 的 save、remove)一律不许动。 */
+export const TEMPLATE_RULE_LOCKED = "This rule was turned on from a plugin template; the plugin's code can't change or remove it";
+export const sameTemplate = (a: TriggerOrigin | undefined, b: TriggerOrigin | undefined): boolean =>
+  !!a && !!b && a.kind === 'plugin-template' && b.kind === 'plugin-template' && a.plugin === b.plugin && a.key === b.key;
+/** 同一个来源:同一份插件模板,或同一个商店条目(一个来源只落一条规则)。 */
+export const sameOrigin = (a: TriggerOrigin | undefined, b: TriggerOrigin | undefined): boolean =>
+  sameTemplate(a, b) || (!!a && !!b && a.kind === 'market' && b.kind === 'market' && a.itemId === b.itemId);
 
 // 全部 read-modify-write 走同一条 promise 链:upsert/remove/markFired 都是整文件回写,
 // 进程内并发交错(tick 评估写回 × HTTP/工具保存)会互相丢更新。
@@ -382,9 +458,10 @@ export async function saveTriggers(list: MuseTrigger[]): Promise<void> {
   await fs.rename(tmp, triggersFile());
 }
 
-export async function removeTrigger(id: string): Promise<boolean> {
+export async function removeTrigger(id: string, opts: { refuseTemplate?: boolean } = {}): Promise<boolean> {
   return withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = opts.refuseTemplate ? await loadTriggersStrict() : await loadTriggers();
+    if (opts.refuseTemplate && list.find((t) => t.id === id)?.origin) throw new Error(TEMPLATE_RULE_LOCKED);
     const next = list.filter((t) => t.id !== id);
     if (next.length === list.length) return false;
     await saveTriggers(next);
@@ -417,6 +494,28 @@ export async function markTriggersFired(ids: string[], at = new Date(), cursors?
   });
 }
 
+/** markTriggersFired 会改掉的几格,标记之前的样子。 */
+export interface TriggerMark { epoch: string; enabled: boolean; lastFiredAt: string | null; lastEventCursor?: EventCursor; firedDay?: { day: string; n: number } }
+/** 把一次触发退回(额度用完、什么都没做的那一轮,museQuota.ts):只动触发条件没改过、标记还是那一次写的规则。
+ *  一次性规则触发即熄,一并开回来;用户或引擎停用过的(有 disabledBy / disabledReason)不开。 */
+export async function restoreTriggers(marks: Record<string, TriggerMark>, firedAt: string): Promise<void> {
+  if (!Object.keys(marks).length) return;
+  await withTriggersLock(async () => {
+    const list = await loadTriggersStrict(); // 读不出 = 不知道:抛,留着下次再退
+    let changed = false;
+    for (const t of list) {
+      const was = Object.hasOwn(marks, t.id) ? marks[t.id] : undefined;
+      if (!was || was.epoch !== triggerEpoch(t) || t.lastFiredAt !== firedAt) continue;
+      changed = true;
+      t.lastFiredAt = was.lastFiredAt;
+      if (was.lastEventCursor) t.lastEventCursor = was.lastEventCursor; else delete t.lastEventCursor;
+      if (was.firedDay) t.firedDay = was.firedDay; else delete t.firedDay;
+      if (t.cond?.type === 'at' && was.enabled && !effectiveDisabledBy(t)) t.enabled = true;
+    }
+    if (changed) await saveTriggers(list);
+  });
+}
+
 export const MAX_TRIGGERS = 50;
 
 function resolveTriggerPath(raw: string, cwd?: string): string {
@@ -435,6 +534,7 @@ export interface TriggerInput {
   match?: unknown;
   time?: unknown;
   datetime?: unknown;
+  time_zone?: unknown;
   interval?: unknown;
   event?: unknown;
   vault?: unknown;
@@ -645,6 +745,175 @@ export function triggerRev(t: MuseTrigger): string {
   return createHash('sha1').update(canonical({ desc, cond, prompt, cooldownHours, enabled, observe: !!observe, agentSlug, actions, only, maxPerDay, disabledReason })).digest('hex').slice(0, 16);
 }
 
+/** 「内容」八项(desc / cond / prompt / cooldownHours / agentSlug / actions / only / maxPerDay)的规范串;null 与缺席同义。
+ *  「用户改过」(edited)按它比:只翻开关、观察、运行时簿记都不算改。 */
+export type TriggerContent = Pick<MuseTrigger, 'desc' | 'cond' | 'prompt' | 'cooldownHours' | 'agentSlug'> & { actions?: ActionSpec[] | null; only?: TriggerOnly | null; maxPerDay?: number | null };
+export function triggerContentKey(t: TriggerContent): string {
+  const { desc, cond, prompt, cooldownHours, agentSlug, actions, only, maxPerDay } = t;
+  return canonical({ desc, cond, prompt: prompt || undefined, cooldownHours, agentSlug, actions: actions ?? undefined, only: only ?? undefined, maxPerDay: maxPerDay ?? undefined });
+}
+
+/** 把内容写到 cur 上(upsert 与模板同步 / 重置共用)。actions / only / maxPerDay:undefined = 保留,null = 清空。 */
+function assignContent(cur: MuseTrigger, v: TriggerContent): void {
+  cur.desc = v.desc;
+  cur.cond = v.cond;
+  cur.prompt = v.prompt;
+  cur.cooldownHours = v.cooldownHours;
+  cur.agentSlug = v.agentSlug;
+  // actions 缺席=保留(旧客户端启停翻转是整量 upsert,不带此键——不加保留会把动作链抹掉,saveAgent 同款教训);
+  // null=显式清空;数组=覆写。
+  if (v.actions !== undefined) cur.actions = v.actions ?? undefined;
+  if (v.only !== undefined) cur.only = v.only ?? undefined;
+  if (v.maxPerDay !== undefined) {
+    cur.maxPerDay = v.maxPerDay ?? undefined;
+    if (!cur.maxPerDay) delete cur.firedDay;
+  }
+}
+
+/** cond 实质变化 = 触发语义换了:重置触发状态(见 upsertTrigger 头注释)。 */
+function resetFireState(cur: MuseTrigger): void {
+  cur.createdAt = new Date().toISOString();
+  cur.lastFiredAt = null;
+  cur.lastEventCursor = undefined;
+}
+
+/** 插件 ensure 不写回内容的规则:用户改过的(模板实例 ensure 根本碰不到,见 upsertTrigger)。 */
+const ensureKeepsContent = (cur: MuseTrigger): boolean => !!cur.edited;
+
+/**
+ * 模板同步 / 重置:一次锁内读-改-写。`pick` 在锁内对每条带 origin 的实例调用,返回要写的新内容与新 origin,
+ * null = 这条不动(用户改过、参数对不上、模板没了…… 都由调用方判)。启停、停用来源、观察、触发簿记一概不碰;
+ * cond 变了照 upsert 的口径重置触发状态、先清游标再存。规则文件读不出来 → 抛错,不写。一条都没变 → 不写。
+ */
+export async function rewriteTemplateInstances(
+  pick: (t: MuseTrigger & { origin: PluginTemplateOrigin }) => { content: TriggerContent; origin: PluginTemplateOrigin; clearEdited?: boolean } | null,
+): Promise<MuseTrigger[]> {
+  return withTriggersLock(async () => {
+    const list = await loadTriggersStrict();
+    const changed: MuseTrigger[] = [];
+    const condChangedIds: string[] = [];
+    for (const t of list) {
+      if (!t.origin || t.origin.kind !== 'plugin-template') continue;
+      const r = pick(t as MuseTrigger & { origin: PluginTemplateOrigin });
+      if (!r) continue;
+      // 观察中的规则换成不能观察的条件 = 等于替用户转正;引擎绝不自动转正,这条不动。
+      if (t.observe && !canObserve(r.content.cond)) continue;
+      const condChanged = JSON.stringify(t.cond) !== JSON.stringify(r.content.cond);
+      if (condChanged) { resetFireState(t); condChangedIds.push(t.id); }
+      assignContent(t, r.content);
+      t.origin = r.origin;
+      if (r.clearEdited) delete t.edited;
+      changed.push(t);
+    }
+    if (!changed.length) return [];
+    if (condChangedIds.length) await dropCursors(condChangedIds).catch(() => {});
+    await saveTriggers(list);
+    return changed;
+  });
+}
+
+// ── 插件暂停账(2026-12-19):哪些插件此刻被停用、每个插件见过的最大操作代次 seq。和 triggers.json 同目录的小文件。
+// 读不出来(坏 JSON / 读错)= 不知道:抛错,调用方失败、不写回;文件不存在 = 没有插件被停用。
+// 每项 { plugin, seq, paused }:resume 把 paused 置 false 但留着 seq(高水位),这样之后到达的旧 pause 照样认得出是旧的。
+export interface PluginPauseEntry { plugin: string; seq: number; paused: boolean }
+export const pluginPausesFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'plugin-pauses.json');
+export async function loadPluginPausesStrict(): Promise<PluginPauseEntry[]> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(pluginPausesFile(), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const arr: unknown = JSON.parse(raw);
+  if (!Array.isArray(arr) || arr.some((e) => !e || typeof e.plugin !== 'string' || typeof e.seq !== 'number' || !Number.isFinite(e.seq) || typeof e.paused !== 'boolean')) {
+    throw new Error('Plugin pause list is unreadable');
+  }
+  return arr as PluginPauseEntry[];
+}
+async function savePluginPauses(list: PluginPauseEntry[]): Promise<void> {
+  const dir = join(agentsDir(), MUSE_AGENT_SLUG);
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = join(dir, `.plugin-pauses.json.tmp-${process.pid}`);
+  await fs.writeFile(tmp, JSON.stringify(list, null, 2), 'utf8');
+  await fs.rename(tmp, pluginPausesFile());
+}
+/** 此刻被停用的插件(严格读;读不出抛错)。 */
+export async function pausedPlugins(): Promise<Set<string>> {
+  return new Set((await loadPluginPausesStrict()).filter((e) => e.paused).map((e) => e.plugin));
+}
+export class StalePluginSeq extends Error { constructor() { super('stale-seq'); } }
+
+/**
+ * 插件停用 / 启用时只翻模板实例的开关(按 origin.plugin,含 w- id 的),一次锁内先记账再改规则:
+ * pause:暂停账里记上 { plugin, seq, paused:true },把**此刻开着的**实例关掉并记 pausedByPlugin(不记 disabledBy);
+ * resume:账上置 paused:false,只开回带 pausedByPlugin、没被引擎 / 用户认领停用的,清掉这一位,先清游标(停用期间攒的不一次打出去)。
+ * seq 小于这个插件见过的最大值 → 抛 StalePluginSeq,什么都不写(界面按「旧操作」销账)。相等 = 同一次操作重放,照做。
+ * 账写成了、规则没写成(中途失败):界面留墓碑重放同一 seq,再做一遍。不整量重存规则内容。
+ */
+export async function setTemplateInstancesEnabled(plugin: string, on: boolean, seq: number = Date.now()): Promise<string[]> {
+  return withTriggersLock(async () => {
+    const pauses = await loadPluginPausesStrict();
+    const list = await loadTriggersStrict();
+    const prev = pauses.find((e) => e.plugin === plugin);
+    if (prev && seq < prev.seq) throw new StalePluginSeq();
+    const nextPauses = [...pauses.filter((e) => e.plugin !== plugin), { plugin, seq, paused: !on }];
+    if (!prev || prev.seq !== seq || prev.paused !== !on) await savePluginPauses(nextPauses);
+    const mine = (t: MuseTrigger): boolean => t.origin?.kind === 'plugin-template' && t.origin.plugin === plugin;
+    const hit = list.filter((t) => mine(t) && (on ? !!t.pausedByPlugin : t.enabled));
+    if (!hit.length) return [];
+    const reopen = on ? hit.filter((t) => !t.enabled && !effectiveDisabledBy(t)) : [];
+    if (reopen.length) await dropCursors(reopen.map((t) => t.id)).catch(() => {});
+    for (const t of hit) {
+      if (on) {
+        if (reopen.includes(t)) t.enabled = true;
+        delete t.pausedByPlugin;
+      } else {
+        t.enabled = false;
+        t.pausedByPlugin = true;
+        delete t.disabledBy;
+      }
+    }
+    await saveTriggers(list);
+    return (on ? reopen : hit).map((t) => t.id);
+  });
+}
+
+/**
+ * 只改一条模板实例的开关(设置页「自动化」组的开关;actor:'user' 语义):锁内核对规则在、来源是这个插件的这份模板,
+ * 只动 enabled 与停用归属,不碰内容、不记 edited;规则不在了 / 对不上 → { ok:false, gone|mismatch },不重建。
+ * 插件此刻被停用时「打开」落成 enabled:false + pausedByPlugin(插件启用后生效)。
+ */
+export async function setTemplateInstanceEnabled(id: string, plugin: string, key: string, on: boolean):
+  Promise<{ ok: true; trigger: MuseTrigger } | { ok: false; error: 'gone' | 'mismatch' }> {
+  return withTriggersLock(async () => {
+    const list = await loadTriggersStrict();
+    const t = list.find((x) => x.id === id);
+    if (!t) return { ok: false as const, error: 'gone' as const };
+    if (t.origin?.kind !== 'plugin-template' || t.origin.plugin !== plugin || t.origin.key !== key) return { ok: false as const, error: 'mismatch' as const };
+    const paused = on && (await pausedPlugins()).has(plugin);
+    if (on && !paused) {
+      if (!t.enabled) await dropCursors([t.id]).catch(() => {});
+      t.enabled = true;
+      delete t.disabledBy;
+      delete t.disabledReason;
+      delete t.pausedByPlugin;
+    } else if (paused) {
+      // 用户要它开着(显式打开 = 已检查过,停用原因与来源一并作废),只是插件还停着:交给插件启用时开回
+      t.enabled = false;
+      t.pausedByPlugin = true;
+      delete t.disabledBy;
+      delete t.disabledReason;
+    } else {
+      if (t.enabled) t.disabledBy = 'user';
+      t.enabled = false;
+      delete t.pausedByPlugin;
+    }
+    await saveTriggers(list);
+    return { ok: true as const, trigger: t };
+  });
+}
+
 /**
  * upsert:带 id=更新(**保留 lastFiredAt/createdAt**,否则改个描述就重置 cooldown);无 id=新建(50 条帽)。
  * 例外:cond 实质变化=触发语义换了 → 重置触发状态(createdAt=now/lastFiredAt=null/游标清)——
@@ -653,11 +922,28 @@ export function triggerRev(t: MuseTrigger): string {
  * `allowPluginCreate`:带 id 但不存在时,id 合乎 PLUGIN_TRIGGER_ID_RE 就按该 id 新建(插件 ensure 的幂等种子)。
  * **只有 HTTP 路由传 true**;manage_automation 工具不传——否则聊天 agent 能凭空造出伪装成插件的规则,
  * 还绕过 50 条帽(这条路照样过 MAX_TRIGGERS)。
+ *
+ * 插件规则的「用户改过」(edited,2026-12-18 随包自动化模板):id 以 `plugin:` 开头的已有规则,这次 upsert 不是插件 ensure 的
+ * 重放(actor 'plugin-ensure')、也不是插件自己存(`pluginSave`:引擎插件 SDK automation.save),且内容八项变了 → 记 edited。
+ * ensure 遇到 edited → 内容一项都不写回,启停那套(blockedEnable)照旧;遇到模板实例(有 origin)→ ensure 与 SDK save 一律
+ * TEMPLATE_RULE_LOCKED,不写。
+ * `origin`:只是出处记录,不放行任何动作。新建时落 origin(同一模板已有实例 → instance-exists;`createEdited` 记建出来时内容已和模板不同);
+ * 更新时只认同一份模板的实例,rev / params 跟上、edited 按 `createEdited` 重记、库沿用原来的。该 id 已被**没有 origin** 的规则占着,拒绝;
+ * `createOnly` 时已有实例也拒绝(模板 enable 不覆盖)。带 origin 的路径一律严格读规则文件(坏文件抛错,不改名、不新建)。
  */
-export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string } = {}):
-  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger }> {
+export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { scheduleStamp?: string; allowPluginCreate?: boolean; actor?: UpsertActor; observeBy?: 'muse'; expectedRev?: string; originRunId?: string; pluginSave?: boolean; origin?: TriggerOrigin; createEdited?: boolean; createOnly?: boolean } = {}):
+  Promise<{ ok: true; trigger: MuseTrigger; created: boolean } | { ok: false; error: string; conflict?: MuseTrigger; gone?: true; cap?: true }> {
   return withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = opts.origin ? await loadTriggersStrict() : await loadTriggers();
+    const creationKey = !id && opts.originRunId
+      ? createHash('sha256').update(canonical([opts.originRunId, v])).digest('hex') : undefined;
+    const prior = creationKey && list.find(t => t.creationKey === creationKey);
+    if (prior) {
+      const expected: MuseTrigger = { ...v, id: prior.id, createdAt: prior.createdAt, lastFiredAt: prior.lastFiredAt,
+        actions: v.actions ?? undefined, only: v.only ?? undefined, maxPerDay: v.maxPerDay ?? undefined };
+      if (triggerRev(prior) !== triggerRev(expected)) return { ok: false as const, error: 'The previously created rule changed. List it before retrying.' };
+      return { ok: true as const, trigger: prior, created: false };
+    }
     const cur = id ? list.find((t) => t.id === id) : undefined;
     // 构建器带回的版本对不上 = 编辑期间别人改过:整条拒掉,把现在那份交回去让用户决定(比对在锁内,和写盘同一步)
     if (cur && opts.expectedRev && triggerRev(cur) !== opts.expectedRev) return { ok: false as const, error: 'trigger:conflict', conflict: cur };
@@ -665,8 +951,26 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
       if (!opts.allowPluginCreate || !isPluginTriggerId(id)) return { ok: false as const, error: `未找到规则 ${id}` };
       if (!PLUGIN_TRIGGER_ID_RE.test(id)) return { ok: false as const, error: `插件规则 id 形态须为 plugin:<插件id>:<key>(小写字母/数字/连字符):${id}` };
     }
+    // 版本化更新(带 expectedRev)遇到规则已经没了:冲突,不按 id 重建(插件 id 有 allowPluginCreate 也一样)
+    if (id && !cur && opts.expectedRev) return { ok: false as const, error: 'trigger:gone', gone: true };
+    // 模板来源双向互斥:带 origin 的规则插件代码(ensure 重放 / SDK save)一律不许动;带 origin 来的请求只认同一份模板的实例
+    if (cur?.origin && (opts.actor === 'plugin-ensure' || opts.pluginSave)) return { ok: false as const, error: TEMPLATE_RULE_LOCKED };
+    if (cur && opts.origin && !cur.origin) {
+      return { ok: false as const, error: isPluginTriggerId(cur.id) && opts.origin.kind === 'plugin-template' ? `The key "${opts.origin.key}" is already used by a rule the plugin's code creates` : 'This rule did not come from a plugin template' };
+    }
+    if (cur && opts.origin && !sameOrigin(cur.origin, opts.origin)) return { ok: false as const, error: 'This rule came from a different template' };
+    // 商店来源只落在用户规则上(w-);解析处也拦,这里是锁内的最后一道
+    if (opts.origin?.kind === 'market' && id && !id.startsWith('w-')) return { ok: false as const, error: 'A store automation can only be saved as a user rule (w- id)' };
+    if (cur && opts.createOnly) return { ok: false as const, error: 'instance-exists', conflict: cur };
+    if (!cur && opts.origin) {
+      const other = list.find((t) => sameOrigin(t.origin, opts.origin));
+      if (other) return { ok: false as const, error: 'instance-exists', conflict: other };
+    }
     if (cur) {
-      const condChanged = JSON.stringify(cur.cond) !== JSON.stringify(v.cond);
+      // 插件 ensure 的重放遇到用户改过的 / 模板实例:内容(连带「cond 变了」的触发状态重置与游标作废)一项都不动。
+      const keepContent = opts.actor === 'plugin-ensure' && ensureKeepsContent(cur);
+      const nextCond = keepContent ? cur.cond : v.cond;
+      const condChanged = JSON.stringify(cur.cond) !== JSON.stringify(nextCond);
       // 停用 → 启用:停用期间攒下的全部变更**不能**在重新启用后的第一个 tick 一次引爆动作链。
       // **与规则来源无关**(从前只保护插件规则,而用户规则、以及 drain 排空封顶自动停用的规则都没保护:
       // 撞顶被停 → 用户手动启用 → 同一批积压重新跑满 → 再次撞顶 → 再次停用 = 「启用即再爆」的循环)。
@@ -684,11 +988,7 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
       const blockedEnable = opts.actor === 'plugin-ensure' && v.enabled && !cur.enabled && !!effectiveDisabledBy(cur);
       const wasEnabled = cur.enabled;
       const reEnabled = !cur.enabled && v.enabled && !blockedEnable;
-      if (condChanged) {
-        cur.createdAt = new Date().toISOString();
-        cur.lastFiredAt = null;
-        cur.lastEventCursor = undefined;
-      }
+      if (condChanged) resetFireState(cur);
       // db 快照游标作废,**真源在这儿**(从前 enabled 那条分支在 HTTP 路由里、且跑在 saveTriggers 之后:
       // 规则先上线、游标后清,中间任何一次 evaluate 都会把积压打出去)。
       // 归一已排序(parseColumnIds),勾选顺序不同不算 cond 变化,不会平白丢游标。
@@ -696,13 +996,18 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
       // **先清游标再存规则** —— 反过来的话中途崩溃会留下「新 cond + 旧游标」这一种最坏组合。
       // 这一步只是快速路径:真正与时序无关的防线是读端的 cursorMismatch(drain 的 setCursors 会把
       // 刚删掉的键合并写回,这里删不干净;换表那类身份变化由游标自证兜住)。
-      const goesLive = !!cur.observe && (v.observe === false || !canObserve(v.cond));
+      const goesLive = !!cur.observe && (v.observe === false || !canObserve(nextCond));
       if (condChanged || reEnabled || goesLive) await dropCursors([cur.id]).catch(() => {});
-      cur.desc = v.desc;
-      cur.cond = v.cond;
-      cur.prompt = v.prompt;
-      cur.cooldownHours = v.cooldownHours;
-      cur.agentSlug = v.agentSlug;
+      const contentBefore = triggerContentKey(cur);
+      if (!keepContent) assignContent(cur, v);
+      if (cur.origin && opts.origin) {
+        // 「换成新版」的提交(同一份模板 / 同一个商店条目,已在上面核过):rev / params 跟上,edited 按这次内容是否偏离模板重记;库沿用实例原来的
+        if (cur.origin.kind === 'plugin-template' && opts.origin.kind === 'plugin-template') {
+          const vault = cur.origin.vault ?? opts.origin.vault;
+          cur.origin = { ...opts.origin, ...(vault ? { vault } : {}) };
+        } else cur.origin = opts.origin;
+        if (opts.createEdited) cur.edited = true; else delete cur.edited;
+      } else if ((isPluginTriggerId(cur.id) || cur.origin?.kind === 'plugin-template') && opts.actor !== 'plugin-ensure' && !opts.pluginSave && triggerContentKey(cur) !== contentBefore) cur.edited = true;
       // ⚠️ blockedEnable:enabled / disabledReason / disabledBy **一个都不动**(证据要稳定可见);
       // desc/cond/actions/cooldown 照常更新 —— 插件升级、改规则仍然生效,只是不会自己把闸推上去。
       if (!blockedEnable) {
@@ -717,38 +1022,44 @@ export async function upsertTrigger(v: ValidatedTrigger, id?: string, opts: { al
           else delete cur.disabledBy;
         }
       }
-      // actions 缺席=保留(旧客户端启停翻转是整量 upsert,不带此键——不加保留会把动作链抹掉,saveAgent 同款教训);
-      // null=显式清空;数组=覆写。
-      if (v.actions !== undefined) cur.actions = v.actions ?? undefined;
-      if (v.only !== undefined) cur.only = v.only ?? undefined;
-      if (v.maxPerDay !== undefined) {
-        cur.maxPerDay = v.maxPerDay ?? undefined;
-        if (!cur.maxPerDay) delete cur.firedDay;
+      // 插件暂停账(2026-12-19):任何这条路上的保存都不是「插件停用」→ 清掉 pausedByPlugin(用户接管开关);
+      // 插件此刻停用中而这次保存要把模板实例落成开着 → 落成 enabled:false + pausedByPlugin(内容照存,插件启用后生效)
+      delete cur.pausedByPlugin;
+      if (cur.origin?.kind === 'plugin-template' && cur.enabled && (await pausedPlugins()).has(cur.origin.plugin)) {
+        cur.enabled = false;
+        cur.pausedByPlugin = true;
       }
       if (goesLive) endObservation(cur);
       else if (v.observe && !cur.observe) startObservation(cur, opts.observeBy);
+      if (opts.scheduleStamp) cur.scheduleStamp = opts.scheduleStamp;
       await saveTriggers(list);
       if (goesLive) ledger.inc('daily_muse', 'rulePromoted'); // 面板 / 构建器里把观察中的规则转正
       return { ok: true as const, trigger: cur, created: false };
     }
-    if (list.length >= MAX_TRIGGERS) return { ok: false as const, error: `规则已达上限(${MAX_TRIGGERS}),请先删除一些` };
+    if (list.length >= MAX_TRIGGERS) return { ok: false as const, error: `规则已达上限(${MAX_TRIGGERS}),请先删除一些`, cap: true as const };
     const newId = id || `w-${randomUUID().slice(0, 6)}`;
+    const holdForPlugin = opts.origin?.kind === 'plugin-template' && v.enabled && (await pausedPlugins()).has(opts.origin.plugin);
     // 新建也清:带 id 新建(插件 ensure 的幂等种子)可能撞上同 id 旧规则留下的游标 —— 同表同事件时
     // 读端自证认不出「换了一条规则」,会拿上一条的基线当自己的,把规则缺席期间的积压一次打出去。
     await dropCursors([newId]).catch(() => {});
     const rule: MuseTrigger = {
       id: newId,
+      ...(opts.scheduleStamp && { scheduleStamp: opts.scheduleStamp }),
+      ...(creationKey && { creationKey }),
       desc: v.desc,
       cond: v.cond,
       prompt: v.prompt,
       cooldownHours: v.cooldownHours,
       lastFiredAt: null,
-      enabled: v.enabled,
+      enabled: v.enabled && !holdForPlugin,
+      ...(holdForPlugin ? { pausedByPlugin: true as const } : {}),
       createdAt: new Date().toISOString(),
       agentSlug: v.agentSlug,
       actions: v.actions ?? undefined,
       ...(v.only ? { only: v.only } : {}),
       ...(v.maxPerDay ? { maxPerDay: v.maxPerDay } : {}),
+      ...(opts.origin ? { origin: opts.origin } : {}),
+      ...(opts.origin && opts.createEdited ? { edited: true as const } : {}),
     };
     if (v.observe) startObservation(rule, opts.observeBy);
     list.push(rule);
@@ -1009,7 +1320,7 @@ export async function preloadLookupDbs(
 /**
  * 物化一行(同步版):先 lookup(沿关联取值/反向 rollup)后 formula(公式能引用 lookup 结果),
  * 返回「磁盘 cells + 计算列」合并图。`getDb` 由 preloadLookupDbs 的缓存兜(缺 = null → lookup 得空)。
- * 与渲染层 DatabaseEmbed compRows 同一份 dbLookup/dbFormula(vendor,勿手改),两端算出来的必须一致。
+ * 与渲染层 DatabaseEmbed compRows 同一份 contracts/db 下的 lookup 和 formula,两端算出来的必须一致。
  */
 export function materializeRowSync(
   db: DbLike,
@@ -1487,11 +1798,11 @@ export function nextRunAt(t: MuseTrigger, from: Date = new Date()): string | nul
 }
 
 /** 命中规则 → Muse kickoff 附加段(英文,进模型)。 */
-export function buildTriggerKickoff(fired: MuseTrigger[]): string {
+export function buildTriggerKickoff(fired: MuseTrigger[], max = 5): string {
   if (!fired.length) return '';
   // 按 id 去重:E7 后同一条 db_changed 规则一轮可命中多行(fired 含重复引用),不去重会挤占 slice(0,5) 的名额。
   const uniq = [...new Map(fired.map((t) => [t.id, t])).values()];
-  const lines = uniq.slice(0, 5).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
+  const lines = uniq.slice(0, max).map((t) => `- ${t.desc} (${condSummary(t.cond)})${t.prompt ? ` — ${t.prompt}` : ''}`);
   return (
     // 11-20:add_muse_todo 必填依据。命中的规则本身就是依据 —— 写在这里,免得它漏了依据被拒、收尾时这次命中就丢了(一次性规则起周期时已关;Codex 11-20 P2)。
     '\n\n[Watch triggers fired this cycle — the user explicitly asked to be told about these; handle them FIRST via add_muse_todo, citing the fired rule as evidence (kind "rule", the rule as source, its condition as quote)]\n' +
@@ -1535,36 +1846,50 @@ export async function resumeAgentTriggers(ids: string[]): Promise<void> {
 const flat = (key: string, type: 'number' | 'text', required = true) => ({ key, type, required, name: { zh: key, en: key } });
 const typed = <K extends MuseTriggerCond['type']>(t: MuseTrigger): Extract<MuseTriggerCond, { type: K }> => t.cond as Extract<MuseTriggerCond, { type: K }>;
 
+// Daily rules skip a missing wall minute and fire once on a repeated minute.
+function dailyInstant(day: Date, time: string, zone: string, advance = 0) {
+  if (!validZone(zone)) return null;
+  const midnight = Date.parse(wallMinute(day, zone).slice(0, 10) + 'T00:00Z');
+  const date = new Date(midnight + advance * 86400000).toISOString().slice(0, 10);
+  return wallInstants(date + 'T' + time.padStart(5, '0'), zone)[0] ?? null;
+}
+
 registerTriggerSource({
   id: 'daily_at', group: 'time', name: { zh: '每天几点', en: 'Every day at' }, eventSource: 'clock', timed: true,
   params: [flat('time', 'text')],
   parse: (input): ParsedCond => {
     const time = String(input.time || '').trim();
     if (!/^\d{1,2}:\d{2}$/.test(time)) return { ok: false, error: 'daily_at 需要 time "HH:MM"' };
-    return { ok: true, cond: { type: 'daily_at', time } };
+    const timeZone = validZone(input.time_zone);
+    if (input.time_zone !== undefined && !timeZone) return { ok: false, error: 'Invalid IANA time zone.' };
+    if (timeZone && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return { ok: false, error: 'Invalid local time.' };
+    return { ok: true, cond: { type: 'daily_at', time, ...(timeZone && { timeZone }) } };
   },
   evaluate: async (t, io) => {
     const c = typed<'daily_at'>(t);
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(c.time || ''));
     if (!m) return;
-    const due = new Date(io.now);
-    due.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    const due = c.timeZone ? dailyInstant(io.now, c.time, c.timeZone) : new Date(io.now);
+    if (!due) return;
+    if (!c.timeZone) due.setHours(Number(m[1]), Number(m[2]), 0, 0);
     // 钉锚:今天已过点、今天这个锚点还没触过、且规则在锚点前已存在。
     // (旧「距上次>20h」窗会让触发时刻按 lastFired 漂移;createdAt 闸防"晚上建每天早8点"当场补发。)
     const createdMs = Date.parse(t.createdAt || '') || 0;
     if (io.now >= due && io.lastMs < due.getTime() && createdMs < due.getTime()) io.hit();
   },
-  summary: (c) => `daily at ${(c as { time: string }).time}`,
+  summary: (c) => `daily at ${(c as { time: string }).time}${'timeZone' in c && c.timeZone ? ' ' + c.timeZone : ''}`,
   nextRunAt: (t, from) => {
     const c = typed<'daily_at'>(t);
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(c.time || ''));
     if (!m) return null;
-    const due = new Date(from);
-    due.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    const due = c.timeZone ? dailyInstant(from, c.time, c.timeZone) : new Date(from);
+    if (!due) return c.timeZone ? dailyInstant(from, c.time, c.timeZone, 1)?.toISOString() ?? null : null;
+    if (!c.timeZone) due.setHours(Number(m[1]), Number(m[2]), 0, 0);
     const lastMs = t.lastFiredAt ? Date.parse(t.lastFiredAt) : 0;
     const createdMs = Date.parse(t.createdAt || '') || 0;
     // 与 evaluate 钉锚同判:今天的锚点还欠着 → 就是"现在";否则明天。
     if (from >= due && lastMs < due.getTime() && createdMs < due.getTime()) return due.toISOString();
+    if (from >= due && c.timeZone) return (dailyInstant(from, c.time, c.timeZone, 1) ?? dailyInstant(from, c.time, c.timeZone, 2))?.toISOString() ?? null;
     if (from >= due) due.setDate(due.getDate() + 1);
     return due.toISOString();
   },
@@ -1575,20 +1900,26 @@ registerTriggerSource({
   params: [flat('datetime', 'text')],
   parse: (input): ParsedCond => {
     const raw = String(input.datetime || '').trim().replace(' ', 'T');
-    const d = parseLocalMinute(raw);
+    const timeZone = validZone(input.time_zone);
+    if (input.time_zone !== undefined && !timeZone) return { ok: false, error: 'Invalid IANA time zone.' };
+    const error = timeZone && wallError(raw, timeZone);
+    if (error) return { ok: false, error };
+    const d = timeZone ? uniqueInstant(raw, timeZone) : parseLocalMinute(raw);
     if (!d) return { ok: false, error: 'at 需要 datetime "YYYY-MM-DD HH:mm"(本地时区)' };
     if (d.getTime() < Date.now() - 5 * 60_000) return { ok: false, error: 'at 时刻已过去' };
     if (d.getTime() > Date.now() + 366 * 86_400_000) return { ok: false, error: 'at 最远一年内' };
-    return { ok: true, cond: { type: 'at', datetime: raw } };
+    return { ok: true, cond: { type: 'at', datetime: raw, ...(timeZone && { timeZone }) } };
   },
   evaluate: async (t, io) => {
-    const due = parseLocalMinute(typed<'at'>(t).datetime);
+    const c = typed<'at'>(t);
+    const due = c.timeZone ? uniqueInstant(c.datetime, c.timeZone) : parseLocalMinute(c.datetime);
     // 一次性:过点且从未在点后触过(markTriggersFired 会顺手 enabled=false,这里的 lastMs 判断兜双保险)。
     if (due && io.now.getTime() >= due.getTime() && io.lastMs < due.getTime()) io.hit();
   },
-  summary: (c) => `at ${(c as { datetime: string }).datetime.replace('T', ' ')}`,
+  summary: (c) => `at ${(c as { datetime: string }).datetime.replace('T', ' ')}${'timeZone' in c && c.timeZone ? ' ' + c.timeZone : ''}`,
   nextRunAt: (t) => {
-    const due = parseLocalMinute(typed<'at'>(t).datetime);
+    const c = typed<'at'>(t);
+    const due = c.timeZone ? uniqueInstant(c.datetime, c.timeZone) : parseLocalMinute(c.datetime);
     return due ? due.toISOString() : null;
   },
 });
@@ -1620,7 +1951,7 @@ registerTriggerSource({
     const latest = anchor + Math.max(1, k) * ivl;
     const lastMs = t.lastFiredAt ? Date.parse(t.lastFiredAt) : 0;
     // 有欠账(latest 未触)→ 下个 tick 就补,报 latest;否则报下一格。
-    return new Date(k >= 1 && lastMs < latest ? latest : anchor + (Math.max(1, k) + 1) * ivl).toISOString();
+    return new Date(k >= 1 && lastMs < latest ? latest : anchor + (Math.max(0, k) + 1) * ivl).toISOString();
   },
 });
 

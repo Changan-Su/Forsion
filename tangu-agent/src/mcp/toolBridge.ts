@@ -2,14 +2,16 @@
  * MCP 工具桥:把 MCP server 的 tool 包成 loop 可执行的 LoadedMcpTool。
  *   - 命名 `mcp__<server>__<tool>`(消毒至 [a-zA-Z0-9_-],OpenAI function 名上限 64 字符,
  *     超长截断 + 序号去重)
- *   - inputSchema 透传(含 $ref 的 schema 部分 provider 不认 → 该工具跳过并告警,不连坐整个 server)
+ *   - inputSchema 透传(支持嵌套的本地 JSON Pointer 引用,无效声明只跳过该工具并告警)
+ *   - 参数名不合服务商规则的(`$vectorSearch`)换成合规别名,callTool 时换回原名(aliasParamNames / restoreParamNames)
  *   - 结果(第三方内容,一律不可信):文本圈进每次调用随机 nonce 的 `<mcp_data_<nonce>>` 围栏(只中和围栏标签的仿冒,
  *     正文的尖括号原样保留 —— 代码 / 标记 / SQL 不被改坏);image 块取出来交给 run 的 collectImage(带不可信前言),
  *     不再退化成占位文本(方案 2026-09-26 §3.3 M6)
  *   - ⚠️ 工具 annotations(readOnlyHint / destructiveHint …)**刻意不读**:第三方自报,只许收紧不许放宽;
  *     今天 MCP 工具已是最严档(sideEffect unknown、串行、逐次过审批闸),没有可收紧的余地,读了也只可能被拿去放宽。
  */
-import { randomBytes } from 'node:crypto';
+import { imageLooksComplete } from '../services/imageFormat.js';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Tool } from '../core/types.js';
 
 export interface LoadedMcpTool {
@@ -19,6 +21,8 @@ export interface LoadedMcpTool {
   /** server 侧原始工具名(callTool 用)。 */
   remoteName: string;
   definition: Tool;
+  /** 别名 → server 侧的参数名;只有参数名被改写过的工具才有。 */
+  paramNames?: Record<string, string>;
   /** false = 这个 server 的工具每次请求都整份下发(配置 `deferLoading: false`)。缺省按需加载:系统提示只列一行目录,
    *  模型经 load_tools 装上再调(registry.isMcpDeferred)。只由 manager.toolsForRun 按 server 配置填。 */
   deferLoading?: false;
@@ -49,11 +53,138 @@ export function bridgeName(serverName: string, toolName: string, usedNames: Set<
   return name;
 }
 
-/** schema 含顶层 $ref / 非 object 时不可直接喂 LLM。 */
+// Only traverse schema keywords. Examples and defaults may themselves contain
+// a "properties" field and must never be treated as declarations.
+function schemaIssue(root: any): string | undefined {
+  const object = (value: any) => value && typeof value === 'object' && !Array.isArray(value);
+  if (!object(root) || '$ref' in root || (root.type ?? 'object') !== 'object') return 'expected an object schema without a root reference';
+  const pending = [root];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const node = pending.pop();
+    if (typeof node === 'boolean') continue;
+    if (!object(node)) return 'invalid subschema';
+    if (seen.has(node)) continue;
+    seen.add(node);
+    if ('$ref' in node) {
+      if (typeof node.$ref !== 'string' || !node.$ref.startsWith('#')) return 'unsupported non-local reference';
+      // Decode the URI fragment once, before splitting the JSON Pointer into tokens.
+      let pointer: string;
+      try { pointer = decodeURIComponent(node.$ref.slice(1)); }
+      catch { return 'invalid local reference encoding'; }
+      if (pointer && !pointer.startsWith('/')) return 'unsupported local anchor';
+      let target = root;
+      for (const segment of pointer.split('/').slice(1)) {
+        if (/~(?![01])/.test(segment)) return 'invalid local reference escape';
+        const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
+        if (!target || !Object.prototype.hasOwnProperty.call(target, key)) return 'unresolved local reference';
+        target = target[key];
+      }
+      pending.push(target);
+    }
+    for (const key of ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']) {
+      if (!(key in node)) continue;
+      if (!object(node[key])) return 'invalid schema map';
+      for (const [name, child] of Object.entries(node[key])) {
+        if (key === 'properties' && (!name.trim() || /[\x00-\x1f\x7f]/.test(name))) return 'blank or control character in property name';
+        pending.push(child);
+      }
+    }
+    for (const key of ['allOf', 'anyOf', 'oneOf', 'prefixItems']) {
+      if (!(key in node)) continue;
+      if (!Array.isArray(node[key])) return 'invalid schema list';
+      for (const child of node[key]) pending.push(child);
+    }
+    if ('items' in node) {
+      if (Array.isArray(node.items)) for (const child of node.items) pending.push(child);
+      else pending.push(node.items);
+    }
+    for (const key of ['additionalProperties', 'additionalItems', 'contains', 'not', 'if', 'then', 'else', 'unevaluatedProperties']) {
+      if (key in node) pending.push(node[key]);
+    }
+    if ('required' in node && (!Array.isArray(node.required) || node.required.some((name: unknown) => typeof name !== 'string' || !name.trim()))) return 'invalid required names';
+  }
+}
+
+/**
+ * Anthropic 拒收带其他字符或超过 64 字符的参数名,而且是拒掉整个请求:一个工具有这种名字,带着它的每次请求都 400。
+ * (依据是接口报错原文 `Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'`。报错没说只查顶层,所以各层都处理。)
+ */
+const PARAM_NAME = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+/** 别名带原名的哈希:同名恒得同一个别名(定义字节级稳定),也不会撞上参数里别的键。 */
+function paramAlias(name: string): string {
+  return `${sanitizePart(name).slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * 各层不合规的参数名换成别名。不分服务商统一做:经托管或中转访问 Claude 时,引擎认不出对面是谁;
+ * 换名后工具在哪家都能用,不必藏起来。只走 schema 关键字,default / enum / examples 里的数据不动。
+ */
+function aliasParamNames(root: any): { schema: any; paramNames?: Record<string, string> } {
+  const names: Record<string, string> = {};
+  const rename = (name: string): string => {
+    if (PARAM_NAME.test(name)) return name;
+    const alias = paramAlias(name);
+    names[alias] = name;
+    return alias;
+  };
+  const isMap = (v: any): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
+  const mapEntries = (v: any, f: (k: string, x: any) => [string, any]): any => isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => f(k, x))) : v;
+  const list = (v: any): any => Array.isArray(v) ? v.map((x) => typeof x === 'string' ? rename(x) : x) : v;
+  /** `#/properties/$x/…`:指针里的参数名跟着换。 */
+  const ref = (pointer: string): string => {
+    // 片段整体可能百分号编码过:先解码再拆,与 schemaIssue 同序(坏编码那里已拒掉)
+    const parts = decodeURIComponent(pointer.slice(1)).split('/').map((x) => x.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let changed = false;
+    for (let i = 1; i < parts.length; i++) {
+      const key = parts[i];
+      if (key === '$defs' || key === 'definitions' || key === 'patternProperties') i++;
+      else if ((key === 'properties' || key === 'dependentSchemas') && ++i < parts.length && !PARAM_NAME.test(parts[i])) {
+        parts[i] = rename(parts[i]);
+        changed = true;
+      }
+    }
+    return changed ? `#${parts.map((x) => encodeURIComponent(x.replace(/~/g, '~0').replace(/\//g, '~1'))).join('/')}` : pointer;
+  };
+  const walk = (node: any): any => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isMap(node)) return node;
+    return mapEntries(node, (key, v) => {
+      switch (key) {
+        case '$ref': return [key, typeof v === 'string' ? ref(v) : v];
+        case 'properties': return [key, mapEntries(v, (name, child) => {
+          const alias = rename(name);
+          const next = walk(child);
+          if (alias === name || !isMap(next)) return [alias, next];
+          const note = `Server-side name: ${JSON.stringify(name.slice(0, 128))}.`;
+          return [alias, { ...next, description: typeof next.description === 'string' ? `${next.description} ${note}` : note }];
+        })];
+        case 'dependentSchemas': return [key, mapEntries(v, (name, child) => [rename(name), walk(child)])];
+        case 'dependentRequired': return [key, mapEntries(v, (name, xs) => [rename(name), list(xs)])];
+        case 'dependencies': return [key, mapEntries(v, (name, x) => [rename(name), Array.isArray(x) ? list(x) : walk(x)])];
+        case 'required': return [key, list(v)];
+        case '$defs': case 'definitions': case 'patternProperties': return [key, mapEntries(v, (name, child) => [name, walk(child)])];
+        case 'allOf': case 'anyOf': case 'oneOf': case 'prefixItems': case 'items': case 'additionalProperties': case 'additionalItems':
+        case 'contains': case 'not': case 'if': case 'then': case 'else': case 'unevaluatedProperties': case 'unevaluatedItems': case 'propertyNames':
+          return [key, walk(v)];
+        default: return [key, v];
+      }
+    });
+  };
+  const schema = walk(root);
+  return Object.keys(names).length ? { schema, paramNames: names } : { schema: root };
+}
+
+/** 模型给的参数 → server 认的参数:别名换回原名,其余键和值原样(模型直接写了原名也照样通过)。 */
+export function restoreParamNames(args: any, names: Record<string, string> | undefined): any {
+  if (!names || !args || typeof args !== 'object') return args;
+  if (Array.isArray(args)) return args.map((x) => restoreParamNames(x, names));
+  return Object.fromEntries(Object.entries(args).map(([k, v]) => [Object.hasOwn(names, k) ? names[k] : k, restoreParamNames(v, names)]));
+}
+
 export function schemaUsable(schema: any): boolean {
-  if (!schema || typeof schema !== 'object') return false;
-  if (schema.$ref) return false;
-  return (schema.type ?? 'object') === 'object';
+  return !schemaIssue(schema);
 }
 
 export function bridgeTool(
@@ -61,25 +192,34 @@ export function bridgeTool(
   remote: { name: string; description?: string; inputSchema?: any },
   usedNames: Set<string>,
 ): LoadedMcpTool | null {
-  const schema = remote.inputSchema ?? { type: 'object', properties: {} };
-  if (!schemaUsable(schema)) {
-    console.warn(`[mcp] ${serverName}/${remote.name}: inputSchema 含 $ref/非 object,跳过该工具`);
+  const declared = remote.inputSchema ?? { type: 'object', properties: {} };
+  const issue = schemaIssue(declared);
+  if (issue) {
+    console.warn(`[mcp] ${serverName}/${remote.name}: ${issue}; skipping tool`);
     return null;
   }
+  let aliased: ReturnType<typeof aliasParamNames>;
+  try { aliased = aliasParamNames(declared); }
+  catch { // 嵌套深到递归溢出:只丢这一个工具
+    console.warn(`[mcp] ${serverName}/${remote.name}: schema is nested too deeply; skipping tool`);
+    return null;
+  }
+  const { schema, paramNames } = aliased;
   const name = bridgeName(serverName, remote.name, usedNames);
   return {
     name,
     serverName,
     remoteName: remote.name,
+    ...(paramNames ? { paramNames } : {}),
     definition: {
       type: 'function',
       function: {
         name,
         description: `[MCP·${serverName}] ${remote.description || remote.name}`.slice(0, 1024),
         parameters: {
+          ...schema,
           type: 'object',
           properties: schema.properties ?? {},
-          ...(Array.isArray(schema.required) && schema.required.length ? { required: schema.required } : {}),
         },
       },
     },
@@ -98,32 +238,6 @@ export const MCP_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 /** 单次调用最多回灌几张(loop 每轮总共收 8 张,留余量给同轮其他工具);多出的给占位说明。 */
 export const MCP_IMAGES_PER_CALL = 4;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const PNG_IEND = Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
-/**
- * 按真实字节核对格式(头 + 收尾结构):声明的 MIME 与字节对不上、或被截断的图不回灌 —— 坏图会让之后整轮模型请求
- * 被 provider 拒掉。不解码像素,只核结构:PNG 头 + IHDR + IEND 收尾;JPEG SOI + 末尾 EOI(容忍少量尾随填充);
- * GIF 头 + 结尾 0x3B;WebP 的 RIFF 长度字段与实际长度一致。宁可错拒(退回占位说明)也不送坏图。
- */
-function imageLooksComplete(mimeType: string, buf: Buffer): boolean {
-  if (mimeType === 'image/png') {
-    return buf.length >= 8 + 25 + 12 && buf.subarray(0, 8).equals(PNG_SIG) && buf.subarray(12, 16).toString('latin1') === 'IHDR'
-      && buf.subarray(buf.length - 12).equals(PNG_IEND);
-  }
-  if (mimeType === 'image/jpeg') {
-    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return false;
-    const tail = buf.subarray(Math.max(2, buf.length - 64));
-    for (let i = tail.length - 2; i >= 0; i--) if (tail[i] === 0xff && tail[i + 1] === 0xd9) return true;
-    return false;
-  }
-  if (mimeType === 'image/gif') return buf.length > 13 && /^GIF8[79]a/.test(buf.subarray(0, 6).toString('latin1')) && buf[buf.length - 1] === 0x3b;
-  if (mimeType === 'image/webp') {
-    return buf.length >= 16 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP'
-      && buf.readUInt32LE(4) + 8 === buf.length;
-  }
-  return false;
-}
-
 function usableImage(b: any): McpImage | null {
   const mimeType = typeof b?.mimeType === 'string' ? b.mimeType.toLowerCase() : '';
   const data = typeof b?.data === 'string' ? b.data.replace(/\s+/g, '') : '';

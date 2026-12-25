@@ -1,5 +1,5 @@
 .mk-compat { display: inline-flex; align-items: center; padding: 3px 7px; border-radius: var(--radius-sm); color: var(--text-muted); background: var(--bg-hover); font-size: var(--ui-font-meta); white-space: nowrap; }
-.mk-compat.is-compatible { color: var(--ok, var(--accent)); }
+.mk-compat.is-compatible { color: color-mix(in srgb, var(--green) 82%, var(--text)); }
 .mk-compat.is-version, .mk-compat.is-platform { color: var(--warning); }
 .mk-upgrade-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 24px 12px; font-size: var(--ui-font-meta); color: var(--text-muted); }
 .mk-notification-settings label { display: flex; align-items: center; gap: 6px; }
@@ -16,7 +16,7 @@
 .mk-filter-version { margin-left: 4px; color: var(--text-faint); }
 /* 卡片顶行的兼容标签:只画已知兼容 / 需要更新两种，内容宽(「未声明」不上卡) */
 .mk-card-eyeline .mk-compat { align-self: flex-start; height: 18px; padding: 0 6px; border-radius: var(--radius-xs, 4px); font-weight: 500; }
-.mk-card-eyeline .mk-compat.is-compatible { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.mk-card-eyeline .mk-compat.is-compatible { background: color-mix(in srgb, var(--green) 12%, transparent); }
 /* 详情页「卸载」:无底无框的危险色文字按钮，和「更新」拉开层级 */
 .mk-uninstall-text { width: 100%; height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--danger); font: inherit; font-size: var(--ui-font-body, 13px); cursor: pointer; }
 .mk-uninstall-text:hover:not(:disabled) { background: var(--danger-light); }
@@ -66,7 +66,7 @@
 .mk-deps-head { color: var(--text); font-size: var(--ui-font-caption, 11px); font-weight: 600; }
 .mk-deps .mk-wide-btn { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .mk-notice > .btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
-.mk-waiting-badge { color: var(--warn, #b8860b); }
+.mk-waiting-badge { color: var(--warning); }
 @media (max-width: 720px) {
   .mk-notice.has-action { flex-wrap: wrap; }
   .mk-notice.has-action .mk-notice-body { flex: 1 1 calc(100% - 60px); }

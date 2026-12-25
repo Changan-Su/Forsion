@@ -38,7 +38,7 @@ export function lockedEngineAllowed(method: string, normPath: string): boolean {
  *     (v1/v2 迁移、旧 id 重编号会 savePage 落盘)—— 远端「打开」笔记改的是本机状态;锁定期间远端改用 readPage 读内容;
  *   - fetchLinkMeta / searchImages:linkMeta.ts 由**本机**向外网发请求(读链接元数据 / openverse 搜图)—— 不是读库,锁定期间不替远端出网;
  *   - restoreVault:切换本机当前库。
- * readPage 留着:只读语义(不 rememberPage、缺文件不建),唯一的写是同一份内容的格式自愈(旧版迁移 / 重编号),本机打开同一篇也会做。
+ * readPage 留着:只读语义(不 rememberPage、缺文件不建、persist:false —— 旧版迁移 / 重编号只在内存里做,零写入)。
  */
 export const VAULT_RPC_READ: ReadonlySet<string> = new Set([
   IPC.listPages, IPC.listFiles, IPC.readPage, IPC.readVaultBytes, IPC.search, IPC.backlinks, IPC.exclusiveAssets,

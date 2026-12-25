@@ -5,6 +5,7 @@
  * 借了解析器,设备网页版上就会开始问「连文件一起删吗」,而那张图可能正被一篇存量坏笔记引用着。
  * 负对照(实跑过):refTextOf 换回 fromAssetUrl → 第一格红。
  */
+import fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Fragment, Schema } from '@milkdown/kit/prose/model'
 import { assetRefs, resetAssetUrlBuilder, setAssetUrlBuilder, toAssetUrl, toDisplayMarkdown } from '@amadeus-shared/assets'
@@ -80,4 +81,17 @@ describe('askDeleteRemovedAssets: which exclusive file a removed image points at
     expect(await run('notes/note.md', '![](../attachments/x.png)', ['notes/attachments/x.png'])).toBeNull()
     expect(await run('notes/note.md', '![](.amadeus/p.png)', ['.amadeus/p.png'])).toBeNull()
   })
+})
+
+it('41da5a95b • a removed image with a literal percent escape cannot select another file from a stale index', async () => {
+  await fc.assert(fc.asyncProperty(fc.constantFrom('%20', '%41', '%25', '%2F'), fc.nat(), async (esc, id) => {
+    const path = 'dir/a' + esc + id + '.png'
+    const removed = refTextOf(imageBlock(toAssetUrl(path)))
+    vi.mocked(trashVaultFiles).mockClear()
+    vi.mocked(askDeleteAssets).mockResolvedValue('with' as never)
+    ;(amadeus as { exclusiveAssets?: unknown }).exclusiveAssets = vi.fn(async () => [decodeURIComponent(path)])
+    await askDeleteRemovedAssets('n.md', removed, '')
+    expect(trashVaultFiles).not.toHaveBeenCalled()
+    expect(assetRefs(removed)).toEqual([path])
+  }), { seed: 10102026, numRuns: 100 })
 })

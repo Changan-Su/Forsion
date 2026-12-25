@@ -10,6 +10,8 @@ export interface HostServices {
   /** PostgreSQL 查询(MySQL-style ? 占位符自动转 $1/$2…)。 */
   query<T = any>(sql: string, params?: any[]): Promise<T>;
   getDbType(): string;
+  /** PGlite 也返回 postgres，但独占本地库，不参与外部 PostgreSQL 的跨实例迁移锁。 */
+  readonly isPGlite?: boolean;
   getNowSql(): string;
   getDateSql(column: string): string;
   getDateSubSql(days: number): string;

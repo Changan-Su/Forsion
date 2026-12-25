@@ -14,6 +14,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import http from 'node:http'
 import { createHttpBrain } from './httpBrain.js'
 import { hostOriginHeaders } from '../../core/hostOrigin.js'
+import { backgroundClientTag, engineVersion } from '../../core/version.js'
 
 const buildOpts = {
   model: { id: 'm', name: 'M', provider: 'openai' } as any,
@@ -21,6 +22,8 @@ const buildOpts = {
   messages: [],
   projectSource: 'tangu',
   client: 'desktop/9.9.9',
+  cacheKey: 'existing-cache-key',
+  usageSessionKey: 'a'.repeat(64),
 }
 
 const done = 'data: ' + JSON.stringify({
@@ -28,7 +31,7 @@ const done = 'data: ' + JSON.stringify({
 }) + '\n\n'
 
 /** combined=true 时合并端点回 SSE;false 时回 404(模拟老服务端)。返回每个路径收到的请求体。 */
-async function runOnce(combined: boolean, heads: Record<string, http.IncomingHttpHeaders> = {}): Promise<Record<string, any>> {
+async function runOnce(combined: boolean, heads: Record<string, http.IncomingHttpHeaders> = {}, extra: Record<string, unknown> = {}): Promise<Record<string, any>> {
   const seen: Record<string, any> = {}
   const srv = http.createServer((req, res) => {
     let body = ''
@@ -53,7 +56,7 @@ async function runOnce(combined: boolean, heads: Record<string, http.IncomingHtt
   const port = (srv.address() as any).port
   try {
     const brain = createHttpBrain({ cloudUrl: `http://127.0.0.1:${port}`, token: 'test' })
-    const payload = await brain.llm.buildProviderPayload(buildOpts)
+    const payload = await brain.llm.buildProviderPayload({ ...buildOpts, ...extra })
     const r = await brain.llm.streamProviderCompletion({ apiKey: 'x', baseUrl: '', payload })
     expect(r.content).toBe('ok')
   } finally {
@@ -68,6 +71,8 @@ describe('httpBrain 上报 client', () => {
     expect(seen['build-and-stream']?.client).toBe('desktop/9.9.9')
     expect(seen['build-and-stream']?.projectSource).toBe('tangu')
     expect(seen['build-and-stream']?.modelId).toBe('m')
+    expect(seen['build-and-stream']?.usageSessionKey).toBe(buildOpts.usageSessionKey)
+    expect(seen['build-and-stream']?.cacheKey).toBe(buildOpts.cacheKey)
     expect(seen['build-payload']).toBeUndefined() // 合并端点可用时不再走老两步
   })
 
@@ -75,7 +80,46 @@ describe('httpBrain 上报 client', () => {
     const seen = await runOnce(false)
     expect(seen['build-payload']?.client).toBe('desktop/9.9.9')
     expect(seen['build-payload']?.projectSource).toBe('tangu')
+    expect(seen['build-payload']?.usageSessionKey).toBeUndefined()
+    expect(seen['build-payload']?.cacheKey).toBe(buildOpts.cacheKey)
     expect(seen['stream']?.payload?.built).toBe(true)
+    expect(seen['stream']?.payload?.usageSessionKey).toBeUndefined()
+    expect(seen['stream']?.usageSessionKey).toBe(buildOpts.usageSessionKey)
+  })
+})
+
+describe('httpBrain 上报后台调用属于哪个 agent', () => {
+  const muse = backgroundClientTag('muse')
+  it.each([
+    ['内置 agent 报 slug', { client: muse, backgroundAgent: 'aria' }, 'aria'],
+    ['自建 agent 报 custom', { client: muse, backgroundAgent: 'my-diary' }, 'custom'],
+    ['形状像内置副本的自建名也报 custom', { client: muse, backgroundAgent: 'aria-personal-42' }, 'custom'],
+    ['认不出的值报 custom', { client: muse, backgroundAgent: '' }, 'custom'],
+    ['没传 agent 的 muse 标签 = 卜算子', { client: muse }, 'muse'],
+    ['自动化不带', { client: backgroundClientTag('automation') }, undefined],
+    ['自动化就算传了也不带', { client: backgroundClientTag('automation'), backgroundAgent: 'aria' }, undefined],
+    ['用户 run 不带', {}, undefined],
+  ])('%s', async (_name, extra, want) => {
+    for (const [combined, path] of [[true, 'build-and-stream'], [false, 'build-payload']] as const) {
+      const body = (await runOnce(combined, {}, extra))[path]
+      expect(body.backgroundAgent).toBe(want)
+      expect('backgroundAgent' in body).toBe(want !== undefined)
+      expect(body.client).toBe((extra as { client?: string }).client ?? buildOpts.client)
+      expect(body.cacheKey).toBe(buildOpts.cacheKey)
+      if (want === 'custom') expect(JSON.stringify(body)).not.toMatch(/my-diary|aria-personal/)
+    }
+  })
+
+  it.each([['后台', backgroundClientTag('muse')], ['用户 run', 'desktop/9.9.9']])('%s:出站整包里没有自建 slug(agentId 不发)', async (_name, client) => {
+    for (const combined of [true, false]) {
+      const seen = await runOnce(combined, {}, { client, agentId: 'my-diary', backgroundAgent: 'my-diary' })
+      expect(JSON.stringify(seen)).not.toContain('my-diary')
+      expect(JSON.stringify(seen)).not.toContain('"agentId"')
+    }
+  })
+
+  it('后台标签本身仍是 muse/<引擎版本>:额度分桶和版本门槛读它', () => {
+    expect(muse).toBe(`muse/${engineVersion()}`)
   })
 })
 

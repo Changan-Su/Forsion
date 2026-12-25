@@ -41,15 +41,15 @@ function check(name, ok, detail) {
 
 const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
-// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Glass / Soft)。
+// 真源:base.css(token 契约 + 组件类)+ skins.css(配色轴)+ 三个随包内置的语言包(Genesis / Genesis 2.0 / Soft)。
 // 任意用户主题天然管不到。
-const LANGS = ['lovable', 'genesis-glass', 'soft']
+const LANGS = ['lovable', 'genesis-2', 'soft']
 const CSS = [
   read('styles/base.css'),
   read('theme/skins.css'),
   ...LANGS.map((id) => read(`theme/themes/${id}/theme.css`)),
 ].join('\n')
-const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink']
+const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2']
 // custom 配色没有 CSS 块 —— 它的 accent/bg 族由 customSkinVars(seed) 运行时内联到 :root。
 // 必须一起扫:seed 直接改写 --accent-ink,而 --sel-line 就建在它上面。极端 seed(纯白/纯黑)专门
 // 用来验 customSkinVars 里那两条可读性守卫(暗底提亮过深 seed、亮底压深过浅 seed)确实兜住了。
@@ -97,7 +97,7 @@ body { margin: 0; }
       <label>设计语言</label>
       <div class="theme-grid">
         <button class="theme-card active"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis</div></div></button>
-        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Glass</div></div></button>
+        <button class="theme-card"><div class="theme-preview"></div><div class="theme-meta"><div class="theme-name">Genesis 2.0</div></div></button>
       </div>
     </div>
     <div class="field">
@@ -423,7 +423,7 @@ function surfaceUnder(el) {
   const subMap = TSX.slice(TSX.indexOf('const subItems'), TSX.indexOf('const activeSub'))
   // 从 subItems 表里按所属一级页收集 key:`general: [ ... ['g-conn', …] … ]`
   const declared = []
-  for (const m of subMap.matchAll(/^\s{4}'?([\w-]+)'?: \[([\s\S]*?)^\s{4}\],$/gm)) {
+  for (const m of subMap.matchAll(/^\s{4}'?([\w-]+)'?: (?:isDelegatedAdmin\(\) \? .*? : )?\[([\s\S]*?)^\s{4}\],$/gm)) {
     for (const k of m[2].matchAll(/'([a-z]+-[a-z]+)'/g)) declared.push([m[1], k[1]])
   }
   const guarded = new Set([...TSX.matchAll(/tab === '([\w-]+)'(?:(?!\|\||tab ===)[^\n])*?activeSub === '([a-z]+-[a-z]+)'/g)].map((m) => `${m[1]}/${m[2]}`))
@@ -437,14 +437,15 @@ function surfaceUnder(el) {
   // ══ G:D/E 全跑在硬编码的 PAGE 复刻上 —— 真 JSX 若没把子页接进折叠层、丢了 wrapper 的 key 或
   //    漏传 data-dir,那些断言不会红。这里静态钉住真组件的这几处接线。 ══
   const wiring = [
+    ['普通子项连接到对应的设置页面', /navSubItemsForTab\(id\)\.map[^\n]+open: \(\) => openSubPage\(id, key\)/],
     ['桌面子页面渲染在总项下方', /className="settings-nav-parent"[\s\S]{0,1200}?className="settings-nav-subitems"/],
     ['正文标题区不再渲染旧横向栏目条', !/className="settings-subbar"/.test(TSX)],
     ['包装层带 key(靠重挂触发入场动画)', /key=\{`\$\{tab\}:\$\{activeSub\}`\}[\s\S]{0,160}?className=\{`settings-sub settings-sub--\$\{tab\}`\}/],
     ['包装层传了 data-dir(方向)', /className=\{`settings-sub settings-sub--\$\{tab\}`\}[^>]{0,400}?data-dir=\{subDir\}/],
     ['切页/切分类后正文回顶部', /\.settings-body'\)[\s\S]{0,120}?scrollTop = 0/],
-    ['桌面总项展开时默认打开首个子页面', /const toggleDesktopTab[\s\S]{0,360}?opening[\s\S]{0,180}?openSubPage\(id, items\[0\]\[0\]\)/],
+    ['桌面总项展开时默认打开首个子页面', /const toggleDesktopTab[\s\S]{0,360}?opening[\s\S]{0,180}?items\[0\]\.open\(\)/],
     ['移动总项有独立折叠入口', /if \(expandable\) toggleMobileTab\(id\)/],
-    ['移动具体子项进入二级页', /openSubPage\(id, key\); setMobileMenuOpen\(false\)/],
+    ['移动具体子项进入二级页', /c\.open\(\); setMobileMenuOpen\(false\)/],
     ['移动二级页头返回一级列表', /settings-mobile-detail-head[\s\S]{0,180}?setMobileMenuOpen\(true\)/],
     ['Android 系统返回先退一级列表', /addEventListener\('forsion:mobile-back', backToMenu\)/],
   ]
@@ -493,11 +494,14 @@ function surfaceUnder(el) {
 
   // ══ J:外观页的三档界面大小不许变成另一套本地状态。点击必须走 uiZoom setter，并订阅
   //    UI_ZOOM_EVENT，否则快捷键调整后设置页的百分比/选中态会留在旧值。 ══
-  const presetValues = [...TSX.matchAll(/\[(0\.8|1|1\.2), 'settings\.theme\.zoom(?:Small|Standard|Large)'\]/g)].map((m) => Number(m[1]))
+  const appearance = fs.readFileSync(path.join(SRC, 'components/AppearanceSettings.tsx'), 'utf8')
+  const presetValues = [...appearance.matchAll(/\[(0\.8|1|1\.2), 'settings\.theme\.zoom(?:Small|Standard|Large)'\]/g)].map((m) => Number(m[1]))
   const zoomWiring = [
-    /import \{ getUiZoom, setUiZoom \} from '\.\.\/uiZoom'/.test(TSX),
-    /addEventListener\(UI_ZOOM_EVENT, syncUiZoom\)/.test(TSX),
-    /onClick=\{\(\) => setUiZoom\(value\)\}/.test(TSX),
+    /<AppearanceSettings\b/.test(TSX),
+    /options: ZOOM_PRESETS\.map/.test(appearance),
+    /import \{ getUiZoom, setUiZoom \} from '\.\.\/uiZoom'/.test(appearance),
+    /addEventListener\(UI_ZOOM_EVENT, sync\)/.test(appearance),
+    /onChange: \(v\) => setUiZoom\(Number\(v\)\)/.test(appearance),
   ]
   check('J 外观页有 80% / 100% / 120% 三档预设，与快捷键共用 uiZoom 真源',
     JSON.stringify(presetValues) === JSON.stringify([0.8, 1, 1.2]) && zoomWiring.every(Boolean),

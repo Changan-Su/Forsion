@@ -11,6 +11,8 @@ vi.mock('../lib/nearViewport', () => ({ whenNear: () => () => {} }))
 const render = (content: string) => renderToStaticMarkup(React.createElement(Markdown, { content }))
 const clean = (html: string) => html.replace(/>\s+</g, '><')
 const fixtures = [
+  '$$\na\n\nb\n\nc\n$$',
+  'Cost $5 and $10. Then $x^2$.',
   '# Heading\n\nA **bold** paragraph.\n\nAnother $x^2$ paragraph.\n\n## Next\n\nend',
   'a\n\nSetext\n======\n\nA | B\n---|---\nx | y\n\nend',
   '## H\n\n```typescript\nconst a = `x`;\n\n// a blank line inside a fence\n```\n\nend',

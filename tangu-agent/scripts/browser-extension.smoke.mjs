@@ -92,7 +92,9 @@ try {
   const ctx = { userId: 'smoke', sessionId: 'smoke-a', appId: 'tangu', execMode: 'host' };
   const ctxB = { ...ctx, sessionId: 'smoke-b' };
   const tool = (n) => [...browserTabsProvider.tools(), ...browserToolsProvider.tools()].find((t) => t.name === n);
-  const run = async (n, args, c = ctx) => JSON.parse(await tool(n).execute(args, c));
+  // 网页字段在不可信围栏里(12-07,webFence.ts):合回一个对象再断言
+  const { readFencedJson } = await import(dist('tools/webFence.js'));
+  const run = async (n, args, c = ctx) => readFencedJson(await tool(n).execute(args, c)).value;
   const listTabs = async () => (await run('browser_tabs', {})).tabs || [];
 
   const listed = await timed('browser_tabs(list)', listTabs);

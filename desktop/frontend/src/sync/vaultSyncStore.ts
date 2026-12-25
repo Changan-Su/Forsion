@@ -36,12 +36,33 @@ interface VaultSyncRaw {
   contentAssumed: boolean
   /** 智库同步 v2(第 2 步)的只读状态 vaultsync:status;compat / 没有这个通道 = null */
   v2: VaultSyncStatus | null
+  /** Extend 报的「旧同步已停」(penzor:sync:status 的 legacyStop;老 Extend 没这个字段 = null)。设置页与通知读它 */
+  legacyStop: LegacyStopLite | null
   /** 「现在」:每 30 秒走一格,「2 分钟前」跟着变 */
   now: number
 }
 
+/** penzor 状态里的 legacyStop 只取这两项(Extend E3 契约,其余字段忽略) */
+export interface LegacyStopLite { noticeId: string; delivered: boolean }
+
+/** penzor:sync:status / get 的返回 → legacyStop(纯函数;字段缺 / 形状不对 = null) */
+export function legacyStopOf(status: unknown): LegacyStopLite | null {
+  const ls = (status as { legacyStop?: { state?: unknown; noticeId?: unknown; delivered?: unknown } } | null)?.legacyStop
+  if (!ls || ls.state !== 'legacy-disabled' || typeof ls.noticeId !== 'string' || !ls.noticeId) return null
+  return { noticeId: ls.noticeId, delivered: ls.delivered === true }
+}
+
+/** 认领「旧同步已停」通知:跨进程 / 多窗口只有一个调用拿到 true。通道不在 / 调用失败 = null(下次再试)。 */
+export async function claimLegacyStopNotice(noticeId: string): Promise<boolean | null> {
+  if (!hasWindow() || typeof window.tangu?.cloudInvoke !== 'function') return null
+  try {
+    const r = await window.tangu.cloudInvoke('penzor:sync:legacyStopSeen', noticeId) as { ok?: boolean; value?: unknown } | undefined
+    return r?.ok ? r.value === true : null
+  } catch { return null }
+}
+
 export const useVaultSyncRaw = create<VaultSyncRaw>(() => ({
-  legacy: {}, entryVaults: [], content: null, remote: null, pinnedRoot: null, contentAssumed: false, v2: null, now: Date.now(),
+  legacy: {}, entryVaults: [], content: null, remote: null, pinnedRoot: null, contentAssumed: false, v2: null, legacyStop: null, now: Date.now(),
 }))
 
 /** 原始状态 → 所有 feed(纯函数,单测直接喂)。 */
@@ -221,6 +242,8 @@ async function pollContent(): Promise<void> {
   ])
   if (gen !== pollGen || !hasWindow()) return // 期间又重排过:那一轮负责排下一次
   if (JSON.stringify(c) !== JSON.stringify(useVaultSyncRaw.getState().content)) set({ content: c })
+  const legacyStop = legacyStopOf(c)
+  if (JSON.stringify(legacyStop) !== JSON.stringify(useVaultSyncRaw.getState().legacyStop)) set({ legacyStop })
   if (JSON.stringify(v2) !== JSON.stringify(useVaultSyncRaw.getState().v2)) set({ v2 })
   // 在跑时每秒一次(进度跟手),开着每 5 秒,没开 / 窗口不在前台放慢
   const hidden = typeof document !== 'undefined' && document.hidden

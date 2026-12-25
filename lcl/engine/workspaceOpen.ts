@@ -43,6 +43,7 @@
  *   - 窗口作用域:锚点按 View + key 记在本机,卡本身不跨重启。
  *   - 桌面(Mini):主进程按实体键记位置和大小(userData/mini-windows.json)。
  */
+import { LINK_MODES, linkMode, openLinkMode, resetPreview, type LinkMode } from './linkPreview'
 import { getView, subscribeViews } from './viewRegistry'
 import { useWorkspace } from './workspaceStore'
 import { spaceLayoutName, useSpaceStore } from './spaceRegistry'
@@ -60,7 +61,10 @@ export type OpenLayer =
   | { float: FloatOpenScope; anchor?: FloatAnchor; host?: HTMLElement; space?: string }
 export interface OpenTarget { type: string; params?: Record<string, unknown> }
 export interface OpenOptions {
-  /** 缺省 { dock: 'main' }。 */
+  /** Internal link placement. Explicit layer / form requests retain their old defaults. */
+  mode?: LinkMode
+  /** Pass the originating click to honor the user's new-tab gesture. */
+  event?: { metaKey?: boolean; ctrlKey?: boolean }
   layer?: OpenLayer
   form?: ViewForm
   /** 同一个 View 里区分「哪一个」(桌面 Mini 与浮层按它复用:同 View 同 key 再开 = 叫出那一份、换参数)。 */
@@ -74,6 +78,8 @@ export interface OpenOptions {
   dock?: { newTab?: boolean; split?: boolean; groupId?: string }
   /** Floating Panel 的窗口尺寸。 */
   size?: { width?: number; height?: number; minWidth?: number; minHeight?: number }
+  /** 链接预览卡左上角「来自 …」写什么;缺省 = 打开那一刻在前面的标签页。只在新开一张卡时用得上。 */
+  from?: string
 }
 export type ResolvedLayer = { dock: ViewLocation } | { float: 'desktop' | FloatOpenScope }
 export type OpenFailure = 'unknown-view' | 'unsupported' | 'unavailable' | 'limit'
@@ -297,10 +303,17 @@ function openViewFloat(targetType: string, plan: Extract<OpenPlan, { kind: 'floa
   handle.el.dataset.viewFloat = plan.form
   if (plan.sheet) handle.el.dataset.sheet = ''
   // bare 没有卡面:大小由调用方给(缺省 160 见方,同桌面小窗)
+  const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
   if (plan.form === 'bare') {
-    const px = (n: unknown): string => `${Math.max(16, Math.round(typeof n === 'number' && Number.isFinite(n) ? n : 160))}px`
+    const px = (n: unknown): string => `${Math.max(16, Math.round(finite(n) ? n : 160))}px`
     handle.el.style.width = px(opts.size?.width)
     handle.el.style.height = px(opts.size?.height)
+  } else if (plan.form === 'main' && !plan.sheet) {
+    // main 卡带了有限数的 size 就照它(缺省 640 × 480 见 floatLayer.css);窗口放不下时由
+    // .lcl-float[data-role='panel'] 的 max-width / max-height 夹在浮层可用区内(留出四周的边距),不会出界
+    const w = opts.size?.width, hgt = opts.size?.height
+    if (finite(w)) handle.el.style.width = `${Math.max(160, Math.round(w))}px`
+    if (finite(hgt)) handle.el.style.height = `${Math.max(120, Math.round(hgt))}px`
   }
   let settle!: () => void
   const closed = new Promise<void>((r) => { settle = r })
@@ -431,6 +444,8 @@ const FLOATS = ['desktop', 'view', 'space', 'window'] as const
 /** 参数不对同步抛 TypeError(调用方的 bug,别静默);和 openFloat 同一口径。 */
 export function checkOpenOptions(opts: OpenOptions): void {
   if (opts == null || typeof opts !== 'object') throw new TypeError('open options must be an object')
+  if (opts.mode != null && !LINK_MODES.includes(opts.mode)) throw new TypeError(`mode must be one of ${LINK_MODES.join(', ')}`)
+  if (opts.mode && (opts.layer || opts.form || opts.dock)) throw new TypeError('mode and layer/form/dock are alternative placements')
   if (opts.form != null && !FORMS.includes(opts.form)) throw new TypeError(`form must be one of ${FORMS.join(', ')}`)
   const layer = opts.layer
   if (layer == null) return
@@ -467,10 +482,24 @@ function liveEnv(): OpenEnv {
   }
 }
 
+export function canPreview(type: string): boolean {
+  const def = getView(type)
+  return renderers > 0 && !IS_MINI_PANEL && !!def && supports(def.forms, 'main')
+}
+
 /** workspace.open:按 planOpen 落到 openView / 桌面接缝 / 浮层。参数不对**同步**抛(不是 reject);打不开回 { ok: false, reason }。 */
 export function workspaceOpen(target: OpenTarget, opts: OpenOptions = {}): Promise<OpenResult> {
   if (!target || typeof target !== 'object' || typeof target.type !== 'string' || !target.type) throw new TypeError('open target needs a view type')
   checkOpenOptions(opts)
+  const mode = linkMode(opts)
+  if (mode) {
+    const def = getView(target.type)
+    if (!def) return Promise.resolve({ ok: false, reason: 'unknown-view' })
+    if (supports(def.forms, 'main') && (mode !== 'preview' || canPreview(target.type))) {
+      return openLinkMode(target, mode, opts.title || displayTitle(target.type), opts.from)
+    }
+    if (opts.mode) return Promise.resolve({ ok: false, reason: supports(def.forms, 'main') ? 'unavailable' : 'unsupported' })
+  }
   return run(target, opts)
 }
 
@@ -521,6 +550,7 @@ export const workspace = { open: workspaceOpen }
 /** 测试用:收掉全部 View 浮层、拆掉接缝。 */
 export function resetWorkspaceOpenForTest(): void {
   for (const r of [...recs.values()]) r.close()
+  resetPreview()
   recs.clear(); snapshot = []
   pendingFloats.clear()
   for (const t of patchTimers.values()) clearTimeout(t)

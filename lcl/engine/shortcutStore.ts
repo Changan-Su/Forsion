@@ -98,8 +98,11 @@ export function trackPair(down: Set<string>, e: Pick<KeyboardEvent, 'type' | 'co
   if (e.type === 'keyup') { down.delete(e.code); return null }
   const pair = pairOfCode(e.code, mac)
   if (!pair) { down.clear(); return null }
-  if (e.repeat) return null
-  if ([...down].some((c) => pairOfCode(c, mac) !== pair)) down.clear() // 换了一族修饰键:从这一个重新数
+  const samePair = [...down].every((code) => pairOfCode(code, mac) === pair)
+  // Windows Chromium can set repeat on the first press of the opposite side.
+  // Accept it only when the matching physical key on the other side is held.
+  if (e.repeat && (mac || !down.size || !samePair || down.has(e.code))) return null
+  if (!samePair) down.clear() // 换了一族修饰键:从这一个重新数
   down.add(e.code)
   if (down.size < 2) return null
   const own = pair === MOD_PAIR ? (mac ? 'metaKey' : 'ctrlKey') : pair === 'shift+shift' ? 'shiftKey' : 'altKey'

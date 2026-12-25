@@ -74,7 +74,7 @@ describe('sketch 包装器安全不变式', () => {
     })
     expect(ready).toHaveLength(2)
     ready[1]()
-    expect(register.mock.calls.map(([name]) => name)).toEqual(['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist'])
+    expect(register.mock.calls.map(([name]) => name)).toEqual(['fs-chart', 'fs-flow', 'fs-compare', 'fs-choice', 'fs-checklist', 'fs-layers'])
   })
 })
 
@@ -197,7 +197,7 @@ describe('sketch 主题桥', () => {
     expect(names).toEqual([
       '--fs-bg', '--fs-surface', '--fs-text', '--fs-muted', '--fs-faint',
       '--fs-border', '--fs-rule', '--fs-accent', '--fs-accent-soft',
-      '--fs-green', '--fs-danger', '--fs-radius', '--fs-font', '--fs-mono',
+      '--fs-green', '--fs-danger', '--fs-radius', '--fs-font', '--fs-mono', '--fs-signal',
     ])
     expect(SKETCH_STATIC_VARS).toEqual({ '--fs-bg': 'transparent' })
   })
@@ -205,7 +205,8 @@ describe('sketch 主题桥', () => {
   it('换肤走 postMessage 就地改,且只认 parent(不重建 srcdoc)', () => {
     const doc = buildSketchDoc('')
     expect(doc).toContain('sketch-theme')
-    expect(doc).toContain('event.source !== parent')
+    expect(doc).toContain('event.source !== PARENT') // 运行时开头抓住的真父窗口(卡内脚本换掉 window.parent 也骗不过)
+    expect(doc).toContain('const PARENT = window.parent')
     expect(doc).toContain('setProperty')
   })
 

@@ -227,9 +227,15 @@ function NotificationStack() {
                 {n.count > 1 && <span className="ntf-count">×{n.count}</span>}
               </div>
               {n.action && (
+                <div className="ntf-actions">
                 <button className="ntf-action" onClick={() => activate(n.id)}>
                   {n.action.label}
                 </button>
+                {n.action.reply && <button className="ntf-action" onClick={() => {
+                  dismiss(n.id, 'action')
+                  n.action?.reply?.()
+                }}>{t('activity.reply')}</button>}
+                </div>
               )}
             </div>
             <button className="ntf-close" onClick={() => dismiss(n.id, 'user')} aria-label={t('ntf.dismiss')}>

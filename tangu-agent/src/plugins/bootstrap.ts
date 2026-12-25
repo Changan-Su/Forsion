@@ -1,10 +1,11 @@
 import { validateBrowserUrl } from '../core/browserUrl.js';
 import { createHash } from 'node:crypto';
 import { deps } from '../seams/runtime.js';
-import { tanguHome } from '../core/tanguHome.js';
+import { forsionSharedDir, pluginsDir, tanguHome } from '../core/tanguHome.js';
 import { createPluginRuns, pluginEngines } from './runs.js';
 import { createPluginWorkspaces } from './workspaces.js';
 import { createPluginAutomation } from './automation.js';
+import { setTemplateEngineHost } from './automationTemplates.js';
 import { registerPluginSkillProvider } from '../skills/pluginSkills.js';
 import { registerPluginModelProvider } from '../llm/pluginModels.js';
 import { registerResidentEngineHost } from '../engines/residentHosts.js';
@@ -34,7 +35,7 @@ import path from 'node:path';
  *   - 工具 provider 记归属(providerOwner):停用只撤自己名下的。
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { registerToolProvider, unregisterToolProvider, listToolProviders } from '../tools/toolRegistry.js';
+import { registerToolProvider, unregisterToolProvider, listToolProviders, addonToolReport, toolProviderOrigin, type AddonToolConflict, type ToolAddonAttribution } from '../tools/toolRegistry.js';
 import { engineAgentSettings } from './agentSettings.js';
 import { registerPlugin, getPluginMeta, pluginsNeedingRestart, setPluginDormant, unregisterPlugin } from './registry.js';
 import * as pluginStore from './settingsStore.js';
@@ -50,14 +51,15 @@ import { activeRunCount } from '../services/agentLoop.js';
 import { createThinWorker } from '../adapters/httpWorkerHost.js';
 import { createProfileStore } from '../profiles/profileStore.js';
 import {
-  activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, loadPlugin, orderByRequires,
-  type DiscoveredPlugin, type PluginRequirement,
+  activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, inspectPluginDisk, loadPlugin, orderByRequires,
+  type AddonPluginSkip, type DiscoveredPlugin, type PluginRequirement,
 } from './loader.js';
 import { appendActivityLine } from '../services/userActivity.js';
-import { bundleEffectiveId, seedBundleAgents } from './bundles.js';
+import { addonNominationSupport, addonPackagesWithEngineHalf, bundleEffectiveId, inspectNominatedAddons, nominatedAddonFolders, seedBundleAgents, setNominatedAddons, type AddonIgnoredReason, type AddonUnsupportedReason } from './bundles.js';
 import { createOfficialCloud, inspectOfficialEnginePlugin, officialBundleId } from './official.js';
-import { attachPluginMcp } from '../mcp/pluginServers.js';
+import { attachPluginMcp, pluginMcpNameHolder, sanitizePluginMcpServers } from '../mcp/pluginServers.js';
 import { attachPluginHooks } from '../hooks/pluginHooks.js';
+import { attachPluginModes } from '../services/pluginModes.js';
 import type {
   PluginCommand,
   PluginRouters,
@@ -96,6 +98,7 @@ interface Instance {
   runtimeDisposers: (() => void)[];
   /** activate 已成功返回:此后 registerRoutes 立即挂;之前先攒着(激活失败就不必挂)。 */
   activated: boolean;
+  loaded?: { version: string; code?: string; resolution?: string };
   providerIds: Set<string>;
   /** 与所属条目共享同一个 Set:历次实例登记过的 meta 都记在条目上(卸载/消失时据此注销)。 */
   metaIds: Set<string>;
@@ -112,7 +115,16 @@ interface Instance {
   billingAdapters: Map<string, (o: any) => BillingServices>;
   /** manifest 的 mcpServers / hooks 已登记(见 attachManifestExtras)。 */
   extrasAttached?: boolean;
+  /** 拓展实例的 MCP:此刻加进 manager 的名字、因撞名没加的、撤销函数(每轮收敛重核,见 attachAddonExtras)。 */
+  addonMcp?: { declared: string[]; names: string[]; skipped: Array<{ name: string; conflictsWith: AddonMcpConflict }>; off?: () => void };
+  /** 拓展实例里因 id 已被别人占了而没登记的 meta(registerPlugin)。 */
+  addonMetaSkipped?: string[];
+  /** 拓展实例里因 provider id 已被别人占了而没登记的 provider(加前缀之后的 id)。 */
+  addonProviderSkipped?: string[];
 }
+
+/** 拓展的 MCP server 为什么没加:用户 mcp.json 里有、某个普通插件声明了 / 占着、排在前面的拓展占了,或拿不准(MCP 没装配 / 还没就绪)。 */
+export type AddonMcpConflict = { kind: 'user' } | { kind: 'plugin'; plugin: string } | { kind: 'addon'; package: string } | { kind: 'unknown' };
 
 function newInstance(metaIds: Set<string> = new Set()): Instance {
   return {
@@ -136,11 +148,29 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
   const toolAliases = new Map<string, string>();
   const metaAliases = new Map<string, string>();
   const namespace = (raw: string) => d.packageId ? `${id}:${raw}` : raw;
-  const scopedProvider = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => !d.packageId ? provider : ({ ...provider, id: namespace(provider.id), tools: (...args) => provider.tools(...args).map(tool => {
+  // 拓展的归属标(宿主打,插件自己写的一律盖掉)。有它的 provider 只在工具名没人占时登记(toolRegistry addonToolPlan)。
+  const addonTag: ToolAddonAttribution | undefined = d.addon ? { package: d.addon.folder, id: d.addon.id, extends: [...d.addon.extends] } : undefined;
+  const marketScoped = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => !d.packageId ? provider : ({ ...provider, id: namespace(provider.id), tools: (...args) => provider.tools(...args).map(tool => {
     const name = `market_${tool.name.slice(0, 16)}_${createHash('sha256').update(id + ':' + tool.name).digest('hex').slice(0, 32)}`;
     toolAliases.set(tool.name, name);
     return { ...tool, name, definition: { ...tool.definition, function: { ...tool.definition.function, name } } };
   }) });
+  // 拓展的 provider id 加前缀(拓展包目录 + 引擎插件 id):注册表同 id 整槽替换,不加的话拓展报一个和别人一样的 provider id
+  // 就把人家的工具整组换掉了;同包两个引擎插件报同一个 id 也互不覆盖。
+  const scopedProvider = (provider: import('../tools/toolRegistry.js').ToolProvider): import('../tools/toolRegistry.js').ToolProvider => {
+    const p = marketScoped(provider);
+    return addonTag ? { ...p, id: `addon:${addonTag.package}:${id}:${p.id}` } : p;
+  };
+  // 加了前缀仍撞上别人的槽位(核心 provider,或别的插件此刻占着):拓展不登记这个 provider。
+  const addonProviderBlocked = (pid: string): boolean => {
+    if (!addonTag) return false;
+    const origin = toolProviderOrigin(pid);
+    const owner = providerOwner.get(pid);
+    if ((origin === null || origin === 'plugin') && (owner === undefined || owner === id)) return false;
+    if (!inst.addonProviderSkipped?.includes(pid)) (inst.addonProviderSkipped ??= []).push(pid);
+    console.warn(`[tangu] 拓展 ${addonTag.package} 的引擎插件 ${id} 登记的 provider "${pid}" 已被占用,不登记`);
+    return true;
+  };
   const ownedToolNames = () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().map(t => t.name));
   const translateTool = (name: string) => { ownedToolNames(); return toolAliases.get(name) || name; };
   const runs = createPluginRuns(id, () => !inst.disposed, off => inst.runtimeDisposers.push(off), ownedToolNames);
@@ -157,9 +187,10 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     registerToolProvider: (p) => {
       if (!live('工具')) return;
       p = scopedProvider(p);
+      if (addonProviderBlocked(p.id)) return;
       inst.providerIds.add(p.id);
       providerOwner.set(p.id, id);
-      registerToolProvider({ ...p, origin: 'plugin', official, ownerPlugin: id }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
+      registerToolProvider({ ...p, origin: 'plugin', official, ownerPlugin: id, addon: addonTag }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
     },
     registerSkillProvider: (provider) => {
       if (!live('技能')) return;
@@ -190,7 +221,24 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
         meta = { ...meta, id: metaAliases.get(meta.id)!, ...(meta.toolProvider ? { toolProvider: scopedProvider(meta.toolProvider) } : {}) };
       }
       // official 只认宿主的判定:插件自己在 provider 上写的值一律盖掉(registry.registerPlugin 展开 toolProvider 时保留它)。
-      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...meta.toolProvider, official, ownerPlugin: id } };
+      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...(addonTag ? scopedProvider(meta.toolProvider) : meta.toolProvider), official, ownerPlugin: id, addon: addonTag } };
+      // 拓展不许顶替别人的 meta(设置页条目、开关、提示词段):这个 id 已经登记着、又不归本条目 → 不登记,回报里写明。
+      // 归属记在 addonMetaOwner(按条目的 metaIds 这个 Set 认人):普通插件后来登记同 id 就把归属拿走,拓展停 / 撤时不再碰它。
+      if (addonTag) {
+        if (getPluginMeta(meta.id) && addonMetaOwner.get(meta.id) !== inst.metaIds) {
+          (inst.addonMetaSkipped ??= []).push(meta.id);
+          console.warn(`[tangu] 拓展 ${addonTag.package} 的引擎插件 ${id} 登记的 meta "${meta.id}" 已被占用,不登记`);
+          return;
+        }
+        if (meta.toolProvider && addonProviderBlocked(meta.toolProvider.id)) {
+          const { toolProvider: _blocked, ...rest } = meta;
+          meta = rest;
+        }
+        addonMetaOwner.set(meta.id, inst.metaIds);
+      } else {
+        const prev = addonMetaOwner.get(meta.id);
+        if (prev) { prev.delete(meta.id); addonMetaOwner.delete(meta.id); }
+      }
       inst.metaIds.add(meta.id);
       if (meta.toolProvider) { // registry 顺带注册的 provider 也进台账
         inst.providerIds.add(meta.toolProvider.id);
@@ -307,6 +355,8 @@ interface Entry {
   pluginOfficial?: boolean;
   /** 入口破缓存代号(0 = 原始 URL)。 */
   gen: number;
+  manifestOnly?: boolean;
+  restartBlocked?: boolean;
   /** 当前实例;undefined = 休眠。 */
   inst?: Instance;
   /** 上次激活抛错:reconcile 不自动重试,直到显式拨开关或重扫发现代码变了。 */
@@ -341,6 +391,8 @@ export interface PluginStatus {
   tools?: string[];
   /** 在跑的实例过了官方签名判定(见 official.ts)。桌面据此放行官方插件给少数核心工具画结果卡(toolResultCards.ts)。 */
   official?: boolean;
+  /** 来自被点名的拓展包:哪个拓展包(目录名 / 生效 id)、叠在哪几个原插件上。普通插件没有这个键。 */
+  addon?: { package: string; id: string | null; extends: string[] };
 }
 
 /** 生命周期限时(测试改小)。超时只是不再等,对方仍在后台跑 —— 见 withDeadline。 */
@@ -353,6 +405,19 @@ const entries = new Map<string, Entry>();
 /** 工具 provider id → 最后注册它的插件。停用只撤自己名下的:两个插件撞了同一个 provider id 时后注册的覆盖前者,
  *  前者停用不许把后者的工具一起清掉(Codex 10-02)。 */
 const providerOwner = new Map<string, string>();
+// 随包自动化模板(automationTemplates.ts)要的两样:引擎插件的目录(认 automations/),和某几个插件名下声明了
+// automationSafe 的工具(tool_call 只许调插件自己的,判法同 makeContext 里给 ctx.automation 的那份)。注入而非反向 import:
+// 那边被路由引用,反向 import 会绕成 bootstrap → index → routes → 模板 → bootstrap 的环。
+setTemplateEngineHost({
+  plugins: () => [...entries.values()].filter((e) => !e.leaving).map((e) => ({
+    id: e.d.manifest.id, dir: e.d.dir, ...(e.d.bundled ? { bundleDir: path.dirname(path.dirname(e.d.dir)) } : {}),
+  })),
+  automationSafeTools: (ids) => {
+    const owners = new Set(ids);
+    return listToolProviders().filter((p) => owners.has(providerOwner.get(p.id) ?? '')).flatMap((p) => p.tools().filter((t) => t.capabilities?.automationSafe).map((t) => t.name));
+  },
+  providerPlugin: (providerId) => providerOwner.get(providerId),
+});
 /** 拓扑序(同层 id 序)= 激活序;停用走逆序。随 entries 变化重算。 */
 let order: string[] = [];
 /** 已卸载但目录可能还没删的:id → 卸载时的指纹。重扫见到同指纹就不复活(DELETE → 删目录 → rescan 之间的竞态)。 */
@@ -362,7 +427,18 @@ let hostRouters: PluginRouters | undefined;
 let genSeq = 0;
 /** 本进程 import 过的入口 URL(含失败的)。同一路径删了又装回来时据此破缓存,否则拿到的是旧模块。 */
 const importedUrls = new Set<string>();
+const importedScopes = new Map<string, string | undefined>();
+function resolutionChanged(d: DiscoveredPlugin): boolean {
+  return importedScopes.has(d.dir) && (!d.resolutionDigest || importedScopes.get(d.dir) !== d.resolutionDigest);
+}
 let queue: Promise<unknown> = Promise.resolve();
+/** 撤掉点名的拓展引擎插件:模块对象留着(按插件目录 + 指纹),再点名时同一份代码直接再 activate —— 不重 import、不占换代号
+ *  (换代号进程级封顶 20,宿主每次暂停 / 恢复都会重新点名)。代码变了就作废,走新装的那条路。 */
+const parkedAddons = new Map<string, { fingerprint: string; plugin: TanguPlugin; pluginOfficial?: boolean; gen: number }>();
+/** 上一次发现时拓展包里因插件 id 已被别人占了而没装的引擎插件(回报用)。 */
+let lastAddonPluginSkips: AddonPluginSkip[] = [];
+/** 拓展登记的 meta 归谁:meta id → 那个拓展条目的 metaIds(Set 本身当身份)。只记拓展的;普通插件登记同 id 即收回。 */
+const addonMetaOwner = new Map<string, Set<string>>();
 
 /** 生命周期操作串行化。⚠️ 串行体内绝不能再 await 另一个串行操作(会自锁)。 */
 function serial<T>(op: () => Promise<T>): Promise<T> {
@@ -379,6 +455,34 @@ pluginStore.onPluginEnabledChange(() => {
 
 function newEntry(d: DiscoveredPlugin): Entry {
   return { d, gen: 0, failed: false, leaving: false, metaIds: new Set() };
+}
+
+/** 两次发现之间,这个 id 背后的东西从拓展换成了别的(或反过来、或换了一个拓展包):不当原地升级,当「旧的走、新的来」。 */
+function addonOwnerChanged(a: DiscoveredPlugin, b: DiscoveredPlugin): boolean {
+  return (a.addon?.folder ?? null) !== (b.addon?.folder ?? null);
+}
+
+/** 拓展条目撤掉点名时把模块对象停在 parkedAddons(见上)。还在后台收尾(busy)或需重启的不停:复用会和迟到的收尾打架。 */
+function parkAddon(e: Entry): void {
+  if (!e.d.addon || !e.plugin || e.busy || e.restartBlocked) return;
+  parkedAddons.set(e.d.dir, { fingerprint: e.d.fingerprint, plugin: e.plugin, pluginOfficial: e.pluginOfficial, gen: e.gen });
+}
+
+/** 新条目是之前停着的同一份拓展代码 → 接回模块对象(startEntry 复用它,不 import)。 */
+function unparkAddon(e: Entry): boolean {
+  const p = e.d.addon ? parkedAddons.get(e.d.dir) : undefined;
+  if (!p || p.fingerprint !== e.d.fingerprint) return false; // 代码不一样:记录留着(改回原来的字节时还能接回),这次走新装
+  parkedAddons.delete(e.d.dir);
+  Object.assign(e, { plugin: p.plugin, pluginOfficial: p.pluginOfficial, gen: p.gen });
+  return true;
+}
+
+/** 发现一次,顺带记下拓展包里没让上的引擎插件。 */
+function discoverWithAddons(): DiscoveredPlugin[] {
+  const sink = { addonSkipped: [] as AddonPluginSkip[] };
+  const found = discoverPlugins(sink);
+  lastAddonPluginSkips = sink.addonSkipped;
+  return found;
 }
 
 function reorder(): void {
@@ -456,6 +560,7 @@ async function withDeadline(e: Entry, what: string, ms: number, op: () => unknow
 async function startEntry(e: Entry): Promise<boolean> {
   const id = e.d.manifest.id;
   const inst = newInstance(e.metaIds);
+  const loaded = { version: String(e.d.manifest.version ?? ''), code: e.d.codeDigest, resolution: e.d.resolutionDigest };
   e.inst = inst;
   let official = false;
   try {
@@ -473,6 +578,7 @@ async function startEntry(e: Entry): Promise<boolean> {
         official = verified;
         if (!e.gen && importedUrls.has(e.d.entryUrl)) e.gen = ++genSeq; // 卸载后同路径重装:破入口缓存
         importedUrls.add(e.d.entryUrl);
+        importedScopes.set(e.d.dir, e.d.resolutionDigest);
         e.plugin = await loadPlugin(e.d, e.gen, admission ? admission.entry : undefined);
         e.pluginOfficial = verified;
       }
@@ -480,6 +586,7 @@ async function startEntry(e: Entry): Promise<boolean> {
       inst.official = official;
       await e.plugin.activate(makeContext(e.d, inst, official));
     });
+    inst.loaded = loaded;
     inst.activated = true;
     e.failed = false;
     e.lastError = undefined;
@@ -521,7 +628,7 @@ async function stopEntry(e: Entry): Promise<void> {
   inst.hostAdapters.clear();
   inst.brainAdapters.clear();
   inst.billingAdapters.clear();
-  for (const mid of inst.metaIds) setPluginDormant(mid);
+  for (const mid of inst.metaIds) if (!e.d.addon || addonMetaOwner.get(mid) === inst.metaIds) setPluginDormant(mid);
   e.inst = undefined;
 }
 
@@ -562,6 +669,7 @@ async function reconcile(): Promise<void> {
  */
 function attachManifestExtras(): void {
   for (const e of entries.values()) {
+    if (e.d.addon) continue; // 拓展的放到最后单独过(attachAddonExtras)
     const inst = e.inst;
     if (!inst?.activated || inst.disposed || inst.extrasAttached) continue;
     inst.extrasAttached = true;
@@ -569,7 +677,64 @@ function attachManifestExtras(): void {
     for (const off of [
       attachPluginMcp(id, String(name || id), e.d.dir, mcpServers),
       attachPluginHooks(id, String(name || id), e.d.dir, hooks),
+      // 插件模式(闸关着时什么都不登记);拓展包不走这里,第一版不许加模式。
+      attachPluginModes(id, e.d.dir, e.d.manifest.modes, { version: String(e.d.manifest.version || ''), official: inst.official === true }),
     ]) if (off) inst.runtimeDisposers.push(off);
+  }
+  attachAddonExtras();
+}
+
+/** manifest 里声明的 MCP server 名(消毒后)。 */
+function declaredMcpNames(e: Entry): string[] {
+  return e.d.manifest.mcpServers === undefined ? [] : Object.keys(sanitizePluginMcpServers(e.d.manifest.mcpServers, e.d.manifest.id, e.d.dir));
+}
+
+/**
+ * 拓展实例的 manifest 声明部分。hooks 和普通插件一样挂(只能看不能拦,pluginHooks 的白名单不动)。MCP 每轮收敛都重核:
+ * server 名只在没人占时才加 —— 用户 mcp.json 的、任何普通插件 manifest 里声明的(在不在跑都算)、manager 里别人占着的、
+ * 排在前面的拓展(按包目录名)的,一律让;后来的普通插件带来同名的,下一轮就把拓展那个摘掉。
+ * ⚠️ manager 的名字归属是进程级的(见 mcp/manager.ts nameOwner:旧 run 的快照与会话里攒下的「总允许」按名字认),
+ * 拓展先占过的名字摘掉后也不让给后来者,那个普通插件的 server 要等引擎重启才起来。
+ */
+function attachAddonExtras(): void {
+  const addons = [...entries.values()].filter((e) => e.d.addon);
+  if (!addons.length) return;
+  const pluginNames = new Map<string, string>();
+  for (const e of entries.values()) if (!e.d.addon) for (const n of declaredMcpNames(e)) if (!pluginNames.has(n)) pluginNames.set(n, e.d.manifest.id);
+  const claimed = new Map<string, string>();
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  addons.sort((a, b) => cmp(a.d.addon!.folder, b.d.addon!.folder) || cmp(a.d.manifest.id, b.d.manifest.id));
+  for (const e of addons) {
+    const inst = e.inst;
+    if (!inst?.activated || inst.disposed) continue;
+    const { id, name, mcpServers, hooks } = e.d.manifest;
+    if (!inst.extrasAttached) {
+      inst.extrasAttached = true;
+      const offHooks = attachPluginHooks(id, String(name || id), e.d.dir, hooks);
+      if (offHooks) inst.runtimeDisposers.push(offHooks);
+      const mcp: NonNullable<Instance['addonMcp']> = { declared: declaredMcpNames(e), names: [], skipped: [] };
+      inst.addonMcp = mcp;
+      inst.runtimeDisposers.push(() => { mcp.off?.(); mcp.off = undefined; mcp.names = []; });
+    }
+    const mcp = inst.addonMcp!;
+    const want: string[] = [];
+    const skipped: Array<{ name: string; conflictsWith: AddonMcpConflict }> = [];
+    for (const n of mcp.declared) {
+      const holder = pluginNames.has(n) || claimed.has(n) ? undefined : pluginMcpNameHolder(n);
+      const c: AddonMcpConflict | undefined = pluginNames.has(n) ? { kind: 'plugin', plugin: pluginNames.get(n)! }
+        : claimed.has(n) ? { kind: 'addon', package: claimed.get(n)! }
+        : holder === null ? { kind: 'unknown' }
+        : holder === '' ? { kind: 'user' }
+        : holder !== undefined && holder !== id ? { kind: 'plugin', plugin: holder }
+        : undefined;
+      if (c) skipped.push({ name: n, conflictsWith: c });
+      else { want.push(n); claimed.set(n, e.d.addon!.folder); }
+    }
+    mcp.skipped = skipped;
+    if (want.length === mcp.names.length && want.every((n, i) => n === mcp.names[i])) continue;
+    mcp.off?.(); // 先整组撤(同步移出 manager,stdio 子进程后台关),再按这一轮的名单加回(同一插件同名照样认领回来)
+    mcp.off = want.length ? attachPluginMcp(id, String(name || id), e.d.dir, mcpServers, want) : undefined;
+    mcp.names = mcp.off ? want : [];
   }
 }
 
@@ -577,6 +742,17 @@ function attachManifestExtras(): void {
 function dropEntry(id: string): void {
   const e = entries.get(id);
   if (!e) return;
+  if (e.d.addon) {
+    // 拓展只注销自己名下的 meta:同 id 若已归普通插件(或拓展根本没登记上),那是人家的。
+    for (const mid of e.metaIds) {
+      if (addonMetaOwner.get(mid) !== e.metaIds) continue;
+      addonMetaOwner.delete(mid);
+      unregisterPlugin(mid);
+    }
+    pluginsNeedingRestart.delete(id); // 这份走了,它的「需重启」也跟着走(原先由 unregisterPlugin(id) 顺带清)
+    entries.delete(id);
+    return;
+  }
   for (const mid of e.metaIds) unregisterPlugin(mid);
   unregisterPlugin(id);
   entries.delete(id);
@@ -601,7 +777,10 @@ function mountRoutes(id: string, inst: Instance): void {
  */
 function dispatcher(key: keyof PluginRouters) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const subs = [...entries.keys()].sort().map((id) => entries.get(id)?.inst?.routers?.[key]).filter((r): r is Router => !!r);
+    // 拓展的路由排在所有普通插件之后:同一路径永远是普通插件先接(没有拓展时与以前逐字相同)
+    const ids = [...entries.keys()].sort();
+    const subs = [...ids.filter((id) => !entries.get(id)?.d.addon), ...ids.filter((id) => entries.get(id)?.d.addon)]
+      .map((id) => entries.get(id)?.inst?.routers?.[key]).filter((r): r is Router => !!r);
     let i = 0;
     const step = (err?: unknown): void => {
       if (err) return next(err);
@@ -633,7 +812,7 @@ function attachHostRouters(r: PluginRouters): void {
 export async function activateAllPlugins(onActivate?: (id: string) => void): Promise<(r: PluginRouters) => void> {
   await serial(async () => {
     await seedBundleAgents().catch(() => {}); // bundle 内嵌 agent 播种(幂等,永不覆盖已有)
-    for (const d of discoverPlugins()) if (!entries.has(d.manifest.id)) entries.set(d.manifest.id, newEntry(d));
+    for (const d of discoverWithAddons()) if (!entries.has(d.manifest.id)) entries.set(d.manifest.id, newEntry(d));
     reorder();
     for (const id of order) {
       const e = entries.get(id)!;
@@ -659,7 +838,7 @@ export async function activateAllPlugins(onActivate?: (id: string) => void): Pro
 export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: string[]; removedIds: string[]; needsRestart: boolean }> {
   return serial(async () => {
     await seedBundleAgents().catch(() => {}); // 市场装 bundle 后重扫即播种其内嵌 agent,无需重启
-    const found = new Map(discoverPlugins().map((d) => [d.manifest.id, d]));
+    const found = new Map(discoverWithAddons().map((d) => [d.manifest.id, d]));
     for (const [id, fp] of [...uninstalled]) {
       if (found.get(id)?.fingerprint === fp) found.delete(id); // 还是被卸载的那一份(目录待删):别复活
       else uninstalled.delete(id); // 目录已删 / 重装了新代码:墓碑作废
@@ -669,12 +848,14 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
     let needsRestart = false;
     for (const [id, e] of entries) {
       const d = found.get(id);
-      if (!d) {
+      if (!d || addonOwnerChanged(e.d, d)) { // 拓展的引擎插件让位给后来的同 id 普通插件(或反过来):旧的走、新的当新装
         e.leaving = true;
         removedIds.push(id);
       } else if (d.fingerprint === e.d.fingerprint) {
         e.d = d; // 代码没变:顺手刷新图标 / 前置等元数据
-      } else if (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS) {
+        if (e.restartBlocked) needsRestart = true;
+        else pluginsNeedingRestart.delete(id); // disk rolled back to the running generation
+      } else if (resolutionChanged(d) || cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS) {
         pluginsNeedingRestart.add(id); // 老实例照跑,如实标需重启
         needsRestart = true;
       } else {
@@ -686,6 +867,8 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
     for (const id of removedIds) dropEntry(id);
     for (const e of reloading) {
       const d = found.get(e.d.manifest.id)!;
+      e.manifestOnly = !!d.codeDigest && d.codeDigest === e.d.codeDigest && d.manifest.version !== e.d.manifest.version;
+      e.restartBlocked = false;
       Object.assign(e, { d, plugin: undefined, pluginOfficial: undefined, gen: ++genSeq, failed: false, lastError: undefined, leaving: false });
       pluginsNeedingRestart.delete(d.manifest.id);
     }
@@ -694,9 +877,11 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
       if (entries.has(id)) continue;
       const e = newEntry(d);
       entries.set(id, e);
-      if (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS)) {
+      if (unparkAddon(e)) { fresh.add(id); continue; } // 撤掉点名前停着的同一份拓展代码:接回模块对象
+      if (resolutionChanged(d) || (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS))) {
         // 同一路径本进程 import 过(删了又装回来),入口相对引入的旧模块还在缓存里 → 不拼凑新旧代码,重启后生效。
         e.failed = true;
+        e.restartBlocked = true;
         e.lastError = 'Plugin code changed on disk; restart the engine to load it';
         pluginsNeedingRestart.add(id);
         needsRestart = true;
@@ -724,18 +909,186 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
 /** 旧名(只激活全新 id 的年代);现与 rescanPlugins 同义。 */
 export const activateNewPlugins = rescanPlugins;
 
+// ───────────── 插件拓展的引擎那一半:点名 / 回报(12-18) ─────────────
+
+/**
+ * 宿主点名(PUT /agent/plugin-addons):`folders` 是此刻在跑的拓展的完整名单(整份替换,不设过期)。名单只在内存里。
+ * 只动拓展的条目:名单里没有了的走停用路径(deactivate、撤工具 / 路由 / hooks / MCP / meta,模块对象停着待再点名),
+ * 新来的激活一次再收敛;普通插件一个不碰(它们的换代、增删仍归 rescan)。拓展的技能跟着名单走,不用这里管(localSkills 每次现读)。
+ */
+export function setAddonNominationLive(folders: unknown): Promise<
+  | { ok: true; rejected: string[]; report: AddonReport }
+  | { ok: false; reason: 'invalid-body' }
+  | { ok: false; reason: AddonUnsupportedReason; report: AddonReport }
+> {
+  return serial(async () => {
+    const r = setNominatedAddons(folders);
+    if (!r.ok) return r.reason === 'invalid-body' ? { ok: false as const, reason: r.reason } : { ...r, report: await addonReport() };
+    await syncAddonEntries();
+    // 回报在同一个串行体里算:描述的就是这一次点名之后的样子,不会混进紧跟着的下一次 PUT。
+    return { ...r, report: await addonReport() };
+  });
+}
+
+/** 让拓展条目和此刻的点名单一致(串行体内调用)。 */
+async function syncAddonEntries(): Promise<void> {
+  const found = new Map(discoverWithAddons().map((d) => [d.manifest.id, d]));
+  const leaving: Entry[] = [];
+  const displaced = new Set<string>(); // 拓展占着的 id 磁盘上已经有了普通插件:拓展走,普通插件这一轮就接上
+  for (const e of entries.values()) {
+    if (!e.d.addon) continue;
+    const d = found.get(e.d.manifest.id);
+    if (d && !addonOwnerChanged(e.d, d)) continue; // 还在名单里(代码变了的换代归 rescan)
+    if (d && !d.addon) displaced.add(e.d.manifest.id);
+    e.leaving = true;
+    leaving.push(e);
+  }
+  await reconcile(); // 依赖者先停,再停离场者
+  for (const e of leaving) {
+    parkAddon(e);
+    dropEntry(e.d.manifest.id);
+  }
+  const fresh = new Set<string>();
+  for (const [id, d] of found) {
+    if ((!d.addon && !displaced.has(id)) || entries.has(id)) continue;
+    if (uninstalled.get(id) === d.fingerprint) continue; // 刚卸载、目录还没删的那一份:点名也不复活(同 rescan 的墓碑)
+    const e = newEntry(d);
+    entries.set(id, e);
+    if (!unparkAddon(e) && (resolutionChanged(d) || (importedUrls.has(d.entryUrl) && (cannotHotSwap(d) || genSeq >= MAX_HOT_GENERATIONS)))) {
+      e.failed = true;
+      e.restartBlocked = true;
+      e.lastError = 'Plugin code changed on disk; restart the engine to load it';
+      pluginsNeedingRestart.add(id);
+      continue;
+    }
+    fresh.add(id);
+  }
+  reorder();
+  for (const id of order) if (fresh.has(id)) await startEntry(entries.get(id)!);
+  await reconcile();
+}
+
+/** 回报里拓展的一个引擎插件。 */
+export interface AddonEnginePluginReport { id: string; state: 'active' | 'failed' | 'pending' | 'inactive' | 'conflict'; needsRestart: boolean; lastError?: string; heldBy?: { kind: 'addon' | 'bundle' | 'plugin'; name?: string } }
+export type AddonSkipped =
+  | { kind: 'tool'; name: string; conflictsWith: AddonToolConflict }
+  | { kind: 'skill'; name: string; conflictsWith: import('../skills/localSkills.js').AddonSkillConflict }
+  | { kind: 'mcp'; name: string; conflictsWith: AddonMcpConflict }
+  | { kind: 'plugin'; name: string; conflictsWith: { kind: 'addon' | 'bundle' | 'plugin'; name?: string } }
+  | { kind: 'meta'; name: string }
+  | { kind: 'provider'; name: string };
+export interface AddonPackageReport {
+  folder: string; id: string | null; extends: string[]; nominated: boolean;
+  has: { tanguPlugins: boolean; skills: boolean; agents: boolean };
+  enginePlugins: AddonEnginePluginReport[];
+  tools: string[]; skills: string[]; mcpServers: string[];
+  skipped: AddonSkipped[];
+  needsRestart: boolean;
+}
+export type AddonReport =
+  | { supported: false; reason: AddonUnsupportedReason }
+  | { supported: true; version: 1; nominated: string[]; packages: AddonPackageReport[]; ignored: Array<{ entry: string; reason: AddonIgnoredReason }> };
+
+/** 发现目录 → 回报里「谁占着」(不给绝对路径)。 */
+function holderOf(d: DiscoveredPlugin | undefined): { kind: 'addon' | 'bundle' | 'plugin'; name?: string } {
+  if (d?.addon) return { kind: 'addon', name: d.addon.folder };
+  if (d?.bundled) return { kind: 'bundle', name: path.basename(path.dirname(path.dirname(d.dir))) };
+  return { kind: 'plugin' };
+}
+
+/**
+ * 回报(GET /agent/plugin-addons,也是能力探测:旧引擎这里 404)。每个拓展包:点没点名、装上了哪些引擎插件 / 工具 / 技能 / MCP、
+ * 哪个因撞名没装(和谁撞)、哪个要重启引擎才生效。现算,不存:后来的插件让拓展让出来的,下一次读就看得到。
+ * 技能只和内置、普通包、用户这三档比(Agent / 项目技能按 run,run 里撞上的照样让,这里看不到)。
+ */
+export async function addonReport(): Promise<AddonReport> {
+  const support = addonNominationSupport();
+  if (!support.supported) return { supported: false, reason: support.reason };
+  const inspected = inspectNominatedAddons();
+  const nominatedOk = new Set(inspected.flatMap((x) => (x.ok ? [x.pkg.folder] : [])));
+  const { addonSkillOutcomes } = await import('../skills/localSkills.js'); // 动态 import:bootstrap 不静态牵 localSkills(模块环纪律同 bundles)
+  const skillOutcomes = await addonSkillOutcomes();
+  const toolRows = addonToolReport();
+  const packages = new Map<string, AddonPackageReport>();
+  const ensure = (pkg: { folder: string; id: string | null; extends: string[] }, has?: AddonPackageReport['has']): AddonPackageReport => {
+    let r = packages.get(pkg.folder);
+    if (!r) {
+      r = { folder: pkg.folder, id: pkg.id, extends: [...pkg.extends], nominated: nominatedOk.has(pkg.folder), has: has ?? { tanguPlugins: false, skills: false, agents: false },
+        enginePlugins: [], tools: [], skills: [], mcpServers: [], skipped: [], needsRestart: false };
+      packages.set(pkg.folder, r);
+    } else if (has) r.has = has;
+    return r;
+  };
+  for (const p of addonPackagesWithEngineHalf()) ensure(p, { tanguPlugins: p.tanguPlugins, skills: p.skills, agents: p.agents });
+  for (const x of inspected) if (x.ok) ensure(x.pkg);
+  for (const e of entries.values()) {
+    if (!e.d.addon) continue;
+    const r = ensure(e.d.addon);
+    const inst = e.inst;
+    const loaded = inst?.activated && !inst.disposed;
+    const needsRestart = pluginsNeedingRestart.has(e.d.manifest.id) || !!e.restartBlocked;
+    r.enginePlugins.push({ id: e.d.manifest.id, state: loaded ? 'active' : e.failed ? 'failed' : inst || e.busy ? 'pending' : 'inactive', needsRestart, ...(e.lastError ? { lastError: e.lastError } : {}) });
+    if (needsRestart) r.needsRestart = true;
+    for (const mid of inst?.addonMetaSkipped ?? []) r.skipped.push({ kind: 'meta', name: mid });
+    for (const pid of inst?.addonProviderSkipped ?? []) r.skipped.push({ kind: 'provider', name: pid });
+    if (loaded && inst.addonMcp) {
+      r.mcpServers.push(...inst.addonMcp.names);
+      for (const s of inst.addonMcp.skipped) r.skipped.push({ kind: 'mcp', name: s.name, conflictsWith: s.conflictsWith });
+    }
+  }
+  for (const skip of lastAddonPluginSkips) {
+    const r = packages.get(skip.folder);
+    if (!r) continue;
+    const holder = holderOf(entries.get(skip.pluginId)?.d ?? [...entries.values()].find((x) => !x.d.addon && x.d.packageId === skip.pluginId)?.d);
+    r.enginePlugins.push({ id: skip.pluginId, state: 'conflict', needsRestart: false, heldBy: holder });
+    r.skipped.push({ kind: 'plugin', name: skip.pluginId, conflictsWith: holder });
+  }
+  for (const row of toolRows) {
+    const r = packages.get(row.addon.package);
+    if (!r) continue;
+    r.tools.push(...row.tools);
+    for (const s of row.skipped) r.skipped.push({ kind: 'tool', name: s.name, conflictsWith: s.conflictsWith });
+  }
+  for (const o of skillOutcomes) {
+    const r = packages.get(o.package);
+    if (!r) continue;
+    r.skills.push(...o.installed);
+    for (const s of o.skipped) r.skipped.push({ kind: 'skill', name: s.id, conflictsWith: s.conflictsWith });
+  }
+  const sortNames = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  for (const r of packages.values()) { r.tools.sort(sortNames); r.skills.sort(sortNames); r.mcpServers.sort(sortNames); }
+  return {
+    supported: true, version: 1,
+    nominated: nominatedAddonFolders(),
+    packages: [...packages.values()].sort((a, b) => sortNames(a.folder, b.folder)),
+    ignored: inspected.flatMap((x) => (x.ok ? [] : [{ entry: x.entry, reason: x.reason }])),
+  };
+}
+
 /** PUT /agent/plugins/:id/enabled:落盘开关(同旧),再现场收敛 —— 启用即激活(级联依赖者)、停用即 deactivate(依赖者先休眠)。
  *  显式拨开关 = 允许重试上次激活失败的插件。再启用复用已 import 的模块对象,不重 import。 */
 export function setPluginEnabledLive(id: string, enabled: boolean): Promise<void> {
   return serial(async () => {
     await pluginStore.setPluginEnabled(id, enabled);
     const e = entries.get(id);
-    if (e) {
+    if (e && !e.restartBlocked) {
       e.failed = false;
       e.lastError = undefined;
     }
     await reconcile();
+    // 独立的引擎插件:它的模板实例跟着停 / 开(只翻开关;界面插件包那侧由桌面调 pause / resume,第 2 步接)
+    if (e && !e.d.bundled) await switchTemplateInstances(e.d.manifest.id, enabled);
   });
+}
+
+/** 引擎插件停用 / 启用时翻它的模板实例;规则文件读不出来只记一笔,不挡生命周期。 */
+async function switchTemplateInstances(pluginId: string, on: boolean): Promise<void> {
+  try {
+    const { setTemplateInstancesEnabled } = await import('../services/museTriggers.js');
+    await setTemplateInstancesEnabled(pluginId, on, Date.now()); // 同一台机器的时钟,和界面点下去时取的 seq 同一口径
+  } catch (err) {
+    console.warn(`[plugins] template automations of ${pluginId} not ${on ? 'resumed' : 'paused'}:`, (err as Error)?.message ?? err);
+  }
 }
 
 /** 卸载(DELETE /agent/plugins/:id、`tangu plugin uninstall`):依赖者先休眠,再 deactivate + 撤销 + 注销 meta。
@@ -749,6 +1102,7 @@ export function removePluginLive(id: string): Promise<void> {
     }
     e.leaving = true;
     await reconcile();
+    if (!e.d.bundled) await switchTemplateInstances(e.d.manifest.id, false);
     uninstalled.set(id, e.d.fingerprint);
     dropEntry(id);
     reorder();
@@ -757,6 +1111,28 @@ export function removePluginLive(id: string): Promise<void> {
 
 /** 从回收站放回来的同一份代码:撤掉卸载墓碑,下一次重扫照常加载。 */
 export function forgetUninstalled(id: string): void { uninstalled.delete(id); }
+
+/** Local market inspection must never invoke providers, expose paths or infer success from metadata. */
+export function pluginRuntime(id: string) {
+  const e = entries.get(id);
+  if (!e) return null;
+  const d = e.d;
+  const dir = d.bundled ? path.dirname(path.dirname(d.dir)) : d.dir;
+  const localRoot = d.bundled ? path.join(forsionSharedDir(), 'plugins') : pluginsDir();
+  const source = path.dirname(dir) !== localRoot ? 'other' : d.bundled ? 'bundle' : 'plugin';
+  const inst = e.inst;
+  const loaded = inst?.activated && !inst.disposed ? inst.loaded : undefined;
+  const state = loaded ? 'active' : e.failed ? 'failed' : inst || e.busy ? 'pending' : 'inactive';
+  const disk = inspectPluginDisk(d);
+  const comparison = !loaded?.code || !loaded.resolution || !disk?.codeDigest || !disk.resolutionDigest ? 'unknown'
+    : loaded.code !== disk.codeDigest || loaded.resolution !== disk.resolutionDigest ? 'different'
+    : loaded.version !== disk.version || e.manifestOnly ? 'manifest' : 'same';
+  return {
+    id, source, slug: path.basename(dir), state, comparison, needsRestart: pluginsNeedingRestart.has(id),
+    ...(loaded?.version ? { loadedVersion: loaded.version } : {}),
+    ...(disk?.version ? { diskVersion: disk.version } : {}),
+  };
+}
 
 /** 列表用的运行态(同步读,不进串行队列)。没进生命周期的 meta(编进 app 的 builtin 等):active = 启用态,无 version。 */
 export function pluginStatus(id: string): PluginStatus {
@@ -771,6 +1147,7 @@ export function pluginStatus(id: string): PluginStatus {
   }
   if (e.lastError) out.lastError = e.lastError;
   if (e.busy && !e.inst) out.settling = true;
+  if (e.d.addon) out.addon = { package: e.d.addon.folder, id: e.d.addon.id, extends: [...e.d.addon.extends] };
   if (e.inst) {
     // 一个名字只归一家:核心或别的插件也声明了同名工具(谁真正被执行取决于面与注册序)就谁都不报,桌面那边不认领、留通用记录
     const owners = new Map<string, Set<string>>();

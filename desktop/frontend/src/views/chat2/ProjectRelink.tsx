@@ -4,6 +4,7 @@
  * 不在原处,所以只标记、不自动改。只在桌面(有本机目录选择框):手机上的项目来自桌面,入口只放桌面。
  * 三处一起改、失败回滚都在引擎(services/projectRelink.ts),这里发一次请求,成功后刷新会话、把本地缓存里的旧路径换掉。
  */
+import { ModalLayer } from '../../amadeus/components/Dialogs'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
@@ -111,11 +112,6 @@ export function ProjectRelinkDialog({ ws, sessionId, onClose }: { ws: WorkspaceD
     }, (e) => live && setError(t('relink.loadFail', { e: e?.message || e })))
     return () => { live = false }
   }, [sessionId])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape' && !busy) onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onClose])
 
   const pick = async (): Promise<void> => {
     const dir = await window.tangu?.pickDirectory?.({ purpose: 'project' })
@@ -163,7 +159,7 @@ export function ProjectRelinkDialog({ ws, sessionId, onClose }: { ws: WorkspaceD
   )
 
   return createPortal(
-    <div className="u-backdrop relink-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <ModalLayer onEscape={() => { if (!busy) onClose() }} className="u-backdrop relink-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div className="modal modal-sm relink-dialog" role="dialog" aria-modal="true" aria-label={t('relink.title', { name: ws.name })}>
         <div className="modal-head">{t('relink.title', { name: ws.name })}<span className="grow" /><button type="button" className="relink-x" aria-label={t('relink.cancel')} disabled={busy} onClick={onClose}><X size={16} /></button></div>
         {conflict ? (
@@ -213,7 +209,7 @@ export function ProjectRelinkDialog({ ws, sessionId, onClose }: { ws: WorkspaceD
             : <button type="button" className="btn primary" disabled={busy || !choice} onClick={() => void submit(false)}>{t('relink.submit')}</button>}
         </div>
       </div>
-    </div>,
+    </ModalLayer>,
     document.body,
   )
 }

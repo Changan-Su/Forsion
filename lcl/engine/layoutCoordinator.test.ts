@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDockview, type DockviewApi } from 'dockview-core'
 import { LayoutCoordinator } from './layoutCoordinator'
@@ -24,8 +25,29 @@ const host = () => {
   c = attachLayoutCoordinator(api, viewport, canvas); c.initialize()
   return { a, b, l, viewport, resize: (w: number) => { width = w; c.refresh(false) } }
 }
-afterEach(() => { c?.dispose(); api?.dispose(); ['probe', 'other', 'third', 'sidebar-empty'].forEach(unregisterView); useWorkspace.setState({ api: null }); document.body.replaceChildren(); vi.unstubAllGlobals() })
+afterEach(() => { c?.dispose(); api?.dispose(); ['probe', 'other', 'third', 'sidebar-empty'].forEach(unregisterView); useWorkspace.setState({ api: null, sideProfileKey: null }); document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('LCL real Dockview coordination', () => {
+  it('paperJoin: only the main overlay abutting the right pane joins, by right width / card inset (12-19 方案 B)', () => {
+    host()
+    const g = (loc: string) => ({ panels: [{ params: { __loc: loc } }] }) as never
+    const ov = () => document.createElement('div')
+    const [mainA, mainB, right, left] = [ov(), ov(), ov(), ov()]
+    const slots = (rw: number, rightVisible = true) => [
+      { overlay: left, group: g('left'), visible: true, bounds: { x: 0, y: 32, w: 240, h: 700 } },
+      { overlay: mainA, group: g('main'), visible: true, bounds: { x: 240, y: 32, w: 500, h: 700 } },
+      { overlay: mainB, group: g('main'), visible: true, bounds: { x: 740, y: 32, w: 1500 - 740 - rw, h: 700 } },
+      { overlay: right, group: g('right'), visible: rightVisible, bounds: rightVisible ? { x: 1500 - rw, y: 32, w: rw, h: 700 } : undefined },
+    ]
+    const join = (rw: number, vis = true) => (c as unknown as { paperJoin(s: unknown): Map<HTMLElement, number> }).paperJoin(slots(rw, vis))
+    expect([...join(300)]).toEqual([[mainB, 1]]) // 分屏只有最右那格接;左栏、右栏自己不写
+    expect(join(4).get(mainB)).toBe(0.5) // 补间途中:右栏 4px 宽 = 内缩 8 的一半
+    expect(join(0).size).toBe(0)
+    expect(join(300, false).size).toBe(0) // 右栏收着 = 原样
+    // 右栏只剩「侧栏是空的」占位:不接(12-19 实机:空右栏的纸盖到顶栏)
+    const placeholder = { panels: [{ params: { __loc: 'right', __type: 'sidebar-empty' } }] } as never
+    const withEmpty = slots(300).map(s => s.overlay === right ? { ...s, group: placeholder } : s)
+    expect((c as unknown as { paperJoin(s: unknown): Map<HTMLElement, number> }).paperJoin(withEmpty).size).toBe(0)
+  })
   it('sizes the actual native groups and scroll canvas without shrinking Views below their minima', () => {
     const { a, b, l, resize } = host()
     expect(l.group.api.width).toBeCloseTo(240, 0)
@@ -88,6 +110,30 @@ describe('LCL real Dockview coordination', () => {
     expect(c.visible('right')).toBe(true)
   })
 
+  it('lays out moving groups without recommitting every split until the final frame', () => {
+    const { a, b, l, viewport } = host()
+    let frame: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frame = fn; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    const commits = [a, b, l].map(p => vi.spyOn(p.group.api, 'setSize'))
+    vi.spyOn(performance, 'now').mockReturnValue(1000)
+    useWorkspace.getState().toggleSidebar('left')
+    c.refresh(true, { duration: 200, ease: x => x })
+    const now = performance.now()
+    for (const t of [50, 100, 150]) {
+      frame!(now + t)
+      expect(l.group.api.width).toBeGreaterThan(0)
+      expect(l.group.api.width).toBeLessThan(240)
+      expect(a.group.api.width + b.group.api.width + l.group.api.width).toBeCloseTo(1500, 0)
+      for (const commit of commits) expect(commit).not.toHaveBeenCalled()
+    }
+    frame!(now + 220)
+    for (const commit of commits) expect(commit).toHaveBeenCalledTimes(1)
+    expect(viewport.dataset.layoutPhase).toBe('settled')
+    api.layout(1500, 800, true)
+    expect(l.group.api.isVisible).toBe(false)
+    expect(a.group.api.width + b.group.api.width).toBeCloseTo(1500, 0)
+  })
   it('finishes a cancelled transition after clicking a sash without saving its intermediate size', () => {
     const { l, viewport } = host()
     let frame: FrameRequestCallback | undefined
@@ -210,4 +256,334 @@ describe('LCL real Dockview coordination', () => {
     expect(overlay().style.visibility).toBe('')
   })
 
+})
+
+it('89c644cd3 • coalesces non-elastic divider moves per paint, flushing the held pointer before release', () => {
+  // Left / right sidebars are always elastic (one layout per move keeps every fold threshold crossing);
+  // the bottom divider is the ordinary drag whose moves share a frame.
+  const { viewport } = host()
+  useWorkspace.setState({ sideProfileKey: 'drag-coalescing' })
+  const bottom = api.addPanel({ id: 'bt', component: 'probe', params: { __loc: 'bottom', __type: 'probe' }, position: { direction: 'below' } })
+  c.refresh(false)
+  const sash = [...viewport.querySelectorAll<HTMLElement>('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash')].at(-1)!
+  const pending = new Map<number, FrameRequestCallback>()
+  let id = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { pending.set(++id, fn); return id })
+  vi.stubGlobal('cancelAnimationFrame', (key: number) => pending.delete(key))
+  const paint = () => {
+    const queue = [...pending.values()]
+    pending.clear()
+    for (const fn of queue) fn(performance.now())
+  }
+  const height = () => bottom.group.api.height
+  const origin = 600
+  // Dragging the divider up by n pixels grows the bottom panel by n.
+  const pointer = (type: string, h: number, pointerId = 5) =>
+    sash.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, pointerId, clientY: origin - (h - start) }))
+  let start = 0
+  const layouts = vi.spyOn(api, 'layout')
+  fc.assert(fc.property(fc.array(fc.integer({ min: 160, max: 300 }), { minLength: 2, maxLength: 15 }), fc.boolean(), fc.constantFrom('pointerup', 'pointercancel', 'lostpointercapture'), (moves, releaseEarly, end) => {
+    const before = start = height()
+    pointer('pointerdown', before)
+    expect(sash.hasAttribute('data-lcl-dragging')).toBe(true)
+    layouts.mockClear()
+    moves.forEach(x => pointer('pointermove', x))
+    pointer('pointermove', 400, 6)
+    pointer('pointerup', 400, 6)
+    expect(layouts).not.toHaveBeenCalled()
+    const last = moves[moves.length - 1]
+    if (!releaseEarly) {
+      paint()
+      expect(layouts).toHaveBeenCalledTimes(1)
+      expect(height()).toBeCloseTo(last, 0)
+    }
+    pointer(end, end === 'pointerup' ? last : 0)
+    expect(sash.hasAttribute('data-lcl-dragging')).toBe(false)
+    // The stored size ignores adjustments within the existing 2px tolerance.
+    const remembered = Math.abs(last - before) <= 2 ? before : last
+    expect(height()).toBeCloseTo(remembered, 0)
+    expect(useWorkspace.getState().sideWidths.bottom).toBeCloseTo(remembered, 0)
+    paint()
+    expect(height()).toBeCloseTo(remembered, 0)
+  }), { seed: 17112026, numRuns: 24 })
+})
+
+it('00a62b868 • unchanged frames do not publish new visibility records, including parked tabs', () => {
+  const { b, resize } = host()
+  const inactive = api.addPanel({ id: 'background', component: 'probe', params: { __loc: 'main', __type: 'probe' }, position: { referencePanel: b.id }, inactive: true })
+  c.refresh(false)
+  const overlay = (p: typeof b) => p.view.content.element.closest<HTMLElement>('.dv-render-overlay')!
+  const observer = new MutationObserver(() => {})
+  for (const panel of [b, inactive]) observer.observe(overlay(panel), { attributes: true, attributeFilter: ['data-lcl-visible', 'inert'] })
+  try {
+    for (const w of [1200, 1201, 980, 1500]) resize(w)
+    expect(observer.takeRecords().map(r => r.attributeName)).toEqual([])
+    inactive.api.setActive()
+    c.refresh(false)
+    expect(overlay(inactive).dataset.lclVisible).toBe('true')
+    expect(overlay(inactive).inert).toBe(false)
+    expect(overlay(b).dataset.lclVisible).toBe('false')
+    expect(overlay(b).inert).toBe(true)
+  } finally { observer.disconnect() }
+})
+
+it('ordinary tab subscriptions skip the full panel list and pinned tabs still guard the last copy', () => {
+  const { a, b, l } = host()
+  const ws = useWorkspace.getState()
+  ws.setPinned({ left: [{ type: 'probe', params: {} }] })
+  const reads = vi.spyOn(api, 'panels', 'get')
+  try {
+    for (const p of [a, b]) expect(ws.isPinnedLeaf(p.id)).toBe(false)
+    expect(reads).not.toHaveBeenCalled()
+    expect(ws.isPinnedLeaf(l.id)).toBe(true)
+    ws.setPinned({ main: [{ type: 'probe', params: {} }] })
+    expect(ws.isPinnedLeaf(a.id)).toBe(false)
+    api.removePanel(b)
+    expect(ws.isPinnedLeaf(a.id)).toBe(true)
+  } finally { reads.mockRestore() }
+})
+
+describe('desktop side divider gestures', () => {
+  afterEach(() => {
+    useWorkspace.setState({ sideProfileKey: null })
+    localStorage.removeItem('lcl.sideWidth2.gesture')
+    delete document.documentElement.dataset.motionFade
+  })
+  function fixture(side: 'left' | 'right') {
+    document.documentElement.dataset.motionFade = 'on'
+    useWorkspace.setState({ sideProfileKey: 'gesture' })
+    const { viewport, l, resize } = host()
+    const panel = side === 'left' ? l : api.addPanel({ id: 'r', component: 'sidebar-empty',
+      params: { __loc: 'right', __type: 'sidebar-empty' }, position: { direction: 'right' } })
+    c.refresh(false)
+    const sash = viewport.querySelector<HTMLElement>(`[data-lcl-elastic="${side}"]`)!
+    const width = () => panel.group.api.width
+    const saved = () => useWorkspace.getState().sideWidths[side]
+    const start = width(), min = side === 'left' ? 220 : 240
+    const pointer = (type: string, value: number, id = 7) => {
+      const target = type === 'pointerdown' || type === 'lostpointercapture' ? sash : window
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, button: 0,
+        clientX: 500 + (value - start) * (side === 'left' ? 1 : -1) }))
+    }
+    return { sash, width, saved, start, min, pointer, resize, panel }
+  }
+  it('borrows the right sash at a fraction of Main + Right and restores the original preference', () => {
+    const { width, saved, pointer, sash, resize } = fixture('right')
+    const commit = vi.fn()
+    const release = c.expandRight({ fraction: 0.46, resized: false, min: 0.25, max: 0.72, commit })
+    c.refresh(false)
+    expect(width()).toBeCloseTo(580, 0)
+    pointer('pointerdown', 580)
+    pointer('pointermove', 500)
+    expect(width()).toBeCloseTo(500, 0)
+    expect(commit).not.toHaveBeenCalled()
+    pointer('pointerup', 500)
+    expect(commit).toHaveBeenCalledWith(500 / 1260)
+    sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' }))
+    expect(width()).toBeCloseTo(512, 0)
+    expect(commit).toHaveBeenLastCalledWith(512 / 1260)
+    resize(1100)
+    expect(api.width).toBe(1140) // 240 + two main minima + the regular 260
+    resize(1500)
+    expect(width()).toBeCloseTo(512, 0)
+    expect(saved()).toBe(260)
+    expect(localStorage.getItem('lcl.sideWidth2.gesture')).toBeNull()
+    release(); c.refresh(false)
+    expect(width()).toBeCloseTo(260, 0)
+  })
+  it('uses the effective left width when a View outgrows the saved preference', () => {
+    const { width, pointer } = fixture('right')
+    registerView({ type: 'other', displayName: 'Wide left', factory: () => null, layout: { minWidth: 340 } })
+    api.addPanel({ id: 'wide-left', component: 'other', params: { __loc: 'left', __type: 'other' }, position: { referencePanel: 'l' } })
+    const commit = vi.fn()
+    const release = c.expandRight({ fraction: 0.4, resized: false, min: 0.25, max: 0.72, commit })
+    c.refresh(false)
+    expect(width()).toBeCloseTo(464, 0)
+    pointer('pointerdown', 464)
+    pointer('pointerup', 420)
+    expect(commit).toHaveBeenCalledWith(420 / 1160)
+    release()
+  })
+  it('leaves a Space with a fixed right sidebar in charge of its width', () => {
+    const { width, sash, saved } = fixture('right')
+    useWorkspace.setState({ sideFree: { left: true, right: false } })
+    c.refresh(false)
+    const fixed = width(), commit = vi.fn()
+    const release = c.expandRight({ fraction: 0.46, resized: false, min: 0.25, max: 0.72, commit })
+    c.refresh(false)
+    expect(width()).toBe(fixed)
+    expect(sash.hasAttribute('data-lcl-elastic')).toBe(false)
+    expect(commit).not.toHaveBeenCalled()
+    expect(saved()).toBe(260)
+    release()
+  })
+  it('keeps a wide regular sidebar and limits drag to the expanded range and available space', () => {
+    const { width, pointer, saved, resize } = fixture('right')
+    useWorkspace.setState(s => ({ sideWidths: { ...s.sideWidths, right: 560 } }))
+    resize(1500)
+    const commit = vi.fn()
+    const release = c.expandRight({ fraction: 0.37, resized: false, min: 0.25, max: 0.72, commit })
+    c.refresh(false)
+    expect(width()).toBeCloseTo(560, 0)
+    pointer('pointerdown', 560)
+    pointer('pointerup', 780)
+    expect(width()).toBeCloseTo(620, 0)
+    expect(api.width).toBe(1500)
+    pointer('pointerdown', 620)
+    pointer('pointerup', 275)
+    expect(Math.abs(width() - 315)).toBeLessThanOrEqual(1)
+    expect(commit).toHaveBeenLastCalledWith(0.25)
+    release(); c.refresh(false)
+    expect(saved()).toBe(560)
+    expect(width()).toBeCloseTo(560, 0)
+  })
+  it('an aside can replace a Desk during drag without committing a stale width', () => {
+    const { width, pointer, saved, resize } = fixture('right')
+    resize(2100)
+    const commit = vi.fn()
+    const desk = c.expandRight({ fraction: 0.62, resized: false, min: 0.25, max: 0.72, commit })
+    c.refresh(false)
+    expect(Math.abs(width() - 1153)).toBeLessThanOrEqual(1)
+    pointer('pointerdown', 1153)
+    pointer('pointermove', 870)
+    const aside = c.expandRight({ fraction: 0.37, resized: false, min: 0.25, max: 0.72, commit })
+    desk(); c.refresh(false)
+    pointer('pointerup', 870)
+    expect(Math.abs(width() - 688)).toBeLessThanOrEqual(1)
+    expect(commit).not.toHaveBeenCalled()
+    expect(saved()).toBe(260)
+    aside(); c.refresh(false)
+    expect(width()).toBeCloseTo(260, 0)
+  })
+  for (const side of ['left', 'right'] as const) {
+    it(side + ': resists at both edges, commits only legal widths and never changes main ratios', () => {
+      const { pointer, width, saved, start, min } = fixture(side)
+      const ratios = c.exportRatios()
+      pointer('pointerdown', start)
+      pointer('pointermove', 310)
+      expect(width()).toBeCloseTo(310, 0)
+      pointer('pointermove', min - 60)
+      expect(width()).toBeCloseTo(min - 16, 0)
+      pointer('pointermove', min / 2)
+      expect(width()).toBeCloseTo(min - 18, 0)
+      expect(saved()).toBe(start)
+      pointer('pointermove', 810)
+      // Two main views need 640px. The right side also has a 240px left neighbour.
+      const max = side === 'left' ? 680 : 620
+      expect(width()).toBeCloseTo(max + 18, 0)
+      expect(api.width).toBe(1500)
+      pointer('pointerup', 810)
+      expect(width()).toBeCloseTo(max, 0)
+      expect(saved()).toBe(max)
+      expect(c.exportRatios()).toEqual(ratios)
+    })
+    it(side + ': pushing against a viewport ceiling keeps the wider remembered width', () => {
+      const { pointer, width, saved, resize } = fixture(side)
+      const remembered = 600
+      useWorkspace.setState(s => ({ sideWidths: { ...s.sideWidths, [side]: remembered } }))
+      resize(800)
+      c.refresh(false)
+      const capped = width()
+      expect(capped).toBeLessThan(remembered! - 2)
+      pointer('pointerdown', capped)
+      pointer('pointermove', capped + 120)
+      pointer('pointerup', capped + 120)
+      expect(saved()).toBe(remembered)
+      expect(width()).toBeCloseTo(capped, 0)
+    })
+    it(side + ': fold is reversible while held, releasing closed preserves the previous width and view', () => {
+      const { pointer, width, saved, start, min, panel } = fixture(side)
+      pointer('pointerdown', start)
+      pointer('pointermove', 365)
+      pointer('pointermove', min / 2 - 1)
+      expect(width()).toBeCloseTo(0, 0)
+      expect(c.userResizing).toBe(true)
+      pointer('pointerup', 0, 9)
+      pointer('pointermove', min - 1)
+      expect(width()).toBeCloseTo(0, 0)
+      pointer('pointermove', min)
+      expect(width()).toBeCloseTo(min, 0)
+      pointer('pointerup', 0)
+      expect(c.visible(side)).toBe(false)
+      expect(saved()).toBe(start)
+      useWorkspace.getState().toggleSidebar(side)
+      c.refresh(false)
+      expect(api.getPanel(panel.id)).toBe(panel)
+      expect(width()).toBeCloseTo(start, 0)
+    })
+    it(side + ': arrow keys move the divider and Space uses the normal toggle', () => {
+      const { sash, width, start, saved } = fixture(side)
+      const press = (key: string) => sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
+      press(side === 'left' ? 'ArrowRight' : 'ArrowLeft')
+      expect(width()).toBeCloseTo(start + 12, 0)
+      expect(saved()).toBe(start + 12)
+      press(' ')
+      expect(c.visible(side)).toBe(false)
+    })
+  }
+  it.each(['Escape', 'blur', 'pointercancel', 'lostpointercapture'])('cancels on %s even after a fold', action => {
+    const { pointer, width, saved, start } = fixture('left')
+    pointer('pointerdown', start)
+    pointer('pointermove', 55)
+    expect(width()).toBeCloseTo(0, 0)
+    if (action === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: action }))
+    else if (action === 'blur') window.dispatchEvent(new Event('blur'))
+    else pointer(action, 55)
+    pointer('pointerup', 55)
+    expect(c.userResizing).toBe(false)
+    expect(c.visible('left')).toBe(true)
+    expect(width()).toBeCloseTo(start, 0)
+    expect(saved()).toBe(start)
+    expect(localStorage.getItem('lcl.sideWidth2.gesture')).toBeNull()
+  })
+  it('discards a held preview if a neighbouring split closes', () => {
+    const { pointer, width, saved, start } = fixture('left')
+    pointer('pointerdown', start)
+    pointer('pointermove', 65)
+    api.getPanel('a')!.api.close()
+    pointer('pointerup', 65)
+    c.refresh(false)
+    expect(c.userResizing).toBe(false)
+    expect(c.visible('left')).toBe(true)
+    expect(saved()).toBe(start)
+    expect(width()).toBeCloseTo(start, 0)
+  })
+  it('ignores the animated overshoot when an arrow key nudges at the upper stop', () => {
+    const { pointer, width, saved, start, sash } = fixture('right')
+    delete document.documentElement.dataset.motionFade
+    pointer('pointerdown', start)
+    pointer('pointermove', 800)
+    pointer('pointerup', 800)
+    expect(width()).toBeGreaterThan(620)
+    sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' }))
+    expect(saved()).toBe(620)
+    sash.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }))
+    expect(saved()).toBe(608)
+  })
+  it('settles from the visible width, re-grabs without compounding overshoot and restores the legal minimum', () => {
+    const { pointer, width, saved, start, min } = fixture('left')
+    delete document.documentElement.dataset.motionFade
+    let frame: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => { frame = f; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    pointer('pointerdown', start)
+    pointer('pointermove', min - 60)
+    const pulled = width()
+    pointer('pointerup', min - 60)
+    expect(saved()).toBe(min)
+    expect(width()).toBeCloseTo(pulled, 0)
+    frame!(performance.now() + 50)
+    const returning = width()
+    expect(returning).toBeGreaterThan(pulled)
+    expect(returning).toBeLessThan(min)
+    pointer('pointerdown', start)
+    pointer('pointermove', start - 1)
+    expect(width()).toBeCloseTo(returning - 1, 0)
+    pointer('pointermove', start - 85)
+    expect(width()).toBeGreaterThanOrEqual(min - 18)
+    pointer('pointerup', start - 85)
+    frame!(performance.now() + 225)
+    expect(width()).toBeCloseTo(min, 0)
+    expect(saved()).toBe(min)
+  })
 })

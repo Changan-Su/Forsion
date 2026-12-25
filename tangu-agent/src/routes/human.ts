@@ -11,11 +11,13 @@ import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { scheduleAgentFilesSync } from '../services/agentFileSync.js';
 import { ledger } from '../services/telemetryLedger.js';
 import { createHash } from 'node:crypto';
+import { portableWidget } from '../contracts/portableWidget.js';
+import { createWidget, readWidgetContent } from '../services/widgetStore.js';
 import { join } from 'node:path';
 import { agentsDir, defaultCalendarFile, ensureHumanFolder, humanDir, tanguHome } from '../core/tanguHome.js';
 import { atomicSyncWrite, readSyncBytes } from '../services/agentSyncPaths.js';
 import { SETTINGS_ACCOUNT_HEADER } from '../contracts/forsionAccount.js';
-import { agentSyncIdentity } from '../services/cloudSyncAccount.js';
+import { settingsAccountKey } from '../services/cloudSyncAccount.js';
 import { settingsAccountDir } from '../services/settingsAccountPartition.js';
 import { isSettingsDbShape, isSettingsPath, SETTINGS_MAX_BYTES } from '../contracts/agentSyncRules.js';
 import { createMemoryRepository, MemoryRepositoryError, normalizeMemoryFact, withMemoryDirectoryLock, withMemoryDirectoryLockRetry } from '../services/memoryRepository.js';
@@ -23,6 +25,9 @@ import { serializeDb, type DbFile } from '../services/amadeusDb.js';
 import { pinPortraitEntry, portraitOrganizeHistory, undoPortraitOrganize } from '../agents/portraitLayers.js';
 import { agentOrganizeHistory, pinAgentEntry, readAgentLayers, undoAgentOrganize } from '../services/agentMemoryLayers.js';
 import { lastOrganize, organizeAvailable, organizeRunning, runOrganize, type OrganizeTarget } from '../services/memoryOrganize.js';
+
+import { maintain } from '../services/homeMaintenance.js';
+import { readPreviousHome, listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
 
 const router = Router();
 function fail(res: Response, e: any) {
@@ -138,7 +143,7 @@ function settingsCurrent(file: string): { current: SettingsCurrent; hash: string
 function verifySettingsAccount(req: AuthRequest, res: Response): string | null {
   const expected = req.get(SETTINGS_ACCOUNT_HEADER);
   if (!expected) { res.status(400).json({ code: 'account-required' }); return null; }
-  const key = agentSyncIdentity(deps().brain.agentFiles, req.user!.userId)?.settingsKey;
+  const key = settingsAccountKey(deps().brain.agentFiles, req.user!.userId);
   if (!key || key !== expected) {
     res.removeHeader(SETTINGS_ACCOUNT_HEADER);
     res.status(409).json({ code: key ? 'account-mismatch' : 'account-unknown' });
@@ -201,6 +206,42 @@ function humanLocal(req: AuthRequest, res: Response): boolean {
   if (parseRemoteOrigin(req.headers)) { res.status(403).json({ error: 'HUMAN_REMOTE_DENIED', detail: 'Manage this on the host computer.' }); return false; }
   return true;
 }
+router.post('/agent/human/home-maintenance', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  res.set('Cache-Control','no-store');
+  try { res.json(await maintain(req.body, undefined, (await import('../services/superAgent.js')).statePath())); }
+  catch { res.status(409).json({error:'HOME_CHANGED_OR_UNAVAILABLE'}); }
+});
+router.post('/agent/human/home-template-widget', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const content = portableWidget(req.body?.content);
+    const token = req.body?.token;
+    if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) throw Error('Invalid import');
+    const result = await createWidget({agentSlug: ''}, {scope:'user', entry:'widget.json',
+      name:'home-' + token, title:JSON.parse(content).title,content});
+    if (!result.created && (result.widget.manifest.deletedAt || readWidgetContent(result.widget)!==content)) throw Error('Name in use');
+    res.json({id:result.widget.manifest.id});
+  } catch { res.status(400).json({ error:'HOME_WIDGET_IMPORT_FAILED' }); }
+});
+router.get('/agent/human/home-dashboards/:owner', authMiddleware, (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const owner = req.params.owner;
+    res.set('Cache-Control', 'no-store');
+    if (req.query.previous === '1' && owner === 'human') res.json({ previous:true, file: readPreviousHome(req.query.name) });
+    else if (req.query.name === undefined) res.json({ names: listHomeDashboards(owner) });
+    else res.json({ file: readHomeDashboard(owner, req.query.name) });
+  } catch { res.status(400).json({ error: 'HOME_READ_FAILED' }); }
+});
+router.put('/agent/human/home-dashboards/:owner', authMiddleware, async (req: AuthRequest, res) => {
+  if (!humanLocal(req, res)) return;
+  try {
+    const result = await saveHomeDashboard(req.params.owner, req.body?.name, req.body?.text, req.body?.expected);
+    if (!result) res.status(409).json({ error: 'HOME_CONFLICT' });
+    else res.json(result);
+  } catch { res.status(400).json({ error: 'HOME_WRITE_FAILED' }); }
+});
 const portraitBody = (doc: { version: string; content: string }) => ({ version: doc.version.slice(0, PORTRAIT_SHORT_VERSION), entries: portraitEntries(doc.content) });
 router.get('/agent/human/SOUL.md/entries', authMiddleware, async (req: AuthRequest, res) => {
   if (!humanLocal(req, res)) return;

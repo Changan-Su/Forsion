@@ -3,7 +3,10 @@
 import { z } from 'zod'
 
 // v2 adds record page content. Older clients reject it instead of stripping unknown body fields on save.
-export const DB_VERSION = 2
+// v3 protects combined view definitions. Keep ordinary new databases compatible with v2 clients.
+// v4 protects source-to-column mappings from v3 writers.
+export const DB_VERSION = 4
+export const DEFAULT_DB_VERSION = 2
 
 export type ColumnType = 'text' | 'number' | 'checkbox' | 'date' | 'select' | 'multiselect' | 'url' | 'page'
 
@@ -22,6 +25,10 @@ export interface DbColumn {
   options?: string[]
   /** 可选的显示名映射；基元仍存稳定选项值，插件表格用于本地化与组名。 */
   optionLabels?: Record<string, string>
+  /** 选项自选颜色:选项值 → 颜色名(清单见 blocks/database/optionColors.ts)。没写的选项按排列顺序取色,
+   *  不认识的颜色名也按没写处理。旧版本保存时会丢掉这个字段(颜色退回按顺序取),所以不为它升 DB_VERSION:
+   *  升了旧版本打不开整张表。 */
+  optionColors?: Record<string, string>
   /** 列宽 px,拖拽落盘;缺=弹性列。 */
   width?: number
   /** type='formula':表达式源码(语法见 db/formula.ts);单元格值为计算结果,不落盘。 */
@@ -45,7 +52,7 @@ export interface DbColumn {
   lookupBackCol?: string
   /** type='lookup':目标表中要引用的列 id(正向/反向共用)。 */
   lookupCol?: string
-  /** type='lookup':聚合方式(first/count/sum/avg/join);缺 = first。 */
+  /** type='lookup':聚合方式(清单见 db/formula.ts 的 LOOKUP_AGGS);缺 = first,不认识的显示 #错误。 */
   lookupAgg?: string
   /** type='lookup' 反向模式专用:'links' = **可编辑投影列**(真双向关联的反向侧)。
    *  语义分工:投影列 = 关联本身(值 = 目标表里 lookupBackCol 指回本行的**行 id 数组**,照 rowlink cell 的形状消费、可点开 picker 改),
@@ -82,9 +89,27 @@ export interface DbViewFilter {
 }
 
 /** 命名视图(AFFiNE/Notion 式):同一数据的多种呈现,嵌入块顶部 tab 切换。 */
+const combinedLayout = z.enum(['list', 'table', 'week', 'board', 'timeline', 'gallery', 'chart'])
+export const combinedSchema = z.object({
+  mappings: z.array(z.object({
+    source: z.string().min(1),
+    title: z.string().min(1).optional(),
+    date: z.string().min(1).optional(),
+    done: z.string().min(1).optional(),
+  })).optional(),
+  sources: z.array(z.string().min(1)).min(1),
+  left: combinedLayout,
+  right: combinedLayout.optional(),
+  linked: z.boolean(),
+  unfinished: z.boolean().optional(),
+})
+export type CombinedSpec = z.infer<typeof combinedSchema>
+
 export interface DbView {
+  combined?: CombinedSpec
   id: string
   name: string
+  previousNames?: string[]
   type: string
   /** How records open in this view. Missing: center for gallery/calendar, side otherwise. */
   openMode?: 'side' | 'center' | 'full'
@@ -195,6 +220,9 @@ export interface DbFile {
   rows: DbRow[] // 经典表:数组顺序 = 行的规范顺序;笔记视图:恒为 []
   /** 命名视图列表;缺 = 单「表格」默认视图(旧文件零迁移,首次增改视图时才物化)。 */
   views?: DbView[]
+  /** Stable identity of this table, independent of its path and rows. Written once (a card's to-do target claims it) and then
+   *  carried by renames and moves; a new table under the same name has none or another one. Host-owned: never edit it. */
+  tableId?: string
 }
 
 /** 用户可选的列类型(picker 列表)。'page' 不在内:它是笔记视图自动创建的唯一身份列(Page Name),系统专用。 */
@@ -214,6 +242,8 @@ const dbColumnSchema = z.object({
   type: z.string().min(1),
   options: z.array(z.string()).optional(),
   optionLabels: z.record(z.string(), z.string()).optional(),
+  // 颜色名不在这里校验:认不出的名字只是退回按顺序取色,拒进会让整张表打不开。
+  optionColors: z.record(z.string(), z.string()).optional(),
   width: z.number().positive().optional(),
   formula: z.string().optional(),
   refDb: z.string().optional(),
@@ -241,6 +271,8 @@ const dbRowSchema = z.object({
   body: z.string().optional(),
 })
 const dbViewSchema = z.object({
+  combined: combinedSchema.optional(),
+  previousNames: z.array(z.string()).optional(),
   id: z.string().min(1),
   name: z.string(),
   type: z.string().min(1), // 未知类型放行:渲染端回退表格,不丢配置
@@ -296,6 +328,8 @@ export const dbFileSchema = z.object({
   columns: z.array(dbColumnSchema),
   rows: z.array(dbRowSchema),
   views: z.array(dbViewSchema).optional(),
+  // Without this key zod strips it on every read and write, and a renamed table loses its identity.
+  tableId: z.string().min(1).optional(),
 })
 
 /** 短随机 id(列/行):8 位 base36,表格规模下碰撞可忽略。 */
@@ -303,6 +337,35 @@ export const dbId = (): string => Math.random().toString(36).slice(2, 10)
 
 /** 隐式默认视图:views 缺/空 = 单「表格」(旧文件零迁移;首次增改视图时才物化)。 */
 export const DEFAULT_DB_VIEW: DbView = { id: 'v-default', name: '表格', type: 'table' }
+/** Old named embeds keep their original owner even if another view later reuses the label. */
+export function resolveViewSelector(views: DbView[], selector?: string | null): DbView | undefined {
+  if (!selector) return
+  const named = views.find(v => v.previousNames?.includes(selector)) ?? views.find(v => v.name === selector)
+  if (named) return named
+  const keyed = /^@+view\/(.*)$/.exec(selector)
+  return keyed ? views.find(v => encodeURIComponent(v.id) === keyed[1]) : undefined
+}
+
+export function selectorForView(views: DbView[], view: DbView): string {
+  if (view.name && view.name === view.name.trim() && !/[|\]\r\n]/.test(view.name) && resolveViewSelector(views, view.name)?.id === view.id) return view.name
+  let key = '@view/' + encodeURIComponent(view.id)
+  while (resolveViewSelector(views, key)?.id !== view.id) key = '@' + key
+  return key
+}
+
+export function patchDbView(views: DbView[], id: string, patch: Partial<DbView>): DbView[] {
+  const original = views.find(v => v.id === id)
+  if (!original || !patch.name || patch.name === original.name) return views.map(v => v.id === id ? { ...v, ...patch } : v)
+  const destination = resolveViewSelector(views, patch.name)
+  const former = resolveViewSelector(views, original.name)
+  return views.map(v => {
+    const next = v.id === id ? { ...v, ...patch } : v
+    const reserve = v.id === former?.id && v.id === id ? original.name
+      : v.id === destination?.id && v.id !== id ? patch.name : undefined
+    return reserve ? { ...next, previousNames: [...new Set([...(v.previousNames ?? []), reserve])] } : next
+  })
+}
+
 export const viewsOf = (d: DbFile): DbView[] => (d.views?.length ? d.views : [DEFAULT_DB_VIEW])
 
 /** 读端排序解析:sorts 优先,回落单列 sort(写端保持 sort = sorts[0] 镜像,旧应用仍可读)。 */
@@ -312,7 +375,7 @@ export const sortsOf = (v: DbView): Array<{ colId: string; dir: 'asc' | 'desc' }
 /** 新数据库种子:1 个文本列 + 1 个空行(创建即可打字,不是空壳)。 */
 export function emptyDb(name: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     // 默认「标题 + 文本」两列:只给一列身份列的话,新建的表第一件事永远是手动加一列
     // 才能记点东西。首列恒为身份列(columns[0]),第二列给正文。
@@ -328,7 +391,7 @@ export function emptyDb(name: string): DbFile {
  *  列(属性)在指向文件夹后按笔记 frontmatter 键的并集补全。 */
 export function emptyNoteView(name: string, folder: string): DbFile {
   return {
-    version: DB_VERSION,
+    version: DEFAULT_DB_VERSION,
     name,
     source: { folder },
     columns: [{ id: PAGE_NAME_KEY, name: 'Page Name', type: 'page' }],
@@ -354,6 +417,8 @@ export function parseDb(text: string): DbParseResult {
 
 /** Legacy tables remain v1 until they contain page content; promotion is deliberately one-way. */
 export function withDbFormatVersion(db: DbFile): DbFile {
+  if (db.version < 4 && db.views?.some(view => view.combined?.mappings?.length)) return { ...db, version: 4 }
+  if (db.version < 3 && db.views?.some(view => view.combined || view.type === 'combined')) return { ...db, version: 3 }
   return db.version < 2 && db.rows.some((row) => row.body !== undefined) ? { ...db, version: 2 } : db
 }
 

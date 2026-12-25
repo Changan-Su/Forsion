@@ -46,7 +46,7 @@ beforeEach(async () => {
   configureTangu({ host, brain, billing, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
   writeFileSync(join(home, 'config.json'), JSON.stringify({
-    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', autoEmoji: false } },
+    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', autoEmoji: false }, muse: { modelId: 'm1' } },
   }), 'utf8');
   await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', ?, 'tangu', 'New Chat', 'm1', 'user')`, [USER]);
 });
@@ -77,11 +77,13 @@ describe('首帧标题 × 前端占位标题', () => {
     expect(await title()).toBe('Quantum angular momentum');
   });
 
-  it('起点已有标题的轮次:用户途中改成与原话前 30 字相同 → 不覆盖', async () => {
+  it('起点已有标题(不是占位,也不是第一句的开头)→ 不起标题,不发请求', async () => {
     await query(`UPDATE chat_sessions SET title = '旧标题' WHERE id = 'S'`);
-    midCall = renameTo(MSG.slice(0, 30));
+    let called = false;
+    midCall = async () => { called = true; };
     expect(await start()).toBeNull();
-    expect(await title()).toBe(MSG.slice(0, 30));
+    expect(called).toBe(false);
+    expect(await title()).toBe('旧标题');
   });
 
   it('用户途中真改了标题 → 不覆盖', async () => {

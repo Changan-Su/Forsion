@@ -2,7 +2,7 @@
  * 设备能力 MCP 方案 P0 · 终审收口:远程来源的一轮不写长期记忆 —— 「这一轮是否来自远端」由 agentLoop 在 run **收尾时**算好传给 Historian。
  * 远端 steer / 询问 / 截屏 / ui_ 回执给本机 run 打的是进程内污点,run 收尾即清;Historian 异步起来时已查不到,只能靠收尾时带过去(Codex 09-27)。
  * 真 loop(内存 SQLite + 真 agentLoop + 脚本化 fake llm);只把 Historian 入口换成记录器。
- * 负对照:把 agentLoop 里传给 onUserRunDone 的第 5 个参数去掉 → 「被远端染色的本机 run」一条变红(见日志)。
+ * 负对照:把 agentLoop 里传给 onUserRunDone 的第 4 个参数(runRemote)去掉 → 「被远端染色的本机 run」一条变红(见日志)。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 const calls = vi.hoisted(() => ({ list: [] as Array<{ sessionId: string; runRemote: unknown }> }));
 vi.mock('../src/services/localHistorian.js', async (orig) => ({
   ...(await orig<any>()),
-  onUserRunDone: vi.fn(async (sessionId: string, _u: string, _m?: string, _f?: unknown, runRemote?: unknown) => { calls.list.push({ sessionId, runRemote }); }),
+  onUserRunDone: vi.fn(async (sessionId: string, _u: string, _m?: string, runRemote?: unknown) => { calls.list.push({ sessionId, runRemote }); }),
 }));
 
 import { configureTangu } from '../src/seams/runtime.js';

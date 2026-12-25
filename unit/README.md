@@ -21,6 +21,10 @@ Legacy same-origin login inheritance is opt-in and never copies unattributed con
 
 公开 Unit 可以不装 Server 插件，改用 `"remoteAccount": { "origin": "https://api.example.com", "loginVia": "https://www.example.com/web/" }` 远程验登录：
 Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确的 401 / 403 才算没登录；超时、5xx、断网回 503，不会让浏览器清掉登录。
+例外是 403 且回包为 `{ "code": "ACCESS_STOPPED" }`：账号服务停用了这个账号在本 Unit 的访问。这样的访客在 `<base>/engine/*` 和 `/unit/account`（以及 `/unit/config`、`/unit/plugin-data/*`）上拿到 403 `{ "code": "ACCESS_STOPPED", "error", "detail" }`，不是 401；
+网页启动时据此显示「这座 Unit 已对你停用」页（说明运营方停用了这个账号在这里的访问、数据仍然保留），留着登录、不自动跳登录页（重试 / 退出登录由访客点），不会在登录页和本页之间来回跳；官方入口继承来的旧网页登录被停用时同样显示这一页。
+换模型票（见下）遇到同样的回包当作拒绝：不发票、不算服务故障，一分钟后才再问。这条拒绝只在 Unit 内部带出，插件实现的 `BackendAccount.resolve` 契约不变（照旧返回 null）。
+配了设备凭据（`visitorEngine.deviceCredential`）时，验身份的请求也带 `X-Unit-Id` / `X-Unit-Secret`，让账号服务知道是哪个 Unit 在问；凭据刚轮换导致 401 时重读一次、换了才重试一次。
 验过的身份缓存 30 秒（吊销最多晚 30 秒生效）。浏览器侧的 `/api` 仍是同源路径，要由站点前面的反向代理转给 `origin`。
 `loginVia` 是同一运营方另一个入口上的登录处：没登录的访客去那里登录（已经登录就直接回来），带回一张一次性交接码，本页用它换令牌；
 本页只认自己这一标签页发起的那次登录（一次性 state），别人发来的带码链接一律丢弃。提供登录的入口要在它的 `webEntries` 项里列出
@@ -35,6 +39,7 @@ Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确�
 配了它，Unit 在验过访客身份之后拿设备凭据 + 访客自己的令牌向 `POST <remoteAccount.origin>/api/units/model-ticket` 换一张短期模型票（按访客、按登录缓存，剩不到 30 分钟就换新的），
 以 `X-Forsion-Model-Ticket` 随请求转给引擎；引擎拿它当这个账号调模型的凭据，没票 / 过期就报错让人重新登录，不回落到任何进程凭据。票不回给浏览器、不进日志；浏览器自己带的同名头不转发。
 设备凭据只有 Unit 主进程读（每次换票前按路径重读，托管方轮换时整份替换文件），不进引擎环境；引擎另收 `TANGU_CLOUD_URL` 和 `TANGU_SCRIPT_ISOLATION=required`（插件脚本换非特权用户跑，读不到这份凭据）。不配就不换票、不开脚本隔离。
+脚本用户要一路穿过数据目录走到自己的账号文件夹：Unit 自己建的 `plugins/` 和 `plugins/<引擎>/` 会给其他人「穿过」（o+x，不能列出），这两层里其余的东西对其他人一律关掉；引擎把自己的根和 `accounts/` 收成只能穿过，根里其余的（`session-owners.db*`、`.env`…）只给引擎自己。数据目录和它的上级归部署方，哪一层别人穿不过，Unit 启动时会点名报出来（不开就跑不了脚本）；部署方给数据目录开了穿过，直接放在里面的文件就能按名字够到，所以数据目录里的文件自己要关好，设备凭据也不能放在 `plugins/` 下（Unit 会拒绝启动）。
 
 配了设备凭据的还可以再加 `"backup": {}`（可调 `intervalMinutes` 缺省 15、`idleMinutes` 缺省 2、`coldAfterDays` 缺省 90），按账号备份到账号服务的备份接口：
 Unit 签地址、搬字节（凭据只在它手里），引擎只做要用到账号库的那几步（一致副本、回灌、清本机），走另一枚只给宿主的口令 `TANGU_HOST_CONTROL_TOKEN`，访客的口令打不开，`<base>/engine/_host*` 一律 404。
@@ -45,7 +50,15 @@ Unit 签地址、搬字节（凭据只在它手里），引擎只做要用到账
 
 A public Unit can verify Forsion logins remotely instead of hosting the Server plugin: `remoteAccount.origin` is asked
 `GET /api/auth/unit-identity` with the visitor's token; only an explicit 401 / 403 means signed out, every other failure is a 503
-that keeps the browser's login. Verified identities are reused for 30 seconds. `/api` stays a same-origin path, so a reverse proxy in
+that keeps the browser's login. The exception is a 403 whose body is `{ "code": "ACCESS_STOPPED" }`: the account service stopped this
+account's access to this Unit. Such a visitor gets 403 `{ "code": "ACCESS_STOPPED", "error", "detail" }` instead of 401 from `<base>/engine/*`
+and `/unit/account` (also `/unit/config` and `/unit/plugin-data/*`); the web page then shows "This Unit has stopped access for your account"
+(the operator stopped access for this account; the data is kept), keeps the login and never sends the visitor to sign in by itself (retry and
+sign out are the visitor's choice), so it cannot bounce between the two pages. A model ticket request answered the same way is a refusal: no
+ticket, not a service failure, asked again after a minute. The refusal is carried inside the Unit only; the `BackendAccount.resolve` contract
+plugins implement is unchanged (it still returns null). With a device credential (`visitorEngine.deviceCredential`), identity lookups also send
+`X-Unit-Id` / `X-Unit-Secret`; a 401 right after a rotation re-reads the credential and retries once only if it changed.
+Verified identities are reused for 30 seconds. `/api` stays a same-origin path, so a reverse proxy in
 front of the site forwards it to `origin`. With `loginVia`, visitors sign in on another entry of the same operator and come back with a
 one-time handoff code that only completes a login this tab started; that entry lists the receiving entry URLs (origin plus base path) in `handoffTargets`.
 `visitorEngine` starts the named package's engine in multi-account mode; `<base>/engine/*` resolves the visitor's own token and forwards
@@ -56,6 +69,11 @@ ticket (`POST <remoteAccount.origin>/api/units/model-ticket`, cached per sign-in
 `X-Forsion-Model-Ticket`; the engine uses it as that account's model credential and fails closed without one. Tickets never go back to the
 browser or into logs, and a browser-sent header of that name is not forwarded. Only the Unit process reads the credential (again before each
 exchange, so rotation needs no restart); the engine gets `TANGU_CLOUD_URL` and `TANGU_SCRIPT_ISOLATION=required` instead.
+The script user has to pass through every folder down to its account folder: the Unit lets others pass through (o+x, no listing) the
+`plugins/` and `plugins/<engine>/` folders it creates and closes everything else in them to others, and the engine keeps its own root
+and `accounts/` pass-through only and everything else in its root (`session-owners.db*`, `.env`…) to itself. The data folder and its
+parents belong to the deployment; the Unit names any of them others cannot pass. Once others can pass the data folder, files directly
+in it can be reached by name, so keep them closed; the device credential must not sit under `plugins/` (the Unit refuses to start).
 With the device credential, `visitorEngine.backup` (`{}` or `{ intervalMinutes: 15, idleMinutes: 2, coldAfterDays: 90 }`) backs every visitor's
 account up through the account server's backup service. The Unit signs and moves the bytes; the engine only snapshots, restores and removes local
 copies, behind a second, host-only credential (`TANGU_HOST_CONTROL_TOKEN`) that visitors' requests never carry (`<base>/engine/_host*` is 404).
@@ -146,6 +164,10 @@ Credentials, the relay pairing and sync state live in `data/cloud/` with mode 06
 **设备中转**：登录后默认打开，`"cloud": { "relay": false }` 关闭。中转来的请求算另一台设备，不算工作区主人：引擎只放基础档并盖远端标记，不可逆删除只许本机。进程恢复（SIGCONT，或定时器迟到）和网络地址变化时立刻重连并重启同步，不等 45 秒看门狗。目前经中转能用 `/unit`、`/vault`、`/engine` 这些接口。经中转打开网页时，`index.html` 的 `<base>` 按请求深度给相对地址（本机与局域网仍是绝对的 `basePath`），资源能经中转找回这台设备；网页里的登录态由打开它的那一端负责。
 
 **Device relay**: on once signed in; `"cloud": { "relay": false }` turns it off. A relayed request is another device, not the workspace owner: the engine allows only the base tier and marks it as remote, and irreversible deletes stay local. When the process resumes (SIGCONT or a late timer) or the network address changes, the Unit redials and restarts sync at once rather than waiting for the 45-second watchdog. Through the relay the `/unit`, `/vault` and `/engine` interfaces work. A page opened through the relay gets a relative `<base>` in `index.html` that follows the request depth (local and LAN requests keep the absolute `basePath`), so its assets resolve back to this Unit through the relay; signing the page in is up to whoever opens it.
+
+**经中转发起会话**（缺省关）：`"cloud": { "relayedSessions": true }` 打开后，能经中转进入这台 Unit 的人可以新建会话、发消息、起任务。桌面端放开这一档之前会在本机屏幕上问一次；这个开关给没有屏幕、只从中转进的 Unit 用。接口允许清单、远端标记和审批上限照旧，只许本机的操作仍然不放。启动时从 `unit.json` 读一次。
+
+**Relayed sessions** (off by default): with `"cloud": { "relayedSessions": true }`, whoever can reach this Unit through the relay may create sessions, send messages and start tasks. A desktop asks on its own screen before allowing this; the switch is for a Unit that has no screen and is only reached through the relay. The route allow-list, the remote mark and the approval ceiling still apply, and device-only actions stay refused. Read once from `unit.json` at start.
 
 **委托管理员**（缺省关）：`"cloud": { "delegatedAdmin": true }` 打开后，这台 Unit 在中转的能力声明里报 `delegated-admin`，并接收中转签发的操作者声明。带 `role: admin` 声明的中转请求只能管 Agent：名册与人设、建 / 改 / 删、头像、按 Agent 启停技能、查看与删除 Agent 日程，加上网页外壳的几条只读接口与静态资源；其余一律 403（GET 也算），包括新建或修改日程（到点无人值守地运行）、会话与消息、记忆、笔记库、Hooks、MCP、审批规则、插件、`/unit/config` 的写和同步。改 Agent 的审批档照本机引擎的远端审批上限（引擎配置 `remote.maxApprovalMode`，缺省 `auto-edit`）钳，`custom` 不收。每次写在 Unit 的日志里留一行 `delegated admin write`（操作者、方法、路径、结果码、时刻，不含请求体）。开关只在启动时读；关着时操作者声明一律无视，中转请求照上面的普通档走。
 
@@ -262,11 +284,33 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 
 `trustedKeys` 可选：远程安装 / 更新接受的 ed25519 公钥（PEM 字符串数组，最多 32 把）；开启管理时这一项格式不对，Unit 拒绝启动。只放公钥，私钥由发包方自己保管、不进任何仓库或 `unit.json`。
 
+`installDir` 可选：安装与更新（本地 CLI 和远程任务都算）把包复制到哪里，相对 `unit.json` 所在目录解析，缺省是 `unit.json` 旁边的 `plugins/`（和以前一样）；保存回 `unit.json` 时写成绝对路径。
+它不能和 `<dataDir>/plugins`（各插件的数据目录，访客引擎的账号文件夹也在里面）、`<dataDir>/accounts`（访客存储）以及 Unit 自己管的 `<dataDir>/releases`、`<dataDir>/release-uploads` 重叠，里外都不行、经软链也不行（插件自己那层目录是软链指过去的也拒绝）；配错了 Unit 拒绝启动，CLI 安装 / 更新直接报错。
+开了脚本隔离（配了 `visitorEngine.deviceCredential`）时，脚本用户要读包里的脚本，所以复制出来的副本做完后对其他人只读（目录 o+rx、文件 o+r、原本可执行的 o+x，去掉组和其他人的写权限与 setuid / setgid），复制、验证、装依赖期间副本目录一直是 0700；插件自己那层目录和缺省的 `plugins/` 给其他人穿过（o+x，不能列出；以前的版本建成 0700 的，下次安装 / 更新时补上）。原地引用的包不改；以前的版本装好的副本，要等这个插件下次更新才换成新口径。配置的 `installDir` 本身和它的上级归部署方，要让其他人穿过。没开脚本隔离时照旧：插件目录 0700、副本保留源的权限。
+`maxUploadMB` 可选：上传发行包 ZIP 的大小上限，1–1024 的整数，缺省 50；格式不对时 Unit 拒绝启动。
+
+```json
+{"management": {"enabled": true, "installDir": "../packages", "maxUploadMB": 50}}
+```
+
+`installDir` (optional) is where install and update copy packages, from the local CLI and remote jobs alike. It resolves against the folder of
+`unit.json`, defaults to `plugins/` next to it as before, and is saved back as an absolute path. It must not overlap `<dataDir>/plugins` (every
+plugin's data folder, the visitor engine's account folders included), `<dataDir>/accounts` (visitor storage) or the Unit's own `<dataDir>/releases`
+and `<dataDir>/release-uploads`, in either direction or through a link (a plugin folder that links there is refused too): the Unit refuses to
+start and CLI install / update fail. With script isolation (`visitorEngine.deviceCredential`) the script user reads the
+package's scripts, so each copy is made read-only to others once it is complete (folders o+rx, files o+r, executables o+x; group and
+others lose write, setuid / setgid dropped) and stays 0700 while it is copied, verified and given its dependencies; others may pass
+through (o+x, no listing) each plugin's own folder and the default `plugins/`, fixing ones an older version left 0700 on the next
+install or update. Referenced packages are left alone, and copies an older version made keep their modes until the plugin is updated.
+A configured `installDir` and its parents belong to the deployment and must let others pass. Without script isolation nothing changes:
+plugin folders stay 0700 and copies keep their source modes. `maxUploadMB` (optional, a whole number from 1 to 1024, default 50) caps an
+uploaded release ZIP; an invalid value stops the Unit from starting.
+
 默认关闭。重启 Unit 后生效；该配置不下发浏览器。Unit 自己接管 `/api/admin/unit/*`，使用活动账户提供者重新验证原 Bearer、当前 ADMIN 账户与令牌权限，拒绝普通用户/伪造身份，并在提交与实际执行前再次验证。服务端校验不依赖模型传入的角色。
 
 准备一次后，操作顺序为：
 
-1. 用 owner MCP 令牌上传并提交 unit-release ZIP，或在部署机用 CLI 登记可信、已包含依赖的发行包：`node main.mjs stage /path/to/unit.json /path/to/bundled-package`。
+1. 用 owner MCP 令牌上传并提交 unit-release ZIP，或直接 `POST /api/admin/unit/releases`（见下「上传发行包」），或在部署机用 CLI 登记可信、已包含依赖的发行包：`node main.mjs stage /path/to/unit.json /path/to/bundled-package`。
 2. 调用 `unit_releases` 选择 releaseId，`unit_status` 检查目标版本、状态与依赖。
 3. 生成 UUID v4 requestId，调用 `unit_update`，提供 pluginId、releaseId、requestId、confirm:true。
 4. 用同一 requestId 调用 `unit_operation_get`；连接中断时仍用该编号查询或重试，不另建编号。
@@ -274,6 +318,52 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 stage 将包复制到 Unit 私有发行目录并保存 SHA256；安装前与安装副本都会检查摘要。源目录移动不影响已登记包。MCP 不接受包路径、下载 URL 或 shell 命令；npm-ci 包先在目标平台安装依赖并封装，远程任务不执行 npm 安装。发行目录最多保留 200 项，满后由本机运维归档不用的条目。
 
 任务由 Unit 主进程持有，状态为 queued/running/succeeded/failed/interrupted，更新还显示 verifying-release/applying 阶段；保存操作人、目标、发行编号与时间；不持久化 Bearer、私有配置或完整包路径。最近 100 条任务持久化，幂等检查限于这些保留记录；同一编号换参数或换操作人会被拒绝。Unit 重启将未完成任务标为 interrupted，须先检查实际状态再决定是否重试。当前串行执行，一个任务运行时其他新任务返回 409。
+
+### 上传发行包 / Uploading a release package
+
+`POST /api/admin/unit/releases`，请求体是插件包的 ZIP（`Content-Type: application/zip`，否则 415），`manifest.json` 在 ZIP 根上。和其他管理接口一样要开 `management.enabled`（否则 503）。
+鉴权：ADMIN 直接过；ADMIN_SCOPED 除了每个管理接口都要的 `unit.read`，还要 `'*'` 或新权限 `unit.stage`（只有 `unit.update` 不够）。读请求体之前核一次，解包之后、登记之前再向账号服务现问一次（不用缓存，`unit.read` 与 `unit.stage` 要在同一次回答里都在；上传期间被撤权的什么都不登记）。
+请求体先流进私有临时文件，超过 `maxUploadMB`（按实际收到的字节算，不信 Content-Length）回 413；同一时间只收一个上传（409）。解包拒绝：符号链接与特殊文件、绝对路径和 `..`、不寻常的文件名、重复条目、只差大小写或 Unicode 形式的同名路径、
+同名的文件与目录、ZIP64 / 分卷 / 结尾带多余数据的包、超过 6 万个条目或展开超过 1 GiB；然后走和 CLI `stage` 同一条登记路径（同样的包检查、200 项上限、SHA256）。
+成功回 201 `{ releaseId, pluginId, version, sha256, signature }`，`signature` 与 `GET /releases` 同口径（`trusted` / `untrusted` / `missing`，未签名的包照样登记，只是装不上）。任何一步失败都回 4xx、不留临时文件。登记不等于安装：安装 / 更新仍要单独提交任务。
+
+`POST /api/admin/unit/releases` takes a plugin package ZIP (`Content-Type: application/zip`, `manifest.json` at its root) and requires
+`management.enabled`. ADMIN passes; ADMIN_SCOPED needs `unit.read` like every management route plus `'*'` or the new `unit.stage` permission,
+checked before the body is read and again, asking the authority afresh (both permissions in that one answer), before staging. The body streams to a private temporary file under `maxUploadMB` (counted on the bytes
+received; 413 beyond it), one upload at a time (409). Extraction refuses links and special files, absolute or `..` paths, unusual names, repeated
+entries, paths that differ only in case or Unicode form, a file and a folder of one name, ZIP64 / multi-part / trailing data, more than 60,000
+entries or more than 1 GiB expanded; the result is staged exactly like CLI `stage`. 201 `{ releaseId, pluginId, version, sha256, signature }`,
+where `signature` is the verdict `GET /releases` reports. Nothing is kept when a step fails. Installing it is a separate operation.
+
+### 从原包生成成员网页模块 / Package a member module
+
+```sh
+node main.mjs package-ui /path/to/signed-package /path/to/output --work-folder
+```
+
+发布者用同一份已签名的目录分别执行 `stage` 和 `package-ui`。后者输出以网页摘要命名的脚本和描述网页接口、完整 Space 集合及目录权限的 `profile`。两次输出的包摘要须一致。将脚本交给受信网页分发服务，经逐版审核后在版本记录中保留原始 `profile`、包摘要和网页摘要。生成文件不会授予执行权限。安装时 Unit 验证暂存包签名，按原入口和布局重新生成网页摘要并核对批准记录。
+
+新版原包安装和升级时，从 `packageDigests` 选出与商店核准的 ft1 一致的值，作为发布记录的 `packageDigest`。候选值仅区分商店包是否已带根目录的 SIGNATURE。发布者须在暂存前完成签名。旧记录缺少摘要时，保留已有安装，重新审核原包并补齐发布记录后才能新装或升级。按商品 ID、清单 ID 和版本匹配，不按安装目录名匹配。无法核对时不提供安装或升级。没有 Space 的插件使用空数组，变更后刷新加载新版本。
+
+省略 `--work-folder` 时不授予目录权限。启用该选项需要已发布且支持成员文件操作的 Amadeus 运行时，成员还须能访问 Amadeus 空间。成员页使用固定目录，保留桌面端自定义设置。此接口只读写成员本人 `Plugins/<id>/` 下的 Markdown、JSON 和纯文本，单文件上限 1 MiB，请求另受传输大小限制。更新已有文件前须先读取，成功写入会消耗这次读取的版本。发生文件冲突、切换版本或停用后，请先复制草稿，再重新加载页面。含后端、未核准的特权能力或未支持依赖的包不能通过此命令启用。
+
+Publishers run `stage` and `package-ui` on the same signed directory. The latter writes a digest-named script and prints a `profile` with the API version, complete Space set and folder access. Match the package digests. Give the script to the trusted Web distributor and retain the profile and both digests in the approved release record. Packaging grants no execution rights. At installation the Unit checks the staged signature and reproduces the approved module digest from the entry and layouts.
+
+For a new installation or update, set the release record’s `packageDigest` to the value in `packageDigests` matching the approved store ft1. The candidates account for a root SIGNATURE added by the publisher before staging. Existing installs keep their pins. Reapprove an older package and supply the missing digest before enabling new installs or updates. Match the store item ID, manifest ID and version independently of the installation folder. Unknown identity blocks installation and updates. Use an empty Space list for contributions without a Space. Reload to load a new generation.
+
+Omitting `--work-folder` grants no directory access. Enabling it requires a published Amadeus runtime with member file support and member access to the Amadeus Space. The member page uses a fixed folder and leaves desktop preferences intact. The interface covers Markdown, JSON and plain text under the member’s own `Plugins/<id>/` directory, up to 1 MiB per file, subject to transport limits. Read existing files before updating them. Each successful write consumes the read revision. Copy any drafts and reload after file conflicts, version changes or deactivation. Packages with backends, unapproved capabilities or unsupported dependencies are ineligible.
+
+**中断后如何继续**　支持 `memberRecovery` 的成员页会为每次工作文件写入分配请求 ID。Unit 在写入前核对权限和文件版本，记录待写内容。每位成员的每个插件版本代次独立保存一份待写记录和最近 64 条回执。回包丢失时，页面凭同一 ID 查询。重新打开插件首次访问工作目录时，宿主会在当前授权下核对待写文件。内容已经一致时只补回执，基线仍匹配时才续写。遇到冲突或记录损坏，宿主停止写入，保留现场。请先另存草稿，再请管理员在停止 Unit 并备份成员目录后核对工作文件和成员目录下的 `work-<plugin>.<generation>.json`。不要跨代次搬用记录。
+
+宿主只恢复已收到的单个文件。多次调用之间没有共同提交点，宿主不会回滚已保存的文件，也不会推断后续调用。Windows 支持文件刷盘，但 Node 在该平台不支持目录刷盘。
+
+**内置日历与待办**　成员页只接受 `desktop/shared/memberCores.ts` 中核准的版本。发布前依据桌面锁文件核对官方包，在受信环境用同一打包函数复算网页摘要，复核能力和全部入口，再更新批准记录。日历包无需 `--work-folder`。日历和待办共用成员目录下的 `CALENDAR.db`，更新时按版本核对。此授权不允许写任意笔记数据库。
+
+**Interrupted writes**  Member pages that support `memberRecovery` assign a request ID to each work file write. The Unit checks access and file revisions before recording the pending change. Each member, plugin and generation has a separate journal with one pending write and up to 64 recent receipts. After a lost reply, the page queries the same ID. On first folder access after reopening the plugin, the host checks the pending file under current permissions. It confirms identical contents or resumes against the original baseline. Conflicts and damaged journals stop writes. Save drafts separately. An administrator should stop the Unit and back up the member directory before comparing the file and its `work-<plugin>.<generation>.json` journal. Keep journals with their original generation.
+
+Recovery covers individual submitted files. Separate calls have no common commit point. The host neither rolls back completed files nor guesses future requests. File sync is available on Windows, but Node cannot sync directories there.
+
+**Built-in Calendar and ToDo**  Only versions approved in `desktop/shared/memberCores.ts` qualify. Verify the official package against the desktop lockfile, reproduce the module digest with the same packager in a trusted environment and review capabilities and all entry points before updating approval. Omit `--work-folder`. Both Spaces share the member's own version-checked `CALENDAR.db`. This grant does not allow arbitrary note database writes.
 
 ### 远程安装 / 卸载与签名
 
@@ -286,9 +376,9 @@ stage 将包复制到 Unit 私有发行目录并保存 SHA256；安装前与安�
 
 `unit_plugin_action` 支持 enable/disable/restart/migrate。迁移须先停用目标模块；更新不自动迁移，失败尝试恢复旧代码，不回滚数据库。为保持远程恢复入口，停用或迁移账户提供者本身只能用本地 CLI；允许重启和更新账户提供者。Server 自身更新时其 MCP 连接可能断开，账户服务恢复前查询可能短暂失败，恢复后可继续查 Unit 保存的任务。
 
-所有运维写操作都要求 confirm:true；它只是显式意图参数，真人审批仍由调用客户端负责。MCP auditor 可读取，operator 可启停/重启/更新已暂存包，owner 另可上传暂存包和迁移。账户提供者投射 ADMIN_SCOPED 与 adminPermissions；缺失权限时拒绝，账户解析须携带 administration 用途，旧 Unit 无法接收 scoped 身份，避免回滚后的越权。常规登录会话和旧未收窄令牌保留既有权限。
+所有运维写操作都要求 confirm:true；它只是显式意图参数，真人审批仍由调用客户端负责。MCP auditor 可读取，operator 可启停/重启/更新已暂存包，owner 另可上传暂存包和迁移。直接上传到 `POST /releases` 要 `unit.stage`（或 `'*'`）。账户提供者投射 ADMIN_SCOPED 与 adminPermissions；缺失权限时拒绝，账户解析须携带 administration 用途，旧 Unit 无法接收 scoped 身份，避免回滚后的越权。常规登录会话和旧未收窄令牌保留既有权限。
 
-验收：`cd desktop && npx vitest run electron/unitManagement.test.ts electron/unitCli.test.ts electron/unitInstall.test.ts electron/unitRuntime.test.ts`。
+验收：`cd desktop && npx vitest run electron/unitManagement.test.ts electron/unitCli.test.ts electron/unitInstall.test.ts electron/unitRuntime.test.ts electron/unitReleaseUpload.test.ts electron/unitReleaseZip.test.ts`。
 真实 Server/MCP/Bluebird/私有 PG 验收见相邻 server 的 `scripts/verify-unit-installation.mjs --management --bluebird ...`。
 
 上传、角色和本地直传 helper 详见 [Admin MCP](../../server/microserver/admin-mcp/README.md)。上传只登记发行包，激活仍须独立调用 unit_update。

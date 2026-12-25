@@ -11,6 +11,10 @@ export interface VoiceInputConnection {
 }
 export type OpenVoiceInput = (modelId: string | undefined, listener: (event: VoiceInputStreamEvent) => void) => VoiceInputConnection | null
 
+export function batchAsrChoice(requested?: string, pin?: string, dictation = false): string {
+  return requested?.trim() || (dictation ? pin?.trim() : '') || ''
+}
+
 /** apiBase includes /api. Use the existing realtime upgrade route on hosted installs. */
 export function voiceInputCloudUrl(apiBase: string, modelId?: string, client?: string): string {
   const url = new URL(apiBase.replace(/\/+$/, '') + '/brain/realtime')

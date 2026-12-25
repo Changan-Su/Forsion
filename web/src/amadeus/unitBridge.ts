@@ -21,7 +21,7 @@
  */
 import { unifiedPaths } from '@/amadeus/unified/lifecycle'
 import { IPC } from '@amadeus-shared/ipc'
-import type { AmadeusApi, VaultInfo } from '@amadeus-shared/ipc'
+import type { AmadeusApi, PathGoneEvent, VaultInfo } from '@amadeus-shared/ipc'
 import { setAssetUrlBuilder } from '@amadeus-shared/assets'
 import { LOCAL_ONLY_CODE, localOnlyMessage } from '@/services/localOnly'
 import { translate } from '@/i18n'
@@ -33,6 +33,9 @@ export interface UnitBridgeCfg {
   base: string
   /** Published websites keep each visitor's plugin state in their own browser tab. */
   browserStorage?: string
+  memberCalendar?: AmadeusApi['memberCalendar']
+  memberPluginFiles?: AmadeusApi['memberPluginFiles']
+  memberNotes?: (channel: string, args: unknown[]) => Promise<unknown>
   pluginData?: { read(id: string): Promise<string | null>; write(id: string, data: string): Promise<void> }
   /** 本页令牌;占位值 / 空串不会被当令牌发出(services/unitToken)。 */
   getToken(): string
@@ -75,6 +78,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
         sessionStorage.setItem(key, String(args[1]))
         return undefined as T
       }
+      if (cfg.memberNotes) return await cfg.memberNotes(ch, args) as T
       if (ch === IPC.restoreVault) return null as T
       if ([IPC.listPages, IPC.listFiles, IPC.listFolders].includes(ch as never)) return [] as T
       if (ch === IPC.pageIcons) return {} as T
@@ -147,6 +151,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
   const structCbs = new Set<() => void>()
   const dbCbs = new Set<(p: string) => void>()
   const fileCbs = new Set<(p: string) => void>()
+  const pathCbs = new Set<(event: PathGoneEvent) => void>()
   let es: EventSource | null = null
   let backoff = 1000
   let hadSession = false
@@ -178,6 +183,12 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
       else if (d.ch === IPC.structureChange) { for (const cb of [...structCbs]) cb() }
       else if (d.ch === IPC.dbChange) { if (!own) fire(dbCbs, d.payload) }
       else if (d.ch === IPC.fileChange) { if (!own) fire(fileCbs, d.payload) }
+      else if (d.ch === IPC.pathGone && !own && d.payload && typeof d.payload === 'object') {
+        const event = d.payload as Partial<PathGoneEvent>
+        if (typeof event.from === 'string' && typeof event.to === 'string' && typeof event.root === 'string' && event.kind === 'file') {
+          for (const cb of [...pathCbs]) cb(event as PathGoneEvent)
+        }
+      }
     }
     src.onerror = () => {
       // ?at= 过期后 EventSource 自带重试会沿用旧 URL → 自管理重连,拿新令牌重建。
@@ -206,6 +217,8 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
   const notSupported = (what: () => string) => (): never => { throw new Error(translate('amxbridge.remoteOnly', { what: what() })) }
 
   return {
+    memberCalendar: cfg.memberCalendar,
+    memberPluginFiles: cfg.memberPluginFiles,
     openVault: async () => null, // 换库是 B 自己的事,远程页不弹对方的目录选择框
     restoreVault: async () => {
       const info = await rpc<VaultInfo | null>(IPC.restoreVault)
@@ -264,6 +277,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     fetchLinkMeta: (url) => rpc(IPC.fetchLinkMeta, [url]),
     searchImages: (q) => rpc(IPC.searchImages, [q]),
     onStructureChange: (cb) => { structCbs.add(cb); return () => { structCbs.delete(cb) } },
+    onPathGone: (cb) => { pathCbs.add(cb); return () => { pathCbs.delete(cb) } },
     onDbExternalChange: (cb) => { dbCbs.add(cb); return () => { dbCbs.delete(cb) } },
     onFileExternalChange: (cb) => { fileCbs.add(cb); return () => { fileCbs.delete(cb) } },
     readPluginData: (pluginId) => rpc(IPC.pluginDataRead, [pluginId]),
@@ -290,6 +304,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     listPageProps: (folder) => rpc(IPC.listPageProps, [folder]),
     setPageFrontmatter: (pagePath, patch, strict) => rpc(IPC.setPageFrontmatter, strict ? [pagePath, patch, strict] : [pagePath, patch]),
     renamePageFile: (oldPath, newBaseName, rememberOpened) => rpc(IPC.renamePageFile, [oldPath, newBaseName, rememberOpened]),
+    renameAttachmentFile: (oldPath, name) => rpc(IPC.renameAttachmentFile, [oldPath, name]),
     renameDbFile: (oldPath, newBaseName) => rpc(IPC.renameDbFile, [oldPath, newBaseName]),
   }
 }

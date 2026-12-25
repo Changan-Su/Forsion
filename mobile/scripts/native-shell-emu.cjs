@@ -9,7 +9,7 @@
  * get fixtures, everything else fails like an unreachable backend. Nothing reaches a real server. The previous
  * token / locale / theme are restored at the end.
  * Covers: top bar + insets, tabs / more sheets, prompt + confirm kinds, context menus, and the chat consumers of
- * the sheet-menu seam (session ⋯ → rename, mode menu → approval tier + nested agent page, rewind, add menu →
+ * the sheet-menu seam (session ⋯ → rename, model key → approval tier page + mode page with nested agent page, rewind, add menu →
  * nested search + Files → system picker, project selector), settings as a native page (back / ×), zh light,
  * dark and an English pass. Plugins (feat/android-plugins): ⋯ → market as a native page (detail adds ×), install through
  * the native downloader from a host server (adb reverse; PLUGIN_HOST overrides), plugin commands in the native ⋯ under
@@ -92,6 +92,15 @@ const session = (id, title, ago) => ({ id, title, summary: null, model_id: null,
   project_path: null, project_name: null, projectless: true, created_at: iso(ago), updated_at: iso(ago) })
 const sessions = [session('e2e-s1', 'E2E Session One', 60000), session('e2e-s2', 'E2E Session Two', 120000)]
 const configs = Object.fromEntries(sessions.map((s) => [s.id, { ...s.agent_config }]))
+// A private chat with e2e-agent and one topic it opened (私聊聊天化方案 A): only switched on inside the "direct chat" check,
+// so no other check sees an extra row.
+const dm = { on: false }
+const dmSolo = { ...session('e2e-dm', 'E2E Agent', 30000), agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'e2e-agent', agentSlug: 'e2e-agent' } }
+const dmTopic = { ...session('e2e-dm-t1', 'Tidy last week receipts', 40000), parent_session_id: 'e2e-dm', agent_config: { execMode: 'host', agentSlug: 'e2e-agent' } }
+const dmMessages = [
+  { id: 'e2e-d1', role: 'user', content: 'Sort last week\'s receipts into a sheet', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 45000, model_id: null, is_error: false },
+  { id: 'e2e-d2', role: 'model', content: 'On it. I will tell you when it is done.', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 44000, model_id: null, is_error: false },
+]
 const messages = [
   { id: 'e2e-m1', role: 'user', content: 'Hello fixture', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 50000, model_id: null, is_error: false },
   { id: 'e2e-m2', role: 'model', content: 'Hi! This is the fixture reply.', reasoning: null, tool_calls: null, tool_results: null, attachments: null, timestamp: T0 - 49000, model_id: null, is_error: false },
@@ -109,8 +118,8 @@ const quietMessages = [
 ]
 // Model catalog for the composer's model pill (the native model sheet needs something to list).
 const MODELS = [
-  { id: 'e2e-model-alpha', name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
-  { id: 'e2e-model-beta', name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'E2E Model Alpha', provider: 'E2E', source: 'forsion', modelType: 'llm' },
+  { id: 'e2e-model-beta', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], name: 'E2E Model Beta', provider: 'E2E', source: 'forsion', modelType: 'llm' },
 ]
 
 // ── Android plugin flow: a fake market (CDP-stubbed API) + a REAL host HTTP server for the package download, so the
@@ -321,6 +330,8 @@ function cloudInboxAnswer(method, p, query, body) {
   }
   return undefined
 }
+let offerUpdate = false
+const updateVersion = '99.0.0'
 function installStub(cdp) {
   cdp.on('Fetch.requestPaused', (ev) => {
     const url = new URL(ev.request.url)
@@ -339,6 +350,16 @@ function installStub(cdp) {
         responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: '*' }, { name: 'Access-Control-Allow-Methods', value: '*' }],
       }).catch(() => {})
     }
+    if (offerUpdate && p.endsWith('/website/config')) return json({ platforms: {
+      android: { version: updateVersion, filename: 'Forsion-android.apk' },
+    } })
+    if (p.endsWith('/website/releases')) return json({ releases: [{
+      version: updateVersion, date: '2026-12-09',
+      markdown: { zh: '## 找回本机项目\n\n打开在线智库后，在 Tangu 的「全部」里也能看到本机的 Agent、团队和项目。\n\n## 笔记块可以独立成页\n\n打开块菜单，就能把一段内容独立成页。改名时，相关双链会一起更新。' },
+    }] })
+    if (p.endsWith('/tags/v' + updateVersion)) return json({
+      tag_name: 'v' + updateVersion, assets: [{ name: 'Forsion-android.apk', browser_download_url: 'https://example.test/Forsion-android.apk' }],
+    })
     if (p.endsWith('/auth/me')) return json({ username: 'e2e', id: 'e2e', avatar: AVATAR })
     if (p.endsWith('/health')) return json({ ok: true, sandbox: 'e2e' })
     if (p.endsWith('/inbox/broadcasts')) return json({ broadcasts: [] }) // the old device-side pull; not used while the cloud channel is up
@@ -355,7 +376,8 @@ function installStub(cdp) {
       }
     }
     if (p.endsWith('/agent/special/config')) return json({})
-    if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: [{ slug: 'e2e-agent', name: 'E2E Agent', description: 'Harness fixture' }, { slug: 'e2e-helper', name: 'E2E Helper', description: 'Second fixture' }] })
+    if (dm.on && /\/agent\/solo\/agent\/e2e-agent\/open$/.test(p)) return json({ session: dmSolo, created: false })
+    if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: [{ slug: 'e2e-agent', name: 'E2E Agent', description: 'Harness fixture', ...(dm.on ? { libraryDir: '/e2e/agent' } : {}) }, { slug: 'e2e-helper', name: 'E2E Helper', description: 'Second fixture' }] })
     if (p.endsWith('/agent/projects') && m === 'GET') return json({ projects: [{ name: 'E2E Alpha' }, { name: 'E2E Beta' }] })
     if (p.endsWith('/agent/sessions') && m === 'GET') return json({ sessions: url.searchParams.get('archived') === 'true' ? [] : sessions })
     const stream = p.match(/\/agent\/runs\/([^/]+)\/events$/)
@@ -409,7 +431,7 @@ function installStub(cdp) {
       if (m === 'PATCH' || m === 'PUT') configs[id] = { ...(m === 'PUT' ? {} : configs[id]), ...JSON.parse(body || '{}') }
       return json({ agent_config: configs[id] || {} })
     }
-    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
+    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/e2e-dm/') ? dmMessages : p.includes('/e2e-s1/') ? messages : quietChat && p.includes('/e2e-s2/') ? quietMessages : [] })
     const one = p.match(/\/agent\/sessions\/([^/]+)$/)
     if (one && m === 'PATCH') {
       const s = sessions.find((x) => x.id === decodeURIComponent(one[1]))
@@ -418,7 +440,7 @@ function installStub(cdp) {
     }
     return cdp.send('Fetch.failRequest', { requestId: ev.requestId, errorReason: 'ConnectionRefused' }).catch(() => {})
   })
-  return cdp.send('Fetch.enable', { patterns: [{ urlPattern: API_PATTERN, requestStage: 'Request' }] })
+  return cdp.send('Fetch.enable', { patterns: [API_PATTERN, 'https://forsion.net/api/website/releases*', 'https://api.github.com/repos/Changan-Su/Forsion/releases*'].map(urlPattern => ({ urlPattern, requestStage: 'Request' })) })
 }
 async function waitLog(since, pred, timeout = 5000) {
   const end = Date.now() + timeout
@@ -806,7 +828,7 @@ const tabCountText = (list) => {
     await pageItem((await cdp.eval(`!!${pageRowExpr(id)}`)) ? 'apps' : 'me', id)
   }
   /** The Apps page's Spaces in the order drawn: the frequent row, then the rest. */
-  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile')].map((t) => t.dataset.space)")
+  const appsTiles = () => cdp.eval("[...document.querySelectorAll('.mb-phonepage .pp-tile[data-space]')].map((t) => t.dataset.space)")
   /** Ids of every Space, the dock's first (list order), then the Apps page's. Ends on Home when it had to open that page. */
   async function allSpaceIds() {
     const list = await waitDock()
@@ -835,6 +857,11 @@ const tabCountText = (list) => {
   async function toSpace(id) {
     // The bottom bar exists on a Space's first level only: from a detail page go back to the list first.
     if ((await cdp.eval(nav)) === 'detail') await openDrawer()
+    if (await cdp.eval("!!document.querySelector('.mb-shell[data-nav=list] .mb-drawer--left .agents-roster')")) {
+      await tapId('nativeChrome.left')
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-drawer--left .t2o-agents-entry')", 6000), 'back from Agents did not show sessions')
+      await h.pause(500)
+    }
     // The shell mirrors the active Space on `.mb-shell[data-space]`.
     const active = `document.querySelector('.mb-shell')?.dataset.space === ${JSON.stringify(id)} && !(${anyPhonePage})`
     if (!(await cdp.eval(active))) {
@@ -874,13 +901,31 @@ const tabCountText = (list) => {
   }
   const sheetItem = (id) => (l) => h.byId(l, `nativeSheet.item.${id}`)
   const dangerKey = "document.querySelector('.model-pill-wrap').classList.contains('is-danger')"
-  // Home on a phone: no cards since 2026-11-19 (Continue instead, and nothing at all when there is nothing to continue)
-  const homeShown = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage') && !!document.querySelector('.hp-root .hp-greet')"
+  // The organizer and Continue live on Classic Home. The portable picker defaults to Daily planner.
+  // Which home page shows is a preference (the picker; Daily planner unless chosen). Going back to Home is right with either.
+  const onHome = "document.querySelector('.mb-shell')?.dataset.space === 'home' && !document.querySelector('.mb-phonepage')"
+  const classicShown = `${onHome} && !!document.querySelector('.hp-root .hp-greet')`
+  const homeShown = `${onHome} && !!document.querySelector('.hp-root .hp-greet, .home-portable-picker')`
   async function goHome() {
-    if (await cdp.eval(homeShown)) return
+    if (await cdp.eval(classicShown)) return
     await toSpace('home')
     await closeDrawer()
-    assert.ok(await h.waitPage(cdp, homeShown, 6000), 'homepage did not come back')
+    await h.waitPage(cdp, `(${classicShown}) || !!document.querySelector('.home-portable-picker')`, 6000)
+    await cdp.eval(`(() => {
+      const picker = document.querySelector('.home-portable-picker')
+      if (!picker || picker.value === 'classic') return false
+      // Select through React, then restore the preference immediately. Only this mount changes.
+      const before = new Map(Object.keys(localStorage).filter(k => k.startsWith('forsion.home.portable.')).map(k => [k, localStorage.getItem(k)]))
+      picker.value = 'classic'
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      for (const k of Object.keys(localStorage)) {
+        if (!k.startsWith('forsion.home.portable.') || localStorage.getItem(k) !== 'classic') continue
+        if (before.has(k)) localStorage.setItem(k, before.get(k))
+        else localStorage.removeItem(k)
+      }
+      return true
+    })()`)
+    assert.ok(await h.waitPage(cdp, classicShown, 6000), 'classic homepage did not come back')
   }
   /** Homepage "new folder": the button lives in the All-Spaces layer, opened the way a long-press on the blank page does. */
   const newFolderPrompt = () => cdp.eval(`(async () => {
@@ -932,6 +977,38 @@ const tabCountText = (list) => {
     for (let i = 0; i < 8; i++) { const x = h.byId(ui(), 'nativeBanner.close'); if (!x) break; h.tapNode(x); await h.pause(600) }
     return true
   }
+
+  await check('update-dialog: native chrome yields to the update and returns after system back', async () => {
+    const before = ui()
+    const bars = ['nativeChrome.bar', 'nativeChrome.dock'].filter(id => h.byId(before, id))
+    assert.ok(bars.length)
+    try {
+      offerUpdate = true
+      await cdp.eval('window.tangu.checkForUpdates()')
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-modal .upd-src-switch')"))
+      await h.pause(600)
+      const tree = ui()
+      for (const id of bars) assert.ok(!h.byId(tree, id), id + ' still covers the update')
+      shot('update-full')
+      await tapEl("document.querySelector('.wn-modal .upd-src-switch')")
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-sheet')"))
+      await h.pause(600) // wait for the WebView frame to reach the display
+      shot('update-picker')
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-sheet') && !!document.querySelector('.wn-modal')"))
+      await tapEl("document.querySelector('.wn-history')")
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.wn-vers.expanded')"))
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-vers.expanded') && !!document.querySelector('.wn-modal')"))
+      h.key(4)
+      assert.ok(await h.waitPage(cdp, "!document.querySelector('.wn-modal')"))
+      assert.ok((await h.waitNodes(l => bars.every(id => h.byId(l, id)))).hit, 'native bars did not return')
+      shot('update-restored')
+    } finally {
+      offerUpdate = false
+      await cdp.eval('window.tangu.checkForUpdates()')
+    }
+  })
 
   await check('native top bar replaces the web .mb-topbar (zh, light)', async () => {
     const list = ui()
@@ -1014,7 +1091,7 @@ const tabCountText = (list) => {
     await tapId('nativeChrome.close', r.nodes)
     assert.ok(await h.waitPage(cdp, `!(${settingsOpen})`, 5000), '× did not close settings')
     await shellBack('shell bar did not return after ×')
-    // system back from the settings home closes it (useAndroidBack) and stays in the app
+    // system back from the settings home closes it (useNativeBack) and stays in the app
     await settingsPageMode('zh', null)
     await tapId('nativeChrome.back') // detail → home
     await h.waitNodes((l) => (!h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 4000 })
@@ -1178,8 +1255,11 @@ const tabCountText = (list) => {
     await goHome()
     const track = `(() => { const log = window.__plates = []; const t0 = performance.now(); const tick = () => { const el = document.querySelector('.nc-plate[data-plate="dock"]'); const s = el && getComputedStyle(el); log.push(el ? [Math.round(performance.now() - t0), +(+s.opacity).toFixed(2), s.transform] : [Math.round(performance.now() - t0), null]); if (performance.now() - t0 < 2500) requestAnimationFrame(tick) }; tick(); return true })()`
     await tanguDrawer()
+    // Already on the list. Re-entering it via openChat spends the frame
+    // recorder's window on setup rather than the actual transition.
     await cdp.eval(track)
-    await openChat('E2E Session One')
+    await tapEl(rowExpr('E2E Session One'))
+    assert.ok(await h.waitPage(cdp, `!(${drawerOpen}) && !!document.querySelector('.model-pill-btn')`, 8000), 'chat did not open')
     await h.pause(1800)
     const out = await cdp.eval('window.__plates')
     assert.ok(out.some((f) => f[1] !== null && f[1] > 0.04 && f[1] < 0.96), `the plate did not fade on its way out: ${JSON.stringify(out.slice(0, 12))}`)
@@ -1380,8 +1460,16 @@ const tabCountText = (list) => {
     await tapEl(rowExpr('E2E Session One'))
     assert.ok(await h.waitPage(cdp, `(${nav}) === 'detail'`, 8000), 'the session did not reopen')
     await h.pause(600)
+    await cdp.eval(`(() => {
+      window.__swipeTrace = []
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, e => window.__swipeTrace.push([type, e.changedTouches[0]?.clientX, e.target.tagName, document.querySelector('.mb-body')?.dataset.drag]), { capture: true, passive: true, once: true })
+      }
+    })()`)
     h.adb('shell', 'input', 'swipe', String(wv.left + 150), String(wv.cy), String(wv.right - 100), String(wv.cy), '200')
-    assert.ok(await h.waitPage(cdp, `(${nav}) === 'list'`, 5000), 'swiping right on the main view did not return to the list')
+    const returned = await h.waitPage(cdp, `(${nav}) === 'list'`, 5000)
+    if (!returned) console.log('swipe trace', await cdp.eval('JSON.stringify(window.__swipeTrace)'))
+    assert.ok(returned, 'swiping right on the main view did not return to the list')
     await h.pause(600)
     // system back on the list = the first level of a Space that is not Home: it leads Home, the app stays in front
     h.key(4)
@@ -1451,6 +1539,19 @@ const tabCountText = (list) => {
     h.key(4)
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'the Unit sheet did not close')
     assert.ok((await h.waitNodes((l) => h.byId(l, 'nativeChrome.bar'), { timeout: 6000 })).hit, 'the bar did not return after the Unit sheet')
+  })
+
+  await check('quick access: Projects and native Back preserve the Apps page', async () => {
+    await goHome()
+    await openPhonePage('apps')
+    await tapEl("document.querySelector('[data-quick=projects]')")
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('dialog[open][data-quick-page=projects] input')", 8000), 'Projects did not open')
+    await h.pause(600)
+    shot('quick-projects')
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-phonepage [data-quick=projects]') && !document.querySelector('dialog[open]')", 5000), 'Back did not return to Apps')
+    await waitDock()
+    await goHome()
   })
 
   await check('keyboard: the focused composer stays visible above the keyboard', async () => {
@@ -1592,7 +1693,8 @@ const tabCountText = (list) => {
     const [bar, dock] = [h.byId(list, 'nativeChrome.spaces'), h.byId(list, 'nativeChrome.dock')]
     assert.ok(bar && dock, 'no native dock')
     const ids = await allSpaceIds()
-    for (const id of ['home', 'tangu', 'agents']) assert.ok(ids.includes(id), `Space "${id}" missing (${ids.join(', ')})`)
+    assert.ok(!ids.includes('agents'), 'Agents should open inside Tangu')
+    for (const id of ['home', 'tangu']) assert.ok(ids.includes(id), `Space "${id}" missing (${ids.join(', ')})`)
     list = ui()
     const items = dockCells(list)
     assert.equal(bar.rect.bottom, screen.h, 'the dock\'s strip does not reach the screen edge')
@@ -1623,7 +1725,7 @@ const tabCountText = (list) => {
     const places = (l) => dockCells(l).map((n) => n.bounds).join(' ')
     const homePlaces = places(ui())
     const others = ids.filter((id) => !['home', 'tangu', 'amadeus'].includes(id))
-    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
+    const sections = () => cdp.eval("JSON.stringify([...document.querySelectorAll('.mb-phonepage .pp-section')].map((s) => ({ title: s.querySelector('.pp-section-title')?.textContent || '', tiles: [...s.querySelectorAll('.pp-tile[data-space]')].map((t) => t.dataset.space) })).filter((s) => s.tiles.length))").then(JSON.parse)
     await openPhonePage('apps')
     list = ui()
     assert.equal(textOf(list, 'nativeChrome.title'), '应用')
@@ -1635,7 +1737,7 @@ const tabCountText = (list) => {
     assert.deepEqual(secs[0].tiles, shipped, 'as shipped "frequent" is Calendar, Inbox, then list order (four, shown in list order)')
     shot('03c-dock-apps-page')
     // a Space on the Apps page: reached through its tile; lands on its list, the bar stays, and Apps is the selected cell
-    const target = others.includes('agents') ? 'agents' : others[0]
+    const target = 'image-studio'
     await tapEl(`document.querySelector('.mb-phonepage .pp-tile[data-space="${target}"]')`)
     assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === ${JSON.stringify(target)} && (${nav}) === 'list' && !(${anyPhonePage})`, 6000), `the tile did not switch to the ${target} list`)
     await h.pause(800)
@@ -1645,11 +1747,24 @@ const tabCountText = (list) => {
     assert.equal(places(list), homePlaces, 'the dock\'s cells moved when the Space changed')
     shot('03c-space-bar')
     // an Agents row enters the profile. That main view used to crash on the single-column shell (it read the dockview-only `stash`).
-    await tapEl("document.querySelector('.mb-drawer--left .agents-roster-item')")
+    await toSpace('tangu')
+    await tapEl("document.querySelector('.mb-drawer--left .t2o-agents-entry')")
+    const rosterShown = `(${nav}) === 'list' && !!document.querySelector('.mb-drawer--left .agents-roster')`
+    assert.ok(await h.waitPage(cdp, rosterShown, 6000), 'the roster did not open')
+    await h.pause(700)
+    assert.equal(textOf(ui(), 'nativeChrome.title'), 'Agents')
+    assert.ok(!h.byId(ui(), 'nativeChrome.spaces'), 'the dock stayed on the nested list')
+    await tapEl("document.querySelector('.mb-drawer--left .agents-roster-list .agents-roster-item')")
     assert.ok(await h.waitPage(cdp, `(${nav}) === 'detail'`, 6000), 'an Agents row did not enter the main view')
     await h.pause(800)
     assert.equal(await cdp.eval("document.querySelector('.mb-main .sk-error')?.textContent || ''"), '', 'the Space main view failed to render')
     shot('03d-agents-detail')
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, rosterShown, 6000), 'back from the profile skipped the roster')
+    await h.pause(600)
+    h.key(4)
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mb-drawer--left .t2o-agents-entry')", 6000), 'back from the roster skipped sessions')
+    await waitDock()
     // a Space whose left panel is not a list of things to open (Calendar: to-dos) opts out: its main view is the first level
     if (ids.includes('calendar')) {
       await toSpace('calendar')
@@ -1726,7 +1841,7 @@ const tabCountText = (list) => {
       await openPhonePage('apps')
       assert.deepEqual((await sections())[0].tiles, want, 'the frequent row did not survive a reload')
       // an older build's dock choice, no frequent choice yet: it leads the Apps page; the dock stays the five fixed cells
-      const carried = others.filter((id) => ['agents', 'image-studio'].includes(id))
+      const carried = others.filter((id) => ['inbox', 'image-studio'].includes(id))
       await cdp.eval("(localStorage.removeItem('lcl_apps_frequent_v1'), true)")
       await setDockPicks(carried)
       await reload()
@@ -1892,8 +2007,8 @@ const tabCountText = (list) => {
     try {
       const options = await cdp.eval(`[...${select}.options].map((o) => ({ value: o.value, label: o.textContent.trim() }))`)
       const before = await cdp.eval(`${select}.value`)
-      const agents = options.findIndex((o) => o.value === 'agents')
-      assert.ok(agents > 0 && before !== 'agents', `control: unexpected options / start value (${before}; ${options.map((o) => o.value)})`)
+      const chats = options.findIndex((o) => o.value === 'tangu')
+      assert.ok(chats > 0 && before !== 'tangu', `control: unexpected options / start value (${before}; ${options.map((o) => o.value)})`)
       let list = await open()
       assert.equal(textOf(list, 'nativeSheet.title'), '打开应用时进入', 'the sheet is not titled by the row')
       const rows = ids(list)
@@ -1906,11 +2021,11 @@ const tabCountText = (list) => {
       await waitSheet(false)
       await h.pause(300)
       assert.deepEqual(await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')]`), [before, null], 'cancel changed something')
-      await tapId(`nativeSheet.item.opt:${agents}`, await open())
+      await tapId(`nativeSheet.item.opt:${chats}`, await open())
       await waitSheet(false)
-      assert.ok(await h.waitPage(cdp, `${select}.value === 'agents' && localStorage.getItem('${KEY}') === 'agents'`, 4000), `the pick did not reach the setting (${await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')].join()`)})`)
+      assert.ok(await h.waitPage(cdp, `${select}.value === 'tangu' && localStorage.getItem('${KEY}') === 'tangu'`, 4000), `the pick did not reach the setting (${await cdp.eval(`[${select}.value, localStorage.getItem('${KEY}')].join()`)})`)
       list = await open()
-      assert.equal(h.byId(list, `nativeSheet.item.opt:${agents}`).checked, 'true', 'the sheet does not show the new choice')
+      assert.equal(h.byId(list, `nativeSheet.item.opt:${chats}`).checked, 'true', 'the sheet does not show the new choice')
       // a hardware key opens the same sheet (Space on the focused control)
       h.key(4)
       await waitSheet(false)
@@ -1936,7 +2051,7 @@ const tabCountText = (list) => {
   // take the user's task down with the old entry (scripts/launcher-icon-upgrade-emu.cjs starts the app the way a
   // launcher does and shows that; here the app was started by its activity name, which survives either way).
   await check('app icon: a built-in pick changes the mark in the app at once and the home screen icon once the app is left; anything else keeps the default entry; shortcuts move along', async () => {
-    const KEY = 'forsion_startup_appearance_v1'
+    const KEY = 'forsion_startup_appearance_v2'
     const select = "document.querySelector('.settings-page--mobile #startup-icon')"
     const toggle = "[...document.querySelectorAll('.settings-page--mobile .startup-appearance [role=switch]')].find((e) => e.getAttribute('aria-label') === '同步到桌面图标')"
     const saved = () => cdp.eval(`(() => { const v = JSON.parse(localStorage.getItem('${KEY}') || 'null'); return v ? { icon: v.icon && v.icon.id, native: v.nativeIcon } : null })()`)
@@ -2051,7 +2166,8 @@ const tabCountText = (list) => {
       return cdp.eval(space)
     }
     try {
-      assert.equal(await bootWith('agents'), 'agents', 'a pinned startup Space')
+      assert.equal(await bootWith('agents'), 'tangu', 'legacy Agents startup lands in Tangu')
+      assert.equal(await cdp.eval(`localStorage.getItem('${KEY}')`), 'agents')
       assert.equal(await bootWith('__last__'), 'tangu', 'last Space on exit')
     } finally {
       assert.equal(await bootWith(null), 'home', 'the default: the home slot')
@@ -2329,7 +2445,10 @@ const tabCountText = (list) => {
 
   await check('Orbits row menu (long-press; pin round-trip) and the main button\'s long-press menu open natively', async () => {
     await tanguDrawer()
-    const row = rowExpr('E2E Agent')
+    // The roster shortcut repeats the agent names in its subtitle. Long-press
+    // the actual conversation row, including after it moves to Pinned.
+    const row = `[...document.querySelectorAll('.mb-drawer--left .t2s-srow:not(.t2o-agents-entry)')].find(e => e.querySelector('.t2s-srow-title')?.textContent.trim() === 'E2E Agent')`
+    assert.ok(await h.waitPage(cdp, `!!(${row})`, 5000), 'Agent conversation row not found')
     const pinned = `${sectionOf(row)} === 'pinned'`
     const before = await cdp.eval(pinned)
     for (const step of [1, 2]) { // pin, then unpin again (leaves the pin store as found)
@@ -2480,6 +2599,7 @@ const tabCountText = (list) => {
     const title = await cdp.eval(`${row}.querySelector('.hp-continue-name').textContent`)
     const opened = `document.querySelector('.mb-shell').dataset.space === 'tangu' && (${nav}) === 'detail' && !!document.querySelector('.model-pill-btn')`
     for (const via of ['arrow', 'system']) {
+      await goHome() // Continue is on the classic page only; coming back shows the preferred one
       await tapEl(row)
       assert.ok(await h.waitPage(cdp, opened, 8000), `the Continue row did not open the conversation (${via})`)
       await h.pause(800)
@@ -2495,6 +2615,7 @@ const tabCountText = (list) => {
     const noteRow = `document.querySelector('.hp-root .hp-continue-row[data-continue^="note:"]')`
     if (await cdp.eval(`!!${noteRow}`)) {
       for (const via of ['arrow', 'system']) {
+        await goHome()
         await tapEl(noteRow)
         assert.ok(await h.waitPage(cdp, `document.querySelector('.mb-shell').dataset.space === 'amadeus' && (${nav}) === 'detail'`, 8000), `the Continue note row did not open the note (${via})`)
         await h.pause(900)
@@ -2635,7 +2756,7 @@ const tabCountText = (list) => {
   // The launch hands the layouts over like the desktop does (2026-10-16, singleColumnStore.adoptSingleColumnLayoutCold):
   // the one in use goes into the slot of the Space it belongs to, and the startup Space's own slot comes in. Without
   // that, Tangu lost the tabs it was left with on every launch, and a startup Space other than Home wore Tangu's layout.
-  await check('launch: left in another Space, the app opens on Home with the homepage on screen — not that Space\'s list or conversation; that Space keeps the tabs it was left with; a startup Space set to Agents wears its own layout', async () => {
+  await check('launch: left in another Space, the app opens on Home with the homepage on screen — not that Space\'s list or conversation; that Space keeps the tabs it was left with; legacy Agents startup keeps Tangu tabs and opens the profile', async () => {
     const ID_TOKEN = `e2e.${Buffer.from(JSON.stringify({ userId: 'e2e-layout' })).toString('base64url')}.sig`
     const setToken = (v) => cdp.eval(`Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: ${JSON.stringify(v)} }).then(() => true)`)
     const st = async () => JSON.parse(await cdp.eval(`JSON.stringify((() => { const sh = document.querySelector('.mb-shell'), at = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
@@ -2708,17 +2829,22 @@ const tabCountText = (list) => {
       shot('05e-cold-start-after-tangu')
       judge('cold start', cold)
       await judgeTangu('cold start')
-      // a startup Space other than Home (Settings → Spaces → "启动时进入"): it comes up in its own layout, not in Tangu's
+      // Legacy fixed startup target: add the profile to this Tangu layout, preserving both tabs.
       await cdp.eval("(localStorage.setItem('forsion_default_space', 'agents'), true)")
       await leaveTanguWithTabs()
+      const prior = await layout()
       await reload()
       await h.pause(1200)
       const pinned = await st(), pl = await layout()
       console.log(`  launch with the startup Space set to Agents, left in Tangu: ${JSON.stringify(pinned)} ${JSON.stringify(pl)}`)
       shot('05f-launch-into-agents-after-tangu')
-      if (pinned.space !== 'agents') bad.push(`startup Space Agents: not on Agents: ${JSON.stringify(pinned)}`)
-      if (!pl || pl.space !== 'agents' || pl.main.includes('chat') || pl.left.includes('workspace')) bad.push(`startup Space Agents wears Tangu's layout: ${JSON.stringify(pl)}`)
-      await judgeTangu('launch into Agents')
+      if (pinned.space !== 'tangu') bad.push(`legacy Agents startup missed Tangu: ${JSON.stringify(pinned)}`)
+      if (!pl || pl.space !== 'tangu' || pl.front !== 'agent-profile' ||
+        JSON.stringify(pl.main.filter((type) => type !== 'agent-profile')) !== JSON.stringify(prior.main) ||
+        !pl.left.includes('workspace') || pl.left.includes('agents-roster')) {
+        bad.push(`legacy Agents startup lost the Tangu layout: ${JSON.stringify(pl)}`)
+      }
+      await toSpace('tangu')
     } finally {
       await cdp.eval(`(Object.keys(localStorage).filter((k) => k.includes('e2e-layout')).forEach((k) => localStorage.removeItem(k)), ${startPref === null ? "localStorage.removeItem('forsion_default_space')" : `localStorage.setItem('forsion_default_space', ${JSON.stringify(startPref)})`}, true)`)
       await setToken('e2e-native-shell.fake.token')
@@ -2995,6 +3121,9 @@ const tabCountText = (list) => {
     await holdEl(`document.querySelector('.mb-drawer--left [data-act="list-fab"]')`)
     const menu = await waitSheet(true)
     assert.deepEqual(ids(menu).slice(0, 5), ['new-note', 'new-folder', 'new-database', 'new-drawing', 'new-dashboard'])
+    for (const id of ['cut', 'copy', 'paste']) {
+      assert.equal(ids(menu).includes(id), false, 'desktop-only clipboard action on phone: ' + id)
+    }
     assert.equal(await cdp.eval("!!document.querySelector('.ctx-menu')"), false, 'web menu rendered as well')
     shot('03g-notes-fab-menu')
     h.key(4)
@@ -3054,6 +3183,7 @@ const tabCountText = (list) => {
     assert.ok(await h.waitPage(cdp, "!document.querySelector('[data-units-sheet]')", 5000), 'system Back did not close the Unit sheet')
     await h.pause(500)
     st = await look()
+    assert.ok(!imeShown(), 'closing the vault sheet reopened the search keyboard')
     assert.ok(st.pane && st.nav === 'list', `Back on the vault sheet also closed the search / left the list: ${JSON.stringify(st)}`)
     h.key(4)
     assert.ok(await h.waitPage(cdp, `!document.querySelector(${JSON.stringify(PANE)})`, 4000), 'system Back did not close the search')
@@ -3451,24 +3581,38 @@ const tabCountText = (list) => {
     shot('17-input-card-light')
   })
 
-  await check('mode menu: inside the model key\'s menu; approval tier switches through the same setter (model key + session config), nested agent page', async () => {
+  // B2 (12-18): the first level is model / mode / approval side by side; approval is its own row (two levels at most),
+  // the mode page holds the task row (+ nested agent page), the plan / child-session toggles and team mode.
+  await check('mode menu: inside the model key\'s menu, approval its own row; approval tier switches through the same setter (model key + session config), nested agent page', async () => {
     await openChat('E2E Session One')
     assert.equal(await cdp.eval(dangerKey), false, 'fixture starts in auto-edit')
     await tapEl("document.querySelector('.model-pill-btn')")
     let list = await waitSheet(true)
-    for (const id of ['field:model', 'field:thinking', 'mode']) assert.ok(ids(list).includes(id), `missing ${id} in ${ids(list)}`)
+    for (const id of ['field:model', 'field:thinking', 'mode', 'approval']) assert.ok(ids(list).includes(id), `missing ${id} in ${ids(list)}`)
     assert.equal(await cdp.eval("!!document.querySelector('.model-pill-btn.is-open') || !!document.querySelector('.cm-advanced-reveal')"), false, 'web model menu opened as well')
     await h.pause(400)
     shot('18-hub-sheet-light')
     await tapId('nativeSheet.item.mode', list)
-    const modePage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:auto-edit') ? l : null), { timeout: 5000 })
+    const modePage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.plan-mode') ? l : null), { timeout: 5000 })
     assert.ok(modePage.hit, `mode page: ${ids(modePage.nodes)}`)
     await h.pause(400)
     list = ui()
-    const got = ids(list)
-    for (const id of ['normal-work', 'agent-switch', 'plan-mode', 'approval:auto-edit', 'approval:full-auto']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
-    assert.equal(h.byId(list, 'nativeSheet.item.approval:auto-edit').checked, 'true', 'current tier not checked')
+    let got = ids(list)
+    for (const id of ['normal-work', 'agent-switch', 'plan-mode']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
+    assert.ok(!got.some((id) => id.startsWith('approval')), `approval tiers leaked into the mode page: ${got}`)
     shot('18-mode-sheet-light')
+    await tapId('nativeSheet.back', list)
+    assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
+    await h.pause(400)
+    await tapId('nativeSheet.item.approval', ui())
+    const approvalPage = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:auto-edit') ? l : null), { timeout: 5000 })
+    assert.ok(approvalPage.hit, `approval page: ${ids(approvalPage.nodes)}`)
+    await h.pause(400)
+    list = ui()
+    got = ids(list)
+    for (const id of ['approval:readonly', 'approval:auto-edit', 'approval:full-auto', 'approval:custom']) assert.ok(got.includes(id), `missing ${id} in ${got}`)
+    assert.equal(h.byId(list, 'nativeSheet.item.approval:auto-edit').checked, 'true', 'current tier not checked')
+    shot('18-approval-sheet-light')
     const sent = stubLog.length
     await tapId('nativeSheet.item.approval:full-auto', list)
     await waitSheet(false)
@@ -3477,16 +3621,21 @@ const tabCountText = (list) => {
     assert.ok(patch && JSON.parse(patch.slice(patch.indexOf('{'))).approvalMode === 'full-auto', `config write: ${patch}`)
     assert.equal(configs['e2e-s1'].approvalMode, 'full-auto')
     shot('18b-input-card-full-access')
-    // nested pages: mode → agents (the third level), back to mode, back to the menu, then system back closes it
-    list = (await hubPage('mode', sheetItem('approval:full-auto'))).page
+    list = (await hubPage('approval', sheetItem('approval:full-auto'))).page
     assert.equal(h.byId(list, 'nativeSheet.item.approval:full-auto').checked, 'true', 'sheet does not reflect the new tier')
+    await tapId('nativeSheet.back', list)
+    assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.mode') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
+    await h.pause(400)
+    // nested pages: mode → agents, back to mode, back to the menu, then system back closes it
+    await tapId('nativeSheet.item.mode', ui())
+    list = (await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.agent-switch') ? l : null), { timeout: 4000 })).nodes
     await tapId('nativeSheet.item.agent-switch', list)
     const page = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.agent:e2e-helper') ? l : null), { timeout: 4000 })
     assert.ok(page.hit, `agent page: ${ids(page.nodes)}`)
     assert.ok(h.byId(page.nodes, 'nativeSheet.item.agent:e2e-agent') && h.byId(page.nodes, 'nativeSheet.back'), 'agent page incomplete')
     shot('19-mode-agents-page')
     await tapId('nativeSheet.back', page.nodes)
-    const up = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.approval:full-auto') ? l : null), { timeout: 3000 })
+    const up = await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.plan-mode') ? l : null), { timeout: 3000 })
     assert.ok(up.hit, 'back did not return to the mode page')
     await h.pause(400)
     await tapId('nativeSheet.back', ui())
@@ -3494,7 +3643,7 @@ const tabCountText = (list) => {
     h.key(4)
     await waitSheet(false)
     // restore the fixture tier natively too (exercises the setter once more)
-    list = (await hubPage('mode', sheetItem('approval:auto-edit'))).page
+    list = (await hubPage('approval', sheetItem('approval:auto-edit'))).page
     await tapId('nativeSheet.item.approval:auto-edit', list)
     await waitSheet(false)
     assert.ok(await h.waitPage(cdp, `!(${dangerKey})`, 5000), 'tier did not switch back')
@@ -4379,6 +4528,40 @@ const tabCountText = (list) => {
   // A conversation page is the one page on a phone whose ⋯ has rows of its own (2026-11-18): the conversation's —
   // pin, rename, archive, then find in it — under its name, and nothing global (no "New tab", no theme, no command
   // panel, no plugin command: those live elsewhere now).
+  await check('direct chat: the top bar is the contact (avatar, name, status under it), "Topics 1" on the right opens the topics in the native sheet; the page draws no contact bar of its own', async () => {
+    dm.on = true
+    sessions.push(dmSolo, dmTopic)
+    configs[dmSolo.id] = { ...dmSolo.agent_config }; configs[dmTopic.id] = { ...dmTopic.agent_config }
+    try {
+      await reload()
+      await tanguDrawer()
+      const agentRow = "[...document.querySelectorAll('.mb-drawer--left .t2s-srow')].find((e) => e.querySelector('.t2s-srow-title')?.textContent === 'E2E Agent')"
+      assert.ok(await h.waitPage(cdp, `!!${agentRow}`, 8000), 'no E2E Agent row in the list')
+      await tapEl(agentRow)
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.t2-chat-view[data-dm] #tocmsg-e2e-d2')", 10000), `the direct chat did not open (requests: ${stubLog.slice(-6).join(' | ')})`)
+      const bar = await h.waitNodes((l) => (h.byId(l, 'nativeChrome.titleAvatar') && h.byId(l, 'nativeChrome.chip') ? l : null), { timeout: 8000 })
+      assert.ok(bar.hit, `no contact avatar / topics chip on the bar: ${ids(bar.nodes)}`)
+      const l = ui()
+      assert.equal(textOf(l, 'nativeChrome.title'), 'E2E Agent', 'the bar\'s name is not the contact')
+      assert.ok(textOf(l, 'nativeChrome.titleSub'), 'no status under the name')
+      const av = h.byId(l, 'nativeChrome.titleAvatar').rect, sub = h.byId(l, 'nativeChrome.titleSub').rect, name = h.byId(l, 'nativeChrome.title').rect
+      assert.ok(av.right <= name.left + 2 && sub.top >= name.bottom - 2, `avatar before the name, status under it: ${JSON.stringify({ av, name, sub })}`)
+      assert.match(rowLabel(l, 'nativeChrome.chip') || textOf(l, 'nativeChrome.chip') || '', /1/, 'the chip does not count one topic')
+      assert.equal(await cdp.eval("!!document.querySelector('.t2-dm-bar')"), false, 'a web contact bar under the native one')
+      shot('05b-direct-chat-bar-light')
+      await tapId('nativeChrome.chip')
+      const sheet = await waitSheet(true)
+      assert.ok(h.byId(sheet, 'nativeSheet.item.e2e-dm-t1'), `the topics sheet has no topic row: ${ids(sheet)}`)
+      shot('05b-direct-chat-topics-sheet')
+      h.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+      await waitSheet(false)
+    } finally {
+      dm.on = false
+      for (const id of [dmSolo.id, dmTopic.id]) { const i = sessions.findIndex((x) => x.id === id); if (i >= 0) sessions.splice(i, 1); delete configs[id] }
+      await reload()
+    }
+  })
+
   await check('chat page ⋯: titled by the conversation; pin / rename / archive, then find in it; pin round-trips; nothing global', async () => {
     await openChat('E2E Session One')
     const title = textOf(ui(), 'nativeChrome.title')
@@ -4826,7 +5009,7 @@ const tabCountText = (list) => {
     assert.ok(!h.byId(r.nodes, 'nativeChrome.more') && !h.byId(r.nodes, 'nativeChrome.close'), 'market list page: back only')
     assert.ok(web.native && web.top === 'none' && web.pills !== 'none' && web.pills !== 'absent', `market web head: ${JSON.stringify(web)}`)
     if (lang === 'en') assert.ok(!hasCjk(r.nodes.filter((n) => (n['resource-id'] || '').startsWith('nativeChrome.'))), 'Chinese in the English market bar')
-    assert.ok(await h.waitPage(cdp, `!!document.querySelector('[data-market-install="${PLUGIN_ID}"], [data-market-uninstall="${PLUGIN_ID}"]')`, 10000),
+    assert.ok(await h.waitPage(cdp, `!!document.querySelector('[data-list-id="${PLUGIN_ID}"]')`, 10000),
       `market card missing (stub: ${stubLog.filter((l) => l.includes('/market/')).slice(-4).join(' | ')})`)
     await h.pause(500)
     return r.nodes
@@ -4856,7 +5039,14 @@ const tabCountText = (list) => {
     const { page } = await hubPage('field:model', (l) => l.some((n) => n.text === 'E2E Model Beta'))
     assert.equal(await cdp.eval("!!document.querySelector('.cm-advanced-reveal')"), false, 'web model menu rendered as well')
     shot(name)
-    await tapId('nativeSheet.back', page)
+    const text = page.map(n => n.text).join(' ')
+    assert.ok(text.includes('0.30x') && text.includes('2.00x · new'), 'missing model rates or tags: ' + text)
+    assert.ok(!text.includes(MODELS[0].id) && !text.includes(MODELS[1].id), 'model IDs leaked into the sheet')
+    await tapId('nativeSheet.search', page)
+    h.adb('shell', 'input', 'text', 'pr-aaaa')
+    const filtered = await h.waitNodes(l => l.some(n => n.text === MODELS[0].name) && !l.some(n => n.text === MODELS[1].name) ? l : null, { timeout: 4000 })
+    assert.ok(filtered.hit, 'search by routing ID did not filter the sheet')
+    await tapId('nativeSheet.back', filtered.nodes)
     assert.ok((await h.waitNodes((l) => (h.byId(l, 'nativeSheet.item.field:model') ? l : null), { timeout: 3000 })).hit, 'back did not return to the menu')
     h.key(4)
     await waitSheet(false)
@@ -4871,6 +5061,10 @@ const tabCountText = (list) => {
     assert.ok(stubLog.some((l) => /^GET \S*\/market\/items$/.test(l)), 'market list never requested')
     const hits = pluginHits.length
     await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`)
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = `document.querySelector('[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]')`
+    assert.ok(await h.waitPage(cdp, `!!${codeConfirm}`, 20000), 'install confirmation did not open')
+    await tapEl(codeConfirm)
     const notice = await h.waitPage(cdp, "document.querySelector('[data-market-notice]')?.dataset.marketNotice", 20000)
     assert.equal(notice, 'ok', `install notice: ${await cdp.eval("document.querySelector('[data-market-notice]')?.innerText")}`)
     const dl = pluginHits.slice(hits).find((x) => x.url === `/${PLUGIN_ID}.zip`)
@@ -4881,8 +5075,10 @@ const tabCountText = (list) => {
     await h.pause(300)
     shot('p02-market-installed-light')
     // detail page: title = item name, back → list, × → leave the market (the list re-scans after an install)
-    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-featured-copy h2')", 20000), 'market list did not come back after the install')
-    await tapEl("document.querySelector('.mk-featured-copy h2')")
+    // the confirmation left the detail open: back to the list
+    await cdp.eval("window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })), true")
+    assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the install')
+    await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })
     assert.ok(r.hit, `detail: title + × expected (title=${textOf(r.nodes, 'nativeChrome.title')})`)
     assert.equal((await cdp.eval(marketWeb)).detailBack, 'none', 'web "back to list" still shown under the native bar')
@@ -4964,7 +5160,9 @@ const tabCountText = (list) => {
     try {
       await openMarket('zh')
       const hits = pluginHits.length
-      await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`) // installed card: the button reads "reinstall"
+      await tapEl(`document.querySelector('[data-list-id="${PLUGIN_ID}"] .mk-card-title')`)
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-detail-actions')", 10000))
+      await tapEl(`document.querySelector('[data-market-install="${PLUGIN_ID}"]')`)
       const end = Date.now() + 30000
       while (Date.now() < end && version() !== '1.0.1') await h.pause(500)
       assert.ok(pluginHits.slice(hits).some((x) => x.url === `/${PLUGIN_ID}.zip`), 'reinstall did not download the package again')
@@ -4977,7 +5175,8 @@ const tabCountText = (list) => {
       const files = pluginFiles()
       assert.ok(files.includes('manifest.json') && files.includes('main.js'), `files/plugins/${PLUGIN_ID}: ${files.join(' ')}`)
       assert.equal(await cdp.eval(`(async () => (await window.amadeus.listPlugins()).find((p) => p.id === '${PLUGIN_ID}')?.version ?? null)()`), '1.0.1', 'host does not list the new version')
-      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-featured-copy h2')", 20000), 'market list did not come back after the reinstall')
+      await tapId('nativeChrome.back', await h.nodes())
+      assert.ok(await h.waitPage(cdp, "!!document.querySelector('.mk-list-row .mk-card-title')", 20000), 'market list did not come back after the reinstall')
       await closeMarket()
     } finally {
       pluginZip = v1
@@ -5406,7 +5605,7 @@ const tabCountText = (list) => {
   await check('dark: market detail, project sheet, prompt with keyboard, Settings → Forsion plugins', async () => {
     assert.equal(await cdp.eval(dom.mode), 'dark')
     await openMarket('zh')
-    await tapEl("document.querySelector('.mk-featured-copy h2')")
+    await tapEl("document.querySelector('.mk-list-row .mk-card-title')")
     let r = await h.waitNodes((l) => (textOf(l, 'nativeChrome.title') === 'E2E Native Hello' && h.byId(l, 'nativeChrome.close') ? l : null), { timeout: 6000 })
     assert.ok(r.hit, `detail: title + × expected (title=${textOf(r.nodes, 'nativeChrome.title')})`)
     await h.pause(500)

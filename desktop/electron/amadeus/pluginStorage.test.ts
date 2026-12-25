@@ -6,9 +6,9 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STORAGE_IMPORT_NEEDS_LOCAL, storageVaultKey } from '@amadeus-shared/pluginStorage'
-import { createPluginStorageHost, resolvePluginDataAsset } from './pluginStorage'
+import { createPluginStorageHost, insideResolvedWindowsAddonData, resolvePluginDataAsset } from './pluginStorage'
 
 let tmp = '', base = '', vault = ''
 let current: string | null = null
@@ -26,6 +26,90 @@ beforeEach(async () => {
 afterEach(async () => { await fs.rm(tmp, { recursive: true, force: true }) })
 
 const td = new TextDecoder()
+
+describe('delegated Windows storage containment', () => {
+  const folder = 'X:\\Synthetic\\Data'
+  const alternateSpelling = 'x:\\Synthetic\\Data'
+  const id = { dev: 1, ino: '9007199254740992', birth: 42 }
+  const denied = 'addon-data-denied: app-layer-only'
+
+  it('only looks up directory identity for ambiguous ancestry', async () => {
+    const identity = vi.fn().mockResolvedValue(id)
+    await expect(insideResolvedWindowsAddonData(folder, folder, identity)).resolves.toBe(true)
+    await expect(insideResolvedWindowsAddonData(folder + '\\nested\\notes.txt', folder, identity)).resolves.toBe(true)
+    await expect(insideResolvedWindowsAddonData('Y:\\Other', folder, identity)).resolves.toBe(false)
+    expect(identity).not.toHaveBeenCalled()
+
+    await expect(insideResolvedWindowsAddonData(alternateSpelling + '\\nested\\notes.txt', folder, identity)).resolves.toBe(true)
+    expect(identity.mock.calls).toEqual([[folder], [alternateSpelling]])
+  })
+
+  it('distinguishes adjacent large directory identifiers', async () => {
+    const identity = vi.fn().mockResolvedValueOnce(id).mockResolvedValueOnce({ ...id, ino: '9007199254740993' })
+    await expect(insideResolvedWindowsAddonData(alternateSpelling, folder, identity)).resolves.toBe(false)
+  })
+
+  it('denies an ambiguous result if directory identity cannot be determined', async () => {
+    const missing = vi.fn().mockResolvedValueOnce(id).mockResolvedValueOnce(null)
+    await expect(insideResolvedWindowsAddonData(alternateSpelling, folder, missing)).rejects.toThrow(denied)
+    const unavailable = vi.fn().mockResolvedValueOnce(id).mockRejectedValueOnce(new Error('stat unavailable'))
+    await expect(insideResolvedWindowsAddonData(alternateSpelling, folder, unavailable)).rejects.toThrow(denied)
+  })
+
+  it('reads and lists normally and treats missing app data as empty', async () => {
+    const h = host()
+    await h.handle({ id: 'demo', op: 'write', path: 'drafts/notes.txt', data: 'isolated' })
+    await expect(h.readForAddon('demo', 'readText', 'drafts/notes.txt')).resolves.toBe('isolated')
+    await expect(h.readForAddon('demo', 'list', 'drafts')).resolves.toMatchObject([{ name: 'notes.txt' }])
+    await expect(h.readForAddon('demo', 'readText', 'drafts/missing.txt')).resolves.toBeNull()
+    await expect(h.readForAddon('demo', 'list', 'drafts/missing')).resolves.toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'win32' || !/^[a-z]:[\\/]/i.test(os.tmpdir()))(
+    'keeps a valid drive-letter alias usable and denies unverifiable identity before opening or listing',
+    async () => {
+      const h = host()
+      await h.handle({ id: 'demo', op: 'write', path: 'drafts/notes.txt', data: 'isolated' })
+      const root = await fs.realpath(h.pluginRoot('demo'))
+      const drive = root[0]
+      const alias = drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()
+      const backingDir = path.join(root, 'drafts')
+      const backingFile = path.join(backingDir, 'notes.txt')
+      const actualRealpath = fs.realpath
+      const realpath = vi.spyOn(fs, 'realpath').mockImplementation(async (file, options) => {
+        const resolved = await actualRealpath(file, options)
+        if (typeof resolved !== 'string' || (resolved.toLowerCase() !== backingDir.toLowerCase() &&
+            resolved.toLowerCase() !== backingFile.toLowerCase())) return resolved
+        return alias + resolved.slice(1)
+      })
+      const stat = vi.spyOn(fs, 'stat')
+      const open = vi.spyOn(fs, 'open')
+      const readdir = vi.spyOn(fs, 'readdir')
+      try {
+        await expect(h.readForAddon('demo', 'readText', 'drafts/notes.txt')).resolves.toBe('isolated')
+        await expect(h.readForAddon('demo', 'list', 'drafts')).resolves.toMatchObject([{ name: 'notes.txt' }])
+        expect(stat).toHaveBeenCalledWith(root, { bigint: true })
+        expect(stat).toHaveBeenCalledWith(alias + root.slice(1), { bigint: true })
+
+        const unidentified = await fs.stat(root, { bigint: true })
+        unidentified.ino = 0n
+        open.mockClear()
+        readdir.mockClear()
+        stat.mockResolvedValueOnce(unidentified)
+        await expect(h.readForAddon('demo', 'readText', 'drafts/notes.txt')).rejects.toThrow(denied)
+        stat.mockRejectedValueOnce(new Error('stat unavailable'))
+        await expect(h.readForAddon('demo', 'list', 'drafts')).rejects.toThrow(denied)
+        expect(open).not.toHaveBeenCalled()
+        expect(readdir).not.toHaveBeenCalled()
+      } finally {
+        realpath.mockRestore()
+        stat.mockRestore()
+        open.mockRestore()
+        readdir.mockRestore()
+      }
+    },
+  )
+})
 
 describe('read / write', () => {
   it('round-trips text and bytes, creating folders on demand', async () => {
@@ -379,4 +463,22 @@ describe('resolvePluginDataAsset', () => {
     expect(resolvePluginDataAsset(base, `/demo/vaults/${storageVaultKey(vault)}/x.png`)).toBe(path.join(base, 'demo', 'vaults', storageVaultKey(vault), 'x.png'))
     for (const bad of ['/demo', '/demo/', '/../x', '/demo/../other/x', '/Demo/x', '/demo/a//b']) expect(resolvePluginDataAsset(base, bad), bad).toBeNull()
   })
+})
+
+it('waits for a queued vault record write before reading it from another window', async () => {
+  const h = host()
+  const target = { id: 'demo', vault, path: 'review/d.json' }
+  const write = h.handle({ ...target, op: 'write', data: 'saved' })
+  const read = h.handle({ ...target, op: 'readText' })
+  await write
+  expect(await read).toBe('saved')
+})
+
+it('rejects a record read when the vault changes during resolution', async () => {
+  const h = host()
+  const target = { id: 'demo', vault, path: 'review/d.json' }
+  await h.handle({ ...target, op: 'write', data: 'saved' })
+  const pending = h.handle({ ...target, op: 'readText' })
+  current = path.join(tmp, 'other')
+  await expect(pending).rejects.toThrow(/Vault changed/)
 })

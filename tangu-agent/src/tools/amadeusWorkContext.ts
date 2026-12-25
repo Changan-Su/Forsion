@@ -35,7 +35,7 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
   const fallback = !cwd || oldVaultCwd;
   const paths = toolPaths(call, args);
   const relative = !paths.length || paths.some(p => !path.isAbsolute(p));
-  if (!copy) return oldVaultCwd && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
+  if (!copy) return (oldVaultCwd || (!cwd && ctx.amadeusVault.kind === 'online')) && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
   const inCopy = paths.some(p => (path.isAbsolute(p) || cwd) && pathWithin(path.resolve(cwd ?? copy.root, p), copy.root));
   const command = typeof args.command === 'string' ? args.command : '';
   const usesCopy = shell ? fallback || !!cwd && pathWithin(cwd, copy.root) || command.includes(copy.root) ||
@@ -81,7 +81,8 @@ export async function prepareAmadeusTool(ctx: ToolContext, call: ToolCall, args:
     throw new Error('The Amadeus working copy is unavailable in this session.');
   }
   if (call.function.name === 'run_background') throw new Error('Use run_bash for commands in the Amadeus working copy.');
-  await ctx.amadeusWork.prepare();
+  // list_dir can read a fresh online directory from its scoped metadata tree.
+  if (call.function.name !== 'list_dir') await ctx.amadeusWork.prepare();
   const root = ctx.amadeusWork.root;
   for (const p of toolPaths(call, args)) {
     const abs = path.resolve(ctx.cwd || process.cwd(), p);

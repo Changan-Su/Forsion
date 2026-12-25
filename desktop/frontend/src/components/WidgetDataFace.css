@@ -1,0 +1,48 @@
+/* 小组件数据脸(WidgetDataFace.tsx):宿主按版式画插件交的 JSON。字号行高跟列表卡(views/homeList.css)和数字卡一致;数字 tabular-nums。
+   颜色:进度填充 / 圆环 --accent-ink,轨道 --overlay-medium,delta 那几个字 --signal(tone warn = --warning),其余灰度文字层级。
+   不描边、不虚线、不阴影、卡里不另造卡。 */
+.dface { position: relative; height: 100%; min-height: 0; overflow: hidden; color: var(--text); font-size: var(--ui-font-body, 13px); line-height: var(--ui-line-body, 18px); }
+.dface[data-clickable] { cursor: pointer; }
+.dface-num { font-variant-numeric: tabular-nums; }
+/* stat */
+.dface-stat { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 2px 4px; }
+.dface-stat-value { display: flex; align-items: baseline; gap: 4px; min-width: 0; font-size: calc(var(--ui-font-display, 20px) * 1.6); font-weight: 620; line-height: 1.02; }
+.dface-stat-value > .dface-num { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dface-stat-unit { flex: none; font-size: var(--ui-font-body, 13px); font-weight: 500; color: var(--text-muted); }
+.dface-stat-label { font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 18px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dface-stat-delta { font-size: var(--ui-font-meta, 12px); line-height: var(--ui-line-meta, 18px); color: var(--signal); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dface-stat-delta[data-tone="warn"] { color: var(--danger); } /* 同列表卡 meta 的 warn(homeList.css) */
+.dface-stat[data-tier="l"] { align-items: center; text-align: center; }
+.dface-stat[data-tier="l"] .dface-stat-value { font-size: calc(var(--ui-font-display, 20px) * 2.4); }
+/* progress */
+.dface-prog { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 2px 4px; }
+.dface-prog-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.dface-prog-label { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dface-prog-count { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.dface-bar { height: 4px; border-radius: var(--radius-pill, 999px); background: var(--overlay-medium); overflow: hidden; }
+.dface-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-ink); }
+.dface-prog-sub { color: var(--text-faint); font-size: var(--ui-font-meta, 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dface-ring { display: grid; place-items: center; }
+.dface-ring svg { grid-area: 1 / 1; width: 64px; height: 64px; }
+.dface-ring .trk { stroke: var(--overlay-medium); }
+.dface-ring .val { stroke: var(--accent-ink); }
+.dface-ring-mid { grid-area: 1 / 1; font-size: var(--ui-font-heading, 14px); font-weight: 620; }
+/* item */
+.dface-item { display: flex; gap: 10px; padding: 2px 4px; }
+.dface-thumb { flex: none; width: 56px; height: 56px; border-radius: var(--radius-sm, 8px); object-fit: cover; background: var(--overlay-light); }
+.dface-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dface-item-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dface-item-sum { color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.dface-src { color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: var(--ui-line-caption, 14px); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dface-item-sm { display: flex; flex-direction: column; padding: 2px 4px; }
+.dface-item-sm .dface-item-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: var(--ui-font-heading, 14px); line-height: var(--ui-line-heading, 20px); }
+.dface-item-sm .dface-src { margin-top: auto; }
+.dface-item-l { display: flex; flex-direction: column; gap: 8px; padding: 2px 4px; }
+.dface-item-l .dface-thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; max-height: 50%; }
+.dface-item-l .dface-item-sum { -webkit-line-clamp: 4; }
+/* 状态 */
+.dface-loading { padding: 2px 4px; }
+.dface-loading .hp-wl-loading { min-height: 54px; }
+.dface-stale { pointer-events: none; position: absolute; left: 4px; right: 4px; bottom: 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: var(--ui-line-caption, 14px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dface-note { display: grid; place-items: center; text-align: center; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
+.wgt-data-face { height: 100%; min-height: 0; }

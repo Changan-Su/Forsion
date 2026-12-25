@@ -1,4 +1,5 @@
-import { mkdir, readFile, open, rm } from 'node:fs/promises'
+import { memberRuntime } from './memberRuntime'
+import { mkdir, open, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -10,16 +11,18 @@ import { installPackage } from './install'
 import { migrateBackend } from './backendRunner'
 import { sendControl, startControl, unitIsOffline, type ControlCommand } from './control'
 import desktop from '../desktop/package.json'
-import { stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
+import { memberPackageDigests, packageMemberUi } from './memberPackage'
+import { packageDigest, stageRelease, releaseSignature, UNTRUSTED_RELEASE } from './releases'
 import type { ManagementCommand } from './management'
 import { OperationError } from './errors'
+import { acquireRunLock, releaseRunLock } from './runLock'
 
 const dist = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
 const referenceFlag = args.indexOf('--reference')
 const reference = referenceFlag >= 0
 if (reference) args.splice(referenceFlag, 1)
-const commands = ['init', 'install', 'stage', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
+const commands = ['init', 'install', 'stage', 'package-ui', 'update', 'run', 'migrate', 'enable', 'disable', 'restart', 'status', 'access', 'login', 'logout', 'account']
 const action = commands.includes(args[0]) ? args.shift()! : 'run'
 const configArgument = args.shift()
 const file = resolve(configArgument || (action === 'init' ? 'forsion-unit' : 'unit.json'))
@@ -31,6 +34,20 @@ async function findInstallation(config: UnitConfig, id?: string) {
 }
 async function run() {
   if (reference && action !== 'install' && action !== 'update') throw new Error('--reference applies to install and update')
+  if (action === 'package-ui') {
+    if (!configArgument?.trim() || !args[0]?.trim() || args.length > 2 || (args.length === 2 && args[1] !== '--work-folder'))
+      throw Error('Usage: node main.mjs package-ui <signed-package> <output-dir> [--work-folder]')
+    const pack = await readPackage(file, desktop.version)
+    const { source, profile, webDigest } = packageMemberUi(pack, args[1] === '--work-folder')
+    const unitDigest = await packageDigest(file)
+    const packageDigests = await memberPackageDigests(file)
+    if (!packageDigests.length) throw Error('Unknown package tree')
+    const dest = resolve(args[0])
+    await mkdir(dest, { recursive: true })
+    await writeFile(resolve(dest, webDigest + '.js'), source, { flag: 'wx' })
+    print({ plugin: pack.manifest.id, version: pack.manifest.version, unitDigest, webDigest, profile, packageDigests })
+    return
+  }
   if (action === 'update') {
     if (!configArgument?.trim() || args.length !== 2 || args.some((arg) => !arg.trim())) {
       throw new Error('Usage: node main.mjs update <unit.json> <plugin-id> <package-path> [--reference]')
@@ -104,17 +121,7 @@ async function run() {
   if (process.env.UNIT_PORT) config.port = Number(process.env.UNIT_PORT)
   await mkdir(config.dataDir!, { recursive: true, mode: 0o700 })
   const lockPath = resolve(config.dataDir!, 'run.lock')
-  let lock
-  try { lock = await open(lockPath, 'wx', 0o600) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    const pid = Number(await readFile(lockPath, 'utf8'))
-    if (!Number.isInteger(pid) || pid <= 0) throw new Error('Unit startup is locked; inspect data/run.lock')
-    try { process.kill(pid, 0); throw new Error('This Unit is already running') }
-    catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ESRCH') throw failure }
-    await rm(lockPath); lock = await open(lockPath, 'wx', 0o600)
-  }
-  await lock.writeFile(String(process.pid)); await lock.close()
+  await acquireRunLock(lockPath)
   let unit: Awaited<ReturnType<typeof startBasicUnit>> | undefined
   let control: Awaited<ReturnType<typeof startControl>> | undefined
   let executeManagement: ((command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>) | undefined
@@ -122,7 +129,7 @@ async function run() {
   const onSignal = () => { shutdownRequested = true; void requestStop?.() }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, onSignal)
   try {
-    unit = await startBasicUnit(config, { execute: async (command, authorize) => {
+    unit = await startBasicUnit(config, { ...await memberRuntime(process.env.UNIT_MEMBER_RUNTIME_FILE, config.instanceId), execute: async (command, authorize) => {
       if (!executeManagement) throw new Error('Unit control is not ready')
       return executeManagement(command, authorize)
     } })
@@ -213,13 +220,13 @@ async function run() {
       stopping = true
       let failure = false
       try { await unit!.closeManagement(); await control!.close(); await queue; await unit!.close() } catch (error) { console.error(error); failure = true }
-      finally { await rm(lockPath, { force: true }); process.exit(failure ? 1 : 0) }
+      finally { await releaseRunLock(lockPath); process.exit(failure ? 1 : 0) }
     }
     requestStop = stop
     if (shutdownRequested) await stop()
   } catch (error) {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.off(signal, onSignal)
-    try { await control?.close() } finally { try { await unit?.close() } finally { await rm(lockPath, { force: true }) } }
+    try { await control?.close() } finally { try { await unit?.close() } finally { await releaseRunLock(lockPath) } }
     throw error
   }
 }

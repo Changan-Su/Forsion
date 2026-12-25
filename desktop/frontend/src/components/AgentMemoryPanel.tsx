@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { pluginSourceTag } from './memoryProvenance'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { pluginDisplayName } from '../amadeus/plugins/display'
+import { useApp } from '../stores/appStore'
 import { Eraser, Loader2, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import {
+  forgetAgentMemorySource,
   getAgentMemorySnapshot, putAgentMemory, mutateAgentMemoryEntry, listAgentMemoryRevisions, restoreAgentMemory,
   getAgentMemoryDream, configureAgentMemoryDream, startAgentMemoryDream, cancelAgentMemoryDream,
   getAgentMemoryLayers, runAgentMemoryOrganize, undoAgentMemoryOrganize, pinAgentMemoryEntry,
@@ -25,6 +30,13 @@ registerMessages({
   'agentMemory.unavailable': { zh: '记忆暂不可用', en: 'Memory unavailable' },
   'agentMemory.loading': { zh: '正在读取记忆…', en: 'Loading memory…' },
   'agentMemory.reload': { zh: '刷新', en: 'Refresh' },
+  'agentMemory.pluginSource': { zh: '插件「{name}」在这份记忆里记下的 {n} 条（含详情和归档）', en: '{n} entries the {name} plugin recorded in this memory (including details and archive)' },
+  'agentMemory.pluginSourceUnknown': { zh: '一个已停用或卸载的插件（{name}）在这份记忆里记下的 {n} 条', en: '{n} entries a disabled or removed plugin ({name}) recorded in this memory' },
+  'agentMemory.pluginSourceClear': { zh: '清掉这个插件记下的', en: 'Clear what this plugin recorded' },
+  'agentMemory.pluginSourceCleared': { zh: '清掉了 {n} 条', en: 'Cleared {n} entries' },
+  'agentMemory.pluginSourcePartial': { zh: '清掉了 {n} 条，{failed} 条没清掉，稍后再试', en: 'Cleared {n} entries; {failed} could not be cleared. Try again later.' },
+  'agentMemory.pluginSourceShared': { zh: '这个 Agent 共用默认 Agent 的记忆，不在这里清', en: 'This agent shares the default agent’s memory, so nothing is cleared here' },
+  'agentMemory.pluginSourceLocalOnly': { zh: '只能在这台电脑上清', en: 'This can only be cleared on this computer' },
   'agentMemory.version': { zh: '版本', en: 'Version' },
   'agentMemory.source.explicit': { zh: '明确记住', en: 'Explicit memory' },
   'agentMemory.source.historian': { zh: '对话提取', en: 'Conversation extraction' },
@@ -55,8 +67,10 @@ registerMessages({
   'agentMemory.restore': { zh: '恢复此版本', en: 'Restore this version' },
   'agentMemory.restoreHint': { zh: '恢复也会检查当前版本；已遗忘的条目不会恢复。', en: 'Restore also checks the current version. Forgotten entries stay forgotten.' },
   'agentMemory.dream': { zh: 'Dream · 记忆整理', en: 'Dream · Memory maintenance' },
-  'agentMemory.dreamHint': { zh: '把对话里提取的候选整理进此 Agent 的记忆，后台运行，每次整理都留有版本记录。自动整理默认开启，可在这里关闭。', en: 'Consolidates candidates extracted from conversations into this Agent’s memory in the background, keeping a revision for every run. Automatic maintenance is on by default; turn it off here.' },
-  'agentMemory.auto': { zh: '自动整理', en: 'Automatic maintenance' },
+  'agentMemory.dreamHint': { zh: '把对话里提取的候选整理进此 Agent 的记忆，后台运行，每次整理都留有版本记录。自动整理的开关在「设置 › 记忆」。', en: 'Consolidates candidates extracted from conversations into this Agent’s memory in the background, keeping a revision for every run. Automatic tidying is switched on or off in Settings › Memory.' },
+  // 12-05:各 Agent 的「自动整理」开关撤掉(全局一个在 设置 › 记忆);以前单独关过的 Agent 照旧不自动整理,这里给一条恢复的路,不悄悄改回
+  'agentMemory.autoOffNote': { zh: '这个 Agent 的自动整理以前被单独关掉了，现在只能手动整理。', en: 'Automatic tidying was turned off for this agent earlier, so it only tidies when you run it.' },
+  'agentMemory.autoResume': { zh: '恢复自动整理', en: 'Resume automatic tidying' },
   'agentMemory.run': { zh: '立即整理', en: 'Run now' },
   'agentMemory.stop': { zh: '取消整理', en: 'Cancel maintenance' },
   'agentMemory.pending': { zh: '{count} 条待审核候选', en: '{count} pending candidates' },
@@ -91,9 +105,23 @@ const validDream = (d: AgentMemoryDream | null | undefined): AgentMemoryDream | 
 
 export const AgentMemoryPanel: React.FC<Props> = (props) => <AgentMemoryPanelBody key={JSON.stringify([connectionKey(props.cfg), props.slug, props.shareDefaultMemory])} {...props} />
 
+const NO_MODES: never[] = []
 const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, organized = false }) => {
   const { t, locale } = useI18n()
   const [query, setQuery] = useState('')
+  // 插件模式记下的条目:来源值(p.<哈希>)认回插件(同一插件的几个模式共用一个来源),认不出就显示来源值
+  // 标题用插件的显示名(插件 store 里有就用,没有就用插件 id),不用某个模式的名字
+  const pluginModes = useApp((st) => st.pluginModes) ?? NO_MODES
+  const installed = usePluginStore((st) => st.plugins)
+  const [sourceNames, setSourceNames] = useState<Record<string, string>>({})
+  useEffect(() => { void useApp.getState().refreshPluginModes?.() }, [])
+  useEffect(() => {
+    let live = true
+    const nameOf = (id: string): string => { const p = installed?.find((x) => x.id === id); return p ? pluginDisplayName(p, locale) : id }
+    void Promise.all([...new Set(pluginModes.map((m) => m.plugin))].map(async (plugin) => [await pluginSourceTag(plugin), nameOf(plugin)] as const))
+      .then((pairs) => { if (live) setSourceNames(Object.fromEntries(pairs)) }).catch(() => {})
+    return () => { live = false }
+  }, [pluginModes, installed, locale])
   const [snapshot, setSnapshot] = useState<AgentMemorySnapshot | null>(null)
   const [dream, setDream] = useState<AgentMemoryDream | null>(null)
   const [configDraft, setConfigDraft] = useState<AgentMemoryDreamConfig | null>(null)
@@ -124,7 +152,12 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
     if (resetDraft || !dirtyRef.current) { setDraft(next.content); setEditorBase({ version: next.version, content: next.content }) }
   }
   // 409 = 别处(桌面同步 / 另一个窗口)刚改过:给本地化的那句,别把引擎的英文原文贴上屏
-  const fail = (e: unknown) => { if (alive.current) setError((e as { status?: number })?.status === 409 ? t('agentMemory.changed') : e instanceof Error ? e.message : t('agentMemory.error')) }
+  const fail = (e: unknown) => {
+    if (!alive.current) return
+    const { status, code } = e as { status?: number; code?: string }
+    // 409 按 code 分:共用记忆 / 只在本机 / 别处刚改过
+    setError(status === 409 ? t(code === 'SHARED_MEMORY' ? 'agentMemory.pluginSourceShared' : code === 'LOCAL_ONLY' ? 'agentMemory.pluginSourceLocalOnly' : 'agentMemory.changed') : e instanceof Error ? e.message : t('agentMemory.error'))
+  }
   const load = async () => {
     const results = await Promise.allSettled([getAgentMemorySnapshot(homeTarget(), slug), getAgentMemoryDream(homeTarget(), slug)])
     if (!alive.current) return
@@ -212,17 +245,19 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
   const dreamBody = dream && <>
     <p style={hint}>{t(shareDefaultMemory && slug !== 'xyra' ? 'agentMemory.sharedHint' : 'agentMemory.dreamHint')}</p>
     <div style={row}>
-      <label style={row}><input type="checkbox" checked={dream.config.enabled} disabled={busy || dream.status.running}
-        onChange={(e) => { const enabled = e.target.checked; void action(async () => {
-          const next = await configureAgentMemoryDream(homeTarget(), slug, { enabled })
-          if (alive.current) { setDream(next); setConfigDraft(next.config) }
-        }) }} />{t('agentMemory.auto')}</label>
       <button className="btn sm" disabled={busy || (!dream.status.running && (dirty || Boolean(editing)))} onClick={() => void action(async () => {
         const status = await (dream.status.running ? cancelAgentMemoryDream(homeTarget(), slug) : startAgentMemoryDream(homeTarget(), slug))
         if (alive.current) setDream((previous) => previous ? { ...previous, status } : previous)
       })}>{t(dream.status.running ? 'agentMemory.stop' : 'agentMemory.run')}</button>
       <span style={hint}>{t('agentMemory.pending', { count: dream.candidates })}</span>
     </div>
+    {dream.config.enabled === false && <div style={row} data-dream-auto-off="">
+      <span style={hint}>{t('agentMemory.autoOffNote')}</span>
+      <button type="button" className="btn ghost sm" disabled={busy || dream.status.running} onClick={() => void action(async () => {
+        const next = await configureAgentMemoryDream(homeTarget(), slug, { enabled: true })
+        if (alive.current) { setDream(next); setConfigDraft(next.config) }
+      })}>{t('agentMemory.autoResume')}</button>
+    </div>}
     {dream.status.detail && <p style={hint}>{dream.status.detail}</p>}
     {(dream.status.finishedAt || dream.status.startedAt) && <div style={hint}>{formatDateTime(dream.status.finishedAt || dream.status.startedAt)}</div>}
     {configDraft && <details style={{ marginTop: 8 }}><summary>{t('agentMemory.settings')}</summary>
@@ -262,6 +297,17 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
       </div>
       {snapshot && <div style={hint}>{t('agentMemory.version')}: <code title={snapshot.version}>{snapshot.version.slice(0, 8)}</code></div>}
     </>}
+    {/* 插件模式记下的条目按插件分组(引擎数的常驻 + 详情 + 归档),按插件清本机这份;云端快照不给 */}
+    {snapshot && !cloud && Object.entries(snapshot.pluginSources ?? {}).filter(([, n]) => n > 0).map(([source, n]) => (
+      <div key={source} className="mem-plugin-source" data-plugin-source={source} style={{ ...row, justifyContent: 'space-between' }}>
+        <span style={hint}>{sourceNames[source] ? t('agentMemory.pluginSource', { name: sourceNames[source], n }) : t('agentMemory.pluginSourceUnknown', { name: source, n })}</span>
+        <button type="button" className="profile-text-action" disabled={writeDisabled} onClick={() => void action(async () => {
+          const r = await forgetAgentMemorySource(homeTarget(), slug, source)
+          await update(async () => r)
+          if (alive.current) setNotice(r.failed > 0 ? t('agentMemory.pluginSourcePartial', { n: r.removed, failed: r.failed }) : t('agentMemory.pluginSourceCleared', { n: r.removed }))
+        })}>{t('agentMemory.pluginSourceClear')}</button>
+      </div>
+    ))}
     {cloud && <p style={hint}>{t('agentMemory.cloudHint')}</p>}
     {error && <div role="alert" style={{ ...hint, color: 'var(--danger)', marginTop: 8 }}>{error}</div>}
     {notice && <div role="status" style={{ ...hint, color: 'var(--accent-ink)', marginTop: 8 }}>{notice}</div>}

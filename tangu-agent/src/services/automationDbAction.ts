@@ -20,7 +20,7 @@
  * automation.advanceSelfCursors)据此**合并**推进本规则自己的游标,而不是整表重读 —— 整表重读会把同批别的
  * 规则/用户并发写进的行也吞进本规则游标(对它隐形)。
  *
- * **可编辑投影列**(lookup + lookupKind='links',真双向关联的反向侧;纯逻辑 dbBacklink.ts,vendor 自 desktop):
+ * **可编辑投影列**(lookup + lookupKind='links',真双向关联的反向侧;纯逻辑 contracts/db/backlink.ts,两端共用):
  * 它的真值只在对侧表(refDb)的 lookupBackCol 那列 rowlink cell 里,本表磁盘永远没有它的 cell。cells 里写到它 =
  * **翻译成对侧表一次 mutateDb**(整格赋值:让指回本行的目标行集合恰好 = 给的 id 列表,逗号分隔;空串 = 全摘)——
  * 先把本表那次 mutate 跑完(锁释放),再按 refDb 分组**顺序**各调一次 mutateDb,绝不在回调里嵌套持锁。

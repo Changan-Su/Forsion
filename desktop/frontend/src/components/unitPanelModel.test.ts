@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { lanProbeMatches, localPanelGroup, pickUnitRoute, readRememberedVia, rememberVia, remoteUnitId, unitPanelModel, unitWindowRosterState } from './unitPanelModel'
 import type { UnitInfo } from '../types'
+import { orgSharedUnit, parseUnitDirectory } from '../../../shared/unitDirectory'
 import type { LocalUnitRow, LocalUnitsSnapshot } from '../../../shared/localUnits'
 
 const u = (id: string, online: boolean, extra: Partial<UnitInfo> = {}): UnitInfo =>
@@ -208,7 +209,7 @@ describe('local Units: the "This computer" group (localPanelGroup / unitPanelMod
   })
 
   it('a failed list() reads as unreadable (even before any snapshot), keeping the last known self', () => {
-    expect(localPanelGroup(null, true, false)).toEqual({ inFolder: false, rows: [], unreadable: true })
+    expect(localPanelGroup(null, true, false)).toEqual({ inFolder: false, rows: [], orgs: [], unreadable: true })
     const self = { kind: 'folder' as const, id: 'lab', name: 'Lab', icon: '', path: '/p/lab', displayPath: '~/p/lab' }
     const g = localPanelGroup(snap({ self }), true, false)
     expect(g.unreadable).toBe(true)
@@ -231,7 +232,7 @@ describe('local Units: the "This computer" group (localPanelGroup / unitPanelMod
 
   it('no local Units on this host (no snapshot, no failure) → empty group, "This computer" behaves as before', () => {
     const m = unitPanelModel(base)
-    expect(m.local).toEqual({ inFolder: false, rows: [], unreadable: false })
+    expect(m.local).toEqual({ inFolder: false, rows: [], orgs: [], unreadable: false })
     expect(m.localCurrent).toBe(true)
   })
 })
@@ -256,5 +257,46 @@ describe('unitWindowRosterState (Unit window)', () => {
   })
   it('a remembered P2P route goes over the relay in the Unit window (no hole punching there)', () => {
     expect(pickUnitRoute(den, { lanOk: false, p2p: false, remembered: 'p2p' })).toEqual({ via: 'tunnel' })
+  })
+})
+
+describe('unitPanelModel, public Units from the unit directory', () => {
+  const dir = parseUnitDirectory({ v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal: 'absent' }, rows: [
+    { id: 'pub-aaaa-0001', kind: 'public-island', name: 'Public A', role: 'visitor', status: 'asleep', enter: [{ via: 'entry', url: 'https://a.example.com/web/' }], place: { zh: '上海', en: 'Shanghai' } },
+    { id: 'own-bbbb-0002', kind: 'public-island', name: 'Mine', role: 'owner', status: 'online', enter: [{ via: 'device' }, { via: 'entry', url: 'https://b.example.com/web/' }], device: { lanUrl: null } },
+    { id: 'org-cccc-0003', kind: 'org-island', name: 'Frozen', role: 'member', roleLabel: { zh: '成员', en: 'Member' }, group: { id: 'g1', title: { zh: '组织', en: 'Org' } },
+      access: null, status: 'unknown', enter: [{ via: 'space', plugin: 'forsion-business' }], blocked: 'frozen' },
+  ] })!
+  const base = { units: [], hostUnitId: null, lanOk: {}, p2p: false, remote: { active: false, key: null } }
+  it('owned public Unit goes through the device route; others open their entry; asleep rows stay clickable', () => {
+    const m = unitPanelModel({ ...base, publicRows: dir.rows.filter((r) => r.kind === 'public-island'), stale: { public: true }, lang: 'en' })
+    expect(m.public.map((r) => [r.row.id, r.action?.kind, r.place, r.sleeping])).toEqual([
+      ['pub-aaaa-0001', 'entry', 'Shanghai', true],
+      ['own-bbbb-0002', 'device', '', false],
+    ])
+    expect(m.stale).toEqual({ public: true })
+  })
+  it('revision 5: an organization row registered to this account goes through the device route first, in its group', () => {
+    const r = parseUnitDirectory({ v: 1, rows: [{ id: 'org-dddd-0004', kind: 'org-island', name: 'Team box', role: 'admin', roleLabel: { zh: '管理员', en: 'Admin' },
+      group: { id: 'g1', title: { zh: '组织', en: 'Org' } }, access: 'write', status: 'online',
+      enter: [{ via: 'device' }, { via: 'space', plugin: 'forsion-business' }], device: { kind: 'server' } }] })!.rows[0]
+    const m = unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], pluginSpace: () => 'space-1' })
+    expect(m.shared[0].title).toBe('组织')
+    expect(m.shared[0].rows[0].action).toMatchObject({ kind: 'device', via: 'tunnel' })
+    // viewing it through the device route marks it current
+    const v = unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], remote: { active: true, key: 'org-dddd-0004:tunnel' } })
+    expect(v.shared[0].rows[0].current).toBe(true)
+  })
+  it('fix J: an organization row with no role label shows no role (not the protocol value)', () => {
+    const r = parseUnitDirectory({ v: 1, rows: [{ id: 'org-eeee-0005', kind: 'org-island', name: 'Team', role: 'admin', roleLabel: null,
+      group: { id: 'g1', title: { zh: '组织', en: 'Org' } }, access: 'write', status: 'online', enter: [{ via: 'frame', webUrl: 'https://x.example.com/web/' }] }] })!.rows[0]
+    expect(unitPanelModel({ ...base, shared: [orgSharedUnit(r)!], lang: 'zh' }).shared[0].rows[0].role).toBe('')
+  })
+  it('a frozen organization row keeps its space way in when the plugin is there, with the reason', () => {
+    const shared = [orgSharedUnit(dir.rows[2])!]
+    const on = unitPanelModel({ ...base, shared, pluginSpace: () => 'space-1' }).shared[0].rows[0]
+    expect(on).toMatchObject({ action: { kind: 'space', spaceId: 'space-1' }, blocked: 'frozen', statusUnknown: true })
+    const off = unitPanelModel({ ...base, shared, pluginSpace: () => null }).shared[0].rows[0]
+    expect(off.action).toBeNull()
   })
 })

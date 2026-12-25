@@ -20,6 +20,13 @@ const calls = {
   /** 插件触发源的下发顺序:+ 登记、- 注销、! 事件。 */
   triggers: [] as string[],
   failDrop: false,
+  /** 模板 pause / resume 与拉名单的先后(pause:<id> / resume:<id> / list)。 */
+  order: [] as string[],
+  failSwitch: false,
+  /** pause / resume 回 409 stale-seq(引擎见过更新的一次)。 */
+  staleSwitch: false,
+  /** 每次 pause / resume 带的 seq(按发出顺序)。 */
+  seqs: [] as number[],
 }
 vi.mock('../api', () => ({ amadeus: { listPlugins: async () => [] } }))
 vi.mock('../../services/backendService', () => ({
@@ -29,7 +36,14 @@ vi.mock('../../services/backendService', () => ({
     calls.save.push(input)
     return { ...input }
   }),
-  getMuseTriggers: vi.fn(async () => calls.listOf?.() ?? calls.list),
+  getMuseTriggers: vi.fn(async () => { calls.order.push('list'); return calls.listOf?.() ?? calls.list }),
+  switchPluginTemplates: vi.fn(async (_t: unknown, plugin: string, on: boolean, seq: number) => {
+    calls.seqs.push(seq)
+    if (calls.failSwitch) throw new Error('HTTP 500')
+    if (calls.staleSwitch) throw Object.assign(new Error('A newer switch of this plugin already happened'), { status: 409, code: 'stale-seq' })
+    calls.order.push(`${on ? 'resume' : 'pause'}:${plugin}`)
+    return { ok: true, ids: [] }
+  }),
   registerAutomationTrigger: vi.fn(async (_cfg: unknown, pluginId: string, trigger: { id: string }) => {
     calls.triggers.push(`+${pluginId}:${trigger.id}`)
     return { ok: true }
@@ -45,7 +59,7 @@ vi.mock('../../services/backendService', () => ({
   }),
 }))
 
-const { usePluginStore, getPluginDisableState } = await import('./pluginStore')
+const { usePluginStore, getPluginDisableState, getPluginResumeState } = await import('./pluginStore')
 const { usePageStore } = await import('../store/pageStore')
 const { setTanguProbe } = await import('./tanguSeam')
 const { useCalendarConfig, memberOf } = await import('../store/calendarConfigStore')
@@ -70,7 +84,16 @@ const rule = (over: Partial<Rule> = {}): Rule => ({
   actions: [{ type: 'notify', title: 't' }], ...over,
 })
 
+function writablePreferences() {
+  const prefs = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => prefs.get(k) ?? null, setItem: (k: string, v: string) => prefs.set(k, v) })
+}
+
 beforeEach(() => {
+  calls.order = []
+  calls.failSwitch = false
+  calls.staleSwitch = false
+  calls.seqs = []
   calls.triggers = []
   calls.failDrop = false
   calls.save = []
@@ -84,6 +107,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   setTanguProbe(null)
 })
 
@@ -291,6 +315,7 @@ describe('宿主重放 ensure', () => {
   })
 
   it('禁用即删记录:禁用后再启用、setup 这次不再 ensure(如插件升级去掉了规则)→ 边沿不把旧规则集发出去', async () => {
+    writablePreferences()
     const { st, fireReady } = readyProbe()
     let first = true
     usePluginStore.setState({ initialized: false, plugins: [], activeIds: [], disabledIds: [], disposers: {} })
@@ -444,6 +469,7 @@ describe('禁用规则的墓碑 / 就绪边沿重放 / 与 ensure 串行', () =>
   })
 
   it('墓碑挂着时用户又把插件启用了 → 墓碑作废,后续边沿不再去关它的规则', async () => {
+    writablePreferences()
     const { st, fireReady } = readyProbe()
     calls.list = [tr('plugin:pc-erp:a', true)]
     ctxOf('pc-erp')
@@ -477,6 +503,7 @@ describe('禁用规则的墓碑 / 就绪边沿重放 / 与 ensure 串行', () =>
   })
 
   it('禁用排队期间用户又启用了 → 串行段里复查活性,不关用户刚开的插件的规则', async () => {
+    writablePreferences()
     setTanguProbe(probe(async () => CFG))
     calls.listOf = derivedList
     let release = (): void => {}
@@ -740,5 +767,116 @@ describe('ctx.automation.registerTrigger / emit', () => {
     setTanguProbe(probe(async () => null))
     expect(await ctxOf('demo-trig3').automation!.registerTrigger(trigger)).toEqual({ ok: false, error: 'engine not ready' })
     expect(calls.triggers).toEqual([])
+  })
+})
+
+describe('插件停用 / 启用 → 随包模板实例 pause / resume(第 2 步)', () => {
+  // 「欠一次 resume」记在 localStorage(跨重启);resume 只主窗发
+  beforeEach(() => {
+    const ls = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => ls.get(k) ?? null, setItem: (k: string, v: string) => { ls.set(k, v) }, removeItem: (k: string) => { ls.delete(k) } })
+    vi.stubGlobal('window', {})
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('停用:先 pause 再拉名单关前缀规则;启用:resume 一次;之后再启动不再 resume', async () => {
+    calls.list = [tr('plugin:pc-erp:a', true)]
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.save).toHaveLength(1))
+    expect(calls.order).toEqual(['pause:pc-erp', 'list'])
+    expect(getPluginDisableState('pc-erp')).toBeNull()
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('resume:pc-erp'))
+    expect(getPluginResumeState('pc-erp')).toBeNull()
+    // 欠账已销:插件重载 / 下次启动(重新 init)不再翻开关
+    calls.order = []
+    ctxOf('pc-erp')
+    expect(usePluginStore.getState().isActive('pc-erp')).toBe(true)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls.order).toEqual([])
+  })
+
+  it('pause 失败不吞:留墓碑;就绪边沿重放成功后墓碑消失', async () => {
+    const { st, fireReady } = readyProbe()
+    st.backendOk = true
+    calls.failSwitch = true
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')?.pending).toBe(false))
+    expect(getPluginDisableState('pc-erp')!.errors[0]).toMatch(/^templates: HTTP 500/)
+    calls.failSwitch = false
+    fireReady()
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')).toBeNull())
+    expect(calls.order).toContain('pause:pc-erp')
+  })
+
+  it('resume 失败不吞:留墓碑;边沿重放开回;排队时插件又停了 → 作废不发', async () => {
+    const { st, fireReady } = readyProbe()
+    st.backendOk = true
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('pause:pc-erp'))
+    calls.failSwitch = true
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(getPluginResumeState('pc-erp')?.pending).toBe(false))
+    expect(getPluginResumeState('pc-erp')!.errors[0]).toMatch(/HTTP 500/)
+    calls.failSwitch = false
+    fireReady()
+    await vi.waitFor(() => expect(getPluginResumeState('pc-erp')).toBeNull())
+    expect(calls.order.filter((x) => x === 'resume:pc-erp')).toHaveLength(1)
+  })
+
+  it('★ 返修 2:pause / resume 带点下去那一刻的 seq;重放沿用同一个;resume 的比 pause 的新', async () => {
+    const { st, fireReady } = readyProbe()
+    st.backendOk = true
+    calls.failSwitch = true
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')?.pending).toBe(false))
+    calls.failSwitch = false
+    fireReady()
+    await vi.waitFor(() => expect(getPluginDisableState('pc-erp')).toBeNull())
+    expect(calls.seqs).toHaveLength(2)
+    expect(calls.seqs[1]).toBe(calls.seqs[0])
+    await new Promise((r) => setTimeout(r, 2))
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('resume:pc-erp'))
+    expect(calls.seqs[2]).toBeGreaterThan(calls.seqs[0])
+  })
+
+  it('★ 返修 4:引擎回 409(这次已经旧了、没执行)→ 销账,不留墓碑、不再欠 resume', async () => {
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('pause:pc-erp'))
+    calls.staleSwitch = true
+    usePluginStore.getState().enable('pc-erp')
+    await vi.waitFor(() => expect(calls.seqs).toHaveLength(2))
+    await vi.waitFor(() => expect(getPluginResumeState('pc-erp')).toBeNull())
+    expect(localStorage.getItem('amadeus.plugins.templatesPaused') ?? '[]').not.toContain('pc-erp')
+  })
+
+  it('★ 返修 27:resume 排队时插件又被停用 → 这次 resume 作废不发,欠账留着;第二次停用照发 pause', async () => {
+    calls.list = [tr('plugin:pc-erp:a', true)]
+    ctxOf('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.save).toHaveLength(1))
+    calls.order = []
+    // 打开(resume 还在等引擎 / 排队)紧接着又停用:resume 轮到时插件已不在跑
+    calls.list = [tr('plugin:pc-erp:a', false), tr('plugin:pc-erp:b', true)]
+    usePluginStore.getState().enable('pc-erp')
+    usePluginStore.getState().disable('pc-erp')
+    await vi.waitFor(() => expect(calls.order).toContain('pause:pc-erp'))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(calls.order).not.toContain('resume:pc-erp')
+    expect(getPluginResumeState('pc-erp')).toBeNull()
+    expect(localStorage.getItem('amadeus.plugins.templatesPaused')).toContain('pc-erp')
+  })
+
+  it('id 不合引擎模板口径(大写 / 点)→ 不发 pause / resume', async () => {
+    ctxOf('Pc.Erp')
+    usePluginStore.getState().disable('Pc.Erp')
+    await vi.waitFor(() => expect(calls.order).toContain('list'))
+    expect(calls.order.some((x) => x.startsWith('pause'))).toBe(false)
   })
 })

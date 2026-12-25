@@ -27,6 +27,7 @@ import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from
 import { noteCommandUse, useCommandStore } from '@lcl/engine/commandRegistry'
 import { settingTelemetry } from './telemetrySend'
 import { uiAgentSettings } from './amadeus/plugins/agentSettings'
+import { addonAgentFallback } from './amadeus/plugins/addons/host'
 import { AGENT_SETTINGS_COMMAND } from '../../../tangu-agent/src/contracts/agentSettings'
 
 export interface UiActionResult {
@@ -88,7 +89,7 @@ export const UI_SETTINGS: Record<string, SettingSpec> = {
   },
   color_mode: {
     values: () => ['light', 'dark', 'system'],
-    // ⚠️ 当前设计语言锁死配色方案时(如 genesis-glass 强制 system),setModePref **静默返回**。
+    // ⚠️ 当前设计语言锁死配色方案时(manifest 的 colorScheme;随包的语言都不锁,只有磁盘主题会写),setModePref **静默返回**。
     //    照旧报 modePref 会变成「返回 ok+dark、界面还是亮的」。这里如实抛,让模型说得出真话
     //    (Codex 评审 P2-9)。
     apply: (v) => {
@@ -281,7 +282,7 @@ export async function runAgentCommand(id: unknown, args?: Record<string, unknown
   try {
     noteCommandUse(cmd.id, 'agent') // 宿主遥测的命令使用:来源 agent
     if (cmd.invoke.run) receipt = await cmd.invoke.run(args || {})
-    else await cmd.run(args)
+    else await addonAgentFallback(() => cmd.run(args)) // 插件拓展:标出这次是 Agent(关着时就是 cmd.run(args))
   } catch (e) {
     return { ok: false, error: `command failed: ${String((e as Error)?.message || e)}` }
   }

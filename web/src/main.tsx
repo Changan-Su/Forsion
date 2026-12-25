@@ -4,11 +4,12 @@
  * 主模块求值」——静态 import 会被提升到 body 之前执行,而 amadeus/api.ts 在模块求值时就捕获
  * window.amadeus,dbStore/noteViewStore 也在模块级判断 window.amadeus 并订阅事件。
  */
+import { unitEntryError } from './unitEntry'
 import { getApiBase, getToken, getWebAccount, installWebShim, redirectToLogin, requireLoginForPage } from './webShim'
 import { createCloudAmadeusBridge, setCloudNotify } from './amadeus/cloudBridge'
 import { installCloudCollab } from './amadeus/cloudCollab'
 import { openTargetWhenReady, takeOpenTarget } from './openTarget'
-import { showUnitBootError } from './unitBootError'
+import { isAccessStopped, showUnitAccessStopped, showUnitBootError } from './unitBootError'
 import { installStaleBuildRecovery } from '@/staleBuild'
 import { unitProjectionRoute } from './unitProjectionRoute'
 import type { UnitCloudCapabilities } from './unitCloudTransport'
@@ -30,12 +31,13 @@ function loadApp(uiMobile: boolean): Promise<unknown> { return APP_ENTRIES[uiMob
 installStaleBuildRecovery()
 
 async function bootstrap(): Promise<void> {
+  if (unitEntryError) throw unitEntryError
   const path = location.pathname
 
   if ((window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) {
     const meta = (window as unknown as { __FORSION_UNIT_PAGE__: {
       instanceId: string; capabilities?: UnitCloudCapabilities; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }
-      inheritWebAccount?: boolean
+      inheritWebAccount?: boolean; services?: { manageAgents?: boolean }
     } }).__FORSION_UNIT_PAGE__
     const projectionBase = new URL('.', document.baseURI)
     const route = unitProjectionRoute(new URL(location.href), projectionBase)
@@ -69,11 +71,28 @@ async function bootstrap(): Promise<void> {
         try {
           uiMobile = (new URLSearchParams(location.search).get('ui') || localStorage.getItem('lcl.uiMode')) === 'mobile'
         } catch { /* private mode → 桌面布局 */ }
+        const space = new URLSearchParams(location.search).get('space')
+        if (!target && space && window.tangu) {
+          const { PRODUCT } = await import('@/product')
+          if (space === PRODUCT.defaultSpace) window.tangu.unitLaunchSpace = space
+        }
         await loadApp(uiMobile)
+        if (meta.services?.manageAgents === true) {
+          const { addRibbonAction } = await import('@/amadeus/plugins/ribbonAction')
+          addRibbonAction({
+            id: 'member-agents', icon: 'bot',
+            title: () => navigator.language.startsWith('zh') ? 'Agent 管理' : 'Manage agents',
+            run: () => { window.open('../../proxy/web/', '_blank', 'noopener,noreferrer') },
+          })
+        }
         if (meta.capabilities?.amadeus) await wireToast()
         if (target) void openTargetWhenReady(target)
       })
-      .catch((e) => { console.error('[unit-page] bootstrap failed:', e); showUnitBootError() })
+      .catch((e) => {
+        console.error('[unit-page] bootstrap failed:', e)
+        if (isAccessStopped(e)) showUnitAccessStopped(e.signOut)
+        else showUnitBootError()
+      })
   } else if (path.startsWith('/share/')) {
     // P3 公开分享 viewer:无鉴权、不加载主应用(轻量独立页)。
     void import('./sharePage')
@@ -122,5 +141,7 @@ async function bootstrap(): Promise<void> {
 }
 void bootstrap().catch((error) => {
   console.error('[tangu-web] Account bootstrap failed:', error)
-  if ((window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) showUnitBootError()
+  if (!(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) return
+  if (isAccessStopped(error)) showUnitAccessStopped(error.signOut)
+  else showUnitBootError()
 })

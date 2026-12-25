@@ -14,7 +14,7 @@
   --overlay-medium: rgba(28,28,28,0.07); --overlay-strong: rgba(28,28,28,0.14);
   --radius-sm: 6px; --radius-md: 8px; --radius-lg: 10px; --radius-chat-surface: 12px; --radius-chat-card: 10px;
   --font-ui: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-body: var(--font-ui); --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --font-body: var(--font-ui); --font-mono: ui-monospace, 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace;
   --user-bg: rgba(28,28,28,0.04); --tool-bg: rgba(28,28,28,0.03); --tool-text: #5f5f5d; --panel-blur: none;
   --duration-instant: 0.1s; --duration-fast: 0.15s; --duration-slow: 0.25s;
   --inset: rgba(255,255,255,0.2) 0 0.5px 0 0 inset, rgba(0,0,0,0.2) 0 0 0 0.5px inset, rgba(0,0,0,0.05) 0 1px 2px 0;
@@ -252,10 +252,8 @@
 .tangu-lovable .approval-card, .tangu-lovable .inquiry-card { border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; background: var(--bg-card); box-shadow: var(--card-shadow); }
 .tangu-lovable .approval-title, .tangu-lovable .inquiry-q { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
 .tangu-lovable .tg-accent-ic { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--accent-ink, var(--accent)); font-size: 11px; }
-.tangu-lovable .approval-preview { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; font-family: var(--font-mono); font-size: 12.5px; margin-bottom: 8px; }
-.tangu-lovable .approval-actions, .tangu-lovable .inquiry-opts, .tangu-lovable .inquiry-input { display: flex; gap: 8px; }
-.tangu-lovable .inquiry-opts { flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.tangu-lovable .inquiry-input { gap: 6px; }
+.tangu-lovable .approval-preview { background: var(--overlay-subtle); border: 0; border-radius: var(--radius-sm); padding: 8px 10px; font-family: var(--font-mono); font-size: 12.5px; margin-bottom: 8px; }
+.tangu-lovable .approval-actions { display: flex; gap: 8px; }
 .tangu-lovable .inline-input { flex: 1; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); font-family: var(--font-ui); font-size: 13px; color: var(--text); outline: none; }
 .tangu-lovable .inline-input:focus { box-shadow: 0 0 0 var(--focus-ring, 1px) rgba(59,130,246,0.5); }
 .tangu-lovable .todo-card { border: var(--border-width) solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; background: var(--bg-card); box-shadow: var(--card-shadow); }

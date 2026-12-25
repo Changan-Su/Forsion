@@ -75,23 +75,23 @@ describe('① 没改过 → 直接换新,基线跟上', () => {
     const oldMuse = 'You are Muse (a previous default that is not in the legacy list).';
     writeFileSync(cfgFile('muse'), `name = "Muse"\nversion = "1.0.0"\ncreated_by = "system"\nmodel = "m"\ndeveloper_instructions = ${JSON.stringify(oldMuse)}\n`);
     writeFileSync(soulFile('muse'), 'x');
-    writeFileSync(baseFile('muse'), baselineJson({ systemPrompt: { text: oldMuse } }));
+    writeFileSync(baseFile('muse'), baselineJson({ systemPrompt: { text: oldMuse }, soul: { text: 'x' }, description: { text: '' } }));
     const r = await registry();
     await r.ensureMuseAgent();
     const def = await r.parseAgentFolder('muse', dir('muse'));
     expect(def.systemPrompt).toBe(DEFAULT_MUSE_PROMPT);
     expect(def.model).toBe('m');
     expect(def.createdBy).toBe('system');
-    expect(readFileSync(soulFile('muse'), 'utf-8')).toBe('x'); // 人格没有基线、也不是出厂文本 = 改过,不碰
+    expect(readFileSync(soulFile('muse'), 'utf-8')).toBe(r.builtinAgentDef('muse')!.soul); // 原装人格随基线更新
   });
 
-  it('后台 Agent 关着(监督器不跑 ensureMuseAgent):首访时照样把没改过的 Muse 换新,不会被当成「你改过」来提示', async () => {
+  it('后台关闭时改过人格的 Muse 保留完整的旧指令和人格，等迁移确认', async () => {
     writeFileSync(cfgFile('muse'), `name = "Muse"\nversion = "1.0.0"\ncreated_by = "system"\ndeveloper_instructions = ${JSON.stringify(LEGACY_MUSE_PROMPTS[2])}\n`);
     writeFileSync(soulFile('muse'), 'x');
     const r = await registry();
     await r.listAgents(); // 只走首访,不调 ensureMuseAgent
-    expect((await r.parseAgentFolder('muse', dir('muse'))).systemPrompt).toBe(DEFAULT_MUSE_PROMPT);
-    expect((await r.getBuiltinUpdate('muse'))?.fields.map((f) => f.field)).toEqual(['soul']); // 人格 'x' 才是改过的那项
+    expect((await r.parseAgentFolder('muse', dir('muse'))).systemPrompt).toBe(LEGACY_MUSE_PROMPTS[2]);
+    expect(readFileSync(soulFile('muse'), 'utf-8')).toBe('x');
   });
 
   it('只换描述那次:config.toml 重写,但用户的指令原文一个字符不变(连开头的空格)', async () => {
@@ -110,13 +110,13 @@ describe('① 没改过 → 直接换新,基线跟上', () => {
     await fs.rm(path.join(home, 'agents'), { recursive: true, force: true });
     const r = await registry();
     await r.listAgents();
-    for (const slug of ['coding', 'muse']) {
+    for (const slug of ['xyra', 'aria', 'recita', 'muse']) {
       const read = await readBuiltinBaseline(dir(slug));
       expect(read.state).toBe('ok');
       if (read.state === 'ok') expect(Object.keys(read.baseline).sort()).toEqual(['description', 'soul', 'systemPrompt']);
       expect(await r.getBuiltinUpdate(slug)).toBeNull();
     }
-    expect(JSON.parse(readFileSync(baseFile('coding'), 'utf-8')).systemPrompt.text).toBe(CODING_SYSTEM_PROMPT);
+    expect(existsSync(dir('coding'))).toBe(false);
   });
 
   it('Muse 首次播种带旧自定义(legacyPrompt):config 里是用户的字,基线仍记出厂文本 —— 下次升级不会把它当没改过', async () => {
@@ -226,6 +226,9 @@ describe('③ 没有基线的老用户', () => {
     await fs.rm(path.join(home, 'agents'), { recursive: true, force: true });
     const r = await registry();
     await r.listAgents();
+    mkdirSync(dir('coding'), { recursive: true });
+    writeFileSync(cfgFile('coding'), toml({ version: CODING_AGENT_VERSION, prompt: CODING_SYSTEM_PROMPT }));
+    writeFileSync(soulFile('coding'), CODING_SOUL);
     const coding = await readBuiltinCurrent(dir('coding'));
     const muse = await readBuiltinCurrent(dir('muse'));
     expect(coding.state === 'ok' && muse.state === 'ok').toBe(true);

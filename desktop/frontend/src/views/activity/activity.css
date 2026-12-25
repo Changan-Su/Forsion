@@ -1,0 +1,124 @@
+.act-pop { width: min(346px, 92vw); overflow: hidden; }
+/* 进场由 openPanel 放(液滴 / 拉伸 / 平移,跟动效主题),撤掉 .ui-popover 进场名单里的淡入微缩,否则两种进场叠着放(同 base.css 的 .t2c-pour)。
+   退场替身(点一行直接撤)照旧走退场名单。方案页 docs/ToBeImproved/动态弹窗开合动效方案_2026-12-19/play.html ①。 */
+html:root .act-pop:not([data-lcl-exit]) { animation: none; }
+.act-pop .act-list { max-height: min(540px, 76vh); height: auto; }
+.act-main, .act-side, .act-list, .act-reader { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; color: var(--text); font-size: var(--ui-font-body); }
+.act-main { flex-direction: row; container-type: inline-size; }
+.act-side, .act-reader { flex: 1; }
+.act-list { padding: 12px; gap: 9px; }
+.act-main > .act-list { width: min(36%, 310px); background: var(--bg-hover); }
+.act-list header, .act-list label, .act-filters, .act-list button, .act-reader > .act-back { display: flex; align-items: center; gap: 6px; }
+.act-list button, .act-reader > .act-back { font: inherit; color: var(--text-muted); background: transparent; border: none; cursor: pointer; padding: 6px; border-radius: var(--radius-sm); }
+.act-list button:disabled { opacity: .45; cursor: default; }
+.act-list header { padding-inline: 6px; min-height: 30px; }
+.act-list header > .act-title { min-width: 0; white-space: nowrap; }
+.act-list header > .act-head-gap { flex: 1; }
+.act-list .act-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-title); }
+.act-list header > strong.act-title { overflow: hidden; text-overflow: ellipsis; font-size: var(--ui-font-title); }
+.act-list button.act-title { gap: 3px; color: var(--text); padding: 3px 6px; margin-left: -6px; }
+.act-list button.act-title > svg { flex: none; color: var(--text-muted); }
+.act-list label { border-radius: var(--radius-sm); background: var(--bg-hover); padding: 8px; color: var(--text-muted); }
+.act-list input { width: 100%; min-width: 0; background: transparent; font: inherit; color: var(--text); border: none; }
+.act-list button:hover { color: var(--text); background: var(--bg-hover); }
+.act-list button[aria-current], .act-list button[aria-pressed=true] { color: var(--text); background: var(--accent-tint); }
+.act-filters button[aria-pressed=true] { font-weight: 650; }
+.act-filters { flex-wrap: wrap; gap: 1px; }
+.act-filters button, .act-list time, .act-list .act-answer { font-size: var(--ui-font-meta); }
+.act-scroll { overflow: auto; min-height: 0; overscroll-behavior: contain; }
+.act-scroll p, .act-empty { text-align: center; color: var(--text-muted); }
+.act-list .act-item { width: 100%; text-align: left; gap: 10px; padding: 9px 8px; align-items: flex-start; line-height: 1.55; }
+/* 行 = 头像 · 正文 · 行尾(时间 + 未读点)。选择器只认 .act-text,别再用 `.act-item > span` —— 会把头像和行尾块也撑开 / 打平 */
+.act-item > .act-text { flex: 1; min-width: 0; }
+.act-item b, .act-text > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.act-item b { font-weight: 500; color: var(--text); }
+.act-item[data-unread] b { font-weight: 650; }
+/* 已读:第二行退成弱色;未读保持正文色(经典 / 墨色主题的强调色近黑,不能只靠染图标区分) */
+.act-text > span { color: var(--text-muted); }
+.act-item[data-unread] .act-text > span { color: var(--text); }
+.act-list .act-answer { color: var(--accent-ink); }
+.act-ava { position: relative; flex: none; width: 30px; height: 30px; margin-top: 2px; }
+.act-ava > img, .act-ava > .ibx-ava-fallback { width: 30px; height: 30px; }
+.act-ava > .ibx-ava-fallback { display: inline-flex; align-items: center; justify-content: center; font-size: var(--ui-font-body); }
+.act-ava > .ibx-ava-fallback svg { color: var(--text-muted); }
+.act-kind { position: absolute; right: -3px; bottom: -3px; width: 15px; height: 15px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-card, var(--bg)); color: var(--text-muted); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent); }
+.act-kind[data-picked] { background: var(--action-fill); color: var(--on-action); box-shadow: 0 0 0 1.5px var(--bg-card, var(--bg)); }
+.act-tail { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 7px; min-width: 30px; margin-top: 3px; }
+.act-tail time { color: var(--text-muted); }
+/* 未读点 = 侧栏会话行「做完没看」那颗(--signal-mark),只表示看没看过,不带数字 */
+.act-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal-mark); }
+.act-tail > .act-dot:only-child { margin-top: 5px; }
+.act-list .act-item[data-picked] { background: var(--overlay-medium); }
+.act-session { position: relative; }
+/* 只给带「回复」按钮的行让位;待处理行没有按钮,未读点要和其它行一样贴在右侧 */
+.act-pop .act-session:has(.act-answer) > .act-item { padding-right: 80px; }
+.act-list .act-answer { position: absolute; right: 5px; top: 13px; }
+.act-undo { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: var(--ui-font-meta); color: var(--text-muted); }
+.act-undo span { flex: 1; }
+.act-list .act-undo button { color: var(--accent-ink); font-size: var(--ui-font-meta); padding: 3px 7px; }
+.act-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border-radius: var(--radius-sm); background: var(--bg-card, var(--bg)); box-shadow: var(--card-shadow); font-size: var(--ui-font-meta); }
+.act-list .act-bulk strong { flex: 1; font-size: var(--ui-font-meta); font-weight: 600; white-space: nowrap; color: var(--text); }
+.act-list .act-bulk button { font-size: var(--ui-font-meta); white-space: nowrap; padding: 5px 7px; }
+.act-menu-backdrop { position: fixed; inset: 0; z-index: var(--z-object-menu); }
+/* 速览页与迷你私聊同一尺寸:宽 400、高 min(465px, 76vh),底边贴着铃铛不动 */
+.act-pop:has(.act-chat), .act-pop:has(.act-peek) { width: min(400px, 92vw); }
+.act-pop .act-chat, .act-pop .act-peek { height: min(465px, 76vh); }
+.act-peek { display: flex; flex-direction: column; min-height: 0; color: var(--text); font-size: var(--ui-font-body); }
+.act-peek > header { display: flex; align-items: center; gap: 8px; padding: 9px 13px; }
+.act-peek > header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-peek-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+/* 阅读器自带 --bg 底色,嵌进浮层会和头尾的浮层底色拉出色差,速览里跟着浮层走 */
+.act-peek .ibx-reader { height: auto; overflow: visible; background: transparent; }
+.act-peek .ibx-reader-wrap { max-width: none; padding: 2px 18px 12px; }
+/* 标题已在头部;发件行缩成一行小字,阅读器自带的那排图标(含删除)由底部 ≤3 个操作代替 */
+.act-peek .ibx-reader-title, .act-peek .ibx-reader-actions { display: none; }
+.act-peek .ibx-reader-head { margin-bottom: 8px; padding: 0; border: none; }
+.act-peek .ibx-reader-meta { gap: 8px; margin-bottom: 0; }
+.act-peek .ibx-reader-meta > .ibx-ava, .act-peek .ibx-reader-meta > .ibx-ava-fallback { width: 24px !important; height: 24px !important; font-size: var(--ui-font-caption) !important; }
+.act-peek .ibx-reader-from { flex-direction: row; align-items: baseline; gap: 8px; }
+.act-peek .act-discussion { padding: 2px 18px 12px; max-width: none; }
+.act-peek .act-discussion h2 { margin: 6px 0 10px; }
+.act-peek > footer { display: flex; align-items: center; gap: 4px; padding: 8px 12px 12px; }
+.act-peek > footer button { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font: inherit; font-size: var(--ui-font-meta); color: var(--text-muted); background: transparent; border: none; border-radius: var(--radius-sm); padding: 6px 9px; cursor: pointer; }
+.act-peek > footer button:hover { color: var(--text); background: var(--bg-hover); }
+.act-peek > footer .act-peek-main { color: var(--accent-ink); background: var(--accent-tint); }
+/* 长 Agent 名只挤自己:归档 / 已读两个操作始终露出来 */
+.act-peek > footer .act-peek-main { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act-peek > footer .act-peek-main svg { flex: none; }
+.act-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--bg); color: var(--text); }
+.act-chat > header { display: flex; align-items: center; gap: 8px; padding: 9px 13px; }
+.act-chat > header strong { flex: 1; min-width: 0; font-size: var(--ui-font-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-empty { display: grid; place-items: center; align-content: center; gap: 12px; flex: 1; }
+.act-reader > .act-back { display: none; }
+.act-reader .ibx-reader { flex: 1; min-height: 0; }
+.act-reader .ibx-reader-wrap { max-width: 740px; padding: 26px 32px; }
+.act-reader .ibx-reader-head { display: flex; flex-direction: column-reverse; gap: 10px; }
+.act-reader .ibx-reader-title { margin: 0; }
+.act-reader .ibx-attach { padding: 10px; box-shadow: none; }
+@container (max-width: 620px) {
+  .act-main[data-local] > .act-list { width: 100%; }
+  .act-main[data-local][data-list] > .act-reader, .act-main[data-local]:not([data-list]) > .act-list { display: none; }
+  .act-reader > .act-back { display: flex; margin: 6px; }
+  .act-reader .ibx-reader-wrap { padding: 15px; }
+}
+.act-item small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.ntf-actions { display: flex; gap: 6px; }
+.act-recipient-menu { min-width: 200px; max-width: 280px; max-height: 320px; overflow-y: auto; }
+.act-recipient-menu > button { gap: 8px; }
+.act-recipient-menu .ibx-ava, .act-recipient-menu .ibx-ava-fallback { width: 20px; height: 20px; flex: none; font-size: var(--ui-font-caption); }
+.act-recipient-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.act-recipient-count { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta); font-variant-numeric: tabular-nums; }
+.act-recipient-check { flex: none; }
+.act-observe, .act-discussion small, .act-discussion time { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.act-observe { padding-inline: 6px; }
+.act-discussion { padding: 24px; width: 100%; max-width: 740px; margin-inline: auto; overflow: auto; overflow-wrap: anywhere; }
+.act-discussion h2 { font-size: var(--ui-font-title); margin: 8px 0 20px; }
+.act-discussion article { padding: 16px 0; border-top: 1px solid var(--border); }
+.act-discussion strong { display: inline-flex; align-items: center; gap: 6px; }
+.act-discussion time { margin-inline-start: 10px; }
+.act-discussion p { margin: 12px 0; line-height: 1.6; }
+.act-letter { display:flex; flex-direction:column; gap:12px; }
+.act-letter p { white-space:pre-wrap; }
+.act-letter input, .act-letter textarea { font:inherit; color:inherit; background:transparent; border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px; }
+.act-letter textarea { min-height:100px; flex:1; resize:none; line-height:1.6; }
+.act-letter button { align-self:flex-end; }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clickAct, nextSelection } from './itemSelect'
+import { clickAct, followActive, nextSelection } from './itemSelect'
 
 const mods = (o: Partial<{ shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean }>) =>
   ({ shiftKey: false, altKey: false, metaKey: false, ctrlKey: false, ...o })
@@ -52,5 +52,21 @@ describe('nextSelection', () => {
   it('没有锚点 / 锚点已不可见(树收起了)→ 退化成单选', () => {
     expect(nextSelection([], null, 'c', 'range', ids)).toEqual({ sel: ['c'], anchor: 'c' })
     expect(nextSelection(['x'], 'x', 'c', 'range', ids)).toEqual({ sel: ['c'], anchor: 'c' })
+  })
+})
+
+describe('followActive(当前项被列表以外的入口换掉时,选中态跟不跟)', () => {
+  it('点开它留下的单选:跟到新当前项', () => {
+    expect(followActive(['a'], 'a', 'b')).toEqual(['b'])
+  })
+  it('新当前项为空(切到列表管不着的视图):清掉', () => {
+    expect(followActive(['a'], 'a', null)).toEqual([])
+  })
+  it('多选 / 选的是别的 / 没选 / 当前项没变:不动', () => {
+    expect(followActive(['a', 'c'], 'a', 'b')).toBeNull()
+    expect(followActive(['c'], 'a', 'b')).toBeNull()
+    expect(followActive([], 'a', 'b')).toBeNull()
+    expect(followActive(['a'], 'a', 'a')).toBeNull()
+    expect(followActive(['a'], null, 'b')).toBeNull()
   })
 })

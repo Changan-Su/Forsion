@@ -2,11 +2,11 @@ import { forsionAccountIdForUser, forsionTokenUserId, settingsAccountKeyOf } fro
 import { createHash } from 'node:crypto';
 import { agentSyncDir, atomicSyncWrite, assertSyncPath, readSyncBytes } from './agentSyncPaths.js';
 import { join } from 'node:path';
-import { readdirSync, rmdirSync, rmSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { withMemoryDirectoryLock } from './memoryRepository.js';
 import type { AgentFilesBrain } from '../seams/cloudBrain.js';
 import { agentsDir, DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
-import { contentOwnsOf, withContentOwns, withLegacyContentOwner, type AccountSyncDefault, type ContentOwns } from '../contracts/contentSyncOwner.js';
+import { contentOwnsOf, humanCutoverFence, withContentOwns, withLegacyContentOwner, type AccountSyncDefault, type ContentOwns, type HumanCutoverFence } from '../contracts/contentSyncOwner.js';
 
 /**
  * Agents(及记忆)同步先封住(AGENT_SYNC_SEALED,开关本身在 contracts/agentSyncSeal.ts,桌面界面共用;2026-11-27 智库同步统一方案第 0 步)。
@@ -53,11 +53,25 @@ export function registerAgentSyncIdentity(cloud: AgentFilesBrain, origin: string
   });
 }
 
+/**
+ * 宿主说这份引擎不参加按账号的同步(桌面里组织的 Unit;它和个人那份登着同一个账号,一同步两份就在云端合到一起)。
+ * 身份回 null = 和没登录一样:Agent 文件、「我的资料」、记忆的同步都从这里拿身份,拿不到就不推不拉。模型、额度等不看它,照常用。
+ * 每次现读环境变量,不缓存。本机按账号分的设置目录不是同步,认账号走 settingsAccountKey,不受它管。
+ */
+export const accountSyncOff = (): boolean => process.env.FORSION_ACCOUNT_SYNC === 'off';
+
 export function agentSyncIdentity(cloud: AgentFilesBrain | undefined, userId: string): AgentSyncIdentity | null {
+  return accountSyncOff() ? null : signedInIdentity(cloud, userId);
+}
+
+function signedInIdentity(cloud: AgentFilesBrain | undefined, userId: string): AgentSyncIdentity | null {
   if (!cloud) return null;
   const resolve = identities.get(cloud);
   return resolve ? resolve() : userId ? cloudIdentity('local-adapter', userId) : null;
 }
+
+/** 本机 human/Settings/<账号>/ 用哪一格。只认本机目录,不同步的那份也要它(日历的显示设置存在这里)。 */
+export const settingsAccountKey = (cloud: AgentFilesBrain | undefined, userId: string): string | undefined => signedInIdentity(cloud, userId)?.settingsKey;
 
 export function agentSyncScope(cloud: AgentFilesBrain | undefined, userId: string): string | null {
   return agentSyncIdentity(cloud, userId)?.scope ?? null;
@@ -81,7 +95,7 @@ function readPermissions(slug: string): PermissionFile {
  * 开 = 没单独设过的 Agent 都算同意,默认 Agent 的记忆也共享(Brain 记忆同步要 enabled && shared);
  * 关 = 全停:单独开过的改记成 follow(跟着总闸),单独关过的照旧关;之后在 Agent 设置里单独再开的照开(不会开了又弹回去),
  *      总闸再开时 follow 的跟着回来。
- * ponytail: 读改写不加锁(只有用户点开关会写,一个引擎进程);要多进程同写再上 withMemoryDirectoryLock。
+ * All writers share agents/.memory.lock with desktop offline ownership and handover.
  */
 type AccountDefault = AccountSyncDefault;
 const defaultFile = (): string => assertSyncPath(agentsDir(), join(agentsDir(), '.cloudsync-default.json'));
@@ -97,7 +111,7 @@ function readDefaultsStrict(): Record<string, AccountDefault> {
   const raw = readSyncBytes(agentsDir(), defaultFile());
   if (raw === null) return {};
   const data = JSON.parse(raw.toString('utf8'));
-  if (!data || typeof data !== 'object' || (data.accounts !== undefined && (typeof data.accounts !== 'object' || data.accounts === null || Array.isArray(data.accounts)))) throw new Error('content sync owner file is malformed');
+  if (!data || typeof data !== 'object' || Array.isArray(data) || (data.accounts !== undefined && (typeof data.accounts !== 'object' || data.accounts === null || Array.isArray(data.accounts)))) throw new Error('content sync owner file is malformed');
   // 每个账号的 owner 字段形状也要对:contentOwns.human 写成 "true" 之类读成 false 会让引擎以为 human/ 归自己(两个写者)
   const bool = (v: unknown): boolean => v === undefined || typeof v === 'boolean';
   for (const e of Object.values(data.accounts ?? {}) as unknown[]) {
@@ -122,21 +136,61 @@ export function contentSyncOwnership(scope: string): ContentOwns {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
   return contentOwnsOf(readDefaultsStrict()[scope]);
 }
-/** 只改给的那一位或两位(智库同步第 2 步:human 单独交接、单独读回)。 */
-export function setContentSyncOwnership(scope: string, patch: Partial<ContentOwns>): void {
+/** Strict owner bits plus the entry revision (cutover handover CAS): an unreadable file throws, a missing entry reads as revision 0. */
+export function contentSyncOwnerState(scope: string): ContentOwns & { revision: number } {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
-  const accounts = readDefaultsStrict();
-  accounts[scope] = withContentOwns(accounts[scope], patch);
-  atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2)); invalidateAgentSyncOperations();
+  return ownerState(readDefaultsStrict()[scope]);
+}
+function ownerState(entry: AccountDefault | undefined) {
+  if (entry?.revision !== undefined && (typeof entry.revision !== 'number' || !Number.isSafeInteger(entry.revision) || entry.revision < 0)) throw new Error('content sync owner file is malformed');
+  return { ...contentOwnsOf(entry), revision: entry?.revision ?? 0 };
+}
+
+/** Called under the same directory lock as the handover intent. A release records a fence without changing either bit or revision. */
+export function claimHumanCutover(scope: string, expectedRevision: number, fence: HumanCutoverFence): boolean {
+  return withMemoryDirectoryLock(agentsDir(), () => {
+    const accounts = readDefaultsStrict();
+    const entry = accounts[scope];
+    const owner = ownerState(entry);
+    const prior = humanCutoverFence(entry);
+    if (!(owner.human && prior?.txId === fence.txId && prior.mode === fence.mode)) {
+      if (owner.revision !== expectedRevision || prior || (fence.mode === 'release' && !owner.human)) return false;
+      accounts[scope] = { ...(fence.mode === 'flip' ? withContentOwns(entry, { human: true }) : entry), humanCutover: fence };
+      atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+    }
+    try {
+      const dir = openSync(agentsDir(), 'r');
+      try { fsyncSync(dir); } finally { closeSync(dir); }
+    } catch (e) { if (process.platform !== 'win32') throw e; }
+    return true;
+  });
+}
+export function readHumanCutoverFence(scope: string): HumanCutoverFence | undefined {
+  const entry = readDefaultsStrict()[scope];
+  return contentOwnsOf(entry).human ? humanCutoverFence(entry) : undefined;
+}
+/** 只改给的那一位或两位(智库同步第 2 步:human 单独交接、单独读回)。
+ *  abort:false(卡三交接 human 给 Human 库,§6.2 D1):不中止在途的同步请求,让它们自然结束 —— 中止的请求服务端照样可能收下,
+ *  结果反而不明。revision 照样 +1:在途那一轮下一次 guard() 就抛(总闸那份同意比 revision、按 Agent 的 human 共享在 owner 位翻了时读作关),不再发新请求。 */
+export function setContentSyncOwnership(scope: string, patch: Partial<ContentOwns>, opts: { abort?: boolean } = {}): void {
+  if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
+  withMemoryDirectoryLock(agentsDir(), () => {
+    const accounts = readDefaultsStrict();
+    accounts[scope] = withContentOwns(accounts[scope], patch);
+    atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+  });
+  if (opts.abort !== false) invalidateAgentSyncOperations();
 }
 /** Exclusive ownership prevents legacy per-agent discovery from bypassing folder rules.
  *  老接口(旧 claim):两位一起改,落盘形状和第 2 步之前一字不差(开 = 只有 owner:'content',关 = 都不写;见 withLegacyContentOwner)。
  *  读用严格读:总闸文件读不了就抛、不写(不拿一份空的盖掉别的账号)。 */
 export function setContentSyncOwner(scope:string,enabled:boolean):void {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
-  const accounts = readDefaultsStrict();
-  accounts[scope] = withLegacyContentOwner(accounts[scope], enabled);
-  atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2)); invalidateAgentSyncOperations();
+  withMemoryDirectoryLock(agentsDir(), () => {
+    const accounts = readDefaultsStrict();
+    accounts[scope] = withLegacyContentOwner(accounts[scope], enabled);
+    atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+  }); invalidateAgentSyncOperations();
 }
 export function setAgentSyncDefault(scope: string, enabled: boolean): void {
   if (!/^[a-f0-9]{64}$/.test(scope)) throw new Error('invalid cloud account scope');
@@ -165,9 +219,15 @@ export function setAgentSyncDefault(scope: string, enabled: boolean): void {
       if (changed) { const key = consentKey(slug, scope); consentControllers.get(key)?.abort(new Error('agent sync consent changed')); consentControllers.delete(key); }
     }
   }
-  const accounts = readDefaults();
-  accounts[scope] = { enabled, revision: (accounts[scope]?.revision ?? 0) + 1 };
-  atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+  withMemoryDirectoryLock(agentsDir(), () => {
+    const accounts = readDefaultsStrict();
+    const owns = contentOwnsOf(accounts[scope]);
+    if (owns.human || owns.agents || humanCutoverFence(accounts[scope])?.mode === 'release') {
+      throw new Error('Folder rules own content sync; manage it in Penzor Cloud.');
+    }
+    accounts[scope] = { enabled, revision: (accounts[scope]?.revision ?? 0) + 1 };
+    atomicSyncWrite(agentsDir(), defaultFile(), JSON.stringify({ accounts }, null, 2));
+  });
   // 总闸一动,这个账号下所有在途的同意都作废(capture 比的是 revision,两份都只增,和也只增)
   for (const [key, c] of consentControllers) if (key.endsWith(`:${scope}`)) { c.abort(new Error('agent sync consent changed')); consentControllers.delete(key); }
 }
@@ -258,11 +318,11 @@ export function captureAgentSyncPermission(slug: string, scope: string, shared =
  */
 const REMOVED_DIR = '.cloudsync-deleted';
 const removedDir = (slug: string): string => { agentSyncDir(slug); return assertSyncPath(agentsDir(), join(agentsDir(), REMOVED_DIR, slug)); };
-const SHADOW_RE = /^\.cloudsync-([a-f0-9]{64})\.json$/;
+export const AGENT_SYNC_SHADOW_RE = /^\.cloudsync-([a-f0-9]{64})\.json$/;
 /** 这个 Agent 现在同步到哪些账号(授权、主开关缺省、已有影子三处取并集,再按授权判)。卸载确认框的「云端副本」那行也看它。 */
 export function agentSyncedScopes(slug: string): string[] {
   const scopes = new Set([...Object.keys(readPermissions(slug).accounts), ...Object.keys(readDefaults())]);
-  try { for (const name of readdirSync(agentSyncDir(slug))) { const m = SHADOW_RE.exec(name); if (m) scopes.add(m[1]); } } catch { /* 目录已经没了 */ }
+  try { for (const name of readdirSync(agentSyncDir(slug))) { const m = AGENT_SYNC_SHADOW_RE.exec(name); if (m) scopes.add(m[1]); } } catch { /* 目录已经没了 */ }
   return [...scopes].filter((scope) => /^[a-f0-9]{64}$/.test(scope) && agentSyncPermission(slug, scope).enabled);
 }
 export function recordAgentRemoval(slug: string): () => void {
@@ -288,5 +348,5 @@ export function clearAgentRemoval(slug: string, scope: string): void {
  *  会被判成别处删了)。授权 .cloudsync-accounts.json 留着:恢复 = 照原样接着同步,下轮整份重新上传。 */
 export function forgetAgentRemoval(slug: string): void {
   rmSync(removedDir(slug), { recursive: true, force: true });
-  try { for (const name of readdirSync(agentSyncDir(slug))) if (SHADOW_RE.test(name)) rmSync(join(agentSyncDir(slug), name), { force: true }); } catch { /* 没有影子 */ }
+  try { for (const name of readdirSync(agentSyncDir(slug))) if (AGENT_SYNC_SHADOW_RE.test(name)) rmSync(join(agentSyncDir(slug), name), { force: true }); } catch { /* 没有影子 */ }
 }

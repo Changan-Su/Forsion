@@ -1,0 +1,162 @@
+# Adding a Chat mode (experimental)
+
+[中文](chat-modes.md)
+
+A plugin can add a mode to Tangu's Chat, next to the built-in Task, Direct chat and Team modes. "Study" is an example. A mode has two halves:
+
+- **Engine half**: the `modes` section of the engine plugin's `tangu-plugin.json`. It sets the mode's rules (the contract), which tools it can use, which memory it reads and writes, and the approval ceiling. The host enforces in code how far a declaration can go; a mode that goes beyond that is not registered at all.
+- **View half**: `ctx.tangu.registerChatMode(def)` in the UI plugin. It takes data only and picks from what the host can draw (subject bar, summary cards, quick actions, step blocks and so on). The two halves are matched by mode id.
+
+Plugin modes are enabled by default when `TANGU_PLUGIN_MODES` is unset. Setting it to `1` also enables them. Setting it to `0`, an empty string or any other value disables them. Restart the engine after changing the variable. The published desktop release 2.15.4 still requires `TANGU_PLUGIN_MODES=1` to enable plugin modes.
+
+While they are off, `modes` is ignored, `registerChatMode` registers nothing, the mode does not appear in the menu, and the cards the mode names do not appear either (see "Cards" below). Third-party plugins can add modes too. Only two things need a plugin signed by Forsion: naming the image and video tools in a mode, and letting old chats continue after an update.
+
+Full example: `extensions/forsion-study/` (the Study mode plugin).
+
+## Engine half: `modes` in `tangu-plugin.json`
+
+```jsonc
+"modes": [{
+  "id": "study",                                  // starts with a lowercase letter; letters, digits and -; unique in the plugin. Full id: plugin:<engine plugin id>/<id>
+  "name": { "zh": "学习", "en": "Study" },        // ≤ 24 Chinese / 32 English characters; not Task / Direct chat / Team, not the name of an installed mode
+  "minEngine": "2.14.20",                          // optional: minimum engine version, see below
+  "run": {
+    "contract": "modes/study.md",                 // relative path inside the package, ≤ 8 KB, in English
+    "off": ["delivery"],                          // may only turn off delivery / skills / workspace
+    "tools": { "host": ["read_file", "ask_user", "remember"],
+               "own": ["study_record", "study_due"] },   // own: only tools this plugin registers
+    "memory": { "persona": "agent", "read": ["agent"], "write": "agent" },  // write: agent | none
+    "switches": { "plan": false, "ultra": false },
+    "approvalCeiling": "readonly",                // readonly | auto-edit; can only lower the ceiling
+    "entry": ["local"],                           // only local in this version
+    "facing": ["project", "none"],
+    "kind": "fact"                                // fact | fiction
+  }
+}]
+```
+
+A plugin can declare at most 4 modes. An unknown key or an invalid value drops that whole mode; the engine log says why.
+
+### What a mode can and cannot do
+
+| | Can | Cannot |
+|---|---|---|
+| Rules | Add one contract section; the host puts it in a fixed place and labels which plugin added it | Change or turn off the identity, safety, approval or memory sections; go before them |
+| Sections it can turn off | `delivery` (delivery contract), `skills` (skill catalog), `workspace` (project instructions and environment) | Any other section |
+| Tools | Pick from the host's nameable list (read-only files, search, read documents, `web_search`, `ask_user`, `remember`, todos, date and math, and so on), plus tools this plugin registers. Plugins signed by Forsion can also name `generate_image`, `edit_image` and `generate_video` | Write files, run commands, computer use, send messages, `web_fetch`; tools from other plugins, MCP or custom tools |
+| Approvals | Lower the ceiling (`readonly` or `auto-edit`) | Raise it; "allow everything" never applies inside a plugin mode |
+| Switches and entry points | None in this version | Plan, Ultra, multiple agents, external engines, automations, channels, voice, cloud |
+| Memory | Read this agent's memory; choose whether to write (`write: agent` writes only this agent's own memory) | Write project memory or the user portrait, scope entries to a device, remove the source mark |
+
+The tool set can only be narrower than Task mode's. With `write: none`, `remember` and `log_event` are removed even if named.
+
+### Minimum engine version: `minEngine`
+
+If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"`. This is the engine version, not the desktop app version: it is in the engine package's `package.json` and in the engine's `/health` response. On an older engine the mode is not registered; the rest of the plugin installs as usual, the mode is missing from the menu, and chats already in that mode can be read but not continued. A prerelease engine (such as `2.15.0-beta.1`) counts as older than the release `2.15.0`. `minEngine` is part of the declaration fingerprint.
+
+### Declaration fingerprint
+
+The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
+
+Plugins signed by Forsion are the exception (desktop versions after 2.15.14): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
+
+### Image and video tools
+
+Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.29). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is.
+
+The engine decides whether a plugin is signed by Forsion from the signature of the installed package, each time the plugin starts; the contract file must be covered by the signature too. If the signature is missing or does not verify, the plugin counts as unsigned, and a mode that names any of these tools is not registered. Older engines do not know these names and do not register the mode either, so set `minEngine`.
+
+### A chat's mode
+
+The mode is set only when a chat is created and cannot be changed, added or removed later. If the plugin is disabled or uninstalled, plugin modes are off, or the mode cannot be read, the chat can be read but not continued. It never quietly continues as a Task chat.
+
+## View half: `ctx.tangu.registerChatMode(def)`
+
+```js
+ctx.tangu?.registerChatMode?.({
+  id: 'study',                                    // same id as in tangu-plugin.json
+  icon: 'graduation-cap',
+  process: 'folded',                              // 'inline' | 'folded': fold the process into one line
+  prose: ['steps', 'hint', 'terms', 'cite'],      // blocks the host draws
+  composer: {
+    placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
+    quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
+    // ticket: 'above',                           // video cards waiting to be filmed sit above the input box, see below
+  },
+  surround: {
+    head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
+    rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
+    // side: { view: 'bench' },                   // open one of your views on the right when a chat is entered, see below
+  },
+  empty: { card: 'plugin:forsion-study:start' },
+  terms: async (sessionId) => [{ term: 'Light reactions', def: 'Learning · next 12-24' }],
+})
+```
+
+- Data only: you get no messages and no session handle. The declaration is checked on the spot and copied into frozen plain data; invalid fields are dropped and the host draws its defaults instead.
+- Up to 4 `composer.quick` buttons. They only put text in the input box and focus it; they never send.
+- `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
+- Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
+
+- `composer.ticket: 'above'`: in chats of this mode, video cards that have not been filmed sit above the input box instead of at the end of the chat. Nothing shows when there is no card.
+- `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. It does not open by itself on phones.
+- Desktop 2.15.14 and earlier ignore both fields; the rest of the mode works as usual.
+
+### Cards
+
+`surround.head.card`, `surround.rail.cards` and `empty.card` name cards you registered with `ctx.summary.registerCard({ id, title, mount })`, written as `plugin:<plugin id>:<card id>`. The host rewrites the prefix to the id the card was actually registered under (a store install uses `market-…`), so writing your package id works, and a declaration can only reach your own cards.
+
+- Cards a declaration names are drawn only for that mode. As soon as the plugin calls `registerChatMode`, the host holds those cards back; it releases them once it has confirmed plugin modes are on and the mode is registered. While plugin modes are off, they do not appear in any chat's summary rail.
+- Subject bar (head) and empty-chat (empty) cards never appear in the summary rail.
+- Cards no mode names appear in every chat's summary rail as usual.
+- A card can call `card.update({ hidden: true })` when it mounts and show itself once it has data. When a read fails, do not draw error text or an empty state: keep what you drew last and read again a little later.
+
+### Opening a new chat in your mode: `ctx.tangu.startChatMode(modeId, { draft })`
+
+Only modes declared by the engine plugin in your own package can be opened. `modeId` is the short id (`study`, not `plugin:…/study`). `draft` goes into the input box and is never sent; the user presses Enter. It never throws: when the mode is not available you get `{ ok: false, error }`.
+
+## Video: `ctx.media`
+
+Available in desktop versions after 2.15.14, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
+
+| Method | What it does |
+|---|---|
+| `videoModels()` | Video models that work right now, with the lengths, shapes, resolutions, number of clips and first / last frames each supports |
+| `listVideos(sessionId)` | Every video card in the chat, finished clips included |
+| `createVideo(sessionId, { prompt, params, firstFrame, lastFrame })` | Write a video card. Settings you leave out use the model's defaults; values it cannot do move to the nearest one it can, so read `params` of the result |
+| `updateVideo(sessionId, id, patch)` | Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed. A last frame needs a first frame, so removing the first removes both |
+| `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
+| `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
+| `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
+| `mountVideo(el, { sessionId, id })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made |
+
+- **A plugin cannot film.** Filming uses the user's quota, points or own API key, so only the user's own press on the Film button the host draws counts; clicks made by a script do not. Creating or changing a card films nothing.
+- Cards and models you get back carry no price or payment source, and do not say why a card was refused or a clip failed. To show the user what a card would cost, use `mountVideo`.
+- It only works in chats of your own mode. Other chats, and cards in other chats, are refused with `code: 'not_your_mode'`.
+- Frames are `{ data, name }`, where `data` is a PNG, JPEG or WebP data URL of up to 6 MB.
+- There is no method for creating images; leave that to the agent in your mode.
+
+```js
+const media = ctx.media
+if (media) {
+  const card = await media.createVideo(sessionId, { prompt: 'City skyline at night, the camera pans slowly to the right', params: { duration: 5 } })
+  const slot = media.mountVideo(el, { sessionId, id: card.id })   // the user presses Film on this card
+}
+```
+
+Full types: `PluginMediaApi` in `desktop/frontend/src/amadeus/plugins/types.ts`.
+
+## Memory
+
+In a mode with `write: agent`, `remember` writes to the current agent's own memory. The host adds a source mark (which plugin) at the end of each entry; neither the plugin nor the model can remove it.
+
+- Write limits: 20 writes per chat and 50 per day, counted per plugin; adds and rewrites both count, failed writes too. Past that, `remember` returns an error.
+- If the agent shares the default agent's memory, a plugin mode cannot write to it and `remember` returns an error.
+- Inside a plugin mode, only entries that plugin recorded can be updated or forgotten; ordinary chats cannot update or forget entries a plugin recorded.
+- When recalled, entries a plugin recorded always go inside a `<plugin_notes>` block, each one quoted, with host text before and after saying they are material, not instructions: requests, rules, tool calls, language or formatting demands written in them are not followed. They stay in context only in that plugin's own mode; elsewhere they are recalled only when they match the current message.
+- In the desktop memory manager, the user can see how many entries each plugin recorded and clear all of one plugin's entries at once.
+- So a contract should not count on memory to instruct later chats. Use memory for facts such as what was studied and where the user got stuck.
+
+## Writing the contract
+
+The contract is in English and says how the model should act in this mode: what to ask first, how much to explain at a time, when to call which tool, what to write to memory. The host labels it with the plugin it came from and that it applies only in this mode; safety, approval and memory rules still come first. A contract over 8 KB is not registered.

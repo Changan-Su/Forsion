@@ -6,7 +6,7 @@ import { PNG } from 'pngjs';
 import { HOST_TOOLS } from './hostExec.js';
 import type { ToolContext } from './toolTypes.js';
 
-// view_image 的接线:大图缩了再进上下文并报前后尺寸;小图、坏图、非图片走的还是原来那条路(文案逐字不变)。
+// view_image 的接线:大图缩了再进上下文并报前后尺寸;格式由内容决定，截断图不回灌。
 
 const tempDirs: string[] = [];
 afterEach(async () => { await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true }))); });
@@ -38,6 +38,44 @@ const untouched = (name: string, mime: string, bytes: Buffer) =>
   `Loaded image ${name} (${mime}, ${(bytes.length / 1024).toFixed(0)} KB). The image itself has been provided to you as content — answer from it directly; do not try to read_file it.`;
 
 describe('view_image 缩图接线', () => {
+  // One 24-bit pixel and one padding byte, with a 40-byte BITMAPINFOHEADER.
+  function bmp() {
+    const bytes = Buffer.alloc(58);
+    bytes.write('BM');
+    bytes.writeUInt32LE(bytes.length, 2);
+    bytes.writeUInt32LE(54, 10);
+    bytes.writeUInt32LE(40, 14);
+    bytes.writeInt32LE(1, 18);
+    bytes.writeInt32LE(-1, 22);
+    bytes.writeUInt16LE(1, 26);
+    bytes.writeUInt16LE(24, 28);
+    bytes[56] = 255;
+    return bytes;
+  }
+  it('recognizes a complete top-down BMP without a file extension hint', async () => {
+    const bytes = bmp();
+    expect((await view('pixel.bin', bytes)).images).toEqual([`data:image/bmp;base64,${bytes.toString('base64')}`]);
+  });
+  it('requires the full three-byte palette and padded row of a 1-bit core BMP', async () => {
+    const bytes = Buffer.from('424d2400000000000000200000000c0000000100010001000100000000ffffff80000000', 'hex');
+    expect((await view('core.bmp', bytes)).images).toHaveLength(1);
+    bytes.writeUInt32LE(31, 10);
+    expect((await view('overlap.bmp', bytes)).images).toEqual([]);
+  });
+  it.each([
+    ['missing DIB', 14, 0], ['truncated DIB', 14, 124], ['header overlap', 10, 50],
+    ['missing row padding', 10, 55], ['zero width', 18, 0], ['zero height', 22, 0],
+    ['missing row', 22, 2], ['invalid planes', 26, 2], ['invalid bit depth', 28, 3],
+    ['missing palette', 28, 8], ['invalid compression', 30, 1], ['wrong image size', 34, 8],
+  ] as const)('does not send a malformed BMP (%s) to the model', async (_, offset, value) => {
+    const bytes = bmp();
+    if (offset === 26 || offset === 28) bytes.writeUInt16LE(value, offset);
+    else bytes.writeUInt32LE(value, offset);
+    const result = await view('broken.bin', bytes);
+    expect(result.images).toEqual([]);
+    expect(result.text).toContain('unsupported image format');
+  });
+
   it('小图:原样送、文案不变', async () => {
     const bytes = shot(640, 480, 0);
     const r = await view('small.png', bytes);
@@ -58,11 +96,18 @@ describe('view_image 缩图接线', () => {
     expect(r.text.endsWith('do not try to read_file it.')).toBe(true);
   });
 
-  it('损坏的大 .png:不多出新的报错,照旧原样送', async () => {
+  it.each(['wrong.jpg', 'unknown.bin'])('uses bytes and leaves %s unchanged', async name => {
+    const bytes = shot(12, 12, 0);
+    const r = await view(name, bytes);
+    expect(r.images).toEqual([`data:image/png;base64,${bytes.toString('base64')}`]);
+    expect(await fs.readFile(path.join(tempDirs.at(-1)!, name))).toEqual(bytes);
+  });
+
+  it('rejects a truncated PNG before sending it', async () => {
     const bytes = Buffer.concat([shot(64, 64, 0).subarray(0, 33), Buffer.alloc(300_000, 0x5a)]);
     const r = await view('broken.png', bytes);
-    expect(r.images).toEqual([`data:image/png;base64,${bytes.toString('base64')}`]);
-    expect(r.text).toBe(untouched('broken.png', 'image/png', bytes));
+    expect(r.images).toEqual([]);
+    expect(r.text).toContain('invalid or truncated image');
   });
 
   it('不是图片 / 文件不存在:原来的报错,不收图', async () => {

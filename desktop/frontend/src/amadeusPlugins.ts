@@ -1,11 +1,14 @@
+import { setXuanDiscovery } from '@amadeus/blocks/excalidraw/xuanSource'
+import { announcePluginRuntimeChanged } from './pluginRuntimeCheck'
 import { amadeusAvailable } from './features/runtime'
 /** 桌面壳的 Amadeus 插件装载(vendored pluginStore 保持与独立版同构,桌面差异全部收在这里):
  *  - 选择性安装 builtins:callout 标注 + 字数统计。跳过 core-commands(指向未挂载的 Amadeus 面板/与壳重复)、
  *    outline(壳有原生大纲视图)、extra-themes(其 [data-theme=…] 选择器在桌面 EditorScope 下永不命中)。
  *  - 插件贡献的 commands 桥进 engine 命令面板(全局可见,id 前缀 amadeus:)。
  *  - 插件 API 的 openSearch/openSwitcher(uiStore.palette)映射到桌面等价物,外部插件不改也能用。 */
-import { applyPluginEnableStamp, FILE_OPENERS_KEY, PLUGIN_ENABLE_STAMP_KEY, syncFileOpeners, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { builtInXuanPlugin, applyPluginEnableStamp, externalInventoryComplete, externalPluginsLoaded, FILE_OPENERS_KEY, PLUGIN_ENABLE_STAMP_KEY, syncFileOpeners, usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
+import { databaseCore } from '@amadeus/plugins/databaseCore'
 import { calloutBlocks, wordCount } from '@amadeus/plugins/builtins'
 import { voiceInputPlugin } from './dictation/voiceInputPlugin'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -16,6 +19,7 @@ import { translate } from './i18n'
 import { installPluginCommandBridge } from './pluginCommandBridge'
 import { followMainWindowSpaceHealth, pluginProblemsForAgent, pluginReportForAgent } from './pluginSpaceHealth'
 import { followHostDenials } from '@amadeus/plugins/hostDenials'
+import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { windowKind } from './windowKind'
 import { openSearchView } from './amadeusCommands'
 import { syncPluginViews } from './pluginViews'
@@ -37,9 +41,17 @@ function enqueueReconcile<T>(job: () => Promise<T>): Promise<T> {
   return next
 }
 
+let mobileExtensionUpdates: BroadcastChannel | undefined
+
 export function installAmadeusPlugins(): void {
   if (installed) return
   installed = true
+  if (window.tangu?.mobile && typeof BroadcastChannel !== 'undefined') {
+    mobileExtensionUpdates = new BroadcastChannel('forsion-mobile-extensions')
+    mobileExtensionUpdates.onmessage = ({ data }) => {
+      if (typeof data === 'string') applyExtensionsChanged(data)
+    }
+  }
   syncPluginViews() // 插件视图桥先就位:随后的 init/loadExternal 里注册的视图第一时间进 LCL 注册表
   // Calendar keeps its native Space and saved layout; CoreViewSlot replaces only its renderers.
   installPluginStatusBridge() // 状态条项桥同理(→ 全局状态栏)
@@ -86,7 +98,7 @@ export function installAmadeusPlugins(): void {
   })
   const store = usePluginStore.getState()
   // 官方「语音输入」(全局听写):只在主进程给了 window.tangu.dictation 的桌面(macOS / Windows)注册,与 Amadeus 在不在无关。
-  store.init([...(amadeusAvailable() ? [calloutBlocks, wordCount] : []), ...(window.tangu?.dictation ? [voiceInputPlugin] : [])])
+  store.init([builtInXuanPlugin(), ...(amadeusAvailable() ? [calloutBlocks, wordCount, databaseCore] : []), ...(window.tangu?.dictation ? [voiceInputPlugin] : [])])
   pluginsReady = enqueueReconcile(() => store.loadExternal()).then(() => {
     // 捆绑包内嵌的 Space 引用插件自己的视图,必须等插件装完(视图已注册)才过得了 parseSpaceJson 的
     // isViewRegistered 闸 —— bootstrapEngine 那次 loadUserSpaces 跑在插件之前,注定被「未注册视图」跳过。
@@ -94,17 +106,27 @@ export function installAmadeusPlugins(): void {
     // 动态 import:userSpaces → spaces.tsx 在模块顶层读 window,静态引会把它拖进 Composer2 的
     // node 环境单测(ReferenceError: window is not defined)。这里只在真装载完时才需要它。
     const spacesLoaded = import('./userSpaces').then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })
+    void spacesLoaded.catch(() => {})
     // 启动期自动激活的插件不弹检查卡(不伏击):只实测本地两类前置(设置 / 授权),确有未满足才投一次 Inbox;
     // 徽标常驻设置页。check 类(可能打远端)启动期不跑,见 pluginOnboardingStore 文件头。
     const s = usePluginStore.getState()
     for (const p of s.plugins) if (s.activeIds.includes(p.id)) void evaluateAndNudge(p)
     // 插件声明的商店来源:主窗装载落定后才报(别的窗口可能没装外置插件,报上去就是「一个都没有」)
     if (windowKind() === 'main') void import('./storeSourcesSync').then((m) => m.startStoreSourceSync())
+    // 订阅的插件拓展换设备装回来(商店,services/marketSubscriptions.ts):主窗、且这次启动开着「插件拓展」才加载;关着(缺省)不发一个请求
+    if (windowKind() === 'main' && addonsEnabled()) {
+      if (externalPluginsLoaded() && !window.tangu?.sandbox) {
+        void import('./amadeus/plugins/addons/rebaseState').then((m) => m.recoverPendingAddonRecords(() => usePluginStore.getState().plugins, externalInventoryComplete))
+      }
+      void import('./services/marketSubscriptions').then((m) => m.startSubscriptionRestore())
+    }
     // 插件沙箱:装载落定 = 卡片从「启动中」变成「运行中 / 失败」,并落到插件的 Space(等配方扫完:插件 Space 是这一遍才注册上的)
     if (window.tangu?.sandbox && windowKind() === 'main') {
       void spacesLoaded.catch(() => {}).then(() => import('./sandbox/sandboxWindow')).then((m) => m.sandboxPluginsLoaded())
     }
   })
+  setXuanDiscovery(pluginsReady)
+  if (windowKind() === 'main') { const ready = pluginsReady; void import('./orgUnitDesk').then((m) => m.startOrgUnitDesk(ready)) } // 个人和组织的 Unit 的配合
 
   // 插件 commands → engine 命令面板(全局可见;id 前缀 amadeus:)+ 插件默认键的生效判定。差量同步,见 pluginCommandBridge.ts。
   installPluginCommandBridge()
@@ -119,11 +141,23 @@ export function installAmadeusPlugins(): void {
   })
 }
 
-type ExtensionKind = 'amadeus-plugin' | 'space' | 'theme'
+type ExtensionKind = 'plugin-runtime' | 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
-export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = []): void {
-  window.tangu?.requestMainAction?.('extensions-changed', JSON.stringify({ type, ids }))
+/** `opts.addonEngine`:换的是带工具 / 技能的拓展(或换上 / 换回让它带上 / 去掉了引擎那一半):主窗口让引擎重扫再点名(第 5 期第 6 步)。 */
+export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = [], restoreHolds?: readonly unknown[], opts?: { addonEngine?: boolean }): void {
+  if (type === 'plugin-runtime') return announcePluginRuntimeChanged()
+  const payload = JSON.stringify({ type, ids, restoreHolds, ...(opts?.addonEngine ? { addonEngine: true } : {}) })
+  mobileExtensionUpdates?.postMessage(payload)
+  window.tangu?.requestMainAction?.('extensions-changed', payload)
+}
+
+export function reloadInstalledPlugin(id: string): Promise<void> {
+  installAmadeusPlugins()
+  return enqueueReconcile(async () => {
+    await usePluginStore.getState().reloadOne(id, { strict: true, force: true })
+    announceExtensionsChanged('amadeus-plugin', [id])
+  })
 }
 
 /** 本窗全量重载外置插件,并把「新装 / 版本变了 / 没了」的 id 广播出去。同版本换了代码比不出来,所以
@@ -144,14 +178,25 @@ export function reloadPluginsAndAnnounce(opts?: { all?: boolean; also?: string[]
 
 /** 收方:只重载点名的 id —— 不能 reloadExternal,它会先拆掉**全部**插件,连带关掉用户开着的插件视图。 */
 function applyExtensionsChanged(payload?: string): void {
-  let change: { type?: unknown; ids?: unknown }
+  let change: { type?: unknown; ids?: unknown; restoreHolds?: unknown; addonEngine?: unknown }
   try { change = JSON.parse(payload || '') } catch { return }
+  // LocalPluginCheck observes these directly. Never reload views or spaces for a runtime check.
+  if (change.type === 'plugin-runtime') return
   if (change.type === 'theme') {
     void import('./stores/themeStore').then((m) => m.useTheme.getState().reloadThemes())
     return
   }
   const ids = Array.isArray(change.ids) ? change.ids.filter((x): x is string => typeof x === 'string') : []
-  void enqueueReconcile(() => Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e)))))
+  void enqueueReconcile(async () => {
+    if (change.type === 'amadeus-plugin' && ids.length === 1 && Array.isArray(change.restoreHolds)) {
+      const { receiveRestoreHolds } = await import('./amadeus/plugins/addons/absorbs')
+      const current = usePluginStore.getState().plugins.find((p) => p.id === ids[0])
+      if (current) receiveRestoreHolds(current, change.restoreHolds)
+    }
+    await Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e))))
+    // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起),或「让 Tangu 适配」换上 / 换回了这种拓展(第 6 步):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
+    if (change.addonEngine === true) void import('./amadeus/plugins/addons/engineHalf').then((m) => m.addonEngineReinstalled())
+  })
     // 捆绑包内嵌 Space 要等插件视图注册完才过得了闸;space 类型没有 id,直接重扫。
     .then(() => import('./userSpaces'))
     .then(async (m) => { await m.loadUserSpaces(); m.settleAsyncStartupSpace() })

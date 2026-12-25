@@ -54,7 +54,7 @@ if ($shot) {
     ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim())
 }
 
-exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
+exports.checkWindowsCaption = async ({ app, win, check, closed, shots, openMenu, closeMenu }) => {
   const evidence = { platform: process.platform, release: require('node:os').release(), cases: [] }
   const cases = [
     { name: 'normal', zoom: 1 }, { name: 'normal-110', zoom: 1.1 },
@@ -75,7 +75,7 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
     }, c.zoom)
     await win.waitForTimeout(500)
     await win.locator('#tocmsg-u1 .att-tile--img img').first().click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     const g = await win.evaluate(() => {
       const root = document.documentElement, overlay = navigator.windowControlsOverlay
@@ -87,7 +87,7 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
       const captionWidth = area && innerWidth - area.right
       return { width: innerWidth, overlay: overlay?.visible, area: area?.toJSON(), captionWidth,
         reserved: parseFloat(root.style.getPropertyValue('--windows-caption-width')), marker: root.hasAttribute('data-tab-titlebar'),
-        compact: !!document.querySelector('.iv.is-compact'), more: !!document.querySelector('.iv-more'), buttons,
+        compact: !!document.querySelector('.forsion-image-viewer.is-compact'), more: !!document.querySelector('.iv-more'), buttons,
         points: [...buttons, ...['minimize', 'maximize', 'close'].map((name, i) => ({ name, x: area.right + captionWidth * (i + .5) / 3, y: area.height / 2 }))] }
     })
     check(`${c.name}: real Windows caption geometry is active`, g.marker && g.overlay && g.captionWidth > 100 && Math.abs(g.reserved - g.captionWidth) < 1, g)
@@ -101,17 +101,17 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
     const native = exports.probeCaption(meta.handle, g.width, g.points, shots ? path.join(shots, `windows-${c.name}.png`) : '')
     check(`${c.name}: viewer buttons receive native client input`, g.buttons.every(b => native.hits.some(h => h.name === b.name && h.hit === 1)), native)
     check(`${c.name}: native minimize/maximize/close stay reachable`, ['minimize', 'maximize', 'close'].every((name, i) => native.hits.some(h => h.name === name && h.hit === [8, 9, 20][i])), native)
+    let nativeMenu
     if (c.compact) {
-      await win.locator('.iv-more .iv-btn').click()
-      await win.locator('.iv-menu').waitFor()
-      // 对话里有 ≥2 张图:窄窗「更多」= 全部图片、复制、下载(#843)
-      check(`${c.name}: More menu opens`, await win.locator('.iv-menu button').count() === 3)
-      await win.keyboard.press('Escape')
+      const points = await openMenu(c.name)
+      nativeMenu = exports.probeCaption(meta.handle, g.width, points, shots ? path.join(shots, `windows-${c.name}-menu.png`) : '')
+      check(`${c.name}: menu items receive native client input`, points.every(item => nativeMenu.hits.some(hit => hit.name === item.name && hit.hit === 1)), nativeMenu)
+      await closeMenu(c.name)
     }
     await win.locator('.iv-tools > button:last-child').click()
     await closed()
     check(`${c.name}: viewer close keeps the chat window alive`, !win.isClosed() && await win.locator('#tocmsg-u1').count() === 1)
-    evidence.cases.push({ ...c, geometry: g, native, maximized: meta.maximized })
+    evidence.cases.push({ ...c, geometry: g, native, nativeMenu, maximized: meta.maximized })
   }
   if (shots) require('node:fs').writeFileSync(path.join(shots, 'windows-caption.json'), JSON.stringify(evidence, null, 2))
 }

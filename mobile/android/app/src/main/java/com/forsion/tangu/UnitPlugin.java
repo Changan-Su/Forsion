@@ -55,6 +55,7 @@ public class UnitPlugin extends Plugin {
     private UnitRegistrar registrar;
     private CallerTokens tokens;
     private UnitRelay relay;
+    private OwnUnitViewer pageViewer;
     /** 页面代数:每次 onPageStarted +1。CallSink 记下出生时的代数,不等就说明它属于已经不在的页面。 */
     private final AtomicInteger pageGen = new AtomicInteger();
     private final ExecutorService identityPool = Executors.newSingleThreadExecutor(r -> {
@@ -106,8 +107,8 @@ public class UnitPlugin extends Plugin {
         tokens = new CallerTokens(registrar, http, clock, log);
         relay = new UnitRelay(NativeConfig.apiBase(ctx), () -> NativeConfig.token(ctx), new UnitRelay.Tokens() {
             @Override
-            public String get(boolean force) throws UnitError {
-                return tokens.get(force);
+            public String get(boolean force, boolean existingCallerOnly) throws UnitError {
+                return tokens.get(force, existingCallerOnly);
             }
 
             @Override
@@ -122,6 +123,7 @@ public class UnitPlugin extends Plugin {
         new Handler(Looper.getMainLooper()).post(() -> getBridge().addWebViewListener(new WebViewListener() {
             @Override
             public void onPageStarted(WebView webView) {
+                if (pageViewer != null) pageViewer.dismiss();
                 pageGen.incrementAndGet();
                 int n = relay.cancelAll();
                 if (n > 0) Log.i(TAG, "[relay] page (re)load: cancelled " + n + " in-flight relayed request(s)");
@@ -130,7 +132,7 @@ public class UnitPlugin extends Plugin {
     }
 
     /** 「这台手机」:包里带了启动器才接上(没带 → 保留 id 的请求 bad_path)。 */
-    private static UnitRelay.Local localEngineRoute(Context ctx) {
+    static UnitRelay.Local localEngineRoute(Context ctx) {
         final com.forsion.tangu.localengine.LocalEngine engine = com.forsion.tangu.localengine.LocalEngine.get(ctx);
         if (!engine.available()) return null;
         return new UnitRelay.Local() {
@@ -146,6 +148,24 @@ public class UnitPlugin extends Plugin {
                 engine.requestEnded();
             }
         };
+    }
+
+    @PluginMethod
+    public void openOwnPage(PluginCall call) {
+        String id = call.getString("unitId");
+        if (!RelayPaths.isUnitId(id)) { call.reject("Invalid device"); return; }
+        getActivity().runOnUiThread(() -> {
+            if (pageViewer != null) pageViewer.dismiss();
+            pageViewer = new OwnUnitViewer(getActivity(), id, call.getString("name", ""), call.getString("lanUrl"), tokens,
+                    () -> { if (pageViewer != null && !pageViewer.isShowing()) pageViewer = null; });
+            pageViewer.show();
+            call.resolve();
+        });
+    }
+
+    @Override protected void handleOnDestroy() {
+        if (pageViewer != null) pageViewer.dismiss();
+        super.handleOnDestroy();
     }
 
     @PluginMethod
@@ -220,7 +240,8 @@ public class UnitPlugin extends Plugin {
             }
         }
         String body = call.getData().has("body") && !call.getData().isNull("body") ? call.getString("body") : null;
-        UnitRelay.Req req = new UnitRelay.Req(call.getString("id"), call.getString("unitId"), call.getString("path"), call.getString("method"), headers, body);
+        boolean existingCallerOnly = Boolean.TRUE.equals(call.getBoolean("existingCallerOnly", false));
+        UnitRelay.Req req = new UnitRelay.Req(call.getString("id"), call.getString("unitId"), call.getString("path"), call.getString("method"), headers, body, existingCallerOnly);
         relay.start(req, new CallSink(call, req.id, pageGen.get()));
     }
 

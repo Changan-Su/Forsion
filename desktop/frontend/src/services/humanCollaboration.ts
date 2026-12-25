@@ -26,7 +26,8 @@ export const humanLegacy = (doc: Pick<HumanDocument, 'content' | 'history' | 've
  *  团队 / 群聊不发 —— 那一句会被每个成员收到,各改各的;外部引擎的会话里没有这个工具。 */
 export const humanRewritable = (c?: { execMode?: string; planMode?: boolean; groupChat?: boolean; teamSlug?: string; engineId?: string; soloEngineId?: string } | null): boolean =>
   !!c && c.execMode === 'host' && !c.planMode && !c.groupChat && !c.teamSlug && !c.engineId && !c.soloEngineId
-export interface HumanJump { at: number; edit?: boolean; changeId?: string }
+/** section:落在「我」的哪一格(设置 › 记忆 的「画像 · 管理」落在画像);缺省 = 协作说明(共识更新卡的深链)。 */
+export interface HumanJump { at: number; edit?: boolean; changeId?: string; section?: 'collab' | 'portrait' | 'memory' }
 export const HUMAN_CHANGED_EVENT = 'forsion:human-changed'
 export const humanTargetKey = (target: HumanTarget) => target.kind === 'agent' ? `agent:${target.slug}` : target.kind === 'human' ? `human:${target.file}` : `project:${target.sessionId}`
 const endpoint = (target: HumanTarget) => target.kind === 'agent' ? `/agent/agents/${encodeURIComponent(target.slug)}/human`

@@ -13,7 +13,7 @@ const now = Date.now()
 const day = 86_400_000
 const rows: MarketDetail[] = [
   { id: 'latex-suite', type: 'amadeus-plugin', source: 'github', publisher: 'official', name: 'LaTeX Suite', iconUrl: ICON_A, summary: '在笔记中补全公式、跳转占位符，并提供结构化数学编辑工具。', author: 'Forsion Labs', installSlug: 'latex-suite', downloads: 1847, latestVersion: '1.4.2', tags: ['数学', '写作', 'Amadeus'], createdAt: new Date(now - 42 * day).toISOString(), updatedAt: new Date(now - day).toISOString(), githubRepoUrl: 'https://github.com/example/latex-suite', readme: '# LaTeX Suite\n\n为数学、研究与技术写作准备的编辑增强。\n\n## 主要能力\n\n- 公式环境补全\n- 占位符导航\n- 行内与块级数学输入\n\n## 使用方式\n\n安装后在任意 Amadeus 页面输入数学内容即可。' },
-  { id: 'research-agent', type: 'agent', source: 'zip', name: 'Research Companion', summary: '整理资料、对照来源并把研究过程沉淀为可继续工作的笔记。', author: 'Lin Chen', installSlug: 'research-companion', downloads: 963, latestVersion: '2.1.0', tags: ['研究', '资料整理'], createdAt: new Date(now - 18 * day).toISOString(), updatedAt: new Date(now - 2 * day).toISOString(), readme: '# Research Companion\n\n适合长周期研究任务的 Agent。' },
+  { id: 'research-agent', storefront: { rank: 1, topic: 'agents', zh: '归纳课题资料', en: 'Organize project research' }, type: 'agent', source: 'zip', name: 'Research Companion', summary: '整理资料、对照来源并把研究过程沉淀为可继续工作的笔记。', author: 'Lin Chen', installSlug: 'research-companion', downloads: 963, latestVersion: '2.1.0', tags: ['研究', '资料整理'], createdAt: new Date(now - 18 * day).toISOString(), updatedAt: new Date(now - 2 * day).toISOString(), readme: '# Research Companion\n\n适合长周期研究任务的 Agent。' },
   { id: 'mindmap', type: 'amadeus-plugin', source: 'github', name: 'Mindmap', iconUrl: ICON_B, summary: '把页面块组织成可编辑的思维导图，并保留与原文的双向联系。', author: 'Forsion Community', installSlug: 'mindmap', downloads: 742, latestVersion: '1.8.3', tags: ['可视化', '知识管理'], createdAt: new Date(now - 30 * day).toISOString(), updatedAt: new Date(now - 3 * day).toISOString(), githubRepoUrl: 'https://github.com/example/mindmap', readme: '# Mindmap\n\n从现有笔记创建可继续编辑的思维导图。' },
   { id: 'writing-space', type: 'space', source: 'zip', name: 'Longform Writing', summary: '为长文写作准备的三栏空间，组合资料、正文与对话助手。', author: 'Mori Studio', installSlug: 'longform-writing', downloads: 516, latestVersion: '1.2.0', tags: ['写作', 'Space'], createdAt: new Date(now - 8 * day).toISOString(), updatedAt: new Date(now - 4 * day).toISOString(), readme: '# Longform Writing\n\n安装后会在功能栏中增加一个写作空间。' },
   { id: 'source-check', type: 'skill', source: 'github', publisher: 'developer', name: 'Source Check', iconUrl: ICON_BROKEN, summary: '检查文稿中的事实陈述、来源完整性和相互矛盾的引用。', author: 'Aster Lab', installSlug: 'source-check', downloads: 408, latestVersion: '0.9.4', tags: ['事实核查', '引用'], createdAt: new Date(now - 6 * day).toISOString(), updatedAt: new Date(now - 5 * day).toISOString(), githubRepoUrl: 'https://github.com/example/source-check', readme: '# Source Check\n\n选中文稿后运行该 Skill。' },
@@ -22,8 +22,18 @@ const rows: MarketDetail[] = [
   { id: 'daily-review', type: 'skill', source: 'zip', publisher: 'official', name: 'Daily Review', summary: '回顾当天的会话、任务和笔记，生成一份可继续编辑的日总结。', author: 'Yue Zhou', installSlug: 'daily-review', downloads: 184, latestVersion: '1.1.0', tags: ['复盘', '效率'], createdAt: new Date(now - 4 * day).toISOString(), updatedAt: new Date(now - 4 * day).toISOString(), readme: '# Daily Review\n\n每天结束时运行，整理当天的工作。' },
 ]
 
+// 安装卡说明插件权限 / 商店审核标(?review):LaTeX Suite 是没装的首方插件,Calendar Tools 标未审核;?mobile = 手机端文案。
+// 缺省下 Mindmap 是不带代码的包:列表卡上直接装;Calendar Tools 带代码,第一次装走确认,失败后的「重试」直接装
+// (并发安装那条检查要两张卡同一拍点下去)。window.__marketInstallCalls 记下发出的安装。
+const harnessQuery = new URLSearchParams(location.search)
+const reviewFixture = harnessQuery.has('review')
+for (const row of rows) {
+  if (row.id === 'mindmap' && !reviewFixture) row.hasCode = false
+  if (row.id === 'calendar-tools' && reviewFixture) row.reviewed = false
+}
+
 const installed: Record<string, Array<{ slug: string; version: string | null }>> = {
-  'amadeus-plugin': [{ slug: 'latex-suite', version: '1.3.0' }],
+  'amadeus-plugin': reviewFixture ? [] : [{ slug: 'latex-suite', version: '1.3.0' }],
   skill: [{ slug: 'daily-review', version: '1.1.0' }],
 }
 
@@ -166,6 +176,7 @@ const bridge = {
   },
   marketInstalled: async () => installed,
   marketInstall: async (id: string, _version?: string, expect?: { type?: string; ack?: { scripts: number; audit: boolean } }) => {
+    ;((window as unknown as { __marketInstallCalls?: string[] }).__marketInstallCalls ??= []).push(id)
     const fromSource = findSourceItem(id)
     if (fromSource) {
       emit({ id, phase: 'resolve' }); await tick(200)
@@ -209,6 +220,6 @@ const bridge = {
   openAccountCenter: async () => ({ ok: true }),
 }
 
-;(window as unknown as { tangu: typeof bridge }).tangu = bridge
+;(window as unknown as { tangu: typeof bridge }).tangu = harnessQuery.has('mobile') ? { ...bridge, mobile: true } as typeof bridge : bridge
 document.documentElement.dataset.platform = 'mac'
 

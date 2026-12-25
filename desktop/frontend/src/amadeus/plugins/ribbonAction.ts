@@ -1,9 +1,9 @@
-import { Gift, type LucideIcon } from 'lucide-react'
+import { Bot, Gift, Tent, type LucideIcon } from 'lucide-react'
 import { removeRibbonIcon, useRibbonStore } from '@lcl/engine'
 
 export const RIBBON_ACTION_PREFIX = 'rb-plugin-'
-// ponytail: 只给首方包,现在只有活动中心一个用户;要第二个图标时在这里加一个词
-const ICONS: Record<string, LucideIcon> = { gift: Gift }
+// First-party actions only.
+const ICONS: Record<string, LucideIcon> = { gift: Gift, bot: Bot, tent: Tent }
 
 export interface RibbonActionOpts {
   id: string

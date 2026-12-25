@@ -1,4 +1,5 @@
-/* 对话里的沙箱卡(PluginSandboxCard.tsx;外壳是任务卡 .t2-taskcard,这里只补状态签与事实行) */
+/* 对话里的沙箱卡(PluginSandboxCard.tsx;外壳是任务卡 .t2-taskcard,这里只补状态签、事实行与提示) */
+.sbx-card .t2-taskcard-note { overflow-wrap: anywhere; }
 .sbx-tag-run { color: var(--accent-ink, var(--accent)); background: var(--accent-light); }
 .sbx-tag-bad { color: var(--danger); background: var(--danger-light); }
 .sbx-facts { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -18,6 +19,6 @@
   border-radius: var(--radius-sm, 8px); box-shadow: 0 0 0 1px var(--border-light, rgba(127, 127, 127, 0.18));
 }
 .sbx-rail-shot[data-off] img { opacity: 0.45; filter: grayscale(1); }
-.sbx-rail-shot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sbx-rail-shot:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-ink); outline-offset: 2px; }
 .sbx-rail-fact { font-size: var(--ui-font-caption, 12px); gap: 9px; padding: 3px 0; }
 .sbx-rail-note { font-size: var(--ui-font-caption, 12px); color: var(--text-muted); padding: 4px 0 2px; overflow-wrap: anywhere; }

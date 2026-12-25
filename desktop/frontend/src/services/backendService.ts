@@ -4,10 +4,13 @@ import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contr
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, UIStateSeenRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseRuntimeRound, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, PluginTemplateDraftResult, MarketAutomationDraftResult, AutomationExportResult, PluginTemplateList, PluginTemplateOpResult, TriggerSourceInfo,
   BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
+import { memberEngineRefuses, memberRefusal } from './engine/memberRoutes'
+
+export { memberEngineRefuses }
 import { fetchOpts, type EngineTarget } from './engine/targets'
 import { targetCaps, type TargetCaps } from './engine/targetCaps'
 import { classify, noteReachable, noteVerdict } from './engine/health'
@@ -21,6 +24,7 @@ import { LOCAL_ONLY_CODE, localOnlyMessage, remoteRefusalMessage } from './local
 import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { VideoModel, VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -39,6 +43,7 @@ export async function request<T>(t: EngineTarget, path: string, init?: RequestIn
 async function requestResponse(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions, etag?: string): Promise<Response> {
   // home 目标的第三参与改造前逐字一致(opts 原样,可能是 undefined);非 home 恒带 target(401 分流,K6 §3.5)。
   // onUploadProgress(上传进度)两边都带上:authFetch 见到它改走 XHR。
+  if (memberEngineRefuses(t, path, init)) throw Object.assign(new Error(localOnlyMessage()), { status: 403, code: LOCAL_ONLY_CODE })
   const o = t.key === 'home' ? opts : fetchOpts(t, opts?.timeoutMs)
   const url = `${t.base}${path}`
   const headers = await t.headers(true)
@@ -79,6 +84,7 @@ async function requestResponse(t: EngineTarget, path: string, init?: RequestInit
 /** 头像 / 项目图标这类 blob 的 GET。home 与改造前逐字一致(两参);非 home 带目标键,让 401 拦截器知道是哪台拒的
  *  (§3.5 的 401 单一路径 —— 漏了第三参,unit 的 401 会被当成 home 的走本机过期流程)。 */
 async function blobFetch(t: EngineTarget, url: string): Promise<Response> {
+  if (url.startsWith(t.base) && memberEngineRefuses(t, url.slice(t.base.length))) return memberRefusal()
   const init = { headers: await t.headers(true) }
   const o = fetchOpts(t)
   return o ? authFetch(url, init, o) : authFetch(url, init)
@@ -107,6 +113,8 @@ export interface SyncRunResult {
   memory: 'pushed' | 'pulled' | 'in-sync' | 'skipped'
   logs: Array<{ date: string; pushed: number; pulled: number }>
   error?: string
+  /** 本机同步记录读不懂、这一轮整个跳过的槽(引擎 #1105):'USER.md' / 'human/' / 'human/Settings/' / 'human/.legacy-mirror.json' / 'agents/<slug>/'。没有就不带。 */
+  unreadable?: string[]
 }
 export interface SyncStatusResult {
   available: boolean
@@ -181,6 +189,12 @@ export async function synthesizeTts(
 // 与 run/用量(tangu)分叉。存量误标行由引擎 runMigration 按 run 证据归位(db/migrate.ts)。
 export const listSessions = (t: EngineTarget, archived = false) =>
   request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
+
+export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
+  request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
+    target, '/agent/sessions/usage-matches', {
+      method: 'POST', body: JSON.stringify({ app_id: AGENT_APP_ID, keys }),
+    }).then((result) => result.sessions)
 
 export const createSession = (
   t: EngineTarget,
@@ -278,6 +292,19 @@ export interface SavedAside { id: string; message_id: string | null; turns: Arra
 export const listAsides = (t: EngineTarget, sessionId: string) =>
   request<{ asides: SavedAside[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides`).then((r) => r.asides || [])
 
+/** Agent 私聊的自动话题(引擎 dm_message_topics):消息 → 话题名;没有行 = 没分。 */
+export interface DmTopicTag { messageId: string; topic: string; manual: boolean; at: number }
+export const listDmTopicTags = (t: EngineTarget, sessionId: string) =>
+  request<{ topics: DmTopicTag[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics`).then((r) => {
+    // 形状不对 = 不知道(抛,调用方留着上一次的),不当成「没有话题」
+    if (!r || !Array.isArray(r.topics)) throw new Error('bad dm-topics response')
+    return r.topics.filter((x) => x && typeof x.messageId === 'string' && typeof x.topic === 'string')
+  })
+export const renameDmTopic = (t: EngineTarget, sessionId: string, from: string, to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/rename`, { method: 'POST', body: JSON.stringify({ from, to }) })
+export const moveDmTopic = (t: EngineTarget, sessionId: string, messageIds: string[], to: string) =>
+  request<{ ok: boolean; changed: number }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/dm-topics/move`, { method: 'POST', body: JSON.stringify({ messageIds, to }) })
+
 export const deleteAside = (t: EngineTarget, sessionId: string, asideId: string) =>
   request<{ ok: boolean }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides/${encodeURIComponent(asideId)}`, { method: 'DELETE' })
 
@@ -297,6 +324,41 @@ export const getSessionCardMarks = (t: EngineTarget, sessionId: string) =>
 /** 按键并进(只加不减),回并好的整表。只发这次要记的几条,不发整表。 */
 export const postSessionCardMarks = (t: EngineTarget, sessionId: string, marks: Record<string, CardMarkRecord>) =>
   request<{ marks: Record<string, CardMarkRecord> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/card-marks`, { method: 'POST', body: JSON.stringify({ marks }) }, { timeoutMs: CARD_MARKS_TIMEOUT_MS }).then(cardMarksOf)
+
+// ── 视频单子(引擎 routes/videoTickets.ts)──
+const ticketPath = (id: string, act: string): string => `/agent/video-tickets/${encodeURIComponent(id)}/${act}`
+const ticketPost = <T>(t: EngineTarget, id: string, act: string, body: unknown = {}): Promise<T> =>
+  request<T>(t, ticketPath(id, act), { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: 60_000 })
+/** plugins = 替哪个插件包办事(它的引擎插件 id):引擎只放行它们自己的模式的会话。宿主自己的界面不带。 */
+const forPlugins = (plugins?: readonly string[]): string => (plugins ? `?plugins=${encodeURIComponent(plugins.join(','))}` : '')
+export interface VideoFrameInput { data: string; name?: string }
+export interface VideoTicketPatch { prompt?: string; params?: Partial<VideoParams>; first_frame?: VideoFrameInput | null; last_frame?: VideoFrameInput | null }
+export const listVideoTickets = (t: EngineTarget, sessionId: string, plugins?: readonly string[]) =>
+  request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets${forPlugins(plugins)}`, undefined, { timeoutMs: 20_000 })
+export const listVideoModels = (t: EngineTarget) =>
+  request<{ models: VideoModel[]; defaultModelId: string | null }>(t, '/agent/video-models', undefined, { timeoutMs: 20_000 })
+/** 插件建单:只出一张没拍的卡。 */
+export const createVideoTicket = (t: EngineTarget, sessionId: string, plugins: readonly string[], draft: VideoTicketPatch) =>
+  request<{ ticket: VideoTicket }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, { method: 'POST', body: JSON.stringify({ ...draft, plugins }) }, { timeoutMs: 60_000 })
+export const quoteVideoTicket = (t: EngineTarget, id: string, patch: VideoTicketPatch & { plugins?: readonly string[] }) =>
+  ticketPost<{ ticket: VideoTicket; quote: VideoQuote }>(t, id, 'quote', patch)
+export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
+  ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
+export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen', plugins?: readonly string[]) =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, act, plugins ? { plugins } : {})
+export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>
+  ticketPost<{ ticket: VideoTicket }>(t, id, 'derive', { kind, ...(lastFrame ? { last_frame: lastFrame } : {}) })
+/** 首尾帧和成片都要带登录头,`<img>` / `<video>` 直接指过去读不到 → 取成 blob。 */
+export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`, plugins?: readonly string[]): Promise<Blob> {
+  const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}${forPlugins(plugins)}`)
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+  return r.blob()
+}
+
+/** 把一条成片存下来(安卓走原生「存到下载」)。 */
+export async function saveVideoClip(t: EngineTarget, id: string, index: number, name: string): Promise<void> {
+  await saveResponseAs(name, new Response(await videoTicketFile(t, id, `clips/${index}`)))
+}
 
 /** 某会话名下的 Background Session(@讨论 / Historian 辅助讨论等隐藏子会话,含最新 run 供回放)。 */
 export interface BackgroundSessionInfo {
@@ -348,9 +410,10 @@ export interface ChatPage {
   missing: boolean
 }
 
-type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; page?: ChatPage }
-const decodeHistory = (r: HistoryResponse) =>
-  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], page: r.page })
+type HistoryResponse = { messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; ui_state_seen?: UIStateSeenRecord[]; page?: ChatPage }
+// ui_state_seen: absent = an engine without card receipts (#1097), which is not the same as none.
+const decodeHistory = (r: HistoryResponse): { messages: MessageRecord[]; failedRuns: FailedRunRecord[]; uiStateSeen?: UIStateSeenRecord[]; page?: ChatPage } =>
+  ({ messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], ...(Array.isArray(r.ui_state_seen) ? { uiStateSeen: r.ui_state_seen } : {}), page: r.page })
 
 function historyPath(sessionId: string, limit: number, before?: number, cursor?: ChatPageCursor) {
   const q = new URLSearchParams({ limit: String(limit) })
@@ -619,10 +682,24 @@ export const setModelContextWindow = (t: EngineTarget, modelId: string, contextW
 
 /** 全局压缩旋钮(引擎 config.json 的 compaction 段)。settings 只含已设字段;writable=false(云端 worker)时设置页不露。 */
 export const getCompactionSettings = (t: EngineTarget) =>
-  request<{ settings: { thresholdPercent?: number }; defaults: { thresholdPercent: number }; writable: boolean }>(t, '/agent/compaction')
-/** thresholdPercent:上下文占到窗口的 X% 就自动压缩(10–95;null = 交还缺省)。对下一条消息生效。 */
-export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent: number | null }) =>
-  request<{ settings: { thresholdPercent?: number } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
+  request<{ settings: { thresholdPercent?: number; topicMemory?: boolean }; defaults: { thresholdPercent: number; topicMemory?: boolean }; writable: boolean }>(t, '/agent/compaction')
+/** thresholdPercent:上下文占到窗口的 X% 就自动压缩(10–95;null = 交还缺省)。topicMemory:Agent 私聊的老消息按话题整理
+ *  (缺省开;老引擎没有这个字段)。对下一条消息生效。 */
+export const setCompactionSettings = (t: EngineTarget, patch: { thresholdPercent?: number | null; topicMemory?: boolean | null }) =>
+  request<{ settings: { thresholdPercent?: number; topicMemory?: boolean } }>(t, '/agent/compaction', { method: 'PUT', body: JSON.stringify(patch) })
+
+/** 本机引擎装着的插件模式(闸关 / 老引擎 / 非本机 → 空)。见 views/chatModes.ts。 */
+/** 引擎的插件模式闸开没开(读不到 / 老引擎 = 没开)。 */
+export const pluginModesGateOpen = (t: EngineTarget): Promise<boolean> =>
+  request<{ enabled?: boolean }>(t, '/agent/plugin-modes').then((r) => r?.enabled === true, () => false)
+
+/** 官方插件升级后,让这条会话改认现在的声明。fingerprint = 用户看到的那份,引擎那边已经不是它就拒。 */
+export const continueSessionMode = (t: EngineTarget, sessionId: string, fingerprint: string) =>
+  request<{ agent_config: Record<string, unknown> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/mode/continue`, { method: 'POST', body: JSON.stringify({ fingerprint }) })
+
+export const listPluginModes = (t: EngineTarget) =>
+  request<{ enabled?: boolean; modes?: import('../views/chatModes').EnginePluginMode[] }>(t, '/agent/plugin-modes')
+    .then((r) => (r.enabled ? r.modes || [] : []), () => [])
 
 /** host 端外部 agent 引擎清单(含 available 检测 + 每引擎默认模型;云端/非 host → 抛或空 → 调用方回退 [])。 */
 export const listEngines = (t: EngineTarget) =>
@@ -946,6 +1023,13 @@ export const getBrowserExtension = (t: EngineTarget) =>
 export const resetBrowserExtensionCode = (t: EngineTarget) =>
   request<BrowserExtensionStatus>(t, '/agent/browser-extension/reset-code', { method: 'POST', body: '{}' }, { timeoutMs: 10000 })
 
+/** 按网站放行(12-07):Tangu 在这些网站上点击 / 输入 / 按键 / 后退不再问。名单读不了时引擎回 500(unreadable),由调用方照实说。 */
+export interface BrowserSiteGrant { origin: string; grantedAt: string }
+export const listBrowserSites = (t: EngineTarget) =>
+  request<{ sites: BrowserSiteGrant[] }>(t, '/agent/browser-extension/sites', undefined, { timeoutMs: 5000 })
+export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
+  request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
+
 export const listChannels = (t: EngineTarget) =>
   request<{ available: boolean; channels: ChannelStatus[] }>(t, '/agent/channels')
 
@@ -966,8 +1050,14 @@ export const setChannelConnectedSession = (t: EngineTarget, kind: ChannelKind, s
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/connect-session`, { method: 'POST', body: JSON.stringify({ session_id: sessionId }) })
 
 // ── Normal Agent（本地自定义人格;仅本地后端可用,云端返回 404 → 调用方降级空列表）──
-export const listAgents = (t: EngineTarget) =>
-  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => { noteApprovalCap(r.approvalCap); return r.agents }).catch(() => [] as NormalAgentDef[])
+/** 读失败 / 返回形状不对就抛(读失败 ≠ 空名册);要「失败当空」的调用方用 listAgents。 */
+export const readAgents = (t: EngineTarget) =>
+  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => {
+    if (!Array.isArray(r?.agents)) throw new Error('Unexpected agent list response')
+    noteApprovalCap(r.approvalCap)
+    return r.agents
+  })
+export const listAgents = (t: EngineTarget) => readAgents(t).catch(() => [] as NormalAgentDef[])
 
 /** 分身清单(本机引擎;旧引擎 / 云端 → 空)。不带 slug = 全部。 */
 export const listStandIns = (t: EngineTarget, slug?: string) =>
@@ -1031,10 +1121,20 @@ export const uploadAgentAvatar = (t: EngineTarget, slug: string, data: string, m
 export const deleteAgentAvatar = (t: EngineTarget, slug: string) =>
   request<{ ok: boolean }>(t, `/agent/agents/${encodeURIComponent(slug)}/avatar`, { method: 'DELETE' })
 
+export { canChoosePortrait, displayAvatar, displayAccountOf, portraitKey, portraitPreference } from './musePortrait'
+
 /** 拉头像为 object URL(带鉴权;无/失败返回 null)。调用方负责 URL.revokeObjectURL。 */
 export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<string | null> {
   try {
-    const r = await blobFetch(t, `${t.base}/agent/agents/${encodeURIComponent(slug)}/avatar`)
+    const path = `/agent/agents/${encodeURIComponent(slug)}/avatar`
+    // 组织成员页:引擎不对账号开放头像接口,那边的 Agent 也没有自己上传的头像(上传同样不开放)。内置 Agent 用随包的那张,不发请求
+    if (memberEngineRefuses(t, path)) {
+      const { BUILTIN_AVATARS } = await import('../../../../tangu-agent/src/contracts/builtinAvatarData')
+      const data = Object.hasOwn(BUILTIN_AVATARS, slug) ? BUILTIN_AVATARS[slug] : null
+      if (!data) return null
+      return URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/webp' }))
+    }
+    const r = await blobFetch(t, `${t.base}${path}`)
     if (!r.ok) return null
     return URL.createObjectURL(await r.blob())
   } catch { return null }
@@ -1052,6 +1152,8 @@ export interface AgentMemoryEntry { id: string; content: string; source: AgentMe
 export interface AgentMemorySnapshot {
   version: string; content: string; entries: AgentMemoryEntry[]; updatedAt: number
   tombstones: Array<{ id: string; forgottenAt: number }>
+  /** 本机:插件模式记下的条目按来源(p.<哈希>)在常驻、详情、归档里各几条。 */
+  pluginSources?: Record<string, number>
   /** 云端(网页 / 手机)= 桌面同步上来的那份:能改(按 version 比对交换),没有版本记录与 Dream。 */
   cloud?: boolean
   /** 本机名、系统、账号里别台的名字(按条标适用范围,tangu-agent contracts/deviceTags.ts);老引擎 / 云端没有。 */
@@ -1070,6 +1172,11 @@ export const getAgentMemory = (t: EngineTarget, slug: string) =>
   getAgentMemorySnapshot(t, slug).then((r) => r.content)
 export const putAgentMemory = (t: EngineTarget, slug: string, content: string, expectedVersion: string) =>
   request<AgentMemorySnapshot>(t, agentMemoryPath(slug), { method: 'PUT', body: JSON.stringify({ content, expectedVersion }) })
+/** 清掉某个插件在这个 Agent 本机记忆里记下的条目(source = 行尾记号里的 p.<哈希>):常驻、详情、归档,和该插件模式会话的待整理候选。
+ *  只清本机这份(Agent 同步封着时别的设备不受影响);共用默认 Agent 记忆的回 409 SHARED_MEMORY。每条单独落盘,可能部分成功:看 failed。 */
+export const forgetAgentMemorySource = (t: EngineTarget, slug: string, source: string) =>
+  request<AgentMemorySnapshot & { removed: number; failed: number; candidates: number }>(t, `/agent/agents/${encodeURIComponent(slug)}/memory/forget-source`, { method: 'POST', body: JSON.stringify({ source }) })
+
 export const mutateAgentMemoryEntry = (t: EngineTarget, slug: string, body: { action: 'add' | 'update' | 'forget'; id?: string; fact?: string; expectedVersion: string; /** 不给 = 新的一条是所有设备;改一条沿用原标签 */ appliesTo?: 'all' | 'this-computer' | 'this-os'; /** 只跟 forget 走:遗忘理由(帮助改进 P3,枚举) */ reason?: 'wrong' | 'stale' | 'unwanted' | 'duplicate' }) =>
   request<AgentMemorySnapshot>(t, `${agentMemoryPath(slug)}/entries`, { method: 'POST', body: JSON.stringify(body) })
 /** 把一条 Agent 记忆交给所有 Agent:原句追加进 human/AGENT.md,写成后才从这位的记忆里拿掉;409 = 读出之后改过(两边都没动)。只在宿主本机。 */
@@ -1123,21 +1230,25 @@ export const pinAgentMemoryEntry = (t: EngineTarget, slug: string, body: { id: s
 
 // ── 从其他 AI 导入(11-03,引擎 services/externalImport;只许本机)──
 export type ImportTool = 'claude-code' | 'codex' | 'gemini-cli' | 'hermes' | 'cursor' | 'windsurf' | 'pasted'
-export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number>; undoneAt?: number; kept?: string[] }
+/** agent / counts.instructions / persona / writes:导入到这个 Agent(12-18 I2)时才有;writes 里 kind = skill 的 name 是实际落地的技能文件夹名。 */
+export interface ImportLedger { id: string; at: number; sources: ImportTool[]; counts: Record<'person' | 'agent' | 'project' | 'skill', number> & { instructions?: number; persona?: number }; undoneAt?: number; kept?: string[]; agent?: string; writes?: Array<{ kind: string; name?: string }> }
 export interface ImportScan { tools: Array<{ id: ImportTool; about: number; rules: number; project: number; notes: number; skills: number }>; fresh: number; freshTools: ImportTool[]; last: ImportLedger | null }
-export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
+export interface ImportPlanItem { id: string; text: string; dest: 'person' | 'agent' | 'project' | 'past' | 'blocked' | 'instructions' | 'persona'; project?: string; sources: ImportTool[]; flags: Array<'merged' | 'sensitive' | 'known' | 'conflict' | 'forgotten' | 'noRoom'>; conflictWith?: string; checked: boolean; locked: boolean; cost?: number }
 export interface ImportPlanSkill { key: string; tool: ImportTool; name: string; target: string; description: string; scripts: number; files: number; flags: Array<'renamed' | 'mentions-other' | 'too-big'>; checked: boolean; locked: boolean }
 export interface ImportNotice { tool: ImportTool; kind: 'too-many' | 'persona' | 'truncated'; path: string; count?: number; project?: string }
 /** 画像的账(11-09):现在多少字、上限、还能放多少(引擎已扣掉新开那一节的标题);旧引擎没有这一项。 */
 export interface ImportPortraitBudget { chars: number; limit: number; room: number }
-export interface ImportPlan { id: string; createdAt: number; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
-export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null }
+export interface ImportPlan { id: string; createdAt: number; target?: 'agent'; items: ImportPlanItem[]; skills: ImportPlanSkill[]; notices: ImportNotice[]; missed: number; portrait?: ImportPortraitBudget }
+export interface ImportPlanView { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; plan: ImportPlan | null; error: string | null; target?: 'agent' }
 export const scanImport = (t: EngineTarget) => request<ImportScan>(t, '/agent/import/scan')
 export const getImportPlan = (t: EngineTarget) => request<ImportPlanView>(t, '/agent/import/plan')
-export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en' }) =>
+export const startImportPlan = (t: EngineTarget, body: { tools: ImportTool[]; pasted?: string; lang: 'zh' | 'en'; target?: 'agent' }) =>
   request<ImportPlanView>(t, '/agent/import/plan', { method: 'POST', body: JSON.stringify(body) })
-export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[] }) =>
+export const applyImport = (t: EngineTarget, body: { planId: string; items: Array<{ id: string; text?: string }>; skills: string[]; agent?: string; memory?: boolean }) =>
   request<{ ledger: ImportLedger; skipped: number }>(t, '/agent/import/apply', { method: 'POST', body: JSON.stringify(body) })
+/** 导入到这个 Agent:「填进这一页」时持有那份单(只在引擎内存里),放弃草稿时释放。 */
+export const holdImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/hold', { method: 'POST', body: JSON.stringify({ planId }) })
+export const releaseImport = (t: EngineTarget, planId: string) => request<{ ok: true }>(t, '/agent/import/release', { method: 'POST', body: JSON.stringify({ planId }) })
 export const undoImport = (t: EngineTarget, id: string) => request<ImportLedger>(t, '/agent/import/undo', { method: 'POST', body: JSON.stringify({ id }) })
 export const ignoreImport = (t: EngineTarget) => request<{ ok: true }>(t, '/agent/import/ignore', { method: 'POST' })
 export const listAgentMemoryRevisions = (t: EngineTarget, slug: string) =>
@@ -1233,6 +1344,15 @@ export type PluginInfo = {
 export type PluginRescanResult = { addedIds: string[]; reloadedIds?: string[]; removedIds?: string[]; needsRestart: boolean; plugins: PluginInfo[] }
 export const listPlugins = (t: EngineTarget) =>
   request<{ plugins?: PluginInfo[] }>(t, '/agent/plugins').then((r) => r.plugins ?? []).catch(() => [] as PluginInfo[])
+/** 同 listPlugins,但读失败 / 回的不是插件列表 = null(不知道),不当成空列表(插件拓展升级体检用:读失败 ≠ 工具没了)。 */
+export const listPluginsOrNull = (t: EngineTarget): Promise<PluginInfo[] | null> =>
+  request<{ plugins?: unknown }>(t, '/agent/plugins', undefined, { timeoutMs: 15_000 })
+    .then((r) => (Array.isArray(r?.plugins) ? r.plugins as PluginInfo[] : null), () => null)
+/** 引擎此刻能用的全部工具名(`GET /agent/tools` 的 builtins:内置 + 插件,含商店别名);读失败 / 形状不对 = null(不知道)。 */
+export const listToolNamesOrNull = (t: EngineTarget): Promise<string[] | null> =>
+  request<{ builtins?: unknown }>(t, '/agent/tools', undefined, { timeoutMs: 15_000 })
+    .then((r) => (Array.isArray(r?.builtins) && r.builtins.every((x) => !!x && typeof (x as { name?: unknown }).name === 'string')
+      ? (r.builtins as { name: string }[]).map((x) => x.name) : null), () => null)
 /** 运行期重扫:市场装新插件后即生效(无需重启)。addedIds=新激活的;needsRestart=贡献路由的插件需重启。 */
 export const rescanPlugins = (t: EngineTarget) =>
   request<{ ok: boolean } & PluginRescanResult>(t, '/agent/plugins/rescan', { method: 'POST' })
@@ -1240,6 +1360,114 @@ export const rescanPlugins = (t: EngineTarget) =>
 export const installPluginFromNpm = (t: EngineTarget, spec: string, preferMirror?: boolean) =>
   request<{ ok: boolean; id: string; version: string } & PluginRescanResult>(
     t, '/agent/plugins/install', { method: 'POST', body: JSON.stringify({ spec, preferMirror, confirm: true }) })
+/** 引擎对一个带引擎那一半的拓展包的回报(GET / PUT /agent/plugin-addons 的 packages 里一项)。 */
+export type PluginAddonPackageReport = {
+  folder: string
+  id?: string
+  extends?: string[]
+  nominated: boolean
+  has?: { tanguPlugins?: boolean; skills?: boolean; agents?: boolean }
+  enginePlugins?: Array<{ id: string; state: string; needsRestart?: boolean; heldBy?: string }>
+  tools?: string[]
+  skills?: string[]
+  mcpServers?: string[]
+  skipped?: Array<{ kind: string; name: string; conflictsWith?: PluginAddonConflict }>
+  needsRestart?: boolean
+}
+/** 拓展的工具 / 技能 / MCP 服务没装上时撞上了谁(引擎回报 skipped[].conflictsWith,按白名单解;认不出的丢掉 = 不知道)。
+ *  core = Tangu 自带的工具;reserved = 留给 Tangu 的名字;plugin = 某个插件(引擎插件 id,可能没有);addon = 另一个拓展(目录名);
+ *  skill = 某处已有的技能(source:builtin / bundle / user / agent / project);user = 你自己加的 MCP 服务;
+ *  disabled = 这个名字的技能被停用了;unknown = 引擎也拿不准(读不出来)。 */
+export type PluginAddonConflict =
+  | { kind: 'core' } | { kind: 'reserved' } | { kind: 'user' } | { kind: 'disabled' } | { kind: 'unknown' }
+  | { kind: 'plugin'; plugin?: string }
+  | { kind: 'addon'; package: string }
+  | { kind: 'skill'; source: string }
+const SAFE_NAME = /^[^\u0000-\u001f\u007f]{1,200}$/
+export function addonConflictOf(v: unknown): PluginAddonConflict | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const c = v as Record<string, unknown>
+  switch (c.kind) {
+    case 'core': case 'reserved': case 'user': case 'disabled': case 'unknown': return { kind: c.kind }
+    // 引擎的 MCP 撞名写 plugin 键,插件撞名(kind:'plugin' 那一类 skipped)写 name 键
+    case 'plugin': {
+      const id = typeof c.plugin === 'string' ? c.plugin : typeof c.name === 'string' ? c.name : undefined
+      return id && SAFE_NAME.test(id) ? { kind: 'plugin', plugin: id } : { kind: 'plugin' }
+    }
+    case 'addon': return typeof c.package === 'string' && SAFE_NAME.test(c.package) ? { kind: 'addon', package: c.package } : undefined
+    case 'skill': return typeof c.source === 'string' && SAFE_NAME.test(c.source) ? { kind: 'skill', source: c.source } : undefined
+    default: return undefined
+  }
+}
+export type PluginAddonsReport = {
+  nominated: string[]
+  packages: PluginAddonPackageReport[]
+  ignored: Array<{ entry: string; reason: string }>
+}
+/** 点名的结果:'ok' 才算引擎收了;404 = 旧引擎;200 + supported:false = 这种运行方式不装;别的非 200 = 当不支持;没有状态码 = 没连上(可重试)。 */
+export type PluginAddonsOutcome =
+  | { kind: 'ok'; report: PluginAddonsReport }
+  | { kind: 'old-engine' }
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'refused'; status: number }
+  | { kind: 'unreachable'; error: string }
+/** 拓展的引擎那一半(插件二次拓展第 5 期):`addons` 不给 = 探测 / 读回报(GET);给 = 整份替换点名(PUT,目录名原样)。
+ *  开关和点名是宿主的策略,不是安全边界,和现有的装插件、开关插件接口同级。 */
+export async function pluginAddonsCall(t: EngineTarget, addons?: readonly string[]): Promise<PluginAddonsOutcome> {
+  let j: any
+  try {
+    // 超时 = 没连上(按重试节奏补),不挂死点名那条串行链;PUT 要加载引擎插件,给长一点
+    j = await request<any>(t, '/agent/plugin-addons', addons ? { method: 'PUT', body: JSON.stringify({ addons: [...addons] }) } : undefined,
+      { timeoutMs: addons ? 30_000 : 15_000 })
+  } catch (e) {
+    const status = (e as { status?: unknown })?.status
+    if (status === 404) return { kind: 'old-engine' }
+    if (typeof status === 'number') return { kind: 'refused', status }
+    return { kind: 'unreachable', error: e instanceof Error ? e.message : String(e) }
+  }
+  if (j?.supported === false) return { kind: 'unsupported', reason: typeof j.reason === 'string' ? j.reason : 'unknown' }
+  // 读不出来的回报 ≠ 「什么都没装」:当不支持,不当成已装上
+  if (j?.supported !== true || !Array.isArray(j.packages) || !Array.isArray(j.nominated) || (addons && j.ok === false)) return { kind: 'refused', status: 200 }
+  return {
+    kind: 'ok',
+    report: {
+      nominated: j.nominated.filter((x: unknown): x is string => typeof x === 'string'),
+      packages: j.packages.map(addonPackageOf).filter((p: PluginAddonPackageReport | null): p is PluginAddonPackageReport => p !== null),
+      ignored: Array.isArray(j.ignored) ? j.ignored.filter((x: any) => x && typeof x.entry === 'string' && typeof x.reason === 'string') : [],
+    },
+  }
+}
+const strings = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined
+/** 回报里的一项:形状不对的字段丢掉(不对的 nominated 当没点上),不让一个怪字段把整份当成「装上了」。 */
+export function addonPackageOf(p: any): PluginAddonPackageReport | null {
+  if (!p || typeof p !== 'object' || typeof p.folder !== 'string') return null
+  const has = p.has && typeof p.has === 'object'
+    ? { tanguPlugins: p.has.tanguPlugins === true, skills: p.has.skills === true, agents: p.has.agents === true } : undefined
+  const enginePlugins = Array.isArray(p.enginePlugins)
+    ? p.enginePlugins.filter((e: any) => e && typeof e.id === 'string' && typeof e.state === 'string')
+      .map((e: any) => ({ id: e.id, state: e.state, ...(e.needsRestart === true ? { needsRestart: true } : {}), ...(typeof e.heldBy === 'string' ? { heldBy: e.heldBy } : {}) }))
+    : undefined
+  const skipped = Array.isArray(p.skipped)
+    ? p.skipped.filter((x: any) => x && typeof x.kind === 'string' && typeof x.name === 'string')
+      .map((x: any) => {
+        const conflictsWith = addonConflictOf(x.conflictsWith)
+        return { kind: x.kind as string, name: x.name as string, ...(conflictsWith ? { conflictsWith } : {}) }
+      })
+    : undefined
+  return {
+    folder: p.folder,
+    ...(typeof p.id === 'string' ? { id: p.id } : {}),
+    ...(strings(p.extends) ? { extends: strings(p.extends) } : {}),
+    nominated: p.nominated === true,
+    ...(has ? { has } : {}),
+    ...(enginePlugins ? { enginePlugins } : {}),
+    ...(strings(p.tools) ? { tools: strings(p.tools) } : {}),
+    ...(strings(p.skills) ? { skills: strings(p.skills) } : {}),
+    ...(strings(p.mcpServers) ? { mcpServers: strings(p.mcpServers) } : {}),
+    ...(skipped ? { skipped } : {}),
+    ...(p.needsRestart === true ? { needsRestart: true } : {}),
+  }
+}
 export const setPluginEnabled = (t: EngineTarget, id: string, enabled: boolean) =>
   request<{ ok: boolean; enabled: boolean; active?: boolean; plugins?: PluginInfo[] }>(t, `/agent/plugins/${encodeURIComponent(id)}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) })
 /** 卸载:引擎先停掉在跑的实例(依赖者先休眠)、注销 meta、清设置/blob;文件夹由桌面侧 IPC 删。
@@ -1266,8 +1494,20 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
-export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']> }) =>
-  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
+const superListeners = new Set<() => void>()
+export function onSuperChange(listener: () => void) {
+  superListeners.add(listener)
+  return () => { superListeners.delete(listener) }
+}
+const notifySuperChange = () => superListeners.forEach(listener => listener())
+export const superFlags = (t: EngineTarget) =>
+  request<{ enabled: string[] }>(t, '/agent/special/super?flags=1')
+
+export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
+  request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => {
+    if (patch.muse?.enabled !== undefined) notifySuperChange()
+    return r.config
+  })
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */
 export const saveMuseIntro = (t: EngineTarget, body: { when?: string; proactivity?: string; focus?: string[]; focusText?: string }) =>
@@ -1314,12 +1554,30 @@ export const getMuseStatus = (t: EngineTarget) =>
 /** 面板「叫醒」(2026-11-08):下一次巡检当作到点,回最新状态。旧引擎 404;Muse 关着 409。 */
 export const wakeMuse = (t: EngineTarget): Promise<MuseStatusInfo> =>
   request<{ status: MuseStatusInfo }>(t, '/agent/special/muse/wake', { method: 'POST', body: '{}' }).then((r) => r.status)
+export const importHomeWidget = (t: EngineTarget, content: string, token:string) =>
+  request<{ id: string }>(t,'/agent/human/home-template-widget',{ method:'POST',body:JSON.stringify({content,token}) })
+export const homeHistory = (t: EngineTarget, name: string) =>
+  request<{ previous?:boolean; file: HomeFile | null }>(t,'/agent/human/home-dashboards/human?previous=1&name='+encodeURIComponent(name))
+export const previousHome = (t: EngineTarget, name: string) =>
+  homeHistory(t, name).then(r => r.previous ? r.file : null)
+export type HomeOwner = 'human' | 'muse'
+export type HomeFile = { text: string; version: string }
+export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
+  request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
+export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
+  request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null | { untouched: string }) =>
+  request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
+
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */
 export const getMuseSpace = (t: EngineTarget): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space').then((r) => r.view)
 /** 你在页上的一下(挪 / 隐藏 / 添加 / 接受或拒绝提议 / 恢复默认)。带 expectedRev:别处刚改过 → 409,调用方重读再说。 */
 export const postMuseSpacePlacement = (t: EngineTarget, expectedRev: number, op: MusePlacementOp): Promise<MuseSpaceView> =>
   request<{ view: MuseSpaceView }>(t, '/agent/special/muse/space/placement', { method: 'POST', body: JSON.stringify({ expectedRev, op }) }).then((r) => r.view)
+export const getMuseRuntime = (t: EngineTarget): Promise<MuseRuntimeRound[]> =>
+  request<{ rounds: MuseRuntimeRound[] }>(t, '/agent/special/muse/runtime').then((r) => r.rounds)
+
 /** 面板「最近几轮」(2026-11-08)。旧引擎 404(调用方当「不支持」,整块不画)。 */
 export const getMuseRounds = (t: EngineTarget, limit = 3): Promise<MuseRoundInfo[]> =>
   request<{ rounds: MuseRoundInfo[] }>(t, `/agent/special/muse/rounds?limit=${limit}`).then((r) => r.rounds)
@@ -1327,6 +1585,10 @@ export const getMuseRounds = (t: EngineTarget, limit = 3): Promise<MuseRoundInfo
 // 异步审批(Muse ask/agent 档的越界动作):列表 / 批准(引擎按原参数代执行,结果随响应回)/ 拒绝。
 export const listMuseApprovals = (t: EngineTarget, status?: string) =>
   request<{ approvals: PendingApprovalInfo[] }>(t, `/agent/special/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`, undefined, { timeoutMs: 30000 }).then((r) => r.approvals)
+
+/** 收件箱里额度停摆那封信的现状。404 = 没有这次停摆(或引擎太旧)→ 抛错,看 status。 */
+export const getMuseQuotaPause = (t: EngineTarget, id: string) =>
+  request<{ pause: import('../../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView }>(t, `/agent/special/muse/pause/${encodeURIComponent(id)}`).then((r) => r.pause)
 
 /** 按 id 读一行(收件箱审批卡;404 = 找不到 → 抛错,调用方区分「不存在」与「读失败」看 status)。 */
 export const getMuseApproval = (t: EngineTarget, id: string) =>
@@ -1408,10 +1670,68 @@ export const deleteMuseTrigger = (t: EngineTarget, id: string) =>
   request<{ ok: boolean }>(t, `/agent/special/muse/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
 // ── 自动化(watch 规则 upsert + agent 自动化会话/运行历史;「自动化」Space 数据面)──
+// Retry an ambiguous create/fire on the same execution. Only digests and
+// random IDs live in this page, never saved prompts or login credentials.
+const pendingAutomation = new Map<string, string>()
+async function automationPost<T>(t: EngineTarget, path: string, input: object, timeoutMs: number, retryable: boolean) {
+  const post = (body: string) => request<T>(t, path, { method: 'POST', body }, { timeoutMs })
+  const json = JSON.stringify(input)
+  if (!retryable || !globalThis.window?.tangu?.automationActions?.includes('agent_run')) return post(json)
+  const data = new TextEncoder().encode(JSON.stringify([t.key, t.base, path, json]))
+  const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).join(',')
+  const requestId = pendingAutomation.get(key) ?? crypto.randomUUID()
+  pendingAutomation.set(key, requestId)
+  const result = await post(JSON.stringify({ ...input, requestId }))
+  if (pendingAutomation.get(key) === requestId) pendingAutomation.delete(key)
+  return result
+}
+
 export const saveMuseTrigger = (t: EngineTarget, input: MuseTriggerUpsert) =>
-  request<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', {
-    method: 'POST', body: JSON.stringify(input),
-  }, { timeoutMs: 30000 }).then((r) => r.trigger)
+  automationPost<{ trigger: MuseTriggerInfo; created: boolean }>(t, '/agent/special/muse/triggers', input, 30000,
+    !input.id && !!input.actions?.some(a => a.type === 'agent_run')).then((r) => r.trigger)
+
+// ── 插件随包自动化模板(只认这台电脑上的桌面引擎:云端 404,手机自带引擎 / 远程来源 403)──
+// 失败一律抛错,错误上带引擎的结构化代码(err.code:template-changed / rule-changed / rule-gone / key-taken / rule-cap …)。
+const TEMPLATE_TIMEOUT_MS = 15_000
+const TPL_PATH = '/agent/special/automation/plugin-templates'
+const tplPost = <T>(t: EngineTarget, path: string, body: object) =>
+  request<T>(t, `${TPL_PATH}${path}`, { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 只读列表(`sync=0`:引擎不同步、不写盘)。读失败抛错 —— 调用方别当成「没有模板」。 */
+export const getPluginTemplates = (t: EngineTarget, plugin: string) =>
+  request<PluginTemplateList>(t, `${TPL_PATH}?plugin=${encodeURIComponent(plugin)}&sync=0`, undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!Array.isArray(r?.templates) || typeof r.ruleCount !== 'number' || typeof r.maxRules !== 'number') throw new Error('plugin templates: bad response')
+    return r
+  })
+/** 按模板建实例,带界面看到的模板版本 rev(对不上 409 template-changed)。要过目的回 200 + ok:false + error:'needs-review'(没建)。 */
+export const enablePluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; locale: 'zh' | 'en'; rev?: string }) =>
+  tplPost<PluginTemplateOpResult>(t, '/enable', input)
+/** 只读草稿:什么都不建,交回代入后的规则输入(带库)。主窗打开模板草稿只经它。 */
+export const draftPluginTemplate = (t: EngineTarget, input: { plugin: string; key: string; params?: Record<string, string | number>; rev: string; locale: 'zh' | 'en' }) =>
+  tplPost<PluginTemplateDraftResult>(t, '/draft', input)
+/** 换成新版:按当前模板重建内容、清 edited,启停不动;rev = 看到的模板版本,expectedRev = 看到的规则版本(对不上 409)。
+ *  w- 实例的新版要过目 → 200 + needs-review + draft(带 id / expectedRev)。 */
+export const resetPluginTemplate = (t: EngineTarget, plugin: string, key: string, seen: { rev?: string; expectedRev?: string } = {}) =>
+  tplPost<PluginTemplateOpResult>(t, '/reset', { plugin, key, ...seen })
+/** 设置页「自动化」组的开关:只翻一条实例的 enabled(引擎锁内核对来源;规则不在 409 rule-gone)。插件停用中打开 → pausedByPlugin。 */
+export const setPluginTemplateEnabled = (t: EngineTarget, input: { id: string; plugin: string; key: string; enabled: boolean }) =>
+  tplPost<{ ok: true; trigger: MuseTriggerInfo; pausedByPlugin: boolean }>(t, '/set-enabled', input)
+/** 插件停用 / 启用:只翻该插件模板实例的开关。seq = 点下去那一刻的毫秒时间戳;比引擎见过的旧 → 409 stale-seq(没执行)。 */
+export const switchPluginTemplates = (t: EngineTarget, plugin: string, on: boolean, seq: number) =>
+  tplPost<{ ok: boolean; ids: string[] }>(t, on ? '/resume' : '/pause', { plugin, seq })
+/** 商店「自动化」条目的只读草稿(第 3 步):同一套模板校验与代入,什么都不建;source 带条目 id 和版本,保存时 origin.kind = market。 */
+export const draftMarketAutomation = (t: EngineTarget, input: { template: Record<string, unknown>; params?: Record<string, string | number>; source: { kind: 'market'; itemId: string; version: string }; locale: 'zh' | 'en' }) =>
+  request<MarketAutomationDraftResult>(t, '/agent/special/automation/template-draft', { method: 'POST', body: JSON.stringify(input) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+/** 「发布到商店」:一条规则导出成模板(只读;去掉运行态和库,本机值换成参数位)。 */
+export const exportAutomation = (t: EngineTarget, id: string) =>
+  request<AutomationExportResult>(t, '/agent/special/automation/export', { method: 'POST', body: JSON.stringify({ id }) }, { timeoutMs: TEMPLATE_TIMEOUT_MS })
+
+/** 商店查「添加过没有 / 换新版」用的只读严格列表:读不出 = 抛错(调用方显示「暂时查不到」,不当成没添加过)。 */
+export interface MarketRuleSummary { id: string; ruleRev: string; itemId: string; version: string; rev: string; enabled: boolean; observe: boolean; vault?: string; params?: Record<string, string | number> }
+export const listMarketRules = (t: EngineTarget) =>
+  request<{ ok: boolean; rules: MarketRuleSummary[] }>(t, '/agent/special/automation/market-rules', undefined, { timeoutMs: TEMPLATE_TIMEOUT_MS }).then((r) => {
+    if (!r?.ok || !Array.isArray(r.rules)) throw new Error('market rules: bad response')
+    return r.rules
+  })
 
 export const getAutomationSessions = (t: EngineTarget, triggerId?: string) =>
   request<{ sessions: AutomationSessionInfo[] }>(
@@ -1430,10 +1750,9 @@ export const getAutomationRuns = (t: EngineTarget, sessionId: string, limit = 50
  * 并发同一规则 → 引擎单飞锁 409(前端应显示「正在执行」而非失败)。
  */
 export const fireAutomationTrigger = (t: EngineTarget, id: string, origin: 'manual' | 'button' = 'manual') =>
-  request<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
+  automationPost<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
     t, `/agent/special/automation/triggers/${encodeURIComponent(id)}/fire`,
-    { method: 'POST', body: JSON.stringify({ origin }) },
-    { timeoutMs: AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000 },
+    { origin }, AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000, true,
   )
 
 /** 踢一次巡检:桌面写完一张 .db 后调用,让 db_changed 触发从「最多等一个巡检周期」降到 ~2s。
@@ -1446,6 +1765,10 @@ export const getAutomationActions = (t: EngineTarget) =>
   request<{ tools: AutomationActionCatalogItem[] }>(t, '/agent/special/automation/actions').then((r) => r.tools)
 
 /** 动作链执行账本。 */
+export type AutomationReply = { content: string; needsReview: boolean; truncated: boolean }
+export const getAutomationReply = (t: EngineTarget, triggerId: string, executionId: string, runId: string) =>
+  request<AutomationReply>(t, `/agent/special/automation/executions/${encodeURIComponent(executionId)}/runs/${encodeURIComponent(runId)}?triggerId=${encodeURIComponent(triggerId)}`, { cache: 'no-store' })
+
 export const getAutomationExecutions = (t: EngineTarget, triggerId?: string, limit = 50) =>
   request<{ executions: AutomationExecutionInfo[] }>(
     t, `/agent/special/automation/executions?limit=${limit}${triggerId ? `&triggerId=${encodeURIComponent(triggerId)}` : ''}`,
@@ -1617,13 +1940,13 @@ export interface InboxClaimRequirements {
   tiers?: string[]
   [k: string]: unknown
 }
-/** 服务端按业务事件投递的定向消息的判别(引擎 routes/inbox.ts 只对 sender_kind='server' 的行解析;目前只有反馈中心)。
- *  阅读面板据此挂反馈线程面板(views/inbox/FeedbackThread.tsx)。移动端 localInbox 直存服务端行,这里可能仍是 JSON 串。 */
-export type InboxThread = { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string } | {
-  kind: 'feedback'
-  ticketId: string
-  event?: string
-}
+/** 引擎只解析 sender_kind='server' 的定向消息。localInbox 直存服务端行,也可能仍是 JSON 串。 */
+export type InboxThread =
+  | import('../../../../tangu-agent/src/contracts/addonPointSuggestion').AddonPointSuggestion
+  | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
+  | { kind: 'feedback'; ticketId: string; event?: string }
+  /** 引擎写的:后台额度用完那封信(sender_kind = agent)。 */
+  | { kind: 'quota-pause'; pauseId: string }
 export interface InboxMessage {
   id: string
   title: string
@@ -1653,13 +1976,13 @@ const importedInboxState = new WeakMap<object, Set<string>>()
 const cloudInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
 const cloudUnreadSnapshots = new WeakMap<InboxChannel, { count: number; latestId: string | null; revision?: string; latestCreatedAt?: string | null }>()
 const nativeInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
-const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
+const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
   if (usesClientInbox()) return legacyClientInbox() && !readInboxChannel() ? localInbox.list(filter) : []
   const channel = readInboxChannel()
   const messages: InboxMessage[] = []
   let offset = 0
   try { do {
-    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${offset ? `&offset=${offset}` : ''}`)
+    const page = await request<{ messages: InboxMessage[] }>(t, `/agent/inbox?filter=${filter}&limit=200${!channel && include ? '&include=' + encodeURIComponent(include) : ''}${offset ? `&offset=${offset}` : ''}`)
     messages.push(...page.messages)
     if (!channel || page.messages.length < 200) break
     offset += page.messages.length
@@ -1674,15 +1997,16 @@ const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter): Promi
   }
   return messages
 }
-const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<InboxMessage[]> => {
-  const messages = await fetchEngineInboxList(t, filter)
+const engineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
+  const messages = await fetchEngineInboxList(t, filter, include)
   const channel = readInboxChannel()
   if (!usesClientInbox() && channel?.importLegacy) {
     const done = importedInboxState.get(channel) ?? new Set<string>()
     // Read both legacy folders before any cloud row can receive a newer decision.
     // Otherwise an archived legacy letter could reappear unread until that folder opens.
     const archived = !done.has('__archived') && filter !== 'archived' ? await fetchEngineInboxList(t, 'archived') : []
-    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && !done.has(m.id))
+    // read_by='cloud' = 从云端抄回来的已读(/agent/inbox/mirror):本机收件箱各账号共用,别把别的账号读过的导进这个账号的云端
+    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
     if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
@@ -1690,9 +2014,60 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
   }
   return messages
 }
-export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
+/** 12-06:Extend 接管收件箱后,用户读 / 归档的是云端那份(cloud:<X>),引擎里同一封(origin_broadcast_id = X)被藏起来、永远未读 ——
+ *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读或已归档、引擎那份还未读的,
+ *  让引擎标已读(POST /agent/inbox/mirror,记 read_by='cloud',只进不退,不抄归档)。
+ *  已抄过的按「引擎 × 渠道」记,每次最多 500 封、只记真发出去的;某个引擎没有这条路由(404)就本次启动不再问它。 */
+const mirroredReads = new WeakMap<InboxChannel, Map<string, Set<string>>>()
+const mirrorUnsupported = new Set<string>()
+function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxMessage[]): void {
+  if (usesClientInbox() || mirrorUnsupported.has(t.key)) return
+  const handled = new Set<string>()
+  for (const rows of cloudInboxSnapshots.get(channel)?.values() ?? []) {
+    for (const m of rows) {
+      const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : '')
+      if (bid && (m.read_at || m.archived_at)) handled.add(bid)
+    }
+  }
+  const byTarget = mirroredReads.get(channel) ?? new Map<string, Set<string>>()
+  mirroredReads.set(channel, byTarget)
+  const done = byTarget.get(t.key) ?? new Set<string>()
+  byTarget.set(t.key, done)
+  const ids = [...new Set(native.filter((n) => n.origin_broadcast_id && !n.read_at && handled.has(n.origin_broadcast_id) && !done.has(n.origin_broadcast_id))
+    .map((n) => n.origin_broadcast_id as string))].slice(0, 500)
+  if (!ids.length) return
+  ids.forEach((id) => done.add(id)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
+  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: ids.map((broadcastId) => ({ broadcastId })) }) }).catch((e: any) => {
+    ids.forEach((id) => done.delete(id))
+    if (e?.status === 404) mirrorUnsupported.add(t.key)
+  })
+}
+/** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
+export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
+// Passive database views must not trigger receipt migration, flag mirroring,
+// lazy archiving, or fall back to a previous user's cached list.
+export async function readInboxHeaders(t: EngineTarget, live: () => boolean) {
   const channel = readInboxChannel()
-  const native = await engineInboxList(t, filter)
+  const check = () => { if (!live() || readInboxChannel() !== channel) throw Error('Inbox scope changed') }
+  const native = new Map<string,InboxMessage>()
+  for (let offset = 0; ; offset += 200) {
+    check()
+    const page = await request<{messages:InboxMessage[]}>(t, '/agent/inbox?projection=headers&filter=all&limit=200&offset=' + offset)
+    check()
+    const before = native.size
+    for (const m of page.messages) native.set(m.id,m)
+    if (page.messages.length < 200) break
+    if (native.size === before) throw Error('Invalid inbox page')
+  }
+  const cloud = channel ? await channel.list('all') : []
+  check()
+  return [...localMessages([...native.values()],!!channel), ...cloud].map(m => localizeInboxMessage(m))
+    .sort((a,b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+}
+
+export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', include?: string): Promise<InboxMessage[]> => {
+  const channel = readInboxChannel()
+  const native = await engineInboxList(t, filter, include)
   let cloud: InboxMessage[] = []
   if (channel) {
     try {
@@ -1704,11 +2079,13 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): P
       if (usesClientInbox()) throw error
       cloud = cloudInboxSnapshots.get(channel)?.get(filter) ?? []
     }
+    mirrorCloudFlags(t, channel, native)
   }
   return [...localMessages(native, !!channel), ...cloud].map((m) => localizeInboxMessage(m))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
 }
-export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: number; latestId: string | null; revision?: string }> => {
+/** latestAt = 最新一封的 created_at:同一封信被改写后重新排到最前时,只有它会变。 */
+export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: number; latestId: string | null; latestAt?: string | null; revision?: string }> => {
   const channel = readInboxChannel()
   if (!channel) return usesClientInbox()
     ? legacyClientInbox() ? localInbox.unreadCount() : { count: 0, latestId: null }
@@ -1718,9 +2095,11 @@ export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: num
   try { cloud = await channel.unreadCount(); cloudUnreadSnapshots.set(channel, cloud) }
   catch (error) { if (usesClientInbox()) throw error; cloud = cloudUnreadSnapshots.get(channel) ?? { count: 0, latestId: null } }
   const local = localMessages(native, true)
+  const localFirst = !!local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? ''))
   return { count: cloud.count + local.filter((m) => !m.read_at && !m.archived_at).length,
-    latestId: local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? '')) ? local[0].id : cloud.latestId,
-    revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}`).join('|')}` }
+    latestId: localFirst ? local[0].id : cloud.latestId,
+    latestAt: localFirst ? local[0].created_at : cloud.latestCreatedAt,
+    revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|')}` }
 }
 export const patchInboxMessage = async (t: EngineTarget, id: string, patch: { read?: boolean; archived?: boolean }) =>
   cloudId(id) ? requiredInboxChannel().patch(id, patch)
@@ -1757,7 +2136,7 @@ export const claimOnEngine = (t: EngineTarget, id: string, client?: string) =>
 export const claimInboxAttachment = async (t: EngineTarget, id: string, client?: string) =>
   cloudId(id) ? requiredInboxChannel().claim(id, client)
     : usesClientInbox() ? Promise.reject(new Error('Cloud inbox unavailable')) : claimOnEngine(t, id, client)
-export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string }) =>
+export const postInboxMessage = (t: EngineTarget, msg: { title: string; body?: string; sender_id?: string; idempotencyKey?: string }) =>
   usesClientInbox() ? Promise.resolve({ ok: false, id: '' })
     : request<{ ok: boolean; id: string }>(t, '/agent/inbox', { method: 'POST', body: JSON.stringify(msg) })
 
@@ -2017,3 +2396,52 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
     return URL.createObjectURL(await response.blob())
   } catch { return null }
 }
+
+export interface SuperSettings {
+  /** 选「跟随默认」时实际会用的模型;旧引擎或读不出时没有 */
+  followModel?:string
+  /** 卜算子正连着失败(只有 slug = muse 会带) */
+  failure?:{kind:'quota'|'other';chatgpt:boolean;count:number;capped:boolean;resetAt?:number;error:string}
+  /** 卜算子因为后台额度用完停着(只有 slug = muse、停着时才带) */
+  quotaPause?:import('../../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView
+  refreshAt?:number
+  overview?:{remaining:number|null;legacy:number;agents:Array<{slug:string;used:number;pending:number;unconfirmed?:number;cached:number;gross:number;left:number|null;projected:number;status:string;lane?:string;wake?:number;due?:number}>}
+  portable?:{version:number;enabled:false;pace:number;autonomy:string;cap:number;freezeGrowth:boolean}
+  milestones?:Array<{id:string;at:number;text:string;kind:string;source?:string}>
+  connections?:Array<{peer:string;since:number;last?:number;messages:number;projects:string[]}>
+  repeatHours?:number; localOnly?:boolean
+  rooms?:Array<{id:string;title:string;members:string[];owner:string;invited:string[];former:string[];muted:string[];following?:string[];status:string;kind:string;result?:string;receipts?:Array<{slug:string;action:string;charge:string;tokens:number}>}>
+  project:string;criterion:string;reviewSkill:string;feedRead:boolean; discover:boolean; exchange:boolean; visibleBrowser:boolean; reading:string; shareFindings:boolean; freezeGrowth:boolean; more?:boolean
+  goal?:{id:string;question?:string;acceptedCriterion?:string;skill?:string;phase:string;reason?:string;cursor:number;sources:string[];notes:Array<{note:string;quote:string;observation:{title:string;url:string;partial:boolean;at:number}}>}
+  growth?:Array<{before:string;after:string;at:number;evidence:string[];reverted?:boolean}>
+  skip?:string
+  ledger?:Array<{id:string;at:number;lane:string;tokens:number;gross:number;cached?:number;output?:number;model?:string;pending?:boolean;reservation?:"active"|"unknown"|"failed";expiresAt?:number;failure?:'quota'|'auth'|'rate'}>
+  enabled:boolean; model:string; focus:string; autonomy:string; pace:number; social:boolean; share:boolean; autoShare:boolean
+  total:number; hours:number; cap:number; life:number; socialShare:number; spent:number
+  interest:string; plan:string; next:number; impressions:Record<string,string>
+  entries:Array<{id:string; source?:string; postId?:string; notify?:string; roomId?:string; from:string; to:string[]; text:string; at:number; kind:string}>
+}
+export const superSettings = (t: EngineTarget, slug:string, patch?:Partial<SuperSettings>,approve?:string,command?:string,before?:string) =>
+  request<SuperSettings>(t, '/agent/special/super' + (patch||approve||command?'':'?slug='+encodeURIComponent(slug)+(before?'&before='+encodeURIComponent(before):'')),
+    patch||approve||command ? {method:'POST',body:JSON.stringify({slug,patch,approve,command})} : {}).then(result => {
+      if (patch && ['enabled', 'model', 'localOnly'].some((key) => key in patch)) notifySuperChange()
+      return result
+    })
+
+export const homeMaintenance = <T,>(t: EngineTarget, args: Record<string,unknown>) =>
+  request<T>(t,'/agent/human/home-maintenance',{method:'POST',body:JSON.stringify(args)})
+
+import type { PersonaPlan, PersonalChoice } from '../../../../tangu-agent/src/contracts/personaMigration'
+export const readPersonaPlan = (t: EngineTarget) =>
+  request<{ plan: PersonaPlan | null }>(t, '/agent/persona-migration').then(r => r.plan)
+export const confirmPersonaPlan = (t: EngineTarget, token: string, choices: PersonalChoice[]) =>
+  request<{ ok: true; moved: Record<string,string[]> }>(t, '/agent/persona-migration', { method: 'POST', body: JSON.stringify({ token, choices }) })
+
+export const getSuperCenter = (t: EngineTarget) =>
+  request<import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenter>(t, '/agent/special/super?center=1')
+
+export const editSuperCenter = (t: EngineTarget, scope: string, center: import('../../../../tangu-agent/src/contracts/clientTypes').SuperCenterEdit) =>
+  request<{ok: true}>(t, '/agent/special/super', { method: 'POST', body: JSON.stringify({ scope, center }) }).then((r) => {
+    if (center.key === 'paused') notifySuperChange()
+    return r
+  })

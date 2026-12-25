@@ -56,7 +56,7 @@
  *   app.getFileIcon(Windows 上它按文件取 exe 自带的图标;「所有 .app 都是通用图标」是 macOS 才有的问题)。
  *   没在跑的打包应用没有 exe 路径,回 null,渲染层画通用图标。
  *
- * ⚠️ 两段脚本都是常量,任何外部文本都不拼进脚本:数据经环境变量 FSN_APPREFS_IN(base64 的 JSON)进去,
+ * ⚠️ 脚本都是常量,任何外部文本都不拼进脚本:数据经环境变量进去,
  *    结果以 `<<FSN:base64:FSN>>` 一帧出来(base64 = 不受控制台代码页影响,中文标题不会乱码)。
  * ⚠️ 本机(macOS)跑不了这些脚本:解析与判定有夹具测试;真机那半靠 scripts/app-refs-windows.probe.cjs
  *    (.github/workflows/probe-app-refs-windows.yml 在 windows-latest 上跑)。C# 那段要保持 C# 5 语法、
@@ -146,15 +146,7 @@ export function unframe(stdout: unknown): unknown {
   try { return JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) } catch { return null }
 }
 
-/**
- * 窗口 / 进程快照与提窗口。op = snapshot:{ own } → { v, fg, apps:[{exe,aumid,desc}], wins:[…] };
- * op = focus:{ hwnd, wpid } → { gone, focused, step, min }。字段含义见 parseWinSnapshot / parseWinFocus。
- * ⚠️ 这里不做任何「算不算数」的判断,只照实报;判定在 resolveWinView。
- */
-export const PS_NATIVE = String.raw`
-$ErrorActionPreference = 'Stop'
-$req = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:FSN_APPREFS_IN)))
-Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -TypeDefinition @'
+export const NATIVE_WINDOW_TYPES = String.raw`
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -183,6 +175,12 @@ public struct FsnMouseInput { public int dx; public int dy; public uint data; pu
 [StructLayout(LayoutKind.Sequential)]
 public struct FsnInput { public uint type; public FsnMouseInput mi; }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct FsnMessage {
+  public IntPtr hwnd; public uint message; public UIntPtr wparam; public IntPtr lparam;
+  public uint time; public int x; public int y; public uint reserved;
+}
+
 public static class FsnAppRefs {
   delegate bool EnumProc(IntPtr h, IntPtr l);
 
@@ -202,6 +200,7 @@ public static class FsnAppRefs {
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("user32.dll")] static extern bool PeekMessageW(out FsnMessage msg, IntPtr h, uint min, uint max, uint flags);
   [DllImport("user32.dll")] static extern uint SendInput(uint n, FsnInput[] inputs, int size);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -306,9 +305,9 @@ public static class FsnAppRefs {
       try { if (DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0) cloaked = 0; } catch { cloaked = 0; }
       string wa = "";
       int host = -1;
+      uint childPid = 0;
       if (cls == "ApplicationFrameWindow") {
         wa = WindowAumid(h);
-        uint childPid = 0;
         uint framePid = pid;
         EnumProc findChild = delegate(IntPtr c, IntPtr l) {
           uint cp;
@@ -326,6 +325,7 @@ public static class FsnAppRefs {
       wins.Append(",\"pid\":").Append(pid);
       wins.Append(",\"a\":").Append(a);
       wins.Append(",\"ha\":").Append(host);
+      wins.Append(",\"hp\":").Append(childPid);
       wins.Append(",\"t\":"); Q(wins, Title(h));
       wins.Append(",\"c\":"); Q(wins, cls);
       wins.Append(",\"x\":").Append((uint)GetWindowLongW(h, -20));
@@ -356,7 +356,10 @@ public static class FsnAppRefs {
   }
 
   static bool IsFront(IntPtr h) {
-    IntPtr fg = GetForegroundWindow();
+    return IsFront(h, GetForegroundWindow());
+  }
+
+  static bool IsFront(IntPtr h, IntPtr fg) {
     if (fg == IntPtr.Zero) return false;
     return fg == h || GetAncestor(fg, 3) == h;
   }
@@ -364,6 +367,90 @@ public static class FsnAppRefs {
   static bool WaitFront(IntPtr h) {
     for (int i = 0; i < 10; i++) { if (IsFront(h)) return true; Thread.Sleep(30); }
     return IsFront(h);
+  }
+
+  // A Store app can supply its content PID while ApplicationFrameHost owns the foreground HWND.
+  static uint HotkeySourceThread(IntPtr source, uint pid, long deadline) {
+    if (GetForegroundWindow() != source || !HotkeyLeaseLive(deadline)) return 0;
+    uint owner;
+    uint thread = GetWindowThreadProcessId(source, out owner);
+    if (thread == 0 || owner == pid) return thread;
+    if (ClassName(source) != "ApplicationFrameWindow") return 0;
+    bool matches = false;
+    EnumProc findApp = delegate(IntPtr child, IntPtr unused) {
+      uint childPid;
+      matches = GetWindowThreadProcessId(child, out childPid) != 0 && childPid == pid;
+      return !matches;
+    };
+    EnumChildWindows(source, findApp, IntPtr.Zero);
+    GC.KeepAlive(findApp);
+    return matches && GetForegroundWindow() == source && HotkeyLeaseLive(deadline) ? thread : 0;
+  }
+
+  static bool HotkeyLeaseLive(long deadline) {
+    return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < deadline;
+  }
+
+  static bool IsOwnedHotkeyTarget(IntPtr target, uint pid) {
+    uint owner;
+    return GetAncestor(target, 2) == target && GetWindowThreadProcessId(target, out owner) != 0 && owner == pid;
+  }
+
+  enum HotkeyObservation { Focused, Unconfirmed, Stop }
+
+  static HotkeyObservation ObserveHotkeyFocus(IntPtr target, IntPtr source, long deadline) {
+    for (int i = 0; ; i++) {
+      IntPtr foreground = GetForegroundWindow();
+      if (IsFront(target, foreground)) return HotkeyObservation.Focused;
+      // A newer real foreground ends the handoff, even if the original source reappears before the retry.
+      if (!HotkeyLeaseLive(deadline) || (foreground != source && foreground != IntPtr.Zero)) return HotkeyObservation.Stop;
+      if (foreground == IntPtr.Zero || i == 8) return HotkeyObservation.Unconfirmed;
+      Thread.Sleep(10);
+    }
+  }
+
+  public static bool FocusFromHotkey(long hwnd, int pid, long origin, int originPid, long deadline, out string step) {
+    IntPtr target = new IntPtr(hwnd);
+    IntPtr source = new IntPtr(origin);
+    step = "invalid-target";
+    if (hwnd <= 0 || origin <= 0 || pid <= 0 || originPid <= 0 || pid == originPid || target == source ||
+        !IsOwnedHotkeyTarget(target, (uint)pid))
+      return false;
+    if (IsFront(target)) { step = "already-front"; return true; }
+    step = "source-changed";
+    if (HotkeySourceThread(source, (uint)originPid, deadline) == 0) return false;
+    if (IsIconic(target) || !IsWindowVisible(target)) {
+      if (!HotkeyLeaseLive(deadline)) return false;
+      ShowWindowAsync(target, 4); // SW_SHOWNOACTIVATE: expose the actual target before requesting focus.
+      for (int i = 0; i < 8 && (IsIconic(target) || !IsWindowVisible(target)); i++) {
+        if (HotkeySourceThread(source, (uint)originPid, deadline) == 0) return false;
+        Thread.Sleep(20);
+      }
+      if (IsIconic(target) || !IsWindowVisible(target)) return false;
+    }
+    uint sourceThread = HotkeySourceThread(source, (uint)originPid, deadline);
+    if (sourceThread == 0) return false;
+    // A hidden window can disappear or be replaced while the asynchronous show is in flight.
+    if (!IsOwnedHotkeyTarget(target, (uint)pid)) { step = "invalid-target"; return false; }
+    if (GetForegroundWindow() != source || !HotkeyLeaseLive(deadline)) return false;
+    step = "direct";
+    SetForegroundWindow(target);
+    HotkeyObservation observation = ObserveHotkeyFocus(target, source, deadline);
+    if (observation != HotkeyObservation.Unconfirmed) return observation == HotkeyObservation.Focused;
+    uint current = GetCurrentThreadId();
+    FsnMessage msg;
+    PeekMessageW(out msg, IntPtr.Zero, 0, 0, 0); // Create this worker's input queue.
+    if (current != sourceThread && HotkeySourceThread(source, (uint)originPid, deadline) == sourceThread &&
+        HotkeyLeaseLive(deadline) && AttachThreadInput(current, sourceThread, true)) {
+      try {
+        if (HotkeySourceThread(source, (uint)originPid, deadline) == sourceThread &&
+            IsOwnedHotkeyTarget(target, (uint)pid) && HotkeyLeaseLive(deadline)) {
+          step = "attached";
+          BringWindowToTop(target);
+        }
+      } finally { AttachThreadInput(current, sourceThread, false); }
+    }
+    return ObserveHotkeyFocus(target, source, deadline) == HotkeyObservation.Focused;
   }
 
   public static string Focus(long hwnd, int pid, int sourcePid) {
@@ -419,8 +506,25 @@ public static class FsnAppRefs {
     return "{\"gone\":false,\"focused\":" + (ok ? "true" : "false") + ",\"step\":" + step + ",\"min\":" + (min ? "true" : "false") + "}";
   }
 }
+`
+
+/**
+ * 窗口 / 进程快照与提窗口。op = snapshot:{ own } → { v, fg, apps:[{exe,aumid,desc}], wins:[…] };
+ * op = focus:{ hwnd, wpid } → { gone, focused, step, min }。字段含义见 parseWinSnapshot / parseWinFocus。
+ * ⚠️ 这里不做任何「算不算数」的判断,只照实报;判定在 resolveWinView。
+ */
+export const PS_NATIVE = String.raw`
+$ErrorActionPreference = 'Stop'
+$req = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:FSN_APPREFS_IN)))
+Add-Type -IgnoreWarnings -WarningAction SilentlyContinue -TypeDefinition @'
+${NATIVE_WINDOW_TYPES}
 '@
-if ($req.op -eq 'focus') { $json = [FsnAppRefs]::Focus([long]$req.hwnd, [int]$req.wpid, [int]$req.sourcePid) }
+if ($req.op -eq 'hotkey-focus') {
+  $step = ''
+  $focused = [FsnAppRefs]::FocusFromHotkey([long]$req.hwnd, [int]$req.wpid, [long]$req.origin, [int]$req.originPid, [long]$req.deadline, [ref]$step)
+  $json = @{ focused = $focused; step = $step } | ConvertTo-Json -Compress
+}
+elseif ($req.op -eq 'focus') { $json = [FsnAppRefs]::Focus([long]$req.hwnd, [int]$req.wpid, [int]$req.sourcePid) }
 else { $json = [FsnAppRefs]::Snapshot([int]$req.own) }
 [Console]::Out.Write('<<FSN:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)) + ':FSN>>')
 `
@@ -525,6 +629,8 @@ export interface WinRawWindow {
   app: number
   /** ApplicationFrameWindow 里那层 CoreWindow 的进程在 apps 里的下标;没有 = -1。 */
   host: number
+  /** 该子进程的 PID。 */
+  hostPid?: number
   title: string; cls: string
   /** GWL_EXSTYLE。 */
   ex: number
@@ -546,7 +652,8 @@ export function parseWinSnapshot(stdout: unknown): WinSnapshot | null {
     const hwnd = int(w.h), pid = int(w.pid), app = int(w.a)
     if (!(hwnd > 0) || !(pid > 0) || typeof w.a !== 'number' || !apps[app]) return []
     const host = typeof w.ha === 'number' && w.ha >= 0 && apps[int(w.ha)] ? int(w.ha) : -1
-    return [{ hwnd, pid, app, host, title: text(w.t, 512), cls: text(w.c, 128), ex: int(w.x), owned: w.o === 1, cloaked: int(w.k), min: !!w.m, aumid: text(w.wa, 256) }]
+    const hostPid = int(w.hp)
+    return [{ hwnd, pid, app, host, ...(hostPid > 0 ? { hostPid } : {}), title: text(w.t, 512), cls: text(w.c, 128), ex: int(w.x), owned: w.o === 1, cloaked: int(w.k), min: !!w.m, aumid: text(w.wa, 256) }]
   })
   return { fg: int(o.fg), apps, windows }
 }
@@ -666,6 +773,7 @@ export interface WinWindow {
   app: string
   title: string
   pid: number
+  hostPid?: number
   hwnd: number
   min: boolean
   /** 在当前桌面上(没被系统藏起)。false = 在别的虚拟桌面:选择器不列,但引用仍算开着、点了能切过去。 */
@@ -709,7 +817,7 @@ export function resolveWinView(snap: WinSnapshot, nameOf: (id: string) => string
       fallback = owner.desc || stem(owner.exe)
     }
     if (!id || NEVER_IDS.has(id)) continue
-    windows.push({ id, app: nameOf(id) || fallback || id, title: w.title, pid: w.pid, hwnd: w.hwnd, min: w.min, onScreen: w.cloaked === 0, topmost: (w.ex & WS_EX_TOPMOST) !== 0 })
+    windows.push({ id, app: nameOf(id) || fallback || id, title: w.title, pid: w.pid, ...(w.hostPid ? { hostPid: w.hostPid } : {}), hwnd: w.hwnd, min: w.min, onScreen: w.cloaked === 0, topmost: (w.ex & WS_EX_TOPMOST) !== 0 })
   }
   return { fg: snap.fg, windows, running }
 }
@@ -733,7 +841,12 @@ const MAX_ICON_IDS = 64
 
 type OpenResult = { ok: boolean; landed?: 'window' | 'app'; error?: string }
 
-function runAppRefsPowerShell(deps: Pick<WinAppRefDeps, 'run' | 'env'>, script: string, req: Record<string, unknown>, timeoutMs: number): Promise<string> {
+function runAppRefsPowerShell(
+  deps: Pick<WinAppRefDeps, 'run' | 'env'>,
+  script: string,
+  req: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<string> {
   const env = deps.env ?? process.env
   const powershell = `${env.SystemRoot || env.windir || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
   // 换行统一成 CRLF 再交出去:模板字面量里的换行按语言规范恒为 LF(源码检出成 CRLF 也一样),而这是给 Windows PowerShell 解析的脚本
@@ -744,6 +857,39 @@ function runAppRefsPowerShell(deps: Pick<WinAppRefDeps, 'run' | 'env'>, script: 
 /** Launch from the foreground Forsion process to transfer focus to its verified sandbox window. */
 export async function focusWinWindowFromOwner(deps: WinAppRefDeps, hwnd: number, pid: number): Promise<boolean> {
   const out = await runAppRefsPowerShell(deps, PS_NATIVE, { op: 'focus', hwnd, wpid: pid, sourcePid: deps.ownPid }, NATIVE_TIMEOUT_MS).catch(() => null)
+  return parseWinFocus(out)?.focused === true
+}
+
+export const WIN_HOTKEY_LEASE_MS = 1500
+// The Windows helper and Electron can read the same UTC clock up to one timer tick apart.
+export const WIN_HOTKEY_CLOCK_SKEW_MS = 16
+
+export function winHotkeyRequest(
+  ownPid: number,
+  hwnd: number,
+  source: Record<string, unknown> | null,
+  firedAt: number | null,
+  now: number,
+) {
+  const origin = source?.windowId, originPid = source?.pid
+  if (typeof origin !== 'number' || !Number.isSafeInteger(origin) || origin <= 0 || origin === hwnd ||
+      typeof originPid !== 'number' || !Number.isSafeInteger(originPid) || originPid <= 0 || originPid > 0x7fffffff ||
+      originPid === ownPid || !Number.isSafeInteger(hwnd) || hwnd <= 0 ||
+      firedAt === null || !Number.isSafeInteger(firedAt) || firedAt <= 0) return null
+  const deadline = Math.min(firedAt, now) + WIN_HOTKEY_LEASE_MS
+  if (firedAt - now > WIN_HOTKEY_CLOCK_SKEW_MS || now >= deadline) return null
+  return { hwnd, wpid: ownPid, origin, originPid, firedAt, deadline }
+}
+
+/** Cold-path control for the Windows foreground probe. The desktop hotkey uses the worker. */
+export async function focusWinWindowFromHotkey(
+  deps: WinAppRefDeps, hwnd: number, source: Record<string, unknown> | null, firedAt: number | null,
+): Promise<boolean> {
+  const now = (deps.now ?? Date.now)()
+  const request = winHotkeyRequest(deps.ownPid, hwnd, source, firedAt, now)
+  if (!request) return false
+  const out = await runAppRefsPowerShell(deps, PS_NATIVE,
+    { op: 'hotkey-focus', ...request }, request.deadline - now).catch(() => null)
   return parseWinFocus(out)?.focused === true
 }
 
@@ -957,9 +1103,21 @@ export function createWinAppRefs(deps: WinAppRefDeps) {
     if (!got) return null
     const cands = got.view.windows.filter((w) => w.onScreen && !w.min)
     const w = cands.find((x) => x.hwnd === got.view.fg) ?? cands.find((x) => !x.topmost) ?? cands[0]
+    return referenceWindow(w)
+  }
+
+  function referenceWindow(w: WinWindow | undefined): AppRef | null {
     if (!w) return null
     remember(w.id, w.title, w.pid, w.hwnd)
     return w.title ? { kind: 'window', id: w.id, name: w.title } : { kind: 'app', id: w.id, name: w.app || w.id }
+  }
+
+  /** Resolve the reported window itself, even if another app became foreground while reading the snapshot. */
+  async function observedWindow(source: Record<string, unknown> | null): Promise<AppRef | null> {
+    const hwnd = int(source?.windowId), pid = int(source?.pid)
+    if (hwnd <= 0 || pid <= 0) return null
+    const got = await snapshot(0, true).catch(() => null)
+    return referenceWindow(got?.view.windows.find((w) => w.hwnd === hwnd && (w.pid === pid || w.hostPid === pid)))
   }
 
   // ── 图标 ──
@@ -993,5 +1151,5 @@ export function createWinAppRefs(deps: WinAppRefDeps) {
     return view.windows.some((w) => w.hwnd === k.windowId && w.pid === k.pid) ? k : null
   }
 
-  return { list, status, open, frontmost, remember, icons, known }
+  return { list, status, open, frontmost, observedWindow, remember, icons, known }
 }

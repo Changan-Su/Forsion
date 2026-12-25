@@ -84,11 +84,17 @@ Forsion is a **local-first AI second brain**: your material, ideas and results s
 ## Developers
 
 - [Plugin development](customization/plugin-development.md) — getting started, layout and panels, list sources, approvals, host parts, cards and other extension points
+- [Plugin add-on guide](customization/addon-ecosystem.md) — stable points, command handlers, internal changes and update checks
 - [Local plugin task SDK](customization/plugin-tasks.md) — local tasks, read-only external engines, isolated Git workspaces, schedules and Desktop MCP
 - [Reusable UI components](customization/ui-components.md) — mounting the Chat Box and Markdown editor in views and plugins
 - [Mini Panel development](customization/mini-panel-development.md) — plugin adapters, handing over entity parameters, the automatic foreground panel
 - [Floating Panel development](customization/floating-panel-development.md) — native floating windows, web overlays and the plugin API
 - [Desktop window development](customization/desktop-window-development.md) — transparent, chrome-less windows above other apps, such as desktop pets
+- [Plugin model providers](customization/plugin-model-providers.md) — offer a model through the native model catalog while the host keeps history, tools and approvals
+- [Adding a Chat mode](customization/chat-modes.en.md) — Chat modes added by plugins: declaration, what a mode can and cannot do, cards, memory rules (experimental, enabled by default)
+- [Plugin skill providers](customization/plugin-skill-providers.md) — register a live, read-only skill source for skill discovery and `use_skill`
+- [Note reading renderers](customization/note-renderers.md) — replace the Amadeus reading surface while the host keeps the editor and saving
+- [Exposing plugin settings to agents](customization/plugin-agent-settings.md) — an explicit read-only contract that lets agents read plugin settings
 
 ## Reference
 

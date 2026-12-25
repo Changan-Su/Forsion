@@ -16,7 +16,7 @@
 .imp-copy small { color: var(--text-muted); font-size: var(--ui-font-caption); overflow-wrap: anywhere; }
 .imp-text { all: unset; cursor: text; overflow-wrap: anywhere; border-radius: var(--radius-xs); }
 .imp-text:hover { background: var(--overlay-light); }
-.imp-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.imp-text:focus-visible { outline: var(--focus-ring, 1px) solid var(--signal-line); outline-offset: 1px; }
 .imp-edit { font: inherit; color: inherit; width: 100%; resize: vertical; border: 0; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); padding: 4px 6px; outline: none; }
 .imp-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .imp-chip { font-size: var(--ui-font-caption); color: var(--text-muted); background: var(--overlay-light); border-radius: var(--radius-pill); padding: 1px 7px; white-space: nowrap; line-height: 1.5; }
@@ -44,3 +44,10 @@
 .imp-body .imp-done { margin-top: 14px; }
 /* 画像的账(11-09):勾的超过还能放的,数字换成提示色 */
 .imp-sec small.imp-budget.is-over { color: var(--accent-ink); }
+/* 导入到这个 Agent(12-18 I2):底部先一行「关于你的记忆也一起导入」,再是按钮行 */
+.imp-foot.is-stacked { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
+.imp-foot-row { display: flex; align-items: center; gap: 8px; padding: 12px 18px 16px; }
+.imp-memory { display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-bottom: var(--border-width) solid var(--border); font-size: var(--ui-font-meta); color: var(--text); cursor: pointer; min-width: 0; }
+.imp-memory > input { flex: none; margin: 0; }
+.imp-memory > span { flex: none; }
+.imp-memory small { min-width: 0; color: var(--text-muted); font-size: var(--ui-font-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

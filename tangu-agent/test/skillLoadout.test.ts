@@ -122,7 +122,7 @@ describe('loadSkillLoadout — 指定清单与「全部」只差列哪些,列法
 
   it('清单只收窄目录:没点名的不列、不放行', async () => {
     const { enabledSkillIds, sections } = await loadSkillLoadout('u', 'tangu', { execMode: 'host', enabledSkillIds: ['local:foo', 'local:gone'] });
-    expect(enabledSkillIds).toEqual(['local:foo', 'local:gone']);
+    expect(enabledSkillIds).toEqual(['local:foo']); // missing records must not expose a loader
     expect(sections).toHaveLength(1);
     expect(sections[0]).toContain('- Foo (id: `local:foo`) — foo skill');
     expect(sections[0]).not.toContain('local:bar');
@@ -167,5 +167,32 @@ describe('loadSkillLoadout — 只许用户点名的技能不进目录', () => {
     const { requested, sections } = await loadSkillLoadout('u', 'tangu', { execMode: 'host', requestedSkillIds: ['local:setup'] });
     expect(requested.map((r) => r.id)).toEqual(['local:setup']);
     expect(sections.join('\n')).not.toContain('local:setup');
+  });
+});
+
+describe('私聊主对话只派活:工具只有后台任务有的技能', () => {
+  const view = (...names: string[]): any => ({ has: (n: string) => names.includes(n), pluginAvailable: () => true });
+  const DATA = { id: 'local:data-analysis-python', name: 'Data', description: 'analyze', content: 'BODY', is_builtin: true };
+  const load = (extra: any, task?: any) => loadSkillLoadout('u', 'tangu', { execMode: 'host', ...extra }, undefined, view('use_skill'), task);
+  beforeEach(() => { CATALOG.push(DATA as any); });
+  afterEach(() => { CATALOG.splice(CATALOG.indexOf(DATA as any), 1); });
+
+  it('目录里照列并标明交给后台任务;不给任务工具面时照旧不列', async () => {
+    const assets: any = { listSkills: async () => CATALOG, getSkill: async (id: string) => CATALOG.find((s) => s.id === id) || null };
+    configureTangu({ host: hostStub, brain: { assets } as any, billing: {} as any, profile, state: {} as any });
+    const row = (r: any) => r.sections.join('\n').split('\n').find((l: string) => l.includes(DATA.id));
+    expect(row(await load({}, view('use_skill', 'run_python')))).toContain('needs a background task');
+    expect(row(await load({}))).toBeUndefined();
+    expect(row(await load({}, view('use_skill')))).toBeUndefined();
+  });
+
+  it('点名时不报不可用:任务装得了的交给任务装,不在装备里的标明任务装不了', async () => {
+    const asked = { requestedSkillIds: [DATA.id] };
+    const own = await load({ ...asked, enabledSkillIds: [DATA.id] }, view('use_skill', 'run_python'));
+    expect(own.requestedIssues).toBeUndefined();
+    expect(own.requested).toMatchObject([{ id: DATA.id, taskOnly: true, taskLoads: true }]);
+    const extra = await load({ ...asked, enabledSkillIds: ['local:foo'] }, view('use_skill', 'run_python'));
+    expect(extra.requested).toMatchObject([{ id: DATA.id, taskOnly: true, taskLoads: false }]);
+    expect((await load(asked)).requestedIssues).toEqual(['unavailable']);
   });
 });

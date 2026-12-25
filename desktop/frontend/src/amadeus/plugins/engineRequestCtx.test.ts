@@ -17,10 +17,10 @@ type Ctx = import('./types').PluginContext
 
 const CFG: TanguDesktopConfig = { backendUrl: 'http://t', token: 'tok', modelId: '' }
 
-function ctxOf(id: string, bundle: { dir?: string; enginePlugins: string[] }): Ctx {
+function ctxOf(id: string, bundle: { dir?: string; enginePlugins: string[] }, preinstalled = false): Ctx {
   let ref: Ctx | null = null
   usePluginStore.setState({ initialized: false, plugins: [], activeIds: [], disabledIds: [], disposers: {} })
-  usePluginStore.getState().init([{ id, name: id, version: '0', setup: (c: Ctx) => { ref = c }, bundle: { agents: [], skills: [], spaces: [], ...bundle } } as never])
+  usePluginStore.getState().init([{ id, preinstalled, name: id, version: '0', setup: (c: Ctx) => { ref = c }, bundle: { agents: [], skills: [], spaces: [], ...bundle } } as never])
   return ref!
 }
 
@@ -29,6 +29,7 @@ beforeEach(() => {
   setTanguProbe({
     activeModel: () => null, models: () => [], activeSpace: () => null, subscribe: () => () => {},
     waitBackend: async () => CFG, hostExecution: () => true,
+    localPortrait: (slug: string | null) => slug ?? 'self',
   } as never)
 })
 afterEach(() => setTanguProbe(null))
@@ -51,4 +52,16 @@ describe('ctx.tangu.request 的路由', () => {
     await expect(ctx.tangu!.request!('someone-else', '/status')).rejects.toThrow(/not owned/)
     expect(routes).toEqual([])
   })
+})
+
+it('exposes local portraits only to the preinstalled Luoshu bundle', () => {
+  const bundle = { enginePlugins: ['luoshu'] }
+  expect(ctxOf('other', bundle, true).tangu).not.toHaveProperty('localPortrait')
+  expect(ctxOf('forsion-luoshu', bundle).tangu).not.toHaveProperty('localPortrait')
+  expect(ctxOf('other', bundle, true).tangu).not.toHaveProperty('openFeedSurface')
+  expect(ctxOf('forsion-luoshu', bundle).tangu).not.toHaveProperty('openFeedSurface')
+  expect(ctxOf('forsion-luoshu', bundle, true).tangu).toHaveProperty('openFeedSurface')
+  const ui = ctxOf('forsion-luoshu', bundle, true).tangu as unknown as { localPortrait(slug: string | null): string }
+  expect(ui.localPortrait(null)).toBe('self')
+  expect(ui.localPortrait('muse')).toBe('muse')
 })

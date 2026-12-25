@@ -23,13 +23,38 @@ def localEngineBaseSrc = { ->
     p ? file(p) : new File(System.getProperty('user.home'), ".forsion-dev/local-engine/${localEngineLock.base.file}")
 }
 
+// Robolectric 4.14.1 的系统 jar:14 = 测试里的 @Config(sdk = [34]),15 = compileSdk 35(读应用资源用)。
+// 升 Robolectric、compileSdk 或加别的 sdk 时同步改。每份用一个独立的配置解析:两个版本放进同一个配置会被合并成版本高的那份。
+def robolectricSdkJars = ['14-robolectric-10818077-i7', '15-robolectric-12650502-i7'].collect {
+    def jar = configurations.detachedConfiguration(dependencies.create("org.robolectric:android-all-instrumented:$it"))
+    jar.transitive = false
+    jar
+}
+def robolectricSdkDir = layout.buildDirectory.dir('robolectric-sdk')
+tasks.register('robolectricSdk', Sync) {
+    from robolectricSdkJars
+    into robolectricSdkDir
+}
+
 android {
     namespace "com.forsion.tangu"
     compileSdk rootProject.ext.compileSdkVersion
-    buildFeatures { compose true; buildConfig true }
+    buildFeatures { compose true; buildConfig true; aidl true }
+    // T2 hands 与主包共享同一份跨进程 AIDL 契约。
+    sourceSets { main { aidl.srcDirs += '../aidl' } }
     kotlinOptions { jvmTarget = '21' }
     // 原生栏的布局 / 读屏语义单测(NativeChromeBarLayoutTest)让 Compose 跑在 JVM 上(Robolectric),要用到应用的资源与清单。
-    testOptions { unitTests { includeAndroidResources = true } }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            // Robolectric 缺省在测试运行时自己下系统 jar,不重试也不进 Gradle 缓存,断一次网整组就红;改由 Gradle 取好,测试离线读。
+            all {
+                dependsOn 'robolectricSdk'
+                systemProperty 'robolectric.offline', 'true'
+                systemProperty 'robolectric.dependency.dir', robolectricSdkDir.get().asFile.path
+            }
+        }
+    }
     defaultConfig {
         applicationId "com.forsion.tangu"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -106,6 +131,9 @@ android {
     }
 }
 
+// app 与 hands 使用同一签名，伴随包才能通过 checkSignatures。
+apply from: '../signing.gradle'
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
@@ -116,6 +144,7 @@ dependencies {
     // Pinned to the existing API 35 / AGP 8.7 toolchain. Upgrade the toolchain separately.
     implementation platform('androidx.compose:compose-bom:2024.12.01')
     implementation 'androidx.compose.material3:material3'
+    implementation 'org.nanohttpd:nanohttpd:2.3.1'
     implementation 'androidx.activity:activity-compose:1.9.3'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

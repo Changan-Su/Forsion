@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { BrowserWindow } from 'electron'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,7 +15,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: (key: string, cb: any) => mock.listeners.set(key, cb), handle: (key: string, cb: any) => mock.handlers.set(key, cb) },
   systemPreferences: { getAnimationSettings: mock.animation },
   shell: { tag: 'shell' },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }] },
+  BrowserWindow: { fromWebContents: vi.fn(), getAllWindows: vi.fn(() => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }]) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => false, tag: 'default' }),
     createFromDataURL: (url: string) => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), tag: url, toBitmap: () => Object.assign(Buffer.from([255, 255, 255, 255]), { tag: url }) }),
@@ -24,6 +26,7 @@ vi.mock('./systemIcon', () => ({
   keepMacIcon: mock.keepMac,
   keepWindowsIcon: mock.keepWindows,
   windowsProgramsFolders: async () => ['redirected-programs'],
+  windowsTaskbarFolders: async () => ['taskbar', 'implicit-taskbar'],
 }))
 import { registerStartupAppearance } from './startupAppearance'
 import { setHostRole } from './hostRole'
@@ -46,6 +49,21 @@ afterEach(async () => {
 const update = (patch: unknown, owner?: string) => mock.handlers.get('appearance:update')!({ trusted: true }, patch, owner)
 const initial = () => { const event = { returnValue: undefined }; mock.listeners.get('appearance:initial')!(event); return event.returnValue as any }
 describe('desktop appearance persistence and OS icon', () => {
+  it.each([true, false])('checks visibility after paint without assuming a hidden launch is shown (%s)', async (visible) => {
+    await registerStartupAppearance(() => true)
+    const win = Object.assign(new EventEmitter(), { isVisible: vi.fn(() => false), isDestroyed: () => false })
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(win as unknown as BrowserWindow)
+    const ack = mock.handlers.get('appearance:shown')!({ sender: {} })
+    const resolved = vi.fn()
+    void ack.then(resolved)
+    win.emit('ready-to-show')
+    win.isVisible.mockReturnValue(visible)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(resolved).toHaveBeenCalledTimes(visible ? 1 : 0)
+    expect(win.listenerCount('show')).toBe(visible ? 0 : 1)
+    if (!visible) win.emit('show')
+    expect(await ack).toBeGreaterThan(0)
+  })
   it('reconciles packaged Windows shortcuts before startup continues', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     mock.packaged = true
@@ -56,8 +74,8 @@ describe('desktop appearance persistence and OS icon', () => {
     const initializing = registerStartupAppearance(() => true).then(() => { ready = true })
     await vi.waitFor(() => expect(mock.keepWindows).toHaveBeenCalledWith(expect.objectContaining({
       appId: 'com.forsion.tangu-desktop2',
-      folders: expect.arrayContaining(['redirected-programs']),
-    }), null, expect.any(Function), 256))
+      folders: expect.arrayContaining(['redirected-programs', 'taskbar', 'implicit-taskbar']),
+    }), null, expect.any(Function), 256, true))
     expect(ready).toBe(false)
     finish()
     await initializing
@@ -116,6 +134,23 @@ describe('desktop appearance persistence and OS icon', () => {
     expect(mock.windowIcon).toHaveBeenLastCalledWith(expect.objectContaining({ tag: 'default' }))
     expect(mock.dock).not.toHaveBeenCalled()
   })
+  it('retains the folder Unit main window icon when general appearance is reapplied', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const setWindowIcon = await registerStartupAppearance(() => true)
+    const win = { isDestroyed: () => false, setIcon: vi.fn(), webContents: { send: mock.send } }
+    const peer = { ...win, setIcon: vi.fn() }
+    const unitIcon = { isEmpty: () => false } as Electron.NativeImage
+    setWindowIcon(win as unknown as BrowserWindow, unitIcon)
+    vi.mocked(BrowserWindow.getAllWindows)
+      .mockReturnValue([win, peer] as unknown as BrowserWindow[])
+    try {
+      await update({ icon: asset })
+      expect(win.setIcon).toHaveBeenLastCalledWith(unitIcon)
+      expect(peer.setIcon).toHaveBeenLastCalledWith(expect.objectContaining({ tag: png }))
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReset()
+    }
+  })
   it('hands the icon to the system in packaged builds only: at launch, on every change, and back to default', async () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     Object.defineProperty(process, 'execPath', { value: '/Applications/Forsion.app/Contents/MacOS/Forsion' })
@@ -153,14 +188,14 @@ describe('desktop appearance persistence and OS icon', () => {
     mock.packaged = true
     ;(process as any).resourcesPath = mock.dir
     for (const role of [{ pluginSandbox: false, folderUnitId: '00000000-0000-4000-8000-000000000001' }, { pluginSandbox: true, folderUnitId: null }]) {
-      setHostRole(role)
+      setHostRole({ orgUnit: false, ...role })
       try {
         await registerStartupAppearance(() => true)
         await update({ icon: asset })
         await new Promise((r) => setTimeout(r, 20))
         expect(mock.keepMac).not.toHaveBeenCalled()
         expect(mock.dock).toHaveBeenCalled() // 这一份自己的 Dock 图标照换
-      } finally { setHostRole({ pluginSandbox: false, folderUnitId: null }) }
+      } finally { setHostRole({ pluginSandbox: false, folderUnitId: null, orgUnit: false }) }
     }
   })
   it('recovers a damaged startup file without blocking application startup', async () => {

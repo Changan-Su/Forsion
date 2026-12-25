@@ -3,17 +3,17 @@
  * 旧同步 = 引擎 services/agentFileSync.ts;新同步 = Forsion Extend 的 contentSync,两边都改了时经桌面宿主
  * electron/contentSyncHost.ts 的 mergeSyncContent 调到这里。
  * - 哪些路径上云:和服务端 tanguAgentFilePaths.isValidAgentFileAddress 同一张表;另外 Muse、Historian 临时目录、冲突副本只留本机。
- * - 两边都改了怎么合:记忆按事实行、墓碑并集、日志按块、.db 按行(Agent 日历 lastRun 取最晚)、第一次见面可合并的取并集、
+ * - 两边都改了怎么合:记忆按事实行、墓碑并集、日志按块、.db 按行(日历 CALENDAR.db 按格,Agent 日历 lastRun 取最晚)、第一次见面可合并的取并集、
  *   出厂 Agent 认指纹(用云端那份,不出副本)。
  * - 冲突副本叫什么:只生成一种名字;认得两套同步用过的两种名字。
  * - 哪些文件不出冲突副本:随账号走的设置文件(human/Settings/<name>.db),任何情况下都有确定的赢家(mergeSettingsDb / neverConflictCopy)。
  * 纯函数,不碰磁盘 / 网络 / node 内置模块:diff3 和画像合并由调用方注入(桌面主进程只引 contracts,不引引擎 services)。
  */
-import { mergeDbFile, unionLines } from './dbRowMerge.js';
+import { mergeDbFile, unionLines, type DbMergeDetails, type DbMergeOptions } from './dbRowMerge.js';
 import { mergeText3With, splitLogBlocks, mergeBlocks, mergeLogHeaders } from './contentMerge.js';
 import { LEGACY_PERSONAS, LEGACY_PERSONA_PROMPTS_ZH } from './legacyPersonas.js';
 import { USER_MD_TEMPLATE, LEGACY_USER_MD_TEMPLATES } from './userMdTemplate.js';
-import { normalizeMemoryFact } from './entryMark.js';
+import { memoryIdentityKey, normalizeMemoryFact } from './entryMark.js';
 import { hasPortraitTopics, isMemoryDetailPath, mergeLayeredPortrait, mergePortrait, mergeTopicFile, settlePortrait } from './memoryLayers.js';
 
 // ── 路径:哪些上云 ─────────────────────────────────────────────────────────────
@@ -25,6 +25,8 @@ export const HUMAN_SYNC_FILES = ['HUMAN.md', 'AGENT.md', 'SOUL.md', 'MEMORY.md',
 /** 忘掉的事实(墓碑):点开头里唯一上云的一份。 */
 export const MEMORY_TOMBSTONES = '.memory-tombstones.json';
 export const MUSE_SLUG = 'muse';
+/** 退役的内置 Agent(引擎 listAgents 不列它们,也就不会凭它们的许可同步任何东西)。宿主判「B 的同意」要同一张名单(卡三 §6.1 D5,12-09)。 */
+export const RETIRED_BUILTIN_AGENT_SLUGS: readonly string[] = Object.freeze(['general-assistant', 'code-reviewer', 'writing-polish']);
 
 export const isWidgetDataPath = (p: string): boolean => /^WidgetData\/[a-z0-9][a-z0-9_-]{0,63}\/data\.db$/.test(p);
 /** 随账号走的设置文件(2026-11-10):human/Settings/<name>.db,可选族 `settings`(服务端声明了才同步,和 widget-data 同一套做法)。
@@ -120,7 +122,12 @@ export function agentContentSyncable(path: string, kind: 'file' | 'folder' = 'fi
 // ── 合并:两边都改了 ─────────────────────────────────────────────────────────
 
 export type Diff3 = (a: string[], b: string[], c: string[], options: { excludeFalseConflicts: boolean }) => Array<{ ok?: string[]; conflict?: unknown }>;
-export interface AgentMergeResult { content: string; conflict: boolean }
+/** details:日历(CALENDAR.db)按格合时带的明细 —— 哪几格撞了、本机被换掉的值、基线有没有被放下(见 dbRowMerge 的 DbMergeDetails)。别的文件没有。 */
+export interface AgentMergeResult { content: string; conflict: boolean; details?: DbMergeDetails }
+/** 日历按格合的参数。human/CALENDAR.db:只按格。Agent 的 CALENDAR.db(定时任务):lastRun 是到点自动写的;
+ *  date / repeat / auto / prompt 决定「什么时候跑、跑什么」,一起合 —— 这边开了自动、那边把日期挪到过去,拼起来会立刻跑一个谁也没打算跑的任务。 */
+export const HUMAN_CALENDAR_MERGE: DbMergeOptions = Object.freeze({ cells: true });
+export const AGENT_CALENDAR_MERGE: DbMergeOptions = Object.freeze({ cells: true, latestKeys: Object.freeze(['lastRun']), groups: Object.freeze([Object.freeze(['date', 'repeat', 'auto', 'prompt'])]) });
 export interface AgentMergeDeps {
   diff3: Diff3;
   /** human/SOUL.md(画像)行合不拢时按条目合;不传 = 契约里的 mergePortrait(11-09 起挪进契约,引擎和桌面宿主同一份)。 */
@@ -223,11 +230,11 @@ export { normalizeMemoryFact };
 export function isMemoryTombstoneActive(tombstone: { forgottenAt: number; restoredAt?: number }): boolean {
   return tombstone.forgottenAt >= (tombstone.restoredAt ?? 0);
 }
-/** 按墓碑滤掉忘掉的事实行(只按指纹;按证据那半在记忆仓库里)。sha256 由调用方给:契约不引 node 内置模块。 */
+/** 按墓碑滤掉忘掉的事实行(只按指纹,指纹 = sha256(memoryIdentityKey):正文 + 插件来源;按证据那半在记忆仓库里)。sha256 由调用方给:契约不引 node 内置模块。 */
 export function dropForgottenFacts(content: string, tombstones: readonly WireTombstone[], sha256: (text: string) => string): string {
   const hashes = new Set(tombstones.filter(isMemoryTombstoneActive).map((t) => t.fingerprint));
   if (!hashes.size) return content;
-  return content.split('\n').filter((line) => !hashes.has(sha256(normalizeMemoryFact(line)))).join('\n');
+  return content.split('\n').filter((line) => !hashes.has(sha256(memoryIdentityKey(line)))).join('\n');
 }
 
 /** config.toml 里顶层的 `key = 值` 一行一个;多行字符串、表头这类看不懂的返回 null(就不按出厂认)。 */
@@ -347,9 +354,11 @@ export function mergeAgentSyncContent(path: string, ours: string, base: string |
   if (at?.area === 'agents' && rel.startsWith('LOG/')) return { content: mergeLogContent(ours, theirs, rel.slice(4, -3)), conflict: false };
   if (at?.area === 'human' && isSettingsPath(rel)) return mergeSettingsDb(ours, base, theirs);
   if (rel.toLowerCase().endsWith('.db')) {
-    const merged = mergeDbFile(ours, base, theirs, { fieldColumns: isWidgetDataPath(rel) });
-    // Agent 的日历:同一行冲突时整行取了一边,lastRun 不能跟着回滚(否则排它的那台会把同一次再跑一遍)
-    return merged && at?.area === 'agents' && rel === 'CALENDAR.db' ? { ...merged, content: keepLatestRuns(merged.content, ours, theirs) } : merged;
+    // 日历(human/ 和 Agent 的 CALENDAR.db)按格合:两台改了同一个日程的不同字段都留下;Agent 日历到点写的 lastRun 是自动格。别的 .db 照旧按整行
+    const calendar = !!at && rel === 'CALENDAR.db';
+    const merged = mergeDbFile(ours, base, theirs, calendar ? (at.area === 'agents' ? AGENT_CALENDAR_MERGE : HUMAN_CALENDAR_MERGE) : { fieldColumns: isWidgetDataPath(rel) });
+    // Agent 的日历:lastRun 不能回滚(否则排它的那台会把同一次再跑一遍)。按格合时 lastRun 已是自动格取最晚,这里兜底不变
+    return merged && at?.area === 'agents' && calendar ? { ...merged, content: keepLatestRuns(merged.content, ours, theirs) } : merged;
   }
   if (!TEXT_FILE.test(name)) return null;
   // 记忆详情(11-09 分层):Library/memory/<主题>.md 按条合(第一次见面取并集),别的 Library 文件照旧按行三方合、合不拢出副本

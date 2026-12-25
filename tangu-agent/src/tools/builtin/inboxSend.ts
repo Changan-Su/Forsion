@@ -42,13 +42,16 @@ export function shouldForward(msg: { forward?: boolean; urgent?: boolean }, send
 
 export async function sendInboxMessage(
   userId: string,
-  msg: { title: string; body?: string; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number },
+  msg: { title: string; body?: string; en?: { title: string; body: string }; senderId?: string; forward?: boolean; urgent?: boolean; maxBody?: number; thread?: { kind: 'quota-pause'; pauseId: string } },
+  occurrence?: string,
 ): Promise<InboxSendResult> {
   const title = String(msg.title || '').trim().slice(0, 200);
   if (!title) return { ok: false, error: 'Error: title 必填' };
   const body = String(msg.body || '').trim().slice(0, msg.maxBody ?? MAX_BODY);
   const senderId = String(msg.senderId || DEFAULT_AGENT_SLUG).slice(0, 64);
   try {
+    if (occurrence && (await query<any[]>('SELECT id FROM inbox_messages WHERE id = ? AND user_id = ?', [occurrence, userId])).length)
+      return { ok: true };
     // 方言无关的窗口计数(muse_todos 同款 cutoff 法;禁 PG 专有 make_interval/::int)。
     const cutoff = new Date(Date.now() - 3600_000).toISOString().slice(0, 19).replace('T', ' ');
     const cntRows = await query<any[]>(
@@ -58,10 +61,17 @@ export async function sendInboxMessage(
     if ((Number(cntRows?.[0]?.n) || 0) >= MAX_PER_HOUR) {
       return { ok: false, error: `已达本小时收件箱发送上限(${MAX_PER_HOUR} 条),请稍后再发或合并内容。` };
     }
-    await query(
+    const id = occurrence ?? uuidv4();
+    // en / thread 只有引擎自己写的信才带(inbox_send 工具不透传):界面凭 thread 挂卡,模型写不出来
+    if (msg.en || msg.thread) await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, thread, sender_kind, sender_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'agent', ?)`,
+      [id, userId, title, body, msg.en?.title ?? null, msg.en?.body ?? null, msg.thread ? JSON.stringify(msg.thread) : null, senderId],
+    );
+    else await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id)
        VALUES (?, ?, ?, ?, 'agent', ?)`,
-      [uuidv4(), userId, title, body, senderId],
+      [id, userId, title, body, senderId],
     );
     const forward = shouldForward(msg, senderId);
     if (forward) forwardInboxToChannels({ userId, title, body, senderKind: 'agent', senderId });

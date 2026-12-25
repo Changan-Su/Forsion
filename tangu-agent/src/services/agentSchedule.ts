@@ -1,3 +1,4 @@
+import { uniqueInstant, wallMinute, wallError, validZone, wallInstants } from '../contracts/requestZone.js';
 /**
  * 每-agent 日程 —— `agents/<slug>/CALENDAR.db`(Amadeus DbFile JSON,桌面 Calendar Space 直接渲染;2026-10-20 前叫 SCHEDULE.db,
  * 引擎第一次碰到就改名,见 migrateUnlocked)。
@@ -61,6 +62,8 @@ const SCHEDULE_COLUMNS: DbColumn[] = [
 ];
 
 export interface ScheduleEntry {
+  timeZone?: string;
+  originRunId?: string;
   id: string;
   name: string;
   /** calendarDate 编码 `start[/end]`;''=无日期(纯备注,不上日历不触发)。 */
@@ -104,7 +107,7 @@ function migrateUnlocked(slug: string): void {
   if (db) for (const r of db.rows) if (!r.cells.device) r.cells.device = getDeviceId();
   const stamped = db ? serialize(db) : old; // 坏文件原样改名:数据留着,ensure 照旧报「不是合法 JSON」
   const cur = readText(file);
-  const merged = cur === null ? { content: stamped } : db ? mergeDbFile(stamped, null, cur) : null;
+  const merged = cur === null ? { content: stamped } : db ? mergeDbFile(stamped, null, cur, AGENT_CALENDAR_MERGE) : null; // 日历按格合(规则同同步)
   if (!merged) { console.warn(`[schedule] ${slug}: SCHEDULE.db and CALENDAR.db cannot be merged; left both in place`); return; }
   atomicSyncWrite(agentsDir(), file, cur === null ? merged.content : keepLatestRuns(merged.content, stamped, cur)); // 同一行冲突:跑过的那次不能被另一份的空 lastRun 盖掉
   // 同一行两份写得不一样(合并取了 CALENDAR.db 那份):旧名那份留成冲突副本,不默默丢
@@ -113,7 +116,7 @@ function migrateUnlocked(slug: string): void {
 }
 /** 同步合并之后调:lastRun 取各份里最晚的那个。规则在 contracts/agentSyncRules.ts(两套同步共用)。 */
 export { keepLatestRuns } from '../contracts/agentSyncRules.js';
-import { keepLatestRuns } from '../contracts/agentSyncRules.js';
+import { AGENT_CALENDAR_MERGE, keepLatestRuns } from '../contracts/agentSyncRules.js';
 
 /** 同步这个 Agent 之前调(agentFileSync):先改好名,清单里才有 CALENDAR.db。同步的,调用方已在锁外。 */
 export function migrateScheduleFile(slug: string): void {
@@ -186,12 +189,15 @@ export function entriesOf(db: DbFile): ScheduleEntry[] {
     todo: r.cells.todo === true,
     lastRun: cellStr(r.cells.lastRun),
     device: cellStr(r.cells.device),
+    ...(r.cells.timeZone ? { timeZone: cellStr(r.cells.timeZone) } : {}),
+    ...(r.cells.originRunId ? { originRunId: cellStr(r.cells.originRunId) } : {}),
   }));
 }
 
 // ── 校验(manage_schedule 工具与 HTTP 路由共用) ───────────────────────────────
 
 export interface ScheduleEntryInput {
+  timeZone?: unknown;
   name?: unknown;
   date?: unknown;
   repeat?: unknown;
@@ -202,6 +208,8 @@ export interface ScheduleEntryInput {
 }
 
 export interface ValidatedEntry {
+  timeZone?: string;
+  originRunId?: string;
   name: string;
   date: string;
   repeat: string;
@@ -232,6 +240,13 @@ export function validateEntryInput(input: ScheduleEntryInput, opts: { slug?: str
   if (date && !validDate(date)) {
     return { ok: false, error: `invalid date "${date}" (use YYYY-MM-DD or YYYY-MM-DDTHH:mm, optionally /end)` };
   }
+  const timeZone = validZone(input.timeZone);
+  if (input.timeZone !== undefined && !timeZone) return { ok: false, error: 'Invalid IANA time zone.' };
+  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (date) for (const side of date.split('/')) {
+    const error = wallError(side.includes('T') ? side : side + 'T00:00', zone);
+    if (error) return { ok: false, error };
+  }
   const repeat = String(input.repeat || '').trim();
   if (repeat) {
     const m = REPEAT_RE.exec(repeat);
@@ -257,6 +272,7 @@ export function validateEntryInput(input: ScheduleEntryInput, opts: { slug?: str
     ok: true,
     value: {
       name,
+      ...(timeZone && { timeZone }),
       date,
       repeat,
       auto,
@@ -272,8 +288,13 @@ export function validateEntryInput(input: ScheduleEntryInput, opts: { slug?: str
 type UpsertResult = { ok: true; entry: ScheduleEntry; created: boolean } | { ok: false; error: string };
 
 /** upsert:带 id=更新(保留 lastRun、归属设备与未知 cells);无 id=新建(MAX_ENTRIES 帽),归属本机。 */
-export function upsertEntry(slug: string, v: ValidatedEntry, id?: string, agentName?: string): Promise<UpsertResult> {
-  return mutate(slug, (db) => upsertIn(db ?? skeleton(slug, agentName), v, id));
+export function upsertEntry(slug: string, v: ValidatedEntry, id?: string, agentName?: string, expected?: ScheduleEntry): Promise<UpsertResult> {
+  return mutate<UpsertResult>(slug, (db) => {
+    if (expected && (!db || JSON.stringify(entriesOf(db).find(e => e.id === id)) !== JSON.stringify(expected))) {
+      return { value: { ok: false, error: 'Schedule entry changed. Read it again before editing.' } };
+    }
+    return upsertIn(db ?? skeleton(slug, agentName), v, id);
+  });
 }
 
 /** 已有匹配的条目就原样返回,没有才建;整段在锁里 = 并发两次只建一条(批准 TODO 的重试幂等靠它)。 */
@@ -288,6 +309,8 @@ export function ensureEntry(slug: string, v: ValidatedEntry, match: (e: Schedule
 
 function upsertIn(db: DbFile, v: ValidatedEntry, id?: string): { write?: DbFile; value: UpsertResult } {
   const patch: Record<string, CellValue> = {
+    ...(v.timeZone && { timeZone: v.timeZone }),
+    ...(v.originRunId && { originRunId: v.originRunId }),
     name: v.name,
     date: v.date,
     repeat: v.repeat,
@@ -299,6 +322,10 @@ function upsertIn(db: DbFile, v: ValidatedEntry, id?: string): { write?: DbFile;
   if (id) {
     const row = db.rows.find((r) => r.id === id);
     if (!row) return { value: { ok: false, error: `entry ${id} not found` } };
+    if (!v.timeZone && row.cells.timeZone && v.date) {
+      const check = validateEntryInput({ ...v, timeZone: row.cells.timeZone });
+      if (!check.ok) return { value: check };
+    }
     Object.assign(row.cells, patch);
     return { write: db, value: { ok: true, entry: entriesOf(db).find((e) => e.id === id)!, created: false } };
   }
@@ -319,11 +346,27 @@ export function removeEntry(slug: string, id: string): Promise<boolean> {
 }
 
 /** 触发后写回 lastRun(锁里重读最新再只改一格)。 */
-export function markEntryFired(slug: string, rowId: string, at = new Date()): Promise<void> {
+export function markEntryFired(slug: string, rowId: string, at = new Date(), expected?: ScheduleEntry): Promise<void> {
   return mutate(slug, (db) => {
     const row = db?.rows.find((r) => r.id === rowId);
     if (!db || !row) return { value: undefined };
+    if (expected) {
+      const current = entriesOf(db).find(e => e.id === rowId);
+      if (!current || JSON.stringify(current) !== JSON.stringify(expected)) return { value: undefined };
+    }
     row.cells.lastRun = at.toISOString();
+    return { write: db, value: undefined };
+  });
+}
+
+/** 把一次触发退回(额度用完、什么都没做的那一轮,museQuota.ts):lastRun 是那次写下的、条目没被改过,才还原成 prior。 */
+export function restoreEntryRun(slug: string, rowId: string, prior: string, firedAt: string, same: (e: ScheduleEntry) => boolean): Promise<void> {
+  return mutate(slug, (db) => {
+    const row = db?.rows.find((r) => r.id === rowId);
+    const current = db && entriesOf(db).find((e) => e.id === rowId);
+    // 起跑后断电、由 pendingMuseEntries 补写的 lastRun 会比 firedAt 晚:一轮没收尾就不会有下一轮,晚于 firedAt 的也是它写的。
+    if (!db || !row || !current || !same(current) || !(Date.parse(current.lastRun) >= Date.parse(firedAt))) return { value: undefined };
+    row.cells.lastRun = prior;
     return { write: db, value: undefined };
   });
 }
@@ -338,9 +381,10 @@ export function parseRepeat(s: string): number | null {
 }
 
 /** 取 date 的 start 侧,手工拆分量构造**本地**时刻(all-day=本地 00:00)。非法 → null。 */
-export function parseLocalCalStart(date: string): Date | null {
+export function parseLocalCalStart(date: string, zone?: string): Date | null {
   const start = date.split('/')[0];
   if (!DATE_SIDE_RE.test(start)) return null;
+  if (zone) return uniqueInstant(start.includes('T') ? start : start + 'T00:00', zone);
   const [d, t] = start.split('T');
   const [y, mo, da] = d.split('-').map(Number);
   const [hh, mm] = t ? t.split(':').map(Number) : [0, 0];
@@ -358,7 +402,7 @@ export function dueEntries(entries: ScheduleEntry[], now: Date = new Date()): Sc
   const fired: ScheduleEntry[] = [];
   for (const e of entries) {
     if (!e.auto || !e.date) continue;
-    const due0 = parseLocalCalStart(e.date);
+    const due0 = parseLocalCalStart(e.date, e.timeZone);
     if (!due0) continue;
     const due0Ms = due0.getTime();
     const last = e.lastRun ? Date.parse(e.lastRun) : NaN;
@@ -376,7 +420,7 @@ export function dueEntries(entries: ScheduleEntry[], now: Date = new Date()): Sc
 
 /** 条目的下一次应触/日程时刻(激活注入与展示用;once 返回锚点本身,过期与否由调用方过滤)。 */
 export function nextDueAt(e: ScheduleEntry, from: Date): Date | null {
-  const due0 = parseLocalCalStart(e.date);
+  const due0 = parseLocalCalStart(e.date, e.timeZone);
   if (!due0) return null;
   if (!e.repeat) return due0;
   const ivl = parseRepeat(e.repeat);
@@ -386,23 +430,61 @@ export function nextDueAt(e: ScheduleEntry, from: Date): Date | null {
   return new Date(due0.getTime() + k * ivl);
 }
 
+// Auto receipt and tick share the same catch-up slot. A bad watermark cannot
+// justify launching again. Never describe an already-fired one-off as pending.
+export function nextScheduleOccurrence(e: ScheduleEntry, now = new Date()): Date | null {
+  if (!e.auto || !e.date) return null;
+  const anchor = parseLocalCalStart(e.date, e.timeZone)?.getTime();
+  const last = e.lastRun ? Date.parse(e.lastRun) : -Infinity;
+  if (anchor === undefined || Number.isNaN(last)) return null;
+  if (!e.repeat) return last < anchor ? new Date(anchor) : null;
+  const interval = parseRepeat(e.repeat);
+  if (!interval) return null;
+  const current = Math.floor((now.getTime() - anchor) / interval);
+  const next = Math.floor((last - anchor) / interval) + 1;
+  return new Date(anchor + Math.max(0, current, next) * interval);
+}
+
+export function scheduleTime(at: Date, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone): string {
+  return wallMinute(at, timeZone).replace('T', ' ') + ' ' + timeZone + ' (' + at.toISOString() + ')';
+}
+
 /**
  * 激活注入用的近期日程行(未来 `days` 天窗口,≤`max` 条)。刻意以**今天 0 点**为锚、
  * 不含相对时间词/lastRun —— 文本只在条目集变化或跨天时变,不打穿 prompt 前缀缓存。
  */
 export function upcomingScheduleLines(entries: ScheduleEntry[], now: Date = new Date(), days = 7, max = 8): string[] {
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const horizon = dayStart.getTime() + days * DAY;
+  const localEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const windows = new Map<string, [Date, Date]>();
   const p = (x: number): string => String(x).padStart(2, '0');
   const items: { at: number; line: string }[] = [];
   for (const e of entries) {
     if (!e.name || !e.date) continue;
-    const next = nextDueAt(e, dayStart);
+    let start = dayStart, end = localEnd;
+    if (e.timeZone) {
+      if (!validZone(e.timeZone)) continue;
+      let bounds = windows.get(e.timeZone);
+      if (!bounds) {
+        const today = Date.parse(wallMinute(now, e.timeZone).slice(0, 10) + 'T00:00Z');
+        const midnight = (offset: number) => {
+          const date = new Date(today + offset * DAY).toISOString().slice(0, 10);
+          return wallInstants(date + 'T00:00', e.timeZone!)[0] ?? wallInstants(date + 'T01:00', e.timeZone!)[0];
+        };
+        const first = midnight(0), last = midnight(days);
+        if (!first || !last) continue;
+        bounds = [first, last];
+        windows.set(e.timeZone, bounds);
+      }
+      [start, end] = bounds;
+    }
+    const next = nextDueAt(e, start);
     if (!next) continue;
     const at = next.getTime();
-    if (at < dayStart.getTime() || at >= horizon) continue;
+    if (at < start.getTime() || at >= end.getTime()) continue;
     const hasTime = e.date.split('/')[0].includes('T');
-    const when = `${p(next.getMonth() + 1)}-${p(next.getDate())}${hasTime ? ` ${p(next.getHours())}:${p(next.getMinutes())}` : ''}`;
+    const when = e.timeZone ? wallMinute(next, e.timeZone).slice(5, hasTime ? 16 : 10).replace('T', ' ') + ' ' + e.timeZone
+      : `${p(next.getMonth() + 1)}-${p(next.getDate())}${hasTime ? ` ${p(next.getHours())}:${p(next.getMinutes())}` : ''}`;
     const tags = [e.repeat ? `every ${e.repeat}` : '', e.auto ? 'auto' : ''].filter(Boolean).join(', ');
     items.push({ at, line: `- ${when} ${e.name}${tags ? ` (${tags})` : ''}${e.description ? ` — ${e.description.slice(0, 80)}` : ''}` });
   }

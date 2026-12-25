@@ -27,6 +27,7 @@ import { useQuickFind } from '../quickFind'
 import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import { useI18n, registerMessages } from '../i18n'
 import { launcherTiles } from './newTabModel'
+import { addonLauncherGroupOf } from '@amadeus/plugins/addons/host'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 
@@ -65,6 +66,7 @@ export function NewTabView({ leaf }: ViewProps) {
   useRibbonStore((state) => state.items) // 主位槽换 Space 时条目会重挂 → 重渲(下面 homeSlotSpaceId 是现读的)
   const recents = useRecentViews((state) => state.items)
   const pluginViews = usePluginStore((state) => state.views)
+  const pluginList = usePluginStore((state) => state.plugins)
   const pluginCreators = usePluginStore((state) => state.fileCreators)
   const vaultRoot = usePageStore((state) => state.vaultRoot)
   const pages = usePageStore((state) => state.pages)
@@ -133,7 +135,8 @@ export function NewTabView({ leaf }: ViewProps) {
   const homeId = homeSlotSpaceId()
   const ranked = rankIds(spaces.map((sp) => `space:${sp.id}`), ribbonOrder).flatMap((id) => spaces.find((sp) => `space:${sp.id}` === id) ?? [])
   const ordered = [...ranked.filter((sp) => sp.id === homeId), ...ranked.filter((sp) => sp.id !== homeId)]
-  const { tiles, free } = launcherTiles(ordered, getView, pluginOfSpace, pluginViews.map((o) => `plugin:${o.pluginId}:${o.item.id}`))
+  // 插件拓展自己加的视图归到原插件那一格(addons/;开关关着不给,按插件自己的 id 归)
+  const { tiles, free } = launcherTiles(ordered, getView, pluginOfSpace, pluginViews.map((o) => `plugin:${o.pluginId}:${o.item.id}`), addonLauncherGroupOf(pluginList))
   const spaceItems: Item[] = tiles.map(({ space, views }) => {
     const vs = views.map((p, i) => viewItem(p, `view:${space.id}:${i}`))
     const SpIcon = space.icon

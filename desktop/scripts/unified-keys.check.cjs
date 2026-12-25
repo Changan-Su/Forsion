@@ -803,6 +803,67 @@ async function main() {
         check(`K20 ${name}:退格一下转正文、两下并回上一块`, s1 === one && !a1 && s2 === one.replace(/ \/ paragraph:""$/, ''), `${s0} → ${s1} → ${s2}`)
         await page.close()
       }
+      // 带子列表的项:退格同样脱出列表(子列表跟在后面);字面序号删光后不许再冒出来。
+      for (const [name, md, lit, kids] of [
+        ['编号', '1. 甲\n2. 乙\n   1. 子一\n   2. 子二\n3. 丙\n', '2.', ['子一', '子二']],
+        ['圆点', '- 甲\n- 乙\n  - 子一\n- 丙\n', '-', ['子一']],
+        ['首项', '1. 乙\n   1. 子一\n', '1.', ['子一']],
+        ['第二层', '- 甲\n  - 乙\n    - 子一\n  - 丙\n', '-', ['子一']],
+      ]) {
+        const page = await open(browser, md)
+        await caretAtText(page, '乙', 0)
+        await page.waitForTimeout(150)
+        const top = () => page.evaluate(() => { const o = []; window.__upage.probe.view().state.doc.forEach((n) => o.push(n.type.name === 'paragraph' ? n.textContent : n.type.name)); return o })
+        const texts = () => page.evaluate(() => { const o = []; window.__upage.probe.view().state.doc.descendants((n) => { if (n.isTextblock) o.push(n.textContent); return true }); return o })
+        const before = await texts()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const t1 = await top(), x1 = await texts()
+        for (const _ of lit) await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const t2 = await top(), x2 = await texts()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const x3 = await texts()
+        const ok = t1.includes(`${lit}乙`) && t2.includes('乙') && JSON.stringify(x2) === JSON.stringify(before)
+          && kids.every((k) => x3.includes(k)) && !x3.some((x) => x.includes(`${lit}乙`))
+        check(`K20 带子列表的${name}:退格脱出列表、子项不丢、字面序号不再冒出来`, ok, JSON.stringify({ t1, x1, t2, x3 }))
+        await page.close()
+      }
+      // 旁边已折叠的项不被展开;文档合法、光标在字面序号后;一步撤销回原样。引用里的列表、待办同样。
+      for (const [name, md, lit] of [
+        ['无序列表', '- 甲\n  - 甲子\n- 乙\n  - 乙子\n- 丙\n  - 丙子\n', '-'],
+        ['待办', '- [x] 甲\n  - 甲子\n- [ ] 乙\n  - 乙子\n- [x] 丙\n', '- [ ]'],
+        ['引用里的列表', '> 引\n>\n> - 甲\n>   - 甲子\n> - 乙\n>   - 乙子\n', '-'],
+      ]) {
+        const page = await open(browser, md)
+        await page.evaluate(() => {
+          const v = window.__upage.probe.view()
+          const plugin = v.state.plugins.find((x) => x.key.startsWith('AMX_LIST_FOLD'))
+          let at = -1
+          v.state.doc.descendants((n, pos) => { if (at < 0 && n.type.name === 'list_item') at = pos; return at < 0 })
+          v.dispatch(v.state.tr.setMeta(plugin.key, { toggle: at }))
+        })
+        const look = () => page.evaluate(() => {
+          const v = window.__upage.probe.view(), { $from } = v.state.selection
+          let valid = v.state.doc.type.validContent(v.state.doc.content)
+          v.state.doc.descendants((n) => { valid = valid && n.type.validContent(n.content); return true })
+          return { doc: v.state.doc.toString(), folded: v.state.plugins.find((x) => x.key.startsWith('AMX_LIST_FOLD')).getState(v.state).folded.length, valid, caret: $from.parent.textContent.slice(0, $from.parentOffset) }
+        })
+        await caretAtText(page, '乙', 0)
+        await page.waitForTimeout(600)
+        const s0 = await look()
+        await page.keyboard.press('Backspace')
+        await page.waitForTimeout(150)
+        const s1 = await look()
+        await page.keyboard.press('ControlOrMeta+z')
+        await page.waitForTimeout(150)
+        const s2 = await look()
+        check(`K20 ${name}里带子列表的项:旁边折叠的项不展开、光标在字面序号后、一步撤销`,
+          s0.folded === 1 && s1.folded === 1 && s1.valid && s1.caret === lit && s1.doc.includes(`paragraph("${lit}乙")`) && s2.doc === s0.doc && s2.folded === 1,
+          JSON.stringify({ s0, s1, s2 }))
+        await page.close()
+      }
       const page = await open(browser, '前段。\n\n- 乙项\n')
       await caretAtText(page, '乙项', 0)
       await page.waitForTimeout(150)
@@ -1304,16 +1365,16 @@ async function main() {
         b1.blocksel === 'true' && b1.selected.join('|') === '乙段。|丙段。|丁段。' && !b2.includes('乙段') && !b2.includes('丁段') && b2.includes('甲段'),
         JSON.stringify({ b1, b2 }))
       await page.close()
-      // c:Mod-Alt-/ 打开块菜单,焦点在「转换为」第一项;选「标题 1」即转换
+      // c:Mod-Alt-/ 打开块菜单,焦点在顶上的搜索格(12-04 起,Notion ⌘/;此前落在「转换为」首项);打字筛出「标题 1」回车即转换
       page = await open(browser, MD)
       await caretAtText(page, '丙段。')
       await page.keyboard.press('Meta+Alt+Slash'); await page.waitForTimeout(250)
-      const c1 = await page.evaluate(() => ({ menu: !!document.querySelector('.unified-block-menu'), focused: document.activeElement?.textContent?.trim() ?? '' }))
-      await page.keyboard.press('ArrowDown'); await page.waitForTimeout(80)
+      const c1 = await page.evaluate(() => ({ menu: !!document.querySelector('.unified-block-menu'), search: !!document.activeElement?.closest('.ubm-search') }))
+      await page.keyboard.type('h1'); await page.waitForTimeout(120)
       await page.keyboard.press('Enter'); await page.waitForTimeout(250)
       const c2 = await shape(page)
-      check('K17c Mod-Alt-/ 打开块菜单、焦点在「转换为」首项,↓ 回车转成标题 1',
-        c1.menu && c1.focused === '正文' && c2.includes('heading1:"丙段。"'), JSON.stringify({ c1, c2 }))
+      check('K17c Mod-Alt-/ 打开块菜单、焦点在搜索格,打 h1 回车转成标题 1',
+        c1.menu && c1.search && c2.includes('heading1:"丙段。"'), JSON.stringify({ c1, c2 }))
       await page.close()
       // d:Mod-] / Mod-[ 不归编辑器(留给页面前进 / 后退),段落缩进档不动
       page = await open(browser, MD)

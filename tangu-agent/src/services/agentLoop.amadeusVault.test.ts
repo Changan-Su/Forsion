@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { settleActivityWrites } from './userActivity.js';
+import { readdirSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,7 @@ import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWo
 import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
 import { pinAmadeusVault } from '../core/amadeusVault.js';
 import { LlmError } from '../core/types.js';
+import { hostShell } from '../tools/hostShell.js';
 import { executeTool } from '../tools/registry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 
@@ -37,9 +39,10 @@ let shouldSwitch: boolean;
 let quotaFixture: string | undefined;
 let expensiveReply = false;
 let finalReply = '';
+let finalReplies: string[] = []; // 按次取的收尾回复(取完再用 finalReply)
 let work: VaultWorkRemote | undefined;
 let firstCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
-let followingCalls: Array<typeof firstCalls | Error | 'refuse'>;
+let followingCalls: Array<typeof firstCalls | Error | 'refuse' | 'reply'>; // 'reply':这一发照常收尾回复(按 finalReplies / finalReply)
 let firstPayload: { messages: Array<{ content: unknown }>; tools: Array<{ function: { name: string } }> } | undefined;
 function call(id: string, name: string, args: object) {
   return { id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) } };
@@ -70,6 +73,7 @@ beforeEach(async () => {
   quotaFixture = undefined;
   expensiveReply = false;
   finalReply = 'Done.';
+  finalReplies = [];
   work = undefined;
   firstCalls = [call('online-read', 'amadeus_read_note', { path: 'Entry.md' })];
   followingCalls = [];
@@ -99,12 +103,14 @@ beforeEach(async () => {
               content: '', toolCalls: firstCalls, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls',
             };
           }
-          const following = onToken && followingCalls.shift();
+          const shifted = onToken && followingCalls.shift();
+          const following = shifted === 'reply' ? undefined : shifted;
           if (following instanceof Error) throw following;
           if (following === 'refuse') return { content: '', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'content_filter' };
           if (following) return { content: '', toolCalls: following, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
-          if (finalReply) onToken?.(finalReply);
-          return { content: finalReply, toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
+          const reply = onToken && finalReplies.length ? finalReplies.shift()! : finalReply;
+          if (reply) onToken?.(reply);
+          return { content: reply, toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'fixture' }) },
@@ -132,7 +138,7 @@ afterEach(async () => {
   closeDb?.();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  await settleActivityWrites(); await rm(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 it('uses the pinned library for the prompt and tool execution after a mid-turn switch', async () => {
@@ -147,7 +153,8 @@ it('uses the pinned library for the prompt and tool execution after a mid-turn s
   expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'amadeus_read_note')?.payload.result).toBe('Online receipt');
 }, 12_000);
 
-function revisionCopyFixture() {
+function revisionCopyFixture(mount = true) {
+  if (mount) Object.assign(deps().brain.amadeus!, { mountOnlineWorkspace: true });
   shouldSwitch = false;
   const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
   const bytes = Buffer.from('online original');
@@ -271,7 +278,7 @@ it('P-19: writes back when the model stops normally on the last allowed iteratio
   await startTurn({ maxIterations: 2 });
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   const events = await listEventsFrom(runId, 0);
-  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(true);
+  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(false);
   expect(write).toHaveBeenCalledOnce();
   expect(events.find(event => event.type === 'done')?.payload.content).not.toContain(keptWorkNotice);
 }, 12_000);
@@ -362,6 +369,38 @@ it('P-19 review 4: an empty model final does not publish earlier edits', async (
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   const events = await listEventsFrom(runId, 0);
   expect(events.find(e => e.type === 'done')?.payload.content).toBe(keptWorkNotice);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('Codex 12-08 #1: a failed verify followed by an empty last shot does not publish (no "as if not nudged" restore)', async () => {
+  const { write } = revisionCopyFixture();
+  finalReplies = ['Done.', ''];
+  await startTurn({ verifyCommand: 'exit 2', maxIterations: 3 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'verify_failed')).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('Codex 12-08 round 2 #1: verify fails, then an audit, then an empty last shot → still not published', async () => {
+  const { write } = revisionCopyFixture();
+  followingCalls.push('reply', [call('todo-open', 'todo_write', { todos: [{ content: 'Check the entry', status: 'pending' }] })]);
+  finalReplies = ['Done.', 'One item is left.', ''];
+  await startTurn({ verifyCommand: 'exit 2', maxIterations: 5 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'verify_failed')).toBe(true);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'completion_audit')).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('Codex 12-08 round 3: verify fails, the last iteration (verify skipped) ends with a summary → still not published', async () => {
+  const { write } = revisionCopyFixture();
+  finalReplies = ['Done.', 'Fixed the entry.'];
+  await startTurn({ verifyCommand: 'exit 2', maxIterations: 3 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'verify_failed')).toBe(true);
   expect(write).not.toHaveBeenCalled();
 }, 12_000);
 
@@ -519,6 +558,7 @@ it('review P1-11 external: runs a plain external engine without a library reques
 }, 12_000);
 
 it.each([true, false])('P0-3: only publishes a clean completion (quota stops the turn: %s)', async quotaStops => {
+  Object.assign(deps().brain.amadeus!, { mountOnlineWorkspace: true });
   shouldSwitch = false;
   const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
   const original = Buffer.from('online original');
@@ -682,4 +722,60 @@ it('G4c review 2 counts an external turn pinned to the vault until its bridge op
   await expect(manager.seal(vault.ref, 'host-lease', Date.now() + 10_000)).resolves.toMatchObject({
     state: 'sealed', receipts: [{ path: 'New.md', seq: 1, fileId: receipt.fileId, hash: receipt.hash }],
   });
+}, 12_000);
+
+it.each(['plugins', 'project', 'explicit project', 'no cwd'])('online notes and local shell stay independent: %s', async scenario => {
+  const { root, write, manager } = revisionCopyFixture(false);
+  await manager.ready();
+  const tree = vi.spyOn(work!, 'tree');
+  const download = vi.spyOn(work!, 'read');
+  const project = join(home, 'local-project');
+  const prior = join(local, 'Sessions');
+  for (const dir of [project, prior, join(home, '.forsion/tangu/plugins'), join(home, '.forsion/plugins')]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'fixture.txt'), 'fixture');
+  }
+  vi.stubEnv('HOME', home);
+  const command = hostShell().kind === 'cmd'
+    ? 'dir /b "' + (scenario === 'plugins' ? join(home, '.forsion', 'plugins') : project) + '"'
+    : scenario === 'plugins'
+    ? 'ls ~/.forsion/tangu/plugins/ 2>/dev/null; echo "---"; ls ~/.forsion/plugins/ 2>/dev/null'
+    : 'ls -la "' + project.replaceAll('\\', '/') + '/" 2>&1 | head -40';
+  firstCalls = [call('shell', 'run_bash', { command })];
+  followingCalls.push([call('note', 'amadeus_read_note', { path: 'Entry.md' })],
+    [call('local', 'write_file', { path: 'output.txt', content: 'local result' })],
+    [call('relative', 'run_bash', { command: hostShell().kind === 'cmd' ? 'type output.txt' : 'cat output.txt' })]);
+  await startTurn({ cwd: scenario === 'explicit project' ? project : scenario === 'no cwd' ? undefined : prior });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(tree).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect(existsSync(root)).toBe(false);
+  const shell = events.find(e => e.type === 'tool_result' && e.payload.name === 'run_bash')?.payload;
+  expect(shell?.result).toContain('fixture.txt');
+  expect(shell?.isError).toBe(false);
+  expect(events.find(e => e.type === 'tool_result' && e.payload.id === 'relative')?.payload.result).toContain('local result');
+  expect(shell?.elapsedMs).toBeLessThan(8000);
+  expect(read).toHaveBeenCalledExactlyOnceWith('Entry.md');
+  expect(existsSync(join(prior, 'output.txt'))).toBe(false);
+  const target = scenario === 'explicit project' ? project : join(home, 'session-work', readdirSync(join(home, 'session-work'))[0]);
+  expect(readFileSync(join(target, 'output.txt'), 'utf8')).toBe('local result');
+  expect(firstPayload!.messages.map(m => String(m.content)).join(' ')).not.toContain('temporary working copy');
+}, 12_000);
+
+it('keeps remote notes available when the previous library contains the entire host workspace', async () => {
+  const { manager } = revisionCopyFixture(false);
+  await manager.ready();
+  const tree = vi.spyOn(work!, 'tree');
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), lastVault: home }));
+  firstCalls = [call('note', 'amadeus_read_note', { path: 'Entry.md' })];
+  followingCalls.push([call('blocked', 'run_bash', { command: 'echo unsafe' })]);
+  await startTurn({ cwd: local });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(read).toHaveBeenCalledExactlyOnceWith('Entry.md');
+  expect(events.find(e => e.type === 'tool_result' && e.payload.id === 'blocked')?.payload.isError).toBe(true);
+  expect(tree).not.toHaveBeenCalled();
+  expect(existsSync(join(home, 'session-work'))).toBe(false);
 }, 12_000);

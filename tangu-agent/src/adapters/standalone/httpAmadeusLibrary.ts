@@ -78,14 +78,15 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
   let current = scope(selection, entries);
   if (selection.deleted) gone = new VaultWorkHttpError(410, { code: 'VAULT_DELETED' });
 
-  async function checkedLibraries(): Promise<Library[]> {
+  async function checkedLibraries(signal?: AbortSignal): Promise<Library[]> {
     if (gone) throw gone;
-    return libraries(AbortSignal.timeout(5_000));
+    const timeout = AbortSignal.timeout(5_000);
+    return libraries(signal ? AbortSignal.any([signal, timeout]) : timeout);
   }
-  async function refreshLegacy() {
+  async function refreshLegacy(signal?: AbortSignal) {
     if (gone) throw gone;
     if (current.library.kind !== 'legacy') return;
-    const latestEntries = await checkedLibraries();
+    const latestEntries = await checkedLibraries(signal);
     const latest = exact(latestEntries);
     if (!latest) throw new Error('The original Amadeus library is unavailable');
     current = latest.split ? movedScope(latestEntries, latest, latest.prefix, latest.split.toVaultId) : scope(latest, latestEntries);
@@ -235,23 +236,23 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     get scope() { return identity(current); },
     verifiedMoveFrom,
     checkWriteScope,
-    async tree() {
+    async tree({ signal, metadataOnly } = {}) {
       attachmentIndex.clear();
-      await refreshLegacy();
+      await refreshLegacy(signal);
       if (current.library.kind === 'default') {
-        const entries = await checkedLibraries();
+        const entries = await checkedLibraries(signal);
         const latest = exact(entries);
         if (!latest) throw new Error('The default Amadeus library is unavailable');
         current = scope(latest, entries);
       }
       let target = current;
-      let j = await json(await request(urlFor(target.library.vaultId, '/tree')));
+      let j = await json(await request(urlFor(target.library.vaultId, '/tree'), { signal }));
       if (target.library.kind === 'legacy' && Array.isArray(j?.moved) &&
           j.moved.some((m: any) => m?.prefix === subpath(target.library.prefix))) {
-        await refreshLegacy();
+        await refreshLegacy(signal);
         if (current.library.kind === 'legacy') throw new Error('Unconfirmed Amadeus library move');
         target = current;
-        j = await json(await request(urlFor(target.library.vaultId, '/tree')));
+        j = await json(await request(urlFor(target.library.vaultId, '/tree'), { signal }));
       }
       if (!Array.isArray(j?.entries) || !isVaultSeq(j.seq)) throw new Error('Invalid Amadeus tree');
       const files = new Map<string, VaultFile>();
@@ -263,7 +264,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
         if (files.has(relative) || !isVaultSeq(row.seq) || !row.seq || !isVaultSeq(row.size) ||
             !hashLike(row.hash) || row.kind !== vaultFileKind(relative)) throw new Error('Invalid Amadeus tree entry');
         total += row.size;
-        if (total > VAULT_WORK_MAX_BYTES) throw new VaultWorkTooLargeError();
+        if (!metadataOnly && total > VAULT_WORK_MAX_BYTES) throw new VaultWorkTooLargeError();
         files.set(relative, { seq: row.seq, kind: row.kind, size: row.size, hash: row.hash });
       }
       return { cursor: j.seq as number, files };

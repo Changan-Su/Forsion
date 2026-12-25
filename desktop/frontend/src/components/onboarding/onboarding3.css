@@ -15,7 +15,9 @@
 
 /* 两个类叠起来压过 base.css 里旧外壳的 .ob-shell(两栏网格、窄窗断点)。 */
 .ob-shell.ob3 { position: fixed; inset: 0; z-index: 1000; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; background: var(--bg); color: var(--text);
-  font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: var(--ui-line-body, 1.5); overflow: hidden; container-type: inline-size; }
+  font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: var(--ui-line-body, 1.5); overflow: hidden; container-type: inline-size;
+  /* 0 everywhere but the iOS app, where the page runs under the status bar and the home indicator */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 .ob3 *, .ob3 *::before, .ob3 *::after { box-sizing: border-box; }
 /* 背景 = 主页那张纸(同一层纸面渐变 + 星轨线稿 HomeWallpaperArt,样式在 homepage.css);变量在 .hp-root 上,这里补一份 */
 .ob3-paper { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --hpw-grain-blend: multiply; --hpw-halo: 7%; --hpw-halo-mid: 2.3%;
@@ -256,7 +258,8 @@ html.dark .ob3-paper { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mi
 .ob3-update { max-height: min(52vh, 460px); overflow: auto; padding: 16px 20px; }
 
 /* 底栏 */
-.ob3-foot { position: relative; display: flex; justify-content: center; padding: 10px 32px 26px; }
+.ob3-foot { position: relative; display: flex; flex-direction: column; align-items: center; padding: 10px 32px 26px; }
+.ob3-foot-note { margin-bottom: 8px; } .ob3-foot-note .mk-permission-note { margin: 0; }
 .ob3-foot-in { width: min(760px, 100%); display: flex; align-items: center; gap: 12px; }
 .ob3-foot-in.narrow { width: min(600px, 100%); } .ob3-foot-in.mid { width: min(900px, 100%); } .ob3-foot-in.team { width: min(1040px, 100%); }
 .ob3-back { border: 0; background: transparent; font: inherit; color: var(--text-muted); display: inline-flex; align-items: center; gap: 6px; padding: 6px 4px; cursor: pointer; }

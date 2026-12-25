@@ -13,7 +13,7 @@ import { SETTINGS_SEARCH_INDEX } from './settingsSearchIndex'
 
 /** SettingsModal 的一级页 id(StaticTab 的唯一来源)。本端有没有这一页另由 SettingsModal 的 tabItems 门控。 */
 export const SETTINGS_TABS = [
-  'general', 'connection', 'forsion', 'model', 'connectors', 'mcp', 'hooks', 'skills', 'agents', 'plugins', 'amadeus-plugins', 'agent-clis', 'browser', 'computer-use', 'channels',
+  'general', 'connection', 'forsion', 'model', 'connectors', 'mcp', 'hooks', 'skills', 'agents', 'memory', 'plugins', 'amadeus-plugins', 'agent-clis', 'browser', 'computer-use', 'channels',
   'notes', 'sync', 'spaces', 'theme', 'shortcuts', 'notifications', 'statusbar', 'trash', 'permissions', 'units', 'remote-sessions', 'computer-history', 'advanced', 'developer', 'about',
 ] as const
 
@@ -28,6 +28,7 @@ export const LEGACY_TARGETS: Readonly<Record<string, readonly [string, string?, 
   // Agent CLI 并进 Agents 页
   'agent-clis': ['agents', 'ag-clis'],
   // 后台 Agent 页里直接选中 Muse(第三段 = 页内页签,只有这一条)
+  'muse-cache-keepalive': ['agents', 'ag-special'],
   'agents/ag-special/muse': ['agents', 'ag-special', 'muse'],
   // 微信设置迁「通道」
   wechat: ['channels'],

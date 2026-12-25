@@ -5,7 +5,7 @@ export const MAX_REPEATED_TOOL_FAILURES = 3;
 interface ToolResult { tool_call_id: string; isError?: boolean; content?: unknown }
 
 // 对象键序/空白不是新方案；数组顺序与参数值改变仍算纠正。只保留上一轮指纹，空间有界。
-function sortedJson(value: unknown): unknown {
+export function sortedJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortedJson);
   if (value && typeof value === 'object') return Object.fromEntries(
     Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sortedJson(item)]),

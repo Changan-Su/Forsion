@@ -7,6 +7,7 @@
  * 真内存 SQLite + fake brain 抓 wire(同 ephemeralHintPersistence.test.ts)。
  * 跑:cd Forsion-Genesis/tangu-agent && npx vitest run test/computerHistoryLoop.test.ts
  */
+import { summaryReply } from './summaryReply.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,7 +77,7 @@ beforeEach(async () => {
       streamProviderCompletion: async (o: any) => {
         if (isSummaryCall(o.payload)) {
           summaryPayloads.push(o.payload);
-          return { content: `## Goal\nECHO\n${o.payload.messages[1]?.content ?? ''}`, reasoning: '', toolCalls: [], usage: { prompt_tokens: 50, completion_tokens: 20 }, finishReason: 'stop' };
+          return { content: summaryReply(`ECHO\n${String(o.payload.messages[1]?.content ?? '').split('\n\n[End of the conversation')[0]}`), reasoning: '', toolCalls: [], usage: { prompt_tokens: 50, completion_tokens: 20 }, finishReason: 'stop' };
         }
         llmPayloads.push(o.payload);
         if (llmScript) return llmScript(o.payload);
@@ -174,6 +175,8 @@ describe('Muse 电脑历史摘要:只进 wire,不落库', () => {
   });
 
   it('引擎内部 background=muse 的 run:wire 尾部有摘要,agent_runs.input 与 chat_messages 里都没有', async () => {
+    const {saveSpecialAgentsConfig}=await import('../src/services/specialAgentsConfig.js');
+    saveSpecialAgentsConfig({muse:{enabled:true}});
     const run = await runToSettled('M1', 'Start this round.', { background: 'muse', client: 'muse/1.0', ephemeralHint: 'HINT-ONLY' });
     expect(run.status).toBe('done');
     const tail = tailOf(llmPayloads[0]);

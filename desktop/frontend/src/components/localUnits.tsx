@@ -13,6 +13,7 @@ import { create } from 'zustand'
 import { Folder } from 'lucide-react'
 import type { SpaceDefinition } from '@lcl/engine'
 import type { LocalUnitRow, LocalUnitsApi, LocalUnitsErrorCode, LocalUnitsResult, LocalUnitsSnapshot } from '../../../shared/localUnits'
+import { collectUnitLook, type UnitLook } from '../../../shared/unitSwitch'
 import { registerMessages, translate } from '../i18n'
 import { vocabIcon } from '../amadeus/plugins/pluginIcon'
 import { renderAppIconPng, type AppIconGlyph } from '../spaceShortcut'
@@ -21,13 +22,21 @@ registerMessages({
   'unit.local.missing': { zh: '找不到这个文件夹', en: 'Folder not found' },
   'unit.local.mismatch': { zh: '文件夹对不上', en: "Folder doesn't match" },
   'unit.local.unreadable': { zh: '读不出本机 Unit 列表', en: "Couldn't read the Units on this computer" },
-  'unit.local.openOwn': { zh: '在自己的窗口打开', en: 'Open in own window' },
+  'unit.local.openOwn': { zh: '在自己的窗口打开', en: 'Open in window' },
   'unit.local.edit': { zh: '改名字和图标…', en: 'Name and icon…' },
   'unit.local.revealMac': { zh: '在访达中显示', en: 'Show in Finder' },
   'unit.local.revealWin': { zh: '在资源管理器中显示', en: 'Show in File Explorer' },
   'unit.local.revealLinux': { zh: '在文件管理器中显示', en: 'Show in file manager' },
   'unit.local.remove': { zh: '从列表移除…', en: 'Remove from list…' },
   'unit.local.add': { zh: '添加 Unit…', en: 'Add Unit…' },
+  'unit.org.personal': { zh: '个人', en: 'Personal' },
+  'unit.org.unread': { zh: '{n} 条未读', en: '{n} unread' },
+  'unit.org.unreadSome': { zh: '有未读', en: 'Has unread' },
+  'unit.org.unreadElsewhere': { zh: '组织里有未读', en: 'Unread in an organization' },
+  'unit.org.opening': { zh: '正在打开「{name}」…', en: 'Opening "{name}"…' },
+  'unit.org.noBackground': { zh: '没在后台运行，收不到提醒', en: 'Not running, no alerts' },
+  'unit.org.rebuild': { zh: '重新建一份', en: 'Create it again' },
+  'unit.org.rebuilt': { zh: '「{name}」重新建好了', en: '"{name}" is ready again' },
   'unit.local.openFailed': { zh: '没能打开「{name}」：{error}', en: 'Couldn\'t open "{name}": {error}' },
   'unit.local.actionFailed': { zh: '没做成：{error}', en: "That didn't work: {error}" },
   'unit.local.fallbackName': { zh: 'Forsion 本机 Unit', en: 'Forsion Unit' },
@@ -139,6 +148,16 @@ export async function localUnitCall<T extends object = object>(run: (api: LocalU
   }
 }
 
+/** 这一份现在的外观和语言,切换 / 另开「个人」和组织时带过去。读不到 = 不带。 */
+export function currentUnitLook(): UnitLook | undefined {
+  try { return collectUnitLook(localStorage) } catch { return undefined }
+}
+/** 把整个窗口换成 id 那一份;没换成就留在这里,回说给用户听的原因(null = 换过去了或不用说)。 */
+export async function switchToUnit(id: string): Promise<string | null> {
+  const r = await localUnitCall((api) => api.switchTo(id, currentUnitLook()))
+  return r.ok ? null : localUnitErrorText(r.code, r.message) || null
+}
+
 /** 「添加到桌面」的图标字形:和面板行同一套取值(emoji / 宿主图标名 / 空 = 文件夹)。 */
 export function localUnitGlyph(icon: string | null | undefined): AppIconGlyph {
   const v = (icon ?? '').trim()
@@ -148,10 +167,49 @@ export function localUnitGlyph(icon: string | null | undefined): AppIconGlyph {
   return { kind: 'component', Icon: Folder as unknown as NonNullable<SpaceDefinition['icon']> }
 }
 
+/** Use the same glyph for the running Windows Folder Unit and its desktop shortcut. */
+export function installLocalUnitTaskbarIcon(): void {
+  const setTaskbarIcon = window.tangu?.localUnits?.setTaskbarIcon
+  if (!setTaskbarIcon) return
+  const glyph = ({ snapshot, failed }: LocalUnitsState): string | undefined =>
+    !failed && snapshot?.self.kind === 'folder' ? snapshot.self.icon : undefined
+  let applied: string | undefined
+  let drawing = false
+  let refreshOnIdle = false
+  const update = (state: LocalUnitsState): void => {
+    const icon = glyph(state)
+    if (drawing || icon === undefined || icon === applied) return
+    drawing = true
+    void renderAppIconPng(localUnitGlyph(icon)).then(async (png) => {
+      if (png && glyph(useLocalUnits.getState()) === icon && await setTaskbarIcon(icon, png)) applied = icon
+    }).catch(() => {}).finally(() => {
+      drawing = false
+      const current = useLocalUnits.getState()
+      if (refreshOnIdle) {
+        refreshOnIdle = false
+        void current.refresh()
+      } else if (glyph(current) !== icon) update(current)
+    })
+  }
+  useLocalUnits.subscribe(update)
+  window.tangu?.onWindowFocused?.(() => {
+    const current = useLocalUnits.getState()
+    if (!current.failed && glyph(current) === applied) return
+    if (drawing) refreshOnIdle = true
+    else void current.refresh()
+  })
+  void useLocalUnits.getState().refresh()
+}
+
 /** 把这台本机 Unit 放到桌面:图标在这里画好交过去(主进程只认 id,名字按标记文件取)。 */
 export async function addLocalUnitToDesktop(u: Pick<LocalUnitRow, 'id' | 'icon'>): Promise<LocalUnitsResult> {
   const iconPng = await renderAppIconPng(localUnitGlyph(u.icon)).catch(() => undefined)
   return localUnitCall((api) => api.addToDesktop(u.id, { ...(iconPng ? { iconPng } : {}), fallbackName: translate('unit.local.fallbackName') }))
+}
+
+/** 组织的方块标记:名字的第一个字。面板行和左下角共用。 */
+export function OrgMark({ name, className }: { name: string; className?: string }): React.ReactElement {
+  return <span className={`org-mark${className ? ` ${className}` : ''}`} aria-hidden="true">{(Array.from(name.trim())[0] ?? '').toUpperCase()}</span>
 }
 
 /** 标记文件里的图标:宿主图标名 → 那枚线条图标;别的非空串 → 当 emoji 画;空 → 文件夹。 */

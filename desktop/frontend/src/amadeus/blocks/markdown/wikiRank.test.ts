@@ -43,4 +43,20 @@ describe('pickWikiResults', () => {
     expect(pickWikiResults([...pages, alias], '').map((c) => c.base)).toEqual(['Alpha', 'Beta'])
     expect(pickWikiResults([...pages, alias], '甲方')[0]).toBe(alias)
   })
+
+  it('还没建的笔记(12-04):空查询不列;有查询时排在真笔记后面,整名一致才放最前', () => {
+    const ghost: Cand = { path: 'Forsion', base: 'Forsion', file: false, ghost: true }
+    const pages = [page('Forsaken'), page('Beta')]
+    expect(pickWikiResults([...pages, ghost], '').map((c) => c.base)).toEqual(['Forsaken', 'Beta'])
+    expect(pickWikiResults([...pages, ghost], 'fors').map((c) => c.base)).toEqual(['Forsaken', 'Forsion'])
+    expect(pickWikiResults([...pages, ghost], 'forsion')[0]).toBe(ghost)
+  })
+
+  it('整名一致的还没建的笔记,让给同名的别名:回车插 [[Project|Atlas]] 而不是断链', () => {
+    const ghost: Cand = { path: 'Atlas', base: 'Atlas', file: false, ghost: true }
+    const alias: Cand = { path: 'Project.md', base: 'Atlas', file: false, alias: 'Atlas' }
+    const got = pickWikiResults([page('Project'), alias, ghost], 'atlas')
+    expect(got[0]).toBe(alias)
+    expect(got).toContain(ghost)
+  })
 })

@@ -28,6 +28,8 @@ export class TelegramChannel implements ChannelDriver {
   private gen = 0;
   private offset = 0;
   private botId = 0;
+  /** botId 是用哪个 token 认出来的:换了机器人之后、重新认出之前,不能还报旧账号(旧任务的结果会经新机器人发出去)。 */
+  private botIdToken = '';
   private botLabel = '';
   private onMessage: ((msg: ChannelInbound) => Promise<string>) | null = null;
   private sendChain = Promise.resolve();
@@ -35,7 +37,8 @@ export class TelegramChannel implements ChannelDriver {
 
   private stateFile(): string { return path.join(tanguHome(), 'channels', 'telegram.state.json'); }
   private token(): string { return channelSettings('telegram').botToken || ''; }
-  private accountId(): string { return this.botId ? `tg:${this.botId}` : 'tg'; }
+  private accountId(): string { return this.identified() ? `tg:${this.botId}` : 'tg'; }
+  private identified(): boolean { return !!this.botId && this.botIdToken === this.token(); }
 
   private async api<T = any>(method: string, params?: Record<string, any>, timeoutMs = 30_000): Promise<T> {
     const res = await fetch(`${TG_API}/bot${this.token()}/${method}`, {
@@ -56,8 +59,10 @@ export class TelegramChannel implements ChannelDriver {
   /** 校验 token 并返回 bot 身份(连接前调用)。 */
   async verify(): Promise<{ id: number; username: string }> {
     if (!this.token()) throw new Error('Telegram bot token is not configured');
+    const token = this.token();
     const me = await this.api<any>('getMe');
     this.botId = me.id;
+    this.botIdToken = token;
     this.botLabel = me.username ? `@${me.username}` : String(me.id);
     return { id: me.id, username: me.username || '' };
   }
@@ -93,10 +98,14 @@ export class TelegramChannel implements ChannelDriver {
 
   private async pollLoop(gen: number): Promise<void> {
     let failures = 0;
-    if (!this.botId) await this.verify().catch((e) => console.warn('[telegram-channel] getMe failed:', e?.message || e));
-    console.log(`[telegram-channel] poll loop started (${this.botLabel || 'bot'})`);
+    console.log('[telegram-channel] poll loop started');
     while (this.running && gen === this.gen) {
       try {
+        // 认出自己是哪个机器人才收消息:认不出(启动时没网)就和拉取失败一样退避重试,否则来的消息都对不上绑定
+        if (!this.identified()) {
+          await this.verify();
+          if (!this.running || gen !== this.gen) break;
+        }
         const updates = await this.api<any[]>('getUpdates', {
           offset: this.offset || undefined,
           timeout: POLL_TIMEOUT_S,

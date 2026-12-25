@@ -74,6 +74,7 @@ function count(f: { src: string }) {
 const DEBT: Record<string, [number, number, number]> = {
   'components/AgentSettingsOverview.tsx': [2, 0, 0],
   'components/BrowserExtensionPanel.tsx': [0, 6, 0],
+  'components/CloudRouteSettings.tsx': [1, 0, 0], // 2026-12-05 补记:可折叠面板(<details>)手写了 settings-panel;展开状态管着 3 秒一次的读取,设置搜索靠它展开,零件里还没有可折叠的面板。
   'components/ComputerHistorySettings.tsx': [0, 2, 0],
   'components/Connectors.tsx': [5, 4, 0],
   'components/CorePluginUpdates.tsx': [2, 0, 0],

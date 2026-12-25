@@ -7,8 +7,8 @@ import './standalone' // 测试不走 activateTangu:自己装 Tangu 的 store �
 // 新增成员时把名字加进来;删成员要能说清是谁不再用它。
 const EXPECTED = [
   'achievementsOpen', 'activeId', 'activeSpecial', 'activeWorkspaceKey', 'addCloudProject', 'addLocalWorkspace',
-  'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions',
-  'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
+  'adoptSession', 'agentAvatars', 'agentDefs', 'answerInquiry', 'appendRefs', 'archiveSession', 'archivedSessions', 'attachSessionRuns',
+  'authAsked', 'authInfo', 'boot', 'branchFromMessage', 'cfg', 'cfgLoaded', 'channelWorkspaces', 'clearDraftRefs',
   'clearJumpTarget', 'clearPendingChatQuote', 'clearSteerRestore', 'cloneGitProject', 'closeAchievements',
   'closeFeedback', 'closeMarket', 'closeSettings', 'cloudProjects', 'compact', 'compactingBySession',
   'configBySession', 'connMessage', 'connState', 'connect', 'connectOnce', 'continueRun', 'createInWorkspace', 'ctxInfoBySession',
@@ -18,11 +18,11 @@ const EXPECTED = [
   'ensureHistoryDepth', 'ensureProjectSettings', 'ensureSoloSession', 'ensureTeamSession', 'failedBySession', 'feedbackDraft', 'feedbackOpen', 'filePreview',
   'focusDirs', 'focusModelId', 'groupVoting', 'handleAuthExpired', 'historyLoading', 'historyTail', 'homeDir', 'humanDeskAct', 'humanDeskBySession', 'hydrateTeamWork',
   'jumpTarget', 'llmRetryBySession', 'loadProjectIcon', 'loadSessionHistory', 'marketOpen', 'marketTarget',
-  'mergeBackgroundSubChats', 'messagesBySession', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
-  'newChatWs', 'newSession', 'onPluginInstalled', 'onboarding', 'onboardingUpdate', 'openAchievements',
+  'mergeBackgroundSubChats', 'messagesBySession', 'modelsFailed', 'modelsResp', 'moveSessionToProject', 'newChatCfg', 'newChatModel',
+  'newChatWs', 'newModeSession', 'newSession', 'onPluginInstalled', 'onboarding', 'onboardingUpdate', 'openAchievements',
   'openFeedback', 'openMarket', 'openSettings', 'openWorkspaceKeys', 'patchConfig', 'patchDesk', 'patchMessage',
-  'patchSessionConfig', 'pendingChatQuote', 'pendingDraft', 'pendingShare', 'pollSession', 'projectIconUrls',
-  'projectSettingsByPath', 'pushNotice', 'readTranscriptPage', 'reduceEvent', 'refreshAgents', 'refreshCloudProjects', 'refreshSessions',
+  'patchSessionConfig', 'pendingChatQuote', 'pendingDraft', 'pendingShare', 'pluginModes', 'pollSession', 'projectIconUrls',
+  'projectSettingsByPath', 'pushNotice', 'readTranscriptPage', 'reduceEvent', 'refreshAgents', 'refreshCloudProjects', 'refreshPluginModes', 'refreshSessions',
   'refreshSpecialEnabled', 'refreshTeams', 'refreshVoiceMode', 'regenerate', 'rememberProjectSettings',
   'removeAgent', 'removeWorkspace', 'renameSession', 'renameWorkspace', 'retry', 'retryFailed', 'rewindTo', 'rotateSoloSession',
   'runStatsBySession', 'runningBySession', 'seedOnceBySession', 'selectNewChatAgent', 'selectSessionAgent', 'send',
@@ -35,7 +35,7 @@ const EXPECTED = [
   'settingsSkillKey', 'settingsTab', 'skillsList', 'specialEnabled', 'steerNow', 'steerPendingBySession',
   'steerRestoreBySession', 'steerSentBySession', 'stop', 'stoppingBySession', 'subChatsBySession', 'subscribeRun',
   'takePendingShare', 'teamAvatars', 'teamWorkBySession', 'teams', 'toast', 'toggleOpenWorkspace', 'tr',
-  'truncateAndResend', 'unread', 'updateAvailable', 'updateDismissed', 'usageBySession', 'voiceOnByAgent',
+  'truncateAndResend', 'uiRunCheckBySession', 'unread', 'updateAvailable', 'updateDismissed', 'usageBySession', 'voiceOnByAgent',
   'voiceRunParams', 'withdrawSteer', 'workspaces',
 ]
 

@@ -64,6 +64,18 @@ afterEach(() => {
 })
 
 describe('syncBundleEngines', () => {
+  it('invalidates peer runtime checks only after a bundled engine toggle succeeds', async () => {
+    const send = vi.fn()
+    g.window = { tangu: { requestMainAction: send } }
+    usePluginStore.setState({ plugins: [bundle('reader', ['reader-engine'])] as never, disabledIds: ['reader'] })
+    calls.engine = [engine('reader-engine', true)]
+    calls.failPuts = 1
+    await syncBundleEngines(3)
+    expect(send).not.toHaveBeenCalled()
+    await syncBundleEngines()
+    expect(send).toHaveBeenCalledWith('extensions-changed', JSON.stringify({ type: 'plugin-runtime', ids: [] }))
+  })
+
   it('只关「被用户关掉的捆绑包」里仍开着的引擎插件;开着的捆绑包、已关的不动', async () => {
     usePluginStore.setState({ plugins: [bundle('cu', ['computer-use']), bundle('on', ['other-tool']), bundle('off', ['already-off'])] as never, disabledIds: ['cu', 'off'] })
     calls.engine = [engine('computer-use', true), engine('other-tool', true), engine('already-off', false)]

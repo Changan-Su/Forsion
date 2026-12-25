@@ -12,7 +12,11 @@ updates:
       - dependency-name: '@forsion/tangu-computer-use'
       - dependency-name: '@forsion/extend'
       - dependency-name: '@forsion/calendar'
+      - dependency-name: '@forsion/xuan'
       - dependency-name: '@forsion/translation'
+      - dependency-name: '@forsion/docx-reader'
+      - dependency-name: '@forsion/xlsx-reader'
+      - dependency-name: '@forsion/pptx-reader'
     commit-message:
       prefix: 'chore(desktop)'
   - package-ecosystem: npm
@@ -23,7 +27,11 @@ updates:
       - dependency-name: '@forsion/tangu-computer-use'
       - dependency-name: '@forsion/extend'
       - dependency-name: '@forsion/calendar'
+      - dependency-name: '@forsion/xuan'
       - dependency-name: '@forsion/translation'
+      - dependency-name: '@forsion/docx-reader'
+      - dependency-name: '@forsion/xlsx-reader'
+      - dependency-name: '@forsion/pptx-reader'
     groups:
       compatible-updates:
         update-types: [minor, patch]

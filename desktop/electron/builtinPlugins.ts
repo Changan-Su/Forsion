@@ -21,6 +21,7 @@
  * 在没有工具面的平台上多一张插件卡只是噪音;Forsion Extend 全平台),不在名单里的平台既不播种也不更新。
  * 带 `desktop` 的包还有主进程半身:入口由 cloudHost.ts 在播种后 import 进主进程,所以来源(随包 / npm 暂存)
  * 换上之前先用钉在清单里的公钥核包内签名(bundleSignature.ts),验不过的那份不换。
+ * 带 `signingKey` 的包(只验签、不载主进程,2026-12-19):入口交给渲染层执行,同样先整包验签再装 / 换(verifyBuiltinBytes)。
  *
  * 第二个来源 = npm 更新器(builtinUpdates.ts)下载好的新版,暂存在 `<pluginsRoot>/.pending/<随包目录名>/`:
  * 同 id、比随包新、过 gatePluginManifest(apiVersion / minAppVersion)才顶替随包来源,之后走同一套替换规则。
@@ -30,11 +31,14 @@
  * 播种过的 id 记在进程内(builtinPluginIds),readExternalPlugins 据此标 `builtin`:设置页显示「内置」、
  * 不给卸载按钮(不想用就关开关;删了目录下次启动也会种回来 —— 内置的语义就是「一直在」)。
  */
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
 import bundlesJson from './builtinBundles.json'
 import { verifyBundleSignature } from './bundleSignature'
+import { safeEntryPath } from '../shared/marketPackage'
+import { writePluginInstallRecord } from './pluginInstallRecord'
 
 export interface BuiltinBundle {
   /** npm 包名(dev 从 node_modules 取;打包版按包名去 scope 落在 resources/bundled-plugins/)。 */
@@ -45,6 +49,12 @@ export interface BuiltinBundle {
   platforms: readonly string[]
   /** 主进程半身:entry 相对包根;signingKey = 核 SIGNATURE 的 ed25519 公钥(SPKI PEM)。有 desktop 就必须验签。 */
   desktop?: { entry: string; signingKey: string }
+  /** 只验签、不载主进程(2026-12-19):没有主进程半身、但入口 main.js 会交给渲染层执行的包(文档阅读器这类)。
+   *  ed25519 公钥(SPKI PEM)。播种 / npm 更新对「进场的字节」(随包来源、暂存区)整包验签:manifest.json 与它点名的渲染入口
+   *  必须签到、目录里不许有签名清单之外的文件;验不过不装、不换,保留旧版。已装副本不因验签失败被驱逐(市场 / install.sh 装的
+   *  同 id 副本是用户的,不在这里替他删),版本比较照常。不和 desktop 同时出现(desktop.signingKey 已经管全包)。
+   *  没签名的随包包不加这一项,行为不变;迁移办法见 docs/security-build-contracts.md「随包插件签名」。 */
+  signingKey?: string
   /** 宿主要求的最低随包版本:宿主每删掉一块原生实现(账号面 / Connect …)就抬到提供那块的包版本,
    *  release-content 与 builtinBundles.test 核「钉的版本 ≥ 它」—— 否则钉着旧版的干净构建会静默丢功能。 */
   minVersion?: string
@@ -86,6 +96,19 @@ export function builtinBundleSources(o: BuiltinSourceOpts): BuiltinSource[] {
       ? path.join(o.resourcesPath, 'bundled-plugins', bundledDirName(b.pkg))
       : path.join(o.appPath, 'node_modules', ...b.pkg.split('/')),
   }))
+}
+
+// Bundles whose installer copy is built from this checkout (extensions/<id>), not pinned from npm:
+// a clean build always carries main's source, and tests read the same files. They still update like
+// the npm bundles: `pkg` names the npm package that builtinUpdates checks and stages in .pending/,
+// published from the same folder (.github/workflows/publish-luoshu.yml). Seeding keeps the higher version.
+export function sourceBundles(o: BuiltinSourceOpts): BuiltinSource[] {
+  if (!o.agentBackend) return []
+  const id = 'forsion-luoshu'
+  return [{
+    id, pkg: '@forsion/luoshu', platforms: ['darwin', 'win32', 'linux'], requires: 'agentBackend',
+    dir: o.isPackaged ? path.join(o.resourcesPath, 'bundled-plugins', id) : path.resolve(o.appPath, '../extensions', id),
+  }]
 }
 
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -142,6 +165,42 @@ export async function readManifest(dir: string): Promise<BundleManifest | null> 
   }
 }
 
+/** manifest.main 解析出的渲染入口(相对包根,缺省 main.js;与资产协议 checkManifest 同一口径)。不合法 = null。 */
+function rendererEntry(m: { main?: unknown }): string | null {
+  if (m.main === undefined || m.main === null || m.main === '') return 'main.js'
+  return typeof m.main === 'string' ? safeEntryPath(m.main, '') : null
+}
+
+export type BuiltinTrustVerdict = { ok: true } | { ok: false; reason: string }
+
+/**
+ * 内置包的一份字节(随包来源 / 暂存区 / 已装副本 / 换位前的 staging 拷贝)过不过清单里钉的签名。清单项没声明签名 = null(不验)。
+ *  · desktop:主进程入口 + manifest.json 必须签到,全部签过的文件哈希一致(多余文件容忍,cloudHost 同一口径);
+ *  · signingKey(只验签):manifest.json + 它点名的渲染入口必须签到,且入口与 id 取自**摘要对得上签名清单的那一份** manifest 字节,
+ *    id 必须等于清单项 id(同一把钥匙签了几个包,装错兄弟包也要拒);incoming = 原样的发布包(随包来源 / 暂存区 / staging)时
+ *    整包验,多一个未签的文件也不行。已装目录不用 incoming(宿主 / 插件会往里写自己的东西)。
+ */
+export async function verifyBuiltinBytes(b: Pick<BuiltinBundle, 'desktop' | 'signingKey'> & { id?: string }, dir: string, incoming: boolean): Promise<BuiltinTrustVerdict | null> {
+  if (b.desktop) return verifyBundleSignature(dir, b.desktop.signingKey, [b.desktop.entry, 'manifest.json'])
+  if (!b.signingKey) return null
+  let raw: Buffer
+  let m: { id?: unknown; main?: unknown }
+  try {
+    raw = await fs.readFile(path.join(dir, 'manifest.json'))
+    m = JSON.parse(raw.toString('utf8')) as typeof m
+  } catch (e) {
+    return { ok: false, reason: `no readable manifest.json: ${(e as Error)?.message || e}` }
+  }
+  if (b.id !== undefined && m?.id !== b.id) return { ok: false, reason: `manifest id ${JSON.stringify(m?.id)} is not ${b.id}` }
+  const entry = rendererEntry(m ?? {})
+  if (!entry) return { ok: false, reason: 'manifest.json has no usable renderer entry' }
+  const v = await verifyBundleSignature(dir, b.signingKey, ['manifest.json', entry], undefined, { exact: incoming })
+  if (v.ok && createHash('sha256').update(raw).digest('hex') !== v.digests['manifest.json']) {
+    return { ok: false, reason: 'manifest.json changed while it was being verified' }
+  }
+  return v
+}
+
 /** npm 更新器的暂存目录 `<pluginsRoot>/.pending/<随包目录名>`。点开头:桌面 readExternalPlugins 与引擎 bundleDirs 都看不见。 */
 export const pendingDirFor = (pluginsRoot: string, source: string): string =>
   path.join(pluginsRoot, '.pending', path.basename(source))
@@ -175,12 +234,16 @@ export async function activeBundleDir(pluginsRoot: string, source: string): Prom
 /** 原子落位:同盘 staging 整拷(解引用符号链接,播种结果自包含)→ 旧的挪开 → staging 换位 → 删旧;任一步失败回滚。
  *  中间目录一律 `.` 开头:硬杀进程留下的孤儿带着同一份 manifest.json,桌面 readExternalPlugins 与引擎 bundleDirs
  *  都跳过点开头的目录,否则孤儿会成为第二个同 id 的 bundle 根(07-27「同 id 旧副本会赢」那类事故)。 */
-async function replaceDir(src: string, dest: string): Promise<void> {
+async function replaceDir(src: string, dest: string, verify?: (staging: string) => Promise<string | null>): Promise<void> {
   const staging = path.join(path.dirname(dest), `.${path.basename(dest)}.staging-${process.pid}`)
   const old = path.join(path.dirname(dest), `.${path.basename(dest)}.old-${process.pid}`)
   await fs.rm(staging, { recursive: true, force: true })
   try {
     await fs.cp(src, staging, { recursive: true, dereference: true, errorOnExist: false })
+    // 来源验过不等于拷过来的就是那份(拷贝期间来源被换 / 文件换成链接):声明了签名的包对要换上的这份 staging 再验一次,
+    // 验不过就不动旧的(staging 在 finally 里删掉)。
+    const rejected = verify ? await verify(staging) : null
+    if (rejected) throw new Error(`copy failed verification: ${rejected}`)
     const had = await fs.stat(dest).then(() => true, () => false)
     if (had) await fs.rename(dest, old)
     try {
@@ -213,6 +276,19 @@ export function seedBuiltinBundles(...args: Parameters<typeof seedUnlocked>): Pr
   return withPendingLock(() => seedUnlocked(...args))
 }
 
+/**
+ * 只播种 sources 里 id 这一个包(就是调 seedBuiltinBundles,规则一条不改),回播种后生效那份的目录(installedDirFor);
+ * id 不是这些内置包之一 / 播种后也找不到 = null。插件沙箱测拓展时用:原插件本身是内置包时,先定出胜出的那份再读它点名的依赖
+ * (pluginSandbox.sandboxSeedPlugins 的 seedBase;12-06 Codex 评审第 6 条)。之后整批播种再碰到它 = 已是这一版,不动。
+ */
+export async function seedOneBundle(pluginsRoot: string, sources: readonly BuiltinSource[], id: string,
+  opts: { log?: (m: string) => void; appVersion?: string | null } = {}): Promise<string | null> {
+  const s = sources.find((x) => x.id === id)
+  if (!s) return null
+  await seedBuiltinBundles(pluginsRoot, [s], opts)
+  return installedDirFor(pluginsRoot, id)
+}
+
 async function seedUnlocked(
   pluginsRoot: string,
   sources: ReadonlyArray<string | BuiltinSource>,
@@ -222,7 +298,7 @@ async function seedUnlocked(
   const log = opts.log ?? ((m: string) => console.log(m))
   for (const source of sources) {
     const src = typeof source === 'string' ? source : source.dir
-    const signing = typeof source === 'string' ? undefined : source.desktop
+    const entry = typeof source === 'string' ? undefined : source
     const pendingPath = pendingDirFor(pluginsRoot, src)
     try {
       const bundled = await readManifest(src)
@@ -231,16 +307,23 @@ async function seedUnlocked(
         log(`[builtin-plugins] 随包来源缺失,跳过:${src}`) // 单品变体 / 包没装是常态;打包版由 release-content.check 拦
         continue
       }
-      // 带主进程半身的包:换上之前先验签。验不过的那份不用 —— 暂存的退回随包来源,随包的整包跳过。
-      const trusted = async (dir: string, what: string): Promise<boolean> => {
-        if (!signing) return true
-        const v = await verifyBundleSignature(dir, signing.signingKey, [signing.entry, 'manifest.json'])
-        if (!v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败(${dir}):${v.reason}`)
-        return v.ok
+      // 声明了签名的包(desktop 主进程半身 / signingKey 只验签):换上之前先验签。验不过的那份不用 ——
+      // 暂存的退回随包来源,随包的整包跳过(已装的旧版原样留着)。
+      const trusted = async (dir: string, what: string, incoming: boolean): Promise<boolean> => {
+        const v = entry ? await verifyBuiltinBytes(entry, dir, incoming) : null
+        if (v && !v.ok) log(`[builtin-plugins] ${bundled.id} ${what}验签失败,不用这份(${dir}):${v.reason}`)
+        return !v || v.ok
       }
+      // 换位前对 staging 拷贝再验(进场字节口径);没声明签名的包不验
+      const verifyCopy = entry && (entry.desktop || entry.signingKey)
+        ? async (staging: string): Promise<string | null> => {
+          const v = await verifyBuiltinBytes(entry, staging, true)
+          return v && !v.ok ? v.reason : null
+        }
+        : undefined
       const pending = await readManifest(pendingPath)
       const usePending = !!pending && pending.id === bundled.id && cmpVersion(pending.version, bundled.version) > 0
-        && !gatePluginManifest(pending, opts.appVersion ?? null) && (await trusted(pendingPath, '暂存的新版'))
+        && !gatePluginManifest(pending, opts.appVersion ?? null) && (await trusted(pendingPath, '暂存的新版', true))
       const from = usePending ? pendingPath : src
       const offered = usePending ? pending! : bundled
       const how = usePending ? 'npm 更新' : '随 App 更新'
@@ -248,10 +331,17 @@ async function seedUnlocked(
       const installed = current ? await readManifest(current) : null
       // 「永不降级」的唯一例外:已装那份是带主进程半身的包却验不过签名 —— 那不是我们发的字节,版本号写多高都不算数,
       // 换成可信的那份(装载器本来就不会载它,更新器也不把它的版本当基线;不换掉它就会永远卡在那里)。
-      const installedTrusted = !installed || (await trusted(current!, '已装副本'))
+      // 只验签的包(signingKey)不套这条例外:已装的同 id 副本可能是用户从商店 / install.sh 装的,不替他删,版本比较照常。
+      const installedTrusted = !installed || !entry?.desktop || (await trusted(current!, '已装副本', false))
       const replace = !installed || !installedTrusted || cmpVersion(offered.version, installed.version) > 0
-      if (replace && !usePending && !(await trusted(src, '随包那份'))) {
+      if (replace && !usePending && !(await trusted(src, '随包那份', true))) {
         report.skipped.push(src)
+        if (installed && installedTrusted) {
+          // 旧版留着照常用:仍是内置(设置页不放卸载),主进程半身照旧锁着
+          log(`[builtin-plugins] ${bundled.id} 保留已装的 ${installed.version}(${current})`)
+          builtinIds.add(bundled.id)
+          if (entry?.desktop) lockedIds.add(bundled.id)
+        }
         continue
       }
       if (!installed) {
@@ -264,18 +354,20 @@ async function seedUnlocked(
           continue
         }
         await fs.mkdir(pluginsRoot, { recursive: true })
-        await replaceDir(from, target)
+        await replaceDir(from, target, verifyCopy)
+        await recordBuiltin(pluginsRoot, target, bundled.id, log)
         report.installed.push(bundled.id)
         log(`[builtin-plugins] 已内置 ${bundled.id}@${offered.version}(${how})`)
       } else if (replace) {
-        await replaceDir(from, current!)
+        await replaceDir(from, current!, verifyCopy)
+        await recordBuiltin(pluginsRoot, current!, bundled.id, log)
         report.updated.push(bundled.id)
         log(`[builtin-plugins] ${bundled.id} ${installed.version} → ${offered.version}(${how}${installedTrusted ? '' : ';已装副本验签失败,换掉'})`)
       } else {
         report.kept.push(bundled.id)
       }
       builtinIds.add(bundled.id)
-      if (signing) lockedIds.add(bundled.id)
+      if (entry?.desktop) lockedIds.add(bundled.id)
     } catch (e) {
       log(`[builtin-plugins] 播种 ${src} 失败(忽略,下次启动再试):${(e as Error)?.message || e}`)
     }
@@ -284,6 +376,13 @@ async function seedUnlocked(
   // 更新器被杀留下的 staging 半成品,一律清掉。更新器按需重下。
   await fs.rm(path.join(pluginsRoot, '.pending'), { recursive: true, force: true }).catch(() => {})
   return report
+}
+
+/** 安装记录(pluginInstallRecord.ts):这个目录装的是随包的这个包。记录在 <home>/.plugin-installs,home = 插件目录的上一级。
+ *  写不成只记日志:随包目录按物理目录名绑签名(#1508),没有记录照旧加载。 */
+async function recordBuiltin(pluginsRoot: string, dir: string, id: string, log: (m: string) => void): Promise<void> {
+  await writePluginInstallRecord(path.dirname(pluginsRoot), { dir: path.basename(dir), id, source: 'builtin' })
+    .catch((e) => log(`[builtin-plugins] ${id} 安装记录没写成(忽略):${(e as Error)?.message || e}`))
 }
 
 /** 测试用:清掉进程内的内置 id 集。 */

@@ -15,6 +15,9 @@ import { Copy, Check, Play, ImageOff } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { isShellLang, runInTerminal, stripPrompt, type RunResult } from '../builtins/runCommand'
 import { parseFileHref, remarkWiki, resolveAgainst } from './wikiChat'
+import { usePageStore } from '../amadeus/store/pageStore'
+import { chatFileIndex, remarkFileRefs, type ChatFileSource, type ChatFileIndex } from './chatFileRefs'
+import { ChatFileContext } from './ChatFileReference'
 import { ChatWebLink, ChatWikiLink } from './ChatWikiLink'
 import { ChatLinkWithCard } from './ChatLinkCard'
 import { citeEntryOf, type CiteBinding } from '../../../../tangu-agent/src/contracts/citeSources'
@@ -22,6 +25,8 @@ import { ChatEmbed, type EmbedCtx } from './ChatEmbed'
 import { whenNear } from '../lib/nearViewport'
 import { installCopyTex } from './selectionBar/selectionMarkdown'
 import { markdownSnapshot, remarkHeadingAnchors, type MarkdownSnapshot } from './streamingMarkdown'
+import { citeTarget, remarkModeProse, type ModeTerm } from './modeProse'
+import { ProseBlock, ProseMsgContext } from './ModeProseBlocks'
 
 /** 网页链接的悬停预览卡(ChatLinkCard)。⚠️ 缺省关、只由聊天回答开:本组件还给市场 README / 收件箱 / 更新日志渲第三方文本,
  *  那里的链接不该一悬停就让引擎去问 GitHub。 */
@@ -57,7 +62,8 @@ const textOf = (n: React.ReactNode): string => typeof n === 'string' || typeof n
 const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   const cards = useContext(LinkCardContext)
   const cites = useContext(CiteContext)
-  const cwd = useContext(RunContext)?.cwd
+  const run = useContext(RunContext)
+  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
   if (typeof href === 'string' && href.startsWith('#wiki=')) {
     try { return <ChatWikiLink inner={decodeURIComponent(href.slice(6))} /> } catch { return <span>{children}</span> }
   }
@@ -72,7 +78,7 @@ const WikiAnchor = ({ href, children, node: _node, ...rest }: any) => {
   const file = typeof href === 'string' ? parseFileHref(href) : null
   if (file && (cwd || /^\/|^[A-Za-z]:[\\/]/.test(file.path))) {
     const path = cwd ? resolveAgainst(cwd, file.path) : file.path
-    const anchor = file.line ? `#L${file.line}${file.end ? `-L${file.end}` : ''}` : ''
+    const anchor = file.page ? '#page=' + file.page : file.line ? `#L${file.line}${file.end ? `-L${file.end}` : ''}` : ''
     const label = textOf(children)
     // 链接文字就是地址本身(模型常这么写)时不当别名,引用条照「文件名:行号」显示
     return <ChatWikiLink inner={`${path}${anchor}${label && label !== href ? `|${label}` : ''}`} />
@@ -275,6 +281,8 @@ const Th = tableCell('th')
 type MarkdownProps = {
   content: string
   anchorPrefix?: string
+  /** Only assistant replies opt in to file discovery and hover previews. */
+  fileRefs?: ChatFileSource
   /** Shell command result callback and session working directory. */
   run?: { onRun?: (r: RunResult) => void; cwd?: string }
   /** Read-only documents can hide execution while keeping code copy. */
@@ -289,8 +297,25 @@ type MarkdownProps = {
   breaks?: boolean
   /** Live chat: cache stable blocks and defer highlighting of the growing tail. */
   streaming?: boolean
+  /** 插件模式点名的宿主通用排版(steps / hint / cite / terms);不给 = 围栏原样当代码块。 */
+  prose?: ReadonlySet<string>
+  /** prose 含 terms 时的词表(调用方缓存好再传,引用稳定)。 */
+  terms?: readonly ModeTerm[] | null
+  /** 这段属于哪条消息:折叠提示的展开状态按它记。 */
+  proseKey?: string
+  /** 同一条消息分几段渲染时,这一段的块位置从哪儿起算(各段错开,块序号不撞)。 */
+  proseBase?: number
 }
-const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: MathBox }
+const CiteOpen = ({ file, page, label }: { file: string; page?: number; label: string }) => {
+  const run = useContext(RunContext)
+  const cwd = useContext(ChatFileContext)?.source.cwd ?? run?.cwd
+  const vault = usePageStore((s) => s.vaultRoot)
+  const abs = citeTarget(file, cwd, [cwd, vault])
+  if (!abs) return null
+  return <div className="mode-cite-foot"><ChatWikiLink inner={`${abs}${page ? `#page=${page}` : ''}|${label}`} /></div>
+}
+const ProseOrMath = (p: any) => (p['data-prose'] ? <ProseBlock props={p} Open={CiteOpen} /> : <MathBox {...p} />)
+const MD_COMPONENTS = { pre: CodeBlock, a: WikiAnchor, p: Para, td: Td, th: Th, img: MdImage, div: ProseOrMath }
 
 /** Native cards share the reading grammar, formulas and file-link handling with chat.
  * Extra transforms run after wiki parsing, so computed strings stay inert text.
@@ -316,11 +341,13 @@ export function ReadOnlyMarkdown({ content, transforms = [], allowWebLink }: {
 
 /** Memoized parser/render boundary: stable blocks keep their React tree and DOM while the
  * trailing Markdown changes. Reference-style links/footnotes use the full-document path. */
-const MarkdownPart = React.memo(({ content, anchorPrefix, headingStart = 0, breaks, streaming = false }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming'> & { headingStart?: number }) => (
+const MarkdownPart = React.memo(({ files, content, anchorPrefix, headingStart = 0, breaks, streaming = false, prose, terms, offset = 0 }: Pick<MarkdownProps, 'content' | 'anchorPrefix' | 'breaks' | 'streaming' | 'prose' | 'terms'> & { headingStart?: number; files?: ChatFileIndex; offset?: number }) => (
   <StreamingContext.Provider value={streaming}>
     <ReactMarkdown
       remarkPlugins={[remarkCachedParse, remarkWiki,
-        ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }]]}
+        ...(files?.pattern ? [() => remarkFileRefs(files)] : []),
+        ...(breaks ? [remarkSoftBreaks] : []), [remarkHeadingAnchors, { prefix: anchorPrefix, start: headingStart }],
+        ...(prose?.size ? [() => remarkModeProse({ prose, terms, base: offset })] : [])]}
       rehypePlugins={[rehypeCachedKatex, rehypeMathBox]}
       components={MD_COMPONENTS}
       urlTransform={urlTransform}
@@ -329,31 +356,36 @@ const MarkdownPart = React.memo(({ content, anchorPrefix, headingStart = 0, brea
 ))
 
 export const Markdown: React.FC<MarkdownProps> = React.memo(
-  ({ content, anchorPrefix, run, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false }) => {
+  ({ content, anchorPrefix, run, fileRefs, allowRun = true, embeds, linkCards = false, cites = null, codeHead = false, breaks = false, streaming = false, prose, terms, proseKey, proseBase = 0 }) => {
     const previous = React.useRef<MarkdownSnapshot | undefined>(undefined)
     // \( \[ 由解析器直接认(remarkLlmMath),不再先用正则改写源文。
-    const normalized = content
+    // A file reference attached directly to the closing fence would swallow the rest of the reply.
+    const normalized = prose?.has('cite') && content.includes('```cite ')
+      ? content.replace(/^([ \t]{0,3}```)(?=\[\[[^\]\r\n]+\]\])/gm, '$1\n\n')
+      : content
     const snapshot = useMemo(() => {
       if (!streaming && !previous.current) return undefined // history/README: parse once as before
       const next = markdownSnapshot(normalized, streaming ? previous.current : undefined)
       previous.current = next // completion reparses the whole source; unchanged block keys preserve DOM
       return next
     }, [normalized, streaming])
+    const vault = usePageStore(s => fileRefs ? s.vaultRoot : null)
+    const files = useMemo(() => fileRefs && chatFileIndex(fileRefs, vault), [fileRefs, vault])
     const runValue = useMemo(() => ({ ...run, allowRun }), [run, allowRun])
     return (
       <RunContext.Provider value={runValue}>
         <EmbedContext.Provider value={embeds}>
           <LinkCardContext.Provider value={linkCards}>
            <CiteContext.Provider value={cites}>
-            <CodeHeadContext.Provider value={codeHead}>
+            <ChatFileContext.Provider value={files}><CodeHeadContext.Provider value={codeHead}><ProseMsgContext.Provider value={proseKey ?? null}>
               {snapshot && !snapshot.whole ? snapshot.chunks.map((part, i) => (
                 <React.Fragment key={part.offset}>
                   {i > 0 && '\n'}
-                  <MarkdownPart content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
-                    streaming={streaming && i >= snapshot.chunks.length - 2} />
+                  <MarkdownPart files={files} content={part.content} anchorPrefix={anchorPrefix} headingStart={part.headingStart} breaks={breaks}
+                    streaming={streaming && i >= snapshot.chunks.length - 2} prose={prose} terms={terms} offset={proseBase + part.offset} />
                 </React.Fragment>
-              )) : <MarkdownPart content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} />}
-            </CodeHeadContext.Provider>
+              )) : <MarkdownPart files={files} content={normalized} anchorPrefix={anchorPrefix} breaks={breaks} streaming={streaming} prose={prose} terms={terms} offset={proseBase} />}
+            </ProseMsgContext.Provider></CodeHeadContext.Provider></ChatFileContext.Provider>
            </CiteContext.Provider>
           </LinkCardContext.Provider>
         </EmbedContext.Provider>

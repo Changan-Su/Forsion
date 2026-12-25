@@ -12,7 +12,7 @@
  * 「Agent Space 赋予其他 agent」的扩展位:museSpace 由 agentSpaceFor(slug) 生成,只是今天只注册 muse。
  */
 import { Suspense } from 'react'
-import { Sparkles } from 'lucide-react'
+import { MuseIcon } from '../components/HomeAgentIcon'
 import {
   registerView, registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon,
   setActiveSpace, useSpaceStore, useWorkspace, Skeleton,
@@ -26,6 +26,7 @@ import { openSession } from '../sessionNav'
 
 const MuseLibraryView = lazyRetry(() => import('../views/MuseLibraryView').then((m) => ({ default: m.MuseLibraryView })))
 const MuseViewLazy = lazyRetry(() => import('../components/MuseView').then((m) => ({ default: m.MuseView })))
+const MuseDashboard = lazyRetry(() => import('../views/HomeWorkspace').then(m => ({ default: m.MuseDashboard })))
 const MuseBriefLazy = lazyRetry(() => import('../views/museBrief/MuseBriefView').then((m) => ({ default: m.MuseBriefView })))
 
 const ws = () => useWorkspace.getState()
@@ -50,7 +51,7 @@ export function agentSpaceFor(slug: 'muse'): SpaceDefinition {
   return {
     id: slug,
     name: () => app().tr('space.muse'),
-    icon: Sparkles,
+    icon: MuseIcon,
     sidebarDefaults: side,
     pinned: { main: [{ type: `${slug}-library`, params: {} }], right: side.right },
     build() {
@@ -68,28 +69,37 @@ export { museAvailable } from '../features/runtime'
 
 export function installMuseViews(): void {
   registerView({
-    type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: Sparkles,
-    factory: (props) => <MuseHome {...props} />, singleton: true,
+    type: 'muse-library', kind: 'page', displayName: () => app().tr('view.museHome'), icon: MuseIcon,
+    factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseDashboard fallback={<MuseHome {...props} />} /></Suspense>, singleton: true,
   })
   registerView({
-    type: 'muse-files', kind: 'page', displayName: () => app().tr('view.museLibrary'), icon: Sparkles,
+    type: 'muse-brief', kind: 'page', displayName: () => app().tr('view.museHome'), icon: MuseIcon,
+    factory: (props) => <MuseHome {...props} />, embeddable: true,
+  })
+  registerView({
+    type: 'muse-files', kind: 'page', displayName: () => app().tr('view.museLibrary'), icon: MuseIcon,
     factory: (props) => <Suspense fallback={<Skeleton variant="document" />}><MuseLibraryView {...props} /></Suspense>, singleton: true,
   })
   registerView({
-    type: 'muse-panel', kind: 'aux', displayName: () => app().tr('view.musePanel'), icon: Sparkles,
+    type: 'muse-panel', kind: 'aux', displayName: () => app().tr('view.musePanel'), icon: MuseIcon,
     factory: () => <Suspense fallback={<Skeleton variant="list" />}><div style={{ padding: 12, overflowY: 'auto', height: '100%' }}><MusePanel /></div></Suspense>, singleton: true,
   })
 }
 
 export function installMuseSpace(): void {
   if (useSpaceStore.getState().spaces.some((s) => s.id === museSpace.id)) return
-  registerSpace(museSpace)
+  // registerSpace notifies the home-slot subscriber. The icon must already exist.
   addRibbonIcon({ id: `space:${museSpace.id}`, side: 'top', component: ({ expanded }) => <SpaceButton space={museSpace} expanded={expanded} /> })
+  registerSpace(museSpace)
 }
 
 /** 撤下 Space:停在里面就先切走。**不删命名布局**(重新启用即原样回来,同 calendar)。 */
 export function removeMuseSpace(): void {
-  if (useSpaceStore.getState().activeSpaceId === museSpace.id) setActiveSpace(PRODUCT.defaultSpace)
+  if (useSpaceStore.getState().activeSpaceId === museSpace.id) {
+    const remaining = useSpaceStore.getState().spaces.filter(s => s.id !== museSpace.id)
+    const next = remaining.find(s => s.id === 'home') ?? remaining.find(s => s.id === PRODUCT.defaultSpace) ?? remaining[0]
+    if (next) setActiveSpace(next.id)
+  }
   unregisterSpace(museSpace.id)
   removeRibbonIcon(`space:${museSpace.id}`)
 }

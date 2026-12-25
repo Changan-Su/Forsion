@@ -6,7 +6,7 @@
  * Light on purpose (no store-page imports): MarketPluginCards renders inside chat messages.
  */
 import type { ReactNode } from 'react'
-import { AlertTriangle, BadgeCheck, Check, Download, ExternalLink, KeyRound, Loader2, ScanLine, Terminal } from 'lucide-react'
+import { AlertTriangle, BadgeCheck, Check, Download, ExternalLink, KeyRound, Loader2, ScanLine, ShieldAlert, ShieldCheck, Terminal } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import './marketSourceErrors' // 「来源已移除」等与商店页共用的词条
 import './MarketLabels.css'
@@ -14,8 +14,31 @@ import { formatDate } from '../format/time'
 import { AUDIT_PROVIDERS, type AdaptView, type AuditRisk, type CollectedInfo } from '../../../shared/storeSources'
 import { compactCount, type InstallStep, type PublisherLabel } from '../services/marketCollected'
 import type { MarketCard } from '../types'
+import { currentPlatform } from '../services/platform'
+import { addonEngineOf } from '../services/addonEngineFacts'
+export { addonEngineOf }
 
 registerMessages({
+  'market.permission.desktop': {
+    zh: '此插件以你的完整权限运行，可以读写你电脑上的文件。只安装你信任的作者。',
+    en: 'This plugin runs with your full permissions and can read and write files on your computer. Only install plugins from authors you trust.',
+  },
+  'market.permission.mobile': {
+    zh: '此插件以你的完整权限运行，可以用你的账号操作。只安装你信任的作者。',
+    en: 'This plugin runs with your full permissions and can act with your account. Only install plugins from authors you trust.',
+  },
+  // 拓展带自己的工具和技能(第 5 期第 7 步):商店那份包里有 tangu-plugins/ 或 skills/(服务端 touches.engine)时,权限那一行下面再多一行
+  'market.addonEngine.tools': {
+    zh: '这个拓展带引擎代码，在 Tangu 引擎里运行；读原插件数据的勾选管不到它。',
+    en: 'This add-on carries engine code that runs in the Tangu engine; the choices about reading the original plugin\'s data don\'t apply to it.',
+  },
+  'market.addonEngine.skills': {
+    zh: '这个拓展带技能，会改变 Tangu 做事的方式；读原插件数据的勾选管不到它。',
+    en: 'This add-on carries skills that change how Tangu works; the choices about reading the original plugin\'s data don\'t apply to them.',
+  },
+  'market.sources.notReviewed': { zh: '这个来源没经过 Forsion 审核。', en: 'This source has not been reviewed by Forsion.' },
+  'market.review.reviewed': { zh: '已审核', en: 'Reviewed' },
+  'market.review.unreviewed': { zh: '未审核', en: 'Unreviewed' },
   'market.pub.official': { zh: 'Forsion 官方', en: 'Forsion official' },
   'market.pub.developer': { zh: 'Forsion 开发者', en: 'Forsion developer' },
   'market.pub.unreviewed': { zh: '{source} · 未审核', en: '{source} · Unreviewed' },
@@ -31,7 +54,7 @@ registerMessages({
   'market.adapt.mapped': { zh: '{n} 处写法已对应到 Tangu，没有对应不上的。见左边「适配说明」。', en: 'Mapped to Tangu in {n} places, nothing left over. See "Adaptation" on the left.' },
   'market.adapt.mappedSome': { zh: '{n} 处写法已对应到 Tangu，有 {m} 处 Tangu 不支持。见左边「适配说明」。', en: 'Mapped to Tangu in {n} places; {m} not supported in Tangu. See "Adaptation" on the left.' },
   'market.trust.collected': { zh: 'Forsion 收录 · 未经人工审核', en: 'Collected by Forsion · Not manually reviewed' },
-  'market.trust.collectedHint': { zh: 'Forsion 每天从 skills.sh 收录：已核对能下载、能装、Tangu 读得到；内容本身没人逐条看过。', en: 'Forsion collects it from skills.sh every day and checks that it downloads, installs and loads in Tangu. Nobody has reviewed its content line by line.' },
+  'market.trust.collectedHint': { zh: 'Forsion 核对来自 skills.sh 的技能包，并锁定安装所用的提交。技能内容未经人工审核。', en: 'Forsion checks the package from skills.sh and pins the commit used for installation. Its contents have not been manually reviewed.' },
   'market.fact.audit': { zh: '安全审计', en: 'Security audit' },
   'market.fact.license': { zh: '许可', en: 'License' },
   'market.fact.commit': { zh: '锁定提交', en: 'Pinned commit' },
@@ -103,6 +126,35 @@ export function PublisherChip({ label, id }: { label: PublisherLabel; id?: strin
   return (
     <span className={`mk-pub is-${label.kind}`} data-market-source-badge={id} title={label.kind === 'removed' ? t('market.sources.removedHint') : undefined}>
       {label.kind === 'official' && <BadgeCheck size={12} aria-hidden="true" />}{text}
+    </span>
+  )
+}
+
+/** The install card's line on what a plugin's code may do (the phone has no files of its own to reach, so it says less). */
+export function PluginPermissionNote({ id, then }: { id?: string; then?: string }) {
+  const { t, locale } = useI18n()
+  const text = t(currentPlatform() === 'mobile' ? 'market.permission.mobile' : 'market.permission.desktop')
+  return <p className="mk-permission-note" data-market-permission-note={id ?? ''}>{then ? `${text}${locale === 'zh' ? '' : ' '}${then}` : text}</p>
+}
+
+/**
+ * The add-on's engine half as the Store read it from the released package (`touches.engine`: tools = tangu-plugins/,
+ * skills = skills/): one more honest line under the permission line. Not on phones (add-ons' engine halves only load in
+ * this computer's engine). Nothing when the Store did not say (no line is not a promise either: the install still
+ * goes through the host's own gate).
+ */
+export function AddonEngineNote({ card, id }: { card: unknown; id?: string }) {
+  const { t } = useI18n()
+  const engine = addonEngineOf(card)
+  if (!engine || currentPlatform() === 'mobile') return null
+  return <p className="mk-permission-note" data-market-addon-engine-note={id ?? ''} data-engine={engine.tools ? 'tools' : 'skills'}>{t(engine.tools ? 'market.addonEngine.tools' : 'market.addonEngine.skills')}</p>
+}
+/** The Store review mark beside the author: reviewed, or not (only when the Store says so). */
+export function ReviewChip({ unreviewed, id }: { unreviewed: boolean; id?: string }) {
+  const { t } = useI18n()
+  return (
+    <span className={`mk-pub ${unreviewed ? 'is-unreviewed' : 'is-reviewed'}`} data-market-review={unreviewed ? 'unreviewed' : 'reviewed'} data-market-review-id={id}>
+      {unreviewed ? <ShieldAlert size={12} aria-hidden="true" /> : <ShieldCheck size={12} aria-hidden="true" />}{t(unreviewed ? 'market.review.unreviewed' : 'market.review.reviewed')}
     </span>
   )
 }
@@ -237,15 +289,21 @@ export function AdaptationTab({ c, adapt, prereqNames }: { c: CollectedInfo; ada
   )
 }
 
-/** `scripts` = the per-item text for a skill with scripts / an audit warning (replaces the "doesn't run code" line). */
-export function SourceConfirm({ sourceTitle, kindLabel, code, first, busy, onCancel, onConfirm, scripts }: {
+/**
+ * `scripts` = the per-item text for a skill with scripts / an audit warning (replaces the "doesn't run code" line).
+ * `plugin` = a plugin with code: the permission line instead of the generic code line; `fromSource` adds that the source
+ * isn't reviewed by Forsion, unless the first-install line above already says so (a Store item says only the permission line).
+ */
+export function SourceConfirm({ sourceTitle, kindLabel, code, first, busy, onCancel, onConfirm, scripts, plugin, fromSource = true, id }: {
   sourceTitle: string; kindLabel: string; code: boolean; first: boolean; busy: boolean; onCancel: () => void; onConfirm: () => void; scripts?: ReactNode
+  plugin?: boolean; fromSource?: boolean; id?: string
 }) {
   const { t } = useI18n()
   return (
-    <div className="mk-src-confirm" data-store-source-confirm-install>
+    <div className="mk-src-confirm" data-store-source-confirm-install={fromSource ? '' : undefined} data-market-code-confirm={plugin ? id ?? '' : undefined}>
       {first && <div>{t('market.sources.confirmFirst', { name: sourceTitle })}</div>}
-      {scripts ?? <div>{t(code ? 'market.sources.confirmCode' : 'market.sources.confirmText', { kind: kindLabel })}</div>}
+      {scripts ?? (plugin ? <PluginPermissionNote id={id} then={fromSource && !first ? t('market.sources.notReviewed') : undefined} />
+        : <div>{t(code ? 'market.sources.confirmCode' : 'market.sources.confirmText', { kind: kindLabel })}</div>)}
       <div className="mk-src-acts">
         <button type="button" className="btn sm" disabled={busy} onClick={onCancel}>{t('market.sources.cancel')}</button>
         <button type="button" className="btn sm primary" disabled={busy} data-store-source-install onClick={onConfirm}>{busy ? <Loader2 size={13} className="mk-spin" /> : <Download size={13} />}{t(scripts ? 'market.confirm.installAnyway' : 'market.sources.confirmInstall')}</button>

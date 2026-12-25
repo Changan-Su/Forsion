@@ -91,7 +91,7 @@ describe('browser cloud cache account boundary', () => {
     const preferences = {
       'lcl.sideWidth2.amadeus': '{"left":320}', 'lcl.uiMode': 'mobile',
       forsion_shortcuts: '{"open":"Ctrl+O"}', forsion_tangu_active_space: 'amadeus',
-      forsion_tangu_ribbon_order: '["tangu","amadeus"]',
+      forsion_tangu_ribbon_order: '["tangu","amadeus"]', forsion_tangu_ribbon_pinned_top: '["space:tangu"]',
       forsion_theme_seed: 'blue', tangu_locale: 'en', amadeus_last_page: 'Local note.md',
     }
     Object.assign(data, preferences)

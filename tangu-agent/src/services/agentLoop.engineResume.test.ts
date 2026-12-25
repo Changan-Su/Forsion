@@ -1,5 +1,6 @@
 /** 普通引擎对话的续接规则:真对话循环 + 内存 SQLite,引擎换成一个只记「这一轮让它续接哪个会话」的假管理器。
  *  规则只有一条:这场对话里最新的那条回答,必须就是那个引擎会话里最新的一条 —— 对不上就新开,不让引擎记着界面上已经没有的东西。 */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,7 +68,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const id of runs) { abortRun(id); await waitForRunSettlement(id, 2000); }
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 
 /** 发一句,等这一轮结束。stopWhenStarted = 引擎会话建立后按停止键。回 { done, error }。 */

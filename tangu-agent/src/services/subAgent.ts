@@ -1,3 +1,4 @@
+import { suggestDelegateName } from '../contracts/agentNames.js';
 /**
  * delegate 子代理:在父 run 内开一个独立上下文的小 loop,完整记录保存在关联的隐藏子会话中,
  * 把可并行/可隔离的子任务(大范围搜索、批量文件分析)外包出去,只把**结论**带回父上下文,
@@ -17,12 +18,13 @@
  * (claude-code/codex,复用 src/engines 的 ACP 管理器)。借 DSH 的 subagent-provider 思路,但不新建
  * 注册表——engines 管理器本来就是「一 run 一进程」的 provider 目录,这里只是把它接到子代理位上。
  */
+import { claimSessionForCurrentAccount, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { createDelegateTranscript, delegateHandle, openDelegateTurn } from './delegateTranscript.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_NOTICE, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
 import { v4 as uuidv4 } from 'uuid';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
-import { getToolDefinitions, listDeferredTools, deferredCatalogSection, executeTool, macAppShellRoute, type ToolContext } from '../tools/registry.js';
+import { captureToolStep, toolStepBlock, NOT_STARTED, listDeferredTools, deferredCatalogSection, executeTool, macAppShellRoute, toolAddonOf, type ToolContext } from '../tools/registry.js';
 import { SUB_AGENT_DENY_TOOLS, isSubAgentDenied, canonicalToolName } from '../tools/toolRegistry.js';
 import { gateToolCall, requestApproval, USER_REJECT_REASON } from './approvals.js';
 import { withLlmRetry, type LlmRetryChain } from '../llm/retry.js';
@@ -32,7 +34,7 @@ import { publishBackgroundUsage } from './backgroundUsage.js';
 import { assistantTurnOf, compactContext, compactionThreshold, estimateMessagesTokens, modelContextWindow } from './contextBudget.js';
 import { compactWorkingMessages, messageSource } from './compaction.js';
 import { compactionSettingsFor } from './compactionSettings.js';
-import { agentEngineHereError, agentEngineOf, getAgent, resolveActiveSlug, resolveMemorySlug } from '../agents/agentRegistry.js';
+import { agentEngineHereError, agentEngineOf, getAgent, listAgents, resolveActiveSlug, resolveMemorySlug } from '../agents/agentRegistry.js';
 import { getAgentForRun } from '../agents/standIn.js';
 import { agentIdentitySection } from './agentActivation.js';
 import { runWithAgentSlug, currentAgentSlug } from '../seams/runContext.js';
@@ -54,6 +56,11 @@ class SubAgentBudgetStop extends Error { constructor() { super('sub-agent run co
 // (use_skill → 定位脚本 → 转录 → ASR → 落盘 → 报告 已占 7 轮,一次报错就没了)。
 // 为什么不照父循环的 90:父循环有 TANGU_MAX_RUN_COST 逐轮累加兜底,而子代理走 noopBilling、
 // 其 token 不进 costTotal —— 这个常数就是子代理**唯一**的失控闸,且 delegate 可并行多开。
+/** 子代理要执行的那件工具来自哪个拓展(审批卡写来路;只作展示)。解析不了 = 不带。 */
+function addonAttribution(name: string, ctx: ToolContext): { addon?: NonNullable<ReturnType<typeof toolAddonOf>> } {
+  try { const a = toolAddonOf(name, ctx); return a ? { addon: a } : {}; } catch { return {}; }
+}
+
 export const SUB_MAX_ITERATIONS = 24;
 const SUB_RESULT_CAP = 12_000;
 
@@ -110,7 +117,7 @@ const SUB_SYSTEM_PROMPT =
   '- Your final reply is returned to the main agent verbatim; it cannot see your intermediate steps — all conclusions/file paths/key findings must go into the final reply\n' +
   '- Focus on the assigned subtask, do not expand the scope; verify what you can with tools\n' +
   '- Other subagents may be working in the same workspace concurrently on different subtasks; do not revert edits you did not make\n' +
-  '- Be concise: report mainly in bullet points, cite locations as file:line';
+  '- Report artifact references (paths and ranges), checks actually run and their results, unresolved conflicts and missing evidence. Mark partial work explicitly.';
 
 // fork 上下文预算:单条消息截断 + 总量尾部优先(最近的对话最相关)。
 const FORK_MSG_CAP = 4_000;
@@ -190,8 +197,9 @@ async function resumedMessages(
   if (estimateMessagesTokens(messages) < compactionThreshold(windowTokens, settings.reserveTokens, settings.thresholdPercent, settings.keepRecentTokens)) return messages;
   const summarized = settings.enabled
     ? await compactWorkingMessages(messages, modelId, parentCtx.appId, parentCtx.signal, { settings, runThinking: thinking as ThinkingLevel, windowTokens, force: true })
-    : { ok: false };
-  if (!summarized.ok) compactContext(messages);
+    : { ok: false, shrunk: false };
+  // 摘要请求缩小过 = 可能只覆盖了较早一段,余下的仍超窗口就照摘要失败那样折叠
+  if (!summarized.ok || (summarized.shrunk && estimateMessagesTokens(messages) >= windowTokens)) compactContext(messages);
   if (estimateMessagesTokens(messages) >= windowTokens) throw new Error('its context no longer fits this model even after compaction. Delegate a new subagent instead.');
   return messages;
 }
@@ -263,12 +271,31 @@ export function createEngineEventTranslator(subId: string): (type: string, paylo
  * Tangu 只给 cwd、审批中继、子聊天区回灌。agentSlug 人格不适用(引擎自带人格),instructions 前置进正文。
  * 审批:引擎的权限请求一律中继到父 run 的审批弹窗(与 externalEngineLoop 一致,不受 approvalMode 档位影响)。
  */
+// Reserve names synchronously after reading the roster. Parallel calls share
+// the parent run ID, even when the tool context itself has been cloned.
+const delegateNames = new Map<string, Set<string>>();
+async function delegateName(ctx: ToolContext, task: string, explicit?: string): Promise<string> {
+  const key = JSON.stringify([ctx.userId, ctx.sessionId, ctx.runId]);
+  const roster = explicit ? [] : await listAgents().catch(() => []);
+  let used = delegateNames.get(key);
+  if (!used) {
+    if (delegateNames.size >= 256) delegateNames.delete(delegateNames.keys().next().value!);
+    used = new Set();
+    delegateNames.set(key, used);
+  }
+  const locale = String(ctx.uiSettings?.locale?.value || '');
+  const english = /^en/i.test(locale) || (!/^zh/i.test(locale) && !/\p{Script=Han}/u.test(task));
+  const name = explicit || suggestDelegateName(english, [...used, ...roster.flatMap(a => [a.name, a.nameEn || '', a.nameZh || ''])]);
+  used.add(name);
+  return name;
+}
+
 async function runEngineSubAgent(p: SubAgentParams, engineId: string): Promise<string> {
   const { parentCtx } = p;
   const engines = deps().engines!;
   const runId = parentCtx.runId || '';
   const subId = uuidv4();
-  const label = p.name || engines.list().find((e) => e.id === engineId)?.name || engineId;
+  const label = await delegateName(parentCtx, p.task, p.name?.trim());
   const translate = createEngineEventTranslator(subId);
   const taskBody = await buildTaskBody(p);
   const transcript = await createDelegateTranscript(subId, parentCtx, label, p.modelId, taskBody, { engineId, systemPrompt: p.instructions || SUB_SYSTEM_PROMPT });
@@ -287,6 +314,7 @@ async function runEngineSubAgent(p: SubAgentParams, engineId: string): Promise<s
     .join('\n\n---\n\n');
 
   try {
+    if (parentCtx.userTurnSignal?.aborted) throw new Error(NOT_STARTED.steered);
     const res = await engines.run({
       engineId,
       runId,
@@ -305,7 +333,8 @@ async function runEngineSubAgent(p: SubAgentParams, engineId: string): Promise<s
         const ev = translate(type, payload);
         if (ev) void publish(runId, 'subagent', ev);
       },
-      requestApproval: (preview, toolCall) => requestApproval(runId, toolCall, preview, parentCtx.signal),
+      requestApproval: (preview, toolCall) => requestApproval(runId, toolCall, preview,
+        parentCtx.userTurnSignal ? AbortSignal.any([parentCtx.userTurnSignal, ...(parentCtx.signal ? [parentCtx.signal] : [])]) : parentCtx.signal),
     });
     const result = (res.content || '(the sub-agent produced no conclusion)').slice(0, SUB_RESULT_CAP);
     await transcript.finish(res.content);
@@ -331,6 +360,13 @@ export function subAgentThinkingLevel(agentLevel?: string, parentLevel?: string)
 
 export async function runSubAgent(p: SubAgentParams): Promise<string> {
   const { parentCtx } = p;
+  if (isMultiAccount()) {
+    if (!parentCtx.sessionId || !parentCtx.runId || parentCtx.userId !== requireAccountId('delegate') ||
+        !claimSessionForCurrentAccount(parentCtx.sessionId)) throw new Error('Account parent unavailable');
+    if (p.engineId || p.grantTools?.length || parentCtx.subAgentDepth) {
+      throw new Error('External engines, management grants and recursive delegation are not available for account delegates');
+    }
+  }
   // engine × grantTools 在**入口**就拒(不只靠 delegate):直调本函数带上授予名,静默丢掉等于让调用方以为授出去了(Codex 09-15)。
   if (p.engineId && p.grantTools?.length) {
     throw new Error(`grantTools does not apply to engine delegation ('${p.engineId}' runs its own tools and never sees ${p.grantTools.join(', ')})`);
@@ -346,8 +382,10 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // 无 def 但带 instructions → 主 agent「自建」的临时子代理:用内联指令当人设(无文件夹 → 不写记忆日志)。
   const def = p.agentSlug ? await getAgentForRun(p.agentSlug).catch(() => null) : null; // 分身点名自己:人设同主循环从本体现读
   // 跑在外部引擎上的 Agent(11-14):这里是 Tangu 的子代理循环,载入它的人设替它干活就是悄悄换了 harness。委派给它还没接(多 Agent 那一步),明确拒。
+  if (isMultiAccount() && p.agentSlug && !def) throw new Error('Account agent unavailable');
   const defEngine = agentEngineOf(def);
   if (defEngine) throw new Error(agentEngineHereError(defEngine));
+  if (!claimSessionForCurrentAccount(subId)) throw new Error('Delegate session unavailable');
   const persona = def
     ? [def.systemPrompt, def.soul, def.name?.trim() ? agentIdentitySection({ name: def.name.trim(), description: String(def.description || '').trim() }) : '']
       .map((s) => String(s || '').trim()).filter(Boolean).map((s) => textForThisDevice(s, runTagContext(!!deps().profile.capabilities.hostExec))).join('\n\n') // 别台的段落折成一行(11-06)
@@ -399,7 +437,6 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // 授予项**预解锁**:管理面工具都是 deferred,不预解锁的话子代理还得先花一轮 load_tools 才拿得到定义。
   // 父代理点名授予本身就等于说「这个子任务需要它」——那一轮往返没有信息量。
   for (const g of grants) subUnlocked.add(g);
-  let subDefsDirty = false;
   const subCtx: ToolContext = {
     ...parentCtx,
     // 客户端原生动作不下放:工具面那边中央闸已按 subAgentDepth 拒,但插件工具可以不声明能力而直调
@@ -431,7 +468,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       const accepted: string[] = [];
       for (const n of names) {
         if (isSubAgentDenied(denyProbe, n)) continue; // 管理面:未获授予的子代理不得自助解锁
-        if (!subUnlocked.has(n)) { subUnlocked.add(n); subDefsDirty = true; } // 下一迭代重算 defs(解锁项追加在末尾,前缀字节不动)
+        subUnlocked.add(n); // 下一迭代重算 defs(解锁项追加在末尾,前缀字节不动)
         accepted.push(n);
       }
       return accepted;
@@ -451,14 +488,13 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // 项目记忆(父会话所在的那个项目):子 agent 与父会话同一个会话 id,remember 的项目级它本来就写得进,提示里也该看得到已有的。
   // 读不到只丢这一段(同主循环)。
   let projectMemory: string | null = null;
-  if (deps().profile.capabilities.hostExec && !parentCtx.standIn) { // 分身的子代理继承分身的权限域:同样没有项目记忆
+  if (deps().profile.capabilities.hostExec && !parentCtx.standIn && !parentCtx.memoryOff) { // 分身的子代理继承分身的权限域:同样没有项目记忆;父 run 记忆关着也不给
     try { projectMemory = (await buildProjectMemoryContext(parentCtx.userId, parentCtx.sessionId)) || null; }
     catch (e) { parentCtx.signal?.throwIfAborted(); console.warn('[sub-agent] load project memory failed:', (e as Error)?.message || e); }
   }
   const sysPrompt = [persona, SUB_SYSTEM_PROMPT, TOOL_FAILURE_SECTION, AUTONOMY_SECTION, envSection, amadeusOnlinePromptSection(parentCtx), projectDoc, projectMemory, ...(skills?.sections ?? []), deferSection]
     .filter((s): s is string => !!s)
     .join('\n\n---\n');
-  let toolDefs = getToolDefinitions(subCtx);
 
   const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(effModelId);
 
@@ -479,7 +515,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     ? await resumedMessages(subId, systemMessage, taskMessage, effModelId, model, thinking, parentCtx)
     : [systemMessage, taskMessage];
 
-  const label = def?.name || p.name || 'Subagent';
+  const label = await delegateName(parentCtx, p.task, (p.resume && p.name) || def?.name || p.name?.trim());
   const rowAgentSlug = p.agentSlug || parentCtx.agentSlug || currentAgentSlug();
   const transcript = p.resume
     ? await openDelegateTurn(subId, `delegate:${subId}:${uuidv4()}`, effModelId, taskBody, rowAgentSlug)
@@ -508,7 +544,14 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     // 父 run 的成本闸(含并行兄弟子代理记进去的那份):每次调模型**之前**查 —— 只在记账后查的话,
     // 越限那一刻已经在飞的兄弟们还会各自再烧一整轮。
     if (parentCtx.runCostExceeded?.()) { overBudget = true; break; }
-    if (subDefsDirty) { toolDefs = getToolDefinitions(subCtx); subDefsDirty = false; } // load_tools 解锁生效
+    const step = captureToolStep(subCtx, parentCtx.userTurnId, parentCtx.userTurnSignal);
+    // The parent owns the nested hook/approval path. A child also needs the
+    // read in its own request, under its own live allowlist.
+    if (parentCtx.runReadOnlyTool) subCtx.runReadOnlyTool = (name, args, signal, parentCallId) => {
+      const block = toolStepBlock(step, name, subCtx);
+      if (block) throw new Error(NOT_STARTED[block]);
+      return parentCtx.runReadOnlyTool!(name, args, signal, parentCallId);
+    };
     const lastIter = iteration === SUB_MAX_ITERATIONS - 1;
 
     // 主循环的有界重试此前没铺到子代理:一次秒级 502 / fetch failed 就让委派整体失败(PI-DSH 评审 R3)。
@@ -519,7 +562,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       projectSource: parentCtx.appId,
       temperature: 0.7,
       // 最后一轮不发 tools(而非 toolChoice:'none'):思考模式渠道(DeepSeek 等)拒绝显式 tool_choice。
-      tools: lastIter ? undefined : toolDefs,
+      tools: lastIter ? undefined : step.definitions,
       toolChoice: lastIter ? undefined : 'auto',
       attachments: [],
       thinkingLevel: thinking as any,
@@ -615,7 +658,8 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       // 宿主配了「拦 manage_schedule」的 PreToolUse,父代理被拦、授给子代理就绕过去了(Codex 09-15 复审 #2)。
       // 与主循环同序:先 hook(block / 改写参数)、再审批(基于改写后的内容)、再执行、最后 PostToolUse。
       // agent_slug 给**执行身份**(具名子代理 = skillSlug),与 PermissionRequest 那道口径一致。
-      const preV = denied ? null : await runHooks('PreToolUse', {
+      let block = denied ? undefined : toolStepBlock(step, call.function.name, subCtx);
+      const preV = denied || block ? null : await runHooks('PreToolUse', {
         tool_name: call.function.name, tool_input: hookParseArgs(call.function.arguments),
         session_id: parentCtx.sessionId, run_id: runId, cwd: parentCtx.cwd, agent_slug: hookAgentSlug,
       }, hookCtx());
@@ -624,8 +668,9 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         ? { ...call, function: { ...call.function, arguments: JSON.stringify(preV.updatedInput) } }
         : call;
       // 审批闸门照走(host 模式破坏性操作仍需用户批准;审批请求发到父 run 的事件流)
-      const redirected = !denied && !preV?.block && macAppShellRoute(hookCall, subCtx);
-      const decision = denied || preV?.block || redirected ? null : await gateToolCall(
+      if (!denied && !block) block = toolStepBlock(step, call.function.name, subCtx);
+      const redirected = !denied && !block && !preV?.block && macAppShellRoute(hookCall, subCtx);
+      const decision = denied || block || preV?.block || redirected ? null : await gateToolCall(
         runId,
         hookCall,
         {
@@ -636,14 +681,17 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           // 否则同一笔会写到父代理头上 —— 判定在 pendingApprovals,这里只把真实身份如实报上去。
           ...(skillSlug ? { execAgentSlug: skillSlug } : {}),
           sessionId: parentCtx.sessionId, execMode: parentCtx.execMode, approvalMode: parentCtx.approvalMode, modeSessionId: parentCtx.approvalModeSessionId,
+          browserSessionId: subCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
           approvalTurnIsCurrent: () => !parentCtx.userTurnSignal?.aborted,
           // 远程污点随父 run(C5):子代理的调用同样钳到远程上限;父 run 中途被远端 steer 染上的也算(runId 即父 run)。
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
           // 越界写升级按真实工作区判定、PermissionRequest hook 需要 profile(Codex 评审 #3)
           cwd: parentCtx.cwd, extraRoots: parentCtx.extraRoots, profile: parentCtx.profile,
+          ...addonAttribution(hookCall.function.name, subCtx), // 来自拓展的工具:审批卡写来路(只作展示)
         },
-        parentCtx.signal,
+        step.signal ? AbortSignal.any([step.signal, ...(parentCtx.signal ? [parentCtx.signal] : [])]) : parentCtx.signal,
       );
+      if (decision && decision.action !== 'reject') block = toolStepBlock(step, call.function.name, subCtx, decision.userConfirmed);
       let content: string;
       let isError = false;
       let execCall = hookCall;
@@ -657,6 +705,9 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
       } else if (preV?.block) {
         // 与主循环(agentLoop)逐字同一句:模型面英文,写明是 hook 挡的、没执行(旧文案是中文「⛔ Hook 拦截：…」)。
         content = `Blocked by a PreToolUse hook, so this tool call was NOT run: ${preV.blockReason || 'no reason given.'}`;
+        isError = true;
+      } else if (block) {
+        content = NOT_STARTED[block];
         isError = true;
       } else if (redirected) {
         content = redirected;
@@ -674,12 +725,14 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         // known-safe git 读命令(闸门 writeProtect)在写拒绝 profile 里跑,与主循环同口径(G5 方案 B)
         const execCtx = {
           ...subCtx,
+          toolCallId: call.id,
+          expectSite: decision?.expectSite, // 闸门认定的网站:按这一次的决定给,不从父上下文继承(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };
         const r = def
-          ? await runWithAgentSlug(memSlug, () => executeTool(execCall, execCtx), skillSlug || undefined)
-          : await executeTool(execCall, execCtx);
+          ? await runWithAgentSlug(memSlug, () => executeTool(execCall, execCtx, step), skillSlug || undefined)
+          : await executeTool(execCall, execCtx, step);
         content = r.result;
         isError = r.isError;
         // —— PostToolUse hook:反馈 / 上下文追加进本条 tool 消息尾部(与主循环同款,不破坏消息序)——

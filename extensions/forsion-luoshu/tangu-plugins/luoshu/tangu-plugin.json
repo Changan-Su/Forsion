@@ -1,0 +1,8 @@
+{
+  "id": "luoshu",
+  "apiVersion": 1,
+  "name": "Luoshu",
+  "version": "0.1.15",
+  "entry": "index.mjs",
+  "description": "Local Markdown posts and discussions."
+}

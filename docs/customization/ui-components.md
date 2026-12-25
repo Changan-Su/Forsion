@@ -10,6 +10,31 @@ Chat Box 的卡面、输入、操作栏和提交按钮由 `@lcl/components` 维�
 
 ## 插件使用
 
+### 卡片与分组列表 · ctx.ui.mountSurface
+
+在开发者模式下打开「设置 → 开发者选项 → 组件中心」，试用组件、切换配色、查看动效并复制代码。预览区不写入外观偏好。旧宿主需要先检查接口是否存在。
+
+传入空挂载点和一个未挂到页面上的 HTML 元素 `content`。单条内容用 `card`，默认半浮。长列表用一个 `group`，把每行作为 `content` 的直接子元素。只需平铺时用 `list`，默认透明。后两者默认贴底。可选的 `elevation` 为 `flat`、`low` 或 `raised`。用户的扁平设置优先。
+
+```js
+function mountRows(ctx, root, labels) {
+  const content = document.createElement('div')
+  for (const label of labels) {
+    const row = document.createElement('div')
+    row.textContent = label
+    content.append(row)
+  }
+  if (!ctx.ui?.mountSurface) {
+    root.append(content)
+    return () => content.remove()
+  }
+  const surface = ctx.ui.mountSurface(root, { type: 'group', content })
+  return () => surface.dispose()
+}
+```
+
+用 `handle.update({ elevation: 'low' })` 调整层级，仍保留同一批行与事件。也可以传新的独立 `content` 替换内容。视图卸载时调用 `dispose()`，同时清理自己注册的监听器。插件停用或挂载点被替换时宿主会清理原容器。菜单、弹窗和拖放反馈继续用宿主接口，它们自行处理前景与提起时的阴影。
+
 `ctx.ui?.mountChatBox` 可挂到插件自己的 View 中，不需要 React。当前支持文本输入、模型选择、思考档、键盘提交，以及工具栏、补全和插入文字三个插槽；附件、命令、审批和运行控制属于会话编排器，未接线的行为不显示。
 
 要整块「新对话」输入区（主页那一套：附件、模式、项目栏、运行位置、语音、通话）时用 `ctx.tangu?.mountComposer`：宿主组件是 `desktop/frontend/src/views/newChatComposer.tsx` 的 `NewChatComposer`，内置主页和插件挂的是同一份，发送一律由宿主建会话、切到 Tangu。
@@ -248,7 +273,7 @@ ctx.tangu?.mountChat?.(el, { agent, folder, title })
 - 文字与线性图标只用 `var(--text)`、`--text-light`、`--text-muted`、`--text-faint`，不写死颜色，也不自己叠 `opacity` 表示次要。左侧栏的淡出是宿主调淡这几个变量实现的；状态（未读、出错、进行中）用 `--accent-ink`、`--danger` 这类语义色，它们不淡。
 - 左侧栏列表的选中行用 `aria-selected="true"` 或 `aria-current` 标出来（类名 `.active` / `.on` / `.is-on` 也认），宿主让它保持全亮。别把 `.on` 挂在包着整块面板的容器上，否则里面的内容都不会退后。`registerListSource` 的行由宿主画，不用处理。
 - 整段阅读的正文用 `line-height: var(--reading-line-height, 1.6)` 和段间距 `var(--reading-paragraph-gap, 0.3em)`，兜底值是开关关着时的数。列表、表单、卡片、表格属于界面文字，不用这两个 token。`ctx.ui.mountMarkdownEditor`、`ctx.app.mountBlocks`、`ctx.tangu.mountChat` 挂出来的正文自动跟随。
-- 视图根上不加自己的入场动画（宿主切主视图时已经淡入一次）；视图内的过渡用 `--duration-fast`、`--duration-base`、`--duration-slow`、`--ease-surface`，并在 `prefers-reduced-motion` 下关闭。
+- 视图根上不加自己的入场动画（宿主切主视图时已经淡入一次）；视图内的过渡用 `--duration-fast`、`--duration-base`、`--duration-slow`、`--ease-surface`，减少动态效果时留颜色和透明度，去掉位移、缩放和带延迟的动画。
 - 这三个开关属于用户：不读写 `forsion_calm_*` 与 `<html data-calm-*>`，不做同类的私有开关。iframe 或 webview 里的页面拿不到宿主变量，不会跟着淡。
 
 ### 盖在自己内容上的白板层 (2026-10-10)
@@ -364,6 +389,7 @@ else { f.el.append(card); card.querySelector('.head').dataset.floatDrag = '' }
 - 层级只有一张表(DESIGN §3「浮层与层级」):视图内浮层 < Space 浮层(在 Space 区那一层里,只比分隔条高)< 窗口浮层 < 菜单 / 弹出 < 上手提示 < 弹窗 < 命令面板。别写字面 z-index,要用就用 `var(--z-*)`。
 - 形状不对(`scope` 不认识、`'view'` 没给挂在文档里的 `host`、`anchor` / `role` 不认识)同步抛 `TypeError`。插件已停用时返回一个什么都不做的句柄。
 - 桌面级浮层(盖在别的应用之上的胶囊)只给宿主,插件这里没有 `'desktop'` 档,也别自己开系统窗口做。
+- 链接指向注册视图时，用 `ctx.workspace.open(viewId, { event })` 把点击交给工作台。宿主提供可编辑预览、前进后退和打开方式。指定 `mode` 见[插件开发](./plugin-development.md)。
 - 要浮起来的是你注册的**整个视图**(不是一块自己画的卡)时,用 `ctx.workspace.open(viewId, { layer: { float: 'space' } })`:同一套作用域与锚点,卡头和「在主面板显示」由宿主画,见[插件开发](./plugin-development.md)「统一打开入口」(2.13.8 起)。
 
 ### 设置零件 (2026-10-17)
@@ -392,7 +418,7 @@ if (!page) drawOwnPage(el)
 | `value` | 只读数值（插件格式化好的字符串） | 留在右边 |
 | `button` | `buttons: [...]`，`kind` 为 `primary` / `ghost`（缺省）/ `danger`，可带 `confirm` | 一枚留右；两枚以上换到下一行并占满 |
 | `input` | 输入框，可带一枚按钮（`onClick(text)`） | 换到下一行并占满 |
-| `segmented` | 切换设置的分段选择 | 放得下就照画分段 |
+| `segmented` | 切换设置的分段选择，画成和看法胶囊同一颗的胶囊；某一项给 `disabled: true` 只置灰这一格 | 放得下就照画分段 |
 | `select` | 下拉 | 换到下一行并占满 |
 | `choice` | 「选了就执行」：桌面一排按钮 | 一枚按钮（文字 = `button`）+ 半屏；Android 走原生半屏，网页手机壳走宿主半屏 |
 | `stepper` | − 数值 +，可带一枚按钮（`onClick(n)`） | 换到下一行 |
@@ -423,7 +449,7 @@ ctx.ui?.mountModelPicker?.(el, { kind, value, label, followLabel, scopeKey, onCh
 
 ### 一行记录的编辑字段 (2026-10-17)
 
-`ctx.ui?.mountRecord` 把宿主日历事件浮卡里那排字段（标题、时间摘要和展开编辑、其余属性）画进插件自己的卡片。组件是应用层的 `views/calendar/EventCard` 里的 `RecordFields`，内置日历的浮卡用的是同一个。改动直接写那张表，与 `ctx.databases.setCell` 同一条写口，和打开着的表格是同一份数据。外框、关闭、「打开 / 删除」、定位都归插件。只有声明了 `databases` 的插件才有；`path` 不是库里的表或缺 `rowId` 时同步抛 `TypeError`。`dateCol` 必须是日期类列，否则忽略。行被删或换了库就什么都不画；叠加源（只读表）和 `readOnly: true` 只显示值。句柄是 `update(patch)` 和 `dispose()`，`dispose()` 后 `el` 归还，插件禁用或重载时宿主统一卸载。2026-10-24 起：`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器，和表格「打开记录」是同一份正文、同一条写口，只对可写的经典表生效（笔记视图、叠加源和 `readOnly` 不画）；`hideColumns` 列出不想显示的属性列 id，例如插件自己已经画了勾选框的完成列。`ctx.databases` 快照里正文非空的行带 `hasBody: true`。旧宿主忽略这三项。
+`ctx.ui?.mountRecord` 把宿主日历事件浮卡里那排字段（标题、时间摘要和展开编辑、其余属性）画进插件自己的卡片。组件是应用层的 `views/calendar/EventCard` 里的 `RecordFields`，内置日历的浮卡用的是同一个。改动直接写那张表，与 `ctx.databases.setCell` 同一条写口，和打开着的表格是同一份数据。外框、关闭、「打开 / 删除」、定位都归插件。只有声明了 `databases` 的插件才有；`path` 不是库里的表或缺 `rowId` 时同步抛 `TypeError`。`dateCol` 必须是日期类列，否则忽略。行被删或换了库就什么都不画；叠加源（只读表）和 `readOnly: true` 只显示值。句柄是 `update(patch)` 和 `dispose()`，`dispose()` 后 `el` 归还，插件禁用或重载时宿主统一卸载。2026-10-24 起：`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器，和表格「打开记录」是同一份正文、同一条写口，只对可写的经典表生效（笔记视图、叠加源和 `readOnly` 不画）；正文里的页面链接能补全、能点开（2026-12 起，笔记开在旁边半屏）；`hideColumns` 列出不想显示的属性列 id，例如插件自己已经画了勾选框的完成列。`ctx.databases` 快照里正文非空的行带 `hasBody: true`。旧宿主忽略这三项。
 
 ```js
 ctx.ui?.mountRecord?.(el, { path, rowId, dateCol, readOnly })
@@ -447,6 +473,8 @@ useViewModes(leaf.id, { modes, value, onChange })
 ```jsx
 <ViewModeSwitch spec={{ modes, value, onChange }} />
 ```
+
+原生组件直接传 `spec` 时，可用 `onReselect(value)` 处理用户再次选择当前项的操作。此时不会调用 `onChange`。
 
 插件视图用 `ctx.ui?.setViewModes?.(el, spec)`：`el` 是 `mount()` 收到的那个元素，`spec` 的形状见下，`icon` 用插件图标词表里的名字（新增 `audio-lines` / `notebook-pen` / `list-checks`）。句柄 `{ set(id), update(patch), actions, dispose() }`：`set` 只改胶囊、不回调 `onChange`；`actions` 是同一行右边的空位，把自己栏里的按钮放进去，整个视图只剩一条头行。同一视图再调一次 = 覆盖；插件禁用 / 重载 / 视图关闭时宿主收回。少于 2 或多于 4 种同步抛错。旧宿主没有这个方法：保留自己的标签。
 
@@ -485,7 +513,7 @@ if (!tip) exportBtn.title = '导出'
 tip?.dispose()
 ```
 
-自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms，`--tip-enter` / `--tip-exit`，`--hovercard-enter` / `--hovercard-exit`。退场比进场短；会被打断的状态用 `transition` 不用 `keyframes`；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放。
+自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms，`--tip-enter` / `--tip-exit`，`--hovercard-enter` / `--hovercard-exit`。退场比进场短；节点一直在、会被打断的状态用 `transition` 不用 `keyframes`，节点每次重画都换新的则相反（`transition` 没有起点，不会动），用 `keyframes` 并且只在刚发生时挂；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放，带延迟的动画整条不挂（宿主只压时长、不压延迟）。哪些时刻该动、可以直接抄的例子见[插件开发](./plugin-development.md#动画自己画的界面都要有2026-12-24-起)「动画」。
 
 ### 宿主自动给的动效 (2026-10-25)
 
@@ -557,8 +585,8 @@ list.addEventListener('drop', async (e) => {
 
 | 接口 | 宿主那一份 | 约定 |
 | --- | --- | --- |
-| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` 外壳 + `OverlayAt`(Android:`runNativeSheetMenu`) | 行 `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`、`{ separator: true }`、`{ section }`;有一项带图标,没图标的留同宽空位;首尾 / 相邻分隔与空小节自动去掉;`opts.keepOpen` + 句柄 `update(entries)`;`opts.onClose`。 |
-| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | 原生 `<dialog>` + `showModal`,外观同笔记的 ConfirmDialog(420 / 560px、`--radius-lg`、卡片底、`--card-shadow`);Android 确认走 `presentNativeConfirm` | 主按钮在右,`danger` 时红、焦点落「取消」;Enter = 主按钮;Esc / 遮罩 = 取消;`run` 返回 `false` 不关;`mount(el)` 的清理在关闭时跑。 |
+| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` 外壳 + `OverlayAt`。Android 单选默认使用原生抽屉。设置 `keepOpen` 时使用网页菜单。抽屉打开后调用 `update` 会切换到网页菜单，原抽屉的迟到选择将被忽略。 | 行 `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`、`{ separator: true }`、`{ section }`;有一项带图标,没图标的留同宽空位;首尾 / 相邻分隔与空小节自动去掉;`opts.keepOpen` + 句柄 `update(entries)`;`opts.onClose`。 |
+| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | 原生 `<dialog>` + `showModal`,外观同笔记的 ConfirmDialog(420 / 560px、`--radius-lg`、卡片底、`--card-shadow-front`);Android 确认走 `presentNativeConfirm` | 主按钮在右,`danger` 时红、焦点落「取消」;Enter = 主按钮;Esc / 遮罩 = 取消;`run` 返回 `false` 不关;`mount(el)` 的清理在关闭时跑。 |
 | `ctx.ui.mountControl(el, { type, size: 'toolbar', … })` | 分段 = `ViewModeSwitch`(看法胶囊);下拉 = 28px 文字钮 + `.ctx-menu` listbox(Android 原生抽屉) | 分段 2–5 项;下拉 6 项起带搜索;点了先挪过去再回调 `onChange`,`update({ value })` 以插件为准。 |
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` 外壳,`clampMenu` + `zoomOf` 落位 | 锚定、夹边、界面缩放、Esc / 点外面 / 失焦关;同一时刻一个。 |
 | `ctx.ui.icon(name, { size })` | `PLUGIN_ICONS` 词表(Space 那 30 个名字已并入) | 返回新 `<svg>`;词表外 → null + 控制台警告一次(插件 id + 名字,带近似名);Space / 列表照旧回落(方块堆 / 文件)。某个名字第一次用时返回的是尺寸已对的空壳,字形在微任务里补上(下一次绘制之前,2026-11-15 起):照常 append;要多份就再调一次,别在同一拍里 `cloneNode` / 读 `outerHTML`。 |

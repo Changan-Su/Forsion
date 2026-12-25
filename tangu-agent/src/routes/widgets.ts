@@ -29,7 +29,7 @@ function projectOf(req: AuthRequest): string | undefined | null {
 const summary = (w: AnyWidgetInfo) => {
   const m = w.manifest;
   return {
-    id: m.id, rev: m.rev, name: m.name, title: m.title, entry: m.entry, scope: w.scope,
+    id: m.id, rev: m.rev, createdAt: m.createdAt, name: m.name, title: m.title, entry: m.entry, scope: w.scope,
     ...(w.agentSlug ? { agentSlug: w.agentSlug } : {}), ...(m.deletedAt ? { deletedAt: m.deletedAt } : {}), updatedAt: m.updatedAt,
     ...(m.summary ? { summary: m.summary } : {}), ...(m.sizes?.length ? { sizes: m.sizes } : {}), ...(m.rail ? { rail: true } : {}),
   };

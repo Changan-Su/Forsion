@@ -302,8 +302,8 @@ export function shapeRendererReport(kind: unknown, raw: unknown): ShapedReport |
           action,
           blockedReason: action === 'blocked' ? oneOf(p.blockedReason, BLOCKED_REASONS) ?? 'other' : undefined,
           daysSinceInstall: int(p.daysSinceInstall),
-          // v3:卸载 / 停用时用户选的理由(可跳过);别的动作不带
-          reason: action === 'uninstall' || action === 'disable' ? oneOf(p.reason, LIFECYCLE_REASONS) : undefined,
+          // v3:卸载时用户选的理由(可跳过);别的动作不带
+          reason: action === 'uninstall' ? oneOf(p.reason, LIFECYCLE_REASONS) : undefined,
         }),
       }
     }

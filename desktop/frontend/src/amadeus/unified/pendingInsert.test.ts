@@ -7,6 +7,7 @@ import { EditorView } from '@milkdown/kit/prose/view'
 vi.mock('../../i18n', () => ({ registerMessages: () => {}, translate: (k: string) => k }))
 vi.mock('../blocks/markdown/callout', () => ({ unfoldCalloutsForInsert: () => {} }))
 import { beginPending, insertAtPending, insertInlineAtPending, pendingInsertPlugin } from './pendingInsert'
+import { consumeSlash } from '../blocks/markdown/slashConsumption'
 
 const schema = new Schema({
   nodes: {
@@ -37,4 +38,23 @@ it('a pasted image goes inline at the anchor, mid-sentence', () => {
   const a = beginPending(v, 'x')
   expect(insertInlineAtPending(v, a.id, img('p.png'))).toBe(true)
   expect(shape(v)).toEqual(['hello[p.png] world'])
+})
+
+it('runs the cancellation hook after removing the pending chip', () => {
+  const v = view(schema.node('doc', null, [p(schema.text('/Better Docs'))]), 13)
+  const cancelled = vi.fn()
+  beginPending(v, 'Better Docs', true, undefined, cancelled)
+  const button = v.dom.querySelector('button')
+  expect(button).not.toBeNull()
+  button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(cancelled).toHaveBeenCalledOnce()
+  expect(v.dom.querySelector('button')).toBeNull()
+})
+
+it('restores the consumed slash when the pending action is cancelled', () => {
+  const v = view(schema.node('doc', null, [p(schema.text('/Better Docs'))]), 13)
+  const consumed = consumeSlash(v, { from: 1, to: v.state.doc.content.size - 1 })
+  beginPending(v, 'Better Docs', true, undefined, consumed.restore)
+  v.dom.querySelector('button')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(shape(v)).toEqual(['/Better Docs'])
 })

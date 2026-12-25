@@ -37,9 +37,15 @@ describe('sync records store', () => {
   it('flush right after append still writes (quit path: the append may still be reading the file)', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'sync-records-'))
     const store = createSyncRecordStore(dir, { now: () => T0, writeDelayMs: 10_000 })
+    expect(store.flushPending()).toBeNull()
     store.append(rec('q', T0 - 10), 'acct')
-    await store.flush()
+    const saving = store.flushPending()
+    expect(saving).toBeInstanceOf(Promise)
+    await saving
     expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(1)
+    expect(store.flushPending()).toBeNull()
+    const reopened = createSyncRecordStore(dir, { now: () => T0 })
+    expect((await reopened.list('acct')).map((r) => r.id)).toEqual(['q'])
   })
 
   it('filters by feed and vault before the limit', async () => {

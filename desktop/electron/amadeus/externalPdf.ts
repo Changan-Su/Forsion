@@ -1,24 +1,35 @@
 /** External PDF access for file views. The source is read-only; writes can only
  * create its hidden annotation sidecar (or a timestamped recovery copy). */
 import { constants, promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { checkedExternalPath } from './externalFile'
 
 async function paths(pdf: string): Promise<{ pdf: string; sidecar: string }> {
-  if (typeof pdf !== 'string' || !path.isAbsolute(pdf) || path.extname(pdf).toLowerCase() !== '.pdf') throw new Error('Expected an absolute PDF path')
-  const dir = await fs.realpath(path.dirname(pdf))
-  const source = path.join(dir, path.basename(pdf))
-  const st = await fs.lstat(source)
-  if (!st.isFile() || st.isSymbolicLink()) throw new Error('Expected a regular PDF file')
-  return { pdf: await fs.realpath(source), sidecar: path.join(dir, `.${path.basename(pdf)}.annot.json`) }
+  const p = await checkedExternalPath(pdf, ['.pdf'], 'PDF')
+  return { pdf: p.real, sidecar: path.join(p.dir, `.${path.basename(pdf)}.annot.json`) }
 }
 
 export async function readExternalPdf(pdf: string, annotations = false): Promise<Uint8Array | null> {
   const p = await paths(pdf)
-  let f
+  const target = annotations ? p.sidecar : p.pdf
+  let f: FileHandle | undefined
   try {
-    f = await fs.open(annotations ? p.sidecar : p.pdf, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    if (!(await f.stat()).isFile()) throw new Error('Expected a regular file')
+    // Windows has no O_NOFOLLOW: refuse a symlinked sidecar by lstat, then make sure the handle we opened is that same
+    // file (BigInt ids: 64-bit file ids don't fit a number). An annotation save renames a new file over the sidecar, so a
+    // mismatch is retried a couple of times before it counts as an error.
+    for (let attempt = 0; ; attempt++) {
+      const link = constants.O_NOFOLLOW === undefined ? await fs.lstat(target, { bigint: true }) : null
+      if (link && (link.isSymbolicLink() || !link.isFile())) throw new Error('Expected a regular file')
+      f = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      const st = await f.stat({ bigint: true })
+      if (!st.isFile()) throw new Error('Expected a regular file')
+      if (!link || (st.dev === link.dev && st.ino === link.ino)) break
+      await f.close(); f = undefined
+      if (attempt >= 2) throw new Error('File changed while opening')
+    }
+    if (!f) throw new Error('Expected a regular file')
     return new Uint8Array(await f.readFile())
   } catch (e) {
     if (annotations && (e as NodeJS.ErrnoException).code === 'ENOENT') return null

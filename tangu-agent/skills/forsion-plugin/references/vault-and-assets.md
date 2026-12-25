@@ -55,7 +55,15 @@ const back = await ctx.app.readBytes?.(`${ctx.app.workFolder()}/models/${file.na
 - 只在笔记要引用它、或卸载后用户还想在库里看到它时写进库;只有插件自己用的导入件(比如只给自家视图用的模型)用 `ctx.storage.write(path, bytes)`,同样收任意字节。
 - 路径口径同 `writeFile`(库相对、越界由宿主钳死);收 `Uint8Array` / `ArrayBuffer` / 任意 TypedArray 视图(按字节原样)。
   没有活动库 → `writeBytes` reject `'No vault is open'`,`readBytes` 给 `null`(见上「没有活动库」表)。
-- ⚠️**不走自写账本**:同一路径上的 `watchFile` 会把你自己这次写当成外部改动回调一次 —— watch 着自己写的文件时,回调里先比一下内容。(`watchFile` 只盯文本配置类文件和 PDF,别的二进制不报。)
+- ⚠️**不走自写账本**:同一路径上的 `watchFile` 会把你自己这次写当成外部改动回调一次 —— watch 着自己写的文件时,回调里先比一下内容。(`watchFile` 只盯文本配置类文件、PDF 和 .docx / .xlsx / .pptx,别的二进制不报。)
+- ⚠️**写回原文档(Word / Excel / PPT 等原地写回的文件)别用 `writeBytes`**,用条件提交(2026-12-19+,只有桌面本机智库有;先判
+  `if (!ctx.app.commitBytes || !ctx.app.readVersioned)` → 只读):`const r = await ctx.app.readVersioned(p)` → `{ ok, bytes, version, docId }`
+  (`!r.ok` 时 `reason` 为 missing / unreadable / no-vault / unsupported,读不了不是空);
+  `await ctx.app.commitBytes(p, bytes, { expected: r.version, docId: r.docId })`(新建 `expected: null`)→ `{ ok:true, version, docId }` 或
+  `{ ok:false, reason, current }`:version-mismatch / not-same-document / vault-changed / open-elsewhere 一个字节都没写;
+  verify-failed(`written: true`)= 写进去了但紧接着被别人改了,重读。每次覆盖前宿主留底:`listVersions(p)` / `readVersion(p, id)`;
+  稳定身份(跟改名、移动走,复制不继承):`documentId(p)`。文档有了身份之后 `writeBytes` / `writeFile` 覆盖它会被拒。
+  详见手册「写回原文档:条件提交」。
 - 多文件模型(`.gltf` + `.bin` + 贴图)要保留相对目录:`<input webkitdirectory>` 给每个 `File` 带 `webkitRelativePath`,逐个写到
   `${dest}/${f.webkitRelativePath}`。
 
@@ -78,7 +86,7 @@ const back = await ctx.app.readBytes?.(`${ctx.app.workFolder()}/models/${file.na
 globalName: 'myPlugin', footer: { js: 'return myPlugin.dispose;' }
 ```
 
-**`ctx.net?.request(url, init)` (`PluginNetApi`, 2026-11-16+, desktop only)**: the main process makes the request, only to hosts listed in manifest `"network": ["api.example.com", "*.cdn.example.com"]`; https on 443 only, private addresses refused, no app cookies, ≤ 10 MB, 30 s default timeout; resolves for any HTTP status, rejects with `err.code` (`net_domain_not_declared`, …). Read [references/network.md](references/network.md) before using it.
+**`ctx.net?.request(url, init)` (`PluginNetApi`, 2026-11-16+, desktop only)**: the main process makes the request, only to hosts listed in manifest `"network": ["api.example.com", "*.cdn.example.com"]`; https on 443 only, private addresses refused, no app cookies, ≤ 10 MB, 30 s default timeout; resolves for any HTTP status, rejects with `err.code` (`net_domain_not_declared`, …). Files over 10 MB go straight into the vault with `ctx.net.download` (2026-12-24+, desktop + local vault). Read [references/network.md](references/network.md) before using it.
 
 ## Vault files and the working folder (updated 2026-10-21)
 

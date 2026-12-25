@@ -300,7 +300,7 @@ export function mapAcpCommands(availableCommands: any): EngineCapabilities['comm
 export function pickPermissionOption(options: PermissionOption[], action: ApprovalDecision['action']): string | null {
   if (!options.length) return null;
   const want: PermissionOptionKind =
-    action === 'approve' ? 'allow_once' : action === 'approve_always' ? 'allow_always' : 'reject_once';
+    action === 'approve' || action === 'approve_site' ? 'allow_once' : action === 'approve_always' ? 'allow_always' : 'reject_once';
   const exact = options.find((o) => o.kind === want);
   if (exact) return exact.optionId;
   const prefix = action === 'reject' ? 'reject' : 'allow';

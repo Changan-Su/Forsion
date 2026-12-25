@@ -39,6 +39,25 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('reuses the same paid request after lost acknowledgements, then starts fresh on success', async () => {
+  vi.stubGlobal('window', { tangu: { automationActions: ['notify', 'agent_run'] } })
+  const create = () => api.saveMuseTrigger(homeTarget(), {
+    desc: 'Clock', cond_type: 'manual', actions: [{ type: 'agent_run', agentSlug: 'orbit', prompt: 'Hello' }],
+  })
+  for (const send of [create, () => api.fireAutomationTrigger(homeTarget(), 'tr-1')]) {
+    const start = calls.length
+    router = () => ({ status: 503 })
+    await expect(send()).rejects.toThrow()
+    router = () => ({ status: 200, body: { ok: true, status: 'queued', trigger: {} } })
+    await send()
+    await send()
+    const ids = calls.slice(start).map(call => JSON.parse(call.body!).requestId)
+    expect(ids[0]).toMatch(/^[a-f0-9-]{36}$/)
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).not.toBe(ids[0])
+  }
+})
+
 describe('会话类跟着会话走(S4:绑定 ?? home)', () => {
   it('listMessages / getSessionConfig / readWorkspaceFile / updateSession 打那台电脑,带目标键', async () => {
     await api.listMessages(targetForSession('s1'), 's1')

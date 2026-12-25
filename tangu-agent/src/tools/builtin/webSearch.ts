@@ -4,6 +4,7 @@
 import { deps } from '../../seams/runtime.js';
 import { formatToolOutput } from '../outputPersist.js';
 import { webSourcesOf } from '../webSources.js';
+import { fenceWebText } from '../webFence.js';
 import type { ToolProvider } from '../toolRegistry.js';
 
 export const webSearchProvider: ToolProvider = {
@@ -48,7 +49,8 @@ export const webSearchProvider: ToolProvider = {
           const head = 'Cite for the user: [<a short phrase from the snippet>](<the result URL>) — the link text is the exact sentence the reader gets scrolled to.\n\n';
           // 结构化结果另存一份给界面(正文链接编号、来源卡、右栏结果):走 metadata,给模型的文字一字不动。
           if (r && typeof r === 'object' && Array.isArray(r.results)) ctx.noteWebSources?.(webSourcesOf(r.results));
-          return formatToolOutput(ctx, 'web_search', head + String(text));
+          // 搜索结果的标题与摘要是网页写的:进不可信围栏(webFence.ts),引用说明是引擎的话、留在外面。
+          return formatToolOutput(ctx, 'web_search', head + fenceWebText(String(text), { source: 'web search results (titles and snippets written by the pages)' }));
         } catch (e) {
           // 错误消息即提示词:降级链全败(或云不可达)时明示模型可用的退路,别反复重试同一工具。
           const msg = e instanceof Error ? e.message : String(e);

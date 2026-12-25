@@ -61,7 +61,9 @@ export const MiniColumnHost: React.FC<{
   const spaces = registered.filter(supportsMiniPanel)
   const space = spaces.find((s) => s.id === activeId)
   const active = useWorkspace((s) => s.mainLeaves.find((r) => r.id === s.activeMainId))
-  const hasChatHistory = useNav((s) => active?.type === 'chat' && (s.stacks[active.id]?.entries.length ?? 0) > 1)
+  // 前进后退:这一格记过不止一条历史就给(12-04 用户:「Mini Panel 也要支持前进后退」)。原来只认直开的对话;笔记 Mini 里点双链、
+  // 选笔记,对话 Mini 里换会话,插件 Mini 视图换参数,都往这一格的历史里记(各自的记账见 amadeusViews / bootstrapEngine)。
+  const hasHistory = useNav((s) => !!active && (s.stacks[active.id]?.entries.length ?? 0) > 1)
   const [menu, setMenu] = useState<'space' | 'picker' | null>(null)
   const picker = useMiniChromeSlot()
   // 换了视图(外部 openMini、切 Space)就收起菜单;picker 被撤掉时不留一层没有菜单的遮罩(Codex 评审 P2)
@@ -140,7 +142,7 @@ export const MiniColumnHost: React.FC<{
 
   const leaf = active && (direct ? active.type === direct.view.type : space && active.type === space.mini!.view.type) ? useWorkspace.getState().getActiveLeaf() : null
   const view = leaf ? getView(leaf.type) : null
-  const chatNavigationId = hasChatHistory ? leaf?.id : undefined
+  const navigationId = hasHistory ? leaf?.id : undefined
   const showMain = (): void => {
     if (direct) {
       showInMainPanel({ type: direct.mainView.type, params: { ...direct.mainView.params, ...useWorkspace.getState().getActiveLeaf()?.params } })
@@ -152,10 +154,11 @@ export const MiniColumnHost: React.FC<{
       params: { ...current.mini.mainView.params, ...useWorkspace.getState().getActiveLeaf()?.params } })
   }
   return (
-    <div ref={shellRef} className="mini-card-shell mini-card-floating" data-space={direct ? 'direct' : space?.id} data-resizable={resizable || undefined} data-chat-navigation={chatNavigationId ? '' : undefined}>
+    <div ref={shellRef} className="mini-card-shell mini-card-floating" data-space={direct ? 'direct' : space?.id} data-resizable={resizable || undefined} data-chat-navigation={navigationId ? '' : undefined}>
       {/* 顶栏浮在内容之上、收成两颗胶囊(手机 .mb-cap 同款,10-17 方案 A);胶囊之外的透明条是拖拽区。 */}
       <header className="mini-card-chrome">
-        {chatNavigationId && !openMenu && <div className="mini-card-cap mini-card-chat-navigation"><ViewNavigation leafId={chatNavigationId} /></div>}
+        {/* 类名沿用 chat-navigation(check:minicard 与样式都认它),现在对所有视图生效。 */}
+        {navigationId && !openMenu && <div className="mini-card-cap mini-card-chat-navigation"><ViewNavigation leafId={navigationId} /></div>}
         <div className="mini-card-cap" ref={capRef}>
           <button className="mini-card-space" aria-label={t('lcl.mini.switchSpace')} aria-expanded={openMenu === 'space'}
             disabled={!hasMenu} onClick={() => toggleMenu('space')}>

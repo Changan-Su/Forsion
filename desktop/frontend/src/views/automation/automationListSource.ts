@@ -15,8 +15,10 @@ import { museSettingTelemetry } from '../../telemetrySend'
 import { actionsText, condText, isFinishedTrigger, ruleState, triggerToUpsert, type RuleState } from './lib'
 import './messages'
 import { homeTarget } from '../../services/engine/targets'
+import { ruleSourceSearchText } from './pluginTemplates'
 
-export const AUTOMATION_WORKSPACE_MODE = 'plugin:automation:rules' as const
+import { AUTOMATION_WORKSPACE_MODE } from '../workspaceMode'
+export { AUTOMATION_WORKSPACE_MODE }
 const keyOf = (sel: AutomationSel | null): string | null => sel ? JSON.stringify(sel) : null
 const openDetail = () => useWorkspace.getState().openView('automation-detail', {}, 'main')
 /** 回首页:取消选中、关掉画布(setSel 自带离开闸:有没保存的修改先问,答「否」就留在画布)。 */
@@ -97,15 +99,15 @@ export const automationListSource: HostListSource = {
       key: keyOf({ kind: 'trigger', triggerId: tr.id })!, title: tr.desc, icon: 'today',
       category: isFinishedTrigger(tr) ? 'finished' : tr.cond.type === 'manual' ? 'buttons' : 'rules',
       hint: t(isFinishedTrigger(tr) ? 'automation.finished' : RULE_STATE_LABEL[ruleState(tr)]),
-      searchText: `${condText(t, tr.cond)} ${actionsText(t, defs, tr)}`,
+      searchText: `${condText(t, tr.cond)} ${actionsText(t, defs, tr)}${ruleSourceSearchText(tr)}`,
     }))
     for (const schedule of state.schedules) for (const en of schedule.entries) {
       if (en.date && en.prompt) rows.push({ key: keyOf({ kind: 'schedule', slug: schedule.slug, rowId: en.id })!,
         title: en.name, icon: 'calendar', category: 'schedules', searchText: schedule.name,
         hint: t(en.auto ? 'automation.ux.on' : 'automation.ux.off') })
     }
-    for (const kind of ['muse', 'historian'] as const) rows.push({ key: keyOf({ kind })!, title: t(`automation.${kind}.title`),
-      icon: kind === 'muse' ? 'sparkles' : 'history', category: 'system', hint: t(state.specialCfg?.[kind].enabled ? 'automation.ux.on' : 'automation.ux.off') })
+    // 12-05 史官退场:「史官记忆维护」那一行并进卜算子(记忆补记归它,详情页里一起看);旧的 {kind:'historian'} 选中项落到同一张卡
+    if (!globalThis.window?.tangu?.automationActions) rows.push({ key: keyOf({ kind: 'muse' })!, title: t('automation.muse.title'), icon: 'sparkles', category: 'system', hint: t(state.specialCfg?.muse.enabled ? 'automation.ux.on' : 'automation.ux.off') })
     return rows.filter((row) => !hiddenKey(row.key) && (!filter?.group ? q || row.category !== 'finished' : row.category === filter.group)
       && (!q || `${row.title} ${row.searchText || ''}`.toLowerCase().includes(q)))
   },
@@ -119,6 +121,7 @@ export const automationListSource: HostListSource = {
     { id: 'new', get label() { return t('automation.new') }, run() { goHome() } },
   ],
   itemMenu(item) {
+    if (globalThis.window?.tangu?.automationActions?.length === 0) return []
     const sel = JSON.parse(item.key) as AutomationSel, state = useAutomation.getState(), cfg = useApp.getState().cfg
     if (sel.kind === 'trigger') {
       const tr = state.triggers.find((r) => r.id === sel.triggerId)
@@ -138,9 +141,10 @@ export const automationListSource: HostListSource = {
         { id: 'delete', label: t('common.delete'), danger: true, run() { deleteWithUndo(sel, en.name, () => deleteAgentScheduleEntry(homeTarget(), sel.slug, en.id)) } },
       ]
     }
-    const config = state.specialCfg?.[sel.kind]
+    // ⚠️ 只切卜算子:historian 的开关键会被引擎镜像成记忆补记 / 摘要 / 标题三样(那些在 设置 › 记忆)
+    const config = sel.kind === 'muse' ? state.specialCfg?.muse : undefined
     return config ? [{ id: 'toggle', label: t(config.enabled ? 'automation.ux.pause' : 'automation.ux.enable'),
-      run() { void mutate(() => saveSpecialConfig(homeTarget(), { [sel.kind]: { ...config, enabled: !config.enabled } }).then((r) => { if (sel.kind === 'muse') museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
+      run() { void mutate(() => saveSpecialConfig(homeTarget(), { muse: { ...config, enabled: !config.enabled } }).then((r) => { museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
   },
 }
 

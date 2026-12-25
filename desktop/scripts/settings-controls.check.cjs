@@ -54,9 +54,9 @@ async function main() {
     // ── 5.1 开关 ──
     let f = await open('general/g-inbox')
     check('5.1 收件箱:没有原生复选框', await checkboxes(f) === 0)
-    // 收件箱这颗只量结构:inboxNotifyEnabled 不在主进程 SHELL_KEYS 里、也没人读(main 上就是死开关,另案),点了不会落盘
-    check('5.1 收件箱:标题 + 说明 + 右侧开关', await f.locator('[data-setting-anchor="inbox-notify"] .settings-control-copy small').count() === 1
-      && await f.locator('[data-setting-anchor="inbox-notify"] .settings-row-control .settings-switch').count() === 1)
+    // 收件箱的死开关(inboxNotifyEnabled,没人读)12-19 删了,换成「去通知设置」:提醒在 设置 → 通知 按类别设
+    check('5.1 收件箱:标题 + 说明 + 右侧「去通知设置」按钮', await f.locator('[data-setting-anchor="inbox-notify"] .settings-control-copy small').count() === 1
+      && await f.locator('[data-setting-anchor="inbox-notify"] .settings-row-control .btn').count() === 1)
     await capture('inbox-light')
 
     f = await open('advanced/a-ui')

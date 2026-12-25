@@ -176,6 +176,10 @@ html[data-window='mini'], html[data-window='mini'] body, html[data-window='mini'
 .mini-card-row:disabled { opacity: 0.45; cursor: default; }
 .mini-card-floating .mini-panel-view { padding-top: var(--mini-top); }
 .mini-card-floating .mini-panel-view:is([data-view='mini-tangu'], [data-view='chat']) { padding-top: 0; }
+/* 前进后退那颗胶囊浮在顶栏下面一行:对话在自己的滚动容器里让位(见下 .t2-stream-inner),其余整块视图(笔记、插件 Mini…)往下多让一行。 */
+.mini-card-floating[data-chat-navigation] .mini-panel-view:not([data-view='mini-tangu'], [data-view='chat']) {
+  padding-top: calc(var(--mini-top) + var(--mini-chat-navigation-space, 0px));
+}
 .mini-card-floating .mini-panel-empty { padding-top: calc(var(--mini-top) + 20px); }
 
 /* 自绘缩放边:八个热区贴在卡片四周,压在顶栏拖拽区之上。角 10px 见方,边 4px 厚。
@@ -285,6 +289,7 @@ html[data-window='mini'], html[data-window='mini'] body, html[data-window='mini'
 }
 .mini-card-shell .agent-select-strip { display: none; }
 .mini-card-shell .newchat-projectbar { max-width: none; padding: 0 8px 2px; }
+.mini-card-shell .t2-bgstrip { max-width: none; padding-inline: 8px; } /* 同 .t2c-inner 的 8 */
 .mini-card-shell .newchat-projectbar-inner { padding-top: 0; }
 .mini-card-shell .project-pill {
   gap: 4px;

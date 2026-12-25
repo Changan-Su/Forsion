@@ -23,6 +23,7 @@ import { tanguHome } from '../core/tanguHome.js';
 import type { ChatMessage, ToolCall } from '../core/types.js';
 import { learnedWindow } from './contextWindowStore.js';
 import { modelOverrides } from './modelOverrides.js';
+import { headChars, tailChars } from '../core/util/textCut.js';
 
 /**
  * 锚定消息(借 Codex「reference context item」):注入的 system/skills/memory 块等——compactContext 永不折叠。
@@ -115,7 +116,7 @@ export function compactionThreshold(windowTokens: number, reserveTokens: number,
  */
 const FAMILY_WINDOWS: Array<[RegExp, number]> = [
   [/codex-mini/i, 200_000], // 先于 gpt-5|codex:codex-mini 是 o4-mini 底,272k 会溢出
-  [/(^|\/)gpt-(6-(astra|sol|luna)|6\.1-(sol|terra)|6\.2-(sol|astra))$/i, 272_000], // Codex 目录的默认输入预算(10-01 新增 6.1 Sol、10-27 新增 6.1 Terra、11-17 新增 6.2 Sol / Astra,同值;目录对 6.1 两支与 6.2 Sol 报 500k、6.2 Astra 报 272k,未跟);长上下文仍由显式覆盖启用
+  [/(^|\/)gpt-(6-(astra|sol|luna)|6\.1-(sol|terra)|6\.2-(sol|astra)|6\.3-astra)$/i, 272_000], // Codex 目录的默认输入预算(10-01 新增 6.1 Sol、10-27 新增 6.1 Terra、11-17 新增 6.2 Sol / Astra、12-11 新增 6.3 Astra,同值;目录对 6.1 两支与 6.2 Sol 报 500k、6.2 Astra 报 272k,未跟);长上下文仍由显式覆盖启用
   [/gpt-5|codex/i, 272_000], // GPT-5 家族 400k 总窗,input 上限 272k(codex 模型目录同值)
   [/gpt-4\.1/i, 1_000_000],
   // Claude 5 家族(Sonnet/Opus/Fable)、Haiku 5.5 起与 Opus 4.7 起是 1M(官方模型表);必须排在下面那条
@@ -390,16 +391,14 @@ export function compactContext(msgs: ChatMessage[]): CompactResult {
     const len = m.content.length;
     if (m.role === 'tool' && len > TOOL_FOLD_THRESHOLD) {
       m.content =
-        m.content.slice(0, TOOL_FOLD_HEAD) +
+        headChars(m.content, TOOL_FOLD_HEAD) +
         `\n…[context compacted: tool output folded, was ${len} chars]…\n` +
-        m.content.slice(-TOOL_FOLD_TAIL);
+        tailChars(m.content, TOOL_FOLD_TAIL);
       savedChars += len - m.content.length;
       markLossy(m); // 折叠过的消息不许被后续摘要「当作原文」推进持久检查点
     } else if ((m.role === 'user' || m.role === 'assistant') && len > MSG_TRUNC_THRESHOLD) {
-      m.content =
-        m.content.slice(0, MSG_TRUNC_HEAD) +
-        `\n…[context compacted: omitted ${len - MSG_TRUNC_HEAD - MSG_TRUNC_TAIL} chars]…\n` +
-        m.content.slice(-MSG_TRUNC_TAIL);
+      const head = headChars(m.content, MSG_TRUNC_HEAD), tail = tailChars(m.content, MSG_TRUNC_TAIL);
+      m.content = `${head}\n…[context compacted: omitted ${len - head.length - tail.length} chars]…\n${tail}`;
       savedChars += len - m.content.length;
       markLossy(m);
       // 折叠改写了正文 → 挂着的 Responses 原始 items(含旧全文)不再对应,退回文本重建,防止把
@@ -486,7 +485,8 @@ function spillToolResult(text: string): string {
  *  正常工具自身已有更小的帽,这里既兜未封顶路径,也给所有路径一条「回去取全文」的出口。 */
 export function capToolResult(text: string): string {
   if (typeof text !== 'string' || text.length <= TOOL_RESULT_MAX_CHARS) return text;
-  const omitted = text.length - TOOL_RESULT_HEAD - TOOL_RESULT_TAIL;
+  const head = headChars(text, TOOL_RESULT_HEAD), tail = tailChars(text, TOOL_RESULT_TAIL);
+  const omitted = text.length - head.length - tail.length;
   const file = spillToolResult(text);
   // 路径是**宿主机**上的:sandbox execMode 下模型的 read_file/grep 看不到它 —— 与其让模型白试一轮,
   // 不如在标记里说清楚(诚实的仪器 > 好看的承诺)。
@@ -495,20 +495,21 @@ export function capToolResult(text: string): string {
       + ` — read_file or grep that file for the omitted part;`
     : '';
   return (
-    text.slice(0, TOOL_RESULT_HEAD) +
+    head +
     `\n…[tool output too large: omitted ${omitted} chars of ${text.length} total;${where} showing head+tail]…\n` +
-    text.slice(-TOOL_RESULT_TAIL)
+    tail
   );
 }
 
 /** 历史单条消息硬帽(hydrate 时用,防被巨型消息毒化的会话永久不可用;确定性 → 跨 run 前缀稳定)。 */
 export function capHistoryContent(text: string): string {
   if (typeof text !== 'string' || text.length <= HISTORY_MSG_MAX_CHARS) return text;
-  const omitted = text.length - MSG_TRUNC_HEAD - MSG_TRUNC_TAIL;
+  const head = headChars(text, MSG_TRUNC_HEAD), tail = tailChars(text, MSG_TRUNC_TAIL);
+  const omitted = text.length - head.length - tail.length;
   return (
-    text.slice(0, MSG_TRUNC_HEAD) +
+    head +
     `\n…[history message too large, omitted ${omitted} chars]…\n` +
-    text.slice(-MSG_TRUNC_TAIL)
+    tail
   );
 }
 

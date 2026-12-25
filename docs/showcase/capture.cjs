@@ -57,7 +57,7 @@ fs.writeFileSync(path.join(vault,local('研究问题',en.questionTitle)+'.md'),l
 fs.writeFileSync(path.join(vault,local('分享提纲',en.outlineTitle)+'.md'),local('# 分享提纲\n\n## 记录\n把材料连接起来。\n\n## 思考\n让不同角色检查判断。\n\n## 行动\n保存成果，安排后续复查。\n',en.outline))
 const people=[['xyra','Arioso','综合判断 · 组织提纲'],['aria','Aria','探索表达 · 展开可能'],['recita','Recita','核查证据 · 审视假设']]
 for(let i=0;i<people.length;i++)people[i][2]=local(people[i][2],en.roles[i])
-const agents=people.map(([slug,name,description])=>({slug,name,description,createdBy:'user',avatar:'avatar.jpg',model:'m1',tools:[],systemPrompt:description,soul:description,libraryDir:path.join(home,'agents',slug,'Library')}))
+const agents=people.map(([slug,name,description])=>({slug,name,description,createdBy:'user',avatar:'builtin-avatar.webp',model:'m1',tools:[],systemPrompt:description,soul:description,libraryDir:path.join(home,'agents',slug,'Library')}))
 for(const a of agents)fs.mkdirSync(a.libraryDir,{recursive:true})
 const team={slug:'research-team',name:local('研究分享 TEAM',en.teamName),description:local('展开方向，检查依据，把结论带回项目。',en.teamDescription),avatar:'',lead:'xyra',members:people.map(([slug,,role])=>({slug,role})),doc:'# 共同目标\n\n完成一场有依据、可继续推进的研究分享。\n\n## 协作约定\n\n- 每项结论保留来源。\n- 分开事实、推断与待核实项。\n- 公开同步发现，将产物写回项目。',createdAt:at,libraryDir:path.join(home,'teams/research-team/Library')}
 team.doc=local(team.doc,en.teamDoc)
@@ -83,11 +83,9 @@ for(const [i,m] of mails.entries())m.title=local(m.title,en.mailTitles[i])
 mails[1].body=local(mails[1].body,en.secondMailBody)
 // Serve the shipped portraits through the same binary endpoint the app uses.
 // Read the canonical source rather than copying artwork into the fixture.
-const portraitSource = fs.readFileSync(path.join(REPO,'tangu-agent/src/agents/builtinAvatars.ts'),'utf8')
+const portraitSource = fs.readFileSync(path.join(REPO,'tangu-agent/src/contracts/builtinAvatarData.ts'),'utf8')
 const portraits = Object.fromEntries(people.map(([slug]) => {
- const match = slug === 'xyra'
-  ? fs.readFileSync(path.join(REPO,'tangu-agent/src/agents/defaultAvatar.ts'),'utf8').match(/DEFAULT_AGENT_AVATAR_B64\s*=\s*['"]([^'"]+)['"]/)
-  : portraitSource.match(new RegExp(slug + ": '([^']+)'"))
+ const match = portraitSource.match(new RegExp(slug + ": '([^']+)'"))
  if(!match) throw Error('Missing built-in portrait: '+slug)
  return [slug, Buffer.from(match[1],'base64')]
 }))
@@ -120,7 +118,7 @@ async function mainRun(){
  const gateway = http.createServer((req,res)=>{
   const slug = /^\/agent\/agents\/([^/]+)\/avatar$/.exec(new URL(req.url,'http://local').pathname)?.[1]
   if(req.method==='GET'&&portraits[slug]) {
-   avatarRequests.add(slug);res.writeHead(200,{'Content-Type':'image/jpeg'});res.end(portraits[slug]);return
+   avatarRequests.add(slug);res.writeHead(200,{'Content-Type':'image/webp'});res.end(portraits[slug]);return
   }
   const forward=http.request(new URL(req.url,stub.url),{method:req.method,headers:req.headers},up=>{res.writeHead(up.statusCode,up.headers);up.pipe(res)})
   forward.on('error',()=>{res.writeHead(502);res.end()});req.pipe(forward)

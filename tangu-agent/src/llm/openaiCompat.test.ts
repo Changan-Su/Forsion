@@ -341,6 +341,12 @@ describe('compatWireMessages(providerItems 无条件剥除)', () => {
 describe('streamOpenAiCompat(usage 解析 / wire 面)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('rejects redirects when requested by a local-only worker', async () => {
+    const send=vi.fn().mockResolvedValue(new Response('data: [DONE]\n\n'));
+    vi.stubGlobal('fetch',send);
+    await streamOpenAiCompat({apiKey:'',baseUrl:'http://127.0.0.1:11434/v1',payload:{model:'local',messages:[]},rejectRedirects:true});
+    expect(send.mock.calls[0][1].redirect).toBe('error');
+  });
   it.each([false, true])('recognizes premature EOF when DONE is absent (DONE=%s)', async (done) => {
     const text = 'data: {"choices":[{"delta":{"content":"Your train departs at"}}]}\n\n' + (done ? 'data: [DONE]\n\n' : '');
     vi.stubGlobal('fetch', () => Promise.resolve(new Response(text)));
@@ -375,6 +381,11 @@ describe('streamOpenAiCompat(usage 解析 / wire 面)', () => {
     expect(zero.res.usage.cached_tokens).toBe(0);
     const silent = await run({ prompt_tokens: 100, completion_tokens: 5 });
     expect(silent.res.usage.cached_tokens).toBeUndefined();
+  });
+
+  it('marks fallback prompt lengths and keeps nested cache writes for reporting', async () => {
+    const r = await run({ completion_tokens: 3, prompt_tokens_details: { cached_tokens: 64, cache_write_tokens: 12 } });
+    expect(r.res.usage).toMatchObject({ prompt_estimated: true, cached_tokens: 64, cache_write_tokens: 12 });
   });
 
   it('DeepSeek 的 prompt_cache_hit_tokens 同样归一', async () => {

@@ -9,6 +9,7 @@
  * 引擎每次工具调用现读 config.json → 保存后**下一次工具调用**即生效,不用重启。
  * 外壳照 AgentMemoryModal 的形状(内联样式 + 通用类),不引 `.dialog-*`——那套是 Amadeus 侧的 token。
  */
+import { ModalLayer } from '../amadeus/components/Dialogs'
 import React, { useEffect, useState } from 'react'
 import { X, Loader2 } from 'lucide-react'
 import { useI18n } from '../i18n'
@@ -93,14 +94,14 @@ export const ApprovalRulesModal: React.FC<{ cfg: TanguDesktopConfig; onClose: ()
   )
 
   return (
-    <div
-      className="apvr-modal"
+    <ModalLayer
+      className="apvr-modal" onEscape={onClose}
       onClick={onClose}
-      style={{ position: 'fixed', inset: 0, background: 'var(--overlay-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
+      style={{ position: 'fixed', background: 'var(--overlay-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        style={{ background: 'var(--bg-card)', border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 16px)', padding: 18, width: 'min(620px, 92vw)', maxHeight: '86vh', overflow: 'auto', boxShadow: 'var(--card-shadow)' }}
+        role="dialog" aria-modal="true" aria-label={t('approvalRules.title')} onClick={(e) => e.stopPropagation()}
+        style={{ background: 'var(--bg-card)', border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 16px)', padding: 18, width: 'min(620px, 92vw)', maxHeight: 'min(86vh, 100%)', maxWidth: '100%', overflowWrap: 'anywhere', overflow: 'auto', boxShadow: 'var(--card-shadow)' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
           <b>{t('approvalRules.title')}</b>
@@ -131,7 +132,7 @@ export const ApprovalRulesModal: React.FC<{ cfg: TanguDesktopConfig; onClose: ()
             <div className="field">
               <label><b>{t('approvalRules.base')}</b></label>
               <div className="hint">{t('approvalRules.baseHint')}</div>
-              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                 {BASES.map((b) => (
                   <button
                     key={b}
@@ -148,13 +149,13 @@ export const ApprovalRulesModal: React.FC<{ cfg: TanguDesktopConfig; onClose: ()
           </>
         )}
 
-        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 14 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end', marginTop: 14 }}>
           <button className="btn ghost sm" onClick={onClose}>{t('common.cancel')}</button>
           <button className="btn primary sm" disabled={!loaded || saving} onClick={() => void save()}>
             {saving ? <Loader2 size={13} className="spin" /> : null} {t('common.save')}
           </button>
         </div>
       </div>
-    </div>
+    </ModalLayer>
   )
 }

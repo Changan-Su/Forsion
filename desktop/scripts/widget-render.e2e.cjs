@@ -12,6 +12,7 @@
  *   W8 编辑主页:铅笔钮进、Esc 出;右键空白是三项菜单
  *
  * 用法:npm run build && node .claude/hooks/devlock.cjs run --vehicle=e2e --what=小组件渲染 --eta=6 -- node scripts/widget-render.e2e.cjs
+ *   --html 验证项目级网页卡的历史修改和三个摆放位置。
  *   (--shot 存截图到 /tmp/forsion-widget-*.png)
  */
 const path = require('path')
@@ -197,4 +198,79 @@ async function main() {
   process.exit(failed ? 1 : 0)
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+async function htmlWidget() {
+  const title = '随机编码'
+  const html = '<button id="run">生成编码</button><script>const b=document.getElementById("run");b.textContent=forsionIntelligentUi.state || b.textContent;b.onclick=()=>forsionIntelligentUi.setState(b.textContent="A"+((Number(b.textContent.slice(1))||41)+1))</script>'
+  const history = HIST.map((m, i) => {
+    const edit = i >= 2
+    if (!m.tool_calls) return { ...m, content: edit ? '改一下按钮文字。' : '做一个生成编码的小组件。' }
+    const name = edit ? 'intelligent_ui_html' : 'sketch'
+    const args = edit ? { edits: [{ find: '点击', replace: '生成编码' }], widget: { id: WID, expectedRev: 1 } }
+      : { title, html: html.replace('生成编码', '点击'), widget: { name: 'codes' } }
+    const tool = call(m.tool_calls[0].id, args)
+    tool.function.name = name
+    const content = (edit ? 'Updated' : 'Saved') + ' widget "codes" (id ' + WID + ', rev ' + (edit ? 2 : 1) + ', saved to this project).'
+    return { ...m, tool_calls: [tool], tool_results: [{ tool_call_id: tool.id, name, content, isError: false }] }
+  })
+  const trip = { ...sessions[0], title, projectless: false, project_path: '/sample/project' }
+  const ctx = await U.launch({ tag: 'widget-html', args: electron.NESTED_SANDBOX_ARGS, fixtures: { agents, sessions: [trip] }, messages: [], stubOverride: ({ path: p, url }) => {
+    if (p === '/agent/sessions/trip/messages') return { messages: history }
+    if (p === '/agent/widgets/' + WID && url.searchParams.get('project') === trip.project_path)
+      return { widget: { id: WID, name: 'codes', title, entry: 'widget.html', rev: 2, scope: 'project', content: html, records: { status: 'none' } } }
+  } })
+  const { app, win } = ctx
+  const shot = async (n) => { if (SHOT) await win.screenshot({ path: '/tmp/forsion-widget-html-' + n + '.png' }) }
+  const card = (root) => win.frameLocator(root + ' .sketch-frame').first().frameLocator('iframe').locator('button')
+  const verify = async (root, label, expected = 'A44') => {
+    const button = card(root)
+    await button.waitFor({ timeout: 10000 })
+    check(label, await button.innerText() === expected)
+  }
+  try {
+    await U.boot(app, win, { space: 'tangu', width: 1512, height: 950 })
+    win.setDefaultTimeout(10000)
+    // The stub has no object store. Pick the local Home layout in this isolated profile.
+    await win.evaluate(vault => {
+      localStorage.setItem('forsion.home.default.' + JSON.stringify(['', vault]), 'null')
+      window.dispatchEvent(new Event('forsion-home-default'))
+    }, path.join(ctx.home, 'vault'))
+    await win.locator('.t2s-srow[data-sel-id="trip"]').first().click()
+    const chat = card('[data-widget-live]')
+    await chat.waitFor()
+    check('H1 历史局部修改使用项目里的新版，旧版折叠', (await chat.innerText()) === '生成编码' && await win.locator('.wgt-old').count() === 1)
+    await chat.click()
+    await win.waitForFunction(() => localStorage.getItem('forsion_sketch_state_v1')?.includes('A42'))
+    const place = async (label) => win.locator('.wgt-meta button', { hasText: label }).click()
+    await place('放进卡片区')
+    await verify('.wgt-rail-body', 'H2 卡片区恢复操作状态', 'A42')
+    await card('.wgt-rail-body').click()
+    await card('.wgt-rail-body').click()
+    await win.waitForFunction(() => localStorage.getItem('forsion_sketch_state_v1')?.includes('A44'))
+    await chat.click()
+    await win.locator('[data-widget-live] [data-sketch-reload]').click()
+    await verify('[data-widget-live]', 'H2b 同时打开的旧卡不能覆盖卡片区刚保存的状态')
+    await place('存到仪表盘')
+    await place('放到主页')
+    await win.waitForFunction(() => document.querySelectorAll('.wgt-meta .wgt-btn.on').length === 3)
+    await shot('chat')
+    const boards = await win.evaluate(() => Promise.all(['卡片区', '今天'].map(n => window.amadeus.readTextFile('Dashboards/' + n + '.dashboard.md'))))
+    check('H3 两份仪表盘只存引用', boards.every(t => t?.includes(WID) && !t.includes('<script>')))
+    await U.enterSpace(win, 'amadeus')
+    const today = win.locator('.t2s-srow', { hasText: '今天' }).first()
+    const folder = win.locator('.t2s-folder-row', { hasText: 'Dashboards' }).first()
+    await today.or(folder).first().waitFor()
+    if (!await today.isVisible()) await folder.click()
+    await today.click()
+    await verify('.dash-widget', 'H4 仪表盘恢复操作状态')
+    await shot('dashboard')
+    await U.enterSpace(win, 'home')
+    await verify('.hp-wcard', 'H5 主页恢复操作状态')
+    await shot('home')
+  } catch (e) {
+    await shot('failed')
+    throw e
+  } finally { await ctx.close() }
+  if (results.some(r => !r.ok)) process.exitCode = 1
+}
+
+;(process.argv.includes('--html') ? htmlWidget() : main()).catch((e) => { console.error(e); process.exit(1) })

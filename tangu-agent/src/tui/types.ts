@@ -56,6 +56,8 @@ export interface PendingApproval {
   preview: string;
   /** 引擎的「为什么问你」(approval_request.reason.kind,白名单清洗过)。escalate / custom-ask / control 不吃「总允许」。 */
   reasonKind?: 'custom-ask' | 'escalate' | 'mode' | 'control';
+  /** 动作落在用户自己的浏览器标签上(approval_request.browser,清洗过):没有「总允许」;site 有且 siteGrant 时给「允许这个网站」(12-07)。 */
+  browser?: { site?: string; siteGrant: boolean };
 }
 
 /** ask_user / exit_plan_mode 的待答询问(机制同审批,answer 为自由文本)。 */

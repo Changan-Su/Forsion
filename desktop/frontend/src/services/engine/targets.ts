@@ -30,11 +30,12 @@
  *     主进程在本机开中转口(electron/unitRelay.ts),unit 目标的基址换成它、Bearer 换成本次启动的口令,云端凭据与调用方票由主进程盖。
  *     设备页那一道不变(§4.7 b6:不得经 A 的隧道再驱动 B)。
  */
-import type { SessionRecord, StoredDesktopConfig, TanguDesktopConfig } from '../../types'
+import type { ModelsResponse, SessionRecord, StoredDesktopConfig, TanguDesktopConfig } from '../../types'
 import { create } from 'zustand'
 import { CALENDAR_SETTINGS_ENDPOINT, SETTINGS_ACCOUNT_HEADER } from '../../../../../tangu-agent/src/contracts/forsionAccount'
 import { forsionAccountId } from '../../../../shared/forsionAccount'
 import { authFetch } from '../http'
+import { memberEngineRefuses, memberRefusal } from './memberRoutes'
 import { currentPlatform } from '../platform'
 import { isRealUnitToken } from '../unitToken'
 import { cloudApiBaseOf } from './cloudBase'
@@ -42,6 +43,7 @@ import { translate } from './messages'
 import { isPhoneEngineId, phoneEngineHost, phoneEngineInstalled, usePhoneEngine } from './phoneEngine'
 import { assertTargetRef, HOME_REF, isEngineTarget, isTargetKey, mintTarget, sameRef, targetKeyOf, type EngineTarget, type TargetKey, type TargetRef, type TargetVia } from './target'
 
+export { isPhoneRef } from './phoneEngine'
 export type { EngineTarget, TargetKey, TargetRef, TargetVia } from './target'
 export { HOME_REF, isEngineTarget, isTargetKey, sameRef, targetKeyOf } from './target'
 export { isHomeSession } from '../../types'
@@ -235,7 +237,24 @@ export async function engineFetch(
   opts: { timeoutMs?: number } = {},
 ): Promise<Response> {
   if (!isEngineTarget(t)) throw new TypeError('engineFetch: the target was not minted by the engine target resolver')
+  if (memberEngineRefuses(t, path, init)) return memberRefusal()
   return scopedFetch(t, t.base, path, init, opts)
+}
+
+/** 同 agentRunService 的 AGENT_APP_ID(那个模块的依赖链牵出整套界面,这里不引)。不带 app_id 的目录与 run 的记账 app 对不上。 */
+const MODELS_APP_ID = 'tangu'
+
+/**
+ * 按一份**显式连接**读引擎的模型目录(GET /agent/models,与 backendService.listModels 同一条接口、同一个 app_id)。
+ * 只给 Unit 公开入口的宿主垫片(web/src/unitShim.ts)填访客引擎的缺省模型用:垫片自己就是本端连接配置的来源 ——
+ * store 里的 cfg 由它的 initialConfig / getConfig 灌进去 —— 所以按它手上那份发,不读 homeTarget()(那时引擎宿主未必已装,
+ * 读到的也只是垫片刚交出去的值)。不经 backendService:那个模块的依赖链牵出整套界面。
+ * 垫片静态引它(本模块求值时不读宿主 / 存储,应用本来也要加载它):动态取会多一个分块请求,那一下失败了浏览器会记住,整页都取不回来。
+ */
+export async function listModelsVia(conn: EngineConnection): Promise<ModelsResponse> {
+  const r = await engineFetch(connectionTarget(conn), `/agent/models?app_id=${MODELS_APP_ID}`)
+  if (!r.ok) throw new Error(`Models HTTP ${r.status}`)
+  return (await r.json()) as ModelsResponse
 }
 
 /** engineFetch 与 unitFetch 的共用体:路径闸 → 目标鉴权头 → 只放行两种调用方头 → authFetch(非 home 带目标键,401 分流)。 */

@@ -1,4 +1,4 @@
-import { VAULT_WORK_MAX_BYTES, VaultCutoverWriteError, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
+import { VaultCutoverWriteError } from '../../core/amadeusWorkProtocol.js';
 import { amadeusWorkLifecycle } from '../../services/amadeusWorkLifecycle.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
@@ -40,6 +40,7 @@ import { withMemoryDirectoryLock } from '../../services/memoryRepository.js';
 import { detectZh } from '../../tui/i18n.js';
 import { readAmadeusVault, type AmadeusVault } from '../../core/amadeusVault.js';
 import { currentRunAmadeusVault, currentStandIn } from '../../seams/runContext.js';
+import { phoneMode } from '../../core/phoneMode.js';
 
 type VaultContext = Pick<ToolContext, 'amadeusVault'>;
 
@@ -229,6 +230,8 @@ interface AmadeusBackend {
   human(): Promise<{ cal: Cal; isMirror(rel: string, db: DbFile): boolean } | null>;
   /** 默认日历的读-改-写;文件还没有时第一次写才建。 */
   mutateHuman(apply: CalMutation): Promise<string>;
+  /** A local legacy mirror stays hidden even when the phone cannot reach its account calendar. */
+  isLocalHumanMirror?(rel: string): boolean;
 }
 
 function localBackend(root: string | null): AmadeusBackend {
@@ -269,9 +272,11 @@ function cloudAmadeus(): AmadeusBrain | null {
   return deps().brain.amadeus ?? null;
 }
 
-function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalendar' | 'writeHumanCalendar'>, locale?: string): AmadeusBackend {
+function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalendar' | 'writeHumanCalendar'>, locale?: string, phone?: { signal?: AbortSignal }): AmadeusBackend {
   const human: AmadeusBackend['human'] = async () => {
-    const r = await facet.readHumanCalendar?.();
+    phone?.signal?.throwIfAborted();
+    const r = await facet.readHumanCalendar?.(phone);
+    phone?.signal?.throwIfAborted();
     if (!r) return null;
     // worker 容器的系统语言不代表用户:第一次新建时的名字跟这次 run 客户端报的界面语言
     const db = (r.data as DbFile | null) ?? emptyHumanCal(locale ? locale === 'zh' : undefined);
@@ -294,9 +299,14 @@ function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalenda
         const r = apply(h.cal);
         if (!r.ok) return r.msg;
         try {
-          await facet.writeHumanCalendar!(h.cal.db, h.cal.version ?? null);
+          phone?.signal?.throwIfAborted();
+          await facet.writeHumanCalendar!(h.cal.db, h.cal.version ?? null, phone);
           return r.msg;
         } catch (e) {
+          if (phone && (e instanceof TypeError || (e instanceof Error && /^human calendar write 5\d\d:/.test(e.message)))) {
+            phone.signal?.throwIfAborted();
+            throw new PhoneCalendarUnavailable(e);
+          }
           if (replayed || !(e instanceof HumanCalendarConflictError)) throw e;
         }
       }
@@ -332,7 +342,7 @@ const STRUCTURED_RE = /\.(mindmap\.md|excalidraw\.md|db)$/i;
 //    闸放行、整篇覆盖抹掉几何;还会越过那种栅栏懒匹配到正文里下一个 `---`,把正文的键当成 fm。BOM 也由 FM_RE 容下(D-01)。
 //    键只在整块里找:栅栏行本身不可能匹配 CANVAS_KEY_RE。
 const CANVAS_KEY_RE = /^[ \t]*["']?amadeus_canvas["']?[ \t]*:/m;
-const hasCanvasFrontmatter = (raw: string): boolean => {
+export const hasCanvasFrontmatter = (raw: string): boolean => {
   const fm = FM_RE.exec(raw ?? '');
   return !!fm && CANVAS_KEY_RE.test(fm[0]);
 };
@@ -342,7 +352,15 @@ const canvasRefusal = (rel: string): string =>
   'from here — `amadeus_read_note` strips frontmatter, so you cannot read that geometry back to preserve it. ' +
   'Ask the user to edit it in the app, or open it on a machine where the vault is a real directory and use the ' +
   'ordinary file tools (see the `amadeus-note-format` skill).';
-const structuredRefusal = (rel: string): string =>
+/** 白板(.excalidraw.md)另说:它有自己的工具(board_read 读、board_edit 经应用改,tools/builtin/board.ts)。
+ *  云端写白板第一期照旧拒(board_edit 只在本机 vault + 桌面窗口时有)。 */
+const WHITEBOARD_RE = /\.excalidraw\.md$/i;
+const whiteboardRefusal = (rel: string): string =>
+  `"${rel}" is a whiteboard: these note tools would strip and overwrite its drawing data. ` +
+  'Read it with board_read and change it with board_edit where those tools are available; otherwise ask the user to change it in the app.';
+/** 脑图 / 数据库的那句逐字不动(amadeus.test.ts 钉着)。 */
+export const structuredRefusal = (rel: string): string =>
+  WHITEBOARD_RE.test(rel) ? whiteboardRefusal(rel) :
   `"${rel}" is a structured Amadeus file (mind map / whiteboard / database): its content lives in frontmatter ` +
   'and inline block markers that these note tools strip and overwrite. There is no lossless cloud API for it yet, ' +
   'so this would destroy the file. Ask the user to edit it in the app, or open it on a machine where the vault is ' +
@@ -359,6 +377,32 @@ function backendFor(ctx: ToolContext | undefined): AmadeusBackend | null {
   if (ctx?.execMode === 'host') return localBackend(vault.kind === 'local' ? vault.root : null);
   const facet = vault.managed ? null : cloudAmadeus();
   return facet ? cloudBackend(facet, ctx?.uiSettings?.locale?.value) : null;
+}
+
+/** 白板工具(tools/builtin/board.ts)要的无损原文读:本机 vault = 磁盘目录(board_edit / board_look / board_create 只认这种);
+ *  否则走云端 / 在线库的笔记 API 只读原文(board_read 在云端 worker 上也要有)。没有 vault = null。 */
+export type BoardVaultAccess =
+  | { kind: 'local'; root: string }
+  | { kind: 'remote'; read(rel: string): Promise<string> };
+
+export function amadeusBoardVault(ctx: ToolContext | undefined): BoardVaultAccess | null {
+  const vault = selectedVault(ctx);
+  if (vault.kind === 'online') {
+    const notes = vault.notes;
+    return notes ? { kind: 'remote', read: async (rel) => (await notes.read(rel.normalize('NFC'))).content } : null;
+  }
+  if (ctx?.execMode === 'host') return vault.kind === 'local' ? { kind: 'local', root: vault.root } : null;
+  const facet = vault.managed ? null : cloudAmadeus();
+  return facet ? { kind: 'remote', read: async (rel) => (await facet.read(rel)).content } : null;
+}
+
+/** board_read 的门禁:与笔记工具(amadeus_list_notes)同口径 —— host 看 hostExec + 本机 / 在线库,云端看 facet。
+ *  只看「选中了哪种 vault」,不看目录在不在盘上(工具定义快照要稳)。 */
+export function amadeusBoardReadable(profile: AppProfile, ctx: ToolContext): boolean {
+  const vault = selectedVault(ctx);
+  if (vault.kind === 'online') return !!vault.notes && profile.capabilities.hostExec;
+  if (ctx?.execMode === 'host') return profile.capabilities.hostExec && vault.kind === 'local';
+  return !vault.managed && !!cloudAmadeus();
 }
 
 function onlineNotes(ctx?: VaultContext): AmadeusNotes | undefined {
@@ -438,6 +482,42 @@ function notesBackendFor(ctx: ToolContext): AmadeusBackend | null {
   return backendFor(ctx);
 }
 
+class PhoneCalendarUnavailable extends Error {
+  constructor(cause?: unknown) {
+    super('The cloud calendar is temporarily unavailable. Try again when this phone is online.', { cause });
+  }
+}
+
+function calendarBackendFor(ctx: ToolContext): AmadeusBackend | null {
+  const be = backendFor(ctx);
+  if (!phoneMode()) return be;
+  const facet = cloudAmadeus();
+  const account = facet?.readHumanCalendar && facet.writeHumanCalendar
+    ? cloudBackend(facet, ctx.uiSettings?.locale?.value, { signal: ctx.signal })
+    : null;
+  const root = ctx.execMode === 'host' ? amadeusVaultPath(ctx) : null;
+  const isLocalHumanMirror = root ? (rel: string) => isHumanMirror(root, rel) : undefined;
+  return {
+    ...(be ?? localBackend(null)),
+    isLocalHumanMirror,
+    human: async () => {
+      let human;
+      try {
+        human = await account?.human();
+      } catch (error) {
+        ctx.signal?.throwIfAborted();
+        throw new PhoneCalendarUnavailable(error);
+      }
+      if (!human) throw new PhoneCalendarUnavailable();
+      return isLocalHumanMirror ? { ...human, isMirror: isLocalHumanMirror } : human;
+    },
+    mutateHuman: async (apply) => {
+      if (!account) throw new PhoneCalendarUnavailable();
+      return account.mutateHuman(apply);
+    },
+  };
+}
+
 // ── 日历装配(后端无关)────────────────────────────────────────────────────
 interface Cal {
   rel: string;
@@ -511,11 +591,16 @@ function isHumanMirror(root: string, rel: string): boolean {
 /** 默认日历 + 全库日历。全库 = 经典多维表里含 calendarDate 列的(note-view 库 v1 跳过)。 */
 async function calendars(be: AmadeusBackend): Promise<Cal[]> {
   const human = await be.human();
-  const out: Cal[] = human ? [human.cal] : [];
+  const vault = await vaultCalendars(be, human?.isMirror);
+  return human ? [human.cal, ...vault] : vault;
+}
+
+async function vaultCalendars(be: AmadeusBackend, isMirror?: (rel: string, db: DbFile) => boolean): Promise<Cal[]> {
+  const out: Cal[] = [];
   for (const rel of await be.list((n) => n.toLowerCase().endsWith('.db'))) {
     try {
       const { db, seq } = await readDbBe(be, rel);
-      if (human?.isMirror(rel, db)) continue; // human/ 读不出来时,库里这份就是唯一能用的
+      if (isMirror?.(rel, db)) continue;
       const c = toCal(rel, db, seq);
       if (c) out.push(c);
     } catch {
@@ -539,12 +624,17 @@ export async function localCalendarRows(root = amadeusVaultPath()): Promise<Arra
  *  「不带 calendar 的 create 落在哪」和「list_calendars 标 default 的是谁」都从这里取,两边不会说岔。 */
 const defaultCalOf = (cals: Cal[]): Cal | undefined => cals[0];
 async function findCalendar(be: AmadeusBackend, nameOrPath?: string): Promise<Cal> {
+  const q = nameOrPath?.trim();
+  // On the phone an explicit vault path wins over an account calendar with the same display name and works offline.
+  if (be.isLocalHumanMirror && q && q !== HUMAN_CAL && q.toLowerCase().endsWith('.db')) {
+    const local = (await vaultCalendars(be, be.isLocalHumanMirror)).find((c) => c.rel === q);
+    if (local) return local;
+  }
   const cals = await calendars(be);
   if (!cals.length) {
     throw new Error('no calendar database found. A calendar is a multi-dimensional table with a "calendarDate" column; open the Calendar space in the app to create one.');
   }
   if (!nameOrPath) return defaultCalOf(cals)!;
-  const q = nameOrPath.trim();
   const found = cals.find(
     (c) => c.rel === q || c.db.name === q || path.basename(c.rel).replace(/\.db$/i, '') === q,
   );
@@ -725,7 +815,7 @@ export const amadeusProvider: ToolProvider = {
     ),
     mk(
       'amadeus_write_note',
-      'CLOUD VAULTS ONLY. Create or overwrite a cloud Amadeus note with plain markdown; overwriting RESETS the note to a simple linear layout (so never use it on `.mindmap.md` / `.excalidraw.md` / `.db`). On this machine, write the file directly with the ordinary file tools instead.',
+      'CLOUD VAULTS ONLY. Create or overwrite a cloud Amadeus note with plain markdown; overwriting RESETS the note to a simple linear layout (so never use it on `.mindmap.md` / `.excalidraw.md` / `.db`; read whiteboards with board_read). On this machine, write the file directly with the ordinary file tools instead.',
       {
         path: { type: 'string', description: 'Vault-relative note path, e.g. "Notes/ideas.md" (".md" appended if missing).' },
         content: { type: 'string', description: 'The full markdown content of the note.' },
@@ -778,7 +868,7 @@ export const amadeusProvider: ToolProvider = {
       [],
       READ_CAPS,
       async (_args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         const cals = await calendars(be);
         if (!cals.length) return 'No calendars found (a calendar is a table with a "calendarDate" column).';
@@ -818,7 +908,7 @@ export const amadeusProvider: ToolProvider = {
       [],
       READ_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         const all = args.calendar ? [await findCalendar(be, String(args.calendar))] : await calendars(be);
         if (!all.length) return 'No calendars found.';
@@ -871,7 +961,7 @@ export const amadeusProvider: ToolProvider = {
       ['title'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, args.calendar ? String(args.calendar) : undefined, (cal) => {
           const start = optStr(args.start);
@@ -919,7 +1009,7 @@ export const amadeusProvider: ToolProvider = {
       ['calendar', 'eventId'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, String(args.calendar), (cal) => {
           const row = cal.db.rows.find((r) => r.id === String(args.eventId));
@@ -968,7 +1058,7 @@ export const amadeusProvider: ToolProvider = {
       ['calendar', 'eventId'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, String(args.calendar), (cal) => {
           const before = cal.db.rows.length;
@@ -1001,7 +1091,8 @@ export function amadeusCloudPromptSection(): string | null {
     'There is no filesystem access to the cloud vault, so `amadeus_read_note` / `amadeus_write_note` are the only way in here — ' +
     'but they strip frontmatter and reset layout, so they are lossless only for plain-markdown notes. ' +
     '`.mindmap.md` / `.excalidraw.md` / `.db` and canvas notes (frontmatter key `amadeus_canvas`) are refused outright; ' +
-    'for those, ask the user to edit in the app. A note whose frontmatter carries `amadeus_` keys is structured — ' +
+    'for those, ask the user to edit in the app (a whiteboard, `.excalidraw.md`, can still be read with `board_read`). ' +
+    'A note whose frontmatter carries `amadeus_` keys is structured — ' +
     'overwriting it drops the user\'s columns and canvas geometry; load the `amadeus-note-format` skill before you try.\n' +
     AMADEUS_TOOL_GUIDANCE
   );
@@ -1023,8 +1114,9 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
     'text belongs to which. Rewriting such a file linearly silently deletes the user\'s columns and canvas. ' +
     'Load the `amadeus-note-format` skill before editing one.\n' +
     '- **Some extensions are not plain markdown even though they end in `.md`**: `.mindmap.md` (mind map) — load the ' +
-    '`mindmap-format` skill first; `.excalidraw.md` (whiteboard) and `.db` (database) — do not hand-edit at all, ' +
-    'ask the user to change them in the app.\n' +
+    '`mindmap-format` skill first; `.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` ' +
+    'and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ' +
+    'ask the user to change it in the app; `.db` (database) — do not hand-edit at all, ask the user to change them in the app.\n' +
     AMADEUS_TOOL_GUIDANCE
   );
 }
@@ -1036,8 +1128,7 @@ export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = tr
   const name = JSON.stringify(vault.ref.name);
   const access = workRoot
     ? `For file tools and foreground commands use the temporary working copy at ${JSON.stringify(workRoot)}. Pass absolute paths to file tools, and use an explicit cd to this path in run_bash when the session has its own working directory. The copy downloads on first use and changes are saved online at the end of the turn. For work on the same note, stick with either the file tools or the note tools. Load the amadeus-note-format skill before editing a structured note with file tools. `
-    : 'You cannot run commands or use filesystem tools in this library. ' +
-      ((vault.notes?.work?.bytes ?? 0) > VAULT_WORK_MAX_BYTES ? `${vaultWorkSizeMessage(false)} ` : '');
+    : 'You cannot run commands or use filesystem tools in this library. Local project files and shell commands are independent of the online library. ';
   return '## Amadeus notes (online)\n' +
     `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed

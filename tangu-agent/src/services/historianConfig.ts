@@ -6,6 +6,8 @@
 import { query } from '../core/db.js';
 import { SPECIAL_AGENTS_DEFAULTS } from './specialAgentsConfig.js';
 
+const CLOUD_EVERY_ROUNDS_MAX = 100;
+
 const K_ENABLED = 'agent_historian.enabled';
 const K_IDLE_MINUTES = 'agent_historian.idle_minutes';
 const K_MODEL_ID = 'agent_historian.model_id';
@@ -82,12 +84,19 @@ export async function setHistorianConfig(p: Partial<HistorianConfig>): Promise<H
 // ── 云端(web/安卓)每用户的按轮 Historian 设置 ────────────────────────────────────────
 // 桌面的同名设置落本机 config.json;云端没有本机文件,每用户一份存库。缺省与桌面一致:
 // 开、每 3 轮、首轮也触发、模型跟随云端。admin 的 agent_historian.enabled 仍是平台总开关。
+// 12-05(记忆页第 2 步):一个开关拆成两样 —— 「Agent 没记时帮它补」(fillIn)和第一轮起标题(autoTitle)。
+// 库里没有这两个键的老记录读的时候跟随旧的 enabled(不回写);enabled 存成 fillIn || autoTitle,老版本读它照旧对。
 export interface UserHistorianConfig {
+  /** 老字段:= fillIn || autoTitle(老版本的前端 / 读者只认它)。 */
   enabled: boolean;
   modelId: string;        // '' = 跟随(admin 配的模型 → tangu 辅助模型槽 → 对话默认)
   everyRounds: number;
   firstRoundTrigger: boolean;
   autoEmoji: boolean;
+  /** 「Agent 没记时帮它补」。 */
+  fillIn: boolean;
+  /** 标题还是占位时只看用户的话起一次(同一次选图标)。 */
+  autoTitle: boolean;
 }
 
 export const USER_HISTORIAN_DEFAULTS: UserHistorianConfig = {
@@ -96,6 +105,8 @@ export const USER_HISTORIAN_DEFAULTS: UserHistorianConfig = {
   everyRounds: SPECIAL_AGENTS_DEFAULTS.historian.everyRounds,
   firstRoundTrigger: SPECIAL_AGENTS_DEFAULTS.historian.firstRoundTrigger,
   autoEmoji: true,
+  fillIn: true,
+  autoTitle: true,
 };
 
 // ponytail: 每用户一行 global_settings(键带 userId),零迁移;每用户旋钮再多就该建 per-user 表。
@@ -103,12 +114,18 @@ const userKey = (userId: string) => `agent_historian.user.${userId}`;
 
 function normalizeUser(raw: any): UserHistorianConfig {
   const d = USER_HISTORIAN_DEFAULTS;
+  const legacyOn = typeof raw?.enabled === 'boolean' ? raw.enabled : d.enabled;
+  const fillIn = typeof raw?.fillIn === 'boolean' ? raw.fillIn : legacyOn;
+  const autoTitle = typeof raw?.autoTitle === 'boolean' ? raw.autoTitle : legacyOn;
   return {
-    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : d.enabled,
+    enabled: fillIn || autoTitle,
     modelId: typeof raw?.modelId === 'string' ? raw.modelId.trim().slice(0, 200) : d.modelId,
-    everyRounds: raw?.everyRounds == null ? d.everyRounds : clampInt(Number(raw.everyRounds), 1, 100),
+    // 云端每用户那份照旧收 1–100(以前存过 50 的,别悄悄改成每 20 轮、多跑多扣);新设置页的步进器上限 20,只在用户改时才落到 20 以内
+    everyRounds: raw?.everyRounds == null ? d.everyRounds : clampInt(Number(raw.everyRounds), 1, CLOUD_EVERY_ROUNDS_MAX),
     firstRoundTrigger: typeof raw?.firstRoundTrigger === 'boolean' ? raw.firstRoundTrigger : d.firstRoundTrigger,
     autoEmoji: typeof raw?.autoEmoji === 'boolean' ? raw.autoEmoji : d.autoEmoji,
+    fillIn,
+    autoTitle,
   };
 }
 
@@ -118,13 +135,21 @@ export async function loadUserHistorianConfig(userId: string): Promise<UserHisto
   try { return normalizeUser(v ? JSON.parse(v) : {}); } catch { return { ...USER_HISTORIAN_DEFAULTS }; }
 }
 
-/** 只认每用户 Historian 的可配置键,其余字段(旧版前端整包 POST 的 muse / mode / prompt 等)忽略。 */
+/**
+ * 只认每用户的可配置键,其余字段(旧版前端整包 POST 的 muse / mode / prompt 等)忽略。
+ * 老字段 enabled(旧版前端的史官总开关)同时管补记和起标题;但旧版前端整包 POST 会把它读到的 enabled 原样带回来 ——
+ * 只有它和现在的「fillIn || autoTitle」不一样(= 用户在旧界面上真的拨了那个开关)才算数,否则新界面单独关掉的补记会被旧界面一保存又打开。
+ * 同一次 patch 里显式给了 fillIn / autoTitle 的以它们为准。
+ */
 export async function saveUserHistorianConfig(userId: string, patch: Partial<UserHistorianConfig>): Promise<UserHistorianConfig> {
   const cur = await loadUserHistorianConfig(userId);
   const p = patch && typeof patch === 'object' ? patch : {};
+  const legacyFlip = typeof p.enabled === 'boolean' && p.enabled !== (cur.fillIn || cur.autoTitle);
   const next = normalizeUser({
     ...cur,
-    ...('enabled' in p ? { enabled: p.enabled } : {}),
+    ...(legacyFlip ? { fillIn: p.enabled, autoTitle: p.enabled } : {}),
+    ...('fillIn' in p ? { fillIn: p.fillIn } : {}),
+    ...('autoTitle' in p ? { autoTitle: p.autoTitle } : {}),
     ...('modelId' in p ? { modelId: p.modelId } : {}),
     ...('everyRounds' in p ? { everyRounds: p.everyRounds } : {}),
     ...('firstRoundTrigger' in p ? { firstRoundTrigger: p.firstRoundTrigger } : {}),

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { DEFAULT_APPEARANCE, patchAppearance, readAppearance, type StartupAppearance } from '../shared/startupAppearance'
 import { roundIconBitmap } from '../shared/iconShape'
-import { keepMacIcon, keepWindowsIcon, windowsProgramsFolders } from './systemIcon'
+import { keepMacIcon, keepWindowsIcon, windowsProgramsFolders, windowsTaskbarFolders } from './systemIcon'
 import { PRODUCT } from './product'
 import { isMachineOwner } from './hostRole'
 
@@ -14,7 +14,7 @@ let gpuReported = false
 app.on('gpu-info-update', () => { gpuReported = true })
 
 /** Initialized before any windows/preloads. One serialized writer for every app window. */
-export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<void> {
+export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<(win: BrowserWindow, icon: Electron.NativeImage) => void> {
   const file = join(app.getPath('userData'), 'startup-appearance.json')
   const defaultIcon = nativeImage.createFromPath(app.isPackaged ? join(process.resourcesPath, 'tray.png') : join(__dirname, '../../build/icon.png'))
   let state: StartupAppearance = { ...DEFAULT_APPEARANCE }
@@ -38,16 +38,21 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   }
   let activeIcon = defaultIcon
   try { activeIcon = decode(state) } catch { state = { ...state, icon: null } }
-  const apply = (icon: Electron.NativeImage): void => {
-    if (icon.isEmpty()) return
-    if (process.platform === 'darwin') app.dock?.setIcon(icon)
-    else for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setIcon(icon)
+  const windowIcons = new WeakMap<BrowserWindow, Electron.NativeImage>()
+  const applyWindowIcon = (win: BrowserWindow): void => {
+    const icon = windowIcons.get(win) ?? activeIcon
+    if (!icon.isEmpty()) win.setIcon(icon)
+  }
+  const apply = (): void => {
+    if (process.platform === 'darwin') {
+      if (!activeIcon.isEmpty()) app.dock?.setIcon(activeIcon)
+    } else for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) applyWindowIcon(win)
   }
   // The icon set above dies with the process: the same picture also goes to the system (see systemIcon.ts), again on
   // every launch because an update undoes it. Packaged builds only — in development the bundle is Electron's own.
   let keeping: Promise<void> = Promise.resolve()
   let programs: Promise<string[]> | undefined
-  const keep = (): void => {
+  const keep = (initial = false): void => {
     // 插件沙箱 / 文件夹 Unit 是同一个安装包另起的一份:它们的设置页改图标不能写到整机那份 .app / 快捷方式上
     if (!app.isPackaged || !isMachineOwner()) return
     const icon = state.icon && state.nativeIcon ? activeIcon : null
@@ -64,20 +69,20 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
         await keepWindowsIcon({
           shell, exe: process.execPath, dir, appId: PRODUCT.appId,
           folders: [
-            app.getPath('desktop'), ...await programs, join(roaming, 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar'),
+            app.getPath('desktop'), ...await programs, ...await windowsTaskbarFolders(roaming),
             // Installed for all users: usually not writable from here, and then left as they are.
             ...(process.env.PUBLIC ? [join(process.env.PUBLIC, 'Desktop')] : []),
           ],
-        }, key, () => (icon!.getSize().width > size ? icon!.resize({ width: size, height: size }) : icon!).toPNG(), size)
+        }, key, () => (icon!.getSize().width > size ? icon!.resize({ width: size, height: size }) : icon!).toPNG(), size, initial)
       }
     }).catch((error) => console.error('[appearance] System icon not saved', error))
   }
-  apply(activeIcon)
-  keep()
+  apply()
+  keep(true)
   // Electron may recreate a legacy Start menu link when initializing notifications.
   if (process.platform === 'win32') await keeping
   app.on('browser-window-created', (_event, win) => {
-    if (process.platform !== 'darwin' && !activeIcon.isEmpty()) win.setIcon(activeIcon)
+    if (process.platform !== 'darwin') applyWindowIcon(win)
   })
   // Read-only public visual data, also available in preload before its page has a URL.
   ipcMain.on('appearance:initial', (event) => { event.returnValue = state })
@@ -90,8 +95,19 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   // The window is created hidden and shown after its first paint; the splash counts its minimum stay from then.
   ipcMain.handle('appearance:shown', (event) => new Promise<number>((resolve) => {
     const win = BrowserWindow.fromWebContents(event.sender)
-    if (!win || win.isVisible()) resolve(0)
-    else win.once('show', () => resolve(Date.now()))
+    if (!win || win.isVisible()) return resolve(0)
+    const shown = () => {
+      win.removeListener('show', shown)
+      win.removeListener('ready-to-show', afterPaint)
+      resolve(Date.now())
+    }
+    // An occluded macOS window can become visible via showInactive without a show event.
+    // Check after the main window's ready listeners run. A hidden launch still waits for show.
+    const afterPaint = () => setImmediate(() => {
+      if (!win.isDestroyed() && win.isVisible()) shown()
+    })
+    win.once('show', shown)
+    win.once('ready-to-show', afterPaint)
   }))
   const serialize = createSerialQueue()
   ipcMain.handle('appearance:update', (event, patch, clearPlugin?: string) => {
@@ -107,10 +123,15 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
       await writePrivateJson(file, next)
       state = next
       activeIcon = icon
-      apply(icon)
+      apply()
       keep()
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('appearance:changed', state)
       return state
     })
   })
+  return (win, icon) => {
+    if (win.isDestroyed()) return
+    windowIcons.set(win, icon)
+    applyWindowIcon(win)
+  }
 }

@@ -365,4 +365,15 @@ describe('选项缺省色(走查续六 6.11 A)', () => {
     expect(chipClass('已完成', ['已完成'])).toBe('amx-chip-c8') // 只看顺序,不认字
     expect(chipClass('不在池里', opts)).toBe(chipClass('不在池里'))
   })
+  it('自选颜色压过顺序与哈希,没选过的选项不跟着变;认不出的颜色名按没选过处理', async () => {
+    const { chipClass } = await import('./DatabaseEmbed')
+    const { withOptionColor } = await import('./optionColors')
+    const opts = ['a', 'b', 'constructor']
+    const colors = { b: 'brown', a: 'neon', 旧值: 'red' }
+    expect(opts.map((o) => chipClass(o, opts, colors))).toEqual(['amx-chip-c8', 'amx-chip-c10', 'amx-chip-c3'])
+    expect(chipClass('旧值', opts, colors)).toBe('amx-chip-c0')
+    expect(withOptionColor(undefined, 'a', 'teal')).toEqual({ a: 'teal' })
+    expect(withOptionColor({ a: 'teal', b: 'red' }, 'a')).toEqual({ b: 'red' })
+    expect(withOptionColor({ a: 'teal' }, 'a')).toBeUndefined() // 清空后不留空对象
+  })
 })

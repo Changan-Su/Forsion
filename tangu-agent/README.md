@@ -72,11 +72,13 @@
 
 - **本机执行**：`run_bash` + 真实文件读写（read / write / edit / list / 搜索 / glob）+ **结构化补丁** `apply_patch`，**三档审批**——只读 / 自动改文件 / 全自动，会话内 `/approval` 热切。
 - **文件安全闸**（fsPolicy）：硬拒敏感目录（`.git` / `~/.ssh` / `~/.aws` / 云密钥…），越出工作区的写入升级为人工确认。
-- **后台进程**：`run_background` 起长任务、轮询输出、发交互输入、SIGTERM/SIGKILL 终止。
+- **后台进程**：`run_background` 起长任务、轮询输出、发交互输入、SIGTERM/SIGKILL 终止。本机对话里 `run_bash` 到时限（缺省 120 秒）还没跑完的命令转成后台进程接着跑（最多 30 分钟），结束后自动把结局交回会话；到时限仍是停掉的：子代理、团队成员、远程、通道、自动化和 Muse，写笔记时的短时限查找，以及会话里已有 10 个后台进程在跑时。
 - **Docker 沙箱**：`run_python`（Python 3.12，自动同步工作区，预装 20+ 库）+ 按需 `pip_install`；无 docker 自动降级禁用。
 - **本地 OS 沙箱（可选）**：macOS / Linux 的命令与文件写入隔离、网络开关；默认关闭，配置入口与边界见 [运行取消与本地沙箱](docs/runtime-safety.md)。
+- 在 `tangu-agent` 运行 `node scripts/iui-draft-bench.mjs`（Node ≥ 22.18），对照卡片草稿全量与增量解析的 CPU 时间、单次最大耗时和首个稳定区块。
 - **看图 / 生成图**：`view_image` 识图、`generate_image` 文生图（行内缩略图）。
 - 用户附件的 HEIC/HEIF 照片发送前按实际字节转为 JPEG，原附件保留；解码使用隔离 WASM worker，单张最多 2400 万像素。回归：`npm exec vitest run src/services/imageAttachments.test.ts test/agentLoopCarriers.test.ts`；真模型：`node scripts/live-harness.mjs --only heic --model codex/gpt-6-luna`。
+- `npm run build` 后执行 `node scripts/phone-human-sync.smoke.mjs`，用独立的手机模式和桌面引擎连接临时回环云端，检查资料的启动拉取、开关与跨引擎同步。
 - **联网**：本地浏览器工具（搜索 DuckDuckGo/Bing/Google/Baidu + 读 a11y 树 + 点击/输入/滚动/执行 JS）、`web_search`、`web_fetch`（带 SSRF 防护，拦内网/元数据地址）。
 - **MCP**：连接任意 MCP server（stdio / HTTP / SSE）扩展工具集。工具缺省按需加载：系统提示只列一行目录，模型用 `load_tools` 装上再调；某个 server 要常驻就在配置里写 `"deferLoading": false`。
 - 还有 `todo`、`memory_log`、`get_datetime`、`calculator` 等贴身小工具。

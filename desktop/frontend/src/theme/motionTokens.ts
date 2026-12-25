@@ -4,10 +4,10 @@
  *    el.animate(kf, { duration: motion.ms('base'), easing: motion.css('surface') })
  *    transition={{ duration: motion.s('collapse'), ease: motion.bezier('drawer') }} */
 
-export type MotionDuration = 'instant' | 'fast' | 'base' | 'slow' | 'collapse'
+export type MotionDuration = 'instant' | 'fast' | 'base' | 'slow' | 'collapse' | 'phone-tray' | 'menu-enter' | 'menu-exit'
 export type MotionEase = 'surface' | 'exit' | 'calm' | 'drawer' | 'collapse'
 
-const DURATION_FALLBACK: Record<MotionDuration, number> = { instant: 100, fast: 150, base: 200, slow: 250, collapse: 200 }
+const DURATION_FALLBACK: Record<MotionDuration, number> = { instant: 100, fast: 150, base: 200, slow: 250, collapse: 200, 'phone-tray': 230, 'menu-enter': 180, 'menu-exit': 80 }
 const EASE_FALLBACK: Record<MotionEase, [number, number, number, number]> = {
   surface: [0.22, 1, 0.36, 1],
   exit: [0.4, 0, 1, 1],
@@ -33,7 +33,8 @@ function read(name: string): string {
 }
 
 function ms(name: MotionDuration): number {
-  const m = /^(-?[\d.]+)(ms|s)$/.exec(read(name === 'collapse' ? '--collapse-duration' : `--duration-${name}`))
+  const v = name === 'collapse' ? '--collapse-duration' : name === 'menu-enter' || name === 'menu-exit' ? `--${name}-duration` : `--duration-${name}`
+  const m = /^(-?[\d.]+)(ms|s)$/.exec(read(v))
   return m ? parseFloat(m[1]) * (m[2] === 's' ? 1000 : 1) : DURATION_FALLBACK[name]
 }
 

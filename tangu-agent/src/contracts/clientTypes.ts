@@ -9,6 +9,7 @@
 
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
+import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -44,6 +45,8 @@ export interface TanguDesktopConfig {
   modelId: string
   /** 默认生图模型 id(generate_image 用;缺省=自动取第一个可用生图模型)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 用;缺省=跟随 app 级视频默认,再没有就用第一个能拍的)。 */
+  videoModelId?: string
   /** 默认语音识别模型 id(语音输入转写用;缺省=跟随 app 级 asr 默认)。 */
   asrModelId?: string
   /** 辅助模型 · 图像识别 id(缺省=跟随 config.json models.vision → app 级槽)。 */
@@ -145,12 +148,17 @@ export interface SessionRecord {
   fork_session_id?: string | null
   /** 这一轮以问句收尾、在等用户回答(引擎置,下一轮开始清掉)。 */
   awaiting_user?: boolean
+  /** 这条会话的模式(引擎从存值现算,core/modeTable.ts computeSessionMode):task / direct / team,或插件模式 `plugin:<插件>/<模式>`。
+   *  老引擎不给 = 不知道,界面按存值自己推(只用来显示)。 */
+  mode?: string
   /** 引擎这会儿有在飞 / 排队的 run(列表接口现算):客户端没订阅的会话(子会话、自动接着做的一轮)也画「在跑」。 */
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
   queued?: boolean
   /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
   last_failure?: { kind: RunErrorKind; error: string }
+  /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
+  last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
   updated_at: string
   // P1-K6
@@ -251,8 +259,8 @@ export interface MuseTriggerInfo {
   cond:
     | { type: 'file_chars_gte'; path: string; n: number }
     | { type: 'event_seen'; match: string }
-    | { type: 'daily_at'; time: string }
-    | { type: 'at'; datetime: string }
+    | { type: 'daily_at'; time: string; timeZone?: string }
+    | { type: 'at'; datetime: string; timeZone?: string }
     | { type: 'every'; interval: string }
     /** 手动:巡检永不命中,只能由 Amadeus 按钮块点击(origin=button)或面板试跑起跑。 */
     | { type: 'manual' }
@@ -286,10 +294,37 @@ export interface MuseTriggerInfo {
   notice?: string
   /** 内容版本指纹(GET / 保存时现算):构建器保存时原样带回 `expectedRev`,对不上引擎回 409。旧引擎没有。 */
   rev?: string
+  /** 插件随包模板的出处(只是记录,不放行任何动作);经代理读时只留 kind / plugin / key / rev。 */
+  origin?: MuseTriggerOrigin
+  /** 用户改过内容:插件新版不再盖它,只在列表里给 updateAvailable。 */
+  edited?: boolean
+  /** 被「插件停用」关掉的模板实例(插件启用后自动开回);用户 / 构建器的任何保存都会清掉它。 */
+  pausedByPlugin?: boolean
 }
+/** 规则上的 `origin`(引擎 TriggerOrigin 的投影)。构建器保存草稿时原样带回,引擎核模板在、版本对得上。 */
+export interface MuseTriggerPluginOrigin {
+  kind: 'plugin-template'
+  plugin: string
+  key: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+  vault?: string
+}
+/** 从商店自动化条目添加的规则(只是出处记录,不放行任何动作);经代理读时只留 kind / itemId / version / rev。 */
+export interface MuseTriggerMarketOrigin {
+  kind: 'market'
+  itemId: string
+  version: string
+  rev: string
+  params?: Record<string, string | number>
+  paramTypes?: Record<string, string>
+}
+export type MuseTriggerOrigin = MuseTriggerPluginOrigin | MuseTriggerMarketOrigin
 
 /** agent 日程条目(agents/<slug>/SCHEDULE.db;引擎 entriesOf 的结构化输出)。 */
 export interface AgentScheduleEntry {
+  timeZone?: string
   id: string
   name: string
   /** calendarDate 编码 `start[/end]`;''=无日期。 */
@@ -355,6 +390,7 @@ export interface NormalAgentDef {
   soul?: string
   /** 头像文件名(该 agent 的 Library 内);有则选择器显示头像,否则显示首字母。 */
   avatar?: string
+  legacyMusePortrait?: true
   /** 共用默认 Agent 的记忆/日志(默认 false=该 agent 有专属记忆/日志)。 */
   shareDefaultMemory?: boolean
   /** 开启云同步:该 agent 全部文件跨设备完全镜像(默认 false=纯本地)。 */
@@ -422,12 +458,16 @@ export interface AgentConfig {
   workspaceProject?: string
   /** 默认生图模型 id(generate_image 缺省据此;来自全局设置 cfg.imageModelId,随 run 透传)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 缺省据此;来自全局设置 cfg.videoModelId,随 run 透传)。 */
+  videoModelId?: string
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时用它把图转文字;来自全局设置 cfg.visionModelId)。 */
   visionModelId?: string
   /** 图像识别何时介入(来自 cfg.visionMode;云端会话的引擎读不到本机 config.json,只能随 run 带)。 */
   visionMode?: VisionMode
   /** 激活的 Normal Agent slug(后端 agentLoop 解析注入人格/模型/工具)。 */
   agentSlug?: string
+  /** 插件任务会话的归属插件(tangu-agent plugins/runs.ts 写入,如 'computer-use');这种会话的 agentSlug 由插件每轮定,没指定 = 引擎内置默认 Agent。 */
+  pluginOwner?: string
   /** 外部 agent 引擎 id(如 'claude-code'):设了就把整个 turn 委托给该 ACP 引擎而非 Tangu 自有 loop。host-only。 */
   engineId?: string
   /** 为外部引擎选的模型(经 ACP setSessionModel 应用);空=用引擎默认。 */
@@ -558,6 +598,7 @@ export const sessionWorkspaceKey = (
 }
 
 export interface MessageRecord {
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** Same-timestamp order on a paged transcript. */
   history_order?: number | string
@@ -576,6 +617,7 @@ export interface MessageRecord {
 
 /** 消息接口一并带出的失败轮(services/failedRuns.ts):用户那一句还在、run 以 failed 收尾的那几轮。老引擎不带这一项。 */
 export interface FailedRunRecord {
+  failedRunId?: string;
   /** 这一轮回答的行 id(与在线时的气泡同一个);可能有半截回答落了库,也可能没有。 */
   assistant_message_id: string
   user_message_id: string
@@ -583,6 +625,13 @@ export interface FailedRunRecord {
   error: string
   /** 没有回答行时这一行的排序时间:用户那一句的时间 + 1。 */
   timestamp: number
+}
+
+/** 消息接口一并带出的卡片回执(#1097,services/uiStateSeen.ts):这条用户消息随发带给模型的卡片勾选,发出那一刻的样子。
+ *  老引擎不带这一项(缺席 ≠ 没有:客户端缺席时什么都不说)。 */
+export interface UIStateSeenRecord {
+  user_message_id: string
+  cards: UIStateReceiptCard[]
 }
 
 export interface ModelInfo {
@@ -610,8 +659,11 @@ export interface ModelInfo {
   defaultContextWindow?: number
   /** 能不能直接「看」图。黑名单制:缺省/true=能;false=遇图自动转交「辅助模型 · 图像识别」。 */
   supportsVision?: boolean
-  /** 该模型真正支持的思考档(引擎能力表下发;仅 llm)。思考菜单据此把不支持的档标灰。缺省=不知道,全可选。 */
+  /** 兼容旧引擎的可接受档位。展示时按 thinkingAliases 去重，不改写请求偏好。 */
   thinkingLevels?: string[]
+  thinkingAliases?: Partial<Record<ThinkingLevel, ThinkingLevel>>
+  thinkingMode?: 'native' | 'prefix' | 'none'
+  thinkingControl?: 'toggle' | 'fixed'
   /** Fast 档说明原文:Codex `/models` 的 service_tiers(如「1.5x speed」「2x speed, increased usage」),
    *  或官方 API 的单价倍数(「2x price」,见 providerRegistry OFFICIAL_FAST)。
    *  缺席 = 这个模型没有 Fast 档,界面不露开关。 */
@@ -640,14 +692,19 @@ export interface ProviderQuota {
 
 export interface ModelsResponse {
   models: ModelInfo[]
-  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
+  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
   defaultModelId: string | null
   /** admin 的 app 级「后台 agent 默认」槽(Muse/Historian 未显式选模型时跟随;缺省回退 defaultModelId)。 */
   backgroundModelId?: string | null
   /** admin 的 app 级「生图默认」槽(generate_image 与设置生图区未显式选择时跟随)。 */
   imageModelId?: string | null
+  /** 视频模型(云端的 + 自带 Key 的;不在 models 里,它们不能聊天)。老引擎没有这个字段。 */
+  videoModels?: Array<{ id: string; name: string; provider: string; own?: boolean }>
+  /** admin 的 app 级「视频默认」槽(generate_video 与设置视频区未显式选择时跟随)。 */
+  videoModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
+  fileTranscriptionModelId?: string | null
   /** admin 的 app 级「辅助模型 · 图像识别」槽(本端未显式选择时跟随)。 */
   visionModelId?: string | null
   /** Forsion 云端的实时语音通话模型(不在 models 里;apiModelId = 上游模型名,音色家族按它分)。没有 = 云端没开通话 / 没登录 / 老引擎。 */
@@ -963,7 +1020,10 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  sha256?: string
+  /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
+  note?: string
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -1023,6 +1083,8 @@ export interface ToolEvent {
  *  回放逐字不变。渲染层拿它给正文里指向它的链接编号、出来源卡、在右栏「来源」里列结果。 */
 export interface WebSource {
   url: string
+  /** Engine retrieval time (Unix ms), distinct from the page publication date. Absent in old history. */
+  retrievedAt?: number
   title?: string
   /** 主机名,去掉 www.。 */
   site?: string
@@ -1060,6 +1122,25 @@ export interface ApprovalRequest {
   localOnly?: boolean
   /** 谁答的(approval_result.by,reducer 白名单清洗):卡片收起时写「在 X 上」。旧引擎没有。 */
   answeredBy?: AnswerBy
+  /** 动作落在用户自己的浏览器标签上(12-07 按网站放行;引擎 approvals.BrowserApprovalInfo 镜像,reducer 白名单清洗):
+   *  卡上写网站、不给「总允许」;siteGrant 时给「允许 <网站>」(兑现 approve_site)。旧引擎没有。 */
+  browser?: ApprovalBrowser
+  /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
+   *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
+  addon?: ApprovalAddon
+}
+
+/** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */
+export interface ApprovalAddon {
+  package: string
+  id?: string
+  extends: string[]
+}
+
+/** approval_request.browser:site = 动作此刻落在的网站(origin,说不准就没有);siteGrant = 卡上给不给「允许这个网站」。 */
+export interface ApprovalBrowser {
+  site?: string
+  siteGrant: boolean
 }
 
 // P1-K3
@@ -1142,7 +1223,7 @@ export interface TeamWork {
 
 export interface LiveWait {
   /** describing = 主模型没有图像输入,工具截图 / 附件图正在转成文字(引擎 status:describing_images 的 start → done)。 */
-  phase: 'sending' | 'accepted' | 'describing'
+  phase: 'queued' | 'sending' | 'accepted' | 'describing'
   bytes?: number
   uploadMs?: number
   /** describing 时这批图的张数。 */
@@ -1161,6 +1242,9 @@ export interface RunCompactionNotice {
 }
 
 export interface UiMessage {
+  /** Transient renderer binding only. Never persist window frames or control handles. */
+  operation?: { runId: string; computer?: boolean; hidden?: boolean; previousBrowser?: boolean; startedAt?: number }
+  delivery?: import('./delivery.js').Delivery
   id: string
   /** system=客户端本地通知行(斜杠命令反馈等;不持久化,reload 会消失)。 */
   role: 'user' | 'assistant' | 'system'
@@ -1198,6 +1282,9 @@ export interface UiMessage {
    *  activity = 当前工具一行动态(team_activity),waiting = 等审批 / 询问。end 即清。 */
   work?: TeamWork
   status?: 'streaming' | 'done' | 'error' | 'stopped'
+  /** 用户消息随发带给模型的卡片状态(#1097):cards = 引擎回执写进了上下文的卡(发出那一刻的样子);
+   *  unconfirmed = 这条消息带了、引擎却没回执的卡(老引擎 / 超长没放进去),下一条会再带。重载后只剩 cards(引擎带回)。 */
+  uiCarry?: { cards: UIStateReceiptCard[]; unconfirmed?: { callId: string; documentId: string; title: string; lists: number }[] }
   error?: string
   /** 失败的类别(引擎 error 事件带,contracts/runErrorKind.ts):按它出文案,原文收进「看原文」。旧引擎 / 回放的行没有 → 按原文认。 */
   errorKind?: RunErrorKind
@@ -1286,6 +1373,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   mcpEnabled?: boolean
   /** 前台窗口采样接缝:开=插件可读「现在焦点在哪个 app」。默认关,入口只在开发者选项。 */
   activeWindowEnabled?: boolean
+  /** 插件拓展（带 extends 的插件包）。桌面默认开，重启应用设置变更。 */
+  pluginAddonsEnabled?: boolean
   /** Agent Desk 演出面板:聊天右侧 agent 展示区。默认开,设置→高级可关。 */
   agentDeskEnabled?: boolean
   /** 有会话运行时阻止电脑闲置休眠(桌面专属,默认关)。 */
@@ -1384,6 +1473,8 @@ export interface UnitSharedLabel { zh?: string; en?: string }
 
 /** 共享过来的 Unit 在名册里多带的那一段。 */
 export interface UnitSharedInfo {
+  /** Independent member login. Takes precedence over legacy shared actions. */
+  workspacePath?: string
   /** 面板里按它分组;title = 组标题。 */
   group: { id: string; title: UnitSharedLabel }
   /** 行尾的灰字。 */
@@ -1392,4 +1483,128 @@ export interface UnitSharedInfo {
   enter: 'frame' | 'none'
   /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
   open?: { kind: 'space'; plugin: string }
+  /** Why the row is limited (unit directory v1): frozen / expired / read-only …; ways in may still work. */
+  blocked?: 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+  /** The directory could not read this Unit's status: draw no status, not grey. */
+  statusUnknown?: boolean
+  /** Registered to this account: entered through the device route first (the UnitInfo carries its device details). */
+  device?: boolean
 }
+
+// ── The account's unit directory (GET /units/directory, v1). Parsing and checks: desktop/shared/unitDirectory.ts ──
+export type DirectoryKind = 'device' | 'personal-island' | 'org-island' | 'public-island'
+export type DirectoryRole = 'owner' | 'admin' | 'member' | 'visitor'
+export type DirectoryStatus = 'online' | 'asleep' | 'offline' | 'unknown'
+export type DirectoryBlocked = 'frozen' | 'expired' | 'readonly' | 'not-enabled' | 'blocked'
+export type DirectorySourceState = 'ok' | 'unavailable' | 'absent'
+export type DirectorySourceName = 'devices' | 'orgs' | 'public' | 'personal'
+export type DirectorySources = Record<DirectorySourceName, DirectorySourceState>
+
+/** One way into a row, in the order the service suggests. */
+export type DirectoryEnter =
+  | { via: 'device' }
+  | { via: 'workspace'; path: string }
+  | { via: 'entry'; url: string }
+  | { via: 'frame'; webUrl: string }
+  | { via: 'space'; plugin: string }
+
+/** Device details, only on rows the account owns. */
+export interface DirectoryDevice {
+  /** The hub's device kind as sent (desktop, phone, server, …); unknown values are kept, not coerced. */
+  kind?: string
+  caps?: UnitInfo['caps']
+  capsAt?: string | null
+  capsLive?: boolean
+  lanUrl?: string | null
+  alias?: string | null
+  registeredName?: string | null
+  lastSeenAt?: string | null
+}
+
+export interface DirectoryRow {
+  id: string
+  kind: DirectoryKind
+  name: string
+  icon: string | null
+  platform: string | null
+  /** Organization rows are grouped by it; null for the other kinds (grouped by kind). */
+  group: { id: string; title: UnitSharedLabel } | null
+  role: DirectoryRole
+  roleLabel: UnitSharedLabel | null
+  /** Organization rows: null = frozen or expired. Other kinds: write. */
+  access: 'write' | 'read' | null
+  status: DirectoryStatus
+  enter: DirectoryEnter[]
+  /** Why it is limited; `enter` may still hold ways in (e.g. `space` on a frozen organization). */
+  blocked?: DirectoryBlocked
+  device?: DirectoryDevice
+  /** Public rows: the place shown in grey (older entry roster only; the v1 reply may omit it). */
+  place?: UnitSharedLabel | null
+  /** Both languages of the name, when the source had them (older entry roster). */
+  names?: UnitSharedLabel
+  /** The account's own cloud Unit only: its owner paused it, so there is no way in until it is resumed. */
+  paused?: true
+}
+
+export interface UnitDirectory {
+  /** Where "My Forsion" goes; null = do not draw that row. */
+  home: { url: string } | null
+  /** The central account origin (no `/api`) web pages resolve `workspace` paths against; null = not sent / not valid. */
+  accountOrigin?: string | null
+  /** An opaque value naming the signed-in account (not a credential). Member page links carry it (`as=`), so the
+   *  account site can tell when this browser keeps a login there for another account. null = not sent / not valid. */
+  accountHint?: string | null
+  sources: DirectorySources
+  rows: DirectoryRow[]
+  /** Client side only: sources where this read dropped a row it could not parse (so the list is not the whole truth). */
+  incomplete?: Partial<Record<DirectorySourceName, true>>
+}
+
+/** The local Agents view never receives subscription point counts or provider credentials. */
+export type SuperPool = 'main' | 'background'
+export type SuperPeriod = number | 'unlimited' | null
+export interface SuperCenter {
+  scope: string
+  protection: Record<SuperPool, number> & { paused: boolean }
+  balance?: {
+    at: number
+    reset?: string
+    autoMain: boolean
+    main: { daily: SuperPeriod; weekly: SuperPeriod }
+    background?: { daily: SuperPeriod; weekly: SuperPeriod }
+  }
+  total: number
+  /** Shared lane shares (0–100, life + socialShare ≤ 100). Older engines omit them. */
+  life?: number
+  socialShare?: number
+  hours: number
+  remaining: number | null
+  measured: boolean
+  used: number
+  pending: number
+  agents: Array<{
+    slug: string
+    paused: boolean
+    source: SuperPool | 'direct' | 'unknown'
+    /** Resolved model id. Older engines omit it. */
+    model?: string
+    blocked?: SuperPool | 'unknown'
+    task?: string
+    status: string
+    wake?: number
+    due?: number
+    lane?: string
+    used: number
+    pending: number
+    left: number | null
+    unconfirmed: number
+    cached?: number
+    gross?: number
+    projected?: number
+    release?: number
+  }>
+}
+export type SuperCenterEdit =
+  | { key: SuperPool | 'total'; value: number }
+  | { key: 'paused'; value: boolean; slug?: string }
+  | { key: 'shares'; life: number; socialShare: number }

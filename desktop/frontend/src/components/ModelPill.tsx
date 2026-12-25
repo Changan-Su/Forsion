@@ -1,6 +1,11 @@
 import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPreferences'
-import { ModelMetadata } from './ModelMetadata'
+import { formatModelMultiplier, ModelMetadata } from './ModelMetadata'
 import { ModelNameLabel } from './ModelNameLabel'
+import { canOpenUpgrade, ModelOptionList, useModelLockText } from './ModelOptionList'
+import { catalogStatusOf, modelNameById, modelNamer, pickerDescription } from './modelDisplayName'
+// Tangu 界面半身(views/chat2)只能 require 共享表里已有的宿主模块(check:tanguboundary,只许减):名字规则经药丸转出去
+export { catalogStatusOf, isOpaqueModelId, modelNameById, modelSlashRows } from './modelDisplayName'
+export { useModelLockText } from './ModelOptionList'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
  * Chat View 模型 / Effort 控制器。
@@ -11,17 +16,17 @@ import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type Mode
  * 在后续会话继续继承。外部 ACP 引擎没有 Tangu 推理档与辅助模型时，保留单独的模型选择行。
  */
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
+import { useReducedMotionPref } from '../theme/motionTheme'
+import { ChevronDown, ChevronRight, Bot, Lock, Search, Settings2 } from 'lucide-react'
 import { useApp } from '../stores/appStore'
-import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, nativeSheetPresenter, runNativeSheetMenu, useSubPanelFlow } from '@lcl/engine'
+import { nestedPanelPlacement, nestedPanelTop, UI_ZOOM_EVENT, zoomOf, useEdgeNudge, NATIVE_MENU_MAX_ITEMS, readNativeTheme, nativeSheetPresenter, runNativeSheetMenu, useSubPanelFlow } from '@lcl/engine'
 import { useKnobFlow } from '@lcl/engine/segFlow'
 import type { NestedPanelPlacement, SheetMenu, SheetMenuItem } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
-import { isModelTierLocked, trialEndsAt, useModelTierGate, visibleModelTags } from '../services/modelTierLock'
-import { formatDate, formatDateTime, formatMonthDay, formatTime } from '../format/time'
-import { minTierForMultiplier, upgradeTierLabel, useUpgradeTiers } from '../services/upgradeTier'
+import { isModelTierLocked, visibleModelTags } from '../services/modelTierLock'
+import { formatDate } from '../format/time'
 import { THINKING_LEVELS } from '../types'
-import { thinkingLabel } from './thinkingLabel'
+import { thinkingChoices, thinkingLabel, useExtraLevels } from './thinkingLabel'
 import { ComposerMenuSurface, ComposerMenuHeader, composerMenuHasFocus, useComposerLayout } from './ComposerMenuSurface'
 import type { CapsuleControl } from '@tangu/ui/views/chat2/useCapsuleDroplet'
 import type { AgentConfig, CtxInfo, DefaultModelSlot, ModelInfo, ModelsResponse } from '../types'
@@ -41,6 +46,15 @@ registerMessages({
   'pill.defaultVisionModel': { zh: '识图辅助模型', en: 'Vision auxiliary model' },
   'pill.followCloudDefault': { zh: '跟随云端默认', en: 'Follow cloud default' },
   'pill.noModels': { zh: '暂无可用模型', en: 'No available models' },
+  'pill.showEffort': { zh: '显示 {levels} 档', en: 'Show {levels}' },
+  'pill.moreEffort': { zh: '显示更多档位', en: 'Show more levels' },
+  'pill.promptEffort': { zh: '仅提示词', en: 'Prompt only' },
+  'pill.promptNote': { zh: '仅调整提示词，Off 也无法保证关闭模型思考。', en: 'Prompt only. Off may still allow the model to reason.' },
+  'pill.unknownEffort': { zh: '模型支持的档位未知', en: 'Supported levels unknown' },
+  'pill.adjustedEffort': { zh: '偏好为 {level}，此模型使用 {actual}', en: 'Preferred {level}, this model uses {actual}' },
+  'pill.thinking': { zh: '思考', en: 'Thinking' },
+  'pill.thinkingOn': { zh: '开启', en: 'On' },
+  'pill.fixedEffort': { zh: '模型自动控制', en: 'Model controlled' },
   'pill.faster': { zh: '更快', en: 'Faster' },
   'pill.smarter': { zh: '更智能', en: 'Smarter' },
   'pill.rowContext': { zh: '上下文上限', en: 'Context limit' },
@@ -65,20 +79,7 @@ registerMessages({
   'pill.rowUltrafast': { zh: '极速模式', en: 'Ultrafast mode' },
   'pill.ultrafastTag': { zh: '极速', en: 'Ultrafast' },
   'pill.ultrafastDesc': { zh: '比快速更快，约 {price} 倍单价', en: 'Faster than Fast, {price}x price' },
-  // 模型倍率门槛(2026-11-13):当前会员档位用不了的云端模型照常列出,变淡 + 锁,点了就地说明
-  'pill.locked': { zh: '升级后可用', en: 'Upgrade to use' },
-  'pill.lockTip': { zh: '当前会员档位不能使用 {name}。升级会员或换一个模型。', en: "Your current plan can't use {name}. Upgrade your membership or pick another model." },
-  'pill.lockUpgrade': { zh: '升级会员', en: 'Upgrade membership' },
   'pill.manageModels': { zh: '管理模型…', en: 'Manage models…' },
-  // 算得出最低够用的档位时(services/upgradeTier,按服务端公开方案的倍率上限算)代替上面两条;算不出回落上面两条
-  'pill.lockedTier': { zh: '{tier} 起可用', en: 'Available from {tier}' },
-  'pill.lockTipTier': { zh: '当前会员档位不能使用 {name}。升级到 {tier} 或以上即可，也可以换一个模型。', en: "Your current plan can't use {name}. Upgrade to {tier} or higher, or pick another model." },
-  // 限时开放(2026-11-15):后台临时开给这一档的高倍率模型,名字下面一行「[限时] 至 11/30」,最后 24 小时「[限时] 今天 23:59」
-  'pill.trialChip': { zh: '限时', en: 'Trial' },
-  'pill.trialUntil': { zh: '至 {date}', en: 'to {date}' },
-  'pill.trialToday': { zh: '今天 {time}', en: 'today {time}' },
-  'pill.trialTip': { zh: '限时体验：{datetime} 结束，之后 {tier} 起可用', en: 'Free trial ends {datetime}. After that it needs {tier} or higher.' },
-  'pill.trialTipBare': { zh: '限时体验：{datetime} 结束', en: 'Free trial ends {datetime}.' },
   'pill.trialDetail': { zh: '限时体验 · 至 {date}', en: 'Trial · until {date}' },
 })
 
@@ -91,7 +92,7 @@ export function fastTierText(desc: string, t: (key: string, vars?: Record<string
   return t(/increased usage/i.test(desc) ? 'pill.fastDescUsage' : 'pill.fastDesc', { speed })
 }
 
-export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier'> { description?: string; source?: ModelInfo['source'] }
+export interface ModelPillOption extends Pick<ModelInfo, 'id' | 'name' | 'tags' | 'multiplier' | 'thinkingLevels' | 'thinkingAliases' | 'thinkingControl' | 'thinkingMode'> { description?: string; provider?: string; source?: ModelInfo['source'] }
 export interface ModelPillGroup { key?: string; label: string; source?: ModelInfo['source']; options: ModelPillOption[] }
 type Thinking = NonNullable<AgentConfig['thinkingLevel']>
 type Pane = 'model' | 'context' | DefaultModelSlot
@@ -103,7 +104,7 @@ export function duplicateNameChannel(id: string, name: string, groups: readonly 
   const listed = groups.flatMap((g) => g.options)
   // 通道名以模型自己的 provider 为准:分组标题可以是用户自建的组名(「常用」之类),只在目录里查不到时兜底
   const channelOf = (mid: string): string => (catalog?.find((m) => m.id === mid)?.provider
-    || (listed.find((m) => m.id === mid) as { provider?: string } | undefined)?.provider
+    || listed.find((m) => m.id === mid)?.provider
     || groups.find((g) => g.options.some((o) => o.id === mid))?.label || '').trim()
   const pool: ReadonlyArray<{ id: string; name: string }> = listed.length ? listed : catalog ?? []
   const own = channelOf(id)
@@ -195,17 +196,17 @@ function ContextCustomRow({ ctx, onPick }: { ctx: { current: number; maxTokens?:
   )
 }
 
-/** 原生 range 的 index ↔ 七档映射集中在这里，避免视图和键盘路径各算一套。 */
-export function effortAt(index: number): Thinking {
-  return THINKING_LEVELS[Math.max(0, Math.min(THINKING_LEVELS.length - 1, Math.round(index)))]
+/** 原生 range 的 index ↔ 可见档位映射集中在这里，避免视图和键盘路径各算一套。 */
+export function effortAt(index: number, levels = THINKING_LEVELS): Thinking {
+  return levels[Math.max(0, Math.min(levels.length - 1, Math.round(index)))]
 }
 
-/** 带 Ultra 的滑杆:七档之后多一格。Ultra = { max, ultra:true };其余格 = 该档 + ultra:false(显式关)。
+/** 带 Ultra 的滑杆:可见档之后多一格。Ultra = { max, ultra:true };其余格 = 该档 + ultra:false(显式关)。
  *  不把 'ultra' 塞进 THINKING_LEVELS —— 那张表还喂 Agent 档案 / 团队 / 项目设置等七八处下拉,它们都没有 Ultra。 */
-export function effortStopAt(index: number, allowUltra: boolean): { level: Thinking; ultra?: boolean } {
+export function effortStopAt(index: number, allowUltra: boolean, levels = THINKING_LEVELS): { level: Thinking; ultra?: boolean } {
   const i = Math.round(index)
-  if (allowUltra && i >= THINKING_LEVELS.length) return { level: 'max', ultra: true }
-  return { level: effortAt(i), ...(allowUltra ? { ultra: false } : {}) }
+  if (allowUltra && i >= levels.length) return { level: 'max', ultra: true }
+  return { level: effortAt(i, levels), ...(allowUltra ? { ultra: false } : {}) }
 }
 
 /** 高级区各模型槽的候选过滤规则（与设置页一致）。 */
@@ -217,40 +218,37 @@ export function catalogForDefaultSlot(models: ModelInfo[], slot: DefaultModelSlo
 
 /** 仅当文本溢出才在 hover 时跑马灯。位移按实测溢出量(scrollWidth − clientWidth)走 --marquee-shift,宽度一变
  *  (展开、Ultra 标签占位、窄栏)就重新量 —— 原来写死按 160px 框算、只在文字变化时量,名字被挤窄时不滚或滚不到头(creview 09-27)。 */
-/** Ultra 胶囊的流星只在 agent 运行时出现:开跑由慢渐快、停下由快渐慢。
- *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改各条动画的 playbackRate(浏览器保持当前进度);
- *  整组透明度随速率升降,停稳后暂停。中途反向从当前速率接着走。 */
-const STREAK_RAMP_MS = 1200
-function useStreakRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
-  const rate = useRef(0)
+/** Ultra 胶囊的慢光(12-18 观感方案 3E-1,替掉原来的四路流星):一直在扫,Agent 运行时加快 —— 开跑由慢渐快、停下由快渐慢。
+ *  改 CSS 的 animation-duration 会让进度跳帧,所以逐帧改动画的 playbackRate(浏览器保持当前进度)。中途反向从当前速率接着走。 */
+const SHEEN_RAMP_MS = 1200
+const SHEEN_RUN_RATE = 2.6
+function useSheenRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boolean, mounted: boolean): void {
+  // 减少动效开关一翻 CSS 会重建动画,新实例从 1× 起:把动效偏好也当依赖,翻回来时重新把当前速率写上去(Codex 12-18)
+  const reduced = useReducedMotionPref()
+  const rate = useRef(1)
   const seen = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    if (seen.current !== el) { seen.current = el; rate.current = 0 } // 刚挂上的新动画从静止起步
-    // 每帧现取:减少动效开关一翻,CSS 会重建这几条动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
+    if (seen.current !== el) { seen.current = el; rate.current = 1 } // 刚挂上的新动画从常速起步
+    // 每帧现取:减少动效开关一翻,CSS 会重建动画,攥着旧对象就调不到新的(jsdom 没有 getAnimations)
     const anims = (): Animation[] => el.getAnimations?.({ subtree: true }) ?? []
     const from = rate.current
-    const to = active ? 1 : 0
-    const dur = STREAK_RAMP_MS * Math.abs(to - from)
-    // 跑 / 停交给 CSS 的 animation-play-state(data-on 放行):不调 play()/pause(),CSS 重建出来的动画也天然守规矩
-    anims().forEach((a) => { a.playbackRate = from })
-    if (active) el.dataset.on = ''
-    const t0 = performance.now()
+    const to = active ? SHEEN_RUN_RATE : 1
+    const dur = SHEEN_RAMP_MS * Math.abs(to - from) / (SHEEN_RUN_RATE - 1)
+    let t0 = -1
     let raf = 0
     const step = (now: number): void => {
-      const p = dur ? Math.min(1, (now - t0) / dur) : 1
+      if (t0 < 0) t0 = now // 和 rAF 同一个时钟起算,进度不会是负的
+      const p = dur ? Math.min(1, Math.max(0, (now - t0) / dur)) : 1
       const r = from + (to - from) * p * p * (3 - 2 * p)
-      const list = anims()
       rate.current = r
-      list.forEach((a) => { a.playbackRate = r })
-      el.style.opacity = String(Math.min(1, r * 2))
+      anims().forEach((a) => { a.playbackRate = r })
       if (p < 1) raf = requestAnimationFrame(step)
-      else if (!active) delete el.dataset.on
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [ref, active, mounted])
+  }, [ref, active, mounted, reduced])
 }
 
 /**
@@ -327,7 +325,7 @@ export const ModelPill: React.FC<{
   ultra?: boolean
   /** agent 正在跑:Ultra 胶囊的流星只在这时出现(开跑渐快、停下渐慢)。 */
   running?: boolean
-  /** 当前模型支持的思考档；不支持的档仍可选，由引擎换到相近档位（先往低、没有再往高）。 */
+  /** 旧目录兼容。完整能力优先取模型条目。 */
   supportedThinking?: string[]
   /** 会话的 Fast 开关;fastTier(当前模型目录里的 Fast 说明)缺席或不给 onFastChange 时不露这一行。
    *  'ultra' = 极速档:只在 ultrafastTier 在场时多露一行「极速模式」;换到没有极速档的模型时按 Fast 显示(引擎同口径)。 */
@@ -468,7 +466,8 @@ export const ModelPill: React.FC<{
   const current = all.find((m) => m.id === modelId) || modelsResponse?.models.find((m) => m.id === modelId)
   const readonly = !onThinkingChange && !hasModels && !!emptyLabel
   // 倍率门槛:cap 读不到(没登录 / 老扩展 / 读失败)= null,一个都不锁。限时开放中的(trials)不锁,到点 trialNow 往后跳、锁翻回来
-  const { cap: multiplierCap, trials, now: trialNow } = useModelTierGate()
+  const lock = useModelLockText()
+  const { cap: multiplierCap, trials, now: trialNow, trialOf, lockedNote, lockTipText } = lock
   // 原生选择器 / 合并菜单答回时用的是打开那一刻的闭包:上限可能在那之后才读到,判定读 ref 里最新的值
   const multiplierCapRef = useRef(multiplierCap)
   multiplierCapRef.current = multiplierCap
@@ -479,40 +478,26 @@ export const ModelPill: React.FC<{
     return isModelTierLocked(all.find((m) => m.id === id) || modelsResponse?.models.find((m) => m.id === id), multiplierCapRef.current, trialsRef.current)
   }
   const currentLocked = isModelTierLocked(current, multiplierCap, trials, trialNow)
-  /** 限时开放真解锁了这个模型 → 到期毫秒(选择器第二行、原生菜单说明段、悬停提示用) */
-  const trialOf = (m: { id?: string; multiplier?: number | null; source?: string } | null | undefined): number | null => trialEndsAt(m, multiplierCap, trials, trialNow)
-  const trialLine = (at: number): string => (at - trialNow < 86_400_000 && new Date(at).toDateString() === new Date(trialNow).toDateString()
-    ? t('pill.trialToday', { time: formatTime(at) })
-    : t('pill.trialUntil', { date: formatMonthDay(at) })) // 那一列只有 ~88px:数字短日期,中英同形
-  // 锁住的模型要升到哪一档:有上限(可能有锁)才去拉方案;算不出回落「升级后可用」
-  const upgradeTiers = useUpgradeTiers(multiplierCap != null)
-  const minTier = (m: { multiplier?: number | null } | null | undefined) => {
-    const tier = minTierForMultiplier(upgradeTiers, m?.multiplier)
-    return tier ? upgradeTierLabel(tier, locale) : null
-  }
-  const lockedNote = (m: { multiplier?: number | null } | null | undefined): string => {
-    const tier = minTier(m)
-    return tier ? t('pill.lockedTier', { tier }) : t('pill.locked')
-  }
-  const lockTipText = (m: { name: string; multiplier?: number | null }): string => {
-    const tier = minTier(m)
-    return tier ? t('pill.lockTipTier', { name: m.name, tier }) : t('pill.lockTip', { name: m.name })
-  }
-  const trialTipText = (m: { multiplier?: number | null }, at: number): string => {
-    const tier = minTier(m), datetime = formatDateTime(at, { locale })
-    return tier ? t('pill.trialTip', { datetime, tier }) : t('pill.trialTipBare', { datetime })
-  }
+  // 未命名模型按筛选前的目录顺序编号(modelNamer 惰性建表,每次渲染一份)
+  const displayName = modelNamer(modelsResponse?.models ?? all, t)
   // 同一个模型名挂在多个通道下(codex 和 openai-2 都有 gpt-6.2-sol)→ 按钮带上通道名,不然只能展开菜单 / 查库才知道在哪个通道上。
   // 没重名就不变(同子会话「不同才显示芯片」一个思路)。compactName 仍按裸名缩写:窄排只放得下名字,通道名在 title / aria-label 里。
-  const baseName = current?.name || ''
+  const baseName = current ? displayName(current) : ''
   const channel = baseName ? duplicateNameChannel(current!.id, baseName, groups, modelsResponse?.models) : ''
   const label = (channel ? `${baseName} · ${channel}` : baseName) || emptyLabel || t('input.selectModel')
   const [lockTip, setLockTip] = useState<string | null>(null)
   useEffect(() => { if (!open || !pane) setLockTip(null) }, [open, pane])
   const isUltra = allowUltra && !!ultra
   // Ultra 开着时请求档恒 max(引擎同口径),存值是什么都不看。
-  const effLevel: Thinking = isUltra ? 'max' : thinkingLevel || 'medium'
-  const effortText = isUltra ? t('pill.ultra') : effortDisplay(effLevel, t)
+  const requested = isUltra ? 'max' : thinkingLevel || 'medium'
+  const [showExtra, setShowExtra] = useExtraLevels(modelId)
+  const choices = thinkingChoices(current?.thinkingLevels ? current : { thinkingLevels: supportedThinking }, requested, showExtra)
+  const { visible: levels, level: effLevel, fixed, toggle } = choices
+  const levelText = (lv: Thinking) => toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t)
+  const effortText = isUltra ? t('pill.ultra') : fixed ? t('pill.fixedEffort') : levelText(effLevel)
+  const showEffort = !!onThinkingChange && (!fixed || isUltra)
+  const adjustment = !isUltra && choices.adjusted
+    ? t('pill.adjustedEffort', { level: effortDisplay(requested, t), actual: effortText }) : ''
   const showFast = !!onFastChange && !!fastTier
   const fastOn = showFast && !!fast
   const showUltrafast = showFast && !!ultrafastTier
@@ -522,20 +507,21 @@ export const ModelPill: React.FC<{
   const ultrafastText = ultrafastPrice ? t('pill.ultrafastDesc', { price: ultrafastPrice }) : ultrafastTier || ''
   const speedTag = ultrafastOn ? t('pill.ultrafastTag') : t('pill.fastTag')
   const compactName = (baseName || label).replace(/^gpt-[0-9.]+-(luna|sol|astra|terra)$/i, (_, name: string) => name[0].toUpperCase() + name.slice(1))
-  const compactEffort = isUltra ? 'Ultra' : ({ off: '', minimal: 'Min', low: 'L', medium: 'M', high: 'H', xhigh: 'XH', max: 'Max' } as const)[effLevel]
-  const effort = `${effLevel !== 'off' ? ` · ${effortText}` : ''}${fastOn ? ` · ${speedTag}` : ''}`
+  const compactEffort = !showEffort ? '' : isUltra ? 'Ultra' : toggle ? effortText : ({ off: 'Off', minimal: 'Min', low: 'L', medium: 'M', high: 'H', xhigh: 'XH', max: 'Max' } as const)[effLevel]
+  const effort = `${showEffort ? ` · ${effortText}` : ''}${fastOn ? ` · ${speedTag}` : ''}`
   const iconOnly = usePillIconTier(wrapRef, compact, `${compactName}|${compactEffort}|${fastOn}|${currentLocked}`)
-  const lastStop = THINKING_LEVELS.length - (allowUltra ? 0 : 1)
-  const effortIndex = isUltra ? lastStop : Math.max(0, THINKING_LEVELS.indexOf(effLevel))
+  const lastStop = Math.max(1, levels.length - (allowUltra ? 0 : 1))
+  const effortIndex = isUltra ? lastStop : Math.max(0, levels.indexOf(effLevel))
   const effortPct = `${(effortIndex / lastStop) * 100}%`
   const effortThumbLeft = `calc(${effortPct} + ${(0.5 - effortIndex / lastStop) * 25}px)`
-  const effectiveText = effectiveThinking && effectiveThinking !== effLevel
+  // Retain the runtime correction when it differs from both the request and the catalog.
+  const effectiveText = effectiveThinking && effectiveThinking !== requested && effectiveThinking !== effLevel
     ? ` → ${effortDisplay(effectiveThinking as Thinking, t)}`
     : ''
-  const isMax = effLevel === 'max'
+  const isMax = isUltra || (!fixed && effLevel === 'max')
   const effortCls = `${isMax ? ' is-max' : ''}${isUltra ? ' is-ultra' : ''}`
-  const streaksRef = useRef<HTMLSpanElement>(null)
-  useStreakRamp(streaksRef, running, isUltra)
+  const sheenRef = useRef<HTMLSpanElement>(null)
+  useSheenRamp(sheenRef, running, isUltra)
   // 冲击波只在菜单开着时「刚切进 Ultra」放一次(动画结束即卸载);重开菜单、启动时本来就是 Ultra 都不放。
   const [burst, setBurst] = useState(0)
   const prevUltra = useRef(isUltra)
@@ -564,14 +550,17 @@ export const ModelPill: React.FC<{
   const cloudDefaultFor = (slot: DefaultModelSlot): string | null | undefined => modelsResponse?.[slot]
   const modelName = (id?: string | null): string => {
     if (!id) return ''
-    return modelsResponse?.models.find((m) => m.id === id)?.name || id
+    const known = all.find((m) => m.id === id)
+    // 目录里查不到:`pr-` 哈希写「已下架」/「未知模型」,不把哈希交给起名函数编号、更不原样露出
+    // 云端那份没拉到(forsion.status = error)时只说「未知模型」:读失败 ≠ 下架
+    return known ? displayName(known) : modelNameById(id, modelsResponse?.models ?? all, t, displayName, modelsResponse ? catalogStatusOf(modelsResponse) : undefined)
   }
-  const slotLabel = (slot: DefaultModelSlot): string => {
-    const selected = defaultModelIds?.[slot]
-    if (selected) return modelName(selected)
-    const cloud = cloudDefaultFor(slot)
-    return cloud ? `${t('pill.followCloudDefault')} · ${modelName(cloud)}` : t('pill.followCloudDefault')
+  const followLabel = (slot: DefaultModelSlot): string => {
+    const id = cloudDefaultFor(slot)
+    const cloud = modelsResponse?.models.find(m => m.id === id && m.source === 'forsion')
+    return cloud ? `${t('pill.followCloudDefault')} · ${displayName(cloud)}` : t('pill.followCloudDefault')
   }
+  const slotLabel = (slot: DefaultModelSlot): string => modelName(defaultModelIds?.[slot]) || followLabel(slot)
   const slotRows: Array<{ slot: DefaultModelSlot; label: string }> = [
     { slot: 'backgroundModelId', label: t('pill.defaultAuxModel') },
     { slot: 'imageModelId', label: t('pill.defaultImageModel') },
@@ -581,10 +570,11 @@ export const ModelPill: React.FC<{
   const slot: DefaultModelSlot | null = pane && pane !== 'model' && pane !== 'context' ? pane : null
   const rawPaneGroups = pane === 'model' ? groups : slot ? groupCatalog(slotModels(slot)) : []
   const q = query.trim().toLowerCase()
-  const paneGroups = rawPaneGroups.map((g) => ({ ...g, options: g.options.filter((m) => `${g.label} ${m.name} ${m.id} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)) })).filter((g) => g.options.length)
+  const paneGroups = rawPaneGroups.map((g) => ({ ...g, options: g.options.filter((m) => `${g.label} ${displayName(m)} ${m.id} ${m.tags?.map((tag) => tag.text).join(' ') || ''}`.toLowerCase().includes(q)) })).filter((g) => g.options.length)
   const paneValue = pane === 'model' ? modelId : slot ? (defaultModelIds?.[slot] || '') : ''
   const selectDefault = (slot: DefaultModelSlot, id: string): void => {
-    if (lockedModel(id)) { setLockTip(id); return }
+    const target = id || cloudDefaultFor(slot)
+    if (target && lockedModel(target)) { setLockTip(target); return }
     onDefaultModelChange?.(slot, id)
     cancelHover()
     setPane(null)
@@ -601,12 +591,12 @@ export const ModelPill: React.FC<{
     cancelHover(); setPane(null); setQuery('')
   }
 
-  const canUpgrade = typeof window !== 'undefined' && !!window.tangu?.openPayCenter
+  const canUpgrade = canOpenUpgrade()
   const openUpgrade = (): void => { setPillOpen(false); void window.tangu?.openPayCenter?.({ entry: 'other' }) } // entry:下单入口(遥测 v3),模型锁的升级不属额度提示
   /** 选中了当前档位用不了的模型:不选,就地说明。原生菜单那两条路答回后菜单已收,改弹一张原生小卡;没有原生面就回到网页菜单里那一行下面说。 */
   const lockedPicked = (id: string): void => {
     const model = all.find((m) => m.id === id) || modelsResponse?.models.find((m) => m.id === id)
-    const name = model?.name || modelName(id)
+    const name = model ? displayName(model) : modelName(id)
     if (nativeSheetPresenter()) {
       void runNativeSheetMenu({ title: name, sections: [{
         items: canUpgrade ? [{ id: 'upgrade', label: t('pill.lockUpgrade'), run: openUpgrade }] : [{ id: 'locked', label: lockedNote(model) }],
@@ -617,31 +607,53 @@ export const ModelPill: React.FC<{
     setPillOpen(true); setPane('model'); setLockTip(id)
   }
 
+  const thinkingField = (c: ReturnType<typeof thinkingChoices>, mode = current?.thinkingMode): PickerField => {
+    const option = (lv: Thinking) => ({ value: lv, label: c.toggle && lv !== 'off' ? t('pill.thinkingOn') : effortDisplay(lv, t) })
+    const options = c.fixed ? [] : c.visible.map(option)
+    const extra = c.all.filter(l => !c.visible.includes(l)).map(option)
+    return { id: 'thinking', label: mode === 'prefix' ? t('pill.promptEffort') : t('pill.rowEffort'), value: isUltra ? 'ultra' : c.fixed && allowUltra ? 'max' : c.level, groups: [
+      { label: '', options: [
+        ...options,
+        ...(allowUltra && c.fixed ? [{ value: 'max', label: t('pill.fixedEffort') }] : []),
+        ...(allowUltra ? [{ value: 'ultra', label: t('pill.ultra'), detail: t('pill.ultraTitle') }] : []),
+      ] },
+      ...(extra.length ? [{ label: t('pill.moreEffort'), options: extra }] : []),
+    ] }
+  }
+
   /** 原生呈现的两种形态(模型选择器 / 合并菜单)共用的一份字段:目录、当前值、可选项。 */
   const pickerFields = (): PickerField[] => {
-    const toGroups = (input: ModelPillGroup[]): PickerGroup[] => input.map(g => ({ label: g.label, options: g.options.map(m => ({
-      // 说明段:限时开放中的打头写「限时体验 · 至 11月30日」(原生菜单只有名字 / 说明 / 角标三段字,没地方画标签);旧版标签不显示
-      value: m.id, label: m.name, detail: [trialOf(m) != null ? t('pill.trialDetail', { date: formatDate(trialOf(m)!, { locale }) }) : '', visibleModelTags(m.tags).map(tag => tag.text).join(' · ')].filter(Boolean).join(' · ') || m.description,
-      ...(m.source === 'forsion' && m.multiplier != null ? { badge: `${m.multiplier.toFixed(2)}x${isModelTierLocked(m, multiplierCap, trials, trialNow) ? ` · ${lockedNote(m)}` : ''}` } : {}),
-    })) }))
-    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', groups: toGroups(groups) }]
-    if (onThinkingChange) fields.push({ id: 'thinking', label: t('pill.rowEffort'), value: isUltra ? 'ultra' : effLevel, groups: [{ label: '', options: [
-      ...THINKING_LEVELS.map(lv => ({ value: lv, label: effortDisplay(lv, t) })),
-      ...(allowUltra ? [{ value: 'ultra', label: t('pill.ultra'), detail: t('pill.ultraTitle') }] : []),
-    ] }] })
+    const toGroups = (input: ModelPillGroup[]): PickerGroup[] => input.map(g => ({
+      label: g.label,
+      options: g.options.map(m => {
+        const trial = trialOf(m)
+        const multiplier = m.source === 'forsion' ? formatModelMultiplier(m.multiplier) : undefined
+        const detail = [
+          trial != null && t('pill.trialDetail', { date: formatDate(trial, { locale }) }),
+          ...visibleModelTags(m.tags).map(tag => tag.text),
+          pickerDescription(m, g.label),
+        ].filter(Boolean).join(' · ') || undefined
+        const locked = multiplier && isModelTierLocked(m, multiplierCap, trials, trialNow)
+        return { value: m.id, label: displayName(m), detail, badge: locked ? `${multiplier} · ${lockedNote(m)}` : multiplier }
+      }),
+    }))
+    const fields: PickerField[] = [{ id: 'model', label: t('pill.rowModel'), value: modelId || '', valueLabel: modelName(modelId), groups: toGroups(groups) }]
+    if (onThinkingChange) fields.push(thinkingField(choices))
     if (showFast) fields.push({ id: 'speed', label: t('pill.rowFast'), value: ultrafastOn ? 'ultra' : fastOn ? 'fast' : 'standard', groups: [{ label: '', options: [
       { value: 'standard', label: t('pill.speedStandard') },
       { value: 'fast', label: t('pill.fastTag'), detail: fastText },
       ...(showUltrafast ? [{ value: 'ultra', label: t('pill.ultrafastTag'), detail: ultrafastText }] : []),
     ] }] })
-    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', groups: [
-      { label: '', options: [{ value: '', label: t('pill.followCloudDefault') }] }, ...toGroups(groupCatalog(slotModels(slot))),
+    if (onDefaultModelChange) for (const { slot, label } of slotRows) fields.push({ id: slot, label, value: defaultModelIds?.[slot] || '', valueLabel: slotLabel(slot), groups: [
+      { label: '', options: [{ value: '', label: followLabel(slot) }] }, ...toGroups(groupCatalog(slotModels(slot))),
     ] })
-    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', groups: [{ label: '', options: [
+    if (ctx) fields.push({ id: 'context', label: t('pill.rowContext'), value: ctx.selected || 'custom', valueLabel: ctx.selected ? undefined : fmtWindow(ctx.current), groups: [{ label: '', options: [
       { value: 'default', label: t('pill.ctxDefault', { n: fmtWindow(ctx.defaultTokens) }), detail: t('pill.ctxHint', { n: fmtWindow(ctx.defaultTokens) }) },
       ...(ctx.altTokens ? [{ value: 'alt', label: fmtWindow(ctx.altTokens) }] : []),
       ...(ctx.maxTokens ? [{ value: 'max', label: t('pill.ctxMax', { n: fmtWindow(ctx.maxTokens) }) }] : []),
     ] }] })
+    // 当前值的显示名一并给原生端:当前值可能不在选项里(被偏好藏起、已下架、自定义 ID),原生端不再拿原值顶上
+    for (const f of fields) f.valueLabel ||= f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label
     return fields
   }
   /** 把原生答回的改动落到调用方(两种形态同一条路)。 */
@@ -651,7 +663,8 @@ export const ModelPill: React.FC<{
     if ('model' in changes && lockedModel(changes.model)) { lockedPicked(changes.model); changes = { ...changes }; delete changes.model }
     if ('model' in changes) patch.modelId = changes.model
     if ('thinking' in changes) {
-      patch.thinkingLevel = changes.thinking === 'ultra' ? 'max' : changes.thinking as Thinking
+      patch.thinkingLevel = changes.thinking === 'ultra' || (isUltra && toggle && changes.thinking === 'medium')
+        ? 'max' : changes.thinking as Thinking
       if (allowUltra) patch.ultra = changes.thinking === 'ultra'
     }
     if (Object.keys(patch).length) {
@@ -660,7 +673,8 @@ export const ModelPill: React.FC<{
     }
     if ('speed' in changes) onFastChange?.(changes.speed === 'ultra' ? 'ultra' : changes.speed === 'fast')
     for (const { slot } of slotRows) if (slot in changes) {
-      if (lockedModel(changes[slot])) lockedPicked(changes[slot])
+      const target = changes[slot] || cloudDefaultFor(slot)
+      if (target && lockedModel(target)) lockedPicked(target)
       else onDefaultModelChange?.(slot, changes[slot])
     }
     // 原生菜单填不了数,自定义只在网页面板里;这里只有默认 / 另一档(512k 或 272k)/ 最大
@@ -673,13 +687,18 @@ export const ModelPill: React.FC<{
         ...(g.label ? { title: g.label } : {}),
         // 条目 id 用序号:原生那边 id 最长 160 字符,模型 id 不保证;答回的 id 只在这份快照里找回条目
         items: g.options.map((o, oi): SheetMenuItem => ({
-          id: `${f.id}:${gi}:${oi}`, label: o.label, detail: [o.detail, o.badge].filter(Boolean).join(' · ') || undefined,
+          id: `${f.id}:${gi}:${oi}`, label: o.label, detail: [o.badge, o.detail].filter(Boolean).join(' · ') || undefined,
+          ...(f.id === 'model' ? { searchText: o.value } : {}),
           checked: o.value === f.value, run: () => applyChanges({ [f.id]: o.value }),
         })),
       })).filter((s) => s.items.length)
+      if (f.id === 'thinking' && kids.length > 1) {
+        const extra = kids.pop()!
+        kids[0].items.push({ id: 'effort-more', label: t('pill.moreEffort'), children: [{ items: extra.items }] })
+      }
       const last = kids.length - 1
       return {
-        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? label : f.groups.flatMap((g) => g.options).find((o) => o.value === f.value)?.label,
+        id: `field:${f.id}`, label: f.label, detail: f.id === 'model' ? (baseName ? label : f.valueLabel || label) : f.valueLabel,
         children: f.id === 'model' && footnote && last >= 0 ? [...kids.slice(0, last), { ...kids[last], footer: footnote }] : kids,
         ...(f.id === 'model' ? { search: { placeholder: t('pill.nativeSearch'), empty: t('pill.noModels') } } : {}),
       }
@@ -714,9 +733,29 @@ export const ModelPill: React.FC<{
     const present = modelPickerPresenter()
     if (!present || open) { if (capsule) capsule.toggle(); else setPillOpen(!open); return }
     const fields = pickerFields()
+    const palette = readNativeTheme()
     const request: ModelPickerRequest = { title: t('input.selectModel'), fields, footnote,
-      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced') },
-      theme: { dark: document.documentElement.dataset.mode === 'dark', accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() },
+      labels: { done: t('pill.nativeDone'), search: t('pill.nativeSearch'), empty: t('pill.noModels'), back: t('pill.nativeBack'), advanced: t('pill.rowAdvanced'), retired: t('model.retired') },
+      // Older hosts use accent directly for text. Newer sheets also read the surfaces.
+      theme: { ...palette, accent: palette.accentInk ?? palette.accent },
+    }
+    // A dedicated native sheet can change the model and the effort together.
+    // Reuse the same choices for models with identical capabilities.
+    if (onThinkingChange) {
+      const variants: PickerField[] = []
+      const indices = new Map<string, number>()
+      const map = new Map(all.map(m => [m.id, m]))
+      for (const option of fields[0].groups.flatMap(g => g.options)) {
+        const variant = thinkingField(thinkingChoices(map.get(option.value), requested), map.get(option.value)?.thinkingMode ?? 'native')
+        const key = JSON.stringify(variant)
+        if (!indices.has(key)) { indices.set(key, variants.length); variants.push(variant) }
+        option.thinkingIndex = indices.get(key)
+      }
+      request.thinkingVariants = variants
+      // Preserve the raw preference across model changes, even when both models
+      // render different effective values for it. The native UI reads the variant.
+      const initial = fields.find(f => f.id === 'thinking')!
+      if (!isUltra && all.some(m => m.id === modelId)) initial.value = requested
     }
     const call = new AbortController()
     nativeCall.current = call; setNativeOpen(true); setPillOpen(true)
@@ -752,7 +791,7 @@ export const ModelPill: React.FC<{
         aria-expanded={expanded}
         onClick={() => { void openPicker() }}
       >
-        {isUltra && <span ref={streaksRef} className="pill-ultra-streaks" aria-hidden="true">{[0, 1, 2, 3].map((i) => <i key={i} />)}</span>}
+        {isUltra && <span ref={sheenRef} className="pill-ultra-sheen" aria-hidden="true" />}
         {icon === undefined ? <Bot size={13} /> : icon}
         {compact ? (
           <span className="model-pill-compact" aria-hidden="true">
@@ -796,10 +835,16 @@ export const ModelPill: React.FC<{
               <div className={`cm-advanced-reveal${advanced ? ' is-open' : ''}`} aria-hidden={!advanced}>
                 <div className="cm-advanced-reveal-inner">
                   <div className="cm-advanced-list">
-                    <div className="cm-row cm-row--static">
+                    {showEffort && <div className="cm-row cm-row--static">
                       <span className="cm-row-k">{t('pill.reasoningStrength')}</span>
                       <span className={`cm-row-v${effortCls}`}>{effortText}{effectiveText}</span>
-                    </div>
+                    </div>}
+                    {choices.extras.length > 0 && <button type="button" className="cm-row cm-effort-extra"
+                      role="switch" aria-checked={showExtra} tabIndex={advanced ? 0 : -1}
+                      onClick={() => setShowExtra(!showExtra)}>
+                      <span className="cm-row-k">{t('pill.showEffort', { levels: choices.extras.map(levelText).join(' / ') })}</span>
+                      <span className="cm-row-v" /><MenuKnob on={showExtra} />
+                    </button>}
                     {onDefaultModelChange && slotRows.map(({ slot, label: rowLabel }) => (
                       <button type="button"
                         key={slot}
@@ -887,32 +932,33 @@ export const ModelPill: React.FC<{
             </button>
           )}
 
-          {/* 第三行：ChatGPT 式离散拖动条。Max 单独切换蓝紫渐变 + 星点层；Ultra 把星点换成并行光流(几路子代理同时在跑)。 */}
-          {onThinkingChange && (
+          {/* 第三行：ChatGPT 式离散拖动条。填充 = 强调色提亮一档;Max 过渡到紫,Ultra 再到玫红、橙 + 一道慢光(12-18 方案 3E-1,不发光、不带星)。 */}
+          {onThinkingChange && toggle && <button type="button" className="cm-row" role="switch"
+            aria-checked={effLevel !== 'off'} onClick={() => onThinkingChange(effLevel === 'off' ? 'medium' : 'off', allowUltra ? false : undefined)}>
+            <span className="cm-row-k">{t('pill.thinking')}</span><span className="cm-row-v" /><MenuKnob on={effLevel !== 'off'} />
+          </button>}
+          {onThinkingChange && (fixed || toggle) && allowUltra && <button type="button" className="cm-row" role="switch"
+            title={t('pill.ultraTitle')} aria-checked={isUltra} onClick={() => onThinkingChange('max', !isUltra)}>
+            <span className="cm-row-k">{t('pill.ultra')}</span><span className="cm-row-v" /><MenuKnob on={isUltra} />
+          </button>}
+          {onThinkingChange && !fixed && !toggle && (
             <div className={`cm-effort${effortCls}`} data-effort={isUltra ? 'ultra' : effLevel}>
               <div className="cm-effort-head">
                 <span>{t('pill.rowEffort')}</span>
                 <span key={isUltra ? 'ultra' : effLevel} className="cm-effort-value">{effortText}{effectiveText}</span>
               </div>
-              <div className="cm-effort-ends"><span>{t('pill.faster')}</span><span>{t('pill.smarter')}</span></div>
+              {adjustment && <div className="cm-fast-note">{adjustment}</div>}
+              {current?.thinkingMode === 'prefix' && <div className="cm-fast-note">{t('pill.promptNote')}</div>}
+              {!choices.known && <div className="cm-fast-note">{t('pill.unknownEffort')}</div>}
+              {(levels.length > 1 || allowUltra) && <>
               <div className="cm-effort-slider-wrap">
                 <span className="cm-effort-track" aria-hidden="true">
                   <span className="cm-effort-range" style={{ width: effortPct }} />
-                  {isMax && !isUltra && (
-                    <span className="cm-effort-sparkles">
-                      {Array.from({ length: 10 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
-                  {isUltra && (
-                    <span className="cm-effort-streaks">
-                      {Array.from({ length: 4 }, (_, i) => <i key={i} />)}
-                    </span>
-                  )}
                   <span className="cm-effort-ticks">
-                    {THINKING_LEVELS.map((lv, i) => (
+                    {levels.map((lv, i) => (
                       <i
                         key={lv}
-                        className={`${i <= effortIndex ? ' is-on' : ''}${supportedThinking && !supportedThinking.includes(lv) ? ' is-unsupported' : ''}`}
+                        className={i <= effortIndex ? 'is-on' : ''}
                         style={{ left: `${(i / lastStop) * 100}%` }}
                       />
                     ))}
@@ -932,16 +978,17 @@ export const ModelPill: React.FC<{
                   value={effortIndex}
                   aria-label={t('pill.reasoningStrength')}
                   // Ultra 格念完整说明(含额度提示):title 读屏不可靠,可见说明行另经 aria-describedby 关联
-                  aria-valuetext={isUltra ? t('pill.ultraTitle') : `${effortText}${supportedThinking && !supportedThinking.includes(effLevel) ? ` ${t('pill.thinkUnsupported')}` : ''}`}
+                  aria-valuetext={isUltra ? t('pill.ultraTitle') : adjustment || effortText}
                   aria-describedby={isUltra ? ultraNoteId : undefined}
                   title={isUltra ? t('pill.ultraTitle') : t(thinkingLabelKey(effLevel))}
                   onChange={(e) => {
-                    const stop = effortStopAt(Number(e.currentTarget.value), allowUltra)
+                    const stop = effortStopAt(Number(e.currentTarget.value), allowUltra, levels)
                     if (allowUltra) onThinkingChange(stop.level, stop.ultra)
                     else onThinkingChange(stop.level)
                   }}
                 />
               </div>
+              </>}
               {isUltra && <div id={ultraNoteId} className="cm-effort-note">{t('pill.ultraNote')}</div>}
             </div>
           )}
@@ -987,60 +1034,16 @@ export const ModelPill: React.FC<{
                       className={`menu-item${paneValue ? '' : ' active'}`}
                       onClick={() => selectDefault(slot, '')}
                     >
-                      <span className="grow">{slotLabel(slot)}</span>
+                      <span className="grow">{followLabel(slot)}</span>
                       <span className="mi-check">{paneValue ? '' : '✓'}</span>
                     </button>
                   )}
-                  {paneGroups.map((g, index) => (
-                    <React.Fragment key={g.key || g.label}>
-                      {g.source && paneGroups[index - 1]?.source !== g.source && <div className="menu-source">{t(g.source === 'forsion' ? 'model.group.forsion' : 'model.group.direct')}</div>}
-                      {g.label && <div className="menu-section">{g.label}</div>}
-                      {g.options.map((m) => {
-                        const locked = isModelTierLocked(m, multiplierCap, trials, trialNow)
-                        const trialAt = locked ? null : trialOf(m)
-                        const description = trialAt != null ? trialTipText(m, trialAt) : m.description
-                        return (
-                          <React.Fragment key={m.id}>
-                            <button type="button"
-                              className={`menu-item model-menu-option${m.id === paneValue ? ' active' : ''}${locked ? ' is-locked' : ''}`}
-                              title={description}
-                              aria-disabled={locked || undefined}
-                              aria-expanded={locked ? lockTip === m.id : undefined}
-                              onClick={() => {
-                                // 用不了的:不选中,在这一行下面说明(再点一次收起);键盘回车同一条路
-                                if (locked) { setLockTip((prev) => prev === m.id ? null : m.id); return }
-                                if (pane === 'model') { onSelect(m.id); setPillOpen(false) }
-                                else if (slot) selectDefault(slot, m.id)
-                              }}
-                            >
-                              {/* 名字是这一行的主信息:锁住的行把「升级后可用」放到名字下面,别把名字挤成「Claude…」 */}
-                              {locked || trialAt != null ? (
-                                <span className="grow model-lock-name">
-                                  <ModelNameLabel text={m.name} detail={description} />
-                                  {locked
-                                    ? <span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span>
-                                    : <span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt!)}</span>}
-                                </span>
-                              ) : <ModelNameLabel className="grow" text={m.name} detail={description} />}
-                              {m.source && <ModelMetadata model={{ source: m.source, tags: m.tags, multiplier: m.multiplier }} />}
-                              <span className="mi-check">{m.id === paneValue ? '✓' : ''}</span>
-                            </button>
-                            {locked && lockTip === m.id && (
-                              <div className="cm-lock-tip" role="note">
-                                <div className="menu-section cm-foot">{lockTipText(m)}</div>
-                                {canUpgrade && (
-                                  <button type="button" className="menu-item cm-lock-upgrade" onClick={openUpgrade}>
-                                    <span className="grow">{t('pill.lockUpgrade')}</span>
-                                    <ArrowUpRight size={12} aria-hidden="true" />
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </React.Fragment>
-                        )
-                      })}
-                    </React.Fragment>
-                  ))}
+                  <ModelOptionList groups={paneGroups} value={paneValue || ''} nameOf={displayName} lock={lock}
+                    lockTip={lockTip} onLockTip={setLockTip} onUpgrade={canUpgrade ? openUpgrade : undefined}
+                    onPick={(id) => {
+                      if (pane === 'model') { onSelect(id); setPillOpen(false) }
+                      else if (slot) selectDefault(slot, id)
+                    }} />
                   {!paneGroups.length && <div className="menu-section">{t('pill.noModels')}</div>}
                   {/* 模型与服务(11-26):从模型菜单直达设置里加 / 管模型 */}
                   {pane === 'model' && <button type="button" className="menu-item cm-manage-models" onClick={() => { setPillOpen(false); useApp.getState().openSettings('model/m-display') }}>

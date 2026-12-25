@@ -10,6 +10,31 @@ The Chat Box's card surface, input, action bar and submit button are maintained 
 
 ## Using it in plugins
 
+### Cards and grouped rows with ctx.ui.mountSurface
+
+Open Settings → Developer options → Component gallery in developer mode to preview colors, motion and component options, and copy examples. Preview settings stay local. Feature-detect the method on older hosts.
+
+Provide an empty mount point and one detached HTML element as `content`. Choose `card` for an individual item (low by default), `group` for a long list (each direct child of `content` is a row), or `list` for a transparent stack. Groups and lists default to flat. Optional `elevation` accepts `flat`, `low`, or `raised`. The user's flat mode takes priority.
+
+```js
+function mountRows(ctx, root, labels) {
+  const content = document.createElement('div')
+  for (const label of labels) {
+    const row = document.createElement('div')
+    row.textContent = label
+    content.append(row)
+  }
+  if (!ctx.ui?.mountSurface) {
+    root.append(content)
+    return () => content.remove()
+  }
+  const surface = ctx.ui.mountSurface(root, { type: 'group', content })
+  return () => surface.dispose()
+}
+```
+
+Use `handle.update({ elevation: 'low' })` to keep the current rows and listeners or supply a new detached `content` to replace them. Call `dispose()` and clean up your own listeners on view teardown. Replacement at the same mount point and plugin disable also release the old surface. Use the host APIs for menus, dialogs and drag feedback so the host manages their temporary elevation.
+
 `ctx.ui?.mountChatBox` mounts into your plugin's own View and needs no React. It currently supports text input, model selection, thinking level and keyboard submission, plus three slots: a toolbar, suggestions and text insertion. Attachments, commands, approvals and run controls belong to the session orchestrator; behaviour that isn't wired up is not shown.
 
 For the whole "new chat" composer (the Home one: attachments, mode, project bar, run location, voice, calls), use `ctx.tangu?.mountComposer`. The host component is `NewChatComposer` in `desktop/frontend/src/views/newChatComposer.tsx`; the built-in Home and plugin mounts use the same one, and sending always has the host create the session and switch to Tangu.
@@ -248,7 +273,7 @@ Settings → Appearance has three switches the user turns on or off one by one (
 - Use only `var(--text)`, `--text-light`, `--text-muted` and `--text-faint` for text and line icons. Do not hard-code colors or add your own `opacity` to mark secondary content: the host fades the left sidebar by fading those variables. Use semantic colors such as `--accent-ink` and `--danger` for state (unread, error, running); they do not fade.
 - Mark the selected row of a left-sidebar list with `aria-selected="true"` or `aria-current` (the `.active`, `.on` and `.is-on` classes also work) so the host keeps it at full strength. Do not put `.on` on a container that wraps a whole panel, or nothing inside it will recede. Rows from `registerListSource` are drawn by the host and need nothing.
 - For long-form reading text, use `line-height: var(--reading-line-height, 1.6)` and a paragraph gap of `var(--reading-paragraph-gap, 0.3em)`; the fallbacks are the values with the switch off. Lists, forms, cards and tables are interface text and do not use these tokens. Content mounted through `ctx.ui.mountMarkdownEditor`, `ctx.app.mountBlocks` or `ctx.tangu.mountChat` follows automatically.
-- Do not add an entrance animation on the view root (the host already fades the main view in once when switching). Use `--duration-fast`, `--duration-base`, `--duration-slow` and `--ease-surface` for transitions inside the view, and turn them off under `prefers-reduced-motion`.
+- Do not add an entrance animation on the view root (the host already fades the main view in once when switching). Use `--duration-fast`, `--duration-base`, `--duration-slow` and `--ease-surface` for transitions inside the view; with reduced motion keep colour and opacity changes and drop movement, scaling and anything with a delay.
 - The switches belong to the user: do not read or write `forsion_calm_*` or `<html data-calm-*>`, and do not ship a private switch of the same kind. Pages inside an iframe or webview cannot see host variables and will not fade.
 
 ### A whiteboard layer over your own content (2026-10-10)
@@ -364,6 +389,7 @@ else { f.el.append(card); card.querySelector('.head').dataset.floatDrag = '' }
 - There is one stacking table (DESIGN §3, floats and layers): view floats < Space floats (inside the Space area, only above its splitters) < window floats < menus / popovers < guide tips < dialogs < command palette. Don't write literal z-index values; use `var(--z-*)` if you must.
 - Wrong shapes (unknown `scope`, `'view'` without a connected `host`, unknown `anchor` / `role`) throw `TypeError` synchronously. A disabled plugin gets a handle that does nothing.
 - Desktop-level floats (a capsule over other apps) are host-only: there is no `'desktop'` scope here, and don't open OS windows of your own for them.
+- For a link to a registered view, pass the click to `ctx.workspace.open(viewId, { event })`. The workbench supplies the editable preview, history and actions. See [link destinations](./plugin-development.en.md) for `mode`.
 - When what should float is your whole registered **view** (not a card you draw), use `ctx.workspace.open(viewId, { layer: { float: 'space' } })`: the same scopes and anchors, with the card head and "Show in main panel" drawn by the host. See "One way to open views" in [Plugin development](./plugin-development.md) (2.13.8+).
 
 ### Settings parts (2026-10-17)
@@ -392,7 +418,7 @@ if (!page) drawOwnPage(el)
 | `value` | A read-only value (a string the plugin formats) | Stays on the right |
 | `button` | `buttons: [...]`, `kind` is `primary` / `ghost` (default) / `danger`, optionally with `confirm` | One button stays on the right; two or more move to the next line and fill it |
 | `input` | An input, optionally with one button (`onClick(text)`) | Moves to the next line and fills it |
-| `segmented` | A segmented control for switching a setting | Stays segmented if it fits |
+| `segmented` | A segmented control for switching a setting, drawn as the same pill as view modes; give one option `disabled: true` to grey out just that one | Stays segmented if it fits |
 | `select` | A dropdown | Moves to the next line and fills it |
 | `choice` | "Picking runs it": a row of buttons on desktop | One button (labelled `button`) + a half sheet; native half sheet on Android, the host's half sheet in the mobile web shell |
 | `stepper` | − value +, optionally with one button (`onClick(n)`) | Moves to the next line |
@@ -423,7 +449,7 @@ These APIs reuse the native model picker, and the selection stays a local draft 
 
 ### Record fields (2026-10-17)
 
-`ctx.ui?.mountRecord` mounts the field list from the host calendar's event card (title, time summary with its editor, other properties) into the plugin's own card. The component is `RecordFields` in the app-level `views/calendar/EventCard`, the same one the built-in calendar card uses. Edits write to the table through the same path as `ctx.databases.setCell`, sharing data with any open table view. The plugin owns the frame, close button, Open / Delete actions and positioning. Only plugins that declare `databases` get it; a `path` that is not a table in the vault or a missing `rowId` throws `TypeError` synchronously. `dateCol` must be a date column and is ignored otherwise. A deleted row or a vault switch renders nothing; overlays (read-only tables) and `readOnly: true` show values only. The handle has `update(patch)` and `dispose()`; after `dispose()` the element is yours again, and the host unmounts on plugin disable or reload. Since 2026-10-24, `body: true` adds the record's Markdown body editor below the fields; it is the same body and write path as "Open record" in a table, and only appears for writable classic tables (not note views, overlays or `readOnly`). `hideColumns` lists property column ids to leave out, such as a done column the plugin already draws as a checkbox. Rows in `ctx.databases` snapshots carry `hasBody: true` when the body is not empty. Older hosts ignore all three.
+`ctx.ui?.mountRecord` mounts the field list from the host calendar's event card (title, time summary with its editor, other properties) into the plugin's own card. The component is `RecordFields` in the app-level `views/calendar/EventCard`, the same one the built-in calendar card uses. Edits write to the table through the same path as `ctx.databases.setCell`, sharing data with any open table view. The plugin owns the frame, close button, Open / Delete actions and positioning. Only plugins that declare `databases` get it; a `path` that is not a table in the vault or a missing `rowId` throws `TypeError` synchronously. `dateCol` must be a date column and is ignored otherwise. A deleted row or a vault switch renders nothing; overlays (read-only tables) and `readOnly: true` show values only. The handle has `update(patch)` and `dispose()`; after `dispose()` the element is yours again, and the host unmounts on plugin disable or reload. Since 2026-10-24, `body: true` adds the record's Markdown body editor below the fields; it is the same body and write path as "Open record" in a table, and only appears for writable classic tables (not note views, overlays or `readOnly`). Page links in the body complete as you type and open beside the view (2026-12+). `hideColumns` lists property column ids to leave out, such as a done column the plugin already draws as a checkbox. Rows in `ctx.databases` snapshots carry `hasBody: true` when the body is not empty. Older hosts ignore all three.
 
 ```js
 ctx.ui?.mountRecord?.(el, { path, rowId, dateCol, readOnly })
@@ -447,6 +473,8 @@ useViewModes(leaf.id, { modes, value, onChange })
 ```jsx
 <ViewModeSwitch spec={{ modes, value, onChange }} />
 ```
+
+When passing `spec` directly to the native component, use the optional `onReselect(value)` prop to handle a repeat selection. This leaves `onChange` for changes only.
 
 Plugin views use `ctx.ui?.setViewModes?.(el, spec)`: `el` is the element `mount()` received, and `spec` has the shape below, where `icon` is a name from the plugin icon vocabulary (`audio-lines` / `notebook-pen` / `list-checks` are new). The handle is `{ set(id), update(patch), actions, dispose() }`: `set` moves only the switch and doesn't call `onChange`; `actions` is the empty slot at the right end of the same row, so move your toolbar buttons there and the whole view keeps a single head row. Calling it again on the same view replaces the previous one; the host takes it back on plugin disable / reload / view close. Fewer than 2 or more than 4 modes throws synchronously. Older hosts lack the method: keep your own tabs.
 
@@ -485,7 +513,7 @@ if (!tip) exportBtn.title = '导出'
 tip?.dispose()
 ```
 
-For your own motion, use the host's motion tokens instead of literal durations (the host's `check:motion` enforces this for built-in styles): `--ease-surface` (enter), `--ease-exit` (leave, accelerating away), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms), `--collapse-duration` / `--collapse-ease` for collapsing, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms, `--tip-enter` / `--tip-exit`, `--hovercard-enter` / `--hovercard-exit`. Leaving is shorter than entering; interruptible states use `transition`, not `keyframes`; don't tween width, height, padding or margin (use the collapse below or `transform` for size changes); don't write `transition: all`; things that are created, restored or scrolled into view don't animate in; with reduced motion keep colour and opacity changes and drop translation and scale.
+For your own motion, use the host's motion tokens instead of literal durations (the host's `check:motion` enforces this for built-in styles): `--ease-surface` (enter), `--ease-exit` (leave, accelerating away), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms), `--collapse-duration` / `--collapse-ease` for collapsing, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms, `--tip-enter` / `--tip-exit`, `--hovercard-enter` / `--hovercard-exit`. Leaving is shorter than entering; states that can be interrupted use `transition`, not `keyframes`, as long as the node stays; when every redraw replaces the node it is the other way round (a `transition` has nothing to start from), so use `keyframes` and attach them only when the change has just happened; don't tween width, height, padding or margin (use the collapse below or `transform` for size changes); don't write `transition: all`; things that are created, restored or scrolled into view don't animate in; with reduced motion keep colour and opacity changes, drop translation and scale, and attach nothing that has a delay (the host cuts durations, not delays). Which moments should move, with an example to copy: [Plugin development](./plugin-development.en.md#motion-every-view-you-draw-needs-it-2026-12-24), "Motion".
 
 ### Motion the host applies for you (2026-10-25)
 
@@ -557,8 +585,8 @@ Plugins can't get the host's React components (one React instance isn't shared a
 
 | API | Host component | Contract |
 | --- | --- | --- |
-| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` shell + `OverlayAt` (Android: `runNativeSheetMenu`) | Rows `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`, `{ separator: true }`, `{ section }`; if any row has an icon, rows without one keep an empty slot of the same width; leading / trailing / adjacent separators and empty sections are removed automatically; `opts.keepOpen` + handle `update(entries)`; `opts.onClose`. |
-| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | Native `<dialog>` + `showModal`, looking like the notes ConfirmDialog (420 / 560px, `--radius-lg`, card background, `--card-shadow`); Android confirmations use `presentNativeConfirm` | Primary button on the right; with `danger` it is red and focus lands on "Cancel"; Enter = primary button; Esc / backdrop = cancel; `run` returning `false` keeps it open; the cleanup from `mount(el)` runs on close. |
+| `ctx.ui.contextMenu(x, y \| { anchor, align, side }, entries, opts?)` | `.ctx-menu` shell + `OverlayAt`. Android uses the native sheet for single picks. With `keepOpen`, the host renders a web menu. Calling `update` while the sheet is open switches to the web menu and discards any late sheet result. | Rows `{ label, run, icon?, shortcut?, checked?, disabled?, danger? }`, `{ separator: true }`, `{ section }`; if any row has an icon, rows without one keep an empty slot of the same width; leading / trailing / adjacent separators and empty sections are removed automatically; `opts.keepOpen` + handle `update(entries)`; `opts.onClose`. |
+| `ctx.ui.confirm(opts)` / `ctx.ui.openDialog(opts)` | Native `<dialog>` + `showModal`, looking like the notes ConfirmDialog (420 / 560px, `--radius-lg`, card background, `--card-shadow-front`); Android confirmations use `presentNativeConfirm` | Primary button on the right; with `danger` it is red and focus lands on "Cancel"; Enter = primary button; Esc / backdrop = cancel; `run` returning `false` keeps it open; the cleanup from `mount(el)` runs on close. |
 | `ctx.ui.mountControl(el, { type, size: 'toolbar', … })` | Segmented = `ViewModeSwitch` (the view-mode capsule); dropdown = a 28px text button + `.ctx-menu` listbox (native drawer on Android) | Segmented takes 2–5 items; dropdowns with 6 or more items get search; a click moves the selection first, then calls `onChange`, and `update({ value })` makes the plugin's value win. |
 | `ctx.ui.popover(anchor, { mount, side, align })` | `.ui-popover` shell, placed with `clampMenu` + `zoomOf` | Anchored, clamped to edges, interface-zoom aware; closes on Esc / outside click / blur; one at a time. |
 | `ctx.ui.icon(name, { size })` | The `PLUGIN_ICONS` vocabulary (the 30 Space names are merged in) | Returns a new `<svg>`; a name outside the vocabulary → null plus one console warning (plugin id + name, with close matches); Spaces / lists fall back as before (stacked squares / file). The first call for a name returns the element sized but empty and fills its paths in a microtask, before the next paint (2026-11-15+): append it as it is; for more copies call it again instead of `cloneNode` / reading `outerHTML` in the same tick. |

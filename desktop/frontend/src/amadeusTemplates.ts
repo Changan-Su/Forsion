@@ -109,7 +109,7 @@ const pageShape = (page: TemplatePage): string => JSON.stringify([page.manifest.
 /** 读模板。有插件的模板处理器(ctx.registerTemplateProcessor)时,先把**原文**交给它们(宿主替换变量之前);
  *  谁都没改 = 照旧 readPage(一字不差的老路)。某个处理器抛错 = null:这次插入作废(已提示),什么都不写。 */
 async function readTemplatePage(templatePath: string, targetPath: string, kind: TemplateFlowKind): Promise<TemplatePage | null> {
-  // readPage 先读:它是正典(v1 侧车 / v2 目录这类老格式在这一步迁成 v3 落盘),也照旧负责「缺文件就抛」。
+  // readPage 先读:它是正典(v1 侧车 / v2 目录这类老格式在这一步于内存里迁成 v3,只读不落盘),也照旧负责「缺文件就抛」。
   const page = await amadeus.readPage(templatePath)
   if (!hasTemplateProcessors()) return page
   // 交给插件的「原文」= 盘上那份 —— 前提是它解析出来就是 readPage 那份;对不上(老格式没迁成等)就用正典重新编出来的源码。

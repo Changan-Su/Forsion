@@ -15,7 +15,7 @@ const img = n => `${imageBase}${n}-480.jpg`
 const cases = [
   { key: 'user-dinner', kind: 'compare', name: '朋友聚餐：改人数、换菜、采购量联动', preset: 'chat', prompt: '周六请朋友来家里吃饭，暂定4个人，可能增加到6个。我想在咖喱鸡、番茄炖牛肉、香菇豆腐里挑一个主菜，再配西兰花和拍黄瓜。帮我安排一下。我想自己切换主菜和人数，买菜用量能跟着变，买完的东西可以打勾。用量按家常估算即可。' },
   { key: 'user-moving', kind: 'list', name: '搬宿舍：逐项勾选、复制与刷新恢复', preset: 'chat', prompt: '下周我要搬宿舍，一个人、两个行李箱，没有车。从今天到搬完，帮我整理一份实用的待办清单，分成提前准备、搬家当天、入住以后。我想做完一项就勾掉一项，还能复制发给家人。控制在12项左右，不需要替我设提醒或联系别人。' },
-  { key: 'user-study', kind: 'list', name: '复习计划：真实追问、调整约束', preset: 'chat', prompt: '我还有一周考线性代数，矩阵运算还行，特征值和特征向量很不熟。每天能学40分钟，帮我安排7天复习，任务要具体，做完能勾掉。最后给我一个继续细化第一天练习的入口，我想先看总体再决定。' },
+  { key: 'user-study', kind: 'list', name: '复习计划：勾两项后自然续排、卡内追问', preset: 'chat', prompt: '我还有一周考线性代数，矩阵运算还行，特征值和特征向量很不熟。每天能学40分钟，帮我安排7天复习，任务要具体，做完能勾掉。最后给我一个继续细化第一天练习的入口，我想先看总体再决定。' },
   { key: 'user-photos', kind: 'pick', images: [1, 4, 13], name: '旅行相册封面：实际看图、并列查看和放大', prompt: `我想给旅行相册挑一张安静、适合放标题的封面。这三张是候选：${[1, 4, 13].map(img).join(' ，')}。帮我看看哪张合适，把图片放在一起方便比较，能点开放大，我想自己选。说清各自适合把标题放哪里，附上来源。` },
   { key: 'user-research', kind: 'compare', name: '选笔记工具：官方网页检索、摘要与来源', prompt: '我在选个人笔记工具，主要写中文学习笔记，经常离线，希望以后能方便导出。请查 Obsidian 和 Notion 的官方资料，按离线使用、数据存放、导出格式比较一下，给一个建议。把依据的网页放在回答里，摘要可以展开，我想点开核实。不要只凭旧印象回答，不用查价格。' },
   // Pool only: drawn by --intelligent-random, never part of the fixed five.
@@ -52,7 +52,17 @@ async function api(route, method = 'GET', body) {
   const value = await r.json(); assert.ok(r.ok, `${route}: ${r.status}`); return value
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
-const parse = value => { try { return typeof value === 'string' ? JSON.parse(value) : value } catch { return null } }
+// 12-07 起网页能写的字段在不可信围栏里(tangu-agent/src/tools/webFence.ts):围栏外的 JSON 与围栏里的网页字段合回一个对象;
+// fencedText 取围栏里的正文(web_fetch 的正文、浏览器结果的网页字段),长度只按它算。
+const FENCE_RE = /\nThe (web_data_[0-9a-zA-Z]+) block below[^\n]*\n<\1>\n([\s\S]*?)\n<\/\1>/
+const fencedText = value => FENCE_RE.exec(String(value))?.[2]
+const parse = value => {
+  try {
+    if (typeof value !== 'string') return value
+    const m = FENCE_RE.exec(value)
+    return m ? { ...JSON.parse(value.slice(0, m.index)), ...JSON.parse(m[2]) } : JSON.parse(value)
+  } catch { return null }
+}
 const succeeded = receipt => !receipt.isError && receipt.success !== false && !/^Error:/i.test(receipt.result) && parse(receipt.result)?.success !== false
 const official = (url, domain) => { try { const host = new URL(url).hostname; return host === domain || host.endsWith(`.${domain}`) } catch { return false } }
 function inspectionCoverage(ev) {
@@ -125,9 +135,13 @@ async function main() {
     for (const label of ['跳过引导', 'Skip']) { const b = win.getByText(label, { exact: true }); if (await b.count()) { await b.first().click(); break } }
     await win.waitForSelector('.dv-groupview:visible'); await enterSpace(win, 'tangu')
     async function open(c) {
-      // The click waits for the row by itself. Probing visibility first loses a race right after a reload,
-      // and the `.dv-edge-left` strip the old probe fell back to no longer exists in the layout engine.
-      await win.locator(`.t2s-srow[data-sel-id="${c.sid}"]`).first().click()
+      // After reload, a missing row can just mean sessions are still loading. Only toggle a closed sidebar.
+      const row = win.locator(`.t2s-srow[data-sel-id="${c.sid}"]:visible`).first()
+      const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      await closed.or(row).first().waitFor()
+      if (await closed.isVisible() && !(await row.isVisible())) await closed.click()
+      await row.waitFor({ state: 'visible' })
+      await row.click()
       await win.locator('.t2c-ta').first().waitFor()
     }
     async function turn(c, result, prompt, click) {
@@ -137,14 +151,14 @@ async function main() {
       const res = await response, req = res.request().postDataJSON()
       assert.equal(req.model_id, MODEL, 'Actual composer selected the requested model')
       assert.ok(req.client_capabilities.includes('intelligent-ui.v1'), 'Actual client advertises native UI')
-      const { runId } = await res.json(), ev = await observeRun(runId)
+      const body = await res.json(), { runId } = body, ev = await observeRun(runId)
       const docs = ev.calls.filter(x => x.name === 'intelligent_ui').flatMap(x => { try { const a = typeof x.arguments === 'string' ? JSON.parse(x.arguments) : x.arguments; return [JSON.parse(a.document)] } catch { return [] } })
-      result.turns.push({ prompt: req.message, client: req.client, model: req.model_id, preset: req.agent_config?.preset || 'work', ms: Date.now() - t0, documents: docs, ...ev })
+      result.turns.push({ prompt: req.message, client: req.client, model: req.model_id, preset: req.agent_config?.preset || 'work', ms: Date.now() - t0, documents: docs, uiState: req.ui_state || null, ...ev })
       save()
       assert.ok(ev.done && !ev.error, `Model completed: ${ev.error || ''}`)
       assert.ok(!/"blocks"\s*:|"document"\s*:/.test(ev.content), 'No raw UI JSON in prose')
       await win.waitForTimeout(700)
-      return { ev, docs }
+      return { ev, docs, req, runId, body }
     }
     async function screenshot(c, suffix, doc) {
       const scroller = win.locator('.t2-stream').first(), box = await scroller.boundingBox()
@@ -203,18 +217,152 @@ async function main() {
           await win.reload(); await open(c)
           check('刷新后保留两项勾选', await win.locator('.intelligent-ui input[type=checkbox]:checked').count() === 2)
         } else if (c.key === 'user-study') {
-          check('复习任务可勾选', await ui.getByRole('checkbox').count() >= 7)
-          check('学习任务按单列排列', await ui.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
-          await ui.getByRole('checkbox').first().check()
+          // #1086 03a: the user ticks two tasks and says nothing about them. The ticks themselves must reach the model,
+          // and the new plan must not schedule them again. The old version restated progress in the message, which passed either way.
           const originalId = await ui.getAttribute('data-document-id')
-          const action = ui.locator('.iui-actions button').filter({ hasNotText: /复制/ }).first()
-          check('存在继续细化的入口', await action.count() > 0)
-          await turn(c, r, null, () => action.click())
-          check('卡内追问真实进入新模型轮次', requests.length === before + 1)
-          const revision = await turn(c, r, '计划要改一下：周三完全没时间，其他六天每天只有20分钟。第一天的练习我已经完成了，请据此重新安排剩下的复习。不要增加总时长。')
-          check('多轮修改后仍有可读答复', await win.locator('.t2-asst-col').last().innerText().then(t => t.length > 50))
-          check('后续回复不清掉原回答已勾任务', await win.locator(`[data-document-id="${originalId}"] input[type=checkbox]`).first().isChecked())
-          check('新清单不把已完成事项变成未勾待办', revision.docs.every(d => d.blocks.filter(b => b.kind === 'checklist').every(b => !/已完成/.test(b.title || '') && b.items.every(i => !/^已完成/.test(i.label)))))
+          const original = win.locator(`[data-document-id="${originalId}"]`).first()
+          const progress = original.locator('.iui-plan-row progress')
+          const isPlan = await progress.count() > 0
+          const current = isPlan ? original.locator('[data-plan="focus"]') : original
+          const total = isPlan ? Number(await progress.getAttribute('max')) : await original.getByRole('checkbox').count()
+          check('复习任务可勾选', total >= 7)
+          const unchecked = current.getByRole('checkbox', { checked: false })
+          if (isPlan) check('展开的清单至少有两项可勾选', await unchecked.count() >= 2)
+          check('学习任务按单列排列', await current.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
+          // Finishing a list moves focus to the next one. Read the label from the same visible box before ticking it.
+          const tickNext = async (choices = unchecked) => {
+            const box = choices.first()
+            const label = await box.evaluate(el => el.labels[0].querySelector('span').firstChild?.textContent?.trim() || '')
+            await box.check()
+            return label
+          }
+          const ticked = [await tickNext(), await tickNext()]
+          r.ticked = ticked
+          const next = await turn(c, r, '接着安排剩下的复习，明天只有20分钟。')
+          check('续问只发起一次模型请求', requests.length === before + 1)
+          const sent = (next.req.ui_state || []).find(s => s.documentId === originalId)
+          r.sentState = sent || null
+          const sentDone = sent ? sent.checklists.flatMap(l => l.items.filter(i => i.done).map(i => i.label)) : []
+          check('续问带上卡片上勾掉的两项', sentDone.length === 2 && ticked.every(t => sentDone.some(s => s.startsWith(t))))
+          // The engine took it: receipt in the response and an injection line for this very run (count and length only).
+          check('引擎回执收下了这张卡', (next.body.uiStateSeen || []).some(x => x.documentId === originalId))
+          const engineLog = (() => { try { return fs.readFileSync(path.join(OUT, 'engine.log'), 'utf8') } catch { return '' } })()
+          check('引擎把卡片状态写进了这一轮的上下文', engineLog.includes(`[intelligent-ui] card state injected run=${next.runId} `))
+          const replyText = `${next.ev.content || ''}\n${JSON.stringify(next.docs)}`
+          check('回复给出了新的安排', /明天|明日|第二天|次日/.test(replyText) && /20/.test(replyText) && (next.docs.length > 0 || String(next.ev.content || '').length > 120))
+          const norm = t => String(t).replace(/[\s，,。.：:；;（）()【】\[\]·、—\-]/g, '')
+          const relisted = ticked.filter(t => next.docs.some(d => (d.blocks || []).some(b => b.kind === 'checklist' && b.items.some(i => norm(i.label).includes(norm(t))))))
+          const proseLines = String(next.ev.content || '').split('\n').filter(line => ticked.some(t => norm(line).includes(norm(t))))
+          r.relisted = relisted
+          check('新计划没把勾掉的两项重新排成待办', relisted.length === 0 && proseLines.every(line => /完成|做完|已勾|✓|☑|✅|done/i.test(line)))
+          check('没有要用户重述进度', !/(完成了哪些|做完了哪些|哪些(已经|已)?完成|进度如何|告诉我.{0,12}(完成|进度))/.test(String(next.ev.content || '')))
+          // turn() sees the engine's done before the transcript necessarily settles. A separate card has no
+          // version marker, so give the renderer the full window before taking the original-card path.
+          const busy = win.locator('.t2c-stop, .t2-asst[data-streaming], .iui-carry-status[data-tone="pending"]')
+          const stub = original.locator('.iui10-stubwrap')
+          const latest = win.locator('.intelligent-ui[data-complete="true"][data-iui-key]:not(.iui10-previous)')
+          const meta = latest.locator('.iui10-meta')
+          const folded = () => original.locator('.iui10-body').evaluateAll(([body]) =>
+            body?.inert && body.getBoundingClientRect().height < 2 && !body.getAnimations().length)
+          const deadline = Date.now() + 10000
+          while (Date.now() < deadline) {
+            if (await stub.count() && await meta.count() && await busy.count() === 0 && await folded()) break
+            await sleep(100)
+          }
+          check('续排回复已结束', await busy.count() === 0)
+          check('后续回复不清掉原回答已勾任务', await original.locator('input[type=checkbox]:checked').count() === 2)
+          // A one-sided version link is a failed assertion, never a reason to fall back to the original.
+          const [heading] = await meta.allTextContents()
+          const versioned = await stub.count() > 0 || heading !== undefined
+          const target = versioned ? latest : original
+          const targetIsPlan = await target.locator('.iui-plan-row progress').count() > 0
+          let targetName = '原卡', ref = sent
+          if (versioned) {
+            check('原卡收成一行版本记录', await stub.locator('.iui10-stub[aria-expanded="false"]').isVisible() && await stub.locator('.iui10-link').isVisible() && await folded())
+            check('原卡没有可勾选的任务', await original.locator('input[type=checkbox]:enabled').count() === 0)
+            const revision = heading?.match(/(第 \d+ 版) · 接续上一版，带入已完成 2 项/)
+            check('最新版接续上一版的两项已完成记录', revision && await latest.count() === 1 && await meta.isVisible())
+            const [, callId, documentId] = JSON.parse(await latest.getAttribute('data-iui-key'))
+            check('最新版的调用和文档可识别', callId && documentId === await latest.getAttribute('data-document-id'))
+            targetName = revision[1]
+            ref = { callId, documentId }
+            if (targetIsPlan) {
+              const history = await latest.locator('.iui-carry-history').allTextContents()
+              check('新版计划把先前勾掉的两项列为历史', sentDone.every(t => history.some(line => line.includes(t))))
+            }
+          }
+          const active = targetIsPlan ? target.locator('[data-plan="focus"]') : target
+          const remaining = active.getByRole('checkbox', { checked: false, disabled: false })
+          check(`${targetName}有下一项可勾选`, await remaining.first().isVisible())
+          // Reopening version 1 changes the action's source, not the card that received the new tick.
+          const tickRef = ref
+          const tickBlock = await remaining.first().evaluate(el => el.closest('[data-block-id]')?.dataset.blockId)
+          const newlyTicked = await tickNext(remaining)
+          // A follow-up either sends immediately or puts a draft in the composer. Ignore copy and local commands.
+          const composeTitle = '放进输入框，改好再发'
+          const followUp = async card => {
+            const actions = card.locator(`.iui-actions button:is(.t2-suggest-chip, [title="${composeTitle}"]):enabled:visible`)
+            const readyBy = Date.now() + 2000
+            while (Date.now() < readyBy && !(await actions.first().isVisible())) await sleep(100)
+            const refine = actions.filter({ hasText: /细化/ })
+            return (await refine.count() ? refine : actions).first()
+          }
+          let action = await followUp(target)
+          if (versioned && !(await action.isVisible())) {
+            // The model may leave the action on version 1. Reopen it without moving the new tick off the latest card.
+            const toggle = stub.locator('.iui10-stub')
+            await center(toggle)
+            await toggle.click()
+            const body = original.locator('.iui10-body[data-open="true"]:not([inert])')
+            await body.waitFor({ state: 'visible', timeout: 3000 })
+            await body.evaluate(async el => { await Promise.allSettled(el.getAnimations().map(a => a.finished)) })
+            check('第 1 版展开后勾选仍只读', await toggle.getAttribute('aria-expanded') === 'true'
+              && await original.locator('input[type=checkbox]:enabled').count() === 0
+              && await original.locator('input[type=checkbox]:checked').count() === 2)
+            action = await followUp(body)
+            targetName = '第 1 版'
+            ref = sent
+          }
+          const available = await action.isVisible()
+          const missing = versioned ? '模型这次没给追问入口（最新版和第 1 版均无）' : '模型这次没给追问入口（在原卡）'
+          check(available ? `${targetName}存在继续细化的入口` : missing, available)
+          await center(action)
+          const draft = await action.getAttribute('title') === composeTitle ? win.locator('.t2c-ta').first() : null
+          if (draft) {
+            // Match the clicked compose button within its own block, even when two actions share a label.
+            const { blockId, index } = await action.evaluate(el => ({
+              blockId: el.closest('[data-block-id]')?.dataset.blockId,
+              index: [...el.closest('.iui-actions').querySelectorAll('button')].filter(b => b.title === el.title).indexOf(el),
+            }))
+            const call = (ref === sent ? ev : next.ev).calls.find(c => c.name === 'intelligent_ui' && c.id === ref.callId)
+            const doc = parse(parse(call?.arguments)?.document)
+            const block = doc?.blocks?.find(b => b.kind === 'actions' && b.id === blockId)
+            const prompt = block?.items.filter(a => a.kind === 'compose')[index]?.prompt?.replace(/\r\n?/g, '\n')
+            check(`${targetName}的追问动作有对应原文`, doc?.id === ref.documentId && prompt)
+            check('追问前输入框为空', !(await draft.inputValue()).trim())
+            await action.click()
+            const filledBy = Date.now() + 3000
+            while (Date.now() < filledBy && await draft.inputValue() !== prompt) await sleep(100)
+            check(`${targetName}将追问原文填入输入框且未自动发送`, await draft.inputValue() === prompt && requests.length === before + 1)
+          }
+          const asked = await turn(c, r, null, () => draft ? draft.press('Enter') : action.click())
+          check('卡内追问真实进入新模型轮次', requests.length === before + 2)
+          if (draft) {
+            // Receipts identify cards, not items. Only count ticks in the matching request from that same turn.
+            const receivedTick = (turn, card, label, blockId) => {
+              const matches = s => s.callId === card.callId && s.documentId === card.documentId
+              if (!label || !turn.body.uiStateSeen?.some(matches)) return false
+              const snapshot = turn.req.ui_state?.find(matches)
+              // Snapshot labels can include a quantity after the visible task text.
+              return snapshot?.checklists.some(list => (!blockId || list.blockId === blockId) && list.items.some(item =>
+                item.done === true && (item.label === label || item.label.startsWith(`${label} `))))
+            }
+            check('草稿追问前已送达原卡勾选的两项', ticked.every(t => receivedTick(next, sent, t)))
+            check('草稿追问送达本次新勾选的第三项', tickBlock && receivedTick(asked, tickRef, newlyTicked, tickBlock))
+          } else {
+            check(`卡内追问不重复带${targetName}的状态`, !(asked.req.ui_state || []).some(s => s.documentId === ref.documentId && s.callId === ref.callId))
+            check('卡内追问写明三项已完成', [...ticked, newlyTicked].every(t => t && asked.req.message.includes(`☑ ${t}`)))
+          }
         } else if (c.kind === 'pick') {
           const expectedImages = c.images.map(img), n = expectedImages.length
           await win.waitForFunction(n => { const imgs = [...document.querySelectorAll('.intelligent-ui img')]; return imgs.length >= n && imgs.every(i => i.complete && i.naturalWidth > 0) }, n, { timeout: 30000 })
@@ -243,7 +391,8 @@ async function main() {
           // the wording). That paragraph alone is 250+ characters, so it must not count toward the length line: with it, a
           // result that holds nothing but the page title reads as retrieved page text.
           const NOTE = "\n\n[note] web_fetch got almost none of this page's text"
-          const textLength = x => { const i = x.name === 'web_fetch' ? x.result.lastIndexOf(NOTE) : -1; return i < 0 ? x.result.length : i }
+          // 有网页围栏(12-07 起)就只数围栏里的正文:前言、标签和尾注都不算页面文字
+          const textLength = x => { const inner = fencedText(x.result); if (inner != null) return inner.length; const i = x.name === 'web_fetch' ? x.result.lastIndexOf(NOTE) : -1; return i < 0 ? x.result.length : i }
           r.retrievedUrls = ev.results.filter(x => ['web_fetch', 'browser_navigate'].includes(x.name) && succeeded(x) && textLength(x) > 400).map(x => {
             const call = ev.calls.find(c => c.id === x.id)
             return parse(x.result)?.url || parse(call?.arguments)?.url

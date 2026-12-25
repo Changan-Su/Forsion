@@ -42,10 +42,8 @@
 /* 顶栏(sticky, top:0)之上不留纸面空隙:top padding 归零,顶栏贴到纸卡最上沿、与正文同底色无缝(见 .amx-toolbar)。 */
 .amx-editor { padding: 0 0 40px; }
 /* 折叠正文缩短文档时的滚动余量；只在交互需要时由 callout.ts 设置。 */
-.am-app.amx-pane.amx-editor::after {
-  content: '';
-  display: block;
-  height: var(--amx-fold-scroll-buffer, 0px);
+.am-app.amx-pane.amx-editor > .amx-fold-scroll-buffer {
+  flex: none;
   pointer-events: none;
 }
 /* 独立 .db 数据库视图(AmadeusDbView):.amx-pane 已管高度/滚动,这里只给表格四周留白。 */
@@ -413,7 +411,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   padding: 8px 14px; font-size: var(--ui-font-body, 13px); color: var(--text);
   background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow); pointer-events: none;
+  box-shadow: var(--card-shadow-front, var(--card-shadow)); pointer-events: none;
 }
 
 /* ── 插件状态条项(字数统计等):编辑器工具条右侧。 ── */
@@ -696,7 +694,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--duration-fast, 0.14s) ease;
@@ -781,7 +779,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
   border: var(--border-width) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-pill, 999px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .amx-img-sheet .amx-img-tb-btn { width: 40px; min-width: 30px; height: 40px; border-radius: var(--radius-pill, 999px); }
 .amx-img-sheet .amx-img-more--sheet { position: static; }
@@ -1032,6 +1030,18 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: var(--ui-font-meta, 12px);
   background: var(--overlay-light, rgba(127, 127, 127, 0.05));
 }
+.am-app.media-player-view .amx-web-foot, .am-app .media-player-view .amx-web-foot {
+  flex-wrap: wrap; max-width: 100%; box-sizing: border-box;
+}
+.am-app.media-player-view .amx-mediaview-box { width: 100%; height: 100%; justify-content: center; }
+.am-app.media-player-view .amx-web-foot { width: 100%; border-radius: var(--radius-sm); }
+.am-app.media-player-view .media-viewport { min-height: 0; width: 100%; flex: 1; }
+.am-app.media-player-view .embed-video { min-height: 0; width: 100%; }
+.am-app.media-player-view input[type="url"] {
+  flex: 1 1 180px; min-width: 0; color: var(--text); background: transparent;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; font: inherit;
+}
+.am-app.media-player-view select, .am-app .media-player-view select { max-width: 16ch; }
 .am-app .amx-web-foot { border-top: 1px solid var(--border); }
 .am-app .amx-web-bar { border-bottom: 1px solid var(--border); }
 .am-app .amx-web-bar .amx-web-host { flex: 1 1 auto; color: var(--text-muted); }
@@ -1103,7 +1113,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-cellbtn { width: 100%; min-height: 30px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border: none; background: transparent; font: inherit; line-height: 22px; cursor: pointer; padding: 6px; text-align: left; }
 .amx-db-cellbtn:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.05)); }
 .amx-db-chip { display: inline-flex; align-items: center; height: 22px; font-size: var(--ui-font-meta, 12px); line-height: 1; color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 8px; }
-/* chip 色板(c0..c9,chipClass 按 label 哈希取色,c9 仅描边):内容色而非主题色,硬编码是刻意的 */
+/* chip 色板(c0..c9,chipClass 按 label 哈希取色,c9 仅描边;c10 棕只给自选颜色用,见 database/optionColors.ts):内容色而非主题色,硬编码是刻意的 */
 .amx-chip-c0 { background: #ffe4e0; }
 .amx-chip-c1 { background: #ffe6d5; }
 .amx-chip-c2 { background: #fff3c7; }
@@ -1114,6 +1124,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-chip-c7 { background: #fbe0ef; }
 .amx-chip-c8 { background: #ececec; }
 .amx-chip-c9 { background: transparent; }
+.amx-chip-c10 { background: #f0e4da; }
 .am-app[data-mode='dark'] .amx-chip-c0 { background: rgba(244, 87, 71, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c1 { background: rgba(255, 125, 48, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c2 { background: rgba(255, 199, 31, 0.2); }
@@ -1124,6 +1135,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .am-app[data-mode='dark'] .amx-chip-c7 { background: rgba(236, 72, 153, 0.22); }
 .am-app[data-mode='dark'] .amx-chip-c8 { background: rgba(255, 255, 255, 0.1); }
 .am-app[data-mode='dark'] .amx-chip-c9 { background: transparent; }
+.am-app[data-mode='dark'] .amx-chip-c10 { background: rgba(176, 124, 84, 0.26); }
 .amx-db-blank { color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); }
 .amx-db-urlcell { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; padding: 4px 8px; cursor: text; }
 .amx-db-richtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
@@ -1173,12 +1185,30 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-draw.amx-draw-state { height: auto; }
 /* 画板内部自带完整 UI(工具栏/右键菜单/浮层),别让宿主的全局 :focus-visible 圈和滚动链干扰它。 */
 .amx-draw .excalidraw :focus-visible { outline: revert; }
+/* ⚠️ 上一条的 revert 回到的是浏览器自带的 `auto` 焦点圈(macOS 上取系统强调色,常见橙色),而且 (0,3,0) 压过了引擎自己的
+   `.excalidraw .popover { outline: none }`。右键菜单 / 取色器这类 `.popover` 打开时引擎会把焦点给容器本身(tabIndex -1),
+   刚在输入框里打过字(键盘模式)它就命中 :focus-visible → 整个菜单套一圈橙框(12-11 白板工具走查)。
+   容器不是控件,不画圈;菜单项自己的键盘焦点态(Xuan excalidrawTheme 的 .context-menu-item:focus-visible 底色)不受影响。 */
+.amx-draw .excalidraw .popover:focus-visible { outline: none; }
 .amx-draw .excalidraw { overscroll-behavior: contain; }
 /* 独立白板视图(AmadeusDrawingView):画布铺满 leaf,嵌入态的定高/边框在此不适用;
    .amx-pane 的 overflow:auto 也要关掉 —— 画布自己管平移缩放,外层滚动条只会抢滚轮。 */
 .amx-drawview { overflow: hidden; }
 .amx-drawview .amx-draw { height: 100%; border: none; border-radius: 0; }
 .amx-drawview .amx-draw.amx-draw-state { height: auto; }
+/* 白板头行(外壳 B):叠在工具岛那条带的右端,不另占高度。top 由 BoardHead 量工具岛的竖直中线换算出来
+   (画布反向抵消了界面缩放,这一行没有),量到之前先落在 12px。窄 leaf:先收掉「共享」只留「⋯」(data-fit=more),
+   「⋯」也碰到工具岛就挪到那条带正下方(data-fit=below)。
+   container 关掉:lcl-viewhead 的 inline-size 容器会把这个绝对定位、按内容收缩的盒子量成 0 宽。 */
+.amx-drawview { position: relative; }
+.amx-drawhead { position: absolute; top: 12px; right: 0; z-index: 3; pointer-events: none; }
+.amx-drawhead > .lcl-viewhead { container-type: normal; }
+.amx-drawhead[data-fit='more'] .amx-drawhead-share { display: none; }
+/* 右栏的属性面板与素材库标签:Xuan 往里画自己的部件,这里只给可滚动的纸面和空态。 */
+.amx-boardprops { overflow: auto; }
+.amx-boardlib { height: 100%; min-height: 0; overflow: auto; }
+.amx-boardlib--empty { display: flex; align-items: center; justify-content: center; padding: 24px 20px; box-sizing: border-box; }
+.amx-boardlib-empty { margin: 0; max-width: 240px; text-align: center; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); line-height: 1.6; }
 /* Desk 白板磁贴(走查续七 7.7 A,AmadeusDrawingView 的 params.preview):只画图 —— 引擎的工具条 / 菜单 / 提示 / 缩放栏全收,
    上面盖一层挡住选中、拖动和滚轮平移(双击 = 在白板中打开),右下角一颗「在白板中打开」。 */
 /* isolation:遮罩(4)/ 按钮(5)关在磁贴自己的叠放上下文里,不跟外面比数字 —— 白板在 Desk 上格时,
@@ -1195,140 +1225,6 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 }
 .amx-drawpreview-open svg { color: var(--text-muted); }
 .amx-drawpreview-open:hover { background: color-mix(in srgb, var(--bg-card) 92%, var(--text)); }
-
-/* ── 白板:纸张 + 网格两层 ──────────────────────────────────────────────────
-   两层都 portal 进 <Excalidraw> 内部,z-index 3 压过两张画布(1/2),DOM 靠前让位给 wysiwyg(3)/UI(4)。
-   - .amx-grid 走 mix-blend-mode:浅色 multiply(白底 × 灰线 = 灰线;黑笔画 × 任何值 = 黑笔画),
-     深色 screen(暗底 + 微亮线 = 亮线;白笔画不受影响)—— 视觉上网格永远在内容之下,而**文件一个字节
-     没动**(不必把 viewBackgroundColor 改成 transparent,Obsidian 那边观感不变)。
-     ⚠️ 它必须与画布同处一个层叠上下文:别拿带 z-index / opacity / transform 的容器包它,
-     否则混合只发生在容器内部,网格立刻退化成一层灰蒙。
-   - .amx-matte 用 clip-path 的 evenodd 挖出纸张那块洞:洞被裁掉 → 不参与命中测试,事件穿到画布;
-     洞外保留 → 事件被它吃掉 = 「越界不可画」(滚轮由 forwardWheel 转投,不至于连缩放都死)。 */
-.amx-boardhost { position: relative; height: 100%; }
-.amx-boardhost .excalidraw { --amx-grid-line: #d3d3d9; --amx-matte: #e9e9ee; }
-.amx-boardhost .excalidraw.theme--dark { --amx-grid-line: #3a3a44; --amx-matte: #0b0b0e; }
-.amx-grid {
-  position: absolute; z-index: 3; pointer-events: none;
-  mix-blend-mode: multiply;
-  box-shadow: 0 0 0 1px var(--amx-grid-line); /* 有纸张时这圈就是纸边 */
-}
-.excalidraw.theme--dark .amx-grid { mix-blend-mode: screen; }
-.amx-matte { position: absolute; inset: 0; z-index: 3; background: var(--amx-matte); }
-/* 页带两端的「新建页面」。必须画在遮罩之后(DOM 顺序)才点得到 —— 遮罩是吃指针事件的。 */
-.amx-pageadd {
-  position: absolute; z-index: 3; transform: translate(-50%, -50%);
-  display: flex; align-items: center; gap: 4px; white-space: nowrap;
-}
-.amx-pageadd button {
-  font: inherit; font-size: var(--ui-font-meta, 12px); line-height: 1; padding: 5px 10px; border-radius: var(--radius-pill, 999px); cursor: pointer;
-  border: 1px solid var(--amx-grid-line); background: var(--island-bg-color, #fff); color: var(--color-on-surface, inherit);
-  opacity: 0.65; transition: opacity 0.12s ease;
-}
-.amx-pageadd:hover button { opacity: 1; }
-.amx-pageadd .amx-pageadd-del { padding: 5px 8px; }
-/* 左右排布时按钮立起来:横躺着要占掉一大条页外空间,竖起来只占十几像素,正好塞进页间的余量。
-   两端各转一边,文字都朝着背离纸的方向读(右侧自上而下、左侧自下而上,竖排标签的惯例)。 */
-.amx-pageadd[data-flow='h'][data-end='after'] { transform: translate(-50%, -50%) rotate(90deg); }
-.amx-pageadd[data-flow='h'][data-end='before'] { transform: translate(-50%, -50%) rotate(-90deg); }
-
-/* ⚠️ fork 把 `.Island.App-toolbar` 改成了 flex row(托盘档要横排),而 HintViewer 是它的第一个子元素
-   —— 常规/紧凑档下就被挤成工具条左边一竖溜字,还把整条工具岛从 60px 撑到 250px 高。
-   还原上游的摆法:提示浮在工具岛下方居中,不参与 flex 布局(.App-toolbar 自带 position:relative)。 */
-.amx-boardhost .excalidraw .App-toolbar > .HintViewer {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  width: 100%;
-  margin-top: 0.5rem;
-  padding-right: 0;
-}
-/* 「怎么平移画布」那句教的是鼠标中键 / 空格,触屏上换成双指的说法(data-touch-hint 由 ExcalidrawCanvas 按 appState + 最近一次
-   按下的指针类型给;句子在 --amx-hint-pan 里,跟界面语言走)。引擎的句子是它自己 i18n 拼的,改不动,只能整句盖掉。 */
-.amx-boardhost[data-touch-hint] .excalidraw .App-toolbar > .HintViewer > * { display: none; }
-.amx-boardhost[data-touch-hint] .excalidraw .App-toolbar > .HintViewer::after { content: var(--amx-hint-pan); padding: 0.25rem; }
-
-/* ── 自建工具胶囊(BoardToolbar)────────────────────────────────────────────────
-   引擎那条工具栏在预编译 bundle 里改不动(见 BoardToolbar.tsx 顶部),所以:
-   **壳留着、瓤换掉** —— `.App-toolbar` 那张 Island 的定位/圆角/投影/HintViewer 全部白捡,
-   只把它自己的按钮藏了,再 portal 我们的进去。
-   ⚠️ `:not(.HintViewer)` 不能省:提示条也是 .App-toolbar 的孩子,一并藏掉就没有操作提示了。 */
-.amx-boardhost .excalidraw .App-toolbar > *:not(.amx-toolbar-slot):not(.HintViewer) { display: none; }
-.amx-boardhost .excalidraw .amx-toolbar-slot { display: contents; }
-
-.amx-boardhost .excalidraw .amx-toolbar { display: flex; align-items: center; gap: 1px; }
-.amx-boardhost .excalidraw .amx-toolbar-seg { display: flex; align-items: center; gap: 1px; min-width: 8px; }
-/* 分隔竖线 = 段界。画在段的**前面**(第二、三段各一条),所以是两条。 */
-.amx-boardhost .excalidraw .amx-toolbar-sep {
-  width: 1px; align-self: stretch; margin: 4px 5px;
-  /* 用 outline 那档而不是 --default-border-color:后者在岛底色上几乎看不见,而用户要的就是「看得见的分栏线」 */
-  background: var(--color-border-outline, rgba(127, 127, 127, 0.35));
-}
-.amx-boardhost .excalidraw .amx-tool {
-  position: relative; display: flex; align-items: center; justify-content: center;
-  width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--border-radius-lg, var(--radius-lg));
-  background: transparent; color: var(--color-on-surface, inherit); cursor: pointer;
-  touch-action: none; /* 指针拖拽排序:不让浏览器把移动当成滚动手势抢走 */
-  -webkit-user-select: none; user-select: none;
-}
-.amx-boardhost .excalidraw .amx-tool:hover { background: var(--button-hover-bg, rgba(127, 127, 127, 0.12)); }
-.amx-boardhost .excalidraw .amx-tool[data-on] { background: var(--color-primary-light); color: var(--color-primary); }
-.amx-boardhost .excalidraw .amx-tool[data-drag] { opacity: 0.55; }
-.amx-boardhost .excalidraw .amx-toolbar[data-dragging] .amx-tool { transition: none; }
-/* 数字键角标。中段才有 —— 拖动改顺序就是改快捷键,所以它必须画出来。 */
-.amx-boardhost .excalidraw .amx-tool-key {
-  position: absolute; right: 3px; bottom: 1px; font-size: var(--ui-font-caption, 11px); line-height: 1; opacity: 0.45; pointer-events: none;
-}
-/* 触屏设备上不标(接了键盘照样能按数字切工具,只是不画角标;悬停提示里仍写着键位)。 */
-@media (pointer: coarse) { .amx-boardhost .excalidraw .amx-tool-key { display: none; } }
-
-/* ── 禅模式(Option+Z)────────────────────────────────────────────────────────
-   ① 引擎在禅模式下只藏自己工具栏的键位角标,而这张岛里装的是我们的胶囊 → 整座岛连同数字角标一起淡出。
-      visibility 晚 0.5s 再翻:淡出播得完,藏好之后也点不到、Tab 不进去;退出时立刻可见再淡入。
-   ② 「退出禅模式」引擎给的是 `[dir=ltr] … { right: 1rem }`,本 App 的 <html> 不带 dir → 掉回静态位,
-      正好压在左下缩放条的「100%」上。挪到底部正中、做成胶囊。footer 本身 absolute、宽 100%,
-      所以 left:50% 就是画布正中。⚠️ 特异性要压过那条 0,4,0(引擎样式在我们后面 link,打平会输)。 */
-.amx-boardhost .excalidraw .App-toolbar { transition: opacity 0.5s, visibility 0s; }
-.amx-boardhost .excalidraw .App-toolbar.zen-mode { opacity: 0; visibility: hidden; transition: opacity 0.5s, visibility 0s linear 0.5s; }
-.amx-boardhost .excalidraw .layer-ui__wrapper button.disable-zen-mode {
-  left: 50%; right: auto; transform: translateX(-50%);
-  padding: 10px 16px; border: 0; border-radius: var(--radius-pill, 999px);
-  /* 皮同缩放 / 撤销岛的按钮(surface-low + 1px 外圈):岛底色在亮色白画布上几乎看不见(走查 P3-9)。
-     投影只走统一高程 token(DESIGN §7-6,扁平模式清零),外圈用 outline,不拼进 box-shadow */
-  background-color: var(--color-surface-low);
-  outline: 1px solid var(--color-surface-lowest);
-  box-shadow: var(--card-shadow);
-}
-/* 引擎的悬停底是半透明的 --button-hover-bg,直接换上去胶囊会透出画布 → 叠在按钮底色上 */
-.amx-boardhost .excalidraw .layer-ui__wrapper button.disable-zen-mode:hover {
-  background: linear-gradient(var(--button-hover-bg), var(--button-hover-bg)), var(--color-surface-low);
-}
-
-/* ── 属性面板里的加料(PanelExtras:笔预设 / 形状 / 线)────────────────────────
-   常规档直接吃引擎的 fieldset+legend+buttonList 排版,这里只补两件事:
-   ① 笔那 7 颗在窄栏里要能折行;② 紧凑档的面板是贴左边缘的窄竖条,得自己给一套两列几何。 */
-.amx-boardhost .excalidraw .amx-panelsec { border: 0; margin: 0 0 8px; padding: 0; }
-.amx-boardhost .excalidraw .amx-panelsec > legend { font-size: 0.75rem; margin-bottom: 0.25rem; color: var(--text-primary-color); }
-.amx-boardhost .excalidraw .amx-penrow,
-.amx-boardhost .excalidraw .amx-panelrow { display: flex; flex-wrap: wrap; gap: 2px; }
-.amx-boardhost .excalidraw .amx-penrow > label,
-.amx-boardhost .excalidraw .amx-panelrow > label {
-  display: flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; border-radius: var(--border-radius-md, var(--radius-md)); cursor: pointer;
-  color: var(--color-on-surface, inherit);
-}
-.amx-boardhost .excalidraw .amx-penrow > label:hover,
-.amx-boardhost .excalidraw .amx-panelrow > label:hover { background: var(--button-hover-bg, rgba(127, 127, 127, 0.12)); }
-.amx-boardhost .excalidraw .amx-penrow > label[data-on],
-.amx-boardhost .excalidraw .amx-panelrow > label[data-on] { background: var(--color-primary-light); color: var(--color-primary); }
-/* 紧凑档:面板只有一条 ~48px 的窄栏,7 支笔横着放不下 → 两列。legend 在这么窄的地方是噪音,收掉。 */
-.amx-boardhost .excalidraw .compact-shape-actions .amx-panelsec > legend { display: none; }
-.amx-boardhost .excalidraw .compact-shape-actions .amx-penrow,
-.amx-boardhost .excalidraw .compact-shape-actions .amx-panelrow {
-  display: grid; grid-template-columns: repeat(2, 26px); gap: 1px; justify-content: center;
-}
-.amx-boardhost .excalidraw .compact-shape-actions .amx-penrow > label,
-.amx-boardhost .excalidraw .compact-shape-actions .amx-panelrow > label { width: 26px; height: 26px; }
 
 /* 汉堡菜单里的纸张/网格面板。取色一律用 excalidraw 自己的 token,免得和它的菜单两张皮。 */
 .amx-bs { display: flex; flex-direction: column; gap: 6px; padding: 6px 4px 2px; font-size: var(--ui-font-meta, 12px); color: var(--color-on-surface); }
@@ -1390,7 +1286,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 /* 视图菜单里被隐藏的列淡显 */
 .amx-db-opt[data-dim] { opacity: 0.5; }
 /* 双链 hover 预览浮卡:只读渲染前段,可入卡滚动 */
-.amx-hoverprev { position: fixed; z-index: 90; width: 380px; max-height: 300px; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); overflow: hidden; }
+.amx-hoverprev { position: fixed; z-index: 90; width: 380px; max-height: 300px; display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); overflow: hidden; }
 .amx-hoverprev-title { flex: 0 0 auto; padding: 8px 12px 4px; font-size: var(--ui-font-meta, 12px); font-weight: 600; color: var(--text-muted); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .amx-hoverprev-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 10px; font-size: 0.92em; }
 .amx-hoverprev-body .md-plain .milkdown { pointer-events: none; }
@@ -1464,7 +1360,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   border: 1px solid var(--surface-edge, var(--border));
   border-radius: var(--radius-pill, 999px);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   z-index: 5;
 }
 .amx-mbar button {
@@ -1507,7 +1403,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
   flex-direction: column;
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
   border-top: 1px solid var(--surface-edge, var(--border));
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: amx-bpick-up 0.2s var(--ease-out, ease-out);
 }
 @keyframes amx-bpick-up { from { transform: translateY(100%); } to { transform: none; } }
@@ -1570,7 +1466,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-trash-entry { margin-top: 10px; opacity: 0.65; }
 .amx-trash-entry:hover { opacity: 1; }
 .amx-trash-wrap { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.18); display: grid; place-items: center; }
-.amx-trash-pop { width: min(460px, calc(100vw - 48px)); max-height: min(480px, 78vh); display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); overflow: hidden; }
+.amx-trash-pop { width: min(460px, calc(100vw - 48px)); max-height: min(480px, 78vh); display: flex; flex-direction: column; background: var(--surface-float, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); overflow: hidden; }
 .amx-trash-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; font-weight: 600; font-size: var(--ui-font-body, 13px); color: var(--text); }
 .amx-trash-clear { border: none; background: transparent; color: var(--danger, #e5484d); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; padding: 2px 6px; border-radius: var(--radius-sm, 8px); }
 .amx-trash-clear:hover { background: color-mix(in srgb, var(--danger, #e5484d) 10%, transparent); }
@@ -1597,7 +1493,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-lane-add { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta, 12px); padding: 4px 6px; border-radius: var(--radius-sm, 8px); cursor: pointer; text-align: left; }
 .amx-db-lane-add:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); color: var(--text); }
 /* 卡片(看板/画廊共用)。与 Chat 浮卡同一配方(10-02 用户拍板 c3):细描边 + 统一淡阴影 + 浮层圆角;Genesis 主题里去描边。 */
-.amx-db-card { display: flex; flex-direction: column; gap: 5px; background: var(--bg-card, var(--bg)); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow); padding: 8px 10px; cursor: pointer; user-select: none; }
+.amx-db-card { display: flex; flex-direction: column; gap: 5px; background: var(--bg-card, var(--bg)); border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-low, var(--card-shadow)); padding: 8px 10px; cursor: pointer; user-select: none; }
 .amx-db-card-title { font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text); word-break: break-word; }
 .amx-db-card-prop { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 /* 卡片属性行的列名(走查续六 6.10):淡字、定宽 3.2em 让值对齐,过长省略;带列名的行不折行,值占剩下的宽。 */
@@ -1653,7 +1549,7 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-db-rowed-cell { border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: var(--radius-sm, 8px); padding: 1px 4px; min-height: 26px; display: flex; align-items: center; }
 /* 弹层(选项池 / 列菜单):fixed,免被 amx-db-scroll 裁剪;0.5px outline + 可清零高程,挂载纯 opacity 淡入 */
 .amx-db-popwrap { position: fixed; inset: 0; z-index: 80; -webkit-app-region: no-drag; }
-.amx-db-pop { position: fixed; width: 230px; max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); padding: 8px; transition: opacity 120ms ease-in; }
+.amx-db-pop { position: fixed; width: 230px; max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); padding: 8px; transition: opacity 120ms ease-in; }
 .amx-db-pop-sec { font-size: var(--ui-font-caption, 11px); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-faint, var(--text-muted)); padding: 4px 6px 2px; }
 .amx-db-pop-list { display: flex; flex-direction: column; gap: 1px; }
 /* 横排小档位(chart 视图的图形/聚合三选一):同一套 .amx-db-opt,只改排布 */
@@ -1864,12 +1760,12 @@ html.dark .amx-cal-chip-ev, html.dark .amx-cal-event {
 
 /* 月格溢出事件列表：保留格内密度，又让“还有 N 项”可操作。 */
 .amx-cal-agenda-overlay { position: fixed; inset: 0; z-index: 70; background: transparent; }
-.amx-cal-agenda { position: fixed; max-height: 344px; overflow: hidden; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow); }
-.amx-cal-agenda > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
+.amx-cal-agenda { position: fixed; max-height: 344px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; display: flex; flex-direction: column; padding: 6px; background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border: 1px solid var(--surface-edge, var(--border)); border-radius: var(--radius-md, 12px); box-shadow: var(--card-shadow-front, var(--card-shadow)); }
+.amx-cal-agenda > header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px 8px; font-size: var(--ui-font-body, 13px); }
 .amx-cal-agenda > header button { width: 28px; height: 28px; border: none; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text-muted); font-size: var(--ui-font-title, 16px); cursor: pointer; }
 .amx-cal-agenda > header button:hover { background: var(--bg-hover, var(--overlay-light)); color: var(--text); }
-.amx-cal-agenda-list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-.amx-cal-agenda-list > button { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
+.amx-cal-agenda-list { min-height: 44px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+.amx-cal-agenda-list > button { flex: none; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; align-items: center; width: 100%; min-height: 30px; border: none; border-radius: var(--radius-sm, 8px); background: color-mix(in srgb, var(--amx-event-color) 16%, transparent); box-shadow: inset 3px 0 0 var(--amx-event-color); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); text-align: left; padding: 5px 8px; cursor: pointer; }
 .amx-cal-agenda-list > button:hover { background: color-mix(in srgb, var(--amx-event-color) 24%, var(--bg-hover, var(--overlay-light))); }
 .amx-cal-agenda-time { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; }
 
@@ -1878,7 +1774,7 @@ html.dark .amx-cal-chip-ev, html.dark .amx-cal-event {
 /* 承载面 = app 自己的浮层主题(--bg-card + 0.5px 描边环 + 柔投影,与 .amx-db-pop 同一套 token),
  * 刻意不套 astryx Card/Scope —— 那会把整卡盖成 astryx 中性灰、与 app 暖色主题不搭。
  * 视觉对标 Notion Calendar 事件 peek:图标引导的行、时段大标题 + 时长徽章、值右对齐可就地编辑。 */
-.amx-cal-cardwrap { position: fixed; width: 360px; max-height: 80vh; overflow-y: auto; transform-origin: top left; animation: amx-cal-cardin 0.16s cubic-bezier(0.22, 0.61, 0.36, 1); background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow); }
+.amx-cal-cardwrap { position: fixed; width: 360px; max-height: 80vh; overflow-y: auto; transform-origin: top left; animation: amx-cal-cardin 0.16s cubic-bezier(0.22, 0.61, 0.36, 1); background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none); border-radius: var(--radius-md, 12px); outline: 0.5px solid var(--border); outline-offset: -0.5px; box-shadow: var(--card-shadow-front, var(--card-shadow)); }
 /* 关掉(Esc / 点外面)时卸载留下的替身(EventCard 的 useExitGhost)放菜单那一档退场(走查续八 8.4);手机底部抽屉只淡出。 */
 html:root .amx-cal-cardwrap[data-lcl-exit] { animation: ui-menu-exit var(--menu-exit-duration) var(--ease-exit) forwards; }
 html:root .amx-cal-cardwrap.amx-cal-drawer[data-lcl-exit] { animation-name: ui-fade-out; }
@@ -2191,7 +2087,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   overflow-y: auto; padding: 10px 10px 14px;
   background: var(--surface-float, var(--bg-card, var(--surface))); backdrop-filter: var(--surface-blur, none); color: var(--text);
   border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-lg, 16px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
 }
 /* 手机两级导航(列表层就是左栏抽屉):抽屉体自带一层 zoom 1.15,body 又一层,卡片被放大两次、比屏幕还宽,关闭钮出屏
@@ -2248,7 +2144,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   padding: 8px 12px 12px;
   background: var(--surface-float, var(--bg-card, var(--surface))); backdrop-filter: var(--surface-blur, none); color: var(--text);
   border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-md, 12px);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
   font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
 }
 .amxc-tabs { display: flex; align-items: center; gap: 2px; border-bottom: var(--border-width, 1px) solid var(--border); margin: 0 -4px 10px; padding: 0 4px 0; }
@@ -2410,7 +2306,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
   border: var(--border-width, 1px) solid var(--surface-edge, var(--border));
   border-radius: var(--radius-md, 12px);
   background: var(--surface-menu, var(--bg-card, var(--bg))); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 .dash-add-menu button {
   display: flex; align-items: center; gap: 7px; width: 100%;
@@ -2587,13 +2483,14 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 
 /* ── 日历提示色(方案 2026-11-15 ④,同日改口):「现在」线、今天的日期 = 强调色 --signal(设置里自选的 > 配色自带的,
  * 经典 / 墨色是柔蓝 > 主题色),不另配一支颜色、不按主题写死(先前经典 / 墨色写死柔红,用户否了:强调色要跟着主题走)。
- * 实心今天格上的字用底色:浅色下强调色偏深、深色下偏浅,底色正好反过来。日历插件在 .fc-root 上定义同名同值的一份。 */
+ * 实心今天格上的字用底色:浅色下强调色偏深、深色下偏浅,底色正好反过来。日历插件在它的根(0.1.15 起 .forsion-calendar,之前 .fc-root)上定义同名同值的一份。 */
 :root { --cal-signal: var(--signal, var(--accent-ink, var(--accent, #6c5ce7))); --cal-on-signal: var(--bg, #fff); }
 
 .amx-doc.amx-online-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
   padding: 8px 12px;
   margin-block: 8px 16px;
   border-radius: var(--radius-md);
@@ -2602,7 +2499,9 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
   font-size: var(--ui-font-meta);
 }
 .amx-online-notice > svg { flex: none; }
-.amx-online-copy { min-inline-size: 0; overflow-wrap: anywhere; }
+/* 窄栏(左右分屏、Windows 上右侧还让着系统按钮)里文字被挤成三行、按钮贴在右边像被截断(12-08 用户截图):
+ * 放不下一行 18em 的文字时,按钮换到下一行靠右,文字占满整行。 */
+.amx-online-copy { flex: 1 1 18em; min-inline-size: 0; overflow-wrap: anywhere; }
 .amx-online-copy small { display: block; color: var(--text-3); font-size: var(--ui-font-meta); }
 .amx-online-notice[data-landing-review] { align-items: flex-start; }
 .amx-online-notice[data-landing-review] > svg { margin-block-start: 2px; }

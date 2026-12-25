@@ -46,7 +46,7 @@ vi.mock('../activityViewCommand', () => ({}))
 vi.mock('../activeWindowCommand', () => ({}))
 vi.mock('../changelog', () => ({ APP_VERSION: '2.10.1', CHANGELOG: [] }))
 vi.mock('../views/ChangelogView', () => ({ ChangelogEntries: () => null, releaseNotesFor: () => undefined }))
-vi.mock('@lcl/engine', () => ({ UI_MODE: 'desktop', UI_ZOOM_EVENT: 'zoom', useWorkspace: vi.fn(), useNativeChromeClaim: () => {}, useNativeChromeInstalled: () => false }))
+vi.mock('@lcl/engine', () => ({ UI_MODE: 'desktop', UI_ZOOM_EVENT: 'zoom', useWorkspace: vi.fn(), useNativeChromeClaim: () => {}, useNativeChromeInstalled: () => false, linkPreviewEnabled: () => true, setLinkPreviewEnabled: vi.fn() }))
 vi.mock('@amadeus/plugins/pluginStore', () => ({
   usePluginStore: (pick: any) => pick(fx.store),
   pluginWanted: (p: { id: string }, disabled: readonly string[]) => !disabled.includes(p.id),
@@ -69,7 +69,6 @@ vi.mock('./RemoteSyncSection', () => ({ RemoteSyncSection: () => null, openPenzo
 vi.mock('./UpdateActions', () => ({ UpdateActions: () => null }))
 vi.mock('./ModelGroupList', () => ({ ModelGroupList: () => null }))
 vi.mock('./ModelSelect', () => ({ ModelSelect: () => null }))
-vi.mock('./AgentsTab', () => ({ AgentsTab: () => null }))
 vi.mock('./SpecialAgentsTab', () => ({ SpecialAgentsTab: () => null }))
 vi.mock('./TtsVoiceStudio', () => ({ TtsVoiceStudio: () => null }))
 vi.mock('./ShortcutsTab', () => ({ ShortcutsTab: () => null }))

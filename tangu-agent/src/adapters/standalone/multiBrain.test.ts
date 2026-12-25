@@ -76,6 +76,16 @@ describe('订阅登录的凭证在取用时与盘上同步', () => {
     expect((await brain().brain.llm.resolveModelAndKey('xai/grok-4.7')).apiKey).toBe('boot');
   });
 
+  it('自己接的模型:请求里没有 backgroundAgent,也不经过托管面', async () => {
+    const hosted = vi.fn();
+    const registry = createProviderRegistry([{ providerId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-user' }]);
+    const b = createMultiBrain({ llm: { buildProviderPayload: hosted }, assets: {} } as any, registry);
+    const { model, apiModelId } = await b.llm.resolveModelAndKey('deepseek/deepseek-chat');
+    const payload = await b.llm.buildProviderPayload({ model, apiModelId, messages: [{ role: 'user', content: 'hi' }], client: 'muse/1.0.0', backgroundAgent: 'my-diary' });
+    expect(hosted).not.toHaveBeenCalled();
+    expect(JSON.stringify(payload)).not.toMatch(/backgroundAgent|my-diary/);
+  });
+
   it('refreshModelKey 强制续期;云端托管模型没有这回事', async () => {
     vi.mocked(freshOAuthCred).mockResolvedValue(cred('forced'));
     const { brain: b } = brain();
@@ -326,7 +336,7 @@ describe('Fast 档:只在 Codex 订阅且目录列了这一档时发 service_tie
 
 describe('Fast 档:官方 OpenAI / Anthropic API(BYOK)', () => {
   const providers = [
-    { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk', modelIds: ['gpt-6-luna', 'gpt-5.5', 'gpt-5-nano', 'gpt-6-sol-2026-09-01', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra'] },
+    { providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk', modelIds: ['gpt-6-luna', 'gpt-5.5', 'gpt-5-nano', 'gpt-6-sol-2026-09-01', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-sol'] },
     { providerId: 'gw', baseUrl: 'https://api.openai.com.evil.tld/v1', apiKey: 'sk', modelIds: ['gpt-6-luna'] },
     { providerId: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk', protocol: 'anthropic-messages', modelIds: ['claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5'] },
   ];
@@ -339,7 +349,7 @@ describe('Fast 档:官方 OpenAI / Anthropic API(BYOK)', () => {
 
   it('模型表按官方价目给单价倍数;仿冒 host、价表外的模型、研究预览的 Opus 都没有', () => {
     const tiers = Object.fromEntries(registry.list().map((p) => [p.providerId, p.fastTiers]));
-    expect(tiers.openai).toEqual({ 'gpt-6-luna': '2x price', 'gpt-5.5': '2.5x price', 'gpt-6-sol-2026-09-01': '2x price', 'gpt-6.1-sol': '2x price', 'gpt-6.2-sol': '2x price', 'gpt-6.2-astra': '2x price' });
+    expect(tiers.openai).toEqual({ 'gpt-6-luna': '2x price', 'gpt-5.5': '2.5x price', 'gpt-6-sol-2026-09-01': '2x price', 'gpt-6.1-sol': '2x price', 'gpt-6.2-sol': '2x price', 'gpt-6.2-astra': '2x price', 'gpt-6.3-astra': '2x price' });
     expect(registry.list().find((p) => p.providerId === 'openai')!.ultrafastTiers).toEqual({ 'gpt-6.1-sol': '6x price', 'gpt-6.2-sol': '6x price', 'gpt-6.2-astra': '6x price' });
     expect(registry.list().find((p) => p.providerId === 'anthropic')!.ultrafastTiers).toBeUndefined();
     expect(tiers.gw).toBeUndefined();

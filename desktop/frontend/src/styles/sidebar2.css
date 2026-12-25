@@ -270,8 +270,8 @@
 
 /* 滚动区 */
 .t2s-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 1.5px 6px 9px; --under-dock-pad: 9px; transition: box-shadow var(--lcl-drop-fade); }
-/* 常驻底部区(sticky footer):笔记的回收站 / 会话的添加本地工作区+已归档 —— 不随列表滚走。
- * 归档展开可能很长 → 自身 max-height + 滚动,绝不无限撑高把列表挤没。 */
+/* 常驻底部区(sticky footer):笔记的回收站 —— 不随列表滚走。自身 max-height + 滚动,绝不无限撑高把列表挤没。
+ * (会话侧栏 12-19 起不再钉底:「添加本地项目」在项目分区标题旁,「已归档」是列表末行,见下面 .t2s-section / .t2s-archived-row) */
 .t2s-foot { flex: 0 0 auto; -webkit-app-region: no-drag; border-top: var(--border-width, 1px) solid var(--border); padding: 3px 6px 6px; max-height: 45vh; overflow-y: auto; }
 /* 排进列表末尾的那种(宿主底部浮着 Dock,见 SidebarPane 的 dockHost):跟着列表滚,不再自己限高、自己滚。 */
 .t2s-scroll > .t2s-foot { max-height: none; overflow: visible; margin-top: 6px; padding-inline: 0; }
@@ -460,26 +460,39 @@
 .t2s-srow:hover .t2s-srow-menu { opacity: 0.7; }
 .t2s-srow-menu:hover { opacity: 1; background: var(--overlay-light, rgba(127, 127, 127, 0.12)); }
 
-/* 会话行尾的状态(10-17 起从图标角挪到行尾;方案 docs/ToBeImproved/子会话与任务卡方案_2026-10-17):
- * 在跑 = 转圈;等你 = 警示色实心点带一圈淡晕(形状也和「做完了」不同,不只靠颜色);做完了没看 = 主题色淡点;看过了 = 不画。 */
+/* 会话行尾的状态(10-17 起从图标角挪到行尾;方案 docs/ToBeImproved/子会话与任务卡方案_2026-10-17;
+ * 12-18 观感方案 1F + 2C,docs/ToBeImproved/提醒与思考档位观感方案_2026-12-18):
+ * 在跑 = 三个 3px 的点依次亮(主题色,不用强调色);等你 = 强调色实心小标签带字「等你」(形状和三点、圆点都不同,不只靠颜色);
+ * 做完了没看 = 强调色小点(--signal-mark);新消息数 = 红底白字(--danger,别改成强调色);看过了 = 不画。一列里只有红和强调色两种,没有黄。 */
 .t2s-st { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .t2s-st::before { content: ''; border-radius: 50%; }
-.t2s-st.run::before {
-  width: 11px; height: 11px; box-sizing: border-box;
-  border: 1.75px solid color-mix(in srgb, var(--accent-ink) 30%, transparent);
-  border-top-color: var(--accent-ink); border-right-color: var(--accent-ink);
-  animation: t2s-spin 0.9s linear infinite;
+.t2s-st.run { display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.t2s-st.run::before { content: none; }
+.t2s-st.run > i {
+  width: 3px; height: 3px; border-radius: 50%; flex: none;
+  background: var(--accent-ink); opacity: 0.38; /* 后两个点有正延迟:起步前先是暗的,不会一挂上就全亮 */
+  animation: t2s-dots 1.2s ease-in-out infinite;
 }
-.t2s-st.wait::before { width: 7px; height: 7px; background: var(--warning); box-shadow: 0 0 0 3px var(--warning-light); }
-.t2s-st.done::before { width: 6px; height: 6px; background: var(--accent-ink); opacity: 0.5; }
+.t2s-st.run > i:nth-child(2) { animation-delay: var(--duration-fast); } /* 错开 0.15s / 0.3s */
+.t2s-st.run > i:nth-child(3) { animation-delay: calc(var(--duration-fast) * 2); }
+@keyframes t2s-dots { 0%, 60%, 100% { opacity: 0.38; transform: none; } 30% { opacity: 1; transform: translateY(-1px); } }
+.t2s-st.wait {
+  width: auto; height: 17px; padding-inline: 7px; border-radius: var(--radius-pill, 999px);
+  background: var(--signal); color: var(--bg-card);
+  font-size: var(--ui-font-caption, 11px); font-weight: 500; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.t2s-st.wait::before { content: none; }
+/* 旁边已经写着「在等你回复」的地方(子会话行 / 药丸):不带字,一颗强调色短胶囊 —— 仍是胶囊形,和做完的圆点分得开 */
+.t2s-st.wait.is-inline { width: 14px; height: 14px; padding: 0; background: none; }
+.t2s-st.wait.is-inline::before { content: ''; width: 10px; height: 6px; border-radius: var(--radius-pill, 999px); background: var(--signal); }
+.t2s-st.done::before { width: 6px; height: 6px; background: var(--signal-mark); }
 .t2s-st-count {
   width: auto; min-width: 16px; height: 16px; padding-inline: 4px; border-radius: var(--radius-pill, 999px);
   background: var(--danger); color: var(--on-danger);
   font-size: var(--ui-font-caption, 11px); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
 }
 .t2s-st-count::before { content: none; }
-@keyframes t2s-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .t2s-st.run::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .t2s-st.run > i { animation: none; opacity: 0.7; } }
 /* 主会话行尾的子会话个数(点一下收起 / 展开,触屏没有 hover 箭头时靠它) */
 .t2s-kids {
   flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 2px; border-radius: var(--radius-xs, 4px);
@@ -532,17 +545,15 @@
 .t2s-viewmore-row > .t2s-viewmore + .t2s-viewmore { margin-left: 0; }
 .t2s-menu-blank { display: inline-block; width: 13px; height: 13px; }
 
-.t2s-add-ws {
-  display: flex; align-items: center; gap: 5.5px;
-  width: 100%; margin-top: 6px; padding: 6px 7.5px;
-  border: 1px solid transparent; background: transparent;
-  color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-body, 13px);
-  border-radius: var(--radius-md, 12px); cursor: pointer;
-  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
-}
-.t2s-add-ws:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); color: var(--text); }
-
-.t2s-archived-toggle { margin-top: 4.5px; padding-left: 6px; }
+/* 项目分区标题(方案 D + 2):字号色阶同 .t2s-hint 一档;右边「添加本地项目」是 .t2s-group-add,悬停整行才亮。 */
+.t2s-section { position: relative; display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 6px 0 1.5px 7.5px; }
+.t2s-section-label { flex: 1; min-width: 0; font-size: var(--ui-font-meta, 12px); color: var(--text-faint, var(--text-muted)); }
+.t2s-section:is(:hover, :focus-within) > .t2s-group-add { opacity: 0.7; }
+.t2s-section > .t2s-group-add:hover { opacity: 1; }
+/* 列表末行「已归档 · N」:跟着列表滚,不钉底、无分隔线;浮层开着时画按下态。 */
+.t2s-archived-row { margin-top: 6px; padding-left: 6px; }
+.t2s-archived-row.open { background: var(--overlay-light, rgba(127, 127, 127, 0.08)); }
+@media (hover: none) { .t2s-section > .t2s-group-add { opacity: 0.7; } }
 
 /* ── 统一「工作区」视图壳(WorkspaceView):模式体容器(档位由 Space 写死,头部切档菜单 2026-10-03 撤掉) ── */
 .t2sw { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -759,3 +770,27 @@
 .t2s-branch-path > button:hover, .t2s-branch-open:hover { background: var(--menu-hover); color: var(--text); }
 .t2s-branch-path > button + button::before { content: '›'; margin-right: 6px; }
 .t2s-branch-open { display: flex; align-items: center; gap: 4px; margin-left: 35px; }
+
+/* Shared Notes and Tangu entry rows inside the sidebar scroller. */
+.t2s-scroll > .t2o-head { padding-inline: 0; margin-bottom: 4px; --t2s-icon: 16.9px; }
+/* Entry rows (new chat / Agents / Automation / Creations and the drill-down Back row): 36px tall, 28px leading slot,
+   8px gap. Tightened from 40/30 on 12-12 so four stacked rows read as one group, still a little taller than session rows. */
+.t2o-head .t2s-special { padding-inline: 14px 6px; gap: 8px; min-height: 36px; }
+.t2o-head .t2s-special-ic { width: 28px; height: 28px; align-items: center; justify-content: center; }
+.t2o-head .t2s-special-group { margin-bottom: 0; }
+/* 操作菜单档的 24×24 触发钮(§3.6)。 */
+.t2o-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--duration-fast, 0.15s), color var(--duration-fast, 0.15s);
+}
+.t2o-plus:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.12)); color: var(--text); }

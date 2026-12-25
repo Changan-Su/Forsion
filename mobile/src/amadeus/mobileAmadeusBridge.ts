@@ -12,14 +12,16 @@ import { loadPage, newPage, pageFileName, savePage } from '@amadeus-shared/compi
 import type { PageManifest } from '@amadeus-shared/compiler'
 import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import { extractFrontmatterExtra } from '@amadeus-shared/compiler/split'
+import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
-import { rewriteDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { AmadeusApi, DbReadResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
 import { VaultManager } from './vaultManager'
 import { VaultIndex } from './vaultIndex'
 import { installLocalAssetUrls } from './localAssets'
 import { createStructureQueue, propagateNoteRenames, queueStructureOps } from '@amadeus-shared/propagateNoteRenames'
+import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
 import { translate } from '@/i18n'
@@ -102,7 +104,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
   // 没能改写的 → 提示,绝不静默吞。
   const extCbs = new Set<(p: string) => void>()
   // 同一趟里重算正文的图片 / 附件相对引用(assets.rebaseFileRefs)。folder = 挪 / 改名文件夹时的 [旧, 新];空文件夹不扫。
-  const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], moved?: readonly [string, string]): Promise<void> => {
+  const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], moved?: readonly [string, string], filesBefore?: string[]): Promise<void> => {
     const folder = moved && (await vault.listChildren(moved[1])).length ? moved : undefined
     const res = await propagateNoteRenames(
       {
@@ -116,7 +118,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       },
       pairs,
       pagesBefore,
-      { folder },
+      { folder, filesBefore },
     )
     for (const p of res.rewritten) for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } }
     toastRenameRewriteFailed(res.failed.map((f) => f.path))
@@ -154,7 +156,8 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       await ensureVault()
       const io = vault.pageIO(pagePath)
       if (!(await io.exists(pageFileName(pagePath)))) throw new Error(`note not found: ${pagePath}`)
-      return loadPage(io, pagePath, nowIso())
+      // 只读:旧格式迁移 / 补号只在内存里做,不写不删(与桌面 page:read 同契约)。
+      return loadPage(io, pagePath, nowIso(), { createIfMissing: false, persist: false })
     },
     newPage: async (pagePath) => {
       await ensureVault()
@@ -207,14 +210,15 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const newPath = dstRel ? `${dstRel}/${fileName}` : fileName
       if (newPath === pagePath) return pagePath
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.fileExistsAtTarget'))
-      const pagesBefore = newPath.endsWith('.md') ? await vault.listPages() : []
+      const pagesBefore = await vault.listPages()
+      const filesBefore = !pagesBefore.includes(pagePath) ? await vault.listFiles() : undefined
       await vault.moveEntry(pagePath, newPath)
       if (newPath.endsWith('.md')) {
         index.remove(pagePath)
         await index.update(newPath)
         rememberPage(newPath)
-        await propagateRenames({ [pagePath]: newPath }, pagesBefore)
       }
+      await propagateRenames({ [pagePath]: newPath }, pagesBefore, undefined, filesBefore)
       return newPath
     },
     createFolder: async (parentFolder, name) => {
@@ -237,12 +241,13 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (newPath === folderPath) return folderPath
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.folderExists'))
       const pagesBefore = await vault.listPages()
+      const filesBefore = await vault.listFiles()
       await vault.moveEntry(folderPath, newPath)
-      await index.build()
-      await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath])
+      await index.build(folderPath)
+      await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath], filesBefore)
       return newPath
     },
-    deleteFolder: async (folderPath) => { await ensureVault(); await vault.removeEntry(folderPath); await index.build() },
+    deleteFolder: async (folderPath) => { await ensureVault(); await vault.removeEntry(folderPath); await index.build(folderPath) },
     moveFolder: async (folderPath, destFolder) => {
       await ensureVault()
       const src = folderPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -254,9 +259,10 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (dst === src || dst.startsWith(`${src}/`)) throw new Error(translate('amxbridge.moveIntoSelf'))
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.folderExistsAtTarget'))
       const pagesBefore = await vault.listPages()
+      const filesBefore = await vault.listFiles()
       await vault.moveEntry(src, newPath)
-      await index.build()
-      await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath])
+      await index.build(src)
+      await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath], filesBefore)
       return newPath
     },
 
@@ -280,6 +286,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     listTags: async () => { await ensureVault(); return index.listTags() },
     pagesByTag: async (tag) => { await ensureVault(); return index.pagesByTag(tag) },
     pageAliases: async () => { await ensureVault(); return index.pageAliases() },
+    unresolvedLinks: async () => { await ensureVault(); return index.unresolvedLinks() },
     unlinkedMentions: async (pagePath) => { await ensureVault(); return index.unlinkedMentions(pagePath) },
     resolveEmbed: async (target, sourcePath) => {
       await ensureVault()
@@ -337,7 +344,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     // 写成了就更新这一篇的索引(桌面主进程写盘即更索引,fs/pageWrite.ts):v4 编辑器存盘走的就是这条,
     // 不更新的话标签、全文检索要等重开智库才看得到刚写的字,全文只剩标题能命中(手机走查 2026-11-19)。
     // 索引在锁外读盘(同 propagateRenames 的写口);读失败不影响这次写的结果,下次 build 会补上。
+    scopedTextWrites: true,
     writeTextFile: async (p, text, opts) => {
+      // 限定库的写(expectedRoot;宿主据 scopedTextWrites 给插件 writeFileScoped):手机只有这一个本地库,根恒为 ROOT,
+      // 对不上 = 调用方拿着的是别的库,不写(同桌面主进程 vaultHandlers 的 checkRoot)。
+      if (typeof opts?.expectedRoot === 'string' && opts.expectedRoot !== ROOT) throw new Error('Vault changed before text save')
       if (opts?.strictExisting) checkStrictTextWrite(opts, ROOT)
       const r = await writeText(p, text, { base: opts?.base, create: opts?.create })
       if (r === undefined || (r !== 'gone' && r.ok)) await index.update(p).catch(() => {})
@@ -345,7 +356,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     },
 
     // ---- 回收站(.trash 语义在 vaultManager;desktop 同款 trash 后全量重建索引) ----
-    trashEntry: async (rel) => { await ensureVault(); await vault.trashEntry(rel); await index.build() },
+    trashEntry: async (rel) => { await ensureVault(); await vault.trashEntry(rel); await index.build(rel) },
     listTrash: async () => { await ensureVault(); return vault.listTrash() },
     restoreTrash: async (name) => {
       await ensureVault()
@@ -386,12 +397,26 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (newPath === oldPath) return oldPath
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.noteExists'))
       const pagesBefore = await vault.listPages()
+      const filesBefore = !pagesBefore.includes(oldPath) ? await vault.listFiles() : undefined
       await vault.moveEntry(oldPath, newPath) // 纯移动:不落 v3,外来 .md 不被收编
       index.remove(oldPath)
       await index.update(newPath)
       if (rememberOpened) rememberPage(newPath)
-      await propagateRenames({ [oldPath]: newPath }, pagesBefore)
+      await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
       return newPath
+    },
+    renameAttachmentFile: async (oldPath, name) => {
+      await ensureVault()
+      const newPath = attachmentRenamePath(oldPath, name)
+      if (!newPath) throw new Error(translate('entryRename.invalidAttachmentName'))
+      if (newPath === oldPath) return { newPath }
+      const filesBefore = await vault.listFiles()
+      if (!filesBefore.includes(oldPath)) throw new Error(translate('amxbridge.fileMissing'))
+      if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.fileExists'))
+      const pagesBefore = await vault.listPages()
+      await vault.moveEntry(oldPath, newPath)
+      await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
+      return { newPath }
     },
     renameDbFile: async (oldPath, newBaseName) => {
       await ensureVault()
@@ -404,27 +429,50 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const newPath = dir === '.' ? `${base}.db` : `${dir}/${base}.db`
       if (newPath === oldRel) return { newPath, rewrittenPages: [] }
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.fileExists'))
+      // 引用去向快照须在移动前取(desktop vaultHandlers renameDbFile 同款,规则见 rewriteDbRefs 注释)
+      const bareNames = dbRenameBareNames(oldRel, newPath)
+      const refIo = {
+        listFiles: () => vault.listFiles(),
+        listPages: () => vault.listPages(),
+        resolveBare: async (n: string): Promise<string | null> => {
+          const abs = await vault.resolveAttachment('', n)
+          const root = vault.getRoot()
+          return abs && root ? path.relative(root, abs) : null
+        },
+      }
+      const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
       await vault.moveEntry(oldRel, newPath)
-      // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
-      try {
-        const parsed = parseDb(await vault.readTextAbs(vault.absPath(newPath)))
-        if (parsed.ok && parsed.data.name !== base) {
-          await vault.writeTextFile(newPath, serializeDb({ ...parsed.data, name: base }))
-        }
-      } catch { /* corrupt: 跳过 name 同步 */ }
+      await withPathLock(newPath, async () => {
+        const raw = await vault.readTextAbs(vault.absPath(newPath))
+        const next = renameDbMetadata(raw, ref => ref === oldRel ? newPath : ref, base)
+        if (next !== raw) await vault.writeTextFile(newPath, next)
+      }).catch(e => console.warn('[amadeus] db title update failed', e))
       // 引用重写(纯函数 rewriteDbRefs;desktop 同款朴素全库扫描,个人 vault 规模足够)
+      const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
+      // 写走带锁的比对交换写(同 propagateRenames):读完到写下之间编辑器存了一版 → 拒写、重读重算,不拿旧正文盖掉它。
+      // 改写过的通知开着的编辑器回灌(本地库没有 watcher);三轮都没写成的提示,不静默吞。
       const rewrittenPages: string[] = []
+      const failed: string[] = []
       for (const p of await vault.listPages()) {
         const pRel = norm(p)
-        let raw: string
-        try { raw = await vault.readTextAbs(vault.absPath(p)) } catch { continue }
-        const next = rewriteDbRefs(raw, { oldRel, newBase: `${base}.db`, pageDir: path.dirname(pRel) })
-        if (next !== raw) {
-          await vault.writeTextFile(p, next)
-          await index.update(p)
-          rewrittenPages.push(p)
+        let settled = false
+        for (let i = 0; i < 3 && !settled; i++) {
+          let raw: string
+          try { raw = await vault.readTextAbs(vault.absPath(p)) } catch { settled = true; break }
+          const next = rewriteDbRefs(raw, pRel, plan)
+          if (next === raw) { settled = true; break }
+          const r = await writeText(p, next, { base: textFingerprint(raw), existingOnly: true })
+          if (r === 'gone') { settled = true; break }
+          if (r && r.ok) {
+            await index.update(p)
+            rewrittenPages.push(p)
+            settled = true
+          }
         }
+        if (!settled) failed.push(p)
       }
+      for (const p of rewrittenPages) for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } }
+      toastRenameRewriteFailed(failed)
       return { newPath, rewrittenPages }
     },
 

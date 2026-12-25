@@ -51,7 +51,11 @@ export function registerAssetSchemes(): void {
     },
     // Intelligent UI 卡的随包库(../iuiLibProtocol.ts)。registerSchemesAsPrivileged 只认一次调用,只好并在这里;
     // corsEnabled:卡是无源沙箱 iframe,里面的 module 脚本按 CORS 取。
+    { scheme: 'forsion-xuan', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
     { scheme: 'forsion-iui', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+    // 插件包内资产(../pluginAssetProtocol.ts):import() 的模块脚本、fetch、wasm 流式编译都按 CORS 取 → corsEnabled;
+    // 几 MB 的分块 → stream。
+    { scheme: 'forsion-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   ])
 }
 

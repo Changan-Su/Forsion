@@ -6,7 +6,7 @@
  * deferGroup 连坐:解锁组内任一成员即整组解锁(如 start/wait_discussion),防"解锁了开头没解锁收尾"。
  */
 import type { ToolProvider, ToolDef } from '../toolRegistry.js';
-import { resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, computerUseHiddenNames, computerUseUnavailableReason } from '../toolRegistry.js';
+import { resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, computerUseHiddenNames, computerUseUnavailableReason, canonicalToolName, withheldFromDirectChat, DIRECT_CHAT_WITHHELD_NOTE } from '../toolRegistry.js';
 import { deps } from '../../seams/runtime.js';
 
 export const loadToolsProvider: ToolProvider = {
@@ -20,7 +20,7 @@ export const loadToolsProvider: ToolProvider = {
         function: {
           name: 'load_tools',
           description:
-            'Load the full definitions of tools listed in the "Additional Tools (load on demand)" section. Call once with ALL the tool names you need, wait for the result, then call those tools normally. Already-loaded or unknown names are harmless.',
+            'Call already declared tools directly. Load all needed names from Additional Tools in one call. Wait for the next request and use only definitions actually supplied. If unavailable, use a visible alternative or explain the missing capability.',
           parameters: {
             type: 'object',
             properties: {
@@ -76,7 +76,9 @@ export const loadToolsProvider: ToolProvider = {
         // 主模型看不到图而被收起的那几个单独说原因,不并进下面那句(「可能是插件设置或权限」正是把模型带偏的话)。
         const noVision = computerUseHiddenNames(profile, ctx, [...new Set(unknown)]);
         if (noVision.length) msg += ` Not loadable: ${noVision.join(', ')}. ${computerUseUnavailableReason(ctx.computerUseUnavailable)}`;
-        const unavailable = [...new Set(unknown)].filter((n) => !noVision.includes(n));
+        const withheld = [...new Set(unknown)].filter((n) => !noVision.includes(n) && withheldFromDirectChat(profile, ctx, canonicalToolName(n)));
+        if (withheld.length) msg += ` Not loadable in this direct chat: ${withheld.join(', ')}. ${DIRECT_CHAT_WITHHELD_NOTE}`;
+        const unavailable = [...new Set(unknown)].filter((n) => !noVision.includes(n) && !withheld.includes(n));
         if (unavailable.length) msg += ` Unavailable in this session: ${unavailable.join(', ')}. This may reflect platform support, plugin settings or permissions; it does not mean the other tools failed. Use only visible tools or exact names from the Additional Tools catalog.`;
         return msg;
       },

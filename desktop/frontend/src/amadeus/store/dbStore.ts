@@ -5,11 +5,18 @@
 import { create } from 'zustand'
 import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
 import type { DbFile } from '@amadeus-shared/db/schema'
+import type { DbWriteCasResult } from '@amadeus-shared/ipc'
 import { stampUpdatedRows } from '@amadeus-shared/db/stamp'
 import { amadeus } from '../api'
 import { kickAutomation } from './automationKick'
 import { HUMAN_CAL, readHumanCal, writeHumanCalCas, type HumanCalMissingReason } from './humanCalendarIo'
 import { onNotePathGone, usePageStore } from './pageStore'
+import { registerMessages, translate } from '../../i18n'
+
+registerMessages({
+  'dbstore.renamePending': { zh: '多维表正在重命名，请稍后再试。', en: 'The database is being renamed. Try again in a moment.' },
+  'dbstore.vaultChanged': { zh: '智库已切换，请在原智库里重命名。', en: 'The vault has changed. Rename the database in its original vault.' },
+})
 
 export interface DbEntry {
   identity?: string
@@ -26,6 +33,7 @@ export interface DbEntry {
 }
 
 interface DbStoreState {
+  renaming: ReadonlySet<string>
   entries: Record<string, DbEntry>
   /** 缓存代次:**整片作废**时 +1(切库,见本模块末尾的 vaultRoot 订阅)。
    *  存在的理由:消费者的加载 effect 依赖的是 `[pagePath, ref]`,清空 entries 不会让它们重跑 ——
@@ -153,6 +161,101 @@ async function persistInner(ref: string, attempt: number, gen = useDbStore.getSt
 /** 这个 ref 还有没落盘 / 正在落盘的改动:外部刷新这时别重读 —— 重读会把已经写进磁盘、还没确认的改动再重放一遍(重复一行)。 */
 export const dbBusy = (ref: string): boolean => { const key = identityOf(ref); return saveTimers.has(key) || !!pendingOps.get(key)?.length || inFlight.has(key) }
 
+/** What a table-bound write wants to do with the data now on disk: the table it is bound to, whether it may tag a table
+ *  that has no tableId yet (claim), and the new data (=== d: nothing left to write). null: this is not the table any more. */
+export type PinnedPlan = (d: DbFile) => { table: string; claim?: boolean; next: DbFile } | null
+export type PinnedWriteResult =
+  /** Committed at this path (wrote: false = nothing was left to write). table = the id the file carries now; data = what is
+   *  on disk now as far as this write knows (the body it committed, or the data it found nothing to change in). */
+  | { status: 'ok'; table: string; wrote: boolean; data: DbFile }
+  /** Not this table at this path (any more): nothing written. */
+  | { status: 'missing' | 'mismatch' | 'unreadable' }
+  /** Nothing written: never handed over (busy, deadline, read failed) or every attempt was refused on its version. */
+  | { status: 'failed' }
+  /** A write was handed over and its outcome is not known (it threw, or was still running at the deadline). */
+  | { status: 'unknown' }
+
+const PINNED_POLL_MS = 25
+const pinnedSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** True when the current bridge can write bound to a table identity (desktop main process). The online-vault and Unit
+ *  bridges forward only three arguments of writeDatabaseCas and would turn a bound write into one that recreates files. */
+export const pinnedWritesSupported = (): boolean =>
+  typeof amadeus?.writeDatabaseCas === 'function' && typeof amadeus?.findDatabaseByTableId === 'function'
+
+/** A write that goes only to the table that carries `plan`'s tableId, at exactly this path (#1086 desktop to-do target).
+ *  Not the mutate queue: an ordinary CAS recreates a missing file, and persistInner replays its operations onto whatever is at
+ *  the path now. Each attempt reads the file fresh, re-runs plan (which re-checks the identity) and sends a bound CAS; the main
+ *  process checks path, identity and version in the same queue as renames and deletes. Registered in inFlight, so rename and
+ *  vault-switch barriers (flushAll) wait for it and the debounced writer of this table holds off until it is done.
+ *  Every read and the refresh after a write give up at the deadline, so past it only a CAS already sent (which can still
+ *  commit) keeps the barrier up. stillValid: the caller's scope (account, vault) still holds; checked before every write. */
+export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: number, stillValid: () => boolean = () => true): Promise<PinnedWriteResult> {
+  if (!pinnedWritesSupported()) return { status: 'failed' }
+  const gen = useDbStore.getState().gen
+  const live = (): boolean => useDbStore.getState().gen === gen && stillValid()
+  for (;;) {
+    if (!live() || Date.now() >= deadline) return { status: 'failed' }
+    if (!dbBusy(path) && !useDbStore.getState().renaming.has(path)) break
+    await pinnedSleep(Math.min(PINNED_POLL_MS, Math.max(0, deadline - Date.now())))
+  }
+  const ref = identityOf(path)
+  let pending = false // a CAS is out and has not answered
+  let landed: PinnedWriteResult | null = null // a CAS answered ok (the reload after it may still be running)
+  let closed = false // the caller has had its answer: never send another write
+  const open = (): boolean => live() && !closed && Date.now() < deadline
+  /** p, or 'late' at the deadline (p itself is not cancelled; it just stops holding this write up). */
+  const bounded = <T,>(p: Promise<T>): Promise<T | 'late'> => {
+    let t: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((res) => { t = setTimeout(() => res('late'), Math.max(0, deadline - Date.now())) })
+    return Promise.race([p, late]).finally(() => clearTimeout(t))
+  }
+  const work = (async (): Promise<PinnedWriteResult> => {
+    for (let attempt = 0; attempt <= MAX_CAS_RETRY; attempt++) {
+      if (!open()) return { status: 'failed' } // no new write once the deadline has passed
+      const r = await bounded(amadeus.readDatabase(path, path).catch(() => null))
+      if (r === 'late' || r === null) return { status: 'failed' } // a read that never answers must not hold the barrier
+      if (r.status === 'missing' || (r.status !== 'corrupt' && r.path !== path)) return { status: 'missing' }
+      if (r.status === 'corrupt') return { status: 'unreadable' }
+      if (!r.version) return { status: 'failed' }
+      const p = plan(r.data)
+      if (!p) return { status: 'mismatch' }
+      if (p.next === r.data) return r.data.tableId === p.table ? { status: 'ok', table: p.table, wrote: false, data: r.data } : { status: 'mismatch' }
+      if (!open()) return { status: 'failed' }
+      const body: DbFile = { ...stampUpdatedRows(r.data, p.next), tableId: p.table }
+      let w: DbWriteCasResult
+      pending = true
+      try { w = await amadeus.writeDatabaseCas!(path, body, r.version, p.claim ? { table: p.table, claim: true } : { table: p.table }) }
+      catch { return { status: 'unknown' } }
+      finally { pending = false }
+      if (w.ok) {
+        landed = { status: 'ok', table: p.table, wrote: true, data: body }
+        if (live()) {
+          kickAutomation()
+          await bounded(useDbStore.getState().reloadByPath(path)) // open views and their version tickets follow
+        }
+        return landed
+      }
+      // A claim that lost to another tag reads again and takes that id (plan adopts it); any other refusal stops here.
+      if (w.table && !(w.table === 'mismatch' && p.claim)) return { status: w.table }
+    }
+    return { status: 'failed' }
+  })()
+  const barrier = work.then(() => undefined, () => undefined)
+  inFlight.set(ref, barrier)
+  void barrier.then(() => {
+    if (inFlight.get(ref) === barrier) inFlight.delete(ref)
+    // Edits made meanwhile waited for this write (persist returned the barrier): write them now, whatever this write's outcome.
+    if (pendingOps.get(ref)?.length) arm(ref)
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>((res) => { timer = setTimeout(() => { closed = true; res('late') }, Math.max(0, deadline - Date.now())) })
+  try {
+    const out = await Promise.race([work.catch((): PinnedWriteResult => ({ status: 'unknown' })), late])
+    return out !== 'late' ? out : landed ?? (pending ? { status: 'unknown' } : { status: 'failed' })
+  } finally { clearTimeout(timer) }
+}
+
 /** 武装/重排防抖落盘。 */
 function arm(ref: string): void {
   const t = saveTimers.get(ref)
@@ -169,6 +272,7 @@ function set0(ref: string, fn: (e: DbEntry) => DbEntry): void {
 }
 
 export const useDbStore = create<DbStoreState>((set, get) => ({
+  renaming: new Set(),
   entries: {},
   gen: 0,
 
@@ -244,6 +348,7 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     ref = identityOf(ref)
     const e = get().entries[ref]
     if (!e || e.status !== 'ok' || !e.data) return
+    if (e.path && get().renaming.has(e.path)) throw new Error(translate('dbstore.renamePending'))
     // `updated`(修改时间)列的盖章点:所有写口(setCell / 行操作 / 日历改期 / 看板拖动)都汇到这里。
     // 盖章包在 op **里面**而不是只盖一次结果:CAS 冲突重放 / 外部热重载重放的是 op,裸 fn 重放会把章丢掉。
     const op = (d: DbFile): DbFile => stampUpdatedRows(d, fn(d))
@@ -284,7 +389,10 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     }
     set((s) => {
       const entries = { ...s.entries }
-      for (const ref of refs) delete entries[ref]
+      for (const ref of refs) {
+        if (ref === entries[ref].identity) delete entries[ref]
+        else entries[ref] = { status: 'missing', path: null, data: null }
+      }
       return { entries }
     })
   },
@@ -297,7 +405,7 @@ usePageStore.subscribe((s, p) => {
   const after = onlineScope(s)
   if (s.vaultRoot === p.vaultRoot && before === after) return
   if (before && pendingOps.size) parkOnlineOps(before, useDbStore.getState().entries)
-  useDbStore.setState((d) => ({ entries: {}, gen: d.gen + 1 }))
+  useDbStore.setState((d) => ({ entries: {}, renaming: new Set(), gen: d.gen + 1 }))
   if (after) for (const path of parkedOps.get(after)?.keys() ?? []) {
     void useDbStore.getState().reload(path, path, true)
   }

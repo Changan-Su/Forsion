@@ -62,7 +62,7 @@ export function shelfMove(moved: string, targetId: string): void {
   if (!topIds.includes(moved) || !topIds.includes(targetId)) return
   const full = unionOrder(order, topIds) // 保住持久序里「此刻不可见」的项(用户 Space 异步注册)
   const at = full.indexOf(targetId)
-  rb().setZoneOrder('top', moveTo(full, moved, at >= 0 ? at : full.length))
+  rb().setZoneOrder('top', moveTo(full, moved, at >= 0 ? at : full.length), moved)
 }
 
 /** 收进收纳夹 —— 同 Ribbon 的 `dropIntoFolder`:改夹成员**必须配一次区顺序写回**,
@@ -72,16 +72,14 @@ export function shelfMoveIntoFolder(folderId: string, moved: string): void {
   const { order, topIds } = now()
   // 目标夹不存在 / 不在上区、moved 不是顶层项 → 不动(否则成员资格先被摘掉、原位置丢了)
   if (!rb().folders.some((f) => f.id === folderId && f.zone === 'top') || !topIds.includes(moved)) return
-  rb().moveIntoFolder(folderId, moved)
-  rb().setZoneOrder('top', reorderBase(order, topIds, moved))
+  rb().moveIntoFolder(folderId, moved, reorderBase(order, topIds, moved))
 }
 
 /** 移出收纳夹 —— 同 Ribbon 浮层右键的那条:去 membership + 把它写回顶层序末尾。 */
 export function shelfMoveOut(itemId: string): void {
   if (!rb().folders.some((f) => f.zone === 'top' && f.items.includes(itemId))) return
   const { order, topIds } = now()
-  rb().moveOutOfFolder(itemId)
-  rb().setZoneOrder('top', [...reorderBase(order, topIds, itemId), itemId])
+  rb().moveOutOfFolder(itemId, [...reorderBase(order, topIds, itemId), itemId])
 }
 
 /** 收纳夹里调顺序:`moved` 落到 `target` 那一格(target 不在夹里 = 排到最后)。 */
@@ -89,7 +87,7 @@ export function shelfReorderFolder(folderId: string, moved: string, target: stri
   const folder = rb().folders.find((f) => f.id === folderId)
   if (!folder || moved === target || !folder.items.includes(moved)) return
   const at = folder.items.indexOf(target)
-  rb().setFolderItems(folderId, moveTo(folder.items, moved, at < 0 ? folder.items.length : at))
+  rb().reorderFolderItem(folderId, moved, at < 0 ? undefined : at)
 }
 
 export const shelfAddFolder = (name: string): void => rb().addFolder('top', name)

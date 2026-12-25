@@ -1,9 +1,10 @@
+import { summaryReply } from '../../../test/summaryReply.js';
 import { afterEach, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => ({ state: null as any, query: vi.fn(() => { throw new Error('thin worker has no SQL'); }) }));
 vi.mock('../../core/db.js', () => ({ query: fake.query }));
 vi.mock('../../seams/runtime.js', () => ({ deps: () => ({ state: fake.state,
   brain: { llm: { resolveModelAndKey: async () => ({ model: {}, apiKey: 'test', baseUrl: 'test', apiModelId: 'test' }),
-    buildProviderPayload: async (x: any) => x, streamProviderCompletion: async () => ({ content: '## Goal\nKeep the exact project marker CLOUD-STATE-42 and continue the conversation.' }) } },
+    buildProviderPayload: async (x: any) => x, streamProviderCompletion: async () => ({ content: summaryReply('Keep the exact project marker CLOUD-STATE-42 and continue the conversation.') }) } },
   billing: { calculateCost: async () => 0 },
 }) }));
 vi.mock('../eventBus.js', () => ({ publish: async () => 0 }));
@@ -17,7 +18,7 @@ it('thin worker compacts over HTTP, then a fresh store hydrates the persisted ch
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: any) => {
     requests.push(url);
     let body: any;
-    if (url.endsWith('/compaction/messages')) body = [{ id: 'u', role: 'user', content: 'Remember CLOUD-STATE-42', timestamp: 100 }, { id: 'a', role: 'model', content: 'Remembered.', timestamp: 200 }];
+    if (url.endsWith('/compaction/messages')) body = [{ id: 'u', role: 'user', content: 'Remember CLOUD-STATE-42', timestamp: 100 }, { id: 'a', role: 'model', content: 'Remembered. ' + 'detail '.repeat(60), timestamp: 200 }];
     else if (url.endsWith('/compaction') && init.method === 'GET') body = { checkpoint, history: { through: 200, digest: 'a'.repeat(32) } };
     else if (url.endsWith('/compaction')) {
       const b = JSON.parse(init.body);

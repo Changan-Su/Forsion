@@ -30,14 +30,24 @@
       (function () {
         try {
           var mode = localStorage.getItem('forsion_theme') === 'dark' ? 'dark' : 'light';
-          var glass = localStorage.getItem('forsion_glass') === 'off' ? 'off' : 'on';
+          // 毛玻璃:存过就照用户的;没存过按平台缺省 —— Windows 桌面关,其余开(同 desktop theme/glassDefault.ts)。
+          var glassRaw = localStorage.getItem('forsion_glass');
+          var glassWin = !!(window.tangu && window.tangu.platform === 'win32');
+          var glass = glassRaw === 'off' ? 'off' : glassRaw === 'on' ? 'on' : (glassWin ? 'off' : 'on');
           var flat = localStorage.getItem('forsion_theme_flat') === '1' ? '1' : '0';
           var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
           var legacy = MIG[localStorage.getItem('forsion_theme_preset')] || null;
-          var lang = localStorage.getItem('forsion_theme_lang') || (legacy ? legacy[0] : 'lovable');
+          // 退役的设计语言(表同 desktop theme/retiredLanguage.ts,四处一起改):首帧按迁移后的语言画,写回由启动迁移做。
+          var RETIRED = { 'genesis-glass': 'genesis-2' };
+          var langRaw = localStorage.getItem('forsion_theme_lang');
+          if (localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw)) langRaw = RETIRED[langRaw];
+          // 从没选过语言(新键没存、也没旧 preset)= 出厂缺省 Genesis 2.0,配色跟它落 genesis2;
+          // 存着的语言一律照旧(含 lovable;退役 id 先换成接手的)。与 registry.resolveInitialLang / resolveInitialSkin 同口径(firstFrame.test.ts 钉着)。
+          var unchosen = !langRaw && !legacy && (localStorage.getItem('forsion_tangu_onboarding_done') === null || localStorage.getItem('forsion.onboarding.genesis2.v1') !== null);
+          var lang = langRaw || (legacy ? legacy[0] : (unchosen ? 'genesis-2' : 'lovable'));
           if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';
-          var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'custom'];
-          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : 'cream');
+          var SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2', 'custom'];
+          var skin = localStorage.getItem('forsion_theme_skin') || (legacy ? legacy[1] : (unchosen ? 'genesis2' : 'cream'));
           if (SKINS.indexOf(skin) < 0) skin = 'cream';
           // 背景色轴:未设过 = 承接主题色 id(= 拆轴前的整套配色),与 registry.resolveInitialBg 同口径。
           var bg = localStorage.getItem('forsion_theme_bg') || skin;
@@ -53,18 +63,19 @@
           // 首帧安全底色:值须与 desktop/frontend/index.html 的同名表一致(那份是真源)。
           var BG = {
             cream: ['#f8f7f6', '#2a292b'], coral: ['#f6ede6', '#2b2520'], teal: ['#f5f5f7', '#1c1c1e'],
-            lavender: ['#f1edf7', '#26252b'], zhi: ['#eaf3f9', '#21272c'], sage: ['#ecf3e9', '#232723'], ink: ['#f7f6f3', '#201f1d'], custom: ['#f6f6f7', '#1b1b1d']
+            lavender: ['#f1edf7', '#26252b'], zhi: ['#eaf3f9', '#21272c'], sage: ['#ecf3e9', '#232723'], ink: ['#f7f6f3', '#201f1d'], genesis2: ['#f8f7f6', '#1a1a1a'], custom: ['#f6f6f7', '#1b1b1d']
           };
           root.style.background = (BG[bg] || BG.cream)[mode === 'dark' ? 1 : 0];
+          root.style.setProperty('--mobile-launch-bg', root.style.backgroundColor);
         } catch (e) { /* private mode */ }
       })();
     </script>
     <style id="tangu-splash-style">
-      /* 启动闪屏(白屏过渡):底色取动画 stage 底色 #fbf8f5;logo 动画 1600ms 后整层淡出。 */
+      /* 和首帧共用底色。下面的定时动画只在共享启动脚本没有接管时兜底。 */
       #tangu-splash {
         position: fixed; inset: 0; z-index: 99999;
         display: flex; align-items: center; justify-content: center;
-        background: #fbf8f5;
+        background: var(--mobile-launch-bg, #fbf8f5);
         animation: tangu-splash-out 2100ms both;
       }
       #tangu-splash .tangu-splash-logo { width: 184px; height: 184px; }
@@ -184,7 +195,7 @@
       }
 
       /* 暗色模式:舞台底换暖深色;LOGO 奶油砖保持品牌原样(用户拍板)。data-mode 由上方 FOUC 脚本先行设好。 */
-      html[data-mode="dark"] #tangu-splash { background: #252327; }
+      html[data-mode="dark"] #tangu-splash { background: var(--mobile-launch-bg, #252327); }
 
       @media (prefers-reduced-motion: reduce) {
         #tangu-splash { animation-duration: 700ms; }
@@ -209,8 +220,8 @@
         <path id="tree-outline" d="   M 351.62 188.97   C 350.51 190.75 350.54 192.44 351.75 194.02   Q 419.13 282.27 479.85 362.65   Q 488.96 374.71 491.77 377.93   A 4.36 4.22 -76.7 0 1 492.58 379.29   Q 495.08 386.11 495.13 391.20   Q 495.38 416.33 495.27 504.01   A 1.60 1.41 57.3 0 1 495.20 504.47   C 494.58 506.38 492.92 506.81 491.39 505.78   Q 394.04 439.77 373.88 426.38   Q 371.72 424.94 371.39 423.31   Q 360.63 370.27 346.43 297.91   Q 345.49 293.13 340.79 294.43   Q 325.88 298.53 318.52 300.32   C 315.15 301.13 314.11 302.81 314.75 306.22   Q 327.93 376.01 332.45 397.89   Q 332.93 400.18 332.42 401.40   A 1.34 1.33 -63.4 0 1 330.50 402.04   Q 274.91 368.52 238.85 346.65   Q 231.65 342.28 229.83 341.42   C 227.12 340.14 225.71 341.05 224.25 343.59   Q 215.00 359.72 210.82 366.70   A 1.53 1.41 -29.6 0 0 210.63 367.29   Q 210.33 370.22 212.01 371.24   C 274.89 409.24 315.32 433.70 366.47 466.51   A 2.40 2.40 0.0 0 1 367.33 469.60   Q 366.75 470.77 365.02 471.31   Q 274.09 499.79 245.57 508.61   A 1.08 0.98 16.6 0 0 245.26 508.76   Q 242.95 510.37 243.84 513.43   Q 247.56 526.18 251.47 539.24   A 1.65 1.62 17.8 0 0 251.75 539.77   Q 253.29 541.63 255.47 540.97   C 271.49 536.15 287.18 530.38 303.99 524.82   Q 347.42 510.44 392.18 495.15   Q 399.01 492.82 404.86 497.12   Q 446.96 528.05 489.98 559.95   C 494.67 563.43 495.21 568.29 495.25 574.00   Q 495.65 634.21 491.88 694.24   Q 489.67 729.42 483.44 769.18   C 481.68 780.44 478.89 792.75 475.57 803.81   Q 471.41 817.68 463.85 829.19   C 462.41 831.38 461.92 833.56 464.56 834.67   A 0.91 0.79 -30.5 0 0 464.88 834.73   L 605.12 834.79   A 2.48 2.46 -61.0 0 0 606.45 834.40   C 608.78 833.10 607.88 831.05 606.39 828.98   Q 598.40 817.89 593.78 804.72   Q 586.77 784.77 582.89 760.66   C 574.71 709.90 571.84 658.94 572.09 609.50   Q 572.11 605.69 575.94 605.68   Q 674.11 605.47 750.20 605.65   C 753.69 605.66 755.93 605.42 755.97 601.50   Q 756.26 569.28 755.99 544.50   C 755.95 541.53 754.22 540.80 751.42 540.80   Q 704.78 540.66 579.58 540.71   C 575.34 540.71 572.18 541.20 572.17 536.25   Q 572.16 533.97 572.16 457.39   C 572.16 453.97 573.01 452.55 576.49 452.55   Q 675.18 452.52 795.62 452.53   A 1.21 1.08 -48.3 0 0 795.88 452.50   Q 798.63 451.75 798.64 449.48   Q 798.78 424.81 798.67 383.78   Q 798.66 380.05 794.54 380.05   Q 655.56 380.14 577.56 380.00   A 1.82 1.78 -2.1 0 1 575.76 378.36   Q 575.70 377.67 576.45 376.72   Q 586.76 363.64 633.33 303.56   A 2.13 2.13 0.0 0 1 635.01 302.74   Q 747.38 302.92 773.50 302.66   Q 776.26 302.63 776.27 299.94   Q 776.30 286.38 776.36 275.70   Q 776.38 272.13 772.51 272.17   Q 709.32 272.68 660.30 272.68   A 1.52 1.51 9.2 0 1 658.86 270.69   C 659.22 269.62 660.84 267.46 661.72 266.73   Q 662.78 265.87 712.51 206.54   Q 715.05 203.50 711.84 201.05   Q 707.19 197.49 690.95 184.61   A 2.71 2.63 72.5 0 0 690.21 184.21   Q 687.33 183.20 685.40 185.40   Q 678.56 193.20 660.04 215.04   Q 627.38 253.56 535.34 361.84   Q 534.34 363.02 533.80 363.52   A 1.19 1.19 0.0 0 1 532.05 363.38   Q 505.89 330.31 484.29 302.73   Q 482.68 300.66 483.80 297.56   C 502.53 245.51 521.49 193.83 539.79 141.83   C 540.80 138.98 540.07 137.59 537.42 136.64   Q 525.38 132.31 514.58 128.66   C 511.09 127.48 509.66 128.70 508.46 132.09   Q 488.11 189.64 459.17 270.36   A 1.10 1.09 36.3 0 1 457.27 270.65   L 381.25 170.96   A 1.56 1.37 2.7 0 0 380.94 170.66   Q 378.81 169.04 377.03 170.33   Q 352.45 188.14 352.18 188.35   A 2.32 2.23 -4.1 0 0 351.62 188.97" fill="none" stroke="#debcaa" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" vector-effect="non-scaling-stroke" pathLength="1" opacity="0" />
       </svg>
     </div>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="root" data-mobile-root></div>
+    <script type="module" src="/src/windowEntry.ts"></script>
     <!-- forsion-startup-runtime -->
   </body>
 </html>

@@ -10,7 +10,7 @@ import { multiAccountToolAllowed } from './multiAccountTools.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
 import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
-import { presetOf } from '../core/presetTable.js';
+import { DIRECT_CHAT_FACE, presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
@@ -67,6 +67,8 @@ export interface ToolDef extends ToolImpl {
   deferGroup?: string;
   /** 目录行文案(英文一句话,带典型触发意图;缺省取 description 首行截断)。 */
   deferHint?: string;
+  /** Match the catalog to a capability-dependent definitionFor without loading its full schema. */
+  deferHintFor?(ctx: ToolContext): string;
   /** 客户端能力(如 'phone.intents'):本工具靠发起端原生层执行(ctx.requestClientAction)。声明了就过
    *  clientCapabilityAllowed 中央闸(default-deny),且工具名必须以 `<ns>_` 开头。契约 tangu-agent/docs/phone-control.md §2。 */
   clientCapability?: string;
@@ -84,7 +86,20 @@ export interface ToolProvider {
   official?: boolean;
   /** 宿主打的标:注册这个 provider 的插件 id(plugins/bootstrap 现填)。分身只给注册它那个通道的插件的工具(services/accessDomain)。 */
   ownerPlugin?: string;
+  /** 宿主打的标(plugins/bootstrap 现填,插件自己写的值一律被覆盖):这个 provider 来自被宿主点名的拓展包。
+   *  有它的 provider 的工具只在名字没人占时才登记(见 providerTools / addonToolPlan):永远是拓展让。 */
+  addon?: ToolAddonAttribution;
 }
+
+/** 拓展工具的归属:哪个拓展包(共享域 plugins/ 下的目录名、生效插件 id)、叠在哪几个原插件上(manifest extends 的 id)。 */
+export interface ToolAddonAttribution { package: string; id: string | null; extends: string[] }
+
+/** 拓展的工具为什么没登记:和核心工具 / 某个插件的工具 / 排在前面的拓展的工具同名,或用了保留的名字(旧工具别名、mcp__ 前缀)。 */
+export type AddonToolConflict =
+  | { kind: 'core' }
+  | { kind: 'plugin'; plugin?: string }
+  | { kind: 'addon'; package: string }
+  | { kind: 'reserved' };
 
 // 各 preset 的情境 deferred 集合住 core/presetTable.ts(单源);这里 re-export 保持既有 import 路径。
 export { CODING_PRESET_DEFERRED } from '../core/presetTable.js';
@@ -102,7 +117,7 @@ export function isMcpDeferred(t: Pick<LoadedMcpTool, 'deferLoading'>): boolean {
 export function visibleMcpTools(ctx: ToolContext, taken: ReadonlySet<string>): LoadedMcpTool[] {
   if (!ctx.mcpTools?.size) return [];
   if (standInOf(ctx)) return []; // 分身不给 MCP(第一期:连「通道驱动插件自带的 MCP」也不给,见 services/accessDomain)
-  if (!presetOf(ctx.preset).externalTools || isHostSandboxRestricted(ctx)) return [];
+  if (!presetOf(ctx.preset).externalTools || ctx.modeFace || isHostSandboxRestricted(ctx)) return []; // 插件模式不给 MCP
   const out: LoadedMcpTool[] = [];
   for (const t of ctx.mcpTools.values()) {
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -132,6 +147,8 @@ export function isDeferredIn(ctx: ToolContext, name: string, deferred?: boolean)
   // 而不是可恢复的报错,发现不了就不会去 load。
   // ponytail: 上限=一个工具名。别在这儿续名单 —— 其余按需工具走 load_tools 那条通道即可。
   if (name === 'read_document' && (ctx.subAgentDepth || 0) >= 1) return false;
+  // 插件模式:声明点名的宿主工具一律常驻。工具面已收窄成那几件,再按需加载只会让点名的工具取不到(load_tools 不一定在面里)。
+  if (ctx.modeFace?.host.has(name)) return false;
   return !!deferred || presetOf(ctx.preset).toolFace.deferred.has(name) || (!!ctx.shelvedTools?.has(name) && isShelvable(name));
 }
 
@@ -211,6 +228,7 @@ export const SUB_AGENT_GRANTABLE_TOOLS: readonly string[] = [
  *  子代理发起、用户事后批准的那一笔会落到父代理身上(2026-09-15 抓到的目标漂移)。
  *  参数里带显式目标的工具(manage_automation / manage_schedule / write_file …)不在此列,重放无歧义。 */
 export const AGENT_SCOPED_TOOLS: ReadonlySet<string> = new Set<string>([
+  'home_dashboard',
   'manage_human',
   'manage_harness', 'manage_skill', 'manage_agent',
 ]);
@@ -225,10 +243,13 @@ export function isSubAgentDenied(ctx: Pick<ToolContext, 'subAgentDepth' | 'subAg
 }
 
 /** 客户端能力工具只给**发起端自己**的 run,按能力的命名空间认端:缺省 = 手机端(phone.* 与插件挂的别的命名空间,
- *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端。
+ *  远程驱动阶段再放宽);列在 CLIENT_FOR_NS 里的另认 —— plugin.*(插件沙箱,契约 tangu-agent/docs/plugin-sandbox.md)= 桌面端,
+ *  board.*(白板)= 桌面与手机。
  *  按命名空间而不是放宽成「手机或桌面」:桌面端带着 phone.* 能力来的 run 照旧一个 phone_* 都看不到。 */
 const MOBILE_CLIENT_RE = /^mobile\//;
-const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\// };
+// board.*(白板 board_edit / board_look,契约 contracts/board.ts)= 跑 Forsion-Xuan 的渲染端:桌面与手机(web 暂不认:它连的是云端 worker,
+// 写白板第一期只在本机 vault 上做)。
+const CLIENT_FOR_NS: Readonly<Record<string, RegExp>> = { plugin: /^desktop\//, board: /^(desktop|mobile)\// };
 
 /**
  * 客户端能力工具(ToolDef.clientCapability)的中央闸,default-deny。四条同时满足才可见:
@@ -294,10 +315,96 @@ const isGatedTool = (t: ToolDef): boolean => !!t.isEnabledFor || t.clientCapabil
 const providers: ToolProvider[] = [];
 const providerIndex = new Map<string, number>();
 
-/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately. */
+/** Validate every read, so dynamic plugin tools and repaired definitions take effect immediately.
+ *  拓展的 provider(host 打了 addon 标、在注册表里)只交出名字没人占的那几件:登记面、审批声明、自动化、审批卡文案……
+ *  所有按名字找工具的读者都经这里,所以撞名的那件在哪儿都不存在,而不是只在 resolveTools 里看不见。 */
 function providerTools(p: ToolProvider): ToolDef[] {
-  const raw = p.tools();
+  if (!p.addon) return addonPlanScope?.raw.get(p) ?? rawProviderTools(p);
+  if (providers[providerIndex.get(p.id) ?? -1] !== p) return []; // 撤掉 / 换掉了的拓展句柄(有人留着旧的 listToolProviders 结果):一件不交
+  const plan = addonPlanScope ?? computeAddonToolPlan();
+  const kept = plan.kept.get(p.id);
+  return kept ? (plan.raw.get(p) ?? []).filter((t) => kept.has(t.name)) : [];
+}
+
+interface AddonToolPlan {
+  /** 本次读取里每个全局 provider 的那一次枚举:碰撞判定和交出去的工具出自同一份(动态清单在一次读取里不会前后不一)。 */
+  raw: Map<ToolProvider, ToolDef[]>;
+  kept: Map<string, Set<string>>;
+  skipped: Map<string, Array<{ name: string; conflictsWith: AddonToolConflict }>>;
+}
+/** 正在进行的一次顶层读取(resolveTools / declared* / 目录 / 回报)共用的计划;读完即清,不跨读取缓存。 */
+let addonPlanScope: AddonToolPlan | null = null;
+
+/** 一次顶层读取内共用一份拓展工具计划。没有拓展 provider 时什么都不做:与没有这套机制时逐字节相同。 */
+function withAddonPlan<T>(fn: () => T): T {
+  if (addonPlanScope || !providers.some((p) => p.addon)) return fn();
+  addonPlanScope = computeAddonToolPlan();
+  try {
+    return fn();
+  } finally {
+    addonPlanScope = null;
+  }
+}
+
+/**
+ * 拓展工具的去留,每次读取现算(工具清单可以是动态的)。规则:
+ *   ① 核心 provider 与普通插件 provider 的工具名全算「已占」,旧工具别名(TOOL_NAME_ALIASES)也算;
+ *   ② 拓展的工具名以 mcp__ 开头的不收(会挡住同名的 MCP 工具,见 visibleMcpTools 的 taken);
+ *   ③ 拓展之间按拓展包目录名排、同包按 provider id 排,先到先得。
+ * 不看谁先注册:普通插件后装、后升级带来同名工具,下一次读就轮到拓展那件让出来。
+ * 会话自带的工具(ctx.customTools、profile.toolLoadout.providers)不在这张全局表里,由 resolveTools 按本次上下文再让一次。
+ */
+function computeAddonToolPlan(): AddonToolPlan {
+  const plan: AddonToolPlan = { raw: new Map(), kept: new Map(), skipped: new Map() };
+  const taken = new Map<string, AddonToolConflict>();
+  for (const alias of Object.keys(TOOL_NAME_ALIASES)) taken.set(alias, { kind: 'reserved' });
+  for (const p of providers) {
+    const raw = rawProviderTools(p);
+    plan.raw.set(p, raw);
+    if (p.addon) continue;
+    for (const t of raw) {
+      const prev = taken.get(t.name);
+      if (!prev || prev.kind === 'reserved') taken.set(t.name, p.origin === 'plugin' ? { kind: 'plugin', ...(p.ownerPlugin ? { plugin: p.ownerPlugin } : {}) } : { kind: 'core' });
+    }
+  }
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const addons = providers.filter((p) => p.addon).sort((a, b) => cmp(a.addon!.package, b.addon!.package) || cmp(a.id, b.id));
+  for (const p of addons) {
+    const kept = new Set<string>();
+    const skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> = [];
+    for (const name of new Set((plan.raw.get(p) ?? []).map((t) => t.name))) {
+      const c: AddonToolConflict | undefined = name.startsWith('mcp__') ? { kind: 'reserved' } : taken.get(name);
+      if (c) skipped.push({ name, conflictsWith: c });
+      else kept.add(name);
+    }
+    for (const name of kept) taken.set(name, { kind: 'addon', package: p.addon!.package });
+    plan.kept.set(p.id, kept);
+    plan.skipped.set(p.id, skipped);
+  }
+  return plan;
+}
+
+/** 回报用:每个拓展 provider 登记上的工具名与因撞名没登记的。没有拓展 provider → []。 */
+export function addonToolReport(): Array<{ providerId: string; ownerPlugin?: string; addon: ToolAddonAttribution; tools: string[]; skipped: Array<{ name: string; conflictsWith: AddonToolConflict }> }> {
+  if (!providers.some((p) => p.addon)) return [];
+  const plan = addonPlanScope ?? computeAddonToolPlan();
+  return providers.filter((p) => p.addon).map((p) => ({
+    providerId: p.id, ...(p.ownerPlugin ? { ownerPlugin: p.ownerPlugin } : {}), addon: p.addon!,
+    tools: [...(plan.kept.get(p.id) ?? [])], skipped: plan.skipped.get(p.id) ?? [],
+  }));
+}
+
+function rawProviderTools(p: ToolProvider): ToolDef[] {
   const source = `${p.origin || 'provider'}:${p.id}`;
+  let raw: ReturnType<ToolProvider['tools']>;
+  try {
+    raw = p.tools();
+  } catch (error) {
+    const failure = error as { name?: string; code?: string } | null;
+    if (p.origin !== 'plugin' || failure?.name === 'AbortError' || failure?.code === 'ABORT_ERR') throw error;
+    warnInvalidTool(source, '(provider)', 'plugin tool enumeration failed');
+    return [];
+  }
   if (!Array.isArray(raw)) {
     warnInvalidTool(source, '(provider)', 'tools() must return an array');
     return [];
@@ -330,7 +437,7 @@ const PLAN_MODE_TOOLS = new Set([
   'read_session', 'search_sessions', // 只读回看过去会话;规划「继续上次讨论」类任务离不开
   'session_status', // 只读:上下文占用 / 已花 token / 步数;规划长任务前估预算
   'forsion_account', // 只读:账号额度 / 积分 / 套餐(动作那件不进计划模式)
-  'forsion_guide', // 只读:Forsion 自家产品速查(固定文字)
+  'forsion_guide', // 只读:Forsion 自家产品速查(固定文字;topic whats_new 只 GET 固定的更新动态接口,和 web_fetch 同属只读取数)
 
   'list_processes', 'read_process_output',
   'ask_user', 'exit_plan_mode',
@@ -351,7 +458,8 @@ const LOADOUT_EXEMPT = new Set(['exit_plan_mode', 'ask_user', 'load_tools']);
 /** 有门禁、但**仍受**每-agent 黑白名单约束且进 UI 目录的工具:读用户隐私数据的面,全局开关打开后
  *  用户要能对单个 agent(市场导入的第三方 agent)关掉它。allow 模式的 agent 不列即不可见(默认拒)。 */
 // manage_harness(10-04 起常驻、不审批):它给自己写进系统提示的笔记,用户要能对单个 agent 关掉这条自进化通道。
-const LOADOUT_GATED = new Set(['read_computer_history', 'manage_human', 'manage_harness']);
+// search_sessions / read_session(12-05):「设置 › 记忆」的开关给它们加了门禁,名单照旧要管得到、编辑页目录里照旧列着。
+const LOADOUT_GATED = new Set(['read_computer_history', 'manage_human', 'manage_harness', 'search_sessions', 'read_session']);
 
 /** 注册一个 provider。同 id 幂等覆盖(保持原位置,热加载安全)。 */
 export function registerToolProvider(p: ToolProvider): void {
@@ -375,6 +483,12 @@ export function unregisterToolProvider(id: string): boolean {
   return true;
 }
 
+/** 注册表里这个 provider id 的槽位来自哪里:null = 没有这个槽位;撤销后留下的空槽位保留原 origin。 */
+export function toolProviderOrigin(id: string): ToolProvider['origin'] | null {
+  const i = providerIndex.get(id);
+  return i === undefined ? null : providers[i].origin;
+}
+
 export function listToolProviders(): ToolProvider[] {
   // Profile discovery and approval readers also consume this public directory at startup.
   return providers.map((p) => ({ ...p, tools: () => providerTools(p) }));
@@ -390,9 +504,11 @@ export function listToolProviders(): ToolProvider[] {
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
-export interface ToolPluginOwner { ownerPlugin?: string; official: boolean }
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean; addon?: ToolAddonAttribution }
 
-export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>): Map<string, ToolDef> {
+function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
+  sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
+  sources?.clear();
   origins?.clear();
   owners?.clear();
   const host = ctx.execMode === 'host';
@@ -400,7 +516,8 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   const sandboxRestricted = isHostSandboxRestricted(sandboxCtx);
   // 工具自己的 isEnabledFor 拿不到 run 级 requestClientAction:可见性判定用不着它,而插件在这里存下闭包,
   // 之后就能绕过 executeTool 的按工具收窄(bindClientActionToTool)直调。
-  const enabledForCtx: ToolContext = ctx.requestClientAction ? { ...ctx, requestClientAction: undefined } : ctx;
+  const enabledForCtx: ToolContext = ctx.requestClientAction || ctx.reportComputerUseOutcome
+    ? { ...ctx, requestClientAction: undefined, reportComputerUseOutcome: undefined } : ctx;
   let builtins = profile.toolLoadout.builtins;
   if (builtins !== 'all') builtins = builtins.map(canonicalToolName); // 代码里写死的白名单也可能还写着旧名(sketch)
   // 部署级白名单(TANGU_TOOL_BUILTINS 等)含 deferred 工具却漏列 load_tools → 自动补上:
@@ -411,8 +528,17 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     if (hasDeferred) builtins = [...builtins, 'load_tools'];
   }
   const out = new Map<string, ToolDef>();
+  const external = new Set<string>(); // out 里现在这件来自插件或 app(同名后来的会盖掉前面的)
   const standIn = standInOf(ctx);
-  const add = (t: ToolDef, isBuiltin: boolean, fromPlugin = false, official = false, ownerPlugin?: string): void => {
+  // 拓展也让给本次会话自带的工具(自定义工具、profile 自带的 provider):它们不在全局计划里,按本次上下文再让一次。
+  // 只在有拓展 provider 时才算(addonPlanScope 只在那时存在)。
+  const sessionOwned = addonPlanScope
+    ? new Set<string>([...(ctx.customTools?.keys() ?? []), ...(profile.toolLoadout.providers ?? []).flatMap((p) => providerTools(p).map((t) => t.name))])
+    : undefined;
+  const add = (t: ToolDef, isBuiltin: boolean, provider: ToolProvider): void => {
+    const fromPlugin = provider.origin === 'plugin';
+    const official = isBuiltin && fromPlugin && provider.official === true;
+    const ownerPlugin = provider.ownerPlugin;
     // 多账号模式(tools/multiAccountTools.ts):工具名白名单,缺省拒绝 —— 放在一切闸之前,defs / 目录 / load_tools / 执行四处同时生效。
     if (!multiAccountToolAllowed(t.name, t.mode)) return;
     // 分身闸(11-09)和子代理硬闸一样放在**最前**:内置只给白名单,插件只给注册这个通道的那个插件的,一处拒 = 四处都没有。
@@ -439,6 +565,14 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     if (ctx.planMode && !PLAN_MODE_TOOLS.has(t.name) && !((ctx as any).muse && (t.name === 'remember' || t.name === 'delegate'))) return;
     // 会话设置「不开子会话」(11-23):开子会话的两条路都拿掉 —— 只写在提示词里模型守不住(第二轮 dogfood 明令禁止仍开了一个)。
     if (ctx.noChildSessions && CHILD_SESSION_TOOLS.has(t.name)) return;
+    // 插件模式的工具面(只能收窄):宿主工具只认核心 provider 上点名的,插件工具只认这个插件自己登记、点名的。
+    // 按来源认,不按名字:别的插件 / app 工具同名顶替、带能力的工具、MCP、自定义工具一律不进。
+    if (ctx.modeFace) {
+      const mf = ctx.modeFace;
+      const hostOk = isBuiltin && !fromPlugin && mf.host.has(t.name);
+      const ownOk = isBuiltin && fromPlugin && !provider.addon && ownerPlugin === mf.plugin && mf.own.has(t.name);
+      if (!hostOk && !ownOk) return;
+    }
     // preset 硬闸(PRESET_TABLE.toolFace;chat 用):planMode 之后、isEnabledFor 之前——工具根本不进 out map,
     // defs / 目录 / load_tools 三处同时看不见。work/coding 的集合为空 → 零行为变化(旧快照逐字节不动)。
     // ① host 族按 t.mode 整族拒,不靠名单:host 侧同名的 read_file/write_file 打的是用户真实磁盘(D45);
@@ -465,22 +599,71 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
       if (ctx.toolsMode === 'deny' ? listed : !listed) return;
     }
     if (t.isEnabledFor && !t.isEnabledFor(profile, enabledForCtx)) return;
+    if (!fromPlugin && t.deferHintFor) t = { ...t, deferHint: t.deferHintFor(enabledForCtx) };
     // Make the online note descriptions visible to the deferred catalog and tool bridge as well as the main loop.
     if (ctx.amadeusVault?.kind === 'online' && t.name.startsWith('amadeus_') && t.definitionFor && !fromPlugin) {
       t = { ...t, definition: t.definitionFor(enabledForCtx), definitionFor: undefined };
     }
     out.set(t.name, t);
+    if (fromPlugin || !isBuiltin) external.add(t.name); else external.delete(t.name);
+    sources?.set(t.name, provider);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
-    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official }); else owners.delete(t.name); }
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin, ...(isBuiltin && provider.addon ? { addon: provider.addon } : {}) }); else owners.delete(t.name); }
   };
-  for (const p of providers) for (const t of providerTools(p)) add(t, true, p.origin === 'plugin', p.origin === 'plugin' && p.official === true, p.ownerPlugin);
-  for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p.origin === 'plugin', false, p.ownerPlugin);
+  for (const p of providers) for (const t of providerTools(p)) if (!(p.addon && sessionOwned?.has(t.name))) add(t, true, p);
+  for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p);
+  if (directChatDelegates(ctx, out)) {
+    for (const [name, t] of out) {
+      if (keepInDirectChat(t, external.has(name))) {
+        // 留下的工具里,说明随工具面变的(start_session)要知道 delegate 这些不在了
+        const describe = external.has(name) ? undefined : t.definitionFor;
+        if (describe) out.set(name, { ...t, definitionFor: (c) => describe({ ...c, directChatNarrowed: true }) });
+        continue;
+      }
+      out.delete(name);
+      sources?.delete(name); origins?.delete(name); owners?.delete(name);
+    }
+  }
   return out;
+}
+
+/** 私聊主对话留不留这件工具。内置的只认 DIRECT_CHAT_FACE(缺省拒)。插件 / app 的缺省留(查日历、发消息这类是一步操作),
+ *  不留的:自带「跑命令」审批档的、操作电脑的(act_ui 等由 Computer Use 插件提供)、操作浏览器的,以及顶着一件不留的内置工具名字的。
+ *  MCP 与自定义工具不经这里(ctx.mcpTools / ctx.customTools),照旧全留:它们没有「跑命令」这一档可认(mcpDeclaredApproval 只给 'always')。 */
+function keepInDirectChat(t: ToolDef, external: boolean): boolean {
+  if (DIRECT_CHAT_FACE.has(t.name)) return true;
+  return external && declaredApproval(t.name) !== 'command' && t.capabilities?.approval !== 'command'
+    && !isComputerUseTool(t) && t.capabilities?.sideEffect !== 'browser'
+    && !providers.some((p) => p.origin !== 'plugin' && providerTools(p).some((x) => x.name === t.name));
+}
+
+/** 上面那种情况回给模型的话:不只说没有,指到能做的那条路(按名硬调与 load_tools 共用)。 */
+export const DIRECT_CHAT_WITHHELD_NOTE =
+  'You talk with the user in this chat and background tasks do the work. A background task has this tool: start one with start_session and put everything it needs in the brief, '
+  + 'or use send_to_session if the work belongs to a task you already started. Do not write the result out in the chat instead.';
+
+export const directChatRefusal = (name: string): string => `Not run: "${name}" is not one of your tools in this direct chat. ${DIRECT_CHAT_WITHHELD_NOTE}`;
+
+/** `name` 是不是因为「私聊主对话只聊天和派活」而不在工具面里(去掉私聊标记再解析一次才看得见)。 */
+export function withheldFromDirectChat(profile: AppProfile, ctx: ToolContext, name: string): boolean {
+  if (!ctx.directChat || ctx.directChatInline) return false;
+  const now = resolveTools(profile, ctx);
+  return directChatDelegates(ctx, now) && !now.has(name) && resolveTools(profile, { ...ctx, directChat: undefined }).has(name);
+}
+
+/** 私聊主对话这一轮是不是「只聊天和派活」:私聊、不是要当场做完的那几种轮次、而且这一轮真的派得了任务。
+ *  派不了(会话设了「不开子会话」、部署没有 hostExec 等)时工具面不动 —— 否则活没人做。
+ *  提示词侧(agentLoop)用同一个函数,免得工具收了、话没改。 */
+export function directChatDelegates(ctx: Pick<ToolContext, 'directChat' | 'directChatInline'>, tools: ReadonlyMap<string, unknown>): boolean {
+  return !!ctx.directChat && !ctx.directChatInline && tools.has('start_session');
+}
+export function resolveTools(...args: Parameters<typeof resolveToolsUnscoped>): ReturnType<typeof resolveToolsUnscoped> {
+  return withAddonPlan(() => resolveToolsUnscoped(...args));
 }
 
 /** 工具目录(agent 编辑 UI「工具黑白名单」的可勾选项)=名单能约束的范围:无门禁(外加 LOADOUT_GATED)、非豁免的内置工具。
  *  同名双版本(host/sandbox)按名字去重。description 取首行截断,供 UI 悬浮提示。 */
-export function listLoadoutTools(): { name: string; description: string }[] {
+function listLoadoutToolsUnscoped(): { name: string; description: string }[] {
   const seen = new Map<string, string>();
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -490,6 +673,9 @@ export function listLoadoutTools(): { name: string; description: string }[] {
     }
   }
   return [...seen.entries()].map(([name, description]) => ({ name, description }));
+}
+export function listLoadoutTools(...args: Parameters<typeof listLoadoutToolsUnscoped>): ReturnType<typeof listLoadoutToolsUnscoped> {
+  return withAddonPlan(() => listLoadoutToolsUnscoped(...args));
 }
 
 /**
@@ -504,7 +690,7 @@ type DeclaredApproval = keyof typeof APPROVAL_RANK;
 const stricter = (a: DeclaredApproval | undefined, b: DeclaredApproval | undefined): DeclaredApproval | undefined =>
   !a ? b : !b ? a : APPROVAL_RANK[b] > APPROVAL_RANK[a] ? b : a;
 
-export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): DeclaredApproval | undefined {
+function declaredApprovalUnscoped(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): DeclaredApproval | undefined {
   // 同名工具(全局 provider 与会话 profile 的 toolLoadout 各有一个)取最严的那档:执行时解析到的可能是另一个,
   // 后注册的宽松声明('edit')不能把别处的 'command' / 'always' 压下去(Codex 11-26)。未知值不认(旧插件写错的照旧当不写)。
   let found: DeclaredApproval | undefined;
@@ -517,13 +703,16 @@ export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolL
   // 远端 MCP 工具不在 provider 里:连接器目录的 alwaysAsk 经 manager 注册的回调查(mcp/connectors.ts)
   return stricter(found, mcpDeclaredApproval(name));
 }
+export function declaredApproval(...args: Parameters<typeof declaredApprovalUnscoped>): ReturnType<typeof declaredApprovalUnscoped> {
+  return withAddonPlan(() => declaredApprovalUnscoped(...args));
+}
 
 /**
  * 工具自声明的「落库占位」(capabilities.persistPlaceholder)。与 declaredApproval 同款遍历语义。
  * 刻意不经 resolveTools / isEnabledFor:read_computer_history 的门禁读 state.json,用户恰在工具执行完之后关掉功能时,
  * 按 ctx 解析会解析不到它 → 丢了占位、全文落库 —— 正是「关闭后不留副本」要堵的那一刻。
  */
-export function declaredPersistPlaceholder(name: string): string | undefined {
+function declaredPersistPlaceholderUnscoped(name: string): string | undefined {
   let found: string | undefined;
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -532,13 +721,16 @@ export function declaredPersistPlaceholder(name: string): string | undefined {
   }
   return found;
 }
+export function declaredPersistPlaceholder(...args: Parameters<typeof declaredPersistPlaceholderUnscoped>): ReturnType<typeof declaredPersistPlaceholderUnscoped> {
+  return withAddonPlan(() => declaredPersistPlaceholderUnscoped(...args));
+}
 
 /**
  * 插件自己写的审批卡文案(capabilities.approvalPreview)。只认官方插件(provider.official,宿主打的标):
  * 同名工具只要有一份来自非官方 provider(第三方插件、核心、app 工具)就不给 —— 卡上的字必须出自真正会执行的那份。
  * 与 declaredApproval 同款遍历(全局 provider + 各 profile 的 app provider:调用方传本次 run 的 ctx.profile 与部署基线),取最后一份。
  */
-export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string) | undefined {
+function declaredApprovalPreviewUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string) | undefined {
   let found: ((args: any) => string) | undefined;
   for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
@@ -549,9 +741,52 @@ export function declaredApprovalPreview(name: string, ...profiles: Array<Pick<Ap
   }
   return found;
 }
+export function declaredApprovalPreview(...args: Parameters<typeof declaredApprovalPreviewUnscoped>): ReturnType<typeof declaredApprovalPreviewUnscoped> {
+  return withAddonPlan(() => declaredApprovalPreviewUnscoped(...args));
+}
+
+/** 插件自己写的审批前自检(capabilities.preflight)。判定与 declaredApprovalPreview 逐行一致:只认官方插件,
+ *  同名工具只要有一份来自非官方 provider 就不给。 */
+function declaredPreflightUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): ((args: any) => string | null | undefined) | undefined {
+  let found: ((args: any) => string | null | undefined) | undefined;
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      if (p.origin !== 'plugin' || p.official !== true || !providers.includes(p)) return undefined;
+      if (typeof t.capabilities?.preflight === 'function') found = t.capabilities.preflight;
+    }
+  }
+  return found;
+}
+export function declaredPreflight(...args: Parameters<typeof declaredPreflightUnscoped>): ReturnType<typeof declaredPreflightUnscoped> {
+  return withAddonPlan(() => declaredPreflightUnscoped(...args));
+}
+
+/**
+ * 审批前参数校验用:只取全由插件提供的同名工具的静态参数 schema。
+ * 任一匹配的 provider 不是插件、定义随 ctx 变化、parameters 不是对象或没有匹配 → 跳过校验。
+ */
+function declaredToolSchemasUnscoped(name: string, ...profiles: Array<Pick<AppProfile, 'toolLoadout'> | undefined>): Array<Record<string, any>> | null {
+  const out: Array<Record<string, any>> = [];
+  for (const p of [...providers, ...profiles.flatMap((pr) => pr?.toolLoadout?.providers ?? [])]) {
+    for (const t of providerTools(p)) {
+      if (t.name !== name) continue;
+      if (p.origin !== 'plugin') return null;
+      const impl = t as Partial<ToolImpl>;
+      if (typeof impl.definitionFor === 'function') return null;
+      const params = (impl.definition as any)?.function?.parameters;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+      out.push(params);
+    }
+  }
+  return out.length ? out : null;
+}
+export function declaredToolSchemas(...args: Parameters<typeof declaredToolSchemasUnscoped>): ReturnType<typeof declaredToolSchemasUnscoped> {
+  return withAddonPlan(() => declaredToolSchemasUnscoped(...args));
+}
 
 /** 工具自声明的自动化可用性(capabilities.automationSafe)。与 declaredApproval 同款遍历语义。 */
-export function declaredAutomationSafe(name: string): boolean {
+function declaredAutomationSafeUnscoped(name: string): boolean {
   let found = false;
   for (const p of providers) {
     for (const t of providerTools(p)) {
@@ -560,6 +795,9 @@ export function declaredAutomationSafe(name: string): boolean {
   }
   return found;
 }
+export function declaredAutomationSafe(...args: Parameters<typeof declaredAutomationSafeUnscoped>): ReturnType<typeof declaredAutomationSafeUnscoped> {
+  return withAddonPlan(() => declaredAutomationSafeUnscoped(...args));
+}
 
 /** `names` 里因「主模型看不到图」被收起的 Computer Use 工具(去掉标记再解析一次才看得见的那些)。 */
 export function computerUseHiddenNames(profile: AppProfile, ctx: ToolContext, names: string[]): string[] {
@@ -567,3 +805,48 @@ export function computerUseHiddenNames(profile: AppProfile, ctx: ToolContext, na
   const full = resolveTools(profile, { ...ctx, computerUseUnavailable: undefined });
   return names.filter((n) => { const t = full.get(n); return !!t && isComputerUseTool(t); });
 }
+
+/** Run-local routing hints. Only the winning built-in can advertise a built-in workflow.
+ * A deferred schema may already be present via history or load_tools. Its catalog entry
+ * stays stable, and the current request's schema always takes precedence. */
+export function resolvePromptTools(profile: AppProfile, ctx: ToolContext) {
+  const sources = new Map<string, ToolProvider>();
+  const tools = resolveTools(profile, ctx, undefined, undefined, sources);
+  const core = new Set([...sources].filter(([, p]) => p.origin !== 'plugin' && providers.includes(p)).map(([name]) => name));
+  const toolPlugins = new Set(providers.flatMap(p => p.origin === 'plugin' && p.ownerPlugin ? [p.ownerPlugin] : []));
+  const project = (bindings?: ReadonlyMap<string, { source: object }>, catalog?: ReadonlySet<string>) => {
+    const direct = (name: string) => bindings ? bindings.get(name)?.source === sources.get(name) && bindings.has(name)
+      : !isDeferredIn(ctx, name, tools.get(name)?.deferred) || ctx.muse || ctx.automationOrigin || ctx.unlockedTools?.has(name);
+    const canLoad = core.has('load_tools') && !!direct('load_tools');
+    const available = new Set<string>();
+    const plugins = new Set<string>();
+    const pluginTools = new Set<string>();
+    const deferred = new Set<string>();
+    let computerUse = false;
+    for (const [name, tool] of tools) {
+      const provider = sources.get(name)!;
+      if (name === 'use_skill' && ctx.enabledSkillIds?.length === 0) continue;
+      if (!direct(name)) {
+        if (!canLoad || !(catalog ? catalog.has(name) : isDeferredIn(ctx, name, tool.deferred))) continue;
+        if (bindings && provider.origin === 'plugin' && !providers.includes(provider)) continue;
+        deferred.add(name);
+      }
+      if (provider.origin === 'plugin') {
+        plugins.add(provider.id);
+        if (provider.ownerPlugin) pluginTools.add(provider.ownerPlugin);
+      }
+      if (isComputerUseTool(tool)) computerUse = true;
+      if (core.has(name)) available.add(name);
+    }
+    return {
+      plugins, computerUse, canLoad,
+      pluginAvailable: (id: string) => !toolPlugins.has(id) || pluginTools.has(id),
+      has: (name: string) => available.has(name),
+      route: (name: string) => !available.has(name) ? 'unavailable' as const
+        : deferred.has(name) ? 'deferred' as const : 'direct' as const,
+    };
+  };
+  return { ...project(), tools, forStep: project };
+}
+
+export type PromptTools = ReturnType<ReturnType<typeof resolvePromptTools>['forStep']>;

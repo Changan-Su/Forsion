@@ -1,3 +1,5 @@
+import type { UnitMarketRelease } from '../../desktop/frontend/src/types'
+import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWebServices'
 /**
  * Unit 的网页投射:设备使用配对身份与远端文件桥;服务端投射使用既有 Account 的
  * tab 会话,按已安装插件声明装配云服务。两种形态共用 desktop renderer。
@@ -6,14 +8,54 @@
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
+import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
+import { IPC } from '@amadeus-shared/ipc'
+import { memberFiles } from './memberFiles'
+import { CALENDAR_READ, CALENDAR_WRITE, memberDataAccess } from '../../desktop/shared/memberData'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, pickUnitPreferences } from '../../desktop/shared/unitPreferences'
 
-interface UnitMeta { instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
+import type { PluginAccount } from '../../desktop/frontend/src/amadeus/plugins/types'
+
+interface MemberPage {
+  data?: boolean
+  notes?: boolean
+  readOnly?: boolean
+  engineAvailable?: boolean
+  scheduler?: boolean
+  modelAutomation?: boolean
+  releases?: boolean
+  uiAdmin?: boolean
+  recovery?: boolean
+  calendarGrant?: { plugin: string; generation: number }
+  uiFiles?: Map<string, boolean>
+  uiGenerations?: Map<string, number>
+  userId: string
+  account: PluginAccount
+}
+interface UnitMeta { inventory?: { spaces: unknown[] }; services?: UnitWebServices; member?: MemberPage; instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; accountTasks?: boolean; modelAutomation?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
 const base = (): URL => new URL('.', document.baseURI)
+
+/** A directory reply: a 200 whose body cannot be read (or times out) throws, so it counts as a failed read,
+ *  never as "200 but not the new shape" (which would fall back to the older roster). */
+export async function directoryReply(response: Pick<Response, 'status' | 'json'>): Promise<{ status: number; json: unknown }> {
+  if (response.status === 200) return { status: 200, json: await response.json() }
+  return { status: response.status, json: await response.json().catch(() => null) }
+}
+
+/** The central API base directory `workspace` paths resolve against, on member pages and public entries alike:
+ *  `<accountOrigin>/api` (https origins only). Never this page's account transport base (it may be a local proxy). */
+export function centralApiBase(origin: string | null | undefined): string | null {
+  if (!origin) return null
+  try {
+    const url = new URL(origin)
+    return url.protocol === 'https:' && url.origin === origin ? url.origin + '/api' : null
+  } catch { return null }
+}
 
 /** 未配对时的页内配对流:请求 → 双侧展示同一 6 位码 → 轮询 → 拿到令牌。取消/失败返回 null。 */
 async function pairFlow(meta: UnitMeta): Promise<string | null> {
@@ -124,9 +166,31 @@ async function fetchWhoami(token: string): Promise<{ probe: Response | null; sta
 }
 
 /** 装载设备页垫片。false = 用户中止(不挂载应用)。 */
+const megabytes = (n: number): string => `${Number((n / 1048576).toFixed(n % 1048576 ? 2 : 0))} MB`
+/** ctx.saveData rejects with this on a Unit page: `code`, the limit and the size are for the plugin to shrink and retry. */
+function pluginDataTooLarge(bytes: number, limitBytes: number): Error & { code: string; bytes: number; limitBytes: number } {
+  return Object.assign(new Error(`Plugin data is ${megabytes(bytes)}, over the ${megabytes(limitBytes)} limit on this page`),
+    { code: 'plugin-data-too-large', bytes, limitBytes })
+}
+
 export async function installUnitShim(): Promise<boolean> {
   const meta = (window as unknown as { __FORSION_UNIT_PAGE__?: UnitMeta }).__FORSION_UNIT_PAGE__
   if (!meta) return false
+  const member = meta.member
+  if (member) {
+    if (meta.projection !== 'public' || meta.account || meta.visitorEngine || meta.capabilities ||
+        !/^[a-z0-9_-]{1,128}$/.test(meta.instanceId) || !/^[a-z0-9_-]{1,64}$/.test(member.userId) ||
+        !Array.isArray(meta.inventory?.spaces) || !member.account?.request) throw new Error('Invalid member page')
+    const scope = 'member:' + meta.instanceId + ':' + member.userId
+    if (!installScopedStorage(scope + ':')) throw new Error('Member storage unavailable')
+    // The initial viewport script ran before the member storage boundary was installed.
+    // Seed the same mode for the shell and the workspace store, retaining manual overrides.
+    if (!localStorage.getItem('lcl.uiMode') || localStorage.getItem('lcl.uiMode.auto') === '1') {
+      localStorage.setItem('lcl.uiMode', matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop')
+      localStorage.setItem('lcl.uiMode.auto', '1')
+    }
+    setContentStorageScope(scope)
+  }
   const local = meta.projection === 'local'
   const tokenKey = local ? `unit_owner_${meta.instanceId}` : `unit_pair_${meta.instanceId}`
   let tokenStorage: Storage | undefined
@@ -138,7 +202,7 @@ export async function installUnitShim(): Promise<boolean> {
   if (hasCloud && !visitor) throw new Error('Cloud services require the Unit account provider')
   if (hasCloud && !visitor!.account.getIdentity()) { await visitor!.login(); return false }
   let token = ''
-  try { token = tokenStorage?.getItem(tokenKey) || '' } catch { /* private mode */ }
+  try { if (!member) token = tokenStorage?.getItem(tokenKey) || '' } catch { /* private mode */ }
 
   if (local && location.hash.startsWith('#unit-owner=')) {
     token = new URLSearchParams(location.hash.slice(1)).get('unit-owner') || ''
@@ -177,7 +241,62 @@ export async function installUnitShim(): Promise<boolean> {
 
   // 桥必须先于 '@/main' 挂载:amadeus/api.ts 与 dbStore 在模块求值时捕获它。
   const fixedToken = token
-  const pluginData = visitor ? {
+  let legacyPreferences: Record<string, unknown> | undefined
+  const revisions = new Map<string, string>()
+  const pending = new Map<string, Promise<unknown>>()
+  const operation = async (channel: string, args: unknown[], key?: string): Promise<unknown> => {
+    if (channel === IPC.loadPage) channel = IPC.readPage
+    const access = memberDataAccess(channel)
+    const manage = member?.uiAdmin && ['market.plan', 'market.change', 'market.operation'].includes(channel)
+    if (!member || (!member.data && !manage) || !access || (member.readOnly && access === 'write')) throw Error('Member storage unavailable')
+    if (channel === IPC.pluginDataRead || channel === IPC.pluginDataWrite) {
+      const generation = member.uiGenerations?.get(String(args[0]))
+      if (generation !== undefined) args = [...args, generation]
+    }
+    // Freeze the snapshot when a plugin starts a save, before waiting on other saves.
+    const pluginRevision = key && channel === IPC.pluginDataWrite ? revisions.get(key) : undefined
+    const request = async () => {
+      const revision = channel === IPC.pluginDataWrite ? pluginRevision : key && access === 'write' ? revisions.get(key) : undefined
+      if (key && access === 'write' && !revision) throw Error('Read member data before saving')
+      if (key === 'prefs' && access === 'write' && legacyPreferences) args = [{ ...legacyPreferences, ...args[0] as object }]
+      const response = await fetch(new URL('data', base()), {
+        method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', 'X-Island-Member': member.userId },
+        body: JSON.stringify({ access, channel, args, revision }),
+      })
+      if (!response.ok) throw Error('Member data HTTP ' + response.status)
+      const body = await response.json()
+      if (key) {
+        if (typeof body.revision !== 'string') throw Error('Missing member revision')
+        revisions.set(key, body.revision)
+      }
+      if (key === 'prefs') legacyPreferences = undefined
+      // Only consult the old, already scoped browser copy after a confirmed missing record.
+      if (key && access === 'read' && body.exists === false) {
+        if (key === 'prefs') {
+          legacyPreferences = pickUnitPreferences(JSON.parse(localStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}'))
+          return legacyPreferences
+        }
+        const localCopy = localStorage.getItem('plugin-data:' + args[0])
+        if (localCopy !== null) JSON.parse(localCopy)
+        return localCopy
+      }
+      return body.result
+    }
+    if (!key) return request()
+    const job = (pending.get(key) || Promise.resolve()).catch(() => {}).then(request)
+    pending.set(key, job)
+    try { return await job } catch (error) { revisions.delete(key); throw error } finally { if (pending.get(key) === job) pending.delete(key) }
+  }
+  const pluginData = member ? {
+    read: async (id: string) => !member.data ? localStorage.getItem('plugin-data:' + id) : await operation(IPC.pluginDataRead, [id], 'plugin:' + id) as string | null,
+    write: async (id: string, data: string) => {
+      const bytes = new TextEncoder().encode(data).length
+      if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
+      if (!member.data) return localStorage.setItem('plugin-data:' + id, data)
+      await operation(IPC.pluginDataWrite, [id, data], 'plugin:' + id)
+    },
+  } : visitor ? {
     read: async (id: string) => {
       if (!visitor.account.getIdentity()) return null
       const response = await visitor.request(`unit/plugin-data/${encodeURIComponent(id)}`)
@@ -186,9 +305,17 @@ export async function installUnitShim(): Promise<boolean> {
     },
     write: async (id: string, data: string) => {
       if (!visitor.account.getIdentity()) throw new Error('Sign in to save plugin data')
+      // The Unit keeps at most UNIT_ACCOUNT_DATA_LIMIT_BYTES per plugin, counted as sent. Check here so an oversized
+      // copy is never uploaded only to be refused, and tell the plugin both sizes (ctx.saveData rejects with this error).
+      const body = JSON.stringify({ data }), bytes = new TextEncoder().encode(body).length
+      if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
       const response = await visitor.request(`unit/plugin-data/${encodeURIComponent(id)}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body,
       })
+      if (response.status === 413) {
+        const limit = Number(((await response.json().catch(() => null)) as { limitBytes?: unknown } | null)?.limitBytes)
+        throw pluginDataTooLarge(bytes, limit > 0 ? limit : UNIT_ACCOUNT_DATA_LIMIT_BYTES)
+      }
       if (!response.ok) throw new Error(`Plugin data HTTP ${response.status}`)
       await response.json()
     },
@@ -205,10 +332,32 @@ export async function installUnitShim(): Promise<boolean> {
     // 笔记库整个在白名单外(vault/*、asset-token、events 都 403):不挂文件桥,笔记 / 日历 / 插件这些面也就不长出来。
   } else {
     const { createUnitAmadeusBridge } = await import('./amadeus/unitBridge')
+    const calendar = member?.notes && member.calendarGrant
+    const scope = calendar && [calendar.plugin, calendar.generation]
     window.amadeus = await createUnitAmadeusBridge({
+      memberCalendar: scope ? {
+        read: async () => {
+          const row = await operation(CALENDAR_READ, scope) as { status: string; version?: string; data?: unknown }
+          if (row?.status === 'empty') return { status: 'empty' }
+          if (row?.status !== 'ok' || !row.version || !row.data) throw Error('Missing calendar revision')
+          return { status: 'ok', version: row.version, data: row.data as import('@amadeus-shared/db/schema').DbFile }
+        },
+        write: async (data, version) => {
+          const row = await operation(CALENDAR_WRITE, [...scope, data, version]) as { ok: boolean; version?: string }
+          if (row?.ok === false) return { ok: false }
+          if (row?.ok !== true || !row.version) throw Error('Unconfirmed calendar write')
+          return { ok: true, version: row.version }
+        },
+      } : undefined,
       base: base().href,
-      browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || meta.instanceId : undefined,
+      browserStorage: published || (local && !meta.localCapabilities?.vault) ? visitor?.scope || (member ? 'member:' + meta.instanceId + ':' + member.userId : meta.instanceId) : undefined,
       pluginData,
+      memberNotes: member?.notes ? operation : undefined,
+      memberPluginFiles: member?.uiFiles ? (id, onRecovery) => {
+        if (!member.uiFiles?.has(id)) return
+        const generation = member.uiGenerations?.get(id)
+        return memberFiles(id, generation ?? 0, !!member.notes && !!generation && member.uiFiles.get(id) === true, operation, member.recovery ? { onRecovery } : undefined)
+      } : undefined,
       getToken: () => fixedToken,
       onAuthError: createUnitAuthErrorHandler({
         token: fixedToken,
@@ -221,14 +370,43 @@ export async function installUnitShim(): Promise<boolean> {
     })
   }
 
-  const engineBase = new URL('engine', base()).href
+  const engineBase = new URL(member ? 'engine/' + member.userId : 'engine', base()).href
   // 连接键恒为本页值(对方的 mode/backendUrl/token 绝不进来 —— 服务端白名单也不会下发它们)。
   // cloudApiBase 显式置空(P1-K6 S1):局域网直连的设备页没有云端 API;连接键压在对方偏好之后,对方也写不进来。
-  const cfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  const baseCfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published && !member?.engineAvailable ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  // 公开入口带访客引擎(meta.visitorEngine)时,Tangu 一律连本页的 /engine,带访客自己的账号令牌:Unit 先用它验身份,
+  // 再换成引擎口令 + X-Forsion-User 转给多账号引擎,对话存在这台 Unit 上。同一页同时声明了云端 Tangu(fleet)也以访客引擎为准;
+  // 笔记等其余云端服务照旧走 cloudApiBase。没登录(拿不到令牌)就保持原样,不连引擎。
+  const visitorToken = published && meta.visitorEngine === true && !delegated && visitor?.account.getIdentity()
+    ? (cloud ? cloud.getToken() : visitor.account.getToken() || '') : ''
+  const cfg = visitorToken ? { ...baseCfg, backendUrl: engineBase, token: visitorToken } : baseCfg
+  /** 每次取配置时按访客账号当下的状态给令牌:退出 / 换号之后(页面重载前)不再交出旧令牌,免得重连带着它进引擎。 */
+  const currentCfg = (): typeof cfg => {
+    if (!visitorToken) return cfg
+    let live = ''
+    try { live = (cloud ? cloud.getToken() : visitor!.account.getToken()) || '' } catch { /* 账号已换代 */ }
+    return live === visitorToken && visitor!.account.getIdentity() ? cfg : { ...cfg, token: '' }
+  }
   const authHeaders = (): Record<string, string> | undefined => unitAuthHeader(fixedToken)
   /** 公开入口带访客引擎(多账号模式):引擎没有 shell,只跑插件包里自带的脚本(run_plugin_script),插件据 executionCapabilities.pluginScripts
    *  换做法。只在连接配置真的指着本页的 /engine、并且带着访客自己的令牌时才声明 —— 访客引擎只认 Bearer 令牌,没令牌的请求一律 401。 */
   const visitorEngineReady = published && meta.visitorEngine === true && !delegated && cfg.backendUrl === engineBase && !!cfg.token
+  /** 多账号引擎没有缺省模型:建 run 不带 model_id 就 400。访客没选过模型时,读配置用引擎模型目录给的缺省填上
+   *  (插件直接拿 getConfig().modelId 建 run)。只在读出时填、不写回偏好:后台换了缺省,重载页面就跟上。 */
+  let catalogDefault: Promise<string> | null = null
+  const engineDefaultModel = (): Promise<string> => {
+    const token = currentCfg().token
+    if (!visitorEngineReady || !token) return Promise.resolve('')
+    // 引擎地址由解析层拼(engineTargetGuard R2):按垫片手上这份连接发,不读 store
+    catalogDefault ??= listModelsVia({ backendUrl: engineBase, token })
+      .then((models) => {
+        const id: unknown = models.defaultModelId
+        if (typeof id !== 'string' || !id) throw new Error('No default model yet') // 目录暂时给不出(上游没回):不缓存空值
+        return id
+      })
+      .catch(() => { catalogDefault = null; return '' }) // 下次再取
+    return catalogDefault
+  }
   /** 对方设备的 UI 偏好(unit/config 白名单子集):Agent Desk/朗读/笔记偏好等按 desktopConfig
    *  门控的功能靠它长出来 —— 体验跟随对方设置(2026-08-24 拍板);写回走同一张白名单。 */
   let remotePrefs: Record<string, unknown> = {}
@@ -240,6 +418,11 @@ export async function installUnitShim(): Promise<boolean> {
       remotePrefs = (await response.json()).config || {}
       return
     }
+    if (member) {
+      remotePrefs = !member.data ? JSON.parse(localStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}')
+        : await operation('preferences.get', [], 'prefs') as Record<string, unknown>
+      return
+    }
     if (published) {
       remotePrefs = JSON.parse(sessionStorage.getItem(`unit:${meta.instanceId}:preferences`) || '{}')
       return
@@ -248,13 +431,49 @@ export async function installUnitShim(): Promise<boolean> {
     if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || {}
   }
   try { await pullConfig() } catch { /* 首拉失败:偏好按缺省,连接面不受影响 */ }
-  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...cfg })
+  const mergedConfig = (fallbackModel = ''): Record<string, unknown> => {
+    const merged: Record<string, unknown> = { modelId: '', ...remotePrefs, ...currentCfg() }
+    return !merged.modelId && fallbackModel && merged.token ? { ...merged, modelId: fallbackModel } : merged
+  }
+  /** 选过模型(或没登录)就不等目录这一趟。 */
+  const liveConfig = async (): Promise<Record<string, unknown>> => {
+    const merged = mergedConfig()
+    return merged.modelId || !merged.token ? merged : mergedConfig(await engineDefaultModel())
+  }
+  /** 页面填进去的缺省不是访客的选择:整份配置回写(setConfig(await getConfig()))时把它剥掉,免得从此钉在当时的缺省上。 */
+  const ownPatch = async (patch: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (!patch || typeof patch.modelId !== 'string' || !patch.modelId || remotePrefs.modelId || !catalogDefault) return patch
+    if (patch.modelId !== await catalogDefault) return patch
+    const rest = { ...patch }
+    delete rest.modelId
+    return rest
+  }
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
+  const account = member?.account ?? visitor?.capability
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
+  const services = meta.services
   w.tangu = {
     /** 设备页标志:共享层据此知道「这是别的设备曝出来的面」(插件清单走 unit/plugins)。 */
     unitPage: true,
+    ...(member?.uiAdmin && !member.readOnly && services?.market ? {
+      unitUiPlan: () => operation('market.plan', []) as Promise<UnitMarketRelease[]>,
+      unitUiChange: async (row: UnitMarketRelease) => {
+        const request = crypto.randomUUID()
+        try {
+          return await operation('market.change', [row.plugin, request, row.releaseId]) as { ok: boolean }
+        } catch {
+          return await operation('market.operation', [row.plugin, request]) as { ok: boolean }
+        }
+      },
+    } : {}),
+    ...(member?.releases && !member.readOnly && services?.market ? {
+      unitMarketReleases: () => operation('market.releases', []) as Promise<UnitMarketRelease[]>,
+      unitMarketApply: (r: UnitMarketRelease) => operation('market.apply',
+        [r.item, r.plugin, r.version, r.releaseId, r.previous]) as Promise<{ ok: boolean }>,
+    } : {}),
+    ...((member?.scheduler || (visitorEngineReady && meta.accountTasks === true)) ? { engineInbox: true, automationActions: member?.readOnly ? [] :
+      (member ?? meta).modelAutomation ? ['notify', 'agent_run'] : ['notify'] } : {}),
     /** 服务器 Unit 的网页主入口(不是看别的设备):页面账号 = 来访者本人,Extend 的账号 / 商店页据此放行。 */
     ...(published ? { unitPublicEntry: true } : {}),
     /** 远端身份:unitWeb 给本页的 /engine 请求盖 x-forsion-remote(工作区主人的本地投影除外,那是直通)。
@@ -267,13 +486,37 @@ export async function installUnitShim(): Promise<boolean> {
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。
     // marketList 在这里只当商店入口(rb-market / open-market)的门控键,恒空。
-    ...(storePages ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
+    ...(storePages && !services?.market ? { marketTypes: [], marketList: async () => ({ items: [] }) } : {}),
+    ...(account ? {
+      account,
+      ...(typeof account.login === 'function' && typeof account.logout === 'function' ? {
+        forsionLogin: account.login,
+        forsionLogout: async () => { await account.logout(); return { ok: true } },
+      } : {}),
+      onAuthChanged: account.subscribe,
+    } : {}),
+    // Member page: the account's unit directory through the same-origin read-only service proxy (the service
+    // allow-lists this path). No older interface to fall back to here: when it fails the section is not drawn.
+    ...(member ? {
+      unitsDirectory: async () => {
+        return directoryReply(await member.account.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
+      },
+      unitDirectoryInfo: () => ({ apiBase: centralApiBase(services?.accountOrigin), accountId: 'member:' + member.userId, member: true }),
+    } : {}),
     ...(visitor ? {
-      account: visitor.capability,
-      forsionLogin: visitor.login,
-      forsionLogout: async () => { await visitor.account.logout(); return { ok: true } },
-      onAuthChanged: visitor.capability.subscribe,
       onAuthWillChange: visitor.onAuthWillChange,
+      // Public Unit directory of this operator (account panel). Fixed read-only path, like accountQuota.
+      ...(published ? { unitWebEntries: async () => {
+        if (!visitor.account.getIdentity()) return { status: 401, json: null }
+        const response = await visitor.capability.request('/units/web-entries', { signal: AbortSignal.timeout(8000) })
+        return { status: response.status, json: await response.json().catch(() => null) }
+      }, unitsDirectory: async () => {
+        if (!visitor.account.getIdentity()) return { status: 401, json: null }
+        return directoryReply(await visitor.capability.request('/units/directory', { signal: AbortSignal.timeout(8000) }))
+      }, unitDirectoryInfo: () => {
+        const id = visitor.account.getIdentity()
+        return { apiBase: centralApiBase(services?.accountOrigin), accountId: id ? meta.account!.apiBase + '::' + id.userId : null, member: false }
+      } } : {}),
     } : {}),
     ...(local && !delegated ? { backendStatus: async () => {
       const response = await fetch(new URL('unit/meta', base()))
@@ -285,25 +528,36 @@ export async function installUnitShim(): Promise<boolean> {
     platform: undefined,
     getConfig: async () => {
       try { await pullConfig() } catch { /* 掉线用上次值 */ }
-      return mergedConfig()
+      return liveConfig()
     },
     setConfig: async (patch: Record<string, unknown>) => {
       if (visitor) {
-        if (!visitor.account.getIdentity()) return mergedConfig()
+        if (!visitor.account.getIdentity()) return liveConfig()
+        patch = await ownPatch(patch)
         const response = await visitor.request('unit/config', {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
         })
         if (!response.ok) throw new Error(`Preferences HTTP ${response.status}`)
         remotePrefs = (await response.json()).config || {}
-        return mergedConfig()
+        return liveConfig()
+      }
+      if (member) {
+        const selected = pickUnitPreferences(await ownPatch(patch))
+        if (!member.data) {
+          remotePrefs = { ...remotePrefs, ...selected }
+          localStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
+        } else if (Object.keys(selected).length) {
+          remotePrefs = await operation('preferences.patch', [selected], 'prefs') as Record<string, unknown>
+        }
+        return liveConfig()
       }
       if (published) {
         remotePrefs = { ...remotePrefs, ...patch }
         sessionStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
-        return mergedConfig()
+        return liveConfig()
       }
       // 委托管理员只读得到 unit/config(写在白名单外):偏好改动只留在这一页。
-      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return mergedConfig() }
+      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return liveConfig() }
       try {
         const r = await fetch(new URL('unit/config', base()), {
           method: 'PUT',
@@ -312,9 +566,10 @@ export async function installUnitShim(): Promise<boolean> {
         })
         if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || remotePrefs
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
-      return mergedConfig()
+      return liveConfig()
     },
-    authStatus: visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    authStatus: account?.status || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
+    ...(published && account && services ? unitWebServices(unitJsonReader(account), services) : {}),
     ...visitor?.accountPresentation,
     ...(!published && !delegated ? {
     // 直连 provider 元数据(对方已剥 apiKey/baseUrl):模型选择器据此认出直连模型 ——
@@ -359,6 +614,7 @@ export async function installUnitShim(): Promise<boolean> {
     // Space 配方(只读):loadUserSpaces 按本方法存在性门控 —— 缺了它插件 Space 全不装,
     // Ribbon 上一个插件图标都没有(2026-08-24 实测)。spacesSave/Delete 刻意不给:设备页不写对方布局。
     ...(delegated ? {} : { spacesList: async () => {
+      if (meta.inventory) return structuredClone(meta.inventory.spaces)
       const r = await fetch(new URL('unit/spaces', base()), {
         headers: authHeaders(),
       })

@@ -1,4 +1,8 @@
+import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
+import { chatModeRender, isPluginModeId } from '../chatModes'
+import { useModeContinue } from './ModeContinue'
+import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -9,19 +13,18 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, MessageSquare, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
-import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 
 // context 视图已知注入段 key(与引擎 agentLoop ctxMark 调用一一对应);未知 key 显示原样
 import type { AgentConfig, Attachment, CtxInfo, DefaultModelSlot, MessageRecord, ModelInfo, ModelsResponse, NormalAgentDef, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { isMacPlatform, nativeHaptic, nativeSheetPresenter, openNativeSheetMenu, useEdgeNudge, useNativeChromeInstalled, useWorkspace, type SheetMenuItem, type SheetMenuSection } from '@lcl/engine'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
-import { ModelPill, contextRingWindow, type ModelPillGroup } from '../../components/ModelPill'
+import { ModelPill, contextRingWindow, modelSlashRows, useModelLockText, type ModelPillGroup } from '../../components/ModelPill'
 import { UltraConfirmDialog, ultraConfirmSkipped } from './UltraConfirmDialog'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
@@ -34,7 +37,8 @@ import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
-import { thinkingLabel } from '../../components/thinkingLabel'
+import { THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import { thinkingChoices, thinkingFromTyped, thinkingLabel, useExtraLevels } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
@@ -45,6 +49,8 @@ import { ComposerMenuSurface, ComposerMenuHeader, useComposerLayout } from '../.
 import { useCapsuleDroplet, useVoiceBarFlow } from './useCapsuleDroplet'
 import { AddContentMenu, type AddContentReference } from './AddContentMenu'
 import { NormalModeItem, normalModeItems } from './NormalModeItem'
+import { ApprovalModeItem } from './ApprovalModeItem'
+import { APPROVALS, approvalItemsOf, effectiveApproval, type ApprovalMode } from './approvalModes'
 import { mainReferenceKey } from './mainReference'
 import { ChatBoxSurface, ChatBoxInput, ChatBoxToolbar, ChatBoxSubmit } from '@lcl/components'
 import { disarmTip, tipProps } from '../../hoverTip'
@@ -60,11 +66,10 @@ import { appRefToken, type AppRef, type AppRefList } from '../../../../shared/ap
 import { AppRefIcon } from '../../components/appRefs'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
 import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
+import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, clearDraft, clearSentDraft, finishDraftSend, moveDraft, setDraftField, useComposerDrafts, useDraftField, useDraftSends } from './composerDrafts'
-import { currentPlatform } from '../../services/platform'
-import type { SendOpts } from '../../tangu/store/tanguSlice'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -97,7 +102,6 @@ registerMessages({
   'livecall.textFallback': { zh: '通话没接上，这条改发给 Tangu 了', en: 'The call did not pick this up, so it was sent to Tangu instead' },
   // 运行中发送键的右键 / 长按菜单(方案「会话互通升级」11-08 P2-C):插话 = 并进这一轮;另起话题 = 手头的挪进子会话,这里答这句
   'input.sendMenu.steer': { zh: '插话', en: 'Steer' },
-  'input.sendPending': { zh: '正在发送…', en: 'Sending…' },
   'input.sendMenu.steerDesc': { zh: '并进手头的活，它会先答你再接着做', en: 'Folded into the current task; it answers you, then carries on' },
   'input.sendMenu.newTopic': { zh: '另起话题', en: 'New topic' },
   'input.sendMenu.newTopicDesc': { zh: '手头的挪到子会话接着做，这里答这句', en: 'The current task moves to a new session; this message is answered here' },
@@ -108,7 +112,14 @@ registerMessages({
   'input.agentSwitch.section': { zh: '切换 Agent', en: 'Switch agent' },
   'input.mention.projectNote': { zh: '派往项目 · 在该项目新建会话开工', en: 'Dispatch to project · starts a new session there' },
   // Chat / Work 是会话事实;可见切换统一放在侧栏胶囊。
-  'input.normalWork': { zh: '普通模式', en: 'Normal mode' },
+  'input.normalWork': { zh: '任务', en: 'Task' },
+  'input.teamMode': { zh: '团队', en: 'Team' },
+  'input.mode.newChat': { zh: '另开', en: 'New chat' },
+  'input.quick.label': { zh: '快捷动作', en: 'Quick actions' },
+  'input.quick.more': { zh: '更多快捷动作', en: 'More quick actions' },
+  'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
+  'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
+  'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
   'input.presetLocked': { zh: '模式在创建会话时确定；换模式请新建会话', en: 'Mode is fixed when the session is created; start a new session to change it' },
@@ -116,7 +127,6 @@ registerMessages({
   'input.approvalSection.team': { zh: '团队审批档 · 改动对全队生效', en: 'Approval mode for the whole team' },
   // 团队模式下没有计划模式(成员不吃它,10-05 用户定):那一项置灰,原因直接写在项上 —— 触屏没有悬停说明。
   'input.planModeTeamOff': { zh: '团队模式下不可用', en: 'Not available in team mode' },
-  'input.childSection': { zh: '子会话', en: 'Child sessions' },
   'input.noChildSessions': { zh: '不开子会话', en: 'No child sessions' },
   'input.noChildSessionsHint': { zh: '开着时这个对话里的 Agent 不能开子会话或派子代理，只在这里串行做', en: 'When on, the Agent in this chat can’t start child sessions or sub-agents; it works here, one step at a time' },
   // /export 导出的 markdown 里,用户那一侧消息的小标题(助手侧固定是品牌名 Tangu,不翻译)。
@@ -141,6 +151,7 @@ registerMessages({
   'input.tip': { zh: '小贴士：{tip}', en: 'Tip: {tip}' },
   'input.placeholderCompact': { zh: '输入消息…', en: 'Message…' },
   'input.runningPlaceholder': { zh: '运行中，可继续输入…', en: 'Working… You can keep typing' },
+  'input.creationLimit': { zh: '图片过多或过大，请移除部分图片再发送', en: 'Remove some images to stay within the attachment limit' },
   'input.steer.queuedHint': { zh: '排队项在本轮结束后依次执行 · ↑ 取回编辑', en: 'Queued items run in order after this turn · ↑ to recall' },
   'input.tip.steer': { zh: '运行中也能继续发消息，会在下一步交给 Agent', en: 'You can send while it runs: the agent reads it at the next step' },
   'input.tip.switchChat': { zh: '可以先切去别的会话，运行不会中断，侧栏圆点标出运行中', en: 'Switch chats meanwhile; this run keeps going, marked by a sidebar dot' },
@@ -156,20 +167,12 @@ registerMessages({
   'input.tip.toc': { zh: '悬停对话左侧的短横线展开目录，点击即可跳回任意一轮提问', en: "Hover the bars on the chat's left edge, then click to jump to a turn" },
 })
 
-interface SlashItem { cmd: string; desc: string; run: () => void }
+interface SlashItem { cmd: string; desc: string; run: () => void; badge?: string }
 type OpenMenu = 'add' | 'mode' | 'model' | 'ctx' | null
 
 const MAX_ATTACH_BYTES = 5 * 1024 * 1024
 const MAX_INPUT_CHARS = 150_000
 const MAX_WS_BYTES = 25 * 1024 * 1024
-/** 审批档位:菜单行只放图标 + 标题，说明在 hover / focus 时显示到菜单侧边。顺序 = 从最谨慎到最放手,自定义压轴。
- *  full-auto 标 danger(菜单里染强调色)——这一档是把整台电脑交出去,不该和其余三档长得一样。 */
-const APPROVALS = [
-  { id: 'readonly', Icon: Hand, key: 'input.approval.readonly', desc: 'input.approval.readonlyDesc' },
-  { id: 'auto-edit', Icon: ShieldCheck, key: 'input.approval.autoEdit', desc: 'input.approval.autoEditDesc' },
-  { id: 'full-auto', Icon: ShieldAlert, key: 'input.approval.fullAuto', desc: 'input.approval.fullAutoDesc', danger: true },
-  { id: 'custom', Icon: Settings2, key: 'input.approval.custom', desc: 'input.approval.customDesc' },
-] as const satisfies ReadonlyArray<{ id: NonNullable<AgentConfig['approvalMode']>; Icon: LucideIcon; key: string; desc: string; danger?: boolean }>
 
 /**
  * 输入框上方「已选择」引用条的一条。
@@ -364,11 +367,19 @@ export function slashTokenAt(text: string, cursor: number): { start: number; tok
 
 export const Composer2: React.FC<{
   /** 缺省 = 跟随 appStore.activeId;`null` = 明确按新对话语义跑(主页复用时用)。 */
+  activityReply?: boolean
+  draftScope?: string
   sessionId?: string | null
   /** Chatbox 自身向上延伸的内联 header（如额度提醒）；必须留在卡内共享同一主题材质。 */
   advisory?: React.ReactNode
+  /** 站在输入卡上沿的装饰：绝对定位、不占高度，自己管尺寸和层级（卡是它的定位与 @container 基准）。 */
+  perch?: React.ReactNode
   /** 审批托盘(ChatView 按本会话的待批审批组装):卡外、紧贴输入卡上沿,与 steer 等待区同列。 */
   approvalTray?: React.ReactNode
+  /** Agent 私聊(私聊聊天化方案 A,12-18):没有模式药丸(审批在头像资料卡里),完全放行时模型药丸左边一颗红盾牌(点了开资料卡);
+   *  运行中直接发 = 插话(缺省),不出「插话 / 另起话题」;手机上输入卡收成一行,右端话筒和发送合成一颗。 */
+  /** approval:这条私聊实际生效的档(ChatView 按 soloAgentSlug 那份定义算,和资料卡同一个值) */
+  dm?: { name: string; approval: ApprovalMode; onShield: (anchor: HTMLElement) => void }
   /** 只给桌面首页等高意图入口开;触屏不应自动弹软键盘。 */
   autoFocus?: boolean
   disabled: boolean
@@ -444,7 +455,7 @@ export const Composer2: React.FC<{
   onOpenSettings?: () => void
   onExecConfigChange: (patch: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>) => void
   /** opts.newTopic:运行中按「另起话题」发(⌘/Ctrl+Enter 或发送键右键 / 长按菜单),宿主把它带进 steer 请求;没在跑时不会带。 */
-  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: SendOpts) => Promise<boolean>
+  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean }) => Promise<boolean>
   /** 私聊会话(Agent 轨道):@ 候选池换成本机项目(派遣,方案 §5.4);给了非空数组即视为私聊。 */
   mentionProjects?: Array<{ name: string; path: string }>
   onStop: () => void
@@ -505,7 +516,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, advisory, approvalTray, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -523,15 +534,18 @@ export const Composer2: React.FC<{
 }) => {
   const { t, locale } = useI18n()
   const storeActiveSessionId = useApp((s) => s.activeId)
+  const pluginModes = useApp((s) => s.pluginModes)
+  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
+  // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
+  const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
-  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? NEW_CHAT_DRAFT
+  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
+  const draftSending = useDraftSending(draftKey)
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
-  const mobileSend = currentPlatform() === 'mobile'
-  const sendPending = useDraftSends((pending) => mobileSend && !!pending[draftKey])
   const [draft, setDraft] = useDraftField(draftKey, 'text')
   // 等待期间宽卡轮播小贴士；窄卡固定短提示，避免文案闪烁与输入区高度跳动。
   const [tipIdx, setTipIdx] = useState(0)
@@ -634,7 +648,37 @@ export const Composer2: React.FC<{
     setHistPos(0); setCursorPos(0); setSlashSubMenu(null)
     return () => { if (histPosRef.current > 0) setDraftField(draftKey, 'text', histStash.current) }
   }, [draftKey])
+  // The draft changed from outside while a sent message was recalled (a card's compose action): that is a real edit too, the
+  // same as typing — leave recall so ↓ does not swap the edited text back for the stash.
+  const recalledRef = useRef<string | null>(null)
+  useLayoutEffect(() => bindDraftRecall(draftKey, () => {
+    if (!histPosRef.current) return
+    if (useComposerDrafts.getState()[draftKey]?.text === recalledRef.current) setDraftField(draftKey, 'text', histStash.current)
+    histPosRef.current = 0
+    setHistPos(0)
+  }), [draftKey])
+  useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
+  // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
+  const modeComposer = useModeRender(activeSessionId).composer
+  const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
+  const modeQuick = modeComposer?.quick ?? []
+  const [quickMore, setQuickMore] = useState(false)
+  const [narrowQuick, setNarrowQuick] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 480px)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia?.('(max-width: 480px)')
+    if (!mq) return
+    const on = (): void => setNarrowQuick(mq.matches)
+    mq.addEventListener?.('change', on)
+    return () => mq.removeEventListener?.('change', on)
+  }, [])
+  // 草稿原样保留(尾部空白也不动),非空时换一行接上。键盘只在松开那一下生效:按住 Enter 的连发停在按钮上,进不了输入框的发送。
+  const quickArmed = useRef<string | null>(null)
+  const fillQuick = (text: string): void => {
+    setDraft((d) => (d ? `${d}\n${text}` : text))
+    setQuickMore(false)
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) } })
+  }
   const cardRef = useRef<HTMLDivElement>(null)
   const layout = useComposerLayout(cardRef)
   const addAnchorRef = useRef<HTMLSpanElement>(null)
@@ -683,7 +727,7 @@ export const Composer2: React.FC<{
     const msgs = sid ? st.messagesBySession[sid] || [] : []
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
     if (!lastUser) { st.toast(t('input.slash.nothingToRetry'), true); return }
-    await st.retry(sid) // 运行中排到本轮结束后,到时重跑那时的最后一条用户消息
+    await st.retry(sid) // 运行中排到本轮结束后,保留点击时的原消息
   }
 
   // /export 高保真:经 REST 拉全量消息(含 tool_calls;内存 messagesBySession 只是渲染态切片),
@@ -841,7 +885,7 @@ export const Composer2: React.FC<{
   // 团队模式:审批档随团队 run 下发给成员(照样套);思考档成员各用自己的(teamRuns.memberRunConfig),不套。
   // 引擎侧口径钉在 tangu-agent test/agentDefaultApproval.test.ts,改一边必须改另一边。
   const agentDef = engineId ? undefined : agents?.find((a) => a.slug === currentAgentSlug)
-  const approval = execConfig.approvalMode || agentDef?.approvalMode || 'auto-edit'
+  const approval = effectiveApproval(execConfig.approvalMode, agentDef?.approvalMode)
   const thinkingLevel = sessionThinkingLevel || (groupChat ? undefined : agentDef?.thinkingLevel) || undefined
   // 下一 run 的循环上限与来源:会话值 → 引擎上次报的生效值(会话来源的那份可能已被 /loop off 清掉,不认)→ Agent 定义(≥10 才生效,
   // 同引擎 AGENT_MAX_ITERATIONS_MIN)→ 默认不限。session 传 null 用于「刚清掉、状态还没回来」的那一刻。
@@ -855,6 +899,11 @@ export const Composer2: React.FC<{
   const allowUltra = isHost && !isChat && !engineId && !groupChat
   // 与发送侧 settleUltra 同口径:只跟 max 同在(陈旧的「ultra + 别的档」不显示 Ultra,发送时也不带)
   const ultraOn = allowUltra && !!ultra && thinkingLevel === 'max'
+  const [showExtra] = useExtraLevels(modelId)
+  const thinkingModel = engineId ? undefined : models?.find(m => m.id === modelId)
+  const effortChoices = useMemo(() => thinkingChoices(thinkingModel, thinkingLevel || 'medium', showExtra),
+    [thinkingModel, thinkingLevel, showExtra])
+  const slashLevels = effortChoices.fixed ? [] : effortChoices.visible
   // 进度环分母(09-27 Ultra 拉满上下文,口径见 contextRingWindow):切了 Ultra 还没发下一条时按下一轮会用的窗口现算;
   // 过时的那份 context_info 只丢窗口相关的(压缩线、封顶提示),注入段分解 / 指令文件照旧。
   const { window: ringWindow, stale: ctxStale } = contextRingWindow({
@@ -862,7 +911,7 @@ export const Composer2: React.FC<{
     model: modelsResponse?.models.find((m) => m.id === modelId), engineUncapped: modelsResponse?.ultraUncapped,
   })
   const ringCtxInfo = ctxStale && ctxInfo ? { ...ctxInfo, ctxWindow: ringWindow || ctxInfo.ctxWindow, compactAt: undefined } : ctxInfo
-  // 开 Ultra 的所有入口(滑杆第 8 格 / `/think ultra` / 斜杠菜单)都过这里:没勾过「以后不再显示」就先弹确认(09-27 用户要求)。
+  // 开 Ultra 的所有入口(滑杆最后一格 / `/think ultra` / 斜杠菜单)都过这里:没勾过「以后不再显示」就先弹确认(09-27 用户要求)。
   // 返回是否已当场生效(弹了确认就是 false,由确认框收尾)。
   const [ultraAsk, setUltraAsk] = useState(false)
   const applyThinking = (lv: NonNullable<AgentConfig['thinkingLevel']>, u?: boolean): boolean => {
@@ -874,9 +923,19 @@ export const Composer2: React.FC<{
   // 视口兜底:这些菜单是 absolute-in-relative + 固定宽度,窄屏时仍可能被边缘夹住。
   // mode 的外层会先占住 224px 最终宽度,避免胶囊展开时 right:0 锚点横移。见 menuAnchor.useEdgeNudge。
   const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
+  // 打开模式菜单时向引擎要一次插件模式清单(装 / 卸插件后不用重启就能看到)
+  useEffect(() => { if (openMenu === 'mode') void useApp.getState().refreshPluginModes?.() }, [openMenu])
+  // 冷开一条插件模式会话时清单还没拉过,药丸会误写「不可用」:清单里没有当前模式就拉一次(每条会话只拉一次,真没装的不反复拉)
+  const pluginModeFetchedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeSessionMode || !isPluginModeId(activeSessionMode) || !activeSessionId) return
+    if (pluginModes.some((m) => m.id === activeSessionMode) || pluginModeFetchedFor.current === activeSessionId) return
+    pluginModeFetchedFor.current = activeSessionId
+    void useApp.getState().refreshPluginModes?.()
+  }, [activeSessionMode, activeSessionId, pluginModes])
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
-  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0 })
+  const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0, overlapUntil: ctxAnchorRef })
   // 底排按钮的菜单从按钮里流出来(11-16 Chat Box 水滴方案 A):再点 / 点空白 / Esc = 倒放,点了一行照旧直接收
   const modelPanelRef = useRef<HTMLDivElement | null>(null)
   const addPanelRef = useRef<HTMLDivElement | null>(null)
@@ -930,10 +989,13 @@ export const Composer2: React.FC<{
   useEffect(() => {
     const ta = taRef.current
     if (!ta || typeof ResizeObserver === 'undefined') return
-    let w = ta.clientWidth
+    let width = ta.clientWidth
     const ro = new ResizeObserver(() => {
-      if (ta.clientWidth === w) return
-      w = ta.clientWidth
+      const nextWidth = ta.clientWidth
+      // 草稿在隐藏时可能没量到高度。回来时即使还是原来的宽，也要补量。
+      const needsHeight = nextWidth > 0 && ta.style.height === 'auto'
+      if (nextWidth === width && !needsHeight) return
+      width = nextWidth
       autoGrow()
     })
     ro.observe(ta)
@@ -958,11 +1020,11 @@ export const Composer2: React.FC<{
     const r = pickRecall(sentHistory || [], histPos, older, histStash.current)
     if (!r) return
     setHistPos(r.pos)
+    recalledRef.current = r.val
     setDraft(r.val)
     requestAnimationFrame(() => {
       const ta = taRef.current
       if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = r.val.length; setCursorPos(r.val.length) }
-      autoGrow()
     })
   }
 
@@ -978,7 +1040,6 @@ export const Composer2: React.FC<{
       requestAnimationFrame(() => {
         const ta = taRef.current
         if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = text.length; setCursorPos(text.length) }
-        autoGrow()
       })
     })
   }
@@ -993,7 +1054,7 @@ export const Composer2: React.FC<{
     if (!seedText) return
     setDraft(seedText)
     onSeedConsumed?.()
-    requestAnimationFrame(() => { taRef.current?.focus(); autoGrow() })
+    requestAnimationFrame(() => taRef.current?.focus())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedText])
 
@@ -1025,7 +1086,6 @@ export const Composer2: React.FC<{
       const ta = taRef.current
       // 斜杠菜单里点的项弹了确认框(开 Ultra):别在下一帧把焦点从确认框抢回输入框(creview 09-27 P1)
       if (ta) { if (!useApp.getState().feedbackOpen && !document.querySelector('[data-keep-menus]')) ta.focus(); ta.selectionStart = ta.selectionEnd = caret; setCursorPos(caret) }
-      autoGrow()
     })
     return start
   }
@@ -1146,13 +1206,10 @@ export const Composer2: React.FC<{
     }
     // 思考档位:每档一条,直接点选(比先 /think 再敲档位快)。
     if (onThinkingChange) {
-      // 外部引擎会话:modelId 是 Tangu 侧回退值,不是引擎实际用的模型——不标注,免得标错方向
-      const supported = engineId ? undefined : models?.find((m) => m.id === modelId)?.thinkingLevels
-      for (const lv of THINKING_LEVELS) {
-        const unsupported = !!supported && !supported.includes(lv)
+      for (const lv of slashLevels) {
         items.push({
-          cmd: `/think ${lv}`,
-          desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${unsupported ? ` ${t('pill.thinkUnsupported')}` : ''}${!ultraOn && thinkingLevel === lv ? t('input.slash.current') : ''}`,
+          cmd: `/think ${lv === 'low' ? 'light' : lv}`, // 低档显示名 Light(12-18);敲 /think low 回车照旧生效
+          desc: `${t('input.slash.thinkDesc', { level: thinkingLabel(lv, t) })}${!ultraOn && effortChoices.level === lv ? t('input.slash.current') : ''}`,
           // 显式点一档 = 关掉 Ultra(Ultra 开着时引擎只认 max,不关的话这一下静默无效)。
           run: () => { applyThinking(lv, allowUltra ? false : undefined); close() },
         })
@@ -1191,7 +1248,7 @@ export const Composer2: React.FC<{
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
+  }, [effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
 
   const slash = useMemo(() => {
     if (disabled || slashDismissed) return null
@@ -1205,18 +1262,19 @@ export const Composer2: React.FC<{
   }, [draft, cursorPos, disabled, slashDismissed, slashSubMenu])
   slashSpan.current = slash ? { start: slash.start, end: cursorPos } : null
 
+  // /model 和药丸同一套规则(12-18 模型选择器统一):不露 ID、按偏好隐藏、锁住的不能选(行上写「X 起可用」,回车 / 点击不换)
+  const slashPrefs = useModelPickerPreferences()
+  const slashLock = useModelLockText()
   const slashMatches = useMemo<SlashItem[]>(() => {
     if (!slash) return []
     if (slash.sub === 'model') {
       const filter = slash.token.slice('/model '.length).toLowerCase()
-      return (models || [])
-        .filter((m) => !filter || m.id.toLowerCase().includes(filter) || m.name.toLowerCase().includes(filter))
-        .slice(0, 12)
-        .map((m) => ({
-          cmd: m.id === modelId ? `● ${m.name}` : m.name,
-          desc: `${m.source === 'direct' ? t('input.directPrefix') : ''}${m.provider} · ${m.id}`,
-          run: () => { onModelChange?.(m.id); replaceSlash(''); setSlashSubMenu(null) },
-        }))
+      return modelSlashRows(models || [], filter, modelId, t, { hidden: slashPrefs.hidden })
+        .map((row) => {
+          const model = models?.find((m) => m.id === row.id)
+          if (slashLock.isLocked(model)) return { ...row, desc: `${row.desc} · ${slashLock.lockedNote(model)}`, run: () => {} }
+          return { ...row, run: () => { onModelChange?.(row.id); replaceSlash(''); setSlashSubMenu(null) } }
+        })
     }
     const q = slash.token.toLowerCase()
     // 七档 /think <档位> 只在已敲出「/th」之后才展开;裸「/」或别的前缀下只露 /think 那一条总入口,
@@ -1225,7 +1283,7 @@ export const Composer2: React.FC<{
     return slashItems.filter((it) => (levels || !it.cmd.startsWith('/think '))
       && (it.cmd.toLowerCase().startsWith(q) || (q.length > 1 && it.desc.toLowerCase().includes(q.slice(1))))).slice(0, 10)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slash, slashItems, models, modelId])
+  }, [slash, slashItems, models, modelId, slashPrefs, slashLock.cap, slashLock.trials, slashLock.now])
   // 只有真弹出来的菜单才压住 @ / [[ ——「有个斜杠词」还不够:敲 `/Users/me/[[` 时命令词一直在,
   // 但一条都匹配不上,此时该让文件引用菜单出来。
   const slashOpen = !voiceActive && !!slash && slashMatches.length > 0
@@ -1239,14 +1297,15 @@ export const Composer2: React.FC<{
   const inGroup = !!groupChat && (groupAgents?.length || 0) >= 2
   const [mentionedProjects, setMentionedProjects] = useDraftField(draftKey, 'mentionedProjects')
   const projectMode = !!mentionProjects?.length
+  const { hidden } = useAgentVisibility(agents, activeSessionId)
   const mentionPool = useMemo<NormalAgentDef[]>(() => {
     // 私聊:候选 = 项目(借 NormalAgentDef 的 slug/name/description 三个字段承载,slug = 路径;不进 delegate 池)。
     if (projectMode) return (mentionProjects || []).map((p) => ({ slug: p.path, name: p.name, description: p.path } as NormalAgentDef))
-    if (!inGroup) return (agents || []).filter((a) => !a.disabled) // 停用的不进 @ 候选
+    if (!inGroup) return (agents || []).filter((a) => !a.disabled && !hidden.has(a.slug)) // 停用的不进 @ 候选
     const saved = (agents || []).filter((a) => groupAgents!.includes(a.slug))
     const seen = new Set(saved.map((a) => a.slug))
     return [...saved, ...(groupTempAgents || []).filter((a) => !seen.has(a.slug))]
-  }, [inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
+  }, [hidden, inGroup, agents, groupAgents, groupTempAgents, projectMode, mentionProjects])
   const mention = useMemo(() => {
     if (disabled || slashOpen || mentionDismissed) return null
     const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursorPos))
@@ -1274,7 +1333,6 @@ export const Composer2: React.FC<{
     requestAnimationFrame(() => {
       const ta = taRef.current
       if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; setCursorPos(caret) }
-      autoGrow()
     })
   }
   const pickMention = (a: NormalAgentDef) => {
@@ -1356,7 +1414,7 @@ export const Composer2: React.FC<{
     const files = got.flatMap((g) => g.attachments ?? [])
     setDraft(previous => [...(previous.trim() ? [previous] : []), ...texts].join('\n\n'))
     if (files.length) setAttachments(previous => [...previous, ...files])
-    requestAnimationFrame(() => { taRef.current?.focus(); autoGrow() })
+    requestAnimationFrame(() => taRef.current?.focus())
   }, [prefillTick, activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
   const refCands = useMemo<RefCand[]>(() => {
     if (!fileRefCtx) return []
@@ -1457,7 +1515,6 @@ export const Composer2: React.FC<{
     ta.setRangeText(piece, start, end, 'end')
     setDraft(ta.value)
     setCursorPos(start + piece.length)
-    requestAnimationFrame(autoGrow)
   }
   /** 把一条引用写进草稿的 [start, end) 处(顺手挂进「已选择」),光标落在它后面。 */
   const insertInline = (chip: RefChip, start: number, end: number, keepText = false): void => {
@@ -1475,7 +1532,6 @@ export const Composer2: React.FC<{
    *  opts.newTopic = 运行中「另起话题」(只在 running 时往下带;没在跑就是普通发送)。 */
   const sendMessage = (override?: string, opts?: { newTopic?: boolean }): Promise<boolean> | undefined => {
     if (voiceActive && override === undefined) return
-    if (mobileSend && useDraftSends.getState()[draftKey]) return
     // 行内引用段先换成 token 再 trim:段两头的边界空格属于空白字符,先 trim 会把开头 / 结尾那一段拆坏。
     // override(实时转写)不读草稿,草稿里的段不算。
     const inlined = override == null
@@ -1488,7 +1544,6 @@ export const Composer2: React.FC<{
     if (feedbackMatch && window.tangu?.submitFeedback) {
       if (useApp.getState().openFeedback(feedbackMatch[1]?.trim())) {
         setDraft('')
-        requestAnimationFrame(autoGrow)
       }
       return
     }
@@ -1498,7 +1553,6 @@ export const Composer2: React.FC<{
       onBtw(btwMatch[1]?.trim() || undefined, composeQuotes(quotes, quoteNotes).trim() || undefined) // 回应一起带过去,别丢
       if (quotes.length) onClearQuote?.()
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // 只挂引用不写字也算一条消息:芯片化之前拖引用会往草稿塞文本,所以「拖完直接回车」是能发的;
@@ -1509,7 +1563,6 @@ export const Composer2: React.FC<{
     if (compactMatch && onCompact) {
       onCompact((compactMatch[1] || '').trim() || undefined)
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     const loopMatch = /^\/loop(?:\s+(\d+|off|default|reset))?$/i.exec(cmd)
@@ -1525,7 +1578,6 @@ export const Composer2: React.FC<{
         setHint(t('input.slash.loop', { current: loopCap()[0] }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // /verify <命令|off>:设/清本会话验证命令(收尾闸门;引擎收尾前自动跑,不绿不许收)。
@@ -1542,7 +1594,6 @@ export const Composer2: React.FC<{
         setHint(t('input.slash.verifySet', { cmd: arg }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     if (onVoiceModeChange && /^\/(voice|text)$/i.test(cmd)) {
@@ -1550,24 +1601,28 @@ export const Composer2: React.FC<{
       onVoiceModeChange(on)
       setHint(on ? t('input.slash.voiceOnHint') : t('input.slash.voiceOffHint'))
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // /think|/effort <档位>:敲完回车直接生效(菜单点选之外的键盘路径)。
     const thinkMatch = /^\/(?:think|effort)(?:\s+(\S+))?$/i.exec(cmd)
     if (thinkMatch && onThinkingChange) {
-      const lv = (thinkMatch[1] || '').toLowerCase() as NonNullable<AgentConfig['thinkingLevel']>
+      // 低档显示名是 Light(12-18),存值仍是 low:`/think light` 认成 low,`/think low` 照旧
+      const lv = thinkingFromTyped(thinkMatch[1] || '') as NonNullable<AgentConfig['thinkingLevel']>
       if (allowUltra && (lv as string) === 'ultra') {
         // 弹了确认框就不报「已设为」:还没生效,确认框本身就是反馈
         if (applyThinking('max', true)) setHint(t('input.slash.thinkSet', { level: t('pill.ultra') }))
       } else if (THINKING_LEVELS.includes(lv)) {
+        // Explicit typed preferences can outlive this model. Suggestions only show effective stops.
         applyThinking(lv, allowUltra ? false : undefined)
-        setHint(t('input.slash.thinkSet', { level: thinkingLabel(lv, t) }))
+        const next = thinkingChoices(thinkingModel, lv)
+        setHint(next.adjusted ? t('pill.adjustedEffort', { level: thinkingLabel(lv, t), actual: thinkingLabel(next.level, t) })
+          : t('input.slash.thinkSet', { level: thinkingLabel(lv, t) }))
+      } else if (effortChoices.fixed && !allowUltra) {
+        setHint(t('pill.fixedEffort'))
       } else {
-        setHint(t('input.slash.thinkUsage', { levels: [...THINKING_LEVELS, ...(allowUltra ? ['ultra'] : [])].join('|') }))
+        setHint(t('input.slash.thinkUsage', { levels: [...slashLevels.map((l) => (l === 'low' ? 'light' : l)), ...(allowUltra ? ['ultra'] : [])].join('|') }))
       }
       setDraft('')
-      requestAnimationFrame(autoGrow)
       return
     }
     // 用户自定义命令:服务端展开($ARGUMENTS/$1..$9)后当普通消息发出去。
@@ -1575,24 +1630,26 @@ export const Composer2: React.FC<{
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
       const name = customMatch[1].toLowerCase()
       const args = customMatch[2] || ''
-      setDraft('')
-      requestAnimationFrame(autoGrow)
-      void expandCustomCommand(homeTarget(), name, args)
+      if (activityReply && (disabled || uploadGate)) return
+      if (!activityReply) setDraft('')
+      return expandCustomCommand(homeTarget(), name, args)
         .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
-        .catch((e: any) => setHint(String(e?.message || e)))
-      return
+        .then(accepted => {
+          if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
+          return accepted
+        })
+        .catch((e: any) => { setHint(String(e?.message || e)); return false })
     }
     if (disabled || uploadGate) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
     // 通话中:纯文字送进电话(实时模型听到、用语音回);带附件 / 引用 / 技能的照常交给 Tangu。
     // Mini 没确认(崩了 / 刚挂)就改走普通发送并提示 —— 打的字不能丢。override(兜底重发、听写)不再进这条。
     if (inCall && !override && text && text.length <= CALL_TEXT_MAX && !attachments.length && !wsFiles.length && !allRefChips.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length) {
       setDraft(''); setHistPos(0); setHint(null)
-      requestAnimationFrame(autoGrow)
       return sendTextToCall(activeSessionId!, text).then(async (ok) => {
         if (ok) return true
         const sent = (await Promise.resolve(sendMessage(text)).catch(() => false)) ?? false // 普通路径会先清提示,所以发完再提示
         if (sent) setHint(t('livecall.textFallback'))
-        else setDraftField(draftKey, 'text', (d) => d ? `${text}\n${d}` : text)
+        else setDraft((d) => d || text) // 两条路都没送出去:字还给输入框(期间又打了新字就不覆盖)
         return sent
       })
     }
@@ -1601,7 +1658,13 @@ export const Composer2: React.FC<{
     // 句子里已经写了的引用不再进这一行(否则模型看到两遍、气泡也画两遍)。
     const leadChips = allRefChips.filter((c) => !(c.run && inlined?.used.has(c.run)))
     const refs = leadChips.length ? leadChips.map((c) => c.token).join(' ') + '\n' : ''
-    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements))
+    const sentAtts = attachments.filter((a) => !isLeaving(a))
+    const allAttachments = [...sentAtts, ...elementImages(elements)]
+    if (elements.some(el => el.canvas) && (allAttachments.length > creationTools.MAX_ATTACHMENTS || allAttachments.reduce((n, a) => n + a.data.length, 0) > creationTools.TOTAL_B64_BUDGET)) {
+      setHint(t('input.creationLimit'))
+      return
+    }
+    const outgoing = composeOutgoing(refs, quoted, composeElements(composePastes(text, pastes), elements, sentAtts.length))
     if (outgoing.length > MAX_INPUT_CHARS) {
       setHint(t('input.tooLong', { len: outgoing.length.toLocaleString(), max: MAX_INPUT_CHARS.toLocaleString() }))
       return
@@ -1615,29 +1678,13 @@ export const Composer2: React.FC<{
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
     const sentKey = draftKey
-    let settledKey = sentKey
-    const draftAtSend = mobileSend ? useComposerDrafts.getState()[sentKey] : undefined
-    const known = !mobileSend && sentKey === NEW_CHAT_DRAFT ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
-    const sentAtts = attachments.filter((a) => !isLeaving(a))
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    if (mobileSend) useDraftSends.setState({ [sentKey]: true })
-    const sendOpts: SendOpts = {}
-    if (running && opts?.newTopic) sendOpts.newTopic = true
-    if (mobileSend && sentKey === NEW_CHAT_DRAFT) sendOpts.onSessionCreated = (id) => {
-      useDraftSends.setState({ [id]: true })
-      moveDraft(sentKey, id)
-      settledKey = id
-    }
-    const dispatch = async () => onSend(outgoing, [...sentAtts, ...elementImages(elements)], toUpload, pinnedSkills.map((s) => s.id), mentions,
-      sendOpts.newTopic || sendOpts.onSessionCreated ? sendOpts : undefined)
-    return dispatch().catch((error: unknown) => {
-      useApp.getState().toast(t('app.sendFail', { e: error instanceof Error ? error.message : String(error) }), true)
-      return false
-    }).then((accepted) => {
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1649,30 +1696,26 @@ export const Composer2: React.FC<{
         return false
       }
       announceSend('sent', sentKey, taRef.current)
-      if (!override && draftKeyRef.current === settledKey && (!mobileSend || useComposerDrafts.getState()[settledKey]?.text === draftAtSend?.text)) fadeOutDraft(taRef.current)
+      if (!override && draftKeyRef.current === sentKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
       const sent = new Set([...sentAtts, ...sentWs])
-      const cur = useComposerDrafts.getState()[settledKey]
+      const cur = useComposerDrafts.getState()[sentKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      if (mobileSend) clearSentDraft(settledKey, draftAtSend, !!override)
-      else clearDraft(sentKey, !!override) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
-      if (lateAtts.length) setDraftField(settledKey, 'attachments', lateAtts)
-      if (lateWs.length) setDraftField(settledKey, 'wsFiles', lateWs)
+      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
+      if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
       onClearQuote?.()
       requestAnimationFrame(autoGrow)
       return true
-    }).finally(() => {
-      setSendingFiles(null)
-      if (mobileSend) {
-        finishDraftSend(sentKey)
-        if (settledKey !== sentKey) finishDraftSend(settledKey)
-      }
     })
   }
-  const send = () => { void sendMessage() }
-  const sendNewTopic = () => { void sendMessage(undefined, { newTopic: true }) }
+  const submitDraft = (opts?: { newTopic: boolean }) => {
+    void sendReplyOnce(draftKey, () => sendMessage(undefined, opts))
+  }
+  const send = () => submitDraft()
+  const sendNewTopic = () => submitDraft({ newTopic: true })
   // 菜单项点下去时要用那一刻的 sendMessage(附件读完了、草稿改过了),不是开菜单那一刻闭包里的(Codex 11-08)
   const sendLatest = useRef({ send, sendNewTopic })
   sendLatest.current = { send, sendNewTopic }
@@ -1684,8 +1727,10 @@ export const Composer2: React.FC<{
   const clearLongPress = (): void => { if (longPress.current.timer) { window.clearTimeout(longPress.current.timer); longPress.current.timer = 0 } }
   useEffect(() => () => clearLongPress(), [])
   useEffect(() => { if (!running) { clearLongPress(); setSendMenu(null) } }, [running])
+  const inDm = !!dm
+  useEffect(() => { if (inDm) { clearLongPress(); setSendMenu(null) } }, [inDm]) // 换进私聊:开着的「另起话题」菜单不能带进来
   const openSendMenu = (el: HTMLElement): void => {
-    if (disabled || uploadGate) return // 发送键灰着(附件在读 / 传)时不出菜单,同点击
+    if (disabled || uploadGate || draftSending) return // 发送键灰着时不出菜单
     const r = el.getBoundingClientRect()
     setSendMenu({
       x: r.right, y: r.bottom + 6, anchorTop: r.top - 6, prefer: 'above', alignEnd: true, className: 't2c-send-menu', source: el,
@@ -1695,7 +1740,7 @@ export const Composer2: React.FC<{
       ],
     })
   }
-  const runningSendProps = {
+  const runningSendProps = dm ? { onClick: (): void => send() } : {
     // 只吞「长按出菜单后松手」跟来的那一下指针 click;键盘激活(detail === 0)照常发(Codex 11-08)
     onClick: (e: React.MouseEvent<HTMLButtonElement>): void => {
       const swallow = longPress.current.fired && e.detail !== 0
@@ -1788,10 +1833,7 @@ export const Composer2: React.FC<{
     if (!seedShare) return
     const share = takeSeedShare?.()
     if (!share) return
-    if (share.text) {
-      setDraft((d) => (d.trim() ? `${trimDraftEnd(d)}\n\n${share.text}` : share.text))
-      requestAnimationFrame(() => autoGrow())
-    }
+    if (share.text) setDraft((d) => (d.trim() ? `${trimDraftEnd(d)}\n\n${share.text}` : share.text))
     if (share.files.length) {
       const dt = new DataTransfer()
       share.files.forEach((f) => dt.items.add(f))
@@ -1899,19 +1941,27 @@ export const Composer2: React.FC<{
   // (10-02 用户定:计划 / 团队 / Chat 预设 / 外部引擎会话都不给,与 modeLabel 同源判定)
   const callable = !!realtimeModel && liveOwnerResolved && (!!window.tangu?.openMini || phoneCall) && !(planMode && !isChat) && !groupActive && !isChat && !engineId
   const curApproval = APPROVALS.find((a) => a.id === approval) || APPROVALS[1]
-  const modeLabel = groupActive
-    ? t('group.modeLabel', { n: groupAgents!.length })
-    : planMode && !isChat ? t('input.planMode') : isChat ? t('input.presetChat') : (isHost ? t(curApproval.key) : t('input.normalWork'))
-  // 收窄时药丸只剩图标,故图标随当前模式变(群聊/计划/审批档位),窄屏也能一眼看出状态。
-  const ModeIcon = groupActive ? Users
-    : planMode && !isChat ? ClipboardList
-    : isHost ? curApproval.Icon
-    : MessageSquare
-  // 「完全放行」药丸自身也要带风险色(U-07):与 modeLabel 同源判定 —— 只有药丸**正在显示**审批档
-  // 且那一档是 full-auto 时才染;群聊 / 计划 / Chat / 非 host 显示的是别的东西,不染。
-  const dangerPill = !groupActive && !(planMode && !isChat) && !isChat && isHost && curApproval.id === 'full-auto'
+  // 药丸写模式名(B2,12-18):「任务」,计划开着「任务 · 计划」,团队「团队 · N 人」(团队算模式);审批档不再写字,改成文字后面一颗小图标(只 host)。
+  // isChat 不出药丸(showModeChip),这里的 Chat 分支只给原生半屏 hub 的 detail 兜底。
+  // 插件加的模式(闸开着、装着才有):当前会话是插件模式时药丸写它的名字;装不上了写「不可用」
+  const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
+  // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
+  const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
+  // 官方插件的不用另开:在这条对话里换到新版本(ModeContinue)
+  const modeContinue = useModeContinue(storeActiveSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
+  const modeLabel = pluginModeStale ? t(activePluginMode?.official ? 'modeContinue.pill' : 'input.mode.updated')
+    : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
+    : isChat ? t('input.presetChat')
+    : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
+    : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
+    : t('input.normalWork')
+  const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
+  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
+  // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
+  const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
-  const showModeChip = !isChat && (!!onPlanModeChange || isHost || !!onGroupChange || !!onAgentSwitch)
+  // 私聊没有模式药丸(B2 + 私聊聊天化方案 A):计划走 /plan,团队在「＋」里,审批在头像资料卡
+  const showModeChip = !isChat && !dm && (!!onPlanModeChange || isHost || !!onGroupChange || !!onAgentSwitch)
 
   const currentEngine = (engines || []).find((e) => e.id === engineId)
   const engineLabel = currentEngine?.name || t('input.engineDefault')
@@ -1930,6 +1980,8 @@ export const Composer2: React.FC<{
   // ponytail: 原生菜单失败过一次,这张输入卡就一直留着模式药丸(不自动再试,重新挂载才恢复)—— 目录太大那种会一直失败,
   // 自动再试只会让药丸每换一次会话闪一回;真有「偶发失败后想恢复」的报告,再按会话重置 hubFailed。
   const phoneCard = useNativeChromeInstalled()
+  // 快捷动作窄排:按输入卡自己的宽度(分屏里的窄列也算);手机的卡不量宽,退到窗口宽
+  const quickNarrow = layout.compact || (phoneCard && narrowQuick)
   const [hubFailed, setHubFailed] = useState(false)
   const hubOn = phoneCard && !!nativeSheetPresenter() && !hubFailed
   const modeMerged = hubOn && showModeChip && showModelPill && !disabled && !(isEngine && !engineModels?.length)
@@ -1938,77 +1990,99 @@ export const Composer2: React.FC<{
   // 由 runNativeSheetMenu 在这份快照里找回条目再调它自己的 run;从不把原生字符串当档位值用)。
   const closeModeMenu = (): void => setOpenMenu(null)
   const normalProps = {
-    active: !planMode && !groupActive && approval === 'auto-edit',
+    // 「任务」只看计划 / 团队:换审批档不影响它打勾(B2,点「任务」也不再改审批档)
+    active: !planMode && !groupActive && activePluginMode === undefined,
     disabled: running,
-    agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
+    agents: (agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || a.slug === currentAgentSlug),
     currentAgentSlug,
     onNormalWork: onNormalWork || (() => {}),
     onAgentSwitch: !isEngine && !groupActive ? onAgentSwitch : undefined,
     onClose: closeModeMenu,
   }
-  const planSection: SheetMenuSection | null = onPlanModeChange && !isChat ? {
-    title: t('input.planMode'),
-    // 团队模式下没有计划模式(2026-10-05 用户定):这一项置灰,原因写在项上;Web 菜单与原生半屏同一份。
-    items: [{
-      id: 'plan-mode', icon: <ClipboardList size={14} />,
-      label: groupChat ? t('input.planModeTeamOff') : planMode ? t('input.planModeOn') : t('input.planModeEnable'),
-      checked: !!planMode && !groupChat, disabled: !!groupChat,
-      run: () => { onPlanModeChange(!planMode); closeModeMenu() },
-    }],
+  // 计划 / 不开子会话:Web 菜单里是开关行,拨了不关菜单;原生半屏没有不关菜单的开关,仍是 checked 条目(行为照旧)。
+  // 团队模式下没有计划模式(2026-10-05 用户定)、成员本来就开不了子会话:两项置灰,原因写在项上。
+  const planItem: SheetMenuItem | null = onPlanModeChange && !isChat ? {
+    id: 'plan-mode', icon: <ClipboardList size={14} />,
+    label: groupChat ? `${t('input.planMode')} · ${t('input.planModeTeamOff')}` : t('input.planMode'),
+    checked: !!planMode && !groupChat, disabled: !!groupChat,
+    run: () => onPlanModeChange(!planMode),
   } : null
   // 「不开子会话」和计划模式放在一起(插件开发优化方案 11-23 第四节 A):开着时引擎从工具表拿掉 start_session / delegate。
-  // 团队模式下成员本来就开不了子会话,这一项置灰。Web 菜单与原生半屏同一份。
-  const childSection: SheetMenuSection | null = onNoChildSessionsChange && !isChat && !isEngine ? {
-    title: t('input.childSection'),
-    items: [{
-      id: 'no-child-sessions', icon: <Split size={14} />,
-      label: groupChat ? `${t('input.noChildSessions')} · ${t('input.planModeTeamOff')}` : t('input.noChildSessions'),
-      detail: t('input.noChildSessionsHint'),
-      checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
-      run: () => { onNoChildSessionsChange(!noChildSessions); closeModeMenu() },
-    }],
+  const childItem: SheetMenuItem | null = onNoChildSessionsChange && !isChat && !isEngine ? {
+    id: 'no-child-sessions', icon: <Split size={14} />,
+    label: groupChat ? `${t('input.noChildSessions')} · ${t('input.planModeTeamOff')}` : t('input.noChildSessions'),
+    detail: t('input.noChildSessionsHint'),
+    checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
+    run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
-  const groupSection: SheetMenuSection | null = onGroupChange && !isEngine && !isChat ? {
-    title: t('group.menu.section'),
-    items: [{ id: 'group-chat', label: groupActive ? t('group.menu.configured', { n: groupAgents!.length }) : t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }],
-  } : null
-  const approvalItems: Array<SheetMenuItem & { approvalId: (typeof APPROVALS)[number]['id'] }> = isHost ? APPROVALS.map(({ id, Icon, key, desc, ...a }) => ({
-    id: `approval:${id}`, approvalId: id, label: t(key), detail: t(desc), icon: <Icon size={14} className="approval-ic" />,
-    checked: approval === id, danger: 'danger' in a, run: () => setApproval(id),
+  // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
+    checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
   })) : []
+  const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
+    ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
+    : null
+  const toggleItems = [planItem, childItem].filter((x): x is SheetMenuItem => !!x)
+  const approvalItems = isHost ? approvalItemsOf(approval, t, setApproval) : []
   /** 选了自定义才给编辑入口:没选这一档时打开它没有意义(规则不参与判定) */
   const editRulesItem: SheetMenuItem | null = isHost && approval === 'custom' ? {
     id: 'approval-rules', label: t('input.approval.editRules'), detail: t('input.approval.editRulesDesc'), icon: <SlidersHorizontal size={14} className="approval-ic" />,
     run: () => { setRulesOpen(true); closeModeMenu() },
   } : null
-  const modeSheet = (): { title: string; back: string; sections: SheetMenuSection[] } => {
+  // 团队会话:显示和改的都是团队档(现状),二级面板顶上 / 行提示写明改动对全队生效
+  const approvalTeamNote = teamApproval ? t('input.approvalSection.team') : undefined
+  /** 「审批 ›」:原生半屏里和「模式」并排的一项(B2,两层封顶);独立模式药丸的半屏放在末尾一节里推入下一页 */
+  const approvalSheetItem: SheetMenuItem | null = isHost ? {
+    id: 'approval', label: t('input.approvalSection'), detail: t(curApproval.key), danger: curApproval.id === 'full-auto',
+    icon: <ShieldCheck size={14} />,
+    children: [{ ...(approvalTeamNote ? { title: approvalTeamNote } : {}), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }],
+  } : null
+  /** 「模式」那一页(不含审批):模式组(任务 + 切 Agent、团队),开关组(计划、不开子会话)。
+   *  团队算模式,和任务同组;临时拉人照旧能在对话中途开关。有「任务」行的会话点它 = 关掉团队;
+   *  首页草稿没有「任务」行,模式组只剩「团队…」,退出团队靠收件人选择器减人。 */
+  const modeSections = (): SheetMenuSection[] => {
     const normal = onNormalWork && !isChat ? normalModeItems(normalProps, t) : null
-    return {
-      title: t('input.modeSheetTitle'),
-      back: t('common.back'),
-      sections: [
-        { items: normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : [] },
-        ...(planSection ? [planSection] : []),
-        ...(childSection ? [childSection] : []),
-        ...(groupSection ? [groupSection] : []),
-        ...(isHost ? [{ title: t(teamApproval ? 'input.approvalSection.team' : 'input.approvalSection'), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }] : []),
-      ],
-    }
+    // 成员会话一行都没有时返回空数组:调用方据此不发「模式」项,也不带空节
+    return [
+      ...(normal || groupItem || pluginModeItems.length ? [{ items: [...(normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : []), ...(groupItem ? [groupItem] : []), ...pluginModeItems] }] : []),
+      ...(toggleItems.length ? [{ items: toggleItems }] : []),
+    ]
   }
+  const modeSheet = (): { title: string; back: string; sections: SheetMenuSection[] } => ({
+    title: t('input.modeSheetTitle'),
+    back: t('common.back'),
+    sections: [...modeSections(), ...(approvalSheetItem ? [{ items: [approvalSheetItem] }] : [])],
+  })
 
   // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
-  const sendingKey = <ChatBoxSubmit disabled aria-busy="true" aria-label={t('input.sendPending')} title={t('input.sendPending')}>
-    <Loader2 size={16} className="spin" aria-hidden />
-  </ChatBoxSubmit>
+  const sendingLabel = t('inbox.feedback.sending')
+  const sendingButton = draftSending ? (
+    <ChatBoxSubmit disabled aria-busy="true" title={sendingLabel} aria-label={sendingLabel}>
+      <Loader2 size={16} className="spin" />
+    </ChatBoxSubmit>
+  ) : null
   const submitKeys = running ? (
     <>
-      {sendPending ? sendingKey : (!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
-        <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup="menu" />
-      )}
+      {sendingButton ?? ((!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
+        <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup={dm ? undefined : 'menu'} />
+      ))}
       <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
     </>
-  ) : sendPending ? sendingKey : callable && inputEmpty ? (
+  ) : sendingButton ? sendingButton : dm && phoneCard && inputEmpty ? (
+    // 私聊 · 手机:右端只有一颗 —— 空着是话筒,打了字变发送(私聊聊天化方案 A)
+    <ChatBoxSubmit
+      className={`t2c-mic-control t2c-dm-mic${voice.recording ? ' recording' : ''}`}
+      data-dm-mic=""
+      onClick={(e) => { voiceFlow.fromMic(e.currentTarget); voice.toggle() }}
+      disabled={!!disabled || voice.busy || !voice.supported}
+      title={voice.busy ? t('input.micBusy') : voice.recording ? t('input.micStop') : voice.error || t('input.micStart')}
+      aria-label={t('input.micStart')}
+    >
+      {voice.busy ? <Loader2 size={16} className="spin" /> : <Mic size={16} />}
+    </ChatBoxSubmit>
+  ) : callable && inputEmpty ? (
     // 照 ChatGPT:输入框空着时发送键就是通话键,打了字变回发送。通话中再按 = 叫回 Mini 卡片(不重拨)。
     <ChatBoxSubmit
       className="t2c-live-control"
@@ -2048,7 +2122,7 @@ export const Composer2: React.FC<{
     <div className="t2c">
       {groupSetupOpen && (
         <GroupChatSetup
-          agents={(agents || []).filter((a) => !a.disabled || !!groupAgents?.includes(a.slug))}
+          agents={(agents || []).filter((a) => (!a.disabled && !hidden.has(a.slug)) || !!groupAgents?.includes(a.slug))}
           models={models}
           initialAgents={groupAgents || []}
           initialTempAgents={groupTempAgents}
@@ -2080,7 +2154,24 @@ export const Composer2: React.FC<{
           </div>
         )}
         {approvalTray}
-        <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
+        {modeQuick.length > 0 && !running && !disabled && (
+          <div className="t2c-quick" role="group" aria-label={t('input.quick.label')}>
+            {(quickNarrow && !quickMore ? modeQuick.slice(0, 2) : modeQuick).map((q) => (
+              <button type="button" key={q.id} className="t2c-quick-btn" disabled={histPos > 0}
+                onClick={(e) => { if (e.detail > 0) fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) quickArmed.current = q.id } }}
+                onKeyUp={(e) => { if ((e.key === 'Enter' || e.key === ' ') && quickArmed.current === q.id) { quickArmed.current = null; fillQuick(locale === 'zh' ? q.insert.zh : q.insert.en) } }}>
+                {q.id === 'hint' ? <Lightbulb size={13} /> : q.id === 'quiz' ? <CircleHelp size={13} /> : q.id === 'retell' ? <MessageCircle size={13} /> : <BookOpen size={13} />}
+                {locale === 'zh' ? q.label.zh : q.label.en}
+              </button>
+            ))}
+            {quickNarrow && !quickMore && modeQuick.length > 2 && (
+              <button type="button" className="t2c-quick-btn t2c-quick-more" aria-label={t('input.quick.more')} title={t('input.quick.more')} onClick={() => setQuickMore(true)}>＋</button>
+            )}
+          </div>
+        )}
+        <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
+          {perch}
           {advisory}
           {hint && <div className="t2c-hint">{hint}</div>}
           {allRefChips.length > 0 && (
@@ -2151,8 +2242,8 @@ export const Composer2: React.FC<{
             value={shownDraft}
             readOnly={voiceActive}
             data-voice-pending={pendingVoice ? true : undefined}
-            title={layout.compact ? t('input.placeholder') : undefined}
-            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
+            title={layout.compact ? modePlaceholder || t('input.placeholder') : undefined}
+            placeholder={showSuggestion ? t('input.suggestionTab', { text: suggestion }) : disabled ? disabledPlaceholder || t('input.placeholderDisabled') : inCall ? t('livecall.typeHint') : running ? compactCard ? t('input.runningPlaceholder') : t('input.tip', { tip: t(waitTips[tipIdx % waitTips.length]) }) : dm && !layout.compact ? t('dm.placeholder', { name: dm.name }) : modePlaceholder ? modePlaceholder : t(layout.compact ? 'input.placeholderCompact' : touchUi ? 'input.placeholderTouch' : 'input.placeholder')}
             data-suggestion={showSuggestion || undefined}
             data-tip-fade={(running && !compactCard && tipFade) || undefined}
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
@@ -2165,7 +2256,6 @@ export const Composer2: React.FC<{
               setRefDismissed(false)
               if (histPos) setHistPos(0) // 用户实际打字 → 退出历史召回态
               if (!e.target.value.includes('@')) { setMentionedSlug(''); setMentionAgents([]) }
-              autoGrow()
             }}
             onSelect={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart || 0)}
             onPaste={(e) => {
@@ -2261,7 +2351,6 @@ export const Composer2: React.FC<{
                 requestAnimationFrame(() => {
                   const ta = taRef.current
                   if (ta) { ta.selectionStart = ta.selectionEnd = text.length; setCursorPos(text.length) }
-                  autoGrow()
                 })
                 return
               }
@@ -2285,7 +2374,7 @@ export const Composer2: React.FC<{
                 }
               }
               // 运行中 ⌘/Ctrl+Enter = 另起话题(11-08);没在跑时 ⌘Enter 照旧就是发送
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (running && (isMacPlatform() ? e.metaKey : e.ctrlKey)) sendNewTopic(); else send() }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (running && !dm && (isMacPlatform() ? e.metaKey : e.ctrlKey)) sendNewTopic(); else send() }
             }}
           />
           <InlineRefMirror text={shownDraft} pending={pendingVoice} runs={inlineRuns} marks={tokenMarks} chipOf={(run) => runChips.get(run)} />
@@ -2302,6 +2391,7 @@ export const Composer2: React.FC<{
                 >
                   <span className="t2c-menu-cmd">{it.cmd}</span>
                   <span className="t2c-menu-desc">{it.desc}</span>
+                  {it.badge && <span className="model-multiplier t2c-menu-badge">{it.badge}</span>}
                 </button>
               ))}
             </div>
@@ -2396,63 +2486,56 @@ export const Composer2: React.FC<{
                 <button
                   className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
                   data-danger={dangerPill || undefined}
-                  title={dangerPill ? t('input.approval.fullAutoDesc') : t('input.modeChipTitle')}
+                  title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
+                    if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')
                   }}
                 >
                   <ModeIcon size={13} />
-                  <span className="t2c-pill-label">{modeLabel}</span>
+                  {/* 中格 = 字 + 审批小图标:窄了先收字,小图标留着(药丸是三格网格,小图标不能单独占一格) */}
+                  <span className="t2c-pill-mid">
+                    <span className="t2c-pill-label">{modeLabel}</span>
+                    {isHost && <curApproval.Icon size={12} className="t2c-pill-mini" data-approval-mini={curApproval.id} aria-hidden="true" />}
+                  </span>
                   <ChevronDown size={10} />
                 </button>
                 {openMenu === 'mode' && (
                   <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour" style={modeFix.style}>
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
-                    {[planSection, childSection, groupSection].map((sec) => sec && (
-                      <React.Fragment key={sec.items[0].id}>
-                        <div className="menu-section">{sec.title}</div>
-                        {sec.items.map((it) => (
-                          <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
-                            {it.icon}
-                            <span className="grow">{it.label}</span>
-                            {it.checked && <Check size={13} />}
-                          </button>
-                        ))}
-                      </React.Fragment>
-                    ))}
-                    {isHost && (
-                      <>
-                        <div className="menu-section">{t(teamApproval ? 'input.approvalSection.team' : 'input.approvalSection')}</div>
-                        {approvalItems.map((it) => (
-                          <button
-                            key={it.approvalId}
-                            className={`menu-item approval-item${it.checked ? ' active' : ''}${it.danger ? ' danger' : ''}`}
-                            aria-describedby={`approval-mode-desc-${it.approvalId}`}
-                            onClick={it.run}
-                          >
-                            {it.icon}
-                            <span className="grow approval-title">{it.label}</span>
-                            {it.checked && <Check size={13} className="approval-ck" />}
-                            <span id={`approval-mode-desc-${it.approvalId}`} role="tooltip" className="approval-hover-desc">{it.detail}</span>
-                          </button>
-                        ))}
-                        {editRulesItem && (
-                          <button
-                            className="menu-item approval-item"
-                            aria-describedby="approval-edit-rules-desc"
-                            onClick={editRulesItem.run}
-                          >
-                            {editRulesItem.icon}
-                            <span className="grow approval-title">{editRulesItem.label}</span>
-                            <span id="approval-edit-rules-desc" role="tooltip" className="approval-hover-desc">{editRulesItem.detail}</span>
-                          </button>
-                        )}
-                      </>
+                    {groupItem && (
+                      <button className={`menu-item${groupItem.checked ? ' active' : ''}`} onClick={groupItem.run} data-menu-item={groupItem.id}>
+                        {groupItem.icon}
+                        <span className="grow">{groupItem.label}</span>
+                        {groupItem.checked && <Check size={13} />}
+                      </button>
                     )}
+                    {pluginModeItems.map((it) => (
+                      <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} onClick={it.run} data-menu-item={it.id}>
+                        {it.icon}
+                        <span className="grow">{it.label}</span>
+                        {it.checked ? <Check size={13} /> : <span className="menu-meta">{it.detail}</span>}
+                      </button>
+                    ))}
+                    {/* B2(12-18):一级没有小标题,三组之间各空一格 —— 模式(任务、团队)/ 开关两行 / 审批 › */}
+                    {(onNormalWork || groupItem) && toggleItems.length > 0 && <div className="mode-menu-gap" aria-hidden="true" />}
+                    {toggleItems.map((it) => (
+                      <button key={it.id} className="menu-item mode-switch-row" role="switch" aria-checked={!!it.checked}
+                        disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
+                        {it.icon}
+                        <span className="grow">{it.label}</span>
+                        <span className={`switch${it.checked ? ' on' : ''}`} aria-hidden="true" />
+                      </button>
+                    ))}
+                    {isHost && (<>
+                      {(onNormalWork || toggleItems.length > 0 || groupItem) && <div className="mode-menu-gap" aria-hidden="true" />}
+                      <ApprovalModeItem inline={layout.compact} items={approvalItems} editRules={editRulesItem} teamNote={approvalTeamNote} />
+                    </>)}
                   </ComposerMenuSurface>
                 )}
               </span>
@@ -2488,22 +2571,30 @@ export const Composer2: React.FC<{
                       <circle className="t2c-ctxring-fill" cx="12" cy="12" r={R} style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - pct / 100) }} />
                     </svg>
                   </button>
-                  {/* 点击详情(09-26 对标 Claude 的 Context window 面板):分段条 + 分项 + 登录后的 Forsion 额度,见 ContextUsagePop */}
-                  {!layout.compact && <span ref={ctxPopFix.ref} className="t2c-ctxring-pop" style={ctxPopFix.style}>
-                    {contextUsage}
-                  </span>}
                 </span>
               )
             })()}
+            {dm && isHost && dm.approval === 'full-auto' && (
+              <button type="button" className="t2c-iconbtn t2c-dm-shield" data-dm-shield="" title={t('input.approval.fullAuto')} aria-label={t('input.approval.fullAuto')}
+                onClick={(e) => dm.onShield(e.currentTarget)}><ShieldAlert size={15} /></button>
+            )}
             {showModelPill && (
               <ModelPill
                 scopeKey={`${activeSessionId ?? 'draft'}:${targetKeyOf(composerRef)}:${isEngine ? 'engine' : 'tangu'}`}
                 // 模式药丸并进来之后,它原来用颜色报的两种状态(计划模式 / 完全放行)改由这颗药丸报
                 className={`t2c-capsule-peer${modeMerged && dangerPill ? ' is-danger' : ''}${modeMerged && planMode ? ' is-plan' : ''}`}
-                icon={phoneCard ? null : undefined}
+                icon={phoneCard ? (modeMerged && planMode && !dangerPill ? <span className="t2c-plan-dot" aria-hidden="true" /> : null) : undefined}
                 hub={hubOn ? {
                   title: t(modeMerged ? 'input.hubSheetTitle' : 'input.selectModel'), back: t('common.back'),
-                  extra: () => modeMerged ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, danger: dangerPill, children: modeSheet().sections }] : [],
+                  // 原生半屏第一层:模型、模式、审批三项并排(B2:旁边展开的二级在原生里会变成第三层,所以审批单独一项)
+                  extra: () => {
+                    if (!modeMerged) return []
+                    const sections = modeSections()
+                    return [
+                      ...(sections.length ? [{ id: 'mode', label: t('input.modeSheetTitle'), detail: modeLabel, children: sections }] : []),
+                      ...(approvalSheetItem ? [approvalSheetItem] : []),
+                    ]
+                  },
                   onUnavailable: () => setHubFailed(true),
                 } : undefined}
                 open={openMenu === 'model'}
@@ -2533,7 +2624,7 @@ export const Composer2: React.FC<{
                 onFastChange={isEngine ? undefined : onFastChange}
                 effectiveThinking={
                   // 只在 requested 与当前选档一致时才显示生效档——刚改档还没跑新 run 时,旧 effective 不对应当前选择
-                  isEngine ? undefined : (ctxInfo?.thinkingRequested === (thinkingLevel || 'medium') ? ctxInfo?.thinkingEffective : undefined)
+                  isEngine || (ctxInfo?.modelId && ctxInfo.modelId !== modelId) ? undefined : (ctxInfo?.thinkingRequested === (thinkingLevel || 'medium') ? ctxInfo?.thinkingEffective : undefined)
                 }
                 modelsResponse={isEngine ? undefined : modelsResponse}
                 defaultModelIds={isEngine ? undefined : defaultModelIds}
@@ -2543,7 +2634,7 @@ export const Composer2: React.FC<{
                 footnote={!isEngine && !isHost && !models?.some((m) => m.source === 'direct') ? t('input.cloudModelHint') : undefined}
               />
             )}
-            {!layout.tight && <button
+            {!layout.tight && !(dm && phoneCard) && <button
               className={`t2c-iconbtn t2c-mic-control t2c-collapse-on-capsule-open${voice.recording ? ' recording' : ''}`}
               title={voice.busy ? t('input.micBusy') : voice.recording ? t('input.micStop') : voice.error || t('input.micStart')}
               disabled={disabled || voice.busy || !voice.supported}
@@ -2554,6 +2645,11 @@ export const Composer2: React.FC<{
             {!phoneCard && submitKeys}
             </>)}
           </ChatBoxToolbar>
+          {showContext && !layout.compact && openMenu === 'ctx' && (
+            <span ref={ctxPopFix.ref} className="t2c-ctxring-pop t2c-ctxring-above" data-cmenu style={ctxPopFix.style}>
+              {contextUsage}
+            </span>
+          )}
           {layout.compact && openMenu === 'ctx' && showContext && <ComposerMenuSurface portal
             anchorRef={layout.tight ? addAnchorRef : ctxAnchorRef} innerRef={el => { ctxPopFix.ref.current = el }} className="t2c-ctxring-pop t2c-pour">
             <ComposerMenuHeader title={t('input.ctxLabel')} onClose={() => { capsule.dismiss(); (layout.tight ? addAnchorRef : ctxAnchorRef).current?.querySelector('button')?.focus() }} />
@@ -2582,11 +2678,18 @@ export const Composer2: React.FC<{
         )}
         {(() => {
           const el = previewElement !== null ? elements.find((x) => x.id === previewElement) : undefined
-          return el ? <QuotePreview text={formatElementBlock(el)} paste title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
+          if (el?.canvas && el.image) return <React.Suspense fallback={null}>
+            <creationTools.PickEditor key={el.id} pick={el} close={() => setPreviewElement(null)}
+              replace={next => setDraftField(draftKey, 'elements', prev => prev.flatMap(x => x !== el ? [x] : next ? [{ ...next, id: el.id }] : []))} />
+          </React.Suspense>
+          return el ? <QuotePreview text={formatElementBlock({ ...el, note: undefined })} paste
+            note={el.note} onNote={el.note === undefined ? undefined : note => setDraftField(draftKey, 'elements', prev => prev.map(x => x.id === el.id ? { ...x, note } : x))}
+            title={t('element.preview.title')} onClose={() => setPreviewElement(null)} /> : null
         })()}
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>
       {sendMenu && <ContextMenu menu={sendMenu} onClose={() => setSendMenu(null)} autoFocus />}
+      {modeContinue.dialog}
       {rulesOpen && <ApprovalRulesModal cfg={liveCfg} onClose={() => setRulesOpen(false)} />}
       {ultraAsk && (
         <UltraConfirmDialog

@@ -10,16 +10,18 @@ import { GitAccountsSection } from './GitAccountsSection'
 import { HostSandboxSettings } from './HostSandboxSettings'
 import { ErrorBoundary } from './ErrorBoundary'
 import { BrowserExtensionPanel } from './BrowserExtensionPanel'
+import { BrowserSitesPanel } from './BrowserSitesPanel'
 /**
  * 设置页:连接 / 模型 / MCP / Browser / WeChat / 主题 / 高级。
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward } from 'lucide-react'
+import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward, BookUser } from 'lucide-react'
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
-import { UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
+import { openLandingPage } from '../views/tanguPageNav'
+import { getView, useSpaceStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
 import { testConnection } from '../services/agentRunService'
 import { listClientSurfaces } from '../services/clientSurfaces'
@@ -28,10 +30,11 @@ import { connectorsSupported } from '../services/connectorService'
 import {
   listModels, listTools, mcpLogin, mcpLogout, setModelContextWindow,
   syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
-  listPlugins, listAgents, type PluginInfo, type SyncStatusResult,
+  listPlugins, listAgents, type PluginInfo, type SyncRunResult, type SyncStatusResult,
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
+import { unreadableSlots } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
 import type {
@@ -42,7 +45,9 @@ import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
 import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
+import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
+import { syncRunFeedback } from '../services/syncRunFeedback'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
@@ -54,26 +59,31 @@ import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement 
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
-import { UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { NewerOffer, UPDATE_ERROR_KEYS, UpdateActions, UpdateSourceNote } from './UpdateActions'
+import { subscribeUpdaterStatus } from './updaterStatus'
 import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
+import { ShareModelPreferences } from './ShareModelPreferences'
+import { chosenEngineKey } from '../amadeus/plugins/translationEngines'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
 import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
-import { AddConnectionDialog, AddModelsDialog, SourceChips, type ConnectionDraft } from './ModelSources'
-import { bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
+import { AddConnectionDialog, AddModelsDialog, ModelUndoNotice, SourceChips, type ConnectionDraft } from './ModelSources'
+import { type ModelAddition, bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
 import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
-import { openAgentProfile } from '../views/agentProfileNav'
-import { SpecialAgentsTab } from './SpecialAgentsTab'
+import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
+
+import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
 import { CorePluginUpdates } from './CorePluginUpdates'
 import { AmadeusPluginsTab, PluginSettingsView, pluginListDetailBack } from './AmadeusPluginsTab'
+import { accountKeyOf } from '../services/addonAccount'
 import { cloudViewKey, cloudViewTitle, cloudTabTitle, resolveCloudSettingsKey, cloudSettingsParent, cloudSettingsTabs, cloudAccountSearchKey } from './settingsCloudNavigation'
-import { pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { automationHost, pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isPlacedSettingsView, pluginDisplayName, pluginsWithSettingsPanel } from '../amadeus/plugins/display'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { EnginePluginSettingsHostPage, ForsionPluginSettingsPage, PluginSettingsDirectory, enginePluginSource, forsionPluginSource, pluginMetaLine } from './PluginSettingsHost'
@@ -81,7 +91,7 @@ import {
   forsionPluginHasSettings, isPluginSettingsTab, matchPluginSettingsEntry, pluginSettingsNavEntries, readKnownPluginSettings,
   readRecentPluginSettings, sortPluginSettingsEntries, syncKnownPluginSettings, touchRecentPluginSettings, type PluginSettingsEntry,
 } from './pluginSettingsNav'
-import { readTanguPrefs } from '../amadeus/plugins/tanguSeam'
+import { readTanguPrefs, readTanguShell } from '../amadeus/plugins/tanguSeam'
 import { SpacesTab } from './SpacesTab'
 import { PanelNotice } from './PanelNotice'
 import { NotificationsTab, StatusBarTab } from './NotificationsTab'
@@ -109,6 +119,7 @@ import {
 import { setActivityViewCommand, ACTIVITY_VIEW_KEY } from '../activityViewCommand'
 import { setActiveWindowCommand } from '../activeWindowCommand'
 import { requestDevCommandsSync } from '../devCommands'
+import { achievementsVisible, setAchievementsEntry, ACHIEVEMENTS_VISIBLE_KEY } from '../achievementsEntry'
 import { setWikiFilesEnabled } from '@amadeus/lib/wikiFiles'
 import { setNotesSpellcheckEnabled, useNotesSpellcheck } from '@amadeus/blocks/markdown/spellcheck'
 import { setBracketAutoPairEnabled, setMarkdownAutoPairEnabled, useBracketAutoPair, useMarkdownAutoPair } from '@amadeus/blocks/markdown/autoPairPrefs'
@@ -116,6 +127,7 @@ import { setUpgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { deleteAssetsPref, setDeleteAssetsPref } from '@amadeus/components/askDeleteAssets'
 import { canvasDoubleClickFocusEnabled, canvasOverviewZoom, setCanvasDoubleClickFocusEnabled, setCanvasOverviewZoom } from '@amadeus/unified/canvasPrefs'
 import { aiSpaceTriggerEnabled, setAiSpaceTriggerEnabled } from '@amadeus/lib/aiSpaceTrigger'
+import { ComponentGallery } from './ComponentGallery'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { setChatWaitDetailsEnabled, useChatWaitDetailsEnabled } from '../chatWaitDetails'
 import { ipcErrorText } from '../ipcError'
@@ -129,11 +141,14 @@ import { SecretStorageNotice } from './SecretStorageNotice' // P1-K5
 import { MaskingSettingsSection } from './MaskingSettingsSection'
 import './settingsModal.css'
 import { LocalProviderImport } from './LocalProviderImport'
-import { connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
+import { connectionKey, connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
 import { countTelemetry } from '../telemetrySend'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
 // 本文件自带的文案片段(命名空间 `settingsmodal.*`,不与 i18n.generated.ts 的 `settings.*` 相交)。
 registerMessages({
+  'settings.notes.openLinks': { zh: '先预览链接', en: 'Preview links first' },
+  'settings.notes.openLinksHint': { zh: '在浮层中打开笔记、附件和插件链接。关闭后沿用原来的打开方式。', en: 'Open notes, attachments and plugin links in a floating panel. Turn off to restore previous behavior.' },
   'settingsmodal.configRecovered': { zh: '上次的设置文件损坏，已恢复到 {time} 的版本', en: 'Your settings file was damaged. Restored the version from {time}.' },
   'settingsmodal.mcp.tokens': { zh: '每个请求约 {n} token', en: '~{n} tokens per request' },
   'settingsmodal.mcp.notConnected': { zh: '未连接', en: 'Not connected' },
@@ -176,6 +191,7 @@ registerMessages({
   'settingsmodal.cloudMembershipDescription': { zh: 'Forsion 云端 · 查看会员、额度、积分与用量记录。', en: 'Forsion Cloud · Membership, quota, points and usage.' },
   'settingsmodal.cloudHelpDescription': { zh: 'Forsion 云端 · 提交反馈、查看回复。', en: 'Forsion Cloud · Feedback and replies.' },
   'settingsmodal.cloudPrivacyDescription': { zh: 'Forsion 云端 · 帮助改进 Forsion，管理诊断数据。', en: 'Forsion Cloud · Help improve Forsion and manage diagnostic data.' },
+  'settingsmodal.openBackendConnection': { zh: '后端连接', en: 'Backend connection' },
   'settingsmodal.cloudAdvancedConnection': { zh: '高级连接', en: 'Advanced connection' },
   'settings.forsionCloud.noteSyncOn': { zh: '与云端智库同步', en: 'Sync with the cloud vault' },
   'settings.forsionCloud.address': { zh: '地址', en: 'Address' },
@@ -274,6 +290,14 @@ registerMessages({
     zh: '这些功能仍在测试中，可能随版本调整或移除；所有选项默认关闭。',
     en: 'These features are still being tested and may change or be removed. All options are off by default.',
   },
+  'settingsmodal.plugins.addons': { zh: '插件拓展', en: 'Plugin add-ons' },
+  'settingsmodal.plugins.addonsHint': {
+    zh: '加载为已安装插件添加功能的拓展。可在原插件的详情页管理各个拓展。',
+    en: 'Load add-ons that extend installed plugins. Manage individual add-ons on the original plugin’s details page.',
+  },
+  'settingsmodal.plugins.addonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
+  'settingsmodal.plugins.addonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
+  'settingsmodal.plugins.addonsSaveFailed': { zh: '无法保存插件拓展设置。', en: 'Could not save the plugin add-ons setting.' },
   'settingsmodal.advanced.waitDetails': { zh: 'Agent 响应等待详情', en: 'Agent response wait details' },
   'settingsmodal.advanced.waitDetailsHint': {
     zh: '在 Agent 消息末尾显示发送上下文、等待模型首帧和已等待时间，用于诊断模型响应延迟。',
@@ -334,11 +358,6 @@ registerMessages({
   'settingsmodal.status.connErr': { zh: '连接失败', en: 'Connection failed' },
 })
 
-/** 更新服务回来的稳定错误代码 → 文案键;其余是原文,照样显示。 */
-const UPDATE_ERROR_KEYS: Record<string, string> = {
-  unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
-}
-
 /** 桌面配置里「重启后自动接着做」那一键(主进程 TanguStoredConfig.autoResumeInterrupted,缺省开)。共享契约 StoredDesktopConfig
  *  在 tangu-agent/contracts 里、这一轮不动它,先在这里补上类型。 */
 type StoredWithAutoResume = StoredDesktopConfig & { autoResumeInterrupted?: boolean }
@@ -385,6 +404,7 @@ const TAB_ICONS: Partial<Record<Tab, React.ReactNode>> = {
   about: <Info size={14} />,
   model: <Brain size={14} />,
   agents: <Bot size={14} />,
+  memory: <BookUser size={14} />,
   skills: <Sparkles size={14} />,
   connectors: <Plug size={14} />,
   mcp: <Server size={14} />,
@@ -417,6 +437,11 @@ function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; en
     </div>
   )
 }
+
+/** 搜索跳转对准目标后继续跟随的时长:等目标上方异步长高的面板(引擎状态、插件页)到位。 */
+const ANCHOR_FOLLOW_MS = 3000
+/** 用户自己动了(滚轮 / 触摸 / 点 / 按键,含拖滚动条)就不再替他对准。 */
+const ANCHOR_FOLLOW_STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 
 export const SettingsModal: React.FC<{
   open: boolean
@@ -487,13 +512,14 @@ export const SettingsModal: React.FC<{
   // 测试版通道(真源在主进程 config.json 的 updater.beta,这里只是它的镜像;开面板时拉一次)。
   const [betaChannel, setBetaChannel] = useState(false)
   useEffect(() => { void window.tangu?.getUpdateBeta?.().then((v) => setBetaChannel(!!v)) }, [])
-  // 下载来源(updater.source 的镜像)+ 这台电脑探出来的地区(只用来在说明里告诉用户「自动」会走哪边)。
+  // 更新来源(updater.source 的镜像)。
   const [updateSource, setUpdateSource] = useState<'auto' | 'website' | 'github'>('auto')
-  const [updateRegion, setUpdateRegion] = useState<boolean | null>(null)
-  useEffect(() => {
-    void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto'))
-    void window.tangu?.getUpdateRegion?.().then((v) => setUpdateRegion(v ?? null)).catch(() => {})
-  }, [])
+  useEffect(() => { void window.tangu?.getUpdateSource?.().then((v) => setUpdateSource(v || 'auto')) }, [])
+  // 两边现在各是什么版本(最近一次检查的):没答上的那边不写,都没有(含老主进程不带这一格)整行不出
+  const sourceVersions = [
+    upd.sourceVersions?.website && `${t('about.update.sourceWebsite')} ${upd.sourceVersions.website}`,
+    upd.sourceVersions?.github && `${t('about.update.sourceGithub')} ${upd.sourceVersions.github}`,
+  ].filter(Boolean).join(' · ')
   // 开发者模式:关于页连点版本号 10 次解锁(持久化);解锁后多出「开发者选项」tab。
   const [devMode, setDevMode] = useState<boolean>(() => {
     try { return localStorage.getItem(DEV_MODE_KEY) === '1' } catch { return false }
@@ -513,6 +539,7 @@ export const SettingsModal: React.FC<{
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
   // 画布双击聚焦(默认开;纯本机视口偏好，不进笔记/桌面后端配置)。
   const [canvasDoubleClickFocus, setCanvasDoubleClickFocus] = useState<boolean>(canvasDoubleClickFocusEnabled)
+  const [previewLinks, setPreviewLinks] = useState(linkPreviewEnabled)
   const [aiSpaceTrigger, setAiSpaceTrigger] = useState<boolean>(aiSpaceTriggerEnabled) // 正文 AI 空行空格唤起(G3-07,缺省关,本机)
   const notesSpellcheck = useNotesSpellcheck() // 笔记拼写检查(本机偏好,G4-07)
   const bracketAutoPair = useBracketAutoPair() // 正文 + 代码块括号 / 引号自动成对(本机偏好,R-27 的 key)
@@ -535,11 +562,29 @@ export const SettingsModal: React.FC<{
   const [activityViewCmd, setActivityViewCmd] = useState<boolean>(() => {
     try { return localStorage.getItem(ACTIVITY_VIEW_KEY) === '1' } catch { return false }
   })
+  // 开发者「显示成就」开关:成就入口(Ribbon / ⌘K / 解锁 toast)缺省隐藏,见 achievementsEntry.ts。
+  const [achievementsOn, setAchievementsOn] = useState<boolean>(achievementsVisible)
   const [draft, setDraft] = useState(p.cfg)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState('')
   const [models, setModels] = useState<ModelsResponse | null>(null)
+  const catalogGeneration = useRef(0)
+  const catalogRequest = useRef(0)
+  const catalogPending = useRef(false)
+  const [checking, setChecking] = useState(false)
+  const [verified, setVerified] = useState<{ at: number; id: string | null; name: string; previous?: string }>()
+  const forgetCatalog = () => {
+    ++catalogGeneration.current
+    ++catalogRequest.current
+    catalogPending.current = false
+    setModels(null)
+    setVerified(undefined)
+    setModelsFailed(false)
+    setModelsLoading(false)
+    setChecking(false)
+  }
   const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsFailed, setModelsFailed] = useState(false)
   // Electron 托管后端(window.tangu 缺省=浏览器调试,隐藏 managed UI)
   const isDesktop = !!window.tangu?.backendStatus
   // Forsion 账号面(登录 / 登出 / 切号)住在内置包 Forsion Extend 里:forsionLogin 是它的桥键,没装 Extend 就没有 Forsion 子页与登录入口
@@ -549,6 +594,7 @@ export const SettingsModal: React.FC<{
   // Unit 设备页(B 端渲染):插件真的在装(unit/plugins),插件页必须给 —— 只藏 shell 类操作;
   // 其余 host tab(MCP/Hooks/托管后端等)仍随 isDesktop 隐藏(shim 没有那些桥,列出来就是白板)。
   const unitPage = !!window.tangu?.unitPage
+  const canManagePluginAddons = isDesktop && !unitPage && !!window.tangu?.pluginAddonsEnabled
   // 服务器 Unit 的网页主入口(/web/):页面账号就是来访者本人 →「Forsion 云端」一级页给 Extend 的账号子页;
   // 宿主自己的「同步 / 连接」两页仍只在桌面(网页版不跑同步引擎,云端地址也不归它改)。
   const publicEntry = unitPage && !!window.tangu?.unitPublicEntry
@@ -600,7 +646,7 @@ export const SettingsModal: React.FC<{
       tab: `plugin:${pl.id}`, kind: 'engine', id: pl.id, name: pluginNm(pl), enabled: !!pl.enabled,
       keywords: `${pl.id} ${pl.name} ${pl.nameEn ?? ''}`, meta: pluginMetaLine(t, pl.version, enginePluginSource(pl)),
     })) : []),
-    ...(forsionPluginHost ? amxPlugins.filter((pl) => forsionPluginHasSettings(pl.id, amxActiveIds.includes(pl.id), forsionLive, knownPluginSettings)).map((pl): PluginSettingsEntry => ({
+    ...(forsionPluginHost ? amxPlugins.filter((pl) => forsionPluginHasSettings(pl.id, amxActiveIds.includes(pl.id), forsionLive, knownPluginSettings) || (!!pl.automations && automationHost())).map((pl): PluginSettingsEntry => ({
       tab: `fplugin:${pl.id}`, kind: 'forsion', id: pl.id, name: pluginDisplayName(pl, locale), enabled: pluginWanted(pl, amxDisabledIds),
       keywords: [pl.id, pl.name, pl.nameEn ?? '', ...amxSettingsPages.filter((o) => o.pluginId === pl.id).map((o) => `${pageTitleOf(o.item.title)} ${o.item.keywords ?? ''}`)].join(' '),
       meta: pluginMetaLine(t, pl.version, forsionPluginSource(pl)),
@@ -616,6 +662,8 @@ export const SettingsModal: React.FC<{
     ...(!isDesktop && cloudWeb ? [] : ([['general', t('settings.tab.general')]] as Array<[Tab, string]>)),
     ['model', t('modelsettings.title')],
     ...(isDesktop ? ([['agents', t('settings.tab.agents')]] as Array<[Tab, string]>) : []),
+    // 记忆(12-05,史官退场第 2 步):三端都有 —— 网页 / 手机连云端引擎时页里只画云端做得到的几行;设备页(远程来源)只读一句。
+    ['memory', t('settings.tab.memory')],
     // 技能云端可用:desktop 或 Tangu Web 都显示(保持 desktop 原有顺序:agents→skills→mcp…)。
     ...((isDesktop || cloudWeb) ? ([['skills', t('settings.tab.skills')]] as Array<[Tab, string]>) : []),
     // 统一插件页(amadeus-plugins):Forsion 插件(含捆绑包)+ Tangu 引擎插件两区一页;旧 'plugins' 入口已并入(settingsTarget 的别名表)。
@@ -681,6 +729,17 @@ export const SettingsModal: React.FC<{
   // 落盘快照(主进程 effectiveConfig)与未保存草稿**分开存**(U-05):即时控件 `.then(setStored)` 只刷新快照,
   // 草稿(`edits`)浮在上面不被冲掉。下文读 `stored` 拿到的是合并视图;写草稿一律 `edit({...})`,不要 setStored({...stored})。
   const [savedCfg, setStored] = useState<StoredDesktopConfig | null>(null)
+  const [pluginAddonsSave, setPluginAddonsSave] = useState<'idle' | 'saving' | 'failed'>('idle')
+  const savePluginAddons = async (enabled: boolean): Promise<void> => {
+    if (!window.tangu?.setConfig) return
+    setPluginAddonsSave('saving')
+    try {
+      setStored(await window.tangu.setConfig({ pluginAddonsEnabled: enabled }))
+      setPluginAddonsSave('idle')
+    } catch {
+      setPluginAddonsSave('failed')
+    }
+  }
   /** 打开设置时 getConfig() 失败的原因(Codex H1-1):读不回持久配置时外部连接表单保持只读并说明原因。 */
   const [cfgLoadError, setCfgLoadError] = useState('')
   const [edits, setEdits] = useState<SettingsEdits>({})
@@ -758,8 +817,26 @@ export const SettingsModal: React.FC<{
   const [logs, setLogs] = useState<string[] | null>(null)
   // Forsion 账号 / provider OAuth 登录态
   const [authSt, setAuthSt] = useState<AuthStatusInfo | null>(null)
+  // Web pages: the status line's account state, from the page's own account (authStatus). Kept apart from authSt, which
+  // the web never filled (plugin grants and voice read authSt; this fix leaves them as they were). null = not known yet.
+  // Signed in only once the login was verified (tokenValid true); a login the page could not check (network, 5xx) shows
+  // no line rather than a guess. A newer request wins over an older one.
+  const [webSignedIn, setWebSignedIn] = useState<boolean | null>(null)
+  const webAuthRequest = useRef(0)
+  const refreshWebSignedIn = (): void => {
+    const status = window.tangu?.authStatus
+    if (!status) return
+    const request = ++webAuthRequest.current
+    void status().then((v) => {
+      if (request !== webAuthRequest.current) return
+      setWebSignedIn(!v?.loggedIn || v.tokenValid === false ? false : v.tokenValid === true ? true : null)
+    }).catch(() => { if (request === webAuthRequest.current) setWebSignedIn(null) })
+  }
+  const pluginGrantAccount = authSt ? accountKeyOf(authSt) : undefined
   const authRequest = useRef(0)
   const syncRequest = useRef(0)
+  const syncStatusRequest = useRef(0)
+  const savedConfigRequest = useRef(0)
   const [providers, setProviders] = useState<Array<{ id: string; loggedIn: boolean }> | null>(null)
   const [providerBusy, setProviderBusy] = useState<string | null>(null)
   // 直连 provider 配置(~/.tangu/providers.json)
@@ -767,6 +844,8 @@ export const SettingsModal: React.FC<{
   /** 装了 Extend 且登录有效:语音通话的云端模型此时才可选(默认模型页、模型库、语音页三处同一口径)。 */
   const realtimeSignedIn = cloudAccount && !!authSt?.loggedIn && authSt.tokenValid !== false
   /** 模型与服务(11-26 C2):添加连接 / 添加模型两个弹窗,和模型清单「只看某条连接」。 */
+  const [lastAddition, setLastAddition] = useState<ModelAddition>()
+  const [lastProvider, setLastProvider] = useState<string>()
   const [addConnOpen, setAddConnOpen] = useState(false)
   const [addModels, setAddModels] = useState<{ draft?: ConnectionDraft; providerId?: string } | null>(null)
   const [libProvider, setLibProvider] = useState<string | null>(null)
@@ -965,8 +1044,14 @@ export const SettingsModal: React.FC<{
 
   // ── Forsion 账号退出 + Brain 记忆同步 ──
   const [syncing, setSyncing] = useState(false)
-  const [syncMsg, setSyncMsg] = useState('')
+  const [syncAttempt, setSyncAttempt] = useState<{ result: SyncRunResult; at: number } | null>(null)
   const [syncSt, setSyncSt] = useState<SyncStatusResult | null>(null)
+  // 提前结束的 POST 不一定更新引擎状态。只有更新一轮的 GET 能取代本次的直接结果。
+  const directAttempt = syncAttempt && syncAttempt.at >= (syncSt?.lastAt ?? 0) ? syncAttempt : null
+  const latestSyncResult = directAttempt?.result ?? syncSt?.lastResult
+  const syncFeedback = latestSyncResult ? syncRunFeedback(latestSyncResult, t) : null
+  const syncTime = directAttempt?.at ?? (syncSt?.lastResult ? syncSt.lastAt : null) ?? stored?.forsionLastSyncedAt
+  const syncMsg = !syncing && (directAttempt || syncFeedback?.kind !== 'success') ? syncFeedback : null
 
   // ── Amadeus 云 vault 同步(桌面专属;window.amadeusSync 缺省时整段隐藏)──
   const [noteSync, setNoteSync] = useState<AmadeusSyncStatus | null>(null)
@@ -981,33 +1066,35 @@ export const SettingsModal: React.FC<{
   }, [])
 
   const refreshSyncStatus = (): void => {
-    const request = ++syncRequest.current
-    backendGetSyncStatus(homeTarget()).then((value) => {
-      if (request === syncRequest.current) setSyncSt(value)
-    }).catch(() => { if (request === syncRequest.current) setSyncSt(null) })
+    const request = ++syncStatusRequest.current
+    void backendGetSyncStatus(homeTarget()).then((value) => {
+      if (request === syncStatusRequest.current) setSyncSt(value)
+    }).catch(() => {})
   }
 
-  const doSyncNow = async (): Promise<void> => {
+  const doSyncNow = async (knownAccountId?: string | null): Promise<void> => {
     const request = ++syncRequest.current
-    const accountId = stored?.forsionSyncAccountId
     setSyncing(true)
-    setSyncMsg('')
     try {
+      // 手动点击时读主进程现在的账号，避免用设置窗口上一份缓存的配置落盘。
+      const accountId = knownAccountId === undefined
+        ? (await window.tangu?.getConfig())?.forsionSyncAccountId : knownAccountId
+      if (request !== syncRequest.current) return
       const r = await backendSyncNow(homeTarget())
       if (request !== syncRequest.current) return
-      if (r.ok) {
-        setSyncMsg(t('settings.forsion.syncOk', { memory: r.memory, logs: r.logs.length }) + (r.agents ? ` · ${r.agents} agent ↑${r.pushed ?? 0} ↓${r.pulled ?? 0}` : ''))
-        if (window.tangu?.setConfig) void window.tangu.setConfig({ forsionLastSyncedAt: Date.now(), forsionSyncAccountId: accountId }).then((value) => {
-          if (request === syncRequest.current) setStored(value)
-        })
-      } else {
-        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }))
+      const at = Date.now()
+      setSyncAttempt({ result: r, at })
+      // 部分跳过仍保留引擎的 ok=true，但不把它记成一次完整同步。
+      if (r.ok && !unreadableSlots(r).length && accountId) {
+        void window.tangu?.setConfig({ forsionLastSyncedAt: at, forsionSyncAccountId: accountId }).catch(() => {})
       }
       refreshSyncStatus()
-    } catch (e: any) {
-      if (request === syncRequest.current) setSyncMsg(t('settings.forsion.syncFail', { e: e?.message || e }))
+    } catch (e) {
+      if (request === syncRequest.current) {
+        setSyncAttempt({ result: { ok: false, memory: 'skipped', logs: [], error: e instanceof Error ? e.message : String(e) }, at: Date.now() })
+      }
     } finally {
-      setSyncing(false)
+      if (request === syncRequest.current) setSyncing(false)
     }
   }
 
@@ -1015,24 +1102,39 @@ export const SettingsModal: React.FC<{
   const [aiImportOpen, setAiImportOpen] = useState(false)
 
   useEffect(() => {
-    if (p.open) {
-      setDraft(p.cfg)
-      setTestResult('')
-      setLogs(null)
-      if (isDesktop) {
-        setCfgLoadError('')
-        void window.tangu!.getConfig().then((s) => {
-          setStored(s)
-          // 自动同步(默认关):开启则打开设置时拉一次;未登录时后端 no-op,不报错。
-          if (s.forsionSyncEnabled) void doSyncNow()
-        }).catch((e: any) => setCfgLoadError(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
-        void window.tangu!.backendStatus!().then(setBackendSt)
-        refreshAuth()
-        refreshCustomProviders()
-        refreshSyncStatus()
-      }
+    if (!p.open) {
+      setSyncSt(null)
+      setSyncAttempt(null)
+      setSyncing(false)
+      return
     }
+    setDraft(p.cfg)
+    setTestResult('')
+    setLogs(null)
+    if (!isDesktop) { refreshWebSignedIn(); return }
+    setCfgLoadError('')
+    refreshSyncStatus()
+    const configRequest = ++savedConfigRequest.current
+    const syncBeforeConfig = syncRequest.current
+    void window.tangu!.getConfig().then((s) => {
+      if (configRequest !== savedConfigRequest.current) return
+      setStored(s)
+      // 自动同步(默认关):开启则打开设置时拉一次;未登录时后端 no-op,不报错。
+      if (s.forsionSyncEnabled && !syncing && syncBeforeConfig === syncRequest.current) void doSyncNow(s.forsionSyncAccountId)
+    }).catch((e: any) => {
+      if (configRequest === savedConfigRequest.current) setCfgLoadError(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    })
+    void window.tangu!.backendStatus!().then(setBackendSt)
+    refreshAuth()
+    refreshCustomProviders()
   }, [p.open, p.cfg, isDesktop])
+
+  // Web: follow the page's sign-in while open (the desktop listener below does the same for authSt)
+  useEffect(() => {
+    if (!p.open || isDesktop) return
+    const off = window.tangu?.onAuthChanged?.(() => refreshWebSignedIn())
+    return () => { ++webAuthRequest.current; if (typeof off === 'function') off() }
+  }, [p.open, isDesktop])
 
   useEffect(() => {
     if (!p.open || !isDesktop) return
@@ -1040,23 +1142,30 @@ export const SettingsModal: React.FC<{
     const off3 = window.tangu!.onAuthChanged?.(() => {
       ++authRequest.current
       ++syncRequest.current
+      ++syncStatusRequest.current
+      forgetCatalog()
+      const generation = catalogGeneration.current
       setAuthSt(null)
+      setStored(null)
       setSyncSt(null)
-      setSyncMsg('')
+      setSyncAttempt(null)
       setSyncing(false)
       refreshAuth()
-      const request = authRequest.current
+      const configRequest = ++savedConfigRequest.current
       void window.tangu!.getConfig().then((value) => {
         // 登录 / 登出时引擎已带新凭据重启完(主进程重启完才广播):模型目录跟着重拉 —— 云端的通话模型、
         // 云端模型列表都随账号变,不拉的话「语音通话」这节还停在登录前的说法,和输入框的通话键对不上。
         // 不受下面那道序号闸管:登录态一变 p.cfg 跟着变,上面的 effect 会再调 refreshAuth 把序号顶掉。
+        if (generation !== catalogGeneration.current) return
         void loadModels(value)
-        if (request === authRequest.current) setStored(value)
+        if (configRequest === savedConfigRequest.current) setStored(value)
       }).catch(() => {})
     })
     return () => {
       ++authRequest.current
       ++syncRequest.current
+      ++syncStatusRequest.current
+      ++savedConfigRequest.current
       off1?.()
       off3?.()
     }
@@ -1180,20 +1289,50 @@ export const SettingsModal: React.FC<{
   }
 
   // cfg 缺省取实时 store 值(homeTarget 活目标)而非 draft:draft 是挂载时快照,后端一重启(换端口)就成死地址。
-  const loadModels = async (cfg?: TanguDesktopConfig) => {
-    setModelsLoading(true)
+  // 进入页面和展开菜单可共用一次读取。配置写入之后的重读必须取代在途请求。
+  const loadModels = async (cfg?: TanguDesktopConfig, check = false) => {
+    if (check && catalogPending.current) return
+    const request = ++catalogRequest.current
+    catalogPending.current = true
+    setChecking(true)
+    setModelsLoading(!check || (!models && !modelsFailed))
     try {
-      setModels(await listModels(cfg ? connectionTarget(cfg) : homeTarget())) // 重启后刚从主进程读到的配置 = 显式连接;缺省 = 本端当前那份
+      const response = await listModels(cfg ? connectionTarget(cfg) : homeTarget())
+      if (request !== catalogRequest.current) return
+      if (!Array.isArray(response?.models)) throw new Error(t('settings.model.loadFailed'))
+      setModels(response)
+      setModelsFailed(false)
+      if (response.forsion?.status !== 'error') {
+        const id = response.backgroundModelId || null
+        const name = response.models.find(m => m.id === id && m.source === 'forsion')?.name || ''
+        const at = Date.now()
+        setVerified(last => ({ at, id, name, previous: last && (id !== last.id || name !== last.name) ? last.name : undefined }))
+      }
+      return response
     } catch (e: any) {
-      setModels(null)
+      if (request !== catalogRequest.current) return
+      setModelsFailed(true)
       setTestResult(e?.message || t('settings.model.loadFailed'))
     } finally {
-      setModelsLoading(false)
+      if (request === catalogRequest.current) {
+        catalogPending.current = false
+        setChecking(false)
+        setModelsLoading(false)
+      }
     }
   }
 
+  const catalogConnection = connectionKey(p.cfg)
+  React.useLayoutEffect(() => {
+    forgetCatalog()
+  }, [catalogConnection, p.open])
+
   useEffect(() => {
-    if (p.open && (tab === 'model' || tab === 'mcp') && !models && !modelsLoading) void loadModels() // mcp:页头合计要默认模型的窗口
+    if (p.open && (tab === 'model' || tab === 'mcp')) void loadModels(undefined, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.open, catalogConnection, tab, sub])
+
+  useEffect(() => {
     if (p.open && tab === 'mcp') refreshMcp()
     // appVersion 一打开就取(不只 about tab):高级→导出日志也要带版本号,否则导出里恒为 null。
     if (p.open && !appVersion) void window.tangu?.appVersion?.().then((v) => setAppVersion(v || '')).catch(() => {})
@@ -1201,10 +1340,8 @@ export const SettingsModal: React.FC<{
   }, [p.open, tab])
 
   // 订阅更新状态(主进程经 App 启动检查或本页「检查更新」触发,事件流回这里驱动按钮态)。
-  useEffect(() => {
-    const off = window.tangu?.onUpdaterStatus?.((st) => setUpd(st))
-    return () => off?.()
-  }, [])
+  // 先订阅、再补读一次快照(打开前就广播过的状态,比如「有更新的版本」那一格)
+  useEffect(() => subscribeUpdaterStatus(setUpd), [])
 
   const test = async () => {
     if (connCfgPending) return
@@ -1260,6 +1397,7 @@ export const SettingsModal: React.FC<{
     statusbar: 'settings.page.statusbarDescription',
     model: 'settings.page.modelDescription',
     agents: isDelegatedAdmin() ? 'delegatedAdmin.agentsDescription' : 'settings.page.agentsDescription',
+    memory: 'settings.page.memoryDescription',
     skills: 'globalSkills.intro',
     connectors: 'connectors.pageHint',
     mcp: 'settings.page.mcpDescription',
@@ -1315,7 +1453,7 @@ export const SettingsModal: React.FC<{
     // 委托管理员:后台 Agent(special/config)与本机 Agent CLI(engines)都在那台设备的白名单外,只留名册
     agents: isDelegatedAdmin() ? [['ag-roster', t('agentSettings.rosterTitle')]] : [
       ['ag-roster', t('agentSettings.rosterTitle')],
-      ['ag-special', t('settings.sub.specialAgents')],
+
       ['ag-clis', t('settings.tab.agentClis')],
     ],
     'amadeus-plugins': [
@@ -1392,6 +1530,7 @@ export const SettingsModal: React.FC<{
     setSub(k)
   }
   const openSubPage = (id: Tab, key: string): void => {
+    if (id === 'agents' && key === 'ag-special') { openMuseProfile(); return }
     if (id === 'forsion' && key === 'f-sync') setCloudAdvancedOpen(false)
     if (id === 'model' && key === 'm-websearch') setLibKind('websearch')
     if (id === tab) pickSub(key)
@@ -1401,13 +1540,38 @@ export const SettingsModal: React.FC<{
     }
   }
 
+  // 「设置 › 记忆」的去处:桌面设置是浮窗,工作台上的跳转由主窗代办(requestMainAction);网页 / 手机设置在窗里,直接跳。
+  // 画像、项目记忆只在本机引擎有(云端 404),设备页那台的资料页也不在这里 → 只给桌面宿主本机。
+  const viaMain = (action: 'open-muse-super' | 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
+    if (window.tangu?.requestMainAction) window.tangu.requestMainAction(action, payload)
+    else here()
+    p.onClose()
+  }
+  const hostLocal = isDesktop && !unitPage
+  const openMuseProfile=()=>{
+    if(hostLocal && !isDelegatedAdmin()) viaMain('open-muse-super',undefined,()=>openAgentProfile('muse','super'))
+  }
+  const redirectedMuse=useRef(false)
+  useEffect(()=>{
+    if(!redirectedMuse.current && initialTarget.tab==='agents' && initialTarget.sub==='ag-special'){
+      redirectedMuse.current=true
+      openMuseProfile()
+    }
+  },[initialTarget])
+  const memoryNav: MemorySettingsNav = {
+    openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
+    openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
+    openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => readTanguShell()?.openProjectMemory?.(path)) : undefined,
+    openMuse: hostLocal && !isDelegatedAdmin() ? openMuseProfile : undefined,
+  }
+
   // 一级入口一个不少,但按用户目标而不是技术归属分组:先找工作区与外观,再找 AI 能力和扩展。
   // Forsion 品牌独立放在导航顶部,不再用一个额外的大类标题重复占据滚动区。
   const navSections: Array<{ key: string; label: string; groups: Array<{ key: string; label: string; tabs: Tab[] }> }> = [
     { key: 'settings', label: '', groups: [
       { key: 'workspace', label: t('settings.group.workspace'), tabs: ['forsion', 'general', 'spaces', 'notes', 'sync'] },
       { key: 'appearance', label: t('settings.group.appearance'), tabs: ['theme', 'shortcuts', 'notifications', 'statusbar'] },
-      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
+      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'memory', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
       { key: 'extensions', label: t('settings.group.extensions'), tabs: ['amadeus-plugins', 'plugin-settings'] },
       { key: 'system', label: t('settings.group.system'), tabs: ['trash', 'permissions', 'units', 'remote-sessions', 'computer-history', 'advanced', 'developer', 'about'] },
     ] },
@@ -1481,6 +1645,7 @@ export const SettingsModal: React.FC<{
     const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜
     // 并页后这几块只在桌面画(联网搜索还要引擎报了端点),和旧子页的门控一致
     if (e.id === 'web-search' && !(isDesktop && wsRed)) return false
+    if (e.id === 'update-source' && !window.tangu?.setUpdateSource) return false // 网页版没有应用更新
     if ((e.id === 'model-providers' || e.id === 'masking') && !isDesktop) return false
     if (subKey && !subItemsForTab(e.tab as Tab).some(([k]) => k === subKey)) return false
     return (e.needs ?? []).every((need) => need === 'stored' ? !!stored
@@ -1491,7 +1656,7 @@ export const SettingsModal: React.FC<{
       : need === 'wide' ? !mobileSettings
       : need === 'cloud' ? isDesktop && cloudAccount // Forsion 账号面随 Extend 出现(forsion 一级页)
       : need === 'managed' ? isDesktop && mode === 'managed' // 托管参数只在已落盘为托管时渲染(g-runtime)
-        : (!isDesktop || viewMode === 'external') && !cloudWeb)
+        : (!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry)
   }
   const searchResults = navQl
     ? [
@@ -1533,31 +1698,72 @@ export const SettingsModal: React.FC<{
     if (initialComputerUseAnchor) setFlashAnchor({ id: initialComputerUseAnchor, seq: Date.now() })
   }, [initialComputerUseAnchor])
   const jumpToSearchEntry = (e: SettingsSearchEntry): void => {
+    if(e.id==='muse-cache-keepalive'){openMuseProfile();return}
     if (e.sub) openSubPage(e.tab as Tab, e.sub)
     else goTab(e.tab as Tab)
     if (e.anchor) setFlashAnchor({ id: e.anchor, seq: Date.now() })
   }
   // 锚点滚动必须晚于上面「换页正文回顶」那条 effect,且要等条件渲染的正文(stored / wsRed 异步到位)挂出来:rAF 轮询 ~1s。
   // 不用 scrollIntoView:它会连带滚动 overflow:hidden 的外层(浮窗根 / .settings-page),整页错位。
+  // 对准后再跟 ANCHOR_FOLLOW_MS:目标上方的面板常常晚一拍才长高(浏览器页的「浏览器扩展」要等引擎回状态)。只滚一次的话,
+  // 滚动被当时还矮的正文截短,面板长高后把目标挤出可视区(12-07 走查)。版面一变就重新对准;用户自己滚 / 点 / 按键就停手
+  // (找锚点那一段也算:还没跳过去用户先动了,就不跳了),目标不在了(换页)也停。
   useEffect(() => {
     if (!flashAnchor) return
-    let raf = 0, timer = 0, tries = 0
+    const selector = `[data-setting-anchor="${flashAnchor.id}"]`
+    let raf = 0, timer = 0, tries = 0, followUntil = 0, last = '', stopped = false
+    let watched: HTMLElement | null = null
+    const align = (body: HTMLElement, el: HTMLElement): void => {
+      const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
+      body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+    }
+    // 版面指纹按正文的内容坐标算(加回 scrollTop):别处代码滚动正文不算版面变化,不会被拉回;
+    // 只有目标上下的内容长高 / 缩短、窗口变高才重新对准。滚到底被截住时指纹不变,不每帧白写 scrollTop。
+    const layout = (body: HTMLElement, el: HTMLElement): string =>
+      `${Math.round(el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop)}:${body.scrollHeight}:${body.clientHeight}:${el.offsetHeight}`
+    const stop = (): void => {
+      stopped = true
+      cancelAnimationFrame(raf)
+      if (watched) for (const type of ANCHOR_FOLLOW_STOP_EVENTS) watched.removeEventListener(type, stop)
+      watched = null
+    }
+    const watch = (body: HTMLElement): void => {
+      if (watched) return
+      watched = body
+      for (const type of ANCHOR_FOLLOW_STOP_EVENTS) body.addEventListener(type, stop, { passive: true })
+    }
+    const follow = (): void => {
+      if (stopped || !watched || performance.now() > followUntil) { stop(); return }
+      const el = watched.querySelector<HTMLElement>(selector)
+      if (!el || el.getBoundingClientRect().height === 0) { stop(); return }
+      if (layout(watched, el) !== last) {
+        align(watched, el)
+        last = layout(watched, el)
+      }
+      raf = requestAnimationFrame(follow)
+    }
     const seek = (): void => {
+      if (stopped) return
       const body = document.querySelector<HTMLElement>('.settings-body')
-      const el = body?.querySelector<HTMLElement>(`[data-setting-anchor="${flashAnchor.id}"]`)
+      if (body) watch(body)
+      const el = body?.querySelector<HTMLElement>(selector)
       if (body && el && el.getBoundingClientRect().height > 0) {
-        const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
-        body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+        if (flashAnchor.id === 'cloud-routes' && el instanceof HTMLDetailsElement) el.open = true
+        align(body, el)
+        last = layout(body, el)
         el.classList.remove('is-anchor-flash')
         void el.offsetWidth
         el.classList.add('is-anchor-flash')
         timer = window.setTimeout(() => el.classList.remove('is-anchor-flash'), 1600)
+        followUntil = performance.now() + ANCHOR_FOLLOW_MS
+        raf = requestAnimationFrame(follow)
         return
       }
       if (++tries < 60) raf = requestAnimationFrame(seek)
+      else stop()
     }
     raf = requestAnimationFrame(seek)
-    return () => { cancelAnimationFrame(raf); window.clearTimeout(timer) }
+    return () => { stop(); window.clearTimeout(timer) }
   }, [flashAnchor])
 
   // 左栏溢出提示(U-14):还能往下滚时底部渐隐,滚到底撤掉(CSS 挂在 [data-overflow='bottom'])。
@@ -1889,7 +2095,7 @@ export const SettingsModal: React.FC<{
                         {externalConn
                           ? <span>{t('settingsmodal.status.external', { state: t(connState === 'ok' ? 'settingsmodal.status.connOk' : connState === 'err' ? 'settingsmodal.status.connErr' : 'settingsmodal.status.connPending') })}</span>
                           : <span>{t('settingsmodal.status.backend', { state: backendSt ? t(BACKEND_STATE_LABEL[backendSt.state] || 'settings.backend.state.stopped') : t('common.loading') })}</span>}
-                        {cloudAccount && <span>{t('settingsmodal.status.account', { state: authSt?.loggedIn && authSt.tokenValid !== false ? t('settings.overview.signedIn') : t('settings.overview.signedOut') })}</span>}
+                        {cloudAccount && (isDesktop || webSignedIn !== null) && <span>{t('settingsmodal.status.account', { state: (isDesktop ? authSt?.loggedIn && authSt.tokenValid !== false : webSignedIn) ? t('settings.overview.signedIn') : t('settings.overview.signedOut') })}</span>}
                       </span>
                       {isDesktop && cloudAccount && !(authSt?.loggedIn && authSt.tokenValid !== false) && (
                         <button type="button" className="btn ghost sm" onClick={() => openSubPage('forsion', ACCOUNT_SUB)}>
@@ -1897,6 +2103,7 @@ export const SettingsModal: React.FC<{
                         </button>
                       )}
                     </section>
+                    {isDesktop && cloudAccount && <CloudRouteSettings external={externalConn} />}
                     {isDesktop && (
                       <section className="settings-panel settings-mode-panel" data-setting-anchor="backend-mode">
                         <div className="settings-panel-head settings-panel-head--actions">
@@ -1954,7 +2161,8 @@ export const SettingsModal: React.FC<{
                       />
                     )}
 
-                    {(!isDesktop || viewMode === 'external') && !cloudWeb && (
+                    {/* 公开入口的连接键恒为本页值(unitShim),这里编辑没有意义,且表单里预填的是访客自己的账号令牌,不给改地址去「测试连接」 */}
+                    {(!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry && (
                       <section className="settings-panel settings-external-panel" data-setting-anchor="external-backend">
                         <div className="settings-panel-head">
                           <span className="settings-panel-icon"><Plug size={16} /></span>
@@ -2142,20 +2350,15 @@ export const SettingsModal: React.FC<{
                 )}
 
                 {tab === 'general' && activeSub === 'g-git' && isDesktop && stored && <><GitAccountsSection /><GitSettingsSection /></>}
-                {/* 收件箱(Inbox Space):系统通知开关。非 managedKeys,保存即生效不重启后端。 */}
+                {/* 收件箱(Inbox Space):提醒挪进 设置 → 通知 按类别设(12-19 方案 B)。原「新消息系统通知」开关(inboxNotifyEnabled)
+                    从没有代码读,开着却收不到 → 删掉,换成一行指过去;旧值不迁移(从没生效过)。 */}
                 {tab === 'general' && isDesktop && stored && activeSub === 'g-inbox' && (
-                  <>
-                    <section className="settings-panel">
-                      <div className="settings-control-list">
-                        <SettingsRow anchor="inbox-notify" fit="inline" label={t('settings.inbox.notifyLabel')} description={t('settings.inbox.notifyHint')}
-                          control={<SettingsSwitch checked={stored.inboxNotifyEnabled !== false} label={t('settings.inbox.notifyLabel')} onChange={(on) => void window.tangu!.setConfig({ inboxNotifyEnabled: on }).then(setStored)} />} />
-                      </div>
-                      {/* 所有通知的总开关在另一页(走查续五 W-76);路径跟着左栏分组名走 */}
-                      <div className="hint">{t('settings.inbox.notifyXref').split('{path}').map((part, i) => i === 0 ? part : (
-                        <span key={i}><button type="button" className="settings-xref-link" onClick={() => goTab('notifications')}>{t('settings.group.appearance')} › {t('settings.tab.notifications')}</button>{part}</span>
-                      ))}</div>
-                    </section>
-                  </>
+                  <section className="settings-panel">
+                    <div className="settings-control-list">
+                      <SettingsRow anchor="inbox-notify" fit="inline" label={t('settings.inbox.notifyLabel')} description={t('settings.inbox.notifyHint')}
+                        control={<button type="button" className="btn sm" onClick={() => goTab('notifications')}>{t('settings.inbox.openNotifications')}</button>} />
+                    </div>
+                  </section>
                 )}
 
                 {tab === 'notes' && stored && (
@@ -2211,6 +2414,8 @@ export const SettingsModal: React.FC<{
 
                     <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.behaviorTitle')} description={t('settings.notes.behaviorDescription')}>
                       <div className="settings-control-list">
+                        <NoteNavigationSettings />
+                        <SettingsRow anchor="notes-link-preview" label={t('settings.notes.openLinks')} description={t('settings.notes.openLinksHint')} control={<SettingsSwitch checked={previewLinks} onChange={(on) => { setPreviewLinks(on); setLinkPreviewEnabled(on) }} label={t('settings.notes.openLinks')} />} />
                         <SettingsRow label={t('settings.notes.previewLabel')} description={t('settings.notes.previewHint')} control={<SettingsSwitch checked={stored.notesImportPreview !== false} onChange={(on) => void window.tangu!.setConfig({ notesImportPreview: on }).then(setStored)} label={t('settings.notes.previewLabel')} />} />
                         <SettingsRow label={t('settings.notes.upgradeV4Label')} description={t('settings.notes.upgradeV4Hint')} control={<SettingsSwitch checked={stored.notesUpgradeV4 !== false} onChange={(on) => { setUpgradeV4Enabled(on); void window.tangu!.setConfig({ notesUpgradeV4: on }).then(setStored) }} label={t('settings.notes.upgradeV4Label')} />} />
                         <SettingsRow label={t('settings.notes.wikiFilesLabel')} description={t('settings.notes.wikiFilesHint')} control={<SettingsSwitch checked={stored.notesWikiIncludeFiles !== false} onChange={(on) => { setWikiFilesEnabled(on); void window.tangu!.setConfig({ notesWikiIncludeFiles: on }).then(setStored) }} label={t('settings.notes.wikiFilesLabel')} />} />
@@ -2358,10 +2563,9 @@ export const SettingsModal: React.FC<{
                             ) : undefined}
                           />
                           <SettingsRow
-                            label={t('settings.forsion.lastSynced', {
-                              time: stored.forsionLastSyncedAt
-                                ? formatDateTime(stored.forsionLastSyncedAt)
-                                : (syncSt?.lastAt ? formatDateTime(syncSt.lastAt) : t('settings.forsion.never')),
+                            label={t(syncTime && syncFeedback && syncFeedback.kind !== 'success'
+                              ? 'settings.forsion.lastSyncAttempt' : 'settings.forsion.lastSynced', {
+                              time: syncTime ? formatDateTime(syncTime) : t('settings.forsion.never'),
                             })}
                             control={(
                               /* 没登录点了必失败;整页主按钮只留「登录 Forsion」一个(W-02) */
@@ -2370,7 +2574,12 @@ export const SettingsModal: React.FC<{
                               </button>
                             )}
                           />
-                          {syncMsg && <div className="settings-row-notes"><div className="hint">{syncMsg}</div></div>}
+                          {syncMsg && (
+                            <div className="settings-row-notes" role="status" data-agent-sync-result={syncMsg.kind}>
+                              <div className={syncMsg.kind === 'partial' ? 'hint is-warning' : 'hint'}>{syncMsg.text}</div>
+                              {syncMsg.detail && <div className="hint is-warning" data-sync-unreadable="">{syncMsg.detail}</div>}
+                            </div>
+                          )}
                         </div>
                       </SettingsPanel>
                     )}
@@ -2407,6 +2616,12 @@ export const SettingsModal: React.FC<{
                         </div>
                         {commitErrorHint('cloudUrl')}
                       </SettingsRow>
+                      {isDesktop && cloudAccount && <SettingsRow anchor="cloud-routes-link" label={t('cloudRoutes.title')}>
+                        <button type="button" className="btn ghost sm" onClick={() => {
+                          openSubPage('general', 'g-conn')
+                          setFlashAnchor({ id: 'cloud-routes', seq: Date.now() })
+                        }}>{t('settingsmodal.openBackendConnection')}</button>
+                      </SettingsRow>}
                     </div>
                   </SettingsPanel></div>}
                   </>
@@ -2421,7 +2636,8 @@ export const SettingsModal: React.FC<{
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
-                    models={models} loading={modelsLoading} onRefresh={() => void loadModels()}
+                    models={models} loading={modelsLoading} failed={modelsFailed} onRefresh={() => void loadModels(undefined, true)}
+                    checking={checking} verified={verified} version={appVersion || APP_VERSION}
                     chatModelId={draft.modelId || ''} imageModelId={draft.imageModelId || ''}
                     onChat={(modelId) => { setDraft((d) => ({ ...d, modelId })); p.onConfigChange({ modelId }) }}
                     onImage={(imageModelId) => { setDraft((d) => ({ ...d, imageModelId })); p.onConfigChange({ imageModelId }) }}
@@ -2448,6 +2664,8 @@ export const SettingsModal: React.FC<{
                       </div>
                     )}
                     {!modelsLoading && !models?.models.length && <div className="hint">{t('modelsettings.noModels')}</div>}
+                    {stored && realtimeSignedIn && authSt?.accountId && stored.forsionSyncAccountId === authSt.accountId && window.tangu?.cloudFetch &&
+                      <ShareModelPreferences key={authSt.accountId} account={authSt.accountId} models={models} plugin={!!chosenEngineKey()} />}
                   </DefaultModelsPage>
                 )}
 
@@ -2496,12 +2714,14 @@ export const SettingsModal: React.FC<{
                       defaultChatId={draft.modelId || models?.defaultModelId || undefined}
                       rowActions={rowActions}
                       providerFilter={libProvider} onProviderFilter={setLibProvider}
-                      onAddModels={isDesktop ? () => setAddModels({}) : undefined}
+                      additionNotice={lastAddition && !addModels && isDesktop ? <ModelUndoNotice change={lastAddition}
+                        onSaved={providersChanged} onDismiss={() => setLastAddition(undefined)} /> : undefined}
+                      onAddConnection={isDesktop ? () => setAddConnOpen(true) : undefined}
+                      onAddModels={isDesktop ? () => customProviders.length ? setAddModels({}) : setAddConnOpen(true) : undefined}
                       sources={isDesktop ? <SourceChips target={homeTarget()} providers={customProviders} onProviders={providersChanged}
                         cloud={cloudAccount ? { signedIn: !!authSt?.loggedIn, count: cloudCount } : null} onManageCloud={() => goTab('forsion')}
                         subs={providers || []} subBusy={providerBusy} onSubLogin={(id) => void doProviderLogin(id)}
-                        onAddConnection={() => setAddConnOpen(true)}
-                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id) }} /> : undefined}
+                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id); setLastProvider(id) }} /> : undefined}
                       webSearch={isDesktop && wsRed ? <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} /> : undefined}
                       footer={isDesktop ? <>
                         {libMsg && <div className="hint model-catalog-error" role="alert">{libMsg}</div>}
@@ -2513,18 +2733,20 @@ export const SettingsModal: React.FC<{
                       </> : undefined}
                       onContextWindow={isDesktop ? async (modelId, tokens) => {
                         // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
+                        const generation = catalogGeneration.current
                         await setModelContextWindow(homeTarget(), modelId, tokens)
-                        const next = await listModels(homeTarget())
-                        setModels(next)
+                        if (generation !== catalogGeneration.current) return
+                        const next = await loadModels()
+                        if (!next || generation !== catalogGeneration.current) return
                         // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
                         // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
                         useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
                       } : undefined} />
                     {addConnOpen && <AddConnectionDialog target={homeTarget()} providers={customProviders} onClose={() => setAddConnOpen(false)}
+                      onSaved={(list, id) => { providersChanged(list); setLastProvider(id); setAddConnOpen(false) }}
                       onNext={(d) => { setAddConnOpen(false); setAddModels({ draft: d }) }} />}
-                    {addModels && <AddModelsDialog target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? libProvider}
-                      onClose={() => setAddModels(null)} onSaved={providersChanged}
-                      onAddConnection={() => { setAddModels(null); setAddConnOpen(true) }} />}
+                    {addModels && <AddModelsDialog onAddition={setLastAddition} target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? lastProvider ?? libProvider}
+                      onClose={() => setAddModels(null)} onSaved={(list, id) => { providersChanged(list); setLastProvider(id) }} />}
                   </>
                 })()}
 
@@ -2786,16 +3008,42 @@ export const SettingsModal: React.FC<{
                     />
                   </div>
                 )}
-                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} initialRole={initialTarget.pane === 'muse' ? 'muse' : undefined} />}
+                {tab === 'memory' && <MemorySettings cfg={p.cfg} nav={memoryNav} activeSession={p.activeSession} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包
                     启停会经代理持久改对方引擎插件(Codex P1)/ 打到云端网关;引擎插件区同因整块桌面专属。 */}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-core' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="core" section="core" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <AmadeusPluginsTab key="core" section="core" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-forsion' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="installed" section="installed" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <>
+                    {canManagePluginAddons && (
+                      <SettingsRow
+                        fit="inline"
+                        anchor="plugin-addons"
+                        label={t('settingsmodal.plugins.addons')}
+                        description={t('settingsmodal.plugins.addonsHint') + (locale === 'zh' ? '' : ' ') + t(
+                          savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
+                            ? 'settingsmodal.plugins.addonsRestart'
+                            : 'settingsmodal.plugins.addonsRestartNote'
+                        )}
+                        control={(
+                          <SettingsSwitch
+                            checked={savedCfg ? savedCfg.pluginAddonsEnabled === true : addonsEnabled()}
+                            disabled={!savedCfg || pluginAddonsSave === 'saving'}
+                            onChange={(on) => void savePluginAddons(on)}
+                            label={t('settingsmodal.plugins.addons')}
+                            data-plugin-addons-switch=""
+                          />
+                        )}
+                      />
+                    )}
+                    {canManagePluginAddons && pluginAddonsSave === 'failed' && (
+                      <div className="hint" role="alert">{t('settingsmodal.plugins.addonsSaveFailed')}</div>
+                    )}
+                    <AmadeusPluginsTab key="installed" section="installed" grantAccount={pluginGrantAccount} onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  </>
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-engine' && isDesktop && (
                   <>
@@ -2810,7 +3058,7 @@ export const SettingsModal: React.FC<{
                 {tab === 'spaces' && <SpacesTab phone={phoneShell} />}
                 {/* Ribbon 两项从外观搬来(设置页规范 v1):改的是左边那条 Space 图标。手机上没有 Ribbon 滚动,不出 */}
                 {tab === 'spaces' && !mobileSettings && <RibbonSettings />}
-                {tab === 'notifications' && <NotificationsTab onOpenInbox={isDesktop && stored ? () => openSubPage('general', 'g-inbox') : undefined} />}
+                {tab === 'notifications' && <NotificationsTab />}
                 {tab === 'statusbar' && <StatusBarTab />}
                 {/* Forsion 插件的设置页(P4):身份卡 + 宿主零件画的设置。深链到一个没有设置的插件(商店「打开」、沙箱)= 照旧落它的详情面。 */}
                 {tab.startsWith('fplugin:') && (() => {
@@ -2820,6 +3068,7 @@ export const SettingsModal: React.FC<{
                     ? <ForsionPluginSettingsPage plugin={pl} onClose={p.onClose} {...(pluginCascade ? { onEngineReload: reloadPlugins } : {})} />
                     : <AmadeusPluginsTab
                       {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})}
+                      grantAccount={pluginGrantAccount}
                       controlledDetail={{ id, onBack: () => goTab('amadeus-plugins') }}
                       onOpenSettings={openForsionSettings}
                     />
@@ -2899,6 +3148,7 @@ export const SettingsModal: React.FC<{
                       ) : null}
                     </SettingsPanel>
                     {isDesktop && !unitPage && <BrowserExtensionPanel cfg={p.cfg} managed={stored.mode !== 'external'} />}
+                    {isDesktop && !unitPage && <BrowserSitesPanel cfg={p.cfg} />}
                   </>
                 )}
 
@@ -3155,6 +3405,7 @@ export const SettingsModal: React.FC<{
                 {tab === 'developer' && (
                   <>
                     <div className="panel-note">{t('settings.developer.note')}</div>
+                    <ComponentGallery />
                     {/* cloudURL 去重:统一在「账户」组(Forsion 页)管理,开发者页不再重复 */}
                     <div className="field">
                       <label>{t('settings.developer.relaunchLabel')}</label>
@@ -3234,6 +3485,14 @@ export const SettingsModal: React.FC<{
                       }} />} />
                     </div>
                     <div className="field">
+                      <SettingsRow anchor="dev-achievements" fit="inline" label={t('settings.developer.achievements')} description={t('settings.developer.achievementsHint')} control={<SettingsSwitch checked={achievementsOn} label={t('settings.developer.achievements')} onChange={(on) => {
+                            setAchievementsOn(on)
+                            try { localStorage.setItem(ACHIEVEMENTS_VISIBLE_KEY, on ? '1' : '0') } catch { /* ignore */ }
+                            // 本窗立即生效;别的窗口(主窗、分离窗)由 storage 事件按写好的值重算
+                            setAchievementsEntry(on)
+                      }} />} />
+                    </div>
+                    <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activeWindow')} description={t('settings.developer.activeWindowHint')} control={<SettingsSwitch checked={!!stored?.activeWindowEnabled} label={t('settings.developer.activeWindow')} onChange={(on) => {
                             // 真源在主进程配置(默认拒的实现点就在那儿);⌘K 入口同步增删,免 reload。
                             // 主窗那份由**主进程**在 config:set 落盘后推(见 main.ts):这里 .then 里通知的话,
@@ -3258,6 +3517,10 @@ export const SettingsModal: React.FC<{
                           try { localStorage.removeItem(ACTIVITY_VIEW_KEY) } catch { /* ignore */ }
                           setActivityViewCmd(false)
                           setActivityViewCommand(false)
+                          // 成就入口跟着收起:开关只在这一页,关了开发者模式就没地方再关它。
+                          try { localStorage.removeItem(ACHIEVEMENTS_VISIBLE_KEY) } catch { /* ignore */ }
+                          setAchievementsOn(false)
+                          setAchievementsEntry(false) // 别的窗口由 storage 事件收起
                           // 前台窗口采样必须跟着关:它是主进程配置,唯一能关掉它的 UI 就是这个 tab,
                           // 留着开 = 用户看不见的地方一直在采样,默认拒的信任故事当场破。
                           void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
@@ -3313,8 +3576,10 @@ export const SettingsModal: React.FC<{
                         <Sparkles size={12} /> {t('whatsNew.open')}
                       </button>
                       <UpdateSourceNote upd={upd} />
-                      <UpdateActions upd={upd} />
+                      <UpdateActions upd={upd} newerOffer={false} />
                     </div>
+                    {/* 已下好、等重启时又出了更新的一版(只提示):上面那一行放不下,单独一行 */}
+                    <NewerOffer upd={upd} field />
                     <CorePluginUpdates />
                     {(upd.phase === 'available' || upd.phase === 'downloaded') && (
                       <div className="field">
@@ -3341,8 +3606,8 @@ export const SettingsModal: React.FC<{
                       </div>
                     ) : null}
                     {window.tangu?.setUpdateSource ? (
-                      <div className="field" data-testid="about-update-source">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div className="field" data-testid="about-update-source" data-setting-anchor="update-source">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                           <div style={{ fontWeight: 600 }}>{t('about.update.source')}</div>
                           <span style={{ flex: 1 }} />
                           <div className="seg" role="group" aria-label={t('about.update.source')}>
@@ -3353,8 +3618,9 @@ export const SettingsModal: React.FC<{
                                 aria-pressed={updateSource === v}
                                 className={updateSource === v ? 'active' : ''}
                                 onClick={() => {
-                                  setUpdateSource(v) // 先动 UI:落盘是异步的
-                                  void window.tangu?.setUpdateSource?.(v)
+                                  setUpdateSource(v) // 先动 UI:落盘是异步的;没存上就按存着的值显示
+                                  const reread = () => void window.tangu?.getUpdateSource?.().then(setUpdateSource)
+                                  void window.tangu?.setUpdateSource?.(v).then((r) => { if (!r.ok) reread() }, reread)
                                 }}
                               >
                                 {t(v === 'auto' ? 'about.update.sourceAuto' : v === 'website' ? 'about.update.sourceWebsite' : 'about.update.sourceGithub')}
@@ -3363,7 +3629,7 @@ export const SettingsModal: React.FC<{
                           </div>
                         </div>
                         <div className="hint" style={{ marginTop: 4 }}>{t('about.update.sourceHint')}</div>
-                        {updateRegion !== null && <div className="hint" style={{ marginTop: 2 }}>{t(updateRegion ? 'about.update.regionMainland' : 'about.update.regionAbroad')}</div>}
+                        {sourceVersions && <div className="hint" style={{ marginTop: 2 }}>{t('about.update.sourceNow', { versions: sourceVersions })}</div>}
                       </div>
                     ) : null}
                     {window.tangu?.mobile ? (
@@ -3440,4 +3706,14 @@ function ConfigRecoveryNotice() {
       <button className="mk-notice-close" onClick={() => { setNotice(null); void window.tangu?.clearConfigRecoveryNotice?.().catch(() => {}) }} aria-label={t('common.close')}><X size={13} /></button>
     </div>
   )
+}
+
+function NoteNavigationSettings() {
+  const { t } = useI18n()
+  const sharingSpace = useSpaceStore(s => s.spaces.some(space => space.id === 'amadeus')) && getView('public-view')
+  return <>
+    {sharingSpace && !WINDOW_SPACE_ID && <SettingsRow anchor="notes-sharing" label={t('public.title')} description={t('public.subtitle')} control={
+      <button className="btn ghost sm" onClick={() => { useApp.getState().closeSettings(); openLandingPage('public') }}>{t('public.open')}</button>
+    } />}
+  </>
 }

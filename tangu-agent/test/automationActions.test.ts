@@ -17,7 +17,7 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { registerToolProvider } from '../src/tools/toolRegistry.js';
-import { runActions, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
+import { runActions, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
 import { validateTriggerInput, upsertTrigger, loadTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
 import { withAgentSoloSession } from '../src/routes/solo.js';
 import { setCursors, loadCursors } from '../src/services/dbCursors.js';
@@ -283,4 +283,109 @@ describe('upsertTrigger cond 变化 → db 游标一起作废(真源在 upsertTr
     // 负对照(实跑过):删掉 upsertTrigger 里 cond 变化分支的 `await dropCursors([cur.id])` → 此断言拿到旧的 {rowIds:['o1','o2']} → 红
     expect((await loadCursors())[id]).toBeUndefined();
   });
+});
+
+it('keeps enqueue success separate from a later execution failure', async () => {
+  await query("INSERT INTO chat_sessions (id, user_id, app_id, title) VALUES ('s-defer', ?, 'tangu', 'test')", [USER]);
+  await query("INSERT INTO agent_runs (id, session_id, user_id, status) VALUES ('r-defer','s-defer',?,'queued')", [USER]);
+  await query("INSERT INTO automation_executions (id,user_id,trigger_id,origin,status,steps) VALUES ('x-defer',?,'t-defer','auto','done',?)",
+    [USER, JSON.stringify([{ type: 'agent_run', ok: true, summary: 'queued', executionRunId: 'r-defer' }])]);
+  expect((await listExecutions('t-defer'))[0].steps[0].executionStatus).toBe('queued');
+  await query("UPDATE agent_runs SET status='failed' WHERE id='r-defer'");
+  expect((await listExecutions('t-defer'))[0]).toMatchObject({ status: 'done', steps: [{ executionStatus: 'failed' }] });
+});
+
+it('returns only the linked final reply, including a gap warning, and honors deleted messages', async () => {
+  await query("INSERT INTO chat_sessions (id,user_id,app_id,kind,title,agent_config) VALUES ('s-r',?,'tangu','automation','test',?)",
+    [USER, JSON.stringify({ automationTriggerId: 't-r' })]);
+  await query("INSERT INTO automation_executions (id,user_id,trigger_id,origin,status,steps) VALUES ('x-r',?,'t-r','auto','done',?)",
+    [USER, JSON.stringify([{ type: 'agent_run', ok: true, executionRunId: 'r-a' }])]);
+  const read = (id = 'r-a') => executionReply('t-r', 'x-r', id);
+  for (const id of ['r-a', 'r-b']) {
+    await query("INSERT INTO agent_runs (id,session_id,user_id,status,result) VALUES (?,'s-r',?,'done',?)",
+      [id, USER, JSON.stringify({ content: id, reasoning: 'private', delivery: { finalMessageId: id, stopReason: 'normal', items: [{}] } })]);
+    await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,'s-r','assistant',?,?)", [id, id, Date.now()]);
+  }
+  expect(await read()).toEqual({ content: 'r-a', needsReview: true, truncated: false });
+  expect(await read('r-b')).toBeNull();
+  await query("DELETE FROM chat_messages WHERE id = 'r-a'");
+  expect(await read()).toEqual({ content: '', needsReview: true, truncated: false });
+  await query("UPDATE agent_runs SET result=? WHERE id='r-a'", [JSON.stringify({ content: 'final' })]);
+  await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES ('tail','s-r','model','final',?)", [Date.now()]);
+  expect((await read())?.content).toBe('');
+  await query("INSERT INTO agent_run_events (run_id,seq,type,payload) VALUES ('r-a',10,'turn_boundary',?)",
+    [JSON.stringify({ newAssistantId: 'tail' })]);
+  expect(await read()).toEqual({ content: 'final', needsReview: false, truncated: false });
+  await query("UPDATE agent_runs SET status='failed' WHERE id='r-a'");
+  expect(await read()).toBeNull();
+});
+
+it('recovers a missed calendar watermark from the same persisted occurrence without re-enqueueing a failed run', async () => {
+  const agents = await import('../src/agents/agentRegistry.js');
+  const loop = await import('../src/services/agentLoop.js');
+  const schedule = await import('../src/services/agentSchedule.js');
+  const { launchDueSchedules } = await import('../src/services/automation.js');
+  const def = { slug: 'clock-test', name: 'Clock', model: 'm' } as any;
+  const list = vi.spyOn(agents, 'listAgents').mockResolvedValue([def]);
+  const get = vi.spyOn(agents, 'getAgent').mockResolvedValue(def);
+  const enqueue = vi.spyOn(loop, 'enqueueRun').mockImplementation(() => {});
+  try {
+    const v = schedule.validateEntryInput({ name: 'Report', date: '2026-10-24T09:00', timeZone: 'Europe/London', repeat: '1d', auto: true, prompt: 'prepare' });
+    if (!v.ok) throw new Error(v.error);
+    const created = await schedule.upsertEntry(def.slug, { ...v.value, originRunId: 'source' });
+    if (!created.ok) throw new Error(created.error);
+    const before = (await schedule.loadSchedule(def.slug))!;
+    const now = new Date('2026-10-26T11:00Z');
+    await launchDueSchedules(now);
+    expect(enqueue).toHaveBeenCalledOnce();
+    const runId = enqueue.mock.calls[0][1];
+    const [row] = await query<any[]>('SELECT input FROM agent_runs WHERE id = ?', [runId]);
+    const input = JSON.parse(row.input);
+    expect(input.scheduleOccurrence).toMatchObject({ owner: def.slug, originRunId: 'source', executionRunId: runId,
+      entryId: created.entry.id, dueAt: '2026-10-26T08:00:00.000Z', occurrenceId: expect.any(String) });
+    expect(input.message).toContain('2026-10-26 08:00 Europe/London');
+    await query("UPDATE agent_runs SET status='failed' WHERE id=?", [runId]);
+    await schedule.saveSchedule(def.slug, before);
+    await launchDueSchedules(now);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(schedule.entriesOf((await schedule.loadSchedule(def.slug))!)[0].lastRun).toBe(now.toISOString());
+    await launchDueSchedules(new Date('2026-10-27T11:00Z'));
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1][1]).not.toBe(runId);
+  } finally {
+    enqueue.mockRestore(); get.mockRestore(); list.mockRestore();
+  }
+});
+
+it('repairs an accepted one-off after a title-only edit without crediting a reschedule', async () => {
+  const agents = await import('../src/agents/agentRegistry.js');
+  const loop = await import('../src/services/agentLoop.js');
+  const schedule = await import('../src/services/agentSchedule.js');
+  const { launchDueSchedules } = await import('../src/services/automation.js');
+  const { manageScheduleProvider } = await import('../src/tools/builtin/manageSchedule.js');
+  const def = { slug: 'rename-test', name: 'Rename', model: 'm' } as any;
+  const list = vi.spyOn(agents, 'listAgents').mockResolvedValue([def]);
+  const get = vi.spyOn(agents, 'getAgent').mockResolvedValue(def);
+  const enqueue = vi.spyOn(loop, 'enqueueRun').mockImplementation(() => {});
+  try {
+    const tool = manageScheduleProvider.tools()[0];
+    const save = (args: Record<string, unknown>, runId: string) => tool.execute({
+      action: 'set', name: 'Brief', prompt: 'Write the brief', date: '2026-12-10T09:00', auto: true, ...args,
+    }, { runId, agentSlug: def.slug, timeZone: 'UTC' } as any);
+    const entry = async () => schedule.entriesOf((await schedule.loadSchedule(def.slug))!)[0];
+    await save({}, 'create');
+    const original = await entry();
+    const now = new Date('2026-12-10T10:00Z');
+    const mark = vi.spyOn(schedule, 'markEntryFired').mockImplementationOnce(async () => {
+      await save({ id: original.id, name: 'New title' }, 'rename');
+    });
+    try { await launchDueSchedules(now); } finally { mark.mockRestore(); }
+    expect((await entry()).lastRun).toBe('');
+    await launchDueSchedules(now);
+    expect(await entry()).toMatchObject({ name: 'New title', lastRun: now.toISOString() });
+    expect(enqueue).toHaveBeenCalledOnce();
+    await save({ id: original.id, date: '2026-12-11T09:00' }, 'move');
+    await schedule.markEntryFired(def.slug, original.id, new Date('2026-12-11T10:00Z'), original);
+    expect(schedule.nextScheduleOccurrence(await entry(), now)?.toISOString()).toBe('2026-12-11T09:00:00.000Z');
+  } finally { enqueue.mockRestore(); get.mockRestore(); list.mockRestore(); }
 });

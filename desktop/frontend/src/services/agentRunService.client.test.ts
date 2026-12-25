@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startRun } from './agentRunService'
+import { checkRunReceipt, startRun } from './agentRunService'
 import { connectionTarget } from './engine/targets'
 import { __resetClientSurfacesForTest, registerClientSurface } from './clientSurfaces'
+import { uiRendererCapabilities } from './uiRendererCapabilities'
+
+// 各端的渲染能力清单由 uiRendererCapabilities.test.ts 逐项钉死;这里只钉「startRun 把它原样带上、排在 marketplace 卡之后」,
+// 不再抄一份清单(新增能力时这里曾漏改)。
+const DESKTOP = ['marketplace-cards.v2', ...uiRendererCapabilities('desktop')]
+const WEB = ['marketplace-cards.v2', ...uiRendererCapabilities('web')]
 
 const cfg = {
   backendUrl: 'https://example.test',
@@ -9,9 +15,9 @@ const cfg = {
   modelId: 'model',
 } as any
 
-async function sentBody(): Promise<any> {
-  await startRun(connectionTarget(cfg), { sessionId: 's', message: 'hello' })
-  const init = vi.mocked(fetch).mock.calls[0]?.[1]
+async function sentBody(target = connectionTarget(cfg)): Promise<any> {
+  await startRun(target, { sessionId: 's', message: 'hello' })
+  const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
   return JSON.parse(String(init?.body || '{}'))
 }
 
@@ -24,6 +30,16 @@ describe('startRun client tag', () => {
   })
 
   afterEach(() => { vi.unstubAllGlobals(); __resetClientSurfacesForTest() })
+
+  it('includes retry_of only when looking up a retry receipt', async () => {
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id', 'failed-run')
+    await checkRunReceipt(connectionTarget(cfg), 's', 'id')
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter(url => url.includes('/runs/receipt?'))
+    expect(urls).toEqual([
+      expect.stringContaining('session_id=s&client_request_id=id&retry_of=failed-run'),
+      expect.stringMatching(/session_id=s&client_request_id=id$/),
+    ])
+  })
 
   it.each([
     [{ cloudWeb: true }, 'web/'],
@@ -38,25 +54,40 @@ describe('startRun client tag', () => {
 
   it('desktop 声明原生 Intelligent UI 渲染能力与小组件', async () => {
     const body = await sentBody()
-    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect(body.client_capabilities).toEqual(DESKTOP)
   })
 
   it('web 有 Intelligent UI、没有小组件(引擎在云端,没有 agents/ 文件夹)', async () => {
     vi.stubGlobal('window', { tangu: { cloudWeb: true } })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'])
+    expect((await sentBody()).client_capabilities).toEqual(WEB)
   })
 
-  it('移动端保持独立能力门禁', async () => {
+  it('移动端只报原生卡能力:不报 HTML 卡库与小组件，也不发 app 卡目录(#1085)', async () => {
     vi.stubGlobal('window', { tangu: { mobile: true } })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2'])
+    const body = await sentBody()
+    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', ...uiRendererCapabilities('mobile')])
+    expect(body).not.toHaveProperty('ui_cards')
   })
 
   it('client_capabilities 取请求时已注册能力面的并集', async () => {
     let on = false
-    registerClientSurface('phone', { capabilities: () => (on ? ['phone.intents'] : []), exec: () => {} })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
-    on = true // 移动端开关随时会变:不能在注册时冻结
+    registerClientSurface('board', { capabilities: () => (on ? ['board.agent'] : []), exec: () => {} })
+    expect((await sentBody()).client_capabilities).toEqual(DESKTOP)
+    on = true // 端上开关随时会变:不能在注册时冻结
     vi.mocked(fetch).mockClear()
-    expect((await sentBody()).client_capabilities).toEqual(['phone.intents', 'marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1', 'widget.v1'])
+    expect((await sentBody()).client_capabilities).toEqual(['board.agent', ...DESKTOP])
+  })
+
+  it('手机能力只报给原生够得着的引擎:云端和这台手机,不报给别的电脑', async () => {
+    registerClientSurface('phone', { capabilities: () => ['phone.intents', 'phone.ui'], exec: () => {} })
+    const phoneCaps = async (target: Parameters<typeof startRun>[0]) => {
+      vi.mocked(fetch).mockClear()
+      return ((await sentBody(target)).client_capabilities as string[]).filter((c) => c.startsWith('phone.'))
+    }
+    const at = (via: string) => ({ ...connectionTarget(cfg), via }) as Parameters<typeof startRun>[0]
+    expect(await phoneCaps(at('cloud'))).toEqual(['phone.intents', 'phone.ui'])
+    expect(await phoneCaps(at('phone'))).toEqual(['phone.intents', 'phone.ui'])
+    expect(await phoneCaps(at('unit'))).toEqual([])
+    expect(await phoneCaps(at('local'))).toEqual([])
   })
 })

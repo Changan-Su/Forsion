@@ -7,6 +7,7 @@
  * 从 fetch 前覆盖到最后一次 read;思考增量也算进展,不要求模型先输出正文。
  */
 import type { ReadableStreamDefaultReader, ReadableStreamReadResult } from 'node:stream/web';
+import { offlineCauseOf } from './netWait.js';
 import { LlmError } from '../core/types.js';
 
 /** 本地看门狗判的静默超时:504 只是借个可读的码,不是服务端回的 HTTP 504(重试链据 localTransport 认「本地传输中断」)。 */
@@ -127,7 +128,14 @@ export async function withStreamIdle<T>(
   try {
     return await fn(guard);
   } catch (err) {
-    throw mapStreamAbort(err, guard.signal, externalSignal);
+    const mapped = mapStreamAbort(err, guard.signal, externalSignal);
+    // Surface only an allowlisted transport code. Never copy nested messages,
+    // hostnames, addresses or URLs into the persisted run error.
+    if (mapped instanceof TypeError && mapped.message === 'fetch failed') {
+      const code = offlineCauseOf(mapped)?.code;
+      if (code) throw new TypeError(`fetch failed (${code})`, { cause: mapped });
+    }
+    throw mapped;
   } finally {
     guard.dispose();
   }

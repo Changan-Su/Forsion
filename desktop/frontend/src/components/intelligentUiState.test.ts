@@ -41,10 +41,12 @@ describe('Intelligent UI user state stays separate from model defaults', () => {
     writeUIState(key, state, storage)
     expect(Object.keys(readUIState(key, storage).purchased)).toHaveLength(300)
     expect(readUIState(uiStateKey('other:message', 'call', 'dinner'), storage)).toEqual(emptyUIState())
+    // An unreadable old list is left as it is and does not take the stored cards with it (#1091: read failure is not empty).
     storage.setItem('forsion_intelligent_ui_v1', '{broken')
-    expect(readUIState(key, storage)).toEqual(emptyUIState())
+    expect(readUIState(key, storage)).toEqual(state)
     writeUIState(key, state, storage)
     expect(readUIState(key, storage)).toEqual(state)
+    expect(storage.getItem('forsion_intelligent_ui_v1')).toBe('{broken')
   })
   it('tolerates storage access throwing before a method is called', () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')

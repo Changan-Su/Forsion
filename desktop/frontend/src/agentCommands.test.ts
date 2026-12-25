@@ -12,11 +12,12 @@
  * 只读源码文本、不 import:agentCommands.ts 会拖进 themeStore/i18n 等一串浏览器依赖,
  * 而 vitest 这边是 node 环境。契约测试不该为了被测对象去搭半个 DOM。
  */
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const HERE = new URL('.', import.meta.url).pathname
+const HERE = fileURLToPath(new URL('.', import.meta.url))
 const ENGINE = resolve(HERE, '../../../tangu-agent/src/tools/builtin/uiCommands.ts')
 const RENDERER = resolve(HERE, 'agentCommands.ts')
 

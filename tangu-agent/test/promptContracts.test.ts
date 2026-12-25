@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { configureTangu } from '../src/seams/runtime.js';
 import { createTanguProfile } from '../src/profiles/index.js';
-import { defaultPromptSections, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
+import { defaultPromptSections, directChatContract, DIRECT_CHAT_CONTRACT_SECTION, responseStyleSection, TOOL_FAILURE_SECTION } from '../src/profiles/promptSections.js';
 import { executeTool } from '../src/tools/registry.js';
 import type { ToolContext } from '../src/tools/registry.js';
 
@@ -31,8 +31,10 @@ describe('responseStyleSection', () => {
   });
 
   it('进度播报指引只进气泡变体(通道纯文本会话不鼓励碎片旁白)', () => {
-    expect(responseStyleSection(false)).toContain('say in one short sentence what you are about to do');
-    expect(responseStyleSection(true)).not.toContain('say in one short sentence what you are about to do');
+    expect(responseStyleSection(false)).toContain('briefly announce long work');
+    expect(responseStyleSection(false)).toMatch(/exact format, omit all progress text, including before tools/);
+    expect(responseStyleSection(true)).not.toContain('omit all progress text');
+    expect(responseStyleSection(true)).not.toContain('briefly announce long work');
   });
 
   it('契约段不进可覆盖的 guidance(per-app 整段替换不得丢契约,由 agentLoop 直接注入)', () => {
@@ -105,11 +107,21 @@ describe('额外工作文件夹(工作范围)', () => {
   });
 });
 
+describe('directChatContract:后台任务那几段提示和 directChat 标记都跟着它走', () => {
+  it('普通私聊有;计划模式、通道会话、后台轮、非私聊都没有', () => {
+    expect(directChatContract({ soloAgentSlug: 'aria' })).toBe(DIRECT_CHAT_CONTRACT_SECTION);
+    expect(directChatContract({})).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', planMode: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', channelSession: true })).toBeNull();
+    expect(directChatContract({ soloAgentSlug: 'aria', background: 'muse' })).toBeNull();
+  });
+});
+
 describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与终稿定标冲突)', () => {
   it('noPreamble:true 去掉进度播报行,其余骨架不变', async () => {
     const { responseStyleSection } = await import('../src/profiles/promptSections.js');
     const s = responseStyleSection(false, { noPreamble: true });
-    expect(s).not.toContain('say in one short sentence what you are about to do');
+    expect(s).not.toContain('briefly announce long work');
     expect(s).toContain('Lead with the answer');
     expect(s).toContain('GitHub-flavored');
   });

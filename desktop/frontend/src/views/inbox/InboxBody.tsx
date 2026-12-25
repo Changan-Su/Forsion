@@ -12,8 +12,8 @@
  *  **信任闸**:卡只对「本地引擎发来的 agent 消息」渲染;服务端广播 / 系统消息里的同名围栏一律按普通代码块显示 ——
  *  防远端往用户面前放一个「执行」按钮。suggest 芯片不认(没处发),原样留在正文。
  *  「按钮」块(forsion-button)无需闸:它只能引用本机已保存的手动自动化规则(见 ButtonBlock 头注),外来消息里的按钮找不到规则就是废按钮。 */
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ShieldCheck, ShieldX } from 'lucide-react'
+import { Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { CardTop, ChoiceDeck, ChoiceRows } from '../../components/ChoiceRows'
 import { lazyRetry } from '../../lazyRetry'
 import { useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
@@ -21,8 +21,11 @@ import { getMuseApproval, decideMuseApproval, type InboxMessage } from '../../se
 import type { PendingApprovalInfo } from '../../types'
 import { readTanguInboxTasks } from '@amadeus/plugins/tanguSeam'
 import { homeTarget } from '../../services/engine/targets'
-import { previewNeedsScrollHint } from '../../components/approvalText'
+import { QuotaPauseCard } from './QuotaPauseCard'
+import { quotaPauseThreadOf } from '../../stores/inboxStore'
 import { inboxCardOf, useInboxCards, type PluginInboxCard } from '@amadeus/plugins/inboxCards'
+import { approvalExplanation } from './approvalExplanation'
+import { ApprovalSummary } from './ApprovalSummary'
 
 const UnifiedPageLazy = lazyRetry(() => import('@amadeus/unified/UnifiedPage').then((m) => ({ default: m.UnifiedPage })))
 
@@ -50,7 +53,8 @@ export function approvalReasonLabel(raw: string | null | undefined, t: (key: str
   return REASON_KEY[kind] ? t(REASON_KEY[kind]) : ''
 }
 
-export function InboxBody({ msg }: { msg: InboxMessage }) {
+/** onNavigate:卡上的按钮把人带去别处之后调(在小窗里读信时由它收起小窗)。 */
+export function InboxBody({ msg, onNavigate }: { msg: InboxMessage; onNavigate?: () => void }) {
   const body = msg.body || ''
   const cardsOk = inboxCardsAllowed(msg)
   // `todo:` 头(TODO 状态回写 +「交给 Muse 执行」)只认 Muse 自己的信 —— 那是引擎 add_muse_todo 投影拼的;别的 agent 写了也只是普通任务卡(Codex 09-11 P1)。
@@ -72,6 +76,7 @@ export function InboxBody({ msg }: { msg: InboxMessage }) {
           </Suspense>
         </div>
       )}
+      {cardsOk && quotaPauseThreadOf(msg) && <QuotaPauseCard id={quotaPauseThreadOf(msg)!} onNavigate={onNavigate} />}
       {pluginCard?.mount && <PluginCard key={msg.id} card={pluginCard} id={msg.id} />}
       {hasCards && (
         <div className="ibx-cards" data-inbox-cards>
@@ -101,6 +106,7 @@ function PluginCard({ card, id }: { card: PluginInboxCard; id: string }) {
  *  决定失败(409 = 别处已裁决 / 网络)→ 按 id 重拉,不把陈腐的 pending 按钮留在屏上(Codex 09-11 P1)。 */
 export function ApprovalCard({ id, onSettled }: { id: string; onSettled?: () => void }) {
   const { t } = useI18n()
+  const deck = useContext(ChoiceDeck)
   const cfg = useApp((s) => s.cfg)
   const [row, setRow] = useState<PendingApprovalInfo | null | 'loading' | 'error'>('loading')
   const [busy, setBusy] = useState(false)
@@ -142,15 +148,14 @@ export function ApprovalCard({ id, onSettled }: { id: string; onSettled?: () => 
   }
 
   const reason = row && row !== 'loading' && row !== 'error' ? approvalReasonLabel(row.reason, t) : ''
+  const explanation = row && row !== 'loading' && row !== 'error' ? approvalExplanation(row) : null
   const status = row === 'loading' ? 'loading' : row === 'error' ? 'error' : row ? row.status : 'missing'
   const doneKey = status === 'rejected' ? 'inbox.approval.rejected' : status === 'executing' ? 'inbox.approval.executing' : status === 'failed' ? 'inbox.approval.failed' : 'inbox.approval.approved'
   const settled = row && row !== 'loading' && row !== 'error' && row.status !== 'pending'
   return (
     <div className={`t2-taskcard ibx-approval${settled ? ' done' : ''}`} data-approval-id={id} data-approval-status={status}>
-      <div className="t2-taskcard-head">
-        <ShieldCheck size={13} /> <b>{t('inbox.approval.title')}</b>
-        {status === 'pending' && <span className="t2-taskcard-tag ibx-approval-wait">{t('inbox.approval.waiting')}</span>}
-      </div>
+      {/* 审批与选择卡观感 A(12-19):卡顶一行「事由 · 等你批准」;卡片堆里这行由托盘画 */}
+      {!deck.inDeck && <CardTop kind={t('inbox.approval.title')} why={status === 'pending' ? t('inbox.approval.waiting') : ''} whyAttrs={{ className: 'ibx-approval-wait' }} />}
       {row === 'loading' ? (
         <div className="ibx-approval-meta">{t('inbox.approval.loading')}</div>
       ) : row === 'error' ? (
@@ -162,16 +167,19 @@ export function ApprovalCard({ id, onSettled }: { id: string; onSettled?: () => 
         <div className="ibx-approval-meta">{t('inbox.approval.missing')}</div>
       ) : (
         <>
-          <div className="ibx-approval-preview">{row.preview}</div>
-          {previewNeedsScrollHint(row.preview) && <div className="ibx-approval-meta">{t('approval.previewScrollHint')}</div>}
-          <div className="ibx-approval-meta">{row.tool}{row.cwd ? ` · ${row.cwd}` : ''}{reason ? ` · ${reason}` : ''}</div>
+          {explanation && <ApprovalSummary explanation={explanation} boxClassName="ibx-approval-preview" hintClassName="ibx-approval-meta" />}
+          <div className="ibx-approval-meta">{explanation?.tool}{row.cwd ? ` · ${row.cwd}` : ''}{reason ? ` · ${reason}` : ''}</div>
           {/* decided_by='system' = 引擎撤回(如升级前的截断预览不可批),不是默认 Agent 的代批意见 */}
           {row.note && <div className="ibx-approval-meta">{row.decided_by === 'system' ? t('inbox.approval.withdrawnSystem') : t('special.muse.approvalNote', { note: row.note })}</div>}
           {row.status === 'pending' ? (
-            <div className="t2-taskcard-actions">
-              <button className="primary" disabled={busy} onClick={() => void decide('approve')}><ShieldCheck size={12} /> {t('special.muse.approve')}</button>
-              <button disabled={busy} onClick={() => void decide('reject')}><ShieldX size={12} /> {t('special.muse.reject')}</button>
-            </div>
+            <ChoiceRows
+              className="t2-taskcard-choices"
+              busy={busy}
+              choices={[
+                { id: 'approve', label: t('special.muse.approve'), onPick: () => void decide('approve') },
+                { id: 'reject', label: t('special.muse.reject'), onPick: () => void decide('reject') },
+              ]}
+            />
           ) : (
             <div className="t2-taskcard-done">{t(doneKey)}</div>
           )}

@@ -30,7 +30,6 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http')
 const JSZip = require('jszip')
 const electron = require('./lib/launch-electron.cjs')
-const { skipDisableReason } = require('./lib/disable-reason.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
@@ -166,7 +165,6 @@ async function main() {
     // B
     const appSwitch = () => fl.locator(`[data-plugin-detail="${APP}"] [data-plugin-switch]`)
     await appSwitch().click() // 关
-    await skipDisableReason(fl) // 先问停用理由(遥测 v3):直接停用
     check('B 关掉后前置仍没齐 → 开关灰掉(开不了)', await waitFor(() => appSwitch().isDisabled()))
     await back()
 
@@ -192,7 +190,6 @@ async function main() {
 
     // D
     await listSwitch(LIB).click() // 关前置
-    await skipDisableReason(fl) // 先问停用理由(遥测 v3):直接停用,再走依赖确认
     check('D 关前置先确认,并点名依赖方', await waitFor(async () => dialogs.some((m) => m.includes('Deps App'))), dialogs.join(' / ').slice(0, 160))
     check('D 依赖方暂停 → 回到「等待前置插件」', await waitFor(() => waiting(APP)))
     const shotPaused = path.join(temp, 'plugin-deps-paused.png')
@@ -233,14 +230,22 @@ async function main() {
       let w
       if (!await waitFor(async () => { w = floatingStore(); return !!w && (await w.locator('.mk-body').count()) > 0 }, 15000)) throw new Error('market window missing')
       await w.getByRole('button', { name: '插件', exact: true }).click()
-      await w.waitForSelector('[data-market-install="item-store-app"]', { timeout: 15000 })
+      await w.waitForSelector('[data-list-id="item-store-app"]', { timeout: 15000 }) // the card; once installed it shows a mark instead of the Install button
       return w
     }
     let mk = await openStore()
     const mkNotice = () => mk.locator('[data-market-notice]')
     const noticeText = () => mkNotice().innerText().catch(() => '')
     const mkOneClick = (id) => mk.locator(`.mk-notice [data-market-deps-install="${id}"]`)
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation; confirm, then back to the list
+    const confirmCodeInstall = async (id) => {
+      const codeConfirm = mk.locator(`[data-market-code-confirm="${id}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+      await codeConfirm.waitFor({ timeout: 15000 })
+      await codeConfirm.click()
+      await mk.locator('.mk-detail-back').click()
+    }
     await mk.locator('[data-market-install="item-store-app"]').click()
+    await confirmCodeInstall('item-store-app')
     check('G 装完提示条带一键按钮', await waitFor(() => mkOneClick('store-app').count().then((n) => n === 1), 15000), (await noticeText()).replace(/\s+/g, ' ').slice(0, 120))
     check('G 提示条点名缺的前置', (await noticeText()).includes('Store Lib'))
     check('G 卡片挂「等待前置插件」', await waitFor(() => mk.locator('[data-market-waiting="item-store-app"]').count().then((n) => n === 1)))
@@ -268,6 +273,7 @@ async function main() {
 
     // H
     await mk.locator('[data-market-install="item-lonely-app"]').click()
+    await confirmCodeInstall('item-lonely-app')
     check('H 商店装不了 → 提示条如实说、不给按钮', await waitFor(async () => (await noticeText()).includes('Ghost Lib') && (await noticeText()).includes('商店里没有'), 15000), (await noticeText()).replace(/\s+/g, ' ').slice(0, 140))
     check('H 提示条没有一键按钮(诱饵条目不算数)', (await mk.locator('.mk-notice [data-market-deps-install]').count()) === 0)
     await mk.close()
@@ -287,6 +293,7 @@ async function main() {
 
     // I
     await mk.locator('[data-market-install="item-flaky-app"]').click()
+    await confirmCodeInstall('item-flaky-app')
     await mkOneClick('flaky-app').waitFor({ timeout: 15000 })
     await mkOneClick('flaky-app').click()
     check('I 下载失败 → 错误常驻,按钮变「重试」', await waitFor(async () => (await mk.locator('[data-market-notice="error"]').count()) === 1 && (await mkOneClick('flaky-app').innerText()).includes('重试'), 15000), (await noticeText()).replace(/\s+/g, ' ').slice(0, 140))

@@ -30,13 +30,13 @@ export function HumanProfile({ jump }: { jump?: HumanJump }) {
   const id = useId()
   const cfg = useApp((s) => s.cfg)
   const me = useMeIdentity()
-  const [section, setSection] = useState<Section>('collab')
+  const [section, setSection] = useState<Section>(jump?.section ?? 'collab')
   const navRef = useSectionNavSlide(section)
   // 离开「协作说明」就把跳转令牌放掉:面板随标签重挂,留着它回来会再开一次编辑框 / 修改记录
   const [liveJump, setLiveJump] = useState(jump)
   const scrollRef = useRef<HTMLDivElement>(null)
   const navigate = (next: Section) => { if (next !== 'collab') setLiveJump(undefined); setSection(next); scrollRef.current?.scrollTo({ top: 0 }) }
-  useEffect(() => { if (jump?.at) { setLiveJump(jump); navigate('collab') } }, [jump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (jump?.at) { setLiveJump(jump); navigate(jump.section ?? 'collab') } }, [jump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
   const panel = (file: HumanFile, j?: HumanJump) => <HumanCollaborationPanel engine={homeTarget()} cfg={cfg} target={{ kind: 'human', file }} name={me.name} jump={j} />
   const index = SECTIONS.findIndex((x) => x.id === section)
   return <div className="agent-profile human-profile" data-human-profile>

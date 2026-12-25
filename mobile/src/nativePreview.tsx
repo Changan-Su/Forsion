@@ -12,6 +12,11 @@ import { LOCALE_KEY, type ModelInfo } from '@/types'
 import '@/i18n.generated'
 import { applyTheme } from '@/theme/loader'
 import { installNativeModelPicker } from './nativeModelPicker'
+import { ModelPill } from '@/components/ModelPill'
+import { DefaultModelsPage } from '@/components/DefaultModelsPage'
+import { ProfileModelField } from '@/views/profileControls'
+import '@/components/settingsModal.css'
+import '@/views/agentProfile.css'
 import '@/styles/base.css'
 import '@tangu/ui/views/chat2/composer2.css'
 import './nativePreview.css'
@@ -30,14 +35,14 @@ const strings = {
     items: ['更顺手的手机交互', '持续工作的 Agent', '可扩展的创作工具'], outro: '你想先从哪个方向开始？',
     pluginName: '写作助手', pluginHint: '把零散的灵感，整理成一篇好文章。', pluginLabel: '开始创作', pluginDraft: '写一段关于秋天的开场白', pluginInput: '描述你想写的内容…',
     outline: '产品更新 · 提纲', body: '手机上的每一次操作，都应该自然、轻快。', tag: '个人草稿', add: '添加附件', voice: '语音', disabled: '插件已停用', enable: '启用插件', disable: '停用插件',
-    preview: 'Android 交互预览', pluginInfo: '此页面由示例插件创建', noteInfo: '编辑器沿用现有实现，本次未重写', language: 'English',
+    preview: 'Android 交互预览', model: '模型', pluginInfo: '此页面由示例插件创建', noteInfo: '编辑器沿用现有实现，本次未重写', language: 'English',
   },
   en: { sample: 'Sample conversation', chat: 'Chat', notes: 'Notes', plugins: 'Plugins', theme: 'Change appearance', menu: 'Menu', send: 'Send', placeholder: 'Keep exploring your idea…',
     user: 'Help me outline the highlights of this product update.', title: 'Take your ideas further.', reply: 'Of course. These three themes connect each improvement with a clear everyday use.',
     items: ['A more natural mobile experience', 'Agents that keep working', 'Extensible creative tools'], outro: 'Which direction would you like to start with?',
     pluginName: 'Writing assistant', pluginHint: 'Turn a collection of ideas into something worth reading.', pluginLabel: 'Start writing', pluginDraft: 'Write an opening paragraph about autumn', pluginInput: 'Describe what you want to write…',
     outline: 'Product update · Outline', body: 'Every interaction on your phone should feel natural and effortless.', tag: 'Personal draft', add: 'Add attachment', voice: 'Voice', disabled: 'Plugin disabled', enable: 'Enable plugin', disable: 'Disable plugin',
-    preview: 'Android interaction preview', pluginInfo: 'This page is contributed by a sample plugin', noteInfo: 'The existing editor is retained and unchanged in this preview', language: '中文',
+    preview: 'Android interaction preview', model: 'Model', pluginInfo: 'This page is contributed by a sample plugin', noteInfo: 'The existing editor is retained and unchanged in this preview', language: '中文',
   },
 }[locale]
 const models: ModelInfo[] = [
@@ -45,10 +50,17 @@ const models: ModelInfo[] = [
   { id: 'sample-deep', name: 'Claude Opus', provider: 'Anthropic', tags: [{ text: locale === 'zh' ? '深入推理' : 'Deep reasoning', color: 'blue' }] },
   { id: 'sample-gpt', name: 'GPT', provider: 'OpenAI', tags: [{ text: locale === 'zh' ? '分析与创作' : 'Analysis and creativity', color: 'green' }] },
   { id: 'sample-gemini', name: 'Gemini', provider: 'Google', tags: [{ text: locale === 'zh' ? '长文档与多模态' : 'Long documents and multimodal', color: 'green' }] },
-].map(m => ({ ...m, tags: m.tags.map(tag => ({ ...tag, color: 'blue' as const })), source: 'forsion' as const, modelType: 'llm' as const, thinkingLevels: ['low', 'medium', 'high'], multiplier: 1 }))
-useApp.setState({ modelsResp: { models, directProviders: [], defaultModelId: models[0].id } })
+].map(m => ({ ...m, tags: m.tags.map(tag => ({ ...tag, color: 'blue' as const })), source: 'forsion' as const, modelType: 'llm' as const, thinkingLevels: m.id === 'sample-balanced' ? ['off', 'minimal', 'low', 'medium', 'high'] : ['low', 'medium', 'high'], multiplier: 1 }))
+// `?retired`: the hosted catalog carries an unnamed opaque route, and the current choices point at a route
+// that is no longer listed. Every surface must read them by name, never by the route id (12-18).
+const retiredMode = new URLSearchParams(location.search).has('retired')
+const RETIRED_ID = 'pr-' + 'd'.repeat(32)
+if (retiredMode) models.push({ ...models[3], id: 'pr-' + 'c'.repeat(32), name: '', tags: [] })
+const modelsResp = { models, directProviders: [], defaultModelId: models[0].id }
+useApp.setState({ modelsResp })
 installNativeModelPicker()
-const evidence = { chat: { modelId: models[0].id, thinkingLevel: 'medium' } as ChatBoxSelection, plugin: null as unknown, submitted: null as unknown }
+const evidence = { chat: { modelId: models[0].id, thinkingLevel: 'medium' } as ChatBoxSelection, plugin: null as unknown, submitted: null as unknown,
+  retired: { modelId: RETIRED_ID, backgroundModelId: RETIRED_ID } as Record<string, string> }
 const plugin: AmadeusPlugin = {
   id: 'native-preview-writing', name: '写作助手', nameEn: 'Writing assistant', version: '0.0.1',
   setup(ctx) {
@@ -84,7 +96,9 @@ function PluginSurface({ def }: { def?: ViewContribution }) {
 }
 
 function Preview() {
-  const [tab, setTab] = useState<'chat' | 'notes' | 'plugins'>('chat')
+  const [tab, setTab] = useState<'chat' | 'notes' | 'plugins' | 'models'>('chat')
+  const [retired, setRetired] = useState(evidence.retired)
+  const pickRetired = (patch: Record<string, string>): void => { evidence.retired = { ...evidence.retired, ...patch }; setRetired(evidence.retired) }
   const [mode, setMode] = useState<'light' | 'dark'>(() => new URLSearchParams(location.search).has('dark') ? 'dark' : 'light')
   const [draft, setDraft] = useState('')
   const [selection, setSelection] = useState(evidence.chat)
@@ -116,16 +130,24 @@ function Preview() {
             <p>{strings.outro}</p>
           </div>
         </div>
-        <div className="np-composer"><ChatBox value={draft} onValueChange={setDraft} selection={selection} onSelectionChange={value => { evidence.chat = value; setSelection(value) }}
+        {retiredMode ? <div className="np-composer"><ModelPill groups={[{ key: 'f', label: 'Forsion', source: 'forsion', options: models }]} modelId={retired.modelId} modelsResponse={modelsResp}
+          onSelect={id => pickRetired({ modelId: id })} thinkingLevel="medium" onThinkingChange={() => {}}
+          defaultModelIds={{ backgroundModelId: retired.backgroundModelId }} onDefaultModelChange={(slot, id) => pickRetired({ [slot]: id })} /></div>
+        : <div className="np-composer"><ChatBox value={draft} onValueChange={setDraft} selection={selection} onSelectionChange={value => { evidence.chat = value; setSelection(value) }}
           onSubmit={() => { evidence.submitted = { ...selection, text: draft } }} submitLabel={strings.send} submitDisabled={!draft.trim()}
           inputProps={{ placeholder: strings.placeholder, 'aria-label': strings.placeholder }}
-          controls={<><Paperclip size={17} /><Mic size={17} /></>} /></div>
+          controls={<><Paperclip size={17} /><Mic size={17} /></>} /></div>}
       </>}
       {tab === 'plugins' && <>
         <div className="np-conversation-title"><span><Layers size={16} />{strings.plugins}</span><button onClick={() => active ? usePluginStore.getState().disable(plugin.id) : usePluginStore.getState().enable(plugin.id)}>{active ? strings.disable : strings.enable}</button></div>
         {active ? <PluginSurface def={views.find(v => v.pluginId === plugin.id)?.item} /> : <p className="np-muted">{strings.disabled}</p>}
         <p className="np-disclosure">{strings.pluginInfo}</p>
       </>}
+      {tab === 'models' && <div className="np-models">
+        <ProfileModelField field="model" label={strings.model} models={models} value={retired.modelId} onChange={id => pickRetired({ modelId: id })} followModelId={models[0].id} />
+        <DefaultModelsPage models={modelsResp} loading={false} onRefresh={() => {}} chatModelId={retired.modelId} imageModelId="" onChat={id => pickRetired({ modelId: id })}
+          onImage={() => {}} stored={null} onStored={() => {}} providers={[]} subscriptionIds={[]} realtimeSignedIn={false} onOpen={() => {}} />
+      </div>}
       {tab === 'notes' && <div className="np-note"><span className="np-eyebrow">{strings.tag}</span><h1>{strings.outline}</h1><p>{strings.body}</p><p className="np-muted">{strings.noteInfo}</p></div>}
     </main>
     <nav className="np-nav" aria-label={strings.preview}>

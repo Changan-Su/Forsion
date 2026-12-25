@@ -491,7 +491,7 @@ export function parseStoreIndex(raw: unknown): StoreIndex {
   }
   const total = o.items.length
   return {
-    items, truncated: total > MAX_INDEX_ITEMS,
+    items, truncated: total > MAX_INDEX_ITEMS || o.truncated === true,
     ...(text(o.title, 80) ? { title: text(o.title, 80) } : {}),
     ...(str(o.author, 80) ? { author: str(o.author, 80) } : {}),
     ...(text(o.description, 400) ? { description: text(o.description, 400) } : {}),

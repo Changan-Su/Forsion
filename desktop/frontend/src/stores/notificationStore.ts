@@ -36,7 +36,9 @@ export interface NotifyInput {
   sticky?: boolean
   /** 无视开关强制弹出(仅设置页「发送测试通知」用,预览位置/样式)。 */
   force?: boolean
-  action?: { label: string; run(): void }
+  /** 不看这一类(event)自己的开关,总开关照旧管。只给「每个 id 认领成功后必须说一次」的提示用(旧同步已停,用户 12-13 定)。 */
+  ignoreEventPref?: boolean
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(ms,>0 才生效);缺省按 level。带撤销钮的提示用它留够反应时间(U-06:约 8 秒)。sticky 优先。 */
   durationMs?: number
   /** 只在应用内显示,不跟发系统通知。给「用户刚在本应用里点出来的即时反馈」用 —— 比如从设置浮窗触发的
@@ -77,7 +79,7 @@ export interface AppNotification {
   sticky: boolean
   count: number
   dedupeKey?: string
-  action?: { label: string; run(): void }
+  action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(见 NotifyInput.durationMs);缺省按 level。补位 / 去重重置停留时都用它。 */
   durationMs?: number
   onClose?: () => void
@@ -106,7 +108,12 @@ export interface AppNotification {
 /** 卡怎么离开的:到点 / 用户点 × 或上滑 / 用户点了卡上的动作。程序自己撤(调用方 dismiss(id))不带。 */
 export type DismissReason = 'timeout' | 'user' | 'action'
 
-/** 内置事件注册表(设置页开关列表的数据源;插件事件 plugin:<id> 动态出现,默认开)。 */
+/** 每类事件的提醒档位(设置 → 通知 → 通知事件的三格胶囊,12-19 用户选方案 B):
+ *  off = 不提醒;app = 只弹应用内卡片;os = 卡片 + 窗口在后台时跟发系统通知(仍受「系统通知」总开关管)。 */
+export type EventLevel = 'off' | 'app' | 'os'
+
+/** 内置事件注册表(设置页开关列表的数据源;插件事件 plugin:<id> 动态出现,默认开)。
+ *  defaultOn = 缺省档:true → os、false → off。 */
 export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boolean }> = [
   { id: 'system.generic', labelKey: 'ntf.event.system', defaultOn: true },
   { id: 'sync.error', labelKey: 'ntf.event.syncError', defaultOn: true },
@@ -116,6 +123,9 @@ export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boo
   { id: 'sync.doneOnline', labelKey: 'ntf.event.syncDoneOnline', defaultOn: false },
   { id: 'agent.done', labelKey: 'ntf.event.agentDone', defaultOn: true },
   { id: 'inbox.message', labelKey: 'ntf.event.inbox', defaultOn: true },
+  // 收件箱里不等你拍板的来信(Agent 来信、官方公告、反馈回复…):10-18 定「慢慢看、只亮角标」,所以缺省不提醒;
+  // 用户实报「收件箱没有系统通知」后单列一行让用户自己开(12-19)。判据见 inboxStore.inboxLetterPops。
+  { id: 'inbox.letter', labelKey: 'ntf.event.inboxLetter', defaultOn: false },
   { id: 'dm.message', labelKey: 'ntf.event.dmMessage', defaultOn: true },
   // 私聊里有人等你(Muse 问了一句 / 它后台有待批,10-18 方案 B):主动消息另外走 dm.message。
   { id: 'dm.waiting', labelKey: 'ntf.event.dmWaiting', defaultOn: true },
@@ -132,6 +142,17 @@ export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boo
 export function eventDefaultOn(event: string): boolean {
   const def = NOTIFY_EVENTS.find((e) => e.id === event)
   return def ? def.defaultOn : true // 未注册(含 plugin:*)默认开
+}
+
+/** 这一类事件当前的档位。用户在三格胶囊上选过的(levels)优先;只拨过旧开关的(events,三档之前的偏好)按
+ *  true → os、false → off 读 —— 和改版前的行为一致(开 = 卡片 + 系统通知),不改写用户设过的值;都没设过回落缺省档。 */
+export function eventLevel(prefs: Pick<NtfPrefs, 'events' | 'levels'>, event: string): EventLevel {
+  const set = prefs.levels?.[event]
+  const old = prefs.events?.[event]
+  // 两份对不上 = 退回老版本后在老版本里拨过开关(新版存的档投影成 events 时 off ↔ false、其余 ↔ true):那次是用户最后的改动,照它读
+  if (set === 'off' || set === 'app' || set === 'os') return typeof old === 'boolean' && old !== (set !== 'off') ? (old ? 'os' : 'off') : set
+  if (typeof old === 'boolean') return old ? 'os' : 'off'
+  return eventDefaultOn(event) ? 'os' : 'off'
 }
 
 const MAX_VISIBLE = 4
@@ -217,12 +238,14 @@ export function replayQueue(queue: readonly AppNotification[], osOn = true): { q
 }
 
 const PREFS_KEY = 'forsion.ntf.prefs'
-interface NtfPrefs {
+export interface NtfPrefs {
   enabled: boolean
   /** 系统(OS)通知:与应用内通知同步发,窗口在后台时弹。默认开。 */
   osEnabled: boolean
-  /** 事件 id → 开关;缺省回落 eventDefaultOn。 */
+  /** 事件 id → 开关(三档之前的旧偏好,改版后仍同步写:off = false,其余 true,老版本读回来不变样)。读档位一律走 eventLevel。 */
   events: Record<string, boolean>
+  /** 事件 id → 档位(12-19 起)。没有的回落 events / 缺省,见 eventLevel。 */
+  levels?: Record<string, EventLevel>
 }
 function readPrefs(): NtfPrefs {
   try {
@@ -252,6 +275,7 @@ interface NtfState {
   setEnabled(on: boolean): void
   setOsEnabled(on: boolean): void
   setEventOn(event: string, on: boolean): void
+  setEventLevel(event: string, level: EventLevel): void
   setBanner(on: boolean): void
   /** 手机横幅:页面可见性变了(NotificationHost 监听 visibilitychange)。退到后台:排着的卡补发欠着的系统通知;
    *  回到前台:排着的按 replayQueue 收拾后照队列出,后台来了卡屏上的常驻卡才让位。 */
@@ -441,16 +465,20 @@ export const useNotifications = create<NtfState>((set, get) => {
     if (n?.osOwed) payOs(n)
   }
   /** 返回这次有没有发出去;够格(不是 inAppOnly / receipt)却因为 App 在前台没发的,由调用方记成 osOwed。 */
+  /** 这一类事件选了「应用内」:不发系统通知。每次要发(含补发)时按**当前**偏好现判 —— 不在 notify 时把它折成 inAppOnly:
+   *  那样会连带免掉手机横幅的节流、被同 key 合并沿用,改档后排着的卡也还按旧档补发(Codex 12-19 第 2、3、5、7 条)。
+   *  只拦 app:off 的卡只可能是 ignoreEventPref(必须说一次)/ force(测试通知)放进来的,照旧走系统通知开关。 */
+  const osBlocked = (event: string): boolean => eventLevel(get().prefs, event) === 'app'
   const sendOs = (input: NotifyInput, n: OsCard, event: string): boolean => {
-    if (input.inAppOnly || input.receipt || !get().prefs.osEnabled) return false
+    if (input.inAppOnly || input.receipt || !get().prefs.osEnabled || osBlocked(event)) return false
     if (!away()) return false
     return postOs(n, event)
   }
-  const owesOs = (input: NotifyInput): boolean => !input.inAppOnly && !input.receipt
+  const owesOs = (input: NotifyInput, event: string): boolean => !input.inAppOnly && !input.receipt && !osBlocked(event)
   /** 手机横幅一次一条:排在队里的卡,来时 App 在前台(没发系统通知),等它上屏或被节流丢下时 App 已经在后台 ——
    *  用户两边都看不到它。这时补发一次(门控同 sendOs:系统通知开关 + 在后台)。返回补发了没有。 */
   const payOs = (n: AppNotification): boolean => {
-    if (!n.osOwed || !get().prefs.osEnabled || !away()) return false
+    if (!n.osOwed || !get().prefs.osEnabled || !away() || osBlocked(n.event)) return false
     const f = osPosts.get(n.id)
     if (f?.until) {
       // 这张卡的一发还在路上(时限内):不再发(同一条会再响一次),记下;那一发回话说没投再补(osSettled)。
@@ -469,9 +497,16 @@ export const useNotifications = create<NtfState>((set, get) => {
    *  宿主自己的合并不重发:看不见的卡(排着的、在后台 / 半屏底下撤回队列的)换上去的内容哪儿都没出现过,欠着;其余沿用原来的。 */
   const recontent = (id: string, upd: AppNotification, input: NotifyInput, event: string, onScreen: boolean): boolean | undefined => {
     osPosts.delete(id)
-    if (input.replace) return (!sendOs(input, upd, event) && owesOs(input) && !onScreen) || undefined
-    if (!onScreen && owesOs(input) && !upd.inApp) return true
-    return upd.osOwed
+    if (input.replace) return (!sendOs(input, upd, event) && owesOs(input, event) && !onScreen) || undefined
+    if (!onScreen && owesOs(input, event) && !upd.inApp) return true
+    // 换上去的内容本身不该发系统通知(回执 / 应用内):旧账不沿用,不然补发时会把这份新内容送出去(Codex 12-19 第 2 条)
+    return owesOs(input, event) ? upd.osOwed : undefined
+  }
+
+  // 设置住在独立浮窗时改的是浮窗自己那份 store:投递在主窗,靠 localStorage 的 storage 事件把改动带过来(同源窗口间才触发,
+  // 自己写的不触发)。不接的话改了档主窗要重启才认(Codex 12-19 第 1 条;三档之前的开关也有这个问题)。
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e) => { if (e.key === PREFS_KEY) set({ prefs: readPrefs() }) })
   }
 
   return {
@@ -487,7 +522,7 @@ export const useNotifications = create<NtfState>((set, get) => {
       const st = get()
       if (!input.force && !input.receipt) {
         if (!st.prefs.enabled) return null
-        if (!(st.prefs.events[event] ?? eventDefaultOn(event))) return null
+        if (!input.ignoreEventPref && eventLevel(st.prefs, event) === 'off') return null
       }
       const sticky = input.sticky ?? level === 'error'
       const durationMs = customDuration(input.durationMs)
@@ -562,7 +597,7 @@ export const useNotifications = create<NtfState>((set, get) => {
         undo, urgent, free: throttleFree(input, sticky, level, event, gestured), inApp: (!!input.inAppOnly || !!input.receipt) || undefined,
       }
       // 系统通知(见 sendOs);非 replace 的去重合并上面已经 return,不重发。先于手机节流:后台的横幅不受它管
-      if (!sendOs(input, n, event) && owesOs(input)) n.osOwed = true
+      if (!sendOs(input, n, event) && owesOs(input, event)) n.osOwed = true
 
       if (st.banner) {
         // 手机节流:同一来源刚收起过一张,冷却期间不出卡(插件照常调,不报错;不该出的卡也就没有 onClose 可等:它们都 free)
@@ -677,8 +712,11 @@ export const useNotifications = create<NtfState>((set, get) => {
       writePrefs(prefs)
     },
 
-    setEventOn: (event, on) => {
-      const prefs = { ...get().prefs, events: { ...get().prefs.events, [event]: on } }
+    setEventOn: (event, on) => get().setEventLevel(event, on ? 'os' : 'off'),
+
+    setEventLevel: (event, level) => {
+      const p = get().prefs
+      const prefs = { ...p, levels: { ...p.levels, [event]: level }, events: { ...p.events, [event]: level !== 'off' } }
       set({ prefs })
       writePrefs(prefs)
     },

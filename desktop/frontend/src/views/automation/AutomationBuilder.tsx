@@ -9,12 +9,13 @@ import { AUTOMATION_MESSAGE_LIMIT, AUTOMATION_MESSAGE_PROMPT_LIMIT } from '../..
 import { useApp } from '../../stores/appStore'
 import { track } from '../../achievements/store'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
-import { useAutomation } from '../../stores/automationStore'
+import { useAutomation, type TemplateDraftState } from '../../stores/automationStore'
+import { refillMarketDraft } from './marketAutomation'
 import { getTriggerSources, saveMuseTrigger } from '../../services/backendService'
 import { currentLocale, useI18n } from '../../i18n'
 import {
   BUILTIN_EVENTS, MAX_WHERE, WEEKDAYS, WEEKEND, WHERE_OPS, blankStep, canObserve, cooldownPayload, hasUnsupportedParts, initialCooldown, isParamCond,
-  isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
+  initialTimerDatetime, isFinishedTrigger, noticeText, onlyDraftFrom, onlyDraftValid, onlyToUpsert, parseLocalDatetime, stepsFrom, toSpec, triggerMenu, watchedColumnIds, whereDraftFrom, whereToUpsert,
   type OnlyDraft, type StepDraft, type TriggerMenuItem, type WhereDraft,
 } from './lib'
 import { listPluginAutomationEvents } from '../../amadeus/plugins/pluginStore'
@@ -46,6 +47,8 @@ export interface AutomationBuilderProps {
   draft?: MuseTriggerInfo
   /** 草稿来自哪条 Muse 建议:标题下一行写依据与来源。 */
   suggestion?: MuseAutomationSuggestion
+  /** 草稿来自插件随包模板(要过目的那种):标题写「来自 <插件> · <模板>」,保存时带 origin(「换成新版」的还带实例 id 与 expectedRev)。 */
+  template?: TemplateDraftState
   extendView?: ExtendViewController
   starter?: Starter
   /** true=锁死「手动(按钮)」触发,隐藏触发类型选择器。 */
@@ -59,15 +62,7 @@ export interface AutomationBuilderProps {
 // 这里只留 React 与表单。hasUnsupportedParts 仍从本模块出口,老引用不断。
 export { hasUnsupportedParts }
 
-/** 本地 datetime-local 初值:整点下一小时。 */
-function defaultDatetime(): string {
-  const d = new Date(Date.now() + 3600_000)
-  d.setMinutes(0, 0, 0)
-  const p = (x: number): string => String(x).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`
-}
-
-export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, starter, fixedManual, onSaved, onCancel, extendView }) => {
+export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, draft, suggestion, template, starter, fixedManual, onSaved, onCancel, extendView }) => {
   const { t } = useI18n()
   const agentDefs = useHomeAgentDefs() // 自动化是本端的(P1-K6)
   const st = useAutomation()
@@ -79,10 +74,12 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [selected, setSelectedId] = useState('trigger')
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const setSelected = (id: string): void => { setSelectedId(id); setInspectorOpen(true) }
-  const [enabled, setEnabled] = useState(editing?.enabled ?? !!fixedManual)
+  // 模板草稿:用户点「设置…」就是要打开它,照引擎给的启用态(「换成新版」的是实例原来的启停)
+  const [enabled, setEnabled] = useState(editing?.enabled ?? (template ? template.draft.enabled !== false : !!fixedManual))
+  const allowed = window.tangu?.automationActions
   const initCond = seed?.cond
   const [kind, setKind] = useState<TriggerKind>(
-    !initCond ? (fixedManual || starter === 'button' ? 'manual' : starter === 'table' ? 'db_changed' : 'timer')
+    !initCond ? (fixedManual || starter === 'button' ? 'manual' : !allowed && starter === 'table' ? 'db_changed' : 'timer')
     : initCond.type === 'event_seen' ? 'event_seen'
     : initCond.type === 'file_chars_gte' ? 'file_chars_gte'
     : initCond.type === 'manual' ? 'manual'
@@ -112,8 +109,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [time, setTime] = useState(initCond?.type === 'daily_at' ? initCond.time : '09:00')
   // 已结束的一次性规则重置为下一整点；是否启用由「保存与启用」节点显式选择。
   // 仅"时刻刚过但仍 enabled"(引擎 tick 未至,提醒还欠着)不算——那时重置时间会静默吞掉待补发的提醒。
-  const expiredAt = !!editing && isFinishedTrigger(editing)
-  const [datetime, setDatetime] = useState(initCond?.type === 'at' && !expiredAt ? initCond.datetime.replace(' ', 'T') : defaultDatetime())
+  const [expiredAt] = useState(() => !!editing && isFinishedTrigger(editing))
+  const [timerZone] = useState(() => initCond && 'timeZone' in initCond ? initCond.timeZone : undefined)
+  const [datetime, setDatetime] = useState(() => initialTimerDatetime(initCond, expiredAt))
   const initIvl = initCond?.type === 'every' ? /^(\d+)([mhd])$/.exec(initCond.interval) : null
   const [ivlN, setIvlN] = useState(initIvl ? initIvl[1] : '1')
   const [ivlUnit, setIvlUnit] = useState<'m' | 'h' | 'd'>(initIvl ? (initIvl[2] as 'm' | 'h' | 'd') : 'h')
@@ -148,11 +146,13 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const dbColsRaw = useDbStore((s) => (kind === 'db_changed' && dbPath ? s.entries[dbPath]?.data?.columns : undefined))
   // 计算列(公式/引用)不落盘,引擎游标比对永远看不见它变 —— 列出来 = 一条永不触发的规则。
   const dbCols = useMemo(() => dbColsRaw?.filter((c) => c.type !== 'formula' && c.type !== 'lookup'), [dbColsRaw])
-  const [steps, setSteps] = useState<StepDraft[]>(() => seed ? stepsFrom(seed) : starterSteps(starter, t))
+  const [steps, setSteps] = useState<StepDraft[]>(() => seed ? stepsFrom(seed) : allowed ? [blankStep('notify')] : starterSteps(starter, t))
   const [musePrompt, setMusePrompt] = useState(seed && !seed.actions?.length && !seed.agentSlug ? seed.prompt || '' : '')
   // 「叫醒 Muse」是没有动作链的规则:和步骤互斥,选了就把步骤清掉。
   const [wakeMuse, setWakeMuse] = useState(!!seed && !seed.actions?.length && !seed.agentSlug)
-  const [cooldown, setCooldown] = useState(() => initialCooldown(seed, kind))
+  // 模板草稿没写冷却:留空 = 让引擎按触发类型取缺省(构建器自己的缺省和引擎的不一定一样,原样保存会被记成「改过」)
+  const templateDefaultCooldown = !!template && seed?.cooldownHours === undefined
+  const [cooldown, setCooldown] = useState(() => (templateDefaultCooldown ? '' : initialCooldown(seed, kind)))
   // 新建规则时切触发类型,冷却初值跟着换(db_changed → 0,新触发源按注册表);用户已亲手改过的值不动。
   const cooldownTouched = useRef(false)
   useEffect(() => {
@@ -161,6 +161,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
+  const [existing, setExisting] = useState<string | null>(null) // 商店草稿撞上已添加的那条:给「打开那条规则」,不给「仍然保存」
   // 打开时那份规则的版本:列表轮询会换掉 editing,比对必须用打开编辑器那一刻的(D28)
   const openedRev = useRef(editing?.rev)
   // 有没有没保存的修改:用户动手之前,挂载期副作用对状态的归一都算进基线;动手之后跟基线比
@@ -264,14 +265,26 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     return agentDefs.find((d) => d.slug === step.agentSlug)?.engine?.trim() ? 'senderEngine' : null
   }
   steps.forEach((step, i) => {
+    if (allowed && step.type === 'agent_run' && i !== steps.length - 1) {
+      issues.push({ node: String(step.key), text: t('automation.builder.lastAgent') })
+    }
     const issue = stepProblem(step)
     if (issue) issues.push({ node: String(step.key), text: `${i + 1}. ${t(`automation.ux.issue.${issue}`)}` })
   })
   const showCooldown = kind !== 'timer' && kind !== 'manual' && !source?.timed
-  if (showCooldown && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
+  if (showCooldown && !(templateDefaultCooldown && !cooldown.trim()) && (!cooldown.trim() || !Number.isFinite(Number(cooldown)) || Number(cooldown) < 0)) {
     issues.push({ node: 'review', text: t('automation.ux.issue.cooldown') })
   }
-  const canSave = issues.length === 0
+  // 商店草稿:添加时没填的参数在草稿里留着 {{param.x}},填完才能存(引擎只认代入后的值)
+  if (template?.market) {
+    const left = new Set<string>()
+    for (const m of JSON.stringify({ desc, path, dbPath, time, datetime, match, paramValues, steps, onlyDraft, dbWhere }).matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)) left.add(m[1])
+    if (left.size) {
+      const names = [...left].map((k) => template.market!.params.find((p) => p.key === k)?.name || k)
+      issues.push({ node: 'review', text: t('automation.market.unfilled', { n: names.length, names: names.join(t('automation.market.listSep')) }) })
+    }
+  }
+  const canSave = issues.length === 0 && (!allowed || (steps.length > 0 && steps.every(s => allowed.includes(s.type))))
   const condType = (kind === 'timer' ? timerMode : kind === 'param' ? sourceId : kind) as MuseTriggerUpsert['cond_type']
   // 编辑观察中的规则:保存后还是观察,转成启用只走规则卡头的三段控件,不会被顺手转正。
   const keepsObserving = !!editing?.observe && enabled && canObserve(condType)
@@ -279,7 +292,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const save = async (mode?: 'observe', force = false): Promise<void> => {
     if (!canSave || busy) return
     // 预检:编辑器开久了 at 时刻悄悄过期(mount 时的 expiredAt 不会重算)——引擎同口径(5min 容忍)本地先拒
-    if (condType === 'at' && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
+    if (condType === 'at' && !timerZone && (parseLocalDatetime(datetime)?.getTime() ?? 0) < Date.now() - 5 * 60_000) {
       setError(t('automation.builder.atPast'))
       return
     }
@@ -297,10 +310,19 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
     setError('')
     setConflict(false)
     const actions = toSpec(steps, catalog)
+    // 商店草稿:对最终要提交的内容再扫一遍声明过的参数位(状态里切走的字段不算,真正提交的才算)
+    if (template?.market) {
+      const declared = new Set(template.market.params.map((p) => p.key))
+      const finalText = JSON.stringify({ desc, actions, paramValues: kind === 'param' ? paramValues : undefined, only: onlyToUpsert(onlyDraft), time, datetime, match, path, dbPath, dbEquals, dbWhere: condType === 'db_changed' ? whereToUpsert(dbWhere) : undefined, musePrompt: steps.length ? '' : musePrompt })
+      const left = [...finalText.matchAll(/\{\{param\.([^{}"\\]*)\}\}/g)].map((m) => m[1]).filter((k) => declared.has(k))
+      if (left.length) { setBusy(false); setError(t('automation.market.unfilled', { n: left.length, names: [...new Set(left)].join(t('automation.market.listSep')) })); return }
+    }
     try {
       const saved = await saveMuseTrigger(homeTarget(), {
-        id: editing?.id,
+        id: editing?.id ?? template?.draft.id,
         ...(editing?.id && openedRev.current && !force ? { expectedRev: openedRev.current } : {}),
+        // 模板草稿:origin 只是出处(引擎核模板在、版本对得上);「换成新版」的草稿带实例的 expectedRev,期间被改过就 409
+        ...(template ? { origin: template.draft.origin, ...(template.draft.expectedRev && !force ? { expectedRev: template.draft.expectedRev } : {}) } : {}),
         // actor='user':构建器保存是显式意图(与面板拨开关同档),可以把引擎自动停用的规则开回来。
         actor: 'user',
         desc: desc.trim(),
@@ -308,6 +330,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         params: kind === 'param' ? paramValues : undefined,
         ...onlyToUpsert(onlyDraft),
         time: condType === 'daily_at' ? time : undefined,
+        ...((condType === 'at' || condType === 'daily_at') && timerZone && { time_zone: timerZone }),
         datetime: condType === 'at' ? datetime : undefined,
         interval: condType === 'every' ? `${Math.floor(Number(ivlN))}${ivlUnit}` : undefined,
         match: condType === 'event_seen' ? match.trim() : undefined,
@@ -321,7 +344,8 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         // where 对 row_added 也有效;空数组送 undefined(见 whereToUpsert 注释)。
         where: condType === 'db_changed' ? whereToUpsert(dbWhere) : undefined,
         // 编辑既有 db 规则:钉回建规则时的 vault(省略会被引擎重钉到**当前** vault,切库编辑会静默改靶)。
-        vault: condType === 'db_changed' && seed?.cond.type === 'db_changed' ? seed.cond.vault : undefined,
+        // 商店新草稿不钉草稿时的库(期间切了库就由引擎按当前库重钉,不提交旧 vault);换新版沿用原绑定
+        vault: condType === 'db_changed' && seed?.cond.type === 'db_changed' && !(template?.market && !template.draft.id) ? seed.cond.vault : undefined,
         prompt: steps.length ? undefined : musePrompt.trim() || undefined,
         cooldown_hours: cooldownPayload(showCooldown ? kind : 'timer', cooldown), // 0 放行(db_changed 纯动作链 = 不冷却)
         // 新 builder 不再产旧式单动作;0 步骤 = 显式清空(actions:null)回到唤醒 Muse 旧语义
@@ -333,7 +357,10 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
       st.acceptSaved(saved, suggestion?.id)
       useApp.getState().toast(t('automation.ux.saved'))
     } catch (e: any) {
-      if (e?.status === 409) { setConflict(true); setError(t('automation.builder.conflict')); lastMode.current = mode }
+      const code = typeof e?.body?.error === 'string' ? e.body.error : typeof e?.code === 'string' ? e.code : ''
+      if (template?.market && code === 'instance-exists') { setExisting(e?.body?.trigger?.id ?? null); setError(t('automation.market.err.exists')) }
+      else if (template?.market && code === 'vault-mismatch') setError(t('automation.market.err.vaultMismatch'))
+      else if (e?.status === 409) { setConflict(true); setError(t('automation.builder.conflict')); lastMode.current = mode }
       else setError(String(e?.message || e))
     } finally {
       setBusy(false)
@@ -361,11 +388,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   const additions = <>
     <CapabilityMenu label={t('automation.ux.addStep')} className="btn ghost sm" disabled={busy || steps.length >= 24}
       items={[
-        ...(['remind', 'notify', 'send_message', 'agent_run', 'db_row_add', 'db_row_edit', 'tool_call'] as const).map((type) => ({
+        ...(['remind', 'notify', 'send_message', 'agent_run', 'db_row_add', 'db_row_edit', 'tool_call'] as const).filter(type => !allowed || allowed.includes(type)).map((type) => ({
           id: type, label: t(`automation.step.${type}`), icon: stepIcon(type), disabled: type === 'tool_call' && !catalog.length,
           onSelect: () => addStep(type),
         })),
-        ...(kind !== 'manual' ? [{ id: 'wake', label: t('automation.step.wake'), icon: <Sparkles size={14} />, disabled: false, onSelect: chooseWakeMuse }] : []),
+        ...(!allowed && kind !== 'manual' ? [{ id: 'wake', label: t('automation.step.wake'), icon: <Sparkles size={14} />, disabled: false, onSelect: chooseWakeMuse }] : []),
       ]}><Plus size={14} />{t('automation.ux.addStep')}</CapabilityMenu>
     <button className="icon-btn" title={t('automation.ux.help')} onClick={() => setSelected('help')}><HelpCircle size={15} /></button>
   </>
@@ -373,9 +400,14 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
   return (
     <div className={`auto-builder auto-workflow-builder ${fixedManual ? 'auto-builder-embedded' : ''}`} onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="auto-builder-title">
-        <Workflow size={17} /><span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>
+        <Workflow size={17} />{template
+          ? <span data-template-origin>{template.market
+            ? <span className="auto-builder-from" data-market-origin={template.market.itemId}>{t('automation.market.fromStore')} · </span>
+            : <span className="auto-builder-from">{t('automation.template.fromPlugin', { plugin: template.pluginName })} · </span>}{template.market ? template.market.itemName : template.templateName}</span>
+          : <span>{editing ? t('automation.builder.editTitle') : t('automation.builder.title')}</span>}
         <button className="btn ghost sm" disabled={busy} onClick={() => leave()}>{t('common.cancel')}</button>
       </div>
+      {!!template?.market?.missing?.length && <MarketSlots market={template.market} />}
       {suggestion && <SuggestionNote s={suggestion} />}
       <div className="auto-builder-workspace" hidden={!extendView && inspectorOpen}>
         <WorkflowCanvas nodes={flowNodes} selected={inspectorOpen ? selected : ''} onSelect={setSelected}>{additions}</WorkflowCanvas>
@@ -393,7 +425,9 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         {!fixedManual && (
           <div className="field">
             <label>{t('automation.builder.condType')}</label>
-            {triggerMenu(sources).map(({ group, items }) => {
+            {triggerMenu(sources).map(({ group, items: all }) => {
+              const items = allowed ? all.filter(i => i.kind === 'timer' || i.kind === 'manual') : all
+              if (!items.length) return null
               const off = items.every((i) => i.source && !i.source.available)
               return (
                 <div className="auto-trigger-group" data-trigger-group={group} key={group}>
@@ -529,11 +563,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
               </div>
             </div>
             {timerMode === 'daily_at' && (
-              <div className="field"><label>{t('automation.builder.time')}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
+              <div className="field"><label>{t('automation.builder.time')} {timerZone}</label><input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></div>
             )}
             {timerMode === 'at' && (
               <div className="field">
-                <label>{t('automation.builder.datetime')}</label>
+                <label>{t('automation.builder.datetime')} {timerZone}</label>
                 <input type="datetime-local" value={datetime} onChange={(e) => setDatetime(e.target.value)} />
                 <div className="auto-hint">{expiredAt ? t('automation.builder.expiredReset') : t('automation.builder.onceHint')}</div>
               </div>
@@ -577,7 +611,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
             </div>
           </>
         )}
-        {!fixedManual && kind !== 'manual' && (
+        {!allowed && !fixedManual && kind !== 'manual' && (
           <div className="field" data-rule-only>
             <label>{t('automation.only.title')}</label>
             <div className="auto-seg">
@@ -657,10 +691,11 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
             )}
             {s.type === 'agent_run' && (
               <>
+                {allowed && <div className="auto-hint">{t('automation.builder.accountCost')}</div>}
                 <div className="field">
                   <label>{t('automation.builder.runner')}</label>
                   <SelectField size="sm" field="automation-runner" ariaLabel={t('automation.builder.runner')} value={s.agentSlug} onChange={(agentSlug) => patchStep(s.key, { agentSlug })}
-                    options={[{ value: '', label: t('automation.builder.runnerPick') }, ...agentDefs.filter((d) => d.slug !== 'muse').map((d) => ({ value: d.slug, label: agentName(d) }))]} />
+                    options={[{ value: '', label: t('automation.builder.runnerPick') }, ...agentDefs.filter((d) => d.slug !== 'muse' && (!allowed || !d.engine?.trim())).map((d) => ({ value: d.slug, label: agentName(d) }))]} />
                 </div>
                 <div className="field">
                   <label>{t('automation.builder.prompt')}</label>
@@ -831,7 +866,7 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         <div className="auto-guard">
           <label>{t('automation.builder.cooldown')}</label>
           {/* E6:多维表触发的纯动作链下限 0(链式规则要能不冷却);含 agent 步仍 1h。 */}
-          <input type="number" value={cooldown} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
+          <input type="number" value={cooldown} {...(templateDefaultCooldown ? { placeholder: t('automation.template.cooldownDefault') } : {})} min={hasAgentStep ? 1 : kind === 'db_changed' ? 0 : 0.25} step="1" onChange={(e) => { cooldownTouched.current = true; setCooldown(e.target.value) }} />
           <span className="auto-hint">
             {hasAgentStep ? t('automation.builder.cooldownAgentHint') : kind === 'db_changed' ? t('automation.builder.cooldownDbHint') : t('automation.builder.cooldownHint')}
           </span>
@@ -849,14 +884,34 @@ export const AutomationBuilder: React.FC<AutomationBuilderProps> = ({ editing, d
         <div className="auto-save-status" aria-live="polite">
           {error ? <span role="alert">{error}</span> : issues.length ? <button onClick={() => setSelected(issues[0].node)}>{issues[0].text}{issues.length > 1 ? ` (+${issues.length - 1})` : ''}</button> : <span>{t('automation.ux.allReady')}</span>}
         </div>
+        {existing && <button className="btn sm" data-market-open-existing onClick={() => void useAutomation.getState().openRule(existing)}>{t('automation.market.openRule')}</button>}
         {conflict && <>
           <button className="btn ghost sm" disabled={busy} onClick={() => { st.bump(); leave(false) }}>{t('automation.builder.discardEdits')}</button>
           <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save(lastMode.current, true)}>{t('automation.builder.saveAnyway')}</button>
         </>}
         <button className="btn ghost sm" onClick={() => setSelected('review')}>{t('automation.ux.review')}</button>
-        {canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
-        <button className="btn sm" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
+        {!allowed && canObserve(condType) && !keepsObserving && <button className="btn ghost sm" disabled={!canSave || busy} onClick={() => void save('observe')}>{t('automation.ux.saveObserve')}</button>}
+        <button className="btn sm" data-auto-builder-save="" disabled={!canSave || busy} onClick={() => void save()}>{busy ? '…' : t(keepsObserving ? 'automation.ux.saveObserve' : enabled ? 'automation.ux.saveEnabled' : 'automation.ux.savePaused')}</button>
       </div>
+    </div>
+  )
+}
+
+/** 商店草稿「添加时要填」:按参数键一处填,填进去 = 代入草稿里这个参数的每一处后原地重开(还没填的照样挡保存)。 */
+function MarketSlots({ market }: { market: NonNullable<TemplateDraftState['market']> }): React.ReactElement {
+  const { t } = useI18n()
+  const [vals, setVals] = useState<Record<string, string>>({})
+  const name = (k: string): string => market.params.find((p) => p.key === k)?.name || k
+  return (
+    <div className="auto-market-slots" data-market-slots>
+      <div className="auto-market-slots-head">{t('automation.market.slots')}</div>
+      {(market.missing ?? []).map((k) => (
+        <label key={k} className="auto-market-slot" data-market-slot={k}>
+          <span>{name(k)}</span>
+          <input className="dialog-input" value={vals[k] ?? ''} onChange={(e) => setVals((m) => ({ ...m, [k]: e.target.value }))} />
+        </label>
+      ))}
+      <button className="btn sm" data-market-slots-apply disabled={!Object.values(vals).some((v) => v.trim())} onClick={() => refillMarketDraft(market, vals)}>{t('automation.market.slotsApply')}</button>
     </div>
   )
 }

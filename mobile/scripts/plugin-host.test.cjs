@@ -11,13 +11,13 @@ const JSZip = require('jszip')
 
 /** 被测模块打成**一个**包(同一份模块图,与 App 里一样):pluginHost 与 mobileMarket 共用 pluginFs 里的目录锁、
  *  同一个 UnpackLimitError 类 —— 各打各的包就成了两份互不相识的副本。 */
-const loadAll = async (entries) => {
+const loadAll = async (entries, stubs = {}) => {
   const out = (await build({
     stdin: { contents: entries.map((e) => `export * from ${JSON.stringify(e)}`).join('\n'), resolveDir: __dirname, loader: 'ts' },
-    bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs',
+    external: Object.keys(stubs), bundle: true, write: false, logLevel: 'silent', platform: 'node', format: 'cjs',
   })).outputFiles[0].text
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', out)(mod, mod.exports, require)
+  new Function('module', 'exports', 'require', out)(mod, mod.exports, id => stubs[id] ?? require(id))
   return mod.exports
 }
 
@@ -135,6 +135,34 @@ const test = async (name, fn) => {
     assert.deepEqual(await host(memFs()).listPlugins(), [])
   })
 
+  await test('只读核对能区分未安装与清点失败，读取同版本的新代码且不恢复目录', async () => {
+    const fs = memFs()
+    const h = host(fs)
+    assert.deepEqual(await h.inspectLocalPlugins(), [])
+    put(fs, 'plugins/reader/manifest.json', manifest({ id: 'reader', version: '1' }))
+    put(fs, 'plugins/reader/main.js', 'old')
+    assert.equal((await h.inspectLocalPlugins())[0].code, 'old')
+    put(fs, 'plugins/reader/main.js', 'new')
+    assert.equal((await h.inspectLocalPlugins())[0].code, 'new')
+    fs.list = async () => { throw new Error('EIO') }
+    await assert.rejects(h.inspectLocalPlugins(), /EIO/)
+    assert.deepEqual(fs.renamed, [])
+  })
+
+  await test('Android inspection rejects simultaneous list and stat failures instead of reporting an empty inventory', async () => {
+    const Filesystem = {
+      readdir: async () => { throw new Error('EIO listing') },
+      stat: async () => { throw new Error('EIO stat') },
+    }
+    const { capacitorPluginFs } = await loadAll(['../src/plugins/capacitorPluginFs.ts'], {
+      '@capacitor/core': {}, '@capacitor/filesystem': { Filesystem, Directory: { Data: 'synthetic' } },
+    })
+    const h = host(capacitorPluginFs())
+    await assert.rejects(h.inspectLocalPlugins(), /EIO/)
+    Filesystem.stat = async () => { throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' }) }
+    assert.deepEqual(await h.inspectLocalPlugins(), [])
+  })
+
   await test('合法插件:manifest 映射与桌面同一份(名称 / 英文镜像 / 能力白名单)、读 main / README / CHANGELOG / 图标', async () => {
     const fs = memFs()
     put(fs, 'plugins/hello/manifest.json', manifest({ id: 'hello', nameEn: 'Hello', capabilities: ['activeWindow', 'bogus'], fileExtensions: ['.x.md', 3] }))
@@ -142,6 +170,10 @@ const test = async (name, fn) => {
     put(fs, 'plugins/hello/README.md', '# hi')
     put(fs, 'plugins/hello/CHANGELOG.md', '## 1.0.0')
     fs.files.set('plugins/hello/icon.png', png(64, 64))
+    const [inspected] = await host(fs).inspectLocalPlugins()
+    assert.equal(inspected.dir, 'hello')
+    assert.equal(inspected.code, 'ctx.x=1')
+    assert.deepEqual(fs.renamed, [])
     const [p] = await host(fs).listPlugins()
     assert.equal(p.id, 'hello'); assert.equal(p.code, 'ctx.x=1'); assert.equal(p.nameEn, 'Hello')
     assert.deepEqual(p.capabilities, ['activeWindow']); assert.deepEqual(p.fileExtensions, ['.x.md'])
@@ -179,6 +211,18 @@ const test = async (name, fn) => {
     assert.deepEqual(list.map((p) => [p.id, p.blocked, p.code]), [['api2', 'api', ''], ['newer', 'minApp', '']])
     const unknownVer = await host(fs, null).listPlugins()
     assert.deepEqual(unknownVer.map((p) => [p.id, p.blocked ?? null]), [['api2', 'api'], ['newer', null]])
+  })
+
+  await test('插件拓展(manifest extends,2026-12-05+):手机一律拒收 —— apiVersion 2 / 1 都列成 blocked:api、代码不读;Space 也不列', async () => {
+    const fs = memFs()
+    put(fs, 'plugins/base/manifest.json', manifest({ id: 'base' })); put(fs, 'plugins/base/main.js', 'base')
+    put(fs, 'plugins/addon/manifest.json', manifest({ id: 'addon', apiVersion: 2, extends: { id: 'base' } })); put(fs, 'plugins/addon/main.js', 'addon-code')
+    put(fs, 'plugins/addon/spaces/s/space.json', JSON.stringify({ id: 's', title: 'S' }))
+    put(fs, 'plugins/old-style/manifest.json', manifest({ id: 'old-style', extends: { id: 'base' } })); put(fs, 'plugins/old-style/main.js', 'old-code')
+    const list = await host(fs).listPlugins()
+    assert.deepEqual(list.map((p) => [p.id, p.blocked ?? null, p.code]), [['addon', 'api', ''], ['base', null, 'base'], ['old-style', 'api', '']])
+    assert.deepEqual(list.find((p) => p.id === 'addon').extends, [{ id: 'base' }]) // 认得出叠在谁上面(设置页归组用),但不装
+    assert.deepEqual((await host(fs).listSpaces()).map((r) => r.plugin), [])
   })
 
   await test('isDesktopOnly:true → 列出为 blocked:desktopOnly、代码不读(没有 main.js 也照样列出);"true" 字符串不算声明', async () => {
@@ -679,9 +723,11 @@ const test = async (name, fn) => {
     const { mk, fetched } = market({ items: [{ id: 'a', type: 'amadeus-plugin', iconUrl: '/api/market/items/a/icon?v=1' }, { id: 'b', type: 'skill', iconUrl: 'https://cdn/x.png' }] })
     const r = await mk.marketList('amadeus-plugin')
     assert.deepEqual(r.items.map((x) => x.iconUrl), ['https://cloud.test/api/market/items/a/icon?v=1'])
-    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin')
+    // 带 kinds=automation:手机认识自动化条目(能看不能加),服务端才把它列出来、详情不标 unsupported
+    assert.equal(fetched[0], 'https://cloud.test/api/market/items?type=amadeus-plugin&include=storefront&kinds=automation&review=v1')
     const d = await mk.marketDetail('b')
     assert.equal(d.iconUrl, 'https://cdn/x.png')
+    assert.equal(fetched[1], 'https://cloud.test/api/market/items/b?kinds=automation&review=v1')
   })
 
   await test('安装正常包:重定根 + 丢垃圾 + manifest 最后落盘;返回形状同桌面(含插件 id);进度三阶段', async () => {
@@ -762,6 +808,10 @@ const test = async (name, fn) => {
     const a = memFs()
     for (const [rel, text] of Object.entries(V1)) put(a, `plugins/.backup-keep/${rel}`, text)
     for (const [rel, text] of Object.entries(V2)) put(a, `plugins/.staging-keep/${rel}`, text)
+    const beforeInspection = [...a.files.keys()]
+    assert.deepEqual(await host(a).inspectLocalPlugins(), [])
+    assert.deepEqual([...a.files.keys()], beforeInspection)
+    assert.deepEqual(a.renamed, [])
     assert.deepEqual(await loaded(a), [['keep', '1.0.0', 'v1']])
     assert.deepEqual([...a.files.keys()].sort(), ['plugins/keep/lib/a.js', 'plugins/keep/main.js', 'plugins/keep/manifest.json'])
     // 现场 B:「暂存 → 正式」走的是复制 + 删源的非原子分支且没走完(正式目录半截、暂存还在)→ 丢掉半截,旧版挪回。
@@ -1011,6 +1061,20 @@ const test = async (name, fn) => {
     assert.equal(fs.files.size, 0)
   })
 
+  await test('插件拓展(extends)→ 拒装,且在动磁盘之前:已装的旧版逐字保留', async () => {
+    const { mk, fs } = market({ appVersion: () => '2.13.4', install: {
+      v1: { type: 'amadeus-plugin', installSlug: 'same', downloadUrl: 'https://oss.test/v1' },
+      v2: { type: 'amadeus-plugin', installSlug: 'same', downloadUrl: 'https://oss.test/v2' },
+    }, blobs: {
+      'https://oss.test/v1': await zipOf({ 'manifest.json': manifest({ id: 'same', version: '1.0.0' }), 'main.js': 'v1', 'data.txt': 'keep' }),
+      'https://oss.test/v2': await zipOf({ 'manifest.json': manifest({ id: 'same', version: '2.0.0', apiVersion: 2, extends: { id: 'flashcards' } }), 'main.js': 'v2' }),
+    } })
+    await mk.marketInstall('v1')
+    const before = new Map([...fs.files].map(([k, v]) => [k, dec(v)]))
+    await assert.rejects(mk.marketInstall('v2'), /^Error: mobilemarket\.addonUnsupported$/)
+    assert.deepEqual(new Map([...fs.files].map(([k, v]) => [k, dec(v)])), before)
+  })
+
   await test('isDesktopOnly:true → 拒装,且在动磁盘之前:已装的旧版原样保留', async () => {
     // 带 appVersion:平台检查也会把它算作不符,这里钉住 isDesktopOnly 先判、报更具体的那句
     const { mk, fs } = market({ appVersion: () => '2.13.4', install: {
@@ -1175,6 +1239,18 @@ const test = async (name, fn) => {
   /** prepareCoreUpdates 的结果 → [[id, 版本]]。 */
   const ver = (m) => [...m].map(([id, c]) => [id, c.version])
 
+  await test('adopting Xuan preserves a pre-existing unmanaged directory', async () => {
+    const fs = memFs()
+    const dir = 'plugins/forsion-xuan'
+    await fs.writeBytes(dir + '/manifest.json', new TextEncoder().encode(JSON.stringify({ id: 'my-other-plugin', version: '3.0.0' })))
+    await fs.writeBytes(dir + '/drawing.json', new TextEncoder().encode('original'))
+    const before = names(fs)
+    const bundle = { pkg: '@forsion/xuan', manifest: { id: 'forsion-xuan', version: '0.1.0' }, preserveUnmanaged: true }
+    assert.equal((await core.prepareCoreUpdates(fs, [bundle], '2.14.4')).size, 0)
+    assert.deepEqual(names(fs), before)
+    assert.equal(new TextDecoder().decode(await fs.readBytes(dir + '/drawing.json')), 'original')
+  })
+
   await test('核心插件更新:npm 有新版 → 核 integrity、解包、写进 .pending-<id>(最后写 .complete);正在用的那份不动', async () => {
     const fs = memFs()
     const r = await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))
@@ -1255,6 +1331,17 @@ const test = async (name, fn) => {
     fs.files.delete('plugins/.pending-forsion-calendar/.complete')
     assert.deepEqual(ver(await core.prepareCoreUpdates(fs, [CAL], '2.13.9', () => {})), [])
     assert.deepEqual(names(fs), [])
+  })
+
+  await test('a Space falls back from a rejected core without changing the installed files', async () => {
+    const fs = memFs()
+    await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))
+    await core.prepareCoreUpdates(fs, [CAL], '2.13.9', () => {})
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [['forsion-calendar', '0.1.5']])
+    await core.rejectCoreRuntime(fs, 'forsion-calendar', '0.1.5')
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [])
+    assert.equal(dec(fs.files.get('plugins/forsion-calendar/main.js')), '/* 0.1.5 */')
+    assert.equal(dec(fs.files.get('plugins/.core-boot-forsion-calendar/version')), '0.1.5 1')
   })
 
   await test('核心插件更新:连续两次用下载版启动没起来 → 删掉下载版、记坏版本、退回随包;这一版不再下载,更高的照常', async () => {

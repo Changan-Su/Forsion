@@ -4,7 +4,7 @@ import { homeTarget } from '../services/engine/targets'
 import { useI18n } from '../i18n'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 
-/** 开发者选项里的「Historian 决策闸(测试)」= 本机引擎的 historian.decisionGate。云端 / 远程设备的引擎不走这条,不显示。 */
+/** 开发者选项里的「记忆补记决策闸(测试)」= 本机引擎的 historian.decisionGate(补记开着才生效)。云端 / 远程设备的引擎不走这条,不显示。 */
 export function DecisionGateField() {
   const { t } = useI18n()
   const [on, setOn] = useState<boolean | null>(null)

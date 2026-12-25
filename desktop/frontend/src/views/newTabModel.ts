@@ -19,6 +19,7 @@ export function launchable(p: PersistedPanel, def: ViewMeta | undefined): boolea
  * (插件视图一律是自包含页,原先就全部列在启动器里)。滤完没有可开视图的 Space 不出格子 ——
  * Tangu / 笔记的主区是「某一条会话 / 某一篇笔记」,入口在「新建」和「最近使用」。
  * free = 所属插件没带 Space 的插件视图。
+ * `groupOf`(插件拓展开着时才给):插件 id → 归到哪个插件名下。拓展自己加的视图归到原插件那一格;不给 = 按插件自己的 id。
  * ponytail: 一个插件带多个 Space 时,它的视图只归到排在最前的那个;真遇到要分开的再让配方点名。
  */
 export function launcherTiles(
@@ -26,8 +27,9 @@ export function launcherTiles(
   getView: (type: string) => ViewMeta | undefined,
   ownerOf: (spaceId: string) => string | undefined,
   pluginViewTypes: string[],
+  groupOf?: (pluginId: string) => string,
 ): { tiles: LauncherTile[]; free: string[] } {
-  const pidOf = (type: string): string => type.split(':')[1] ?? ''
+  const pidOf = (type: string): string => { const pid = type.split(':')[1] ?? ''; return groupOf ? groupOf(pid) : pid }
   const claimed = new Set<string>()
   const tiles: LauncherTile[] = []
   for (const space of spaces) {

@@ -16,16 +16,16 @@ export type { UnitSharedInfo, UnitSharedLabel }
 export type SharedUnit = UnitInfo & { shared: UnitSharedInfo }
 
 /** 设备 id 白名单(同 electron/unitShortcut.ts 的 UNIT_ID_RE、服务端 UNIT_ID_PATH)。 */
-const UNIT_ID_RE = /^[0-9a-zA-Z-]{8,64}$/
+export const UNIT_ID_RE = /^[0-9a-zA-Z-]{8,64}$/
 /** 插件 manifest id(同生态约定的外部 manifest id 规则)。 */
-const MANIFEST_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
-const GROUP_ID_RE = /^[0-9a-zA-Z_.:-]{1,128}$/
+export const MANIFEST_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const GROUP_ID_RE = /^[0-9a-zA-Z_.:-]{1,128}$/
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
 const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
 
 /** `{ zh, en }` 文案:至少有一种语言;别的键一概丢。都没有 = null。 */
-function label(v: unknown, max: number): UnitSharedLabel | null {
+export function label(v: unknown, max: number): UnitSharedLabel | null {
   const o = obj(v)
   if (!o) return null
   const zh = text(o.zh, max)
@@ -57,6 +57,8 @@ export function parseSharedUnit(raw: unknown): SharedUnit | null {
   if (!title) return null
   const roleLabel = label(s.roleLabel, 60)
   if (!roleLabel) return null
+  // Resolve only against the client's cloud API. Rows never select a host or pass credentials.
+  if (s.workspacePath !== undefined && s.workspacePath !== '/units/' + id + '/open?member=1') return null
   const enter = s.enter
   if (enter !== 'frame' && enter !== 'none') return null
   // 能进的行必须带地址(真正的校验在主进程:validateSharedWebUrl)。不能进的行即使带了地址也原样留着 ——
@@ -73,8 +75,9 @@ export function parseSharedUnit(raw: unknown): SharedUnit | null {
     icon: typeof r.icon === 'string' && r.icon ? r.icon.slice(0, 8) : null,
     online: r.online === true,
     ...(r.sleeping === true ? { sleeping: true } : {}),
-    shared: { group: { id: groupId, title }, roleLabel, enter, ...(open && enter === 'none' ? { open } : {}) },
-    ...(webUrl ? { webUrl } : {}),
+    shared: { group: { id: groupId, title }, roleLabel,
+      ...(s.workspacePath ? { enter: 'none' as const, workspacePath: s.workspacePath } : { enter, ...(open && enter === 'none' ? { open } : {}) }) },
+    ...(!s.workspacePath && webUrl ? { webUrl } : {}),
   }
 }
 

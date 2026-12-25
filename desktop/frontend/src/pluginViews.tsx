@@ -11,13 +11,13 @@ import { amadeusAvailable } from './features/runtime'
  */
 import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { Puzzle, RotateCw, TriangleAlert, type LucideIcon } from 'lucide-react'
-import { registerView, unregisterView, useWorkspace, getActiveSpace, getView, showInMainPanel, createViewLayout, useViewModes, ViewHead, setLayoutViewAlias, type ViewForms, type ViewProps, type ViewModeOption } from '@lcl/engine'
+import { activeMainPanel, registerView, unregisterView, useWorkspace, getActiveSpace, getView, showInMainPanel, createViewLayout, useViewModes, ViewHead, setLayoutViewAlias, type ViewForms, type ViewProps, type ViewModeOption } from '@lcl/engine'
 import { pluginViewAlias } from '../../shared/pluginAliases'
 import { notePluginGesture, onPluginSetupSettled, pluginSetupSettled, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { recordDevMountError } from '@amadeus/plugins/devRecords'
 import { setDevViewBridge } from '@amadeus/plugins/devSandbox'
 import type { ViewContribution } from '@amadeus/plugins/types'
-import { isClaimingHostView } from '../../shared/corePlugins'
+import { claimedHostView, isClaimingHostView } from '../../shared/corePlugins'
 import { PLUGIN_ICONS } from '@amadeus/components/icons'
 import { registerMessages, useI18n } from './i18n'
 import { PLUGIN_VIEW_HOST_ATTR, clearPluginViewModes, pluginViewHeadOf, pluginViewModesOf, subscribePluginViewModes } from '@amadeus/plugins/pluginViewModes'
@@ -28,6 +28,7 @@ import { EmptyState } from './components/EmptyState'
 import { noteViewOpen } from '@amadeus/plugins/guideTips'
 import { openDockedView } from './workspaceOpenHost'
 import { dockTrace } from '@lcl/engine/dockviewStore'
+import { addonViewMounted } from '@amadeus/plugins/addons/host'
 
 registerMessages({
   'pluginview.mountFailed': { zh: '插件视图加载失败', en: 'Plugin view failed to load' },
@@ -95,6 +96,10 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
     const check = (): void => { if (!alive) throw new Error('View has been disposed') }
     const kind = windowKind()
     const floated = floatSurface.current
+    const liveParams = (): Record<string, unknown> => {
+      const { leaf, params } = current.current
+      return leaf.preview ? leaf.params : useWorkspace.getState().leafById(leaf.id)?.params ?? params
+    }
     const isMini = kind === 'mini' || floated?.form === 'mini'
     const isFloating = !isMini && (kind === 'floating' || !!el.closest('.floating-panel-window') || !!floated)
     // 记下「用户刚在这个插件的视图里点过 / 按过键」(捕获阶段、只认 isTrusted):ctx.agent.updateTodo 的手势闸只认它
@@ -135,14 +140,15 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
         queueMicrotask(run)
       })
     }
+    const detachAddons = addonViewMounted(pluginId, def.id, el) // 插件拓展的界面锚点:插件画之前接上,重画后重新挂(addons/,关着空操作)
     try {
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
         onLayout: (listener) => { check(); const off = geometry.subscribe(value => { if (alive) listener(value) }); layoutSubscriptions.add(off); return () => { off(); layoutSubscriptions.delete(off) } },
         // pip(Computer Use 悬浮小画面)排第一:那扇窗也算卫星窗,但视图要画紧凑卡
         extendView, surface: kind === 'pip' ? 'pip' : isMini ? 'mini' : isFloating ? 'floating' : 'main',
-        getParams: () => { check(); return { ...(useWorkspace.getState().leafById(current.current.leaf.id)?.params ?? current.current.params) } },
-        setParams: (patch) => { check(); current.current.leaf.setParams({ ...(useWorkspace.getState().leafById(current.current.leaf.id)?.params ?? current.current.params), ...patch }) },
+        getParams: () => { check(); return { ...liveParams() } },
+        setParams: (patch) => { check(); current.current.leaf.setParams({ ...liveParams(), ...patch }) },
         setCompanionsVisible: (visible) => { check(); if (kind === 'main' && !isFloating && !isMini) setPluginCompanions(pluginId, current.current.leaf.id, def, visible) },
         close: () => { check(); current.current.leaf.close() },
         onParamsChanged: (listener) => { check(); listeners.current.add(listener); return () => { listeners.current.delete(listener) } },
@@ -180,6 +186,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       layoutSubscriptions.forEach(off => off()); layoutSubscriptions.clear(); detachLayout?.()
       for (const t of gestureEvents) el.removeEventListener(t, onGesture, true)
       unmarkSurface?.()
+      detachAddons()
       if (typeof cleanup === 'function') runCleanup(cleanup)
       el.replaceChildren()
     }
@@ -266,9 +273,48 @@ export function syncPluginViews(): void {
   // 也不对插件宣称有 bottom;卫星窗只宣称主区。
   const main = windowKind() === 'main'
   const hasBottom = main && hasBottomPanel()
+  // Hide only a redundant, single calendar companion while the planner list is in front.
+  // Never collapse custom panels or reopen a right rail that the user had already hidden.
+  if (hasBottom) {
+    let lastFront: string | undefined
+    useWorkspace.subscribe((state, prev) => {
+      if (state.mainTabs === prev.mainTabs) return
+      if (!state.api || getActiveSpace()?.id !== 'calendar') { lastFront = undefined; return }
+      const id = activeMainPanel(state.api)?.id
+      if (!id || id === lastFront) return
+      lastFront = id
+      const items = state.mainTabs.some(t => t.id === id && t.type === 'todo-list') && state.leafById(id)?.params?.plannerNavigation === true
+      if (items && state.rightVisible && state.rightTabs.length === 1 && state.rightTabs[0].type === 'calendar-side') {
+        state.toggleSidebar('right')
+        // Tag this fold in the layout itself. A manual fold builds a fresh stash without
+        // the tag, while a Space round-trip retains it. Never pass it to the plugin.
+        const { stash, rightVisible } = useWorkspace.getState()
+        if (!rightVisible && stash.right.length === 1 && stash.right[0].type === 'calendar-side') {
+          const folded = { ...stash.right[0], plannerFold: true }
+          useWorkspace.setState({ stash: { ...stash, right: [folded] } })
+        }
+      } else if (!items && !state.rightVisible && state.stash.right.length === 1) {
+        const panel = state.stash.right[0]
+        if (panel.type === 'calendar-side' && 'plannerFold' in panel && panel.plannerFold === true) state.toggleSidebar('right')
+      }
+    })
+  }
   usePluginStore.getState().setViewOpener((type, loc, params) => {
     // P2:放开停靠位(此前写死 'main',插件 view 进侧栏只能靠 space.json 声明)。2026-10-02 起含底部面板。
     const at = loc === 'left' || loc === 'right' ? loc : loc === 'bottom' ? (hasBottom ? 'bottom' : 'right') : 'main'
+    // Only the core Calendar rail opts into reusing these two main tabs.
+    // A filtered task list, a dashboard instance or a third-party alias must stay independent.
+    if (at === 'main' && params?.plannerNavigation === true && getActiveSpace()?.id === 'calendar') {
+      const native = type === 'plugin:forsion-calendar:calendar' ? 'calendar'
+        : type === 'plugin:forsion-calendar:todo' ? 'todo-list' : null
+      if (native && claimedHostView(usePluginStore.getState(), native)) {
+        const ws = useWorkspace.getState()
+        const tab = ws.mainTabs.find(t => t.type === native && (native === 'calendar' || ws.leafById(t.id)?.params?.plannerNavigation === true))
+        if (tab) ws.activateLeaf(tab.id)
+        else ws.openView(native, { plannerNavigation: true }, 'main', { newTab: true })
+        return
+      }
+    }
     openDockedView(type, at, params) // 第三期:经 workspace.open(View 声明了 forms 时按回落规则换位置)
   }, !main ? ['main'] : hasBottom ? ['main', 'left', 'right', 'bottom'] : ['main', 'left', 'right'])
   // 关 / 换自己的视图(ctx.closeView / ctx.replaceView):两种 store 都有这两个方法,卫星窗只有一个主区,同样照办。

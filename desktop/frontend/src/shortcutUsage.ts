@@ -4,7 +4,8 @@
  * 方案:docs/ToBeImproved/快捷键录入与冲突方案_2026-10-17(选 A)。
  *
  * 两张表都是静态的、存 i18n key(渲染期再 t()):
- *  - 编辑器层取自 Milkdown commonmark / gfm 预设的 keymap + unified/blockLayer 的 Mod-d;
+ *  - 编辑器层取自 Milkdown commonmark / gfm 预设的 keymap + unified/blockLayer 的 Mod-d + unified/notionKeys 的块键位
+ *    (⌘⌥0–9 照 Notion 重排,它抢在 Milkdown 的 Mod-Alt 数字前;Windows / Linux 另占 Ctrl+Shift 数字 / T / U);
  *    编辑器 keymap 改了这里不会自动跟,漏一条只是少一句提示,不影响分发。
  *  - 系统层:eventToHotkey 把 ⌘ 和 Ctrl 都记成 'mod'(Windows 的 Win 键也是),所以只收「带 mod 也不会认错」的那几个。
  *    复制 / 粘贴 / 剪切 / 全选 / 撤销 / 重做也算保留:全局命令会 preventDefault,绑上去所有输入框都没法复制粘贴。
@@ -30,9 +31,27 @@ const EDITOR: Record<string, string> = {
   'mod+alt+c': 'settings.shortcuts.editor.codeBlock',
   'mod+alt+x': 'settings.shortcuts.editor.strike',
   'mod+d': 'settings.shortcuts.editor.duplicateBlock',
-  ...Object.fromEntries(['0', '1', '2', '3', '4', '5', '6'].map((n) => [`mod+alt+${n}`, 'settings.shortcuts.editor.heading'])),
-  'mod+alt+7': 'settings.shortcuts.editor.list',
-  'mod+alt+8': 'settings.shortcuts.editor.list',
+  'mod+alt+0': 'settings.shortcuts.editor.text',
+  'mod+alt+1': 'settings.shortcuts.editor.heading',
+  'mod+alt+2': 'settings.shortcuts.editor.heading',
+  'mod+alt+3': 'settings.shortcuts.editor.heading',
+  'mod+alt+4': 'settings.shortcuts.editor.todo',
+  'mod+alt+5': 'settings.shortcuts.editor.list',
+  'mod+alt+6': 'settings.shortcuts.editor.list',
+  'mod+alt+7': 'settings.shortcuts.editor.fold',
+  'mod+alt+8': 'settings.shortcuts.editor.codeBlock',
+  'mod+alt+9': 'settings.shortcuts.editor.page',
+}
+
+/** notionKeys 在各平台多占的:mac 是 ⌘⌥T / ⌘⇧U;Windows / Linux 上 ⌘⌥ 换成 Ctrl+Shift(Ctrl+Alt 数字也照旧认)。 */
+const EDITOR_MAC: Record<string, string> = {
+  'mod+alt+t': 'settings.shortcuts.editor.foldAll',
+  'mod+shift+u': 'settings.shortcuts.editor.parentPage',
+}
+const EDITOR_OTHER: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(EDITOR).filter(([k]) => /^mod\+alt\+[0-9]$/.test(k)).map(([k, v]) => [k.replace('alt', 'shift'), v])),
+  'mod+shift+t': 'settings.shortcuts.editor.foldAll',
+  'mod+shift+u': 'settings.shortcuts.editor.parentPage',
 }
 
 /** 编辑操作 + 主进程写死注册的全局快捷键(electron/main.ts 的 Mini 窗口)。全局键在任何窗口都先被主进程拿走,绑给命令永远不会触发。 */
@@ -69,9 +88,12 @@ const SYSTEM_OTHER: Record<string, string> = {
   'mod+alt+delete': 'settings.shortcuts.system.securityOptions',
 }
 
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+
 /** 编辑器正文里这个键做什么(i18n key);不占用 → null。 */
-export function editorUseOf(hk: string): string | null {
-  return EDITOR[normalizeHotkey(hk)] ?? null
+export function editorUseOf(hk: string, mac = IS_MAC): string | null {
+  const k = normalizeHotkey(hk)
+  return EDITOR[k] ?? (mac ? EDITOR_MAC : EDITOR_OTHER)[k] ?? null
 }
 
 /** 系统 / 应用菜单保留的键做什么(i18n key);不保留 → null。 */
@@ -144,7 +166,7 @@ export function resolvePluginHotkeys(
   for (const p of plugins) {
     if (!p.hotkey) continue
     const k = p.hotkey
-    const layer = systemReservedOf(k, mac) ?? editorUseOf(k)
+    const layer = systemReservedOf(k, mac) ?? editorUseOf(k, mac)
     const cmd = used.get(k) ?? plugins.find((q) => q.id !== p.id && claimOf(q) === k)?.id
     const conflict: PluginHotkeyConflict | undefined = layer ? { kind: 'layer', key: layer } : cmd ? { kind: 'command', id: cmd } : undefined
     out.set(p.id, conflict ? { hotkey: k, active: false, conflict } : { hotkey: k, active: true })

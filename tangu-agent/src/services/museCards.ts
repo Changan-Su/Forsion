@@ -10,6 +10,9 @@
 import { automationSenderError } from './automationMessage.js';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
+import { configConfirmation, configVisible } from './museConfigProposal.js';
+import { confirmedRoutinePatch } from './museRoutineProposal.js';
+import { confirmedCloudPatch, ProposalChanged } from './museCloudProposal.js';
 import { deps } from '../seams/runtime.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
@@ -17,10 +20,11 @@ import { postMuseDm } from './museDm.js';
 import { ObservationEnableRefused, loadTriggers, updateObservation, upsertTrigger, validateTriggerInput, type MuseTrigger, type TriggerInput } from './museTriggers.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDismissReason } from '../contracts/clientTypes.js';
-import { loadSpecialAgentsConfig, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
 import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
+import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
 import { noteMuseIntroAnswered, noteMuseProduced } from './museTelemetry.js';
 
@@ -45,8 +49,10 @@ export async function appendMuseFeedback(userId: string, line: string): Promise<
   } catch { /* 反馈写失败不阻断主流程 */ }
 }
 
-/** 写进 Muse 自己的长期记忆(英文)。Muse 每个周期都是新会话,拒过的东西只有落到这里下个周期才还记得。绝不抛。 */
+/** 写进 Muse 自己的长期记忆(英文)。Muse 每个周期都是新会话,拒过的东西只有落到这里下个周期才还记得。绝不抛。
+ *  设置 › 记忆「让 Agent 记住你」关着时不写(小结 / 引导答案 / 不感兴趣都走这里;不再推荐靠 target_key 那道闸,不靠记忆)。 */
 export async function rememberForMuse(userId: string, fact: string): Promise<void> {
+  if (!memoryUse().remember) return;
   try {
     await runWithAgentSlug(MUSE_AGENT_SLUG, () => deps().brain.memory.appendMemoryEntry(userId, fact, { dedup: true }));
   } catch { /* 记忆写失败不阻断;target_key 那道闸仍挡得住重复推荐 */ }
@@ -61,12 +67,23 @@ function toInfo(r: any): MuseCardInfo {
   };
 }
 
-export async function listMuseCards(userId: string, status?: string): Promise<MuseCardInfo[]> {
-  const rows = await query<any[]>(
-    `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC LIMIT 100`,
-    status ? [userId, status] : [userId],
-  );
-  return (rows || []).map(toInfo);
+export async function listMuseCards(userId: string, status?: string, remote = false): Promise<MuseCardInfo[]> {
+  const cards: MuseCardInfo[] = [];
+  const params = status ? [userId, status] : [userId];
+  // Limit the visible result, not the first page shared with prior accounts.
+  for (let offset = 0; cards.length < 100; offset += 100) {
+    const rows = await query<any[]>(
+      `SELECT * FROM muse_cards WHERE user_id = ?${status ? ' AND status = ?' : ''} ORDER BY created_at ASC, id ASC LIMIT 100 OFFSET ?`,
+      [...params, offset],
+    );
+    for (const row of rows || []) {
+      const card = toInfo(row);
+      if (!card.payload.configProposal || (!remote && configVisible(card.payload))) cards.push(card);
+      if (cards.length === 100) break;
+    }
+    if (!rows || rows.length < 100) break;
+  }
+  return cards.filter(c => !c.payload.configProposal || configVisible(c.payload));
 }
 
 export async function getMuseCard(userId: string, id: string): Promise<MuseCardInfo | null> {
@@ -126,18 +143,25 @@ export async function inboxAskBlocked(userId: string, category: string, cfg: Mus
   return rows?.length ? 'Error: you already asked once; do not ask again.' : null;
 }
 
-/** 收件箱清单的条目:只收真的要用户动手的未读信,摘要来自模型(一句),其余全从库里读。 */
-export async function inboxListItems(userId: string, items: Array<{ id?: unknown; note?: unknown }>): Promise<Array<Record<string, unknown>>> {
+/** 收件箱清单的条目:只收真的要用户动手、且没进过清单的未读信(见 inboxListed.ts),摘要来自模型(一句),其余全从库里读。
+ *  listed = 这次点名的信里,因为提过而被拿掉的条数(拿来写拒绝理由)。 */
+export async function inboxListItems(userId: string, items: Array<{ id?: unknown; note?: unknown }>, now = Date.now()): Promise<Array<Record<string, unknown>> & { listed?: number }> {
   const ids = items.map((i) => String(i?.id || '')).filter(Boolean).slice(0, MAX_LIST_ITEMS);
   if (!ids.length) return [];
   const rows = await query<any[]>(
-    `SELECT id, title, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+    `SELECT id, title, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind, origin_broadcast_id FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
     [userId, ...ids],
   );
-  return (rows || []).filter((r) => NEEDS_USER.has(inboxCategory(r))).map((r) => {
+  const listings = await inboxListings(userId);
+  const waiting = (rows || []).filter((r) => NEEDS_USER.has(inboxCategory(r)));
+  const fresh = waiting.filter((r) => !listedBefore(r, listings, now));
+  const out: Array<Record<string, unknown>> & { listed?: number } = fresh.map((r) => {
     const note = String(items.find((i) => String(i?.id) === r.id)?.note || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    return { id: r.id, title: String(r.title || '').slice(0, 200), category: inboxCategory(r), ...(note ? { note } : {}), ...(unclaimedAttachment(r) ? { claimable: true } : {}), ...(r.expires_at ? { expires: String(r.expires_at).slice(0, 10) } : {}) };
+    // broadcastId:Extend 接管收件箱时,界面上显示的是云端那份(cloud:<它>),「打开」/「知道了」要按它找
+    return { id: r.id, title: String(r.title || '').slice(0, 200), category: inboxCategory(r), ...(note ? { note } : {}), ...(unclaimedAttachment(r) ? { claimable: true } : {}), ...(r.expires_at ? { expires: String(r.expires_at).slice(0, 10) } : {}), ...(r.origin_broadcast_id ? { broadcastId: String(r.origin_broadcast_id) } : {}) };
   });
+  out.listed = waiting.length - fresh.length;
+  return out;
 }
 
 /** 清单一天一张(和日报能合就合,别成第二个刷屏源)。 */
@@ -151,32 +175,45 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   try {
     const nowUtc = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await query<any[]>(
-      `SELECT body, sender_kind, sender_id, thread, attachments, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) LIMIT 300`,
+      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) LIMIT 300`,
       [userId, nowUtc],
     );
+    // 进过清单的信不再计数:简报里看不到,模型就没有由头再提(卡和纯文字私聊一起管住)。不看现在的类别 ——
+    // 升级前进过清单的退款信现在算 official,照样算提过(Codex 12-06)。
+    const listings = await inboxListings(userId);
     const counts = new Map<InboxCategory, number>();
-    for (const r of rows || []) { const c = inboxCategory(r); if (!cfg.inboxIgnored.includes(c)) counts.set(c, (counts.get(c) || 0) + 1); }
-    if (!counts.size) return '';
-    const parts = [`[Inbox] Unread: ${[...counts].map(([c, n]) => `${c} ${n}`).join(', ')}. Use inbox_read for titles and ids.`];
-    const has = (c: InboxCategory): boolean => (counts.get(c) || 0) > 0;
+    for (const r of rows || []) {
+      const c = inboxCategory(r);
+      if (c === 'quota-pause' || cfg.inboxIgnored.includes(c)) continue;
+      if (listedBefore(r, listings, now)) continue;
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
     const asked = await query<any[]>(`SELECT target_key, kind, status, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('inbox-ask', 'inbox-list', 'channel')`, [userId]);
-    if ([...NEEDS_USER].some(has) && !(await inboxListBlocked(userId, now))) {
-      parts.push('If a reward, feedback reply or approval is waiting, send one message_user with card {type:"inbox_list", items:[{id, note}]}: note is one short line in the user\'s language saying what they need to do. Never claim a reward yourself.');
+    // 「上一张清单两天没人理」只看最近那张:更早一张还挂着、最近一张已经处理过,不算没人理
+    const lastList = (asked || []).filter((a) => a.kind === 'inbox-list').sort((a, b) => Number(b.created_at) - Number(a.created_at))[0];
+    const stale = !!lastList && lastList.status === 'pending' && now - Number(lastList.created_at) >= CHANNEL_AFTER_MS;
+    const suggestChannel = stale && !(asked || []).some((a) => a.kind === 'channel');
+    if (!counts.size && !suggestChannel) return '';
+    const parts = counts.size ? [`[Inbox] Unread: ${[...counts].map(([c, n]) => `${c} ${n}`).join(', ')}. Use inbox_read for titles and ids.`] : ['[Inbox]'];
+    const has = (c: InboxCategory): boolean => (counts.get(c) || 0) > 0;
+    if ([...NEEDS_USER].some(has)) {
+      parts.push(await inboxListBlocked(userId, now)
+        ? 'You already sent an inbox list in the last 24 hours: leave what is waiting for the next one, and do not bring it up in a plain message.'
+        : 'If a reward, feedback reply or approval is waiting, send one message_user with card {type:"inbox_list", items:[{id, note}]}: note is one short line in the user\'s language saying what they need to do. Bring waiting mail up only with this card, not in a plain message. Never claim a reward yourself.');
     }
     for (const c of AUTO_READ_CATEGORIES) {
       if (!has(c)) continue;
       if (cfg.inboxAutoRead.includes(c)) parts.push(`The user agreed: mark ${c} mail as read with inbox_mark; no message needed.`);
       else if (!cfg.inboxIgnored.includes(c) && !(asked || []).some((a) => a.target_key === `inbox-ask:${c}`)) parts.push(`If they keep leaving ${c} mail unopened, you may ask once: message_user with card {type:"inbox_ask", category:"${c}"}, the text being the question.`);
     }
-    const stale = (asked || []).some((a) => a.kind === 'inbox-list' && a.status === 'pending' && now - Number(a.created_at) >= CHANNEL_AFTER_MS);
-    if (stale && !(asked || []).some((a) => a.kind === 'channel')) parts.push('Your last inbox list has sat untouched for two days. If they rarely open Forsion, suggest once connecting a channel so reminders reach them: message_user with card {type:"channel"}.');
+    if (suggestChannel) parts.push('Your last inbox list has sat untouched for two days. If they rarely open Forsion, suggest once connecting a channel so reminders reach them: message_user with card {type:"channel"}.');
     return `\n\n${parts.join(' ')}`;
   } catch {
     return '';
   }
 }
 
-/** 设置变更卡能碰的字段。这张表是唯一的放行名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
+/** 原作息卡能碰的字段。云端卡另有名单:权限档、文件夹、预算不在里面,模型写什么、payload 里有什么都到不了配置。 */
 const SETTINGS_FIELDS = ['heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay'] as const;
 type SettingsField = typeof SETTINGS_FIELDS[number];
 
@@ -247,7 +284,7 @@ async function editMuseMemory(userId: string, oldText: string, newText: string |
     const m = deps().brain.memory;
     const entry = (await m.getMemorySnapshot?.(userId))?.entries.find((e) => normalizeMemoryFact(e.content) === normalizeMemoryFact(oldText));
     if (entry && m.mutateMemory) await m.mutateMemory(userId, newText ? { action: 'update', id: entry.id, fact: newText } : { action: 'forget', id: entry.id });
-    else if (newText) await m.appendMemoryEntry(userId, newText, { dedup: true });
+    else if (newText && memoryUse().remember) await m.appendMemoryEntry(userId, newText, { dedup: true }); // 记住你关着:只改卡
   });
 }
 
@@ -338,7 +375,9 @@ export async function postSummaryCard(userId: string, text: string, lines: unkno
     if (proposals.askUpgrade) ledger.inc('daily_muse', 'summaryAskUpgrade');
   }
   await patchMuseOnboarding({ summaryAt: Date.now() });
-  return 'Sent. Each line is now in your memory; the user can correct or delete them, and your memory follows.';
+  return memoryUse().remember
+    ? 'Sent. Each line is now in your memory; the user can correct or delete them, and your memory follows.'
+    : 'Sent. The user turned memory off in settings, so these lines were not saved to your memory.';
 }
 
 /** 主动消息下面的「有用 / 少来点这种」:一条 [feedback] 进 Muse 的 LOG,下个周期 read_log 读得到。只认这个用户的主动消息,行文引擎自己拼。 */
@@ -421,7 +460,7 @@ export async function decideMuseCard(userId: string, id: string, action: string,
 function noteCardDecision(card: MuseCardInfo, action: string, opts: DecideOpts): void {
   if (!isCardKind(card.kind)) return;
   const dim = card.kind;
-  const field = card.result === 'gone' ? 'gone' : action;
+  const field = card.result === 'gone' ? 'gone' : (action === 'apply_cloud' || action === 'apply_routine' || action === 'apply_config') ? 'apply' : action;
   if (isLedgerField('daily_muse_card', field) && field !== 'created' && !isGaugeField(field) && field !== 'decideSecTotal' && field !== 'decidedRemote') {
     ledger.inc('daily_muse_card', field as 'accept', { dim });
   }
@@ -493,8 +532,24 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
     }
     case 'inbox-list': {
       if (action === 'ack') {
-        if (!(await settle(userId, id, 'done', 'ack'))) return gone;
-        await appendMuseFeedback(userId, '[feedback] inbox list acknowledged by user');
+        // 「知道了」= 看过了(12-06 用户定):卡上还没处理的信一并标已读,收件箱的红点跟着少。效果在 CAS 之后做、读收卡后的 payload
+        // (逐条处理可能刚落);标不上就把卡放回待处理,别回成功又在日志里说标了(Codex 12-06)。
+        // 用户自己标的(read_by 清空),Muse 的撤回动不了;只碰还未读的。没领的奖励不标:它还要靠到期前最后一天那次提醒。
+        const marked = await settleThen(userId, id, 'done', 'ack', async () => {
+          const now = await getMuseCard(userId, id);
+          const open = (Array.isArray(now?.payload?.items) ? now!.payload.items : [])
+            .filter((i: any) => !i?.handled && typeof i?.id === 'string' && i.id).map((i: any) => String(i.id));
+          if (!open.length) return;
+          const rows = await query<any[]>(`SELECT id, attachments FROM inbox_messages WHERE user_id = ? AND read_at IS NULL AND id IN (${open.map(() => '?').join(',')})`, [userId, ...open]);
+          const ids = (rows || []).filter((r) => !unclaimedAttachment(r)).map((r) => String(r.id));
+          if (!ids.length) return;
+          await query(
+            `UPDATE inbox_messages SET read_at = ?, read_by = NULL WHERE user_id = ? AND read_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+            [new Date().toISOString().slice(0, 19).replace('T', ' '), userId, ...ids],
+          );
+        });
+        if (!marked) return gone;
+        await appendMuseFeedback(userId, '[feedback] inbox list acknowledged by user; those mails are now read, do not bring them up again');
         break;
       }
       if (action !== 'item' || !opts.messageId) return bad;
@@ -518,10 +573,56 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
       break;
     }
     case 'settings': {
-      if (action === 'apply') {
+      const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
+      const routine = card.payload.routineProposal;
+      const config = card.payload.configProposal;
+      if (config && (opts.remote || !configVisible(card.payload)))
+        return { ok: false, status: 403, error: 'local_only', detail: 'Review on the originating computer and account.' };
+      if ((card.payload.cloudProposal || routine || config) && action !== 'dismiss') {
+        if (action !== (config ? 'apply_config' : routine ? 'apply_routine' : 'apply_cloud')) return bad;
+        if (opts.remote) return { ok: false, status: 403, error: 'local_only', detail: 'Confirm on this computer.' };
+        try {
+          // Never commit a success receipt before the preference write returns. A crash
+          // after the file write leaves a pending card whose old snapshot cannot replay.
+          const host = deps().host;
+          if (!host.transactionSync) return { ok: false, status: 403, error: 'local_only', detail: 'Local transaction required.' };
+          const writeConfig = config && await configConfirmation(card.payload, opts.expected);
+          const applied = host.transactionSync(run => {
+            const rows = run(
+              `UPDATE muse_cards SET status = 'done', result = 'applied', decided_at = ?
+               WHERE id = ? AND user_id = ? AND kind = 'settings' AND status = 'pending' AND payload = ? RETURNING id`,
+              [Date.now(), id, userId, JSON.stringify(card.payload)],
+            );
+            if (!rows.length) return false;
+            if (writeConfig) writeConfig();
+            else {
+              const confirm = routine ? confirmedRoutinePatch : confirmedCloudPatch;
+              updateMuseConfig(cur => confirm(cur, card.payload));
+            }
+            return true;
+          });
+          if (!applied) return gone;
+        } catch (e) {
+          if (!(e instanceof ProposalChanged)) throw e;
+          return changed;
+        }
+        const topic = config ? `Muse setting ${config.key}` : routine ? 'Muse routine' : 'Muse cloud preferences';
+        await appendMuseFeedback(userId, `[feedback] user confirmed ${topic}.`);
+      } else if (action === 'apply') {
         // 再过一遍名单:payload 是这张卡发出时存的,配置可能已经变了,也别信它里面只有这几个键
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});
-        if (!(await settleThen(userId, id, 'done', 'applied', () => { if (wanted.changes.length) updateMuseConfig(() => wanted.patch); }))) return gone;
+        try {
+          if (!(await settleThen(userId, id, 'done', 'applied', () => {
+            if (wanted.changes.length || card.payload?.patch?.heartbeatMinutes !== undefined) updateMuseConfig(cur => {
+              // An older fixed-interval card cannot silently opt out of cloud management.
+              if (card.payload?.patch?.heartbeatMinutes !== undefined && cur.heartbeatMode === 'cloud') throw new ProposalChanged();
+              return wanted.patch;
+            });
+          }))) return gone;
+        } catch (e) {
+          if (e instanceof ProposalChanged) return changed;
+          throw e;
+        }
         await appendMuseFeedback(userId, `[feedback] settings change applied by user: ${wanted.changes.map((c) => `${c.field} → ${JSON.stringify(c.to)}`).join(', ') || 'already in place'}`);
       } else if (action === 'dismiss') {
         if (!(await settle(userId, id, 'dismissed', 'dismissed'))) return gone;

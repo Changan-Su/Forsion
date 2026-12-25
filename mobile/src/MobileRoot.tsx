@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useSpaceAmbient } from '@/theme/spaceAmbient'
 import { amadeusAvailable } from '@/features/runtime'
 /**
@@ -12,9 +13,11 @@ import { amadeusAvailable } from '@/features/runtime'
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { App as CapApp } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
 import { useApp } from '@/stores/appStore'
 import { useTheme, useVisualTheme } from '@/stores/themeStore'
 import { useBootstrap } from '@/stores/bootstrap'
+import { QuickHost } from './quickAccess'
 import { SettingsModal } from '@/components/SettingsModal'
 import { MarketModal } from '@/components/MarketModal'
 import { PluginOnboardingHost } from '@/components/PluginOnboardingModal'
@@ -26,8 +29,9 @@ import { TermsUpdateHost } from '@/components/TermsUpdateDialog'
 import { setPopupsBlocked } from '@/stores/popupQueue'
 import { AmadeusOverlays } from '@/amadeusOverlays'
 import { AchievementToast } from '@/achievements/AchievementToast'
+import { useAchievementsShown } from '@/achievementsEntry'
 import { AchievementsModal } from '@/achievements/AchievementsModal'
-import { FeedbackModal } from '@/components/FeedbackModal'
+import { FeedbackModal, requestFeedbackClose } from '@/components/FeedbackModal'
 import { VoiceCallBar } from '@/mini/VoiceCallView'
 import { getCallLayer, openCallLayer, subscribeCallLayer } from '@/services/realtimeCall'
 import { readTanguShell, TanguBtwHost } from '@/amadeus/plugins/tanguSeam'
@@ -37,14 +41,17 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
 import { CommandPalette } from '@lcl/engine/CommandPalette'
+import { finishRestoreLanding } from './restoreSnapshot'
+import { useWindowSpace } from '@/useWindowSpace'
 import { buildDefaultLayout } from '@/bootstrapEngine'
 import { MobileUnitsSheet, useUnitsSheet } from './UnitsSheet'
-import { exitHint, onBackGesture } from './nativeBack'
+import { exitHint, onBackGesture, yieldEdges } from './nativeBack'
+import { installBoardEdge } from './boardEdge'
 import { BrowserChrome, browserChromeInstalled } from './browserChrome'
 import { installBrowserBack, type BrowserBackPlan } from './browserBack'
 import { subscribeBrowserSheet } from './browserSheet'
@@ -63,7 +70,8 @@ let exitArmedAt = 0
 function leaveOrHome(): void {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
   const home = spaces[0]?.id
-  if (home && activeSpaceId !== home && spaces.some((x) => x.id === activeSpaceId)) { setActiveSpace(home); return }
+  if (!WINDOW_SPACE_ID && home && activeSpaceId !== home && spaces.some((x) => x.id === activeSpaceId)) { setActiveSpace(home); return }
+  if (Capacitor.getPlatform() === 'ios') return // iOS 不许 App 自己退到后台:主页上的侧滑什么都不做
   const now = Date.now()
   if (now - exitArmedAt < EXIT_WINDOW_MS || !exitHint()) { exitArmedAt = 0; void CapApp.minimizeApp(); return }
   exitArmedAt = now
@@ -80,7 +88,7 @@ function closePhonePageToHome(): void {
  *     壳和各浮层靠 `forsion:mobile-back` 接返回 —— 先派一个 `detail.probe` 的,监听方只答「我接」不动手。 */
 function rootBack(): BrowserBackPlan {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
-  return { run: leaveOrHome, boundary: !spaces[0] || activeSpaceId === spaces[0].id }
+  return { run: leaveOrHome, boundary: !!WINDOW_SPACE_ID || !spaces[0] || activeSpaceId === spaces[0].id }
 }
 
 function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
@@ -107,7 +115,7 @@ function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
   if (shell?.btwPageVisible(app.activeId)) return { run: () => shell.closeBtwPage() }
   // 应用市场全屏页(详情页开着时,MarketModal 自己在 forsion:mobile-back 里先退回列表)
   // 反馈全屏页(入口:「⋯」里的反馈、命令面板、输入框的 /feedback;通道由 Forsion Extend 交来,见 feedbackChannel.ts)
-  if (app.feedbackOpen) return { run: () => app.closeFeedback() }
+  if (app.feedbackOpen) return { run: requestFeedbackClose }
   if (app.marketOpen) return { run: () => app.closeMarket() }
   if (app.settingsOpen) return { run: () => app.closeSettings() }
   const ws = useWorkspace.getState()
@@ -152,7 +160,7 @@ function planBack(): BrowserBackPlan & { slide?: 'left' | 'right' } {
 
 function useBrowserBack(): void {
   useEffect(() => {
-    if (!browserChromeInstalled()) return
+    if (!browserChromeInstalled() || Capacitor.isNativePlatform()) return // iOS App 的返回走 useNativeBack,不占浏览历史
     return installBrowserBack(planBack, (changed) => {
       // Subscribe to navigation inputs, not streamed message content. Menu-local navigation asks the
       // same cancellable back event as Android; its sheet presenter reports opening/closing here.
@@ -161,7 +169,7 @@ function useBrowserBack(): void {
       window.addEventListener('forsion:mobile-list-back-change', changed)
       const offs = [
         () => window.removeEventListener('forsion:mobile-list-back-change', changed),
-        useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
+        subscribePreview(changed), useWorkspace.subscribe(changed), useNav.subscribe(changed), useSpaceStore.subscribe(changed), usePhonePage.subscribe(changed), subscribeReturnTrip(changed),
         useQuickFind.subscribe(changed), readTanguShell()?.subscribeBtw(changed) ?? (() => {}), subscribeBrowserSheet(changed),
         useCommandStore.subscribe((s, prev) => { if (s.paletteOpen !== prev.paletteOpen) changed() }),
         useFind.subscribe((s, prev) => { if (s.open !== prev.open) changed() }),
@@ -174,29 +182,42 @@ function useBrowserBack(): void {
   }, [])
 }
 
-/** Android 系统返回(实体键/全面屏侧滑手势)接管:壳内 sheet→浮层→抽屉→tab 内后退→关视图→回主页→提示→挂起。
+/** 系统返回接管(Android 实体键 / 全面屏侧滑手势;iOS 从左边缘侧滑,NativeBackPlugin.swift 报同样的过程):壳内 sheet→浮层→抽屉→tab 内后退→关视图→回主页→提示→挂起。
  *  此前无人监听 backButton,返回手势直接把 app 退到后台——「侧滑返回没反应」的根因。
  *  Manifest 已开 enableOnBackInvokedCallback(Capacitor App 插件走 androidx OnBackPressedDispatcher,自动桥到新 API)。
  *  手势进行中(Android 14 起系统才报,见 nativeBack.ts):这一下返回要是「滑开 / 收起一侧面板」(回列表、关抽屉),
  *  面板跟着手指走,和页内横滑同一个画法(lcl 的 drawerPreview);别的返回(关浮层、页内后退、回主页)过程中不动。
+ *  从白板画布的边上起笔被系统当成返回时,这一下什么都不做、也不画预览(boardEdge.ts)。
  *  ⚠️ 系统自己的「返回桌面」预览动画在这里**不会出现**(2026-10-13 模拟器实测,Android 15):返回回调一直启用着,
  *     系统就不画预览,连链底那一档也不画 —— 挂起是我们自己调 minimizeApp 做的。 */
-function useAndroidBack(): void {
+function useNativeBack(): void {
   useEffect(() => {
     if (!window.tangu?.mobile) return // 仅原生壳;浏览器无此事件
     let sliding: 'left' | 'right' | null = null
+    let held = false // 这个手势起手时画布上正有一笔:松手前那一笔就算写完了,这一下仍不离开白板
     const stop = (): void => { if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const board = installBoardEdge(yieldEdges, (cb) => {
+      const offs = [useWorkspace.subscribe(cb), useSpaceStore.subscribe(cb), usePhonePage.subscribe(cb)]
+      return () => { offs.forEach((off) => off()) }
+    })
     const offGesture = onBackGesture((e) => {
+      if (e.phase === 'elsewhere') { board.touchElsewhere(); return }
       if (e.phase === 'start') {
         stop() // 上一个手势没等到收尾(系统没报取消)→ 先弹回去,不然它的中间态一直留在屏上、下一次也起不了手
+        held = board.holdsBack()
+        if (held) return
         const side = planBack().slide
         sliding = side && drawerPreview.begin(side) ? side : null
       } else if (e.phase === 'progress') {
         // 走了多远:从哪条边进来就按离那条边多远算(左边进来 = 手指的横向位置)
         if (sliding && typeof e.x === 'number') drawerPreview.move(e.edge === 'right' ? 1 - e.x : e.x)
-      } else stop()
+      } else if (e.phase === 'commit') back()
+      else { stop(); held = false; board.settle() }
     })
-    const sub = CapApp.addListener('backButton', () => {
+    const back = (): void => {
+      const stay = held || board.holdsBack()
+      held = false
+      if (stay) { stop(); board.settle(); return }
       // 松手这一刻重新算一遍,不用起手时的那份:手指按着的这段时间里可能弹出了别的东西(搜索面板、审批、浮层),
       // 那一下返回该先关它 —— 和系统不报手势过程的版本(只在松手时算一次)是同一个结果。
       const plan = planBack()
@@ -208,11 +229,12 @@ function useAndroidBack(): void {
         drawerPreview.end(false)
       }
       plan.run()
-    })
+    }
+    const sub = CapApp.addListener('backButton', back)
     // 手势到一半 App 被切到后台:系统不保证报取消,回来时面板不能还停在半路
     const onHide = (): void => { if (document.hidden) stop() }
     document.addEventListener('visibilitychange', onHide)
-    return () => { offGesture(); document.removeEventListener('visibilitychange', onHide); void sub.then((h) => h.remove()) }
+    return () => { offGesture(); board.dispose(); document.removeEventListener('visibilitychange', onHide); void sub.then((h) => h.remove()) }
   }, [])
 }
 
@@ -227,7 +249,7 @@ const subscribeBtwPage = (cb: () => void): (() => void) => readTanguShell()?.sub
 
 export function MobileRoot() {
   useBootstrap()
-  useAndroidBack()
+  useNativeBack()
   useBrowserBack()
   // 整页(设置 / 商店 / 反馈 / 成就)盖上来时,底下那一面开着的页内查找条跟着收:它的层级比整页高,留着就浮在整页上面,
   // 找的却是被盖住的那一面,返回键还得先经过整页自己的层级才轮到它。
@@ -271,6 +293,7 @@ export function MobileRoot() {
   })))
   const activeSession = a.sessions.find((s) => s.id === a.activeId) || a.archivedSessions.find((s) => s.id === a.activeId) || null
   const unitsOpen = useUnitsSheet((s) => s.open)
+  const achievementsShown = useAchievementsShown() // 成就入口缺省隐藏,解锁 toast 跟着它
   const callLayer = useSyncExternalStore(subscribeCallLayer, getCallLayer)
   const btwPage = useSyncExternalStore(subscribeBtwPage, () => readTanguShell()?.btwPageVisible(a.activeId) ?? false)
   useNativeChromeClaim(a.onboarding || a.achievementsOpen || a.feedbackOpen || unitsOpen || btwPage ? CHROME_HIDDEN : null)
@@ -278,13 +301,20 @@ export function MobileRoot() {
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
   // 原生外壳(Android)把账号入口画成顶栏右侧的头像,左栏底部那一排不再渲染 —— 账号卡在这儿隐身挂着:
   // 它自管登录态与菜单,头像显示什么、点了做什么由它发布(services/accountChip.ts → mobile/src/nativeChrome.ts)。
+  const spaceState = useWindowSpace()
+  useEffect(() => {
+    if (spaceState === 'plain' || spaceState === 'ready') finishRestoreLanding()
+  }, [spaceState])
+  const { t } = useI18n()
   const nativeSpaces = useNativeChromeSpaces()
   const AccountC = useRibbonStore((s) => s.items.find((i) => i.id === 'rb-account'))?.component
 
   return (
     <>
       <div className="shell-host">
-        <SingleColumnHost dark={visualTheme.mode === 'dark'} buildDefault={buildDefaultLayout} />
+        {spaceState === 'stuck' && <p role="status">{t('spaceWindow.stuck')}</p>}
+        {(spaceState === 'plain' || spaceState === 'ready') &&
+          <SingleColumnHost dark={visualTheme.mode === 'dark'} buildDefault={buildDefaultLayout} />}
       </div>
       {nativeSpaces && AccountC && <div hidden><AccountC expanded={false} /></div>}
       {browserChromeInstalled() && <BrowserChrome />}
@@ -297,7 +327,7 @@ export function MobileRoot() {
 
       {/* 下面三个的共同点:它们在移动端都点得到,不挂宿主就是「点完没有任何东西渲染」的静默死按钮
           (状态置了 true,宿主不在),不是「移动端没这功能」。到达路径两种:
-           · rb-achievements / rb-cmd 无条件注册,SingleColumnHost 的「⋯」菜单把所有 side:'bottom'
+           · rb-cmd 无条件注册、rb-achievements 在开发者选项打开「显示成就」后注册(achievementsEntry),SingleColumnHost 的「⋯」菜单把所有 side:'bottom'
              的 ribbon 项原样搬上来并调 onClick;
            · QuickFind 的 ribbon 项已撤(2026-08-31,见 bootstrapEngine 那段注释),但它仍从
              `quick-find` 命令(⋯ → 命令)与仪表盘的 openPicker 进来 —— **别跟着一起删**。 */}
@@ -312,6 +342,7 @@ export function MobileRoot() {
           返回键也不归它管 —— 挂断只走条上的按钮。设置 / 商店这类整屏页(z 50)盖在它上面,电话不断。 */}
       {callLayer && <VoiceCallBar params={callLayer} onClose={() => openCallLayer(null)} />}
 
+      <QuickHost />
       <AnimatePresence>
         {a.achievementsOpen && (
           <motion.div
@@ -437,7 +468,7 @@ export function MobileRoot() {
       {/* 插件就绪检查卡(带 requires 的插件刚装好 / 手动启用时弹):全屏二级页开着时延后,回到主界面再出(同桌面 Root)。 */}
       {!a.settingsOpen && !a.marketOpen && !a.onboarding && <PluginOnboardingHost />}
 
-      <AchievementToast onOpen={() => useApp.getState().openAchievements()} />
+      {achievementsShown && <AchievementToast onOpen={() => useApp.getState().openAchievements()} />}
 
       {/* 旧 .toast-wrap 已随 appStore.toasts 一起下线;通知统一走 notificationStore + NotificationHost。
           phone:窄于 640 时改成状态栏下的一条横幅(有原生外壳由原生层画),宽了照桌面放右上角。 */}

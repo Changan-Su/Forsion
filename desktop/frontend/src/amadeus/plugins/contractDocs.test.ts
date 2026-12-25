@@ -13,14 +13,18 @@
  *     涉及它的两条断言按存在性门控(HAS_GUIDE):本机照跑,CI 显式 skip,不静默混过去。
  * 只查「提到没提到」,不查措辞 —— 这是漂移探针,不是文风警察。
  */
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
-const HERE = path.dirname(new URL(import.meta.url).pathname)
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 const TYPES = path.resolve(HERE, 'types.ts')
 const SKILL = path.resolve(HERE, '../../../../../tangu-agent/skills/forsion-plugin/SKILL.md')
-const GUIDE = path.resolve(HERE, '../../../../../../docs/Function/生态内容制作指南.md')
+const parent = path.resolve(HERE, '../../../../../..')
+const workspace = path.basename(parent) === '.worktrees' && existsSync(path.join(parent, '..', 'repos.tsv'))
+  ? path.dirname(parent) : parent
+const GUIDE = path.join(workspace, 'docs/Function/生态内容制作指南.md')
 
 function membersOf(src: string, iface: string): string[] {
   const start = src.indexOf(`export interface ${iface} `)
@@ -60,6 +64,62 @@ describe('插件契约 ↔ 作者手册漂移', () => {
     expect(members.length).toBeGreaterThan(10)
     const missing = members.filter((m) => !skill.includes(m))
     expect(missing, `手册没提这些接缝:${missing.join(', ')}`).toEqual([])
+  })
+
+  it('documents the five exact host paths in both manuals and the author skill', () => {
+    expect(types).toMatch(/export interface PluginContext \{[^}]*\breadonly host\?: PluginHost\b/)
+    const host = types.split('export interface PluginHost {')[1]?.split('\n}')[0]
+    const manuals = ['plugin-development.md', 'plugin-development.en.md'].map(name =>
+      readFileSync(path.resolve(HERE, '../../../../../docs/customization', name), 'utf8'))
+    for (const group of ['commands', 'signals', 'data', 'ui', 'menu']) {
+      expect(host).toMatch(new RegExp(`^  readonly ${group}:`, 'm'))
+      for (const text of [...manuals, skill]) expect(text).toMatch(new RegExp(`\\bctx\\.host\\.${group}\\b`))
+    }
+    for (const text of [...manuals, skill]) {
+      expect(text).toContain('ctx.host.ui.surface === ctx.ui')
+      expect(text).toContain('ctx.bases[packageId]')
+      expect(text).toContain('hostApi')
+      expect(text).toContain('peekPluginData')
+      expect(text).toContain('addonDataAccess')
+    }
+  })
+
+  const manual = (suffix = '') => readFileSync(path.resolve(HERE,
+    '../../../../../docs/customization/plugin-development' + suffix + '.md'), 'utf8')
+  it('pins the same runnable deep declaration in both manuals and names its fields in the author skill', async () => {
+    const { prepareDeepTrial } = await import('../../../../shared/addonDeepSource')
+    const examples = [manual(), manual('.en')].map(text => {
+      const example = [...text.matchAll(/```json\n([\s\S]*?)\n```/g)].find(m => m[1].includes('"bodySha256"'))
+      expect(example).toBeDefined()
+      const code = [...text.matchAll(/```js\n([\s\S]*?)\n```/g)].find(m => m[1].startsWith('const CAP ='))?.[1]
+      expect(code).toContain('asNumber(amount, 1)')
+      return { addon: JSON.parse(example![1]), code }
+    })
+    expect(examples[0]).toEqual(examples[1])
+    const { addon, code } = examples[0]
+    const trial = await prepareDeepTrial(addon, {
+      manifest: { id: 'reading', version: '1.2.0', main: 'main.js' },
+      runtimeId: 'reading', signed: false, entry: new TextEncoder().encode(code),
+    })
+    expect(trial).toMatchObject({ ok: true, samples: [{ input: 10.6, before: 11, after: 9 }] })
+    for (const text of [manual(), manual('.en'), readFileSync(path.join(REFS, 'addons.md'), 'utf8')]) {
+      for (const field of ['deep.requires', 'internals-raw', 'topLevelConstArrow', 'topLevelFunction', 'bodySha256',
+        'originalDays', 'deep.samples', 'extensible.deep: false', 'mutable-closure', 'samples-not-callable', 'declaration-changed']) expect(text).toContain(field)
+    }
+  })
+  it('documents per-instance legacy records in both manuals', () => {
+    expect(manual().includes('按实例记录')).toBe(true)
+    expect(/legacy attempts .*each instance/.test(manual('.en'))).toBe(true)
+  })
+
+  it('documents the identity fallback in the Chinese manual', () => {
+    expect(/签发失败.*`ctx\.host`.*可用.*功能照常.*走旧接口.*可能.*记录/.test(manual())).toBe(true)
+  })
+  it.each(['manual', 'more-host-apis', 'plugin-storage', 'addons'])('documents the identity fallback in %s', name => {
+    const text = name === 'manual' ? manual('.en') : readFileSync(path.join(REFS, name + '.md'), 'utf8')
+    const paragraph = text.split(/\n\n/).find(p => p.includes('cannot issue an identity'))
+    expect(paragraph).toMatch(/`ctx\.host` remains available .*work as usual/)
+    expect(paragraph).toMatch(/use the legacy bridge .*may appear in legacy access records/)
   })
 
   it('①b CommandContribution 每个字段都在 SKILL.md 露过面', () => {

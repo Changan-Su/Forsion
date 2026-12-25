@@ -9,6 +9,7 @@ import {
   reflowPoint,
   stripRect,
   writeBoard,
+  withToolChanges,
   readBoard,
   DEFAULT_BOARD,
   MARGIN,
@@ -232,5 +233,31 @@ describe('grid routing', () => {
     expect(engineDirection('both')).toEqual({ horizontal: true, vertical: true })
     expect(engineGridColor(100)).toEqual({ Bold: 'rgba(204, 204, 204, 1)', Regular: 'rgba(229, 229, 229, 1)' })
     expect(engineGridColor(1).Regular).toBe('rgba(229, 229, 229, 0.1)')
+  })
+})
+
+describe('per-drawing tool settings', () => {
+  const oldFile = blankDrawing(BLANK_SCENE_JSON)
+  it('patches only the settings mapping and accepts a multiline mapping from another editor', () => {
+    const legacy = oldFile.replace('tags: [excalidraw]', 'tags: [excalidraw]\nforsion-drawing-tools:\n  futureSetting: 7\n# a comment can start in column zero\n  currentItemOpacity: 0')
+    const saved = withToolChanges(legacy, { currentItemStrokeWidthKey: 'thin' })
+    expect(readBoard(saved).tools).toEqual({ currentItemStrokeWidthKey: 'thin', currentItemOpacity: 0, futureSetting: 7 })
+    expect(parseDrawing(saved)).toEqual(parseDrawing(oldFile))
+    expect(withToolChanges(saved, { currentItemOpacity: 0 })).toBe(saved)
+    expect(writeBoard(saved, { ...readBoard(saved), paper: 'A4' })).toContain('futureSetting')
+    const quoted = legacy.replace('forsion-drawing-tools:', '"forsion-drawing-tools":')
+    const updated = withToolChanges(quoted, { locked: true })
+    expect(readBoard(updated).tools).toEqual({ currentItemOpacity: 0, futureSetting: 7, locked: true })
+    expect(updated.match(/forsion-drawing-tools/g)).toHaveLength(1)
+  })
+  it('preserves an unreadable settings entry and supports an older drawing without frontmatter', () => {
+    const bad = oldFile.replace('tags: [excalidraw]', 'forsion-drawing-tools: [broken')
+    expect(readBoard(bad).tools).toBeUndefined()
+    expect(() => withToolChanges(bad, { locked: true })).toThrow(/Unreadable/)
+    const bare = oldFile.slice(oldFile.indexOf('## Drawing') - 1)
+    expect(parseDrawing(withToolChanges(bare, { locked: false }))).toEqual(parseDrawing(bare))
+    const emptyHeader = '---\r\n---\r\n' + bare
+    expect(withToolChanges(emptyHeader, { locked: false })).toBe('---\r\nforsion-drawing-tools: {"locked":false}\r\n---\r\n' + bare)
+    expect(() => withToolChanges('---\nunfinished: true\n' + bare, { locked: true })).toThrow(/Unreadable/)
   })
 })

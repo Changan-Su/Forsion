@@ -2,11 +2,12 @@
  *  手机这轮不做。中间是主页组件(时钟、输入框、下排、Space 坞)的上下顺序:时钟和坞能拿掉(回收纳的「主页组件」),输入框只能挪。
  *  下排 4 格,一张卡占 1 或 2 格;近况卡是内置的一张,占满 4 格 —— 老用户什么都不改看到的就是今天的主页。
  *  左右栏各最多 3 张。存的是 id:`builtin:status`(近况卡)、`builtin:<种类>`(宿主内置卡)、`plugin:<插件 id>/<卡 id>`(插件卡)
- *  或 Agent 做的小组件 id(w_…);对不上的画的时候跳过,不替用户补位。
+ *  或 Agent 做的小组件 id(w_…),或插件组件的引用键(pw:…,组件 id + 参数,见 shared/amadeus/componentRef.ts);对不上的画的时候跳过,不替用户补位。
  *  从没存过的(新装 / 没动过主页的老用户)= 方案 A(11-07 定):右栏 今天 / 待办 / 卜算子·建议;用户动过一次就照存的来。 */
 import { useSyncExternalStore } from 'react'
 import { registerMessages } from '../i18n'
 import { countTelemetry } from '../telemetrySend'
+import { isComponentKey } from '@amadeus-shared/componentRef'
 
 // 命令「编辑主页」的标题在启动时就要(bootstrapEngine 注册),所以登记在这里而不是 HomeWidgetParts.tsx
 registerMessages({ 'home.edit': { zh: '编辑主页', en: 'Edit Home' } })
@@ -41,7 +42,7 @@ export const CALENDAR_TODAY = pluginWidgetId('forsion-calendar', 'today')
 export const CALENDAR_TODO = pluginWidgetId('forsion-calendar', 'todo')
 export const DEFAULT_HOME_LAYOUT: HomeLayout = { left: [], center: [...HOME_PARTS], row: [{ id: STATUS_CARD, w: 4 }], right: [CALENDAR_TODAY, CALENDAR_TODO, MUSE_CARD] }
 
-const isId = (x: unknown): x is string => typeof x === 'string' && (x === STATUS_CARD || isBuiltinWidget(x) || PLUGIN_ID.test(x) || /^w_[A-Za-z0-9_-]{1,64}$/.test(x))
+const isId = (x: unknown): x is string => typeof x === 'string' && (x === STATUS_CARD || isBuiltinWidget(x) || PLUGIN_ID.test(x) || /^w_[A-Za-z0-9_-]{1,64}$/.test(x) || isComponentKey(x))
 
 /** 存的那份 → 合法的一份:去重、限量、composer 必在。读不懂 = 缺省(ponytail: 本机摆放坏了没法救,缺省就是今天的主页)。 */
 export function sanitizeHomeLayout(raw: unknown): HomeLayout {

@@ -3,6 +3,9 @@
 // themes) that the UI subscribes to. Built-in plugins are registered on init(); external
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
+import { holdModeCards, installChatModeRenders, isPluginModeId, parseChatModeRender, releaseModeCards } from '../../views/chatModes'
+import { pluginAssetUrl } from '../../../../shared/pluginAssetPath'
+import { refreshAccountQuota } from '../../services/accountQuota'
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
 import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
@@ -13,16 +16,19 @@ import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
 import { markPluginSurface } from './pluginSurfaces'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
+import { memberAccent } from './memberAccent'
 import { registerAppearance, clearPluginAppearance, useAppearance } from '../../appearance/store'
 
 // Trust model: external plugins run with the curated `ctx.app` API (and, like Obsidian,
 // full renderer scope). Only install plugins you trust.
 
 import { create } from 'zustand'
+import { normalizeWidget } from './widgetFaces'
+import { onOpenTarget, openSpaceWithTarget } from './openTargets'
 import { toAssetUrl } from '@amadeus-shared/assets'
 import { pluginHostPath } from './hostPaths'
 import { ownedChannelPatch, pluginRequestPath, type ChannelOwnership, type PluginRequestOptions } from './engineRequest'
-import { request as engineJsonRequest } from '../../services/backendService'
+import { request as engineJsonRequest, pluginModesGateOpen } from '../../services/backendService'
 
 /** Mini / 浮层的身份:去空白、限长;空 = 没有。 */
 const cleanKey = (key: unknown): string | undefined => (typeof key === 'string' ? key.trim().slice(0, 128) || undefined : undefined)
@@ -47,7 +53,12 @@ const hostTangu = (): typeof window.tangu => (typeof window !== 'undefined' ? wi
  *  规则存在引擎的本机档案里(/agent/special/* 只在 hostExec 的引擎上有),手机接的是云端引擎 —— 那边一律答 404。
  *  闸看宿主的**静态声明**(executionCapabilities.host === false),不看 hostExecution():后者在桌面要等配置
  *  读回来才准,插件 setup 时往往还没到。桌面主进程不声明这一项 = 照旧注入。 */
-const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+export const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
+/** 本机引擎(经 tanguSeam 的 waitBackend 现取主进程配置;设备页投射时 homeTarget() 是别的机器)。等不到 = null。插件随包模板的界面用。 */
+export async function localEngineTarget(timeoutMs: number): Promise<EngineTarget | null> {
+  const cfg = (await readTangu()?.waitBackend?.(timeoutMs)) ?? null
+  return cfg ? connectionTarget(cfg) : null
+}
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
 import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
@@ -55,9 +66,11 @@ import { isPluginCreated, markPluginCreated } from './pluginCreated'
 import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
+import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
+import { registerFeed } from './databaseCore'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
-import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
+import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES, pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 import { isHostPath } from '@amadeus-shared/pdfLink'
 import { claimHostMount, createBlockSurface, mountHostReact } from './blockSurface'
 import { addEditorExtension, clearEditorExtensions } from './editorExtensions'
@@ -83,11 +96,11 @@ import { defineMessages, hostListSource, isPluginText, pluginText } from './plug
 import { checkPluginIcon, pluginIconElement } from './pluginIcon'
 import { pluginListEmpty, setHostListEmpty } from '../../views/hostListEmpty'
 import { createDropIndicator, land as landDrop, landCancel, landWhenMoved } from '@lcl/engine/dropIndicator'
-import { openObject, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
+import { openPanel, useCommandStore, useSpaceStore, nativeHaptic, nativeHapticAvailable, claimNativeChrome, listFirstNow, nativeChromeInstalled, useWorkspace } from '@lcl/engine'
 import { AUTO_WORK_FOLDER_KEY, pluginDisplayName } from './display'
 // 自动化播种 / 禁用即关规则:backendService 依赖图干净(http / agentRunService / localInbox,均不引 appStore),
 // 可静态 import;cfg 必须经 tanguSeam 探针的 waitBackend 拿(appStore 与本模块有 import 环)。
-import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, postInboxMessage, registerAutomationTrigger, saveMuseTrigger, setPluginEnabled, unregisterAutomationTrigger } from '../../services/backendService'
+import { emitAutomationTrigger, getMuseTriggers, listPlugins, patchInboxMessage, pluginAddonsCall, postInboxMessage, registerAutomationTrigger, rescanPlugins, saveMuseTrigger, setPluginEnabled, switchPluginTemplates, unregisterAutomationTrigger } from '../../services/backendService'
 import { buildPluginTriggerUpserts, isPluginOwnedRule, normalizeVaultRel } from './pluginAutomation'
 import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
@@ -95,20 +108,28 @@ import { HUMAN_CAL } from '../store/humanCalendarIo'
 import { createDatabasesApi, createNoteTasksApi, pluginDatabasePath } from './pluginData'
 import { loadSyncedPluginData, notePluginDataEdit, notePluginDataUnverifiedWrite, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
 import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLocalPluginData } from './pluginLocalData'
+import { attachHost, withHost } from './hostContext'
+import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
+import { runTrialEntry } from '../../sandbox/deepTrial'
+import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
+import { registerCalendarSourceOpener } from './calendarSourceOpener'
 import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
 import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
+import { desktopActivityAvailable } from '../../features/runtime'
+import { connectFeed, refreshFeed, resetFeed, useFeed, type FeedSource } from '../../stores/activitySource'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
 import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
 import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
 import './hostTips' // 宿主自己的上手提示(通话键首次提示等),三端都经 pluginStore 登记
-import { invalidatePluginWidget, providePluginWidget, revokePluginWidgets } from './pluginWidgets'
+import { invalidatePluginWidget, providePluginWidget, provideWidgetDataFn, revokePluginWidgets } from './pluginWidgets'
+import { installWidgetScope } from './widgetScope'
 import { watchAccountName } from '../../services/accountName'
 import { fetchBingWallpapers } from '../../views/homepageWallpaper'
 import { getAggDb } from '../store/dbAggregateStore'
@@ -127,6 +148,7 @@ import type {
   PlatformAccountStatus,
   PluginVaultInfo,
   PluginContext,
+  PluginCalendarSourceOpener,
   PluginNetApi,
   PluginSecretsApi,
   PluginTranslationApi,
@@ -141,6 +163,7 @@ import type {
   StatusItemContribution,
   ThemeContribution,
   ToolResultRendererContribution,
+  WidgetContribution,
   ToolLabelContribution,
   ViewContribution,
   ListSourceContribution,
@@ -152,9 +175,18 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
-import { gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { pluginExtensionFields } from '@amadeus-shared/pluginSource'
+import { addonOverlayKey, EMPTY_INCOMPLETE_PLUGIN_INVENTORY, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonEngineSync, addonHeld, attachAddonEngine, attachAddonHost } from './addons/host'
+import { editDisabled, readDisabledPreference } from './pluginDisabled'
+import { commitDeepChange, dropDeepEvidence, planDeepLoads, prepareDeepLoads, type DeepLoad } from './addons/deepRuntime'
+import type { DeepChange, DeepCommitResult, DeepSurface } from '../../../../shared/addonDeep'
+import { pauseFailedDeep } from './addons/deepCheck'
+import { mountedPluginViews } from './addons/view'
+import { addonDeepEnabled, addonEngineEnabled, addonPointsEnabled, addonReplaceEnabled } from './addons/flag'
+import { capturePointMenu } from './addons/points'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
-import { dependentsOf, topoOrder, unmetDependencies, type UnmetDependency } from './pluginDeps'
+import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
 import { CHAT_BOX_CAPABILITIES } from '../../../../shared/chatBox'
 import { parseInlineMarkdown } from '../../components/chatbox/chatBoxMarkdown'
@@ -167,12 +199,17 @@ import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
 import { createStageApi } from './stageCtx'
+import { createMediaApi, mediaError } from './mediaApi'
+import { createClipboardApi } from './clipboardCtx'
+import { createFilesApi } from './filesCtx'
+import { CHAT_IMAGE_MAX_COUNT, normalizeChatImages } from '../../../../shared/chatHandoff'
 import { addRibbonAction } from './ribbonAction'
 import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
 import { compileDashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { openWebFloatingPanel } from '../../pluginPanelSeam'
-import { connectionTarget, homeTarget } from '../../services/engine/targets'
+import { announcePluginRuntimeChanged } from '../../pluginRuntimeCheck'
+import { connectionTarget, homeTarget, type EngineTarget } from '../../services/engine/targets'
 import { sendTelemetry } from '../../telemetrySend'
 import { telemetryPluginRef } from '../../telemetryPluginId'
 import { unitAuthHeader } from '../../services/unitToken'
@@ -183,6 +220,16 @@ import { TRANSLATION_PLUGIN_ID } from '../../selectionActions'
 // 宿主自己产出的用户可见文案(插件贡献的文案由插件自己带双语,见 display.ts 的语言解析单点)。
 // 命名空间 `pluginhost.*` 是本文件专属,别处不要复用。
 registerMessages({
+  'pluginhost.workRecovered': {
+    zh: '已恢复上次中断的文件写入。请核对其余文件，再决定是否继续。',
+    en: 'An interrupted file write was recovered. Check the other files before continuing.',
+  },
+  'pluginhost.workBlocked': {
+    zh: '无法确认上次保存结果。请先另存草稿，再核对工作文件。',
+    en: 'Could not confirm the last save. Back up your draft before checking the work files.',
+  },
+  'pluginhost.previewAccent': { zh: '本页试用主题色 · {name}', en: 'Preview accent in this tab · {name}' },
+  'pluginhost.restoreAccent': { zh: '恢复本页原配色 · {name}', en: 'Restore tab colors · {name}' },
   'pluginhost.workFolder.label': { zh: '工作文件夹', en: 'Working folder' },
   'pluginhost.ttsNoModel': { zh: '还没选朗读模型：在「设置 → 模型 → 语音」里选一个', en: 'No read-aloud model yet: pick one in Settings → Models → Voice' },
   'pluginhost.ttsNoModel.action': { zh: '去设置', en: 'Open settings' },
@@ -190,6 +237,11 @@ registerMessages({
     zh: '本插件替你存笔记的文件夹（相对库根；留空恢复默认 = Plugins/<英文插件 ID>）。插件自己的缓存和草稿不放这里',
     en: 'Folder in your vault where this plugin saves notes for you (relative to the vault root; leave empty to fall back to Plugins/<plugin ID>). The plugin’s own caches and drafts don’t go here',
   },
+  'pluginhost.stopNotSaved': {
+    zh: '本窗口已停用。这次没保存，重启后会恢复。',
+    en: 'Turned off in this window. This change couldn’t be saved and will be undone on restart.',
+  },
+  'pluginhost.preferenceFailed': { zh: '无法保存插件开关，已保留原来的状态。', en: 'Could not save the plug-in setting. Its previous state is unchanged.' },
   'pluginhost.setupFailed': { zh: '插件「{name}」加载失败', en: 'Plugin "{name}" failed to load' },
   'pluginhost.internalsFaulted.title': { zh: '已停用插件「{name}」', en: 'Turned off "{name}"' },
   'pluginhost.internalsFaulted': {
@@ -204,8 +256,10 @@ registerMessages({
   'pluginhost.sampleCreated':{ zh: '已创建示例插件 hello-amadeus', en: 'Created the sample plugin hello-amadeus' },
 })
 
-const DISABLED_KEY = 'amadeus.plugins.disabled'
-/** 「用户在某个窗口明确打开了 X」的一次性戳,写在偏好之前。别的窗口收到 → 清本窗记着的加载失败(重开 = 重试;
+const runningDeep = new Map<string, DeepLoad>()
+export const runningDeepPair = (baseId: string) => runningDeep.get(baseId)?.pair
+export const runningDeepAddon = (baseId: string) => runningDeep.get(baseId)?.addonId
+/** 「用户在某个窗口明确打开了 X」的一次性戳,偏好保存成功后写。别的窗口收到 → 清本窗记着的加载失败(重开 = 重试;
  *  偏好没变、或关了马上又开被合并成没变时也照样到达);主窗再记下欠它内嵌引擎插件的 true。 */
 export const PLUGIN_ENABLE_STAMP_KEY = 'amadeus.plugins.enableStamp'
 /** 主窗欠这些捆绑包内嵌引擎插件一个 true:宿主自己关掉的(父插件被关 / 在等前置),或用户明确开了捆绑包。
@@ -213,6 +267,8 @@ export const PLUGIN_ENABLE_STAMP_KEY = 'amadeus.plugins.enableStamp'
 const OWED_KEY = 'amadeus.plugins.bundleEngineOwed'
 /** 规则还没停用成功的插件(pendingDisable 的落盘那份):引擎不在时卸载,关掉 App 再开,没这份就没人记得要关,规则一直跑。 */
 const RULES_OWED_KEY = 'amadeus.plugins.rulesOwed'
+/** 停用时暂停过随包模板实例的插件(下次跑起来要 resume);resume 成了才删。 */
+const TEMPLATES_PAUSED_KEY = 'amadeus.plugins.templatesPaused'
 
 /** 外置插件来源:**unit 设备页**(B 端渲染,方案 §11.4 —— 本页就是某台设备曝出来的网页)从该设备的
  *  `unit/plugins` 面拉(相对 base:局域网直连与 server 隧道子路径同一写法);其余环境走
@@ -222,19 +278,31 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
   const unitPage = (window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__
   if (unitPage) {
     const token = (window as unknown as { __FORSION_UNIT_TOKEN__?: string }).__FORSION_UNIT_TOKEN__
-    const r = await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
-    if (!r.ok) throw new Error(`unit plugins HTTP ${r.status}`)
-    const j = (await r.json()) as { plugins?: ExternalPluginSource[] }
+    const inventory = (unitPage as { inventory?: { plugins: ExternalPluginSource[] } }).inventory
+    const r = inventory ? null : await fetch(new URL('unit/plugins', document.baseURI), { headers: unitAuthHeader(token) })
+    if (r && !r.ok) throw new Error(`unit plugins HTTP ${r.status}`)
+    const j = (r ? await r.json() : inventory) as { plugins?: ExternalPluginSource[] }
     const { APP_VERSION } = await import('../../changelog')
     // CHANGELOG 顶部允许是 `Unreleased`，兼容门禁只能消费已解析的正式版本。
     // Unit meta 与实际运行包同源，优先采用；桥缺位时才回退 CHANGELOG 真源。
     const myVersion = await window.tangu?.appVersion?.().catch(() => null) || APP_VERSION || '0.0.0'
     return (j.plugins || []).map((src) => {
-      const blocked = gatePluginManifest({ apiVersion: src.apiVersion, minAppVersion: src.minAppVersion }, myVersion) ?? src.blocked
+      const blocked = gatePluginManifest({ apiVersion: src.apiVersion, minAppVersion: src.minAppVersion, extends: src.extends }, myVersion) ?? src.blocked
       return blocked ? { ...src, blocked, code: '' } : src
     })
   }
   return amadeus.listPlugins()
+}
+
+async function readExternalInventory(): Promise<{ sources: ExternalPluginSource[]; complete: boolean }> {
+  try {
+    const sources = await resolveExternalSources()
+    return { sources, complete: !sources.some((src) => src.inventoryIncomplete) }
+  } catch (e) {
+    // A completed scan with no usable rows still needs to unload removed plugins. Other IPC errors keep the old list.
+    if (e instanceof Error && e.message.endsWith(EMPTY_INCOMPLETE_PLUGIN_INVENTORY)) return { sources: [], complete: false }
+    throw e
+  }
 }
 
 /** registerToolLabel 收进来的样子:工具名统一成去重后的名单。 */
@@ -282,6 +350,9 @@ interface PluginState {
   embedRenderers: Owned<EmbedRendererContribution>[]
   /** 插件给自己引擎半身的工具挂的原生结果卡片(ctx.registerToolResultRenderer);认领校验在 toolResultCards.ts。 */
   toolResultRenderers: Owned<ToolResultRendererContribution>[]
+  /** 插件自绘的组件(ctx.registerWidget,2026-12-19+,小组件进聊天方案 C 第一步):进组件目录、按 tools 声明挂进聊天、可固定。
+   *  形状在注册时收紧(normalizeWidget);认领同 toolResultRenderers(toolResultCards.ts)。 */
+  widgetFaces: Owned<WidgetContribution>[]
   /** 插件给自己引擎半身的工具写的过程行句子(ctx.registerToolLabel,2026-11-13+);认领同 toolResultRenderers。 */
   toolLabels: Owned<NormalizedToolLabel>[]
   fileCreators: Owned<FileCreatorContribution>[]
@@ -298,9 +369,9 @@ interface PluginState {
   /** 注册并按偏好启用一组插件;缺省 = 全部 builtins(独立版);桌面壳传自己的选择性子集。 */
   init(plugins?: AmadeusPlugin[]): void
   /** opts.quiet:调用方自己报了 plugin_lifecycle(带主进程半身的内置包开关),这里不再报。 */
-  enable(id: string, opts?: { quiet?: boolean }): void
-  /** opts.reason:用户手拨停用时选的理由(遥测 v3,可不选);opts.quiet 同上。熔断等自动停用不带。 */
-  disable(id: string, opts?: { reason?: string; quiet?: boolean }): void
+  enable(id: string, opts?: { quiet?: boolean }): boolean
+  /** opts.quiet 同上。 */
+  disable(id: string, opts?: { quiet?: boolean }): boolean
   toggle(id: string): void
   /** Reconcile another window's persisted preference without replaying user-side automation effects. */
   syncDisabledPreferences(): void
@@ -312,7 +383,7 @@ interface PluginState {
   /** force = 跳过「源码没变就不拆装」的快路(开发态显式重载用:setup 因瞬时原因抛过错时要能重试,只改了 manifest 的
    *  name / capabilities / events 时旧实例也得换掉)。strict = 来源列表读不出来时**不许装作成功**:当前若是开发副本就先拆掉
    *  (撤权优先于一切 —— 授权已经撤了而实例还握着笔记库权限,界面却报「已卸载」,这是最坏的组合),再把错误抛给调用方。 */
-  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean }): Promise<void>
+  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean; ifSetup?: AmadeusPlugin['setup'] }): Promise<void>
   /** 最近一次 setup 抛错的信息(按插件 id;成功激活即清)。Agent 自建 Space 的加载失败靠它回写给 agent。 */
   lastSetupError: Record<string, string>
   openPluginsFolder(): void
@@ -338,9 +409,17 @@ const defaultWorkFolder = (pluginId: string): string => {
 }
 
 function configuredWorkFolder(pluginId: string): string | null {
+  // The member mount is fixed by the grant. Leave the desktop preference untouched.
+  if (amadeus?.memberPluginFiles?.(pluginId)) return defaultWorkFolder(pluginId)
   let path = ''
   try { path = (localStorage.getItem(`plugin.${pluginId}.workFolder`) || '').trim().replace(/^\/+|\/+$/g, '') } catch { /* no custom setting */ }
   return path && !path.split('/').some(part => !part.trim() || part === '.' || part === '..') ? path : null
+}
+
+/** 一个生效 id 的工作文件夹(相对库根),与 ctx.app.workFolder({ preferId: true }) 同口径:用户自定义的优先,否则 `Plugins/<id>`。
+ *  内容拓展(商店的 `market-<条目 id>`,C7)放文件就按它取 —— 不按显示名、不手拼路径。 */
+export function pluginWorkFolder(pluginId: string): string {
+  return configuredWorkFolder(pluginId) ?? defaultWorkFolder(pluginId)
 }
 
 /** Use the actual plugin catalog and ownership ledger. Users may keep ordinary notes alongside plugin folders. */
@@ -551,6 +630,14 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
   })
   // 写落到原本不存在的路径 = 这个插件这一程建的(pluginCreated 账本,renamePath / movePath 的边界)。
   // 探测先于写同步发出,写完才记账;探测本身从不 reject,也不挡写。
+  const onlineVault = (): boolean => !!usePageStore.getState().vaultRoot?.startsWith('cloud://')
+  /** 文档条件提交那一组(2026-12-19)的统一入口:停用后 / 在线智库上一律 reject(不像 writeBytes 静默 resolve —— 调用方会把
+   *  「没写」当「写好了」);桥在切库途中同步抛的 vault-scope-changed 也变成 reject。 */
+  const docCall = <T>(fn: () => Promise<T>): Promise<T> => {
+    if (!ok()) return Promise.reject(new Error('plugin disabled'))
+    if (onlineVault()) return Promise.reject(new Error('Not available on an online vault'))
+    try { return Promise.resolve(fn()) } catch (e) { return Promise.reject(e) }
+  }
   const noteCreated = async (p: string, fresh: Promise<boolean>, root: string | null): Promise<void> => {
     if ((await fresh) && root && usePageStore.getState().vaultRoot === root) markPluginCreated(pluginId, p, root)
   }
@@ -567,6 +654,9 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     console.warn(`[amadeus] 插件 ${pluginId} 往智库里写了 ${path}:这像插件自己的数据(${dotted ? '点开头的隐藏文件' : '超过 5 MB 的非笔记文件'})。`
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
+  const files = amadeus?.memberPluginFiles?.(pluginId, completed => {
+    if (ok()) useUiStore.getState().notify(translate(completed ? 'pluginhost.workRecovered' : 'pluginhost.workBlocked'))
+  })
   const api: PluginAppApi = {
     get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
@@ -586,33 +676,52 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     openSearch: () => useUiStore.getState().setPalette('search'),
     // 插件层不依赖应用层 store:发窗口事件,应用层(bootstrapEngine)接住转给 openSettings
     openSettings: (target) => { if (ok() && typeof target === 'string' && target) window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: target })) },
+    ...(pluginId === 'forsion-extend' && usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked ? {
+      usageChats: async (keys: readonly string[]) => {
+        if (!ok() || !Array.isArray(keys) || keys.length > 100 || keys.some((key) => !/^[0-9a-f]{64}$/.test(key))) return []
+        const matches = await readTangu()?.usageChats?.(keys) ?? []
+        return ok() ? matches : []
+      },
+    } : {}),
     // 应用层登记的处理函数弹用卡动画。只认首方内置包,别的插件不能拿假数字弹「额度已恢复」
     showResetCardCeremony: (result) => {
       if (!ok() || !result || typeof result !== 'object') return
       if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
       resetCardCeremonyHandler?.(result)
     },
+    // 插件用完卡后让宿主重读额度(不收参数:插件写不了额度状态,只能触发重读,防覆盖的修订号照常生效)。同样只认首方内置包
+    accountQuotaChanged: () => {
+      if (!ok()) return
+      if (!usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return
+      void refreshAccountQuota()
+    },
     openSwitcher: () => useUiStore.getState().setPalette('switch'),
     ...surface.api, // 真块表面(mountBlocks/getPage/…):内置与外置插件同一份能力,见 blockSurface.tsx
     notify: (m) => useUiStore.getState().notify(m),
-    readFile: (p) => amadeus.readTextFile(p),
+    readFile: (p) => files ? files.read(p) : amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
     hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
-    writeFile: (p, text) => {
+    writeFile: addonAppWrite(pluginId, (p: string, text: string): Promise<void> => { // 插件拓展「写文件」那一路(addons/,关着原样返回)
       if (!ok()) return Promise.resolve()
       devVaultDataHint(p, String(text ?? '').length)
       const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
-      return amadeus.writeTextFile(p, text).then(() => noteCreated(p, fresh, root)).finally(dropListCache)
-    },
-    ...(amadeus?.scopedTextWrites ? {
-      writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
+      const save = files ? files.write(p, text, false) : amadeus.writeTextFile(p, text)
+      return save.then(() => noteCreated(p, fresh, root)).finally(dropListCache)
+    }),
+    ...(files || amadeus?.scopedTextWrites ? {
+      writeFileScoped: addonAppWrite(pluginId, async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
         const fresh = options?.create === true ? Promise.resolve(true) : probeAbsent(p) // 同主进程:只认 create === true 为仅新建
+        if (files) {
+          const saved = await files.write(p, text, options?.create === true).finally(dropListCache)
+          if (saved) await noteCreated(p, fresh, expectedRoot)
+          return saved
+        }
         const result = await amadeus.writeTextFile(p, text, { ...options, expectedRoot }).finally(dropListCache)
         if (result?.ok !== false) await noteCreated(p, fresh, expectedRoot)
         return result?.ok !== false
-      },
+      }),
     } : {}),
     ...(amadeus?.migrateWorkFolder ? {
       migrateWorkFolder: async (request: import('@amadeus-shared/ipc').WorkFolderMigration) => {
@@ -652,6 +761,34 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
           },
         }
       : {}),
+    // 写原文件的条件提交(2026-12-19,文档插件第 2 期前置;主进程 fs/docCommit)。只在桌面桥有 docCommit 时挂 ——
+    // 旧宿主 / 网页 / 手机没有路径锁,**绝不**拿 writeBytes 盲写顶替(那样「版本不符就不写」的承诺就是假的)。
+    // 停用后调用一律 reject,不像 writeBytes 那样静默 resolve:调用方会把「没写」当成「写好了」。
+    ...(amadeus?.docCommit
+      ? {
+          commitBytes: (p: string, b: Uint8Array | ArrayBuffer, options: { expected: string | null; docId?: string }) => docCall(() => {
+            const view = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+              : b instanceof ArrayBuffer ? new Uint8Array(b) : null
+            if (!view) throw new TypeError('commitBytes expects a Uint8Array or ArrayBuffer')
+            const expected = options?.expected
+            if (expected !== null && typeof expected !== 'string') throw new TypeError('commitBytes needs { expected }: the version you read, or null for a new file')
+            const root = usePageStore.getState().vaultRoot
+            const docId = typeof options?.docId === 'string' ? options.docId : undefined
+            return amadeus.docCommit!(p, view.byteLength === view.buffer.byteLength ? view : view.slice(), { expected, ...(root ? { root } : {}), ...(docId ? { docId } : {}) })
+              .then((r) => {
+                // 只认主进程这次独占新建的结果记「本插件建的」,不用写前的不在场探测(那会把别人放进来的同字节文件也记成自己的)。
+                if (r.ok && r.created && root && usePageStore.getState().vaultRoot === root) markPluginCreated(pluginId, p, root)
+                return r
+              })
+              .finally(dropListCache)
+          }),
+        }
+      : {}),
+    // 在线智库(cloud://)也挂着同一个桌面桥,但主进程的库不是它:读写都不许落到本机那个库上。
+    ...(amadeus?.docRead ? { readVersioned: (p: string) => (onlineVault() ? Promise.resolve({ ok: false as const, reason: 'unsupported' as const }) : docCall(() => amadeus.docRead!(p))) } : {}),
+    ...(amadeus?.docId ? { documentId: (p: string) => docCall(() => amadeus.docId!(p)) } : {}),
+    ...(amadeus?.docVersions ? { listVersions: (p: string) => docCall(() => amadeus.docVersions!(p)) } : {}),
+    ...(amadeus?.docReadVersion ? { readVersion: (p: string, id: string) => docCall(() => amadeus.docReadVersion!(p, id)) } : {}),
     // 多维表比对交换写口(2026-09-02):与 dbStore 同一条 db:write-cas 路。写成功后让渲染端已加载的
     // 那份热重载(否则表格要等 VaultWatcher 一拍),并踢一下引擎(让盯这张表的 db_changed 规则 ~2s 内看到)。
     // ⚠️活性判两处:入口一次挡住「已禁用还来调」,`isLive` 闭包挡住「调用中途被禁用」——
@@ -750,11 +887,19 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // reuseKey 让插件 Space 能稳定更新自己声明的文档伴随栏,activate:false 不抢回源视图焦点。
     // 非笔记路径(PDF / 图片 / 白板…)不进笔记编辑器:交给 openFile 按类型开对的视图(同 isPagePipelinePath)。
     // heading(10-17):开完再滚到那个标题(与 [[笔记#标题]] / 聊天引用条同一套 revealHeadingWhenReady,找不到就只开笔记)。
+    // preview(12-19):先进链接预览栈(同正文 [[笔记#标题]]),跟随用户的「链接预览」开关;开不了(开关关着 / Mini 小窗;手机单栏也挂了预览层,同正文链接)、
+    // 或同时要 reuseKey / newTab / activate:false(这些都是整页落点)→ 照旧整页开。⌘ 点由插件改传 newTab。
     openNote: (p, options) => {
       if (!ok()) return
       const heading = typeof options?.heading === 'string' ? options.heading.trim() : ''
       void import('../../amadeusNav').then(async (m) => {
         if (!isPagePipelinePath(String(p ?? ''))) { m.openFile(p); return }
+        if (options?.preview === true && !options.reuseKey && !options.newTab && options.activate !== false) {
+          const nav = await import('../../linkNavigation')
+          if (!ok()) return
+          if (await nav.previewNote(p, heading || undefined)) return
+          if (!ok()) return
+        }
         await m.openNote(p, options)
         // activate:false = 不抢焦点,而跳标题会聚焦那篇笔记 → 这时只开不跳(Codex 评审)
         if (heading && options?.activate !== false && ok()) await m.revealHeadingWhenReady(p, heading)
@@ -782,12 +927,19 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // 切 Space / 跑命令 / 开 forsion:// 链接(2026-10-17,使用指南的「带我去」)。deepLinkInstall 动态 import:它经 amadeusNav
     // 反向引本模块,静态引会绕出模块环。切 Space 同步换整个布局,推一帧再 resolve(同 resolveDeepLink 的 view 分支)。
     // 走对象层的打开(objects/space.tsx):认 Space 窗口锁 —— 锁着的窗口里开到那个 Space 自己的窗口,不把这扇窗切走。
-    openSpace: async (id) => {
+    // 带目标(2026-12-19+,openTargets.ts):开到别的窗口的先把目标留好再开;就地打开的在新布局建好后交给本窗口的 onOpenTarget。
+    openSpace: async (id, opts) => {
       if (!ok() || typeof id !== 'string') return false
-      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return false
-      if (!(await openObject({ type: 'space', id }, 'here', { kind: 'plugin', container: pluginId })).ok) return false
-      await new Promise((r) => requestAnimationFrame(() => r(null)))
-      return true
+      if (!useSpaceStore.getState().spaces.some((x) => x.id === id)) return openAside?.(id) ?? false
+      const target = opts && typeof opts === 'object' && 'target' in opts ? { value: opts.target } : null
+      return openSpaceWithTarget(pluginId, id, target, { kind: 'plugin', container: pluginId }, () => alive)
+    },
+    onOpenTarget: (cb) => {
+      if (!alive || typeof cb !== 'function') return () => {}
+      const off = onOpenTarget(pluginId, (e) => { if (alive) cb(e) })
+      const wrapped = (): void => { off(); fileUnsubs.delete(wrapped) }
+      fileUnsubs.add(wrapped)
+      return wrapped
     },
     // 命令里有删除 / 改设置这类动作:只放行首方内置包(同 showResetCardCeremony 的判法)。
     runCommand: (id) => {
@@ -958,19 +1110,7 @@ function removeThemeStyle(id: string): void {
   document.getElementById(`amadeus-plugin-theme-${id}`)?.remove()
 }
 function readDisabled(): string[] {
-  try {
-    const v = localStorage.getItem(DISABLED_KEY)
-    return v ? (JSON.parse(v) as string[]) : []
-  } catch {
-    return []
-  }
-}
-function writeDisabled(ids: string[]): void {
-  try {
-    localStorage.setItem(DISABLED_KEY, JSON.stringify(ids))
-  } catch {
-    /* ignore */
-  }
+  return readDisabledPreference() ?? []
 }
 
 /** 代码内注册的内置插件里 defaultOff 的那几个(全局语音输入这类会占系统级快捷键的):这台设备**第一次见到**时记成关,之后用户怎么拨就怎么算。
@@ -991,9 +1131,10 @@ export function seedDefaultOff(plugins: readonly AmadeusPlugin[], disabled: stri
   const fresh = candidates.filter((id) => !seen.includes(id))
   if (!fresh.length) return disabled
   const next = [...disabled, ...fresh.filter((id) => !disabled.includes(id))]
-  writeDisabled(next)
+  const saved = editDisabled(fresh, true)?.ids
+  if (!saved) return next
   try { localStorage.setItem(DEFAULT_OFF_SEEN_KEY, JSON.stringify([...seen, ...fresh])) } catch { /* ignore */ }
-  return next
+  return saved
 }
 
 /** 读持久化的禁用插件 id(直读 localStorage,不依赖 store 是否已 init)。
@@ -1046,6 +1187,9 @@ export const agentSpaceSourceUrl = (pluginId: string): string | null => agentLiv
 
 /** reloadOne 的按 id 串行链。 */
 const reloadChains = new Map<string, Promise<void>>()
+// A failed retry leaves its paused setup pinned. The next successful read
+// must replace that setup even when the entry code itself did not change.
+const failedResumes = new WeakSet<AmadeusPlugin['setup']>()
 
 /** 外置插件最近装入的源码(按 id):reloadOne 用来跳过「磁盘内容没变」的重载(应用刚起第一次看到戳就不用拆装一遍)。 */
 const loadedCode = new Map<string, string>()
@@ -1064,13 +1208,19 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     iconUrl: src.iconUrl,
     builtin: false,
     preinstalled: !!src.preinstalled,
+    assetBase: src.assetBase,
+    assetFiles: src.assetFiles,
     locked: !!src.locked,
     bundleOff: !!src.bundleOff,
     restartPending: !!src.restartPending,
     apiVersion: src.apiVersion,
     minAppVersion: src.minAppVersion,
     requiresApp: src.requiresApp,
-    requiresPlugins: src.requiresPlugins,
+    // 拓展的原插件算一条前置(pluginDeps.ts)。被门禁挡下的拓展不算:它不会跑,不该改动别的插件的起停顺序(开关关着时零影响)。
+    requiresPlugins: withExtendsDeps(src.requiresPlugins, src.blocked ? undefined : src.extends),
+    extends: src.extends,
+    overlay: src.overlay, // 拓展不写代码的改动(addons/commands.ts 在它起来时登记)
+    samples: src.samples, // 拓展自带的样例(addons/samples.ts:原插件换版后先跑样例再启用)
     entitlement: src.entitlement,
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,
@@ -1083,16 +1233,26 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     widgets: src.widgets,
     blocked: src.blocked,
     blockedReason: src.blockedReason,
+    ...(src.manifestUnreadable ? { manifestUnreadable: true } : {}),
     isDesktopOnly: src.isDesktopOnly,
     syncData: src.syncData,
     agent: src.agent,
     bundle: src.bundle,
+    ...(src.automations ? { automations: true as const } : {}),
     events: src.events,
+    ...pluginExtensionFields(src),
+    addonDigest: src.addonDigest,
+    entryHash: src.entryHash,
     dev: src.dev,
     devRoot: src.devRoot,
     devProductId: src.devProductId,
     shadowsInstalled: src.shadowsInstalled,
     supersedes: src.supersedes,
+    ...(src.addonEngineHalf ? { addonEngineHalf: true } : {}),
+    ...(src.installedFrom === 'store' ? { installedFrom: 'store' as const } : {}),
+    // 「拓展的工具和技能」开着时装载器才报(清单不完整时点名据此判哪些目录判得了,addons/host.ts addonEngineFolders)
+    ...(src.addonEngineHalfUnknown ? { addonEngineHalfUnknown: true } : {}),
+    ...(src.shadowedDirs?.length ? { shadowedDirs: [...src.shadowedDirs] } : {}),
   }
 }
 
@@ -1101,12 +1261,59 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
 function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
   const caps = (x?: readonly string[]): string => [...(x ?? [])].sort().join(',')
   return loadedCode.get(src.id) === src.code
+    && p.dir === src.dir && p.packageId === src.packageId
     && (p.blocked ?? null) === (src.blocked ?? null)
     && !!p.dev === !!src.dev
     && (p.devRoot ?? null) === (src.devRoot ?? null)
     && !!p.shadowsInstalled === !!src.shadowsInstalled
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
+    // ctx.base 及其可接管的命令在 setup 时确定。
+    && JSON.stringify(extendsKey(p.extends)) === JSON.stringify(extendsKey(src.extends))
+    // Providers belong to the generation that registered their data version. A grant change alone never restarts the base.
+    && (!addonPointsEnabled() || JSON.stringify(p.extensionPoints) === JSON.stringify(src.extensionPoints))
+    && p.addonDigest === src.addonDigest
+    && JSON.stringify(p.deep) === JSON.stringify(src.deep) && p.deepProblem === src.deepProblem
+    && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
+}
+
+/** 只比较影响登记的声明。命令顺序变化不重启拓展。 */
+function extendsKey(x: AmadeusPlugin['extends'] | null | undefined): unknown {
+  return x ? x.map(({ uses, ...rest }) => uses?.replace?.length && addonReplaceEnabled()
+    ? { ...rest, replace: [...uses.replace].sort() } : rest) : null
+}
+
+function affectedPlugins(ids: string[], plugins: AmadeusPlugin[]) {
+  return new Set(ids.flatMap(id => [id, ...dependentsOf(id, plugins).map(p => p.id)]))
+}
+
+export function deepPageTitles(baseId: string, state: Pick<PluginState, 'views' | 'plugins' | 'activeIds'>): DeepSurface | null {
+  const ws = useWorkspace.getState()
+  const panels = ws.api ? ws.api.panels.map(p => ({ id: p.id, type: p.params?.__type, title: p.title }))
+    : [...ws.mainTabs, ...ws.leftTabs, ...ws.rightTabs]
+  const pages: DeepSurface['pages'] = []
+  for (const id of affectedPlugins([baseId], state.plugins)) {
+    if (!state.activeIds.includes(id)) continue
+    const prefix = `plugin:${id}:`
+    const mounted = mountedPluginViews(id)
+    const viewTitle = (key: string) => pluginText(state.views.find(v => v.pluginId === id && v.item.id === key)?.item.title)
+    for (const panel of panels) {
+      if (typeof panel.type !== 'string' || !panel.type.startsWith(prefix)) continue
+      const key = panel.type.slice(prefix.length)
+      const index = mounted.findIndex(m => m.viewId === key)
+      const seq = index === -1 ? undefined : mounted.splice(index, 1)[0].seq
+      const leaf = 'id' in panel ? panel.id : undefined
+      const title = panel.title || viewTitle(key)
+      if ((!leaf && !seq) || !title) return null
+      pages.push({ id: JSON.stringify([id, key, leaf, seq]), title })
+    }
+    for (const { viewId, seq } of mounted) {
+      const title = viewTitle(viewId)
+      if (!title) return null
+      pages.push({ id: JSON.stringify([id, viewId, null, seq]), title })
+    }
+  }
+  return { running: runningDeep.get(baseId)?.addonId ?? null, pages: pages.sort((a, b) => a.id.localeCompare(b.id)) }
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */
@@ -1120,30 +1327,27 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
     // 返回值原样交回宿主:disposer、undefined,或 async setup 的 promise —— 落定 / 失败 / 过期的处理在 start() 里,
     // 开发副本与已安装插件同一套(过期判定看这一次激活的那本账还活不活)。
     setup: (ctx) => {
-      // 已安装插件:求值路径与从前**逐字相同**(一个形参、一个实参)。开发态那条多带一个 console ——
-      // new Function 的栈帧是 <anonymous>,不在求值时把按插件记账的 console 塞进作用域,
-      // 事后没有任何办法把一行输出归到是哪个插件说的(window.onerror 也归不了)。
-      // 例外只有 agent 自建 Space(src.agent):末尾打一行 sourceURL,栈帧才认得出是它 —— 挂载之后在异步回调 / 事件处理里
-      // 抛的错(宿主的 try/catch 与 mount 的 Promise 都罩不住)才能回写给 agent(09-27 live:选择器拿到 null,数据卡全空,
-      // 报错只进控制台,Muse 一无所知)。
+      if (src === packagedXuan) return activateXuan(src, 1)
+      // Member pages supply compiled modules in memory. JSON inventories cannot carry a function.
+      const packaged = (src as ExternalPluginSource & { packagedSetup?: AmadeusPlugin['setup'] }).packagedSetup
+      if (typeof packaged === 'function') return packaged(ctx)
+      // Retain the original arity and dev console. Reuse the existing fault-attribution URLs.
+      const code = runningDeep.get(src.id)?.code ?? src.code
+      const scope = liveScopes.get(src.id)
       if (!src.dev) {
-        let code = src.code
-        let url: string | null = null
-        // 声明了 internals 的插件(2026-11-16+)同理打 sourceURL:没接住的错按栈认到它当前这一版头上,熔断用(pluginInternals.ts)。
-        // 其余已安装插件的求值路径仍与从前逐字相同。开发副本(下面 src.dev 那条)照样拿到 ctx.internals 但**有意不熔断**:
-        // 作者正对着它调,错进沙箱的控制台;调到一半被宿主停掉反而碍事(Codex 11-16 指出,定为有意,手册写明)。
+        let url: string | undefined
         const internals = !src.agent && !!src.capabilities?.includes('internals') && internalsAvailable()
         if (src.agent) {
           const n = (agentLoads.get(src.id) ?? 0) + 1
           url = `forsion-agent-space/${src.id}/${n}/main.js`
           agentLoads.set(src.id, n)
-          code = `${src.code}\n//# sourceURL=${url}`
         } else if (internals) {
           url = nextInternalsSourceUrl(src.id)
-          code = `${src.code}\n//# sourceURL=${url}`
         }
-        const fn = new Function('ctx', code) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
-        const d = fn(ctx)
+        const fn = new Function('ctx', sourceFor(scope, code, url)) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
+        const d = fn(src.id === XUAN_ID && src.preinstalled
+          ? withHost(Object.assign({}, ctx, { xuan: { activate: (api: number) => activateXuan(src, api) } }), ctx.host)
+          : ctx)
         // 跑成功了才算「正在运行的那一版」:同步 setup 抛错 → 由加载失败那条回写负责,它残留的定时器不再另报(Codex 09-27 三轮)
         if (url) {
           if (internals) markInternalsLive(src.id, url)
@@ -1151,10 +1355,14 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
         }
         return d
       }
-      const fn = new Function('ctx', 'console', src.code) as (c: PluginContext, console: Console) => ReturnType<AmadeusPlugin['setup']>
+      const fn = new Function('ctx', 'console', sourceFor(scope, code)) as (c: PluginContext, console: Console) => ReturnType<AmadeusPlugin['setup']>
       return fn(ctx, devConsoleFor(src.id))
     },
   }
+}
+
+export function builtInXuanPlugin(): AmadeusPlugin {
+  return toPlugin(packagedXuan)
 }
 
 /** 插件文件后缀的形态判定(registerFileType 与 viewSurface 的 loadPage 闸共用)。 */
@@ -1178,15 +1386,44 @@ const loadReported = new Set<string>()
 /** Plugins whose current setup generation settled successfully (sync return, or async resolve while still alive).
  *  Host clean-ups that act on "this plugin no longer declares X" wait for it, so a half-registered plugin (async
  *  setup still awaiting, sibling views not yet registered) is never read as its final declaration. */
-const settledSetups = new Set<string>()
+// Keep the activation snapshot. Metadata-only refreshes replace the catalog object.
+const settledSetups = new Map<string, AmadeusPlugin>()
+// A receipt belongs to this renderer and this exact activation, never to the
+// shared preference. Reading another window's localStorage is not evidence.
+const verifiedSwitches = new WeakMap<EffectScope, string>()
+export function verifiedPluginSwitch(id: string): string | undefined {
+  const scope = liveScopes.get(id)
+  return scope?.alive() && settledSetups.has(id) ? verifiedSwitches.get(scope) : undefined
+}
+
+export function writePluginSetting(id: string, def: SettingContribution, next: string): boolean {
+  const key = `plugin.${id}.${def.key}`
+  const scope = liveScopes.get(id)
+  if (!usePluginStore.getState().settings.some(o => o.pluginId === id && o.item === def)) return false
+  const check = scope && def.type === 'boolean' && settledSetups.has(id)
+  if (check) verifiedSwitches.delete(scope)
+  try {
+    const expected = next === String(def.default) ? null : next
+    const before = check ? localStorage.getItem(key) : undefined
+    if (expected === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, expected)
+    if (check && localStorage.getItem(key) !== expected) return false
+    if (check && (before ?? String(def.default)) !== next && scope.alive() && scope === liveScopes.get(id))
+      verifiedSwitches.set(scope, String(def.label || def.key))
+    return true
+  } catch { return false }
+}
+
 const settleListeners = new Set<(id: string) => void>()
 export const pluginSetupSettled = (id: string): boolean => settledSetups.has(id)
 export function onPluginSetupSettled(fn: (id: string) => void): () => void {
   settleListeners.add(fn)
   return () => { settleListeners.delete(fn) }
 }
-function markSetupSettled(id: string): void {
-  settledSetups.add(id)
+function markSetupSettled(plugin: AmadeusPlugin, scope: EffectScope): void {
+  const { id } = plugin
+  if (!scope.alive() || liveScopes.get(id) !== scope) return
+  settledSetups.set(id, plugin)
   for (const fn of [...settleListeners]) {
     try { fn(id) } catch (e) { console.error(`[amadeus] setup-settled listener failed`, e) }
   }
@@ -1194,7 +1431,7 @@ function markSetupSettled(id: string): void {
 /** 匿名遥测 plugin_lifecycle 的 blocked:门禁挡下(接口版本 / 最低版本 / 清单坏 / 开发源声明文件扩展名)或用户想开但前置没齐的插件,
  *  同一插件同一原因这个窗口只报一次(主进程再去重)。 */
 const blockedReported = new Set<string>()
-const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other' }
+const BLOCKED_REASON: Record<NonNullable<AmadeusPlugin['blocked']>, string> = { api: 'api', minApp: 'min-app', invalid: 'invalid', 'dev-fileext': 'dev-fileext', desktopOnly: 'other', signature: 'other', identity: 'other' }
 function reportBlocked(s: Pick<PluginState, 'plugins' | 'activeIds' | 'disabledIds'>): void {
   try {
     for (const p of s.plugins) {
@@ -1286,6 +1523,8 @@ export interface PluginDisableState {
   lastReplayAt: number
   /** 正在飞(原始 disable 或重放尚未结束)→ 边沿来了也不叠一次。 */
   pending: boolean
+  /** 模板实例 pause / resume 的操作代次(这次停用 / 启用发起那一刻的毫秒时间戳;重放沿用同一个,引擎只认不比见过的旧的)。 */
+  seq?: number
 }
 // 只看本次运行;跨重启那份在 RULES_OWED_KEY,主窗 loadExternal 后重放。
 const pendingDisable = new Map<string, PluginDisableState>()
@@ -1388,7 +1627,9 @@ function onBackendReadyEdge(): void {
   replayFailedEnsures()
   replayPluginTriggers()
   replayPendingDisables()
+  replayPendingResumes()
   void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
+  addonEngineSync('ready') // 拓展的引擎那一半:名单只在引擎内存里,引擎重启 / 重连后一定重发
 }
 
 /** 用户想不想让它跑(偏好)。locked 包(Forsion Extend)看主进程那一半的开关(bundleOff),不看 localStorage ——
@@ -1419,6 +1660,7 @@ export function bundleEngineDesired(id: string): boolean | null {
   const s = usePluginStore.getState()
   const p = s.plugins.find((x) => x.id === id)
   if (!p) return null
+  if (p.addonEngineHalf) return null // 拓展的引擎那一半归点名管(addons/engineHalf.ts),不在这里拨引擎插件的开关
   if (!pluginWanted(p, s.disabledIds)) return false // 用户关了优先于「还在跑」(locked 包关了要到重启才拆)
   if (s.activeIds.includes(id)) return true
   if (p.blocked || s.lastSetupError[id]) return null
@@ -1444,6 +1686,7 @@ export async function syncBundleEngines(attempt = 0): Promise<void> {
   try {
     userOwned = new Set(((await window.tangu?.pluginsUserInstalled?.()) ?? []).map((x) => x.id))
   } catch { /* 桥缺位按空集 */ }
+  let changed = false
   let failed = false
   for (const p of parents) {
     // 与级联同链,链内现读期望**与引擎名单**:排队期间用户又拨了开关、或前一个任务的 PUT 刚落定(暂停→恢复连着来),
@@ -1458,14 +1701,15 @@ export async function syncBundleEngines(attempt = 0): Promise<void> {
       for (const id of p.bundle?.enginePlugins ?? []) {
         if (!enabled.has(id)) continue
         if (!want) {
-          if (enabled.get(id)) await setPluginEnabled(connectionTarget(cfg), id, false).then(() => editOwed((o) => o.add(id)), () => { failed = true })
+          if (enabled.get(id)) await setPluginEnabled(connectionTarget(cfg), id, false).then(() => { changed = true; editOwed((o) => o.add(id)) }, () => { failed = true })
         } else if (readOwed().has(id)) {
           if (enabled.get(id)) editOwed((o) => o.delete(id))
-          else await setPluginEnabled(connectionTarget(cfg), id, true).then(() => editOwed((o) => o.delete(id)), () => { failed = true })
+          else await setPluginEnabled(connectionTarget(cfg), id, true).then(() => { changed = true; editOwed((o) => o.delete(id)) }, () => { failed = true })
         }
       }
     })
   }
+  if (changed) announcePluginRuntimeChanged()
   if (failed && attempt < ENSURE_REPLAY_MAX) {
     setTimeout(() => void syncBundleEngines(attempt + 1).catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e)), ENSURE_REPLAY_MIN_GAP_MS)
   }
@@ -1505,11 +1749,15 @@ function afterReconcile(): void {
   if (windowKind() !== 'main' || !automationHost()) return
   const s = usePluginStore.getState()
   for (const p of s.plugins) {
-    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || !unmetPluginDeps(p, s).length) continue
+    // 想开却没在跑:前置没齐,或是被宿主停住的拓展(熔断 / 只跑原版;开关关着 addonHeld 恒 false)—— 它种在引擎里的规则一并停
+    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || (!unmetPluginDeps(p, s).length && !addonHeld(p, s.plugins))) continue
     pendingRulesOff.add(p.id)
     void disablePluginRules(p.id).catch((e) => console.warn(`[amadeus] plugin "${p.id}" 停用自动化规则失败`, e))
   }
   if (s.plugins.some((p) => p.bundle?.enginePlugins?.length)) void syncBundleEngines().catch((e) => console.warn('[amadeus] 捆绑包内嵌引擎插件对齐失败', e))
+  // 拓展的引擎那一半(第 5 期第 3 步):开着时按拓展状态点名;关着时最多发一次空名单清掉上次留下的
+  if (addonEngineEnabled()) ensureReadySubscription()
+  addonEngineSync('change')
 }
 
 /** 按插件归属的切片。键必须恰好是 PluginState 里全部 Owned<…>[] 字段(satisfies 管着:新增切片忘了登记就编译不过)——
@@ -1517,7 +1765,7 @@ function afterReconcile(): void {
 type OwnedKey = { [K in keyof PluginState]: PluginState[K] extends Owned<unknown>[] ? K : never }[keyof PluginState]
 const SLICE_KEYS = Object.keys({
   slashItems: 1, selectionActions: 1, commands: 1, themes: 1, panels: 1, statusItems: 1, propertyTypes: 1, settings: 1,
-  settingsViews: 1, settingsPages: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, toolLabels: 1, fileCreators: 1,
+  settingsViews: 1, settingsPages: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, widgetFaces: 1, toolLabels: 1, fileCreators: 1,
 } satisfies Record<OwnedKey, 1>) as OwnedKey[]
 
 /** 摘掉 id 的全部切片贡献;没有它的切片保持原数组身份(订阅者不白白重渲)。 */
@@ -1595,7 +1843,7 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
   // 从没调过 ensure、但引擎里留着上一次运行种下的规则 → 这里也得把就绪边沿挂上,否则墓碑永远等不到人来重放。
   ensureReadySubscription()
   const prev = replay ? pendingDisable.get(pluginId) : null
-  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true }
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
   pendingDisable.set(pluginId, st)
   editOwed((o) => o.add(pluginId), RULES_OWED_KEY)
   const errors: string[] = []
@@ -1605,6 +1853,18 @@ async function disablePluginRules(pluginId: string, replay = false): Promise<voi
     await serialByPlugin(pluginId, async () => {
       // 排队期间用户又把插件打开了(它的 setup 多半已经 ensure 过一轮)→ 这次禁用整个作废。
       if (usePluginStore.getState().activeIds.includes(pluginId)) return
+      // 随包模板实例(含存成 w- 的)按 origin 认,前缀那一圈够不着 → 先 pause(不记 disabledBy,启用时 resume 开回)。
+      // 先记「欠一次 resume」再发:发到一半失败,实例可能已关了几条,回来时照样要开回。失败进墓碑,边沿重放。
+      if (isTemplatePluginId(pluginId)) {
+        pendingResume.delete(pluginId)
+        editOwed((o) => o.add(pluginId), TEMPLATES_PAUSED_KEY)
+        try {
+          await switchPluginTemplates(connectionTarget(cfg), pluginId, false, st.seq!)
+        } catch (e) {
+          // 409 = 引擎已见过更新的一次停用 / 启用(这次是旧的,没执行):销账。超时 / 别的失败留墓碑重放(同一 seq)。
+          if ((e as { status?: number })?.status !== 409) errors.push(`templates: ${errMsg(e)}`)
+        }
+      }
       let list: Awaited<ReturnType<typeof getMuseTriggers>>
       try {
         list = await getMuseTriggers(connectionTarget(cfg))
@@ -1646,9 +1906,72 @@ function replayPendingDisables(): void {
   }
 }
 
+/** 引擎认的模板插件 id(`automationTemplates.isTemplatePluginId`);别的 id 不会有模板实例,不发 pause / resume(发了只会 400 进墓碑)。 */
+const isTemplatePluginId = (id: string): boolean => /^[a-z0-9-]+$/.test(id)
+/** 「待开回」墓碑:插件停用时暂停过的模板实例,重新跑起来要 resume;后端不在 / 发失败留着,就绪边沿重放(同停用,不封顶)。
+ *  新的一次停用作废它(pendingResume.delete + 重新记欠账)。 */
+const pendingResume = new Map<string, PluginDisableState>()
+export function getPluginResumeState(pluginId: string): PluginDisableState | null {
+  return pendingResume.get(pluginId) ?? null
+}
+
+/** 插件又跑起来了 → 开回它停用时暂停的模板实例(只开没人认领的:用户自己关的、引擎停的不动)。
+ *  只在欠着一次 resume 时调(TEMPLATES_PAUSED_KEY):别每次启动都去翻开关。只主窗发。 */
+async function resumePluginTemplates(pluginId: string, replay = false): Promise<void> {
+  ensureReadySubscription()
+  const prev = replay ? pendingResume.get(pluginId) : null
+  const st: PluginDisableState = { at: Date.now(), errors: [], replays: prev?.replays ?? 0, lastReplayAt: prev?.lastReplayAt ?? 0, pending: true, seq: prev?.seq ?? Date.now() }
+  pendingResume.set(pluginId, st)
+  const errors: string[] = []
+  let cancelled = false
+  const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null
+  if (!cfg) errors.push('引擎后端未就绪(等待超时),模板自动化尚未开回')
+  else {
+    await serialByPlugin(pluginId, async () => {
+      // 排队期间插件又被停了:这次开回作废(欠账留着,下次跑起来再开)
+      if (!usePluginStore.getState().activeIds.includes(pluginId)) { cancelled = true; return }
+      try {
+        await switchPluginTemplates(connectionTarget(cfg), pluginId, true, st.seq!)
+      } catch (e) {
+        // 409 = 这次 resume 已经旧了(之后又有过停用 / 启用,由那一次负责):销账,不留墓碑
+        if ((e as { status?: number })?.status !== 409) errors.push(errMsg(e))
+      }
+    })
+  }
+  if (pendingResume.get(pluginId) !== st) return
+  if (cancelled) { pendingResume.delete(pluginId); return }
+  if (errors.length) Object.assign(st, { at: Date.now(), errors, pending: false })
+  else {
+    pendingResume.delete(pluginId)
+    editOwed((o) => o.delete(pluginId), TEMPLATES_PAUSED_KEY)
+  }
+}
+
+function replayPendingResumes(): void {
+  const now = Date.now()
+  for (const [pluginId, st] of Array.from(pendingResume)) {
+    if (st.pending || now - st.lastReplayAt < ENSURE_REPLAY_MIN_GAP_MS) continue
+    st.replays += 1
+    st.lastReplayAt = now
+    void resumePluginTemplates(pluginId, true).catch((e) => console.warn(`[amadeus] plugin "${pluginId}" 开回模板自动化重放失败`, e))
+  }
+}
+
 let externalInventoryLoaded = false
-/** 外置插件至少完整读到过一次(读失败时 store 里只有内置插件,不能当成「插件都没了」往外报)。 */
+/** 外置插件至少装载过一次，部分可读的来源照常可用。 */
 export const externalPluginsLoaded = (): boolean => externalInventoryLoaded
+let inventoryComplete = false
+/** Only a successful full scan can confirm an absent plugin was removed. */
+export const externalInventoryComplete = (): boolean => inventoryComplete
+
+// Kept out of the store API and the public sandbox hook. Only the sample window subscribes.
+export let runSandboxDeepTrial: (request: DeepTrialRequest, deadline: number) => ReturnType<DeepTrialRunner>
+
+/** 宿主可以拦下某个插件的提醒:返回 false = 它收下了 send,之后补弹还是丢掉由它定(frontend/src/businessPlace.ts)。 */
+let noticeGate: ((pluginId: string, send: () => void) => boolean) | null = null
+/** 插件要打开的 Space 被宿主收起来了:交给宿主去别处打开,true = 接了。 */
+let openAside: ((spaceId: string) => boolean) | null = null
+export const setPluginNoticeGate = (gate: typeof noticeGate, open: typeof openAside): void => { noticeGate = gate; openAside = open }
 
 export const usePluginStore = create<PluginState>((set, get) => {
   const makeContext = (pluginId: string): PluginContext => {
@@ -1657,10 +1980,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 旧代码持有的引用从此是哑的 —— 然后才逐条撤别的副作用。
     const { api: appApi, revokeSurface } = makeAppApi(pluginId, () => get().plugins.find((p) => p.id === pluginId)?.name || pluginId)
     const scope = createEffectScope(pluginId, () => {
+      closeHost(scope)
       lastGesture.delete(pluginId) // 旧实例上的点击不许授权重载后的新实例(Codex 09-27)
       revokeSurface()
     })
     liveScopes.set(pluginId, scope)
+    const owner = get().plugins.find(p => p.id === pluginId)!
+    openHost(scope, owner.version, !!owner.dev)
+    const local = dataFor(amadeus, scope)
     // ctx 级活性闸(ctx.app 的 alive 管不到 ctx.tangu / ctx.desk):吊销后 startChat 不再开对话、
     // registerCompanion 不再挂新伴随面、旧 handle 变哑。语言 / 模型 / 账号订阅、仪表盘 / 原生表 / 宿主 UI 挂载、
     // 字体、伴随面……插件自己能撤,但**最终责任人是宿主**:全记在 scope 上,关账统一撤(codex 评审 2026-08-14 起的纪律)。
@@ -1766,7 +2093,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 宿主样式的右键菜单(10-18,主页插件化 S7;8.16 起带图标 / 分隔 / 小节 / 快捷键、锚在按钮上、安卓原生抽屉)。
     // 动态 import 破环;形态错同步抛。插件停用后点菜单项不再调它的 run。keepOpen:点了不关(勾选清单连勾),插件用 update 换行。
     const uiContextMenu = (...args: unknown[]): import('./types').PluginMenuHandle => {
-      let at: import('./contextMenuSurface').PluginMenuAt, items: unknown, opts: { keepOpen?: boolean; onClose?(): void } | undefined
+      let at: import('./contextMenuSurface').PluginMenuAt, items: unknown, opts: import('./types').PluginContextMenuOptions | undefined
       if (typeof args[0] === 'number') {
         const [x, y] = args as [number, number]
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Array.isArray(args[2])) throw new TypeError('contextMenu needs x, y and an item list')
@@ -1778,15 +2105,23 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       const clean = tidyMenu(items)
       if (!ctxAlive() || !clean.some((e) => e.kind === 'item')) return Object.assign(() => {}, { update() {} })
+      const point = capturePointMenu(scope, at, opts)
       let menu: import('./contextMenuSurface').PluginMenuHandle | null = null, cancelled = false, latest = clean
       const onClose = typeof opts?.onClose === 'function' ? opts.onClose : undefined
-      const dispose = scope.own('mount', () => { cancelled = true; menu?.() }, 'contextMenu')
+      const dispose = scope.own('mount', () => {
+        cancelled = true
+        if (menu) menu()
+        else point?.close()
+      }, 'contextMenu')
       void import('./contextMenuSurface').then((m) => {
         if (cancelled) return
         menu = m.openPluginContextMenu(at, latest, (run) => { guard(run) },
           () => { dispose.forget(); if (onClose) guard(onClose) }, // 自己关掉的(Esc / 点外面 / 点了某项)从账上划掉,别攒到停用(Codex 评审)
-          { keepOpen: opts?.keepOpen === true, owner: pluginId })
-      }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" context menu failed`, e))
+          { keepOpen: opts?.keepOpen === true, owner: pluginId, ...(point && { point }) })
+      }).catch((e) => {
+        point?.close()
+        console.error(`[amadeus] plugin "${pluginId}" context menu failed`, e)
+      })
       return Object.assign(() => dispose(), {
         update: (next: unknown) => {
           if (cancelled || !ctxAlive()) return
@@ -1928,6 +2263,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
         dispose,
       }
     }
+    const uiMountSurface = (el: HTMLElement, options: import('./types').PluginSurfaceOptions): import('./types').PluginSurfaceHandle => {
+      if (!ctxAlive()) return { update() {}, dispose() {} }
+      if (!(el instanceof HTMLElement)) throw new TypeError('mountSurface needs an HTMLElement')
+      const validate = (o: typeof options, previous?: HTMLElement): typeof options => {
+        if (!o || !['card', 'group', 'list'].includes(o.type) ||
+          (o.elevation !== undefined && !['flat', 'low', 'raised'].includes(o.elevation))) {
+          throw new TypeError('mountSurface needs a valid type and elevation')
+        }
+        if (!(o.content instanceof HTMLElement) || o.content.contains(el) || (o.content !== previous && o.content.parentNode)) {
+          throw new TypeError('mountSurface needs a detached content element')
+        }
+        return { type: o.type, elevation: o.elevation, content: o.content }
+      }
+      let current = validate(options)
+      let disposed = false
+      const h = mountPart('surface', el, current, (m, v) => m.mountPluginSurface(el, v))
+      return {
+        update(patch) {
+          if (disposed || !ctxAlive() || !patch) return
+          current = validate({ ...current, ...patch }, current.content)
+          h.update(current)
+        },
+        dispose() { disposed = true; h.dispose() },
+      }
+    }
     const uiMountControl = (el: HTMLElement, c: import('./types').PluginToolbarControl): import('./types').PluginControlHandle => {
       if (!ctxAlive()) return { update() {}, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountControl needs an HTMLElement')
@@ -2062,11 +2422,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
     let lastLoadUnreadable = false
     const localData: LocalData | null = amadeus?.readPluginData && amadeus?.writePluginData
       ? {
-          read: () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId)),
+          read: () => readLocalPluginData(pluginId, () => local.readPluginData!(pluginId)),
+          // Only the upload queue gets this read, bound to this plugin's local file.
+          readForPush: () => readLocalPluginData(pluginId, () => dataFor(amadeus).readPluginData!(pluginId)),
           // 同步拉下来的云端那份不是合法 JSON(老版本可能把读坏的本机文件推上去过)→ 不写,本机这份不被它盖掉
           write: (text, opts) => !isJsonText(text)
             ? Promise.reject(new Error(`Refusing to store non-JSON data for plugin "${pluginId}"`))
-            : opts?.backup ? amadeus.writePluginData!(pluginId, text, { backup: true }) : amadeus.writePluginData!(pluginId, text),
+            : opts?.backup ? local.writePluginData!(pluginId, text, { backup: true }) : local.writePluginData!(pluginId, text),
         }
       : null
     const hostAccount = hostTangu()?.account ?? desktopAccount(hostTangu())
@@ -2099,6 +2461,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // ctx.net(2026-11-16+):只有本机桌面的主进程能代请求(web / 手机 / Unit 设备页的 amadeus 桥没有这一项 → 不注入)。
     // 白名单不在这里判:主进程按 pluginId 读磁盘上的 manifest(这一侧递什么都不算数)。停用后在途的请求一律作废。
     const netBridge = amadeus?.pluginNetRequest
+    const download: PluginNetApi['download'] = amadeus?.pluginNetDownload && amadeus.pluginNetDownloadCancel ? async (url, path, opts = {}) => {
+      const { signal, onProgress, maxBytes } = opts
+      const stopped = (): Error => signal?.aborted ? new DOMException('The download was cancelled', 'AbortError')
+        : Object.assign(new Error('plugin disabled'), { name: 'PluginNetError', code: 'net_failed' as const })
+      if (signal?.aborted || !ctxAlive()) throw stopped()
+      const id = crypto.randomUUID(), root = usePageStore.getState().vaultRoot
+      // 换库途中桥会同步抛;那时桥自己会停掉所有下载
+      const cancel = (): void => { try { void amadeus.pluginNetDownloadCancel!(id).catch(() => {}) } catch { /* 桥在停 */ } }
+      const release = scope.own('request', cancel, 'net.download')
+      signal?.addEventListener('abort', cancel, { once: true })
+      try {
+        const r = await amadeus.pluginNetDownload!(id, pluginId, String(url), path, maxBytes == null ? {} : { maxBytes }, onProgress && ((p) => {
+          if (ctxAlive() && !signal?.aborted) { try { onProgress(p) } catch (e) { console.error(`[amadeus] plugin "${pluginId}" onProgress failed`, e) } }
+        }))
+        if (r.ok && root) markPluginCreated(pluginId, r.path, root)
+        // 文件已经进库就按成功返回,哪怕插件刚好停用:reject 的意思是「什么都没留下」
+        if (!r.ok && (r.aborted || !ctxAlive())) throw stopped()
+        if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginNetError', code: r.code }, r.status != null ? { status: r.status } : {})
+        return { path: r.path, bytes: r.bytes, contentType: r.contentType }
+      } finally {
+        release.forget()
+        signal?.removeEventListener('abort', cancel)
+        dropListCache()
+      }
+    } : undefined
     const net: PluginNetApi | undefined = netBridge ? {
       request: async (url, init) => {
         const dead = (): Error => Object.assign(new Error('plugin disabled'), { code: 'net_failed' as const })
@@ -2116,6 +2503,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const readText = (): string => (text ??= new TextDecoder().decode(bytes))
         return { status: r.status, headers: { ...r.headers }, bytes, url: r.url, text: readText, json: <T,>() => JSON.parse(readText()) as T }
       },
+      // 存进当前本机智库:在线智库上整个方法不存在,切库之后跟着变,所以是 getter
+      get download() { return usePageStore.getState().vaultRoot && !usePageStore.getState().vaultRoot!.startsWith('cloud://') ? download : undefined },
     } : undefined
     // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):只有本机桌面(主进程有 safeStorage)。码原样还原(读失败 ≠ 空)。
     const secretsBridge = amadeus?.pluginSecrets
@@ -2178,11 +2567,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const release = scope.own('subscription', () => { if (ownEngines.get(id) === token) ownEngines.delete(id); off() }, 'translationEngine')
       return release
     } : undefined
+    // 剪贴板与真实文件(2026-12-24):只有本机 Electron 桌面有桥;剪贴板还要清单声明,主进程再核一遍盘上的清单
+    const caps = get().plugins.find((p) => p.id === pluginId)?.capabilities ?? []
+    const clipboardApi = isElectronHost() && caps.includes('clipboard')
+      ? createClipboardApi({ pluginId, capabilities: caps, alive: ctxAlive, own: (off) => scope.own('subscription', off, 'clipboard') }) : undefined
+    const filesApi = isElectronHost() ? createFilesApi(ctxAlive) : undefined
     const ctx: PluginContext = {
     app: appApi,
     account: scopedAccount,
     ...(net ? { net } : {}),
     ...(secrets ? { secrets } : {}),
+    ...(clipboardApi ? { clipboard: clipboardApi } : {}),
+    ...(filesApi ? { files: filesApi } : {}),
+    // 包内资产(2026-12-18):每次调用现查插件表,升级后拿到的是新版本的根;停用后一律 null。
+    // 只有本机 Electron 桌面有 forsion-plugin: 协议:别的端显式返回 null,不靠「恰好没下发字段」
+    assets: { url: (rel) => (ctxAlive() && isElectronHost() ? pluginAssetUrl(get().plugins.find((p) => p.id === pluginId), rel) : null) },
     ...(translationApi ? { translation: translationApi } : {}),
     ...(registerEngine ? { registerTranslationEngine: registerEngine } : {}),
     registerSlashItem: (item) => set((s) => ({ slashItems: [...s.slashItems, { pluginId, item }] })),
@@ -2218,7 +2617,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (command.hotkey != null && !pluginDefaultHotkey(command.hotkey)) {
         console.warn(`[amadeus] 插件 ${pluginId} 的命令「${command.id}」hotkey 无效(要带 Mod、按得出来,形如 'Mod+Shift+Y'),已当作没写`)
       }
-      const entry: Owned<CommandContribution> = { pluginId, item: command }
+      const entry: Owned<CommandContribution> = { pluginId, item: addonCommandEntry(pluginId, command) } // 插件拓展派发时合成(addons/,关着原样)
       set((s) => {
         const i = s.commands.findIndex((o) => o.pluginId === pluginId && o.item.id === command.id)
         if (i < 0) return { commands: [...s.commands, entry] }
@@ -2229,8 +2628,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
       return () => set((s) => (s.commands.includes(entry) ? { commands: s.commands.filter((o) => o !== entry) } : s))
     },
     registerTheme: (theme) => {
-      injectThemeStyle(theme.id, theme.css)
-      scope.own('theme', () => removeThemeStyle(theme.id), theme.id) // <style> 在 store 外:只删切片会留孤儿
+      if (!ctxAlive()) return
+      if (contributions?.has(pluginId)) {
+        const accent = memberAccent(theme)
+        if (!accent) return
+        scope.own('theme', accent.clear, theme.id)
+        ctx.registerCommand({
+          id: 'member-accent-' + theme.id,
+          title: () => translate(accent.active() ? 'pluginhost.restoreAccent' : 'pluginhost.previewAccent', { name: theme.label }),
+          keywords: 'theme accent ' + theme.id,
+          run: () => { if (ctxAlive()) accent.toggle() },
+        })
+      } else {
+        injectThemeStyle(theme.id, theme.css)
+        scope.own('theme', () => removeThemeStyle(theme.id), theme.id)
+      }
       set((s) => ({ themes: [...s.themes, { pluginId, item: theme }] }))
     },
     registerAppearance: (preset) => {
@@ -2294,7 +2706,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ? { label, run: () => { if (!ctxAlive()) return; try { run() } catch (e) { console.error(`[amadeus] 插件 ${pluginId} 的通知动作抛错`, e) } } }
         : undefined
       const plugin = get().plugins.find((p) => p.id === pluginId)
-      notifyApp({
+      const send = (): void => { notifyApp({
         text: String(message ?? ''),
         level: opts?.level,
         title: opts?.title ? String(opts.title) : undefined,
@@ -2306,10 +2718,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
         ...(opts?.urgent === true ? { urgent: true } : {}),
         // 带 key 时 action 一律显式给(可能是 undefined):同 key 合并时 store 才会清掉上一条的按钮,否则「已删除 B」上挂着撤 A 的按钮
         ...(typeof opts?.key === 'string' && opts.key ? { dedupeKey: `plugin:${pluginId}:${opts.key.slice(0, 100)}`, action, replace: true } : {}),
-      })
+      }) }
+      if (!noticeGate || noticeGate(pluginId, send)) send()
     },
     registerView: (view) => set((s) => ({ views: [...s.views, { pluginId, item: view }] })),
     // 文本字段包成 getter(8.20):切语言时工作区重画就拿到新语言;empty(8.18)登记成宿主空态,侧栏 / 手机列表照内置源处理
+    registerDatabaseSource: (feed) => {
+      if (ctxAlive()) scope.own('subscription', registerFeed(pluginId, feed), 'databaseSource')
+    },
     registerListSource: (src) => {
       const item = hostListSource(src)
       const empty = src?.empty
@@ -2384,6 +2800,24 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const item: ToolResultRendererContribution = { ...def, tool, surface: def.surface === 'desk' ? 'desk' : 'inline' }
       set((s) => ({ toolResultRenderers: [...s.toolResultRenderers, { pluginId, item }] }))
     },
+    // 自绘组件(2026-12-19+):只收形状(normalizeWidget);同一插件同一 id 只认第一次。认领在画的时候现判(toolResultCards.ts)。
+    registerWidget: (def) => {
+      if (!ctxAlive()) return
+      const item = normalizeWidget(def)
+      if (!item) { console.warn(`[plugin:${pluginId}] registerWidget 被拒:要有合规的 id、title,和 mount / data 至少一个`); return }
+      if (get().widgetFaces.some((w) => w.pluginId === pluginId && w.item.id === item.id)) {
+        console.warn(`[plugin:${pluginId}] registerWidget 被拒:组件 id ${item.id} 已经注册过`)
+        return
+      }
+      set((s) => ({ widgetFaces: [...s.widgetFaces, { pluginId, item }] }))
+      // 数据脸(2026-12-19+)登记进列表卡那套取数(同一份缓存 / 超时 / invalidate);停用 / 重载随 'widgets' 账一起撤
+      if (item.data) {
+        const dataFn = item.data.bind(item)
+        installWidgetScope()
+        provideWidgetDataFn(pluginId, item.id, (p, opts) => dataFn(p, opts))
+        scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
+      }
+    },
     // 过程行句子(2026-11-13+):同上,只收形状;认领在画的时候按引擎名下工具现判(toolResultCards.claimToolLabel)。
     registerToolLabel: (def) => {
       if (!ctxAlive()) return
@@ -2438,11 +2872,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (!ctxAlive()) return Promise.resolve({ ok: false as const, reason: 'disabled' as const })
         if (!get().viewOpener) return Promise.resolve({ ok: false as const, reason: 'unavailable' as const })
         const params = t.params && typeof t.params === 'object' && !Array.isArray(t.params) ? t.params : undefined
-        // size 只给 bare(无卡片 / 桌面小窗);只收有限数,别的丢
+        // size 给 bare(无卡片 / 桌面小窗)和窗口内浮层的 main 卡;只收有限数,别的丢
         const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
         const rawSize = opts?.size && typeof opts.size === 'object' ? opts.size as { width?: unknown; height?: unknown } : undefined
         const size = rawSize ? { width: num(rawSize.width), height: num(rawSize.height) } : undefined
-        return openOwn(t.view.trim(), params, { layer, form: opts?.form, key: cleanKey(opts?.key),
+        return openOwn(t.view.trim(), params, { layer, mode: opts?.mode, event: opts?.event, form: opts?.form, key: cleanKey(opts?.key),
           title: typeof opts?.title === 'string' ? opts.title.trim().slice(0, 128) || undefined : undefined, ...(size ? { size } : {}) }).then((r) => {
           if (!r.ok) return { ok: false as const, reason: r.reason, ...(r.limit != null ? { limit: r.limit } : {}) }
           // 浮在窗口里的卡、桌面小窗(bare)归插件管:停用 / 重载一并收掉(视图类型反注册时引擎 / 小窗自己也会收,这里是两道保险)
@@ -2548,7 +2982,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // manifest `syncData: true` 的插件:本地优先,云端在旁边对账(pluginDataSync.ts),本机读不出来时不拉云端盖它。
     loadData: async () => {
       if (!amadeus?.readPluginData) return null
-      const readLocal = () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId))
+      const readLocal = () => readLocalPluginData(pluginId, () => local.readPluginData!(pluginId))
       let raw: string | null
       try {
         raw = pluginDataSyncOn(get().plugins.find((p) => p.id === pluginId)) && localData
@@ -2574,7 +3008,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 先记这次编辑、再写本机(拉取落盘前核对代号);声明了 syncData 就记,同步关着也记 —— 重新打开时认得出本机更新
       const undoEdit = p?.syncData ? (unverified ? notePluginDataUnverifiedWrite(pluginId) : notePluginDataEdit(pluginId)) : undefined
       try {
-        await amadeus.writePluginData(pluginId, text)
+        await local.writePluginData!(pluginId, text)
       } catch (e) {
         undoEdit?.() // 没写成:撤掉这次记下的记号,放回原来的
         throw e
@@ -2586,7 +3020,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     ...(amadeus?.pluginStorage ? { storage: createPluginStorage({
       pluginId,
       alive: ctxAlive,
-      call: (req) => amadeus.pluginStorage!(req),
+      call: (req) => local.pluginStorage!(req),
       url: amadeus.pluginStorageUrl ? (id, rel) => amadeus.pluginStorageUrl!(id, rel) : undefined,
       vaultRoot: () => usePageStore.getState().vaultRoot,
       hostExec: () => readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false, // 同 ctx.app.hostPath
@@ -2732,6 +3166,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       contextMenu: uiContextMenu as NonNullable<PluginContext['ui']>['contextMenu'],
       confirm: uiConfirm,
       openDialog: uiOpenDialog,
+      mountSurface: uiMountSurface,
       mountControl: uiMountControl,
       popover: uiPopover,
       icon: uiIcon,
@@ -3092,6 +3527,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           console.warn(`[amadeus] 插件 ${pluginId} 的 manifest widgets 里没有 "${wid}",ctx.widgets.provide 被忽略`)
           return { dispose: () => {} }
         }
+        installWidgetScope()
         const off = providePluginWidget(pluginId, wid, fn)
         scope.ownOnce('widgets', () => revokePluginWidgets(pluginId))
         return { dispose: () => { if (ctxAlive()) off() } }
@@ -3102,9 +3538,22 @@ export const usePluginStore = create<PluginState>((set, get) => {
     ...(get().plugins.find((p) => p.id === pluginId)?.locked
       ? {
           inbox: {
-            post: async (msg: { title: string; body?: string }): Promise<string | null> => {
+            agentRecipients: async () => {
+              if (!ctxAlive() || !desktopActivityAvailable()) return []
+              const { mailRequest } = await import('../../stores/agentMail')
+              const boxes = await mailRequest<{ slug:string; key:string }[]>({ op:'directory' })
+              return ctxAlive() ? boxes.map(({ slug, key }) => ({ slug, key })) : []
+            },
+            post: async (msg: { title: string; body?: string; agentRecipient?: string; idempotencyKey?: string }): Promise<string | null> => {
               if (!ctxAlive() || !msg?.title) return null
               try {
+                if (msg.agentRecipient !== undefined) {
+                  if (!desktopActivityAvailable() || !msg.agentRecipient) return null
+                  const { postAgentLetter } = await import('../../stores/agentMail')
+                  if (!ctxAlive() || !/^[a-f0-9]{64}$/.test(msg.agentRecipient)) return null
+                  return await postAgentLetter(msg.agentRecipient, String(msg.title), String(msg.body ?? ''),
+                    msg.idempotencyKey ?? crypto.randomUUID(), pluginId)
+                }
                 const r = await postInboxMessage(homeTarget(), { title: String(msg.title), body: String(msg.body ?? ''), sender_id: `plugin:${pluginId}` })
                 void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
                 return r?.id ?? null
@@ -3154,7 +3603,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     calendar: {
       ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('calendar')
         ? { ...createCalendarApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendar') }),
-            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }) }
+            events: createCalendarEventsApi({ alive: ctxAlive, own: (off) => scope.own('subscription', off, 'calendarEvents') }),
+            // Muse 来源的「先弹卡」(2026-12-19,随用随走第 4 项):停用时撤;处理器只在插件还活着时被调
+            registerSourceOpener: (open: PluginCalendarSourceOpener) => {
+              if (!ctxAlive() || typeof open !== 'function') return () => {}
+              // 停用发生在插件处理的半路:它回的 true 不算(弹出的东西已随停用收掉),让宿主退回整页
+              const guarded = async (req: Parameters<PluginCalendarSourceOpener>[0]): Promise<boolean> => ctxAlive() && (await open(req)) === true && ctxAlive()
+              return scope.own('subscription', registerCalendarSourceOpener(pluginId, guarded), 'calendarSourceOpener')
+            } }
         : {}),
       ensureMember: (dbPath: string, dateColId: string, checkboxColId?: string) => {
         const p = normalizeVaultRel(dbPath)
@@ -3273,6 +3729,25 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // Agent 名册(2026-09-20):同 agentStatus 的姿势 —— 调用时才读探针,探针缺这条(旧宿主 /
             // 台架假探针)给空数组,插件据此退回「只认当前会话的 Agent」。
             agents: () => readTangu()?.agents?.() ?? [],
+            // Only the bundled local feed can display the same portraits as Chat.
+            ...(pluginId === 'forsion-luoshu' && owner.preinstalled ? {
+              // Private adapter for the bundled desktop feed only. Dispose the
+              // projection with this exact activation, including in-flight reads.
+              connectActivity: (source: FeedSource) => {
+                if (ctxAlive() && windowKind() === 'main' && desktopActivityAvailable()) {
+                  scope.own('subscription', connectFeed(source), 'local feed')
+                  return () => {
+                    if (!ctxAlive() || useFeed.getState().source !== source) return
+                    resetFeed()
+                    void refreshFeed()
+                  }
+                }
+              },
+              // Full-page Luoshu transitions use the same host liquid surface as the ribbon.
+              openFeedSurface: (source: HTMLElement, panel: HTMLElement) =>
+                ctxAlive() && source.isConnected && panel.isConnected ? openPanel(source, panel) : undefined,
+              localPortrait: (slug: string | null) => ctxAlive() ? readTangu()?.localPortrait?.(slug) : undefined,
+            } : {}),
             activeSpace: () => readTangu()?.activeSpace() ?? null,
             session: () => readTangu()?.session?.() ?? null,
             subscribe: (cb: () => void) => scope.own('subscription', readTangu()?.subscribe(cb) ?? (() => {}), 'tangu'),
@@ -3280,6 +3755,45 @@ export const usePluginStore = create<PluginState>((set, get) => {
             // 与契约「缺席按 idle 处理」同口径;省略 sessionId 时此处拿不到 activeId(appStore 有 import 环),报 null。
             // 2026-11-13 起会话参数也收 { sessionId?, runId? }(按 runId 找正在跑它的会话,见 stores/agentStatus.ts)
             agentStatus: (sid?: TanguSessionTarget): TanguAgentStatus => readTangu()?.agentStatus?.(sid) ?? idleAgentStatus(typeof sid === 'string' ? sid : null),
+            // 插件加的 Chat 模式的界面半(只收数据,views/chatModes.ts 校验)。引擎那半在 tangu-plugin.json 的 modes,两半按模式名对上;
+            // 引擎按安装目录名 / 包内引擎插件 id 认插件,和插件 id 不同时几个名字都登记。停用 / 卸载时随 scope 撤掉。
+            // 声明当场校验、拷成冻结的纯数据(之后插件再改来件也不影响);引擎闸关着(GET /agent/plugin-modes 的 enabled 不是 true)不登记。
+            registerChatMode: (def: unknown): void => {
+              if (!ctxAlive()) return
+              const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
+              const owners = [pluginId, bundle?.dir, ...((bundle?.enginePlugins ?? []) as unknown[])].filter((x): x is string => typeof x === 'string' && !!x)
+              // 卡片按生效 id 登记(ctx.summary.registerCard),声明里写包名的卡改写成 plugin:<pluginId>:<卡>
+              const items = parseChatModeRender(owners, def, pluginId)
+              if (!items.length) return
+              // 声明点名的卡先扣下(闸关着就一直扣着),闸开了登记上模式再放开这个插件的全部扣留
+              scope.own('registration', holdModeCards(pluginId, items), 'chatMode')
+              void localEngineTarget(10_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
+                if (!open || !ctxAlive()) return
+                scope.own('registration', installChatModeRenders(items), 'chatMode')
+                releaseModeCards(pluginId)
+              })
+            },
+            // 另开一条本包模式的会话(草稿不发送):modeId 是短名,只拼本包引擎插件名下的完整 id,开不了别家的模式。
+            ...(readTangu()?.startChatMode
+              ? {
+                  startChatMode: async (modeId: string, opts?: { draft?: string }): Promise<{ ok: boolean; error?: string; sessionId?: string }> => {
+                    try {
+                      if (!ctxAlive()) return { ok: false, error: 'plugin disabled' }
+                      if (typeof modeId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(modeId)) return { ok: false, error: 'invalid mode id' }
+                      const probe = readTangu()
+                      if (!probe?.startChatMode) return { ok: false, error: 'startChatMode is not available on this host' }
+                      const engines = ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[])
+                        .filter((x): x is string => typeof x === 'string' && !!x)
+                      const modes = engines.map((e) => `plugin:${e}/${modeId}`).filter((id) => isPluginModeId(id))
+                      if (!modes.length) return { ok: false, error: 'this plugin has no engine plugin' }
+                      const draft = typeof opts?.draft === 'string' ? opts.draft : undefined
+                      return await probe.startChatMode({ modes, ...(draft ? { draft } : {}), alive: ctxAlive })
+                    } catch (e) {
+                      return { ok: false, error: String((e as { message?: unknown } | null)?.message ?? e) }
+                    }
+                  },
+                }
+              : {}),
             subscribeAgentStatus: (cb: (s: TanguAgentStatus) => void, sid?: TanguSessionTarget): (() => void) => {
               if (!ctxAlive()) return () => {}
               return scope.own('subscription', readTangu()?.subscribeAgentStatus?.(cb, sid) ?? (() => {}), 'agentStatus')
@@ -3301,10 +3815,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
             ...(readTangu()?.startChat
               ? {
                   chatSelection: true as const,
-                  startChat: async (o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<TanguStartChatResult> => {
+                  chatImages: true as const,
+                  startChat: async (o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']; images?: ReadonlyArray<{ bytes: Uint8Array; name?: string; mime?: string }> }): Promise<TanguStartChatResult> => {
                     if (!ctxAlive()) return { ok: false, error: 'plugin disabled' }
                     const probe = readTangu()
                     if (!probe?.startChat) return { ok: false, error: 'startChat is not available on this host' }
+                    const images = normalizeChatImages(o?.images)
+                    if (!images) return { ok: false, error: `images must be up to ${CHAT_IMAGE_MAX_COUNT} PNG / JPEG / WebP / GIF pictures of at most 20 MB` }
                     const agent = typeof o?.agent === 'string' ? o.agent.trim() : ''
                     // 「本插件的 Agent」= 清单里有 **且** 引擎当初是从本插件播种的它(主进程比 .bundle-origin 标记)。
                     // 只看清单会放行撞名:同 slug 已存在(用户自建 / xyra / 别家插件先播)时引擎永不覆盖,
@@ -3317,10 +3834,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
                     }
                     const folder = typeof o?.folder === 'string' ? o.folder.trim().replace(/[\\/]+$/, '') : ''
                     const cwd = (folder && appApi.hostPath?.(folder)) || undefined
+                    // 小窗没有完整的对话界面:草稿交给主窗,在那边走同一个函数(multiWindow.ts 的 onChatHandoff)
+                    if (windowKind() === 'mini' && window.tangu?.chatHandoff && (images.length || !(o?.send && own))) {
+                      const prompt = String(o?.prompt ?? '')
+                      if (!prompt.trim() && !images.length) return { ok: false, error: 'prompt is required' }
+                      window.tangu.chatHandoff({ prompt, files: images, ...(agent ? { agent } : {}), ...(o?.modelId ? { modelId: o.modelId } : {}), ...(o?.thinkingLevel ? { thinkingLevel: o.thinkingLevel } : {}), ...(cwd ? { cwd } : {}) })
+                      return { ok: true }
+                    }
                     return probe.startChat({
                       ...(agent ? { agent } : {}),
                       prompt: String(o?.prompt ?? ''),
                       send: !!o?.send && own,
+                      ...(images.length ? { images } : {}),
                       ...(o?.modelId ? { modelId: o.modelId } : {}),
                       ...(o?.thinkingLevel ? { thinkingLevel: o.thinkingLevel } : {}),
                       ...(cwd ? { cwd } : {}),
@@ -3571,7 +4096,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       ? { home: createHomeApi({
           alive: ctxAlive, own: (off) => scope.own('subscription', off, 'home'),
           plugins: () => get().plugins,
-          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins) cb() }),
+          widgets: () => get().widgetFaces,
+          subscribePlugins: (cb) => usePluginStore.subscribe((s, prev) => { if (s.plugins !== prev.plugins || s.widgetFaces !== prev.widgetFaces) cb() }),
         }) }
       : {}),
     ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('noteTasks')
@@ -3585,6 +4111,17 @@ export const usePluginStore = create<PluginState>((set, get) => {
           raw: !!get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('internals-raw'),
           alive: ctxAlive,
           own: (kind, off, label) => scope.own(kind, off, label),
+        }) }
+      : {}),
+    // 视频单子(mediaApi.ts):插件模式只在本机引擎上跑,所以只在有本机引擎的桌面给
+    ...(automationHost() && readTangu()?.videoCards && !hostTangu()?.mobile
+      ? { media: createMediaApi({
+          cards: () => readTangu()?.videoCards?.() ?? Promise.reject(mediaError('unavailable', 'the chat is not running')),
+          alive: ctxAlive,
+          engines: () => ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[]).filter((x): x is string => typeof x === 'string' && !!x),
+          target: () => localEngineTarget(10_000),
+          own: (kind, off) => scope.own(kind, off, 'media'),
+          claim: claimHostMount,
         }) }
       : {}),
     // 演示舞台(2026-11-20+,stageCtx.ts):声明了 'stage' 才有,而且只在桌面版(window.tangu.pluginStage 在);停用 / 重载时替它关
@@ -3607,6 +4144,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }
       : {}),
     }
+    addonContextBuilt(pluginId, ctx, scope, get().plugins) // 插件拓展:每个 ctx 都过(原插件那侧的信号、拓展的 ctx.base);关着什么都不做
     // 吊销之后的 register* 一律作废。`async setup` 在 await 之后才登记命令 / 视图是常见写法,而 Sandbox 让
     // 「setup 还没跑完就被重载 / 卸载」成了家常便饭(每次保存一次):上一代的续体醒来照样往 store 里塞贡献 ——
     // 重载时同一条命令出现两份(旧的那份跑的还是旧代码),卸载后则成了没人收的幽灵,直到重启窗口。
@@ -3621,12 +4159,30 @@ export const usePluginStore = create<PluginState>((set, get) => {
         return DEAD_HANDLE
       }
     }
-    return ctx
+    return attachHost(ctx)
+  }
+
+  const waits = new Map<string, Set<(ok: boolean) => void>>()
+  function finishSetup(id: string, ok: boolean) {
+    const waiting = waits.get(id)
+    waits.delete(id)
+    waiting?.forEach(resolve => resolve(ok))
+  }
+  function waitForSetup(id: string): Promise<boolean> {
+    if (!get().activeIds.includes(id)) return Promise.resolve(false)
+    if (settledSetups.has(id)) return Promise.resolve(true)
+    return new Promise(resolve => {
+      const waiting = waits.get(id) ?? new Set()
+      waiting.add(resolve)
+      waits.set(id, waiting)
+    })
   }
 
   /** 拆一个插件(不碰偏好):先跑它自己的 disposer(此时 ctx 还活着,收尾要用),再关账 —— 判死、杀 facade、
    *  后进先出逐条撤宿主环境里的副作用、每条各自 try/catch —— 最后一次 set 摘掉它在各切片里的贡献。 */
   const teardown = (id: string): void => {
+    finishSetup(id, false)
+    runningDeep.delete(id)
     settledSetups.delete(id)
     agentLive.delete(id) // 拆掉了就不再是「正在运行的那一版」(agentSpaceSourceUrl)
     dropInternalsLive(id) // 同理:旧版残留的错不再算到它头上
@@ -3667,9 +4223,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
    *  前置离场的每条路(停用 / 消失 / 换代 / 异步失败 / 来源读不到)都走这里,别再单拆前置。 */
   const stopWithDependents = (ids: string[]): void => {
     const s = get()
-    const drop = new Set(ids.flatMap((id) => [id, ...dependentsOf(id, s.plugins).map((d) => d.id)]))
+    const drop = affectedPlugins(ids, s.plugins)
     for (const p of topoOrder(s.plugins).reverse()) if (drop.has(p.id) && get().activeIds.includes(p.id)) teardown(p.id)
   }
+
+  // A storage event or a write to another ID must not undo a stop that only this window knows about.
+  const localStops = new Set<string>()
+  const withLocalStops = (ids: string[]) => localStops.size ? [...new Set([...ids, ...localStops])] : ids
+  function clearInactiveAppearance(id: string) {
+    const { activeIds, plugins } = get()
+    if (activeIds.includes(id)) return
+    // A later inventory refresh must not convert a temporary stop into a persistent cleanup.
+    if (localStops.size && plugins.some(p => p.id === id) && affectedPlugins([...localStops], plugins).has(id)) return
+    clearPluginAppearance(id)
+  }
+  const awaitingOriginal = new Set<string>()
 
   /** 激活(调用方已判过门禁 / 偏好 / 前置),返回是否成功。setup 同步抛错 → 当场回滚成没装过的样子并记错因。
    *  async setup:同步那段返回即算激活;交回的 disposer 落定时这一代还活着就装上、已过期就当场调用;
@@ -3680,6 +4248,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 匿名遥测 plugin_load(契约 §9):给 setup 计时(async setup 到落定),同步 / 异步失败都算 error;只在主窗报,同一插件这个窗口只报一次。
     const t0 = performance.now()
     const loaded = (outcome: 'ok' | 'error', e?: unknown): void => {
+      if (awaitingOriginal.delete(id) && outcome === 'ok' && !runningDeep.has(id)) {
+        notifyApp({ level: 'warning', text: translate('pluginhost.deep.restored', { name: plugin.name }) })
+      }
       if (windowKind() !== 'main' || loadReported.has(id)) return
       loadReported.add(id)
       const ref = telemetryPluginRef(plugin)
@@ -3693,11 +4264,31 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     // 标准设置行:每个插件自动获得「工作文件夹」(ctx.app.workFolder() 的数据源;
     // 插件在 setup 里自注册同 key 会覆盖本行,见 registerSetting 的去重)。拆 / 失败按 pluginId 一并收走。
-    set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
+    if (!amadeus?.memberPluginFiles?.(id)) set((s) => ({ settings: [...s.settings, { pluginId: id, item: workFolderSetting(id) }] }))
     const ctx = makeContext(id)
+    // Bundled Extend through 0.10.23 uses this optional editor only in Guide.
+    // Its own capability gate skips the entire obsolete feature, including timers and inbox cards.
+    if (id === 'forsion-extend' && /^0\.(?:[0-9]|10)\.\d+$/.test(plugin.version) &&
+        (Number(plugin.version.split('.')[1]) < 10 || Number(plugin.version.split('.')[2]) <= 23)) {
+      delete ctx.ui?.mountMarkdownEditor
+    }
     const scope = liveScopes.get(id)!
     registerGuideTips(id, plugin.guide?.tips, plugin) // 上手提示(manifest guide):teardown 里撤
+    const patched = runningDeep.get(id)
+    const deepBase = !!patched || awaitingOriginal.has(id)
+    const deepLoad = patched ?? (plugin.deep ? [...runningDeep.values()].find(load => load.addonId === id) : undefined)
     const fail = (e: unknown): void => {
+      // Never replay a failed setup. If only the add-on failed, report recovery once the original settles.
+      if (deepLoad) {
+        if (!patched) awaitingOriginal.add(deepLoad.pair.baseId)
+        const report = () => panelToast(translate('pluginhost.deep.pauseFailed'), true)
+        if (windowKind() === 'main') {
+          if (!pauseFailedDeep(deepLoad.pair)) report()
+        } else {
+          void window.tangu?.addonDeep?.failed(deepLoad.pair).then(ok => { if (!ok) report() }, report)
+        }
+      }
+      if (deepBase) notifyApp({ level: 'warning', text: translate(patched ? 'pluginhost.deep.startFailed' : 'pluginhost.deep.originalFailed', { name: plugin.name }) })
       settleNoteRendererReload(id, false)
       loaded('error', e)
       console.error(`[amadeus] plugin "${id}" setup failed`, e)
@@ -3716,10 +4307,15 @@ export const usePluginStore = create<PluginState>((set, get) => {
     }
     if (r && typeof (r as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(r).then((d) => {
-        if (scope.alive()) { loaded('ok'); markSetupSettled(id); settleNoteRendererReload(id, true) }
-        if (typeof d !== 'function') return
-        if (scope.alive()) set((s) => ({ disposers: { ...s.disposers, [id]: d } }))
-        else try { d() } catch (e) { console.error(`[amadeus] plugin "${id}" stale disposer failed`, e) }
+        if (scope.alive()) {
+          loaded('ok'); markSetupSettled(plugin, scope); settleNoteRendererReload(id, true)
+        }
+        if (typeof d === 'function') {
+          if (scope.alive()) set((s) => ({ disposers: { ...s.disposers, [id]: d } }))
+          else try { d() } catch (e) { console.error(`[amadeus] plugin "${id}" stale disposer failed`, e) }
+        }
+        if (deepBase && scope.alive()) reconcile()
+        if (scope.alive()) finishSetup(id, true)
       }, (e: unknown) => {
         if (!scope.alive()) return // 上一代迟到的失败,不许把已经装好的下一代标成失败
         stopWithDependents([id]) // 同步那段一返回就算激活,依赖方可能已经起来了
@@ -3733,16 +4329,20 @@ export const usePluginStore = create<PluginState>((set, get) => {
       disposers: { ...s.disposers, [id]: typeof r === 'function' ? r : undefined },
       lastSetupError: { ...s.lastSetupError, [id]: undefined as unknown as string },
     }))
-    if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(id)
+    if (!(r && typeof (r as PromiseLike<unknown>).then === 'function')) markSetupSettled(plugin, scope)
     // locked 包:旧开关拨下的「关」留在 localStorage 里没意义(它跟主进程开关走),跑起来就顺手擦掉。
     if (plugin.locked && get().disabledIds.includes(id)) {
-      set((s) => ({ disabledIds: s.disabledIds.filter((x) => x !== id) }))
-      writeDisabled(get().disabledIds)
+      const disabledIds = editDisabled(id, false)?.ids
+      if (disabledIds) set({ disabledIds: withLocalStops(disabledIds) })
     }
     // 上一轮停用留下的「待停用」欠账作废:插件又跑起来了,再让边沿去关它的规则就是倒着走。
     pendingDisable.delete(id)
     editOwed((o) => o.delete(id), RULES_OWED_KEY)
     pendingRulesOff.delete(id)
+    // 停用时暂停过它的模板实例(用户停用 / 前置没齐 / 卸载)→ 开回来。只主窗发,欠着才发。
+    if (windowKind() === 'main' && automationHost() && readOwed(TEMPLATES_PAUSED_KEY).has(id)) {
+      void resumePluginTemplates(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 开回模板自动化失败`, e))
+    }
     return true
   }
 
@@ -3751,7 +4351,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const s = get()
     const want = new Set<string>()
     for (const p of order) {
-      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id]) continue
+      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id] || addonHeld(p, s.plugins)) continue // 拓展被宿主停住(熔断 / 只跑原版;开关关着恒 false)
       if (!unmetDependencies(p, s.plugins, (x) => want.has(x), () => true).length) want.add(p.id)
     }
     return want
@@ -3764,12 +4364,29 @@ export const usePluginStore = create<PluginState>((set, get) => {
     for (let round = 0; round <= get().plugins.length; round++) {
       const order = topoOrder(get().plugins)
       const want = desiredIds(order)
+      const planned = planDeepLoads(order, want, loadedCode)
+
+      // A change to an entry invalidates all dependents, even when their own switches did not change.
+      for (const p of order) {
+        if (get().activeIds.includes(p.id) && planned.get(p.id)?.key !== runningDeep.get(p.id)?.key) {
+          stopWithDependents([p.id])
+        }
+      }
       let changed = false
       for (const p of [...order].reverse()) {
         if (get().activeIds.includes(p.id) && !want.has(p.id)) { teardown(p.id); changed = true }
       }
       for (const p of order) {
         if (!want.has(p.id) || get().activeIds.includes(p.id)) continue
+        if (runningDeep.size && unmetDependencies(p, order, id =>
+          get().activeIds.includes(id) && (!runningDeep.has(id) || settledSetups.has(id)), () => true).length) continue
+        const entry = planned.get(p.id)
+        if (entry) {
+          // A disposer or an earlier setup may have revoked consent since the initial plan.
+          const final = planDeepLoads(order, desiredIds(order), loadedCode).get(p.id)
+          if (final?.key === entry.key) runningDeep.set(p.id, final)
+          else want.delete(entry.addonId)
+        }
         changed = true
         if (!start(p)) break
       }
@@ -3778,26 +4395,169 @@ export const usePluginStore = create<PluginState>((set, get) => {
     afterReconcile()
   }
 
+  function saveSwitch(id: string, off: boolean, saveDecision?: (() => boolean) | null): string[] | null {
+    // null means the approval record is unreadable or this window was asked to stop locally only.
+    if (saveDecision === null) return null
+    const edit = editDisabled(id, off, !off)
+    if (edit && (!saveDecision || saveDecision())) {
+      localStops.delete(id)
+      return withLocalStops(edit.ids)
+    }
+    // Roll back only a change made here, preserving a concurrent choice that was already on disk.
+    const restored = !edit?.changed || editDisabled(id, !off)
+    if (!off) panelToast(translate(restored ? 'pluginhost.preferenceFailed' : 'addon.deep.failed'), true)
+    return null
+  }
+
+  function disablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: (() => boolean) | null): boolean {
+    const saved = saveSwitch(id, true, saveDecision)
+    if (!saved) localStops.add(id)
+    const disabledIds = saved ?? withLocalStops(get().disabledIds)
+    clearNoteRendererReload(id)
+    const plugin = get().plugins.find((p) => p.id === id)
+    const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
+    if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable' })
+    set({ disabledIds })
+    const before = get().activeIds
+    reconcile() // 依赖它的先停,再停它
+    // A local stop revokes runtime contributions only. Clearing the artwork persists across restarts.
+    for (const stopped of new Set([id, ...before])) {
+      if (get().activeIds.includes(stopped)) continue
+      if (saved) clearPluginAppearance(stopped)
+      clearNoteRendererReload(stopped)
+    }
+    // 用户明确禁用 → 它种下的自动化规则一并停(卸载走 applySources 那条;非 Tangu 宿主没有探针就没有规则可关)。
+    if (wasOn && automationHost()) {
+      void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
+    }
+    if (!saved) panelToast(translate('pluginhost.stopNotSaved'), true)
+    return true
+  }
+
+  function enablePlugin(id: string, opts?: { quiet?: boolean }, saveDecision?: () => boolean): boolean {
+    const plugin = get().plugins.find((p) => p.id === id)
+    if (!plugin || plugin.blocked) return false // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
+    if (plugin.deep && addonDeepEnabled() && !saveDecision) return false
+    if (unmetPluginDeps(plugin).length) return false // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
+    // 注:禁用偏好是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
+    const disabledIds = saveSwitch(id, false, saveDecision)
+    if (!disabledIds) return false
+    noteExplicitEnable(id) // 用户重开 = 重试
+    if (!opts?.quiet && get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
+    try {
+      localStorage.setItem(PLUGIN_ENABLE_STAMP_KEY, JSON.stringify({ id, t: Date.now() }))
+    } catch {
+      /* ignore */
+    }
+    set({ disabledIds })
+    reconcile()
+    return true
+  }
+
+  async function changeDeep(request: DeepChange, localOnly = false): Promise<DeepCommitResult> {
+    const { baseId, addonId, op } = request
+    const direct = request.pages === null
+    if (direct && (op !== 'disable' || runningDeep.get(baseId)?.addonId === addonId)) return false
+    const state = get()
+    const result = commitDeepChange(request, {
+      running: runningDeep.get(baseId), localStops, localOnly,
+      plugins: state.plugins, activeIds: state.activeIds, disabledIds: state.disabledIds,
+      enable: (id, save) => enablePlugin(id, undefined, save),
+      disable: (id, save) => {
+        if (!localOnly) return disablePlugin(id, undefined, save)
+        // The main window already handled automation and telemetry for this action.
+        localStops.add(id)
+        set({ disabledIds: withLocalStops(get().disabledIds) })
+        reconcile()
+        panelToast(translate('pluginhost.stopNotSaved'), true)
+        return true
+      },
+    }, noteExplicitEnable, reconcile)
+    if (!result) return false
+    if (result === 'local') panelToast(translate('pluginhost.stopNotSaved'), true)
+    const stopped = result === 'local' || (op === 'disable' && localStops.has(addonId)) ? 'local' : true
+    if (direct) return runningDeep.get(baseId)?.addonId !== addonId && stopped
+    const scope = liveScopes.get(baseId)
+    if (!scope || !await waitForSetup(baseId) || !scope.alive()) return false
+    if (op === 'disable' || op === 'original-only') return !runningDeep.has(baseId) && stopped
+    const addonScope = liveScopes.get(addonId)
+    return !!addonScope && await waitForSetup(addonId) && scope.alive() && addonScope.alive()
+      && runningDeep.get(baseId)?.addonId === addonId
+  }
+
+  // A dedicated renderer starts with an empty store. Never stop or reconcile a resident activation.
+  runSandboxDeepTrial = async (request, deadline) => {
+    const { runtimeId: id, code, probe, target, inputs, declarationHash, side } = request
+    const self = window.tangu?.sandbox?.self
+    if (!self?.deepTrial || !self.samples || self.stage || windowKind() !== 'main' ||
+        id !== self.pluginId || target.version !== self.version || get().plugins.length || get().activeIds.length ||
+        liveScopes.has(id) || gatePluginManifest({ minAppVersion: request.minAppVersion }, self.appVersion) ||
+        gatePluginManifest({ minAppVersion: request.addonMinAppVersion }, self.appVersion)) return null
+    const owner: AmadeusPlugin = {
+      id, name: self.name, packageId: target.id, version: target.version, builtin: false, setup: () => {},
+    }
+    set({ plugins: [owner] })
+    try {
+      const ctx = makeContext(id)
+      const scope = liveScopes.get(id)!
+      const values = await runTrialEntry(sourceFor(scope, code), probe, target.selector.name, inputs, ctx, deadline)
+      return scope.alive() && values ? { declarationHash, side, values } : null
+    } catch { return null }
+    finally {
+      teardown(id)
+      set({ plugins: [] })
+    }
+  }
+
   /** 按来源列表对齐插件表(only = 只动这一个 id):没了的拆掉丢弃;代码与运行身份没变的只刷元数据 —— 不拆不装,
    *  开着的标签页不动(装一个插件不再关掉别的插件的标签页);变了的、或上次加载失败的拆旧换新。最后对齐一轮。 */
-  const applySources = (sources: ExternalPluginSource[], only?: string, force = false): void => {
+  /** 上一次对齐时被判「拓展的拓展」拒载的 id。这个判断看整张来源表(原插件变成了拓展、或变回来),所以只重载一个 id 时,
+   *  判断跟着变了的那些拓展也要一起对齐 —— 否则旧记录还在,对齐那轮又把它起起来(12-05 评审)。 */
+  let addonChainBlocked = new Set<string>()
+  // A retiring contribution must not write a local disable preference or reload an unsaved page.
+  const unit = typeof window === 'undefined' ? undefined : (window as unknown as {
+    __FORSION_UNIT_PAGE__?: { member?: { contributionSignals?: Map<string, AbortSignal> } }
+  }).__FORSION_UNIT_PAGE__
+  const contributions = unit?.member?.contributionSignals
+  contributions?.forEach((signal, id) => {
+    signal.addEventListener('abort', () => {
+      if (!get().plugins.some(p => !p.builtin && p.id === id)) return
+      stopWithDependents([id])
+      loadedCode.delete(id)
+      set(s => ({ plugins: s.plugins.filter(p => p.id !== id || p.builtin) }))
+      reconcile()
+    }, { once: true })
+  })
+
+  const applySources = (sources: ExternalPluginSource[], bind: Awaited<ReturnType<typeof prepareDeepLoads>>, only?: string, force = false): void => {
+    // An inventory read can finish after revocation.
+    if (contributions) sources = sources.filter(src => !contributions.get(src.id)?.aborted)
+    if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
+      sources = [...sources.filter(p => p.id !== XUAN_ID), packagedXuan]
+    }
     const s0 = get()
     const keep = (cur: AmadeusPlugin, src: ExternalPluginSource | undefined): src is ExternalPluginSource =>
-      !!src && !force && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]
-    const replacing = s0.plugins.filter((p) => !p.builtin && (only === undefined || p.id === only) && !keep(p, sources.find((x) => x.id === p.id)))
+      !!src && !force && !failedResumes.has(cur.setup) && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]
+    const unmarked = sources
+    sources = markAddonChains(sources) // 拓展的拓展不做:extends 指到另一个拓展的拒载(pluginDeps.ts)
+    const chain = new Set(sources.filter((src, i) => src !== unmarked[i]).map((src) => src.id))
+    const prevChain = addonChainBlocked
+    addonChainBlocked = chain
+    const touches = (id: string): boolean => only === undefined || id === only || chain.has(id) !== prevChain.has(id)
+    const replacing = s0.plugins.filter((p) => !p.builtin && touches(p.id) && !keep(p, sources.find((x) => x.id === p.id)))
     for (const p of replacing) {
       if (sources.some((src) => src.id === p.id)) beginNoteRendererReload(p.id)
       else clearNoteRendererReload(p.id)
     }
     // 没了的、换代的先连同正在跑的依赖方拆:依赖方手里攥着的是前置旧那一代,得跟着重起(对齐那轮再按依赖顺序起回来)。
-    stopWithDependents(s0.plugins.filter((p) => !p.builtin && (only === undefined || p.id === only)
+    stopWithDependents(s0.plugins.filter((p) => !p.builtin && touches(p.id)
       && !keep(p, sources.find((x) => x.id === p.id))).map((p) => p.id))
     const seen = new Set<string>()
     const next: AmadeusPlugin[] = []
     const reset: string[] = []
     for (const cur of s0.plugins) {
       seen.add(cur.id)
-      if (cur.builtin || (only !== undefined && cur.id !== only)) { next.push(cur); continue }
+      if (cur.builtin || !touches(cur.id)) { next.push(cur); continue }
       const src = sources.find((x) => x.id === cur.id)
       if (keep(cur, src)) {
         next.push({ ...pluginMeta(src), setup: cur.setup })
@@ -3814,10 +4574,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
     }
     for (const src of sources) {
-      if (seen.has(src.id) || (only !== undefined && src.id !== only)) continue
+      if (seen.has(src.id) || !touches(src.id)) continue
       reset.push(src.id)
       next.push(toPlugin(src))
     }
+    bind?.(next)
     set((s) => {
       const lastSetupError = { ...s.lastSetupError }
       for (const id of reset) delete lastSetupError[id]
@@ -3845,6 +4606,51 @@ export const usePluginStore = create<PluginState>((set, get) => {
     })
   })
 
+  // 插件拓展第 5 步(addons/control.ts):熔断、只跑原版、体检要读 store、要对齐。只交引用;开关关着时那边一样都不挂。
+  attachAddonHost({
+    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
+    wanted: (p) => pluginWanted(p, get().disabledIds),
+    unmet: (p) => unmetPluginDeps(p, get()),
+    reconcile: () => reconcile(),
+    // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
+    subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
+    }),
+    clearDeepFailure: noteExplicitEnable,
+    onSettled: onPluginSetupSettled,
+    settled: pluginSetupSettled,
+    isMain: () => windowKind() === 'main',
+    toast: (n) => { notifyApp({ ...n, level: 'error' }) },
+    // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
+    inbox: (pluginId, title, body, idempotencyKey) => postInboxMessage(homeTarget(), { title, body, idempotencyKey, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
+      .then(() => {
+        void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
+        return true
+      }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
+    // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
+    retry: (id, ifSetup) => { void get().reloadOne(id, { force: true, ifSetup }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
+  })
+
+  // 拓展带自己的工具和技能(第 5 期第 3 步,addons/engineHalf.ts):只主窗口按拓展状态点名;只交引用,开关关着时只做那一次清理
+  attachAddonEngine({
+    enabled: () => addonEngineEnabled(),
+    isMain: () => windowKind() === 'main' && typeof window !== 'undefined' && !window.tangu?.unitPage && !(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__,
+    ready: () => externalInventoryLoaded,
+    // 不完整时不整份替换,只增减宿主判得了的目录(engineHalf.ts);标记的升降不在这里改(reloadOne 只降不升,见那里)
+    complete: () => inventoryComplete,
+    local: () => !!readTangu()?.hostExecution?.(),
+    target: async () => { const cfg = (await readTangu()?.waitBackend?.(ENSURE_WAIT_MS)) ?? null; return cfg ? connectionTarget(cfg) : null },
+    // 用到时才取(开关关着从不调;不在建 store 时就碰这个导出)
+    call: (t, addons) => pluginAddonsCall(t, addons),
+    rescan: (t) => rescanPlugins(t).then(() => true, () => false),
+    changed: () => announcePluginRuntimeChanged(),
+    plugins: () => get().plugins,
+    wanted: (p) => pluginWanted(p, get().disabledIds),
+    subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.disabledIds !== prev.disabledIds || s.lastSetupError !== prev.lastSetupError) fn()
+    }),
+  })
+
   return {
     plugins: [],
     disabledIds: [],
@@ -3866,6 +4672,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     fileTypes: [],
     embedRenderers: [],
     toolResultRenderers: [],
+    widgetFaces: [],
     toolLabels: [],
     fileCreators: [],
     viewOpener: null,
@@ -3881,48 +4688,35 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
     init(plugins = BUILTIN_PLUGINS) {
       if (get().initialized) return
-      set({ plugins: [...plugins], disabledIds: seedDefaultOff(plugins, readDisabled()), initialized: true })
+      localStops.clear()
+      if (addonDeepEnabled() && !window.tangu?.sandbox) {
+        window.tangu?.addonDeep?.listen(request => {
+          if (typeof request === 'string') return deepPageTitles(request, get())
+          if (request.op === 'stop-local') return changeDeep(request.change, true)
+          if (windowKind() !== 'main') return false
+          if (request.op === 'failed') {
+            if (!pauseFailedDeep(request.pair)) return false
+            reconcile()
+            return true
+          }
+          return changeDeep(request)
+        })
+      }
+      const saved = readDisabledPreference()
+      const disabledIds = saved ? seedDefaultOff(plugins, saved) : plugins.filter(p => p.builtin && p.defaultOff).map(p => p.id)
+      set({ plugins: [...plugins], disabledIds, initialized: true })
       reconcile()
     },
 
-    enable(id, opts) {
-      const plugin = get().plugins.find((p) => p.id === id)
-      if (!plugin || plugin.blocked) return // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
-      if (unmetPluginDeps(plugin).length) return // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
-      // 注:DISABLED_KEY 是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
-      noteExplicitEnable(id) // 用户重开 = 重试
-      if (!opts?.quiet && get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
-      try {
-        localStorage.setItem(PLUGIN_ENABLE_STAMP_KEY, JSON.stringify({ id, t: Date.now() })) // 先于偏好:别的窗口先收到戳
-      } catch {
-        /* ignore */
-      }
-      set((s) => ({ disabledIds: s.disabledIds.filter((x) => x !== id) }))
-      writeDisabled(get().disabledIds)
-      reconcile()
-    },
+    enable(id, opts) { return enablePlugin(id, opts) },
 
-    disable(id, opts) {
-      clearNoteRendererReload(id)
-      const plugin = get().plugins.find((p) => p.id === id)
-      const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
-      if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
-      if (!get().disabledIds.includes(id)) set((s) => ({ disabledIds: [...s.disabledIds, id] }))
-      writeDisabled(get().disabledIds)
-      const before = get().activeIds
-      reconcile() // 依赖它的先停,再停它
-      // 连带停掉的依赖方也要收:它们的预设已撤,选中的图标 / 开屏不能留着。
-      for (const stopped of new Set([id, ...before])) if (!get().activeIds.includes(stopped)) { clearPluginAppearance(stopped); clearNoteRendererReload(stopped) }
-      // 用户明确禁用 → 它种下的自动化规则一并停(卸载走 applySources 那条;非 Tangu 宿主没有探针就没有规则可关)。
-      if (wasOn && automationHost()) {
-        void disablePluginRules(id).catch((e) => console.warn(`[amadeus] plugin "${id}" 停用自动化规则失败`, e))
-      }
-    },
+    disable(id, opts) { return disablePlugin(id, opts) },
 
     syncDisabledPreferences() {
       // 别的窗口拨了开关:只对齐本窗的实例,不重放用户侧的自动化动作(那边已经做过)。
       // locked 包不跟 localStorage(pluginWanted),别的窗口拨了它本窗也不拆装 —— 它的开关到重启才生效。
-      set({ disabledIds: readDisabled() })
+      const disabledIds = readDisabledPreference()
+      if (disabledIds) set({ disabledIds: withLocalStops(disabledIds) })
       for (const id of get().disabledIds) clearNoteRendererReload(id)
       reconcile()
     },
@@ -3940,11 +4734,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
     async loadExternal() {
       let sources: ExternalPluginSource[] = []
       try {
-        sources = await resolveExternalSources()
+        const inventory = await readExternalInventory()
+        sources = inventory.sources
+        inventoryComplete = inventory.complete
       } catch {
+        inventoryComplete = false
+        if (addonDeepEnabled() && dropDeepEvidence(get().plugins)) reconcile()
         return // 读不到来源 ≠ 来源都没了:保持现状
       }
-      applySources(sources)
+      const bind = await prepareDeepLoads(sources)
+      applySources(sources, bind)
       externalInventoryLoaded = true
       if (windowKind() === 'main') reportBlocked(get())
       // 上次运行没关成的规则(走到这里在跑的都已被 start 销账)
@@ -3955,7 +4754,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       const appearance = useAppearance.getState().value
       for (const asset of [appearance.icon, appearance.splash]) {
-        if (asset?.pluginId && !get().activeIds.includes(asset.pluginId)) clearPluginAppearance(asset.pluginId)
+        if (asset?.pluginId) clearInactiveAppearance(asset.pluginId)
       }
     },
 
@@ -3967,10 +4766,18 @@ export const usePluginStore = create<PluginState>((set, get) => {
       // 同一个 id 的重载**串行**:发起加载的窗口会同时收到「自己那次显式重载」与「主进程的全窗广播」,两个并发的
       // reloadOne 各自 teardown + 装载,谁后落定谁赢,setup 还会白跑两遍(check:sandbox 五跑一红就是它)。
       const run = async (): Promise<void> => {
+        // A queued retry belongs to the paused setup. An earlier reload may have
+        // already replaced it and started the restored add-on.
+        const superseded = () => opts?.ifSetup && get().plugins.find((p) => p.id === id)?.setup !== opts.ifSetup
+        if (superseded()) return
         let sources: ExternalPluginSource[] = []
         try {
-          sources = await resolveExternalSources()
+          const inventory = await readExternalInventory()
+          sources = inventory.sources
+          if (!inventory.complete) inventoryComplete = false
         } catch (e) {
+          if (addonDeepEnabled() && dropDeepEvidence(get().plugins.filter(p => p.id === id || p.deep?.target.id === id))) reconcile()
+          if (opts?.ifSetup && !superseded()) failedResumes.add(opts.ifSetup)
           if (!opts?.strict) return
           const stale = get().plugins.find((p) => p.id === id)
           if (stale?.dev) { // fail closed:读不到来源 ≠ 来源还在
@@ -3981,11 +4788,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
           }
           throw e
         }
+        if (superseded()) return
         if (get().plugins.find((p) => p.id === id)?.builtin) return // 内置插件不是磁盘来源,没有「重读」可言
         // 来源身份也算运行身份(sameRuntime):刚从安装版复制出来的开发副本,代码可以与安装版一字不差 ——
         // 只比代码的话「在 Forsion 中加载」开了等于没开,撤下开发副本后它也永远拆不掉。
-        applySources(sources, id, !!opts?.force)
-        if (!get().activeIds.includes(id)) clearPluginAppearance(id)
+        const bind = await prepareDeepLoads(sources, id)
+        if (!superseded()) applySources(sources, bind, id, !!opts?.force)
+        clearInactiveAppearance(id)
       }
       const next = (reloadChains.get(id) ?? Promise.resolve()).then(run, run)
       const guard = next.catch(() => {}).then(() => { if (reloadChains.get(id) === guard) reloadChains.delete(id) })
@@ -4027,43 +4836,71 @@ subscribeLocale(() => {
 // 组件要响应「插件加载后才注册」须自行订阅 usePluginStore((s) => s.fileTypes / s.embedRenderers) 再调 find*;
 // 非响应式调用(nav 路由、视图挂载那一刻)用下面读快照的 match*。
 
-// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀 → 'builtin' | 插件 id。
+// ── 默认打开方式(设置 → 插件 → 已安装):可覆盖的内置后缀(.pdf)与插件可接管的非内置后缀(.docx/.xlsx/.pptx,
+//    PLUGIN_TAKEOVER_SUFFIXES)→ 'builtin' | 插件 id。非内置后缀的 'builtin' = 不用插件:库里交系统程序,库外进内置预览。
 //    没记、或记的插件此刻不在候选里(停用 / 卸载了)= 自动:有插件接管就归它(先注册的那个),否则内置。
 //    偏好读进模块级缓存:findFileType 到处被同步调用,不能每次去读 localStorage。
 export const FILE_OPENERS_KEY = 'amadeus.fileOpeners'
 export const BUILTIN_OPENER = 'builtin'
-function readFileOpeners(): Record<string, string> {
+/** 偏好存储的三态(读失败 ≠ 空):none = 从没存过;valid = 读到一份对象;failed = 存储读不了或内容解析不了。
+ *  failed 时不把它当空表:缓存保留最后一份已知有效值,写之前也不拿空表去覆盖。 */
+type FileOpenersRead = { kind: 'none' } | { kind: 'valid'; value: Record<string, string> } | { kind: 'failed'; raw?: string }
+function readFileOpeners(): FileOpenersRead {
+  let raw: string | null
+  try { raw = localStorage.getItem(FILE_OPENERS_KEY) } catch { return { kind: 'failed' } }
+  if (raw === null) return { kind: 'none' }
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(FILE_OPENERS_KEY) || '{}')
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, string> : {}
-  } catch {
-    return {}
-  }
+    const v: unknown = JSON.parse(raw)
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return { kind: 'valid', value: Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string')) as Record<string, string> }
+    }
+  } catch { /* 下面按读失败报 */ }
+  return { kind: 'failed', raw }
 }
-let fileOpeners = readFileOpeners()
+/** 最后一份已知有效的偏好(没读到过有效值时是 {},等同自动)。 */
+let fileOpeners: Record<string, string> = {}
+{
+  const r = readFileOpeners()
+  if (r.kind === 'valid') fileOpeners = r.value
+  else if (r.kind === 'failed') console.warn('[amadeus] 默认打开方式偏好读不了,本次按自动;改选项时先备份原内容再写')
+}
 /** 换一个 fileTypes 数组引用:订阅它的组件(文件树、右键菜单、文件视图、设置页)据此重算 findFileType。 */
 const bumpFileTypes = (): void => usePluginStore.setState((st) => ({ fileTypes: [...st.fileTypes] }))
-/** 设置某个可覆盖后缀的默认打开方式;`''` = 自动。 */
+/** 设置某个后缀的默认打开方式;`''` = 自动。写之前重读存储并合并(别的窗口改过的项不丢);内容解析不了时以最后一份
+ *  已知有效值为底稿、不当空表,原内容先另存一份再覆盖;存储根本读不了时只改本次运行的缓存,不写。 */
 export function setFileOpener(ext: string, pick: string): void {
-  const next = { ...fileOpeners }
+  const r = readFileOpeners()
+  const next = { ...(r.kind === 'valid' ? r.value : r.kind === 'none' ? {} : fileOpeners) }
   if (pick) next[ext] = pick
   else delete next[ext]
   fileOpeners = next
-  try { localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next)) } catch { /* 存不下就只在本次运行生效 */ }
+  // 存储本身读不了(getItem 抛错):不知道里面有什么,不拿缓存去覆盖,本次运行内生效。
+  if (r.kind === 'failed' && r.raw === undefined) { bumpFileTypes(); return }
+  try {
+    if (r.kind === 'failed') localStorage.setItem(`${FILE_OPENERS_KEY}.unreadable`, r.raw!)
+    localStorage.setItem(FILE_OPENERS_KEY, JSON.stringify(next))
+  } catch { /* 存不下就只在本次运行生效 */ }
   bumpFileTypes()
 }
-/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。 */
+/** 别的窗口改了偏好(storage 事件):重读并让本窗跟上。读失败时保留现有缓存,不清空。 */
 export function syncFileOpeners(): void {
-  fileOpeners = readFileOpeners()
+  const r = readFileOpeners()
+  if (r.kind === 'failed') return
+  fileOpeners = r.kind === 'valid' ? r.value : {}
   bumpFileTypes()
 }
 type OwnedFileType = { item: FileTypeContribution; pluginId?: string }
 /** 显式写了 override、且后缀对得上这个(小写)路径的贡献,按注册先后。 */
 const overriders = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
   list.filter((o) => o.item.override === true && o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
-/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。 */
+/** 认领了这个(小写)路径的贡献,按注册先后;不要求 override(非内置后缀没有可遮蔽的内置视图)。 */
+const claimers = (list: OwnedFileType[], lowerPath: string): OwnedFileType[] =>
+  list.filter((o) => o.item.extensions.some((e) => lowerPath.endsWith(e.toLowerCase())))
+/** 设置页用:接管了 ext 的插件(启用中的)与当前选择。存着的选择对不上候选时按自动报,下拉框不会吃到匹配不上的值。
+ *  内置后缀(.pdf)只算写了 override 的;插件可接管的非内置后缀(Office 三种)算所有认领了它的。 */
 export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: string; pluginIds: string[] } {
-  const pluginIds = [...new Set(overriders(list, `x${ext}`).map((o) => o.pluginId).filter((id): id is string => !!id))]
+  const owners = isBuiltinFileType(ext) ? overriders(list, `x${ext}`) : claimers(list, `x${ext}`)
+  const pluginIds = [...new Set(owners.map((o) => o.pluginId).filter((id): id is string => !!id))]
   const stored = fileOpeners[ext] ?? ''
   return { pick: stored === BUILTIN_OPENER || pluginIds.includes(stored) ? stored : '', pluginIds }
 }
@@ -4071,25 +4908,43 @@ export function fileOpenerChoice(list: OwnedFileType[], ext: string): { pick: st
 /** 在给定 fileTypes 列表里按路径后缀找命中的文件类型贡献(便于组件订阅列表后调用)。
  *  内置文件类型的后缀不放行(生态硬规则,见 isBuiltinFileType):遮蔽内置 = 用户打不开内置视图。
  *  例外只有「可覆盖」的那几个后缀(isOverridableBuiltinType),而且只认显式写了 override: true 的贡献 ——
- *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。 */
+ *  命中即视为插件接管了「打开这个文件」,内置视图退为兜底。由谁打开听「默认打开方式」(见上)。
+ *  插件可接管的非内置后缀(Office 三种)同样听「默认打开方式」,但不要求 override。
+ *  **库外闸门对所有类型生效**(本机绝对路径):只认声明了 `external: true` 的贡献,而且只认宿主只读桥服务得了的
+ *  后缀(.pdf 与 Office 三种,对应的桥不在就不认)—— 别的后缀插件视图读不到库外文件,放进去只会读失败。 */
 export function findFileType(
   list: OwnedFileType[],
   path: string,
 ): FileTypeContribution | undefined {
   const n = path.toLowerCase()
-  const claims = (o: OwnedFileType): boolean => o.item.extensions.some((ext) => n.endsWith(ext.toLowerCase()))
+  const external = isHostPath(path)
+  const reachable = (o: OwnedFileType): boolean => !external || o.item.external === true
   if (isBuiltinFileType(path)) {
     if (!isOverridableBuiltinType(path)) return undefined
     // External file views must opt in and have the desktop scoped file bridge.
-    const external = isHostPath(path)
     if (external && !amadeus?.readExternalPdf) return undefined
     const ext = OVERRIDABLE_BUILTIN_SUFFIXES.find((e) => n.endsWith(e))!
     const pick = fileOpeners[ext]
     if (pick === BUILTIN_OPENER) return undefined
-    const cands = overriders(list, n).filter((o) => !external || o.item.external === true)
+    const cands = overriders(list, n).filter(reachable)
     return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
   }
-  return list.find(claims)?.item
+  const takeover = pluginTakeoverSuffix(n)
+  if (takeover) {
+    if (external && !amadeus?.readExternalOffice) return undefined
+    const pick = fileOpeners[takeover]
+    if (pick === BUILTIN_OPENER) return undefined
+    const cands = claimers(list, n).filter(reachable)
+    return (cands.find((o) => o.pluginId === pick) ?? cands[0])?.item
+  }
+  if (external) return undefined // 宿主没有这个后缀的库外桥
+  return claimers(list, n)[0]?.item
+}
+
+/** 有没有启用的插件**声明**了这个后缀,不看库外闸门与默认打开方式。只给「这是不是插件的数据格式」这类判断用
+ *  (WsFileView 对库外 `.x.md` 插件文件不开 Markdown 编辑器,免得 normalize 改坏插件数据);「由谁打开」一律问 findFileType。 */
+export function claimsFileType(list: OwnedFileType[], path: string): boolean {
+  return !isBuiltinFileType(path) && claimers(list, path.toLowerCase()).length > 0
 }
 
 /** 当前已注册文件类型里匹配 path 的那个(读快照,非响应式)。 */
@@ -4102,7 +4957,8 @@ export function fileTypeBaseName(path: string, extensions: string[]): string {
   const name = path.split(/[\\/]/).pop() || path
   // 被插件覆盖的内置类型(.pdf)照内置的叫法带着后缀:树上的行、标签页、最近使用里它一直是「书.pdf」,
   // 不能因为换了谁来打开就改名(插件一停一启,名字跟着来回变)。
-  if (isBuiltinFileType(path)) return name
+  // 插件可接管的非内置后缀(报告.docx)同理:没插件时树上叫「报告.docx」,认领了也不能变成「报告」。
+  if (isBuiltinFileType(path) || pluginTakeoverSuffix(path)) return name
   const lower = name.toLowerCase()
   const ext = extensions.find((e) => lower.endsWith(e.toLowerCase()))
   return ext ? name.slice(0, name.length - ext.length) : name.replace(/\.[^.]+$/, '')
@@ -4141,4 +4997,29 @@ export function listPluginAutomationEvents(): { name: string; label?: string }[]
     for (const ev of p.events) out.push({ name: `plugin:${p.id}:${ev.name}`, label: ev.label })
   }
   return out
+}
+
+/** Compare the local entry point only. This says nothing about engine plugins or feature health. */
+export function windowPluginStatus(id: string, source?: ExternalPluginSource) {
+  const state = usePluginStore.getState()
+  if (state.lastSetupError[id] !== undefined) return { status: 'failed' } as const
+  if (!state.activeIds.includes(id)) return { status: state.initialized ? 'inactive' : 'unknown' } as const
+  const plugin = settledSetups.get(id)
+  if (!plugin) return { status: 'starting' } as const
+  const loaded = plugin.version
+  if (plugin.dev) return { status: 'development', loaded } as const
+  if (!source || source.id !== id || source.inventoryIncomplete || source.blocked || source.dev)
+    return { status: 'unknown', loaded } as const
+  if (!sameRuntime(plugin, source))
+    return { status: 'different', loaded } as const
+  return { status: loaded === source.version ? 'same' : 'manifest', loaded } as const
+}
+
+/** Host-only lookup for active engine contributions. Uses the same ownership
+ * check as the plugin transport, including custom install directory names. */
+export function activePluginRoute(pluginId: string, engine: string, path: string): string | undefined {
+  const { plugins, activeIds } = usePluginStore.getState()
+  const bundle = plugins.find(p => p.id === pluginId)?.bundle
+  if (!bundle || !activeIds.includes(pluginId)) return
+  return pluginRequestPath(bundle.dir ?? pluginId, engine, path, bundle.enginePlugins ?? [])
 }

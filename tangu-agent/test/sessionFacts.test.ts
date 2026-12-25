@@ -4,6 +4,7 @@
  * loop 级 —— 存值为准的条件绑定:私聊会话的 agentSlug 被 soloAgentSlug 钉死、run 带 groupChat:true 也不进群聊分叉、
  *            run 带别的键绝不反向补锁(老会话缺键 = 不是私聊)。
  */
+import { ARIOSO_SYSTEM_PROMPT } from '../src/agents/personaPrompts.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ import { enqueueRun, pickSessionFacts, bindSessionFacts, storedSessionFacts } fr
 
 describe('路由级:会话事实锁与校验', () => {
   it('锁集只含轨道身份键;运行模式键(groupChat/groupAgents)恒不在锁集', () => {
-    expect([...LOCKED_SESSION_FACT_KEYS]).toEqual(['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug']);
+    expect([...LOCKED_SESSION_FACT_KEYS]).toEqual(['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint']);
     for (const k of ['groupChat', 'groupAgents', 'groupTempAgents', 'agentSlug']) expect((LOCKED_SESSION_FACT_KEYS as readonly string[]).includes(k)).toBe(false);
   });
 
@@ -155,7 +156,7 @@ describe('loop 级:私聊会话的条件绑定(存值为准)', () => {
     expect(await storedSessionFacts('S')).toEqual({ soloAgentSlug: DEFAULT_AGENT_SLUG });
     const status = await runToEnd('S', 'R1', { agentSlug: 'other', groupChat: true, groupAgents: ['other', DEFAULT_AGENT_SLUG], execMode: 'sandbox' });
     expect(status).toBe('done'); // 没进群聊分叉(进了会因 fake llm 不吐投票/或 2 人正常跑;这里以系统提示证明是单人 loop)
-    expect(lastSystem()).toContain("the user's default assistant in Forsion"); // 默认 agent 的人格,不是 Other
+    expect(lastSystem()).toContain(ARIOSO_SYSTEM_PROMPT.trim()); // 默认 agent 的人格,不是 Other
     expect(lastSystem()).not.toContain('You are Other.');
     expect((await storedCfg('S')).agentSlug).toBe(DEFAULT_AGENT_SLUG);
     expect((await storedCfg('S')).soloAgentSlug).toBe(DEFAULT_AGENT_SLUG);

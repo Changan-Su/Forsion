@@ -1,6 +1,6 @@
 # Agent 自建 Space(2026-09-11 起)
 
-> 2026-11-08 起 Muse 的 Space 不再走这条路(改成宿主画的「今日简报」,见 SKILL.md「Muse: Today's brief layout」);今天没有 agent 用它,接口留给以后自建 Space 的 agent。
+> 2026-11-08 起 Muse 的 Space 不再走这条路(改成宿主画的「今日简报」,见本文末「Muse: Today's brief layout」);今天没有 agent 用它,接口留给以后自建 Space 的 agent。
 
 
 一个 agent 自己的 Space = 它目录下的一个桌面插件:`<tangu>/agents/<slug>/Space/{manifest.json, main.js}`,与普通桌面插件**同一份契约**(manifest + main.js,`registerView` / `registerCommand` / `registerStatusItem` / `registerSetting` / `notify` / `loadData` 都能用),但有五条不同:
@@ -16,3 +16,7 @@
 ## `ctx.agent`:读写你自己的数据(2026-09-27 起,**只有 agent 自建 Space 有**)
 
 Your Space renders your own status, TODOs, schedule and Library from `ctx.agent` instead of hardcoding them: the member table, the click-only `updateTodo` rule and an example are in [references/tangu-host-apis.md](references/tangu-host-apis.md), section `ctx.agent`. Read it before the Space shows any of that data.
+
+## Muse: Today's brief layout (from 2026-11-08, Muse only)
+
+Muse's Space no longer loads `main.js` (it stays on disk; do not edit it): the desktop draws the "Today's brief" template from two local files. `agents/muse/Space/space.json` is Muse's part (the one-line message, ≤160 characters, may link `[[Library path]]`; up to 3 prepared Library files; proposed cards), written with the `muse_space` tool: read first, then update only what changes, with `expectedRev`. `<tangu home>/ui/muse-space.json` is the user's grid (order, hidden, placed cards, tombstones of rejected proposals): Muse cannot write it, move or remove cards, or re-propose a rejected key. At most one message change and one proposal per cycle; `muse_space widget` creates Muse's own native widget to propose. A broken `space.json` is shown from its last valid version and never repaired automatically.

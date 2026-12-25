@@ -3,7 +3,7 @@
  * 和 service.multipeer.test.ts 一样跑真 SQL(内存 SQLite);身份解析用真的 agents/standIn.ts,注册表换成内存表。
  * 负对照(11-09 实跑):去掉 dispatchInbound 里的 standInSession 那一步、source 不带 multiPeer → 5 条红 4 条(「接着用」那条本来就该绿)。
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -84,6 +84,7 @@ vi.mock('../services/modelCatalog.js', async (importOriginal) => ({
 vi.mock('../agents/agentRegistry.js', () => ({
   readAgentsMeta: () => ({ defaultSlug: 'xyra' }),
   listAgents: vi.fn(async () => []),
+  listStandIns: vi.fn(async (body: string) => Object.values(state.agents).filter(a => a.standInOf === body)),
   getAgent: vi.fn(async (slug: string) => state.agents[slug] ?? null),
   // 'unreadable' 标记 = 文件在但读不出来
   probeAgentApprovalMode: vi.fn(async (slug: string) => {
@@ -130,6 +131,7 @@ const lastRun = (): any => state.runs[state.runs.length - 1];
 
 beforeEach(() => {
   state.ws = mkdtempSync(path.join(tmpdir(), 'channel-standin-'));
+  vi.stubEnv('TANGU_HOME',state.ws);
   state.db = new Database(':memory:');
   state.db.exec(`
     CREATE TABLE tangu_wechat_bindings (id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, session_id TEXT, remote_approval_mode TEXT, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
@@ -143,6 +145,7 @@ beforeEach(() => {
   state.listeners.clear();
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   state.db.close();
   rmSync(state.ws, { recursive: true, force: true });
 });
@@ -155,6 +158,32 @@ describe('分身:通道层', () => {
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
     await say('p1', 'hi');
     expect(lastRun().input.source).toMatchObject({ channel: 'chat', accountId: 'acc', openid: 'p1', multiPeer: true });
+    expect(lastRun().input.agentConfig.agentSlug).toBe('aria');
+  });
+
+  it('keeps a legacy plugin pin on the migrated peer without redirecting a later binding', async () => {
+    const {stageChannelPins} = await import('../agents/personaStandIns.js');
+    const {svc,say} = harness();
+    await svc.bindAccount({userId:'u1',accountId:'acc'});
+    await say('p1','first');
+    const sid = bindingOf('p1').session_id, child = standInOf('p1');
+    state.agents[child] = {slug:child,standInOf:'boat',standInChannel:'chat',standInPeer:standInPeerKey('acc','p1')};
+    state.agents.boat = {slug:'boat',name:'Skiff'};
+    setCfg(sid,{agentSlug:child});
+    state.msgCounts[sid] = 4;
+    const folder = path.join(state.ws,'agents','boat');
+    mkdirSync(folder,{recursive:true});
+    await stageChannelPins(state.ws,'aria',[{slug:child,hash:''}]);
+    renameSync(path.join(state.ws,'aria-pins.json'),path.join(folder,'.persona-pins.json'));
+    await say('p1','same contact',{agentSlug:'aria'});
+    expect(lastRun().sessionId).toBe(sid);
+    expect(lastRun().input.agentConfig.agentSlug).toBe('boat');
+    await say('p2','new contact',{agentSlug:'aria'});
+    expect(lastRun().sessionId).not.toBe(sid);
+    expect(lastRun().input.agentConfig.agentSlug).toBe('aria');
+    setCfg(sid,{agentSlug:'aria'});
+    state.msgCounts[sid] = 0;
+    await say('p1','explicitly switched',{agentSlug:'aria'});
     expect(lastRun().input.agentConfig.agentSlug).toBe('aria');
   });
 
@@ -177,7 +206,7 @@ describe('分身:通道层', () => {
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
     await say('p1', 'first');
     const sid = bindingOf('p1').session_id;
-    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat' };
+    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat', standInPeer: standInPeerKey('acc','p1') };
     setCfg(sid, { agentSlug: standInOf('p1') });
     state.msgCounts[sid] = 6;
     await say('p1', 'again');
@@ -190,7 +219,7 @@ describe('分身:通道层', () => {
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
     await say('p1', 'first');
     const sid = bindingOf('p1').session_id;
-    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat' };
+    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat', standInPeer: standInPeerKey('acc','p1') };
     setCfg(sid, { agentSlug: standInOf('p1') });
     state.msgCounts[sid] = 6;
     state.agents.aria = { slug: 'aria', name: 'Aria', standInOff: ['plugin'] };
@@ -203,7 +232,7 @@ describe('分身:通道层', () => {
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
     await say('pa', 'first');
     const sid = bindingOf('pa').session_id;
-    state.agents[standInOf('pb')] = { slug: standInOf('pb'), standInOf: 'aria', standInChannel: 'chat' };
+    state.agents[standInOf('pb')] = { slug: standInOf('pb'), standInOf: 'aria', standInChannel: 'chat', standInPeer: standInPeerKey('acc','pb') };
     setCfg(sid, { agentSlug: standInOf('pb') });
     state.msgCounts[sid] = 2;
     await say('pa', 'again', { agentSlug: standInOf('pb') });
@@ -248,7 +277,7 @@ describe('approvalModeFor', () => {
     const { svc } = harness();
     state.settings.approvalMode = 'full-auto';
     state.agents.aria = { slug: 'aria', name: 'Aria', approvalMode: 'auto-edit' };
-    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat', approvalMode: '' };
+    state.agents[standInOf('p1')] = { slug: standInOf('p1'), standInOf: 'aria', standInChannel: 'chat', standInPeer: standInPeerKey('acc','p1'), approvalMode: '' };
     expect(await modeFor(svc, 'p1', 'aria')).toBe('auto-edit');
   });
 

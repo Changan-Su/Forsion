@@ -7,6 +7,8 @@
 import type { UnitInfo } from '../types'
 import { sharedLabel, type SharedUnit } from '../../../shared/sharedUnits'
 import type { LocalUnitRow, LocalUnitsSnapshot } from '../../../shared/localUnits'
+import { cloudUnitUrl, deviceUnitInfo, isPublicRow, pickLabel, type DirectoryBlocked, type DirectoryRow, type DirectorySourceName } from '../../../shared/unitDirectory'
+import type { CloudUnitPhase, CloudUnitStatus } from './cloudUnit'
 import { pluginDependencyIndex } from '../../../../tangu-agent/src/contracts/pluginAliases'
 
 export type UnitVia = 'lan' | 'p2p' | 'tunnel'
@@ -93,9 +95,84 @@ export interface SharedPanelRow {
   /** 行尾灰字(按界面语言取好的)。 */
   role: string
   /** frame = 点了整窗切到这台;space = 点了打开那个插件的主 Space(spaceId);null = 点不动。 */
-  action: { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
+  action:
+    | { kind: 'device'; unit: UnitInfo; via: UnitVia; downgraded?: boolean }
+    | { kind: 'workspace'; url: string } | { kind: 'frame' } | { kind: 'space'; spaceId: string } | null
   sleeping: boolean
   current: boolean
+  /** 目录给的限制说明(冻结 / 过期 / 只读…);有 action 时照样能点,只多一句灰字。 */
+  blocked: DirectoryBlocked | null
+  /** 状态读不到:不写状态字、不画灰。 */
+  statusUnknown: boolean
+}
+
+/**
+ * 公共 Unit 那一行(目录里的公共类)。action 按目录给的 enter 顺序挑第一个桌面能用的:
+ * device(自己开的公共 Unit,走设备通路,同「我的设备」的选路)、workspace / entry(系统浏览器)、space(本机插件的主 Space)。
+ */
+export interface PublicPanelRow {
+  kind: 'public'
+  key: string
+  row: DirectoryRow
+  name: string
+  /** 灰字:地点(有就写)。 */
+  place: string
+  action:
+    | { kind: 'device'; unit: UnitInfo; via: UnitVia; downgraded?: boolean }
+    | { kind: 'workspace'; url: string }
+    | { kind: 'entry'; url: string }
+    | { kind: 'space'; spaceId: string }
+    | null
+  sleeping: boolean
+  offline: boolean
+  blocked: DirectoryBlocked | null
+  current: boolean
+}
+
+/**
+ * 自己的云端 Unit 那一行(至多一行)。row null = 可以开通、还没开。
+ * action:enter = 整窗进去(睡着、连不上也给点,进的时候云端去叫醒);open / resume = 开通 / 恢复;null = 点不动(正忙着,或停用了)。
+ */
+export interface CloudUnitPanelRow {
+  kind: 'cloud'
+  row: DirectoryRow | null
+  action: 'enter' | 'open' | 'resume' | null
+  webUrl?: string
+  phase: CloudUnitPhase | null
+  state: 'online' | 'asleep' | 'offline' | 'paused' | 'closed' | null
+  canPause: boolean
+  current: boolean
+}
+
+export const cloudTargetKey = (unitId: string): string => `${unitId}:cloud`
+
+export function cloudUnitPanelRow(i: {
+  row: DirectoryRow | null
+  /** 目录说这个账号可以有(personal 来源 ok)。 */
+  offered: boolean
+  status: CloudUnitStatus | null
+  phase: CloudUnitPhase | null
+  /** 本端有云端请求的桥:没有就只能进,不能开通 / 暂停 / 恢复。 */
+  controls: boolean
+  viewingKey: string | null
+}): CloudUnitPanelRow | null {
+  const { row, phase, controls } = i
+  if (!row) {
+    if (!i.offered || !controls) return null
+    const opening = phase === 'opening' || i.status?.state === 'opening'
+    // 问到了「可以用、没开过」才画;没问到 = 不知道,先不画
+    if (!opening && !(i.status?.eligible && i.status.state === 'none')) return null
+    return { kind: 'cloud', row: null, action: opening ? null : 'open', phase: opening ? 'opening' : null, state: null, canPause: false, current: false }
+  }
+  const webUrl = cloudUnitUrl(row)
+  const state = row.blocked ? 'closed' : row.paused ? 'paused' : row.status === 'unknown' ? null : row.status
+  return {
+    kind: 'cloud', row, phase, state,
+    action: phase ? null : webUrl ? 'enter' : row.paused && !row.blocked && controls ? 'resume' : null,
+    ...(webUrl ? { webUrl } : {}),
+    canPause: controls && !phase && !row.blocked && !row.paused,
+    current: i.viewingKey === cloudTargetKey(row.id),
+  }
 }
 
 /** 一组共享过来的 Unit(按 shared.group.id 分,组标题按界面语言)。 */
@@ -120,6 +197,8 @@ export interface LocalPanelGroup {
   /** 当前进程是文件夹 Unit:默认那一行不打勾,点它 = 叫出默认那台(open('default'))。 */
   inFolder: boolean
   rows: LocalFolderPanelRow[]
+  /** 组织的 Unit(也在 rows 里)。有它、且这一份是「个人」或某个组织的 → 面板最上面画「个人」和组织,点了原地切换。 */
+  orgs: LocalFolderPanelRow[]
   /** 名册读不出(或这次 list 失败):组里写一行「读不出」,不给「添加」以外的写操作。 */
   unreadable: boolean
 }
@@ -135,6 +214,10 @@ export interface UnitPanelModel {
   offline: UnitPanelRow[]
   /** 「我的设备」之后:共享过来的 Unit,按组排(组按名册里第一次出现的顺序);不折进「离线」。 */
   shared: SharedPanelGroup[]
+  /** 「各组织」之后:公共 Unit(目录顺序)。 */
+  public: PublicPanelRow[]
+  /** 这几个来源这次没读到,画的是上次的行:组标题旁写「可能不是最新」。 */
+  stale: Partial<Record<DirectorySourceName, true>>
 }
 
 /** 共享过来的 Unit 的远程面目标 key。 */
@@ -188,7 +271,9 @@ export function localPanelGroup(snapshot: LocalUnitsSnapshot | null | undefined,
       usable: u.state === 'running' || u.state === 'stopped',
     }
   })
-  return { inFolder: selfId !== null, rows, unreadable }
+  // 普通文件夹 Unit 里不能原地切:组织的那几行照旧混在 rows 里,点了在自己的窗口打开
+  const canSwitch = selfId === null || rows.some((r) => r.self && r.unit.org)
+  return { inFolder: selfId !== null, rows, orgs: canSwitch ? rows.filter((r) => r.unit.org) : [], unreadable }
 }
 
 export function unitPanelModel(input: {
@@ -206,6 +291,10 @@ export function unitPanelModel(input: {
   lang?: 'zh' | 'en'
   /** enter = none 的行:按插件 manifest id 找它的主 Space(resolvePluginSpace);找不到 = null(行点不动)。 */
   pluginSpace?: (manifestId: string) => string | null
+  /** 目录里的公共 Unit(缺省 = 没有这一组)。 */
+  publicRows?: readonly DirectoryRow[]
+  /** 目录里没读到、沿用上次的来源。 */
+  stale?: Partial<Record<DirectorySourceName, true>>
 }): UnitPanelModel {
   const { units, hostUnitId, lanOk, p2p, remote, remembered } = input
   const viewingKey = remote.active ? remote.key : null
@@ -231,17 +320,55 @@ export function unitPanelModel(input: {
     if (own.has(u.id) || u.id === hostUnitId || u.kind === 'phone') continue
     const s = u.shared
     const spaceId = s.enter === 'none' && s.open ? input.pluginSpace?.(s.open.plugin) ?? null : null
+    // Registered to this account: the device route first (same pick as 我的设备; asleep goes through the relay)
+    let device: SharedPanelRow['action'] = null
+    if (s.device) {
+      const pick = pickUnitRoute(u, { lanOk: !!lanOk[u.id], p2p, remembered: remembered?.(u.id) ?? null })
+      const via = pick?.via ?? (u.sleeping ? 'tunnel' : null)
+      if (via) device = { kind: 'device', unit: u, via, ...(pick?.downgraded ? { downgraded: true } : {}) }
+    }
     const row: SharedPanelRow = {
       kind: 'shared', key: sharedTargetKey(u.id), unit: u, role: sharedLabel(s.roleLabel, lang),
-      action: s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null,
-      sleeping: !!u.sleeping, current: viewingShared && u.id === viewingId,
+      action: device ?? (s.workspacePath ? { kind: 'workspace', url: s.workspacePath } : s.enter === 'frame' ? { kind: 'frame' } : spaceId ? { kind: 'space', spaceId } : null),
+      sleeping: !!u.sleeping,
+      current: s.device ? u.id === viewingId : viewingShared && u.id === viewingId,
+      blocked: s.blocked ?? null, statusUnknown: !!s.statusUnknown,
     }
     let g = groups.get(s.group.id)
     if (!g) groups.set(s.group.id, (g = { id: s.group.id, title: sharedLabel(s.group.title, lang), rows: [] }))
     g.rows.push(row)
   }
+  const listed = new Set([...own, ...(input.shared ?? []).map((u) => u.id)])
+  const pub: PublicPanelRow[] = []
+  for (const r of input.publicRows ?? []) {
+    if (!isPublicRow(r) || listed.has(r.id) || r.id === hostUnitId) continue
+    let action: PublicPanelRow['action'] = null
+    let current = false
+    for (const e of r.enter) {
+      if (e.via === 'device') {
+        const u = deviceUnitInfo(r)
+        if (!viewingShared && u.id === viewingId) current = true
+        const pick = pickUnitRoute(u, { lanOk: !!lanOk[u.id], p2p, remembered: remembered?.(u.id) ?? null })
+        // 睡着的也能点:走中转,云端去叫醒
+        const via = pick?.via ?? (r.status === 'asleep' ? 'tunnel' : null)
+        if (via) { action = { kind: 'device', unit: u, via, ...(pick?.downgraded ? { downgraded: true } : {}) }; break }
+      } else if (e.via === 'workspace') { action = { kind: 'workspace', url: e.path }; break }
+      else if (e.via === 'entry') { action = { kind: 'entry', url: e.url }; break }
+      else if (e.via === 'space') {
+        const spaceId = input.pluginSpace?.(e.plugin) ?? null
+        if (spaceId) { action = { kind: 'space', spaceId }; break }
+      }
+    }
+    pub.push({
+      kind: 'public', key: `public:${r.id}`, row: r,
+      name: r.names ? pickLabel(r.names, lang) || r.name : r.name,
+      place: pickLabel(r.place, lang),
+      action, sleeping: r.status === 'asleep', offline: r.status === 'offline',
+      blocked: r.blocked ?? null, current,
+    })
+  }
   const local = localPanelGroup(input.local?.snapshot, !!input.local?.failed, !!viewingKey)
-  return { localCurrent: !viewingKey && !local.inFolder, local, rows, offline, shared: [...groups.values()] }
+  return { localCurrent: !viewingKey && !local.inFolder, local, rows, offline, shared: [...groups.values()], public: pub, stale: { ...(input.stale ?? {}) } }
 }
 
 /** Unit 窗:名册回包 → 这扇窗的状态。list: undefined = 没有名册桥;抛错由调用方折成 'unknown'。 */

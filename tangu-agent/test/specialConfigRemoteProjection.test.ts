@@ -14,7 +14,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, realpathSync, renameSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,7 +25,12 @@ import { toSqliteDDL } from '../src/core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import specialRouter from '../src/routes/special.js';
-import { saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT } from '../src/services/specialAgentsConfig.js';
+import { query } from '../src/core/db.js';
+import { configProposal, configConfirmation } from '../src/services/museConfigProposal.js';
+import { configBackupDir } from '../src/core/config.js';
+import { agentsDir } from '../src/core/tanguHome.js';
+import { state, statePath } from '../src/services/superAgent.js';
+import { loadSpecialAgentsConfig, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT } from '../src/services/specialAgentsConfig.js';
 
 let srv: Server;
 let base: string;
@@ -34,7 +39,7 @@ const prevHome = process.env.TANGU_HOME;
 
 // 哨兵:任何一个出现在远端回包里 = 投影漏了
 const SECRET_PROMPT = 'K10B-SECRET-HISTORIAN-PROMPT';
-const SECRET_FOLDER = '/Users/k10b-probe/Documents/private-finance';
+let SECRET_FOLDER: string;
 const SECRET_MODEL = 'k10b-secret-model';
 const SECRET_ESCALATE = 'k10b-escalation-agent';
 
@@ -54,9 +59,10 @@ const PROJECTION = {
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-k10b-special-')); // 目录名不是 tangu → 共享域 = home 自身,config.json 落在这里
   process.env.TANGU_HOME = home;
+  SECRET_FOLDER = realpathSync(mkdtempSync(join(home, 'private-finance-')));
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-  configureTangu({ host, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
+  configureTangu({ host, brain: { amadeus: { accountNamespace: () => null } } as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
   saveSpecialAgentsConfig({
     historian: { enabled: true, modelId: SECRET_MODEL, everyRounds: 7, firstRoundTrigger: false, mode: 'fork', prompt: SECRET_PROMPT, harnessCandidates: false },
@@ -120,5 +126,107 @@ describe('GET /agent/special/config · 远程来源只回最小投影', () => {
     } finally {
       saveSpecialAgentsConfig({ muse: { enabled: true, supervisorPollMinutes: 11 } });
     }
+  });
+
+  it('historian.enabled 报的是后台记忆维护开没开(补记 / 摘要 / 起标题任一项),不再是退场的史官开关', async () => {
+    const keep = { fillIn: true, summary: true, autoTitle: true };
+    try {
+      saveSpecialAgentsConfig({ memory: { fillIn: false, summary: false, autoTitle: true } });
+      expect((await get({ 'x-forsion-remote': 'tunnel' })).body.config.historian.enabled).toBe(true);
+      saveSpecialAgentsConfig({ memory: { fillIn: false, summary: false, autoTitle: false } });
+      expect((await get({ 'x-forsion-remote': 'tunnel' })).body).toEqual({ ...PROJECTION, config: { ...PROJECTION.config, historian: { enabled: false, everyRounds: 7 } } });
+    } finally {
+      saveSpecialAgentsConfig({ memory: keep });
+    }
+  });
+});
+
+
+describe('local approval scope for Muse preferences', () => {
+  const propose = async (args: Record<string, unknown>) => {
+    const card = await configProposal(loadSpecialAgentsConfig().muse, 'aria', args);
+    if (!card.payload) throw Error(card.error);
+    return card.payload;
+  };
+  it('keeps sensitive fields out of the remote list, detail and decision response', async () => {
+    const payload = await propose({ mode: 'ask' });
+    const id = 'local-config-card';
+    await query("INSERT INTO muse_cards (id, user_id, kind, payload, status, created_at) VALUES (?, ?, 'settings', ?, 'pending', ?)",
+      [id, 'u1', JSON.stringify(payload), Date.now()]);
+    const url = base + '/agent/special/muse/cards';
+    const headers = { Authorization: 'Bearer x', 'x-forsion-remote': 'tunnel', 'Content-Type': 'application/json' };
+    const local = await fetch(url, { headers: { Authorization: 'Bearer x' } });
+    expect(await local.text()).toContain(SECRET_FOLDER);
+    for (const path of ['', '/' + id]) {
+      const response = await fetch(url + path, { headers });
+      expect(await response.text()).not.toContain(SECRET_FOLDER);
+    }
+    for (const action of ['dismiss', 'apply_config']) {
+      const response = await fetch(url + '/' + id + '/decide', { headers, method: 'POST',
+        body: JSON.stringify({ action, expected: payload.configProposal.stamp }) });
+      expect(response.ok).toBe(false);
+      expect(await response.text()).not.toContain(SECRET_FOLDER);
+    }
+    expect(loadSpecialAgentsConfig().muse.mode).toBe('auto');
+  });
+  it('rejects an old approval tier after replacement of an existing grant at the same path', async () => {
+    const payload = await propose({ mode: 'ask' });
+    const confirm = await configConfirmation(payload, payload.configProposal.stamp);
+    renameSync(SECRET_FOLDER, SECRET_FOLDER + '.old');
+    mkdirSync(SECRET_FOLDER);
+    expect(confirm).toThrow();
+    expect(loadSpecialAgentsConfig().muse.mode).toBe('auto');
+  });
+  it('revalidates directory identity under the config lock and never replaces the existing list', async () => {
+    const path = realpathSync(mkdtempSync(join(home, 'requested-')));
+    const payload = await propose({ addFolder: path });
+    const confirm = await configConfirmation(payload, payload.configProposal.stamp);
+    renameSync(path, path + '.moved');
+    mkdirSync(path);
+    expect(confirm).toThrow();
+    expect(loadSpecialAgentsConfig().muse.allowedFolders).toEqual([SECRET_FOLDER]);
+    for (const args of [{ addFolder: path }, { removeFolder: path }]) {
+      const current = await propose(args);
+      (await configConfirmation(current, current.configProposal.stamp))();
+      expect(loadSpecialAgentsConfig().muse.allowedFolders).toEqual(args.addFolder ? [SECRET_FOLDER, path] : [SECRET_FOLDER]);
+    }
+  });
+  it('previews Super preferences without creating a profile and applies only after checking the grant', async () => {
+    mkdirSync(join(agentsDir(), 'muse'), { recursive: true });
+    const existed = existsSync(statePath());
+    const payload = await propose({ cap: 7500 });
+    expect(existsSync(statePath())).toBe(existed);
+    const apply = await configConfirmation(payload, payload.configProposal.stamp);
+    apply();
+    expect(state().profiles.muse.cap).toBe(7500);
+    expect(apply).toThrow();
+    const pace = await propose({ pace: 75 });
+    const stale = await configConfirmation(pace, pace.configProposal.stamp);
+    state(s => { s.profiles.muse.social = !s.profiles.muse.social; });
+    expect(stale).toThrow();
+    expect(state().profiles.muse.pace).not.toBe(75);
+  });
+  it('restores the original setting if saving the roster fails and lets the same card retry', async () => {
+    const init = await propose({ cap: 7550 });
+    mkdirSync(join(agentsDir(), 'muse'), { recursive: true });
+    (await configConfirmation(init, init.configProposal.stamp))();
+    const payload = await propose({ modelId: 'other-model' });
+    const confirm = await configConfirmation(payload, payload.configProposal.stamp);
+    const dir = configBackupDir(statePath());
+    mkdirSync(dir, { recursive: true });
+    renameSync(dir, dir + '.saved');
+    // A directory at the backup destination makes the atomic rename fail.
+    mkdirSync(join(dir, 'super-agents.json.bak'), { recursive: true });
+    try {
+      expect(confirm).toThrow();
+      expect(loadSpecialAgentsConfig().muse.modelId).toBe(SECRET_MODEL);
+      expect(state().profiles.muse.model).toBe(SECRET_MODEL);
+    } finally {
+      rmSync(dir, { recursive: true });
+      renameSync(dir + '.saved', dir);
+    }
+    confirm();
+    expect(loadSpecialAgentsConfig().muse.modelId).toBe('other-model');
+    expect(state().profiles.muse.model).toBe('other-model');
   });
 });

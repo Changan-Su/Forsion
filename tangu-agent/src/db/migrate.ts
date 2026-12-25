@@ -5,6 +5,7 @@
  * 注：agent_sandboxes 表在 Phase B 沙箱落地时追加。
  */
 import { query, ddl, getDbType } from '../core/db.js';
+import { deps } from '../seams/runtime.js';
 
 /**
  * 两方言通吃的存量库补列:发裸 ALTER(经 ddl() 做 JSONB→TEXT 方言转换),只吞「列已存在」
@@ -166,6 +167,37 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
+  // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS video_tickets (
+      id VARCHAR(32) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      session_id VARCHAR(36) NOT NULL,
+      source_session_id VARCHAR(36) NOT NULL,
+      state VARCHAR(16) NOT NULL,
+      rev INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
+
+  // 后台模型额度用完的停摆(services/museQuota.ts):一次停摆一行,state = JSON。界面、那封信里的卡、最近几轮都按 id 读它。
+  // 本地特性,云端建空表零写入(同 muse_todos 纪律)。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS muse_quota_pauses (
+      id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      started_at BIGINT NOT NULL,
+      ended_at BIGINT,
+      state TEXT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_muse_quota_pauses_user ON muse_quota_pauses(user_id, ended_at, started_at)`);
+
   // 无人值守 run 的**异步审批**清单(2026-09-10,Muse 权限档 ask/agent):越界写 / 跑命令不再卡死 run,
   // 而是落这里 → 用户(或代批 agent)裁决 → 引擎按**原参数**直接执行(services/pendingApprovals.ts)。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。args=工具参数 JSON 原文;cwd=当时的工作目录(相对路径同解)。
@@ -256,10 +288,42 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_user ON tangu_wechat_bindings(user_id, is_active)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_tangu_wechat_bindings_account_peer ON tangu_wechat_bindings(account_id, peer_id, is_active)`);
 
+  // 通道还欠哪些任务一句回话(channels/owedReplies.ts):run 的内存跟踪随重启消失,重启后照它接回 / 补发。
+  // state:owed = 还没回;sending = 补发认领了;sent = 已回;dropped = 不回(按了停止 / 绑定没了 / 通道停用)。本地特性,云端空表。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS tangu_channel_replies (
+      run_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      channel VARCHAR(16) NOT NULL,
+      account_id VARCHAR(128) NOT NULL,
+      peer_id VARCHAR(128) NOT NULL,
+      binding_id VARCHAR(36) NOT NULL,
+      state VARCHAR(12) NOT NULL DEFAULT 'owed',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_tangu_channel_replies_owed ON tangu_channel_replies(channel, state)`);
+
   // 用户收件箱(Inbox Space;本地特性,云端建空表零写入,同 muse_todos 纪律)。不进 StateStore,全程直连 query()。
   // 到期投递无定时器:读端过滤 deliver_at IS NULL OR deliver_at <= now 即「已投递」。
   // DELETE=软删(deleted_at):广播行硬删会破坏去重锚(唯一索引)与 MAX(created_at) 拉取游标 → 消息复活。
   // 广播行 created_at 存服务端 to_char 微秒原文(拉取游标原料);本地行走 DEFAULT CURRENT_TIMESTAMP。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS agent_mail (
+      id VARCHAR(32) PRIMARY KEY,
+      owner_key VARCHAR(64) NOT NULL,
+      recipient VARCHAR(64) NOT NULL,
+      sender TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sent_at VARCHAR(32) NOT NULL,
+      read_at VARCHAR(32),
+      archived_at VARCHAR(32)
+    )
+  `));
+  await query('CREATE INDEX IF NOT EXISTS idx_agent_mail_recipient ON agent_mail(owner_key,recipient,archived_at,sent_at)');
+
   await query(ddl(`
     CREATE TABLE IF NOT EXISTS inbox_messages (
       id VARCHAR(36) PRIMARY KEY,
@@ -294,6 +358,23 @@ export async function runMigration(): Promise<void> {
   // 谁标的已读:'muse' = Muse 替用户标的(收件箱行尾「Muse 已读」、撤回只认这个);用户自己碰过就清掉。
   await addColumnIfMissing('inbox_messages', 'read_by VARCHAR(16)');
   await addColumnIfMissing('inbox_messages', 'broadcast_kind VARCHAR(16)');
+  // 发出后改写过的时刻(目前只有后台额度那封信):未读数接口据此告诉桌面「列表里有一封变了」。
+  await addColumnIfMissing('inbox_messages', 'revised_at TIMESTAMP');
+  // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
+  await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
+  const inboxIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency
+    ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL`;
+  if (getDbType() === 'postgres' && !deps().host.isPGlite) {
+    // IF NOT EXISTS 的查名与建索引之间有窗口。一个 DO 语句让连接池在同一连接、同一事务内先取锁再查名。
+    await query(`DO $migration$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('tangu.migrate'), hashtext('idx_inbox_messages_idempotency'));
+        ${inboxIndex};
+      END
+    $migration$`);
+  } else {
+    await query(inboxIndex);
+  }
 
   // 自动化动作链执行账本(本地特性,同 inbox 纪律直连 query())。真源在此;常驻 automation 会话里的
   // role='model' 合成消息只是它的人读投影。steps=JSON 数组 [{type,tool?,ok,summary}](TEXT,方言无关)。
@@ -325,6 +406,39 @@ export async function runMigration(): Promise<void> {
     )
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_chat_asides_session ON chat_asides(session_id, created_at)`);
+
+  // Agent 私聊的自动话题(services/dmTopics.ts):消息 → 话题名的旁表。不加 chat_messages 的列(那张表的列会被云端状态接口镜像)。
+  // 没有行 = 没分;manual = 用户改过名 / 挪过段,后台不动。只有本机 Historian 写。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS dm_message_topics (
+      message_id VARCHAR(36) PRIMARY KEY,
+      session_id VARCHAR(36) NOT NULL,
+      topic VARCHAR(80) NOT NULL,
+      manual BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+  await query(`CREATE INDEX IF NOT EXISTS idx_dm_message_topics_session ON dm_message_topics(session_id)`);
+  // Agent 私聊的话题记忆(services/dmTopicMemory.ts):每个话题一份老消息的记忆,回放时替换线性摘要。同 dm_message_topics 只在本机、
+  // 不加 chat_messages 的列、不同步。through_ts NULL = 过期(挪段 / 并名 / 删消息);row_ids = 这份记忆实际总结了哪些消息,
+  // fingerprint = 那些消息的 id + 行版本的指纹,
+  // 回放时现算一遍对不上也当过期。first_ts = 话题第一次出现的时间,目录按它排。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS dm_topic_memory (
+      session_id VARCHAR(36) NOT NULL,
+      topic VARCHAR(80) NOT NULL,
+      summary TEXT NOT NULL,
+      through_ts BIGINT,
+      first_ts BIGINT NOT NULL,
+      fingerprint VARCHAR(64),
+      row_ids TEXT,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (session_id, topic)
+    )
+  `));
+  // 不回填:自动话题只分这一刻以后的消息(services/dmTopics.ts)。只写一次,已有就不动;写不进去 = 读不到 = 不分(不当成 0)。
+  await query(`INSERT INTO global_settings ("key", value) VALUES ('dm_topics_since', ?) ON CONFLICT ("key") DO NOTHING`, [String(Date.now())])
+    .catch(() => {});
 
   // 遥测计数账本(帮助改进 Forsion v2,services/telemetryLedger.ts):按 UTC 日 × 白名单事件 × 维度 × int 字段一格一个非负整数,
   // 不存任何文本。只有本机形态写(云端建空表零写入,同 muse_todos 纪律);Extend 只读完整的日子。保留 35 天。

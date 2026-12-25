@@ -1,7 +1,8 @@
 // 聊天消息里的 [[双链]]:纯文本切分 + remark 插件(assistant 的 Markdown 与 user 纯文本气泡共用)。
 // 消息契约(Composer [[ 选笔记时插入):`[[<vault 绝对路径>|<笔记名>]]` —— 气泡显示笔记名,agent 读到路径。
-// 本模块保持纯净(只依赖 links.ts),解析/打开等副作用在 ChatWikiLink.tsx。
+// 本模块保持纯净(只依赖 links.ts 与 excalidraw/format 的路径判定),解析/打开等副作用在 ChatWikiLink.tsx。
 import { WIKILINK_RE, linkTarget } from '@amadeus-shared/links'
+import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 
 export interface WikiPiece {
   /** 原文片段(双链片段 = 含 [[ ]] 的原文)。 */
@@ -9,8 +10,11 @@ export interface WikiPiece {
   wiki?: { inner: string; label: string; target: string }
 }
 
-/** [[Name|alias]] → alias;[[Name#h]] / [[Name]] → 原样内文(与编辑器 wikilink.ts 同规则)。 */
+/** [[Name|alias]] → alias;[[Name#h]] / [[Name]] → 原样内文(与编辑器 wikilink.ts 同规则)。
+ *  只对白板路径:末段是卡片尺寸 `|宽x高`(笔记里白板卡片改过高,`![[x.excalidraw.md|720x420]]` 被原样贴进聊天)不当别名。
+ *  别的链接 `|1920x1080` 就是别名(`[[打印设置|1920x1080]]` 显示 1920x1080)。 */
 export function wikiLabel(inner: string): string {
+  if (isDrawingPath(inner.split('|')[0].trim())) inner = inner.replace(/\|\s*\d{2,4}x\d{2,4}\s*$/, '')
   const bar = inner.indexOf('|')
   const l = (bar === -1 ? inner : inner.slice(bar + 1)).trim()
   return l || inner.trim()
@@ -124,13 +128,15 @@ export function remarkWiki() {
 /** 普通 Markdown 链接指向文件时的目标(D25):`src/a.ts`、`src/a.ts:12`、`a.ts:12-30`、`a.ts:12:5`(行:列,列不用)、
  *  `a.ts#L12-L20`、`file:///abs/a.ts`。GPT / Codex 系模型常这样写。网址、`#锚点`、`mailto:` 之类 → null。
  *  行号写成 0 或解不出来时只丢行号,文件照样打开。 */
-export function parseFileHref(href: string): { path: string; line?: number; end?: number } | null {
+export function parseFileHref(href: string): { path: string; line?: number; end?: number; page?: number } | null {
   let s = href.trim()
   if (!s || s.startsWith('#') || s.includes('?')) return null
   if (/^file:\/\//i.test(s)) s = s.slice(7)
   // 带协议的不算文件;Windows 盘符和「文件名.扩展名:行号」长得像协议,放行
   else if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[a-z]:[\\/]/i.test(s) && !/^[^/\\:]+\.[A-Za-z0-9]{1,10}:\d/.test(s)) return null
   try { s = decodeURI(s) } catch { /* 留原文 */ }
+  const pdf = /^(.+\.pdf)#page=([1-9]\d*)$/i.exec(s)
+  if (pdf) return { path: pdf[1], page: Number(pdf[2]) }
   const m = /^(.+?)(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+)|:\d+)?)?$/i.exec(s)
   if (!m) return null
   const path = m[1]

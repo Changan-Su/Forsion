@@ -13,7 +13,7 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react'
 import { ArrowRight, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
-import { pluginWanted, usePluginStore, type HostSettingsPage } from '@amadeus/plugins/pluginStore'
+import { pluginWanted, usePluginStore, writePluginSetting, type HostSettingsPage } from '@amadeus/plugins/pluginStore'
 import { AUTO_WORK_FOLDER_KEY, isPlacedSettingsView, pluginDisplayName } from '../amadeus/plugins/display'
 import { mountPluginSettingsPage } from '../amadeus/plugins/settingsPageSurface'
 import type { AmadeusPlugin, SettingContribution, SettingsViewContribution } from '../amadeus/plugins/types'
@@ -24,15 +24,21 @@ import { windowKind } from '../windowKind'
 import { registerMessages, useI18n } from '../i18n'
 import { setPluginEnabled, type PluginInfo } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
+import { announcePluginRuntimeChanged } from '../pluginRuntimeCheck'
 import type { NormalAgentDef, TanguDesktopConfig } from '../types'
 import { MARKET_ITEM_ID } from '../../../shared/products'
 import type { PluginSettingsPageSchema, PluginSettingsState } from '../../../shared/settingsPage'
 import { PluginEnableSwitch, canTurnOnPlugin, turnOnPlugin } from './AmadeusPluginsTab'
+import { addonDeepEnabled } from '@amadeus/plugins/addons/flag'
+import { baseOfAddon } from '@amadeus/plugins/addons/control'
+import { DeepDialog } from './PluginAddonDeep'
 import { PluginLogo } from './PluginLogo'
+import { PluginFeatureCheck } from './LocalPluginCheck'
+import { PluginAutomationGroup } from './PluginAutomationGroup'
 import { PluginSettingsPage } from './PluginSettingsPage'
 import { SettingsPage } from './SettingsPage'
-import { SettingsPanel, SettingsRow } from './SettingsPrimitives'
-import { ReasonSwitch, reportEnginePluginToggle, type LifecycleReason } from './PluginReasons'
+import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
+import { reportEnginePluginToggle } from './PluginReasons'
 import { panelToast } from './PanelNotice'
 import { forsionSettingsGroup, settingsViewGroups } from './pluginSettingsSchema'
 import { matchPluginSettingsEntry, type PluginSettingsEntry } from './pluginSettingsNav'
@@ -60,9 +66,10 @@ registerMessages({
 })
 
 type Source = 'builtin' | 'store' | 'local'
-export function forsionPluginSource(p: Pick<AmadeusPlugin, 'id' | 'dir' | 'builtin' | 'preinstalled' | 'locked'>): Source {
+export function forsionPluginSource(p: Pick<AmadeusPlugin, 'id' | 'dir' | 'builtin' | 'preinstalled' | 'locked' | 'installedFrom'>): Source {
   if (p.builtin || p.preinstalled || p.locked) return 'builtin'
-  return [p.dir, p.id].some((x) => !!x && MARKET_ITEM_ID.test(x)) ? 'store' : 'local'
+  // 商店目录名(market-<uuid>)或宿主的安装记录写着从商店装的(按 install_slug 装的目录不是 market- 开头)
+  return p.installedFrom === 'store' || [p.dir, p.id].some((x) => !!x && MARKET_ITEM_ID.test(x)) ? 'store' : 'local'
 }
 export function enginePluginSource(pl: Pick<PluginInfo, 'id' | 'source'>): Source {
   if (pl.source === 'builtin') return 'builtin'
@@ -160,10 +167,7 @@ function readSetting(pluginId: string, def: SettingContribution): string {
   } catch { return String(def.default) }
 }
 function writeSetting(pluginId: string, def: SettingContribution, next: string): void {
-  try {
-    if (next === String(def.default)) localStorage.removeItem(settingKey(pluginId, def.key)) // 回到默认 = 清键,插件端 || default 兜底
-    else localStorage.setItem(settingKey(pluginId, def.key), next)
-  } catch { /* 配额满等,忽略 */ }
+  if (!writePluginSetting(pluginId, def, next)) throw new Error('Plugin setting was not saved')
   // 前置条件里可能有这一项(setting 类):徽标 / 检查卡的对勾要跟着这一笔走
   void usePluginOnboarding.getState().evaluate(pluginId)
 }
@@ -185,6 +189,9 @@ const mountView = (pluginId: string, def: SettingsViewContribution) => (el: HTML
 /** Forsion 插件的设置页(`fplugin:<id>`)。 */
 export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }: { plugin: AmadeusPlugin; onEngineReload?: () => void; onClose?: () => void }) {
   const { t, locale } = useI18n()
+  const [confirmDeep, setConfirmDeep] = useState<string>()
+  const deep = !!p.deep && addonDeepEnabled()
+  const base = usePluginStore(s => deep ? baseOfAddon(p, s.plugins) : undefined)
   const activeIds = usePluginStore((s) => s.activeIds)
   const disabledIds = usePluginStore((s) => s.disabledIds)
   const allSettings = usePluginStore((s) => s.settings)
@@ -198,10 +205,13 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   const space = active ? spaces.find((s) => pluginOfSpace(s.id) === p.id) : undefined
 
   const identity = (
-    <PluginIdentityCard pluginId={p.id} logo={<PluginLogo url={p.iconUrl} size={40} />} name={name}
-      meta={pluginMetaLine(t, p.version, forsionPluginSource(p))}
-      onOpen={space ? () => openPluginSpace(space.id, onClose) : undefined}
-      toggle={<PluginEnableSwitch p={p} onEngineReload={onEngineReload} />} />
+    <>
+      <PluginIdentityCard pluginId={p.id} logo={<PluginLogo url={p.iconUrl} size={40} />} name={name}
+        meta={pluginMetaLine(t, p.version, forsionPluginSource(p))}
+        onOpen={space ? () => openPluginSpace(space.id, onClose) : undefined}
+        toggle={<PluginEnableSwitch p={p} onEngineReload={onEngineReload} />} />
+      {confirmDeep === p.id && base && <DeepDialog addon={p} base={base} op="enable" close={() => setConfirmDeep(undefined)} />}
+    </>
   )
   if (!wanted) {
     return (
@@ -209,7 +219,10 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
         {identity}
         <StateCard kind="disabled" state={{
           kind: 'empty', icon: 'lock', title: t('plugsettings.disabled.title'), desc: t('plugsettings.disabled.desc'),
-          ...(canTurnOnPlugin(p) ? { action: { label: t('plugsettings.enable'), kind: 'primary' as const, onClick: () => turnOnPlugin(p, t, locale, onEngineReload) } } : {}),
+          ...(canTurnOnPlugin(p) && (!deep || base) ? { action: {
+            label: t('plugsettings.enable'), kind: 'primary' as const,
+            onClick: () => deep ? setConfirmDeep(p.id) : turnOnPlugin(p, t, locale, onEngineReload),
+          } } : {}),
         }} />
       </div>
     )
@@ -228,7 +241,7 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   const general = forsionSettingsGroup(rows, {
     generalTitle: t('plugsettings.general'),
     read: (def) => readSetting(p.id, def),
-    write: (def, next) => { writeSetting(p.id, def, next); bump() },
+    write: (def, next) => { try { writeSetting(p.id, def, next) } finally { bump() } },
   }, AUTO_WORK_FOLDER_KEY)
   const viewGroups = settingsViewGroups(views, {
     fallbackTitle: t('plugsettings.viewFallback'),
@@ -238,6 +251,8 @@ export function ForsionPluginSettingsPage({ plugin: p, onEngineReload, onClose }
   return (
     <div className="plugin-settings-host" data-plugin-settings={p.id}>
       {identity}
+      {!p.builtin && !p.agent && <PluginFeatureCheck id={p.id} store={forsionPluginSource(p) === 'store'} />}
+      <PluginAutomationGroup pluginId={p.id} pluginName={name} />
       {pages.map((pg) => <RegisteredSettingsPage key={`${pg.id}#${generationOf(pg)}`} pluginId={p.id} page={pg} />)}
       {general && <SettingsPage schema={{ groups: [general] }} />}
       {viewGroups.length > 0 && <div className="plugin-settings-views"><SettingsPage schema={{ groups: viewGroups }} /></div>}
@@ -266,13 +281,14 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
   const running = (x: PluginInfo): boolean => x.active ?? x.enabled
   const self = nodes.find((n) => n.id === pl.id)
   const missing = !pl.enabled && self ? unmetDependencies(self, nodes, (id) => { const q = byId(id); return !!q && running(q) }, (id) => !!byId(id)?.enabled) : []
-  const flip = async (reason?: LifecycleReason): Promise<void> => {
+  const flip = async (): Promise<void> => {
     const deps = pl.enabled ? dependentsOf(pl.id, nodes).map((n) => byId(n.id)).filter((x): x is PluginInfo => !!x && running(x)) : []
     if (deps.length && !window.confirm(t('settings.plugins.disableDependents', { name: nm(pl), list: deps.map(nm).join(t('common.listSep')) }))) return
     setBusy(true)
     try {
       await setPluginEnabled(homeTarget(), pl.id, !pl.enabled)
-      reportEnginePluginToggle(pl, !pl.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补漏)
+      announcePluginRuntimeChanged()
+      reportEnginePluginToggle(pl, !pl.enabled) // 匿名遥测 plugin_lifecycle(v3 补漏)
       onReload()
     } catch (e) { panelToast(e instanceof Error ? e.message : String(e), true) } finally { setBusy(false) }
   }
@@ -280,13 +296,13 @@ export function EnginePluginSettingsHostPage({ plugin: pl, plugins, agents, cfg,
   const identity = (
     <PluginIdentityCard pluginId={pl.id} logo={<PluginLogo url={pl.iconUrl} size={40} />} name={nm(pl)}
       meta={pluginMetaLine(t, pl.version, enginePluginSource(pl))}
-      toggle={bundleOwned ? undefined : <ReasonSwitch data-plugin-switch="" checked={pl.enabled} disabled={busy || !canFlip && !pl.enabled} label={nm(pl)} onChange={(_on, reason) => void flip(reason)} />} />
+      toggle={bundleOwned ? undefined : <SettingsSwitch data-plugin-switch="" checked={pl.enabled} disabled={busy || !canFlip && !pl.enabled} label={nm(pl)} onChange={() => void flip()} />} />
   )
   return (
     <div className="plugin-settings-host" data-plugin-settings={`engine:${pl.id}`}>
       {identity}
       {pl.enabled
-        ? <PluginSettingsPage cfg={cfg} plugin={pl} agents={agents} />
+        ? <><PluginAutomationGroup pluginId={pl.id} pluginName={nm(pl)} /><PluginSettingsPage cfg={cfg} plugin={pl} agents={agents} /></>
         : <StateCard kind="disabled" state={{
           kind: 'empty', icon: 'lock', title: t('plugsettings.disabled.title'),
           desc: bundleOwned ? t('plugsettings.disabled.bundle') : t('plugsettings.disabled.desc'),

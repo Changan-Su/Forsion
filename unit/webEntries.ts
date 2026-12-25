@@ -1,3 +1,5 @@
+import { validEntryUrl } from '../desktop/shared/entryUrl'
+
 /** Extra public surfaces share the Unit backend but publish an explicit subset of its packages. */
 export interface WebEntry {
   basePath: string
@@ -8,19 +10,6 @@ export interface WebEntry {
    *  login, as entry URLs: origin plus base path, e.g. https://ai.example.com/web/. The code is only ever sent to
    *  a page under one of them, never to other routes of that origin. They get a one-time code, never the token. */
   handoffTargets?: string[]
-}
-
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
-function validEntryUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  try {
-    const url = new URL(value)
-    // Plain host names only: URL parsing accepts characters such as '*' that read like a wildcard.
-    const host = LOOPBACK.has(url.hostname) || /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname)
-    return host && url.href === value && !url.username && !url.password && !url.search && !url.hash
-      && /^\/(?:[A-Za-z0-9_-]+\/)+$/.test(url.pathname)
-      && (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.has(url.hostname)))
-  } catch { return false }
 }
 
 export function validateWebEntries(entries: WebEntry[] | undefined, primary: string, local: boolean,

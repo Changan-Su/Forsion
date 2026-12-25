@@ -15,12 +15,12 @@ import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
  * tool-def 快照也因此不变。
  */
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pluginsDir } from '../core/tanguHome.js';
-import { bundleEnginePluginRoots } from './bundles.js';
+import { addonEnginePluginRoots, bundleEnginePluginRoots } from './bundles.js';
 import {
   TANGU_PLUGIN_API,
   type TanguPlugin,
@@ -74,13 +74,24 @@ export interface DiscoveredPlugin {
   iconUrl?: string;
   /** 已构建入口的 file:// URL（动态 import 用）。 */
   entryUrl: string;
-  /** 来自 Forsion 捆绑包内嵌根(③)。启停归捆绑包管,见 bootstrap 的 defaultEnabled。 */
+  /** 来自 Forsion 捆绑包内嵌根(③)。启停归捆绑包管,见 bootstrap 的 defaultEnabled。拓展包里的也算(拓展本身是个插件包)。 */
   bundled: boolean;
+  /** 来自被宿主点名的拓展包(bundles.ts addonEnginePluginRoots):哪个拓展包(目录名 / 生效 id)、叠在哪几个原插件上。
+   *  没有这个键 = 普通插件。拓展的东西和别人撞名时永远是拓展让(见 bootstrap / toolRegistry / localSkills)。 */
+  addon?: AddonOrigin;
   /** 消毒后的前置插件(kebab id、去重、≤8;字符串与对象两种写法归一,其余键忽略)。 */
   requiresPlugins: PluginRequirement[];
-  /** 代码指纹:manifest 版本 + 入口路径 + 包内代码文件的 mtime/size 摘要。重扫时据此判「同 id 换了新代码」→ 原地升级。 */
+  /** Keep resolution separate: Node caches package scopes even across generation URLs. */
+  resolutionDigest?: string;
+  codeDigest?: string;
   fingerprint: string;
 }
+
+/** 拓展包归属(工具、回报都带它)。folder = 共享域 plugins/ 下的目录名;id = 拓展包的生效插件 id;extends = 原插件 id。 */
+export interface AddonOrigin { folder: string; id: string | null; extends: string[] }
+
+/** 拓展包里的引擎插件因为插件 id 已被别人占了而没装(discoverPlugins 的 sink 收集,回报用)。 */
+export interface AddonPluginSkip { folder: string; pluginId: string }
 
 /**
  * manifest `requiresPlugins` 消毒(与桌面 sanitizeRequiresPlugins 同口径):`"id"` 或 `{ id, minVersion? }`
@@ -107,13 +118,14 @@ export function compareVersions(a: string, b: string): number {
   return cmpVersion(String(a ?? ''), String(b ?? ''));
 }
 
-const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.node', '.wasm']);
+const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.node', '.wasm', '.json']);
 // ponytail: 最多看这么多个代码文件;更大的包只按前这些算指纹,热升级判定直接按「需重启」处理。
 const MAX_FINGERPRINT_FILES = 2000;
 
 interface PackageScan {
   /** 包内代码文件(绝对路径,按路径排序;点目录也看,只跳过 .git 与 node_modules)。指纹与热升级判定同一口径。 */
   files: string[];
+  manifests: string[];
   /** 任一层有 node_modules 目录。 */
   nodeModules: boolean;
   /** 有软链或文件数到顶:模块图看不全。 */
@@ -121,34 +133,81 @@ interface PackageScan {
 }
 
 function scanPackage(dir: string): PackageScan {
-  const scan: PackageScan = { files: [], nodeModules: false, opaque: false };
+  const scan: PackageScan = { files: [], manifests: [], nodeModules: false, opaque: false };
   const walk = (d: string): void => {
     let ents;
-    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try { ents = readdirSync(d, { withFileTypes: true }); } catch { scan.opaque = true; return; }
     for (const ent of ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (scan.files.length >= MAX_FINGERPRINT_FILES) { scan.opaque = true; return; }
+      if (scan.files.length + scan.manifests.length >= MAX_FINGERPRINT_FILES) { scan.opaque = true; return; }
       if (ent.name === '.git') continue;
       if (ent.name === 'node_modules') { scan.nodeModules = true; continue; }
       if (ent.isSymbolicLink()) { scan.opaque = true; continue; }
       const abs = path.join(d, ent.name);
       if (ent.isDirectory()) walk(abs);
-      else if (ent.isFile() && CODE_EXT.has(path.extname(ent.name))) scan.files.push(abs);
+      else if (ent.isFile() && ent.name === 'package.json') scan.manifests.push(abs);
+      // Imported JSON belongs to the module graph, including imports from helpers.
+      // Keep plugin metadata and Node package resolution on their separate paths.
+      else if (ent.isFile() && !(d === dir && ent.name === MANIFEST) && CODE_EXT.has(path.extname(ent.name))) scan.files.push(abs);
     }
   };
   walk(dir);
   return scan;
 }
 
-/** 指纹覆盖整个包的代码文件,不只入口:只改了 dist/helper.js 也要判成「变了」,
- *  否则重扫当它没变、老 helper 照跑还报 needsRestart:false(Codex 10-02)。 */
-function fingerprintOf(version: string, entryPath: string, dir: string): string {
-  const parts: string[] = [];
-  for (const f of scanPackage(dir).files) {
-    try { const st = statSync(f); parts.push(`${path.relative(dir, f)}:${st.mtimeMs}:${st.size}`); } catch { /* 刚被删:不计 */ }
+/** Hash only Node resolution fields. Conditional exports/imports retain their key order. */
+function packageResolution(dir: string, scan: PackageScan): string | undefined {
+  const hash = createHash('sha256');
+  const add = (file: string) => {
+    if (statSync(file).size > 1024 * 1024) throw new Error('Large package manifest');
+    const { name, type, main, exports, imports } = JSON.parse(readFileSync(file, 'utf8'));
+    hash.update(JSON.stringify([path.relative(dir, file), name, type, main, exports, imports]));
+  };
+  try {
+    for (const file of scan.manifests) add(file);
+    // A bundle can supply the nearest package scope for its embedded engine.
+    if (!scan.manifests.includes(path.join(dir, 'package.json'))) {
+      for (let d = path.dirname(dir); path.basename(d) !== 'node_modules'; d = path.dirname(d)) {
+        try { add(path.join(d, 'package.json')); break; }
+        catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
+        if (path.dirname(d) === d) break;
+      }
+    }
+    return hash.digest('hex');
+  } catch { return undefined; }
+}
+
+function fingerprintOf(version: string, entryPath: string, dir: string) {
+  const scan = scanPackage(dir);
+  const resolutionDigest = packageResolution(dir, scan);
+  const hash = createHash('sha256').update(entryPath);
+  // Bound synchronous discovery. Keep the stat fallback for large packages, but
+  // never present partial evidence as a successful code comparison.
+  let budget = 32 * 1024 * 1024;
+  let complete = !scan.opaque && scan.files.includes(entryPath);
+  for (const file of scan.files) {
+    hash.update(JSON.stringify(path.relative(dir, file)));
+    try {
+      const st = statSync(file);
+      // Preserve timestamp detection for opaque installs (e.g. updated dependencies).
+      if (scan.opaque || scan.nodeModules) hash.update(String(st.mtimeMs));
+      budget -= st.size;
+      if (budget >= 0) hash.update(createHash('sha256').update(readFileSync(file)).digest());
+      else { complete = false; hash.update(`${st.mtimeMs}:${st.size}`); }
+    } catch { complete = false; hash.update('missing'); }
   }
-  let entry: string;
-  try { const st = statSync(entryPath); entry = `${st.mtimeMs}|${st.size}`; } catch { entry = 'missing'; }
-  return `${version}|${entryPath}|${entry}|${createHash('sha1').update(parts.join('\n')).digest('hex')}`;
+  const digest = hash.digest('hex');
+  return { fingerprint: JSON.stringify([version, digest, resolutionDigest]), resolutionDigest,
+    codeDigest: complete && !scan.nodeModules ? digest : undefined };
+}
+
+/** Read only the host-discovered directory. No import, rescan, or plugin callbacks. */
+export function inspectPluginDisk(d: DiscoveredPlugin) {
+  try {
+    const m = JSON.parse(readFileSync(path.join(d.dir, MANIFEST), 'utf8'));
+    if (m.id !== (d.packageId ?? d.manifest.id) || m.apiVersion !== TANGU_PLUGIN_API || !m.entry) return;
+    const version = String(m.version ?? '');
+    return { version, ...fingerprintOf(version, path.resolve(d.dir, m.entry), d.dir) };
+  } catch { return undefined; }
 }
 
 /**
@@ -174,12 +233,28 @@ export function orderByRequires(list: DiscoveredPlugin[]): DiscoveredPlugin[] {
   return out;
 }
 
-/** 廉价:扫各目录、读 manifest、校验 apiVersion，按 id 去重(先扫目录胜)后排序(依赖拓扑,同层 id 序)。目录全缺失/为空 → `[]`。 */
-export function discoverPlugins(): DiscoveredPlugin[] {
+/** 入口文件按真实路径落在插件目录之内(拓展用:不跟着软链或 ../ 走出自己的包)。读不到也算不在。 */
+function insideRealDir(dir: string, file: string): boolean {
+  try {
+    const root = realpathSync(dir);
+    const real = realpathSync(file);
+    return real.startsWith(root + path.sep) && lstatSync(real).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 廉价:扫各目录、读 manifest、校验 apiVersion，按 id 去重(先扫目录胜)后排序(依赖拓扑,同层 id 序)。目录全缺失/为空 → `[]`。
+ *  被点名的拓展包的引擎插件根排在**所有**普通根之后(按拓展包目录名):同 id 永远是拓展让;没让上的记进 `sink.addonSkipped`。 */
+export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[] }): DiscoveredPlugin[] {
   const found: DiscoveredPlugin[] = [];
   const seen = new Set<string>(); // 同 id 只取第一个(高优先级目录),防用户插件顶掉首方(forsion-worker)
   const bundleRoots = bundleEnginePluginRoots(); // 只扫一次:搜索根与 bundled 标记必须出自同一份结果
-  for (const root of resolvePluginsDirs(bundleRoots)) {
+  // 点名的拓展(没人点名 / 不支持的形态恒空 → 下面的循环和以前逐字相同)
+  const addonRoots = new Map(addonEnginePluginRoots().map(({ root, pkg }) => [root, { folder: pkg.folder, id: pkg.id, extends: pkg.extends } as AddonOrigin]));
+  const plainAliases = new Set<string>(); // 普通插件的旧包 id(商店装的以 market-… 运行,依赖方还能用旧 id 找到它):拓展也不许占
+  for (const root of [...resolvePluginsDirs(bundleRoots), ...addonRoots.keys()]) {
+    const addon = addonRoots.get(root);
     let names: string[];
     try {
       names = readdirSync(root);
@@ -191,7 +266,8 @@ export function discoverPlugins(): DiscoveredPlugin[] {
       if (name.startsWith('.')) continue;
       const dir = path.join(root, name);
       try {
-        if (!statSync(dir).isDirectory()) continue;
+        if (!(addon ? lstatSync(dir) : statSync(dir)).isDirectory()) continue; // 拓展包里的子插件目录不跟软链(拿不准就不装)
+        if (addon && !lstatSync(path.join(dir, MANIFEST)).isFile()) continue;
       } catch {
         continue;
       }
@@ -217,17 +293,24 @@ export function discoverPlugins(): DiscoveredPlugin[] {
         continue;
       }
       const packageId = manifest.id;
-      if (/^market-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name) && !bundleRoots.includes(root)) manifest.id = name;
-      if (seen.has(manifest.id)) {
+      if (/^market-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name) && !bundleRoots.includes(root) && !addon) manifest.id = name;
+      if (seen.has(manifest.id) || (addon && plainAliases.has(manifest.id))) {
         console.warn(`[tangu] 插件 ${manifest.id} 重复(${dir})，已被更高优先级目录加载，跳过`);
+        if (addon) sink?.addonSkipped?.push({ folder: addon.folder, pluginId: manifest.id });
+        continue;
+      }
+      const entryPath = path.resolve(dir, manifest.entry);
+      if (addon && !insideRealDir(dir, entryPath)) {
+        console.warn(`[tangu] 拓展 ${addon.folder} 的引擎插件 ${manifest.id} 入口不在自己目录里(或读不到),跳过`);
         continue;
       }
       seen.add(manifest.id);
-      const entryPath = path.resolve(dir, manifest.entry);
+      if (!addon && manifest.id !== packageId) plainAliases.add(packageId);
       found.push({
-        manifest, dir, ...(manifest.id !== packageId ? { packageId } : {}), iconUrl: pluginIconDataUrl(dir), entryUrl: pathToFileURL(entryPath).href, bundled: bundleRoots.includes(root),
+        manifest, dir, ...(manifest.id !== packageId ? { packageId } : {}), iconUrl: pluginIconDataUrl(dir), entryUrl: pathToFileURL(entryPath).href, bundled: bundleRoots.includes(root) || !!addon,
+        ...(addon ? { addon } : {}),
         requiresPlugins: sanitizeRequires(manifest.requiresPlugins, manifest.id),
-        fingerprint: fingerprintOf(String(manifest.version ?? ''), entryPath, dir),
+        ...fingerprintOf(String(manifest.version ?? ''), entryPath, dir),
       });
     }
   }
@@ -319,8 +402,10 @@ export function cannotHotSwap(d: DiscoveredPlugin): boolean {
   } catch {
     return false; // 读不到入口 → 升级时 import 会自己报错(lastError),不在这里拦
   }
-  if (!loadsOtherFiles(src)) return false; // 单文件:只破入口就够
-  if (!canSwapWholeGraph() || scan.opaque || !scopeIsModule(entryFile)) return true;
+  // A query string cannot evict even a single CommonJS entry from require.cache.
+  if (entryFile.endsWith('.cjs') || !scopeIsModule(entryFile)) return true;
+  if (!loadsOtherFiles(src)) return false;
+  if (!canSwapWholeGraph() || scan.opaque) return true;
   for (const f of scan.files) {
     if (f.endsWith('.cjs') || f.endsWith('.node')) return true;
     if (!/\.m?js$/.test(f)) continue;

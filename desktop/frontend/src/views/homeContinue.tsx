@@ -5,7 +5,9 @@
  *   - 笔记 = 笔记列表「最近」那一份(amadeusViews:「最近使用」里带时刻的笔记 / 文件,再接这个库自己没时刻的最近打开),
  *     只认库里还在的;没时刻的排在最后。
  *  原来的四张近况卡片在手机上退场(横竖屏一样);卡片里放过的 Space 去了「应用」页第一排(lcl phoneDock.ts)。 */
-import { FileText, MessageSquare, NotebookText } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { usePhoneHomeTray } from './phoneHomeTray'
+import { ChevronUp, ChevronDown, FileText, MessageSquare, NotebookText } from 'lucide-react'
 import { beginReturnTrip, getView, useNativeChromeExtras, useSpaceStore } from '@lcl/engine'
 import { useQuickFind } from '../quickFind'
 import { useApp } from '../stores/appStore'
@@ -19,6 +21,9 @@ import { openRecent } from './openRecent'
 
 registerMessages({
   'home.continue.title': { zh: '继续', en: 'Continue' },
+  'home.continue.all': { zh: '全部', en: 'All' },
+  'home.continue.less': { zh: '收起', en: 'Show less' },
+  'home.continue.more': { zh: '显示更多', en: 'Show more' },
   'home.continue.chat': { zh: '对话', en: 'Chat' },
   'home.continue.note': { zh: '笔记', en: 'Note' },
   'home.search': { zh: '搜索对话、笔记、文件', en: 'Search chats, notes, files' },
@@ -85,15 +90,24 @@ export function continueRows(src: {
   return rows.map((r, i) => ({ r, i })).sort((a, b) => b.r.at - a.r.at || a.i - b.i).slice(0, max).map(({ r }) => r)
 }
 
-export function HomeContinue() {
+const BATCH = 30
+
+/** Keep the composer mounted across detents, including when the last recent disappears. */
+export function PhoneHomeTray({ focused, still, closeInput, children }: {
+  focused: boolean; still: boolean; closeInput: () => void; children: ReactNode
+}) {
   const { t } = useI18n()
   const sessions = useApp((s) => s.sessions)
   const recents = useRecentViews((s) => s.items)
   const prefsRecents = useAmadeusPrefs((s) => s.recents)
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
-  const rows = continueRows({ sessions, recents, prefsRecents, pages, files, sessionTitle: (s) => displaySessionTitle(s.title, t) })
-  if (!rows.length) return null
+  const rows = useMemo(() => continueRows({
+    sessions, recents, prefsRecents, pages, files, sessionTitle: (s) => displaySessionTitle(s.title, t),
+  }, Infinity), [sessions, recents, prefsRecents, pages, files, t])
+  const { tray, full, stop, moving } = usePhoneHomeTray(focused, !!rows.length, still, closeInput)
+  const [limit, setLimit] = useState(BATCH)
+  const count = focused ? 1 : full ? limit : stop === 'closed' ? 0 : CONTINUE_MAX
   const open = (row: ContinueRow): void => {
     // 记下「从主页来」:进了那一页之后,顶栏返回 / 系统返回都回主页,不经那个 Space 的列表
     beginReturnTrip(useSpaceStore.getState().activeSpaceId)
@@ -107,18 +121,31 @@ export function HomeContinue() {
     return Icon ? <Icon /> : <FileText />
   }
   return (
-    <section className="hp-continue" aria-label={t('home.continue.title')}>
-      <div className="hp-continue-title">{t('home.continue.title')}</div>
-      {rows.map((row) => (
-        <button key={row.key} type="button" className="hp-continue-row" data-continue={row.key} onClick={(event) => { event.stopPropagation(); open(row) }}>
-          <span className="hp-continue-lead" aria-hidden>{lead(row)}</span>
-          <span className="hp-continue-text">
-            <span className="hp-continue-name">{row.title}</span>
-            <span className="hp-continue-sub">{[t(row.kind === 'chat' ? 'home.continue.chat' : 'home.continue.note'), row.sub].filter(Boolean).join(' · ')}</span>
+    <div className="hp-tray" ref={tray} data-empty={!rows.length || undefined} data-kb-rise={focused || undefined} data-stop={stop} data-moving={moving || undefined}>
+      {rows.length > 0 && <section className="hp-continue" aria-label={t('home.continue.title')}>
+        <button type="button" className="hp-continue-title" aria-expanded={stop === 'high'}>
+          {t('home.continue.title')}
+          <span>{t(stop === 'high' ? 'home.continue.less' : 'home.continue.all')}
+            {stop === 'high' ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
           </span>
-          {row.at > 0 && <span className="hp-continue-when">{formatRelative(row.at)}</span>}
         </button>
-      ))}
-    </section>
+        <div className="hp-continue-list" onMouseDown={focused ? (e) => e.preventDefault() : undefined}>
+          {rows.slice(0, count).map((row) => (
+            <button key={row.key} type="button" className="hp-continue-row" data-continue={row.key} onClick={(event) => { event.stopPropagation(); open(row) }}>
+              <span className="hp-continue-lead" aria-hidden>{lead(row)}</span>
+              <span className="hp-continue-text">
+                <span className="hp-continue-name">{row.title}</span>
+                <span className="hp-continue-sub">{[t(row.kind === 'chat' ? 'home.continue.chat' : 'home.continue.note'), row.sub].filter(Boolean).join(' · ')}</span>
+              </span>
+              {row.at > 0 && <span className="hp-continue-when">{formatRelative(row.at)}</span>}
+            </button>
+          ))}
+          {full && rows.length > count && <button type="button" className="hp-continue-more" onClick={() => setLimit((n) => n + BATCH)}>
+            {t('home.continue.more')}
+          </button>}
+        </div>
+      </section>}
+      {children}
+    </div>
   )
 }
