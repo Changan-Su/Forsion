@@ -110,6 +110,17 @@ describe('grants', () => {
     writeFileSync(path.join(taskDir(made.id), 'task.json'), '');
     expect(offer('a')).toBe('duplicate');
   });
+  it('offers that started nothing are limited, per person and in all; a message known already stays known', () => {
+    const by = (key: string, who: string) => offer(key, plain, { requester: { id: who, name: who } });
+    for (let i = 0; i < 10; i++) expect(by(`a${i}`, 'u0')).toHaveProperty('id');
+    expect(by('one more', 'u0')).toBeNull();
+    expect(by('a0', 'u0')).toBe('duplicate');
+    for (let i = 0; i < 30; i++) expect(by(`b${i}`, `u${1 + (i % 5)}`)).toHaveProperty('id');
+    expect(by('any', 'u9')).toBeNull();
+    const first = listTasks('org').find((r) => r.taskKey === 'a0')!;
+    saveTask({ ...first, state: 'closed', finishedAt: Date.now() });
+    expect(by('any', 'u9')).toHaveProperty('id');
+  });
   it('a message taken by an engine that died before the chat run existed can come again; any other cannot', async () => {
     const made = offer('a') as { id: string };
     const host = (tasks as any).host;
@@ -231,6 +242,28 @@ describe('life of a task', () => {
     await until('both', () => last('a')?.state === 'failed' && last('b')?.state === 'timed_out' && !readTask(over)!.sandboxes.length);
     expect(bus.leftovers.sort()).toEqual(['box-of-a', 'box-of-b', 'box-of-c']);
     expect(last('b').result!.text).toBe('late');
+  });
+  it('timed-out work with something left running is not continued, and its cancellation is reported once that is gone', async () => {
+    const left = async (key: string): Promise<string> => {
+      const { id } = await begin(key, path.join(base, 'home', key)); tasks.detach();
+      writeFileSync(path.join(taskDir(id), 'task.json'), JSON.stringify({ ...readTask(id)!, engine: '999999:1', state: 'timed_out', finishedAt: Date.now(), unsent: [], sandboxes: [`box-of-${key}`] }));
+      tasks = open(); return id;
+    };
+    for (const d of ['a', 'b', 'c']) mkdirSync(path.join(base, 'home', d));
+    const ids = [await left('a'), await left('b'), await left('c')];
+    events = []; bus.stuck = true;
+    expect(tasks.continue('a')).toBe('not_waiting');
+    expect(await tasks.cancel('a')).toBe('stopped'); // before the start-up
+    await tasks.startUp();
+    expect(await tasks.cancel('b')).toBe('stopped'); // while it is being stopped
+    expect(tasks.continue('b')).toBe('not_waiting');
+    expect(tasks.continue('c')).toBe('not_waiting');
+    expect(events).toEqual([]);
+    bus.stuck = false;
+    await until('all gone', () => ids.every((id) => !readTask(id)!.sandboxes.length && !(tasks as any).recovering.has(id)));
+    expect([states('a'), states('b'), states('c')]).toEqual([['cancelled'], ['cancelled'], []]);
+    expect(tasks.continue('b')).toBe('not_waiting');
+    expect(tasks.continue('c')).toBe('continued');
   });
   it('says which branch was pushed when the work is stopped afterwards', async () => {
     const { id } = await begin('a');

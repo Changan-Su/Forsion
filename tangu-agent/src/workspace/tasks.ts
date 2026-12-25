@@ -19,20 +19,23 @@ import { isInside } from '../sandbox/workspaceToolchain.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { abortRun } from '../services/agentLoop.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
-import { ownerAlive } from '../services/runOwner.js';
+import { ownerAlive, SELF_OWNER } from '../services/runOwner.js';
 import { remoteLocked } from '../services/remoteLock.js';
 import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant, RemoteWorkspace } from '../channels/types.js';
 import { branchNameProblem, commitFiles, commitLeftovers, commitTree, copyBytes, describeChange, describeCommits, differsFrom, dropWorkspaceRef, folderBytes, importCommits, isGitDirty, isGitRoot, prepareGitCopy, PushChanged, pushCommit, pushTarget, showChanges } from './gitCopy.js';
 import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
 import { guardRemote, RemoteFailure, rememberFiles, remoteFileTools, type RemoteContext } from './remote.js';
 import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceDomain, type WorkspaceHandle } from './runs.js';
-import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, type TaskRecord } from './taskStore.js';
+import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, taskKnown, type TaskRecord } from './taskStore.js';
 import { clip, remoteSentence, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
 
 const MAX_RUNNING = 3;
 /** Queued and running together. */
 const MAX_OPEN = 20;
 const MAX_OPEN_EACH = 5;
+/** Messages whose chat turn may still start work. More than that are answered as ordinary chat. */
+const MAX_OFFERED = 40;
+const MAX_OFFERED_EACH = 10;
 const GB = 2 ** 30;
 /** Disk for the copy of one task, for all copies kept, and what stays free on the computer. */
 const MAX_COPY = 5 * GB;
@@ -119,7 +122,7 @@ export class WorkspaceTasks {
   private readonly retries = new Map<string, NodeJS.Timeout>();
   private daily: NodeJS.Timeout | null = null;
   /** Tasks of an earlier engine whose processes are being stopped. */
-  private readonly recovering = new Set<string>();
+  private readonly recovering = new Map<string, TaskRecord>();
   private detached = false;
   /** Remote workspaces being put to sleep. Waking one meanwhile would lose what it starts. */
   private readonly sleeping = new Map<string, Promise<void>>();
@@ -137,12 +140,17 @@ export class WorkspaceTasks {
     const g = input.grant;
     if (!this.supported || typeof g?.taskKey !== 'string' || !g.taskKey || g.taskKey.length > 200 || (g.remote === true ? g.root !== undefined || !this.host.driver.openRemoteWorkspace : typeof g.root !== 'string' || !path.isAbsolute(g.root))
       || typeof g.requester?.id !== 'string' || !g.requester.id || (g.autonomy !== 'ask' && g.autonomy !== 'workspace')) return null;
+    const id = taskId(this.host.kind, g.taskKey);
+    if (taskKnown(id)) return 'duplicate'; // before the limits: a message that comes twice must not be answered twice
+    // One whose chat turn never came into being has no end of its own, so an old one no longer counts.
+    const open = listTasks(this.host.kind).filter((r) => r.state === 'offered' && Date.now() - r.createdAt < DAY);
+    if (open.length >= MAX_OFFERED || open.filter((r) => r.requester.id === g.requester.id).length >= MAX_OFFERED_EACH) return null;
     const ref = typeof g.ref === 'string' ? { ref: g.ref.slice(0, 2000) } : {};
     let remote: TaskRecord['remote'];
     if (g.remote) try { const r = this.openRemote({ accountId: input.accountId, peerId: input.peerId, taskKey: g.taskKey, grant: { autonomy: g.autonomy, ...ref } }); remote = { id: r.id, root: r.root }; } catch { return null; }
     const minutes = Number(g.maxMinutes ?? MAX_MINUTES);
     const rec: TaskRecord = {
-      id: taskId(this.host.kind, g.taskKey), kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
+      id, kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
       requester: { id: g.requester.id, name: String(g.requester.name || g.requester.id).slice(0, 100) },
       state: 'offered', engine: '', createdAt: Date.now(), source: g.root ?? '', ...(remote ? { remote } : {}), git: false, shell: false,
       maxMinutes: Number.isFinite(minutes) ? Math.min(MAX_MINUTES, Math.max(1, minutes)) : MAX_MINUTES, activeMs: 0,
@@ -788,7 +796,9 @@ export class WorkspaceTasks {
         saveTask(rec);
         return 'stopped';
       }
-      if (rec.state !== 'timed_out') return 'over';
+      const held = this.recovering.get(id) ?? rec;
+      if (held.state !== 'timed_out' && held.ending?.state !== 'timed_out') return 'over';
+      if (held.sandboxes.length || this.recovering.has(id)) return this.cancelLeftover(held);
       this.emit(rec, 'cancelled', { result: { text: say(this.host.locale(), 'cancelled') } });
       return 'stopped';
     }
@@ -798,11 +808,25 @@ export class WorkspaceTasks {
     });
     return 'unknown';
   }
-  /** After a time-out, with the time starting over. */
+  /** Timed out, but what an earlier engine left running is not known to be gone. The cancellation is reported once it is. */
+  private async cancelLeftover(rec: TaskRecord): Promise<'stopped' | 'over'> {
+    if (!this.recovering.has(rec.id)) {
+      if (rec.engine !== SELF_OWNER && await ownerAlive(rec.engine)) return 'over'; // another engine on this computer holds it
+      rec = this.recovering.get(rec.id) ?? rec;
+    }
+    rec.ending = { state: 'cancelled', text: say(this.host.locale(), 'cancelled') };
+    saveTask(rec);
+    if (this.recovering.has(rec.id)) return 'stopped';
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.recover(rec), new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
+    clearTimeout(timer);
+    return 'stopped';
+  }
+  /** After a time-out, with the time starting over. Not before everything of the first time is known to be gone. */
   continue(taskKey: string): 'continued' | 'not_waiting' | 'unknown' {
     const rec = readTask(taskId(this.host.kind, taskKey));
     if (!rec?.chatRunId) return 'unknown';
-    if (rec.state !== 'timed_out' || this.live.has(rec.id)) return 'not_waiting';
+    if (rec.state !== 'timed_out' || rec.sandboxes.length || this.recovering.has(rec.id) || this.live.has(rec.id)) return 'not_waiting';
     clearTimeout(this.retries.get(rec.id));
     rec.activeMs = 0;
     delete rec.finishedAt;
@@ -849,7 +873,7 @@ export class WorkspaceTasks {
   }
   /** Work of an engine that is gone: it is over once nothing of it runs any more. Tried again until that is certain. */
   private async recover(rec: TaskRecord, wait = 1_000): Promise<void> {
-    this.recovering.add(rec.id);
+    this.recovering.set(rec.id, rec);
     const stop = async (id: string): Promise<void> => {
       if (!rec.remote) return stopLeftoverWorkspaceProcesses(id);
       const remote = this.openRemote(rec);

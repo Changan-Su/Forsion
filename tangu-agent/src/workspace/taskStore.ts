@@ -3,7 +3,7 @@
  * delivered twice finds the first one even after an engine restart. A record that cannot be read counts as existing: the work is
  * not done a second time.
  */
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { workspaceCopiesDir } from '../sandbox/workspaceSandbox.js';
@@ -85,6 +85,8 @@ function syncFolder(dir: string): void {
   const fd = openSync(dir, 'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
+/** Also true for a record that cannot be read. */
+export const taskKnown = (id: string): boolean => existsSync(taskDir(id));
 /** false = this task exists already. */
 export function createTask(rec: TaskRecord): boolean {
   mkdirSync(workspaceCopiesDir(), { recursive: true, mode: 0o700 });
