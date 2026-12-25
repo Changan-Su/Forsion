@@ -335,7 +335,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
-import { OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
+import { LEGS as OFFER_LEGS, OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { webChatLive } from './lib/webchat-live.mjs';
@@ -3996,10 +3996,15 @@ try {
     const card = await until(async () => (await api('/agent/special/muse/cards?status=pending'))?.cards?.find((c) => c.kind === 'plugin') ?? null, 420_000, 5000);
     await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
     const fromList = !!card && ids.includes(card.payload?.item?.id);
+    // 关掉推荐:做一件本来会带出推荐的活,不出卡,回答里也不提商店里的插件
+    await api('/agent/store/suggestions', { method: 'PUT', body: JSON.stringify({ on: false }) });
+    const quiet = await run(`live-storepicks-off-${Date.now()}`, OFFER_LEGS.find(([, kind]) => kind === 'offer')[2], 240_000, {}, 'desktop/2.15.14', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v2'] });
+    const named = OFFER_MARKET.filter((i) => String(quiet.content || '').includes(i.name)).map((i) => i.name);
+    const silent = !quiet.error && !!quiet.content && !named.length && !quiet.toolResults.some((r) => r.name === 'recommend_marketplace_plugin' && !r.isError);
     return {
-      ok: thin.picks.length <= 1 && right && fromList,
-      detail: `零碎问题 ${thin.outcome} ${thin.picks.length} 条;名单 ${rich.outcome}:${ids.join('、') || '空'}${off.length ? `(不相干:${off.join('、')})` : ''};Muse 发卡=${card ? `${card.payload?.item?.id}${fromList ? '' : '(不在名单里)'}` : '没有'}`,
-      output: JSON.stringify({ thin: thin.picks, rich: rich.picks }, null, 2),
+      ok: thin.picks.length <= 1 && right && fromList && silent,
+      detail: `零碎问题 ${thin.outcome} ${thin.picks.length} 条;名单 ${rich.outcome}:${ids.join('、') || '空'}${off.length ? `(不相干:${off.join('、')})` : ''};Muse 发卡=${card ? `${card.payload?.item?.id}${fromList ? '' : '(不在名单里)'}` : '没有'};关掉后${silent ? '不提' : `仍提了 ${named.join('、') || '(出了卡或没答完)'}`}`,
+      output: JSON.stringify({ thin: thin.picks, rich: rich.picks, off: quiet.content }, null, 2),
     };
   });
 
