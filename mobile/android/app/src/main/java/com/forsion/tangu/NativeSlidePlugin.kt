@@ -132,7 +132,8 @@ class NativeSlidePlugin : Plugin() {
     private val watchdog = Runnable { land("watchdog") }
 
     override fun load() {
-        bridge.addWebViewListener(pageListener)
+        // ⚠️ Not right here: Bridge.Builder.create() replaces the whole listener list after the plugins' load() has run.
+        main.post { bridge.addWebViewListener(pageListener) }
         activity.registerComponentCallbacks(memory)
         frames?.let { activity.window.addOnFrameMetricsAvailableListener(it, it.handler) }
     }
@@ -175,7 +176,8 @@ class NativeSlidePlugin : Plugin() {
     }
 
     /** A slide has the screen: a change of the native bars is part of the new page and is to be there at once. */
-    val active get() = slide != null
+    val active get() = slide != null || flushing
+    private var flushing = false
 
     /** Runs `block` now, or after landing while the views are displaced (what they report about their position is off then). */
     fun whenStill(block: () -> Unit) { if (slide?.joined == true) waiting.add(block) else block() }
@@ -199,6 +201,7 @@ class NativeSlidePlugin : Plugin() {
             if (follow && g == null) { refuse(call, "no gesture"); return@post }
             val s = Slide(token, open, background, look, ms, stage, g)
             slide = s
+            stage.addOnLayoutChangeListener(resized)
             // a finger may rest as long as it likes: the time runs from its release (gestureEnded)
             if (g == null) main.postDelayed(watchdog, ms.toLong() + WATCHDOG_MS) else if (g.released) main.postDelayed(watchdog, FOLLOW_WATCHDOG_MS)
             // just landed: what the window shows is still the picture half way
@@ -207,12 +210,11 @@ class NativeSlidePlugin : Plugin() {
                 if (slide !== s) { refuse(call, "dropped"); return@afterFrames }
                 grab(stage) { shot, took ->
                     if (slide !== s) { refuse(call, "dropped"); return@grab }
-                    if (shot == null) { land("no picture"); refuse(call, "capture"); return@grab }
+                    if (shot == null || shot.width != stage.width || shot.height != stage.height) { land("no picture"); refuse(call, "capture"); return@grab }
                     s.captureMs = took
                     list = if (open) ListPicture(look, shot) else list?.takeIf { it.look == look && it.shot.width == shot.width && it.shot.height == shot.height }
                     s.cover = ImageView(activity).apply { setImageBitmap(shot); scaleType = ImageView.ScaleType.FIT_XY }.also { over(stage, it) }
                     s.coverAt = SystemClock.uptimeMillis()
-                    stage.addOnLayoutChangeListener(resized)
                     main.postDelayed(late, if (!open && list != null) LIST_LATE_MS else LATE_MS)
                     call.resolve(JSObject().put("ok", true))
                 }
@@ -255,6 +257,10 @@ class NativeSlidePlugin : Plugin() {
             }
         }
     }
+
+    /** The page went back to the list by itself: the list's picture has no more use. */
+    @PluginMethod
+    fun forget(call: PluginCall) { main.post { if (slide == null) list = null; call.resolve() } }
 
     @PluginMethod
     fun settle(call: PluginCall) { main.post { land("settled"); call.resolve() } }
@@ -352,7 +358,8 @@ class NativeSlidePlugin : Plugin() {
     private fun flush() {
         val held = ArrayList(waiting)
         waiting.clear()
-        held.forEach { it() }
+        flushing = true // they belong to the page that has just arrived
+        try { held.forEach { it() } } finally { flushing = false }
     }
 
     private fun place(s: Slide) {
@@ -365,6 +372,7 @@ class NativeSlidePlugin : Plugin() {
 
     /** The end of a slide, whatever ended it: picture and board gone, everything back at 0. Nothing going on = nothing done. */
     private fun land(why: String) {
+        if (why in PAGE_GONE) waiting.clear() // the old page's bars must not come back over the next page
         val s = slide ?: return
         slide = null
         val end = System.nanoTime()
@@ -520,6 +528,7 @@ class NativeSlidePlugin : Plugin() {
         /** From the picture being up to setting off without the new frame: with only a plain board to show / with the list's picture. */
         private const val LATE_MS = 200L
         private const val LIST_LATE_MS = 60L
+        private val PAGE_GONE = setOf("reload", "renderer", "destroyed")
         private const val LEAD_NS = 16_000_000L
         private const val WATCHDOG_MS = 1150L
         private const val FOLLOW_WATCHDOG_MS = 1500L

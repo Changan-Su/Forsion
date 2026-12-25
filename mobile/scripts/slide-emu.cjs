@@ -66,6 +66,7 @@ function installStub(cdp) {
 }
 
 const BANNER = { id: 'slide', source: 'Forsion', text: 'A notification', theme: { dark: false, ...Object.fromEntries(['background', 'surface', 'border', 'onAccent'].map((k) => [k, '#ffffff'])), ...Object.fromEntries(['text', 'muted', 'accent', 'danger'].map((k) => [k, '#333333'])) } }
+const CDP_PORT = Number(process.env.CDP_PORT || 9343)
 const NAV = "document.querySelector('.mb-shell')?.dataset.nav || ''"
 const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-id="slide-s${i}"]')`
 
@@ -75,7 +76,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   // A fresh install asks for notifications on its first run; the system's dialog lies over the app and takes the taps.
   try { h.adb('shell', 'pm', 'grant', PKG, 'android.permission.POST_NOTIFICATIONS') } catch { /* before Android 13: not asked */ }
   h.adb('shell', 'am', 'start', '-n', ACTIVITY)
-  const cdp = await h.connect(PKG, Number(process.env.CDP_PORT || 9343), 60000) // adb keeps one forward per host port: two runs on one machine need two ports
+  let cdp = await h.connect(PKG, CDP_PORT, 60000) // adb keeps one forward per host port: two runs on one machine need two ports
   await cdp.send('Page.enable')
   // The page's own transition, reported to the native log so that both ways are read off the same clock. A drag's last
   // stretch (its transition is inline) does not count.
@@ -320,14 +321,21 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       fs.writeFileSync(path.join(OUT, 'compare.json'), JSON.stringify(got, null, 1))
     }
     if (STEPS.includes('breaks')) {
-      // The renderer dies half way. Android ends an app whose WebView lost its renderer; what counts is the start after it.
-      await reset('detail'); await slow(true); await barBack(); await h.pause(900)
+      // The renderer dies half way: the activity is built again in the same process (AppActivity.onRendererGone).
+      await reset('detail'); await slow(true); h.adb('logcat', '-c'); await barBack(); await h.pause(900)
+      const before = h.adb('shell', `pidof ${PKG}`).trim()
       cdp.send('Page.crash').catch(() => {})
-      await h.pause(2500)
-      const left = h.adb('shell', `pidof ${PKG} || echo gone`).trim()
-      h.adb('shell', 'am', 'force-stop', PKG); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(3000)
+      await h.pause(3000)
+      const after = h.adb('shell', `pidof ${PKG} || echo gone`).trim()
+      cdp.close()
+      cdp = await h.connect(PKG, CDP_PORT, 60000)
+      const bad = after === before ? [] : [`the process went from ${before} to ${after}`]
+      if (!(await h.waitPage(cdp, `!!${NAV}`, 60000))) bad.push('no shell after it')
+      else for (let n = 0; n < 6; n++) { const now = await cdp.eval('Capacitor.Plugins.NativeSlide.residue()'); if (!now.active && !now.shifted && !now.covers && !now.held) break; if (n === 5) bad.push(JSON.stringify(now)); await h.pause(500) }
+      if (!lines().some((l) => fields(l).end === 'renderer')) bad.push('no end=renderer in the log')
       h.screenshot(OUT, 'after-crash')
-      console.log(`crash    after the renderer's death: ${left === 'gone' ? 'the app ended' : `still there (${left})`}; started again, see after-crash.png`)
+      if (bad.length) failed++
+      console.log(`${bad.length ? 'FAIL' : 'ok  '} the renderer dies half way${bad.length ? `: ${bad.join('; ')}` : ''}`)
     }
   } finally {
     await cdp.eval(`(async () => { const P = Capacitor.Plugins.Preferences; ${saved.token ? `await P.set({ key: 'forsion_token', value: ${JSON.stringify(saved.token)} })` : "await P.remove({ key: 'forsion_token' })"}; ${saved.onboarding ? '' : "localStorage.removeItem('forsion_tangu_onboarding_done');"} return true })()`).catch(() => {})

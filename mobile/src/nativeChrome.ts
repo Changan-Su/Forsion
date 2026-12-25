@@ -342,7 +342,7 @@ export function installNativeChrome(): void {
     handed = new Promise((r) => { done = r })
     chain = chain.then(async () => {
       // the system-driven slide is still photographing the old page: the new bar must not get into that picture
-      await slideCapturing()
+      for (let shot = slideCapturing(); shot; shot = slideCapturing()) await shot
       if (!state || !uninstall) return
       const current = state
       const base = await icons

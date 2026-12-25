@@ -245,3 +245,21 @@ it('跟着手的时候改做别的 / 别处翻了 store:立即落定,这一下�
   expect(nav()).toBe('list')
   expect(pageSlideBack.commit()).toBe(false)
 })
+
+it('松手成了之后宿主才说拍不了:页面自己滑过去,不再拍第二次', async () => {
+  const { shots } = await followable()
+  await act(async () => { pageSlideBack.begin(refused); pageSlideBack.commit() })
+  await act(async () => { shots[0].resolve(false) })
+  expect([nav(), useWorkspace.getState().leftVisible, body().hasAttribute('data-slide')]).toEqual(['list', true, false])
+  expect(log).toEqual(['capture back detail', 'settle'])
+})
+
+it('连着两下返回,第一下还没拍完:第一下当场落定在列表,第二下不再归它', async () => {
+  const { shots } = await followable()
+  await act(async () => { pageSlideBack.begin(refused); pageSlideBack.commit() })
+  await act(async () => { pageSlideBack.finish() })
+  expect([nav(), useWorkspace.getState().leftVisible]).toEqual(['list', true])
+  expect([pageSlideBack.begin(refused), pageSlideBack.commit()]).toEqual([false, false])
+  await act(async () => { shots[0].resolve(true) })
+  expect([nav(), body().hasAttribute('data-slide')]).toEqual(['list', false])
+})

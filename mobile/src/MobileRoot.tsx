@@ -208,6 +208,7 @@ function useNativeBack(): void {
         stop() // 上一个手势没等到收尾(系统没报取消)→ 先弹回去,不然它的中间态一直留在屏上、下一次也起不了手
         held = board.holdsBack()
         if (held) return
+        pageSlideBack.finish()
         const side = planBack().slide
         if (side === 'left' && pageSlideBack.begin(() => { sliding = drawerPreview.begin('left') ? 'left' : null })) return
         sliding = side && drawerPreview.begin(side) ? side : null
@@ -223,6 +224,7 @@ function useNativeBack(): void {
       if (stay) { stop(); board.settle(); return }
       // 松手这一刻重新算一遍,不用起手时的那份:手指按着的这段时间里可能弹出了别的东西(搜索面板、审批、浮层),
       // 那一下返回该先关它 —— 和系统不报手势过程的版本(只在松手时算一次)是同一个结果。
+      pageSlideBack.finish()
       const plan = planBack()
       if (plan.slide === 'left' && pageSlideBack.commit()) return
       pageSlideBack.abort()

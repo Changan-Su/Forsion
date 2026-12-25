@@ -128,7 +128,7 @@ async function followBack(f: NonNullable<typeof follow>): Promise<void> {
   if (mine !== seq) return
   if (!ok || f.commit === false) {
     stop()
-    if (f.commit) useWorkspace.getState().toggleSidebar('left')
+    if (f.commit) commitBack() // 不再拍一次:页面自己滑过去
     else if (f.commit === undefined) f.refused()
     return
   }
@@ -164,6 +164,8 @@ export const pageSlideBack = {
     if (sliding) commitBack()
     return true
   },
+  /** 上一下返回已经松手、快照还没拍完时又来一下:先让上一下当场落定,新的这一下才按列表来算。 */
+  finish(): void { if (follow?.commit && !sliding) { stop(); commitBack() } },
   /** 手势取消:宿主自己退回去,页面等它退完。 */
   cancel(): void { if (follow && follow.commit === undefined) follow.commit = false },
   /** 这一下改做别的 / App 退到后台:立即落定回主区。 */

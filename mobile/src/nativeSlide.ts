@@ -2,7 +2,7 @@
  *  没有这个原生插件的地方(iOS、网页版)不装宿主;原生这一下不接(拍不了屏、键盘弹着、系统关了动画、开着读屏……)时
  *  `capture` 回 false。两种情况切换都走页面自己的过渡。 */
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { installPageSlideHost, nativeChromeState, useCommandStore, useSpaceStore, type PageSlideDirection } from '@lcl/engine'
+import { installPageSlideHost, nativeChromeState, useCommandStore, useSpaceStore, useWorkspace, type PageSlideDirection } from '@lcl/engine'
 import { reducedMotion } from '@lcl/engine/spring'
 import { accountChip } from '@/services/accountChip'
 import { useFind } from '@/findInPage'
@@ -16,6 +16,8 @@ interface NativeSlidePlugin {
   run(o: { token: number }): Promise<void>
   /** 手势取消、页面已画回旧状态:新一帧就绪后撤盖板。 */
   uncover(o: { token: number }): Promise<void>
+  /** 页面自己回到了列表(没经过原生):那张列表画面可以扔了。 */
+  forget(): Promise<void>
   settle(): Promise<void>
 }
 
@@ -28,11 +30,11 @@ export const slideCapturing = (): Promise<unknown> | null => shot
 
 const cssMs = (v: string): number => { const n = parseFloat(v); return Number.isFinite(n) ? (v.trim().endsWith('ms') ? n : n * 1000) : 340 }
 
-/** 列表那一层长什么样由什么决定:哪个 Space、谁的账号、外观、语言。 */
-const look = (background: string): string => {
+/** 列表那一层长什么样由什么决定:哪个 Space、谁的账号、外观、语言;`visit` = 第几次从列表进对话,拍下的画面只给同一次的返回用。 */
+const look = (background: string, visit: number): string => {
   const root = document.documentElement
-  return JSON.stringify([useSpaceStore.getState().activeSpaceId, accountChip()?.label, background, root.lang,
-    ...['data-mode', 'data-skin', 'data-bg', 'data-theme', 'data-glass'].map((k) => root.getAttribute(k))])
+  return JSON.stringify([visit, useSpaceStore.getState().activeSpaceId, accountChip()?.label, background, root.lang,
+    ...['data-mode', 'data-skin', 'data-bg', 'data-theme', 'data-glass', 'class', 'style'].map((k) => root.getAttribute(k))])
 }
 
 /** `chromeSent` = 到此刻为止排着的原生栏状态都交给桥了。 */
@@ -40,6 +42,17 @@ export function installNativeSlide(chromeSent: () => Promise<void>): void {
   if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('NativeSlide')) return
   const plugin = registerPlugin<NativeSlidePlugin>('NativeSlide')
   let token = 0
+  let visit = 0
+  let left = useWorkspace.getState().leftVisible
+  let forgetting: ReturnType<typeof setTimeout> | undefined
+  useWorkspace.subscribe(({ leftVisible }) => {
+    if (leftVisible === left) return
+    left = leftVisible
+    clearTimeout(forgetting)
+    // 等一会儿再扔:这一下返回可能正由原生推着,要用它
+    if (left) forgetting = setTimeout(() => { void plugin.forget().catch(() => {}) }, 2000)
+    else visit++
+  })
   const chromeIn = (): Promise<unknown> => Promise.race([chromeSent(), new Promise((r) => setTimeout(r, CHROME_LIMIT_MS))])
   installPageSlideHost({
     // 整页浮层占着顶栏、搜索 / 命令面板 / 查找条开着:切换时它们也在收,各走各的淡出,不拍进快照
@@ -49,7 +62,7 @@ export function installNativeSlide(chromeSent: () => Promise<void>): void {
       const shell = document.querySelector('.mb-shell')
       const style = shell ? getComputedStyle(shell) : null
       const background = style?.backgroundColor ?? ''
-      const asked = plugin.capture({ token: ++token, direction, background, look: look(background), ms: cssMs(style?.getPropertyValue('--mb-dur') ?? ''), follow: !!follow })
+      const asked = plugin.capture({ token: ++token, direction, background, look: look(background, visit), ms: cssMs(style?.getPropertyValue('--mb-dur') ?? ''), follow: !!follow })
       const mine = shot = asked.catch(() => {})
       try { return (await asked).ok } finally { if (shot === mine) shot = null }
     },
