@@ -170,9 +170,9 @@ export function ForYouSettings({ forYou, catalog, onClose }: { forYou: ForYou; c
   return createPortal(<div className="am-app tangu-lovable" style={{ display: 'contents' }}><DialogFrame title={t('market.forYou.settings')} onClose={onClose} sheet={!!window.tangu?.mobile} panelClass="mk-for-you-dialog"
     footer={<div className="dialog-actions"><button className="dialog-btn primary" data-initial-focus onClick={onClose}>{t('market.forYou.done')}</button></div>}>
     <div data-for-you-dialog>
-      <SettingsRow fit="inline" label={t('market.forYou.switch')} description={t(remote && !info.on ? 'market.forYou.turnOnThere' : 'market.forYou.switchHint')}
+      <SettingsRow fit="inline" anchor="store-suggestions" label={t('market.forYou.switch')} description={t(remote && !info.on ? 'market.forYou.turnOnThere' : 'market.forYou.switchHint')}
         control={<SettingsSwitch data-for-you-switch checked={info.on} disabled={!!busy || (remote && !info.on)} label={t('market.forYou.switch')} onChange={(on) => act('on', () => forYou.setOn(on))} />} />
-      {info.on && <SettingsRow fit="inline" label={t('market.forYou.list')} description={info.madeAt ? t('market.forYou.madeAt', { date: formatDate(info.madeAt) }) : t('market.forYou.never')}
+      {info.on && <SettingsRow fit="inline" anchor="store-suggestions-list" label={t('market.forYou.list')} description={info.madeAt ? t('market.forYou.madeAt', { date: formatDate(info.madeAt) }) : t('market.forYou.never')}
         control={<button className="btn sm" data-for-you-remake disabled={!!busy} onClick={() => act('make', forYou.remake)}>{busy === 'make' && <Loader2 size={13} className="tangu-spin" />}{t(busy === 'make' ? 'market.forYou.making' : 'market.forYou.remake')}</button>} />}
       <section className="mk-for-you-sent" data-for-you-sent>
         <strong>{t('market.forYou.sentTitle')}</strong>
