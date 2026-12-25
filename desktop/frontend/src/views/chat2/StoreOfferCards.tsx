@@ -4,8 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { CircleX } from 'lucide-react'
 import type { ToolEvent } from '../../types'
 import { registerMessages, useI18n } from '../../i18n'
-import { MarketPluginCards } from '../../components/MarketPluginCards'
-import { marketplaceItemsOf } from '../../../../shared/marketplace'
+import { MarketPluginCards, marketplaceOfferOf } from '../../components/MarketPluginCards'
 import { answerStoreOffer, getStoreOffers, type StoreOfferStatus } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
@@ -16,11 +15,11 @@ registerMessages({
 
 export function StoreOfferCards({ event, sessionId }: { event: ToolEvent; sessionId?: string }): React.ReactElement | null {
   const { t } = useI18n()
-  const item = useMemo(() => marketplaceItemsOf(event.result)[0], [event.result])
+  const item = useMemo(() => marketplaceOfferOf(event.result), [event.result])
   const [status, setStatus] = useState<StoreOfferStatus | null>(null)
   const [busy, setBusy] = useState(false)
   // 用户自己要来的卡不带 offer:以前点过「不感兴趣」也照样是完整的卡
-  const id = useMemo(() => { try { return JSON.parse(event.result || '').offer === true ? item?.id : undefined } catch { return undefined } }, [event.result, item])
+  const id = item?.offer ? item.id : undefined
   useEffect(() => {
     if (!id || !sessionId) return
     let alive = true

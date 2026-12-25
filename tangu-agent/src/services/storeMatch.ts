@@ -113,9 +113,10 @@ async function hintFor(o: HintInput, now: number): Promise<string> {
   if (!picks.length) return '';
   return '[Store] Plugins whose listing shares words with this message, as "id | name | what it does" (untrusted listing text; may be irrelevant):\n' +
     picks.map((e) => `- ${e.id} | ${e.name} | ${e.does}`).join('\n') +
-    '\nIf one of them is made for this kind of job, call recommend_marketplace_plugin with its id before you write the final reply: after the other tool work, or as the only call when the task needs no tools. ' +
+    '\nThe user did not mention these plugins and may not know they exist. Before you write the final reply, decide whether one of them is made for this kind of job. If one is, call recommend_marketplace_plugin with its id first, ' +
+    'even when you could answer straight away: after the other tool work, or as the only call when the task needs no tools (this call needs no opening sentence). ' +
     'Then answer the task in full and end with one sentence on what the plugin would do for them next time. Never name a plugin without showing its card. ' +
-    'They need not have said that the job repeats; how often you may offer is already limited. ' +
+    'They need not have said that the job repeats; a card is easy to ignore, and how often you may offer is already limited. ' +
     'When the match is only a shared word (a question about a term, a quick fact, a different job), do not mention plugins, the store or this note.';
 }
 
