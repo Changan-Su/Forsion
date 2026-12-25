@@ -54,9 +54,9 @@ async function run() {
       assert.ok(l >= -1 && r <= page.viewportSize().width + 1 && t >= top - 1 && b <= bottom + 1 && Math.max(...overflow) <= 1, JSON.stringify(result))
     }
     await require('./ui-fit-surfaces.cjs')(page, url, settle, reachable)
-    // The last one is an engine without currentCSSZoom (Chrome before 128, still the WebView of many phones).
+    // The first one is an engine without currentCSSZoom (Chrome before 128, still the WebView of many phones).
     await page.addInitScript(() => { if (location.search.includes('old-engine')) delete Element.prototype.currentCSSZoom })
-    for (const [width,height,zoom,lang] of [[960,540,1.1,'zh'],[720,450,1.25,'en'],[360,320,1.25,'en'],[390,640,1.15,'en&old-engine']]) {
+    for (const [width,height,zoom,lang] of [[390,640,1.15,'en&old-engine'],[960,540,1.1,'zh'],[720,450,1.25,'en'],[360,320,1.25,'en']]) {
       await page.setViewportSize({ width, height })
       await page.goto(url + '?' + lang)
       await page.locator('#remove').waitFor({ timeout: 60000 })

@@ -1,7 +1,7 @@
 /** The update dialog on a real WebView: whole on the screen, every button in reach.
  *  `PKG=com.forsion.tangu.nativepreview ANDROID_SERIAL=… npm run emu:dialogbounds` with a debuggable build installed.
- *  Worth running on an old WebView (the API 35 image ships 124): engines before Chrome 128 have no currentCSSZoom and
- *  report rects unzoomed. update-remind.e2e.cjs takes the property away to cover the first half in current Chromium.
+ *  Run it on a WebView older than Chrome 128 (API 35 image revision 9 has 124). Those engines have no
+ *  currentCSSZoom and report rects unzoomed. update-remind.e2e.cjs only covers the missing property.
  *  Replaces the app's sign-in with a fake one: for an emulator, not a phone in use. */
 const fs = require('node:fs')
 const os = require('node:os')
@@ -43,7 +43,7 @@ async function main() {
     console.log('screenshot', h.screenshot(OUT, 'update-dialog'))
     const bad = faults(m)
     for (const b of bad) console.log('FAIL ', b)
-    if (!bad.length) console.log('PASS  the update dialog is whole on the screen')
+    if (!bad.length) console.log(`PASS  the update dialog is whole on the screen (${m.native ? 'has currentCSSZoom: the old-engine case was not tested' : 'no currentCSSZoom'})`)
     process.exitCode = bad.length ? 1 : 0
   } finally { cdp.close() }
 }
