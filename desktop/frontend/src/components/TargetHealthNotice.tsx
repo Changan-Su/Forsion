@@ -68,8 +68,9 @@ export function useTargetComposerPlaceholder(sessionId?: string | null): string 
   const ready = useComposerReady(sessionId)
   useEngineFocus((s) => s.name)
   const connState = useApp((s) => s.connState)
-  // desktopMode 在配置读回来之前是 null:桌面(有 backendStatus)这时也算启动中,别先闪一下缺省那句
-  const managed = useApp((s) => s.desktopMode !== 'external') && !!window.tangu?.backendStatus
+  // 模式读 desktopConfig(设置里切换后会重读),desktopMode 只在开窗时写一次。配置读回来之前当作托管,别先闪一下缺省那句;
+  // 设备页也有 backendStatus,但那里恒是外部引擎。
+  const managed = useApp((s) => (s.desktopConfig?.mode ?? s.desktopMode) !== 'external') && !!window.tangu?.backendStatus && !window.tangu.unitPage
   if (ready) return undefined
   if (ref.kind !== 'unit') return managed ? t(connState === 'err' ? 'engine.home.failed' : 'engine.home.starting') : undefined
   return t('engine.target.composerWaiting', { name: nameOfRef(ref) || t('engine.target.defaultName') })

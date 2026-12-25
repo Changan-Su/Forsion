@@ -116,7 +116,7 @@ describe('useTargetComposerPlaceholder on this computer', () => {
     return host.querySelector('[data-testid="ph"]')?.textContent
   }
   const desktop = (on: boolean): void => { (window as any).tangu = on ? { backendStatus: async () => ({}) } : undefined }
-  afterEach(() => { desktop(false); useApp.setState({ desktopMode: null }) })
+  afterEach(() => { desktop(false); useApp.setState({ desktopMode: null, desktopConfig: null }) })
 
   it('managed engine: says it is starting or failed, never "connect a backend in settings"', async () => {
     desktop(true)
@@ -134,8 +134,14 @@ describe('useTargetComposerPlaceholder on this computer', () => {
     desktop(true)
     useApp.setState({ desktopMode: 'external', connState: 'idle' })
     expect(await placeholder()).toBe('(default)')
+    // Switched to an external backend in settings: only desktopConfig is re-read, desktopMode keeps its boot value.
+    useApp.setState({ desktopMode: 'managed', desktopConfig: { mode: 'external' } as any, connState: 'err' })
+    expect(await placeholder()).toBe('(default)')
+    // The device page has backendStatus too, and its mode is unknown until the config arrives.
+    useApp.setState({ desktopMode: null, desktopConfig: null, connState: 'idle' })
+    ;(window as any).tangu.unitPage = true
+    expect(await placeholder()).toBe('(default)')
     desktop(false)
-    useApp.setState({ desktopMode: null, connState: 'idle' })
     expect(await placeholder()).toBe('(default)')
   })
 })
