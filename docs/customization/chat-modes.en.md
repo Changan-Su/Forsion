@@ -128,7 +128,7 @@ Available in desktop versions after 2.15.14, only on the desktop app with its lo
 | `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
 | `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
 | `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
-| `mountVideo(el, { sessionId, id })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip |
+| `mountVideo(el, { sessionId, id })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made |
 
 - **A plugin cannot film.** Filming uses the user's quota, points or own API key, so only the user's own press on the Film button the host draws counts; clicks made by a script do not. Creating or changing a card films nothing.
 - Cards and models you get back carry no price or payment source, and do not say why a card was refused or a clip failed. To show the user what a card would cost, use `mountVideo`.

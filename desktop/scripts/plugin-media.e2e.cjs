@@ -124,7 +124,7 @@ async function main() {
   /** 左侧列表里那条旧对话:标题先是用户那句话,之后可能换成假模型起的(就是它那句话)。 */
   const oldChat = () => win.getByText(/雨夜街角的短片|先看看这段短片/).first()
   /** 别的 Agent 主动发来的提醒会盖住右侧视图的按钮:先收掉。 */
-  const clearNotices = () => t(() => { for (const el of document.querySelectorAll('button')) if (!el.textContent.trim() && el.parentElement?.textContent.includes('主动发来了一条新消息')) el.click() })
+  const clearNotices = () => t(() => { for (const el of document.querySelectorAll('button')) { const around = el.parentElement?.textContent ?? ''; if (!el.textContent.trim() && around.length < 80 && around.includes('主动发来了一条新消息')) el.click() } }) // 长度限住:窗口自己的关闭钮,父元素包着整页的字
   try {
     await start()
     await win.getByText('新会话', { exact: true }).first().click()

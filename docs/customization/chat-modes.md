@@ -128,7 +128,7 @@ ctx.tangu?.registerChatMode?.({
 | `dismissVideo(sessionId, id)` | 收起一张还没拍的卡，用户可以拿回来 |
 | `videoFile(id, { clip } 或 { frame })` | 成片或首尾帧的字节（`Blob`） |
 | `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数 |
-| `mountVideo(el, { sessionId, id })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片 |
+| `mountVideo(el, { sessionId, id })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面 |
 
 - **插件不能开拍。** 拍视频会用用户的额度、积分或自己的 API Key，所以只认用户在宿主画的「开拍」按钮上按的那一下，脚本模拟的点击不算。建卡、改卡都不会开拍。
 - 返回的卡和模型里没有价格、扣费来源，也不写被拒或没拍成的原因。要让用户看到预计，用 `mountVideo`。
