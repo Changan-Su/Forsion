@@ -1367,7 +1367,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {foldedTool && (() => {
           const cur = foldedTool
           const d = describeTool(cur)
-          return <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite" data-mode-current-tool="">{toolVerb(d, cur, t)}{d.target ? ` ${d.target}` : ''}</div>
+          return <div className="t2-dim chat-thinking-live chat-run-shimmer-text" role="status" aria-live="polite" data-mode-current-tool="">{d.note || `${toolVerb(d, cur, t)}${d.target ? ` ${d.target}` : ''}`}</div>
         })()}
         {/* 私聊:过程收着,还没开口时画一个「正在输入」的气泡 —— 不然几分钟里线上什么都不动 */}
         {dm && !body && streaming && !msg.work && !showLive && <div className="t2-dm-typing" role="status" aria-label={t('chat.wait.response')} data-dm-typing=""><i /><i /><i /></div>}

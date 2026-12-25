@@ -411,6 +411,8 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         parameters: {
           type: 'object',
           properties: {
+            // 排在 command 前面:界面在命令还没流完时就能显示。只给人看,执行、审批、判重复都不读它。
+            description: { type: 'string', description: 'What this command does, in under 12 words, in the user\'s language. Shown to the user while it runs.' },
             command: { type: 'string', description: 'The shell command to run' },
             timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 120000)' },
           },

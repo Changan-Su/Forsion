@@ -2,7 +2,7 @@
  * 回答里的「过程行」(10-17 用户选定,方案页 docs/ToBeImproved/借鉴Claude设计系统方案_2026-10-17/ 的 A;
  * 11-28 起按段落排,见文件后半的 segmentSteps):
  * 思考 + 一串连续的工具调用收成一行,不垫底、不画完成勾。
- * 折叠时:思考中→「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
+ * 折叠时:思考中→这一段思考的小标题(模型给了才有),没有就「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」,跑命令时模型写了说明就显示说明;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
  * 展开:竖排步骤(图标列 + 步骤间细线),思考原文在第一步下;每个调用一行(动作 + 目标 + 可选 +增/-删),可再展开看参数/结果。
  * 复用 .tool-card-body/.label 样式;+增/-删 best-effort(算不出就只显目标)。
  */
@@ -23,6 +23,7 @@ import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { kickToolOwners, useEngineTools, useToolLabelOf, type HostToolLabel, type ToolLabelPhase } from '../amadeus/plugins/toolResultCards'
 import { useAppIcon } from './appRefs'
 import { inflightOf, inflightTextKey } from '../tangu/inflightTool'
+import { extractStreamingString } from '../stores/deskPlan'
 
 registerMessages({
   // 过程分段(11-28):看图那一段的摘要;段太多时中间折起来的那一行
@@ -105,6 +106,8 @@ type Kind = 'write' | 'edit' | 'run' | 'read' | 'search' | 'browse' | 'session' 
 interface Desc { kind: Kind; verbKey: string; label?: string; unowned?: boolean; target: string; adds?: number; dels?: number; isFile: boolean
   /** 写 / 改到的文件全路径:摘要按文件数算(同一个文件改三次只算一个),不按调用数。 */
   file?: string
+  /** 模型给这条命令写的一句说明。只用在「正在做」那一行;展开后的每一行和审批卡一律显示命令原文。 */
+  note?: string
   /** 一次改了好几个文件(apply_patch):全部路径,摘要按它们算。 */
   files?: string[]
   /** label 是插件 describe 给的整句(ctx.registerToolLabel):不拼目标、不加插件名。 */
@@ -241,12 +244,33 @@ const SumParts: React.FC<{ parts: SumPart[] }> = ({ parts }) => (
   <>{parts.map((p, i) => <React.Fragment key={i}>{i ? ' · ' : ''}{p.note ? <span className="tool-group-note">{p.text}</span> : p.text}</React.Fragment>)}</>
 )
 
+/** 参数还在流、JSON 没闭合时先认出已经写完整的那几个字段:路径半截不认(「写入 核」会一个字一个字地变)。
+ *  只看开头一段:path / description 都排在正文前面,正文再长也不用每次渲染从头扫。 */
+const STREAM_HEAD = 4000
+function streamedArgs(ev: ToolEvent): Record<string, string> {
+  const head = (ev.arguments || '').slice(0, STREAM_HEAD)
+  const out: Record<string, string> = {}
+  for (const k of ev.name === 'run_bash' ? ['description'] : ['path']) {
+    const v = extractStreamingString(head, k)
+    if (v?.done) out[k] = v.value
+  }
+  return out
+}
+/** 流到一半的 apply_patch:只认已经换行的那几行,文件名才是完整的。 */
+function streamedPatch(raw: string): string {
+  const head = raw.slice(0, STREAM_HEAD)
+  const text = ['patch', 'input', 'diff'].map((k) => extractStreamingString(head, k)).find(Boolean)?.value ?? head
+  return text.slice(0, text.lastIndexOf('\n') + 1)
+}
+const oneLine = (v: unknown): string | undefined => (typeof v === 'string' ? v.trim().split('\n')[0].replace(/[\s.。…]+$/, '') : '') || undefined
+
 /** 把一次工具调用描述成「动作 + 目标(+增/-删)」,供分组摘要与逐行展示。
  *  pluginName:工具名 → 所属插件的显示名(ToolGroup 从引擎插件名单里取;不给 = 插件工具照原名)。
  *  labelOf:插件给自家工具写的整句(ctx.registerToolLabel);只问内置工具以外的(default 分支),给不出就照旧写法。 */
 export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => string | undefined, labelOf?: (ev: ToolEvent) => HostToolLabel | undefined): Desc {
   let a: any = {}
-  try { a = ev.arguments ? JSON.parse(ev.arguments) : {} } catch { /* keep {} */ }
+  let cut = false
+  try { a = ev.arguments ? JSON.parse(ev.arguments) : {} } catch { cut = !ev.done; if (cut) a = streamedArgs(ev) }
   const path = typeof a.path === 'string' ? a.path : ''
   switch (ev.name) {
     case 'write_file':
@@ -259,13 +283,13 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'edit', verbKey: 'tool.verb.edited', target: baseName(path), adds, dels, isFile: true, file: path || undefined }
     }
     case 'apply_patch': {
-      const patch = String(a.patch ?? a.input ?? a.diff ?? ev.arguments ?? '')
-      const { adds, dels } = diffStat(patch)
+      const patch = cut ? streamedPatch(ev.arguments || '') : String(a.patch ?? a.input ?? a.diff ?? ev.arguments ?? '')
+      const { adds, dels } = cut ? { adds: 0, dels: 0 } : diffStat(patch)
       const m = patch.match(/(?:\*\*\* (?:Update|Add|Delete) File: |\+\+\+ |--- )([^\n]+)/)
       return { kind: 'edit', verbKey: 'tool.verb.edited', target: m ? baseName(m[1].trim()) : 'patch', adds, dels, isFile: true, file: m ? m[1].trim() : undefined, files: patchPaths(patch) }
     }
     case 'run_bash': case 'run_background':
-      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], isFile: false }
+      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], note: oneLine(a.description), isFile: false }
     case 'run_python':
       return { kind: 'run', verbKey: 'tool.verb.ran', target: 'python: ' + String(a.code ?? '').split('\n')[0], isFile: false }
     case 'read_file': case 'read_document': case 'read_log': case 'view_image': case 'display_file':
@@ -684,7 +708,7 @@ const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ 
           ) : !open && curDesc ? (
             <span className="tool-group-cur">
               <span className="tool-group-cur-copy chat-run-shimmer-text">
-                {curDesc.sentence ? <>{curVerb}…</> : <>{curVerb}{' '}<span className={curDesc.isFile ? 'file' : undefined}>{curDesc.target}</span>…</>}
+                {curDesc.sentence ? <>{curVerb}…</> : curDesc.note ? <>{curDesc.note}…</> : <>{curVerb}{' '}<span className={curDesc.isFile ? 'file' : undefined}>{curDesc.target}</span>…</>}
               </span>
               {all.length > 1 && <span className="tool-group-step"> · {t('tool.step', { n: curIdx + 1 })}</span>}
             </span>
@@ -744,14 +768,28 @@ const OutputTail: React.FC<{ text: string; err?: boolean; label?: string }> = ({
   )
 }
 
+/** 思考原文里最近的一个小标题:独占一行的 `**…**`(GPT 的思考摘要每段这样开头)。行内加粗不算;
+ *  排在最前面的那个不等换行,后面的要等换行,免得把「**注意**:……」刚流出来的半句当成标题。导出给单测。 */
+export function thinkHeadline(text: string): string | undefined {
+  let last: string | undefined
+  for (const m of text.matchAll(/^[ \t]*\*\*([^*\n]{1,80})\*\*[ \t]*(\n|$)/gm)) {
+    if (m[2] || !text.slice(0, m.index).trim()) last = m[1].trim() || last
+  }
+  return last
+}
+
 /** 思考那一段:和工具段同一种行,点开看原文。 */
-const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label, thinking }) => {
+const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label: plain, thinking }) => {
   const [open, setOpen] = useState(false)
+  // 整条回答的思考接在一份原文里:只在这一次思考新写的部分里找标题,不然刚开始想时会先闪一下上一次的
+  const from = useRef(0)
+  if (!thinking) from.current = reasoning.length
+  const label = (thinking && thinkHeadline(reasoning.slice(from.current))) || plain
   return (
     <div className="tool-group" data-seg="think">
       <button className="tool-group-head" aria-busy={thinking} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className="tool-group-ic">{thinking ? <Dots /> : <Lightbulb size={13} />}</span>
-        <RollLine k={thinking ? 'think' : 'sum'}>
+        <RollLine k={thinking ? `think-${label}` : 'sum'}>
           {thinking
             ? <span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span>
             : <span key="sum" className="tool-group-sum"><span className="tool-group-sum-long">{label}</span><span className="tool-group-sum-short">{label}</span></span>}

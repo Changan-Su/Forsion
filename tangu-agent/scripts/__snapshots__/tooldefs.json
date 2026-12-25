@@ -4380,6 +4380,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -6015,6 +6019,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -9426,6 +9434,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -11061,6 +11073,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -12677,6 +12693,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -15745,6 +15765,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "description": {
+              "type": "string",
+              "description": "What this command does, in under 12 words, in the user's language. Shown to the user while it runs."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"

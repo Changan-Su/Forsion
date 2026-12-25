@@ -28,6 +28,22 @@ describe('repeated tool failure guard', () => {
     expect(guard.record([call('e')], [error('e')])).toBe(false);
   });
 
+  it('ignores the reworded description of an otherwise identical command', () => {
+    const guard = new RepeatedToolFailureGuard();
+    const bash = (id: string, description: string, command = 'npm test'): ToolCall => ({
+      id, type: 'function', function: { name: 'run_bash', arguments: JSON.stringify({ description, command }) },
+    });
+    guard.record([bash('a', 'Run the tests')], [error('a')]);
+    guard.record([bash('b', 'Try the tests again')], [error('b')]);
+    expect(guard.record([bash('c', 'Check the tests')], [error('c')])).toBe(true);
+    expect(guard.record([bash('d', 'Check the tests', 'npm run lint')], [error('d')])).toBe(false);
+    // In every other tool a description is part of the request.
+    guard.reset();
+    guard.record([call('e', '{"description":"one"}')], [error('e')]);
+    guard.record([call('f', '{"description":"one"}')], [error('f')]);
+    expect(guard.record([call('g', '{"description":"two"}')], [error('g')])).toBe(false);
+  });
+
   it('handles failed batches in any order but treats a successful result as progress', () => {
     const guard = new RepeatedToolFailureGuard();
     const other = { ...call('b'), function: { name: 'read_file', arguments: '{"path":"missing"}' } };

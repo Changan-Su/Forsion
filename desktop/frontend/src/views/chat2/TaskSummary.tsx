@@ -483,7 +483,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
       >
         {teamStatus}
         {elapsed >= 30_000 && <div className="t2-tsum-sub">{t('tsum.elapsed', { t: fmtDur(elapsed) })}</div>}
-        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{toolVerb(act, f.action!, t)}{act.sentence ? null : ` ${act.target}`}</div>}
+        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{act.note || `${toolVerb(act, f.action!, t)}${act.sentence ? '' : ` ${act.target}`}`}</div>}
         {editing && onShowEditing && (
           <button className="t2-tsum-edit" title={`${t('tsum.editingTip')}:${editing.path}`} onClick={() => onShowEditing(editing.path)}>
             <Pencil size={11} />
