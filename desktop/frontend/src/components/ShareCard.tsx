@@ -27,7 +27,7 @@ registerMessages({
   'share.intro': { zh: '邀请他人参与这一页（含子页面）。对方需登录 Forsion 账号并同意邀请；权限可为只读或可编辑，默认开放 7 天。', en: 'Invite others to this page and its subpages. They need to sign in to a Forsion account and accept the invite; access can be read-only or editable, and stays open for 7 days by default.' },
   'share.introDb': { zh: '邀请他人一起看、一起改这张表。对方需登录 Forsion 账号并同意邀请；权限可为只读或可编辑，默认开放 7 天。', en: 'Invite others to view and edit this database. They need to sign in to a Forsion account and accept the invite; access can be read-only or editable, and stays open for 7 days by default.' },
   'share.alongTable': { zh: '关联的表', en: 'Linked database' },
-  'share.alongHintDb': { zh: '附件缺省带上。带上关联的表，对方会看到那张表的全部内容。', en: 'Attachments are included by default. Including a linked database shows all of it.' },
+  'share.alongHintDb': { zh: '附件缺省带上。带上关联的表，对方会看到那张表的全部内容。', en: 'Attachments are included by default. Including a linked database lets them see all of it.' },
   'share.enable': { zh: '开启同步共享', en: 'Turn on live sharing' },
   'share.enabled': { zh: '已开启共享', en: 'Sharing is on' },
   'share.planNoCollab': { zh: '当前套餐不支持同步共享，升级 Plus/Pro 解锁。', en: 'Your plan does not include live sharing — upgrade to Plus or Pro to unlock it.' },

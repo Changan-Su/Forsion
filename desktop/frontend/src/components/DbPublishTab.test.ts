@@ -8,7 +8,7 @@ const { db } = vi.hoisted(() => ({ db: {
   views: [{ id: 'all', name: '全部', type: 'table' }, { id: 'cal', name: '日程', type: 'calendar' }, { id: 'plug', name: '插件', type: 'some-plugin' }],
 } }))
 vi.mock('@amadeus/store/dbStore', () => {
-  const state = { entries: { 'T.db': { status: 'ok', data: db } }, load: vi.fn() }
+  const state = { entries: { 'T.db': { status: 'ok', data: db } }, load: vi.fn(), flushAll: async () => {} }
   return { useDbStore: Object.assign((pick: (s: unknown) => unknown) => pick(state), { getState: () => state }) }
 })
 vi.mock('@amadeus/store/fileIdentity', () => ({ fileReferenceKey: () => 'T.db' }))
@@ -51,6 +51,15 @@ it('不能发布的视图开关按不动,写明原因', async () => {
   expect(sw('插件').disabled).toBe(true)
   expect(host.textContent).toContain('dbpub.block.unknown-view')
 })
+it('视图改成发不了的类型、视图删了:链接仍列出来,关得掉', async () => {
+  live = [{ token: 't1', vaultId: 'v', viewId: 'plug', path: 'T.db', kind: 'read', createdAt: '' }, { token: 't2', vaultId: 'v', viewId: 'gone', path: 'T.db', kind: 'read', createdAt: '' }]
+  await render()
+  expect(links()).toEqual(['https://x.test/share/t1', 'https://x.test/share/t2'])
+  await act(async () => sw('插件').click())
+  await act(async () => sw('dbpub.orphan').click())
+  expect(revokeViewPublish.mock.calls.map((c) => c[0])).toEqual(['t1', 't2'])
+  expect(links()).toEqual([])
+})
 it('读失败不画成没发布;旧服务端说清要更新', async () => {
   viewPublishes.mockRejectedValueOnce(new Error('net'))
   await render()
@@ -61,7 +70,7 @@ it('读失败不画成没发布;旧服务端说清要更新', async () => {
   expect(host.textContent).toContain('dbpub.outdated')
 })
 it('没发布成:开关不动,云端还没有这个视图时说等同步', async () => {
-  publishView.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'VIEW_NOT_FOUND' }))
+  publishView.mockRejectedValueOnce(new Error("Error invoking remote method 'collab': Error: [STALE] cloud copy differs"))
   await render()
   await act(async () => sw('全部').click())
   expect(sw('全部').getAttribute('aria-checked')).toBe('false')

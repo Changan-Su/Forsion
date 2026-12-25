@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseDb, serializeDb, type DbFile, type DbView } from './schema'
-import { embeddedView, projectView, publishKindOf } from './publishView'
+import { DEFAULT_OPTION_COLORS, embeddedView, projectView, publishKindOf, viewGuard } from './publishView'
 
 /** 每处不该出去的东西各放一个标记串;整份输出里一个都不能出现。 */
 const SECRET = /SECRET_[A-Z]+/
@@ -87,6 +87,39 @@ describe('projectView', () => {
     const { db: out, text } = run(db)
     expect(out.rows.map((r) => r.cells.up)).toEqual([undefined, 'a'])
     expect(out.views![0].treeCol).toBe('up'); expect(text).not.toMatch(SECRET)
+  })
+  it('按插件列筛选或藏分组:算不准,不能发布', () => {
+    const plug = base({ filters: [{ colId: 'plug', op: 'gt', value: 3 }] })
+    expect(projectView(plug, plug.views![0], 'x.db').ok).toBe(false)
+    const grouped = base({ groupBy: 'plug', groupHidden: ['value:5'] })
+    expect(projectView(grouped, grouped.views![0], 'x.db').ok).toBe(false)
+  })
+  it('没用到的选项名不发,留下的选项颜色不变', () => {
+    const db = base({ filters: [{ colId: 'slot', op: 'eq', value: '下午' }] })
+    const slot = run(db).db.columns.find((c) => c.id === 'slot')!
+    expect(slot.options).toEqual(['下午'])
+    expect(slot.optionColors).toEqual({ 下午: DEFAULT_OPTION_COLORS[1] })
+  })
+  it('看板的空泳道照样有名字', () => {
+    const db = base({ type: 'kanban', groupBy: 'slot', filters: [{ colId: 'slot', op: 'eq', value: '下午' }] })
+    expect(run(db).db.columns.find((c) => c.id === 'slot')!.options).toContain('上午')
+  })
+  it('手动排过的分组顺序里,筛掉的取值不带', () => {
+    const db = base({ groupBy: 'name', groupOrder: ['value:"SECRET_ROW"', 'value:"陈可"'] })
+    expect(run(db).db.views![0].groupOrder).toEqual(['value:"陈可"'])
+  })
+  it('列换过类型留下的旧值:界面上看不到,也不发', () => {
+    const db = base({}, {})
+    db.rows[0].cells.n = 'SECRET_TEXT'; db.rows[0].cells.slot = ['上午', 'SECRET_SECOND']
+    const { text, db: out } = run(db)
+    expect(text).not.toMatch(SECRET); expect(out.rows[0].cells.slot).toBe('上午')
+  })
+  it('viewGuard:藏列、改筛选会变;列宽、键的顺序不影响', () => {
+    const a = base({}), g = (d: DbFile) => viewGuard(d, d.views![0])
+    expect(g(base({ widths: { name: 90 } }))).toBe(g(a))
+    expect(g(base({ hidden: ['note', 'n'] }))).not.toBe(g(a))
+    expect(g(base({ filters: [] }))).not.toBe(g(a))
+    expect(g((parseDb(serializeDb(a)) as { data: DbFile }).data)).toBe(g(a))
   })
   it('按隐藏列折叠:折叠配置不带', () => {
     expect(run(base({ fold: { by: ['note'] }, hidden: ['note', 'slot'] })).db.views![0].fold).toBeUndefined()

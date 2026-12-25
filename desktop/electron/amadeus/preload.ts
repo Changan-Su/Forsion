@@ -293,7 +293,7 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   revokePageShareIn: (vaultId: string, id: string) => collabCall('revokePageShareIn', vaultId, id),
   publishUrl: (token: string) => `${linkBase}/share/${token}`,
   viewPublishes: (path: string) => collabCall('viewPublishes', path),
-  publishView: (path: string, viewId: string) => collabCall('publishView', path, viewId),
+  publishView: (path: string, viewId: string, guard?: string) => collabCall('publishView', path, viewId, guard),
   revokeViewPublish: (token: string, vaultId?: string) => collabCall('revokeViewPublish', token, vaultId),
   heartbeat: (page: string | null) => {
     void collabCall('heartbeat', page)

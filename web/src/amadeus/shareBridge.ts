@@ -268,8 +268,8 @@ export function createShareBridge(cfg: ShareBridgeCfg): AmadeusApi {
       const path = view ? `${own}|${view}` : own
       const parsed = parseDb(await r.text())
       if (!parsed.ok) return { status: 'corrupt', path, message: parsed.error }
-      // 裁剪后还留着的关联列只有「上级行」,指回的就是这张表自己
-      const data = view ? { ...parsed.data, columns: parsed.data.columns.map((c) => (c.type === 'rowlink' ? { ...c, refDb: path } : c)) } : parsed.data
+      // 裁剪后还留着的关联列只有「上级行」,指回的就是这张表自己;服务端发来的是占位名
+      const data = { ...parsed.data, columns: parsed.data.columns.map((c) => (c.type === 'rowlink' ? { ...c, refDb: path } : c)) }
       return { status: 'ok', path, data }
     },
     writeDatabase: deny('writeDatabase'),

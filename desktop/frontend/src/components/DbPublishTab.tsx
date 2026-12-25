@@ -1,9 +1,8 @@
 /**
- * 分享卡「发布」页签的多维表版:列出视图,每个视图一个开关、一条公开链接。
- * 为什么不是整张表一条链接:填问卷的人会顺着链接翻到别人的回答。
+ * 分享卡「发布」页签的多维表版:列出视图,每个视图一个开关、一条公开链接。一条链接只对应一个视图。
  *
- * 视图从本地这份表里读(正在编辑的就是它),链接状态从服务端读。服务端按云端那份建链接,两边差一拍时会回
- * 「云端还没有这个视图」。读不到状态时不画开关:画成「关」会让人以为没有公开。
+ * 视图从本地这份表里读(正在编辑的就是它),链接状态从服务端读。服务端按云端那份建链接,所以发布时带上本地配置的
+ * 指纹(viewGuard),对不上就不发。读不到状态时不画开关:画成「关」会让人以为没有公开。
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { Check, Copy, QrCode } from 'lucide-react'
@@ -12,7 +11,7 @@ import { fileReferenceKey } from '@amadeus/store/fileIdentity'
 import { SettingsSwitch } from './SettingsPrimitives'
 import { dbIcon } from '@amadeus/blocks/database/databaseIcons'
 import { viewsOf, type DbView } from '@amadeus-shared/db/schema'
-import { publishKindOf, READ_VIEW_TYPES } from '@amadeus-shared/db/publishView'
+import { publishKindOf, READ_VIEW_TYPES, viewGuard } from '@amadeus-shared/db/publishView'
 import { registerMessages, useI18n } from '../i18n'
 import type { AmadeusCollabQuota, AmadeusViewPublish } from '../types'
 
@@ -29,13 +28,16 @@ registerMessages({
   'dbpub.loading': { zh: '正在读取发布状态…', en: 'Reading publish status…' },
   'dbpub.loadFailed': { zh: '没有读到发布状态。', en: 'Could not read the publish status.' },
   'dbpub.retry': { zh: '重试', en: 'Try again' },
-  'dbpub.outdated': { zh: '按视图发布需要更新的 Forsion 服务端和云服务组件，更新后就能用。', en: 'Publishing by view needs a newer Forsion server and cloud component. It will work after they are updated.' },
-  'dbpub.lagging': { zh: '云端还没有这个视图的最新内容，等同步完成再试。', en: 'The cloud copy does not have this view yet. Try again after syncing.' },
+  'dbpub.outdated': { zh: '按视图发布需要更新 Forsion 服务端和云服务组件。', en: 'Publishing by view needs a newer Forsion server and cloud component.' },
+  'dbpub.unreadable': { zh: '没有读到这张表。', en: 'Could not read this database.' },
+  'dbpub.orphan': { zh: '不在表里的视图', en: 'View no longer in the table' },
+  'dbpub.copyFailed': { zh: '没有复制成功，请选中链接手动复制', en: 'Could not copy. Select the link and copy it manually' },
+  'dbpub.lagging': { zh: '云端的内容和这里不一样，等同步完成再发布。', en: 'The cloud copy is different from this one. Publish again after syncing.' },
   'dbpub.block.note-view': { zh: '行来自笔记，不能单独发布', en: 'Rows come from notes; cannot be published alone' },
   'dbpub.block.combined': { zh: '合并视图不能发布', en: 'Combined views cannot be published' },
   'dbpub.block.unknown-view': { zh: '这种视图不能发布', en: 'This kind of view cannot be published' },
-  'dbpub.block.lookup-filter': { zh: '按引用列筛选，不能发布', en: 'Filtered by a lookup column; cannot be published' },
-  'dbpub.block.form': { zh: '表单还不能发布', en: 'Forms cannot be published yet' },
+  'dbpub.block.lookup-filter': { zh: '筛选用到引用列或插件列，不能发布', en: 'Filtered by a lookup or plugin column; cannot be published' },
+  'dbpub.block.form': { zh: '表单不能发布', en: 'Forms cannot be published' },
 })
 
 export interface DbPublishTabProps {
@@ -50,12 +52,21 @@ export interface DbPublishTabProps {
 }
 
 type State = { kind: 'loading' } | { kind: 'failed' } | { kind: 'outdated' } | { kind: 'ok'; publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }
-const outdated = (e: unknown): boolean => (e as { status?: number })?.status === 404 || /unknown collab fn/.test(String((e as Error)?.message ?? e))
+/** 错误码。桌面的错误从主进程过来只剩 message,码写在开头的方括号里(Extend 的 coded)。 */
+const problemOf = (e: unknown): string => {
+  const x = e as { code?: string; status?: number; message?: string }
+  if (x?.code) return x.code
+  const m = String(x?.message ?? e)
+  return /unknown collab fn/.test(m) ? 'OUTDATED' : /\[([A-Z_]+|\d{3})\]/.exec(m)?.[1] ?? String(x?.status ?? '')
+}
+/** 没有这个接口的服务端回 404,不带码。 */
+const outdated = (e: unknown): boolean => ['OUTDATED', '404'].includes(problemOf(e))
 
 export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublishTabProps): React.ReactElement {
   const { t } = useI18n()
   const collab = window.amadeusCollab!
-  const db = useDbStore((s) => s.entries[fileReferenceKey(localPath, localPath)]?.data ?? null)
+  const entry = useDbStore((s) => s.entries[fileReferenceKey(localPath, localPath)])
+  const db = entry?.data ?? null
   const [state, setState] = useState<State>({ kind: 'loading' })
   const [busy, setBusy] = useState<string | null>(null)
   const seq = useRef(0)
@@ -73,20 +84,24 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
 
   if (state.kind === 'outdated') return <div className="amxc-hint">{t('dbpub.outdated')}</div>
   if (state.kind === 'failed') return <div className="amxc-hint">{t('dbpub.loadFailed')} <button className="amxc-link" onClick={() => { setState({ kind: 'loading' }); void load() }}>{t('dbpub.retry')}</button></div>
+  if (!db && (entry?.status === 'missing' || entry?.status === 'corrupt')) {
+    return <div className="amxc-hint">{t('dbpub.unreadable')} <button className="amxc-link" onClick={() => void useDbStore.getState().reload(localPath, localPath)}>{t('dbpub.retry')}</button></div>
+  }
   if (state.kind === 'loading' || !db) return <div className="amxc-hint">{t('dbpub.loading')}</div>
 
-  const toggle = (view: DbView, live: AmadeusViewPublish | undefined): void => {
+  const toggle = (view: Pick<DbView, 'id'> & Partial<DbView>, live: AmadeusViewPublish | undefined): void => {
     if (busy) return
     setBusy(view.id)
-    const work = live ? collab.revokeViewPublish!(live.token, live.vaultId) : collab.publishView!(path, view.id)
+    const work: Promise<unknown> = live ? collab.revokeViewPublish!(live.token, live.vaultId)
+      : useDbStore.getState().flushAll().then(() => collab.publishView!(path, view.id, viewGuard(db, view as DbView)))
     void work.then(async () => {
       await load()
       window.dispatchEvent(new Event('amadeus:shares-changed'))
       toast(t(live ? 'dbpub.off' : 'dbpub.on'))
     }, (e) => {
-      const code = (e as { code?: string })?.code
-      if (code === 'VIEW_NOT_FOUND' || code === 'VIEW_BLOCKED' || code === 'DB_UNREADABLE') toast(t('dbpub.lagging'), true)
-      else fail(e)
+      const code = problemOf(e)
+      if (['VIEW_NOT_FOUND', 'VIEW_BLOCKED', 'DB_UNREADABLE', 'STALE'].includes(code)) toast(t('dbpub.lagging'), true)
+      else fail(Object.assign(new Error(String((e as Error)?.message ?? e).replace(/^.*?\[[A-Z_]+\] /, '')), { code }))
       return load()
     }).finally(() => setBusy(null))
   }
@@ -97,33 +112,37 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
       {viewsOf(db).map((view) => {
         const can = publishKindOf(db, view)
         const kind = 'kind' in can ? can.kind : null
-        // 表单要等填写页:服务端现在也会拒
         const block = 'block' in can ? can.block : can.kind === 'form' ? 'form' : null
-        const live = state.publishes.find((p) => p.viewId === view.id && p.kind === kind)
+        // 只按视图认:视图后来改成发不了的类型时,链接虽然打不开,改回来又会公开,所以仍要看得到、关得掉
+        const live = state.publishes.find((p) => p.viewId === view.id)
         return (
           <ViewRow key={view.id} view={view} current={view.id === viewId} live={live} busy={busy === view.id}
             tag={block ? t(`dbpub.block.${block}`) : t(kind === 'form' ? 'dbpub.canFill' : 'dbpub.canView')}
-            disabled={!!block && !live} onToggle={() => toggle(view, live)} url={live ? collab.publishUrl(live.token) : ''} />
+            disabled={!!block && !live} onToggle={() => toggle(view, live)} url={live ? collab.publishUrl(live.token) : ''} toast={toast} />
         )
       })}
+      {state.publishes.filter((p) => !viewsOf(db).some((v) => v.id === p.viewId)).map((p) => (
+        <ViewRow key={p.token} view={{ id: p.viewId, name: t('dbpub.orphan'), type: 'table' }} current={false} live={p} busy={busy === p.viewId} disabled={false}
+          tag="" onToggle={() => toggle({ id: p.viewId }, p)} url={collab.publishUrl(p.token)} toast={toast} />
+      ))}
       <div className="amxc-hint">{t('dbpub.count', { used: state.used, total: Number.isFinite(state.quota.publish) && state.quota.publish !== null ? state.quota.publish : t('share.unlimited') })}</div>
     </div>
   )
 }
 
-function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle }: {
-  view: DbView; tag: string; live?: AmadeusViewPublish; current: boolean; disabled: boolean; busy: boolean; url: string; onToggle: () => void
+function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, toast }: {
+  view: DbView; tag: string; live?: AmadeusViewPublish; current: boolean; disabled: boolean; busy: boolean; url: string; onToggle: () => void; toast: DbPublishTabProps['toast']
 }): React.ReactElement {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
-  const [qr, setQr] = useState<string | null>(null)
+  const [qrOf, setQr] = useState<{ url: string; src: string } | null>(null)
+  const qr = qrOf?.url === url ? qrOf.src : null
   const row = useRef<HTMLDivElement>(null)
   useEffect(() => { if (current) row.current?.scrollIntoView({ block: 'nearest' }) }, [current])
-  useEffect(() => { setQr(null) }, [url])
-  const copy = (): void => { void navigator.clipboard.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200) }) }
+  const copy = (): void => { void navigator.clipboard.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200) }, () => toast(t('dbpub.copyFailed'), true)) }
   const showQr = (): void => {
     if (qr) { setQr(null); return }
-    void import('qrcode').then((m) => m.toDataURL(url, { margin: 1, width: 320 })).then(setQr).catch(() => {})
+    void import('qrcode').then((m) => m.toDataURL(url, { margin: 1, width: 320 })).then((src) => setQr({ url, src })).catch(() => {})
   }
   return (
     <div ref={row} className="amxc-view-row" data-view={view.id} data-on={live ? '' : undefined}>

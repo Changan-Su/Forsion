@@ -216,9 +216,9 @@ export function installCloudCollab(cfg: CollabCfg): void {
       const r = await call<{ publishes: AmadeusViewPublish[]; quota: { collab: number; publish: number }; used: number }>('GET', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes?path=${encodeURIComponent(target.path)}`)
       return { ...r, publishes: r.publishes.map((p) => ({ ...p, vaultId: target.vaultId })) }
     },
-    publishView: async (path: string, viewId: string) => {
+    publishView: async (path: string, viewId: string, guard?: string) => {
       const target = await activeCloudFileLocation(path)
-      return { ...await call<AmadeusViewPublish>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes`, { path: target.path, viewId }), vaultId: target.vaultId }
+      return { ...await call<AmadeusViewPublish>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes`, { path: target.path, viewId, guard }), vaultId: target.vaultId }
     },
     revokeViewPublish: async (token: string, vaultId?: string) => {
       await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/view-publishes/${encodeURIComponent(token)}`)

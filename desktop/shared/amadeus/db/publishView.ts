@@ -4,7 +4,7 @@
  *  「这个视图能不能单独发布」。输出仍是合法的 DbFile:只有一个视图,筛选和排序已经算完并从配置里去掉,
  *  所以访客端照常交给 DatabaseEmbed 画,不用认识新格式。
  *
- *  ⚠️ 应用里遇到不认识的东西是「照样显示」(见 viewQuery.applyFilters),这里反过来:不认识就少发。
+ *  ⚠️ 应用里遇到不认识的筛选条件是忽略它、照样显示(见 viewQuery.applyFilters),这里反过来:判断不了就不发。
  *  应用里多显示一行没有后果,这里多发一行就是泄露。 */
 import { evalRowFormulas } from './formula'
 import { orderColumns } from './viewCols'
@@ -21,6 +21,9 @@ const PUBLIC_BASE: Record<string, ColumnType> = {
   person: 'text', relation: 'text', file: 'text',
 }
 const baseOf = (type: string): ColumnType | null => (PRIMITIVE.has(type) ? (type as ColumnType) : PUBLIC_BASE[type] ?? null)
+const known = (type: string): boolean => !!baseOf(type) || type === 'rowlink' || type === 'formula'
+/** 没自选颜色的选项按它在选项池里的位置取色(渲染端 chipClass 的 CHIP_ORDER)。选项删减后位置会变,所以把原来的颜色写明。 */
+export const DEFAULT_OPTION_COLORS = ['grey', 'blue', 'green', 'yellow', 'purple', 'orange', 'teal', 'magenta', 'red']
 const KNOWN_OPS = new Set(Object.values(FILTER_OPS).flat())
 
 export const READ_VIEW_TYPES = new Set(['table', 'list', 'kanban', 'calendar', 'gallery', 'chart', 'gantt'])
@@ -33,9 +36,10 @@ export function publishKindOf(db: DbFile, view: DbView): { kind: PublishKind } |
   if (view.combined || view.type === 'combined') return { block: 'combined' }
   if (view.type === 'form') return { kind: 'form' }
   if (!READ_VIEW_TYPES.has(view.type)) return { block: 'unknown-view' }
-  // 引用列要读别的表才算得出:按它筛选的结果这里算不准,宁可不让发
+  // 引用列要读别的表才算得出,插件列的取值规则只有插件自己知道:按它们筛选或藏分组,这里都算不准谁该露面
   const type = new Map(db.columns.map((c) => [c.id, c.type]))
-  if (view.filters?.some((f) => type.get(f.colId) === 'lookup')) return { block: 'lookup-filter' }
+  const unsure = (id: string | undefined): boolean => { const t = id === undefined ? undefined : type.get(id); return t !== undefined && !known(t) }
+  if (view.filters?.some((f) => unsure(f.colId)) || (view.type === 'table' && !!view.groupHidden?.length && unsure(view.groupBy))) return { block: 'lookup-filter' }
   return { kind: 'read' }
 }
 
@@ -74,7 +78,8 @@ function structure(db: DbFile, view: DbView, tree: DbColumn | undefined): { cols
     case 'table': {
       if (tree) return { cols: [tree.id], patch: { groupBy: undefined }, only: false }
       const g = has(view.groupBy)
-      return g ? { cols: [g.id], patch: {}, only: false } : { cols: [], patch: {}, only: false }
+      // 应用里附件、关联、引用列不参与分组(DatabaseEmbed 的 groupColumns):留着旧的 groupBy 不算看得到
+      return g && g.type !== 'file' && baseOf(g.type) ? { cols: [g.id], patch: {}, only: false } : { cols: [], patch: { groupBy: undefined }, only: false }
     }
     default:
       return { cols: [], patch: {}, only: false }
@@ -118,7 +123,7 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
   const shown = ordered.filter((c, i) => (st.only ? st.cols.includes(c.id) : i === 0 || !hidden.has(c.id) || st.cols.includes(c.id)))
 
   // 表格分组里隐藏的分组:组和组里的行都不发
-  const groupCol = view.type === 'table' && !tree && view.groupBy ? byId.get(view.groupBy) : undefined
+  const groupCol = view.type === 'table' && !tree && st.cols[0] === view.groupBy ? byId.get(view.groupBy ?? '') : undefined
   const groupKind = groupCol ? kindOf(groupCol.id) : null
   const hiddenKeys = new Set(view.groupHidden ?? [])
   const grouped = !!groupCol && !!groupKind && GROUP_TYPES.has(groupKind)
@@ -157,14 +162,14 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
     }
     if (!baseOf(c.type)) { out.type = 'text'; return out }
     if (c.options) {
-      // 隐藏分组对应的选项名也不发,除非看得到的行里正好用到
+      // 看板的泳道、分组表格的空组把选项名画了出来;别处只发看得到的行里用到的选项(按客户筛出来的视图不该带着其他客户的名字)
       const used = usedOptions(c)
-      const drop = (o: string): boolean => grouped && c.id === groupCol.id && hiddenKeys.has(groupValueKey(o)) && !used.has(o)
-      out.options = c.options.filter((o) => !drop(o))
+      const lanes = (view.type === 'kanban' && c.id === st.cols[0]) || (grouped && c.id === groupCol.id && !view.groupHideEmpty)
+      out.options = c.options.filter((o) => used.has(o) || (lanes && !(grouped && hiddenKeys.has(groupValueKey(o)))))
       const pick = (m: Record<string, string> | undefined): Record<string, string> | undefined =>
         m && Object.fromEntries(Object.entries(m).filter(([k]) => out.options!.includes(k)))
       if (c.optionLabels) out.optionLabels = pick(c.optionLabels)
-      if (c.optionColors) out.optionColors = pick(c.optionColors)
+      out.optionColors = Object.fromEntries(out.options.map((o) => [o, c.optionColors?.[o] ?? DEFAULT_OPTION_COLORS[c.options!.indexOf(o) % DEFAULT_OPTION_COLORS.length]]))
     }
     return out
   })
@@ -176,9 +181,13 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
       if (v == null) continue
       if (tree && c.id === tree.id) { if (typeof v === 'string' && rowIds.has(v)) cells[c.id] = v; continue }
       if (c.type === 'formula') { cells[c.id] = columns.find((x) => x.id === c.id)!.type === 'number' ? v : String(coerceForDisplay(v, 'text')) || String(v); continue }
-      if (!baseOf(c.type)) continue
-      if (c.type === 'file') for (const f of fileRefs(v)) files.add(f)
-      cells[c.id] = v
+      const kind = baseOf(c.type)
+      if (!kind) continue
+      if (c.type === 'file') { for (const f of fileRefs(v)) files.add(f); cells[c.id] = v; continue }
+      // 列换过类型时旧值还留在格子里,界面上不显示:按现在的类型过一遍再发
+      const out = PUBLIC_BASE[c.type] === 'text' && Array.isArray(v) ? v : coerceForDisplay(v, kind)
+      if (out === null || out === '' || out === false || (Array.isArray(out) && !out.length)) continue
+      cells[c.id] = out
     }
     return { id: r.id, cells }
   })
@@ -196,7 +205,10 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
     v.groupUnit = view.groupUnit
     v.groupSort = view.groupSort
     v.groupHideEmpty = view.groupHideEmpty
-    if (view.groupOrder) v.groupOrder = view.groupOrder.filter((k) => !hiddenKeys.has(k))
+    // 手动排过的顺序里可能有筛掉的行的取值:只留看得到的行和泳道里有的
+    const keys = new Set(publicRows.flatMap((r) => rowGroupValues(r.cells[groupCol.id], groupKind!, view.groupUnit).map(groupValueKey)))
+    for (const o of columns.find((c) => c.id === groupCol.id)?.options ?? []) keys.add(groupValueKey(o))
+    if (view.groupOrder) v.groupOrder = view.groupOrder.filter((k) => keys.has(k) && !hiddenKeys.has(k))
   }
   if (tree) { v.treeCol = tree.id; if (hidden.has(tree.id)) v.hidden = [tree.id] }
   // 折叠按隐藏列收行时,折叠本身就透露了那一列:整个不带
@@ -205,6 +217,18 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
   if (tree) delete v.groupBy
   for (const k of Object.keys(v) as Array<keyof DbView>) if (v[k] === undefined) delete v[k]
   return { ok: true, db: shell(columns, publicRows, v), files: [...files] }
+}
+
+/** 决定「谁看得到什么」的那几项配置的指纹。发布时客户端带上自己看到的,和云端那份对不上就先不发:
+ *  刚藏的列、刚加的筛选还没同步上去时,云端会按旧配置公开。只取两边都认识的字段,键的顺序不影响结果。 */
+export function viewGuard(db: DbFile, view: DbView): string {
+  const text = JSON.stringify([
+    view.type, [...(view.hidden ?? [])].sort(), (view.filters ?? []).map((f) => [f.colId, f.op, f.value ?? null]), view.filterMode ?? '',
+    view.groupBy ?? '', [...(view.groupHidden ?? [])].sort(), db.columns.map((c) => [c.id, c.type]),
+  ])
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
+  return `${text.length.toString(36)}-${(h >>> 0).toString(36)}`
 }
 
 /** 笔记里 `![[x.db|视图]]` 的视图段 → 视图。没写 = 第一个;写了但对不上 = null(应用里也不显示这一块)。 */
