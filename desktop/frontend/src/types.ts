@@ -853,7 +853,9 @@ declare global {
       // 只有 mobileShim 的 native 路径注入;desktop / web / 移动端 dev 缺席 → 调用方回落 `<a download>`(见 services/nativeDownload.ts)。
       // 回的 name 是 MediaStore 实际落下的显示名(同名去重成 `x (1).txt`)。上限 50 MB;reject 的 code:
       // too_large / unsupported_os(Android 8–9)/ busy / not_found / bad_request / io。
-      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string }>
+      // iOS App 弹系统面板让用户选位置:`to` = 存到了哪(shared = 交给别的 App 或拷贝,不算存下),`cancelled` = 用户没存就关了;
+      // 另有 code photos_denied(相册权限关着)/ not_saved。
+      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string; to?: 'files' | 'photos' | 'shared'; cancelled?: boolean }>
       // P1-K5 ── 设备凭据存储状态(SecretStorageNotice;远程会话开关按它置灰)──
       secretStorageStatus?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
       secretStorageRetry?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>

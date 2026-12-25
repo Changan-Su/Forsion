@@ -10,6 +10,8 @@ class MainViewController: CAPBridgeViewController {
         // One line each. The files are in Native/: the Xcode project takes in whatever that folder holds.
         let plugins: [CAPPlugin] = [
             NativeBackPlugin(),
+            DownloadsPlugin(),
+            MarketDownloadPlugin(),
             SpaceShortcutsPlugin(),
             LauncherIconPlugin(),
         ]

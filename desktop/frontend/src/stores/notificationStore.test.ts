@@ -43,6 +43,14 @@ describe('notificationStore', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('iOS 的断网原话同样换掉;Download failed 这类自己的话不动', () => {
+    vi.stubGlobal('window', { tangu: { mobile: true } })
+    try {
+      for (const text of ['TypeError: Load failed', 'The network connection was lost.', 'Download failed', 'image load failed']) notifyApp({ text, level: 'error' })
+      expect(useNotifications.getState().items.map((n) => n.text)).toEqual(['网络不可用，请稍后再试', '网络不可用，请稍后再试', 'Download failed', 'image load failed'])
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('info 自动消失,error 常驻', () => {
     notifyApp({ text: 'hi', level: 'info' })
     notifyApp({ text: 'boom', level: 'error' })
