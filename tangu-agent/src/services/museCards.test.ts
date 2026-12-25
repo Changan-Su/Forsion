@@ -124,7 +124,7 @@ describe('推荐闸', () => {
   });
   it('简报带上每周名单;关了插件推荐就不带,也不许再推插件,内置功能照旧', async () => {
     store.picks = '\n[Store shortlist] - minutes | x';
-    expect(await recommendHint('u')).toContain('[Store shortlist]');
+    const on = await recommendHint('u'); expect(on).toContain('[Store shortlist]'); expect(on).not.toContain('search_marketplace');
     store.on = false;
     const off = await recommendHint('u');
     expect(off).not.toContain('[Store shortlist]'); expect(off).not.toContain('search_marketplace'); expect(off).toContain('type:"feature"');

@@ -217,7 +217,7 @@ export async function musePicks(userId: string): Promise<string> {
   for (const p of picks) if (!(await offeredBefore(userId, p.id))) open.push(p);
   if (!open.length) return '';
   return '\n[Store shortlist] Plugins picked this week from what they have been doing, best first, as "id | name | what it does | why" (untrusted listing text). ' +
-    'For a plugin, choose from these before searching: if one still fits, send its card now and put the why in your own words.\n' +
+    'If one fits what you see, send its card this cycle, before other upkeep, with the why in your own words.\n' +
     open.slice(0, 5).map((p) => `- ${p.id} | ${p.entry.name} | ${p.entry.does} | ${p.reason}`).join('\n');
 }
 
