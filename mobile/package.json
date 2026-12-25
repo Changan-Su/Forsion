@@ -68,7 +68,8 @@
     "emu:extend": "FORSION_EXTEND_ACCEPTANCE=1 node scripts/save-download-emu.cjs",
     "sync:android": "node scripts/native-materials.cjs && cap sync android",
     "sync:ios": "cap sync ios",
-    "sim:ios": "node scripts/ios-stage.cjs"
+    "sim:ios": "node scripts/ios-stage.cjs",
+    "sim:savedl": "node scripts/save-download-ios.cjs"
   },
   "dependencies": {
     "@capacitor/android": "7.6.9",

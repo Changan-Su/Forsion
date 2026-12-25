@@ -4,8 +4,8 @@
  * 病根:安卓 App 的 Capacitor WebView 没有 DownloadListener,`<a download href=blob:>` 点了什么都不发生 ——
  * 手机上「本会话的文件」的下载键是哑弹,而浏览器台架是绿的(浏览器自己会存)。
  * 所以下载出口 saveResponseAs(工作区文件与主机文件下载共用)先问 host 有没有 `window.tangu?.saveDownload`(只有 mobileShim 的 native 路径注入,
- * 原生半身 = mobile/android …/DownloadsPlugin.java,写 MediaStore.Downloads),有就走它,没有(desktop / web /
- * 移动端 dev)照旧 `<a download>`。
+ * 原生半身 = mobile/android …/DownloadsPlugin.java,写 MediaStore.Downloads;mobile/ios …/Native/DownloadsPlugin.swift,
+ * 弹系统面板让用户选存到哪),有就走它,没有(desktop / web / 移动端 dev)照旧 `<a download>`。
  *
  * 上限 {@link NATIVE_DOWNLOAD_MAX_BYTES} = 50 MB:整份字节要先落进 WebView 的一个 Blob 再分块递给原生,
  * 更大的文件该走流式下载(未做)。响应头 Content-Length 超限时**在读 body 之前**就拒,别为了拒绝先吞 500 MB。
@@ -25,7 +25,13 @@ registerMessages({
     en: 'File is too large ({size} MB); the phone can save up to {max} MB at a time',
   },
   'nativedl.unsupportedOs': { zh: '保存到「下载」需要 Android 10 及以上', en: 'Saving to Downloads requires Android 10 or later' },
-  'nativedl.unsupportedIos': { zh: 'iPhone 和 iPad 版还不能保存文件', en: 'The iPhone and iPad app cannot save files yet' },
+  'nativedl.savedFiles': { zh: '已保存：{name}', en: 'Saved: {name}' },
+  'nativedl.savedPhotos': { zh: '已存入相册：{name}', en: 'Saved to Photos: {name}' },
+  'nativedl.photosDenied': {
+    zh: '没有存入相册：请到系统设置里允许 Forsion 添加照片，或改存到「文件」',
+    en: 'Not saved: allow Forsion to add photos in Settings, or save to Files instead',
+  },
+  'nativedl.notSaved': { zh: '文件没有保存：{err}', en: 'The file was not saved: {err}' },
   'nativedl.failed': { zh: '保存到「下载」失败：{err}', en: 'Could not save to Downloads: {err}' },
   'hostdl.failed': { zh: '下载失败（{status}）', en: 'Download failed ({status})' },
   'hostdl.tooLarge': {
@@ -35,9 +41,9 @@ registerMessages({
   'hostdl.unsupported': { zh: '那台电脑上的 Forsion 版本还不支持远程下载文件', en: 'Forsion on that computer does not support remote file downloads yet' },
 })
 
-export type SaveDownloadFn = (name: string, mime: string, data: Blob) => Promise<{ name: string }>
+export type SaveDownloadFn = (name: string, mime: string, data: Blob) => Promise<{ name: string; to?: 'files' | 'photos' | 'shared'; cancelled?: boolean }>
 
-/** host 门控:安卓 App 才有;vitest(environment: node)下没有 window。 */
+/** host 门控:手机 App 才有;vitest(environment: node)下没有 window。 */
 export function nativeSaveDownload(): SaveDownloadFn | null {
   return (typeof window !== 'undefined' ? window.tangu?.saveDownload : undefined) ?? null
 }
@@ -52,17 +58,19 @@ function tooLarge(size: number): Error {
 function localize(err: unknown): Error {
   const code = (err as { code?: unknown } | null)?.code
   if (code === 'unsupported_os') return Object.assign(new Error(translate('nativedl.unsupportedOs')), { code })
-  // Capacitor 自己的代码:这个系统上没有 ForsionDownloads(现在只有安卓写了)
-  if (code === 'UNIMPLEMENTED') return Object.assign(new Error(translate('nativedl.unsupportedIos')), { code })
+  if (code === 'photos_denied') return Object.assign(new Error(translate('nativedl.photosDenied')), { code })
   const detail = String((err as { message?: unknown } | null)?.message || err || '')
+  // iOS 的代码:位置是用户在系统面板里选的,不说「下载」
+  if (code === 'not_saved') return Object.assign(new Error(translate('nativedl.notSaved', { err: detail })), { code })
   return Object.assign(new Error(translate('nativedl.failed', { err: detail })), { code: typeof code === 'string' ? code : undefined })
 }
 
 /**
  * 把一个已经 ok 的下载响应交给原生存进「下载」,成功弹「已保存到『下载』: <实际文件名>」。
- * 失败一律抛本地化的 Error(调用方照旧 toast err.message)。返回实际落下的文件名(MediaStore 可能去重成 `x (1).txt`)。
+ * iOS 上用户关掉面板不存 = 不抛也不弹;交给别的 App 或拷贝(`shared`)不等于存下了,也不弹。
+ * 失败一律抛本地化的 Error(调用方照旧 toast err.message)。返回实际落下的文件名(系统可能去重成 `x (1).txt`),没存返回 null。
  */
-export async function saveResponseNative(save: SaveDownloadFn, name: string, r: Response): Promise<string> {
+export async function saveResponseNative(save: SaveDownloadFn, name: string, r: Response): Promise<string | null> {
   const declared = Number(r.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > NATIVE_DOWNLOAD_MAX_BYTES) {
     try { await r.body?.cancel() } catch { /* 已经断了 */ }
@@ -70,21 +78,25 @@ export async function saveResponseNative(save: SaveDownloadFn, name: string, r: 
   }
   const blob = await r.blob()
   if (blob.size > NATIVE_DOWNLOAD_MAX_BYTES) throw tooLarge(blob.size)
-  let saved: string
+  let done: Awaited<ReturnType<SaveDownloadFn>>
   try {
-    saved = (await save(name, blob.type || '', blob)).name || name
+    done = await save(name, blob.type || '', blob)
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code === 'too_large') throw tooLarge(blob.size)
     throw localize(err)
   }
+  if (done.cancelled) return null
+  const saved = done.name || name
+  if (done.to === 'shared') return saved
   // 用户刚点的下载键的即时回执:只在应用内弹,不跟发系统横幅
-  notifyApp({ text: translate('nativedl.saved', { name: saved }), level: 'info', inAppOnly: true })
+  const key = done.to === 'files' ? 'nativedl.savedFiles' : done.to === 'photos' ? 'nativedl.savedPhotos' : 'nativedl.saved'
+  notifyApp({ text: translate(key, { name: saved }), level: 'info', inAppOnly: true })
   return saved
 }
 
 /**
  * 把一个已经 ok 的下载响应存成文件 —— 所有「下载」按钮的单一出口(工作区文件 downloadWorkspaceFile、主机文件
- * /unit/hostfile/download 共用):安卓 App(有原生桥)→ 存进「下载」;其余(桌面 / 浏览器 / 设备页)→ blob + `<a download>`。
+ * /unit/hostfile/download 共用):手机 App(有原生桥)→ saveResponseNative;其余(桌面 / 浏览器 / 设备页)→ blob + `<a download>`。
  */
 export async function saveResponseAs(name: string, r: Response): Promise<void> {
   const save = nativeSaveDownload()

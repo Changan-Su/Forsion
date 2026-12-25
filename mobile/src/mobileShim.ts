@@ -31,7 +31,7 @@ import { createUnitBridge, type ForsionUnitPlugin } from './unitBridge'
 import { NATIVE_DOWNLOAD_MAX_BYTES } from '@/services/nativeDownload'
 import { cloudVoiceInput } from '@/services/voiceInputStream'
 import type { OpenVoiceInput } from '../../desktop/shared/voiceInputStream'
-import { createSaveDownload, type ForsionDownloadsPlugin } from './saveDownload'
+import { createSaveDownload, iosFileName, savedToAccount, type ForsionDownloadsPlugin } from './saveDownload'
 import { createCloudFetch } from './cloudFetch'
 import { createMobileAccount } from './pluginAccount'
 import { pickAndroidApk } from './releaseApk'
@@ -351,12 +351,14 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     }
   }
 
-  const saveDownload = native ? createSaveDownload(registerPlugin<ForsionDownloadsPlugin>('ForsionDownloads'), { maxBytes: NATIVE_DOWNLOAD_MAX_BYTES }) : undefined
+  const ios = Capacitor.getPlatform() === 'ios'
+  const saveDownload = native ? createSaveDownload(registerPlugin<ForsionDownloadsPlugin>('ForsionDownloads'), { maxBytes: NATIVE_DOWNLOAD_MAX_BYTES, ...(ios ? { fileName: iosFileName } : {}) }) : undefined
   const account = createMobileAccount({
     cloudApiBase: () => cloudApiBase, token: () => token, status: authStatus, login, logout,
     onAuthChanged: (cb) => { authListeners.add(cb); return () => { authListeners.delete(cb) } },
     fetch: (input, init) => origFetch(input, init),
     async saveDownload(blob, name) {
+      if (ios && saveDownload) return savedToAccount(saveDownload(name, blob.type, blob))
       try {
         if (saveDownload) await saveDownload(name, blob.type, blob)
         else {
