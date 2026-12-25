@@ -8,7 +8,7 @@ const table = () => ({ version: 4, name: '报名', columns: [{ id: 'name', name:
 const toast = vi.fn()
 let content = '', seq = 1
 const pending = vi.fn(), claim = vi.fn(), ack = vi.fn(), read = vi.fn(), write = vi.fn()
-const claimed = (...ns: number[]) => ({ fileId: 'file', responses: ns.map(answer), hideIn: [], cursors: { t: { merged: Math.min(...ns) - 1, issued: Math.max(...ns) } } })
+const claimed = (...ns: number[]) => ({ fileId: 'file', responses: ns.map(answer), hideIn: [], resets: {} })
 const answer = (n: number) => ({ id: `a${n}`, token: 't', viewId: 'f', seq: n, cells: { name: `第${n}份` }, submittedAt: '2026-12-25T08:00:00.000Z' })
 const now = () => JSON.parse(content)
 const names = () => now().rows.map((r: { cells: { name: string } }) => r.cells.name)
@@ -28,8 +28,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 it('写进云端那份以后才说已并入', async () => {
-  ack.mockImplementation(async () => { expect(now().intake).toEqual({ t: 2 }) })
+  let atAck: unknown
+  ack.mockImplementation(async () => { atAck = now().intake; return { merged: 2 } })
   await pullForms()
+  expect(atAck).toEqual({ t: 2 })
   expect(names()).toEqual(['在', '第1份', '第2份'])
   expect(claim).toHaveBeenCalledWith(T, 'device-1')
   expect(ack).toHaveBeenCalledWith(['a1', 'a2'])
@@ -97,8 +99,23 @@ it('一份也放不下:说一次,不确认', async () => {
 })
 it('表里的进度被改成比发出去的还大:照样并进来', async () => {
   save({ ...table(), intake: { t: 1e9 } })
+  claim.mockResolvedValue({ ...claimed(1, 2), resets: { t: { from: 1e9, to: 0 } } })
   await intakeTable(T)
   expect(names()).toEqual(['在', '第1份', '第2份']); expect(now().intake).toEqual({ t: 2 })
+})
+it('拿着旧的一批醒来,别的设备已经并得更远:什么都不改,删掉的行不回来', async () => {
+  claim.mockResolvedValue({ ...claimed(1, 2, 3), resets: { t: { from: 1e9, to: 0 } } })
+  save({ ...table(), intake: { t: 7 } })
+  await intakeTable(T)
+  expect(names()).toEqual(['在']); expect(now().intake).toEqual({ t: 7 }); expect(write).not.toHaveBeenCalled()
+})
+it('两个视图编号重复:原来藏着的列不会露出来', async () => {
+  const d: any = table()
+  d.views[0].hidden = ['name']; d.views.splice(1, 0, { id: 'all', name: '又一个', type: 'table' })
+  save(d)
+  claim.mockResolvedValue({ ...claimed(1), hideIn: ['all'] })
+  await intakeTable(T)
+  expect(now().views.map((v: any) => v.hidden)).toEqual([['name', 'form_time'], ['form_time'], ['form_time']])
 })
 it('这个版本不认识的字段原样留着', async () => {
   const d: any = table()

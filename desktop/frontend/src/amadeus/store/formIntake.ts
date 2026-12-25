@@ -46,7 +46,7 @@ export async function intakeTable(target: CloudTableRef): Promise<number> {
     if (file.id !== claimed.fileId) return 0 // 路径上换成了别的表
     const parsed = parseDb(file.content)
     if (!parsed.ok) return 0
-    const next = mergeResponses(parsed.data, batch, formColumnNames(), { hideIn: claimed.hideIn, cursors: claimed.cursors, stamp: newRowCells })
+    const next = mergeResponses(parsed.data, batch, formColumnNames(), { hideIn: claimed.hideIn, resets: claimed.resets, stamp: newRowCells })
     // 没变 = 上一轮其实写进去了,只差确认
     if (next !== parsed.data) {
       try {

@@ -30,7 +30,7 @@ const KNOWN_OPS = new Set(Object.values(FILTER_OPS).flat())
 export const READ_VIEW_TYPES = new Set(['table', 'list', 'kanban', 'calendar', 'gallery', 'chart', 'gantt'])
 
 /** 能不能单独发布。form 走问卷那条路,不在这里裁剪。 */
-export type PublishBlock = 'note-view' | 'combined' | 'unknown-view' | 'lookup-filter'
+export type PublishBlock = 'note-view' | 'combined' | 'unknown-view' | 'lookup-filter' | 'submitter'
 export type PublishKind = 'read' | 'form'
 export function publishKindOf(db: DbFile, view: DbView): { kind: PublishKind } | { block: PublishBlock } {
   if (db.source) return { block: 'note-view' }
@@ -41,6 +41,9 @@ export function publishKindOf(db: DbFile, view: DbView): { kind: PublishKind } |
   const type = new Map(db.columns.map((c) => [c.id, c.type]))
   const unsure = (id: string | undefined): boolean => { const t = id === undefined ? undefined : type.get(id); return t !== undefined && !known(t) }
   if (view.filters?.some((f) => unsure(f.colId)) || (view.type === 'table' && !!view.groupHidden?.length && unsure(view.groupBy))) return { block: 'lookup-filter' }
+  // 图表、看板按「提交人」摆:那一列不发,换一列摆又会公开主人自己看不到的列
+  const secret = submitterCols(db)
+  if (view.type !== 'table' && structure(db, view, undefined).cols.some((id) => secret.has(id))) return { block: 'submitter' }
   return { kind: 'read' }
 }
 
@@ -123,8 +126,8 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
   const open = db.columns.filter((c) => !secret.has(c.id))
   const st = structure({ ...db, columns: open }, view, tree)
   const hidden = new Set(view.hidden ?? [])
-  const ordered = orderColumns(open, view.order)
-  const shown = ordered.filter((c, i) => (st.only ? st.cols.includes(c.id) : i === 0 || !hidden.has(c.id) || st.cols.includes(c.id)))
+  const ordered = orderColumns(db.columns, view.order)
+  const shown = ordered.filter((c, i) => !secret.has(c.id) && (st.only ? st.cols.includes(c.id) : i === 0 || !hidden.has(c.id) || st.cols.includes(c.id)))
 
   // 表格分组里隐藏的分组:组和组里的行都不发
   const groupCol = view.type === 'table' && !tree && (st.cols[0] === view.groupBy || secret.has(view.groupBy ?? '')) ? byId.get(view.groupBy ?? '') : undefined
@@ -146,6 +149,12 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
       if (k === 'checkbox') return raw === true ? 1 : 0
       return String(coerceForDisplay(raw ?? null, 'text'))
     })
+  }
+
+  // 公式也能带出填写人的名字:筛选和排序用真值,发出去的按没有那一列重算
+  if (hasFormula && open.length < db.columns.length) {
+    const drop = new Set([...secret, ...db.columns.filter((c) => c.type === 'formula').map((c) => c.id)])
+    rows = rows.map((r) => { const cells = Object.fromEntries(Object.entries(r.cells).filter(([id]) => !drop.has(id))); return { ...r, cells: { ...cells, ...evalRowFormulas(db.columns, cells) } } })
   }
 
   const rowIds = new Set(rows.map((r) => r.id))

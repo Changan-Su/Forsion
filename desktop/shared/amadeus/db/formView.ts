@@ -196,11 +196,9 @@ export function ensureFormColumns(d: DbFile, viewId: string, names: FormColumnNa
   return { ...d, columns, views }
 }
 
-/** 服务端记的进度:确认并入到第几份、一共发到第几份。 */
-export interface IntakeCursor { merged: number; issued: number }
-
-/** 交给一台设备的一批答案。cursors 按链接给,fileId = 交的时候这个路径上的那份文件。 */
-export interface FormClaim { fileId: string; responses: FormResponse[]; hideIn: string[]; cursors: Record<string, IntakeCursor> }
+/** 交给一台设备的一批答案。fileId = 交的时候这个路径上的那份文件。
+ *  resets:表里记的进度比发出去的序号还大(表谁都能改),照着跳会把后面的答案全丢掉;链接 → 看到的坏值和该退回的数。 */
+export interface FormClaim { fileId: string; responses: FormResponse[]; hideIn: string[]; resets: Record<string, { from: number; to: number }> }
 
 /** 把并入的结果写回原文。只动新行、新列、进度和视图里为它们改的两处,别的照原样:
  *  整份重写会丢掉这个版本不认识的字段,而并入是后台做的,没人看着。 */
@@ -210,11 +208,13 @@ export function intakeText(text: string, before: DbFile, after: DbFile): string 
   raw.rows = [...raw.rows, ...after.rows.filter((r) => !rowIds.has(r.id))]
   raw.columns = [...raw.columns, ...after.columns.filter((c) => !colIds.has(c.id))]
   if (after.views !== before.views) {
-    const was = new Map(viewsOf(before).map((v) => [v.id, v])), now = new Map(viewsOf(after).map((v) => [v.id, v]))
-    raw.views = raw.views?.length ? raw.views.map((v) => {
-      const a = was.get(v.id), b = now.get(v.id)
+    // 按位置对:编号重复的两个视图各改各的。hidden 只追加,原来藏着的不会露出来
+    const was = viewsOf(before), now = viewsOf(after)
+    raw.views = raw.views?.length ? raw.views.map((v, i) => {
+      const a = was[i], b = now[i]
       if (!a || !b || a === b) return v
-      return { ...v, ...(b.hidden !== a.hidden ? { hidden: b.hidden } : {}), ...(b.form?.submitterCol !== a.form?.submitterCol ? { form: { ...v.form, submitterCol: b.form?.submitterCol } } : {}) }
+      const hide = (b.hidden ?? []).filter((id) => !a.hidden?.includes(id))
+      return { ...v, ...(hide.length ? { hidden: [...(v.hidden ?? []), ...hide] } : {}), ...(b.form?.submitterCol !== a.form?.submitterCol ? { form: { ...v.form, submitterCol: b.form?.submitterCol } } : {}) }
     }) : after.views
   }
   raw.intake = after.intake
@@ -226,11 +226,11 @@ export const responseRowId = (id: string): string => `fr_${id}`
 /** 把一批答案并进表。纯函数,重放多次结果一样:
  *  已经并到第几份记在 intake 里,和新行一起写盘;小于等于它的跳过,用户删掉的行不会再冒出来;行编号由答案编号定。
  *  stamp = 建行时程序写的格子(自动编号等),按当时的表算。 */
-export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; cursors?: Record<string, IntakeCursor>; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
+export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; resets?: FormClaim['resets']; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
   let next = d
   const intake = { ...(d.intake ?? {}) }
-  // 表谁都能改:记的进度比发出去的序号还大,照着跳就会把后面的答案全丢掉。按服务端确认过的重来
-  for (const [token, c] of Object.entries(opts.cursors ?? {})) if (!((intake[token] ?? 0) <= c.issued)) intake[token] = c.merged
+  // 只认服务端看见的那个坏值:别的设备可能刚并过更新的答案,进度比手里这批大是正常的
+  for (const [token, r] of Object.entries(opts.resets ?? {})) if (intake[token] === r.from) intake[token] = r.to
   for (const it of [...items].sort((a, b) => a.seq - b.seq)) {
     if (it.seq <= (intake[it.token] ?? 0)) continue
     intake[it.token] = it.seq

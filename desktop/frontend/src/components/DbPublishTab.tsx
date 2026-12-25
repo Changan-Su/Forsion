@@ -41,6 +41,7 @@ registerMessages({
   'dbpub.block.combined': { zh: '合并视图不能发布', en: 'Combined views cannot be published' },
   'dbpub.block.unknown-view': { zh: '这种视图不能发布', en: 'This kind of view cannot be published' },
   'dbpub.block.lookup-filter': { zh: '筛选用到引用列或插件列，不能发布', en: 'Filtered by a lookup or plugin column; cannot be published' },
+  'dbpub.block.submitter': { zh: '按「提交人」摆放，不能发布', en: 'Arranged by “Submitted by”; cannot be published' },
   'dbpub.formHint': { zh: '对方只看得到题目，看不到表里的数据。', en: 'People only see the questions, never the data in this database.' },
   'dbpub.form.on': { zh: '开始收集，链接已生成', en: 'Accepting responses — link ready' },
   'dbpub.form.off': { zh: '已停止收集。再打开还是原来的链接', en: 'No longer accepting responses. Turning it back on keeps the same link' },
