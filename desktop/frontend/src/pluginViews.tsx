@@ -320,9 +320,13 @@ export function syncPluginViews(): void {
     }
     const folded = (at === 'left' || at === 'right') && !isOpen(at) ? at : null
     openDockedView(type, at, params) // 第三期:经 workspace.open(View 声明了 forms 时按回落规则换位置)
-    if (folded && isOpen(folded)) {
-      unfoldedFor.set(folded, type)
-      const off = useWorkspace.subscribe(() => { if (!isOpen(folded)) { unfoldedFor.delete(folded); off() } })
+    if (folded) { // 打开是异步的:等那一侧真的展开了再记,两秒还没展开就算没打开
+      let seen = isOpen(folded)
+      if (seen) unfoldedFor.set(folded, type)
+      const off = useWorkspace.subscribe(() => {
+        if (isOpen(folded)) { if (!seen) { seen = true; unfoldedFor.set(folded, type) } } else if (seen) { unfoldedFor.delete(folded); off() }
+      })
+      setTimeout(() => { if (!seen) off() }, 2000)
     }
   }, !main ? ['main'] : hasBottom ? ['main', 'left', 'right', 'bottom'] : ['main', 'left', 'right'])
   // 关 / 换自己的视图(ctx.closeView / ctx.replaceView):两种 store 都有这两个方法,卫星窗只有一个主区,同样照办。

@@ -212,15 +212,18 @@ async function main() {
     check('片子还在对话里', !!await until(async () => await win.locator(`[data-video-ticket="${id}"]`).count() > 0, 8_000))
 
     // 右栏本来收着:进这个模式打开,换到别的对话再收回去
-    const wide = () => t(() => { const el = [...document.querySelectorAll('.dv-groupview')].find((x) => x.querySelector('.t2c-ta') && x.offsetWidth); return !!el && el.getBoundingClientRect().right > innerWidth - 40 })
-    const another = async () => { await win.getByText('新会话', { exact: true }).first().click(); return until(async () => !(await create().filter({ visible: true }).count()), 8_000) }
-    await clearNotices(); await another(); await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+b' : 'Control+Alt+b')
+    const wide = async () => await win.locator('.dv-edge-right').getAttribute('aria-pressed') === 'false'
+    const rightBar = () => win.locator('.dv-edge-right').click()
+    /** 左栏最上面那颗。没名字的会话和标签也叫「新会话」,按字找会点到它们。 */
+    const newChat = async () => { const at = await t(() => [...document.querySelectorAll('span,div,button')].filter((e) => !e.children.length && e.textContent.trim() === '新会话').map((e) => e.getBoundingClientRect()).filter((r) => r.width && r.right < 330).sort((a, b) => a.y - b.y).map((r) => [r.x + r.width / 2, r.y + r.height / 2])[0]); await win.mouse.click(...at) }
+    const another = async () => { await newChat(); return until(async () => !(await create().filter({ visible: true }).count()), 8_000) }
+    await clearNotices(); await another(); await rightBar()
     const folded = !!await until(wide, 6_000)
     await pill().click(); await win.getByText('短片', { exact: true }).last().click()
     const opened = !!await until(() => create().filter({ visible: true }).first().isVisible(), 12_000)
     await sleep(400); await another()
     check('右栏本来收着:进这个模式打开,离开后收回去', folded && opened && !!await until(wide, 6_000), `folded=${folded} opened=${opened} wide=${await wide()}`)
-    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+b' : 'Control+Alt+b')
+    await rightBar()
     await oldChat().click(); await until(() => create().isVisible(), 10_000)
 
     // ⑤ 关掉插件:它的视图和它放的卡收走
