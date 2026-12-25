@@ -27,11 +27,15 @@ struct ShareReader {
                 }
                 seen += 1
                 // Past the cap nothing is asked of the other app; those are still named as not added.
-                if seen <= ShareInbox.maxFiles, let doc = await copy(provider, as: String(share.documents.count), budget: min(ShareInbox.maxFileBytes, ShareInbox.maxTotalBytes - total)) {
+                var copied = Copied()
+                if seen <= ShareInbox.maxFiles {
+                    copied = await copy(provider, as: String(share.documents.count), budget: min(ShareInbox.maxFileBytes, ShareInbox.maxTotalBytes - total))
+                }
+                if let doc = copied.document {
                     share.documents.append(doc)
                     total += doc.size
                 } else if share.skipped.count < ShareInbox.maxReported {
-                    share.skipped.append(provider.suggestedName ?? "file")
+                    share.skipped.append(copied.name ?? provider.suggestedName ?? "file")
                 }
             }
         }
@@ -41,6 +45,13 @@ struct ShareReader {
         share.text = ShareInbox.clip(texts.isEmpty && seen == 0 ? caption : texts.joined(separator: "\n"))
         share.subject = share.text.isEmpty ? "" : ShareInbox.clip(caption)
         return share
+    }
+
+    /// The document, or only its name when it was not taken: Files gives no `suggestedName`, so the name is known once the
+    /// file is there.
+    private struct Copied {
+        var document: ShareInbox.Document?
+        var name: String?
     }
 
     /// nil = not text but a document. A link is text (its address); a text file is a document.
@@ -60,13 +71,12 @@ struct ShareReader {
         }
     }
 
-    private func copy(_ provider: NSItemProvider, as file: String, budget: Int) async -> ShareInbox.Document? {
-        guard budget > 0 else { return nil }
+    private func copy(_ provider: NSItemProvider, as file: String, budget: Int) async -> Copied {
         let target = draft.place(file)
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
         guard let type = types.first(where: { !$0.conforms(to: .url) && !$0.conforms(to: .directory) && !$0.conforms(to: .livePhoto) }) else {
             // Only the file's address: the document itself has to be opened under the access that came with it.
-            guard let source = await Self.load(URL.self, from: provider), source.isFileURL else { return nil }
+            guard let source = await Self.load(URL.self, from: provider), source.isFileURL else { return Copied() }
             let scoped = source.startAccessingSecurityScopedResource()
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
             return Self.store(source, at: target, as: file, type: nil, budget: budget)
@@ -74,16 +84,17 @@ struct ShareReader {
         return await withCheckedContinuation { done in
             // The file the system hands over is gone when this handler returns.
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, _ in
-                done.resume(returning: source.flatMap { Self.store($0, at: target, as: file, type: type, budget: budget) })
+                done.resume(returning: source.map { Self.store($0, at: target, as: file, type: type, budget: budget) } ?? Copied())
             }
         }
     }
 
-    private static func store(_ source: URL, at target: URL, as file: String, type: UTType?, budget: Int) -> ShareInbox.Document? {
+    private static func store(_ source: URL, at target: URL, as file: String, type: UTType?, budget: Int) -> Copied {
+        let name = source.lastPathComponent
         guard let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true, let size = values.fileSize, size <= budget,
-              (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return nil }
+              (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return Copied(name: name) }
         let mime = type?.preferredMIMEType ?? UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
-        return ShareInbox.Document(file: file, name: source.lastPathComponent, type: mime ?? "", size: size)
+        return Copied(document: ShareInbox.Document(file: file, name: name, type: mime ?? "", size: size), name: name)
     }
 }
