@@ -4382,7 +4382,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",
@@ -6021,7 +6021,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",
@@ -9436,7 +9436,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",
@@ -11075,7 +11075,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",
@@ -12695,7 +12695,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",
@@ -15767,7 +15767,7 @@
           "properties": {
             "description": {
               "type": "string",
-              "description": "Shown to the user while the command runs: what it does, in under 12 words. Use the language the user writes in, not English by default."
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
             },
             "command": {
               "type": "string",

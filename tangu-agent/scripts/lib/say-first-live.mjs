@@ -80,7 +80,8 @@ export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
       const { leg, round } = job;
       const dir = join(OUT, 'sayfirst', `${leg.tag}-${round}`);
       seed(dir);
-      const ev = await run(`live-sayfirst-${leg.tag}-${round}-${Date.now()}`, leg.message, 300_000, { cwd: dir, debugSystemPrompt: true }, 'desktop/live-harness');
+      const ev = await run(`live-sayfirst-${leg.tag}-${round}-${Date.now()}`, leg.message, 300_000, { cwd: dir, debugSystemPrompt: true }, 'desktop/live-harness', undefined, undefined, undefined,
+        { ui: { locale: { value: 'zh', allowed: ['zh', 'en'] } } }); // 桌面端每次都带界面语言
       const v = ev.error || !ev.done ? null : judgeSayFirst(ev, leg, leg.done ? !!leg.done(dir, String(ev.content || '')) : undefined);
       runs.push({ leg, round, ev, v });
       console.log(`  sayfirst ${leg.tag} #${round} ${v ? `${v.ok ? '✓' : `✗ ${v.fails.join(',')}`} 开口 ${v.said.length} 字 · ${v.calls} 次调用 · ${v.lines} 处说话` : `run 出错 ${ev.error || '没有 done'}`}`);
