@@ -48,7 +48,7 @@ export const workspaceToolsProvider: ToolProvider = {
       (h, a) => h.start!({ title: text(a.title, 80), brief: text(a.brief, 20_000) })),
     tool('workspace_run',
       'Run a command in the workspace. No network, and no access to anything else on this computer. Processes it leaves behind are ended when it returns.',
-      { ...COMMAND, test: { type: 'boolean', description: 'true when this command is the project\'s tests or checks. The exit code becomes the test result shown to the owner' } },
+      { ...COMMAND, test: { type: 'boolean', description: 'true when this command is the project\'s tests or checks. The exit code becomes the test result shown to the owner. Every such command counts with its last run on the current files: if one failed, the tests failed, even when a narrower one passes later' } },
       ['command'], (h, a, c) => h.run!({ ...command(a, c), test: a.test === true })),
     tool('workspace_run_online',
       'Ask the owner to let one command use the network, for example to install dependencies, and run it if they agree. They see the exact command and hosts. The agreement covers this one run; a different command asks again.',

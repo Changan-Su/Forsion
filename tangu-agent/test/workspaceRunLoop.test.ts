@@ -21,7 +21,14 @@ import { saveAgent } from '../src/agents/agentRegistry.js';
 import { ensureStandIn } from '../src/agents/standIn.js';
 import { serializeHarness } from '../src/agents/harnessStore.js';
 import { upsertEntry } from '../src/services/agentSchedule.js';
-import { bindWorkspaceRun, type WorkspaceDomain } from '../src/workspace/runs.js';
+import { bindWorkspaceRun, WORKSPACE_KIND, type WorkspaceDomain } from '../src/workspace/runs.js';
+import { ChannelService } from '../src/channels/service.js';
+import { standInSlugFor } from '../src/agents/standIn.js';
+import { forceHistorianForSession } from '../src/services/localHistorian.js';
+import { saveSpecialAgentsConfig } from '../src/services/specialAgentsConfig.js';
+import { buildAgentMemoryContext } from '../src/services/memoryRecall.js';
+import { readSessionProvider } from '../src/tools/builtin/readSession.js';
+import { searchSessionsProvider } from '../src/tools/builtin/searchSessions.js';
 
 const OWN = 'aria-standin-chat';
 /** One marker per place, so a failure says which one came through. */
@@ -72,7 +79,7 @@ async function setup(): Promise<string> {
 
 async function run(cwd: string, work: WorkspaceDomain | null): Promise<{ sent: string; tools: string[] }> {
   const id = work ? 'W' : 'C';
-  await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES (?, 'u1', 'tangu', 'New Chat', 'm1', 'user', ?)`, [id, JSON.stringify({ agentSlug: OWN })]);
+  await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES (?, 'u1', 'tangu', 'New Chat', 'm1', ?, ?)`, [id, work ? WORKSPACE_KIND : 'user', JSON.stringify({ agentSlug: OWN })]);
   if (work) bindWorkspaceRun(`R${id}`, { domain: work, handle: {} });
   await createRun({
     id: `R${id}`, sessionId: id, userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: `${id}-a`,
@@ -110,5 +117,57 @@ describe('the prompt of a workspace task', () => {
     for (const n of ['remember', 'log_event', 'read_log', 'manage_schedule', 'manage_harness', 'search_sessions', 'read_session']) expect(tools, n).not.toContain(n);
     expect(readFileSync(join(own, 'MEMORY.md'), 'utf8')).toBe(before);
     expect(existsSync(join(own, 'LOG'))).toBe(false);
+  });
+});
+
+describe('what a chat can read of other conversations', () => {
+  const HERE = standInSlugFor('aria', 'chat', 'group-a');
+  const THERE = standInSlugFor('aria', 'chat', 'group-b');
+  const talk = async (id: string, slug: string, kind: string, text: string): Promise<void> => {
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, summary, model_id, kind, agent_config) VALUES (?, 'u1', 'tangu', ?, ?, 'm1', ?, ?)`, [id, `release build ${text}`, `summary ${text}`, kind, JSON.stringify({ agentSlug: slug })]);
+    for (const [i, role] of (['user', 'model', 'user', 'model'] as const).entries()) await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)`, [`${id}-${i}`, id, role, `the release build, ${text} ${i}`, Date.now() - 60_000 + i]);
+  };
+  const ctx = { userId: 'u1', appId: 'tangu', sessionId: 'now', agentSlug: HERE } as any;
+  const search = (args: any): Promise<string> => searchSessionsProvider.tools()[0].execute(args, ctx) as Promise<string>;
+  const read = (args: any): Promise<string> => readSessionProvider.tools()[0].execute(args, ctx) as Promise<string>;
+  async function conversations(): Promise<string> {
+    await setup();
+    const svc = new ChannelService({ kind: 'chat', driver: { kind: 'chat', onTaskEvent: async () => {} } as any, inboxDirName: 'chat-inbox', sessionTitle: 'Chat', multiPeer: true });
+    const task: string = await (svc.tasks as any).host.createSession({ userId: 'u1', modelId: 'm1', title: 'release build TASK_PLOVER', cwd: join(home!, 'copy'), agentSlug: HERE });
+    await query(`UPDATE chat_sessions SET summary = 'TASK_PLOVER' WHERE id = ?`, [task]);
+    for (let i = 0; i < 4; i++) await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, ?, ?, ?, ?)`, [`task-${i}`, task, i % 2 ? 'model' : 'user', `the release build, TASK_PLOVER ${i}`, Date.now() - 50_000 + i]);
+    await talk('now', HERE, 'user', 'NOW_WREN'); await talk('mine', HERE, 'user', 'MINE_ROBIN');
+    await talk('other-group', THERE, 'user', 'GROUP_B_CROW'); await talk('owner', 'aria', 'user', 'OWNER_FINCH');
+    expect(await svc.listProjectSessions('u1')).toEqual([]); // the list a chat can switch to
+    return task;
+  }
+
+  it('neither finds nor reads the session of a background task, another group or the owner, even with its id', async () => {
+    const task = await conversations();
+    for (const args of [{}, { query: 'release' }, { query: 'build', limit: 50 }]) {
+      const found = await search(args);
+      expect(found).toContain('mine');
+      for (const hidden of ['TASK_PLOVER', task, 'GROUP_B_CROW', 'OWNER_FINCH']) expect(found, JSON.stringify(args)).not.toContain(hidden);
+    }
+    expect(await read({ session_id: 'mine' })).toContain('MINE_ROBIN');
+    for (const [id, message, text] of [[task, 'task-1', 'TASK_PLOVER'], ['other-group', 'other-group-1', 'GROUP_B_CROW'], ['owner', 'owner-1', 'OWNER_FINCH']]) {
+      for (const args of [{ session_id: id }, { session_id: id, message_id: message }, { session_id: id, before_message_id: message }]) expect(await read(args), JSON.stringify(args)).not.toContain(text);
+    }
+  });
+  it('is not reminded of it, and nothing is taken from it into memory', async () => {
+    const task = await conversations();
+    const recalled = JSON.stringify(await buildAgentMemoryContext({ userId: 'u1', appId: 'tangu', agentSlug: HERE, query: 'release build', excludeSessionId: 'now' } as any));
+    expect(recalled).toContain('MINE_ROBIN');
+    for (const hidden of ['TASK_PLOVER', 'GROUP_B_CROW', 'OWNER_FINCH']) expect(recalled).not.toContain(hidden);
+    saveSpecialAgentsConfig({ muse: { modelId: 'm1' }, memory: { fillIn: true, summary: true } }); // the model for summaries
+    for (const id of [task, 'mine']) {
+      await createRun({ id: `run-${id}`, sessionId: id, userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: `${id}-3`, input: { message: 'x' } } as any);
+      await query(`UPDATE agent_runs SET status = 'done' WHERE id = ?`, [`run-${id}`]);
+    }
+    payloads = [];
+    await forceHistorianForSession(task, 'u1', HERE);
+    expect(payloads).toEqual([]);
+    await forceHistorianForSession('mine', 'u1', HERE);
+    expect(JSON.stringify(payloads)).toContain('MINE_ROBIN');
   });
 });

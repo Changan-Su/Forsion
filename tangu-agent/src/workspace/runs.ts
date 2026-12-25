@@ -42,6 +42,12 @@ export function workspaceToolNames(d: WorkspaceDomain): string[] {
   if (d.role === 'offer') return ['start_workspace_task'];
   return [...(d.shell ? ['workspace_run'] : []), ...(d.shell && d.online ? ['workspace_run_online'] : []), ...(d.git ? ['workspace_changes', 'workspace_push'] : ['workspace_delete'])];
 }
+/**
+ * Kind of the sessions background work runs in. Everything that carries history into another conversation (search_sessions, read_session, recall,
+ * the summary and memory upkeep after a run, Muse) takes sessions of kind 'user' only, so none of it sees these: a chat learns what was posted in it.
+ * Only the session list of the owner shows both kinds.
+ */
+export const WORKSPACE_KIND = 'workspace';
 export const WORKSPACE_TOOLS: ReadonlySet<string> = new Set(['start_workspace_task', 'workspace_run', 'workspace_run_online', 'workspace_changes', 'workspace_push', 'workspace_delete']);
 /** Of the stand-in's tools, the ones the background run keeps: files of the task, and nothing that reaches the network, other people, other sessions or what the stand-in keeps for itself. */
 const WORK_BUILTINS: ReadonlySet<string> = new Set([

@@ -39,6 +39,8 @@ const MAX_COPIES = 20 * GB;
 const KEEP_FREE = 5 * GB;
 /** A channel can ask for less. */
 const MAX_MINUTES = 30;
+/** Test commands kept for one version of the files. */
+const MAX_TESTS = 30;
 /** How often a card is asked again because its content changed while the owner was deciding. */
 const MAX_ROUNDS = 3;
 const MAX_STEPS = 200;
@@ -365,7 +367,8 @@ export class WorkspaceTasks {
       void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) }));
       return;
     }
-    void this.end(l, 'done', content.trim() || say(this.host.locale(), 'noText'), numbers);
+    const ran = numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).join('\n')}` : '';
+    void this.end(l, 'done', `${clip(content.trim() || say(this.host.locale(), 'noText'), 8000 - ran.length)}${ran}`, numbers);
   }
 
   /** The only way a task stops. The first outcome counts and is on disk before anything is stopped; it is reported when everything the task started is gone. */
@@ -489,9 +492,10 @@ export class WorkspaceTasks {
     const alive = <T extends unknown[]>(fn: (...args: T) => Promise<string>) => async (...args: T): Promise<string> => (l.ending ? 'Error: this task has ended.' : this.withoutFolders(l, await this.track(l, fn(...args))));
     return {
       run: alive(async (input: CommandInput) => {
-        if (!l.rec.git) l.rec.tests = undefined; // there is no version to compare with, so any later command makes the last test run worthless
+        // A plain folder has no version to compare with: another command makes what passed before worthless. What failed stays failed.
+        if (!l.rec.git && !input.test && l.rec.tests) l.rec.tests.runs = l.rec.tests.runs.filter((t) => !t.passed);
         const r = await runCommand(l.sandbox!, input, l.stop.signal);
-        if (input.test && !r.stopped) l.rec.tests = { tree: l.rec.git ? await workingTree(l.sandbox!) : '', passed: r.code === 0, command: clip(input.command, 200) };
+        if (input.test && input.command && !l.ending) await this.noteTest(l, input.command, r.code === 0 && !r.stopped);
         return l.rec.git && GIT_REMOTE.test(input.command) ? `${r.text}\n[This copy has no remote. To push, call workspace_push with the name of the new branch; it asks the owner and then pushes.]` : r.text;
       }),
       runOnline: alive((input) => this.runOnline(l, input)),
@@ -536,10 +540,28 @@ export class WorkspaceTasks {
     if (sha) { rec.head = sha; saveTask(rec); }
     return sha;
   }
+  /** Each command counts with its last outcome on this version of the files, so a narrower run that passes does not hide the one that failed. */
+  private async noteTest(l: Live, command: string, passed: boolean): Promise<void> {
+    const { rec } = l;
+    const tree = rec.git ? await workingTree(l.sandbox!) : '';
+    const name = visible(command.trim(), true).replace(/\s*\n\s*/g, ' ; ');
+    const others = rec.tests?.tree === tree ? rec.tests.runs.filter((t) => t.command !== name) : [];
+    const runs = [...others, { command: name, passed }];
+    if (runs.length > MAX_TESTS) runs.splice(Math.max(0, runs.findIndex((t) => t.passed)), 1);
+    rec.tests = { tree, runs };
+  }
+  /** What the owner and the chat read about the tests: every command and how it ended. */
+  private testLines(rec: TaskRecord, tests: 'passed' | 'failed' | 'not_run'): string[] {
+    const locale = this.host.locale();
+    if (tests === 'not_run') return [say(locale, 'testsNone')];
+    const runs = [...rec.tests!.runs].sort((a, b) => Number(a.passed) - Number(b.passed));
+    const line = (t: { command: string; passed: boolean }): string => this.clean(rec, say(locale, t.passed ? 'testsPassed' : 'testsFailed', { x: clip(t.command, 200) }));
+    return [...runs.slice(0, 10).map(line), ...(runs.length > 10 ? [say(locale, 'more', { x: runs.length - 10 })] : [])];
+  }
   /** A test run counts only for exactly the files it saw. */
   private async testsOf(rec: TaskRecord, sha: string | null, signal?: AbortSignal): Promise<'passed' | 'failed' | 'not_run'> {
-    if (!rec.tests || (rec.git && (!sha || await commitTree(taskDir(rec.id), sha, signal) !== rec.tests.tree))) return 'not_run';
-    return rec.tests.passed ? 'passed' : 'failed';
+    if (!rec.tests?.runs?.length || (rec.git && (!sha || await commitTree(taskDir(rec.id), sha, signal) !== rec.tests.tree))) return 'not_run';
+    return rec.tests.runs.every((t) => t.passed) ? 'passed' : 'failed';
   }
 
   private async push(l: Live, input: { branch: string; message: string; signal?: AbortSignal }): Promise<string> {
@@ -562,7 +584,7 @@ export class WorkspaceTasks {
           preview: [
             ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
             ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
-            change.tests === 'not_run' ? say(locale, 'testsNone') : this.clean(rec, say(locale, change.tests === 'passed' ? 'testsPassed' : 'testsFailed', { x: visible(rec.tests!.command) })),
+            ...this.testLines(rec, change.tests),
             ...change.names,
           ].join('\n'),
         }, input.signal);

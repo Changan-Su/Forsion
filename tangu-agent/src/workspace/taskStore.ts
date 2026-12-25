@@ -51,7 +51,8 @@ export interface TaskRecord {
   steps: number;
   /** Events the channel has not confirmed yet, oldest first. */
   unsent: ChannelTaskEvent[];
-  tests?: { tree: string; passed: boolean; command: string };
+  /** Commands run as tests on one version of the files (`tree`, empty in a plain folder), each with its last outcome. */
+  tests?: { tree: string; runs: Array<{ command: string; passed: boolean }> };
   /** Last commit taken over into import.git. */
   head?: string;
   pushed?: { branch: string; sha: string };

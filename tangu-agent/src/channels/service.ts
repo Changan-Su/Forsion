@@ -53,6 +53,7 @@ import {
   cancelBeforeResume, claimReply, dropChannelReplies, dropReply, listOwed, recipientStillBound, recordOwed, releaseReply, resolveOwed, settleReply, stillClaimed,
   type OwedOutcome, type OwedReply,
 } from './owedReplies.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
 import { WorkspaceTasks } from '../workspace/tasks.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
@@ -358,7 +359,7 @@ export class ChannelService {
     this.hostClientTag = normalizeChannelHostClientTag(opts.hostClientTag ?? process.env.TANGU_HOST_CLIENT);
     this.tasks = new WorkspaceTasks({
       kind: this.kind, driver: this.driver, locale: () => this.locale(),
-      createSession: ({ userId, modelId, title, cwd, agentSlug }) => this.createChannelSession(userId, modelId, title, { cwd, agentSlug }),
+      createSession: ({ userId, modelId, title, cwd, agentSlug }) => this.createChannelSession(userId, modelId, title, { cwd, agentSlug }, WORKSPACE_KIND),
       startRun: async (r) => {
         const cfg = parseJson(await deps().state.getAgentConfig(r.sessionId)) || {};
         await createRun({
@@ -681,7 +682,7 @@ export class ChannelService {
   }
 
   /** 在通道工作区新建会话并盖上通道默认(Agent/LLM/画图模型/审批)。 */
-  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }): Promise<string> {
+  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }, kind = 'user'): Promise<string> {
     const st = this.settings();
     const ws = await this.ensureWorkspaceDir();
     if (peer) await fsp.mkdir(peer.cwd, { recursive: true }).catch(() => {});
@@ -691,7 +692,7 @@ export class ChannelService {
     await deps().state.autoCreateSession({ id, userId, appId: profile.appId, title: title || this.opts.sessionTitle, modelId: mid });
     // project_path 让桌面侧栏把它归入通道工作区组;cwd 让 host 执行有真实工作目录。
     // peer 会话 projectless:项目记忆按 project_path 算,不关的话 A 记下的项目事实会进 B 的上下文。
-    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''} WHERE id = ?`, [ws, id]);
+    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''}${kind === 'user' ? '' : ', kind = ?'} WHERE id = ?`, [ws, ...(kind === 'user' ? [] : [kind]), id]);
     const cfg: any = {
       execMode: 'host',
       approvalMode: st.approvalMode,
@@ -706,7 +707,7 @@ export class ChannelService {
   /** 列出该用户本通道工作区下的会话(标注哪个是正在连接的)。 */
   async listProjectSessions(userId: string): Promise<Array<{ id: string; title: string; updated_at: any; connected: boolean; agentSlug: string | null }>> {
     const rows = await query<any[]>(
-      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? ORDER BY updated_at DESC`,
+      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? AND kind = 'user' ORDER BY updated_at DESC`,
       [userId, this.workspaceDir()],
     );
     const binding = await this.activeBinding(userId);

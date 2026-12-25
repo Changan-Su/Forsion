@@ -608,6 +608,46 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
       expect(last(key).result!.tests).toBe(tests);
     }
   });
+  it('a narrower test that passes does not hide the one that failed on the same files', async () => {
+    const { run, handle } = await begin('a', project);
+    const push = async (branch: string): Promise<ChannelApprovalCard> => { const at = cards.length; const p = handle.push!({ branch, message: 'm' }); await until('card', () => cards.length > at); cards[at].respond('reject'); await p; return cards[at].card; };
+    const all = 'test -f fixed.txt'; const lines = (c: ChannelApprovalCard): string[] => c.preview.split('\n').filter((l) => l.startsWith('Tests '));
+    await handle.run!({ command: 'echo 1 > a.txt' });
+    await handle.run!({ command: all, test: true });
+    await handle.run!({ command: 'ls a.txt', test: true });
+    await handle.run!({ command: 'sleep 60', test: true, timeoutMs: 500 });
+    await handle.run!({ command: 'git status' });
+    let card = await push('fix/a');
+    expect(card.change!.tests).toBe('failed');
+    expect(lines(card)).toEqual([`Tests failed: ${all}`, 'Tests failed: sleep 60', 'Tests passed: ls a.txt']);
+    // other files: what ran before says nothing about them
+    await handle.run!({ command: 'echo 2 > fixed.txt' });
+    expect((await push('fix/b')).change!.tests).toBe('not_run');
+    await handle.run!({ command: 'ls missing', test: true }); await handle.run!({ command: all, test: true });
+    expect((await push('fix/c')).change!.tests).toBe('failed');
+    await handle.run!({ command: 'rm fixed.txt' }); await handle.run!({ command: all, test: true });
+    await handle.run!({ command: 'echo 3 > fixed.txt' }); await handle.run!({ command: all, test: true }); await handle.run!({ command: 'ls a.txt', test: true });
+    card = await push('fix/d');
+    expect([card.change!.tests, lines(card)]).toEqual(['passed', [`Tests passed: ${all}`, 'Tests passed: ls a.txt']]);
+    emit(run.runId, 'done', { content: 'All good' });
+    await until('done', () => last('a').state === 'done');
+    expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\nTests passed: ${all}\nTests passed: ls a.txt` });
+  });
+  it('the last run of a command counts, and in a plain folder a failure outlives other commands until the files change', async () => {
+    const { run, handle } = await begin('a', plain);
+    await handle.run!({ command: 'test -f $TMPDIR/ready', test: true });
+    await handle.run!({ command: 'true', test: true });
+    await handle.run!({ command: 'touch $TMPDIR/ready' });
+    await handle.run!({ command: 'true', test: true });
+    emit(run.runId, 'done', { content: 'x' });
+    await until('done', () => last('a').state === 'done');
+    expect(last('a').result).toEqual({ text: 'x\n\nTests failed: test -f $TMPDIR/ready\nTests passed: true', tests: 'failed' });
+    const again = await begin('b', plain);
+    await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true }); await again.handle.run!({ command: 'touch $TMPDIR/ready' }); await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true });
+    emit(again.run.runId, 'done', { content: 'x' });
+    await until('done', () => last('b').state === 'done');
+    expect(last('b').result!.tests).toBe('passed');
+  });
   it('a command that hangs is stopped at its limit and leaves the task usable', async () => {
     const { handle } = await begin('a', project);
     expect(await handle.run!({ command: 'echo begin; sleep 60', timeoutMs: 1500 })).toBe('begin\n\n[Stopped: it reached its time limit]');
