@@ -52,7 +52,7 @@ class NativeBackPlugin : Plugin() {
         }
     }
 
-    /** Follows the gesture itself when the page has given it this back (preview builds only, see NativeSlidePlugin). */
+    /** Follows the gesture itself when the page has given it this back (see NativeSlidePlugin). */
     private val slide get() = bridge.getPlugin("NativeSlide")?.instance as? NativeSlidePlugin
 
     /** Stretches of each edge given to the page, as fractions of the page's height. Main thread only. */

@@ -149,7 +149,7 @@ class NativeChromePlugin : Plugin() {
         } }
     }
 
-    /** The system-driven page switch (preview builds only, see NativeSlidePlugin). It displaces the bars and the WebView. */
+    /** The system-driven page switch (see NativeSlidePlugin). It displaces the bars and the WebView. */
     private val slide get() = bridge.getPlugin("NativeSlide")?.instance as? NativeSlidePlugin
     /** Now, or once they are back in place: a bar that changes on the way would report where it is passing through. */
     private fun still(block: () -> Unit) { slide?.whenStill(block) ?: block() }

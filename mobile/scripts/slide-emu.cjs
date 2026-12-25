@@ -2,11 +2,13 @@
 /**
  * Session list ↔ chat on the emulator: the page's own transition against the one the system drives (NativeSlidePlugin).
  *   npm run emu:slide                     (preview build installed: -PnativePreview -PnativePreviewFast; see README)
- *   STEP=probe,smoke,check,compare  REPS=10  OUT=<dir>  PKG=com.forsion.tangu.nativepreview
+ *   A release cannot be measured: its page is closed to a debugger and the native instruments are off.
+ *   STEP=probe,smoke,check,breaks,edges,compare  REPS=10  OUT=<dir>  PKG=com.forsion.tangu.nativepreview
  *
  * probe    how long one window capture takes on each level, and the captured pictures (OUT/probe-*.png)
- * smoke    the short round: the row on the Me page, open, key, edge swipe, then the web way; a picture of each
- * check    every way in and out, and the ways a slide can be interrupted: afterwards nothing may be left on screen
+ * smoke    the short round: open, key, edge swipe, then the web way; a picture of each
+ * check    every way in and out, by the system and by the page
+ * breaks   the ways a slide can be interrupted or refused, the renderer's death last: afterwards nothing may be left on screen
  * edges    the edge swipe over and over, taken back and let go, REPS times each: how each one ended
  * compare  the same chat opened and left again, the two ways taking turns, REPS times each → the native side's own frame
  *          records (`adb logcat -s ForsionSlide`) as a table. Not `emu:perf`: that one counts the page's frames and
@@ -21,7 +23,7 @@ const path = require('node:path')
 const PKG = process.env.PKG || 'com.forsion.tangu.nativepreview'
 const ACTIVITY = `${PKG}/com.forsion.tangu.AppActivity`
 const OUT = path.resolve(process.env.OUT || path.join(__dirname, '../outputs/slide-emu'))
-const STEPS = (process.env.STEP || 'probe,check,compare').split(',')
+const STEPS = (process.env.STEP || 'probe,check,breaks,compare').split(',')
 const REPS = Number(process.env.REPS || 10)
 const THROTTLE = Number(process.env.THROTTLE || 1) // compare: the page's main thread this many times slower, closer to a phone
 const load = () => os.loadavg()[0].toFixed(1)
@@ -63,6 +65,7 @@ function installStub(cdp) {
   return cdp.send('Fetch.enable', { patterns: ['*api.forsion.net*', '*api.github.com*'].map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) })
 }
 
+const BANNER = { id: 'slide', source: 'Forsion', text: 'A notification', theme: { dark: false, ...Object.fromEntries(['background', 'surface', 'border', 'onAccent'].map((k) => [k, '#ffffff'])), ...Object.fromEntries(['text', 'muted', 'accent', 'danger'].map((k) => [k, '#333333'])) } }
 const NAV = "document.querySelector('.mb-shell')?.dataset.nav || ''"
 const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-id="slide-s${i}"]')`
 
@@ -74,6 +77,16 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   h.adb('shell', 'am', 'start', '-n', ACTIVITY)
   const cdp = await h.connect(PKG, Number(process.env.CDP_PORT || 9343), 60000) // adb keeps one forward per host port: two runs on one machine need two ports
   await cdp.send('Page.enable')
+  // The page's own transition, reported to the native log so that both ways are read off the same clock. A drag's last
+  // stretch (its transition is inline) does not count.
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (window === top) {
+    const wall = (e) => Date.now() - (performance.now() - e.timeStamp)
+    const main = (e) => (e.propertyName === 'transform' && e.target?.classList?.contains('mb-main') && e.target.closest('.mb-shell[data-list-first]') ? e.target : null)
+    let start = 0
+    document.addEventListener('transitionstart', (e) => { const el = main(e); if (el) start = el.style.transition ? 0 : wall(e) })
+    document.addEventListener('transitionend', (e) => { const el = main(e); if (!el || !start) return
+      Capacitor.Plugins.NativeSlide.mark({ direction: el.closest('.mb-shell').dataset.nav === 'list' ? 'back' : 'open', start, end: wall(e) }); start = 0 })
+  }` })
   const errors = []
   cdp.on('Runtime.exceptionThrown', (e) => errors.push(e.exceptionDetails?.exception?.description || e.exceptionDetails?.text || '?'))
   // The first start after an install on a cold emulator can keep the page's main thread busy past one command's 20 s.
@@ -128,7 +141,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     const back = async () => { h.key(4); if (!(await nav('list'))) throw new Error('back did not reach the list'); await h.pause(900) }
 
     const slow = (on) => cdp.eval(`(() => { const st = document.querySelector('.mb-shell').style; ${on ? "st.setProperty('--mb-dur', '3s')" : "st.removeProperty('--mb-dur')"}; return true })()`)
-    const drive = (v) => cdp.eval(`(localStorage.setItem('forsion_slide_driver', '${v}'), true)`)
+    const drive = (v) => cdp.eval(`Capacitor.Plugins.NativeSlide.bench({ off: ${v === 'page'}, blind: ${v === 'blind'} }).then(() => true)`)
     const cell = async (id) => { const n = h.byId(h.nodes(), `nativeChrome.space.${id}`); if (!n) throw new Error(`no dock cell ${id}`); h.tapNode(n); await h.pause(900) }
     const barBack = async () => { const n = h.byId(h.nodes(), 'nativeChrome.left'); if (!n) throw new Error('no back button in the capsule'); h.tapNode(n) }
     const tapRow = () => h.tapAt(rowAt.x, rowAt.y)
@@ -191,7 +204,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       h.adb('shell', [`input motionevent DOWN 2 ${y}`, ...moves, `input motionevent UP ${x(way === 'cancel' ? 0.01 : 0.55)} ${y}`].join('; '))
       if (picture) h.adb('pull', '/data/local/tmp/slide-edge.png', path.join(OUT, `mid-edge-${way}.png`))
     }
-    const wantsEdge = STEPS.some((x) => x === 'smoke' || x === 'check' || x === 'edges')
+    const wantsEdge = STEPS.some((x) => x === 'smoke' || x === 'check' || x === 'breaks' || x === 'edges')
     const buttons = wantsEdge && h.adb('shell', 'settings', 'get', 'secure', 'navigation_mode').trim() !== '2'
     if (buttons) { h.adb('shell', 'cmd', 'overlay', 'enable', 'com.android.internal.systemui.navbar.gestural'); await h.pause(4000) }
 
@@ -199,28 +212,13 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       try { await reset(level); await h.pause(1000); await probe(level) } catch (e) { failed++; console.log(`FAIL probe ${level}: ${e.message}`) }
     }
 
-    /** The row on the Me page: there, tapped, and says what it switched to. */
-    const flip = async (to) => {
-      await cell('@me')
-      const row = "document.querySelector('.pp-row[data-row=\"slide-driver\"]')"
-      if (!(await h.waitPage(cdp, `!!${row}`, 5000))) throw new Error('no such row on the Me page')
-      await cdp.eval(`(${row}.scrollIntoView({ block: 'center' }), true)`)
-      if ((await cdp.eval("localStorage.getItem('forsion_slide_driver') || 'system'")) !== to) { const at = await point(row); h.tapAt(at.x, at.y); await h.pause(500) }
-      h.screenshot(OUT, `me-${to}`)
-      const now = await cdp.eval(`localStorage.getItem('forsion_slide_driver') + ' | ' + ${row}.innerText.replace(/\\n/g, ' ')`)
-      console.log(`       the row: ${now}`)
-      if (!now.startsWith(to)) throw new Error(`the row did not switch to ${to}: ${now}`)
-      await cell('tangu')
-    }
     if (STEPS.includes('smoke')) {
-      await check('the row on the Me page', async () => { await cdp.eval("(localStorage.setItem('forsion_slide_driver', 'page'), true)"); await flip('system') }, 'list', { from: 'list' })
       await drive('system')
       await check('open by tapping the row', async () => tapRow(), 'detail', { from: 'list', by: 'system', end: 'done' })
       await check('back by the key', async () => h.key(4), 'list', { from: 'detail', by: 'system', end: 'done' })
       await check('open, slowed down', pictured(async () => tapRow(), 'mid-system-open'), 'detail', { from: 'list', dur: true, by: 'system', end: 'done' })
       await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', by: 'system', end: 'done' })
       await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
-      await check('switched to the web way', async () => flip('page'), 'list', { from: 'list' })
       await drive('page')
       await check('web way: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
       await check('web way: back', barBack, 'list', { from: 'detail', by: 'page' })
@@ -237,6 +235,19 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       // From Android 14 on the back key is a gesture too (its own spring, `--mb-dur` does not reach it): what has to be caught
       // half way starts from the capsule.
       await check('back, slowed down', pictured(barBack, 'mid-system-back'), 'list', { from: 'detail', dur: true, ...K })
+      await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', ...K })
+      await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
+      await check('edge swipe right after that', async () => edge('commit'), 'list', { by: 'system', end: 'done' })
+      await check('a flick from the edge', async () => h.adb('shell', 'input', 'swipe', '2', String(Math.round(size[1] / 2)), String(Math.round(size[0] * 0.6)), String(Math.round(size[1] / 2)), '90'), 'list', { from: 'detail', by: 'system' })
+      await drive('page')
+      await check('switched off: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
+      await check('switched off: back', barBack, 'list', { from: 'detail', by: 'page' })
+      await check('switched off: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })
+      await check('switched off: open, slowed down', pictured(async () => tapRow(), 'mid-page-open'), 'detail', { from: 'list', dur: true, by: 'page' })
+      await drive('system')
+    }
+    if (STEPS.includes('breaks')) {
+      await drive('system')
       await check('back again half way', async () => { await barBack(); await h.pause(900); h.key(4); await h.pause(1500) }, '', { from: 'detail', dur: true, by: 'system' })
       h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1200) // that second back may have left the app
       await check('a touch half way', async () => { tapRow(); await h.pause(900); h.tapAt(Math.round(size[0] / 2), Math.round(size[1] * 0.45)) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'touch' })
@@ -252,15 +263,18 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       h.adb('shell', 'settings', 'put', 'system', 'user_rotation', '0')
       h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', auto)
       await check('leave the app half way and return', async () => { await barBack(); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { from: 'detail', dur: true, by: 'system', end: 'paused' })
-      await check('edge swipe, let go', async () => edge('commit', true), 'list', { from: 'detail', ...K })
-      await check('edge swipe, taken back', async () => edge('cancel', true), 'detail', { from: 'detail', by: 'system', end: 'cancelled' })
-      await check('edge swipe right after that', async () => edge('commit'), 'list', { by: 'system', end: 'done' })
-      await check('a flick from the edge', async () => h.adb('shell', 'input', 'swipe', '2', String(Math.round(size[1] / 2)), String(Math.round(size[0] * 0.6)), String(Math.round(size[1] / 2)), '90'), 'list', { from: 'detail', by: 'system' })
-      await drive('page')
-      await check('switched off: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
-      await check('switched off: back', barBack, 'list', { from: 'detail', by: 'page' })
-      await check('switched off: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })
-      await check('switched off: open, slowed down', pictured(async () => tapRow(), 'mid-page-open'), 'detail', { from: 'list', dur: true, by: 'page' })
+      await check('many taps', async () => { for (let i = 0; i < 3; i++) { tapRow(); await barBack().catch(() => {}) } await h.pause(800) }, '', { from: 'list', by: 'system' })
+      await check('another Space half way', async () => { await barBack(); await h.pause(900); await cell('@apps'); await h.pause(800); await cell('tangu') }, 'list', { from: 'detail', dur: true, by: 'system', end: 'touch' })
+      await check('another app on top half way', async () => { tapRow(); await h.pause(900); h.adb('shell', 'am', 'start', '-a', 'android.settings.SETTINGS'); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'paused' })
+      await check('a reload half way', async () => { await barBack(); await h.pause(900); await cdp.send('Page.reload'); await h.pause(4000); await h.waitPage(cdp, `!!${ROW(3)}`, 30000) }, '', { from: 'detail', dur: true, by: 'system', end: 'reload' })
+      await check('a notification banner up', async () => {
+        await cdp.eval(`Capacitor.Plugins.NativeChrome.setBanner({ banner: ${JSON.stringify(BANNER)} }).then(() => true)`)
+        await h.pause(700); tapRow(); await h.pause(1200)
+        await cdp.eval('Capacitor.Plugins.NativeChrome.setBanner({ banner: null }).then(() => true)'); await h.pause(500)
+      }, 'detail', { from: 'list', by: 'page' })
+      await drive('blind')
+      await check('no picture: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
+      await check('no picture: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })
       await drive('system')
     }
     if (buttons) h.adb('shell', 'cmd', 'overlay', 'disable', 'com.android.internal.systemui.navbar.gestural')
@@ -297,13 +311,23 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       }
       await drive('system')
       const mid = (rows, k) => { const v = rows.map((r) => Number(r[k])).filter(Number.isFinite).sort((a, b) => a - b); return v.length ? `${v[v.length >> 1]} (${v[0]}–${v[v.length - 1]})` : '-' }
-      const COLS = [['n', (r) => r.length], ['lift → moving ms', (r) => mid(r, 'lift')], ['frames', (r) => mid(r, 'frames')], ['longest gap ms', (r) => mid(r, 'maxGap')], ['gaps > 25 ms', (r) => mid(r, 'over25')], ['capture ms', (r) => mid(r, 'capture')], ['new frame ms', (r) => mid(r, 'wait')], ['board used', (r) => r.filter((x) => x.board === '1').length]]
+      const COLS = [['n', (r) => r.length], ['lift → moving ms', (r) => mid(r, 'lift')], ['frames', (r) => mid(r, 'frames')], ['longest gap ms', (r) => mid(r, 'maxGap')], ['gaps > 25 ms', (r) => mid(r, 'over25')], ['capture ms', (r) => mid(r, 'capture')], ['new frame ms', (r) => mid(r, 'wait')], ['board used', (r) => ['list', 'plain'].map((k) => `${k} ${r.filter((x) => x.board === k).length}`).join(', ')], ['page changed ms', (r) => mid(r, 'page')]]
       const table = [`| median (min–max) | ${COLS.map((c) => c[0]).join(' | ')} |`, `|---|${COLS.map(() => '---').join('|')}|`,
         ...['page open', 'system open', 'page back', 'system back'].map((k) => `| ${k} | ${COLS.map((c) => (got[k] ? c[1](got[k]) : '-')).join(' | ')} |`)].join('\n')
       if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
       console.log(`load ${before} → ${load()} · page slowed down ${THROTTLE}×\n${table}`)
       fs.writeFileSync(path.join(OUT, 'compare.md'), `load ${before} → ${load()}\n\n${table}\n`)
       fs.writeFileSync(path.join(OUT, 'compare.json'), JSON.stringify(got, null, 1))
+    }
+    if (STEPS.includes('breaks')) {
+      // The renderer dies half way. Android ends an app whose WebView lost its renderer; what counts is the start after it.
+      await reset('detail'); await slow(true); await barBack(); await h.pause(900)
+      cdp.send('Page.crash').catch(() => {})
+      await h.pause(2500)
+      const left = h.adb('shell', `pidof ${PKG} || echo gone`).trim()
+      h.adb('shell', 'am', 'force-stop', PKG); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(3000)
+      h.screenshot(OUT, 'after-crash')
+      console.log(`crash    after the renderer's death: ${left === 'gone' ? 'the app ended' : `still there (${left})`}; started again, see after-crash.png`)
     }
   } finally {
     await cdp.eval(`(async () => { const P = Capacitor.Plugins.Preferences; ${saved.token ? `await P.set({ key: 'forsion_token', value: ${JSON.stringify(saved.token)} })` : "await P.remove({ key: 'forsion_token' })"}; ${saved.onboarding ? '' : "localStorage.removeItem('forsion_tangu_onboarding_done');"} return true })()`).catch(() => {})

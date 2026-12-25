@@ -47,8 +47,8 @@ public class AppActivity extends BridgeActivity {
         registerPlugin(NativeChromePlugin.class);
         // 系统返回手势的过程(Android 14 起才有)与「再返回一次退出」的提示;一下返回做什么仍在页面里定(MobileRoot)。
         registerPlugin(NativeBackPlugin.class);
-        // 会话列表 ↔ 对话的整屏切换由系统推动(试用,只在并装预览包里;没注册时页面照旧走自己的过渡动画)。
-        if (BuildConfig.NATIVE_PREVIEW) registerPlugin(NativeSlidePlugin.class);
+        // 会话列表 ↔ 对话的整屏切换由系统推动;它不接的时候页面走自己的过渡动画。
+        registerPlugin(NativeSlidePlugin.class);
         // 系统文件选择器:原生半屏里点「添加文件」时 WebView 没有用户激活,<input type=file>.click() 会被 Chromium 静默丢掉。
         registerPlugin(NativeFilePickerPlugin.class);
         // 分享到 Forsion:系统分享面板送来的文字 / 文件(清单里 AppActivity 的 SEND / SEND_MULTIPLE 过滤器)。

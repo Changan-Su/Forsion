@@ -187,7 +187,7 @@ function useBrowserBack(): void {
  *  Manifest 已开 enableOnBackInvokedCallback(Capacitor App 插件走 androidx OnBackPressedDispatcher,自动桥到新 API)。
  *  手势进行中(Android 14 起系统才报,见 nativeBack.ts):这一下返回要是「滑开 / 收起一侧面板」(回列表、关抽屉),
  *  面板跟着手指走,和页内横滑同一个画法(lcl 的 drawerPreview);别的返回(关浮层、页内后退、回主页)过程中不动。
- *  预览包里选了「系统」切换时,回列表那种由原生跟手(lcl 的 pageSlideBack,进度不经过这里),接不了再用 drawerPreview。
+ *  回列表那种由安卓原生跟手(lcl 的 pageSlideBack,进度不经过这里),接不了再用 drawerPreview。
  *  从白板画布的边上起笔被系统当成返回时,这一下什么都不做、也不画预览(boardEdge.ts)。
  *  ⚠️ 系统自己的「返回桌面」预览动画在这里**不会出现**(2026-10-13 模拟器实测,Android 15):返回回调一直启用着,
  *     系统就不画预览,连链底那一档也不画 —— 挂起是我们自己调 minimizeApp 做的。 */
