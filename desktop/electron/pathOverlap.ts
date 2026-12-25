@@ -124,8 +124,8 @@ export interface DirectoryIdentity { dev: number; ino: number; birthtimeMs?: num
 export interface ReservedRoot { root: string; identity?: DirectoryIdentity }
 
 /** Could `current` be the directory a reservation recorded? Without a volume id the device number must match too.
- *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide: a false hit only
- *  refuses a registration. Both sides stay JS numbers: the saved one was already rounded when written, so a bigint read
+ *  With one (dev numbers change across reboots and it cannot be read here) inode + birth time decide. A false hit refuses
+ *  a registration, stops an old sync row from running, or leaves a row out of the retirement facts. Both sides stay JS numbers: the saved one was already rounded when written, so a bigint read
  *  here would never match a large ID. */
 function mayBeReservedDirectory(saved: DirectoryIdentity, current: { dev: number; ino: number; birthtimeMs: number }): boolean {
   return saved.ino === current.ino
@@ -146,20 +146,26 @@ export function hasUnlocatedReservation(reserved: readonly ReservedRoot[]): bool
 
 /**
  * Is `root` (or a directory it sits in) a reserved directory by identity, whatever path it has now (moved, renamed, aliased)?
- * Missing roots can still match a live ancestor. An unresolvable path counts as a match (fail closed).
+ * Missing roots can still match a live ancestor. 'unknown' = no match found, but the path or one of its levels is unreadable.
  */
-export function sameReservedDirectory(root: string, reserved: readonly ReservedRoot[]): boolean {
+export function reservedDirectoryMatch(root: string, reserved: readonly ReservedRoot[]): 'same' | 'none' | 'unknown' {
   const saved = reserved.map((r) => r.identity).filter((v): v is DirectoryIdentity => v !== undefined)
-  if (!saved.length) return false
+  if (!saved.length) return 'none'
   const physical = realPathLoose(root)
-  if (!physical) return true
+  if (!physical) return 'unknown'
+  let unsure = false
   for (let cur = physical; ; cur = dirname(cur)) {
     let st: Stats | undefined
     try { st = statSync(cur, { throwIfNoEntry: false }) } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unsure = true
     }
-    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return true
-    if (dirname(cur) === cur) return false
+    if (st && saved.some((id) => mayBeReservedDirectory(id, st))) return 'same'
+    if (dirname(cur) === cur) return unsure ? 'unknown' : 'none'
   }
+}
+
+/** For admission and the old engine mask: what cannot be read counts as a match (fail closed). */
+export function sameReservedDirectory(root: string, reserved: readonly ReservedRoot[]): boolean {
+  return reservedDirectoryMatch(root, reserved) !== 'none'
 }

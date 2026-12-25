@@ -19,10 +19,10 @@ import { readConfig, readConfigStrict, readEntrySyncSnapshotStrict, looseConfigR
 import { legacyCloudVaultDir, unscopedCloudVaultDir } from './amadeus/cloudPaths'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { forsionHomeDir } from './forsionHome'
-import { hasUnlocatedReservation, readLegacyCutoverRoots, sameReservedDirectory, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
+import { hasUnlocatedReservation, readLegacyCutoverRoots, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
 import { syncRootRevision } from './syncRootAdmission'
 import { isDeepStrictEqual } from 'node:util'
-import { pathRelation } from './pathOverlap'
+import { pathRelation, reservedDirectoryMatch } from './pathOverlap'
 import { validateSyncTargets } from './syncTargetsStore'
 
 export const RETIREMENT_FACTS_UNREADABLE = 'legacy-retirement-facts-unreadable'
@@ -131,8 +131,9 @@ async function collect({ txId, accountId, workspaceDir, configPaths }: LegacyRet
     const relations = ownRoots.map((reserved) => pathRelation(root, reserved))
     if (relations.some((r) => r !== 'none' && r !== 'unknown')) continue
     // The mask may drop a row it cannot place; here that would hide a writer from protectedRoots.
-    if (relations.includes('unknown')) fail()
-    if (!sameReservedDirectory(root, own)) writers.push(root)
+    const match = reservedDirectoryMatch(root, own)
+    if (relations.includes('unknown') || match === 'unknown') fail()
+    if (match === 'none') writers.push(root)
   }
 
   const { legacy, targets } = configPaths()

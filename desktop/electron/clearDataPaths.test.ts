@@ -65,6 +65,26 @@ describe('app:clearData 要删的路径', () => {
     })
   })
 
+  it('distinguishes adjacent 64-bit IDs of parent directories in both directions', async () => {
+    const dir = mkUnit(join(H, 'Sample'))
+    const target = join(dir, 'home')
+    const mount = join(T, 'mount')
+    const protectedDir = join(mount, 'data')
+    mkdirSync(protectedDir, { recursive: true })
+    const input = folder(dir, { protectedRoots: [protectedDir] })
+    const refusal = { path: target, reason: 'overlap', with: protectedDir }
+    const base = 2n ** 54n
+    // [one directory, a parent of the other]: the target contains the protected directory, then sits inside it.
+    for (const [self, parent] of [[target, mount], [protectedDir, H]]) {
+      const ids = new Map<string, bigint | Error>([[self, base], [parent, base + 1n]])
+      await withFileIds(ids, (rules) => {
+        expect(rules.clearDataPaths(input).refused).toEqual([])
+        ids.set(parent, base)
+        expect(rules.clearDataPaths(input).refused).toContainEqual(refusal)
+      })
+    }
+  })
+
   it('要护住的目录或它的上级读不到编号 → 当成沾边,不当成不相干', async () => {
     const dir = mkUnit(join(H, 'Sample'))
     const target = join(dir, 'home')
