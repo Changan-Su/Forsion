@@ -837,6 +837,7 @@ export async function activateAllPlugins(onActivate?: (id: string) => void): Pro
       onActivate?.(id); // 启动阶段标记:某个插件的 import/activate 吊死时,standalone 能说出是谁
       await startEntry(e);
     }
+    onActivate?.('(reconcile)'); // 收敛不属于最后激活的那个插件,单独记一段
     await reconcile();
   });
   return attachHostRouters;

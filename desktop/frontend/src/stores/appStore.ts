@@ -621,6 +621,8 @@ export const useApp = create<AppState>((set, get) => ({
     void refreshDesktopRelay().then((changed) => { if (changed) restoreSessionBindings() })
     if (stored?.mode === 'managed') {
       if (stored.backendState?.state === 'ready') void get().connect(merged)
+      // 已经判了起不来(重载窗口 / 之后新开的窗口):不会再有广播来纠正,写成「启动中」就永远停在那里
+      else if (stored.backendState?.state === 'crashed') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited') })
       else if (get().connState !== 'ok') set({ connState: 'idle', connMessage: t('app.managedBackendStarting') })
       armRetry(0)
     } else if (merged.token) {

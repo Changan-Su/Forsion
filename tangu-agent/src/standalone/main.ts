@@ -41,6 +41,7 @@ import { amadeusSealRoute } from './amadeusSealRoute.js';
 import { attachRealtimeVoice } from '../services/realtimeVoice.js';
 
 import { printEffectiveConfig } from './diagnostics.js';
+import { createBootTimer } from './bootTimer.js';
 import { announceReady } from './readyLine.js';
 
 /** 引擎版本标识:优先构建注入的 TANGU_WORKER_VERSION(git sha / build id,见 Dockerfile.standalone),
@@ -55,6 +56,11 @@ function engineVersion(): string {
 
 /** 启动走到哪一步了(见 main 里的 exit 监听);listen 回调里置 'ready'。 */
 let bootPhase = 'config';
+const bootTimer = createBootTimer();
+function enterPhase(phase: string): void {
+  bootPhase = phase;
+  bootTimer.enter(phase);
+}
 
 /**
  * 多账号模式(TANGU_MULTI_ACCOUNT=1,真实环境变量):一个进程服务多个账号(standalone/multiAccount.ts)。
@@ -107,7 +113,7 @@ async function main(): Promise<void> {
   // `tangu login <provider>`(xAI 等 OAuth 直连)的凭证同样接进 registry——与 TUI 对齐,
   // 桌面端 managed 后端登录 provider 后即可用 <providerId>/<model>。
   // 走 oauthProviders 字段(loadProviders 合并时优先级最低,显式配置覆盖订阅登录)。
-  bootPhase = 'oauth-providers';
+  enterPhase('oauth-providers');
   try {
     cfg.oauthProviders = await loadOAuthDirectProviders();
   } catch {
@@ -119,16 +125,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  bootPhase = 'sandbox-probe';
+  enterPhase('sandbox-probe');
   const sandboxMode = await resolveSandboxMode(cfg);
-  bootPhase = 'sqlite';
+  enterPhase('sqlite');
   const { host, runBaseSchema, storage } = await setupHost(cfg);
   await runBaseSchema(); // base schema 先于 runMigration(后者对 chat_sessions 做 ALTER)
   const { brain, providers } = buildBrain(cfg, { managedByDesktop: hostShutdown });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
   const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });
-  bootPhase = `mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`; // 唯一全由用户配置决定的启动步骤,点名是哪几个
+  enterPhase(`mcp(${enabledServers(loadMcpConfig()).map(([name]) => name).join(', ') || '无'})`); // 唯一全由用户配置决定的启动步骤,点名是哪几个
   await mcp.start();
   bindPluginMcp(mcp); // 插件自带的 MCP server(manifest mcpServers)随插件启停加进 / 移出这个 manager
 
@@ -136,7 +142,7 @@ async function main(): Promise<void> {
   const engines = createEngineManager();
 
   // 内置技能首启播种进 ~/.tangu/skills(像 Claude/Codex 落用户家目录,可见可改;已存在跳过,best-effort)。
-  bootPhase = 'seed-skills';
+  enterPhase('seed-skills');
   await seedBuiltinSkills().catch(() => {});
   // 同理播种一条示例自定义命令进 ~/.tangu/commands/(目录已存在就跳过,不覆盖用户的)。
   seedExampleCommand();
@@ -150,11 +156,11 @@ async function main(): Promise<void> {
     mcp,
     engines,
   });
-  bootPhase = 'plugins';
-  const mountPluginRoutes = await activateAllPlugins((id) => { bootPhase = `plugin:${id}`; });
+  enterPhase('plugins');
+  const mountPluginRoutes = await activateAllPlugins((id) => enterPhase(`plugin:${id}`));
   mountPluginRoutes({ userRouter: mod.userRouter, dataRouter: mod.dataRouter, adminRouter: mod.adminRouter });
 
-  bootPhase = 'migration';
+  enterPhase('migration');
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
   mod.startBackgroundTasks();
@@ -196,9 +202,9 @@ async function main(): Promise<void> {
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
 
-  bootPhase = 'listen';
+  enterPhase('listen');
   const server = app.listen(cfg.port, cfg.host, () => {
-    bootPhase = 'ready';
+    enterPhase('ready');
     const address = server.address();
     const port = address && typeof address === 'object' ? address.port : cfg.port;
     // Embedded hosts use port 0 and IPC readiness, avoiding a probe/listen race.
@@ -207,6 +213,7 @@ async function main(): Promise<void> {
     announceReady({ host: cfg.host, port, version });
     phoneHuman?.ready();
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
+    console.log(`[tangu] 启动耗时 ${bootTimer.summary()}`);
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
       console.log(`[tangu] 直连 provider: ${providers.map((p) => p.providerId).join(', ')}(其余 LLM 走 Forsion 托管面)`);
