@@ -12,6 +12,7 @@ import { createLocalVault, type LocalVault } from '../../unit/localVault'
 import { createRuntime } from '../../unit/plugins/amadeus/runtime'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
 import { VaultIndex } from './amadeus/fs/vaultIndex'
+import { VaultWatcher } from './amadeus/fs/watcher'
 
 const execute = promisify(execFile)
 const EVENTS = JSON.stringify({ version: 2, name: 'Events', columns: [{ id: 'title', name: 'Title', type: 'text' }, { id: 'when', name: 'When', type: 'calendarDate' }], rows: [] })
@@ -258,6 +259,15 @@ it('checks a queued member save after the text lock and drops it on revocation',
 describe('index rebuilds while files keep arriving', () => {
   const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
   afterEach(() => { vi.restoreAllMocks() })
+  /** Files written here announce themselves: a busy macOS drops file events, and these tests are about what follows one. */
+  let announce: () => void
+  beforeEach(() => {
+    vi.spyOn(VaultWatcher.prototype, 'start').mockImplementation(function (this: VaultWatcher) {
+      announce = (this as unknown as { onStructureChange: () => void }).onStructureChange
+    })
+    vi.spyOn(VaultWatcher.prototype, 'ready').mockResolvedValue()
+  })
+  const arrive = async (root: string, name: string, text: string) => { await writeFile(join(root, name), text); announce() }
   /** Rebuilds that take `ms`, as a large vault on a small machine does; the real one still runs. */
   function slowRebuilds(ms: number) {
     const build = VaultIndex.prototype.build, runs: { from: number; to: number }[] = []
@@ -277,11 +287,11 @@ describe('index rebuilds while files keep arriving', () => {
     vault.onEvent((channel) => { if (channel === IPC.structureChange) events.push(Date.now()) })
     const from = Date.now()
     for (let i = 0; Date.now() - from < 4000; i++) { // one burst every 100 ms: slower rebuilds than bursts
-      await writeFile(join(root, `Note ${i}.md`), `body ${i}`)
+      await arrive(root, `Note ${i}.md`, `body ${i}`)
       if (i % 5 === 0) { const asked = Date.now(); void vault.call(IPC.restoreVault, []).then(() => { waits.push(Date.now() - asked) }) }
       await pause(100)
     }
-    await writeFile(join(root, 'Last.md'), 'needle-in-the-last-file')
+    await arrive(root, 'Last.md', 'needle-in-the-last-file')
     const written = Date.now()
     await vi.waitFor(async () => {
       expect(JSON.stringify(await vault.call(IPC.search, ['needle-in-the-last-file']))).toContain('Last')
@@ -296,10 +306,10 @@ describe('index rebuilds while files keep arriving', () => {
   it('rebuilds again for a file that arrives while a rebuild is running', async () => {
     const vault = await open(), root = vault.root()!
     const runs = slowRebuilds(600)
-    await writeFile(join(root, 'First.md'), 'first')
+    await arrive(root, 'First.md', 'first')
     await vi.waitFor(() => expect(runs.length).toBe(1), { timeout: 3000, interval: 10 })
     await pause(300) // the real rebuild has read the folder by now
-    await writeFile(join(root, 'Second.md'), 'needle-in-the-second-file')
+    await arrive(root, 'Second.md', 'needle-in-the-second-file')
     await vi.waitFor(async () => {
       expect(JSON.stringify(await vault.call(IPC.search, ['needle-in-the-second-file']))).toContain('Second')
     }, { timeout: 8000, interval: 100 })
@@ -309,11 +319,11 @@ describe('index rebuilds while files keep arriving', () => {
   it('indexes a single file soon when the last slow rebuild was a while ago', async () => {
     const vault = await open(), root = vault.root()!
     const runs = slowRebuilds(800)
-    await writeFile(join(root, 'First.md'), 'first')
-    await vi.waitFor(() => expect(runs[0]?.to).toBeGreaterThan(0), { timeout: 4000, interval: 10 })
+    await arrive(root, 'First.md', 'first')
+    await vi.waitFor(() => expect(runs[0]?.to ?? 0).toBeGreaterThan(0), { timeout: 4000, interval: 10 })
     await pause(2700) // longer than the rest after that rebuild
     const written = Date.now()
-    await writeFile(join(root, 'Later.md'), 'later')
+    await arrive(root, 'Later.md', 'later')
     await vi.waitFor(() => expect(runs.length).toBe(2), { timeout: 5000, interval: 10 })
     expect(runs[1].from - written).toBeLessThan(1500) // a full rest would be 2400 ms or more
   }, 20_000)
