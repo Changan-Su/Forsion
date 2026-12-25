@@ -104,11 +104,14 @@ describe('grants', () => {
   });
   it('a message taken by an engine that died before the chat run existed can come again; any other cannot', async () => {
     const made = offer('a') as { id: string };
-    expect(await tasks.abandoned('a')).toBe(false); // this engine is alive
+    const host = (tasks as any).host;
+    host.runLive = async () => null;
+    expect(await tasks.abandoned('a')).toBe(false); // this engine is alive and may be about to write the chat run
+    host.runLive = async () => true;
     const file = path.join(taskDir(made.id), 'task.json');
     writeFileSync(file, JSON.stringify({ ...readTask(made.id)!, engine: '999999:1' }));
     expect(await tasks.abandoned('a')).toBe(false); // its chat run is there and is picked up from the queue
-    (tasks as any).host.runLive = async () => null;
+    host.runLive = async () => null;
     expect(await tasks.abandoned('a')).toBe(true);
     expect(offer('a')).toEqual({ id: made.id });
   });
