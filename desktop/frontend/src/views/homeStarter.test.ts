@@ -8,13 +8,14 @@ import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 type Cards = DashboardRecipe['cards']
 const engine = vi.hoisted(() => ({
   files: {} as Record<string, string>, bases: {} as Record<string, any>, writes: 0,
-  known: true, unreadable: false, reject: '' as '' | 'before' | 'after', second: undefined as undefined | ((id: string, options: any) => string),
+  known: true, unreadable: false, reject: '' as '' | 'before' | 'after', before: undefined as undefined | (() => void), second: undefined as undefined | ((id: string, options: any) => string),
 }))
 const version = (text: string) => createHash('sha256').update(text).digest('hex')
 vi.mock('../services/backendService', () => ({
   homeBase: async (_: unknown, name: string) => {
     if (engine.unreadable) throw Error('Unreadable base')
-    return engine.known ? { known: true, base: engine.bases[name] ?? null } : { file: null }
+    engine.before?.()
+    return engine.known ? { known: true, page: version(engine.files[name]), base: engine.bases[name] ?? null } : { file: null }
   },
   readHomeDashboard: async (_: unknown, _owner: string, name: string) => name in engine.files ? { text: engine.files[name], version: version(engine.files[name]) } : null,
   saveHomeDashboard: async (_: unknown, _owner: string, name: string, text: string, expected: any) => {
@@ -195,7 +196,7 @@ describe('updateStarter', () => {
     const store: Record<string, string> = {}
     vi.stubGlobal('localStorage', { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v } })
     localStorage.setItem(starterKeyFor('me', 'today'), JSON.stringify({ id: 'pg_x', name }))
-    Object.assign(engine, { files: { [name]: first() }, bases: {}, writes: 0, known: true, unreadable: false, reject: '', second })
+    Object.assign(engine, { files: { [name]: first() }, bases: {}, writes: 0, known: true, unreadable: false, reject: '', before: undefined, second })
   })
 
   it('brings an old untouched home up to date once, naming the new cards', async () => {
@@ -247,16 +248,31 @@ describe('updateStarter', () => {
     expect((await run(() => false)).undo).toBeUndefined()
     expect(engine.writes).toBe(0)
   })
-  it('shows what is on disk after a conflict or a lost answer, then settles on the next open', async () => {
+  it('shows what is on disk when saving keeps failing, and offers the undo when only the answer was lost', async () => {
     engine.reject = 'before'
-    expect((await run()).file.text).toBe(first())
+    expect(await run()).toEqual({ file: { text: first(), version: version(first()) } })
     engine.reject = 'after'
     const lost = await run()
-    expect(lost).toEqual({ file: { text: engine.files[name], version: version(engine.files[name]) } })
-    engine.reject = ''
-    const settled = await run()
-    expect(settled.file).toEqual(lost.file)
-    expect(settled.undo?.text).toBe(first())
+    expect(lost.file).toEqual({ text: engine.files[name], version: version(engine.files[name]) })
+    expect(lost.undo?.text).toBe(first())
     expect(engine.writes).toBe(1)
+  })
+  it('never shows the page from before an update another read or window has just made', async () => {
+    // The file was read first; the update lands before the base is asked for, or before the save.
+    const publish = () => {
+      const text = second('pg_x', { muse: true })
+      engine.files[name] = text
+      engine.bases[name] = { template: 'today', version: 2, options: { calendar: true, muse: true }, text, undo: { text: first(), after: version(text) } }
+    }
+    engine.before = () => { engine.before = undefined; publish() }
+    const early = await run()
+    engine.files[name] = first(); engine.bases = {}
+    let asked = 0
+    const late = await run(() => { if (!asked++) publish(); return true })
+    for (const out of [early, late]) {
+      expect(out.file).toEqual({ text: engine.files[name], version: version(engine.files[name]) })
+      expect(out.undo).toMatchObject({ text: first(), types: ['home-clock'] })
+    }
+    expect(engine.writes).toBe(0)
   })
 })

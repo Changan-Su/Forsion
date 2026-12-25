@@ -3,7 +3,7 @@
  * 先构建:tangu-agent 里 npm ci && npm run build,desktop 里 npm run build。用法:npm run check:homeupdate
  *
  * 缺省夹具:一份从「更早的模板」(版本 0,没有本周日程)做出来的主页,用户加了便签、调过顺序、删了「最近」。
- * 第一次打开时,「这页的底稿是什么」那条 GET 由页面里的替身返回版本 0 的底稿;合并、PUT、旁边的文件、之后的 GET 都是真引擎。
+ * 引擎对它答「没有底稿」,页面里的替身把这个回答换成版本 0 的底稿;合并、PUT、旁边的文件、更新之后的 GET 都是真引擎。
  *   - 盘上:新卡接在末尾,便签 / 顺序 / 大小原样,删掉的「最近」没回来(只在缺省夹具下核)
  *   - 提示条在,网格仍铺到底;重载之后提示条还在,文件没再变
  *   - 撤销:盘上逐字节回到更新前,提示条收走;再重载也不会又加回来
@@ -44,22 +44,25 @@ const FILE = path.join(dir, NAME)
 const PAGE = /^amadeus_page: ([\w-]+)$/m.exec(MINE)[1]
 const disk = () => fs.readFileSync(FILE, 'utf8')
 const order = text => [...text.matchAll(/^ {2}([\w-]+): \[ (\d+), \d+, \d+ \]$/gm)].sort((a, b) => a[2] - b[2]).map(m => m[1])
-const sidecars = () => fs.readdirSync(dir).filter(f => /^\.(base|undo)-/.test(f)).map(f => f.slice(1, 5)).sort().join()
+// 只看这一页的:应用第一次启动会自己建一份「今日安排」,那份也有底稿
+const beside = () => fs.readdirSync(dir).filter(f => /^\.(base|undo)-/.test(f) && f.includes(require('crypto').createHash('sha256').update(PAGE).digest('hex')))
+const sidecars = () => beside().map(f => f.slice(1, 5)).sort().join()
 
 const results = []
 const net = []
 const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? '  ' + detail : ''}`) }
 const ENV = { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: WS, FORSION_DEFAULT_CALENDAR: '', TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION_PORT: String(47000 + Math.floor(Math.random() * 900)) }
 delete ENV.TANGU_BACKEND_URL
-// 替身只在 localStorage 里放着底稿时生效
+// 只在 localStorage 里放着底稿、引擎又确实答「没有底稿」时顶上;同一次打开里更新完再读一遍,拿到的就是真底稿
 const STAND_IN = 'harness.home.base'
 const standIn = key => {
   const real = window.fetch
-  window.fetch = (input, init) => {
+  window.fetch = async (input, init) => {
+    const answer = await real.call(window, input, init)
     const base = localStorage.getItem(key)
-    return base && String(input?.url ?? input).includes('home-dashboards/human?base=1')
-      ? Promise.resolve(new Response(JSON.stringify({ known: true, base: JSON.parse(base) }), { headers: { 'content-type': 'application/json' } }))
-      : real.call(window, input, init)
+    if (!base || !String(input?.url ?? input).includes('home-dashboards/human?base=1')) return answer
+    const body = await answer.json()
+    return new Response(JSON.stringify({ ...body, base: body.base ?? JSON.parse(base) }), { headers: { 'content-type': 'application/json' } })
   }
 }
 
@@ -80,13 +83,15 @@ const standIn = key => {
     await win.waitForFunction(async () => (await window.tangu?.backendStatus?.())?.state === 'ready', null, { timeout: 90000, polling: 500 })
 
     fs.writeFileSync(FILE, MINE)
-    await win.evaluate(({ roots, name, page }) => {
+    // 每次打开前都写:应用自己那份「今日安排」可能建得晚,会盖掉这两条记录
+    const adopt = () => win.evaluate(({ roots, name, page }) => {
       for (const r of roots) localStorage.setItem('forsion.home.default.' + JSON.stringify(['', r]), JSON.stringify({ owner: 'human', name }))
       localStorage.setItem('forsion.home.starter.""', JSON.stringify({ id: page, name }))
     }, { roots: [null, '', WS, path.join(WS, 'Amadeus')], name: NAME, page: PAGE })
     const older = JSON.stringify({ template: 'today', version: 0, options: { calendar: true, muse: false }, text: OLDER, undo: null })
     const useOlder = on => REAL ? undefined : win.evaluate(([key, value]) => { value ? localStorage.setItem(key, value) : localStorage.removeItem(key) }, [STAND_IN, on ? older : ''])
     const open = async () => {
+      await adopt()
       await win.reload()
       await win.waitForSelector('.home-grid', { timeout: 60000 })
       await win.waitForFunction(() => { const g = document.querySelector('.home-grid > div:last-child'); return g && !g.inert }, null, { timeout: 30000 })
@@ -125,7 +130,7 @@ const standIn = key => {
     await open()
     check('重载后不会又加回来', disk() === MINE && (await notice()) === null)
 
-    for (const f of fs.readdirSync(dir)) if (/^\.(base|undo)-/.test(f)) fs.unlinkSync(path.join(dir, f))
+    for (const f of beside()) fs.unlinkSync(path.join(dir, f))
     await useOlder(true)
     await open()
     await useOlder(false)

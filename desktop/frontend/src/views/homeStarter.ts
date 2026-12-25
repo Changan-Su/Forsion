@@ -125,9 +125,10 @@ export type StarterUpdate = { file: HomeFile; undo?: HomeUndo & { types: string[
 /**
  * Bring the home this account was given up to the current template. Any doubt leaves the file alone:
  * a page the app did not hand out, an engine that keeps no bases, an unreadable base, a base from a
- * newer app, a conflicting save. `current` is asked again before writing.
+ * newer app, a conflicting save. `current` is asked again before writing. Opening a home can read it twice
+ * in a row, and other windows open it too, so a file that has moved on is read again, once.
  */
-export async function updateStarter(target: EngineTarget, account: string, name: string, file: HomeFile, current: () => boolean): Promise<StarterUpdate> {
+export async function updateStarter(target: EngineTarget, account: string, name: string, file: HomeFile, current: () => boolean, again = true): Promise<StarterUpdate> {
   const template = (['today', 'writing'] as const).find(t => {
     const own = starterRecord(account, t)
     return own && file.text.startsWith('---\namadeus_page: ' + own.id + '\n')
@@ -137,6 +138,12 @@ export async function updateStarter(target: EngineTarget, account: string, name:
   let recorded
   try { recorded = await homeBase(target, name) } catch { return { file } }
   if (recorded.known !== true || !current()) return { file }
+  const reread = async (): Promise<StarterUpdate> => {
+    const latest = await readHomeDashboard(target, 'human', name)
+    if (!latest) throw Error('Missing dashboard')
+    return again ? updateStarter(target, account, name, latest, current, false) : { file: latest }
+  }
+  if (recorded.page !== file.version) return reread()
   const latest = starterVersion(template)
   // Made without a recorded base by an app that already had later templates: which one is unknown.
   if (!recorded.base && (own.version ?? 1) !== 1) return { file }
@@ -156,10 +163,8 @@ export async function updateStarter(target: EngineTarget, account: string, name:
       : { file: { text: merged, version: saved.version },
           undo: { text: file.text, after: saved.version, types: addedTypes(file.text, merged, name), fresh: true } }
   } catch {
-    // Edited elsewhere, or the answer was lost. Show what is on disk; the next open settles it.
-    const latestFile = await readHomeDashboard(target, 'human', name)
-    if (!latestFile) throw Error('Missing dashboard')
-    return { file: latestFile }
+    // Edited elsewhere, or the answer was lost: go by what is on disk now.
+    return reread()
   }
 }
 
