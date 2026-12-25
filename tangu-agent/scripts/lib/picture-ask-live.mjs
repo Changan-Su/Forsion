@@ -60,7 +60,8 @@ export async function pictureAskLive({ run, OUT }) {
       const at = next++;
       const [id, question, expected, clientCapabilities, n] = jobs[at];
       const opts = { clientCapabilities, ui: { visuals: { value: 'auto', allowed: ['auto', 'less', 'off'] } } };
-      const ev = await run(`live-pictureask-${id}-${n}-${start}`, question, 240_000, { imageModelId: 'fakeimg/fake-edit' },
+      // A rate-limited subscription makes one model call wait close to a minute, and a run makes three or four.
+      const ev = await run(`live-pictureask-${id}-${n}-${start}`, question, 600_000, { imageModelId: 'fakeimg/fake-edit' },
         'desktop/2.14.28', undefined, undefined, undefined, opts);
       rows[at] = { id, n, question, expected, problems: pictureAskProblems(expected, ev), toolCalls: ev.toolCalls,
         nudged: nudged(ev), wallMs: ev.wallMs, content: ev.content };
