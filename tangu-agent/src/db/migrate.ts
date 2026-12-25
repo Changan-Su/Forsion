@@ -167,6 +167,19 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_muse_cards_user ON muse_cards(user_id, status, created_at)`);
 
+  // 对话里主动推荐过的商店插件(services/storeOffers.ts):一个插件一行。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS store_offers (
+      user_id VARCHAR(36) NOT NULL,
+      item_id VARCHAR(128) NOT NULL,
+      session_id VARCHAR(64) NOT NULL,
+      status VARCHAR(16) NOT NULL,
+      created_at BIGINT NOT NULL,
+      decided_at BIGINT,
+      PRIMARY KEY (user_id, item_id)
+    )
+  `));
+
   // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
   // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
   await query(ddl(`
