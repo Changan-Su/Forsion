@@ -217,7 +217,7 @@ import { supersededPluginDirs } from './supersededPlugins'
 import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 import { BROWSER_PARTITION, GUEST_ALLOWED_PERMISSIONS } from '../shared/browser'
 import { acceptPluginSurface, PLUGIN_SURFACE_PERMISSIONS, surfaceNavigationAllowed } from '../shared/pluginSurface'
-import { registerPtyIpc } from './pty'
+import { closeTerminals, registerPtyIpc } from './pty'
 import { registerAssetSchemes as registerAmadeusAssetSchemes, registerAssetProtocol as registerAmadeusAssetProtocol } from './amadeus/assetProtocol'
 import { registerIuiLibProtocol } from './iuiLibProtocol'
 import { nearestEdge, collapsedBounds, expandedBounds, visibleRect, pointInRect, growRect, resizeFromEdge, stackPosition, mostlyOnScreen, rectsOverlap, type Rect, type Edge } from './windowGeometry'
@@ -230,6 +230,10 @@ import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromD
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
 import { createOrgUnitWatch, ensureOrgUnit, fetchOrgs, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
+import { createOrgLockGuard, recordOrgMembership } from './orgLock'
+import { createOrgLockExit, unitSecondInstance, type OrgLockExit } from './orgLockExit'
+import { orgLockLogin } from './orgLockLogin'
+import { openOrgLockWindow } from './orgLockWindow'
 import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
 import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type NoticeHandle, type UnitCompanion } from './unitCompanion'
 import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
@@ -239,7 +243,7 @@ import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
-import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
+import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
@@ -342,7 +346,14 @@ const currentMembership = (): ReadonlySet<string> | null => (orgMembership && or
 const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
   login: currentOrgUnitLogin,
   orgs: (login) => fetchOrgs(login, desktopServiceFetch),
-  onOrgs: (accountId, orgs) => { orgMembership = { accountId, ids: new Set(orgs.map((o) => o.id)) }; ownerCompanion?.sync(); businessPlace?.check() },
+  onOrgs: (accountId, orgs, askedAt) => {
+    const ids = new Set(orgs.map((o) => o.id))
+    orgMembership = { accountId, ids }
+    return Promise.all((localUnitsHost?.orgUnits() ?? []).filter((u) => u.org.accountId === accountId).map((u) =>
+      recordOrgMembership({ registryFile: LOCAL_UNIT_REGISTRY_FILE, unitId: u.id, org: u.org }, ids.has(u.org.id), askedAt)
+        .catch((e) => console.error(`[org-lock] ${u.id}: could not save the result:`, (e as Error)?.message || e))))
+      .then(() => { localUnitsHost?.recheck(); ownerCompanion?.sync(); businessPlace?.check() })
+  },
   ensure: (org, accountId) => ensureOrgUnit({
     registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
     defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
@@ -350,6 +361,86 @@ const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch(
   log: (m) => console.log(m),
 }) : null
 if (orgUnitWatch) app.on('browser-window-focus', () => { void orgUnitWatch.check(10 * 60_000) })
+// ── 组织的 Unit:被移出组织就锁(orgLock.ts)。锁是这个进程自己的事,从哪里启动都过 orgLockGate ──
+const orgLock = LOCAL_UNIT?.marker.org ? createOrgLockGuard({
+  target: { registryFile: LOCAL_UNIT_REGISTRY_FILE, unitId: LOCAL_UNIT.id, org: LOCAL_UNIT.marker.org },
+  login: currentOrgUnitLogin,
+  orgs: (login, timeoutMs) => fetchOrgs(login, desktopServiceFetch, timeoutMs),
+  onLocked: (reason) => { if (!isQuitting) orgLockExit?.lock(reason) },
+  log: (m) => console.log(m),
+}) : null
+/** 开着的时候发现该锁:停下来、换成锁定窗口(orgLockExit.ts)。远程访问不用另停:文件夹 Unit 本来就不开(refreshUnitHost)。 */
+const orgLockExit: OrgLockExit | null = orgLock && LOCAL_UNIT ? createOrgLockExit({
+  look: orgLock.look,
+  visible: () => BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible()),
+  close: [
+    // 那两道「还有事没做完」的问询跳过:点了取消就等于没锁。isQuitting 也让引擎不再被拉起
+    () => { isQuitting = true; syncGatePassed = true; quitGuards.pass() },
+    () => contentFlush.seal(), () => deferredEngineRestart.cancel(), closeTerminals, () => mcpLifecycle.close(), () => unitSwitch?.refuseAtLaunch(),
+  ],
+  // 在跑的任务照引擎自己的中止流程收尾;不写 app_quit:重新加入后不自动接着跑,退出时也不往云端推
+  stopEngine: () => backend.stop(),
+  hide: () => hideWindows(mainWindow),
+  // 退出链用 app.exit 收尾,页面收不到离开事件:在还活着的页面上先发一遍,各处照「要离开了」把没存的写盘,再留半秒写完
+  save: async () => {
+    await Promise.allSettled(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) =>
+      w.webContents.executeJavaScript("void ['beforeunload', 'pagehide'].forEach((e) => window.dispatchEvent(new Event(e, { cancelable: true })))")))
+    await new Promise((r) => setTimeout(r, 500))
+  },
+  quit: () => app.quit(),
+  onExit: (fn) => { process.once('exit', fn) },
+  openLockWindow: () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: LOCAL_UNIT.id }) },
+  kill: () => { process.kill(process.pid, 'SIGKILL') },
+  log: (m) => console.log(m),
+}) : null
+if (orgLock) app.on('browser-window-focus', () => { if (orgLockExit?.live()) void orgLock.check(10 * 60_000) })
+function seedMainLocale(): void {
+  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
+  uiLocale.seed()
+}
+/** true = 锁着,锁定窗口已经打开(或收着启动的已经退出),正常的启动不要往下走。 */
+async function orgLockGate(): Promise<boolean> {
+  if (!orgLock || !LOCAL_UNIT?.marker.org) return false
+  const first = await orgLock.check(0, 4_000)
+  const { reason } = first
+  if (!reason) { orgLockExit?.start(); return false }
+  console.log(`[org-lock] locked: ${reason}`)
+  unitSwitch?.refuseAtLaunch()
+  if (LOCAL_UNIT_ARGS.background) { app.exit(0); return true }
+  // 正常那套退出收尾不能跑:窗口清单等状态还没读进来,存一遍就把上次的盖成空的
+  app.removeAllListeners('before-quit')
+  app.removeAllListeners('second-instance')
+  seedMainLocale()
+  const { marker, paths, id } = LOCAL_UNIT
+  const lockWindow = openOrgLockWindow({
+    dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, title: marker.name,
+    view: { locale: mainLocale(), name: marker.name, path: localUnitDisplayPath(paths.dir, homedir()) },
+    first: { ...first, reason }, guard: orgLock, present,
+    login: async (onCode, signal) => {
+      const cloudUrl = loadTanguCreds().cloudUrl || (await loadConfig()).cloudUrl || DEFAULT_CLOUD_URL
+      const r = await orgLockLogin({
+        cloudUrl, accountId: marker.org!.accountId, request: desktopServiceFetch, signal,
+        onCode: (url, code) => { onCode(code); void shell.openExternal(url) },
+      })
+      if (r.state === 'ok') saveTanguCreds({ ...loadTanguCreds(), cloudUrl: r.login.cloudUrl, token: r.login.token }, { signIn: true })
+      return r.state
+    },
+    reopen: () => { process.once('exit', () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: id }) }); app.exit(0) },
+    personal: () => { if (spawnForsionInstance()) app.exit(0) },
+  })
+  app.on('second-instance', (_e, argv) => {
+    if (argv.includes(LOCAL_UNIT_QUIT_ARG)) app.exit(0)
+    else if (!argv.includes(LOCAL_UNIT_BACKGROUND_ARG)) lockWindow.focus()
+  })
+  return true
+}
+/** 一直开着不动窗口的也要核对:半小时一次,睡眠醒来等网络恢复后补一次。 */
+function watchOrgMembership(): void {
+  if (!orgUnitWatch && !orgLock) return
+  const check = (): void => { void orgUnitWatch?.check(); if (orgLockExit?.live()) void orgLock?.check() }
+  setInterval(check, 30 * 60_000)
+  powerMonitor.on('resume', () => { setTimeout(check, 8_000) })
+}
 /** 主窗的渲染层挂好了(deeplink:drain 那一刻)。切过来的等它,免得露出启动画面;15 秒还没好也显示。 */
 let mainRendererUp: () => void = () => {}
 const mainRendererReady = new Promise<void>((resolve) => { mainRendererUp = resolve })
@@ -369,6 +460,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
   hide: async () => { hiddenForSwitch = await hideWindows(mainWindow); unitCompanion?.windowChanged() },
   show: async (place) => {
+    if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow()
@@ -459,6 +551,7 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
     const a = await readRestartActivity(st.url, backend.getToken())
     return !a.unknown && !a.tasks && !a.processes
   },
+  recheckOrg: () => { if (orgLockExit?.live() && !orgLock?.look()) void orgLock?.check() },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
 ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
@@ -501,11 +594,14 @@ else if (LOCAL_UNIT) {
 if (process.platform === 'win32') app.setAppUserModelId(LOCAL_UNIT ? localUnitAppUserModelId(LOCAL_UNIT.id) : app.isPackaged ? PRODUCT.appId : `${PRODUCT.appId}.dev`)
 app.on('second-instance', (_e, argv, cwd) => {
   if (LOCAL_UNIT) {
-    // 装更新前默认那台发来的退出请求:走正常退出(退出前确认照旧)
-    if (argv.includes(LOCAL_UNIT_QUIT_ARG)) { isQuitting = true; app.quit(); return }
-    if (argv.includes(LOCAL_UNIT_BACKGROUND_ARG)) return // 个人那份要它在后台跑:已经在跑了
-    forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)])
-    if (!unitSwitch?.receive()) showMainWindow()
+    unitSecondInstance(argv, {
+      quitArg: LOCAL_UNIT_QUIT_ARG, backgroundArg: LOCAL_UNIT_BACKGROUND_ARG,
+      quit: () => { isQuitting = true; app.quit() },
+      blocked: () => !!orgLockExit?.blocked(),
+      forward: () => forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)]),
+      receive: () => !!unitSwitch?.receive(),
+      showMain: () => showMainWindow(),
+    })
     return
   }
   // Space 桌面快捷方式(win/linux 带着 forsion://space/<id>?window=standalone 二启):只开那个 Space 的窗,主窗不出来。
@@ -2673,6 +2769,7 @@ async function readVoiceCallActive(): Promise<boolean | null> {
 }
 
 function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
+  if (orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
   unitSwitch?.stay()
   bringBackHidden()
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
@@ -4073,6 +4170,8 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 app.whenReady().then(async () => {
   deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
     async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
+  if (await orgLockGate()) return
+  watchOrgMembership()
   ipcMain.handle('cloudRoutes:get', (event, refresh) => {
     if (!isTrustedSender(event)) throw new Error('forbidden')
     return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
@@ -4286,8 +4385,7 @@ app.whenReady().then(async () => {
   await loadTanguEnvFile() // 先于一切 loadConfig(其 env 兜底读 TANGU_CLOUD_URL/TANGU_BACKEND_URL)
   await migrateCloudTokenToAuthJson() // config.json cloud.token(历史第二真源)并入 auth.json;须在首次 ensureBackend 前
   // P1-K5:主进程文案(mt)的系统语言来源(界面语言之后由渲染层经 ui:locale 报上来,P1-KF)。托盘、对话框都在这之后才建。
-  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
-  uiLocale.seed() // P1-KF:窗口载入前(托盘、启动期的通知 / 对话框)先用上次渲染层报来的界面语言;首次运行才回落系统语言
+  seedMainLocale() // P1-KF:窗口载入前(托盘、启动期的通知 / 对话框)先用上次渲染层报来的界面语言;首次运行才回落系统语言
   // P1-K5:设备凭据(配对 / external token)迁出明文 shell 配置、进 safeStorage。必须是 configQueue 的第一个使用者:
   // loadConfig 要等它(external token 从这里解密),排在它前面的队列任务若调 loadConfig 就会互等。
   await deviceSecrets.init({ readShell: readShellConfig as () => Promise<Record<string, any>>, writeShell: (s) => writePrivateJson(configPath(), s), queue: configQueue })
@@ -4430,7 +4528,7 @@ app.whenReady().then(async () => {
     events: ipcMain,
     broadcast: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
-      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check() }
+      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check(); if (orgLockExit?.live()) void orgLock?.check() }
     },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
@@ -4505,7 +4603,7 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, (gap) => { if (orgLockExit?.live()) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : rawFn
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
@@ -5413,6 +5511,7 @@ app.whenReady().then(async () => {
     backgroundFailed: (id) => ownerCompanion?.failed(id) ?? false,
     unread: (id) => ownerCompanion?.unread(id) ?? 0,
     onSwitchAsked: () => { switchAskedAt = Date.now() },
+    recheckOrgs: orgUnitWatch ? () => orgUnitWatch.check() : undefined,
     rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
       registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
       defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
