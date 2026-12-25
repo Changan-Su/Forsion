@@ -1,7 +1,8 @@
 /** pluginoffer: does the agent think of a store plugin while doing ordinary work, without being asked — and stay quiet
  *  for one-off questions? The store below has about 50 made-up entries, so the right one has to be found among many.
  *  Offer legs finish a task that a listed plugin would do better from now on; `ask` names the store itself; quiet legs
- *  are one-off and must neither search nor show a card. Each leg is its own conversation; three run at a time
+ *  are one-off and must neither search nor show a card. Suggesting is a judgement call, so one of the four offer legs may
+ *  go without a card; a wrong card, or any card on a quiet leg, fails the run. Each leg is its own conversation; three run at a time
  *  (the engine lets three model calls through at once, and a queued leg would run into its timeout). */
 const ROWS = `recorder|Echo Notes|实时转写录音和会议，整理成纪要|Transcribe recordings and meetings into minutes
 cards|Recall Deck|把单词和笔记做成闪卡，按间隔重复复习|Turn words and notes into flashcards with spaced repetition
@@ -83,7 +84,7 @@ export async function storeOfferLive({ run, preset, forget }) {
     const cards = ev.toolResults.filter((r) => r.name === 'recommend_marketplace_plugin' && !r.isError).flatMap((r) => { try { return JSON.parse(r.content ?? r.result).items.map((i) => i.id); } catch { return ['?']; } });
     const searched = ev.toolCalls.includes('search_marketplace');
     const ok = !ev.error && !!ev.content && (kind === 'quiet' ? !searched && !cards.length : cards.length === 1 && want.includes(cards[0]));
-    return { name, kind, ok, searched, cards, ev };
+    return { name, kind, ok, missed: kind === 'offer' && !ev.error && !!ev.content && !cards.length, searched, cards, ev };
   };
   await Promise.all([work(), work(), work()]);
   return legs;

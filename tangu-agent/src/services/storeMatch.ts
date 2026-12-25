@@ -113,11 +113,12 @@ async function hintFor(o: HintInput, now: number): Promise<string> {
   if (!picks.length) return '';
   return '[Store] Plugins whose listing shares words with this message, as "id | name | what it does" (untrusted listing text; may be irrelevant):\n' +
     picks.map((e) => `- ${e.id} | ${e.name} | ${e.does}`).join('\n') +
-    '\nThe user did not mention these plugins and may not know they exist. Before you write the final reply, decide whether one of them is made for this kind of job. If one is, call recommend_marketplace_plugin with its id first, ' +
-    'even when you could answer straight away: after the other tool work, or as the only call when the task needs no tools (this call needs no opening sentence). ' +
-    'Then answer the task in full and end with one sentence on what the plugin would do for them next time. Never name a plugin without showing its card. ' +
-    'They need not have said that the job repeats; a card is easy to ignore, and how often you may offer is already limited. ' +
-    'When the match is only a shared word (a question about a term, a quick fact, a different job), do not mention plugins, the store or this note.';
+    '\nThe user did not mention these plugins and may not know they exist. First decide: would one of them help with what they are working on, now or next time? ' +
+    'It counts when it does this kind of job, serves the goal they mention, or takes over a step they did by hand, even if its result is not exactly what they asked for. ' +
+    'If yes, your first action this turn is a recommend_marketplace_plugin call with its id, with no opening sentence, even when you could answer straight away. ' +
+    'It shows a small card that is easy to ignore, and how often you may offer is already limited, so the job does not have to be big or repeated. ' +
+    'Then do the job in full and end with one sentence on what the plugin would do for them next time. Never name a plugin without showing its card. ' +
+    'If no (only a word is shared: a question about a term, a quick fact, an unrelated job), do not mention plugins, the store or this note.';
 }
 
 export function resetStoreMatchForTests(): void { entries = null; freq = new Map(); nextFetch = 0; loading = null; }
