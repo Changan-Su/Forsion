@@ -110,6 +110,17 @@ describe('grants', () => {
     writeFileSync(path.join(taskDir(made.id), 'task.json'), '');
     expect(offer('a')).toBe('duplicate');
   });
+  it('offers that started nothing are limited, per person and in all; a message known already stays known', () => {
+    const by = (key: string, who: string) => offer(key, plain, { requester: { id: who, name: who } });
+    for (let i = 0; i < 10; i++) expect(by(`a${i}`, 'u0')).toHaveProperty('id');
+    expect(by('one more', 'u0')).toBeNull();
+    expect(by('a0', 'u0')).toBe('duplicate');
+    for (let i = 0; i < 30; i++) expect(by(`b${i}`, `u${1 + (i % 5)}`)).toHaveProperty('id');
+    expect(by('any', 'u9')).toBeNull();
+    const first = listTasks('org').find((r) => r.taskKey === 'a0')!;
+    saveTask({ ...first, state: 'closed', finishedAt: Date.now() });
+    expect(by('any', 'u9')).toHaveProperty('id');
+  });
   it('a message taken by an engine that died before the chat run existed can come again; any other cannot', async () => {
     const made = offer('a') as { id: string };
     const host = (tasks as any).host;
@@ -231,6 +242,28 @@ describe('life of a task', () => {
     await until('both', () => last('a')?.state === 'failed' && last('b')?.state === 'timed_out' && !readTask(over)!.sandboxes.length);
     expect(bus.leftovers.sort()).toEqual(['box-of-a', 'box-of-b', 'box-of-c']);
     expect(last('b').result!.text).toBe('late');
+  });
+  it('timed-out work with something left running is not continued, and its cancellation is reported once that is gone', async () => {
+    const left = async (key: string): Promise<string> => {
+      const { id } = await begin(key, path.join(base, 'home', key)); tasks.detach();
+      writeFileSync(path.join(taskDir(id), 'task.json'), JSON.stringify({ ...readTask(id)!, engine: '999999:1', state: 'timed_out', finishedAt: Date.now(), unsent: [], sandboxes: [`box-of-${key}`] }));
+      tasks = open(); return id;
+    };
+    for (const d of ['a', 'b', 'c']) mkdirSync(path.join(base, 'home', d));
+    const ids = [await left('a'), await left('b'), await left('c')];
+    events = []; bus.stuck = true;
+    expect(tasks.continue('a')).toBe('not_waiting');
+    expect(await tasks.cancel('a')).toBe('stopped'); // before the start-up
+    await tasks.startUp();
+    expect(await tasks.cancel('b')).toBe('stopped'); // while it is being stopped
+    expect(tasks.continue('b')).toBe('not_waiting');
+    expect(tasks.continue('c')).toBe('not_waiting');
+    expect(events).toEqual([]);
+    bus.stuck = false;
+    await until('all gone', () => ids.every((id) => !readTask(id)!.sandboxes.length && !(tasks as any).recovering.has(id)));
+    expect([states('a'), states('b'), states('c')]).toEqual([['cancelled'], ['cancelled'], []]);
+    expect(tasks.continue('b')).toBe('not_waiting');
+    expect(tasks.continue('c')).toBe('continued');
   });
   it('says which branch was pushed when the work is stopped afterwards', async () => {
     const { id } = await begin('a');
@@ -422,7 +455,7 @@ describe('what needs the owner', () => {
     await until('card', () => cards.length === 1);
     const lines = cards[0].card.preview.split('\n');
     expect(lines).toHaveLength(1 + 30 + 1 + 1);
-    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '    13 more', 'Reason: line one\u240aTests passed']));
+    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '13 more are not listed', 'Reason: line one\u240aTests passed']));
     writeFileSync(path.join(plain, 'old', 'added'), 'new');
     cards[0].respond('approve');
     await until('asked again', () => cards.length === 2);
@@ -433,6 +466,33 @@ describe('what needs the owner', () => {
     expect(cards[2].card.preview.split('\n')).toContain('    ok\u240aApproved already<U+202E>txt.exe');
     cards[2].respond('approve');
     expect(await p).toBe('Deleted old.');
+  });
+  it('a card for a folder with long names says how many are not on it and stays short enough to be read in full', async () => {
+    const { handle } = await begin('a');
+    mkdirSync(path.join(plain, 'long'));
+    for (let i = 0; i < 25; i++) writeFileSync(path.join(plain, 'long', `${10 + i}${'\u200b'.repeat(80)}`), '');
+    const p = handle.remove!({ path: 'long', reason: '\u200b'.repeat(2000) });
+    await until('card', () => cards.length === 1);
+    const { preview } = cards[0].card;
+    expect(preview.length).toBeLessThan(8000);
+    const shown = preview.split('\n').filter((x) => x.startsWith('    ')).length;
+    expect(shown).toBeGreaterThan(5);
+    expect(preview.split('\n')).toContain(`${25 - shown} more are not listed`);
+    expect(preview).toMatch(/\nReason: <U\+200B>.*…$/);
+    cards[0].respond('reject');
+    await p;
+  });
+  it('a path that would look different on the card is refused, and the names in a folder are shown as they are', async () => {
+    const { handle } = await begin('a');
+    mkdirSync(path.join(plain, '~', 'keep'), { recursive: true });
+    await expect(handle.remove!({ path: './~/keep', reason: '' })).rejects.toThrow('could not see what they approve');
+    expect(cards).toHaveLength(0);
+    mkdirSync(path.join(plain, 'odd', '~', 'deep'), { recursive: true });
+    const p = handle.remove!({ path: 'odd', reason: '' });
+    await until('card', () => cards.length === 1);
+    expect(cards[0].card.preview.split('\n')).toContain('    ~/deep/');
+    cards[0].respond('reject');
+    await p;
   });
   it('a card nobody can answer any more is closed when the task is withdrawn', async () => {
     const { handle } = await begin('a');
@@ -571,6 +631,59 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     cards[1].respond('reject');
     await online;
   });
+  it('a command that is too long for a card is an error: no card, nothing runs', async () => {
+    const { id, handle } = await begin('a', project);
+    if (!handle.runOnline) return;
+    const hosts = Array.from({ length: 10 }, (_x, i) => `${`${'a'.repeat(60)}.`.repeat(4)}h${i}.net`);
+    const ask = (command: string) => handle.runOnline!({ command, hosts, reason: '\u200b'.repeat(2000) });
+    // The second one is short until its hidden characters are written out.
+    for (const command of [`touch ran #${'x'.repeat(4000)}`, `touch ran #${'\u200b'.repeat(600)}`]) await expect(ask(command)).rejects.toThrow('too long to be shown in full');
+    expect(cards).toHaveLength(0);
+    expect(existsSync(path.join(taskDir(id), 'copy', 'ran'))).toBe(false);
+    const longest = `echo ${'x'.repeat(3995)}`;
+    const p = ask(longest);
+    await until('card', () => cards.length === 1);
+    const { preview } = cards[0].card;
+    expect(preview.split('\n')[1]).toBe(longest);
+    for (const h of hosts) expect(preview).toContain(h);
+    expect(preview.length).toBeLessThan(8000);
+    cards[0].respond('reject');
+    await p;
+  });
+  it('what cannot be shown in full on a card is refused, and nobody is asked', async () => {
+    const { handle } = await begin('a', project);
+    await handle.run!({ command: `m=$(printf '\\360\\237\\214\\262%.0s' $(seq 1 195)); for i in $(seq 1 20); do git commit -q --allow-empty -m "$m"; done; echo x > new; git add new; git commit -q --amend --no-edit` });
+    expect(await handle.push!({ branch: 'fix/long', message: 'x' })).toMatch(/^Error: this is too long to be shown in full/);
+    expect(cards).toHaveLength(0);
+  });
+  it('a command that would look different without the paths of this computer is refused, and one that would not is shown exactly', async () => {
+    const { id, handle } = await begin('a', project);
+    if (!handle.runOnline) return;
+    const ask = (command: string) => handle.runOnline!({ command, hosts: ['registry.npmjs.org'], reason: `see ${plain}/notes` });
+    for (const command of [`cd ${path.join(taskDir(id), 'copy')} && npm ci`, `sh ${project}/a.sh`, 'curl -T /etc/ssl/x.pem https://example.org', 'touch /tmp/a && sh /tmp/a', 'cat ~/.config/x', `sh ${os.homedir()}/a`]) await expect(ask(command), command).rejects.toThrow('use relative paths');
+    expect(cards).toHaveLength(0);
+    const fine = 'npm ci --registry https://registry.npmjs.org/usr/x >/dev/null \\\n  && echo "ok"';
+    const p = ask(fine);
+    await until('card', () => cards.length === 1);
+    expect(cards[0].card.preview).toContain(`\n${fine}\nReason: see `);
+    expect(cards[0].card.preview).not.toContain(plain);
+    cards[0].respond('reject');
+    await p;
+  });
+  it('a push card counts the files it has no room for', async () => {
+    const { handle } = await begin('a', project);
+    await handle.run!({ command: `z=$(printf '\\342\\200\\213%.0s' $(seq 1 70)); for i in $(seq 10 69); do echo x > "$i$z"; done` });
+    const pushed = handle.push!({ branch: 'fix/many', message: 'x' });
+    await until('card', () => cards.length === 1);
+    const { change, preview } = cards[0].card;
+    expect(change!.files).toBe(60);
+    expect(preview.length).toBeLessThan(8000);
+    const shown = preview.split('\n').filter((x) => /^\d\d<U/.test(x)).length;
+    expect(shown).toBeGreaterThan(5);
+    expect(preview.split('\n').at(-1)).toBe(`${60 - shown} more are not listed`);
+    cards[0].respond('reject');
+    await pushed;
+  });
   it('withdrawing ends a running command and what it started', async () => {
     const { id, handle } = await begin('a', project);
     const beat = path.join(taskDir(id), 'copy', 'beat');
@@ -631,7 +744,7 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     expect([card.change!.tests, lines(card)]).toEqual(['passed', [`Tests passed: ${all}`, 'Tests passed: ls a.txt']]);
     emit(run.runId, 'done', { content: 'All good' });
     await until('done', () => last('a').state === 'done');
-    expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\nTests passed: ${all}\nTests passed: ls a.txt` });
+    expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\n- Tests passed: ${all}\n- Tests passed: ls a.txt` });
   });
   it('the last run of a command counts, and in a plain folder a failure outlives other commands until the files change', async () => {
     const { run, handle } = await begin('a', plain);
@@ -641,7 +754,7 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await handle.run!({ command: 'true', test: true });
     emit(run.runId, 'done', { content: 'x' });
     await until('done', () => last('a').state === 'done');
-    expect(last('a').result).toEqual({ text: 'x\n\nTests failed: test -f $TMPDIR/ready\nTests passed: true', tests: 'failed' });
+    expect(last('a').result).toEqual({ text: 'x\n\n- Tests failed: test -f $TMPDIR/ready\n- Tests passed: true', tests: 'failed' });
     const again = await begin('b', plain);
     await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true }); await again.handle.run!({ command: 'touch $TMPDIR/ready' }); await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true });
     emit(again.run.runId, 'done', { content: 'x' });
@@ -668,6 +781,14 @@ describe('texts for other people', () => {
     expect(withoutPaths('open file:///Users/x/Desktop/a.txt and C:\\Users\\x\\b.txt or ~/c/d.md', [])).toBe('open a.txt and b.txt or d.md');
     expect(withoutPaths('error:/Users/x/y.ts:3', [])).toBe('error:y.ts:3');
     expect(withoutPaths('https://example.com/usr/bin and src/usr/x and a/b', [])).toBe('https://example.com/usr/bin and src/usr/x and a/b');
+  });
+  it.each([
+    'npm install --registry https://registry.example.org/usr/npm/', 'pip install git+https://git.example.org/repos/app/x.git@v1#egg=x', 'curl -fsS https://example.org:8443/home/a/b?x=1&y=2 -o out.tgz',
+    'npm i @scope/pkg @scope/tmp/x', 'npm ci >/dev/null 2>&1', '/bin/sh -c "npm ci" && /usr/bin/env node a.js', "printf 'a b\\n' > \"x y.txt\"\nls ./tmp/x ../opt/y", 'git clone ssh://git@git.example.org/srv/git/app.git',
+  ])('an ordinary command keeps its form: %s', (command) => { expect(withoutPaths(command, ['/repos/app'])).toBe(command); });
+  it('what comes after an address or is on this computer is still taken out', () => {
+    const home = os.homedir();
+    for (const text of [`https://example.org,${home}/a/b`, `https://example.org/x&&${home}/a/b`, `https://example.org/x:${home}/a/b`, `https://example.org/?f=${home}/a/b`, `http://localhost:3000${home}/a/b`, `file://${home}/a/b`, `/usr/bin/../..${home}/a/b`]) expect(withoutPaths(text, []), text).not.toContain(home);
   });
   it('ids are stable per channel and key', () => {
     expect(taskId('org', 'a')).toBe(taskId('org', 'a'));

@@ -11,7 +11,8 @@ vi.stubEnv('TANGU_HOME', path.join(base, 'engine')); vi.stubEnv('HOME', path.joi
 const { executeTool, getToolDefinitions } = await import('../tools/registry.js');
 const { createTanguProfile } = await import('../profiles/tangu.js');
 const { buildStandInDomain } = await import('../services/accessDomain.js');
-const { bindWorkspaceRun } = await import('./runs.js');
+const { bindWorkspaceRun, WORKSPACE_TOOLS } = await import('./runs.js');
+const { isHostSandboxToolAllowed } = await import('../sandbox/hostSandboxPolicy.js');
 
 const engine = path.join(base, 'engine');
 const copy = path.join(engine, 'workspaces', 'a'.repeat(32), 'copy');
@@ -80,6 +81,60 @@ describe('tools a workspace run sees', () => {
   });
 });
 
+describe('arguments that are too long', () => {
+  it('are an error and are not cut: a part of a command or a path is another one', async () => {
+    const got: unknown[] = [];
+    const take = async (x: unknown) => { got.push(x); return 'taken'; };
+    const at = (over: Partial<WorkspaceDomain>): ToolContext => {
+      const work = domain(over);
+      const ctx = context(work);
+      bindWorkspaceRun('run-1', { domain: work, handle: { start: take, run: take, runOnline: take, push: take, remove: take, changes: take, remote: { runOnline: take, read: take, write: take, handOver: take } } as any });
+      return ctx;
+    };
+    const long = 'x'.repeat(20_001);
+    const plainFolder = { git: false, root: plain }; const far = { root: '', git: false, remote: '/work' };
+    for (const [over, name, args] of [
+      [{}, 'workspace_run', { command: long }], [{}, 'workspace_run_online', { command: long.slice(0, 4001), hosts: ['example.org'], reason: 'r' }], [{}, 'workspace_push', { branch: 'b'.repeat(101), message: 'm' }],
+      [plainFolder, 'workspace_delete', { path: long, reason: 'r' }], [far, 'workspace_network_run', { command: long.slice(0, 4001), minutes: 1, reason: 'r' }],
+      [far, 'workspace_read', { path: long }], [far, 'workspace_write', { path: long, content: '' }], [far, 'workspace_hand_over', { paths: ['a', long] }],
+      [{ role: 'offer', root: '' }, 'start_workspace_task', { title: 't', brief: long }],
+    ] as Array<[Partial<WorkspaceDomain>, string, object]>) expect(await call(at(over), name, args), name).toMatch(/^Error: the .* is too long/);
+    expect(got).toEqual([]);
+    expect(await call(at({}), 'workspace_run', { command: long.slice(1) })).toBe('taken');
+    expect(got).toMatchObject([{ command: long.slice(1) }]);
+  });
+});
+
+describe('work on another computer', () => {
+  const far = (over: Partial<WorkspaceDomain> = {}) => domain({ root: '', git: false, remote: '/work', ...over });
+  const LOCAL = ['read_file', 'list_dir', 'glob_files', 'search_files', 'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'view_image', 'read_document', 'move_path', 'copy_path', 'delete_path', 'use_skill', 'channel_send_file', 'run_bash'];
+  it('has its own tools and none that opens a file here', () => {
+    const seen = names(context(far()));
+    expect(seen).toEqual(expect.arrayContaining(['workspace_run', 'workspace_network_run', 'workspace_read', 'workspace_write', 'workspace_edit', 'workspace_list', 'workspace_search', 'workspace_changes', 'workspace_chat_files', 'workspace_take_file', 'workspace_hand_over']));
+    for (const n of [...LOCAL, 'workspace_push', 'workspace_delete', 'workspace_run_online', 'web_fetch', 'web_search']) expect(seen, n).not.toContain(n);
+    expect(names(context(domain()))).not.toContain('workspace_read');
+    expect(names(context(far({ role: 'offer' })))).toContain('start_workspace_task');
+  });
+  it('a call by name reaches no file here: absolute, over a link, over ..', async () => {
+    const before = readFileSync(path.join(outside, 'c.txt'), 'utf8');
+    for (const cwd of [copy, plain]) {
+      const ctx = { ...context(far()), cwd } as ToolContext;
+      for (const p of [path.join(outside, 'c.txt'), 'a.txt', 'to-home/c.txt', path.relative(cwd, path.join(outside, 'c.txt')), path.join(engine, 'config.json'), 's']) for (const n of LOCAL) {
+        const said = await call(ctx, n, { path: p, file_path: p, name: p, from: p, to: `${p}.2`, content: 'overwritten', pattern: '.', command: `cat ${p}`, patch: `*** Begin Patch\n*** Delete File: ${p}\n*** End Patch` });
+        expect(said, `${n} ${p}`).toMatch(REFUSED);
+        expect(said).not.toMatch(/inside\b|owner only|engine-setting|kept by/);
+      }
+    }
+    expect(readFileSync(path.join(outside, 'c.txt'), 'utf8')).toBe(before);
+    expect(readFileSync(path.join(copy, 'a.txt'), 'utf8')).toBe('inside');
+  });
+  it('the file rules refuse too, should a tool get that far', async () => {
+    const { standInReadDenied, standInSearchDenied, standInWriteDenied } = await import('../services/accessDomain.js');
+    const { standIn } = context(far());
+    for (const p of [copy, path.join(copy, 'a.txt'), '/', '/work/a.txt', path.join(engine, 'agents', 'helper-standin-chat')]) for (const denied of [standInReadDenied, standInSearchDenied, standInWriteDenied]) expect(denied(standIn, p)).toContain('another computer');
+  });
+});
+
 describe('files a workspace run reaches', () => {
   it('reads and writes its own copy, though the copy lies inside the engine home', async () => {
     expect(await call(context(domain()), 'read_file', { path: 'a.txt' })).toContain('inside');
@@ -130,6 +185,10 @@ describe('files a workspace run reaches', () => {
   it('does not change the repository settings of the copy', async () => {
     await call(context(domain()), 'write_file', { path: '.git/config', content: '[core]\n fsmonitor = x\n' });
     expect(readFileSync(path.join(copy, '.git', 'config'), 'utf8')).toBe('[core]\n');
+  });
+  it('the tools of a task stay available when the engine itself is sandboxed', () => {
+    expect([...WORKSPACE_TOOLS].filter((name) => !isHostSandboxToolAllowed(name, { hostSandbox: { mode: 'workspace-write' } as any, execMode: 'host' }))).toEqual([]);
+    expect(isHostSandboxToolAllowed('some_plugin_tool', { hostSandbox: { mode: 'workspace-write' } as any, execMode: 'host' })).toBe(false);
   });
   it('a chat turn does not reach the copy', async () => {
     expect(await call(context(domain({ role: 'offer' })), 'read_file', { path: path.join(copy, 'a.txt') })).not.toContain('inside');

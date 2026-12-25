@@ -289,7 +289,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
       // owner 取发现目录(同 registerScopedRoutes),不信插件自报。停用时 stopEntry 跑 runtimeDisposers 摘掉。
       if (live('通道')) { ownKinds.add(spec.driver.kind); inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null })); }
     },
-    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true },
+    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true, remoteWorkspace: true },
     channelWorkspace: {
       capabilities: () => workspaceShellCapability(),
       inspect: async (folder) => { const r = await inspectWorkspaceFolder(String(folder)); return { path: r.root, folder: r.folder, git: r.git, ...(r.dirty === undefined ? {} : { dirty: r.dirty }) }; },

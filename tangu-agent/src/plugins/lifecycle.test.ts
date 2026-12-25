@@ -623,7 +623,7 @@ describe('捆绑包里的引擎插件:通道归属按发现目录记', () => {
     expect(st.plugin.owner).toEqual({ engine: 'lc-chan', bundle: 'acme-chat' });
     expect(st.plugin.multiPeer).toBe(true);
     const { getPluginMeta } = await import('./registry.js');
-    expect(JSON.parse(String(getPluginMeta('lc-chan')?.description))).toEqual({ multiPeer: true, agentPin: true, sendApproval: true, workspace: true, approvalEdit: true });
+    expect(JSON.parse(String(getPluginMeta('lc-chan')?.description))).toEqual({ multiPeer: true, agentPin: true, sendApproval: true, workspace: true, remoteWorkspace: true, approvalEdit: true });
   });
 });
 

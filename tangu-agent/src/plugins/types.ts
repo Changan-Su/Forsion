@@ -178,7 +178,7 @@ export interface TanguPluginContext {
    */
   registerChannel(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段。老引擎没有这个键,且会静默忽略 multiPeer —— 依赖它的插件要先判,不然 peer 全被拒。 */
-  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true; workspace: true };
+  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true; workspace: true; remoteWorkspace: true };
   /**
    * Work done in a folder of the owner for someone in a channel of this plugin (ChannelInbound.workspace, ChannelDriver.onTaskEvent).
    * Absent on engines without `channelCapabilities.workspace`.

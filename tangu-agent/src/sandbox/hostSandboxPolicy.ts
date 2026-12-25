@@ -37,6 +37,9 @@ const COVERED_TOOLS = new Set([
   'forsion_guide',
   // Confined by their own, narrower sandbox (sandbox/workspaceSandbox.ts); they appear only in runs of a workspace task.
   'start_workspace_task', 'workspace_run', 'workspace_run_online', 'workspace_changes', 'workspace_push', 'workspace_delete',
+  // Work in a remote workspace: they act on another computer through the channel driver and open no file here (workspace/remote.ts).
+  'workspace_network_run', 'workspace_read', 'workspace_write', 'workspace_edit', 'workspace_list', 'workspace_search',
+  'workspace_chat_files', 'workspace_take_file', 'workspace_hand_over',
   'load_tools', 'ask_user', 'exit_plan_mode', 'todo_read', 'todo_write', 'get_datetime',
 ]);
 

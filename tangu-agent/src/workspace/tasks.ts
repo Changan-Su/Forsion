@@ -19,19 +19,23 @@ import { isInside } from '../sandbox/workspaceToolchain.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { abortRun } from '../services/agentLoop.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
-import { ownerAlive } from '../services/runOwner.js';
+import { ownerAlive, SELF_OWNER } from '../services/runOwner.js';
 import { remoteLocked } from '../services/remoteLock.js';
-import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant } from '../channels/types.js';
+import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant, RemoteWorkspace } from '../channels/types.js';
 import { branchNameProblem, commitFiles, commitLeftovers, commitTree, copyBytes, describeChange, describeCommits, differsFrom, dropWorkspaceRef, folderBytes, importCommits, isGitDirty, isGitRoot, prepareGitCopy, PushChanged, pushCommit, pushTarget, showChanges } from './gitCopy.js';
 import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
+import { guardRemote, RemoteFailure, rememberFiles, remoteFileTools, type RemoteContext } from './remote.js';
 import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceDomain, type WorkspaceHandle } from './runs.js';
-import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, type TaskRecord } from './taskStore.js';
-import { clip, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
+import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, taskKnown, type TaskRecord } from './taskStore.js';
+import { clip, listed, MAX_CARD, MAX_CARD_COMMAND, remoteSentence, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
 
 const MAX_RUNNING = 3;
 /** Queued and running together. */
 const MAX_OPEN = 20;
 const MAX_OPEN_EACH = 5;
+/** Messages whose chat turn may still start work. More than that are answered as ordinary chat. */
+const MAX_OFFERED = 40;
+const MAX_OFFERED_EACH = 10;
 const GB = 2 ** 30;
 /** Disk for the copy of one task, for all copies kept, and what stays free on the computer. */
 const MAX_COPY = 5 * GB;
@@ -39,6 +43,8 @@ const MAX_COPIES = 20 * GB;
 const KEEP_FREE = 5 * GB;
 /** A channel can ask for less. */
 const MAX_MINUTES = 30;
+/** Id in TaskRecord.sandboxes while a remote workspace may be online. */
+const NETWORK = 'network';
 /** Test commands kept for one version of the files. */
 const MAX_TESTS = 30;
 /** How often a card is asked again because its content changed while the owner was deciding. */
@@ -66,11 +72,18 @@ export interface OfferInput {
   accountId: string; peerId: string; userId: string; modelId: string; agentSlug: string; request: string; chatRunId: string;
 }
 
+/** Something that goes on outside the engine: a sandbox, a remote command, a remote workspace that is online. Both methods resolve when it is known to be over. */
+type Box = Pick<WorkspaceSandbox, 'id' | 'stop' | 'dispose'>;
 interface Live {
   rec: TaskRecord;
   sandbox: WorkspaceSandbox | null;
-  /** Every sandbox that is not known to be stopped, the one above included. */
-  boxes: Set<WorkspaceSandbox>;
+  remote?: RemoteWorkspace;
+  /** One command has the approval to be online right now. */
+  online?: boolean;
+  /** Code was to be pushed from a remote workspace, or was handed over as a patch. */
+  noPush?: boolean;
+  /** Everything that is not known to be stopped, the sandbox above included. */
+  boxes: Set<Box>;
   /** Work of the engine for this task that is still going on: a tool call, the start, the collecting at the end. */
   busy: Set<Promise<unknown>>;
   domain?: WorkspaceDomain;
@@ -109,8 +122,10 @@ export class WorkspaceTasks {
   private readonly retries = new Map<string, NodeJS.Timeout>();
   private daily: NodeJS.Timeout | null = null;
   /** Tasks of an earlier engine whose processes are being stopped. */
-  private readonly recovering = new Set<string>();
+  private readonly recovering = new Map<string, TaskRecord>();
   private detached = false;
+  /** Remote workspaces being put to sleep. Waking one meanwhile would lose what it starts. */
+  private readonly sleeping = new Map<string, Promise<void>>();
 
   constructor(private readonly host: TaskHost) {}
   private get supported(): boolean { return !!this.host.driver.onTaskEvent && !!this.host.driver.sendApproval; }
@@ -123,19 +138,30 @@ export class WorkspaceTasks {
    */
   offer(input: OfferInput): 'duplicate' | { id: string } | null {
     const g = input.grant;
-    if (!this.supported || typeof g?.taskKey !== 'string' || !g.taskKey || g.taskKey.length > 200 || typeof g.root !== 'string' || !path.isAbsolute(g.root)
+    if (!this.supported || typeof g?.taskKey !== 'string' || !g.taskKey || g.taskKey.length > 200 || (g.remote === true ? g.root !== undefined || !this.host.driver.openRemoteWorkspace : typeof g.root !== 'string' || !path.isAbsolute(g.root))
       || typeof g.requester?.id !== 'string' || !g.requester.id || (g.autonomy !== 'ask' && g.autonomy !== 'workspace')) return null;
+    const id = taskId(this.host.kind, g.taskKey);
+    if (taskKnown(id)) return 'duplicate'; // before the limits: a message that comes twice must not be answered twice
+    // One whose chat turn never came into being has no end of its own, so an old one no longer counts.
+    const open = listTasks(this.host.kind).filter((r) => r.state === 'offered' && Date.now() - r.createdAt < DAY);
+    if (open.length >= MAX_OFFERED || open.filter((r) => r.requester.id === g.requester.id).length >= MAX_OFFERED_EACH) return null;
+    const ref = typeof g.ref === 'string' ? { ref: g.ref.slice(0, 2000) } : {};
+    let remote: TaskRecord['remote'];
+    if (g.remote) try { const r = this.openRemote({ accountId: input.accountId, peerId: input.peerId, taskKey: g.taskKey, grant: { autonomy: g.autonomy, ...ref } }); remote = { id: r.id, root: r.root }; } catch { return null; }
     const minutes = Number(g.maxMinutes ?? MAX_MINUTES);
     const rec: TaskRecord = {
-      id: taskId(this.host.kind, g.taskKey), kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
+      id, kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
       requester: { id: g.requester.id, name: String(g.requester.name || g.requester.id).slice(0, 100) },
-      state: 'offered', engine: '', createdAt: Date.now(), source: g.root, git: false, shell: false,
+      state: 'offered', engine: '', createdAt: Date.now(), source: g.root ?? '', ...(remote ? { remote } : {}), git: false, shell: false,
       maxMinutes: Number.isFinite(minutes) ? Math.min(MAX_MINUTES, Math.max(1, minutes)) : MAX_MINUTES, activeMs: 0,
       userId: input.userId, modelId: input.modelId, agentSlug: input.agentSlug, request: input.request.slice(0, 40_000), chatRunId: input.chatRunId,
       title: '', sandboxes: [], seq: 0, steps: 0, unsent: [],
-      grant: { root: g.root, autonomy: g.autonomy, ...(typeof g.ref === 'string' ? { ref: g.ref.slice(0, 2000) } : {}) },
+      grant: { ...(g.root ? { root: g.root } : {}), autonomy: g.autonomy, ...ref },
     };
     return createTask(rec) ? { id: rec.id } : 'duplicate';
+  }
+  private openRemote(rec: Pick<TaskRecord, 'accountId' | 'peerId' | 'taskKey' | 'grant'>): RemoteWorkspace {
+    return guardRemote(() => this.host.driver.openRemoteWorkspace!(rec.accountId, rec.peerId, { taskKey: rec.taskKey, ...(rec.grant?.ref ? { ref: rec.grant.ref } : {}) }));
   }
   /** The chat run could not be created: the message may come again. */
   withdraw(id: string): void { const rec = readTask(id); if (rec?.state === 'offered') removeTask(id); }
@@ -152,7 +178,7 @@ export class WorkspaceTasks {
     if (rec?.state !== 'offered') return;
     const runId = rec.chatRunId;
     bindWorkspaceRun(runId, {
-      domain: { taskId: id, role: 'offer', folder: path.basename(rec.source), root: '', git: false, shell: false, online: false },
+      domain: { taskId: id, role: 'offer', folder: path.basename(rec.source), root: '', git: false, shell: false, online: false, ...(rec.remote ? { remote: rec.remote.root } : {}) },
       handle: { start: (input) => this.start(id, input) },
     });
     const off = subscribe(runId, (ev) => {
@@ -173,7 +199,7 @@ export class WorkspaceTasks {
     if (theirs >= MAX_OPEN_EACH) return `Error: this was not started. This person already has ${theirs} pieces of work waiting or running here, which is the limit. Tell them to ask again when one is finished.`;
     if (this.live.size >= MAX_OPEN) return `Error: this was not started. ${this.live.size} pieces of work are waiting or running on this computer, which is the limit. Tell the person to ask again later.`;
     if (!await this.granted(rec)) return 'Error: this was not started, because the owner changed the workspace settings. Tell the person to ask the owner.';
-    try { const seen = await inspectWorkspaceFolder(rec.source); rec.source = seen.root; rec.git = seen.git; } catch (e: any) {
+    if (!rec.remote) try { const seen = await inspectWorkspaceFolder(rec.source); rec.source = seen.root; rec.git = seen.git; } catch (e: any) {
       return `Error: the folder cannot be used: ${withoutPaths(String(e?.message || e), [rec.source])}. Tell the person that the owner has to check the workspace folder.`;
     }
     if (readTask(id)?.state !== 'offered') return 'Error: this work was cancelled.';
@@ -188,7 +214,7 @@ export class WorkspaceTasks {
 
   // ── Events ───────────────────────────────────────────────────────────────
 
-  private clean(rec: TaskRecord, text: string): string { return withoutPaths(text, [rec.root, rec.source, taskDir(rec.id), this.live.get(rec.id)?.sandbox?.scratch]); }
+  private clean(rec: TaskRecord, text: string): string { return withoutPaths(text, [rec.remote?.root, rec.root, rec.source, taskDir(rec.id), this.live.get(rec.id)?.sandbox?.scratch]); }
 
   /** Moves the record to `state`, writes it, then sends. The event is in the file before anyone hears of it. */
   private emit(rec: TaskRecord, state: ChannelTaskEvent['state'], extra: Pick<ChannelTaskEvent, 'step' | 'result'> = {}): void {
@@ -229,16 +255,20 @@ export class WorkspaceTasks {
 
   private fresh(rec: TaskRecord): Live { return { rec, sandbox: null, boxes: new Set(), busy: new Set(), stop: new AbortController(), off: () => {}, timer: null, since: 0, lastStep: '', ending: false }; }
   private pump(): void {
+    // Of an earlier engine, with something that may still be running. Known from the disk, so also before startUp() gets to it.
+    const leftovers = this.queue.length ? listTasks(this.host.kind).filter((r) => r.sandboxes.length && !this.live.has(r.id)) : [];
     for (const id of [...this.queue]) {
       const l = this.live.get(id);
       if (!l) { this.queue.splice(this.queue.indexOf(id), 1); continue; }
       const others = [...this.live.values()].filter((o) => o !== l && !this.queue.includes(o.rec.id));
       if (others.filter((o) => o.rec.state !== 'waiting_owner').length >= MAX_RUNNING) return;
-      if (!l.rec.git && others.some((o) => !o.rec.git && (isInside(o.rec.source, l.rec.source) || isInside(l.rec.source, o.rec.source)))) continue; // worked on in place, one at a time
+      if ([...others.map((o) => o.rec), ...leftovers].some((o) => sharesFiles(o, l.rec))) continue; // worked on in place, one at a time
       this.queue.splice(this.queue.indexOf(id), 1);
-      void this.track(l, this.launch(l)).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) })));
+      void this.track(l, this.launch(l)).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: this.why(e) })));
     }
   }
+  /** For people. */
+  private why(e: any): string { return e instanceof RemoteFailure ? remoteSentence(this.host.locale(), e.reason) : String(e?.message || e); }
 
   private async openSandbox(l: Live, extra: { proxyPort?: number } = {}): Promise<WorkspaceSandbox> {
     const box = await openWorkspaceSandbox({ root: l.rec.root!, forbidden: vaults(), ...extra });
@@ -248,8 +278,11 @@ export class WorkspaceTasks {
     return box;
   }
   /** Throws while something in it may still run; then it stays on both lists and stopping is tried again when the task ends. */
-  private async closeSandbox(l: Live, box: WorkspaceSandbox): Promise<void> {
+  private async closeSandbox(l: Live, box: Box): Promise<void> {
     await box.dispose();
+    this.forget(l, box);
+  }
+  private forget(l: Live, box: Box): void {
     l.boxes.delete(box);
     l.rec.sandboxes = l.rec.sandboxes.filter((id) => id !== box.id);
   }
@@ -265,7 +298,7 @@ export class WorkspaceTasks {
   private async granted(rec: TaskRecord): Promise<boolean> {
     const { driver } = this.host;
     if (!rec.grant || !driver.workspaceStillGranted) return true;
-    const grant = { root: rec.grant.root, autonomy: rec.grant.autonomy, requester: rec.requester, taskKey: rec.taskKey, maxMinutes: rec.maxMinutes, ...(rec.grant.ref ? { ref: rec.grant.ref } : {}) };
+    const grant = { ...(rec.remote ? { remote: true as const } : { root: rec.grant.root! }), autonomy: rec.grant.autonomy, requester: rec.requester, taskKey: rec.taskKey, maxMinutes: rec.maxMinutes, ...(rec.grant.ref ? { ref: rec.grant.ref } : {}) };
     let timer: NodeJS.Timeout | undefined;
     try {
       const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 15_000); });
@@ -273,7 +306,7 @@ export class WorkspaceTasks {
     } catch { return false; } finally { clearTimeout(timer); }
   }
   private async sameFolder(rec: TaskRecord): Promise<boolean> {
-    return !rec.grant || (await fs.realpath(rec.grant.root).catch(() => '') === rec.source && await isGitRoot(rec.source) === rec.git);
+    return !rec.grant || !!rec.remote || (await fs.realpath(rec.grant.root!).catch(() => '') === rec.source && await isGitRoot(rec.source) === rec.git);
   }
   /** Throws with a sentence for people when the copy would take too much room. */
   private async reserveSpace(rec: TaskRecord): Promise<void> {
@@ -301,8 +334,16 @@ export class WorkspaceTasks {
     };
     if (!await allowed()) return;
     this.startClock(l);
-    this.emit(rec, 'running', { step: rec.steps < MAX_STEPS ? { index: rec.steps++, text: say(locale, again ? 'continued' : rec.git ? 'prepare' : 'begin') } : undefined });
-    if (!again) {
+    this.emit(rec, 'running', { step: rec.steps < MAX_STEPS ? { index: rec.steps++, text: say(locale, rec.remote ? 'wake' : again ? 'continued' : rec.git ? 'prepare' : 'begin') } : undefined });
+    if (rec.remote) {
+      await this.sleeping.get(rec.remote.id);
+      l.remote = this.openRemote(rec);
+      rec.shell = true;
+      rec.root = path.join(taskDir(rec.id), 'files'); // stays empty: the run needs a folder on this computer, the work has none
+      await fs.mkdir(rec.root, { recursive: true, mode: 0o700 });
+      await l.remote.ensure(l.stop.signal);
+      if (!again && !l.ending) await rememberFiles(this.remoteContext(l));
+    } else if (!again) {
       rec.shell = (await workspaceShellCapability()).shell;
       if (rec.git) {
         await this.reserveSpace(rec);
@@ -311,7 +352,7 @@ export class WorkspaceTasks {
       } else rec.root = rec.source;
     }
     if (l.ending) return;
-    if (rec.shell) l.sandbox = await this.openSandbox(l);
+    if (rec.shell && !rec.remote) l.sandbox = await this.openSandbox(l);
     if (l.ending) return;
     if (again && rec.git && l.sandbox) await runCommand(l.sandbox, { command: 'rm -f .git/index.lock .git/HEAD.lock' }, l.stop.signal); // left by the git that the time limit ended
     rec.sessionId ??= await this.host.createSession({ userId: rec.userId, modelId: rec.modelId, title: rec.title, cwd: rec.root!, agentSlug: rec.agentSlug });
@@ -319,12 +360,12 @@ export class WorkspaceTasks {
     rec.runId = runId;
     saveTask(rec);
     if (!await allowed()) return; // making the copy took time
-    l.domain = { taskId: rec.id, role: 'work', folder: path.basename(rec.source), root: rec.root!, git: rec.git, shell: rec.shell, online: rec.shell && rec.git && process.platform === 'darwin' };
+    l.domain = rec.remote ? { taskId: rec.id, role: 'work', folder: '', root: '', git: false, shell: true, online: true, remote: rec.remote.root } : { taskId: rec.id, role: 'work', folder: path.basename(rec.source), root: rec.root!, git: rec.git, shell: rec.shell, online: rec.shell && rec.git && process.platform === 'darwin' };
     bindWorkspaceRun(runId, { domain: l.domain, handle: this.handle(l) });
     l.off = subscribe(runId, (ev) => this.onRunEvent(l, ev));
     await this.host.startRun({
       runId, sessionId: rec.sessionId, userId: rec.userId, modelId: rec.modelId, agentSlug: rec.agentSlug, accountId: rec.accountId, peerId: rec.peerId, cwd: rec.root!, workspaceTask: rec.id,
-      message: again ? 'The time limit stopped you before. The owner lets you continue: finish the task from where the files are now.'
+      message: again ? 'The time limit stopped you before. You may continue now: finish the task from where the files are now.'
         : `${rec.brief}\n\n---\nThe original message from ${rec.requester.name}:\n${rec.request}`,
     });
     if (l.ending) abortRun(runId);
@@ -336,7 +377,7 @@ export class WorkspaceTasks {
       const name = String(ev.payload?.name ?? '');
       let args = ev.payload?.arguments;
       if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
-      if (!l.rec.git && /^(write|edit|multi_edit|apply|delete|move|copy|workspace_delete)/.test(name)) l.rec.tests = undefined; // the tests saw an earlier version
+      if (!l.rec.git && /^(write|edit|multi_edit|apply|delete|move|copy|workspace_(delete|write|edit|take_file))/.test(name)) l.rec.tests = undefined; // the tests saw an earlier version
       const text = stepText(this.host.locale(), name, args ?? {});
       if (text) this.step(l.rec, text);
     } else if (ev.type === 'done') {
@@ -364,10 +405,11 @@ export class WorkspaceTasks {
         numbers = { files: change.files, added: change.added, removed: change.removed, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : { pushed: false }), tests: await this.testsOf(rec, shown, signal) };
       } else numbers = { tests: await this.testsOf(rec, null) };
     } catch (e: any) {
-      void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) }));
+      void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: this.why(e) }));
       return;
     }
-    const ran = numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).join('\n')}` : '';
+    // The chat shows Markdown: a list, or the lines run together.
+    const ran = (numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).map((t) => `- ${t}`).join('\n')}` : '') + (l.noPush ? `\n\n${say(this.host.locale(), 'noPush')}` : '');
     void this.end(l, 'done', `${clip(content.trim() || say(this.host.locale(), 'noText'), 8000 - ran.length)}${ran}`, numbers);
   }
 
@@ -417,6 +459,11 @@ export class WorkspaceTasks {
     if (rec.git && rec.root) rec.bytes = await Promise.race([folderBytes([taskDir(rec.id)]), new Promise<undefined>((resolve) => { setTimeout(resolve, 10_000, undefined).unref(); })]).catch(() => undefined) ?? rec.bytes;
     this.live.delete(rec.id);
     this.report(rec);
+    const { remote } = l;
+    if (remote && ![...this.live.values()].some((o) => o.rec.remote?.id === remote.id)) {
+      const asleep = remote.sleep().catch(() => { /* it falls asleep by itself when nothing uses it */ }).then(() => { this.sleeping.delete(remote.id); });
+      this.sleeping.set(remote.id, asleep);
+    }
     this.pump();
   }
   /** Sends the outcome that end() decided. */
@@ -443,17 +490,33 @@ export class WorkspaceTasks {
 
   // ── Asking the owner ─────────────────────────────────────────────────────
 
+  /** A command as people see it on a card: exactly what will run, with hidden characters written out. If that is too long to be read in full, it is an error and nobody is asked. */
+  private cardCommand(command: string): string {
+    if (!command) throw new Error('command is required.');
+    const shown = command.length > MAX_CARD_COMMAND ? command : visible(command, true);
+    if (shown.length > MAX_CARD_COMMAND) throw new Error(`the command is too long to be shown in full to the people who decide (${shown.length} characters, at most ${MAX_CARD_COMMAND}). Nobody was asked and nothing was run. Split it into shorter commands.`);
+    return shown;
+  }
+  /** What is approved is what happens, so a card for work on the owner's computer is not sent when taking the paths out would change this part of it. */
+  private sameOnCard(rec: TaskRecord, what: 'command' | 'path', shown: string): string {
+    if (this.clean(rec, shown) !== shown) throw new Error(`the ${what} contains a full path of this computer, which is not sent to the chat, so the owner could not see what they approve. Nobody was asked and nothing was done. ${what === 'command' ? 'Commands start in the workspace folder: leave out "cd" into it and use relative paths.' : 'Rename it first.'}`);
+    return shown;
+  }
+  private cardReason(rec: TaskRecord, reason: string): string[] {
+    return reason ? [say(this.host.locale(), 'reason', { x: clip(this.clean(rec, visible(reason)), 300) })] : [];
+  }
   /** One question, one card; its text is already without the paths of this computer. Whatever happens to the task meanwhile, only an explicit approval of this card is a yes. */
-  private async ask(l: Live, card: { toolName: string; args: unknown; preview: string; change?: ChannelTaskChange }, signal?: AbortSignal): Promise<'approved' | string> {
+  private async ask(l: Live, card: { toolName: string; args: unknown; preview: string; change?: ChannelTaskChange; action?: 'network'; minutes?: number; approvalId?: string }, signal?: AbortSignal): Promise<'approved' | string> {
     const { rec } = l;
     if (l.ending || signal?.aborted) return 'Error: this task has ended.';
-    const approvalId = randomUUID();
+    if (card.preview.length > MAX_CARD) return 'Error: this is too long to be shown in full to the people who decide, so nobody was asked and nothing was done. Make it shorter or split it into parts.';
+    const approvalId = card.approvalId ?? randomUUID();
     const wasRunning = rec.state === 'running';
     this.stopClock(l);
     if (wasRunning) this.emit(rec, 'waiting_owner');
     const full: ChannelApprovalCard = {
-      approvalId, runId: rec.runId!, toolName: card.toolName, arguments: JSON.stringify(card.args), preview: card.preview, localOnly: false, ownerOnly: true, taskKey: rec.taskKey,
-      ...(card.change ? { change: card.change } : {}),
+      approvalId, runId: rec.runId!, toolName: card.toolName, arguments: JSON.stringify(card.args), preview: card.preview, localOnly: false, ...(rec.remote ? {} : { ownerOnly: true }), taskKey: rec.taskKey, // a remote workspace is not the owner's own computer: the channel knows who decides
+      ...(card.change ? { change: card.change } : {}), ...(card.action ? { action: card.action, minutes: card.minutes } : {}),
     };
     const outcome = await new Promise<ChannelApprovalOutcome>((resolve) => {
       let open = true;
@@ -482,6 +545,7 @@ export class WorkspaceTasks {
     if (l.ending) return 'Error: this task has ended.';
     if (wasRunning) { this.emit(rec, 'running'); this.startClock(l); }
     if (outcome === 'approved') return 'approved';
+    if (rec.remote) return outcome === 'rejected' ? 'This was declined. Do not try to reach the same result another way.' : outcome === 'timeout' ? 'Nobody answered within a day, so this was not done.' : 'The question could not be delivered, so this was not done.';
     return outcome === 'rejected' ? 'The owner declined this. Do not try to reach the same result another way.'
       : outcome === 'timeout' ? 'The owner did not answer within a day, so this was not done.' : 'The question could not be delivered to the owner, so this was not done.';
   }
@@ -490,6 +554,7 @@ export class WorkspaceTasks {
 
   private handle(l: Live): WorkspaceHandle {
     const alive = <T extends unknown[]>(fn: (...args: T) => Promise<string>) => async (...args: T): Promise<string> => (l.ending ? 'Error: this task has ended.' : this.withoutFolders(l, await this.track(l, fn(...args))));
+    if (l.remote) return this.remoteHandle(l, alive);
     return {
       run: alive(async (input: CommandInput) => {
         // A plain folder has no version to compare with: another command makes what passed before worthless. What failed stays failed.
@@ -507,15 +572,98 @@ export class WorkspaceTasks {
   /** The model may name its own folder; what it reads back should not teach it the rest of the disk. */
   private withoutFolders(l: Live, text: string): string { return l.sandbox ? text.split(l.sandbox.scratch).join('$TMPDIR') : text; }
 
+  // ── Work on another computer ─────────────────────────────────────────────
+
+  /** `id` is on record before anything starts there and stays until it is known to be over, so a task that ends and the next engine both stop what is left. */
+  private async remoteBox(l: Live, id: string, stop: () => Promise<void>): Promise<Box> {
+    const box: Box = { id, stop, dispose: stop };
+    l.boxes.add(box);
+    l.rec.sandboxes.push(id);
+    try { saveTask(l.rec); } catch (e) { this.forget(l, box); throw e; }
+    return box;
+  }
+  private remoteContext(l: Live): RemoteContext {
+    const remote = l.remote!;
+    return {
+      remote, signal: l.stop.signal, clip: clipMiddle, handedPatch: () => { l.noPush = true; },
+      command: async (argv, { timeoutMs, signal }) => {
+        const left = l.online ? undefined : [...l.boxes].find((b) => b.id === NETWORK);
+        if (left) await this.closeSandbox(l, left); // could not be confirmed offline before, and no command without an approval runs until it is
+        const id = randomUUID();
+        const box = await this.remoteBox(l, id, () => remote.stop(id));
+        let out = '';
+        try {
+          const r = await remote.exec({ id, argv, cwd: remote.root, timeoutMs }, (text) => { out += text; }, signal ? AbortSignal.any([l.stop.signal, signal]) : l.stop.signal);
+          this.forget(l, box);
+          return { code: r.code, out, truncated: r.truncated, ...(r.stopped ? { stopped: r.stopped } : {}) };
+        } catch (e) {
+          await this.closeSandbox(l, box).catch(() => { /* stays on the list; tried again when the task ends */ });
+          throw e;
+        }
+      },
+    };
+  }
+  private async remoteRun(l: Live, context: RemoteContext, input: CommandInput): Promise<{ passed: boolean; text: string }> {
+    if (!input.command) return { passed: false, text: 'Error: command is required.' };
+    const r = await context.command(['/bin/sh', '-c', input.command], { timeoutMs: input.timeoutMs ?? 300_000, signal: input.signal });
+    const why = { timeout: 'it reached its time limit', cancelled: 'the task was stopped', lost: 'the workspace stopped while it was running, so it did not finish' } as Record<string, string>;
+    const text = clipMiddle(r.out.trimEnd());
+    return {
+      passed: r.code === 0 && !r.stopped,
+      text: [text, ...(r.truncated ? ['[The output was too long. The rest is missing.]'] : []), r.stopped ? `[Stopped: ${why[r.stopped] ?? r.stopped}]` : `[Exit code ${r.code ?? 'unknown'}]`].filter(Boolean).join('\n\n'),
+    };
+  }
+  private remoteHandle(l: Live, alive: <T extends unknown[]>(fn: (...args: T) => Promise<string>) => (...args: T) => Promise<string>): WorkspaceHandle {
+    const context = this.remoteContext(l);
+    const { changes, ...files } = remoteFileTools(context);
+    const voidTests = (): void => { if (l.rec.tests) l.rec.tests.runs = l.rec.tests.runs.filter((t) => !t.passed); }; // no version to compare with, see handle()
+    return {
+      run: alive(async (input: CommandInput) => {
+        if (!input.test) voidTests();
+        const push = /\bgit\b[^\n;&|]*\spush\b/.test(input.command);
+        if (push) l.noPush = true;
+        const r = await this.remoteRun(l, context, input);
+        if (input.test && input.command && !l.ending) await this.noteTest(l, input.command, r.passed);
+        return push ? `${r.text}\n[Code cannot be pushed from here yet. Hand it over with workspace_hand_over and say that it was not pushed.]` : r.text;
+      }),
+      changes: alive(changes),
+      remote: {
+        read: alive(files.read), write: alive(files.write), edit: alive(files.edit), list: alive(files.list), search: alive(files.search),
+        chatFiles: alive(files.chatFiles), take: alive(files.take), handOver: alive(files.handOver),
+        runOnline: alive(async (input) => {
+          const { minutes } = input;
+          if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) return `Error: minutes must be a whole number from 1 to ${MAX_MINUTES}.`;
+          const shown = this.cardCommand(input.command);
+          const locale = this.host.locale();
+          const approvalId = randomUUID();
+          const answer = await this.ask(l, {
+            approvalId, action: 'network', minutes, toolName: 'workspace_network_run', args: { command: input.command, minutes },
+            preview: [say(locale, 'cardNetwork', { x: minutes }), shown, ...this.cardReason(l.rec, input.reason)].join('\n'),
+          }, input.signal);
+          if (answer !== 'approved') return answer;
+          voidTests();
+          // The agent does nothing else meanwhile: tool calls never run in parallel, and pump() starts no other task of this workspace.
+          const online = await this.remoteBox(l, NETWORK, () => l.remote!.closeNetwork());
+          l.online = true;
+          try {
+            const { untilMs } = await l.remote!.openNetwork(approvalId, input.signal ? AbortSignal.any([l.stop.signal, input.signal]) : l.stop.signal);
+            if (untilMs <= Date.now()) return 'Error: the time that was approved is over, so the command did not run.';
+            return (await this.remoteRun(l, context, { command: input.command, timeoutMs: Math.min(minutes * 60_000, untilMs - Date.now()), signal: input.signal })).text;
+          } finally { l.online = false; await this.closeSandbox(l, online); }
+        }),
+      },
+    };
+  }
+
   private async runOnline(l: Live, input: CommandInput & { hosts: unknown; reason: string }): Promise<string> {
     const hosts = normalizeHosts(input.hosts);
     if (!hosts?.length) return 'Error: name the exact public hosts, e.g. ["registry.npmjs.org"], without wildcards, addresses or ports.';
-    if (!input.command) return 'Error: command is required.';
     const { rec } = l;
+    const shown = this.sameOnCard(rec, 'command', this.cardCommand(input.command));
     const locale = this.host.locale();
     const answer = await this.ask(l, {
       toolName: 'workspace_run_online', args: { command: input.command, hosts },
-      preview: this.clean(rec, [say(locale, 'cardOnline', { x: hosts.join(', ') }), visible(input.command, true), input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : ''].filter(Boolean).join('\n')),
+      preview: [say(locale, 'cardOnline', { x: hosts.join(', ') }), shown, ...this.cardReason(rec, input.reason)].join('\n'),
     }, input.signal);
     if (answer !== 'approved') return answer;
     const proxy = await startNetworkProxy(hosts);
@@ -579,14 +727,14 @@ export class WorkspaceTasks {
         if (!sha) return 'There is nothing to push: the files are the same as at the start.';
         const message = this.clean(rec, await describeCommits(dir, rec.base!, sha, signal));
         const change: ChannelTaskChange = { ...await describeChange(dir, rec.base!, sha, signal), branch: input.branch, tests: await this.testsOf(rec, sha, signal), remote: target.shown, commit: sha, message };
+        const head = [
+          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
+          ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
+          ...this.testLines(rec, change.tests),
+        ].join('\n');
         const answer = await this.ask(l, {
           toolName: 'workspace_push', args: { remote: target.shown, branch: input.branch, commit: sha, message }, change,
-          preview: [
-            ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
-            ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
-            ...this.testLines(rec, change.tests),
-            ...change.names,
-          ].join('\n'),
+          preview: [head, ...listed(locale, change.names, change.files, MAX_CARD - head.length)].join('\n'),
         }, input.signal);
         if (answer !== 'approved') return answer;
         // The approval is for this commit and this address. If either is another one now, it counts for nothing and the owner sees a new card.
@@ -625,12 +773,12 @@ export class WorkspaceTasks {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const before = await find();
       const rel = path.relative(root, before.full);
+      const head = [...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: this.sameOnCard(rec, 'path', visible(rel)) })].join('\n');
+      const reason = this.cardReason(rec, input.reason);
+      const names = listed(locale, before.names.slice(0, 30).map((name) => `    ${name}`), before.names.length, MAX_CARD - head.length - reason.join('').length - 2);
       const answer = await this.ask(l, {
         toolName: 'workspace_delete', args: { path: rel, entries: before.names.length + 1 },
-        preview: this.clean(rec, [
-          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) }), ...before.names.slice(0, 30).map((name) => `    ${name}`),
-          before.names.length > 30 ? `    ${say(locale, 'more', { x: before.names.length - 30 })}` : '', input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : '',
-        ].filter(Boolean).join('\n')),
+        preview: [head, ...names, ...reason].join('\n'),
       }, input.signal);
       if (answer !== 'approved') return answer;
       const now = await find();
@@ -667,7 +815,9 @@ export class WorkspaceTasks {
         saveTask(rec);
         return 'stopped';
       }
-      if (rec.state !== 'timed_out') return 'over';
+      const held = this.recovering.get(id) ?? rec;
+      if (held.state !== 'timed_out' && held.ending?.state !== 'timed_out') return 'over';
+      if (held.sandboxes.length || this.recovering.has(id)) return this.cancelLeftover(held);
       this.emit(rec, 'cancelled', { result: { text: say(this.host.locale(), 'cancelled') } });
       return 'stopped';
     }
@@ -677,11 +827,25 @@ export class WorkspaceTasks {
     });
     return 'unknown';
   }
-  /** After a time-out, with the time starting over. */
+  /** Timed out, but what an earlier engine left running is not known to be gone. The cancellation is reported once it is. */
+  private async cancelLeftover(rec: TaskRecord): Promise<'stopped' | 'over'> {
+    if (!this.recovering.has(rec.id)) {
+      if (rec.engine !== SELF_OWNER && await ownerAlive(rec.engine)) return 'over'; // another engine on this computer holds it
+      rec = this.recovering.get(rec.id) ?? rec;
+    }
+    rec.ending = { state: 'cancelled', text: say(this.host.locale(), 'cancelled') };
+    saveTask(rec);
+    if (this.recovering.has(rec.id)) return 'stopped';
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.recover(rec), new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
+    clearTimeout(timer);
+    return 'stopped';
+  }
+  /** After a time-out, with the time starting over. Not before everything of the first time is known to be gone. */
   continue(taskKey: string): 'continued' | 'not_waiting' | 'unknown' {
     const rec = readTask(taskId(this.host.kind, taskKey));
     if (!rec?.chatRunId) return 'unknown';
-    if (rec.state !== 'timed_out' || this.live.has(rec.id)) return 'not_waiting';
+    if (rec.state !== 'timed_out' || rec.sandboxes.length || this.recovering.has(rec.id) || this.live.has(rec.id)) return 'not_waiting';
     clearTimeout(this.retries.get(rec.id));
     rec.activeMs = 0;
     delete rec.finishedAt;
@@ -728,9 +892,14 @@ export class WorkspaceTasks {
   }
   /** Work of an engine that is gone: it is over once nothing of it runs any more. Tried again until that is certain. */
   private async recover(rec: TaskRecord, wait = 1_000): Promise<void> {
-    this.recovering.add(rec.id);
+    this.recovering.set(rec.id, rec);
+    const stop = async (id: string): Promise<void> => {
+      if (!rec.remote) return stopLeftoverWorkspaceProcesses(id);
+      const remote = this.openRemote(rec);
+      await (id === NETWORK ? remote.closeNetwork() : remote.stop(id));
+    };
     for (const id of [...rec.sandboxes]) {
-      try { await stopLeftoverWorkspaceProcesses(id); rec.sandboxes = rec.sandboxes.filter((x) => x !== id); } catch (e: any) { console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`); }
+      try { await stop(id); rec.sandboxes = rec.sandboxes.filter((x) => x !== id); } catch (e: any) { console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`); }
     }
     if (rec.sandboxes.length) {
       if (wait === 1_000 && !FINAL.has(rec.state) && rec.steps < MAX_STEPS) this.emit(rec, rec.state as ChannelTaskEvent['state'], { step: { index: rec.steps++, text: say(this.host.locale(), 'stopping') } });
@@ -741,6 +910,7 @@ export class WorkspaceTasks {
     }
     this.recovering.delete(rec.id);
     if (rec.ending) this.report(rec); else { saveTask(rec); void this.send(rec); }
+    this.pump(); // work on the same files was waiting for this
   }
   private async cleanUp(): Promise<void> {
     for (const rec of listTasks(this.host.kind)) {
@@ -760,6 +930,10 @@ export class WorkspaceTasks {
     }
   }
 }
+
+/** Tasks that work on the same files, not on a copy each. */
+const sharesFiles = (a: TaskRecord, b: TaskRecord): boolean => (a.remote || b.remote ? a.remote?.id === b.remote?.id
+  : !a.git && !b.git && (isInside(a.source, b.source) || isInside(b.source, a.source)));
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 

@@ -156,6 +156,7 @@ function workDenied(dom: StandInDomain, abs: string, write: boolean): string | n
   const w = dom.workspace;
   if (w?.role !== 'work') return undefined;
   if (w.closed) return 'Access denied: this workspace task has ended.';
+  if (w.remote) return 'Access denied: this task works on another computer and opens no files of this one. Use the workspace_ tools.';
   const denied = `Access denied: ${abs} is outside the folder of this task. Only ${w.root} is available here.`;
   if (!w.root || !insidePlain(abs, w.root)) return denied;
   if (write && forms(abs).some((f) => path.relative(f === path.resolve(abs) ? path.resolve(w.root) : real(w.root), f).split(/[\\/]/).some(isGitName))) return 'Access denied: the .git folder cannot be changed here.';
