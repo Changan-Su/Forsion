@@ -81,7 +81,7 @@ ctx.tangu?.registerChatMode?.({
   composer: {
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
-    // ticket: 'above',                           // video cards waiting to be filmed sit above the input box, see below
+    // ticket: 'above',                           // where unfilmed video cards sit: 'above' | 'view', see below
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
@@ -98,8 +98,8 @@ ctx.tangu?.registerChatMode?.({
 - `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
 - Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
 
-- `composer.ticket: 'above'`: in chats of this mode, video cards that have not been filmed sit above the input box instead of at the end of the chat. Nothing shows when there is no card.
-- `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. It does not open by itself on phones.
+- `composer.ticket`: where video cards that have not been filmed sit. Leave it out and they are at the end of the chat. `'above'` puts them above the input box. `'view'` says your view has a place for them: while it is on screen and shows a card of this chat with `ctx.media.mountVideo`, the cards are not repeated at the end of the chat, and the message only says "Video card · on the right". When the view is closed or covered they are at the end of the chat again, so the user always has a Film button.
+- `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. Moving to a chat of another mode closes the one on the right without counting as closed by the user; one the user put in the main area stays. It does not open by itself on phones.
 - Desktop 2.15.14 and earlier ignore both fields; the rest of the mode works as usual.
 
 ### Cards
@@ -115,7 +115,7 @@ ctx.tangu?.registerChatMode?.({
 
 Only modes declared by the engine plugin in your own package can be opened. `modeId` is the short id (`study`, not `plugin:…/study`). `draft` goes into the input box and is never sent; the user presses Enter. It never throws: when the mode is not available you get `{ ok: false, error }`.
 
-## Video: `ctx.media`
+## Video and pictures: `ctx.media`
 
 Available in desktop versions after 2.15.14, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
 
@@ -128,13 +128,18 @@ Available in desktop versions after 2.15.14, only on the desktop app with its lo
 | `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
 | `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
 | `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
-| `mountVideo(el, { sessionId, id })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made |
+| `mountVideo(el, { sessionId, id }, { look })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made, or at the very top when there was none yet. `look: 'form'` is for your own input area, see below |
+| `listPictures(sessionId)` | Pictures the agent drew in this chat, one batch per request, oldest first |
+| `pictureFile(sessionId, id)` | The bytes of one picture, as a `Blob`. Rejects with `file_missing` when the file is gone or was changed |
+| `mountPicture(el, { sessionId, references, onSent })` | Put a picture form into your own view, drawn by the host: description, model, shape, number and Draw |
 
 - **A plugin cannot film.** Filming uses the user's quota, points or own API key, so only the user's own press on the Film button the host draws counts; clicks made by a script do not. Creating or changing a card films nothing.
 - Cards and models you get back carry no price or payment source, and do not say why a card was refused or a clip failed. To show the user what a card would cost, use `mountVideo`.
 - It only works in chats of your own mode. Other chats, and cards in other chats, are refused with `code: 'not_your_mode'`.
 - Frames are `{ data, name }`, where `data` is a PNG, JPEG or WebP data URL of up to 6 MB.
-- There is no method for creating images; leave that to the agent in your mode.
+- **A plugin cannot draw either.** The agent in your mode makes the pictures. When the user presses Draw on a `mountPicture` form, the host sends what the form says to the chat as the user's message, and the agent draws. As with Film, only the user's own press counts. All a plugin can add is up to four reference pictures; they are attached to that message, so show them next to the form.
+- A card with `look: 'form'` has no card background, first-frame thumbnail or Not now button. Its description is always editable and saved when the user pauses. Draw the frames yourself (`updateVideo`, `videoFile`). When the agent changes the description of the card the user is writing in, its version is offered beside the user's own.
+- For a blank form, call `createVideo(sessionId, {})`. Until something is written on it, it only shows in your view.
 
 ```js
 const media = ctx.media
