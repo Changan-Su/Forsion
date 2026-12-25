@@ -91,7 +91,9 @@ import { resolveTools, declaredApproval } from '../tools/toolRegistry.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
 import { MUSE_AGENT_SLUG, ensureMuseAgent, getAgent, listAgents, isValidSlug } from '../agents/agentRegistry.js';
-import { answerOffer, offerStates } from '../services/storeOffers.js';
+import { answerOffer, dismissedPlugins, dismissPlugin, offerStates, restorePlugin } from '../services/storeOffers.js';
+import { currentPicks, picksModelId, picksRunning, refreshPicks } from '../services/storePicks.js';
+import { setStoreSuggestions, storeSuggestionsOn } from '../services/storeSettings.js';
 import { marketplaceId } from '../shared/marketplace.js';
 import { listApprovals, decideApproval, getApproval } from '../services/pendingApprovals.js';
 import { APPROVAL_LOCAL_ONLY_BODY } from '../services/approvals.js';
@@ -1291,6 +1293,37 @@ router.post('/agent/store/offers/:id', authMiddleware, async (req: AuthRequest, 
     if (!status) return res.status(404).json({ detail: 'offer not found' });
     res.json({ status });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'offer update failed' }); }
+});
+
+// 每周的推荐名单(services/storePicks.ts):商店首页的「为你推荐」和推荐设置。打开商店读一次,过期了在后台重做,下次打开才换上。
+router.get('/agent/store/picks', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  try {
+    const userId = req.user!.userId, on = storeSuggestionsOn();
+    const version = String(req.query.version || ''), platform = String(req.query.platform || '');
+    const { picks, madeAt } = await currentPicks(userId, version && platform ? { version, platform } : undefined);
+    if (on) void refreshPicks(userId);
+    res.json({ on, picks: picks.map(({ id, reason }) => ({ id, reason })), madeAt, making: picksRunning(), model: await picksModelId().catch(() => ''), dismissed: await dismissedPlugins(userId) });
+  } catch (e: any) { res.status(500).json({ detail: e?.message || 'store picks failed' }); }
+});
+router.post('/agent/store/picks/refresh', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  try { res.json({ outcome: await refreshPicks(req.user!.userId, true) }); }
+  catch (e: any) { res.status(500).json({ detail: e?.message || 'store picks failed' }); }
+});
+router.put('/agent/store/suggestions', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (typeof req.body?.on !== 'boolean') return res.status(400).json({ detail: 'on must be a boolean' });
+  try { setStoreSuggestions(req.body.on); res.json({ on: storeSuggestionsOn() }); }
+  catch (e: any) { res.status(500).json({ detail: e?.message || 'store suggestions failed' }); }
+});
+router.put('/agent/store/dismissed/:id', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  if (!marketplaceId(req.params.id) || typeof req.body?.dismissed !== 'boolean') return res.status(400).json({ detail: 'invalid plugin' });
+  try {
+    await (req.body.dismissed ? dismissPlugin : restorePlugin)(req.user!.userId, req.params.id);
+    res.json({ dismissed: await dismissedPlugins(req.user!.userId) });
+  } catch (e: any) { res.status(500).json({ detail: e?.message || 'store dismissal failed' }); }
 });
 
 // 私聊里的卡:读与点。点卡对远端放行(手机私聊同一张卡),客户端只传 action,改什么在引擎里定。

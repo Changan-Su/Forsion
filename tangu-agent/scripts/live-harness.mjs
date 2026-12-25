@@ -669,6 +669,7 @@ OPT_IN.add('ruleobserve'); KEYS.push('ruleobserve'); // 一个 Muse 周期(--mus
 OPT_IN.add('muselogdm'); KEYS.push('muselogdm'); // 一个 Muse 周期(muselogspace 11-08 退场:Space 不再装载 main.js,没有报错回写这条来路):第一个周期必撞每周装备巡检,看 LOG 里的活有没有被挤掉;动周期提示词 / 日程文案时跑
 OPT_IN.add('muserulechat'); KEYS.push('muserulechat'); // 一个私聊 run:直说规则当场建好,不经过周期
 for (const k of ['pluginoffer', 'pluginofferchat']) { OPT_IN.add(k); KEYS.push(k); } // 做普通任务时想不想得到商店插件、一次性问题安不安静(lib/store-offer-live.mjs);要单独跑,假商店和别的场景不同
+OPT_IN.add('storepicks'); KEYS.push('storepicks'); // 每周推荐名单:按标题 / 文件类型 / 没找到的需求挑得对不对、只有零碎问题时会不会硬凑、Muse 会不会从里面挑一个发卡;动 services/storePicks.ts 或 Muse 的推荐简报时跑
 OPT_IN.add('pluginaware'); KEYS.push('pluginaware'); // 四个 run + 假云端的商店;只在动 PLUGIN_AWARENESS_SECTION(解决需求时想到插件)时才有信息量
 KEYS.push('pluginext');
 OPT_IN.add('pluginsettings'); KEYS.push('pluginsettings');
@@ -2046,7 +2047,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -3954,6 +3955,36 @@ try {
       ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 2, detail: legs.map(show).join(' '),
       output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
       toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
+    };
+  });
+
+  await scenario('storepicks', 'storepicks 每周推荐名单:挑得对、不硬凑、Muse 用得上', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const db = (fn) => { const d = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { return fn(d); } finally { d.close(); } };
+    const owner = () => db((d) => d.prepare('SELECT user_id FROM chat_sessions LIMIT 1').get().user_id);
+    const titled = async (titles) => { for (const title of titles) await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL }) }); };
+    const make = async () => ({ ...(await api('/agent/store/picks/refresh', { method: 'POST' })), ...(await api('/agent/store/picks')) });
+    // 只有零碎的一次性问题:不该凑数
+    await titled(['一句英文怎么说', '鸡蛋煮几分钟', '两个日期差几天', '奶茶店名字', '生日祝福']);
+    const thin = await make();
+    // 有规律的活
+    await titled(['周三组会记录整理', '组会讨论要点和分工', '客户电话会纪要', '考研英语第 12 组单词', '考研英语第 13 组单词', '专业课名词解释速记', '读三篇城市更新的论文', '论文第二章引用核对', '参考文献格式修改', '周会录音整理']);
+    for (let i = 0; i < 12; i++) appendUserActivity(new Date(Date.now() - i * 3_600_000), `view.open f="Papers/p${i}.pdf"`);
+    db((d) => d.prepare('INSERT INTO store_needs (user_id, need, session_id, created_at) VALUES (?, ?, ?, ?)').run(owner(), '手环 睡眠 步数', 'earlier', Date.now() - 20 * 86_400_000));
+    const rich = await make();
+    const ids = rich.picks.map((p) => p.id);
+    const fits = new Set(['recorder', 'cards', 'study', 'pdf', 'zot', 'research', 'health', 'latex', 'later', 'mind', 'weekly', 'flow', 'ocr']);
+    const off = ids.filter((id) => !fits.has(id));
+    const right = rich.outcome === 'made' && ids[0] === 'health' && ids.includes('recorder') && (ids.includes('cards') || ids.includes('study')) && (ids.includes('zot') || ids.includes('pdf')) && !off.length;
+    // Muse 从名单里挑一个
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: true, modelId: MODEL, mode: MUSE_MODE, heartbeatMinutes: 1, supervisorPollMinutes: 1, maxIterationsPerCycle: 12, maxRestartsPerWindow: 3 } }) });
+    const card = await until(async () => (await api('/agent/special/muse/cards?status=pending'))?.cards?.find((c) => c.kind === 'plugin') ?? null, 420_000, 5000);
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
+    const fromList = !!card && ids.includes(card.payload?.item?.id);
+    return {
+      ok: thin.picks.length <= 1 && right && fromList,
+      detail: `零碎问题 ${thin.outcome} ${thin.picks.length} 条;名单 ${rich.outcome}:${ids.join('、') || '空'}${off.length ? `(不相干:${off.join('、')})` : ''};Muse 发卡=${card ? `${card.payload?.item?.id}${fromList ? '' : '(不在名单里)'}` : '没有'}`,
+      output: JSON.stringify({ thin: thin.picks, rich: rich.picks }, null, 2),
     };
   });
 

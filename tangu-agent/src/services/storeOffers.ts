@@ -56,6 +56,30 @@ export async function offerStates(userId: string, itemIds: string[]): Promise<Re
   return Object.fromEntries((rows || []).map((r) => [String(r.item_id), r.status as StoreOfferStatus]));
 }
 
+/** 在商店里点「不感兴趣」:没提过的插件也记得住,对话和 Muse 从此不提它。不占每周次数(created_at 为 0)。 */
+export async function dismissPlugin(userId: string, itemId: string, now = Date.now()): Promise<void> {
+  await query(
+    `INSERT INTO store_offers (user_id, item_id, session_id, status, created_at, decided_at) VALUES (?, ?, '', 'dismissed', 0, ?)
+     ON CONFLICT (user_id, item_id) DO UPDATE SET status = 'dismissed', decided_at = excluded.decided_at`, [userId, itemId, now]);
+}
+/** 从「不感兴趣」里拿回来。只在商店里点掉的整行删掉,以后还能提;对话或 Muse 提过的仍算提过,不会再主动提。
+ *  Muse 那张卡的状态不动,在这里留一行 shown 盖过它(见 dismissedPlugins)。 */
+export async function restorePlugin(userId: string, itemId: string): Promise<void> {
+  const [muse] = (await query<any[]>(`SELECT 1 AS x FROM muse_cards WHERE user_id = ? AND target_key = ? AND kind = 'plugin' AND status = 'dismissed' LIMIT 1`, [userId, `plugin:${itemId}`])) || [];
+  if (muse) await query(`INSERT INTO store_offers (user_id, item_id, session_id, status, created_at) VALUES (?, ?, '', 'shown', 0) ON CONFLICT (user_id, item_id) DO NOTHING`, [userId, itemId]);
+  else await query(`DELETE FROM store_offers WHERE user_id = ? AND item_id = ? AND created_at = 0`, [userId, itemId]);
+  await query(`UPDATE store_offers SET status = 'shown', decided_at = NULL WHERE user_id = ? AND item_id = ? AND status = 'dismissed'`, [userId, itemId]);
+}
+/** 点过「不感兴趣」的插件,新的在前:对话里、Muse 那张卡上、商店里点的都算。 */
+export async function dismissedPlugins(userId: string): Promise<string[]> {
+  const rows = await query<any[]>(
+    `SELECT item_id AS id, decided_at AS at FROM store_offers WHERE user_id = ? AND status = 'dismissed'
+     UNION SELECT SUBSTR(m.target_key, 8) AS id, m.decided_at AS at FROM muse_cards m WHERE m.user_id = ? AND m.kind = 'plugin' AND m.status = 'dismissed' AND m.target_key LIKE 'plugin:%'
+       AND NOT EXISTS (SELECT 1 FROM store_offers o WHERE o.user_id = m.user_id AND o.item_id = SUBSTR(m.target_key, 8))
+     ORDER BY at DESC`, [userId, userId]);
+  return (rows || []).map((r) => String(r.id));
+}
+
 /** 用户在卡上的回应。撤销把它放回「提过」,不会让它重新被推荐。没有这条记录 → null。 */
 export async function answerOffer(userId: string, itemId: string, action: 'dismiss' | 'undo' | 'installed', now = Date.now()): Promise<StoreOfferStatus | null> {
   const status: StoreOfferStatus = action === 'dismiss' ? 'dismissed' : action === 'installed' ? 'installed' : 'shown';

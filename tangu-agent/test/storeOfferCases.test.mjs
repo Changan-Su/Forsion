@@ -5,6 +5,7 @@ import { LEGS, OFFER_MARKET } from '../scripts/lib/store-offer-live.mjs';
 vi.mock('../src/seams/runtime.js', () => ({ deps: () => ({ brain: { marketplace: { list: async () => OFFER_MARKET } } }) }));
 vi.mock('../src/services/storeOffers.js', () => ({ offersPaused: async () => null, offeredBefore: async () => false }));
 vi.mock('../src/plugins/installedStoreEntries.js', () => ({ installedStoreSlugs: () => new Set() }));
+vi.mock('../src/services/storeSettings.js', () => ({ storeSuggestionsOn: () => true }));
 const { storeOfferHint } = await import('../src/services/storeMatch.js');
 
 const candidates = async (message) => [...(await storeOfferHint({ userId: 'u', sessionId: 's', message, client: 'desktop/2.15.14' })).matchAll(/^- (\S+) \|/gm)].map((m) => m[1]);
