@@ -9,12 +9,13 @@
  * respond 去掉送达闸;respond 去掉本机闸;目录哈希不带账号;peer 键改回拼接;账号前缀改回拼接;两处 projectless 去掉;
  * 去掉 INSERT 后的锚点复查;selfConnect 不看声明;selfConnect 不查历史绑定 —— 都红。
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type { ChannelApprovalCard, ChannelDriver, ChannelInbound } from './types.js';
+import { workspaceRun } from '../workspace/runs.js';
 import { resolveProjectMemory } from '../services/projectMemory.js';
 
 const state = vi.hoisted(() => {
@@ -708,5 +709,49 @@ describe('sendApproval: structured approval cards', () => {
     offered[0].settle({ ok: true });
     await flush();
     expect(offered[0].respond('approve')).toBe(true);
+  });
+});
+
+describe('work in the owner\'s folder (ChannelInbound.workspace)', () => {
+  const grant = (over: object = {}): Partial<ChannelInbound> => {
+    const root = path.join(state.ws, 'owner-folder');
+    mkdirSync(root, { recursive: true });
+    return { workspace: { root, autonomy: 'workspace', requester: { id: 'u2', name: 'Kim' }, taskKey: 'k1', ...over } as ChannelInbound['workspace'] };
+  };
+  beforeEach(() => { vi.stubEnv('TANGU_HOME', path.join(state.ws, 'engine')); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('gives the run of that message, and only that run, the tool that starts the work', async () => {
+    const { svc, driver, say } = harness({ multiPeer: true, approvals: true });
+    driver.onTaskEvent = async () => {};
+    await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    await say('p1', 'fix the date', grant());
+    const run = lastRun();
+    expect(workspaceRun(run.id)?.domain).toMatchObject({ role: 'offer', folder: 'owner-folder', root: '' });
+    expect(run.input).not.toHaveProperty('workspaceTask');
+    expect(JSON.stringify(run.input)).not.toContain('owner-folder'); // the run row is readable by others; the grant is not in it
+    state.emit(run.id, 'done', {});
+    await flush();
+    expect(workspaceRun(run.id)).toBeUndefined();
+    await say('p1', 'thanks');
+    expect(lastRun().id).not.toBe(run.id);
+    expect(workspaceRun(lastRun().id)).toBeUndefined();
+  });
+
+  it('answers the same delivery once', async () => {
+    const { svc, driver, say } = harness({ multiPeer: true, approvals: true });
+    driver.onTaskEvent = async () => {};
+    await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    await say('p1', 'fix the date', grant());
+    await say('p1', 'fix the date', grant());
+    expect(state.runs).toHaveLength(1);
+  });
+
+  it('a message without a grant, or on a channel that takes no task reports, is an ordinary message', async () => {
+    const { svc, say } = harness({ multiPeer: true, approvals: true });
+    await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    await say('p1', 'hello', grant());
+    expect(state.runs).toHaveLength(1);
+    expect(workspaceRun(lastRun().id)).toBeUndefined();
   });
 });

@@ -5,7 +5,7 @@ import { useHomepageClaimed } from '../builtins/homepage'
 import HomeMaintenance, { boardEvent, boardSource } from './HomeMaintenance'
 import { HomeTransfer } from './HomeTransfer'
 import { HomeMenu } from './HomeMenu'
-import { homeHistory, previousHome } from '../services/backendService'
+import { homeBase, homeHistory, previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getView, Skeleton, useWorkspace } from '@lcl/engine'
@@ -21,7 +21,9 @@ import { disposePageStoreScope, pageStoreFor, usePageStore } from '@amadeus/stor
 import { generatePageId } from '@amadeus-shared/compiler/names'
 import { compile } from '@amadeus-shared/compiler/compile'
 import { Surface } from '@amadeus/plugins/dashboardSurface'
-import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag } from './homeFile'
+import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, matchesProjectVault, museFile, projectVaultTag, starterVersion, type Starter } from './homeFile'
+import { starterKeyFor, starterRecord, updateStarter, type StarterUpdate } from './homeStarter'
+import { HomeUpdateNotice, updateSeen } from './HomeUpdateNotice'
 import { HomeSpaces } from './HomeSpaces'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { homeIdentityPending, useHomeAccount } from './homeAccount'
@@ -122,6 +124,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   const [frozen, freeze] = useState(false)
   const [failed, fail] = useState(false)
   const [wrongVault, mismatch] = useState(false)
+  const [updated, announce] = useState<StarterUpdate['undo'] | null>(null)
   const vault = usePageStore(vaultScopeKey)
   const connection = useHomeConnection()
   // `account` is for display and cache lookup only. Until the identity is known nothing is read,
@@ -133,7 +136,8 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
   const [revision,refresh]=useState(0)
   // The planner upgrade only runs for a real reported identity (as before), not for "asked, no answer".
   const signedKnown = useApp(s => s.authInfo !== null)
-  const upgradable = !!automatic && owner === 'human' && !slug && !IS_VIEW_WINDOW && signedKnown
+  const starter = owner === 'human' && !slug && !IS_VIEW_WINDOW && signedKnown
+  const upgradable = !!automatic && starter
   const target = JSON.stringify([account, vault, path])
   const cacheKey = homeCacheKey(account, vault, owner, slug, name)
   const shown = useRef<Shown | null>(null)
@@ -152,7 +156,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
     }
     // Another file, account or vault: never keep painting the previous one, nor its error.
     // Dropping a store that is still attached flushes its queued save to its own file.
-    if (last.current !== target) { last.current = target; fail(false); mismatch(false) }
+    if (last.current !== target) { last.current = target; fail(false); mismatch(false); announce(null) }
     if (shown.current && shown.current.target !== target) drop()
     // The same home again (reload, identity lost, …): send what was queued through the writer
     // still attached, then hold the store read-only until a successful read takes it back.
@@ -192,11 +196,12 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       if (!active) return
       if (!file && onMissing) { drop(); dropHomeCache(cacheKey); onMissing(); return }
       if (!file) throw Error('Missing dashboard')
+      const same = () => active && useApp.getState().authInfo !== null && (useApp.getState().authInfo?.accountId ?? '') === account &&
+        vaultScopeKey(usePageStore.getState()) === vault
       if (upgradable) {
         const starterKey = starterKeyFor(account, 'today')
         const raw = preference(starterKey)
-        const valid = () => active && useApp.getState().authInfo !== null && (useApp.getState().authInfo?.accountId ?? '') === account &&
-          vaultScopeKey(usePageStore.getState()) === vault && preference(starterKey) === raw
+        const valid = () => same() && preference(starterKey) === raw
         try {
           const starter = JSON.parse(raw ?? 'null')
           const next = starter?.name === name && typeof starter.id === 'string' && originalPlanner(file.text, starter.id)
@@ -224,6 +229,13 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
           if (!file) throw Error('Missing dashboard')
         }
       }
+      let undo: StarterUpdate['undo']
+      if (starter) {
+        const update = await updateStarter(engine, account, name, file, same)
+        if (!active) return
+        file = update.file
+        undo = update.undo
+      }
       const page = decodeHome(file.text, name, !slug && owner === 'muse')
       const matches = await matchesProjectVault(page.manifest.fmExtra ?? '', vault)
       if (!active) return
@@ -250,6 +262,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
           const written = await saveHomeDashboard(engine, owner, name, text, expected)
           expected = written.version
           cell.text = text
+          if (shown.current === cell) announce(null)
           // A store already replaced or dropped must not overwrite the cache of what is on screen now.
           if (shown.current === cell) writeHomeCache(cacheKey, { text, version: written.version, tag: vaultTag })
           forget(id)
@@ -279,8 +292,9 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
         if (previous) disposePageStoreScope(previous.id)
         show(id)
       }
+      announce(undo && !updateSeen(name, undo.after) ? undo : null)
       freeze(false)
-    }).catch(() => { if (active) { drop(); dropHomeCache(cacheKey); fail(true) } })
+    }).catch(() => { if (active) { drop(); dropHomeCache(cacheKey); announce(null); fail(true) } })
     const changed = (event:Event) => {
       const d = (event as CustomEvent).detail
       if (d?.name===name && d?.slug===slug) reload?.()
@@ -293,13 +307,30 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       // The store on screen stays until the next read replaces it or the grid unmounts;
       // a re-run for the same home detaches its writer first (above).
     }
-  }, [name, owner, account, path, vault, canRead, slug, revision, onMissing, automatic, upgradable, target, cacheKey])
+  }, [name, owner, account, path, vault, canRead, slug, revision, onMissing, automatic, starter, upgradable, target, cacheKey])
+  // Undo is an ordinary save over the exact bytes the update published. An edit made meanwhile is
+  // saved first and changes that version, so the undo is refused and the edit stays.
+  const revert = async () => {
+    const cell = shown.current
+    if (!updated || !cell) return
+    freeze(true)
+    try {
+      await cell.store.getState().flushSave(true)
+      const app = useApp.getState()
+      if (homeIdentityPending(app) || (app.authInfo?.accountId ?? '') !== account) throw Error('Account changed')
+      await saveHomeDashboard(homeTarget(), 'human', name, updated.text, updated.after)
+    } catch { useApp.getState().toast(t('homeUpdate.undoFailed'), true) }
+    announce(null)
+    refresh(n => n + 1)
+  }
   if (!canRead && connection === 'err') return fallback ?? <p role="alert">{t('homeFiles.Unavailable')}</p>
   if (wrongVault) return <p role="alert">{t('homeFiles.OtherVault')}</p>
   if (failed) return fallback ?? <p role="alert">{t('homeFiles.CannotOpenThisHome')}</p>
   if (!scope) return <HomeSkeleton/>
   return <div className="home-grid" data-home-scope={scope}>
     {slug && <Suspense fallback={null}><SuperProgress slug={slug}/></Suspense>}
+    {updated && <HomeUpdateNotice key={updated.after} name={name} after={updated.after} fresh={updated.fresh} types={updated.types}
+      busy={frozen} onUndo={() => void revert()} onClose={() => announce(null)}/>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
     {/* 缓存画面整块 inert:卡片里的任何输入都进不来,不会落进不写盘的 sink 被丢掉;换 store 时按 scope 重挂 */}
     <div inert={frozen || undefined}><HomeVault.Provider value={tag}><Surface key={scope} scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
@@ -328,10 +359,6 @@ function useHomeScope(account: string) {
   return { scope, pref, identity }
 }
 
-type Starter = 'today' | 'writing'
-const starterKeyFor = (account: string, template: Starter) =>
-  (template === 'today' ? 'forsion.home.starter.' : 'forsion.home.starter.writing.') + JSON.stringify(account)
-
 async function starterDashboard(account: string, template: Starter, title: string, muse: boolean, valid: () => boolean) {
   const target = homeTarget()
   const names = await listHomeDashboards(target, 'human')
@@ -339,7 +366,7 @@ async function starterDashboard(account: string, template: Starter, title: strin
   // Human files share a directory. Only reuse an ID this account created,
   // never another user's document that happens to have the template title.
   const starterKey = starterKeyFor(account, template)
-  const starter = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+  const starter = starterRecord(account, template)
   if (starter && names.includes(starter.name)) {
     const file = await readHomeDashboard(target, 'human', starter.name)
     if (!valid()) return
@@ -352,21 +379,25 @@ async function starterDashboard(account: string, template: Starter, title: strin
   let name = title + '.dashboard.md'
   for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
   const id = generatePageId()
-  const text = homeTemplate(template, id, { calendar: !!getView('home-tasks'), muse: !!getView('home-brief') && await hasBriefSource(muse) })
+  const options = { calendar: !!getView('home-tasks'), muse: !!getView('home-brief') && await hasBriefSource(muse) }
+  const text = homeTemplate(template, id, options)
+  const version = starterVersion(template)
   decodeHome(text, name, false)
+  // An engine that keeps no bases still gets the page; the version below then says what it was made from.
+  const known = await homeBase(target, name).then(r => r.known === true, () => false)
   if (!valid()) return
   try {
-    await saveHomeDashboard(target, 'human', name, text, null)
+    await saveHomeDashboard(target, 'human', name, text, known ? { from: null, base: { template, version, options, text } } : null)
   } catch (error) {
     // A second window can win create-only. Never overwrite its file.
     if (!valid()) return
     const winner = await readHomeDashboard(target, 'human', name)
-    const other = JSON.parse(localStorage.getItem(starterKey) ?? 'null')
+    const other = starterRecord(account, template)
     if (!winner || other?.name !== name || !winner.text.startsWith('---\namadeus_page: ' + other.id + '\n')) throw error
     decodeHome(winner.text, name, false)
     return valid() ? name : undefined
   }
-  localStorage.setItem(starterKey, JSON.stringify({id,name}))
+  localStorage.setItem(starterKey, JSON.stringify({ id, name, version }))
   return valid() ? name : undefined
 }
 

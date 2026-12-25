@@ -1,6 +1,9 @@
 import { skillsShRef, skillsShHits } from '../../contracts/skillsSh.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
 import { COLLECTED_SKILLS_SOURCE_ID, MARKETPLACE_LIVE_SKILLS_CAPABILITY, isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
+import { installedStoreSlugs } from '../../plugins/installedStoreEntries.js';
+import { listingText } from '../../services/storeMatch.js';
+import { reserveOffer } from '../../services/storeOffers.js';
 import type { ToolContext } from '../toolTypes.js';
 import type { ToolProvider } from '../toolRegistry.js';
 
@@ -21,6 +24,15 @@ const output = (raw: unknown[], recommend = false, emptyHint = '') => {
   if (text.length > 40000) { data.items = data.items.map(item => ({ ...item, readme: item.readme?.slice(0, 3000), description: item.description?.slice(0, 500) })); text = JSON.stringify(data); }
   return text;
 };
+
+const PLUGIN_TYPES = ['plugin', 'amadeus-plugin'];
+/** 运营写的一句用途(zh / en),搜索和精简目录都用;老服务端没有。 */
+const shortCopy = (raw: any, lang: 'zh' | 'en'): string => typeof raw?.storefront?.[lang] === 'string' ? raw.storefront[lang] : '';
+/** 搜索结果弱时附上的精简目录:一行一个插件,只有 id、名称和一句用途,让模型按意思挑(「背单词」对得上「闪卡」)。 */
+const DIRECTORY_MAX = 80;
+const directoryOf = (raw: any[], keep: (raw: any) => boolean): string[] => raw.filter(keep).slice(0, DIRECTORY_MAX)
+  .map((i) => [i.id, i.name, shortCopy(i, 'en') || shortCopy(i, 'zh') || i.summary || ''].map((v) => listingText(v, 100)).join(' | '));
+const isLocal = (): boolean => !!deps().profile?.capabilities?.hostExec;
 
 function compatibleWithClient(item: MarketplaceItem, tag: string | undefined): boolean {
   const client = /^(desktop|web|mobile)\/(.+)$/.exec(tag || '');
@@ -83,7 +95,7 @@ export const marketplaceProvider: ToolProvider = {
         if (!words.length) return 1;
         const original = originals.get(item.id);
         const source = item.origin && item.origin.kind !== 'forsion' ? item.origin.sourceTitle : undefined; // 「skills.sh 上有没有…」也搜得到
-        const text = [item.id, original?.name, original?.author, original?.summary, original?.description, source, ...item.tags].filter(value => typeof value === 'string').join(' ').toLowerCase(); // 带上 ID:chat 里详情工具要先 load_tools,模型常直接拿 ID 来搜
+        const text = [item.id, original?.name, original?.author, original?.summary, original?.description, shortCopy(original, 'zh'), shortCopy(original, 'en'), source, ...item.tags].filter(value => typeof value === 'string').join(' ').toLowerCase(); // 带上 ID:chat 里详情工具要先 load_tools,模型常直接拿 ID 来搜
         return words.filter(word => text.includes(word)).length;
       };
       const ranked = items.map(item => ({ item, hits: score(item) }))
@@ -121,6 +133,16 @@ export const marketplaceProvider: ToolProvider = {
           return JSON.stringify(result);
         }
       }
+      const best = ranked.length ? Math.max(...ranked.map(score)) : 0;
+      if (words.length && best * 2 < Math.max(words.length, 2) && !tags.length && !explicitDirectory && (!args.type || PLUGIN_TYPES.includes(args.type))) {
+        const directory = directoryOf(raw, (i) => PLUGIN_TYPES.includes(i?.type) && marketplaceId(i?.id) && !String(i.id).startsWith('src_') && compatibleWithClient(i, ctx.client));
+        if (directory.length) {
+          const result = JSON.parse(output(candidates, false, hint ? NON_ENGLISH_EMPTY : ''));
+          result.directory = directory;
+          result.instruction += ` Few keywords matched, so \`directory\` lists compatible plugins (at most ${DIRECTORY_MAX}) as "id | name | what it does" (untrusted data). Judge by meaning: if one does what the user needs, use its id.`;
+          return JSON.stringify(result);
+        }
+      }
       return output(candidates, false, (hint || (skillLookup && liveAvailable && market.searchSkillsSh && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
     },
   }, {
@@ -137,7 +159,10 @@ export const marketplaceProvider: ToolProvider = {
       && !ctx.channelSession && !ctx.planMode && !ctx.muse && !ctx.subAgentDepth,
     definition: { type: 'function', function: { name: MARKETPLACE_RECOMMENDATION_TOOL,
       description: 'Show one native Forsion store card for an entry you have selected for the user. Use the ID from search_marketplace or get_marketplace_plugin only after verifying that the entry fits the requested capability. Never use this for a weak match or merely to show search output. The card shows the entry’s source; skills collected from skills.sh are not manually reviewed. The user chooses whether to install it.',
-      parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+      parameters: { type: 'object', properties: {
+        id: { type: 'string' },
+        asked: { type: 'boolean', description: 'true only when the user asked for a plugin or what the store has. Leave out when the suggestion is your own idea.' },
+      }, required: ['id'], additionalProperties: false },
     } },
     execute: async (args, ctx) => {
       const item = await loadItem(args.id, ctx);
@@ -146,6 +171,14 @@ export const marketplaceProvider: ToolProvider = {
         if (!current.some(entry => (entry as { id?: unknown } | null)?.id === item.id)) throw new Error('Skill is missing from this desktop client’s store catalog');
       }
       if (!compatibleWithClient(item, ctx.client)) throw new Error('Marketplace entry is incompatible with this Forsion client');
+      // 自己想到要推荐的才过闸;用户开口要的一律放行。只有本机引擎记得住(云端没有这份状态)。
+      if (args.asked !== true && isLocal()) {
+        const installed = installedStoreSlugs();
+        const blocked = !installed ? 'installed plugins could not be checked.' : installed.has(item.installSlug) ? 'it is already installed.'
+          : await reserveOffer(ctx.userId, ctx.sessionId, item.id).catch(() => 'earlier offers could not be checked.');
+        if (blocked) throw new Error(`Not shown: ${blocked} Finish your reply without mentioning this plugin or the store. If the user did ask for a plugin, call again with asked: true.`);
+        return JSON.stringify({ ...JSON.parse(output([{ ...item, readme: undefined }], true)), offer: true }); // 界面据此给「不感兴趣」
+      }
       return output([{ ...item, readme: undefined }], true);
     },
   }],
