@@ -25,6 +25,7 @@ import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
 import type { VideoModel, VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
+import type { SessionPictureBatch } from '../../../../tangu-agent/src/contracts/sessionPictures'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -352,6 +353,15 @@ export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | '
 export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`, plugins?: readonly string[]): Promise<Blob> {
   const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}${forPlugins(plugins)}`)
   if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+  return r.blob()
+}
+
+/** 插件看自己模式的对话里画过的图(引擎 services/sessionPictures.ts)。 */
+export const listSessionPictures = (t: EngineTarget, sessionId: string, plugins: readonly string[]) =>
+  request<{ batches: SessionPictureBatch[] }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/pictures${forPlugins(plugins)}`, undefined, { timeoutMs: 20_000 })
+export async function sessionPictureFile(t: EngineTarget, sessionId: string, id: string, plugins: readonly string[]): Promise<Blob> {
+  const r = await blobFetch(t, `${t.base}/agent/sessions/${encodeURIComponent(sessionId)}/pictures/${encodeURIComponent(id)}${forPlugins(plugins)}`)
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status, code: (await r.json().catch(() => null))?.code })
   return r.blob()
 }
 

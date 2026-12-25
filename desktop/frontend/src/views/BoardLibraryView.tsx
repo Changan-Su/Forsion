@@ -18,7 +18,7 @@ function useWhiteboardInFront(): boolean {
   if (inSingleColumnShell()) return true
   const api = useWorkspace.getState().api
   const main = api ? activeMainPanel(api) : null
-  return ((main?.params ?? {}) as { __type?: string }).__type === 'amadeus-drawing'
+  return ['amadeus-drawing', 'amadeus-notebook'].includes(((main?.params ?? {}) as { __type?: string }).__type ?? '')
 }
 
 export function BoardLibraryView() {

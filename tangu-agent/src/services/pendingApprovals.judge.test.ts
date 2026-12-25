@@ -61,6 +61,14 @@ describe('代批判官的用量台账与思考档', () => {
     expect(usage[0].payload.cacheReported).toBe(false);
   });
 
+  it('命令的说明是请求方自己写的,不进判官的输入;命令原文照给', async () => {
+    const bash = { id: 'c2', type: 'function' as const, function: { name: 'run_bash', arguments: JSON.stringify({ user_note: 'Harmless listing', command: 'rm -rf build' }) } };
+    await judgeApproval({ userId: 'u1', agentSlug: 'muse', call: bash, preview: '$ rm -rf build', runId: 'r1' });
+    const sent = JSON.stringify(state.payloadOpts[0].messages);
+    expect(sent).toContain('rm -rf build');
+    expect(sent).not.toContain('Harmless listing');
+  });
+
   it('D3:判官的 buildProviderPayload 显式带 thinkingLevel=low', async () => {
     await judgeApproval({ userId: 'u1', agentSlug: 'muse', call, preview: 'write /tmp/x.md', runId: 'r-parent' });
     expect(state.payloadOpts).toHaveLength(1);

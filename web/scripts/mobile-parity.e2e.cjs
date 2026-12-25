@@ -80,7 +80,7 @@ async function main() {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
         localStorage.setItem('tangu_locale', cfg.locale.startsWith('zh') ? 'zh' : 'en')
         localStorage.setItem('forsion_theme', cfg.mode)
-        localStorage.setItem('forsion_theme_lang', 'lovable')
+        localStorage.setItem('forsion_theme_lang', 'genesis-2')
       }, config)
       await fixtureApi(ctx)
       const page = await ctx.newPage()

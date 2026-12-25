@@ -8,6 +8,7 @@
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
  *   GET  /agent/video-models                          → { models, defaultModelId }
  *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
+ *   GET  /agent/sessions/:id/pictures?plugins=、/pictures/:picture → { batches } / 图片字节  插件看自己模式的对话里 Agent 画过的图,只读
  *
  * 替插件办事的请求带 plugins(它那个包里的引擎插件 id,桌面宿主填):只放行这些插件自己的模式的会话,见 forPlugin。
  *
@@ -24,6 +25,7 @@ import { LlmError } from '../core/types.js';
 import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
 import { decodeImage } from '../tools/builtin/imageEdit.js';
 import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
+import { listSessionPictures, sessionPictureFile } from '../services/sessionPictures.js';
 import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, listTickets, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
 
 const router = Router();
@@ -139,6 +141,24 @@ router.get('/agent/video-tickets/:id/clips/:index', authMiddleware, ticketForPlu
   await new Promise<void>((resolve, reject) => {
     res.sendFile(file.path, { dotfiles: 'allow', headers: { 'Content-Type': 'video/mp4' } }, (error) => (error ? reject(error) : resolve()));
   });
+}));
+
+/** 画过的图只给插件(宿主自己的界面从对话里就有),所以必须写替哪个插件看。 */
+const picturesFor = async (req: AuthRequest): Promise<void> => {
+  if (!await forPlugin(req, req.params.id)) throw new VideoTicketError(400, 'bad_request', 'plugins is required.');
+};
+router.get('/agent/sessions/:id/pictures', authMiddleware, answer(async (req) => {
+  await picturesFor(req);
+  return { batches: await listSessionPictures(req.params.id) };
+}));
+router.get('/agent/sessions/:id/pictures/:picture', authMiddleware, answer(async (req, res) => {
+  await picturesFor(req);
+  const file = await sessionPictureFile(req.params.id, req.params.picture);
+  if (!file) throw new VideoTicketError(404, 'file_missing', 'The picture is no longer on this computer, or it was changed.');
+  res.setHeader('Content-Type', file.mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.send(file.bytes);
 }));
 
 export default router;

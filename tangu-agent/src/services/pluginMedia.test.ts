@@ -3,6 +3,7 @@
  * 内存 SQLite + 真路由 + 真 httpBrain,对面是假云端。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,6 +119,55 @@ describe('插件建单', () => {
     expect((await create('mine', { first_frame: 'a.png' })).body.code).toBe('bad_frame');
     expect((await create('mine', { prompt: 'x'.repeat(5001) })).body.code).toBe('prompt_too_long');
     expect(await ids()).toEqual([]);
+  });
+});
+
+describe('对话里画过的图', () => {
+  const bytes = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('pixels')]);
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const drew = async (sid: string, id: string, files: unknown[], calls: unknown[] = [], results: unknown[] = [], at = 1000) => {
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tool_results, display_files, timestamp) VALUES (?, ?, 'model', '', ?, ?, ?, ?)`,
+      [id, sid, JSON.stringify(calls), JSON.stringify(results), JSON.stringify(files), at]);
+  };
+  const call1 = (id: string, name: string, args: Record<string, unknown>) => ({ id, function: { name, arguments: JSON.stringify(args) } });
+  const list = (sid: string, plugin = STUDIO) => call('GET', `/agent/sessions/${sid}/pictures?plugins=${plugin}`);
+  const file = async (sid: string, id: string) => { const r = await fetch(`${base}/agent/sessions/${sid}/pictures/${encodeURIComponent(id)}?plugins=${STUDIO}`, { headers: { Authorization: 'Bearer x' } }); return { status: r.status, type: r.headers.get('content-type'), bytes: Buffer.from(await r.arrayBuffer()) }; };
+
+  it('一次画图调用一批,带描述和画幅;两条消息的调用编号一样也分得开;别的工具展示的文件不算', async () => {
+    const at = (n: string) => join(home, n);
+    for (const n of ['a1.png', 'a2.png', 'e1.png', 'mine.png']) writeFileSync(at(n), bytes);
+    const f = (name: string, source?: string) => ({ name, mime: 'image/png', path: at(name), sha256: sha, ...(source ? { source } : {}) });
+    await drew('mine', 'm2', [f('e1.png', 'edit_image')], [call1('call_0', 'edit_image', { prompt: '换成夜里' })], [{ tool_call_id: 'call_0', content: 'Edited 1 image(s), saved as e1.png.' }], 2000);
+    await drew('mine', 'm1', [f('mine.png'), f('a1.png', 'generate_image'), f('a2.png', 'generate_image')], [call1('call_0', 'generate_image', { prompt: '潮水退下去', size: '16:9', n: 2, model: 'draw-1' })], [{ tool_call_id: 'call_0', content: 'Generated 2 image(s), shown in the chat (a1.png, a2.png).' }]);
+    const { body } = await list('mine');
+    expect(body.batches.map((b: any) => [b.id, b.prompt, b.ratio, b.model, b.edited, b.pictures.map((p: any) => p.name)])).toEqual([
+      ['m1~call_0', '潮水退下去', '16:9', 'draw-1', false, ['a1.png', 'a2.png']], ['m2~call_0', '换成夜里', undefined, undefined, true, ['e1.png']],
+    ]);
+    const got = await file('mine', body.batches[0].pictures[0].id);
+    expect([got.status, got.type, got.bytes.equals(bytes)]).toEqual([200, 'image/png', true]);
+  });
+  it('改过的、不在了的、没记校验值的、不是画图工具交的:不给字节', async () => {
+    writeFileSync(join(home, 'changed.png'), Buffer.concat([bytes, Buffer.from('!')]));
+    writeFileSync(join(home, 'secret.txt'), 'top secret');
+    await drew('mine', 'm1', [
+      { name: 'changed.png', path: join(home, 'changed.png'), sha256: sha, source: 'generate_image' }, { name: 'gone.png', path: join(home, 'gone.png'), sha256: sha, source: 'generate_image' },
+      { name: 'secret.txt', path: join(home, 'secret.txt'), source: 'generate_image' }, { name: 'secret.txt', path: join(home, 'secret.txt'), sha256: createHash('sha256').update('top secret').digest('hex'), source: 'generate_image' },
+      { name: 'shown.png', path: join(home, 'changed.png'), sha256: sha },
+    ]);
+    for (const i of [0, 1, 2, 3, 4, 9]) expect((await file('mine', `m1~${i}`)).status, `第 ${i} 个`).toBe(404);
+  });
+  it('别的会话、远程、没说替谁:拒;坏记录当没有', async () => {
+    await drew('task', 'm1', [{ name: 'a.png', dataUrl: PNG, source: 'generate_image' }]);
+    expect((await list('task')).body.code).toBe('not_your_mode');
+    expect((await file('task', 'm1~0')).status).toBe(403);
+    expect((await file('mine', 'm1~0')).status, '拿自己的会话号去取别的会话的消息').toBe(404);
+    expect((await call('GET', '/agent/sessions/mine/pictures')).status).toBe(400);
+    expect((await call('GET', `/agent/sessions/mine/pictures?plugins=${STUDIO}`, undefined, { 'x-forsion-remote': 'tunnel', 'x-forsion-remote-mark': 'mark-for-tests' })).body.code).toBe('local_only');
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, display_files, timestamp) VALUES ('bad', 'mine', 'model', '', '{oops', 1)`);
+    await drew('mine', 'm3', [{ name: 'inline.png', dataUrl: PNG, source: 'generate_image' }]);
+    const { body } = await list('mine');
+    expect(body.batches.map((b: any) => [b.id, b.prompt])).toEqual([['m3', '']]);
+    expect((await file('mine', body.batches[0].pictures[0].id)).type).toBe('image/png');
   });
 });
 

@@ -248,6 +248,8 @@ export interface ToolContext {
    *  uiSettings:set_ui_setting 的回执会就地刷新 uiSettings,run 中途改成 off 会让「提示段还在催、工具已拒绝」(Codex 10-09)。
    *  缺省(老调用方 / 子代理展开)回落到 uiSettings 现算。 */
   visuals?: 'auto' | 'less' | 'off';
+  /** 本 run 冻结的界面语言(zh / en)。工具定义要按语言变时读它,不读会就地刷新的 uiSettings:run 中途变了,前缀缓存和工具绑定都会失效。 */
+  uiLocale?: string;
   /**
    * 就地刷新 uiSettings 的值(界面动作回执带来的新值)。
    * ⚠️ registry 给每次工具调用一份 ctx **浅拷贝**(withTimeoutSignal),工具里写 `ctx.uiSettings = …`

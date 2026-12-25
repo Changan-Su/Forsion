@@ -58,7 +58,7 @@ export interface ContinueRow {
   emoji?: string
 }
 
-const baseName = (path: string): string => (path.split('/').pop() ?? path).replace(/\.excalidraw\.md$/i, '').replace(/\.md$/i, '')
+const baseName = (path: string): string => (path.split('/').pop() ?? path).replace(/\.(excalidraw|notebook)\.md$/i, '').replace(/\.md$/i, '')
 const folderOf = (path: string): string => { const i = path.lastIndexOf('/'); return i > 0 ? path.slice(0, i) : '' }
 
 /** 「继续」的几行(纯函数,测试见 homeContinue.test.ts)。 */

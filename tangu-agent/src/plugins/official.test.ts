@@ -456,7 +456,7 @@ describe('钉的公钥与桌面同一把', () => {
       writeFileSync(path.join(entry.dir, 'index.mjs'), 'export default {};');
       expect(await isOfficialEnginePlugin(entry, OFFICIAL_BUNDLE_KEYS)).toBe(false);
     }
-    for (const [id, key] of Object.entries(OFFICIAL_BUNDLE_KEYS).filter(([id]) => id !== 'forsion-health')) {
+    for (const [id, key] of Object.entries(OFFICIAL_BUNDLE_KEYS).filter(([id]) => !['forsion-health', 'forsion-media'].includes(id)) /* 这两个从商店装,不在随包清单里 */) {
       expect(bundles.find((b) => b.id === id)?.desktop?.signingKey, id).toBe(key);
     }
   });

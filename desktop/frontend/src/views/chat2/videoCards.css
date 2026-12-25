@@ -60,6 +60,20 @@ textarea.t2v-prompt::placeholder { color: var(--text-muted); }
 .t2v-placed { container-type: inline-size; }
 .t2v-placed .t2v-card { padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow-low); }
 .t2v-placed-why { margin: 0 0 6px; font-size: var(--ui-font-meta); color: var(--text-muted); }
+/* 插件输入区里的那种(look: 'form' 和图片单子):底、圆角、标签页都是插件的,这里只有写字的地方、参数和按钮 */
+.t2v-form { display: flex; flex-direction: column; gap: 10px; }
+.t2v-write { display: block; width: 100%; box-sizing: border-box; min-height: 3.1em; max-height: 40vh; margin: 0; padding: 0; border: 0; outline: none; resize: none; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-body); line-height: 1.55; }
+.t2v-write::placeholder { color: var(--text-muted); }
+.t2v-write:disabled { color: var(--text-muted); }
+.t2v-form > .t2v-foot { flex-wrap: wrap; margin-top: 0; gap: 8px; }
+.t2v-form > .t2v-foot > .t2v-chips { flex: 1 1 auto; min-width: 0; }
+.t2v-form .t2v-chips .t2v-btn { height: 28px; }
+.t2v-pay { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; }
+.t2v-pay > .t2v-est { min-width: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
+.t2v-theirs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); font-size: var(--ui-font-meta); color: var(--text-muted); }
+.t2v-theirs > span, .t2v-theirs > p { flex-basis: 100%; }
+.t2v-theirs > p { margin: 0 0 2px; max-height: 7em; overflow: auto; color: var(--text); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.t2v-placed.is-form .t2v-note { margin-top: 0; }
 
 @container (max-width: 520px) {
   .t2v-main { flex-wrap: wrap; gap: 10px; }

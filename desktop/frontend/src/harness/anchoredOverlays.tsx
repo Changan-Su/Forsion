@@ -28,7 +28,7 @@ installTanguSlice(TANGU_SLICE)
 const q = new URLSearchParams(location.search)
 const which = q.get('case') ?? 'model'
 setLocaleGlobal(q.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', q.get('dark') ? 'dark' : 'light')
 
 /** 把被测控件压到窗口底部:上面一块撑满,锚点贴底。 */
 const AtBottom = ({ children }: { children: ReactNode }) => (
