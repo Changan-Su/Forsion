@@ -664,7 +664,7 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     expect([card.change!.tests, lines(card)]).toEqual(['passed', [`Tests passed: ${all}`, 'Tests passed: ls a.txt']]);
     emit(run.runId, 'done', { content: 'All good' });
     await until('done', () => last('a').state === 'done');
-    expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\nTests passed: ${all}\nTests passed: ls a.txt` });
+    expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\n- Tests passed: ${all}\n- Tests passed: ls a.txt` });
   });
   it('the last run of a command counts, and in a plain folder a failure outlives other commands until the files change', async () => {
     const { run, handle } = await begin('a', plain);
@@ -674,7 +674,7 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await handle.run!({ command: 'true', test: true });
     emit(run.runId, 'done', { content: 'x' });
     await until('done', () => last('a').state === 'done');
-    expect(last('a').result).toEqual({ text: 'x\n\nTests failed: test -f $TMPDIR/ready\nTests passed: true', tests: 'failed' });
+    expect(last('a').result).toEqual({ text: 'x\n\n- Tests failed: test -f $TMPDIR/ready\n- Tests passed: true', tests: 'failed' });
     const again = await begin('b', plain);
     await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true }); await again.handle.run!({ command: 'touch $TMPDIR/ready' }); await again.handle.run!({ command: 'test -f $TMPDIR/ready', test: true });
     emit(again.run.runId, 'done', { content: 'x' });

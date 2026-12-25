@@ -406,7 +406,8 @@ export class WorkspaceTasks {
       void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: this.why(e) }));
       return;
     }
-    const ran = (numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).join('\n')}` : '') + (l.noPush ? `\n\n${say(this.host.locale(), 'noPush')}` : '');
+    // The chat shows Markdown: a list, or the lines run together.
+    const ran = (numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).map((t) => `- ${t}`).join('\n')}` : '') + (l.noPush ? `\n\n${say(this.host.locale(), 'noPush')}` : '');
     void this.end(l, 'done', `${clip(content.trim() || say(this.host.locale(), 'noText'), 8000 - ran.length)}${ran}`, numbers);
   }
 
