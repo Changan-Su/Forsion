@@ -102,6 +102,16 @@ describe('grants', () => {
     writeFileSync(path.join(taskDir(made.id), 'task.json'), '');
     expect(offer('a')).toBe('duplicate');
   });
+  it('a message taken by an engine that died before the chat run existed can come again; any other cannot', async () => {
+    const made = offer('a') as { id: string };
+    expect(await tasks.abandoned('a')).toBe(false); // this engine is alive
+    const file = path.join(taskDir(made.id), 'task.json');
+    writeFileSync(file, JSON.stringify({ ...readTask(made.id)!, engine: '999999:1' }));
+    expect(await tasks.abandoned('a')).toBe(false); // its chat run is there and is picked up from the queue
+    (tasks as any).host.runLive = async () => null;
+    expect(await tasks.abandoned('a')).toBe(true);
+    expect(offer('a')).toEqual({ id: made.id });
+  });
   it('the chat turn can start one task, and nothing after it ended', async () => {
     const { id } = await begin('a');
     expect(await workspaceRun('chat-a')!.handle.start!({ title: 't', brief: 'b' })).toContain('already been started');
@@ -154,6 +164,19 @@ describe('life of a task', () => {
     emit(first.run.runId, 'done', { content: 'late' });
     expect(last('a').state).toBe('cancelled');
     expect(await tasks.cancel('a')).toBe('over');
+  });
+  it('a withdrawal that comes when the work is already done leaves it done', async () => {
+    makeRepo();
+    const { run } = await begin('a', project);
+    emit(run.runId, 'done', { content: 'finished' });
+    expect(await tasks.cancel('a')).toBe('over');
+    expect(last('a')).toMatchObject({ state: 'done', result: { text: 'finished' } });
+  });
+  it('says which branch was pushed when the work is stopped afterwards', async () => {
+    const { id } = await begin('a');
+    (tasks as any).live.get(id).rec.pushed = { branch: 'fix/x', sha: 'f'.repeat(40) };
+    await tasks.cancel('a');
+    expect(last('a')).toMatchObject({ state: 'cancelled', result: { branch: 'fix/x', pushed: true } });
   });
   it('a withdrawal that arrives first keeps the message from starting anything', async () => {
     expect(await tasks.cancel('later')).toBe('unknown');

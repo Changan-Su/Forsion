@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -405,7 +405,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     mkdirSync(tools, { recursive: true });
     const links = path.join(owner, 'links');
     mkdirSync(links);
-    cpSync('/bin/echo', path.join(tools, 'node'), { dereference: true });
+    copyFileSync(realpathSync('/bin/echo'), path.join(tools, 'node')); // a link on some systems, and then this folder would not hold the program
     symlinkSync('/bin/sh', path.join(links, 'node'));
     for (const dir of [path.join(owner, 'tools'), tools, links]) {
       await (await openWorkspaceSandbox({ root: dir })).dispose(); // fine as long as PATH does not name it

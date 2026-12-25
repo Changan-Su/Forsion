@@ -1037,7 +1037,10 @@ export class ChannelService {
     if (lockedNow()) return REMOTE_LOCKED_CHANNEL_REPLY;
     if (channelGone()) return ''; // 存入站文件期间停了:同上,不建 run
     // 主人放行的活:这条消息的 run 多一个「开工」工具(workspace/tasks.ts)。同一条投两次,第二次到这里为止。
-    const offer = msg.workspace ? this.tasks.offer({ grant: msg.workspace, accountId: msg.accountId, peerId: msg.peerId, userId: binding.user_id, modelId, agentSlug: agentConfig.agentSlug, request: message, chatRunId: runId }) : null;
+    const grant = msg.workspace;
+    const claim = () => (grant ? this.tasks.offer({ grant, accountId: msg.accountId, peerId: msg.peerId, userId: binding.user_id, modelId, agentSlug: agentConfig.agentSlug, request: message, chatRunId: runId }) : null);
+    let offer = claim();
+    if (offer === 'duplicate' && await this.tasks.abandoned(grant!.taskKey)) offer = claim();
     if (offer === 'duplicate') return '';
     this.starting.add(runId); // 到 trackRun 为止:补发那边看见库里有这一行也不去接
     await createRun({

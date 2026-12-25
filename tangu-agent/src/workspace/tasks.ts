@@ -62,6 +62,8 @@ interface Live {
   lastStep: string;
   /** Set once an outcome is decided; later ones are ignored. */
   ending: boolean;
+  /** The run is done and its numbers are being collected. */
+  finishing?: Promise<void>;
   settleCard?: (outcome: ChannelApprovalOutcome) => void;
 }
 
@@ -114,6 +116,13 @@ export class WorkspaceTasks {
   }
   /** The chat run could not be created: the message may come again. */
   withdraw(id: string): void { const rec = readTask(id); if (rec?.state === 'offered') removeTask(id); }
+  /** After `duplicate`: the engine died between taking the message and writing the chat run. Nothing ever ran, so the message may be offered again. */
+  async abandoned(taskKey: string): Promise<boolean> {
+    const rec = readTask(taskId(this.host.kind, taskKey));
+    if (rec?.state !== 'offered' || await ownerAlive(rec.engine) || await this.host.runLive(rec.chatRunId) !== null) return false;
+    this.withdraw(rec.id);
+    return true;
+  }
 
   bind(id: string): void {
     const rec = readTask(id);
@@ -259,7 +268,7 @@ export class WorkspaceTasks {
       const text = stepText(this.host.locale(), name, args ?? {});
       if (text) this.step(l.rec, text);
     } else if (ev.type === 'done') {
-      void this.finish(l, String(ev.payload?.content ?? ''));
+      l.finishing ??= this.finish(l, String(ev.payload?.content ?? ''));
     } else if (ev.type === 'error') {
       if (ev.payload?.interrupted) return; // the engine is exiting; the next start reports it
       if (ev.payload?.aborted) void this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
@@ -298,7 +307,7 @@ export class WorkspaceTasks {
     if (rec.runId) { if (state !== 'done') abortRun(rec.runId); bindWorkspaceRun(rec.runId, null); }
     try { if (l.sandbox) await this.closeSandbox(l, l.sandbox); } catch (e: any) { console.warn(`[workspace] task ${rec.id}: ${e?.message || e}`); }
     this.live.delete(rec.id);
-    this.emit(rec, state, { result: { text: clip(clean, 8000), ...extra } });
+    this.emit(rec, state, { result: { text: clip(clean, 8000), ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : {}), ...extra } });
     this.pump();
   }
 
@@ -482,6 +491,7 @@ export class WorkspaceTasks {
     const id = taskId(this.host.kind, taskKey);
     const l = this.live.get(id);
     if (l) {
+      if (l.finishing) { await l.finishing; return 'over'; } // the work was done before the request came: that is what gets reported
       await this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
       return 'stopped';
     }
