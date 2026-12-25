@@ -7,6 +7,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ArrowRightLeft, CircleMinus, Columns3, Globe, GripVertical, LayoutList, Lock, Plus, TextQuote, Asterisk, PencilLine, X } from 'lucide-react'
 import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIndicator'
+import { reducedMotion } from '@lcl/engine/spring'
 import { dbId, viewsOf, type DbColumn, type DbFile, type DbView, type DbViewForm } from '@amadeus-shared/db/schema'
 import { formFields, formLabel, isFillable, pinFields, questionOf, withFields, withKeep, type FormQuestion } from '@amadeus-shared/db/formView'
 import { SettingsSwitch } from '../../../components/SettingsPrimitives'
@@ -376,6 +377,13 @@ function Panel({ col, q, view, root, swap, onClose, onRequired, onDesc, onLayout
     if (!host || !el || !ref.current) return
     setTop(Math.max(0, Math.min(el.offsetTop, host.scrollHeight - ref.current.offsetHeight - 8)))
   }, [root, col.id, describing])
+  // 窄的地方设置贴在底部:正好盖住这道题时,把题目滚到上面
+  useEffect(() => {
+    const el = root.current?.querySelector<HTMLElement>(`.amx-fe-q[data-col="${CSS.escape(col.id)}"]`)
+    if (!el || !ref.current || getComputedStyle(ref.current).position !== 'sticky') return
+    const q = el.getBoundingClientRect(), p = ref.current.getBoundingClientRect()
+    if (q.bottom > p.top && q.top < p.bottom) el.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' })
+  }, [root, col.id])
   const options = q?.type === 'select' || q?.type === 'multiselect'
   const follow = !Object.hasOwn(cfg.labels ?? {}, col.id)
   return (

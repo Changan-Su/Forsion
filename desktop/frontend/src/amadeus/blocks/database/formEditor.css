@@ -24,7 +24,7 @@
 .amx-fe-bar-btn:hover { background: var(--overlay-medium); }
 
 .amx-fe-none { padding: 14px 12px; color: var(--text-muted); font-size: var(--ui-font-body); }
-.amx-fe-q { position: relative; padding: 9px 12px 11px; border-radius: var(--radius-md); transition: background-color var(--duration-fast) var(--ease-surface), opacity var(--duration-fast); }
+.amx-fe-q { position: relative; scroll-margin-top: 96px; padding: 9px 12px 11px; border-radius: var(--radius-md); transition: background-color var(--duration-fast) var(--ease-surface), opacity var(--duration-fast); }
 .amx-fe:not([data-locked]) .amx-fe-q { cursor: pointer; }
 .amx-fe-q[data-on] { background: var(--accent-wash); }
 .amx-fe-q[data-dragging] { opacity: .45; }
