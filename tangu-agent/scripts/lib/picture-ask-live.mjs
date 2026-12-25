@@ -2,9 +2,11 @@
  *
  *  Both sentences read 画一张…图. The turn note and the delivery check live in tools/builtin/sketch.ts and agentLoop.ts; what only a
  *  live model can show is whether it adds a card next to a picture it has just made. Every question runs three times in fresh sessions,
- *  against a fake image backend. */
+ *  against a fake image backend. The model sometimes keeps the wallpaper in ~/Pictures, so the engine runs with a fake HOME and the
+ *  home guard (home-guard.mjs) refuses calls that name the real one. */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 
 const GUI = ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-data.v1', 'intelligent-ui-form.v1'];
 const WALLPAPER = '给我画一张夜里城市天际线的图，当桌面壁纸用。';
@@ -49,8 +51,10 @@ export function pictureAskSelftest() {
   ];
 }
 
-export async function pictureAskLive({ run, OUT }) {
+export async function pictureAskLive({ run, OUT, guard }) {
   const start = Date.now();
+  const guardFrom = guardLogSize(guard.log);
+  const turns = [];
   const jobs = Array.from({ length: TRIES }, (_, i) => CASES.map((c) => [...c, i + 1])).flat();
   const rows = new Array(jobs.length);
   let next = 0;
@@ -63,6 +67,7 @@ export async function pictureAskLive({ run, OUT }) {
       // A rate-limited subscription makes one model call wait close to a minute, and a run makes three or four.
       const ev = await run(`live-pictureask-${id}-${n}-${start}`, question, 600_000, { imageModelId: 'fakeimg/fake-edit' },
         'desktop/2.14.28', undefined, undefined, undefined, opts);
+      turns.push({ ev });
       rows[at] = { id, n, question, expected, problems: pictureAskProblems(expected, ev), toolCalls: ev.toolCalls,
         nudged: nudged(ev), wallMs: ev.wallMs, content: ev.content };
     }
@@ -73,9 +78,12 @@ export async function pictureAskLive({ run, OUT }) {
     return `${id} ${mine.filter((r) => !r.problems.length).length}/${mine.length}: ` + mine.map((r) =>
       `${r.toolCalls.join('>') || 'text'}${r.nudged ? ' (nudged)' : ''}${r.problems.length ? ` [${r.problems.join(', ')}]` : ''}`).join(' ; ');
   };
+  // A refused call never ran and says nothing about cards, so it is only reported. A call the guard did not judge may have
+  // reached the real home: that fails the scenario.
+  const g = guardReport({ lines: readGuardLog(guard.log, guardFrom), turns, protect: guard.cfg.protect });
   return {
-    ok: rows.every((r) => !r.problems.length),
-    detail: CASES.map(line).join(' | '),
+    ok: rows.every((r) => !r.problems.length) && !g.gaps.length,
+    detail: [...CASES.map(line), `home guard: ${g.judged} judged`, ...(g.void ? [guardDetail(g)] : [])].join(' | '),
     output: rows.map((r) => `[${r.id} #${r.n}] ${r.question}\n${r.content}`).join('\n\n'),
     toolCalls: rows.flatMap((r) => r.toolCalls),
   };
