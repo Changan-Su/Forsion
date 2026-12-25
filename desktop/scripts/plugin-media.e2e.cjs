@@ -139,8 +139,9 @@ async function main() {
     // ① 进模式,右侧视图自己打开
     check('模式在菜单里', !!await until(() => entry.first().isVisible(), 8_000))
     await entry.first().click()
-    const create = win.locator('[data-media-create]')
-    check('右侧视图自己打开,拿到这条会话', !!await until(() => create.isVisible(), 15_000) && !!await t(() => window.__mediaTest.sessionId))
+    // 升级时应用会重开一次,窗口换了:定位器都现取,别绑在第一个窗口上
+    const create = () => win.locator('[data-media-create]')
+    check('右侧视图自己打开,拿到这条会话', !!await until(() => create().isVisible(), 15_000) && !!await t(() => window.__mediaTest.sessionId))
     const sid = await t(() => window.__mediaTest.sessionId)
     check('别的会话插件碰不到', await t(() => window.__mediaTest.probe('some-other-chat')) !== 'got 0', await t(() => window.__mediaTest.probe('some-other-chat')))
     const ta = win.locator('.t2c-ta').last()
@@ -151,21 +152,21 @@ async function main() {
 
     // 再开一条:右侧还是那个视图,会话号跟着换;回来再换回去
     await pill().click(); await sleep(400); await entry.last().click()
-    check('换到另一条会话,右侧视图拿到新的会话号', !!await until(async () => { const now = await t(() => window.__mediaTest.sessionId); return now && now !== sid }, 10_000) && await create.count() === 1)
+    check('换到另一条会话,右侧视图拿到新的会话号', !!await until(async () => { const now = await t(() => window.__mediaTest.sessionId); return now && now !== sid }, 10_000) && await create().count() === 1)
     await oldChat().click()
     check('回到原来那条,会话号跟着回来', !!await until(async () => await t(() => window.__mediaTest.sessionId) === sid, 10_000))
     await until(() => win.getByText('先看看这段短片想要什么').first().isVisible(), 10_000)
 
     // ② 插件建单:没拍;卡在输入区上方,插件视图里也是同一张
-    await clearNotices(); await create.click()
-    const card = win.locator('[data-video-card]')
-    const placed = win.locator('[data-video-placed]')
+    await clearNotices(); await create().click()
+    const card = () => win.locator('[data-video-card]')
+    const placed = () => win.locator('[data-video-placed]')
     check('插件建了一张单', !!await until(() => t(() => window.__mediaTest.created?.id), 12_000), await t(() => window.__mediaTest.error || ''))
     const id = await t(() => window.__mediaTest.created?.id)
     check('建单没有开拍', cloud.posts.length === 0)
     check('插件拿到的单子不带价格和来源', !/estimate|quota|points|percent|source|price/i.test(JSON.stringify(await t(() => window.__mediaTest.created))), JSON.stringify(await t(() => window.__mediaTest.created)))
     const above = win.locator(`.t2c-apv-top, [data-video-card="${id}"]`)
-    check('卡放在输入区上方,插件视图里也有同一张', !!await until(async () => await above.count() > 0 && await placed.count() === 1 && await win.locator(`[data-video-card="${id}"]`).count() === 2, 12_000), `card=${await card.count()} placed=${await placed.count()}`)
+    check('卡放在输入区上方,插件视图里也有同一张', !!await until(async () => await above.count() > 0 && await placed().count() === 1 && await win.locator(`[data-video-card="${id}"]`).count() === 2, 12_000), `card=${await card().count()} placed=${await placed().count()}`)
     const shoot = win.locator(`[data-video-card="${id}"] [data-video-shoot]`)
     check('预计由宿主画在卡上', !!await until(async () => (await win.locator('[data-video-estimate]').allInnerTexts()).every((s) => s.includes('24%')), 10_000), (await win.locator('[data-video-estimate]').allInnerTexts()).join(' / '))
     check('冷却过后开拍能点', !!await until(() => shoot.first().isEnabled(), 6_000))
@@ -174,13 +175,13 @@ async function main() {
     // ③ 插件自己点「开拍」不算;人点一下才拍
     const hit = await t(() => window.__mediaTest.forge()); await sleep(900)
     check('插件自己点「开拍」不开拍', hit >= 2 && cloud.posts.length === 0, `点了 ${hit} 颗`)
-    await clearNotices(); await placed.locator('[data-video-shoot]').click()
+    await clearNotices(); await placed().locator('[data-video-shoot]').click()
     check('用户在插件视图里的卡上真点开拍 → 只交一次', !!await until(async () => cloud.posts.length === 1, 10_000) && cloud.posts[0].params.duration === 8, `posts=${cloud.posts.length}`)
     check('输入区上方那张收走', !!await until(async () => !(await win.locator('[data-video-card]').count()), 8_000))
     await sleep(900); await shot('2-filming')
     roll = 'ready'
     check('拍好了,插件收到变化', !!await until(() => t(() => window.__mediaTest.videos?.some((v) => v.state === 'done')), 25_000))
-    check('插件视图里的卡变成片子', !!await until(() => placed.locator('[data-video-player]').isVisible(), 12_000))
+    check('插件视图里的卡变成片子', !!await until(() => placed().locator('[data-video-player]').isVisible(), 12_000))
     check('对话里也留着这段片子', !!await until(() => win.locator(`[data-video-ticket="${id}"] [data-video-player]`).nth(1).isVisible(), 8_000))
     await sleep(600); await shot('3-done')
 
@@ -211,13 +212,13 @@ async function main() {
     check('片子还在对话里', !!await until(async () => await win.locator(`[data-video-ticket="${id}"]`).count() > 0, 8_000))
 
     // ⑤ 关掉插件:它的视图和它放的卡收走
-    await clearNotices(); await create.click(); await until(() => placed.isVisible(), 10_000)
+    await clearNotices(); await create().click(); await until(() => placed().isVisible(), 10_000)
     await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'amadeus-plugins' } }))
     // 备用的浮窗会换掉:认已经画出设置页的那一扇
     const panel = await until(async () => { for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator('.settings-page').count().catch(() => 0)) return w; return null }, 15_000)
     await panel.getByRole('button', { name: '已安装插件', exact: true }).click()
     await panel.locator(`[data-plugin-id="${ID}"] [role="switch"]`).first().click()
-    check('关掉插件后,它的视图和它放的卡都收走', !!await until(async () => !(await create.count()) && !(await placed.count()), 12_000))
+    check('关掉插件后,它的视图和它放的卡都收走', !!await until(async () => !(await create().count()) && !(await placed().count()), 12_000))
     check('关掉插件后,拍好的片子还在对话里', await win.locator(`[data-video-ticket="${id}"]`).count() > 0)
     await sleep(500); await shot('6-off')
   } catch (e) {
