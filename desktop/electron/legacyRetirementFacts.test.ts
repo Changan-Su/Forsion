@@ -69,16 +69,20 @@ describe('legacy retirement facts', () => {
     expect(roots(await read())).toEqual([moved])
   })
 
-  it('throws when a registered entry root cannot be compared with our reservation', async () => {
-    const entry = dir('entry')
-    q([{ txId, root: p('work/Amadeus'), account }])
+  it.each([
+    ['its own directory', 'shared/entry'],
+    ['a parent it shares with our reservation', 'shared'],
+  ])('throws when a registered entry root cannot be compared because of %s', async (_name, unreadable) => {
+    const entry = dir('shared/entry'), notes = dir('shared/notes')
+    const { dev, ino } = statSync(notes)
+    q([{ txId, root: notes, account, identity: { dev, ino } }])
     put('amadeus-config.json', { entrySync: [{ vaultRoot: entry, entries: [] }] })
     expect(roots(await read())).toEqual([entry])
     // Only the directory ID is unreadable: the path still resolves.
     vi.resetModules()
     vi.doMock('node:fs', async (importOriginal) => {
       const fs = await importOriginal<typeof import('node:fs')>()
-      const denied = (target: unknown) => { if (target === entry) throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
+      const denied = (target: unknown) => { if (target === p(unreadable)) throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
       return { ...fs, statSync: (...args: Parameters<typeof fs.statSync>) => { denied(args[0]); return fs.statSync(...args) } }
     })
     try {
