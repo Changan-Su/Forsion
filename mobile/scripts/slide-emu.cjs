@@ -273,6 +273,19 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
         await h.pause(700); tapRow(); await h.pause(1200)
         await cdp.eval('Capacitor.Plugins.NativeChrome.setBanner({ banner: null }).then(() => true)'); await h.pause(500)
       }, 'detail', { from: 'list', by: 'page' })
+      const TALKBACK = 'com.google.android.marvin.talkback'
+      if (!h.adb('shell', 'pm list packages').includes(`package:${TALKBACK}\n`)) console.log('skip a screen reader on: this image has no TalkBack')
+      else await check('a screen reader on', async () => {
+        const was = h.adb('shell', 'settings get secure enabled_accessibility_services').trim()
+        h.adb('shell', `settings put secure enabled_accessibility_services ${TALKBACK}/${TALKBACK}.TalkBackService; settings put secure accessibility_enabled 1`)
+        try {
+          for (let i = 0; i < 20 && !/touchExplorationEnabled=true/i.test(h.adb('shell', 'dumpsys accessibility')); i++) await h.pause(500)
+          h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) // its tutorial opens over the app
+          await cdp.eval(`(${ROW(3)}.click(), true)`) // a finger would only read the row out
+          await h.pause(1500)
+        } finally { h.adb('shell', was === 'null' || !was ? 'settings delete secure enabled_accessibility_services; settings put secure accessibility_enabled 0' : `settings put secure enabled_accessibility_services ${was}`) }
+        await h.pause(1000)
+      }, 'detail', { from: 'list', by: 'page' })
       await drive('blind')
       await check('no picture: open', async () => tapRow(), 'detail', { from: 'list', by: 'page' })
       await check('no picture: edge swipe', async () => edge('commit'), 'list', { from: 'detail' })

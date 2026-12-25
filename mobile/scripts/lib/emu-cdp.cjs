@@ -22,13 +22,14 @@ const kindOf = (args) => {
 const timing = () => Object.entries(spent).sort((a, b) => b[1].ms - a[1].ms).map(([k, v]) => `${k} ${Math.round(v.ms / 1000)}s×${v.n}`).join(' · ')
 const pause = (ms) => { tally('sleep', ms); return new Promise((r) => setTimeout(r, ms)) }
 
+const ADB_MS = Number(process.env.EMU_ADB_MS || 30000) // one adb command; a machine short of memory needs more
 function adb(...args) {
   const t0 = Date.now()
-  try { return execFileSync(ADB, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
+  try { return execFileSync(ADB, args, { encoding: 'utf8', timeout: ADB_MS, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
 }
 function adbBuffer(...args) {
   const t0 = Date.now()
-  try { return execFileSync(ADB, args, { timeout: 30000, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
+  try { return execFileSync(ADB, args, { timeout: ADB_MS, maxBuffer: 64 * 1024 * 1024 }) } finally { tally(kindOf(args), Date.now() - t0) }
 }
 
 // ── Reading the tree ──
