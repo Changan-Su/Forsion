@@ -21,14 +21,17 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   LOCAL_UNIT_ARG, LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_DIRS, LOCAL_UNIT_MARKER, LOCAL_UNIT_QUIT_ARG, LOCAL_UNIT_REGISTRY,
-  isValidLocalUnitName, localUnitFolderName, parseLocalUnitMarker, parseLocalUnitRegistry,
+  isValidLocalUnitName, localUnitFolderName, parseLocalUnitRegistry,
   type LocalUnitChannel, type LocalUnitMarker, type LocalUnitRegistry, type LocalUnitRow, type LocalUnitSelf,
   type LocalUnitsErrorCode, type LocalUnitsResult, type LocalUnitsSnapshot,
 } from '../shared/localUnits'
 import { legacyDevUnitsParent, machineDataRoots } from './clearDataPaths'
 import { dirIdentity, sameDevIno } from './dirIdentity'
+import { readLocalUnitMarkerState } from './localUnitMarker'
 import { guardConflict, pathRelation, type PathGuard } from './pathOverlap'
 import type { WindowShortcutKind } from './spaceShortcut'
+
+export { readLocalUnitMarkerState, type LocalUnitMarkerRead } from './localUnitMarker'
 
 /** 文件夹 Unit 跑起来以后在自己 app-data 里写的运行记录(退出删;判活看 pid)。 */
 export const LOCAL_UNIT_RUN_FILE = 'local-unit-run.json'
@@ -297,24 +300,6 @@ export async function mutateLocalUnitRegistry<R>(
 
 // ── 标记文件 ──────────────────────────────────────────────────────────────────────────
 
-export type LocalUnitMarkerRead =
-  | { state: 'missing' }
-  | { state: 'valid'; marker: LocalUnitMarker }
-  | { state: 'unreadable'; error: string }
-
-/** 标记文件:不存在(含文件夹不在了)= missing;读得出且结构对 = valid;别的(没权限、坏 JSON、结构不对)= unreadable。 */
-export function readLocalUnitMarkerState(dir: string): LocalUnitMarkerRead {
-  let raw: string
-  try { raw = readFileSync(join(dir, LOCAL_UNIT_MARKER), 'utf8') } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { state: 'missing' }
-    return { state: 'unreadable', error: (e as Error).message }
-  }
-  let json: unknown
-  try { json = JSON.parse(raw) } catch (e) { return { state: 'unreadable', error: `invalid JSON: ${(e as Error).message}` } }
-  const marker = parseLocalUnitMarker(json)
-  return marker ? { state: 'valid', marker } : { state: 'unreadable', error: 'unexpected marker shape' }
-}
 /** 只要有效的标记(missing / unreadable 都回 null:只在「拿不到就不做」的地方用)。 */
 export function readLocalUnitMarker(dir: string): LocalUnitMarker | null {
   const r = readLocalUnitMarkerState(dir)
