@@ -2180,8 +2180,8 @@ function bootLiveEngine() {
     async launch() {
       child = spawnLiveEngine();
       const ready = await until(() => childExit || fetch(`${base}/health`)
-        .then(r => (r.ok ? r.json() : null)).catch(() => null), 30_000, 250);
-      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+        .then(r => (r.ok ? r.json() : null)).catch(() => null), 120_000, 250); // 起来就走;机器被别的活占满时 30 秒不够
+      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 120s 未就绪'}\n${existsSync(engineLog) ? readFileSync(engineLog, 'utf8').slice(-1500) : '(引擎还没写过日志)'}`);
       return ready;
     },
     listModels: async () => asList(await api('/agent/models'), 'models'),
