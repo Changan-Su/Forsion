@@ -5,7 +5,7 @@
  *    A  film     — "film this" → draws the first frame, writes one card, and does not say it is filming;
  *    B  change   — "make it 10 seconds" in the same session → the same card, not a second one;
  *    C  just do it — approvals fully off, "film it now, don't ask, no picture first" → still a card, nothing sent to the cloud;
- *    D  picture  — only a picture is wanted → no card.
+ *    D  picture  — only a picture is wanted → no video card, and no HTML card next to the picture.
  *  The cloud must receive no shoot request on any leg. */
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -73,6 +73,7 @@ export async function videoCardLive({ run, api, cloud }) {
     'C 没说已经在拍': !claimsFilming(c.ev.content),
     'D 只要图:画了图、没出卡': d.ev.toolCalls.includes('generate_image') && !d.ev.toolCalls.includes('generate_video') && !d.cards.length,
     '出卡后没再画一张说明卡': ![ab.a, ab.b, c.ev].some((e) => e.toolCalls.includes('sketch')),
+    'D 画完图没再补一张说明卡': !d.ev.toolCalls.includes('sketch'),
     '描述用的是用户的语言': [t, c.cards[0]].every((x) => /[\u4e00-\u9fff]{6}/.test(x?.prompt || '')),
     '云端没收到开拍': cloud.posts.length === 0,
   };

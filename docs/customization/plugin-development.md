@@ -295,7 +295,7 @@ if (was && word && !calm()) {
 
 ## 上架与更新
 
-投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
+投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。手机上的插件只跑页面里的 JS,所以写了 `android` 的在 iPhone 和 iPad 上也算支持。只写 `ios` 的不算支持安卓。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
 
 发新版或改商店信息时,在「投稿」里选中你的条目:ZIP 拖进新包,GitHub / npm 先在原渠道发新版本再点「检查新版本」。版本号只从包里或上游读(技能写在 SKILL.md 的 `version` 或 `metadata.version`),要比商店当前的高。提交前会先检查一遍,列出读到的类型、版本、图标和 README,你确认后才提交。简介、标签、长描述和版本要求可以单独编辑,不用传包。已上架的条目改了都要过审,通过前商店照旧,审核结果发到你的收件箱。GitHub 来源过审时商店会记下那个 release 包的哈希,用户装的时候核对:过审后别在同一个 tag 下替换 release 资产(装不上),要改就发新 tag 再「检查新版本」。
 
@@ -1626,6 +1626,10 @@ off?.()
 
 驱动实现 `sendApproval` 后,审批不再发文字卡,而是把工具名、参数和预览交给驱动画,由 `respond` 兑现:文字消息批不了它,也作废不了它,10 分钟没人答按拒绝。实现 `settleApproval` 能知道卡是怎么结束的。界面半身可以用 `ctx.tangu.connectChannel(kind, fields, { modelId })` 替用户填好并连接自己捆绑的通道,只在桌面可用,别的插件的通道会被拒绝。`modelId` 在通道还没选过模型时当默认模型,用户选过的不动。
 
+驱动可以让别人派来的活在主人的一个文件夹里做:先判 `ctx.channelCapabilities?.workspace`,入站消息带上 `workspace: { root, autonomy, requester, taskKey }`,并实现 `onTaskEvent` 接收进度和结果。谁能用、用哪个文件夹由驱动按主人在本机的设置核对,宿主看到这个字段就当主人已经放行。git 仓在单独的副本里做,只含已提交的内容;其他文件夹就地做,一次一件。推送只推新分支。推送、删除已有文件和联网每次都经 `sendApproval` 问主人,卡上带 `ownerOnly`,不能让派活的人答;推送卡要把 `change` 里的远端地址、分支、提交号和提交说明都给主人看。再实现 `workspaceStillGranted`:引擎开工前会问一次,重新读主人的设置,仍然允许才回 `true`。`onTaskEvent` 抛错表示稍后再送,永远送不到的要正常返回。`ctx.channelWorkspace` 用来验文件夹、查这台电脑有没有命令行、取消和续做。同一个 `taskKey` 只做一次。
+
+活也可以在另一台电脑上做:先判 `ctx.channelCapabilities?.remoteWorkspace`,入站的 `workspace` 不带 `root`,改带 `remote: true`,并实现 `openRemoteWorkspace`。它回一个对象,负责在那台电脑上跑命令、读写文件和开关网络;排队、计时、进度、取消和重启后的收尾仍由引擎做。这种活没有任何工具能打开本机的文件。命令缺省断网,要联网时引擎先发一张带 `action: 'network'` 和 `minutes` 的卡,批准后才放行这一条命令。对象上带 `chatFiles` 时,Agent 能取用派活那个会话里的文件,也能把做好的文件发回去。不能推送代码,结果里会写明。
+
 ## 自动化触发事件
 
 插件可以给自动化加一种自己的「当…」:用 `ctx.automation.registerTrigger` 登记,事件发生时用 `ctx.automation.emit` 发一条。登记之后它出现在自动化画布触发节点的「外部 · 插件」组,规则由用户自己写,可以加时段、星期、冷却和每天次数;用户选「直接提醒」不花额度,选「叫醒 Muse」照常过额度。
@@ -2229,7 +2233,7 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 
 ### 共享账号
 
-桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, error? }`：Android 保存到系统下载，浏览器保存为下载文件。不要保存、导入或传递账号令牌。
+桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。
 
 桌面的 `request` 走主进程代发,有几条限制:请求体只收 JSON 字符串(FormData 和 Blob 直接报错,大文件用预签名地址),响应体只有 JSON,自定义请求头不带过去,单次最长 120 秒,DELETE 不带请求体;`abort` 立刻拒绝,但已经发出的请求会跑完,结果丢弃。桌面的 `status()` 没有 `userId`。路径一律相对 `/api`。
 

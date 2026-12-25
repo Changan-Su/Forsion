@@ -175,7 +175,7 @@ describe('marketplace 请求', () => {
     await brain.marketplace!.list()
     vi.stubEnv('TANGU_MARKET_COLLECTED', '0')
     await brain.marketplace!.list()
-    expect(urls).toEqual(['http://127.0.0.1:1/api/market/items', 'http://127.0.0.1:1/api/market/items'])
+    expect(urls).toEqual(['http://127.0.0.1:1/api/market/items?include=storefront', 'http://127.0.0.1:1/api/market/items?include=storefront'])
   })
   it('列表要上收录条目,详情按卡片 ID 原样取', async () => {
     vi.stubEnv('TANGU_MARKET_COLLECTED', '1')
@@ -184,6 +184,6 @@ describe('marketplace 请求', () => {
     const brain = createHttpBrain({ cloudUrl: 'http://127.0.0.1:1', token: 't' })
     await brain.marketplace!.list()
     await brain.marketplace!.detail('src_25aae625_trailmap')
-    expect(urls).toEqual(['http://127.0.0.1:1/api/market/items?include=collected', 'http://127.0.0.1:1/api/market/items/src_25aae625_trailmap'])
+    expect(urls).toEqual(['http://127.0.0.1:1/api/market/items?include=collected,storefront', 'http://127.0.0.1:1/api/market/items/src_25aae625_trailmap'])
   })
 })

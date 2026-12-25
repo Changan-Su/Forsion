@@ -282,6 +282,7 @@ npm install
 npm run build       # tsc → dist/
 npm run typecheck   # tsc --noEmit
 npm test            # vitest
+# 只在某个时段失败的测试:平移当前时间复现,用法见 scripts/shift-clock.cjs 文件头
 ```
 
 桌面端构建隔离，自带 `electron-vite`：`npm run desktop:dev`（dev 用系统 node 跑后端，免原生模块重建）。

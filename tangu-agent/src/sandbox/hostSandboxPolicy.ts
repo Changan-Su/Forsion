@@ -35,6 +35,11 @@ const COVERED_TOOLS = new Set([
   // 只返回编进引擎的一段固定文字(Forsion 自家产品速查);不收路径、不碰本机文件。
   // 唯一联网的一支 topic whats_new(只 GET forsion.net 固定的更新动态接口)在宿主沙箱里不发请求,只回链接(forsionGuide.ts 判 isHostSandboxRestricted)。
   'forsion_guide',
+  // Confined by their own, narrower sandbox (sandbox/workspaceSandbox.ts); they appear only in runs of a workspace task.
+  'start_workspace_task', 'workspace_run', 'workspace_run_online', 'workspace_changes', 'workspace_push', 'workspace_delete',
+  // Work in a remote workspace: they act on another computer through the channel driver and open no file here (workspace/remote.ts).
+  'workspace_network_run', 'workspace_read', 'workspace_write', 'workspace_edit', 'workspace_list', 'workspace_search',
+  'workspace_chat_files', 'workspace_take_file', 'workspace_hand_over',
   'load_tools', 'ask_user', 'exit_plan_mode', 'todo_read', 'todo_write', 'get_datetime',
 ]);
 

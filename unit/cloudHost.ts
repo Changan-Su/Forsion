@@ -14,6 +14,7 @@ import { makeCallerHeaders } from '../desktop/electron/unitCaller'
 import { engineCapsState, pairingWriters, type UnitHubFactory, type UnitHubInstance, type UnitPairing } from '../desktop/electron/unitHubSeam'
 import type { AmadeusConfig, AmadeusSyncFactory, AmadeusSyncHostDeps, AmadeusSyncInstance } from '../desktop/electron/amadeus/cloudSeam'
 import type { LocalRuntime, RuntimeVault } from './runtimeTypes'
+import { createNotesLink, vaultLink, type VaultConnect } from './notesLink'
 
 const DEFAULT_CLOUD_URL = 'https://api.forsion.net'
 /** Relay caps feature: this Unit accepts hub operator claims and enforces the delegated admin tier itself (unitWeb.ts). */
@@ -146,6 +147,8 @@ export interface CloudRuntimeOptions {
   version: string
   relay: boolean
   syncVault: boolean
+  /** 'ask': no note request leaves this Unit until its owner connects the vault from the page. Absent = bind at sign-in as before. */
+  vaultConnect?: VaultConnect
   vault: () => RuntimeVault | null
   engine: () => { status(): unknown } | undefined
   web: () => { url: string; internalSecret: string; proxyCallerKey: string } | null
@@ -233,8 +236,16 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
   }
   const restartSync = async () => {
     if (!o.vault() || closed) return
-    if (syncable()) await amadeus?.restartAllSync()
-    else await stopSync()
+    if (!notes.maySync() || !syncable()) { await stopSync(); return }
+    if (amadeus) await amadeus.restartAllSync()
+    // Waiting for the owner means there may be no engine yet when an account with a saved binding signs in.
+    else if (o.vaultConnect && activeVault) startSync()
+    notes.resumeMerge()
+  }
+  const startSync = () => {
+    if (!syncFactory) return
+    amadeus = syncFactory(syncDeps)
+    amadeus.start()
   }
   const accounts = createAccountCore({
     loadCreds: creds.load, saveCreds: creds.save, assertCredsWritable: creds.assertWritable, saveConfig: async () => undefined, loadConfig: async () => ({}), ensureBackend: async () => {},
@@ -245,10 +256,28 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
   const vaultMarker = join(home, 'vault-account.json')
   // One answer per account for the life of the process: a running engine's root must not change under it.
   const bindings = new Map<string, boolean>()
+  const mirrorDir = (account: string | null) => join(home, 'Amadeus Accounts', account ? namespace(account) : 'signed-out', 'Cloud')
+  const notes = createNotesLink({
+    ask: o.vaultConnect === 'ask', home, marker: vaultMarker, account: accountId, root: () => o.vault()?.root() ?? null,
+    creds: () => { const c = creds.load(); return { cloudUrl: c.cloudUrl || '', token: c.token || '' } },
+    vaultId: async (account) => (await config.read(account)).cloudSync?.vaultId,
+    transition: accounts.transition, closed: () => closed, invoke, log,
+    begin: async (account) => {
+      if (!syncFactory) throw new Error('Note sync is not available on this Unit')
+      if (!syncable()) throw new Error('The sync settings are unreadable')
+      bindings.set(account, true)
+      await restartSync()
+    },
+    canBegin: async (account) => !!syncFactory && !!activeVault && config.readable() && (await config.read(account)).cloudSync?.enabled !== false,
+    stop: async () => { await stopSync() },
+  })
   const cloudVaultDir = (account: string | null = accountId()) => {
     const vault = o.vault()?.root()
+    // Reading the location must never bind: account status asks for it, and an empty vault would bind on the spot.
+    if (o.vaultConnect && vault && account && !bindings.has(account) && vaultLink(vaultMarker, vault, account) === 'connected') bindings.set(account, true)
+    if (o.vaultConnect) return vault && account && bindings.get(account) ? vault : mirrorDir(account)
     if (vault && account && !bindings.has(account)) bindings.set(account, boundVaultRoot(vaultMarker, vault, account, o.syncVault))
-    return vault && account && bindings.get(account) ? vault : join(home, 'Amadeus Accounts', account ? namespace(account) : 'signed-out', 'Cloud')
+    return vault && account && bindings.get(account) ? vault : mirrorDir(account)
   }
   const syncDeps: AmadeusSyncHostDeps = {
     readCreds: () => { const c = creds.load(); return { cloudUrl: c.cloudUrl || '', token: c.token || '' } },
@@ -344,6 +373,7 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
         return { ...status, credentials: creds.readable() ? 'ok' : 'unreadable', sync: syncStatus, relay: hub?.status() ?? null, vaultBound: !!accountId() && cloudVaultDir() === o.vault()?.root() }
       },
     } satisfies AccountControl,
+    notes: { status: notes.status, connect: notes.connect },
     setPackages: async () => {
       hub?.engineChanged()
       const vault = o.vault()
@@ -352,10 +382,12 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
       if (!vault) { await stopSync(); return }
       if (hooks) vault.setMutationHooks(...hooks)
       if (amadeus) await restartSync()
-      else if (syncFactory) { amadeus = syncFactory(syncDeps); if (syncable()) amadeus.start() }
+      else if (o.vaultConnect) await restartSync()
+      else if (syncFactory) { amadeus = syncFactory(syncDeps); if (syncable()) amadeus.start(); notes.resumeMerge() }
     },
     close: async () => {
       closed = true
+      notes.close()
       stopWatching()
       if (refresher) clearInterval(refresher)
       if (credsWatch) clearInterval(credsWatch)

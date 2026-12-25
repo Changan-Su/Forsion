@@ -30,8 +30,8 @@ describe('Task Persistence · 按用户要求的结果收尾', () => {
 
   it('keeps progress narration out of exact replies and silent surfaces', () => {
     expect(responseStyleSection()).toContain('omit all progress text');
-    expect(responseStyleSection(true)).not.toContain('announce long work');
-    expect(responseStyleSection(false, { noPreamble: true })).not.toContain('announce long work');
+    expect(responseStyleSection(true)).not.toContain('Speak before you act');
+    expect(responseStyleSection(false, { noPreamble: true })).not.toContain('Speak before you act');
   });
 
   it('只要方案或诊断时可以直接交付，要求执行时还要做完并核验', () => {
