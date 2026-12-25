@@ -94,6 +94,7 @@ ctx.tangu?.registerChatMode?.({
 ```
 
 - Data only: you get no messages and no session handle. The declaration is checked on the spot and copied into frozen plain data; invalid fields are dropped and the host draws its defaults instead.
+- `icon` is a name from the plugin icon vocabulary (the one `ListItem.icon` uses). It shows in the mode menu and on the mode button under the message box; an unknown name gets the default icon. Desktop 2.15.14 and earlier only know `graduation-cap`.
 - Up to 4 `composer.quick` buttons. They only put text in the input box and focus it; they never send.
 - `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
 - Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
