@@ -120,7 +120,7 @@ const suites = {
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts',
-    'frontend/src/services/cloudBridgeRefRootFallback.test.ts',
+    'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/stores/agentVisibility.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'frontend/src/views/HomeWorkspace.test.tsx',
