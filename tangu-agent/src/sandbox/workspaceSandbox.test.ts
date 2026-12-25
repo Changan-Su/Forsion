@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { hostSandboxBackend } from './hostSandbox.js';
-import { darwinMembers, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceBubblewrapArgs, workspaceSeatbeltPolicy, workspaceSeccompFilter, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
+import { darwinMembers, openWorkspaceSandbox, signalMember, stopLeftoverWorkspaceProcesses, workspaceBubblewrapArgs, workspaceSeatbeltPolicy, workspaceSeccompFilter, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
 import { resolveWorkspaceToolchain } from './workspaceToolchain.js';
 
 const mac = process.platform === 'darwin';
@@ -58,7 +58,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     expect(inside.out, command).toMatch(DENIED);
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'tangu-wstest-')));
     owner = path.join(base, 'owner');
     project = path.join(owner, 'projects');
@@ -67,9 +67,9 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     root = path.join(owner, 'engine', 'workspaces', 'task-one', 'copy');
     mkdirSync(root, { recursive: true });
     mkdirSync(project, { recursive: true });
-    box = openWorkspaceSandbox({ id: randomUUID(), root });
-  });
-  afterEach(async () => { await box.dispose(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
+    box = await openWorkspaceSandbox({ root });
+  }, 60_000);
+  afterEach(async () => { await box.dispose(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); }, 60_000);
 
   it('reads none of the owner\'s files outside the workspace', async () => {
     const files = [
@@ -226,7 +226,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
   });
 
   it('stopping a task ends processes that left its process group, and nothing else', async () => {
-    const other = openWorkspaceSandbox({ id: randomUUID(), root: project });
+    const other = await openWorkspaceSandbox({ root: project });
     const bystander = spawn('/bin/sleep', ['60'], { stdio: 'ignore', detached: true });
     const neighbour = other.shell('exec sleep 60');
     try {
@@ -262,9 +262,54 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     await stopLeftoverWorkspaceProcesses(box.id);
     expect(alive(pid)).toBe(false);
   });
-  it.runIf(mac)('a command cannot swap its sandbox for another one (darwin)', async () => {
-    const inside = await run('sandbox-exec -p "(version 1)(allow default)" /bin/echo SWAPPED');
-    expect(inside.out).not.toContain('SWAPPED');
+  it('two sandboxes of the same folder are told apart', async () => {
+    const other = await openWorkspaceSandbox({ root });
+    const kept = other.shell('exec sleep 64');
+    try {
+      const child = box.shell('echo up; exec sleep 65');
+      await new Promise((resolve) => child.stdout!.once('data', resolve));
+      expect(other.id).not.toBe(box.id);
+      await box.stop();
+      expect(alive(kept.pid!)).toBe(true);
+    } finally { await other.dispose(); }
+  });
+  it.runIf(mac)('asks again who a process is right before signalling it (darwin)', async () => {
+    const bystander = spawn('/bin/sleep', ['60'], { stdio: 'ignore', detached: true });
+    const child = box.shell('echo up; exec sleep 66');
+    try {
+      await new Promise((resolve) => child.stdout!.once('data', resolve));
+      signalMember(box.id, bystander.pid!, 'SIGKILL');
+      signalMember(box.id, child.pid!, 'SIGKILL');
+      await until(() => !alive(child.pid!));
+      expect(alive(child.pid!)).toBe(false);
+      expect(alive(bystander.pid!)).toBe(true);
+    } finally { bystander.kill('SIGKILL'); }
+  });
+  it.runIf(mac)('a command cannot put another sandbox over its own to hide from being stopped (darwin)', async () => {
+    const hide = `(version 1)(allow default)(deny mach-lookup (global-name "tangu.workspace.${box.id}"))`;
+    // Leaves the process group first, then asks for a second profile that refuses the marker, through both library calls.
+    writeFileSync(path.join(root, 'hide.py'), [
+      'import ctypes,os,time', `p=b'${hide}'`, 'if os.fork(): os._exit(0)', 'os.setsid()', 'if os.fork(): os._exit(0)',
+      'e=ctypes.c_char_p()', 'a=ctypes.CDLL(None).sandbox_init(p,ctypes.c_uint64(0),ctypes.byref(e))',
+      's=ctypes.CDLL("/usr/lib/libsandbox.1.dylib")', 's.sandbox_create_params.restype=s.sandbox_compile_string.restype=ctypes.c_void_p',
+      'c=s.sandbox_compile_string(p,ctypes.c_void_p(s.sandbox_create_params()),ctypes.byref(e))', 'b=s.sandbox_apply(ctypes.c_void_p(c))',
+      'open("result","w").write("init %d apply %d"%(a,b))', 'n=0', 'while True:', '  n+=1', '  open("beat","w").write(str(n))', '  time.sleep(0.03)', ''].join('\n'));
+    expect((await run(`sandbox-exec -p ${q(hide)} /bin/echo NESTED; sandbox-exec -p "(version 1)(allow default)" /bin/echo NESTED; python3 hide.py >/dev/null 2>&1`)).out).not.toContain('NESTED');
+    const beat = path.join(root, 'beat');
+    await until(() => existsSync(beat) && !!readFileSync(beat, 'utf8'));
+    expect(readFileSync(path.join(root, 'result'), 'utf8')).toBe('init -1 apply -1');
+    expect(darwinMembers(box.id)).toHaveLength(1);
+    await box.stop();
+    const settled = readFileSync(beat, 'utf8');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(readFileSync(beat, 'utf8')).toBe(settled);
+  });
+  it.runIf(mac)('ends processes that are stopped at the time (darwin)', async () => {
+    const child = box.shell('sleep 67 & echo $!; kill -STOP $!; kill -STOP $$');
+    const pid = await new Promise<number>((resolve) => child.stdout!.once('data', (d) => resolve(Number(String(d)))));
+    await until(() => execFileSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('T'));
+    await box.stop();
+    expect([alive(pid), alive(child.pid!)]).toEqual([false, false]);
   });
 
   it.runIf(!mac)('refuses io_uring and keyring calls (linux)', async () => {
@@ -308,7 +353,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
 
   it.runIf(mac && ['node', 'npm', 'python3'].every((n) => existsSync(`/opt/homebrew/bin/${n}`)))('runs it with the Homebrew tools (darwin)', async () => {
     await box.dispose();
-    box = openWorkspaceSandbox({ id: randomUUID(), root, path: '/opt/homebrew/bin:/usr/bin:/bin' });
+    box = await openWorkspaceSandbox({ root, path: '/opt/homebrew/bin:/usr/bin:/bin' });
     smallProject();
     const result = await run(wholeRun);
     expect(result.out).toMatch(/^\/opt\/homebrew\/Cellar\/node[^\n]*\/bin\/node$/m);
@@ -336,7 +381,7 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     vi.stubEnv('HOME', home);
     await box.dispose();
     const rest = (process.env.PATH ?? '').split(path.delimiter).filter((dir) => { try { return !existsSync(path.join(dir, 'node')); } catch { return true; } });
-    box = openWorkspaceSandbox({ id: randomUUID(), root, path: [path.join(version, 'bin'), ...rest].join(path.delimiter) });
+    box = await openWorkspaceSandbox({ root, path: [path.join(version, 'bin'), ...rest].join(path.delimiter) });
     smallProject();
     const result = await run(wholeRun);
     expect(result.out).toContain(path.join(version, 'bin', 'node'));
@@ -345,13 +390,81 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     await expectClosed(`cat ${q(path.join(home, '.nvm', 'alias', 'default'))}`);
   });
 
-  it('refuses folders that would hand over protected files', () => {
-    const open = (dir: string, forbidden?: string[]) => () => openWorkspaceSandbox({ id: randomUUID(), root: dir, forbidden });
+  it('refuses folders that would hand over protected files', async () => {
+    const open = (dir: string, forbidden?: string[]): Promise<WorkspaceSandbox> => openWorkspaceSandbox({ root: dir, forbidden });
     mkdirSync(path.join(owner, 'notes', 'daily'), { recursive: true });
-    for (const dir of ['/', path.dirname(os.homedir()), os.homedir(), path.join(owner, 'engine'), path.join(owner, 'engine', 'workspaces'), owner]) expect(open(dir), dir).toThrow('cannot be a workspace');
-    for (const dir of ['notes', 'notes/daily']) expect(open(path.join(owner, dir), [path.join(owner, 'notes')]), dir).toThrow('cannot be a workspace');
+    for (const dir of ['/', path.dirname(os.homedir()), os.homedir(), path.join(owner, 'engine'), path.join(owner, 'engine', 'workspaces'), path.dirname(root), owner]) await expect(open(dir), dir).rejects.toThrow('cannot be a workspace');
+    for (const dir of ['notes', 'notes/daily']) await expect(open(path.join(owner, dir), [path.join(owner, 'notes')]), dir).rejects.toThrow('cannot be a workspace');
     symlinkSync(path.join(owner, 'engine'), path.join(project, 'link'));
-    expect(open(path.join(project, 'link'))).toThrow('cannot be a workspace');
+    await expect(open(path.join(project, 'link'))).rejects.toThrow('cannot be a workspace');
+  });
+  it('refuses system folders, temporary folders as a whole and folders with installed programs', async () => {
+    const system = ['/tmp', '/var', '/var/log', '/usr', '/usr/local', '/usr/share', '/opt', '/etc', os.tmpdir(), ...(mac ? ['/private', '/private/tmp', '/private/var', '/Library', '/Library/Fonts', '/Applications', '/Volumes', '/Volumes/Macintosh HD', '/opt/homebrew'] : [])];
+    for (const dir of system.filter((d) => existsSync(d))) await expect(openWorkspaceSandbox({ root: dir }), dir).rejects.toThrow('cannot be a workspace');
+    const tools = path.join(owner, 'tools', 'bin');
+    mkdirSync(tools, { recursive: true });
+    cpSync('/bin/echo', path.join(tools, 'node'));
+    for (const dir of [path.join(owner, 'tools'), tools]) {
+      await (await openWorkspaceSandbox({ root: dir })).dispose(); // fine as long as PATH does not name it
+      await expect(openWorkspaceSandbox({ root: dir, path: tools }), dir).rejects.toThrow('installed programs');
+    }
+  });
+  it('takes a repository only as the copy the engine made, and writes no other folder', async () => {
+    const other = await openWorkspaceSandbox({ root: project });
+    try {
+      expect((await finish(other.shell('echo x > made; echo y > "$TMPDIR/ok" && cat "$TMPDIR/ok"'))).out).toContain('y');
+      expect(existsSync(path.join(project, 'made'))).toBe(false);
+    } finally { await other.dispose(); }
+    for (const dir of [project, root]) mkdirSync(path.join(dir, '.git'));
+    await expect(openWorkspaceSandbox({ root: project })).rejects.toThrow('separate copy');
+    await (await openWorkspaceSandbox({ root })).dispose();
+  });
+  it('never takes a tool from the workspace, even when PATH names it', async () => {
+    mkdirSync(path.join(root, 'bin'));
+    writeFileSync(path.join(root, 'bin', 'node'), '#!/bin/sh\necho PLANTED\n', { mode: 0o755 });
+    const PATH = [path.join(root, 'bin'), process.env.PATH].join(path.delimiter);
+    expect(outside(`PATH=${q(PATH)} node -p 1`)).toContain('PLANTED');
+    const other = await openWorkspaceSandbox({ root, path: PATH });
+    try { expect((await finish(other.shell('node -p 1+1; echo "$PATH"'))).out).toMatch(/^2\n(?!.*workspaces)/); } finally { await other.dispose(); }
+  });
+  it('sees the public certificates but not the folder for private keys', async () => {
+    expect(outside('ls /etc/ssl')).toMatch(/certs/);
+    expect((await run('ls /etc/ssl/')).out).not.toMatch(mac ? /certs|openssl/ : /private/);
+    expect((await run('ls /etc/ssl/certs >/dev/null && echo public')).out).toContain('public');
+  });
+  it.runIf(!mac)('shows of /usr/local only the tools found on PATH (linux)', async () => {
+    expect(outside('ls /usr/local')).toMatch(/^share$/m);
+    expect((await run('ls /usr/local; ls /usr/local/share')).out).not.toMatch(/^(share|man|games)$/m);
+  });
+
+  describe('limits', () => {
+    const limited = async (limits: Parameters<typeof openWorkspaceSandbox>[0]['limits'], command: string): Promise<{ out: string; reason: string | null; box: WorkspaceSandbox }> => {
+      await box.dispose();
+      box = await openWorkspaceSandbox({ root, limits });
+      const result = await finish(box.shell(command));
+      return { out: result.out, reason: box.stopReason(), box };
+    };
+    it('ends a command that prints without end and keeps the start of its output', async () => {
+      const r = await limited({ output: 100_000 }, 'yes');
+      expect(r.out.length).toBe(100_000);
+      expect(r.reason).toContain('printed more than');
+      expect((await run('echo next')).out).toBe('next\n');
+      expect(box.stopReason()).toBeNull();
+    });
+    it('caps a single file', async () => {
+      const r = await limited({ file: 1 << 20 }, 'dd if=/dev/zero of=big bs=65536 count=200; echo end');
+      expect(r.out).toContain('end');
+      expect(statSync(path.join(root, 'big')).size).toBeLessThanOrEqual(2 << 20);
+    });
+    it('ends a command that fills the disk, with the reason', async () => {
+      const r = await limited({ disk: 8 << 20 }, 'i=0; while :; do i=$((i+1)); dd if=/dev/zero of=f$i bs=65536 count=16 2>/dev/null; sleep 0.05; done');
+      expect(r.reason).toContain('wrote more than 8 MB');
+    });
+    it('ends a command that keeps starting processes, those that left it included', async () => {
+      const r = await limited({ processes: 30 }, 'node -e "setInterval(()=>{const c=require(\'child_process\').spawn(\'sleep\',[\'63\'],{detached:true,stdio:\'ignore\'});c.unref()},20)"');
+      expect(r.reason).toContain('more than 30 processes');
+      if (mac) expect(darwinMembers(box.id)).toEqual([]);
+    });
   });
 });
 

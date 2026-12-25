@@ -52,8 +52,8 @@ describe.runIf(usable)('git copies of a workspace task', { timeout: 120_000 }, (
     writeFileSync(path.join(source, '.env'), 'TOKEN=owner'); writeFileSync(path.join(source, 'draft.txt'), 'not committed');
     mkdirSync(path.join(source, 'node_modules', 'dep'), { recursive: true }); writeFileSync(path.join(source, 'node_modules', 'dep', 'index.js'), 'x');
     copy = await prepareGitCopy({ source, dir, author: 'Helper', branch: 'task/work' });
-    box = openWorkspaceSandbox({ id, root: copy.copy });
-  });
+    box = await openWorkspaceSandbox({ root: copy.copy });
+  }, 60_000);
   afterEach(async () => { await box.dispose(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
 
   it('is a clone of its own: last commit and dependencies only, no remote, no shared objects', async () => {
@@ -210,7 +210,7 @@ describe.runIf(usable)('git copies of a workspace task', { timeout: 120_000 }, (
     const net = await import('node:net'); const real = net.connect;
     const proxy = await startNetworkProxy(['packages.example.com'], async () => ({ addresses: ['127.0.0.1'] }));
     const spy = vi.spyOn(net.default, 'connect').mockImplementation(((o: any) => real({ ...o, port: o.port === 80 ? direct : o.port })) as any);
-    const online = openWorkspaceSandbox({ id, root: copy.copy, proxyPort: proxy.port });
+    const online = await openWorkspaceSandbox({ root: copy.copy, proxyPort: proxy.port });
     const ask = async (b: WorkspaceSandbox, command: string): Promise<string> => { const child = b.shell(command); let out = ''; child.stdin!.end(); child.stdout!.on('data', (d) => { out += d; }); await new Promise((done) => child.once('close', done)); return out; };
     try {
       expect(await ask(online, 'curl -s -m 10 http://packages.example.com/')).toBe('served packages.example.com');

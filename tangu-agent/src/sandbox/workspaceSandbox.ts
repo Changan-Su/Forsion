@@ -8,10 +8,10 @@
  *
  * There is no fallback. If the sandbox cannot be set up, or its self-test fails, no command runs.
  */
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import type { Writable } from 'node:stream';
 import path from 'node:path';
@@ -22,9 +22,7 @@ import { canonicalFuturePath, credentialPaths, protectedAncestors, protectedHost
 import { isInside, resolveWorkspaceToolchain, type WorkspaceToolchain } from './workspaceToolchain.js';
 
 export interface WorkspaceSandboxOptions {
-  /** Stable per task and kept with it: after an engine restart the same id still finds processes the task left behind. */
-  id: string;
-  /** The only project folder the commands can read and write. */
+  /** The only project folder the commands can read. They can write it only when it is a copy the engine made (`workspaces/<task>/copy`). */
   root: string;
   /** Further folders that must stay unreadable, e.g. the owner's notes. A root that touches one is refused. */
   forbidden?: string[];
@@ -34,14 +32,32 @@ export interface WorkspaceSandboxOptions {
   readOnly?: boolean;
   /** The one loopback port the commands may connect to: the engine's own proxy for a command the owner let onto the network (networkProxy.ts). */
   proxyPort?: number;
+  limits?: Partial<WorkspaceLimits>;
 }
+export interface WorkspaceLimits {
+  /** Bytes one command may print on stdout and stderr together. */
+  output: number;
+  /** Bytes one file may reach. */
+  file: number;
+  /** Bytes the workspace and its temporary folder may grow by. */
+  disk: number;
+  /** Processes running at the same time. */
+  processes: number;
+}
+const LIMITS: WorkspaceLimits = { output: 32 << 20, file: 2 * 2 ** 30, disk: 8 * 2 ** 30, processes: 400 };
+/** Below this much free space everything is stopped: files that are deleted but still open count here and nowhere else. */
+const FREE_FLOOR = 2 ** 30;
+
 export interface WorkspaceSandbox {
+  /** Random per sandbox and marks its processes. Kept with the task, it finds what is left of them after an engine restart. */
   readonly id: string;
   readonly root: string;
   /** HOME and temporary files of the commands. */
   readonly scratch: string;
   spawn(argv: string[]): ChildProcess;
   shell(command: string): ChildProcess;
+  /** Why the engine ended the last commands on its own (a limit), null when it did not. */
+  stopReason(): string | null;
   /** Kills every process of the task that is running now; further commands can still be started. */
   stopCommands(): Promise<void>;
   /** Kills every process of the task, including ones that left the process group. Rejects if any survives. */
@@ -63,18 +79,38 @@ function forbiddenPaths(extra: string[]): string[] {
   return uniq([...home, '/Library/Keychains', ...credentialPaths(), tanguHome(), forsionSharedDir(), agentsDir(), ...extra].map((p) => canonicalFuturePath(p)));
 }
 
+const SYSTEM_TREES = ['/usr', '/opt', '/Library', '/Applications', '/System', '/bin', '/sbin', '/private', '/var', '/etc', '/lib', '/lib32', '/lib64', '/boot', '/dev', '/proc', '/sys', '/run', '/root', '/snap'];
+/** The folder itself and each folder directly in it: a mounted disk is never a project. */
+const WHOLE_DISKS = ['/Volumes', '/mnt', '/media'];
+/** `<copies>/<task>/copy`, given canonically. */
+function isEngineCopy(root: string): boolean {
+  return path.basename(root) === 'copy' && path.dirname(path.dirname(root)) === canonicalFuturePath(workspaceCopiesDir());
+}
+
 /** Canonical root, or an error naming why this folder cannot be a workspace. */
-function checkedRoot(input: string, forbidden: string[]): string {
+function checkedRoot(input: string, forbidden: string[], toolPath: string): string {
   if (!path.isAbsolute(input)) throw new Error('A workspace needs an absolute folder path');
   const root = realpathSync.native(input);
   if (!statSync(root).isDirectory()) throw new Error('A workspace has to be a folder');
   const home = canonicalFuturePath(os.homedir());
   if (isInside(home, root)) throw new Error('This folder contains the whole home folder and cannot be a workspace');
   const copies = canonicalFuturePath(workspaceCopiesDir());
-  const isCopy = root !== copies && isInside(root, copies);
+  const isCopy = isEngineCopy(root);
   const guarded = uniq([...forbidden, ...protectedHostPaths().map((p) => canonicalFuturePath(p))]);
   if (guarded.some((f) => isInside(f, root) || (isInside(root, f) && !(isCopy && isInside(copies, f))))) {
     throw new Error('This folder holds protected files and cannot be a workspace');
+  }
+  if (isCopy) return root;
+  if (existsSync(path.join(root, '.git'))) throw new Error('A repository is worked on in a separate copy, so this folder itself cannot be a workspace');
+  const temp = [os.tmpdir(), '/tmp', '/var/tmp'].map((p) => canonicalFuturePath(p));
+  const below = (dir: string): boolean => root !== dir && isInside(root, dir);
+  const inSystem = SYSTEM_TREES.some((dir) => isInside(root, dir) || isInside(root, canonicalFuturePath(dir)));
+  if ((inSystem && !temp.some(below)) || temp.some((dir) => isInside(dir, root)) || WHOLE_DISKS.some((dir) => root === dir || path.dirname(root) === dir)) {
+    throw new Error('This folder belongs to the system and cannot be a workspace');
+  }
+  const tools = resolveWorkspaceToolchain(toolPath, os.homedir(), forbidden);
+  if (tools.dirs.some((dir) => isInside(dir, root) || isInside(root, dir)) || tools.files.some((file) => isInside(file, root))) {
+    throw new Error('This folder holds installed programs and cannot be a workspace');
   }
   return root;
 }
@@ -111,10 +147,10 @@ function developerDir(): string | null {
 const DARWIN_READ_DIRS = [
   '/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/lib', '/usr/libexec', '/usr/share',
   '/System/Library', '/System/Cryptexes', '/System/iOSSupport', '/Library/Apple/System/Library', '/Library/Apple/usr',
-  '/private/etc/ssl', '/private/var/db/dyld', '/private/var/db/timezone', '/private/var/select', '/dev/fd',
+  '/private/etc/ssl/certs', '/private/var/db/dyld', '/private/var/db/timezone', '/private/var/select', '/dev/fd',
 ];
 const DARWIN_READ_FILES = [
-  '/', '/dev/null', '/dev/zero', '/dev/random', '/dev/urandom', '/dev/dtracehelper',
+  '/private/etc/ssl/cert.pem', '/private/etc/ssl/openssl.cnf', '/', '/dev/null', '/dev/zero', '/dev/random', '/dev/urandom', '/dev/dtracehelper',
   ...['bashrc', 'group', 'hosts', 'localtime', 'passwd', 'paths', 'profile', 'protocols', 'services', 'shells', 'zprofile', 'zshenv', 'zshrc'].map((n) => `/private/etc/${n}`),
 ];
 /** What language runtimes ask for at startup. Everything else stays closed, the process list (`kern.proc`) included. */
@@ -182,17 +218,19 @@ function darwin(): { check: SandboxCheck; list(): number[] } {
 }
 /**
  * A command can leave its process group (setsid, double fork) but not its sandbox. The profile allows looking up one name
- * made from the task id and denies every other, so a process that is allowed that name and refused a sibling name runs under
+ * made from the sandbox's id and denies every other, so a process that is allowed that name and refused a sibling name runs under
  * exactly this profile: unsandboxed processes are allowed both, other sandboxes refuse the first or allow both.
  */
-export function darwinMembers(id: string): number[] {
+export function darwinMembers(id: string, pids: (api: { list(): number[] }) => number[] = (api) => api.list()): number[] {
   const api = darwin();
   const GLOBAL_NAME_NO_REPORT = 2 | 0x40000000;
   const allowed = (pid: number, name: string): boolean => api.check(pid, 'mach-lookup', GLOBAL_NAME_NO_REPORT, 'str', name) === 0;
-  return api.list().filter((pid) => allowed(pid, markerName(id)) && !allowed(pid, `${markerName(id)}.absent`));
+  return pids(api).filter((pid) => allowed(pid, markerName(id)) && !allowed(pid, `${markerName(id)}.absent`));
 }
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 function signal(pid: number, name: NodeJS.Signals): void { try { process.kill(pid, name); } catch { /* already gone */ } }
+/** Asks again right before the signal: since it was listed the process may have ended and its number may belong to another program. */
+export function signalMember(id: string, pid: number, name: NodeJS.Signals): void { if (darwinMembers(id, () => [pid]).length) signal(pid, name); }
 
 /** Stops first and kills second: a stopped process cannot fork a replacement while the rest are being killed. */
 async function killDarwinMembers(id: string): Promise<void> {
@@ -203,9 +241,9 @@ async function killDarwinMembers(id: string): Promise<void> {
     empty = 0;
     const frozen = new Set<number>();
     for (let fresh = members; fresh.length; fresh = darwinMembers(id).filter((pid) => !frozen.has(pid))) {
-      for (const pid of fresh) { frozen.add(pid); signal(pid, 'SIGSTOP'); }
+      for (const pid of fresh) { frozen.add(pid); signalMember(id, pid, 'SIGSTOP'); }
     }
-    for (const pid of frozen) signal(pid, 'SIGKILL');
+    for (const pid of frozen) signalMember(id, pid, 'SIGKILL');
     await pause(20);
   }
   throw new Error('Some processes of this workspace task could not be stopped');
@@ -249,7 +287,9 @@ export function workspaceSeccompFilter(arch: string = process.arch): Buffer {
 export function workspaceBubblewrapArgs(input: { root: string; scratch: string; toolchain: WorkspaceToolchain; argv: string[]; readOnly?: boolean }): string[] {
   // An empty root: a path that is not listed here does not exist inside. Own process namespace, so killing bwrap kills everything.
   const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--seccomp', String(SECCOMP_FD), '--ro-bind', '/usr', '/usr'];
-  if (existsSync('/usr/local/etc') && !lstatSync('/usr/local/etc').isSymbolicLink()) args.push('--tmpfs', '/usr/local/etc');
+  // /usr/local holds whatever the owner installed by hand. Only the tool folders found on PATH come back below.
+  const local = existsSync('/usr/local') && !lstatSync('/usr/local').isSymbolicLink();
+  if (local) args.push('--tmpfs', '/usr/local');
   for (const dir of ['/bin', '/sbin', '/lib', '/lib32', '/lib64']) {
     if (!existsSync(dir)) continue;
     if (lstatSync(dir).isSymbolicLink()) args.push('--symlink', readlinkSync(dir), dir);
@@ -258,7 +298,7 @@ export function workspaceBubblewrapArgs(input: { root: string; scratch: string; 
   for (const name of LINUX_ETC) args.push('--ro-bind-try', `/etc/${name}`, `/etc/${name}`);
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/run');
   const mounted = ['/usr'];
-  const covered = (p: string): boolean => mounted.some((dir) => isInside(p, dir));
+  const covered = (p: string): boolean => mounted.some((dir) => isInside(p, dir) && !(dir === '/usr' && local && isInside(p, '/usr/local')));
   for (const dir of [...input.toolchain.dirs].sort((a, b) => a.length - b.length)) {
     if (!covered(dir)) { args.push('--ro-bind', dir, dir); mounted.push(dir); }
   }
@@ -270,39 +310,113 @@ export function workspaceBubblewrapArgs(input: { root: string; scratch: string; 
 
 // ── Common ───────────────────────────────────────────────────────────────────
 
-/** Opens the command line of one task. Throws when this computer cannot confine reads; callers must not run the command another way. */
-export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): WorkspaceSandbox {
+/** Processes below `pid`. On Linux that is the whole task: what leaves its parent moves up to the first process of the namespace. */
+function linuxDescendants(roots: number[]): number {
+  const children = new Map<number, number[]>();
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      const parent = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      children.set(parent, [...(children.get(parent) ?? []), Number(name)]);
+    } catch { /* ended meanwhile */ }
+  }
+  const queue = [...roots];
+  for (let i = 0; i < queue.length; i++) queue.push(...(children.get(queue[i]) ?? []));
+  return queue.length;
+}
+/** Bytes on disk below the folders, without following links. Null when it could not be measured. */
+function diskUse(dirs: string[]): Promise<number | null> {
+  return new Promise((resolve) => {
+    // A file that disappears while du walks makes it exit with 1; the sums it printed still count.
+    execFile('/usr/bin/du', ['-sk', ...dirs], { encoding: 'utf8', timeout: 60_000 }, (_error, stdout) => {
+      const sums = [...String(stdout).matchAll(/^(\d+)\s/gm)].map((m) => Number(m[1]) * 1024);
+      resolve(sums.length === dirs.length ? sums.reduce((a, b) => a + b, 0) : null);
+    });
+  });
+}
+
+/** The canonical folder, or an error that says why it cannot be a workspace. For tasks that work with file tools only. */
+export function checkWorkspaceRoot(root: string, forbidden: string[] = []): string {
+  return checkedRoot(root, forbiddenPaths(forbidden), process.env.PATH ?? '');
+}
+
+/** Opens the command line of one task. Rejects when this computer has not shown that it can confine commands; callers must not run the command another way. */
+export async function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Promise<WorkspaceSandbox> {
   assertHostSpawnAllowed('workspace command');
-  if (!ID.test(options.id)) throw new Error('Invalid workspace task id');
+  const capability = await workspaceShellCapability();
+  if (!capability.shell) throw new Error(`Workspace commands are unavailable: ${capability.reason}`);
+  return launch(options);
+}
+
+/** Without the self-test, and with `checkRoot: false` for the self-test's own folder. */
+function launch(options: WorkspaceSandboxOptions, checkRoot = true): WorkspaceSandbox {
+  const id = randomUUID();
+  const limits = { ...LIMITS, ...options.limits };
   const backend = hostSandboxBackend();
   if (!backend.available || !backend.executable) throw new Error(`Workspace commands are unavailable: ${backend.reason}`);
   const executable = backend.executable;
   const forbidden = forbiddenPaths(options.forbidden ?? []);
-  const root = checkedRoot(options.root, forbidden);
+  const toolPath = options.path ?? process.env.PATH ?? '';
+  const root = checkRoot ? checkedRoot(options.root, forbidden, toolPath) : options.root;
+  const readOnly = options.readOnly || (checkRoot && !isEngineCopy(root));
   const mac = process.platform === 'darwin';
   if (options.proxyPort && !mac) throw new Error('Network access for workspace commands is not available on this system');
-  const toolchain = resolveWorkspaceToolchain(options.path ?? process.env.PATH ?? '', os.homedir(), forbidden);
+  const scratch = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'tangu-workspace-')));
+  // The two folders the commands write are never searched for tools, even if PATH names them.
+  const toolchain = resolveWorkspaceToolchain(toolPath, os.homedir(), [...forbidden, root, scratch]);
   const developer = mac ? developerDir() : null;
   if (developer) {
     toolchain.dirs.push(developer.endsWith('/Contents/Developer') ? path.dirname(developer) : developer);
     toolchain.path.splice(toolchain.path.indexOf('/usr/bin'), 0, path.join(developer, 'usr', 'bin'));
   }
-  const scratch = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'tangu-workspace-')));
   const children = new Set<ChildProcess>();
   let closed = false;
+  let stopReason: string | null = null;
   try {
     mkdirSync(path.join(scratch, 'home'));
     const env = workspaceEnvironment(scratch, toolchain, developer, options.proxyPort);
     const policy = mac ? workspaceSeatbeltPolicy({
-      id: options.id, root, scratch, dirs: toolchain.dirs, files: [...toolchain.files, ...toolchain.links.map((l) => l.path)],
-      forbidden, readOnly: options.readOnly, proxyPort: options.proxyPort,
+      id, root, scratch, dirs: toolchain.dirs, files: [...toolchain.files, ...toolchain.links.map((l) => l.path)],
+      forbidden, readOnly, proxyPort: options.proxyPort,
     }) : '';
     const filter = mac ? null : workspaceSeccompFilter();
+    // ulimit counts in blocks of 512 bytes, some shells of 1024, so a file may reach twice the limit. Processes are counted below instead: `ulimit -u` counts every program of the owner.
+    const limited = ['/bin/sh', '-c', `ulimit -c 0; ulimit -f ${Math.ceil(limits.file / 512)} 2>/dev/null || [ "$(ulimit -f)" != unlimited ] || exit 126; exec "$@"`, 'sh'];
+    const measured = readOnly ? [scratch] : [root, scratch];
+    let before: Promise<number | null> | null = null;
+    let watch: NodeJS.Timeout | null = null;
+    let stopping: Promise<void> | null = null;
+    const over = (reason: string): void => { stopReason ??= reason; stopping ??= stopCommands().catch(() => { /* the next tick tries again */ }).finally(() => { stopping = null; }); };
+    const startWatch = (): void => {
+      if (watch) return;
+      let measuring = false;
+      let tick = 0;
+      watch = setInterval(() => {
+        if (!children.size) { clearInterval(watch!); watch = null; return; }
+        try {
+          const count = mac ? darwinMembers(id).length : linuxDescendants([...children].flatMap((c) => c.pid ?? []));
+          if (count > limits.processes) return over(`it had more than ${limits.processes} processes running`);
+          const disk = statfsSync(scratch);
+          if (disk.bavail * disk.bsize < FREE_FLOOR) return over('this computer is almost out of disk space');
+        } catch { /* the next tick looks again */ }
+        if (tick++ % 4 || measuring) return;
+        measuring = true;
+        void Promise.all([before, diskUse(measured)]).then(([from, now]) => {
+          measuring = false;
+          if (from !== null && now !== null && now - from > limits.disk) over(`it wrote more than ${Math.round(limits.disk / 2 ** 20)} MB`);
+        });
+      }, 500);
+      watch.unref();
+    };
     const run = (argv: string[]): ChildProcess => {
       assertHostSpawnAllowed('workspace command');
       if (closed) throw new Error('This workspace task has been stopped');
       if (!argv.length || argv.some((a) => typeof a !== 'string' || a.includes('\0'))) throw new Error('Invalid command argv');
-      const args = mac ? ['-p', policy, '--', ...argv] : workspaceBubblewrapArgs({ root, scratch, toolchain, argv, readOnly: options.readOnly });
+      if (!children.size) stopReason = null;
+      before ??= diskUse(measured);
+      const inner = [...limited, ...argv];
+      const args = mac ? ['-p', policy, '--', ...inner] : workspaceBubblewrapArgs({ root, scratch, toolchain, argv: inner, readOnly });
       const child = spawn(executable, args, { cwd: root, env, detached: true, stdio: filter ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'] });
       if (filter) {
         // bwrap reads the filter to the end before it starts the command; a filter that did not arrive ends bwrap with an error.
@@ -310,7 +424,19 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
         pipe.on('error', () => { /* bwrap ended first; its exit code tells */ });
         pipe.end(filter);
       }
+      let printed = 0;
+      for (const stream of [child.stdout!, child.stderr!]) {
+        const push = stream.push.bind(stream);
+        stream.push = (chunk: any, encoding?: BufferEncoding) => {
+          if (chunk === null) return push(null);
+          const room = limits.output - printed;
+          printed += chunk.length;
+          if (printed > limits.output) over(`it printed more than ${Math.round(limits.output / 2 ** 20)} MB`);
+          return room > 0 ? push(chunk.length > room ? chunk.subarray(0, room) : chunk, encoding) : true;
+        };
+      }
       children.add(child);
+      startWatch();
       child.once('close', () => children.delete(child));
       child.once('error', () => children.delete(child));
       return child;
@@ -318,20 +444,20 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
     const stopCommands = async (): Promise<void> => {
       const waiting = [...children].map((child) => new Promise<void>((resolve) => { child.once('exit', () => resolve()); if (child.exitCode !== null || child.signalCode !== null) resolve(); }));
       for (const child of children) if (child.pid && child.exitCode === null && child.signalCode === null) signal(-child.pid, 'SIGKILL');
-      if (mac) await killDarwinMembers(options.id);
+      if (mac) await killDarwinMembers(id);
       await Promise.race([Promise.all(waiting), pause(5000).then(() => { throw new Error('Some processes of this workspace task could not be stopped'); })]);
     };
     const stop = async (): Promise<void> => { closed = true; await stopCommands(); };
     return {
-      id: options.id, root, scratch, spawn: run, shell: (command) => run(['/bin/sh', '-c', command]), stopCommands, stop,
+      id, root, scratch, stopReason: () => stopReason, spawn: run, shell: (command) => run(['/bin/sh', '-c', command]), stopCommands, stop,
       async dispose() { await stop(); rmSync(scratch, { recursive: true, force: true }); },
     };
   } catch (e) { rmSync(scratch, { recursive: true, force: true }); throw e; }
 }
 
-/** After an engine restart: ends processes a task left behind. Linux needs nothing, they end with the engine. */
+/** After an engine restart: ends processes a sandbox left behind. Linux needs nothing, they end with the engine. */
 export async function stopLeftoverWorkspaceProcesses(id: string): Promise<void> {
-  if (!ID.test(id)) throw new Error('Invalid workspace task id');
+  if (!ID.test(id)) throw new Error('Invalid sandbox id');
   if (process.platform === 'darwin') await killDarwinMembers(id);
 }
 
@@ -356,7 +482,7 @@ async function selfTest(): Promise<WorkspaceShellCapability> {
     const secret = randomUUID();
     writeFileSync(canary, secret);
     mkdirSync(path.join(base, 'root'));
-    sandbox = openWorkspaceSandbox({ id: randomUUID(), root: path.join(base, 'root') });
+    sandbox = launch({ root: path.join(base, 'root') }, false);
     const probe = await output(sandbox.shell(`echo ready > ready && cat ready; cat '${canary}'; exit 0`), 15_000);
     if (!probe.text.includes('ready')) return { shell: false, reason: `The sandbox did not start: ${probe.text.trim().slice(0, 200)}` };
     if (probe.text.includes(secret)) return { shell: false, reason: 'The sandbox does not keep files outside the workspace private' };

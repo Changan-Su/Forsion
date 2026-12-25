@@ -20,6 +20,7 @@ export interface WorkspaceToolchain {
 }
 
 const SYSTEM_BIN = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+/** Only where Homebrew really is: /usr/local without a Cellar is the owner's own folder. */
 const BREW_PREFIXES = ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'];
 /** Never `etc` or `var`: service configuration and databases live there. */
 const BREW_FOLDERS = ['bin', 'sbin', 'lib', 'libexec', 'opt', 'Cellar', 'share', 'include', 'Frameworks'];
@@ -100,9 +101,9 @@ export function resolveWorkspaceToolchain(pathValue: string, home: string, forbi
     // Version-manager shims re-run the manager, which reads its own settings in the home folder. The real tool comes later on PATH.
     if (!path.isAbsolute(entry) || path.basename(entry) === 'shims') continue;
     const dir = real(entry);
-    if (!dir || !isDir(dir) || out.path.includes(dir)) continue;
+    if (!dir || !isDir(dir) || out.path.includes(dir) || forbidden.some((f) => isInside(dir, f))) continue;
     if (SYSTEM_BIN.includes(entry) || SYSTEM_BIN.includes(dir)) { out.path.push(dir); continue; }
-    const brew = BREW_PREFIXES.find((p) => { const at = real(p); return at !== null && isInside(dir, at); });
+    const brew = BREW_PREFIXES.find((p) => { const at = real(p); return at !== null && isInside(dir, at) && isDir(path.join(at, 'Cellar')); });
     let used = false;
     if (brew) {
       for (const name of BREW_FOLDERS) addDir(path.join(brew, name));
