@@ -1,0 +1,53 @@
+/** 笔记本视图(`X.notebook.md`,params.notebookPath 认领文件并随布局持久化)。一页一份普通白板文件,画布和它的外壳
+ *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。 */
+import { useCallback, useEffect, useState } from 'react'
+import { type ViewProps } from '@lcl/engine'
+import { notebookName } from '@amadeus-shared/notebook'
+import { registerMessages, useI18n } from '../i18n'
+import { useVisualTheme as useTheme } from '../stores/themeStore'
+import { revealRightView } from '../stores/detailsSubject'
+import { usePageStore } from '@amadeus/store/pageStore'
+import { addPage, useNotebooks } from '@amadeus/store/notebookStore'
+import { PAPERS } from '@amadeus-shared/excalidraw/board'
+import { NotebookPages } from '@amadeus/notebook/NotebookPages'
+import { PageOverview } from '@amadeus/notebook/PageOverview'
+import { BoardHead, useBoardShell } from './boardShellHost'
+import { useVaultRelParam } from './vaultRelParam'
+
+registerMessages({
+  'notebook.noFile': { zh: '未指定笔记本文件。', en: 'No notebook file was given.' },
+  'notebook.loading': { zh: '读取笔记本…', en: 'Loading notebook…' },
+  'notebook.missing': { zh: '读不到这个笔记本：', en: 'This notebook cannot be read: ' },
+  'notebook.bad': { zh: '这份文件里没有页面目录，已停在只读，不会改它：', en: 'This file has no page list, so it is left untouched: ' },
+  'notebook.empty': { zh: '这个笔记本一页都没有。', en: 'This notebook has no pages.' },
+  'notebook.firstPage': { zh: '加第一页', en: 'Add the first page' },
+})
+
+export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
+  const path = useVaultRelParam(leaf, 'notebookPath')
+  const mode = useTheme((s) => s.mode)
+  const { t } = useI18n()
+  const vault = usePageStore((s) => s.vaultRoot)
+  const book = useNotebooks((s) => s.books[path])
+  const { shellHost, shell, canvas, root } = useBoardShell({ leaf, extendView })
+  // 右栏的「页面」跟着主区前台那一本;主区以外、手机和平板的单列壳用盖满这一页的总览
+  const [overview, setOverview] = useState(false)
+  const openOverview = useCallback(() => { if (shellHost) revealRightView('notebook-pages'); else setOverview(true) }, [shellHost])
+  const closeOverview = useCallback(() => setOverview(false), [])
+  useEffect(() => { if (path) void useNotebooks.getState().load(path) }, [path, vault])
+  useEffect(() => { if (path) leaf.setTitle(notebookName(path)) }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!path) return <div className="amx-draw-state">{t('notebook.noFile')}</div>
+  return (
+    <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode} {...root}>
+      {book?.status === 'ok' && book.pages.length ? <NotebookPages key={path} path={path} shell={canvas} onOverview={openOverview} /> : (
+        <div className="amx-draw amx-draw-state">
+          {!book || book.status === 'loading' ? t('notebook.loading') : book.status === 'ok' ? t('notebook.empty') : <>{t(book.status === 'bad' ? 'notebook.bad' : 'notebook.missing')}<code>{path}</code></>}
+          {book?.status === 'ok' && <button className="amx-db-linkbtn" onClick={() => { void addPage(path, { ...PAPERS.lined, paper: 'A4', landscape: false }) }}>{t('notebook.firstPage')}</button>}
+          {(book?.status === 'missing' || book?.status === 'bad') && <button className="amx-db-linkbtn" onClick={() => { void useNotebooks.getState().load(path) }}>{t('common.retry')}</button>}
+        </div>
+      )}
+      {shellHost && shell && !!book?.pages.length && <BoardHead leafId={leaf.id} path={path} shell={shell} t={t} />}
+      {overview && <PageOverview path={path} layout="full" onClose={closeOverview} />}
+    </div>
+  )
+}

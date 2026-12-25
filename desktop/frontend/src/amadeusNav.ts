@@ -4,7 +4,7 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
 // 一个编辑器都没有(全被关掉)→ 带 notePath 新开;否则在当前(最近活动)编辑器里加载。
 import { activePageScope, pageStoreFor, setActivePageScope, usePageStore } from '@amadeus/store/pageStore'
 import { UNTITLED_RE } from '@amadeus/chrome/pageChrome'
-import { useWorkspace, activeMainPanel, mainOpensBeside, setActiveSpace } from '@lcl/engine'
+import { useWorkspace, activeMainPanel, inSingleColumnShell, mainOpensBeside, setActiveSpace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor, unifiedScopeLive } from '@amadeus/unified/lifecycle'
 import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
@@ -13,6 +13,10 @@ import { askNewDrawing } from '@amadeus/components/askNewDrawing'
 import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
+import { createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
+import { askNewNotebook } from '@amadeus/components/askNewNotebook'
+import { revealRightView } from './stores/detailsSubject'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
 import { matchFileType } from '@amadeus/plugins/pluginStore'
 import { openCalendarSourceVia } from '@amadeus/plugins/calendarSourceOpener'
@@ -39,6 +43,10 @@ registerMessages({
   'amnav.drawingRenamedSuffixBroken': {
     zh: '已存在同名文件，新建的白板被改名成「{name}」，后缀已破坏。请重命名为 .excalidraw.md 后再打开。',
     en: 'A file with that name already exists, so the new whiteboard was saved as “{name}” and its suffix is broken. Rename it to .excalidraw.md before opening it.',
+  },
+  'amnav.notebookCreateFailed': {
+    zh: '新建笔记本失败，没有留下文件。请再试一次。',
+    en: 'Could not create the notebook. No files were left behind. Try again.',
   },
   'amnav.drawingCreateFailed': {
     zh: '新建白板失败：{msg}',
@@ -96,6 +104,11 @@ async function openNoteInner(path: string, opts?: OpenWhere & { reuseKey?: strin
   // 画板文件绝不进笔记编辑器(compiler 会把插件载荷改写成块 = 在 Obsidian 那边毁档)→ 一律改道白板视图。
   if (isDrawingPath(path)) {
     openDrawing(path, viewOpts(opts))
+    return
+  }
+  // 笔记本的目录(.notebook.md)是一篇合法笔记,掉进编辑器也不会坏文件;打开它 = 接着写上次那一页。
+  if (isNotebookPath(path)) {
+    openNotebook(path, viewOpts(opts))
     return
   }
   // 仪表盘改道网格视图。它**是**一份合法笔记(掉进编辑器也不会坏文件,布局键走 fmExtra 原样保留),
@@ -352,8 +365,43 @@ export function openMedia(vaultRel: string, loc?: { at: number; to?: number }, o
   ws.openView('amadeus-media', params, 'main', viewOpts(opts))
 }
 
-/** 打开独立白板视图(.excalidraw.md 画布,兼容 Obsidian Excalidraw 插件):已有认领该文件的 tab → 激活;否则主区打开。 */
+/** 打开笔记本视图(.notebook.md):已有认领该文件的 tab → 激活;否则主区打开。停在上次看的那一页;要停在别的页先 `goTo`。 */
+export function openNotebook(notebookPath: string, opts?: OpenWhere): void {
+  actThrottled('view.open', { f: notebookPath }, `view.open|${notebookPath}`)
+  countTelemetry('openBoard')
+  const ws = useWorkspace.getState()
+  const api = (ws as unknown as { api?: { panels: PanelLike[] } }).api
+  const hit = api?.panels.find((p) => p.params?.__type === 'amadeus-notebook' && p.params?.notebookPath === notebookPath)
+  if (hit && !opts?.newTab) {
+    ws.activateLeaf(hit.id)
+    return
+  }
+  ws.openView('amadeus-notebook', { notebookPath }, 'main', viewOpts(opts))
+}
+
+/** 这份白板是不是某本笔记本的一页(目录文件还在才算;目录没了,页就是普通白板)。 */
+function homeOfPage(path: string): { notebook: string; file: string } | null {
+  const home = notebookOfPage(path)
+  return home && usePageStore.getState().pages.some((p) => p.replace(/\\/g, '/') === home.notebook) ? home : null
+}
+
+/** 打开笔记本的一页。目录里没排它(「没排进来」的那些)→ 当普通白板打开,不然人会停在另一页上还不知道为什么。 */
+async function openNotebookPage(home: { notebook: string; file: string }, path: string, opts?: OpenWhere): Promise<void> {
+  await useNotebooks.getState().load(home.notebook)
+  if (!useNotebooks.getState().books[home.notebook]?.pages.includes(home.file)) { showDrawing(path, opts); return }
+  useNotebooks.getState().goTo(home.notebook, home.file)
+  openNotebook(home.notebook, opts)
+}
+
+/** 打开独立白板视图(.excalidraw.md 画布,兼容 Obsidian Excalidraw 插件):已有认领该文件的 tab → 激活;否则主区打开。
+ *  笔记本里的一页打开它所在的本子,停在这一页。 */
 export function openDrawing(drawingPath: string, opts?: OpenWhere): void {
+  const home = homeOfPage(drawingPath)
+  if (home) { void openNotebookPage(home, drawingPath, opts); return }
+  showDrawing(drawingPath, opts)
+}
+
+function showDrawing(drawingPath: string, opts?: OpenWhere): void {
   actThrottled('view.open', { f: drawingPath }, `view.open|${drawingPath}`)
   countTelemetry('openBoard')
   const ws = useWorkspace.getState()
@@ -442,18 +490,19 @@ function blankDashboard(title: string): string {
 /** openFile 会不会把这份文件开成主区里的一个标签(= 认得「新标签页 / 开在旁边」)。本地 .html(内置浏览器不认落点)、
  *  没人认领的类型(交系统默认程序)不算 —— 双链右键菜单据此决定给不给那两项。次序照 openFile。 */
 export function opensAsTab(path: string): boolean {
-  if (isDrawingPath(path) || isDashboardPath(path)) return true
+  if (isDrawingPath(path) || isNotebookPath(path) || isDashboardPath(path)) return true
   if (!(isOverridableBuiltinType(path) && matchFileType(path)) && ['amadeus-db', 'amadeus-pdf', 'amadeus-image'].some((t) => extHit(path, t))) return true
   return isMediaPath(path) || (!/\.html?$/i.test(path) && !!matchFileType(path))
 }
 
 /** 这份库内文件「打开」会开成哪个主区视图({type, params}),只算不开 —— Desk ⋯ 的「向右 / 向下拆分」「在新窗口中打开」
  *  要先知道开成什么,才能拆到指定的组、交给新窗口重建(11-23 Desk 标签栏互通方案)。
- *  ⚠️ 次序 = openNote 与 openFile 的分派次序(白板、仪表盘、未被插件接管的内置类型、音视频、插件文件类型、笔记)。
+ *  ⚠️ 次序 = openNote 与 openFile 的分派次序(白板、笔记本、仪表盘、未被插件接管的内置类型、音视频、插件文件类型、笔记)。
  *  改那两处时这里同改:插件文件类型或 .db 开进笔记编辑器 = 毁档。仪器 amadeusNav.fileViewRef.test.ts。
  *  开不成主区标签的(本地 .html 交内置浏览器、没人认领的交系统默认程序)回 null。 */
 export function fileViewRef(path: string): { type: string; params: Record<string, unknown> } | null {
   if (isDrawingPath(path)) return { type: 'amadeus-drawing', params: { drawingPath: path } }
+  if (isNotebookPath(path)) return { type: 'amadeus-notebook', params: { notebookPath: path } }
   if (isDashboardPath(path)) return { type: 'dashboard', params: { dashPath: path } }
   if (!(isOverridableBuiltinType(path) && matchFileType(path))) {
     if (extHit(path, 'amadeus-db')) return { type: 'amadeus-db', params: { dbPath: path } }
@@ -476,6 +525,7 @@ export function openFile(path: string, opts?: OpenWhere & { page?: number; quote
   // 内置文件类型先接管:插件的 ctx.app.openFile('x.excalidraw.md') 也落在这里,而 matchFileType 已经
   // 拒绝内置后缀(内置优先),不特判的话它会掉到下面的「非插件文件类型 → 交给系统默认程序」。
   if (isDrawingPath(path)) { openDrawing(path, opts); return }
+  if (isNotebookPath(path)) { openNotebook(path, opts); return }
   if (isDashboardPath(path)) { openDashboard(path, opts); return }
   // 单后缀分派查声明单源表(viewFileMatch;复合后缀在上面两行走 shared 判定函数=毁档防线,次序不动)。
   // 可覆盖的内置类型(目前只有 .pdf)被启用的插件以 override 认领了 → 不走内置分派,落到下面的插件文件视图。
@@ -560,6 +610,29 @@ export async function createDrawing(parent: string): Promise<string | null> {
     window.alert(translate('amnav.drawingCreateFailed', { msg: e instanceof Error ? e.message : String(e) }))
     return null
   }
+}
+
+/** 新建笔记本(.notebook.md + 同名 .fd 里的第一页),建成即打开;返回 vault 相对路径(取消 / 失败 null)。 */
+export async function createNotebook(parent: string): Promise<string | null> {
+  const dir = parent.replace(/\\/g, '/').replace(/\/+$/, '')
+  const picked = await askNewNotebook(
+    dir ? translate('amadeus.new.notebookIn', { folder: dir.split('/').pop() }) : translate('amadeus.new.notebook'),
+    translate('amadeus.default.notebook'),
+  )
+  const name = picked?.name.trim().replace(/[\\/]/g, '').replace(/\.notebook(\.md)?$/i, '')
+  if (!picked || !name) return null
+  const path = `${dir ? `${dir}/` : ''}${name}.notebook.md`
+  const made = await createNotebookFiles(path, picked.paper)
+  if (made !== 'ok') {
+    window.alert(made === 'exists' ? translate('amadeus.exists', { name: `${name}.notebook.md` }) : translate('amnav.notebookCreateFailed'))
+    return null
+  }
+  act('notebook.create', { f: path })
+  await usePageStore.getState().refreshStructure()
+  openNotebook(path)
+  // 新本子第一次打开就看得见「页面」在哪;以后右栏开不开随用户
+  if (!inSingleColumnShell()) revealRightView('notebook-pages')
+  return path
 }
 
 /** 打开全文搜索视图(singleton:已开即激活)。 */

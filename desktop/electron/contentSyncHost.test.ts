@@ -221,6 +221,14 @@ it('keeps the requested Human filename when native realpath returns different ca
   await withContentWriteLock(calendar,home,()=>expect(existsSync(join(root,'.memory.lock'))).toBe(true))
  }finally{lookup.mockRestore()}
 })
+it('keeps the pages both devices added to one notebook, without a conflict copy',()=>{
+ const book=(pages:string[])=>['---','forsion-notebook: 1','---','',...pages.map(p=>`![[${p}.excalidraw.md]]`),''].join('\n')
+ const merged=mergeSyncContent('human/Library/课/生物.notebook.md',book(['a','b','mine']),book(['a','b']),book(['b','a','theirs']))!
+ expect(merged.conflict).toBe(false)
+ expect(merged.content.match(/\w+(?=\.excalidraw)/g)).toEqual(['b','mine','a','theirs']) // 新页跟在它原来的前一页(b)后面
+ // 读不出的目录不按页合,走普通文本的规则
+ expect(mergeSyncContent('human/Library/坏.notebook.md','x\n',null,'y\n')).toBeNull()
+})
 it('uses the real row merger for two independently edited calendars',()=>{
  const db=(ids:string[])=>JSON.stringify({version:2,name:'Calendar',columns:[{id:'n',name:'Name',type:'text'}],rows:ids.map(id=>({id,cells:{n:id}}))})
  const result=mergeSyncContent('human/CALENDAR.db',db(['base','E']),db(['base']),db(['base','F']))!

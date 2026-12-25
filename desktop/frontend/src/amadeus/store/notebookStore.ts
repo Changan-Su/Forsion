@@ -7,7 +7,7 @@
 import { create } from 'zustand'
 import { editNotebook, isNotebookPath, loosePages, newNotebookText, newPageFile, notebookPagePath, readNotebook, type NotebookEdit } from '@amadeus-shared/notebook'
 import { blankDrawing, BLANK_SCENE_JSON } from '@amadeus-shared/excalidraw/format'
-import { DEFAULT_BOARD, writeBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
+import { DEFAULT_BOARD, readBoard, writeBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
 import { fileViewKey, readFileView, writeFileView } from '../lib/fileViewMemory'
@@ -167,13 +167,40 @@ export async function removePages(path: string, files: readonly string[]): Promi
 
 export const movePages = (path: string, files: readonly string[], after: string | null): Promise<boolean> => editDirectory(path, { op: 'move', files, after })
 
-/** 换纸:这几页各改各的文件。 */
-export async function setPagePaper(path: string, files: readonly string[], paper: PagePaper): Promise<void> {
+/** 这一页的纸。读不出 = null。 */
+export async function paperOfPage(path: string, file: string): Promise<PagePaper | null> {
+  const page = notebookPagePath(slash(path), file)
+  const entry = useDrawStore.getState().entries[page]
+  if (entry?.status === 'ok') return entry.settings
+  const text = await amadeus.readTextFile(page).catch(() => null)
+  return text === null ? null : readBoard(text)
+}
+
+/** 换纸:这几页各改各的文件,只改 `paper` 里给的那几项。返回撤销(每页换回原来的纸)。 */
+export async function setPagePaper(path: string, files: readonly string[], paper: PagePaper): Promise<() => Promise<void>> {
+  const before: [file: string, paper: PagePaper][] = []
   for (const file of files) {
     const page = notebookPagePath(slash(path), file)
-    await useDrawStore.getState().load(page, page)
-    await useDrawStore.getState().setSettings(page, paper)
+    const store = useDrawStore.getState()
+    const open = !!store.entries[page]
+    await store.load(page, page)
+    const entry = useDrawStore.getState().entries[page]
+    if (entry?.status !== 'ok') continue
+    before.push([file, Object.fromEntries(Object.keys(paper).map((key) => [key, entry.settings[key as keyof PagePaper] ?? null]))])
+    await store.setSettings(page, paper)
+    if (!open) store.release(page)
   }
+  return async () => { for (const [file, old] of before) await setPagePaper(path, [file], old) }
+}
+
+/** 把文件夹里没排的一页放到最后。它要是没有纸(原来是无限白板),先给它配上这本的纸。 */
+export async function takeInPage(path: string, file: string): Promise<boolean> {
+  path = slash(path)
+  const last = useNotebooks.getState().books[path]?.pages.at(-1)
+  const own = await paperOfPage(path, file)
+  const like = own && !own.paper && last ? await paperOfPage(path, last) : null
+  if (like?.paper) await setPagePaper(path, [file], { paper: like.paper, landscape: like.landscape })
+  return editDirectory(path, { op: 'insert', files: [file] })
 }
 
 /** 页文件夹里有、目录里没排的页。 */

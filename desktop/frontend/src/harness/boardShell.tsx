@@ -15,7 +15,8 @@ import { frontBoardShell } from '../amadeus/blocks/excalidraw/boardShell'
 import { useVisualTheme } from '../stores/themeStore'
 import { applyTheme } from '../theme/loader'
 import '../theme/skins.css'
-import { AmadeusDrawingView, BOARD_PROPS_DISMISSED } from '../views/AmadeusDrawingView'
+import { AmadeusDrawingView } from '../views/AmadeusDrawingView'
+import { BOARD_PROPS_DISMISSED } from '../views/boardShellHost'
 import { BoardLibraryView } from '../views/BoardLibraryView'
 
 const params = new URLSearchParams(location.search)
