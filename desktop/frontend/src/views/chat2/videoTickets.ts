@@ -66,6 +66,8 @@ function absorb(sessionId: string, ticket: VideoTicket, quote?: VideoQuote): voi
   emit()
 }
 
+/** 晚到的旧一版分镜(连着改两步、回包次序颠倒)不盖新的。 */
+const olderBoard = (got: StoryboardView | null, have: StoryboardView | null): boolean => !!got && !!have && 'rev' in got && 'rev' in have && got.rev < have.rev
 /** 分镜换过几次。问列表的工夫里自己刚改过的,那份列表里的分镜是旧的。 */
 const boardTurn = new Map<string, number>()
 /** 改分镜的回包、插件列表里的分镜。`asked` = 问列表那时的 boardTurn。 */
@@ -73,7 +75,7 @@ export function takeBoard(sessionId: string, board: StoryboardView | null, asked
   const s = videosOf(sessionId), turn = boardTurn.get(sessionId) ?? 0
   if (asked !== undefined && asked !== turn) return
   if (asked === undefined) boardTurn.set(sessionId, turn + 1)
-  if (same(s.board, board)) return
+  if (same(s.board, board) || olderBoard(board, s.board)) return
   bySession.set(sessionId, { ...s, board }); emit()
 }
 export const boardTurnOf = (sessionId: string): number => boardTurn.get(sessionId) ?? 0
@@ -94,7 +96,7 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
       // 问的工夫里刚建的:这份列表里可能还没有,不当成删掉了
       const late = s.tickets.filter((x) => !before.has(x.id) && !got.tickets.some((g) => g.id === x.id))
       const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places,
-        board: turn !== boardTurnOf(sessionId) || same(s.board, got.storyboard ?? null) ? s.board : got.storyboard ?? null }
+        board: turn !== boardTurnOf(sessionId) || same(s.board, got.storyboard ?? null) || olderBoard(got.storyboard ?? null, s.board) ? s.board : got.storyboard ?? null }
       if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot || next.board !== s.board) { bySession.set(sessionId, next); emit() }
     } catch (e) {
       const { status, code } = e as { status?: number; code?: string }
@@ -122,20 +124,30 @@ async function inTurn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run() } finally { const next = inLine.shift(); if (next) next(); else pricing-- }
 }
 
+/** 单子 → 有几处改动还在路上。改完之前手上的版本和报价都是旧的,「拍剩下的」不能照它拍。 */
+const changing = new Map<string, number>()
+export const isChanging = (id: string): boolean => changing.has(id)
+export function startsChanging(id: string): () => void {
+  changing.set(id, (changing.get(id) ?? 0) + 1); emit()
+  return () => { const n = (changing.get(id) ?? 1) - 1; if (n > 0) changing.set(id, n); else changing.delete(id); emit() }
+}
+
 // ── 动作。都会抛(带 code),由点的那张卡写原因 ──
-/** 改参数 / 改描述 / 什么都不带 = 只重新报价。plugins = 替插件改(ctx.media),引擎按它核归属。 */
-export async function quoteTicket(sessionId: string, id: string, patch: VideoTicketPatch = {}, plugins?: readonly string[]): Promise<VideoTicket> {
+/** 改参数 / 改描述 / 什么都不带 = 只重新报价。plugins = 替插件改(ctx.media),引擎按它核归属。
+ *  untouched = 单子上的参数现在拍不了时也不替用户挪档,抛 params_gone(收起的镜头用:没人打开它)。 */
+export async function quoteTicket(sessionId: string, id: string, patch: VideoTicketPatch = {}, plugins?: readonly string[], untouched = false): Promise<VideoTicket> {
   const target = targetForSession(sessionId)
   if (!Object.keys(patch).length && !plugins) {
     const { ticket, quote } = await inTurn(() => quoteVideoTicket(target, id, { look: true })).catch((e) => { unpriced.add(id); emit(); throw e })
     if (quote) { absorb(sessionId, ticket, quote); return ticket }
     // 单子上的参数现在拍不了(模型少了一档):往下走,让引擎挪到能拍的那一档
+    if (untouched) { unpriced.add(id); emit(); throw Object.assign(new Error('These settings are not available now.'), { code: 'params_gone' }) }
   }
-  const { ticket, quote } = await quoteVideoTicket(target, id, plugins ? { ...patch, plugins } : patch)
+  const { ticket, quote } = await quoteVideoTicket(target, id, plugins ? { ...patch, plugins } : patch).finally(startsChanging(id))
   absorb(plugins ? ticket.sessionId : sessionId, ticket, quote ?? undefined)
   return ticket
 }
-/** 开拍。只从卡上的按钮调(videoShootGate 那条测试盯着引擎侧;这里没有别的入口)。 */
+/** 开拍。只有两处调:卡上的按钮(VideoCards.tsx)和分镜页的主按钮(videoBoard.ts),都要真人按。引擎侧由 videoShootGate 那条测试盯着。 */
 export async function shootTicket(sessionId: string, id: string, rev: number, quoteId: string | null): Promise<VideoTicket> {
   const { ticket, quote } = await shootVideoTicket(targetForSession(sessionId), id, rev, quoteId)
   absorb(sessionId, ticket, quote)
@@ -260,13 +272,19 @@ export function holdInView(sessionId: string): () => void {
   }
 }
 /** 没拍的单子 → 分镜页里宿主画着它的那块(look: 'shot')。「拍剩下的」只拍这里有的:没画出来的,用户看不见要拍什么。 */
-const onScreen = new Map<string, { el: HTMLElement; hold: boolean }>()
+interface Shown { el: HTMLElement; hold: boolean }
+/** 同一张可能画在两处(侧栏和主区都开着)。 */
+const onScreen = new Map<string, Set<Shown>>()
 export function showsShot(id: string, el: HTMLElement, hold: boolean): () => void {
   const it = { el, hold }
-  onScreen.set(id, it); emit()
-  return () => { if (onScreen.get(id) === it) { onScreen.delete(id); emit() } }
+  onScreen.set(id, new Set([...(onScreen.get(id) ?? []), it])); emit()
+  return () => { const rest = [...(onScreen.get(id) ?? [])].filter((x) => x !== it); if (rest.length) onScreen.set(id, new Set(rest)); else onScreen.delete(id); emit() }
 }
-export const shotOnScreen = (id: string): { el: HTMLElement; hold: boolean } | undefined => onScreen.get(id)
+/** 没画出来 = undefined。hold = 有一处还在往它上面放首帧。 */
+export function shotOnScreen(id: string): { els: HTMLElement[]; hold: boolean } | undefined {
+  const at = [...(onScreen.get(id) ?? [])]
+  return at.length ? { els: at.map((x) => x.el), hold: at.some((x) => x.hold) } : undefined
+}
 export const useInView = (sessionId: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!sessionId && inView.has(sessionId))
 
 const SHOOTING_MS = 3_000
@@ -326,5 +344,5 @@ export function watchVideos(sessionId: string, cb?: () => void): () => void {
 export function resetVideoTickets(): void {
   for (const w of watching.values()) clearInterval(w.timer)
   watching.clear()
-  bySession.clear(); quotes.clear(); unpriced.clear(); loading.clear(); unsupported.clear(); inView.clear(); onScreen.clear(); boardTurn.clear(); mineOf.clear(); inLine.length = 0; pricing = 0; focused = null; writeFirst = null
+  bySession.clear(); quotes.clear(); unpriced.clear(); changing.clear(); loading.clear(); unsupported.clear(); inView.clear(); onScreen.clear(); boardTurn.clear(); mineOf.clear(); inLine.length = 0; pricing = 0; focused = null; writeFirst = null
 }

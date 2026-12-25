@@ -16,14 +16,15 @@ export interface StoryboardShot {
   pick?: string;
 }
 export interface Storyboard { rev: number; film: StoryboardFilm; shots: StoryboardShot[] }
-/** `missing`: there was a storyboard and its file or folder is not there now. `damaged`: it cannot be read or understood.
+/** `missing`: there was a storyboard and its file is not there now. `no_folder`: the folder of the chat is not there now, so it is
+ *  not known whether there is one. `damaged`: it cannot be read or understood.
  *  `too_new`: written by a later version. `older`: the file that is there is older than the last one this computer wrote (a copy of the
  *  folder, a restored backup). None of these means "no shots", and nothing is written until it reads again or the user decides. */
-export type StoryboardTrouble = 'missing' | 'damaged' | 'too_new' | 'older';
+export type StoryboardTrouble = 'missing' | 'no_folder' | 'damaged' | 'too_new' | 'older';
 export type StoryboardView = Storyboard | { trouble: StoryboardTrouble };
 
-/** One change. It is applied to the newest storyboard, so changes made by others in the meantime stay. `was` / `cards` say what
- *  the caller saw: when that part has changed since, nothing is written and the newest storyboard comes back. */
+/** One change. It is applied to the newest storyboard, so changes made by others in the meantime stay. In `rename`, `order`, `remove`
+ *  and `film`, `was` / `cards` say what the caller saw: when that part has changed since, nothing is written and the newest storyboard comes back. */
 export type StoryboardChange =
   /** Neither `card` nor `cards` = a new empty card with the film's settings. `cards`: all takes of the shot, to put back one that was
    *  removed. `after`: a shot id, null = first, absent = last. */

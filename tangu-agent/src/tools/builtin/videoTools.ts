@@ -5,14 +5,14 @@
 import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
-import { createTicket, editTicket, getTicket, getTickets, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
-import { existingShot, placeAgentCard, readStoryboard } from '../../services/storyboard.js';
+import { createTicket, editTicket, getTicket, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
+import { cardsOf, existingShot, placeAgentCard, readStoryboard } from '../../services/storyboard.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 import type { Tool } from '../../core/types.js';
 import { editInputs, previousOutputs } from './imageEdit.js';
 import { sendInboxMessage } from './inboxSend.js';
-import { agentSaw, agentWrote, describeStoryboard, hasStoryboard } from './storyboardTool.js';
+import { agentEdited, agentWrote, hasStoryboard, tellStoryboard } from './storyboardTool.js';
 import { cardsAvailable } from './videoCards.js';
 
 /** 卡摆在用户正在看的那条对话里:子会话要的摆在它的主会话,Muse 要的摆在它和用户的私聊。 */
@@ -86,10 +86,11 @@ async function notify(ctx: ToolContext, row: TicketRow): Promise<void> {
 /** 新单子按 placeAgentCard 的规则进分镜;返回要告诉 Agent 的那句。 */
 async function intoStoryboard(row: TicketRow, shot: string | undefined): Promise<string> {
   try {
-    const board = await placeAgentCard(row, shot);
-    if (!board) return '';
-    agentWrote(row.sessionId, board.rev);
-    if (board.rev === 1 && board.shots.length > 1) return ` This chat now has a storyboard, because it has more than one shot. ${await describeStoryboard(row.userId, board)}\n`;
+    const placed = await placeAgentCard(row, shot);
+    if (!placed) return '';
+    const { board, began } = placed;
+    if (began && board.shots.length > 1) return ` This chat now has a storyboard, because it has more than one shot. ${await tellStoryboard(row.userId, row.sessionId, board)}\n`;
+    agentWrote(row.sessionId, board.rev, row);
     const at = board.shots.findIndex((s) => s.cards.includes(row.id)), s = board.shots[at];
     return ` It is ${s.cards.length > 1 ? 'another take of ' : ''}shot ${at + 1} of the storyboard (${s.id}).`;
   } catch (error) {
@@ -155,6 +156,7 @@ export const videoProvider: ToolProvider = {
           if (!changes) return status(row);
           if (row.state !== 'draft') return `Error: ${status(row)} It can no longer be changed. Make a new card (without ticket_id) if the user wants another version.`;
           const { row: next, quote } = await editTicket(ctx.userId, row.id, { prompt, params, firstFrame: first, lastFrame: last }, 'agent');
+          agentEdited(next);
           return `Updated video card ${next.id}: ${describe(next)}.${adjustedNote(next, quote.adjusted)} ${WAIT}`;
         }
 
@@ -162,12 +164,13 @@ export const videoProvider: ToolProvider = {
         const shot = typeof args.shot === 'string' && args.shot.trim() ? args.shot.trim() : undefined;
         const loose = shot?.toLowerCase() === 'none';
         // 读不到分镜时单子照写,只是进不去,最后告诉 Agent
-        const board = hasStoryboard(ctx) && !loose ? await readStoryboard(ctx.userId, ctx.sessionId).catch((error: Error) => error) : null;
-        const film = board && !(board instanceof Error) ? board.film : {};
-        if (board && !(board instanceof Error) && shot) {
-          const same = existingShot(board, await getTickets(ctx.userId, board.shots.flatMap((s) => s.cards)), shot);
+        const shots = hasStoryboard(ctx) && !loose;
+        const board = shots ? await readStoryboard(ctx.userId, ctx.sessionId).catch(() => null) : null;
+        const film = board?.film ?? {};
+        if (board && shot) {
+          const same = existingShot(board, await cardsOf(ctx.userId, ctx.sessionId, board.shots.flatMap((s) => s.cards)), shot);
           if (same?.draft) return `Error: That shot already has a card that has not been filmed. To change it, call again with ticket_id "${same.draft}".`;
-          if (!same && /^sh_[0-9a-f]+$/.test(shot)) { agentSaw(ctx.sessionId, board.rev); return `Error: There is no shot ${shot}. ${await describeStoryboard(ctx.userId, board)}`; }
+          if (!same && /^sh_[0-9a-f]+$/.test(shot)) return `Error: There is no shot ${shot}. ${await tellStoryboard(ctx.userId, ctx.sessionId, board)}`;
         }
         const waiting = (await listTickets(ctx.userId, ctx.sessionId)).filter((t) => t.state === 'draft' && t.sourceSessionId === ctx.sessionId && !isBlankTicket(t));
         if (waiting.length && args.another !== true && !(board && shot)) {
@@ -184,7 +187,7 @@ export const videoProvider: ToolProvider = {
           { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true, ...(loose ? { noShot: true as const } : {}) },
           { prompt, params: { ...(pick === film.model ? film : {}), ...params, model: pick }, firstFrame: first, lastFrame: last });
         await notify(ctx, row);
-        return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${board ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;
+        return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${shots ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;
       } catch (error) {
         if (ctx.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);

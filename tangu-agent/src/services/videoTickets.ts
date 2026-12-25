@@ -193,8 +193,8 @@ function changedFields(from: TicketData, to: TicketData): VideoTicketField[] {
   ];
 }
 /** 改单(工具,by = agent)和报价(界面)共用:合并改动、让云端归一参数,参数变了才存。patch 里没有的不动。
- *  still = 单子此刻还要满足的条件,每次重读都问一遍,不满足就不改。 */
-export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}, by: 'user' | 'agent' = 'user', still?: (row: TicketRow) => boolean): Promise<{ row: TicketRow; quote: VideoQuote }> {
+ *  follows = 跟着整片设置换:每次重读都问一遍单子还跟不跟,不跟就不改。人没有打开这张单子看过,Agent 之前改了什么的提示留着。 */
+export async function editTicket(userId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams>; firstFrame?: TicketDraft['firstFrame']; lastFrame?: TicketDraft['lastFrame'] } = {}, by: 'user' | 'agent' = 'user', follows?: (row: TicketRow) => boolean): Promise<{ row: TicketRow; quote: VideoQuote }> {
   const videos = videosBrain();
   const prompt = patch.prompt === undefined ? undefined : cleanPrompt(patch.prompt);
   const start = await getTicket(userId, id);
@@ -214,12 +214,12 @@ export async function editTicket(userId: string, id: string, patch: { prompt?: s
     const row = await getTicket(userId, id);
     if (!row) throw missing();
     asDraft(row);
-    if (still && !still(row)) throw new VideoTicketError(409, 'changed', 'The card changed in the meantime.');
+    if (follows && !follows(row)) throw new VideoTicketError(409, 'changed', 'The card changed in the meantime.');
     const data = apply(row.data);
     const quote = await videos.quote(wanted(data, patch.params));
     const next: TicketData = { ...data, params: quote.params, ...(quote.params.model === data.params.model ? {} : { modelName: await modelName(videos, quote.params.model) }) };
     const fields = changedFields(row.data, next);
-    if (fields.length) { if (by === 'agent') next.revised = fields; else delete next.revised; }
+    if (fields.length) { if (by === 'agent') next.revised = follows ? [...new Set([...(row.data.revised ?? []), ...fields])] : fields; else if (!follows) delete next.revised; }
     if (JSON.stringify(next) === JSON.stringify(row.data)) return { row, quote };
     delete next.notice;
     let raced = false;

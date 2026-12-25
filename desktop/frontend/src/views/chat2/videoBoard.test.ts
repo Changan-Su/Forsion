@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 /**
  * 分镜页里宿主画的两样:一个镜头(look: 'shot')和主按钮那一行。花钱的几条在这里钉:
- *  ① 只认真人按的那一下,回车和脚本不算;有镜头宿主没画出来、描述没存好、预计没算齐、预计刚变,都按不动。
+ *  ① 只认真人冲着按钮按的那一下,回车和脚本不算,从别处转过来的真点击也不算;有镜头宿主没画出来、改动没存好、预计没算齐、预计刚变,都按不动。
  *  ② 拍哪几张:一条没拍过时只拍一个;在拍时等着;之后是剩下的;拍过的、没写的不算。
- *  ③ 按下去那一刻定死:之后变了的那张跳过,其余照拍;一张没拍成不影响别的;满了就停,不自动接着拍;没回音就停手,不重发。
+ *  ③ 按下去那一刻定死:之后变了的那张跳过,其余照拍;一张没拍成不影响别的;放不下的留着,不自动接着拍;没回音就停手,不重发;换了对话就停手。
  *  ④ 总预计:同一种扣法才加成一个数,不同的分开写,自带 Key 不写。
  */
 import React, { act } from 'react'
@@ -37,7 +37,7 @@ const boardOf = (...cards: number[][]): Storyboard => ({ rev: 1, film, shots: ca
 /** 假引擎:照真的那套改 rev、开拍、退回。deny[n] = 第 n 张交上去的结果。 */
 let tickets: VideoTicket[], board: Storyboard, price: (t: VideoTicket) => VideoEstimate, deny: Record<string, string | (() => Promise<never>)>, canShoot: boolean
 const patch = (id: string, over: Partial<VideoTicket>): VideoTicket => { tickets = tickets.map((t) => (t.id === id ? { ...t, ...over, rev: t.rev + 1 } : t)); return tickets.find((t) => t.id === id)! }
-let host: HTMLDivElement, root: Root, shown: number[], open: number | null
+let host: HTMLDivElement, root: Root, shown: number[], open: number | null, hold: number | null
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -58,15 +58,15 @@ beforeEach(() => {
     return { ticket: patch(id, { state: 'shooting', clips: [{ index: 0, state: 'queued' }] }) }
   })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
-  shown = [1, 2, 3]; open = null
+  shown = [1, 2, 3]; open = hold = null
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 function Shot({ n }: { n: number }) {
   const ticket = V.useSessionVideos(S).tickets.find((t) => t.id === idOf(n))
   const el = React.useRef<HTMLDivElement>(null), draft = ticket?.state === 'draft'
-  React.useEffect(() => (draft ? V.showsShot(idOf(n), el.current!, false) : undefined), [draft, n])
-  return React.createElement('div', { ref: el, 'data-n': n }, ticket && React.createElement(VideoShot, { ticket, sessionId: S, open: open === n, hold: false }))
+  React.useEffect(() => (draft ? V.showsShot(idOf(n), el.current!, hold === n) : undefined), [draft, n, hold === n])
+  return React.createElement('div', { ref: el, 'data-n': n }, ticket && React.createElement(VideoShot, { ticket, sessionId: S, open: open === n, hold: hold === n }))
 }
 const changeFilm = vi.fn(async () => {})
 const Page = () => { React.useEffect(() => V.watchVideos(S), []); return React.createElement('div', null, React.createElement(VideoBoardBar, { sessionId: S, changeFilm }), ...shown.map((n) => React.createElement(Shot, { key: n, n }))) }
@@ -121,11 +121,13 @@ it('① 脚本点的不算,回车不算;预计刚变也按不动', async () => {
 })
 it('① 有镜头宿主没画出来、只能看的设备、没算出预计、描述没存好:按不动', async () => {
   filmed(1); shown = [1, 2]; await draw()
-  expect([main().textContent, main().disabled], '第 3 个没画出来').toEqual(['拍剩下的 2 个', true])
+  expect([main().textContent, main().disabled, total()], '第 3 个没画出来').toEqual(['拍剩下的 2 个', true, '有镜头没显示出来'])
   shown = [1, 2, 3]; await act(async () => root.render(React.createElement(Page, { key: 'b' }))); await settle(500)
   expect(main().disabled).toBe(false)
   V.writeMine(tickets[2], '还在写'); await settle(10)
-  expect([main().disabled, total()]).toEqual([true, '有描述还没存好'])
+  expect([main().disabled, total()]).toEqual([true, '有改动还没存好'])
+  V.mineOf.set(idOf(3), { text: '我的', seen: 'Agent 的', flying: [], acked: null, theirs: 'Agent 的' }); await settle(10)
+  expect([main().disabled, total()]).toEqual([true, '有描述要你选一版'])
   V.mineOf.set(idOf(3), undefined); await settle(500); expect(main().disabled).toBe(false)
   await act(async () => root.render(null))
   V.resetVideoTickets(); api.quoteVideoTicket.mockRejectedValueOnce(new Error('offline')); await draw(500)
@@ -141,11 +143,11 @@ it('③ 按下去以后哪张被改了:那张跳过,其余照拍,写明是第几
   expect(note()).toBe('先拍了 1 个，还剩 1 个。第 3 个：刚被改过，看一眼再拍。')
   expect([main().textContent, main().disabled]).toEqual(['拍剩下的 1 个', false])
 })
-it('③ 满 8 条:先拍了几个、还剩几个写明白;剩下的留着,有了空位也不自己接着拍', async () => {
+it('③ 满 8 条:放不下的留着,条数更少的照交;先拍了几个、还剩几个写明白;有了空位也不自己接着拍', async () => {
   tickets = [1, 2, 3, 4].map((n) => card(n)); board = boardOf([1], [2], [3], [4]); shown = [1, 2, 3, 4]
   filmed(1); deny[idOf(3)] = 'too_many_active'; await draw()
   await press(main()); await settle(500)
-  expect(shot().map((c) => c[0]), '满了就停,第 4 个不再问').toEqual([idOf(2), idOf(3)])
+  expect(shot().map((c) => c[0]), '第 4 个也是 1 条,一样放不下,不再问').toEqual([idOf(2), idOf(3)])
   expect(note()).toBe('先拍了 1 个，还剩 2 个。第 3、4 个：同时在拍的太多了，等拍好几条再来。')
   deny = {}; filmed(2); await settle(10 * 60_000)
   expect(shot(), '等多久都不自己接着拍').toHaveLength(2)
@@ -153,6 +155,74 @@ it('③ 满 8 条:先拍了几个、还剩几个写明白;剩下的留着,有了
   await press(main()); await settle(500)
   expect(shot().slice(2).map((c) => c[0])).toEqual([idOf(3), idOf(4)])
   expect(note()).toBeUndefined()
+})
+it('③ 4 条的放不下,后面 1 条的照样交', async () => {
+  tickets = [card(1), card(2, { params: { ...card(2).params, count: 4 } }), card(3)]
+  filmed(1); deny[idOf(2)] = 'too_many_active'; await draw()
+  await press(main()); await settle(500)
+  expect(shot().map((c) => c[0])).toEqual([idOf(2), idOf(3)])
+  expect(note()).toContain('先拍了 1 个，还剩 1 个。第 2 个：')
+})
+/** 按下去以后,第 2 个交着的工夫里做点别的。 */
+const midway = async (what: () => unknown) => {
+  filmed(1); await draw()
+  let on!: () => void
+  api.shootVideoTicket.mockImplementationOnce(async (_t: unknown, id: string) => { await new Promise<void>((r) => { on = r }); return { ticket: patch(id, { state: 'shooting', clips: [{ index: 0, state: 'queued' }] }) } })
+  await press(main()); await settle(20)
+  await act(async () => { await what() }); await settle(20)
+  await act(async () => on()); await settle(500)
+}
+it('③ 拍着的工夫里用户正在改后面的:字正在存、参数在路上、首帧在放,都不照旧版拍,写的字也还在', async () => {
+  const quote = api.quoteVideoTicket.getMockImplementation()!, never = (on: boolean) => api.quoteVideoTicket.mockImplementation(async (...a: unknown[]) => (on && !(a[2] as { look?: true }).look ? new Promise(() => {}) : quote(...a as [unknown, string, object])))
+  const kept = (why: string) => { expect(shot().map((c) => c[0]), why).toEqual([idOf(2)]); expect(note(), why).toContain('第 3 个：刚被改过，看一眼再拍。') }
+  await midway(() => { never(true); V.writeMine(tickets[2], '我刚写的'); void V.saveMine(S, idOf(3), (prompt) => V.quoteTicket(S, idOf(3), { prompt }).then(() => true)) })
+  kept('字正在存'); expect(V.mineOf.get(idOf(3))?.text).toBe('我刚写的')
+  for (const [why, what] of [
+    ['参数在路上', () => { never(true); void V.quoteTicket(S, idOf(3), { params: { duration: 9 } }) }],
+    ['首帧在放', async () => { hold = 3; root.render(React.createElement(Page, {})) }],
+  ] as const) {
+    await act(async () => root.render(null)); V.resetVideoTickets(); V.mineOf.clear(); B.batchOf.clear(); api.shootVideoTicket.mockClear(); never(false); hold = null
+    tickets = [1, 2, 3].map((n) => card(n)); await midway(what); kept(why)
+  }
+})
+it('③ 正在交的那张先不能改;途中单独拍了后面的,不当成没拍', async () => {
+  open = 2
+  let writable: boolean | undefined
+  await midway(async () => { writable = !q<HTMLTextAreaElement>('[data-n="2"] textarea')!.disabled; await V.shootTicket(S, idOf(3), 1, `q-${idOf(3)}-1`) })
+  expect([writable, note()]).toEqual([false, undefined])
+})
+it('③ 途中换了对话、关了视图:剩下的不接着交;后来单独拍掉了,那句话也跟着没了', async () => {
+  await midway(() => { root.render(null) })
+  expect(shot().map((c) => c[0])).toEqual([idOf(2)])
+  await draw()
+  expect(note()).toBe('先拍了 1 个，还剩 1 个。第 3 个：你离开了这条对话，没有接着拍。')
+  board = { ...boardOf([3], [1], [2]), rev: 2 }; await settle(4000)
+  expect(note(), '换了次序,说的还是那个镜头').toContain('第 1 个：')
+  await press(only(3)); await settle(500)
+  expect(note()).toBeUndefined()
+})
+it('同一个镜头画在两处:关掉一处,另一处照样能拍', async () => {
+  filmed(1); await draw()
+  const off = V.showsShot(idOf(3), document.createElement('div'), false); off(); await settle(500)
+  expect(main().disabled).toBe(false)
+})
+it('晚到的旧一版分镜不盖新的', () => {
+  V.takeBoard(S, { ...boardOf([1]), rev: 5 }); V.takeBoard(S, { ...boardOf([1], [2]), rev: 4 })
+  expect((V.videosOf(S).board as Storyboard).rev).toBe(5)
+  V.takeBoard(S, { trouble: 'missing' }); V.takeBoard(S, { ...boardOf([1]), rev: 1 })
+  expect((V.videosOf(S).board as Storyboard).rev).toBe(1)
+})
+it('收起的镜头那一档拍不了:只说,不替用户换;展开才换', async () => {
+  const quote = api.quoteVideoTicket.getMockImplementation()!
+  api.quoteVideoTicket.mockImplementation(async (...a: unknown[]) => { const got = await quote(...a as [unknown, string, object]); return a[1] === idOf(2) && (a[2] as { look?: true }).look && tickets[1].rev === 1 ? { ...got, quote: null } : got })
+  await draw()
+  expect([tickets[1].rev, q('[data-n="2"] [data-video-note]')?.textContent]).toEqual([1, '这一档现在拍不了，展开这个镜头换一个。'])
+  open = 2; await act(async () => root.render(React.createElement(Page, {}))); await settle(500)
+  expect([tickets[1].rev, only(2).disabled]).toEqual([2, false])
+})
+it('整片没定画幅时,镜头自己的画幅写出来', async () => {
+  board = { ...board, film: { model: 'wan', resolution: '720p' } }; await draw()
+  expect(q('[data-n="1"] .t2v-shot-meta')?.textContent).toBe('5 秒 · 16:9')
 })
 it('③ 一张没拍成不影响别的;各写各的原因', async () => {
   filmed(1); deny[idOf(2)] = 'quote_changed'; await draw()
@@ -188,6 +258,7 @@ it('④ 总预计:一种扣法加成一个数;不同的分开写;自带 Key 不�
   expect(says(weekly(15), { source: 'quota', period: 'daily', percent: 3, underOne: false })).toBe('预计用本周额度的 15% + 今天额度的 3%')
   expect(says({ source: 'own_key' }, { source: 'own_key' })).toBe('')
   expect(says({ source: 'own_key' }, weekly(5))).toBe('预计用本周额度的 5%')
+  expect(says(weekly(60), weekly(60)), '不写出 120%').toBe('预计超过本周额度的 100%，可能拍不完这 2 个')
   expect(says({ source: 'quota_points', points: 8 })).toBe('预计用完剩下的额度，再扣 8 积分')
   expect(says({ source: 'quota_points', points: 8 }, { source: 'points', points: 9 })).toBe('预计写在每个镜头旁边')
 })
@@ -221,4 +292,18 @@ it('镜头卡:展开能写,收起时存下,收起后写的就是要拍的那版;
   api.deriveVideoTicket.mockImplementation(async () => { const t = card(4); tickets = [...tickets, t]; board = { ...boardOf([1, 4], [2], [3]), rev: 2 }; return { ticket: t } })
   await act(async () => q<HTMLButtonElement>('[data-n="1"] [data-video-shot-act="again"]')!.click()); await settle(100)
   expect([V.videosOf(S).tickets.length, (V.videosOf(S).board as Storyboard).shots[0].cards.length, shot()]).toEqual([4, 2, []])
+})
+// 放在最后:「最近一次输入」是整个页面共用的,这里造的那几下在假时钟下会被后面的用例当成刚发生
+it('① 从别处转过来的真点击不算:指着按钮的标签、脚本挪过来的焦点;用户自己 Tab 过来按空格算', async () => {
+  await draw()
+  const real = <E extends Event>(e: E): E => Object.defineProperty(e, 'isTrusted', { value: true })
+  const key = (el: Element, k: string) => { el.dispatchEvent(real(new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true }))) }
+  const at = (el: Element, type: string) => { el.dispatchEvent(real(new Event(type, { bubbles: true, composed: true }))) }
+  const other = document.createElement('label'); document.body.append(other)
+  await act(async () => { at(other, 'pointerdown'); at(other, 'pointerup') }); await press(main())
+  await act(async () => { main().dispatchEvent(new Event('focus')); key(main(), ' ') }); await press(main())
+  expect(shot()).toEqual([])
+  await settle(2000); other.remove()
+  await act(async () => { key(document.body, 'Tab'); main().dispatchEvent(new Event('focus')); key(main(), ' ') }); await press(main()); await settle(100)
+  expect(shot()).toHaveLength(1)
 })

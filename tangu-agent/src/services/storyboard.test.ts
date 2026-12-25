@@ -229,7 +229,8 @@ describe('读不到不等于没有', () => {
   it('文件不见了、文件夹不见了:都不另建一份;文件夹改名后重新指过去就找得到;用户说重新来才忘掉', async () => {
     await three();
     renameSync(cwd, `${cwd}-moved`);
-    await stays('missing');
+    await stays('no_folder');
+    expect(await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], settle: true }), '文件夹不在时没有「重新来」').toMatchObject({ status: 409, body: { code: 'storyboard_no_folder' } });
     expect(existsSync(cwd), '不替用户建回那个文件夹').toBe(false);
     await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'mine'`, [JSON.stringify({ mode: MODE, execMode: 'host', cwd: `${cwd}-moved` })]);
     expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
@@ -245,7 +246,7 @@ describe('读不到不等于没有', () => {
     await call('POST', '/agent/sessions/mine/storyboard', { plugins: [STUDIO], settle: true });
     expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
     rmSync(cwd, { recursive: true });
-    expect((await list('second')).storyboard).toEqual({ trouble: 'missing' });
+    expect((await list('second')).storyboard).toEqual({ trouble: 'no_folder' });
   });
   it('单子不在了、片子的文件没了:镜头留着', async () => {
     const [a, b] = (await three()).shots;
@@ -381,9 +382,9 @@ describe('写到一半、隔着别的事情', () => {
 
   it('新的那份没了、只剩复制出来的旧副本:说是旧的,不往上写;用户说就用它,版本号接着数', async () => {
     await three();
-    cpSync(cwd, `${cwd}-copy`, { recursive: true }); await repoint(`${cwd}-copy`);
+    cpSync(cwd, `${cwd}-copy`, { recursive: true });
     await did({ do: 'add', name: 'd' }); await did({ do: 'add', name: 'e' });
-    rmSync(cwd, { recursive: true });
+    await repoint(`${cwd}-copy`); rmSync(cwd, { recursive: true });
     expect((await list()).storyboard).toEqual({ trouble: 'older' });
     expect(await post({ do: 'add', name: 'f' })).toMatchObject({ status: 409, body: { code: 'storyboard_older' } });
     const copy = () => JSON.parse(readFileSync(join(`${cwd}-copy`, 'generated/storyboard-mine.json'), 'utf8'));
@@ -391,6 +392,68 @@ describe('写到一半、隔着别的事情', () => {
     expect(await settle()).toBe(200);
     expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
     expect(copy().rev).toBe(6);
+  });
+  it('对话换了文件夹:下一次写就写进现在的文件夹,原来那份留在原处;原来的文件夹删掉也不丢', async () => {
+    await three();
+    const other = `${cwd}-other`; mkdirSync(other); await repoint(other);
+    expect(names((await list()).storyboard as Storyboard), '还没写之前用原来那份').toEqual(['a', 'b', 'c']);
+    await did({ do: 'add', name: 'd' });
+    expect([JSON.parse(readFileSync(join(other, 'generated/storyboard-mine.json'), 'utf8')).rev, onDisk().rev]).toEqual([4, 3]);
+    await did({ do: 'add', name: 'e' });
+    rmSync(cwd, { recursive: true });
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+  it('两处都有旧的:用版本高的那份;只有一处坏了:用好的那份,不盖坏的', async () => {
+    await three();
+    const other = `${cwd}-other`; mkdirSync(join(other, 'generated'), { recursive: true });
+    const there = join(other, 'generated/storyboard-mine.json');
+    writeFileSync(there, readFileSync(file())); // 第 3 版
+    const raw = onDisk(); writeFileSync(file(), JSON.stringify({ ...raw, rev: 2, shots: raw.shots.slice(0, 2) }));
+    await query(`UPDATE storyboards SET rev = 9`); await repoint(other);
+    expect((await list()).storyboard).toEqual({ trouble: 'older' });
+    expect(await settle()).toBe(200);
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b', 'c']);
+    writeFileSync(file(), JSON.stringify({ ...onDisk(), rev: 20 })); writeFileSync(there, 'broken');
+    await query(`UPDATE storyboards SET path = ?, rev = 20`, [file()]);
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['a', 'b']);
+    await did({ do: 'add', name: 'x' });
+    expect([readFileSync(there, 'utf8'), onDisk().rev]).toEqual(['broken', 21]);
+  });
+  it('第一次写的同时换了文件夹:两步都在', async () => {
+    const other = `${cwd}-other`; mkdirSync(other);
+    const host = deps().host as any, real = host.query.bind(host);
+    let second: Promise<unknown> | undefined;
+    host.query = async (sql: string, p: any[]) => {
+      if (!second && /INSERT INTO storyboards/.test(sql)) { second = Promise.resolve(); await repoint(other); second = did({ do: 'add', name: 'two' }); await new Promise((done) => setTimeout(done, 30)); }
+      return real(sql, p);
+    };
+    await did({ do: 'add', name: 'one' }); await second; host.query = real;
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['one', 'two']);
+  });
+  it('读不懂的那份:用户说重新来就改名留着;旁边有一份旧的好的,先停下来等用户再定', async () => {
+    await three(); writeFileSync(file(), 'broken');
+    expect(await settle()).toBe(200);
+    expect((await list()).storyboard).toBeUndefined();
+    const kept = readdirSync(join(cwd, 'generated')).filter((f) => /^storyboard-mine\.damaged-\d+\.json$/.test(f));
+    expect(kept.map((f) => readFileSync(join(cwd, 'generated', f), 'utf8'))).toEqual(['broken']);
+    expect((await did({ do: 'add', name: 'again' })).rev, '版本号接着数').toBe(4);
+    const other = `${cwd}-other`; cpSync(cwd, other, { recursive: true });
+    await did({ do: 'add', name: 'more' });
+    writeFileSync(file(), 'broken'); await repoint(other);
+    expect((await list()).storyboard).toEqual({ trouble: 'damaged' });
+    expect(await settle()).toBe(200);
+    expect((await list()).storyboard, '坏的让开了,还有一份旧的').toEqual({ trouble: 'older' });
+    expect(await settle()).toBe(200);
+    expect(names((await list()).storyboard as Storyboard)).toEqual(['again']);
+  });
+  it('写的时候对话正好被删:库里和引擎文件夹里都不留', async () => {
+    await did({ do: 'add', name: 'z' }, 'nofolder');
+    const host = deps().host as any, real = host.query.bind(host);
+    let armed = true;
+    host.query = async (sql: string, p: any[]) => { if (armed && /INSERT INTO storyboards/.test(sql)) { armed = false; await deleteSessionCascade('nofolder'); } return real(sql, p); };
+    await post({ do: 'add', name: 'y' }, 'nofolder'); host.query = real;
+    expect(armed).toBe(false);
+    expect([await query(`SELECT 1 FROM storyboards WHERE session_id = 'nofolder'`), existsSync(join(home, 'storyboards/storyboard-nofolder.json'))]).toEqual([[], false]);
   });
   it('第一次写完就断、库里没记上版本:换了文件夹也找得到;记账失败不说成没写成', async () => {
     await did({ do: 'add', name: 'a' });
@@ -440,7 +503,7 @@ describe('写到一半、隔着别的事情', () => {
   it('建单之后、进分镜之前用户先放进去了:不放第二次', async () => {
     const [a] = (await three()).shots, row = await card(), made = await card();
     await did({ do: 'add', card: row.id }); await did({ do: 'add', card: made.id });
-    expect((await placeAgentCard(row, 'x'))!.shots).toHaveLength(5);
+    expect((await placeAgentCard(row, 'x'))!.board.shots).toHaveLength(5);
     await joinDerived(USER, a.cards[0], made, 'again');
     expect((await readStoryboard(USER, 'mine')).shots.map((s) => s.cards.length)).toEqual([1, 1, 1, 1, 1]);
   });
@@ -495,7 +558,86 @@ describe('写到一半、隔着别的事情', () => {
   });
 });
 
+describe('文件里写着别的对话的单子', () => {
+  it('不给 Agent 看,跟着整片换设置、删镜头都不碰它', async () => {
+    const [a] = (await three()).shots;
+    const { row } = await createTicket({ userId: USER, sessionId: 'second', sourceSessionId: 'second', cwd }, { prompt: 'a private note', params: { model: 'wan-hosted' } });
+    writeFileSync(file(), JSON.stringify({ ...onDisk(), shots: onDisk().shots.map((s: any) => (s.id === a.id ? { ...s, cards: [row.id] } : s)) }));
+    expect(await arrange({ action: 'list' })).not.toContain('private');
+    await did({ do: 'film', set: { resolution: '1080p' }, was: (await readStoryboard(USER, 'mine')).film });
+    await did({ do: 'remove', shot: a.id, cards: [row.id] });
+    expect(await getTicket(USER, row.id)).toEqual(row);
+  });
+});
+
+describe('Agent 和用户同时动', () => {
+  it('读不到分镜时:已经有一张在等,不给同一个镜头再写一张', async () => {
+    await three(); writeFileSync(file(), 'broken');
+    await say({ prompt: 'one', shot: 'a', another: true });
+    const before = (await tickets()).length;
+    expect(await say({ prompt: 'two', shot: 'a' })).toMatch(/^Error: A video card is already waiting/);
+    expect(await tickets()).toHaveLength(before);
+  });
+  it('用户刚写了字的单子,Agent 先看到再说,不直接收走;它自己刚改的不算', async () => {
+    const [a, b] = (await three()).shots;
+    await arrange({ action: 'list' });
+    await write(a.cards[0], 'my own words');
+    expect(await arrange({ action: 'remove', shot: a.id })).toMatch(/^Not changed: the card of this shot is different[^]*my own words/);
+    expect((await getTicket(USER, a.cards[0]))!.state).toBe('draft');
+    await say({ ticket_id: b.cards[0], prompt: 'by the agent' });
+    expect(await arrange({ action: 'remove', shot: b.id })).toMatch(/^Removed/);
+  });
+  it('「选用哪一条」只有用户能定', async () => {
+    const [a] = (await three()).shots;
+    await write(a.cards[0], 'waves'); const clip = `video:${(await film(a.cards[0])).id}/0`;
+    await expect(changeStoryboard(USER, 'mine', { do: 'pick', shot: a.id, clip }, 'agent')).rejects.toMatchObject({ code: 'not_allowed' });
+    await did({ do: 'remove', shot: a.id, cards: a.cards });
+    await expect(changeStoryboard(USER, 'mine', { do: 'add', card: a.cards[0], pick: clip }, 'agent')).rejects.toMatchObject({ code: 'not_allowed' });
+    expect((await did({ do: 'add', card: a.cards[0], pick: clip })).shots.at(-1)!.pick).toBe(clip);
+  });
+  it('没拍成的片子选不了', async () => {
+    const [a] = (await three()).shots;
+    await write(a.cards[0], 'waves'); const t = await film(a.cards[0]);
+    for (const state of ['failed', 'cancelled']) {
+      const { data } = (await getTicket(USER, t.id))!;
+      await query(`UPDATE video_tickets SET data = ? WHERE id = ?`, [JSON.stringify({ ...data, shot: { ...data.shot, shoot: { ...data.shot!.shoot, clips: [{ index: 0, state }] } } }), t.id]);
+      expect((await post({ do: 'pick', shot: a.id, clip: `video:${t.id}/0` })).status, state).toBe(400);
+    }
+  });
+  it('「删」还没收完单子,「放回来」就到了:镜头在,单子也是没收起来的', async () => {
+    const [a] = (await three()).shots;
+    const host = deps().host as any, real = host.query.bind(host);
+    let back: Promise<unknown> | undefined;
+    host.query = async (sql: string, p: any[]) => {
+      if (!back && /UPDATE video_tickets/.test(sql)) { back = did({ do: 'add', cards: a.cards, name: 'a' }); await new Promise((done) => setTimeout(done, 30)); }
+      return real(sql, p);
+    };
+    await did({ do: 'remove', shot: a.id, cards: a.cards }); await back; host.query = real;
+    expect(names(await readStoryboard(USER, 'mine'))).toEqual(['b', 'c', 'a']);
+    expect((await getTicket(USER, a.cards[0]))!.state).toBe('draft');
+  });
+  it('整片换设置:单子上「Agent 改了什么」的提示留着;整片设置里不认识的键留着', async () => {
+    const [a] = (await three()).shots;
+    await say({ ticket_id: a.cards[0], prompt: 'by the agent' });
+    const before = (await getTicket(USER, a.cards[0]))!.data.revised;
+    expect(before?.length).toBeGreaterThan(0);
+    writeFileSync(file(), JSON.stringify({ ...onDisk(), film: { ...onDisk().film, grade: 'warm' } }));
+    await did({ do: 'film', set: { resolution: '1080p' }, was: (await readStoryboard(USER, 'mine')).film });
+    const after = (await getTicket(USER, a.cards[0]))!.data;
+    expect([after.params.resolution, after.revised, onDisk().film.grade]).toEqual(['1080p', before, 'warm']);
+  });
+});
+
 describe('派生的单子', () => {
+  it('会话的设置读不出来:照普通对话给单子,照样能再来一条', async () => {
+    for (const [id, cfg] of [['wx:1', ''], ['odd', '{']] as const) {
+      await session(id, cfg);
+      const { row } = await createTicket({ userId: USER, sessionId: id, sourceSessionId: id, cwd }, { prompt: 'p', params: { model: 'wan-hosted' } });
+      const got = await call('GET', `/agent/sessions/${encodeURIComponent(id)}/video-tickets`);
+      expect([got.status, got.body.tickets?.length, got.body.storyboard], id).toEqual([200, 1, undefined]);
+      expect((await call('POST', `/agent/video-tickets/${row.id}/derive`, { kind: 'again' })).status, id).toBe(200);
+    }
+  });
   it('不是插件模式的对话(会话 id 也不一定能当文件名):照样能再来一条', async () => {
     await session('muse:dm', { execMode: 'host', cwd });
     const { row } = await createTicket({ userId: USER, sessionId: 'muse:dm', sourceSessionId: 'muse:dm', cwd }, { prompt: 'p', params: { model: 'wan-hosted' } });

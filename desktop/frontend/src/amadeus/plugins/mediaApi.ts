@@ -10,7 +10,7 @@
  * - 归属在引擎侧核:每个请求带上本包引擎插件的 id,那条会话不是它们的模式就 403(routes/videoTickets.ts forPlugin)。
  */
 import type { VideoClipView, VideoModel, VideoParams, VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
-import type { Storyboard, StoryboardChange, StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
+import type { Storyboard, StoryboardChange, StoryboardTrouble, StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { SessionPictureBatch } from '../../../../../tangu-agent/src/contracts/sessionPictures'
 import { changeStoryboard, createVideoTicket, settleStoryboard, listSessionPictures, listVideoModels, listVideoTickets, sessionPictureFile, videoTicketFile } from '../../services/backendService'
@@ -37,7 +37,7 @@ export function forPlugin(t: VideoTicket): PluginVideo {
 const boardForPlugin = ({ rev, film, shots }: Storyboard): PluginStoryboard => ({
   rev, film: { model: film.model, ratio: film.ratio, resolution: film.resolution }, shots: shots.map(({ id, name, cards, pick }) => ({ id, name, cards: [...cards], ...(pick ? { pick } : {}) })),
 })
-const viewForPlugin = (b: StoryboardView | null): PluginStoryboard | { trouble: 'missing' | 'damaged' | 'too_new' | 'older' } | null => (!b ? null : 'trouble' in b ? { trouble: b.trouble } : boardForPlugin(b))
+const viewForPlugin = (b: StoryboardView | null): PluginStoryboard | { trouble: StoryboardTrouble } | null => (!b ? null : 'trouble' in b ? { trouble: b.trouble } : boardForPlugin(b))
 /** 没定价的清晰度直接不列,不说原因;一档都用不了的模型返回 null。 */
 export function modelForPlugin(m: VideoModel): PluginVideoModel | null {
   const c = m.capabilities

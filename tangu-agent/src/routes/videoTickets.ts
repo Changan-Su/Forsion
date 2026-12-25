@@ -2,15 +2,15 @@
  * 视频单子(services/videoTickets.ts)。单子由 generate_video 或插件(ctx.media)写,拍不拍由用户在这里点。
  *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot, storyboard? }  分镜只给这台电脑上的界面
  *   POST /agent/video-tickets/:id/quote  { prompt?, params? } → { ticket, quote }  改动先存下再报价;不带改动 = 只重新报价
+ *   POST /agent/video-tickets/:id/quote  { look: true }       → { ticket, quote | null }  只看价,单子不动
  *   POST /agent/video-tickets/:id/shoot  { rev, quote_id }    → { ticket, quote? }  唯一会花钱的一条
  *   POST /agent/video-tickets/:id/cancel | dismiss | reopen   → { ticket }
  *   POST /agent/video-tickets/:id/derive { kind, last_frame? } → { ticket }
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
- *   POST /agent/video-tickets/:id/quote  { look: true } → { ticket, quote | null }  只看价,单子不动
  *   GET  /agent/video-models                          → { models, defaultModelId }
  *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
  *   POST /agent/sessions/:id/storyboard { plugins, change } → { storyboard }  改分镜的一步(services/storyboard.ts);对不上时 409 带最新的一份
- *   POST /agent/sessions/:id/storyboard { plugins, settle: true } → 文件不见了就重新来;找到的是旧的一份就用它
+ *   POST /agent/sessions/:id/storyboard { plugins, settle: true } → 文件不见了或读不懂就重新来(坏的那份改名留着);找到的是旧的一份就用它
  *   GET  /agent/sessions/:id/pictures?plugins=、/pictures/:picture → { batches } / 图片字节  插件看自己模式的对话里 Agent 画过的图,只读
  *
  * 替插件办事的请求带 plugins(它那个包里的引擎插件 id,桌面宿主填):只放行这些插件自己的模式的会话,见 forPlugin。

@@ -39,7 +39,7 @@ A plugin cannot draw pictures either. `mountPicture` shows a host form; the user
 
 One per chat, a file only the engine writes; your view and the agent change the same one.
 
-- Read it from the second argument of `subscribeVideos`: `null` (none yet), `{ rev, film, shots }`, or `{ trouble: 'missing' | 'damaged' | 'too_new' | 'older' }`. Trouble never means "no shots": say what happened. `settleStoryboard` only after the user decided (`missing`: start over; `older`: go on with the older one).
+- Read it from the second argument of `subscribeVideos`: `null` (none yet), `{ rev, film, shots }`, or `{ trouble: 'no_folder' | 'missing' | 'damaged' | 'too_new' | 'older' }`. Trouble never means "no shots": say what happened. `settleStoryboard` only after the user decided (`missing`, `damaged`: start over, the unreadable file is kept under another name; `older`: go on with the older one); it rejects for `no_folder` and `too_new`.
 - A shot is `{ id, name, cards, pick }`. Every clip of its cards is a take; `pick` is `video:<card id>/<clip index>`, absent = the first finished take.
 - `changeStoryboard(sessionId, { do: 'add' | 'rename' | 'move' | 'order' | 'remove' | 'pick' | 'film', … })` makes one change. Pass what you were showing (`was` / `cards`). On `changed`, draw `error.storyboard` and let the user try again; never retry by yourself.
 - Undo a removal with `{ do: 'add', cards, name, pick, after }`.

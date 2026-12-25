@@ -4115,18 +4115,19 @@ export interface PluginMediaApi {
   videoFile(id: string, what: { clip: number } | { frame: 'first' | 'last' }): Promise<Blob>
   /** Calls back with the chat's cards once they are read and again whenever one changes. Returns a function that stops it;
    *  the host also stops it when your plugin is disabled or reloaded.
-   *  `storyboard` (hosts with `changeStoryboard`) is null when the chat has none. `trouble` says why it cannot be shown: its file is
-   *  gone (`missing`), cannot be understood (`damaged`), comes from a later version (`too_new`), or is older than the last one
-   *  written here, such as a copy of the folder (`older`). None of them means "no shots": say so and offer what can be done.
-   *  The host keeps reading it, so it comes back by itself. */
-  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[], storyboard?: PluginStoryboard | { trouble: 'missing' | 'damaged' | 'too_new' | 'older' } | null) => void): () => void
+   *  `storyboard` (hosts with `changeStoryboard`) is null when the chat has none. `trouble` says why it cannot be shown: the chat's
+   *  working folder is not there (`no_folder`), or the file is gone (`missing`), cannot be understood (`damaged`), comes from a later
+   *  version (`too_new`), or is older than the last one written here, such as a copy of the folder (`older`). None of them means
+   *  "no shots": say so and offer what can be done. The host keeps reading it, so it comes back by itself. */
+  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[], storyboard?: PluginStoryboard | { trouble: 'no_folder' | 'missing' | 'damaged' | 'too_new' | 'older' } | null) => void): () => void
   /** Make one change to the chat's storyboard and get the result; the first `add` makes one. Films nothing. Rejects with
    *  `changed` when it no longer fits (`error.storyboard` is the newest one: draw it and let the user try again),
-   *  `already_in` (the card is in a shot already), `storyboard_full` (100 shots), or `storyboard_missing` /
-   *  `storyboard_damaged` / `storyboard_too_new` / `storyboard_older`. */
+   *  `already_in` (the card is in a shot already), `storyboard_full` (100 shots), or `storyboard_` and the `trouble`
+   *  above (`storyboard_missing`, …). */
   changeStoryboard(sessionId: string, change: PluginStoryboardChange): Promise<PluginStoryboard>
-  /** When the user has decided: after `missing`, start over (the next `add` makes a new storyboard); after `older`, go on with the
-   *  older one. Anything else is left alone. */
+  /** When the user has decided: after `missing`, start over (the next `add` makes a new storyboard); after `damaged`, the same, and
+   *  the file that cannot be read is kept next to it under another name (if an older good copy turns up, the trouble becomes
+   *  `older`); after `older`, go on with the older one. `no_folder` and `too_new` reject: only the user can fix those. */
   settleStoryboard(sessionId: string): Promise<void>
   /** Put a card into your own view. The host draws all of it — description, settings, cost, Film, progress, the finished
    *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
@@ -4144,7 +4145,8 @@ export interface PluginMediaApi {
    *  resolution of the film), `[data-part="pay"]` (what all shots left would cost, and the button that films the first shot,
    *  then the others) and `[data-part="note"]` (what could not be filmed and why, when there is something to say). Place them
    *  as in `look: 'shot'`. The host takes the shots from the storyboard itself. The button only works while every shot it
-   *  would film is on your page as a `look: 'shot'` card, so the user can see what is about to be filmed. */
+   *  would film is laid out on your page as a `look: 'shot'` card. The host does not check whether something covers a card or
+   *  whether it is scrolled out of view, so keep the shots readable: they are what the user pays for. */
   mountStoryboardBar(el: HTMLElement, at: { sessionId: string }): { update(at: { sessionId: string }): void; dispose(): void }
   /** Pictures the agent drew in a chat, oldest first, one batch per request. */
   listPictures(sessionId: string): Promise<PluginPictureBatch[]>

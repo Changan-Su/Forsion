@@ -3767,7 +3767,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
               if (!items.length) return
               // 声明点名的卡先扣下(闸关着就一直扣着),闸开了登记上模式再放开这个插件的全部扣留
               scope.own('registration', holdModeCards(pluginId, items), 'chatMode')
-              // 引擎可能起得慢(机器忙、第一次开):一直等到它就绪。等不到就算了的话,这扇窗口里模式一直没有界面,只能重开
+              // 引擎可能起得慢(机器忙、第一次开):最多等 1 小时。只等十几秒的话,这扇窗口里模式一直没有界面,只能重开
               void localEngineTarget(60 * 60_000).then((t) => (t ? pluginModesGateOpen(t) : false), () => false).then((open) => {
                 if (!open || !ctxAlive()) return
                 scope.own('registration', installChatModeRenders(items), 'chatMode')
