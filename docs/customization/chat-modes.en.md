@@ -43,7 +43,7 @@ A plugin can declare at most 4 modes. An unknown key or an invalid value drops t
 |---|---|---|
 | Rules | Add one contract section; the host puts it in a fixed place and labels which plugin added it | Change or turn off the identity, safety, approval or memory sections; go before them |
 | Sections it can turn off | `delivery` (delivery contract), `skills` (skill catalog), `workspace` (project instructions and environment) | Any other section |
-| Tools | Pick from the host's nameable list (read-only files, search, read documents, `web_search`, `ask_user`, `remember`, todos, date and math, and so on), plus tools this plugin registers. Plugins signed by Forsion can also name `generate_image`, `edit_image` and `generate_video` | Write files, run commands, computer use, send messages, `web_fetch`; tools from other plugins, MCP or custom tools |
+| Tools | Pick from the host's nameable list (read-only files, search, read documents, `web_search`, `ask_user`, `remember`, todos, date and math, and so on), plus tools this plugin registers. Plugins signed by Forsion can also name `generate_image`, `edit_image`, `generate_video` and `edit_storyboard` | Write files, run commands, computer use, send messages, `web_fetch`; tools from other plugins, MCP or custom tools |
 | Approvals | Lower the ceiling (`readonly` or `auto-edit`) | Raise it; "allow everything" never applies inside a plugin mode |
 | Switches and entry points | None in this version | Plan, Ultra, multiple agents, external engines, automations, channels, voice, cloud |
 | Memory | Read this agent's memory; choose whether to write (`write: agent` writes only this agent's own memory) | Write project memory or the user portrait, scope entries to a device, remove the source mark |
@@ -58,11 +58,11 @@ If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"
 
 The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
 
-Plugins signed by Forsion are the exception (desktop versions after 2.15.14): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
+Plugins signed by Forsion are the exception (desktop versions after 2.15.15): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
 
 ### Image and video tools
 
-Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.29). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is.
+Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.29). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is. `edit_storyboard` is for plugins signed by Forsion too. It orders and names the shots of a storyboard and films nothing; with it named, the cards `generate_video` prepares go into the storyboard.
 
 The engine decides whether a plugin is signed by Forsion from the signature of the installed package, each time the plugin starts; the contract file must be covered by the signature too. If the signature is missing or does not verify, the plugin counts as unsigned, and a mode that names any of these tools is not registered. Older engines do not know these names and do not register the mode either, so set `minEngine`.
 
@@ -94,14 +94,14 @@ ctx.tangu?.registerChatMode?.({
 ```
 
 - Data only: you get no messages and no session handle. The declaration is checked on the spot and copied into frozen plain data; invalid fields are dropped and the host draws its defaults instead.
-- `icon` is a name from the plugin icon vocabulary (the one `ListItem.icon` uses). It shows in the mode menu and on the mode button under the message box; an unknown name gets the default icon. Desktop 2.15.14 and earlier only know `graduation-cap`.
+- `icon` is a name from the plugin icon vocabulary (the one `ListItem.icon` uses). It shows in the mode menu and on the mode button under the message box; an unknown name gets the default icon. Desktop 2.15.15 and earlier only know `graduation-cap`.
 - Up to 4 `composer.quick` buttons. They only put text in the input box and focus it; they never send.
 - `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
 - Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
 
 - `composer.ticket`: where video cards that have not been filmed sit. Leave it out and they are at the end of the chat. `'above'` puts them above the input box. `'view'` says your view has a place for them: while it is on screen and shows a card of this chat with `ctx.media.mountVideo`, the cards are not repeated at the end of the chat, and the message only says "Video card · on the right". When the view is closed or covered they are at the end of the chat again, so the user always has a Film button.
 - `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. Moving to a chat of another mode closes the one on the right without counting as closed by the user; one the user put in the main area stays. It does not open by itself on phones.
-- Desktop 2.15.14 and earlier ignore both fields; the rest of the mode works as usual.
+- Desktop 2.15.15 and earlier ignore both fields; the rest of the mode works as usual.
 
 ### Cards
 
@@ -118,7 +118,7 @@ Only modes declared by the engine plugin in your own package can be opened. `mod
 
 ## Video and pictures: `ctx.media`
 
-Available in desktop versions after 2.15.14, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
+Available in desktop versions after 2.15.15, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
 
 | Method | What it does |
 |---|---|
@@ -128,8 +128,11 @@ Available in desktop versions after 2.15.14, only on the desktop app with its lo
 | `updateVideo(sessionId, id, patch)` | Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed. A last frame needs a first frame, so removing the first removes both |
 | `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
 | `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
-| `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
-| `mountVideo(el, { sessionId, id }, { look })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made, or at the very top when there was none yet. `look: 'form'` is for your own input area, see below |
+| `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it. The second argument is the storyboard, see below |
+| `mountVideo(el, { sessionId, id }, { look })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made, or at the very top when there was none yet. `look: 'form'` is for your own input area and `look: 'shot'` for a storyboard page, see below |
+| `changeStoryboard(sessionId, change)` | Make one change to the storyboard and get the result |
+| `settleStoryboard(sessionId)` | When the storyboard file is gone or is an older copy, and the user has decided: start over, or go on with the older one |
+| `mountStoryboardBar(el, { sessionId })` | The row above a storyboard, drawn by the host: model, shape and resolution of the film, the total cost, and Film shot 1 first / Film the rest |
 | `listPictures(sessionId)` | Pictures the agent drew in this chat, one batch per request, oldest first |
 | `pictureFile(sessionId, id)` | The bytes of one picture, as a `Blob`. Rejects with `file_missing` when the file is gone or was changed |
 | `mountPicture(el, { sessionId, references, onSent })` | Put a picture form into your own view, drawn by the host: description, model, shape, number and Draw |
@@ -151,6 +154,19 @@ if (media) {
   const slot = media.mountVideo(el, { sessionId, id: card.id })   // the user presses Film on this card
 }
 ```
+
+### Storyboards
+
+A storyboard puts several clips in order; each one is a shot. A chat has at most one. It is kept in `generated/storyboard-<chat id>.json` inside the chat's working folder, and only the engine writes it, so your view, the agent (`edit_storyboard`) and other windows change the same one. Check that `ctx.media.changeStoryboard` is there before using it.
+
+- **Reading:** the second argument of `subscribeVideos`. `null` means there is no storyboard yet. `{ trouble }` means there is one that cannot be read now: `missing` (the file is gone), `damaged` (it cannot be understood), `too_new` (a later version wrote it) or `older` (older than the last one written here, such as a folder copied back from elsewhere). None of these means "no shots", so tell the user what happened. The host keeps reading, and the storyboard comes back by itself once the file does.
+- **Shots:** `{ id, name, cards, pick }`. Descriptions, settings and clips are on the video cards. `cards` lists the shot's cards, oldest first, and every clip of every card is a take. `pick` is the take the user chose, written `video:<card id>/<clip index from 0>`; without one, use the newest.
+- **Changing:** `changeStoryboard` makes one change at a time: `add`, `rename`, `move`, `order`, `remove`, `pick` or `film`. Renaming, reordering, removing and changing the film settings need what you were showing (`was` or `cards`). If someone else changed that part in the meantime, the call rejects with `changed` and writes nothing. `error.storyboard` is the newest one: draw it and let the user try again.
+- **Removing a shot** puts its unfilmed cards aside; finished clips stay in the chat. To undo, add its cards back with `{ do: 'add', cards, name, pick, after }`.
+- **Filming:** a plugin still cannot film. Use `mountVideo(el, at, { look: 'shot' })` for a shot and `mountStoryboardBar(el, at)` for the row above; the host draws the buttons and the cost.
+- `look: 'shot'` draws two parts: `[data-part="text"]` (the description) and `[data-part="foot"]` (settings, cost, the button that films this shot, progress, another take). `mountStoryboardBar` draws three: `[data-part="film"]`, `[data-part="pay"]` and `[data-part="note"]` (only when there is something to say). Give the container `display: contents` inside your own grid and place the parts with `grid-area`. You draw the title, the picture and the takes. With `open: true` the description and settings can be edited.
+- The button in the row above only works while every shot it would film is on your page as a `look: 'shot'` card, so the user can see what is about to be filmed.
+- One press spends only at that moment. Shots are sent one by one, at most 8 film at the same time, and what could not be sent waits for another press. A shot that changed after the press is skipped.
 
 Full types: `PluginMediaApi` in `desktop/frontend/src/amadeus/plugins/types.ts`.
 

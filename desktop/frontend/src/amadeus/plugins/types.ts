@@ -3032,7 +3032,7 @@ export interface PluginContext {
    *  `{ collapse: true }` (2026-10-18+): when a side panel holds nothing but this view, fold the panel away instead
    *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`).
    *  A panel that was folded until your `openView` unfolded it is folded again, unless the person has moved on to another
-   *  view in it (hosts after 2.15.14). Otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
+   *  view in it (hosts after 2.15.15). Otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
   closeView?(viewId: string, opts?: { collapse?: boolean }): void
   /** Swap this plugin's view `fromViewId` for `toViewId` where it stands (2026-10-02+): open tabs change in place
    *  (same panel and size, the layout is not rebuilt, the active tab stays where it was), a collapsed panel keeps the
@@ -3589,7 +3589,7 @@ export interface PluginContext {
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
-     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.14 ignore `composer.ticket`
+     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.15 ignore `composer.ticket`
      *  and `surround.side`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
@@ -4078,7 +4078,7 @@ export type PluginStoryboardChange =
   | { do: 'pick'; shot: string; clip: string }
   /** Unfilmed shots that used the old settings follow. */
   | { do: 'film'; set: PluginStoryboardFilm; was: PluginStoryboardFilm }
-/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them, list finished clips and drawn pictures.
+/** `ctx.media` (2026-12-24+, hosts after 2.15.15): make video cards, follow them, list finished clips and drawn pictures.
  *
  *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
  *  Film on a card the host draws; clicks made by a script do not count. Creating or changing a card films nothing, and
@@ -4114,8 +4114,8 @@ export interface PluginMediaApi {
   /** The bytes of a finished clip or of a card's first / last frame. */
   videoFile(id: string, what: { clip: number } | { frame: 'first' | 'last' }): Promise<Blob>
   /** Calls back with the chat's cards once they are read and again whenever one changes. Returns a function that stops it;
-   *  the host also stops it when your plugin is disabled or reloaded. */
-  /** `storyboard` (hosts with `changeStoryboard`) is null when the chat has none. `trouble` says why it cannot be shown: its file is
+   *  the host also stops it when your plugin is disabled or reloaded.
+   *  `storyboard` (hosts with `changeStoryboard`) is null when the chat has none. `trouble` says why it cannot be shown: its file is
    *  gone (`missing`), cannot be understood (`damaged`), comes from a later version (`too_new`), or is older than the last one
    *  written here, such as a copy of the folder (`older`). None of them means "no shots": say so and offer what can be done.
    *  The host keeps reading it, so it comes back by itself. */
