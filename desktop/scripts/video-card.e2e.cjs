@@ -175,6 +175,10 @@ async function main() {
     // ② 回车不拍;菜单每一档带预计
     await shoot.focus(); await win.keyboard.press('Enter'); await sleep(500)
     check('焦点在「开拍」上按回车不开拍', cloud.posts.length === 0)
+    // 插件和界面同页:脚本点的、伪造的都不算
+    await shoot.evaluate((b) => { b.click(); b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })) })
+    await sleep(700)
+    check('脚本点「开拍」不开拍', cloud.posts.length === 0 && await card.count() === 1 && await shoot.isEnabled())
     await chip('duration').click()
     const menu = win.locator('.ctx-video-param')
     await menu.waitFor()

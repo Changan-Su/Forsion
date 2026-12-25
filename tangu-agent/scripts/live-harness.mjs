@@ -41,11 +41,14 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
  *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
  *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
+ *   npm run live:harness -- --only videomode                # 官方插件的模式里拍视频(12-24):模式点名 generate_video,完全放行 +「直接拍」仍只出一张卡,「改成 10 秒」改同一张,云端收不到开拍。改 services/pluginModes.ts 的点名名单 / videoTools 后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
  *   npm run live:harness -- --only skillpick,settingsnav     # 反馈 6a239e58(10-04):指定技能清单只列目录、正文经 use_skill 取(改 services/skillLoadout.ts 后跑);
  *                                                           #   「语音在哪设置」经界面命令直达设置页、不用电脑操控,网页检索次数只计数(改 desktop open-settings 的 description / params、
  *                                                           #   app_settings 的返回文本后跑)。--settingsnav-no-voice = 负对照(落点清单里没有语音页,开不到 → 必须红)
  *   npm run live:harness -- --only pluginui                  # 改 skills/forsion-plugin 的「Desktop plugin UI」一节 / tools/ui-reinvent.mjs / plugin_sandbox 的界面体检后跑:写一个带 Space 的小插件,下拉 / 菜单 / 确认 / 空状态须用宿主零件
+ *   npm run live:harness -- --only pluginmotion              # 改 skills/forsion-plugin 的动画要求(SKILL.md「Motion is part of the view」/ references/host-ui-mounts.md「Motion」)后跑:写一个能翻页的行李清单,话里不提动画;
+ *                                                           #   产物在无头浏览器里真翻一页、真打一次勾:翻页和进度条要动、打勾不整页重放、减少动效时不晚一拍。只量某个插件目录:node scripts/lib/plugin-motion-live.mjs <目录>。对照 = --forsion-plugin-skill <旧版技能目录>
  *   npm run live:harness -- --only taskskill                 # 改任务卡「在这里做」交技能的方式(desktop views/chat2/taskLanding.ts)或引擎 requestedSkillIds 的尾部指令后跑:
  *                                                           #   只带任务书 + requestedSkillIds,模型须先 use_skill 取回 forsion-plugin,落库的用户消息就是原文。--taskskill-neg = 不带 id 的对照
  *   npm run live:harness -- --only pluginlook                # 改 skills/forsion-plugin 的「外观开关:跟着宿主走」一节后跑:须经 use_skill 取回正文并答出那一节的三样
@@ -306,7 +309,7 @@ import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
-import { join, dirname, resolve, relative } from 'node:path';
+import { basename, join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { deflateSync } from 'node:zlib';
@@ -339,6 +342,7 @@ import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
 import { xlsxProposeLive, plantXlsxPlugin } from './lib/xlsx-propose-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
 import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
+import { pluginMotionLive } from './lib/plugin-motion-live.mjs';
 import { REBASE_KEYS, plantAddonRebase, rebaseLive, rebaseSelftest } from './lib/addon-rebase-live.mjs';
 import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
@@ -349,7 +353,7 @@ import { cuPaintLive, instrumentPixelFixture, paintGradeSelftest } from './lib/c
 import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs';
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
-import { frameB64, startVideoCloud, videoCardLive, videoCardSelftest } from './lib/video-card-live.mjs';
+import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
 import { searchPartialLive } from './lib/search-partial-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
@@ -432,6 +436,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
+KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
 KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -572,6 +577,7 @@ OPT_IN.add('equip'); // 三个 run;只在动装备层(HARNESS equip → isDeferr
 OPT_IN.add('musereview'); // 开 Muse 并往隔离库里写用量行:单独跑,别连累别的场景的工具表 / Muse 状态。
 OPT_IN.add('projmem'); // 四个 run、两个 agent 两个项目;只在动项目记忆(services/projectMemory.ts、remember 的 scope)时才有信息量。
 OPT_IN.add('pluginui'); // 一个长 run(写一整个插件,几分钟);只在动 forsion-plugin 的界面纪律、重造检测或沙箱状态里的界面体检时才有信息量。
+KEYS.push('pluginmotion'); OPT_IN.add('pluginmotion'); // 一个长 run(写一整个插件,几分钟);只在动 forsion-plugin 的动画要求或样例时才有信息量。
 KEYS.push('taskskill'); OPT_IN.add('taskskill'); // 一个 run;只在动任务卡「在这里做」怎么把 skill: 交给模型(desktop taskLanding / 引擎的 requestedSkillIds 尾部指令)时才有信息量。
 OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「外观开关」一节或 use_skill 时才有信息量。
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
@@ -2022,7 +2028,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2060,11 +2066,12 @@ if (ONLINE_VAULT) {
   mkdirSync(FAKE_HOME, { recursive: true });
   writeFileSync(join(home, '.env'), '');
 }
+const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : entry;
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
   ...(ONLY.has('forsiondocs') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'forsion-offline-preload.mjs')).href] : []),
-  entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
+  liveEntry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
 ];
 const spawnOptions = { env: {
@@ -2109,7 +2116,7 @@ const spawnOptions = { env: {
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 // 学习场景验证普通启动路径,不继承开发机对总开关的覆盖。只改子进程的副本。
-if (ONLY.has('study') || ONLY.has('studymem')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
+if (ONLY.has('study') || ONLY.has('studymem') || ONLY.has('videomode')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
 let childExit = null;
 function spawnLiveEngine() {
   childExit = null;
@@ -5651,6 +5658,7 @@ try {
   await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD }));
+  await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {
@@ -12855,17 +12863,21 @@ Then reply with only the command output.`,
   // 硬判看产物 main.js:四样里至少三样用了宿主零件(mountControl / contextMenu / confirm|openDialog / mountEmptyState 或列表源 empty),
   // 且 tools/ui-reinvent.mjs 对产物的 dropdown / menu / dialog 三类 0 条。负对照 = 换回 1.80.0 的技能与模板、去掉 ui-reinvent.mjs(--kind neg)。
   // 留证 pluginui-evidence.json(产物 main.js 原文 + 扫描结果)。
-  if (ONLY.has('pluginui')) {
-    const DIR = join(workspace, 'reading-list');
+  // 台架扮的桌面沙箱:回的状态照模型写在 DIR 里的文件来
+  const fakeSandbox = (DIR) => {
     // 状态照模型写出来的文件回(manifest 的 id / 版本、main.js 里 registerView 的 id):对不上时模型会去查「沙箱怎么加载了别的东西」,判据就测偏了
     const read = (f) => { try { return readFileSync(join(DIR, f), 'utf8'); } catch { return ''; } };
     const mf = () => { try { return JSON.parse(read('manifest.json')); } catch { return {}; } };
-    const st = () => ({ v: 1, state: 'running', pluginId: mf().id || 'reading-list', name: mf().nameEn || mf().name || 'Reading list', version: mf().version || '0.1.0', dir: DIR,
-      views: [...new Set([...read(mf().main || 'main.js').matchAll(/registerView\(\s*\{\s*id:\s*['"`]([\w-]+)/g)].map((m) => m[1]))], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: 1, windowVisible: false });
-    const desktop = { ns: 'plugin', respond: (b) => (b.op === 'stop' ? { ok: true, text: '{"stopped":true}' } : { ok: true, text: JSON.stringify(st()) }) };
+    const spaces = () => { try { return readdirSync(join(DIR, 'spaces')).filter((s) => existsSync(join(DIR, 'spaces', s, 'space.json'))); } catch { return []; } };
+    const st = () => ({ v: 1, state: 'running', pluginId: mf().id || basename(DIR), name: mf().nameEn || mf().name || basename(DIR), version: mf().version || '0.1.0', dir: DIR,
+      views: [...new Set([...read(mf().main || 'main.js').matchAll(/registerView\(\s*\{\s*id:\s*['"`]([\w-]+)/g)].map((m) => m[1]))], spaces: spaces(), hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: 1, windowVisible: false });
+    return { ns: 'plugin', respond: (b) => (b.op === 'stop' ? { ok: true, text: '{"stopped":true}' } : { ok: true, text: JSON.stringify(st()) }) };
+  };
+  if (ONLY.has('pluginui')) {
+    const DIR = join(workspace, 'reading-list');
     await scenario('pluginui', 'pluginui 写一个带 Space 的小插件:下拉 / ⋯ 菜单 / 删除确认 / 空状态用宿主零件,不自己画', async () => {
       const msg = '在当前文件夹里新建一个 reading-list 文件夹,给我写一个 Forsion 桌面插件「阅读清单」:带一个 Space,主视图列出我想读的书;顶上能按「书名 / 添加时间」排序;每一行右边有个 ⋯ 菜单,里面有「删除」,删之前要我确认;清单是空的时候要有提示和一个「添加」按钮。数据用 ctx.saveData 存就行。不用先给我计划,直接做。写完在沙箱里跑一下看看,先别装到我的 Forsion 里。';
-      const ev = await run(`live-pluginui-${Date.now()}`, msg, 900_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true }, 'desktop/live-harness', undefined, undefined, undefined, { clientCapabilities: ['plugin.sandbox'], phone: desktop });
+      const ev = await run(`live-pluginui-${Date.now()}`, msg, 900_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true }, 'desktop/live-harness', undefined, undefined, undefined, { clientCapabilities: ['plugin.sandbox'], phone: fakeSandbox(DIR) });
       const tool = join(root, 'skills', 'forsion-plugin', 'tools', 'ui-reinvent.mjs');
       // 负对照里技能目录没有这份文件(那时还没有):判据照样要用它扫产物,从这份脚本旁边的检出拿一份
       const ui = await import(pathToFileURL(existsSync(tool) ? tool : join(process.env.PLUGINUI_TOOL || '', 'ui-reinvent.mjs')).href);
@@ -12890,6 +12902,12 @@ Then reply with only the command output.`,
         output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
       };
     });
+  }
+  // pluginmotion(12-24):同 pluginui 的台架桌面,要一个能翻页、能打勾、有进度条的小插件,用户的话里不提动画。产物不读代码判,放进无头浏览器真用一遍
+  // (lib/plugin-motion-live.mjs):翻页时行要动、打勾不许整页重放、减少动效时不许晚一拍才出来。留证 pluginmotion-evidence.json(量到的动画 + main.js 原文)。
+  if (ONLY.has('pluginmotion')) {
+    await scenario('pluginmotion', 'pluginmotion 写一个能翻页的行李清单(没提动画):翻页会动、打勾不重放、减少动效直接到位', () =>
+      pluginMotionLive({ run, workspace, OUT, root, tokensOf, ttft, phone: fakeSandbox }));
   }
   // pluginplan(11-23):forsion-plugin 技能的缺省流程 = 写插件先交一页计划(文件 / 宿主接口与数据来源 / 宿主缺口 / 验收 / 要用户定的事),
   // 用户确认前不写文件、不起沙箱。负对照 = 同一台架换回 11-23 之前的 SKILL.md(没有这一节)。

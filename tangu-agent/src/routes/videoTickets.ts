@@ -1,11 +1,15 @@
 /**
- * 视频单子(services/videoTickets.ts)。单子由 generate_video 写,拍不拍由用户在这里点。
+ * 视频单子(services/videoTickets.ts)。单子由 generate_video 或插件(ctx.media)写,拍不拍由用户在这里点。
  *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot }
  *   POST /agent/video-tickets/:id/quote  { prompt?, params? } → { ticket, quote }  改动先存下再报价;不带改动 = 只重新报价
  *   POST /agent/video-tickets/:id/shoot  { rev, quote_id }    → { ticket, quote? }  唯一会花钱的一条
  *   POST /agent/video-tickets/:id/cancel | dismiss | reopen   → { ticket }
  *   POST /agent/video-tickets/:id/derive { kind, last_frame? } → { ticket }
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
+ *   GET  /agent/video-models                          → { models, defaultModelId }
+ *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
+ *
+ * 替插件办事的请求带 plugins(它那个包里的引擎插件 id,桌面宿主填):只放行这些插件自己的模式的会话,见 forPlugin。
  *
  * 能改、能开拍的:本机,以及登录了同一个账号的远端(隧道 / 点对点,头由本机的转发层盖章)。局域网配对的设备、没盖章的、
  * 委托管理员只能看。
@@ -18,7 +22,9 @@ import { deps } from '../seams/runtime.js';
 import { VideoRefusedError } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
 import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
-import { deriveTicket, dismissTicket, editTicket, listTickets, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, VideoTicketError } from '../services/videoTickets.js';
+import { decodeImage } from '../tools/builtin/imageEdit.js';
+import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
+import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, listTickets, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
 
 const router = Router();
 
@@ -31,32 +37,78 @@ const owner = (req: AuthRequest, res: Response, next: NextFunction) => {
   if (maySpend(req.headers)) return next();
   res.status(403).json({ code: 'view_only', error: 'view_only', detail: 'Sign in to the same Forsion account on this device to change or start a video.' });
 };
+const refuse = (res: Response, error: any): void => {
+  if (res.headersSent) return;
+  if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, error: error.code, detail: error.message });
+  if (error instanceof VideoRefusedError) return void res.status(409).json({ code: error.code, error: error.code, detail: error.message, ...(error.quote ? { quote: error.quote } : {}) });
+  const offline = error instanceof LlmError || error?.name === 'TimeoutError' || error instanceof TypeError; // fetch 连不上抛 TypeError
+  const code = offline ? 'unreachable' : 'failed';
+  res.status(offline ? 502 : 500).json({ code, error: code, detail: error?.message || 'video request failed' });
+};
 const answer = (fn: (req: AuthRequest, res: Response) => Promise<unknown>) => async (req: AuthRequest, res: Response) => {
-  try { const body = await fn(req, res); if (!res.headersSent) res.json(body); }
-  catch (error: any) {
-    if (res.headersSent) return;
-    if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, error: error.code, detail: error.message });
-    if (error instanceof VideoRefusedError) return void res.status(409).json({ code: error.code, error: error.code, detail: error.message, ...(error.quote ? { quote: error.quote } : {}) });
-    const offline = error instanceof LlmError || error?.name === 'TimeoutError' || error instanceof TypeError; // fetch 连不上抛 TypeError
-    const code = offline ? 'unreachable' : 'failed';
-    res.status(offline ? 502 : 500).json({ code, error: code, detail: error?.message || 'video request failed' });
-  }
+  try { const body = await fn(req, res); if (!res.headersSent) res.json(body); } catch (error) { refuse(res, error); }
 };
 const me = (req: AuthRequest) => req.user!.userId;
+
+/** 请求里写了替哪个插件办事就核一次:这条会话是不是它的模式。没写 = 宿主自己的界面,返回 false。 */
+async function forPlugin(req: AuthRequest, sessionId: string | undefined): Promise<boolean> {
+  const given = req.body?.plugins ?? req.query.plugins;
+  if (given === undefined) return false;
+  if (parseRemoteOrigin(req.headers)) throw new VideoTicketError(403, 'local_only', 'Plugins use videos only on the computer the chat runs on.');
+  const plugins = (Array.isArray(given) ? given : String(given).split(',')).filter((x): x is string => typeof x === 'string' && !!x);
+  const [row] = sessionId ? await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [sessionId, me(req)]) : [];
+  if (!row || !rawConfigOwnedBy(row.agent_config, plugins)) throw new VideoTicketError(403, 'not_your_mode', 'A plugin can only use videos in chats of its own mode.');
+  return true;
+}
+/** 同上,按单子摆在哪条对话里核。 */
+const ticketForPlugin = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try { if ((req.body?.plugins ?? req.query.plugins) !== undefined) await forPlugin(req, (await getTicket(me(req), req.params.id))?.sessionId); } catch (error) { return refuse(res, error); }
+  next();
+};
+
+router.get('/agent/video-models', authMiddleware, answer(async () => {
+  const { models, defaultModelId } = await videosBrain().models();
+  return { models, defaultModelId: pickVideoModel({ models, defaultModelId }) ?? null };
+}));
 
 router.get('/agent/sessions/:id/video-tickets', authMiddleware, answer(async (req, res): Promise<VideoTicketList | void> => {
   const [own] = await query<any[]>(`SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?`, [req.params.id, me(req)]);
   if (!own) return void res.status(404).json({ detail: 'Session not found', error: 'session_not_found' });
-  const rows = deps().brain.videos ? await listTickets(me(req), req.params.id) : [];
+  const plugin = await forPlugin(req, req.params.id);
+  const rows = (deps().brain.videos ? await listTickets(me(req), req.params.id) : []).filter((r) => !plugin || r.sessionId === req.params.id);
   const models = rows.length ? (await deps().brain.videos!.models().catch(() => null))?.models ?? [] : [];
   return { tickets: rows.map((r) => ticketView(r, req.params.id)), models, canShoot: maySpend(req.headers) };
 }));
 
 const PARAM_TYPES: Record<string, string> = { model: 'string', duration: 'number', ratio: 'string', resolution: 'string', count: 'number', audio: 'boolean' };
-router.post('/agent/video-tickets/:id/quote', authMiddleware, owner, answer(async (req) => {
+const paramsIn = (given: unknown) => Object.fromEntries(Object.entries(given && typeof given === 'object' ? given : {}).filter(([k, v]) => typeof v === PARAM_TYPES[k])) as Partial<VideoParams>;
+/** 首尾帧:{ data: data URL, name } = 换成这张;null = 去掉;没写 = 不动。 */
+function frameIn(given: any): TicketDraft['firstFrame'] | undefined {
+  if (given === undefined || given === null) return given;
+  if (typeof given?.data !== 'string') throw new VideoTicketError(400, 'bad_frame', 'A frame needs its picture as a data URL.');
+  try { decodeImage(given.data); } catch (error) { throw new VideoTicketError(400, 'bad_frame', error instanceof Error ? error.message : String(error)); }
+  return { url: given.data, name: typeof given.name === 'string' && given.name.trim() ? given.name.trim() : 'frame' };
+}
+const framesIn = (body: any): Pick<TicketDraft, 'firstFrame' | 'lastFrame'> => ({ firstFrame: frameIn(body.first_frame), lastFrame: frameIn(body.last_frame) });
+
+router.post('/agent/sessions/:id/video-tickets', authMiddleware, owner, answer(async (req, res) => {
   const body = req.body || {};
-  const params = Object.fromEntries(Object.entries(body.params && typeof body.params === 'object' ? body.params : {}).filter(([k, v]) => typeof v === PARAM_TYPES[k])) as Partial<VideoParams>;
-  const { row, quote } = await editTicket(me(req), req.params.id, { params, ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}) });
+  if (!await forPlugin(req, req.params.id)) throw new VideoTicketError(400, 'bad_request', 'plugins is required.');
+  const [session] = await query<any[]>(`SELECT agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [req.params.id, me(req)]);
+  const cfg = storedConfigForAdmission(session?.agent_config);
+  if (!cfg || cfg === UNREADABLE) throw new VideoTicketError(409, 'session_unreadable', 'The settings of this chat cannot be read.');
+  const { cwd } = cfg as { cwd?: unknown };
+  const params = paramsIn(body.params);
+  const model = params.model ?? pickVideoModel(await videosBrain().models());
+  if (!model) throw new VideoTicketError(409, 'no_model', 'No video model is available.');
+  const { row } = await createTicket({ userId: me(req), sessionId: req.params.id, sourceSessionId: req.params.id, cwd: typeof cwd === 'string' && cwd ? cwd : null },
+    { prompt: typeof body.prompt === 'string' ? body.prompt : '', params: { ...params, model }, ...framesIn(body) });
+  res.status(201);
+  return { ticket: ticketView(row) };
+}));
+router.post('/agent/video-tickets/:id/quote', authMiddleware, owner, ticketForPlugin, answer(async (req) => {
+  const body = req.body || {};
+  const { row, quote } = await editTicket(me(req), req.params.id, { params: paramsIn(body.params), ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}), ...framesIn(body) });
   return { ticket: ticketView(row), quote };
 }));
 router.post('/agent/video-tickets/:id/shoot', authMiddleware, owner, answer(async (req) => {
@@ -66,7 +118,7 @@ router.post('/agent/video-tickets/:id/shoot', authMiddleware, owner, answer(asyn
   return { ticket: ticketView(row), ...(quote ? { quote } : {}) };
 }));
 router.post('/agent/video-tickets/:id/cancel', authMiddleware, owner, answer(async (req) => ({ ticket: ticketView(await stopWaiting(me(req), req.params.id)) })));
-router.post('/agent/video-tickets/:id/dismiss', authMiddleware, owner, answer(async (req) => ({ ticket: ticketView(await dismissTicket(me(req), req.params.id)) })));
+router.post('/agent/video-tickets/:id/dismiss', authMiddleware, owner, ticketForPlugin, answer(async (req) => ({ ticket: ticketView(await dismissTicket(me(req), req.params.id)) })));
 router.post('/agent/video-tickets/:id/reopen', authMiddleware, owner, answer(async (req) => ({ ticket: ticketView(await reopenTicket(me(req), req.params.id)) })));
 router.post('/agent/video-tickets/:id/derive', authMiddleware, owner, answer(async (req) => {
   const { kind, last_frame: lastFrame } = req.body || {};
@@ -74,7 +126,7 @@ router.post('/agent/video-tickets/:id/derive', authMiddleware, owner, answer(asy
   return { ticket: ticketView(await deriveTicket(me(req), req.params.id, kind, typeof lastFrame === 'string' ? lastFrame : undefined)) };
 }));
 
-router.get('/agent/video-tickets/:id/frames/:slot', authMiddleware, answer(async (req, res) => {
+router.get('/agent/video-tickets/:id/frames/:slot', authMiddleware, ticketForPlugin, answer(async (req, res) => {
   const { slot } = req.params;
   if (slot !== 'first' && slot !== 'last') throw new VideoTicketError(400, 'bad_request', 'The frame must be first or last.');
   const { mime, bytes } = await ticketFrame(me(req), req.params.id, slot);
@@ -82,7 +134,7 @@ router.get('/agent/video-tickets/:id/frames/:slot', authMiddleware, answer(async
   res.setHeader('Cache-Control', 'private, no-cache');
   res.send(bytes);
 }));
-router.get('/agent/video-tickets/:id/clips/:index', authMiddleware, answer(async (req, res) => {
+router.get('/agent/video-tickets/:id/clips/:index', authMiddleware, ticketForPlugin, answer(async (req, res) => {
   const file = await ticketClipFile(me(req), req.params.id, Number(req.params.index));
   await new Promise<void>((resolve, reject) => {
     res.sendFile(file.path, { dotfiles: 'allow', headers: { 'Content-Type': 'video/mp4' } }, (error) => (error ? reject(error) : resolve()));
