@@ -5,6 +5,7 @@
  *  有原生外壳登记的 presenter(Android)就交给原生层画 —— 网页里的卡盖不到原生胶囊和第二层的实心顶栏;
  *  没有(网页版手机)就自己在网页顶栏的位置画同样的横幅。宽 ≥ 640(Pad、横屏)照桌面放右上角。 */
 import { useEffect, useRef, useSyncExternalStore, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, animate, motion, useMotionValue } from 'framer-motion'
 import { X, Check, Info, AlertTriangle, AlertCircle } from 'lucide-react'
 import { useNotifications, type AppNotification, type NotifyLevel } from '../stores/notificationStore'
@@ -13,6 +14,7 @@ import { useSpaceStore } from '@lcl/engine'
 import { installUserGestureTracking } from '@lcl/engine/userGesture'
 import { useI18n } from '../i18n'
 import { motion as motionTokens } from '../theme/motionTokens'
+import { useViewerLayer } from './viewerLayer'
 
 // 级别用小图标(带级别色)传达,替代旧的左侧竖条高亮 —— 卡片本体保持与整体一致的中性风。
 const LEVEL_ICON: Record<NotifyLevel, typeof Info> = { info: Info, success: Check, warning: AlertTriangle, error: AlertCircle }
@@ -38,6 +40,7 @@ export function NotificationHost({ phone = false }: { phone?: boolean }) {
   const narrow = useSyncExternalStore(subscribeNarrow, narrowNow, () => false)
   const banner = phone && narrow
   const presenter = useNativeBannerPresenter()
+  const viewer = useViewerLayer()
   const setBanner = useNotifications((s) => s.setBanner)
   useEffect(() => { setBanner(banner) }, [banner, setBanner])
   useEffect(() => {
@@ -50,8 +53,8 @@ export function NotificationHost({ phone = false }: { phone?: boolean }) {
     return () => { untrack(); document.removeEventListener('visibilitychange', onVisibility) }
   }, [banner])
   if (banner && presenter) return <NativeBanner presenter={presenter} />
-  if (banner) return <PhoneBanner />
-  return <NotificationStack />
+  const page = banner ? <PhoneBanner /> : <NotificationStack />
+  return viewer ? createPortal(page, viewer) : page
 }
 
 /** 原生横幅:屏上这一条(换语言时文案跟着换)交给原生层;卸下 / 屏上没了就让它收起。 */
