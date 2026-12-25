@@ -546,6 +546,7 @@ OPT_IN.add('visualfigures');
 for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) { OPT_IN.add(key); KEYS.push(key); }
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
+OPT_IN.add('storepicksui'); KEYS.push('storepicksui'); // 商店首页「为你推荐」、推荐设置、日常说法搜索和 Muse 发的卡在真窗口里;先 build desktop。--offer-catalog 同下
 OPT_IN.add('pluginofferui'); KEYS.push('pluginofferui'); // 商店推荐卡在真窗口里:出卡、不感兴趣、撤销、重载;先 build desktop。--offer-catalog <items.json> 换一份商店目录
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
 OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
@@ -2047,7 +2048,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -3944,6 +3945,17 @@ try {
     const path = join(OUT, 'offer-ui.json');
     const checks = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
     return { ok: checks.length === 7 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
+  });
+
+  await scenario('storepicksui', 'storepicksui 商店「为你推荐」、推荐设置、日常说法搜索和 Muse 的卡在真窗口里', async () => {
+    const ui = await promisify(execFile)(process.execPath, [join(root, '../desktop/scripts/store-for-you.live.cjs')], {
+      cwd: join(root, '../desktop'), timeout: 20 * 60_000, maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, TANGU_BACKEND_URL: base, TANGU_OFFER_TOKEN: TOKEN, TANGU_OFFER_OUT: OUT, TANGU_OFFER_MODEL: MODEL, TANGU_OFFER_WORKSPACE: workspace, TANGU_OFFER_CLOUD: FAKE_CLOUD.url },
+    }).catch((e) => ({ stdout: String(e.stdout || ''), stderr: String(e.stderr || e.message) }));
+    writeFileSync(join(OUT, 'for-you-ui.log'), ui.stdout + ui.stderr);
+    const path = join(OUT, 'for-you-ui.json');
+    const { finished = false, checks = [] } = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    return { ok: finished && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
   });
 
   for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
