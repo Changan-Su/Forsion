@@ -25,6 +25,23 @@ export interface EnginePluginMode {
   facing: Array<'project' | 'none'>
   off: string[]
   contract: string
+  /** 引擎按安装包签名判的。老引擎没有这两个字段 = 不是官方、没有名单。 */
+  official?: boolean
+  grant?: ModeGrant
+}
+
+/** 一份声明给了什么:实际能用的工具和审批上限。会话里存着用户点头的那份(agent_config.modeGrant)。 */
+export interface ModeGrant { host: string[]; own: string[]; approvalCeiling: string }
+
+/** 新版本比 `had` 多了哪些工具、审批上限是不是更松。`had` 读不出(老会话没存过)→ known: false,列出新版本的全部。 */
+export function modeAdditions(had: unknown, mode: EnginePluginMode): { known: boolean; tools: string[]; ceiling: string | null } {
+  const now = mode.grant ?? { host: mode.tools.host, own: mode.tools.own, approvalCeiling: mode.approvalCeiling }
+  const h = had as Partial<ModeGrant> | null | undefined
+  const names = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === 'string')
+  const known = !!h && names(h.host) && names(h.own) && (h.approvalCeiling === 'readonly' || h.approvalCeiling === 'auto-edit')
+  const before = new Set(known ? [...h.host!, ...h.own!] : [])
+  const looser = !known || (now.approvalCeiling === 'auto-edit' && h!.approvalCeiling !== 'auto-edit')
+  return { known, tools: [...now.host, ...now.own].filter((x) => !before.has(x)), ceiling: looser ? now.approvalCeiling : null }
 }
 
 type Text = { zh: string; en: string }
@@ -35,8 +52,9 @@ export interface ChatModeRender {
   views?: Array<'document'>
   process?: 'inline' | 'folded'
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
-  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }> }
-  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] } }
+  /** ticket: 'above' = 这条对话还没拍的生成单放在输入区上方,不进对话末尾的卡片堆。 */
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' }
+  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string } }
   empty?: { card: string }
   /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
   terms?: (sessionId: string) => Promise<Array<{ term: string; def?: string }>>
@@ -126,6 +144,7 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     if (Array.isArray(c.quick)) body.composer.quick = c.quick
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
+    if (c.ticket === 'above') body.composer.ticket = 'above'
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {
@@ -135,6 +154,10 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
       ...(sr.rail.open === 'auto' || sr.rail.open === 'closed' ? { open: sr.rail.open } : {}),
       ...(Array.isArray(sr.rail.cards) ? { cards: sr.rail.cards.filter(own).slice(0, 6).map(rehome) } : {}),
     }
+  }
+  // 只写自己视图的短名,宿主拼成 plugin:<生效插件 id>:<视图>:点不到别家的,也点不到宿主的视图
+  if (body.surround && sr.side && typeof sr.side === 'object' && typeof sr.side.view === 'string' && /^[A-Za-z0-9][\w.-]{0,63}$/.test(sr.side.view)) {
+    body.surround.side = { view: `plugin:${cardOwner ?? names[0]}:${sr.side.view}` }
   }
   if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []

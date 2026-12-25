@@ -4,7 +4,7 @@
  *
  * 「开拍」是唯一会花钱的按钮:
  *   - 左边写着预计,没报价、正在重新报、余额不够时按不动;换上来或预计变了的头 350ms 也按不动。
- *   - 回车不算点。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
+ *   - 回车不算点,脚本模拟的点击也不算(lib/userPress)。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
  *   - 「再来一条」「改一改」「接着拍下一段」都只是再出一张卡。
  */
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
@@ -17,6 +17,7 @@ import { saveVideoClip, videoTicketFile } from '../../services/backendService'
 import { publishAccountQuota } from '../../services/accountQuota'
 import { targetForSession } from '../../services/engine/targets'
 import { notifyApp } from '../../stores/notificationStore'
+import { useUserPress } from './userPress'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {
@@ -130,6 +131,7 @@ registerMessages({
   'video.err.storage_unavailable': { zh: '云端现在存不了视频，先不拍。', en: 'The cloud can’t store videos right now, so nothing was filmed.' },
   'video.err.signed_out': { zh: '登录 Forsion 账号后才能拍。', en: 'Sign in to your Forsion account to film.' },
   'video.err.frame_missing': { zh: '首帧或尾帧的图读不到了，让 Agent 换一张。', en: 'The first or last frame can’t be read. Ask the agent for another one.' },
+  'video.err.bad_frame': { zh: '这个模型收不了首帧或尾帧的图，换一张 10 MB 以内的 PNG 或 JPEG。', en: 'This model can’t use the first or last frame. Pick a PNG or JPEG of 10 MB or less.' },
   'video.err.unreachable': { zh: '连不上视频服务，检查网络后再试。', en: 'Couldn’t reach the video service. Check your connection and try again.' },
   'video.err.prompt_too_long': { zh: '描述太长了。', en: 'The description is too long.' },
   'video.err.busy': { zh: '这张卡正在被改，再试一次。', en: 'The card is being changed. Try again.' },
@@ -152,7 +154,7 @@ const surface = (e: unknown): void => { notifyApp({ text: say(e), level: 'error'
 
 const seconds = (n: number, t: Tr): string => t('video.val.seconds', { n })
 const clips = (n: number, t: Tr): string => (n === 1 ? t('video.val.countOne') : t('video.val.count', { n }))
-const sharpness = (r: string): string => (r === '4k' ? '4K' : r)
+const sharpness = (r: string): string => r.replace(/k$/, 'K')
 const percent = (e: { percent: number; underOne: boolean }, t: Tr): string => (e.underOne ? t('video.menu.low') : `${e.percent}%`)
 /** 卡左下那句。不限额度、用自己的 Key:不写。 */
 export function estimateText(e: VideoEstimate, t: Tr): string {
@@ -335,6 +337,7 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
       void refreshVideoTickets(sessionId)
     } finally { if (alive.current) setStarting(false) }
   }
+  const shootButton = useUserPress(() => void shoot())
   const [leaving, setLeaving] = useState(false)
   const dismiss = (): void => { setLeaving(true); actOnTicket(sessionId, ticket.id, 'dismiss').catch((e) => { setLeaving(false); setError(e) }) }
 
@@ -379,9 +382,8 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
           {est?.source === 'insufficient' && est.canEnablePoints && <UsePoints onOn={() => void ask()} onError={setError} />}
           {!settling && !quote && !!error && <button type="button" className="t2v-btn soft" onClick={() => void ask()} data-video-requote="">{t('video.retryQuote')}</button>}
           <button
-            type="button" className="t2v-btn fill" data-video-shoot="" disabled={!ready}
+            ref={shootButton} type="button" className="t2v-btn fill" data-video-shoot="" disabled={!ready}
             onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} // 回车不开拍(空格和鼠标算)
-            onClick={() => void shoot()}
           >{t(starting ? 'video.starting' : 'video.shoot')}</button>
         </>}
       </div>
@@ -395,7 +397,6 @@ function UsePoints({ onOn, onError }: { onOn: () => void; onError: (e: unknown) 
   const quota = useQuotaView(true)
   const [sure, setSure] = useState(false)
   const [busy, setBusy] = useState(false)
-  if (!pointsAutoDeductAvailable(quota)) return null
   const enable = async (): Promise<void> => {
     if (!sure) { setSure(true); return }
     setBusy(true)
@@ -406,7 +407,9 @@ function UsePoints({ onOn, onError }: { onOn: () => void; onError: (e: unknown) 
       else if (r.ok || (r.reason !== 'busy' && r.reason !== 'stale')) onError(new Error((!r.ok && r.reason === 'failed' && r.detail) || t('video.usePointsFail')))
     } catch (e) { onError(e) } finally { setBusy(false); setSure(false) }
   }
-  return <button type="button" className="t2v-btn soft" disabled={busy} onClick={() => void enable()} data-video-points={sure ? 'confirm' : ''}>{t(sure ? 'video.usePointsConfirm' : 'video.usePoints')}</button>
+  const press = useUserPress(() => void enable())
+  if (!pointsAutoDeductAvailable(quota)) return null
+  return <button ref={press} type="button" className="t2v-btn soft" disabled={busy} data-video-points={sure ? 'confirm' : ''}>{t(sure ? 'video.usePointsConfirm' : 'video.usePoints')}</button>
 }
 
 // ── 消息里 ──
@@ -416,10 +419,11 @@ export function VideoTickets({ messageId, sessionId, onJump }: { messageId: stri
   const { tickets, places } = useSessionVideos(sessionId)
   const mine = tickets.filter((x) => places.get(x.id) === messageId)
   if (!mine.length) return null
-  return <div className="t2v">{mine.map((x) => <TicketState key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} />)}</div>
+  return <div className="t2v">{mine.map((x) => <VideoTicketView key={x.id} ticket={x} sessionId={sessionId} onJump={onJump} />)}</div>
 }
 
-function TicketState({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
+/** 一张单子此刻的样子:没拍 = 确认卡(给了 onJump 就只画一行、指到卡片堆),在拍 / 拍好 / 没拍成各画各的。 */
+export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
   const { t } = useI18n()
   const { canShoot } = useSessionVideos(sessionId)
   const [busy, setBusy] = useState(false)

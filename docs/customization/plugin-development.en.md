@@ -10,7 +10,7 @@ For plugin authors. Installing plugins, bundles and the security model are cover
 
 Plugins are written in JavaScript / TypeScript, with official type definitions and templates. The built-in "Forsion extension development" skill lets the agent scaffold a plugin, theme, Space or agent straight from the official templates; see [Skills](../agents/skills.md).
 
-A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md).
+A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md). In its own mode a plugin can also prepare video cards and read finished clips with `ctx.media`; see "Video: `ctx.media`" on the same page.
 
 Engine plugins can expose live, read-only external skills through `registerSkillProvider` without copying them into the user's skills directory. See the [external skill provider contract](plugin-skill-providers.en.md).
 
@@ -19,6 +19,8 @@ To link what your plugin produces with the native notes panel, use `ctx.app.open
 ```js
 ctx.app.openNote(path, { reuseKey, activate })
 ```
+
+A view your plugin draws needs motion: a new page, a result, a change in progress should each move a little. When, how, and an example to copy: [Motion](#motion-every-view-you-draw-needs-it-2026-12-24), below.
 
 Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
 
@@ -181,6 +183,114 @@ Not verified yet:
 
 - Whether `ctx.tangu`, `ctx.desk` and `ctx.tts` are present at all in the sandbox and the stage.
 - `ctx.account` at runtime in the sandbox (signed out is derived from its isolated home).
+
+## Motion: every view you draw needs it (2026-12-24+)
+
+In Forsion's own interface, whatever just changed moves a little, so people see where the change happened. A view your plugin draws should do the same. Data-only themes, plugins that only add commands, and views made entirely of host parts need nothing extra.
+
+### When something should move
+
+| Moment | How it moves | Written with |
+|---|---|---|
+| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
+| Progress | from the previous length to the new one | keep the node, use `transition` |
+| An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
+| Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
+| Playing, processing | the small icon for it loops, and stops when the work stops | looping keyframes |
+
+What stays still: content that is there when the view opens, is restored or scrolls in; the root of the view (the host already fades views in when switching); host parts such as menus, tooltips and dialogs (they bring their own motion, don't wrap them in more).
+
+### Use what the host has first
+
+The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion="chevron"`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: rows arriving one after another, things changing place, right / wrong feedback.
+
+### Rules for your own motion
+
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
+- One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
+- Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
+- Only the thing that just happened moves. Ticking a row moves that row, not the page.
+- Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. For a shake that can start while the row is still arriving, let the entrance use `translate` and the shake `transform`, and list both in one `animation`.
+- No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
+
+### Two common traps
+
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
+2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
+
+### Smallest example
+
+A list with pages, check marks and a progress bar that avoids both traps. Copy it as it is:
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
+.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
+  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  function draw() {
+    const now = calm() ? null : just; just = null // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // the bar is always the same node, so a transition is enough
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // new page: one row after another
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark moves, with the host's own motion
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+For the same thing changing place (a word sliding from the question to its card), measure before and after the redraw and hand the difference to the keyframes. The interface can be zoomed, so divide the difference by `currentCSSZoom`:
+
+```js
+// CSS: @keyframes pk-move { from { translate: var(--dx) var(--dy); } }
+//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still moving from last time? this is where it is now, and it goes on from there
+redraw()
+const word = box.querySelector('.pk-word')
+if (was && word && !calm()) {
+  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
+  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
+  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
+  word.dataset.move = ''
+}
+```
+
+A shake for a wrong answer, and an icon that pulses while sound plays:
+
+```css
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
+```
+
+### Before you ship
+
+- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once; patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
+- `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. It doesn't replace this step.
+- Look at the HTML you redraw: is the progress bar in there, or anything else with a `transition` on its size or position? It never moves. Take it out and build it once.
+- Change one small thing (tick a row, rename it): do other rows move again?
+- Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?
+- Click "Next page" quickly several times: does it stall or lose a click?
 
 ## Tool validation errors should name the field (writing advice, from 2026-11-23)
 
@@ -511,6 +621,65 @@ for (const v of vaults) console.log(v.name, v.root, v.current ? 'open' : '', v.c
 - After startup quarantines damaged settings and rebuilds the default vault, `vaults()` still rejects with `amadeus-config-unreadable` until valid settings are restored or the user successfully adds or removes a local vault.
 - Like `vaultRoot()`, `root` can contain the user name and similar details; don't store or report it by default.
 - After the plugin is turned off (including while the dialog is still open), both methods reject with `Error('plugin-disposed')`.
+
+## Clipboard, pasting into the previous app, and files in and out (2026-12-24+, desktop only)
+
+All three exist only in the macOS and Windows desktop app. On web, mobile, the device page and older versions the objects are absent: check with optional chaining and don't draw the button when they're missing.
+
+### Clipboard: `ctx.clipboard`
+
+Present only when the manifest declares `"capabilities": ["clipboard"]`; add `"pasteToApp"` to use `pasteToLastApp`.
+
+```js
+startButton.onclick = async () => {
+  const w = await ctx.clipboard?.watch(onCopy, { ask: true, excludeApps: settings.excluded })
+  if (!w?.ok) showWhy(w?.reason)      // 'unsupported' | 'undeclared' | 'needs-permission' | 'denied'
+}
+function onCopy(e) {
+  if (e.type === 'text') add(e.text, e.app?.name)        // e.app = { id, name } or null
+  else if (e.type === 'image') addImage(e.png, e.width, e.height)
+  else if (e.type === 'files') addFiles(e.paths)         // absolute paths
+  else if (e.type === 'skipped') note(e.reason)          // 'concealed' | 'too-large' | 'excluded', no contents
+}
+```
+
+- **The user agrees first**: the dialog appears only with `ask: true`, so pass it only from a button the user pressed. At startup call `watch` without `ask`: it resumes if the user agreed before, and otherwise returns `needs-permission` and shows nothing. The user can take the permission back in Settings › Extensions › Plugins.
+- **Contents marked "don't record" never reach a plugin**: Forsion checks the marks password managers and similar apps put on the clipboard (nspasteboard Concealed / Transient / AutoGenerated on macOS, `ExcludeClipboardContentFromMonitorProcessing` and others on Windows) before reading, and doesn't read marked copies.
+- Copies made in `excludeApps` (compared with `e.app.id`, ignoring case) aren't handed over either. Change the list of a running watch with `setExcludedApps(list)`; `false` means nothing is being watched, or the value wasn't a list of strings (the old list stays). Keep the list in your own settings, and if you can't read it, don't start recording: an unreadable list is not an empty one.
+- Every Forsion window runs its own copy of your plugin. Each copy goes to **one** of them (the main window when it is open), so call `watch` in every window and share what you store.
+- Text is plain text only; images are PNG and larger than 20 MB aren't delivered. What was on the clipboard before, and what you `write` yourself, isn't reported.
+- The clipboard is private: encrypt what you store, keep it on this computer, and give the user a way to pause and to delete.
+
+`ctx.clipboard.write(item)` puts something on the clipboard: `{ text }`, `{ image: Uint8Array }` (PNG) or `{ files: [absolute paths] }`. After writing `files`, pasting in Finder / Explorer gives the files themselves.
+
+`ctx.clipboard.pasteToLastApp?.(item)` writes the clipboard, brings back the app the user was in before Forsion, and pastes there:
+
+```js
+const r = await ctx.clipboard.pasteToLastApp?.({ text })
+if (r && !r.ok && r.copied) toast('Copied. Press ⌘V there.')   // not pasted, but it is on the clipboard
+```
+
+When it can't paste, `reason` is `no-permission` (Accessibility is off on macOS; `requestPastePermission()` opens the system setting), `no-target`, `target-changed`, `no-field` (the window behind is Forsion's own and has nothing to type into), `failed`, `unsupported` or `undeclared`.
+
+### Files in and out: `ctx.files`
+
+Nothing to declare. These are files on the user's computer, not in the vault.
+
+```js
+el.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = [...e.dataTransfer.files].map((f) => ctx.files?.pathOf(f)).filter(Boolean)
+})
+card.addEventListener('dragstart', (e) => {
+  e.preventDefault()                                      // replaced by a system drag
+  void ctx.files?.startDrag({ paths: selectedPaths })     // several at once is fine
+})
+```
+
+- `pathOf(file)` returns the absolute path of a dropped file or folder, or `null` for a picture dragged from a web page, which has none. Call it synchronously in the `drop` handler.
+- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. It only starts while the mouse button is down: if the user let go first, the reply has `released: true` and there is nothing to tell them. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
+- `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
+- `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
 
 ## Templates and new notes (2026-11-16+)
 
