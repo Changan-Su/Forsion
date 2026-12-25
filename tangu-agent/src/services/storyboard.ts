@@ -212,22 +212,22 @@ const hasClip = (row: TicketRow, ref: string): boolean => ticketView(row).clips.
 export async function changeStoryboard(userId: string, sessionId: string, c: StoryboardChange, by: 'user' | 'agent' = 'user'): Promise<Storyboard> {
   switch (c.do) {
     case 'add': {
-      const row = c.card ? await cardIn(userId, sessionId, c.card) : await emptyCard(userId, sessionId);
-      if (by === 'agent' && row.state === 'dismissed') throw new VideoTicketError(409, 'put_aside', 'The user put this card aside, so only the user can bring it back.');
-      if (c.pick && !hasClip(row, c.pick)) throw new VideoTicketError(400, 'bad_request', 'pick must name a clip of this card.');
+      const given = c.cards?.length ? c.cards : c.card ? [c.card] : [];
+      const rows = given.length ? await Promise.all(given.map((id) => cardIn(userId, sessionId, id))) : [await emptyCard(userId, sessionId)];
+      const [row] = rows;
+      const giveUp = async (): Promise<void> => { if (!given.length) await dismissTicket(userId, row.id).catch(() => {}); };
+      if (by === 'agent' && rows.some((r) => r.state === 'dismissed')) throw new VideoTicketError(409, 'put_aside', 'The user put this card aside, so only the user can bring it back.');
+      if (c.pick && !rows.some((r) => hasClip(r, c.pick!))) throw new VideoTicketError(400, 'bad_request', 'pick must name a clip of this card.');
       let board: Storyboard;
       try {
         board = await write(userId, sessionId, (b) => {
-          unused(b, row.id);
-          insert(b, newShot(c.name, row.id, c.pick), c.after);
+          for (const r of rows) unused(b, r.id);
+          insert(b, { ...newShot(c.name, row.id, c.pick), cards: rows.map((r) => r.id) }, c.after);
           if (!b.film.model) b.film = filmOf(row.data.params);
         });
-      } catch (error) {
-        if (!c.card) await dismissTicket(userId, row.id).catch(() => {});
-        throw error;
-      }
+      } catch (error) { await giveUp(); throw error; }
       // 删掉的镜头放回来:它那张没拍的单子跟着回来
-      if (row.state === 'dismissed' && !row.data.shot) await reopenTicket(userId, row.id).catch((error) => console.warn('[storyboard] could not bring the card back:', error?.message));
+      for (const r of rows) if (r.state === 'dismissed' && !r.data.shot) await reopenTicket(userId, r.id).catch((error) => console.warn('[storyboard] could not bring the card back:', error?.message));
       return board;
     }
     case 'rename': return write(userId, sessionId, (b) => { const s = shotIn(b, c.shot); if (s.name !== c.was) throw changed(); s.name = cleanName(c.name); });

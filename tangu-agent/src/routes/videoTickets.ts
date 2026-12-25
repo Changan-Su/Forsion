@@ -145,7 +145,7 @@ const text = (v: unknown): v is string => typeof v === 'string';
 const absent = (v: unknown): v is undefined => v === undefined;
 const filmIn = (v: any): boolean => !!v && typeof v === 'object' && ['model', 'ratio', 'resolution'].every((k) => absent(v[k]) || text(v[k]));
 const CHANGES: { [K in StoryboardChange['do']]: (c: any) => boolean } = {
-  add: (c) => (absent(c.name) || text(c.name)) && (absent(c.card) || text(c.card)) && (absent(c.pick) || (text(c.pick) && text(c.card))) && (absent(c.after) || c.after === null || text(c.after)),
+  add: (c) => (absent(c.name) || text(c.name)) && (absent(c.card) || text(c.card)) && (absent(c.cards) || (Array.isArray(c.cards) && c.cards.every(text))) && (absent(c.pick) || (text(c.pick) && (text(c.card) || !!c.cards?.length))) && (absent(c.after) || c.after === null || text(c.after)),
   rename: (c) => text(c.shot) && text(c.name) && text(c.was),
   move: (c) => text(c.shot) && (c.after === null || text(c.after)),
   order: (c) => Array.isArray(c.order) && c.order.every(text) && Array.isArray(c.was) && c.was.every(text),

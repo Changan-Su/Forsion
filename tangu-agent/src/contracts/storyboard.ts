@@ -25,8 +25,9 @@ export type StoryboardView = Storyboard | { trouble: StoryboardTrouble };
 /** One change. It is applied to the newest storyboard, so changes made by others in the meantime stay. `was` / `cards` say what
  *  the caller saw: when that part has changed since, nothing is written and the newest storyboard comes back. */
 export type StoryboardChange =
-  /** `card` absent = a new empty card with the film's settings. `after`: a shot id, null = first, absent = last. */
-  | { do: 'add'; name?: string; card?: string; pick?: string; after?: string | null }
+  /** Neither `card` nor `cards` = a new empty card with the film's settings. `cards`: all takes of the shot, to put back one that was
+   *  removed. `after`: a shot id, null = first, absent = last. */
+  | { do: 'add'; name?: string; card?: string; cards?: string[]; pick?: string; after?: string | null }
   | { do: 'rename'; shot: string; name: string; was: string }
   | { do: 'move'; shot: string; after: string | null }
   /** Every shot id in its new place; `was` = the order the caller saw. */

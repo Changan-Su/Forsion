@@ -133,6 +133,17 @@ describe('写', () => {
     expect(names(await did({ do: 'add', card: c.cards[0], name: 'c', after: b.id })), '删错了能放回来').toEqual(['b', 'c', '展厅']);
     expect((await getTicket(USER, c.cards[0]))!.state).toBe('draft');
   });
+  it('删掉的镜头整个放回来:每一条都在,没拍的单子也回来;有一张已经在别处就整个不放', async () => {
+    const [a, b] = (await three()).shots;
+    await write(a.cards[0], 'waves'); await film(a.cards[0]);
+    const again = (await call('POST', `/agent/video-tickets/${a.cards[0]}/derive`, { kind: 'again' })).body.ticket.id, cards = [a.cards[0], again], pick = `video:${a.cards[0]}/0`;
+    await did({ do: 'remove', shot: a.id, cards });
+    expect((await getTicket(USER, again))!.state).toBe('dismissed');
+    const back = await did({ do: 'add', cards, name: 'a', pick, after: null });
+    expect(back.shots[0]).toMatchObject({ name: 'a', cards, pick });
+    expect([(await getTicket(USER, again))!.state, (await getTicket(USER, a.cards[0]))!.state]).toEqual(['draft', 'done']);
+    expect((await post({ do: 'add', cards: [again, b.cards[0]] })).body.code).toBe('already_in');
+  });
   it('同时来的二十步一步不少', async () => {
     await did({ do: 'add', name: '0' });
     const got = await Promise.all(Array.from({ length: 20 }, (_, i) => post({ do: 'add', name: String(i + 1) })));

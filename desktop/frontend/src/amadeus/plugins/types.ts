@@ -4066,8 +4066,9 @@ export interface PluginStoryboard { rev: number; film: PluginStoryboardFilm; sho
 /** One change to a storyboard. `was` / `cards` are what you were showing; when someone else has changed that part since, the
  *  call rejects with `changed` and nothing is written. */
 export type PluginStoryboardChange =
-  /** Without `card`, a new empty card. `after`: a shot id, null = first, absent = last. `pick` needs `card`. */
-  | { do: 'add'; name?: string; card?: string; pick?: string; after?: string | null }
+  /** Without `card` or `cards`, a new empty card. `cards`: every card of the shot, to put back one that was removed.
+   *  `after`: a shot id, null = first, absent = last. `pick` needs `card` or `cards`. */
+  | { do: 'add'; name?: string; card?: string; cards?: string[]; pick?: string; after?: string | null }
   | { do: 'rename'; shot: string; name: string; was: string }
   | { do: 'move'; shot: string; after: string | null }
   /** Every shot id in its new place. */
