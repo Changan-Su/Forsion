@@ -19,8 +19,8 @@ const bridge = (window as unknown as { forsionOrgLock?: Bridge }).forsionOrgLock
 registerMessages({
   'orgLock.title': { zh: '「{name}」已锁', en: '{name} is locked' },
   'orgLock.why.removed': { zh: '你的账号已经不在这个组织里，Forsion 不再打开这一份。', en: "Your account is no longer in this organization, so Forsion won't open this space." },
-  'orgLock.why.unverified': { zh: '已经 14 天没能确认你还在这个组织里。连上网，核对一次就能继续用。', en: "Forsion hasn't been able to confirm your membership for 14 days. Go online and check once to continue." },
-  'orgLock.why.unreadable': { zh: '读不出上次的核对结果。连上网，核对一次就能继续用。', en: "Forsion couldn't read the last membership check. Go online and check once to continue." },
+  'orgLock.why.unverified': { zh: '已经 14 天没能确认你还在这个组织里。连上网，核对确认你还在，就能继续用。', en: "Forsion hasn't been able to confirm your membership for 14 days. Go online and check again. If you're still a member, you can keep using it." },
+  'orgLock.why.unreadable': { zh: '读不出上次的核对结果。连上网，核对确认你还在组织里，就能继续用。', en: "Forsion couldn't read the last membership check. Go online and check again. If you're still a member, you can keep using it." },
   'orgLock.files': { zh: '里面的文件仍在这台电脑上，没有被删除：', en: 'The files are still on this computer. Nothing was deleted:' },
   'orgLock.back': { zh: '重新加入以后，之前的笔记和对话都会回来。', en: 'If you rejoin, your notes and chats will be here again.' },
   'orgLock.recheck': { zh: '重新核对', en: 'Check again' },

@@ -217,7 +217,7 @@ import { supersededPluginDirs } from './supersededPlugins'
 import { MARKET_INSTALL_DIR } from '../shared/pluginAliases'
 import { BROWSER_PARTITION, GUEST_ALLOWED_PERMISSIONS } from '../shared/browser'
 import { acceptPluginSurface, PLUGIN_SURFACE_PERMISSIONS, surfaceNavigationAllowed } from '../shared/pluginSurface'
-import { registerPtyIpc } from './pty'
+import { closeTerminals, registerPtyIpc } from './pty'
 import { registerAssetSchemes as registerAmadeusAssetSchemes, registerAssetProtocol as registerAmadeusAssetProtocol } from './amadeus/assetProtocol'
 import { registerIuiLibProtocol } from './iuiLibProtocol'
 import { nearestEdge, collapsedBounds, expandedBounds, visibleRect, pointInRect, growRect, resizeFromEdge, stackPosition, mostlyOnScreen, rectsOverlap, type Rect, type Edge } from './windowGeometry'
@@ -231,6 +231,7 @@ import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, p
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
 import { createOrgUnitWatch, ensureOrgUnit, fetchOrgs, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
 import { createOrgLockGuard, recordOrgMembership } from './orgLock'
+import { createOrgLockExit, unitSecondInstance, type OrgLockExit } from './orgLockExit'
 import { orgLockLogin } from './orgLockLogin'
 import { openOrgLockWindow } from './orgLockWindow'
 import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
@@ -361,33 +362,38 @@ const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch(
 }) : null
 if (orgUnitWatch) app.on('browser-window-focus', () => { void orgUnitWatch.check(10 * 60_000) })
 // ── 组织的 Unit:被移出组织就锁(orgLock.ts)。锁是这个进程自己的事,从哪里启动都过 orgLockGate ──
-/** 启动时核对过、照常开着。之后再发现该锁,就退出、换成锁定窗口。 */
-let orgLockLive = false
 const orgLock = LOCAL_UNIT?.marker.org ? createOrgLockGuard({
   target: { registryFile: LOCAL_UNIT_REGISTRY_FILE, unitId: LOCAL_UNIT.id, org: LOCAL_UNIT.marker.org },
   login: currentOrgUnitLogin,
   orgs: (login, timeoutMs) => fetchOrgs(login, desktopServiceFetch, timeoutMs),
-  onLocked: (reason) => {
-    if (!orgLockLive || isQuitting) return
-    orgLockLive = false
-    console.log(`[org-lock] locking: ${reason}`)
-    // 正看着的(主窗或它的别的窗口)换成锁定窗口;收着的直接退
-    if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) process.once('exit', () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: LOCAL_UNIT.id }) })
-    // 走正常退出:没存的字照样落盘、引擎照样停好。那两道「还有事没做完」的问询跳过:点了取消就等于没锁
-    quitGuards.pass()
-    syncGatePassed = true
-    isQuitting = true
-    // 先收起窗口(停引擎要几秒,这期间接着打的字存不下来),再让页面照「要离开了」把笔记、数据库、画板没存的都写盘:
-    // 下面的退出链用 app.exit 收尾,页面收不到 beforeunload
-    const windows = BrowserWindow.getAllWindows()
-    void hideWindows(mainWindow).catch(() => {}).then(() => Promise.race([
-      Promise.allSettled(windows.filter((w) => !w.isDestroyed()).map((w) => w.webContents.executeJavaScript("void window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"))),
-      new Promise((r) => setTimeout(r, 2_000)),
-    ])).then(() => { setTimeout(() => app.quit(), 500) })
-  },
+  onLocked: (reason) => { if (!isQuitting) orgLockExit?.lock(reason) },
   log: (m) => console.log(m),
 }) : null
-if (orgLock) app.on('browser-window-focus', () => { if (orgLockLive) void orgLock.check(10 * 60_000) })
+/** 开着的时候发现该锁:停下来、换成锁定窗口(orgLockExit.ts)。远程访问不用另停:文件夹 Unit 本来就不开(refreshUnitHost)。 */
+const orgLockExit: OrgLockExit | null = orgLock && LOCAL_UNIT ? createOrgLockExit({
+  look: orgLock.look,
+  visible: () => BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible()),
+  close: [
+    // 那两道「还有事没做完」的问询跳过:点了取消就等于没锁。isQuitting 也让引擎不再被拉起
+    () => { isQuitting = true; syncGatePassed = true; quitGuards.pass() },
+    () => contentFlush.seal(), () => deferredEngineRestart.cancel(), closeTerminals, () => mcpLifecycle.close(), () => unitSwitch?.refuseAtLaunch(),
+  ],
+  // 在跑的任务照引擎自己的中止流程收尾;不写 app_quit:重新加入后不自动接着跑,退出时也不往云端推
+  stopEngine: () => backend.stop(),
+  hide: () => hideWindows(mainWindow),
+  // 退出链用 app.exit 收尾,页面收不到离开事件:在还活着的页面上先发一遍,各处照「要离开了」把没存的写盘,再留半秒写完
+  save: async () => {
+    await Promise.allSettled(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) =>
+      w.webContents.executeJavaScript("void ['beforeunload', 'pagehide'].forEach((e) => window.dispatchEvent(new Event(e, { cancelable: true })))")))
+    await new Promise((r) => setTimeout(r, 500))
+  },
+  quit: () => app.quit(),
+  onExit: (fn) => { process.once('exit', fn) },
+  openLockWindow: () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: LOCAL_UNIT.id }) },
+  kill: () => { process.kill(process.pid, 'SIGKILL') },
+  log: (m) => console.log(m),
+}) : null
+if (orgLock) app.on('browser-window-focus', () => { if (orgLockExit?.live()) void orgLock.check(10 * 60_000) })
 function seedMainLocale(): void {
   initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
   uiLocale.seed()
@@ -397,7 +403,7 @@ async function orgLockGate(): Promise<boolean> {
   if (!orgLock || !LOCAL_UNIT?.marker.org) return false
   const first = await orgLock.check(0, 4_000)
   const { reason } = first
-  if (!reason) { orgLockLive = true; return false }
+  if (!reason) { orgLockExit?.start(); return false }
   console.log(`[org-lock] locked: ${reason}`)
   unitSwitch?.refuseAtLaunch()
   if (LOCAL_UNIT_ARGS.background) { app.exit(0); return true }
@@ -431,7 +437,7 @@ async function orgLockGate(): Promise<boolean> {
 /** 一直开着不动窗口的也要核对:半小时一次,睡眠醒来等网络恢复后补一次。 */
 function watchOrgMembership(): void {
   if (!orgUnitWatch && !orgLock) return
-  const check = (): void => { void orgUnitWatch?.check(); if (orgLockLive) void orgLock?.check() }
+  const check = (): void => { void orgUnitWatch?.check(); if (orgLockExit?.live()) void orgLock?.check() }
   setInterval(check, 30 * 60_000)
   powerMonitor.on('resume', () => { setTimeout(check, 8_000) })
 }
@@ -454,6 +460,7 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   place: () => (mainWindow && !mainWindow.isDestroyed() ? windowPlace(mainWindow) : null),
   hide: async () => { hiddenForSwitch = await hideWindows(mainWindow); unitCompanion?.windowChanged() },
   show: async (place) => {
+    if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow()
@@ -544,7 +551,7 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
     const a = await readRestartActivity(st.url, backend.getToken())
     return !a.unknown && !a.tasks && !a.processes
   },
-  recheckOrg: () => { if (orgLockLive && !orgLock?.look()) void orgLock?.check() },
+  recheckOrg: () => { if (orgLockExit?.live() && !orgLock?.look()) void orgLock?.check() },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
 ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
@@ -587,11 +594,14 @@ else if (LOCAL_UNIT) {
 if (process.platform === 'win32') app.setAppUserModelId(LOCAL_UNIT ? localUnitAppUserModelId(LOCAL_UNIT.id) : app.isPackaged ? PRODUCT.appId : `${PRODUCT.appId}.dev`)
 app.on('second-instance', (_e, argv, cwd) => {
   if (LOCAL_UNIT) {
-    // 装更新前默认那台发来的退出请求:走正常退出(退出前确认照旧)
-    if (argv.includes(LOCAL_UNIT_QUIT_ARG)) { isQuitting = true; app.quit(); return }
-    if (argv.includes(LOCAL_UNIT_BACKGROUND_ARG)) return // 个人那份要它在后台跑:已经在跑了
-    forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)])
-    if (!unitSwitch?.receive()) showMainWindow()
+    unitSecondInstance(argv, {
+      quitArg: LOCAL_UNIT_QUIT_ARG, backgroundArg: LOCAL_UNIT_BACKGROUND_ARG,
+      quit: () => { isQuitting = true; app.quit() },
+      blocked: () => !!orgLockExit?.blocked(),
+      forward: () => forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)]),
+      receive: () => !!unitSwitch?.receive(),
+      showMain: () => showMainWindow(),
+    })
     return
   }
   // Space 桌面快捷方式(win/linux 带着 forsion://space/<id>?window=standalone 二启):只开那个 Space 的窗,主窗不出来。
@@ -2759,6 +2769,7 @@ async function readVoiceCallActive(): Promise<boolean | null> {
 }
 
 function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
+  if (orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
   unitSwitch?.stay()
   bringBackHidden()
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
@@ -4510,7 +4521,7 @@ app.whenReady().then(async () => {
     events: ipcMain,
     broadcast: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
-      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check(); if (orgLockLive) void orgLock?.check() }
+      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check(); if (orgLockExit?.live()) void orgLock?.check() }
     },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
@@ -4585,7 +4596,7 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, (gap) => { if (orgLockLive) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, (gap) => { if (orgLockExit?.live()) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : rawFn
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
