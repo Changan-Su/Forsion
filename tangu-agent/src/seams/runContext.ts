@@ -49,6 +49,8 @@ export interface StandInDomain {
   library: string[];
   /** 读写根:分身自己的文件夹 + 这次会话的工作目录(通道配置的工作区)。 */
   roots: string[];
+  /** Only on a run of a workspace task, or on the chat turn that may start one (workspace/runs.ts). */
+  workspace?: import('../workspace/runs.js').WorkspaceDomain;
 }
 
 const als = new AsyncLocalStorage<RunCtx>();

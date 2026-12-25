@@ -63,6 +63,7 @@ import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
 import { UNREADABLE, modeEntryDenied, modeGrant, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -206,10 +207,10 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const archived = req.query.archived === 'true';
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 200), 500)); // floor:非整数插进 LIMIT 会成非法 SQL
     await recoverTeamOutputs(req.params.id, userId);
-    // kind = 'user' 排除 Special Agent（historian/muse）工作会话——它们隔离不进会话列表。
+    // 排除 Special Agent(historian/muse)工作会话——它们隔离不进会话列表。工作间任务的会话只在这里给主人看,别的读历史的入口都只认 kind='user'。
     const rows = await query<any[]>(
       `SELECT ${SESSION_COLS} FROM chat_sessions
-       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind = 'user'
+       WHERE user_id = ? AND app_id = ? AND archived = ? AND kind IN ('user', '${WORKSPACE_KIND}')
        ORDER BY updated_at DESC LIMIT ${limit}`,
       [userId, profile.appId, archived],
     );

@@ -25,6 +25,10 @@ const suites = {
     'test/multiAccountLeak.tickets.test.ts', 'test/confinedFs.race.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
+    // 工作间命令行:真起进程去读主人的文件、连网、改写目录,都要被拒;没有沙箱就不给命令行
+    'src/sandbox/workspaceSandbox.test.ts', 'src/sandbox/workspaceSandbox.selftest.test.ts',
+    // 工作间的活:副本里的 git 配置和钩子不生效,推送只推主人看过的那个提交;同一件活只做一次;模型拿不到工作间以外的工具和文件
+    'src/workspace/gitCopy.test.ts', 'src/workspace/tasks.test.ts', 'src/workspace/toolSurface.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',

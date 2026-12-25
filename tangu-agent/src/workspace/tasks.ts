@@ -1,0 +1,810 @@
+/**
+ * Work that someone hands over through a channel, done in a folder of the owner.
+ *
+ *   message with a grant ─ offer() ─> the chat turn gets start_workspace_task ─ start ─> background run in its own session
+ *
+ * The chat turn stays a stand-in's turn and never sees the folder. The background run is the same stand-in with the folder of this
+ * one task and the tools of runs.ts. What leaves the folder waits for the owner inside the tool call that asked, so an answer is
+ * tied to exactly the arguments that were shown.
+ *
+ * One WorkspaceTasks per channel. Records are in taskStore.ts, text for people in taskText.ts.
+ */
+import { promises as fs, type Stats } from 'node:fs';
+import path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { checkWorkspaceRoot, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceShellCapability, type WorkspaceSandbox } from '../sandbox/workspaceSandbox.js';
+import { canonicalFuturePath } from '../sandbox/hostSandboxProtection.js';
+import { isInside } from '../sandbox/workspaceToolchain.js';
+import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
+import { abortRun } from '../services/agentLoop.js';
+import { subscribe, type AgentEvent } from '../services/eventBus.js';
+import { ownerAlive } from '../services/runOwner.js';
+import { remoteLocked } from '../services/remoteLock.js';
+import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant } from '../channels/types.js';
+import { branchNameProblem, commitFiles, commitLeftovers, commitTree, copyBytes, describeChange, describeCommits, differsFrom, dropWorkspaceRef, folderBytes, importCommits, isGitDirty, isGitRoot, prepareGitCopy, PushChanged, pushCommit, pushTarget, showChanges } from './gitCopy.js';
+import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
+import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceDomain, type WorkspaceHandle } from './runs.js';
+import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, type TaskRecord } from './taskStore.js';
+import { clip, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
+
+const MAX_RUNNING = 3;
+/** Queued and running together. */
+const MAX_OPEN = 20;
+const MAX_OPEN_EACH = 5;
+const GB = 2 ** 30;
+/** Disk for the copy of one task, for all copies kept, and what stays free on the computer. */
+const MAX_COPY = 5 * GB;
+const MAX_COPIES = 20 * GB;
+const KEEP_FREE = 5 * GB;
+/** A channel can ask for less. */
+const MAX_MINUTES = 30;
+/** Test commands kept for one version of the files. */
+const MAX_TESTS = 30;
+/** How often a card is asked again because its content changed while the owner was deciding. */
+const MAX_ROUNDS = 3;
+const MAX_STEPS = 200;
+const DAY = 24 * 60 * 60_000;
+const KEEP_MS = 7 * DAY;
+/** Cards of the owner stay open this long; the 30 minutes of work do not run meanwhile. */
+const OWNER_WAIT_MS = DAY;
+
+/** What the channel does for the tasks; the rest is engine code. */
+export interface TaskHost {
+  kind: string;
+  driver: ChannelDriver;
+  locale(): Locale;
+  createSession(input: { userId: string; modelId: string; title: string; cwd: string; agentSlug: string }): Promise<string>;
+  /** Creates and queues the run. `workspaceTask` goes into its input, without the restart recovery other runs get. */
+  startRun(input: { runId: string; sessionId: string; userId: string; modelId: string; agentSlug: string; accountId: string; peerId: string; cwd: string; message: string; workspaceTask: string }): Promise<void>;
+  /** null = no such run, false = it ended. */
+  runLive(runId: string): Promise<boolean | null>;
+  notifyOwner(userId: string, agentSlug: string, message: { zh: { title: string; body: string }; en: { title: string; body: string } }): Promise<boolean>;
+}
+export interface OfferInput {
+  grant: ChannelWorkspaceGrant;
+  accountId: string; peerId: string; userId: string; modelId: string; agentSlug: string; request: string; chatRunId: string;
+}
+
+interface Live {
+  rec: TaskRecord;
+  sandbox: WorkspaceSandbox | null;
+  /** Every sandbox that is not known to be stopped, the one above included. */
+  boxes: Set<WorkspaceSandbox>;
+  /** Work of the engine for this task that is still going on: a tool call, the start, the collecting at the end. */
+  busy: Set<Promise<unknown>>;
+  domain?: WorkspaceDomain;
+  stop: AbortController;
+  off: () => void;
+  timer: NodeJS.Timeout | null;
+  since: number;
+  lastStep: string;
+  /** Set once an outcome is decided (TaskRecord.ending); later ones are ignored. */
+  ending: boolean;
+  /** Resolves when everything is stopped and the outcome is reported. */
+  over?: Promise<void>;
+  settleCard?: (outcome: ChannelApprovalOutcome) => void;
+}
+
+const vaults = (): string[] => { const v = amadeusVaultPath(); return v ? [v] : []; };
+const GIT_REMOTE = /\bgit\b[^\n;&|]*\s(push|fetch|pull)\b/;
+const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The folder the owner picked, checked. Throws with a sentence for the owner. */
+export async function inspectWorkspaceFolder(folder: string): Promise<{ root: string; folder: string; git: boolean; dirty?: boolean }> {
+  if (!path.isAbsolute(folder)) throw new Error('A workspace needs an absolute folder path');
+  const root = await fs.realpath(folder);
+  if (await isGitRoot(root)) {
+    // Only read by the engine's own git; the work happens in a copy. The owner's private folders still stay out.
+    if (vaults().some((v) => isInside(canonicalFuturePath(v), root) || isInside(root, canonicalFuturePath(v)))) throw new Error('This folder holds notes and cannot be a workspace');
+    return { root, folder: path.basename(root), git: true, dirty: await isGitDirty(root) };
+  }
+  return { root: checkWorkspaceRoot(root, vaults()), folder: path.basename(root), git: false };
+}
+
+export class WorkspaceTasks {
+  private readonly live = new Map<string, Live>();
+  private readonly queue: string[] = [];
+  private readonly sending = new Set<string>();
+  private readonly retries = new Map<string, NodeJS.Timeout>();
+  private daily: NodeJS.Timeout | null = null;
+  /** Tasks of an earlier engine whose processes are being stopped. */
+  private readonly recovering = new Set<string>();
+  private detached = false;
+
+  constructor(private readonly host: TaskHost) {}
+  private get supported(): boolean { return !!this.host.driver.onTaskEvent && !!this.host.driver.sendApproval; }
+
+  // ── The chat turn ────────────────────────────────────────────────────────
+
+  /**
+   * Called before the chat run exists. `duplicate` = this message was handled before, start nothing. null = the grant is unusable, go on
+   * without a workspace. Otherwise bind() follows once the run row is written.
+   */
+  offer(input: OfferInput): 'duplicate' | { id: string } | null {
+    const g = input.grant;
+    if (!this.supported || typeof g?.taskKey !== 'string' || !g.taskKey || g.taskKey.length > 200 || typeof g.root !== 'string' || !path.isAbsolute(g.root)
+      || typeof g.requester?.id !== 'string' || !g.requester.id || (g.autonomy !== 'ask' && g.autonomy !== 'workspace')) return null;
+    const minutes = Number(g.maxMinutes ?? MAX_MINUTES);
+    const rec: TaskRecord = {
+      id: taskId(this.host.kind, g.taskKey), kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
+      requester: { id: g.requester.id, name: String(g.requester.name || g.requester.id).slice(0, 100) },
+      state: 'offered', engine: '', createdAt: Date.now(), source: g.root, git: false, shell: false,
+      maxMinutes: Number.isFinite(minutes) ? Math.min(MAX_MINUTES, Math.max(1, minutes)) : MAX_MINUTES, activeMs: 0,
+      userId: input.userId, modelId: input.modelId, agentSlug: input.agentSlug, request: input.request.slice(0, 40_000), chatRunId: input.chatRunId,
+      title: '', sandboxes: [], seq: 0, steps: 0, unsent: [],
+      grant: { root: g.root, autonomy: g.autonomy, ...(typeof g.ref === 'string' ? { ref: g.ref.slice(0, 2000) } : {}) },
+    };
+    return createTask(rec) ? { id: rec.id } : 'duplicate';
+  }
+  /** The chat run could not be created: the message may come again. */
+  withdraw(id: string): void { const rec = readTask(id); if (rec?.state === 'offered') removeTask(id); }
+  /** After `duplicate`: the engine died between taking the message and writing the chat run. Nothing ever ran, so the message may be offered again. */
+  async abandoned(taskKey: string): Promise<boolean> {
+    const rec = readTask(taskId(this.host.kind, taskKey));
+    if (rec?.state !== 'offered' || await ownerAlive(rec.engine) || await this.host.runLive(rec.chatRunId) !== null) return false;
+    this.withdraw(rec.id);
+    return true;
+  }
+
+  bind(id: string): void {
+    const rec = readTask(id);
+    if (rec?.state !== 'offered') return;
+    const runId = rec.chatRunId;
+    bindWorkspaceRun(runId, {
+      domain: { taskId: id, role: 'offer', folder: path.basename(rec.source), root: '', git: false, shell: false, online: false },
+      handle: { start: (input) => this.start(id, input) },
+    });
+    const off = subscribe(runId, (ev) => {
+      if (ev.type !== 'done' && ev.type !== 'error') return;
+      off();
+      bindWorkspaceRun(runId, null);
+      if (ev.payload?.interrupted) return; // picked up again after the restart, see start()
+      const now = readTask(id);
+      if (now?.state === 'offered') { now.state = 'closed'; now.finishedAt = Date.now(); saveTask(now); }
+    });
+  }
+
+  private async start(id: string, input: { title: string; brief: string }): Promise<string> {
+    const rec = readTask(id);
+    if (!rec || rec.state !== 'offered') return 'Error: the work for this message has already been started. Its result will be posted here.';
+    if (!input.title || !input.brief) return 'Error: title and brief are required.';
+    const theirs = [...this.live.values()].filter((l) => l.rec.requester.id === rec.requester.id).length;
+    if (theirs >= MAX_OPEN_EACH) return `Error: this was not started. This person already has ${theirs} pieces of work waiting or running here, which is the limit. Tell them to ask again when one is finished.`;
+    if (this.live.size >= MAX_OPEN) return `Error: this was not started. ${this.live.size} pieces of work are waiting or running on this computer, which is the limit. Tell the person to ask again later.`;
+    if (!await this.granted(rec)) return 'Error: this was not started, because the owner changed the workspace settings. Tell the person to ask the owner.';
+    try { const seen = await inspectWorkspaceFolder(rec.source); rec.source = seen.root; rec.git = seen.git; } catch (e: any) {
+      return `Error: the folder cannot be used: ${withoutPaths(String(e?.message || e), [rec.source])}. Tell the person that the owner has to check the workspace folder.`;
+    }
+    if (readTask(id)?.state !== 'offered') return 'Error: this work was cancelled.';
+    rec.title = clip(visible(this.clean(rec, input.title).replace(/\s+/g, ' ').trim()), 80);
+    rec.brief = input.brief;
+    this.emit(rec, 'queued');
+    this.live.set(id, this.fresh(rec));
+    this.queue.push(id);
+    this.pump();
+    return 'Started. It runs in the background and its result will be posted in this chat. Tell the person in one short sentence that you have started; do not promise a result.';
+  }
+
+  // ── Events ───────────────────────────────────────────────────────────────
+
+  private clean(rec: TaskRecord, text: string): string { return withoutPaths(text, [rec.root, rec.source, taskDir(rec.id), this.live.get(rec.id)?.sandbox?.scratch]); }
+
+  /** Moves the record to `state`, writes it, then sends. The event is in the file before anyone hears of it. */
+  private emit(rec: TaskRecord, state: ChannelTaskEvent['state'], extra: Pick<ChannelTaskEvent, 'step' | 'result'> = {}): void {
+    rec.state = state;
+    rec.seq += 1;
+    if (FINAL.has(state)) rec.finishedAt = Date.now();
+    rec.unsent.push({ taskKey: rec.taskKey, taskId: rec.id, title: rec.title, state, seq: rec.seq, ...extra });
+    saveTask(rec);
+    void this.send(rec);
+  }
+  private step(rec: TaskRecord, text: string): void {
+    const line = clip(this.clean(rec, text), 200);
+    const l = this.live.get(rec.id);
+    if (rec.steps >= MAX_STEPS || !l || l.lastStep === line || FINAL.has(rec.state)) return;
+    l.lastStep = line;
+    this.emit(rec, rec.state as ChannelTaskEvent['state'], { step: { index: rec.steps++, text: line } });
+  }
+  /** One at a time per task and in order. A failure keeps the event and tries again later. */
+  private async send(rec: TaskRecord, delay = 2_000): Promise<void> {
+    if (this.sending.has(rec.id) || this.detached) return;
+    this.sending.add(rec.id);
+    try {
+      while (rec.unsent.length && !this.detached) {
+        await this.host.driver.onTaskEvent!(rec.accountId, rec.peerId, rec.unsent[0]);
+        rec.unsent.shift();
+        saveTask(rec);
+      }
+    } catch {
+      if (this.detached) return;
+      clearTimeout(this.retries.get(rec.id));
+      const timer = setTimeout(() => { this.retries.delete(rec.id); void this.send(rec, Math.min(delay * 2, 60_000)); }, delay);
+      timer.unref();
+      this.retries.set(rec.id, timer);
+    } finally { this.sending.delete(rec.id); }
+  }
+
+  // ── Running ──────────────────────────────────────────────────────────────
+
+  private fresh(rec: TaskRecord): Live { return { rec, sandbox: null, boxes: new Set(), busy: new Set(), stop: new AbortController(), off: () => {}, timer: null, since: 0, lastStep: '', ending: false }; }
+  private pump(): void {
+    for (const id of [...this.queue]) {
+      const l = this.live.get(id);
+      if (!l) { this.queue.splice(this.queue.indexOf(id), 1); continue; }
+      const others = [...this.live.values()].filter((o) => o !== l && !this.queue.includes(o.rec.id));
+      if (others.filter((o) => o.rec.state !== 'waiting_owner').length >= MAX_RUNNING) return;
+      if (!l.rec.git && others.some((o) => !o.rec.git && (isInside(o.rec.source, l.rec.source) || isInside(l.rec.source, o.rec.source)))) continue; // worked on in place, one at a time
+      this.queue.splice(this.queue.indexOf(id), 1);
+      void this.track(l, this.launch(l)).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) })));
+    }
+  }
+
+  private async openSandbox(l: Live, extra: { proxyPort?: number } = {}): Promise<WorkspaceSandbox> {
+    const box = await openWorkspaceSandbox({ root: l.rec.root!, forbidden: vaults(), ...extra });
+    l.boxes.add(box);
+    l.rec.sandboxes.push(box.id); // before anything runs in it, so a restart finds what is left
+    try { saveTask(l.rec); } catch (e) { await this.closeSandbox(l, box); throw e; }
+    return box;
+  }
+  /** Throws while something in it may still run; then it stays on both lists and stopping is tried again when the task ends. */
+  private async closeSandbox(l: Live, box: WorkspaceSandbox): Promise<void> {
+    await box.dispose();
+    l.boxes.delete(box);
+    l.rec.sandboxes = l.rec.sandboxes.filter((id) => id !== box.id);
+  }
+
+  private track<T>(l: Live, work: Promise<T>): Promise<T> {
+    l.busy.add(work);
+    const gone = (): void => { l.busy.delete(work); };
+    work.then(gone, gone);
+    return work;
+  }
+
+  /** Asks the channel anew whether this person, folder and autonomy still stand, and looks whether the folder is still the same one. */
+  private async granted(rec: TaskRecord): Promise<boolean> {
+    const { driver } = this.host;
+    if (!rec.grant || !driver.workspaceStillGranted) return true;
+    const grant = { root: rec.grant.root, autonomy: rec.grant.autonomy, requester: rec.requester, taskKey: rec.taskKey, maxMinutes: rec.maxMinutes, ...(rec.grant.ref ? { ref: rec.grant.ref } : {}) };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 15_000); });
+      return await Promise.race([Promise.resolve().then(() => driver.workspaceStillGranted!(rec.accountId, rec.peerId, grant)), late]) === true;
+    } catch { return false; } finally { clearTimeout(timer); }
+  }
+  private async sameFolder(rec: TaskRecord): Promise<boolean> {
+    return !rec.grant || (await fs.realpath(rec.grant.root).catch(() => '') === rec.source && await isGitRoot(rec.source) === rec.git);
+  }
+  /** Throws with a sentence for people when the copy would take too much room. */
+  private async reserveSpace(rec: TaskRecord): Promise<void> {
+    const size = (n: number): string => `${(n / GB).toFixed(1)} GB`;
+    const locale = this.host.locale();
+    const need = await copyBytes(rec.source);
+    if (need > MAX_COPY) throw new Error(say(locale, 'tooLarge', { x: size(need), m: size(MAX_COPY) }));
+    const disk = await fs.statfs(taskDir(rec.id));
+    const free = disk.bavail * disk.bsize;
+    if (free < need + KEEP_FREE) throw new Error(say(locale, 'diskFull', { x: size(free), m: size(need) }));
+    const kept = listTasks().reduce((n, r) => n + (r.id === rec.id ? 0 : r.bytes ?? 0), 0); // no await from here: two tasks that start together count each other
+    if (kept + need > MAX_COPIES) throw new Error(say(locale, 'copiesFull', { x: size(kept), m: size(MAX_COPIES) }));
+    rec.bytes = need;
+    saveTask(rec);
+  }
+
+  private async launch(l: Live): Promise<void> {
+    const { rec } = l;
+    const locale = this.host.locale();
+    const again = !!rec.sessionId;
+    const allowed = async (): Promise<boolean> => {
+      if (await this.granted(rec) && await this.sameFolder(rec)) return !l.ending;
+      void this.end(l, 'cancelled', say(locale, 'grantGone'));
+      return false;
+    };
+    if (!await allowed()) return;
+    this.startClock(l);
+    this.emit(rec, 'running', { step: rec.steps < MAX_STEPS ? { index: rec.steps++, text: say(locale, again ? 'continued' : rec.git ? 'prepare' : 'begin') } : undefined });
+    if (!again) {
+      rec.shell = (await workspaceShellCapability()).shell;
+      if (rec.git) {
+        await this.reserveSpace(rec);
+        const made = await prepareGitCopy({ source: rec.source, dir: taskDir(rec.id), author: rec.agentSlug, branch: `task/${rec.id.slice(0, 8)}`, signal: l.stop.signal });
+        rec.root = made.copy; rec.base = made.base; rec.ownerBranch = made.branch;
+      } else rec.root = rec.source;
+    }
+    if (l.ending) return;
+    if (rec.shell) l.sandbox = await this.openSandbox(l);
+    if (l.ending) return;
+    if (again && rec.git && l.sandbox) await runCommand(l.sandbox, { command: 'rm -f .git/index.lock .git/HEAD.lock' }, l.stop.signal); // left by the git that the time limit ended
+    rec.sessionId ??= await this.host.createSession({ userId: rec.userId, modelId: rec.modelId, title: rec.title, cwd: rec.root!, agentSlug: rec.agentSlug });
+    const runId = randomUUID();
+    rec.runId = runId;
+    saveTask(rec);
+    if (!await allowed()) return; // making the copy took time
+    l.domain = { taskId: rec.id, role: 'work', folder: path.basename(rec.source), root: rec.root!, git: rec.git, shell: rec.shell, online: rec.shell && rec.git && process.platform === 'darwin' };
+    bindWorkspaceRun(runId, { domain: l.domain, handle: this.handle(l) });
+    l.off = subscribe(runId, (ev) => this.onRunEvent(l, ev));
+    await this.host.startRun({
+      runId, sessionId: rec.sessionId, userId: rec.userId, modelId: rec.modelId, agentSlug: rec.agentSlug, accountId: rec.accountId, peerId: rec.peerId, cwd: rec.root!, workspaceTask: rec.id,
+      message: again ? 'The time limit stopped you before. The owner lets you continue: finish the task from where the files are now.'
+        : `${rec.brief}\n\n---\nThe original message from ${rec.requester.name}:\n${rec.request}`,
+    });
+    if (l.ending) abortRun(runId);
+  }
+
+  private onRunEvent(l: Live, ev: AgentEvent): void {
+    if (l.ending || this.detached) return;
+    if (ev.type === 'tool_call') {
+      const name = String(ev.payload?.name ?? '');
+      let args = ev.payload?.arguments;
+      if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+      if (!l.rec.git && /^(write|edit|multi_edit|apply|delete|move|copy|workspace_delete)/.test(name)) l.rec.tests = undefined; // the tests saw an earlier version
+      const text = stepText(this.host.locale(), name, args ?? {});
+      if (text) this.step(l.rec, text);
+    } else if (ev.type === 'done') {
+      l.off();
+      void this.track(l, this.finish(l, closingText(ev.payload)));
+    } else if (ev.type === 'error') {
+      if (ev.payload?.interrupted) return; // the engine is exiting; the next start reports it
+      if (ev.payload?.aborted) void this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
+      else void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(ev.payload?.detail || ev.payload?.error || '') }));
+    }
+  }
+
+  /** A stop or a withdrawal still counts here: it ends whatever is being collected. */
+  private async finish(l: Live, content: string): Promise<void> {
+    const { rec } = l;
+    const { signal } = l.stop;
+    this.stopClock(l);
+    let numbers: Partial<NonNullable<ChannelTaskEvent['result']>> = {};
+    try {
+      await l.sandbox?.stopCommands();
+      if (rec.git) {
+        const sha = await this.takeCommits(l, rec.title);
+        const shown = rec.pushed?.sha ?? sha;
+        const change = shown ? await describeChange(taskDir(rec.id), rec.base!, shown, signal) : { files: 0, added: 0, removed: 0 };
+        numbers = { files: change.files, added: change.added, removed: change.removed, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : { pushed: false }), tests: await this.testsOf(rec, shown, signal) };
+      } else numbers = { tests: await this.testsOf(rec, null) };
+    } catch (e: any) {
+      void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) }));
+      return;
+    }
+    const ran = numbers.tests === 'passed' || numbers.tests === 'failed' ? `\n\n${this.testLines(rec, numbers.tests).join('\n')}` : '';
+    void this.end(l, 'done', `${clip(content.trim() || say(this.host.locale(), 'noText'), 8000 - ran.length)}${ran}`, numbers);
+  }
+
+  /** The only way a task stops. The first outcome counts and is on disk before anything is stopped; it is reported when everything the task started is gone. */
+  private end(l: Live, state: NonNullable<TaskRecord['ending']>['state'], text: string, extra?: NonNullable<TaskRecord['ending']>['extra']): Promise<void> {
+    if (l.over) return l.over;
+    const { rec } = l;
+    l.ending = true;
+    if (l.domain) l.domain.closed = true;
+    this.stopClock(l);
+    rec.ending = { state, text: clip(this.clean(rec, text), 8000), ...(extra ? { extra } : {}) };
+    this.trySave(rec);
+    l.off();
+    l.stop.abort();
+    l.settleCard?.('cancelled');
+    this.release(l);
+    return l.over = this.windDown(l);
+  }
+  private trySave(rec: TaskRecord): void { try { saveTask(rec); } catch (e: any) { console.warn(`[workspace] task ${rec.id}: ${e?.message || e}`); } }
+  private release(l: Live): void {
+    const { runId, ending } = l.rec;
+    if (!runId) return;
+    if (ending?.state !== 'done') abortRun(runId);
+    bindWorkspaceRun(runId, null);
+  }
+  private async windDown(l: Live): Promise<void> {
+    const { rec } = l;
+    const stopping = (): void => this.step(rec, say(this.host.locale(), 'stopping'));
+    const slow = setTimeout(stopping, 3_000);
+    try {
+      for (let wait = 1_000; ; wait = Math.min(wait * 2, 60_000)) {
+        try {
+          await Promise.all([...l.boxes].map((box) => box.stop()));
+          await Promise.allSettled([...l.busy]);
+          for (const box of [...l.boxes]) await this.closeSandbox(l, box); // also one that was being opened meanwhile
+          if (!l.busy.size) break;
+        } catch (e: any) {
+          console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`);
+          stopping();
+          await new Promise<void>((resolve) => { setTimeout(resolve, wait).unref(); });
+        }
+        if (this.detached) return; // the record has the outcome; the next start goes on from there
+      }
+    } finally { clearTimeout(slow); }
+    l.off();
+    this.release(l); // the run may have come up while the task was ending
+    if (rec.git && rec.root) rec.bytes = await Promise.race([folderBytes([taskDir(rec.id)]), new Promise<undefined>((resolve) => { setTimeout(resolve, 10_000, undefined).unref(); })]).catch(() => undefined) ?? rec.bytes;
+    this.live.delete(rec.id);
+    this.report(rec);
+    this.pump();
+  }
+  /** Sends the outcome that end() decided. */
+  private report(rec: TaskRecord): void {
+    const { state, text, extra } = rec.ending!;
+    delete rec.ending;
+    this.emit(rec, state, { result: { text, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : {}), ...extra } });
+  }
+
+  private startClock(l: Live): void {
+    if (l.timer || l.ending) return;
+    l.since = Date.now();
+    l.timer = setTimeout(() => {
+      this.stopClock(l);
+      void this.end(l, 'timed_out', say(this.host.locale(), 'timedOut', { x: l.rec.maxMinutes }));
+    }, Math.max(0, l.rec.maxMinutes * 60_000 - l.rec.activeMs));
+  }
+  private stopClock(l: Live): void {
+    if (!l.timer) return;
+    clearTimeout(l.timer);
+    l.timer = null;
+    l.rec.activeMs += Date.now() - l.since;
+  }
+
+  // ── Asking the owner ─────────────────────────────────────────────────────
+
+  /** One question, one card; its text is already without the paths of this computer. Whatever happens to the task meanwhile, only an explicit approval of this card is a yes. */
+  private async ask(l: Live, card: { toolName: string; args: unknown; preview: string; change?: ChannelTaskChange }, signal?: AbortSignal): Promise<'approved' | string> {
+    const { rec } = l;
+    if (l.ending || signal?.aborted) return 'Error: this task has ended.';
+    const approvalId = randomUUID();
+    const wasRunning = rec.state === 'running';
+    this.stopClock(l);
+    if (wasRunning) this.emit(rec, 'waiting_owner');
+    const full: ChannelApprovalCard = {
+      approvalId, runId: rec.runId!, toolName: card.toolName, arguments: JSON.stringify(card.args), preview: card.preview, localOnly: false, ownerOnly: true, taskKey: rec.taskKey,
+      ...(card.change ? { change: card.change } : {}),
+    };
+    const outcome = await new Promise<ChannelApprovalOutcome>((resolve) => {
+      let open = true;
+      const settle = (o: ChannelApprovalOutcome, answered = false): void => {
+        if (!open) return;
+        open = false;
+        clearTimeout(timer);
+        l.settleCard = undefined;
+        signal?.removeEventListener('abort', onAbort);
+        if (!answered) void Promise.resolve().then(() => this.host.driver.settleApproval?.(rec.accountId, rec.peerId, approvalId, o)).catch(() => { /* the card is over either way */ });
+        resolve(o);
+      };
+      const onAbort = (): void => settle('cancelled');
+      const timer = setTimeout(() => settle('timeout'), OWNER_WAIT_MS);
+      timer.unref();
+      l.settleCard = settle;
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const respond = (action: ChannelApprovalAction): boolean => {
+        if (!open || l.ending) return false;
+        if (action === 'approve') { let locked = true; try { locked = remoteLocked(); } catch { /* unknown counts as locked */ } if (locked) return false; }
+        settle(action === 'approve' ? 'approved' : 'rejected', true);
+        return true;
+      };
+      void Promise.resolve().then(() => this.host.driver.sendApproval!(rec.accountId, rec.peerId, full, respond)).then((r) => { if (!r?.ok) settle('undelivered'); }, () => settle('undelivered'));
+    });
+    if (l.ending) return 'Error: this task has ended.';
+    if (wasRunning) { this.emit(rec, 'running'); this.startClock(l); }
+    if (outcome === 'approved') return 'approved';
+    return outcome === 'rejected' ? 'The owner declined this. Do not try to reach the same result another way.'
+      : outcome === 'timeout' ? 'The owner did not answer within a day, so this was not done.' : 'The question could not be delivered to the owner, so this was not done.';
+  }
+
+  // ── Tools ────────────────────────────────────────────────────────────────
+
+  private handle(l: Live): WorkspaceHandle {
+    const alive = <T extends unknown[]>(fn: (...args: T) => Promise<string>) => async (...args: T): Promise<string> => (l.ending ? 'Error: this task has ended.' : this.withoutFolders(l, await this.track(l, fn(...args))));
+    return {
+      run: alive(async (input: CommandInput) => {
+        // A plain folder has no version to compare with: another command makes what passed before worthless. What failed stays failed.
+        if (!l.rec.git && !input.test && l.rec.tests) l.rec.tests.runs = l.rec.tests.runs.filter((t) => !t.passed);
+        const r = await runCommand(l.sandbox!, input, l.stop.signal);
+        if (input.test && input.command && !l.ending) await this.noteTest(l, input.command, r.code === 0 && !r.stopped);
+        return l.rec.git && GIT_REMOTE.test(input.command) ? `${r.text}\n[This copy has no remote. To push, call workspace_push with the name of the new branch; it asks the owner and then pushes.]` : r.text;
+      }),
+      runOnline: alive((input) => this.runOnline(l, input)),
+      changes: alive(async (input) => clipMiddle(await showChanges({ sandbox: l.sandbox, dir: taskDir(l.rec.id), base: l.rec.base!, head: l.rec.head, path: input.path, signal: l.stop.signal }))),
+      push: alive((input) => this.push(l, input)),
+      remove: alive((input) => this.remove(l, input)),
+    };
+  }
+  /** The model may name its own folder; what it reads back should not teach it the rest of the disk. */
+  private withoutFolders(l: Live, text: string): string { return l.sandbox ? text.split(l.sandbox.scratch).join('$TMPDIR') : text; }
+
+  private async runOnline(l: Live, input: CommandInput & { hosts: unknown; reason: string }): Promise<string> {
+    const hosts = normalizeHosts(input.hosts);
+    if (!hosts?.length) return 'Error: name the exact public hosts, e.g. ["registry.npmjs.org"], without wildcards, addresses or ports.';
+    if (!input.command) return 'Error: command is required.';
+    const { rec } = l;
+    const locale = this.host.locale();
+    const answer = await this.ask(l, {
+      toolName: 'workspace_run_online', args: { command: input.command, hosts },
+      preview: this.clean(rec, [say(locale, 'cardOnline', { x: hosts.join(', ') }), visible(input.command, true), input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : ''].filter(Boolean).join('\n')),
+    }, input.signal);
+    if (answer !== 'approved') return answer;
+    const proxy = await startNetworkProxy(hosts);
+    let box: WorkspaceSandbox | null = null;
+    try {
+      box = await this.openSandbox(l, { proxyPort: proxy.port });
+      const r = await runCommand(box, input, l.stop.signal);
+      return proxy.refused.size ? `${r.text}\n\nRefused, because the owner did not approve them: ${[...proxy.refused].slice(0, 20).join(', ')}` : r.text;
+    } finally {
+      await proxy.close().catch(() => {});
+      if (box) await this.closeSandbox(l, box);
+    }
+  }
+
+  /** null = nothing was committed or changed. */
+  private async takeCommits(l: Live, message: string): Promise<string | null> {
+    const { rec } = l;
+    const dir = taskDir(rec.id);
+    const { signal } = l.stop;
+    if (l.sandbox) await commitLeftovers({ sandbox: l.sandbox, message, signal });
+    const sha = l.sandbox ? await importCommits({ sandbox: l.sandbox, dir, base: rec.base!, signal }) : await commitFiles({ dir, base: rec.base!, from: rec.head ?? rec.base!, message, signal });
+    if (sha) { rec.head = sha; saveTask(rec); }
+    return sha;
+  }
+  /** Each command counts with its last outcome on this version of the files, so a narrower run that passes does not hide the one that failed. */
+  private async noteTest(l: Live, command: string, passed: boolean): Promise<void> {
+    const { rec } = l;
+    const tree = rec.git ? await workingTree(l.sandbox!) : '';
+    const name = visible(command.trim(), true).replace(/\s*\n\s*/g, ' ; ');
+    const others = rec.tests?.tree === tree ? rec.tests.runs.filter((t) => t.command !== name) : [];
+    const runs = [...others, { command: name, passed }];
+    if (runs.length > MAX_TESTS) runs.splice(Math.max(0, runs.findIndex((t) => t.passed)), 1);
+    rec.tests = { tree, runs };
+  }
+  /** What the owner and the chat read about the tests: every command and how it ended. */
+  private testLines(rec: TaskRecord, tests: 'passed' | 'failed' | 'not_run'): string[] {
+    const locale = this.host.locale();
+    if (tests === 'not_run') return [say(locale, 'testsNone')];
+    const runs = [...rec.tests!.runs].sort((a, b) => Number(a.passed) - Number(b.passed));
+    const line = (t: { command: string; passed: boolean }): string => this.clean(rec, say(locale, t.passed ? 'testsPassed' : 'testsFailed', { x: clip(t.command, 200) }));
+    return [...runs.slice(0, 10).map(line), ...(runs.length > 10 ? [say(locale, 'more', { x: runs.length - 10 })] : [])];
+  }
+  /** A test run counts only for exactly the files it saw. */
+  private async testsOf(rec: TaskRecord, sha: string | null, signal?: AbortSignal): Promise<'passed' | 'failed' | 'not_run'> {
+    if (!rec.tests?.runs?.length || (rec.git && (!sha || await commitTree(taskDir(rec.id), sha, signal) !== rec.tests.tree))) return 'not_run';
+    return rec.tests.runs.every((t) => t.passed) ? 'passed' : 'failed';
+  }
+
+  private async push(l: Live, input: { branch: string; message: string; signal?: AbortSignal }): Promise<string> {
+    const { rec } = l;
+    const problem = branchNameProblem(input.branch, rec.ownerBranch ?? '');
+    if (problem) return `Error: ${problem}`;
+    const dir = taskDir(rec.id);
+    const ownerBranch = rec.ownerBranch ?? '';
+    const { signal } = l.stop;
+    const locale = this.host.locale();
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      try {
+        const target = await pushTarget(rec.source, ownerBranch);
+        const sha = await this.takeCommits(l, input.message);
+        if (!sha) return 'There is nothing to push: the files are the same as at the start.';
+        const message = this.clean(rec, await describeCommits(dir, rec.base!, sha, signal));
+        const change: ChannelTaskChange = { ...await describeChange(dir, rec.base!, sha, signal), branch: input.branch, tests: await this.testsOf(rec, sha, signal), remote: target.shown, commit: sha, message };
+        const answer = await this.ask(l, {
+          toolName: 'workspace_push', args: { remote: target.shown, branch: input.branch, commit: sha, message }, change,
+          preview: [
+            ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
+            ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
+            ...this.testLines(rec, change.tests),
+            ...change.names,
+          ].join('\n'),
+        }, input.signal);
+        if (answer !== 'approved') return answer;
+        // The approval is for this commit and this address. If either is another one now, it counts for nothing and the owner sees a new card.
+        if (await this.takeCommits(l, input.message) !== sha) continue;
+        await pushCommit({ source: rec.source, dir, id: rec.id, sha, branch: input.branch, ownerBranch, target, signal });
+        rec.pushed = { branch: input.branch, sha };
+        saveTask(rec);
+        return `Pushed to the new branch ${input.branch}: ${change.files} files, +${change.added} -${change.removed}. Tests on this version: ${change.tests}.`;
+      } catch (e: any) {
+        if (!(e instanceof PushChanged)) return l.ending ? 'Error: this task has ended.' : `Error: ${this.clean(rec, String(e?.message || e))}`;
+      }
+    }
+    return 'Error: the commits or the address of the remote kept changing while the owner was deciding. Nothing was pushed.';
+  }
+
+  private async remove(l: Live, input: { path: string; reason: string; signal?: AbortSignal }): Promise<string> {
+    const { rec } = l;
+    const root = rec.root!;
+    const find = async (): Promise<{ full: string; seen: string; names: string[] }> => {
+      const asked = path.resolve(root, input.path);
+      const full = path.join(await fs.realpath(path.dirname(asked)), path.basename(asked)); // the entry itself may be a link: then the link goes, not its target
+      if (!input.path || full === root || !isInside(full, root)) throw new Error('the path is outside the workspace');
+      const seen: string[] = [];
+      const names: string[] = [];
+      const note = (rel: string, st: Stats): void => { seen.push(`${rel}\0${st.dev}\0${st.ino}\0${st.size}\0${st.mtimeMs}`); if (seen.length > 5000) throw new Error('this folder holds too many files, delete it in parts'); };
+      const walk = async (rel: string): Promise<void> => {
+        const st = await fs.lstat(path.join(full, rel));
+        note(rel, st);
+        if (rel) names.push(visible(rel + (st.isDirectory() ? path.sep : '')));
+        if (st.isDirectory()) for (const name of (await fs.readdir(path.join(full, rel))).sort()) await walk(path.join(rel, name));
+      };
+      await walk('');
+      return { full, seen: seen.join('\n'), names };
+    };
+    const locale = this.host.locale();
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const before = await find();
+      const rel = path.relative(root, before.full);
+      const answer = await this.ask(l, {
+        toolName: 'workspace_delete', args: { path: rel, entries: before.names.length + 1 },
+        preview: this.clean(rec, [
+          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) }), ...before.names.slice(0, 30).map((name) => `    ${name}`),
+          before.names.length > 30 ? `    ${say(locale, 'more', { x: before.names.length - 30 })}` : '', input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : '',
+        ].filter(Boolean).join('\n')),
+      }, input.signal);
+      if (answer !== 'approved') return answer;
+      const now = await find();
+      if (now.full !== before.full || now.seen !== before.seen) continue; // approved was something else
+      await fs.rm(before.full, { recursive: true });
+      return `Deleted ${rel}.`;
+    }
+    return 'Error: this kept changing while the owner was deciding, so nothing was deleted.';
+  }
+
+  // ── From the outside ─────────────────────────────────────────────────────
+
+  /** Works in every state. `unknown`: no such work here. The key is taken, so a message that still comes with it starts nothing; nothing is reported. */
+  async cancel(taskKey: string): Promise<'stopped' | 'over' | 'unknown'> {
+    const id = taskId(this.host.kind, taskKey);
+    const l = this.live.get(id);
+    if (l) {
+      const text = say(this.host.locale(), 'cancelled');
+      if (l.rec.ending?.state === 'timed_out') { l.rec.ending = { state: 'cancelled', text }; this.trySave(l.rec); } // or it could still be continued
+      const over = this.end(l, 'cancelled', text);
+      const stopped = l.rec.ending?.state === 'cancelled'; // otherwise the outcome was decided before the request came, and that is what gets reported
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([over, new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]); // what does not stop at once is reported later
+      clearTimeout(timer);
+      return stopped ? 'stopped' : 'over';
+    }
+    const rec = readTask(id);
+    if (rec) {
+      if (!rec.chatRunId) return 'unknown'; // taken by an earlier cancel
+      if (rec.state === 'offered') { // nobody has heard of this work yet, so there is nothing to report
+        bindWorkspaceRun(rec.chatRunId, null);
+        abortRun(rec.chatRunId);
+        rec.state = 'cancelled'; rec.finishedAt = Date.now();
+        saveTask(rec);
+        return 'stopped';
+      }
+      if (rec.state !== 'timed_out') return 'over';
+      this.emit(rec, 'cancelled', { result: { text: say(this.host.locale(), 'cancelled') } });
+      return 'stopped';
+    }
+    createTask({
+      id, kind: this.host.kind, taskKey, accountId: '', peerId: '', requester: { id: '', name: '' }, state: 'cancelled', engine: '', createdAt: Date.now(), finishedAt: Date.now(),
+      source: '', git: false, shell: false, maxMinutes: 0, activeMs: 0, userId: '', modelId: '', agentSlug: '', request: '', chatRunId: '', title: '', sandboxes: [], seq: 0, steps: 0, unsent: [],
+    });
+    return 'unknown';
+  }
+  /** After a time-out, with the time starting over. */
+  continue(taskKey: string): 'continued' | 'not_waiting' | 'unknown' {
+    const rec = readTask(taskId(this.host.kind, taskKey));
+    if (!rec?.chatRunId) return 'unknown';
+    if (rec.state !== 'timed_out' || this.live.has(rec.id)) return 'not_waiting';
+    clearTimeout(this.retries.get(rec.id));
+    rec.activeMs = 0;
+    delete rec.finishedAt;
+    this.live.set(rec.id, this.fresh(rec));
+    this.emit(rec, 'queued');
+    this.queue.push(rec.id);
+    this.pump();
+    return 'continued';
+  }
+  /** The channel was closed or an account disconnected. */
+  stopAll(accountId?: string): void {
+    for (const l of [...this.live.values()]) if (accountId === undefined || l.rec.accountId === accountId) void this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
+  }
+  /** The engine is exiting: commands end now, the records tell the next start what was going on. */
+  detach(): void {
+    this.detached = true;
+    if (this.daily) clearInterval(this.daily);
+    for (const t of this.retries.values()) clearTimeout(t);
+    this.recovering.clear();
+    for (const l of this.live.values()) { this.stopClock(l); l.off(); l.settleCard = undefined; for (const box of l.boxes) void box.stop().catch(() => {}); }
+  }
+
+  /** Once the channel is connected, and again after a reconnect. */
+  async startUp(): Promise<void> {
+    if (!this.supported) return;
+    this.detached = false;
+    if (!this.daily) { this.daily = setInterval(() => void this.cleanUp().catch(() => {}), DAY); this.daily.unref(); }
+    for (const rec of listTasks(this.host.kind)) {
+      if (this.live.has(rec.id)) continue;
+      if (rec.state === 'offered') {
+        if (workspaceRun(rec.chatRunId)) continue;
+        const run = await this.host.runLive(rec.chatRunId);
+        if (run) this.bind(rec.id);
+        else if (run === false && !await ownerAlive(rec.engine)) { rec.state = 'closed'; rec.finishedAt = Date.now(); saveTask(rec); }
+        continue;
+      }
+      const final = FINAL.has(rec.state);
+      if (final && !rec.sandboxes.length) { if (rec.unsent.length) void this.send(rec); continue; }
+      if (this.recovering.has(rec.id) || await ownerAlive(rec.engine)) continue; // another engine on this computer holds it
+      if (!final) { rec.ending ??= { state: 'failed', text: say(this.host.locale(), 'restarted') }; saveTask(rec); }
+      await this.recover(rec);
+    }
+    await this.cleanUp();
+  }
+  /** Work of an engine that is gone: it is over once nothing of it runs any more. Tried again until that is certain. */
+  private async recover(rec: TaskRecord, wait = 1_000): Promise<void> {
+    this.recovering.add(rec.id);
+    for (const id of [...rec.sandboxes]) {
+      try { await stopLeftoverWorkspaceProcesses(id); rec.sandboxes = rec.sandboxes.filter((x) => x !== id); } catch (e: any) { console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`); }
+    }
+    if (rec.sandboxes.length) {
+      if (wait === 1_000 && !FINAL.has(rec.state) && rec.steps < MAX_STEPS) this.emit(rec, rec.state as ChannelTaskEvent['state'], { step: { index: rec.steps++, text: say(this.host.locale(), 'stopping') } });
+      const timer = setTimeout(() => { this.retries.delete(`stop:${rec.id}`); void this.recover(rec, Math.min(wait * 2, 60_000)).catch(() => {}); }, wait);
+      timer.unref();
+      this.retries.set(`stop:${rec.id}`, timer);
+      return;
+    }
+    this.recovering.delete(rec.id);
+    if (rec.ending) this.report(rec); else { saveTask(rec); void this.send(rec); }
+  }
+  private async cleanUp(): Promise<void> {
+    for (const rec of listTasks(this.host.kind)) {
+      if (!rec.finishedAt || !FINAL.has(rec.state) || this.live.has(rec.id) || rec.sandboxes.length) continue;
+      const age = Date.now() - rec.finishedAt;
+      if (age < KEEP_MS - DAY) continue;
+      const kept = rec.pushed?.sha ?? rec.base;
+      const unpushed = !!rec.noticeAt || (!!rec.head && rec.head !== rec.pushed?.sha) || (rec.git && !!kept && await differsFrom(taskDir(rec.id), kept));
+      if (unpushed && !rec.noticeAt) {
+        const text = (l: Locale): { title: string; body: string } => ({ title: say(l, 'cleanTitle', { x: rec.title }), body: say(l, 'cleanBody', { p: path.join(taskDir(rec.id), 'copy') }) });
+        if (await this.host.notifyOwner(rec.userId, rec.agentSlug, { zh: text('zh'), en: text('en') })) { rec.noticeAt = Date.now(); saveTask(rec); }
+        continue; // not told = not removed
+      }
+      if (age < KEEP_MS || (unpushed && Date.now() - rec.noticeAt! < DAY)) continue;
+      if (rec.git && rec.pushed) await dropWorkspaceRef(rec.source, rec.id);
+      removeTask(rec.id);
+    }
+  }
+}
+
+// ── Commands ─────────────────────────────────────────────────────────────────
+
+/** What the agent said after its last tool call. The notes it made along the way are the steps, not the result. */
+function closingText(done: any): string {
+  const text = String(done?.content ?? '');
+  const last = Array.isArray(done?.toolOffsets) ? Math.max(0, ...done.toolOffsets.map((t: any) => Number(t?.offset) || 0)) : 0;
+  return text.slice(last).trim() ? text.slice(last) : text;
+}
+
+/** The start and the end of a long text; errors are usually at the end. */
+function clipMiddle(text: string, max = 32_000): string {
+  return text.length <= max ? text : `${text.slice(0, max / 4)}\n\n[${text.length - max} characters left out]\n\n${text.slice(-(max * 3) / 4)}`;
+}
+
+/** Runs one command to its end. What it left in the background is ended too, so nothing of the task runs while engine code opens the folder. */
+async function runCommand(box: WorkspaceSandbox, input: CommandInput, stop: AbortSignal): Promise<{ code: number | null; text: string; stopped: boolean }> {
+  if (!input.command) return { code: null, text: 'Error: command is required.', stopped: true };
+  const child: ChildProcess = box.shell(input.command);
+  let out = '';
+  child.stdin?.on('error', () => { /* it did not read its input */ });
+  child.stdin?.end();
+  child.stdout!.setEncoding('utf8').on('data', (d) => { out += d; });
+  child.stderr!.setEncoding('utf8').on('data', (d) => { out += d; });
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  const ended = new Promise<string | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', () => resolve(null));
+    const timer = setTimeout(() => resolve('it reached its time limit'), input.timeoutMs ?? 300_000);
+    void closed.then(() => clearTimeout(timer));
+    for (const s of [stop, input.signal]) s?.addEventListener('abort', () => resolve('the task was stopped'), { once: true });
+    if (stop.aborted || input.signal?.aborted) resolve('the task was stopped');
+  });
+  let reason = await ended;
+  const code = child.exitCode;
+  await box.stopCommands();
+  await closed;
+  reason = box.stopReason() ?? reason;
+  const text = clipMiddle(out.trimEnd());
+  return { code, stopped: !!reason, text: `${text}${text ? '\n\n' : ''}${reason ? `[Stopped: ${reason}]` : `[Exit code ${code ?? 'unknown'}]`}` };
+}
+
+/** Tree id of everything git would commit now, without touching the index of the copy. Empty when it cannot be told, which never matches a commit. */
+async function workingTree(box: WorkspaceSandbox): Promise<string> {
+  const index = q(path.join(box.scratch, 'tangu-index'));
+  const r = await runCommand(box, { command: `rm -f ${index}; cp .git/index ${index}; export GIT_INDEX_FILE=${index}; git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A && echo "tree $(git write-tree)"`, timeoutMs: 120_000 }, new AbortController().signal);
+  return /^tree ([0-9a-f]{40,64})$/m.exec(r.text)?.[1] ?? '';
+}

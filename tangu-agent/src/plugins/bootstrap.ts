@@ -67,6 +67,8 @@ import type {
   TanguPluginContext,
   TanguSdk,
 } from './types.js';
+import { inspectWorkspaceFolder } from '../workspace/tasks.js';
+import { workspaceShellCapability } from '../sandbox/workspaceSandbox.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { HostServices } from '../seams/hostServices.js';
 import type { CloudBrainServices } from '../seams/cloudBrain.js';
@@ -175,6 +177,9 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
   const translateTool = (name: string) => { ownedToolNames(); return toolAliases.get(name) || name; };
   const runs = createPluginRuns(id, () => !inst.disposed, off => inst.runtimeDisposers.push(off), ownedToolNames);
   const automation = createPluginAutomation(id, () => !inst.disposed, () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().filter(t => t.capabilities?.automationSafe).map(t => t.name)));
+  /** 本条目注册的通道 kind;通道撤了 service() 会抛,用时先看还在不在。 */
+  const ownKinds = new Set<string>();
+  const ownTasks = () => channelHub.kinds().filter((kind) => ownKinds.has(kind)).map((kind) => channelHub.service(kind).tasks);
   const live = (what: string): boolean => {
     if (!inst.disposed) return true;
     console.warn(`[tangu] 插件 ${id} 已停用,忽略迟到的${what}注册`);
@@ -282,9 +287,21 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     },
     registerChannel: (spec) => {
       // owner 取发现目录(同 registerScopedRoutes),不信插件自报。停用时 stopEntry 跑 runtimeDisposers 摘掉。
-      if (live('通道')) inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null }));
+      if (live('通道')) { ownKinds.add(spec.driver.kind); inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null })); }
     },
-    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true },
+    channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true },
+    channelWorkspace: {
+      capabilities: () => workspaceShellCapability(),
+      inspect: async (folder) => { const r = await inspectWorkspaceFolder(String(folder)); return { path: r.root, folder: r.folder, git: r.git, ...(r.dirty === undefined ? {} : { dirty: r.dirty }) }; },
+      cancelTask: async (key) => {
+        const found = await Promise.all(ownTasks().map((tasks) => tasks.cancel(String(key))));
+        return found.find((x) => x === 'stopped') ?? found.find((x) => x === 'over') ?? 'unknown';
+      },
+      continueTask: async (key) => {
+        const found = ownTasks().map((tasks) => tasks.continue(String(key)));
+        return found.find((x) => x === 'continued') ?? found.find((x) => x === 'not_waiting') ?? 'unknown';
+      },
+    },
     toolCapabilities: { approvalEdit: true },
     sdk: { ...sdk, runs: { ...runs, start: p => runs.start({ ...p, ...(p.toolNames ? { toolNames: p.toolNames.map(translateTool) } : {}) }) }, engines: pluginEngines,
       automation: {

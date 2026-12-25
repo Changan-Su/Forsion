@@ -178,7 +178,24 @@ export interface TanguPluginContext {
    */
   registerChannel(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段。老引擎没有这个键,且会静默忽略 multiPeer —— 依赖它的插件要先判,不然 peer 全被拒。 */
-  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true };
+  channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true; workspace: true };
+  /**
+   * Work done in a folder of the owner for someone in a channel of this plugin (ChannelInbound.workspace, ChannelDriver.onTaskEvent).
+   * Absent on engines without `channelCapabilities.workspace`.
+   */
+  channelWorkspace: {
+    /** Whether commands can be confined on this computer. `shell: false` = tasks get file tools only. */
+    capabilities(): Promise<{ shell: boolean; reason?: string }>;
+    /** Checks a folder before the owner's choice is saved. `path` is the resolved folder. Rejects with a reason to show. */
+    inspect(folder: string): Promise<{ path: string; folder: string; git: boolean; dirty?: boolean }>;
+    /**
+     * Stops the task and everything it started. `unknown`: this engine has no such task and will report nothing; the message starts
+     * nothing should it still arrive.
+     */
+    cancelTask(taskKey: string): Promise<'stopped' | 'over' | 'unknown'>;
+    /** Lets a task that ran out of time go on. `not_waiting`: it goes on already or has ended. `unknown`: its files are gone. */
+    continueTask(taskKey: string): Promise<'continued' | 'not_waiting' | 'unknown'>;
+  };
   /** 本引擎的工具声明认哪些档。approvalEdit = 认 capabilities.approval:'edit'(2026-11-26 起);老引擎没有这个键,
    *  会把 'edit' 当缺省(从不问)—— 想在老引擎上也守住「询问我批准」的插件先判它,不认就声明 'command'。 */
   toolCapabilities: { approvalEdit: true };
