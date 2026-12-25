@@ -70,7 +70,13 @@ async function open(browser, patched) {
   })
   // XUAN_ASSETS=<assets 目录>:量没发版的构建,或拿旧版对照
   const assets = process.env.XUAN_ASSETS && path.resolve(process.env.XUAN_ASSETS)
-  if (assets) await p.route('**/excalidraw/*.js', (r) => r.fulfill({ path: path.join(assets, path.basename(new URL(r.request().url()).pathname)), contentType: 'application/javascript' }))
+  if (assets) await p.route('**/excalidraw/*.js', (r) => {
+    const name = path.basename(new URL(r.request().url()).pathname)
+    let body = fs.readFileSync(path.join(assets, name), 'utf8')
+    // 宿主只认版本号和自带清单一致的 renderer:另一个版本的构建不改这一处,白板不会出现,看起来像加载超时
+    if (name === 'renderer.js') body = body.replace(/(ForsionXuanRenderer\s*=\s*\{\s*version:\s*)"[^"]+"/, `$1"${require('@forsion/xuan/manifest.json').version}"`)
+    return r.fulfill({ body, contentType: 'application/javascript' })
+  })
   if (!patched) await p.route('**/excalidraw/excalidraw.js', (r) => r.fulfill({ path: ORIGINAL, contentType: 'application/javascript' }))
   await p.goto(`${BASE}?board`, { timeout: 90_000 }) // 机器忙时 vite 首次打开要半分钟以上
   await p.waitForSelector(CANVAS, { timeout: 20000 })
@@ -439,7 +445,14 @@ async function clampAfterTwoFingers(s) {
   await settle(s.p)
   const back = await viewport(s.p)
   const moved = Math.hypot(out.x - r.start.x, out.y - r.start.y) * out.z
-  return { ok: moved > 200 && near({ x: back.x * back.z, y: 0 }, { x: left, y: 0 }) && back.y * back.z < 100, detail: `拖出 ${moved.toFixed(0)}px;纸左边 ${left.toFixed(0)} → ${(out.x * out.z).toFixed(0)} → 松手 ${(back.x * back.z).toFixed(0)},纸顶松手后在 ${(back.y * back.z).toFixed(0)}(缩放 ${view.z.toFixed(2)})` }
+  // 纸顶最低停在顶部工具栏下面 8px,再让出「新建页面」那 44px(Xuan 0.2.6 起;更早的版本停得更高)
+  const bar = await s.p.evaluate(() => {
+    const host = document.querySelector('.excalidraw').getBoundingClientRect()
+    const tops = [...document.querySelectorAll('.excalidraw .App-menu_top > *')].map((el) => el.getBoundingClientRect()).filter((b) => b.height && b.top < host.top + host.height / 2)
+    return Math.max(0, ...tops.map((b) => b.bottom - host.top))
+  })
+  const [from, top] = [out.y * out.z, back.y * back.z]
+  return { ok: moved > 200 && near({ x: back.x * back.z, y: 0 }, { x: left, y: 0 }) && top <= bar + 8 + 44 + 1.5, detail: `拖出 ${moved.toFixed(0)}px;纸左边 ${left.toFixed(0)} → ${(out.x * out.z).toFixed(0)} → 松手 ${(back.x * back.z).toFixed(0)};纸顶 ${from.toFixed(0)} → 松手 ${top.toFixed(0)},工具栏底边 ${bar.toFixed(0)}(缩放 ${view.z.toFixed(2)})` }
 }
 
 /** 单指平移时,别的手指在白板之外的界面上动:画布只跟着原来那根。 */
@@ -592,15 +605,16 @@ async function panCancelOwnership(s) {
   const move = (x, y) => s.p.evaluate(({ pointerId, x, y }) => {
     document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId, pointerType: 'pen', buttons: 4, clientX: x, clientY: y }))
   }, { pointerId: panId, x, y })
+  // 平移按帧下发,机器忙时一帧不够:读早了,原版引擎没停下的平移看起来也像停了
   const before = await secondView()
   await cancelPointer(s, SEED_PEN_ID)
   await move(770, 190)
-  await s.frame()
+  await settle(s.p)
   const during = await secondView()
   await cancelPointer(s, panId)
   await s.frame()
   await move(820, 220)
-  await s.frame()
+  await settle(s.p)
   const after = await secondView()
   return {
     ok: started && during.x > before.x + 30 && sameViewport(during, after),

@@ -60,7 +60,13 @@ async function open(browser, { seeds = 0, original = false } = {}) {
     JSON.stringify = function (...a) { const out = stringify.apply(this, a); if (out && out.length > 100_000) window.__serialized++; return out }
   }, { file: FILE, elements: strokesOnBoard(seeds) })
   const assets = process.env.XUAN_ASSETS && path.resolve(process.env.XUAN_ASSETS)
-  if (assets) await p.route('**/excalidraw/*.js', (r) => r.fulfill({ path: path.join(assets, path.basename(new URL(r.request().url()).pathname)), contentType: 'application/javascript' }))
+  if (assets) await p.route('**/excalidraw/*.js', (r) => {
+    const name = path.basename(new URL(r.request().url()).pathname)
+    let body = fs.readFileSync(path.join(assets, name), 'utf8')
+    // 宿主只认版本号和自带清单一致的 renderer:另一个版本的构建不改这一处,白板不会出现,看起来像加载超时
+    if (name === 'renderer.js') body = body.replace(/(ForsionXuanRenderer\s*=\s*\{\s*version:\s*)"[^"]+"/, `$1"${require('@forsion/xuan/manifest.json').version}"`)
+    return r.fulfill({ body, contentType: 'application/javascript' })
+  })
   if (original) await p.route('**/excalidraw/excalidraw.js', (r) => r.fulfill({ path: ORIGINAL, contentType: 'application/javascript' }))
   await p.goto(`${BASE}?board-writing`, { timeout: 90_000 }) // 机器忙时 vite 打开要半分钟以上
   await p.waitForSelector(CANVAS, { timeout: 30_000 })
@@ -300,14 +306,14 @@ async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   let bad = 0
   const line = (name, ok, detail) => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  | ${detail}`) }
-  const run = async (id, o) => { try { return await scenarios[id](browser, o) } catch (e) { return { ok: false, detail: `抛错:${e.message.split('\n')[0]}` } } }
+  const run = async (id, o) => { try { return await scenarios[id](browser, o) } catch (e) { return { ok: false, threw: true, detail: `抛错:${e.message.split('\n')[0]}` } } }
   try {
     // 三个一批:互不相干的页面,量的是次数和笔画,不是毫秒
     const jobs = [...Object.keys(scenarios).filter((id) => !process.env.ONLY || process.env.ONLY.split(',').includes(id)).map((id) => ({ id, o: {} })), ...(process.env.ONLY ? [] : ['F1', 'F2', 'F3']).map((id) => ({ id, o: { original: true }, control: true }))]
     for (let i = 0; i < jobs.length; i += 3) {
       const batch = jobs.slice(i, i + 3)
       const res = await Promise.all(batch.map((j) => run(j.id, j.o)))
-      batch.forEach((j, k) => j.control ? line(`${j.id} 负对照:原版引擎必须红`, !res[k].ok, res[k].detail) : line(j.id, res[k].ok, res[k].detail))
+      batch.forEach((j, k) => j.control ? line(`${j.id} 负对照:原版引擎必须红`, !res[k].ok && !res[k].threw, res[k].detail) : line(j.id, res[k].ok, res[k].detail))
     }
   } finally { await browser.close() }
   console.log(bad ? `\n${bad} 条未过` : '\n全部通过')
