@@ -13,7 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { VideoClipView, VideoParams, VideoQuote, VideoTicket, VideoTicketField, VideoTicketState } from '../contracts/videoTickets.js';
+import type { VideoClipView, VideoModel, VideoParams, VideoQuote, VideoTicket, VideoTicketField, VideoTicketState } from '../contracts/videoTickets.js';
 import { query } from '../core/db.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { tanguHome } from '../core/tanguHome.js';
@@ -142,6 +142,11 @@ const cleanPrompt = (text: string) => {
   if (prompt.length > PROMPT_MAX) throw new VideoTicketError(400, 'prompt_too_long', `The description is ${prompt.length} characters; the limit is ${PROMPT_MAX}.`);
   return prompt;
 };
+/** 没点名模型时用哪个:prefer → 默认的 → 目录里第一个能用的。平台模型要有单价才能用;自带 Key 的不带 priced,算能用。 */
+export function pickVideoModel(catalog: { models: VideoModel[]; defaultModelId?: string | null }, ...prefer: Array<string | null | undefined>): string | undefined {
+  const usable = (id?: string | null): id is string => catalog.models.some((m) => m.id === id && (!m.priced || m.priced.length > 0));
+  return [...prefer, catalog.defaultModelId, ...catalog.models.map((m) => m.id)].find(usable);
+}
 /** 首尾帧有没有以单子上存着的图为准,不听参数里写的。 */
 const wanted = (data: TicketData, patch: Partial<VideoParams> = {}) => ({ ...data.params, ...patch, firstFrame: !!data.frames.first, lastFrame: !!data.frames.last });
 const modelName = async (videos: VideosBrain, id: string) => (await videos.models().catch(() => null))?.models.find((m) => m.id === id)?.name ?? id;

@@ -11,6 +11,8 @@ import type { LoadedPage } from '@amadeus-shared/compiler'
 import { createLocalVault, type LocalVault } from '../../unit/localVault'
 import { createRuntime } from '../../unit/plugins/amadeus/runtime'
 import { withTextWriteLock } from './amadeus/fs/vaultHandlers'
+import { VaultIndex } from './amadeus/fs/vaultIndex'
+import { VaultWatcher } from './amadeus/fs/watcher'
 
 const execute = promisify(execFile)
 const EVENTS = JSON.stringify({ version: 2, name: 'Events', columns: [{ id: 'title', name: 'Title', type: 'text' }, { id: 'when', name: 'When', type: 'calendarDate' }], rows: [] })
@@ -252,4 +254,77 @@ it('checks a queued member save after the text lock and drops it on revocation',
   expect(check).toHaveBeenCalledTimes(1)
   await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await vault.call(IPC.writeTextFile, ['Held.md', 'new', { create: true }])).toEqual({ ok: true })
+})
+
+describe('index rebuilds while files keep arriving', () => {
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  afterEach(() => { vi.restoreAllMocks() })
+  /** Files written here announce themselves: a busy macOS drops file events, and these tests are about what follows one. */
+  let announce: () => void
+  beforeEach(() => {
+    vi.spyOn(VaultWatcher.prototype, 'start').mockImplementation(function (this: VaultWatcher) {
+      announce = (this as unknown as { onStructureChange: () => void }).onStructureChange
+    })
+    vi.spyOn(VaultWatcher.prototype, 'ready').mockResolvedValue()
+  })
+  const arrive = async (root: string, name: string, text: string) => { await writeFile(join(root, name), text); announce() }
+  /** Rebuilds that take `ms`, as a large vault on a small machine does; the real one still runs. */
+  function slowRebuilds(ms: number) {
+    const build = VaultIndex.prototype.build, runs: { from: number; read: number; to: number }[] = []
+    vi.spyOn(VaultIndex.prototype, 'build').mockImplementation(async function (this: VaultIndex) {
+      const run = { from: Date.now(), read: 0, to: 0 }
+      runs.push(run)
+      await build.call(this)
+      run.read = Date.now()
+      await pause(ms)
+      run.to = Date.now()
+    })
+    return runs
+  }
+
+  it('answers calls between rebuilds instead of queueing one rebuild per burst, and indexes the last file', async () => {
+    const vault = await open(), root = vault.root()!
+    const runs = slowRebuilds(400), events: number[] = [], waits: number[] = []
+    vault.onEvent((channel) => { if (channel === IPC.structureChange) events.push(Date.now()) })
+    const from = Date.now()
+    for (let i = 0; Date.now() - from < 4000; i++) { // one burst every 100 ms: slower rebuilds than bursts
+      await arrive(root, `Note ${i}.md`, `body ${i}`)
+      if (i % 5 === 0) { const asked = Date.now(); void vault.call(IPC.restoreVault, []).then(() => { waits.push(Date.now() - asked) }) }
+      await pause(100)
+    }
+    await arrive(root, 'Last.md', 'needle-in-the-last-file')
+    const written = Date.now()
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await vault.call(IPC.search, ['needle-in-the-last-file']))).toContain('Last')
+    }, { timeout: 8000, interval: 100 })
+    await vi.waitFor(() => expect(events.at(-1)).toBeGreaterThanOrEqual(runs.at(-1)!.to), { timeout: 3000 })
+    expect(runs.at(-1)!.to).toBeGreaterThan(written)
+    expect(runs.length).toBeLessThanOrEqual(5) // about 40 bursts
+    expect(Math.max(...waits)).toBeLessThan(1000) // one rebuild at most, never a line of them
+    for (let i = 1; i < runs.length; i++) expect(runs[i].from).toBeGreaterThanOrEqual(runs[i - 1].to)
+  }, 20_000)
+
+  it('rebuilds again for a file that arrives while a rebuild is running', async () => {
+    const vault = await open(), root = vault.root()!
+    const runs = slowRebuilds(600)
+    await arrive(root, 'First.md', 'first')
+    await vi.waitFor(() => expect(runs[0]?.read ?? 0).toBeGreaterThan(0), { timeout: 5000, interval: 10 })
+    await arrive(root, 'Second.md', 'needle-in-the-second-file')
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await vault.call(IPC.search, ['needle-in-the-second-file']))).toContain('Second')
+    }, { timeout: 8000, interval: 100 })
+    expect(runs.length).toBe(2)
+  }, 20_000)
+
+  it('indexes a single file soon when the last slow rebuild was a while ago', async () => {
+    const vault = await open(), root = vault.root()!
+    const runs = slowRebuilds(800)
+    await arrive(root, 'First.md', 'first')
+    await vi.waitFor(() => expect(runs[0]?.to ?? 0).toBeGreaterThan(0), { timeout: 4000, interval: 10 })
+    await pause(2700) // longer than the rest after that rebuild
+    const written = Date.now()
+    await arrive(root, 'Later.md', 'later')
+    await vi.waitFor(() => expect(runs.length).toBe(2), { timeout: 5000, interval: 10 })
+    expect(runs[1].from - written).toBeLessThan(1500) // a full rest would be 2400 ms or more
+  }, 20_000)
 })

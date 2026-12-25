@@ -8,7 +8,9 @@ import { translate } from '../i18n'
 
 const api = vi.hoisted(() => {
   const agent = { slug: 'writer', name: 'Writer', systemPrompt: 'Write well', shareDefaultMemory: false, cloudSync: true, activityAccess: false }
-  return { agent, openView: vi.fn(), save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
+  /** 单列壳(手机)的 store:left = 列表盖着主区 */
+  const phone = { on: false, left: false, subs: new Set<() => void>() }
+  return { agent, phone, openView: vi.fn(), save: vi.fn(async (_target: unknown, patch: Record<string, unknown>) => ({ ...agent, ...patch })) }
 })
 vi.mock('../services/backendService', async () => ({
   ...await import('../services/musePortrait'),
@@ -22,9 +24,12 @@ vi.mock('../stores/appStore', () => {
   const state = { agentDefs: [api.agent], agentAvatars: {}, sessions: [], runningBySession: {}, engines: [], refreshAgents: vi.fn() }
   return { useApp: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state, setState: vi.fn() }), defaultModelOf: () => undefined }
 })
-vi.mock('@lcl/engine', () => ({
+vi.mock('@lcl/engine', async () => ({
+  inSingleColumnShell: () => api.phone.on,
   ViewErrorBoundary: ({ children }: React.PropsWithChildren) => children,
-  useWorkspace: { getState: () => ({ leftLeaves: [], openView: api.openView }) },
+  useWorkspace: Object.assign(await import('react').then(({ useSyncExternalStore }) => (select: (s: unknown) => unknown) => useSyncExternalStore(
+    (fn) => { api.phone.subs.add(fn); return () => { api.phone.subs.delete(fn) } }, () => select({ leftVisible: api.phone.left, wideMode: false }))),
+  { getState: () => ({ leftLeaves: [], openView: api.openView }) }),
   reducedMotion: () => true,
 }))
 vi.mock('../services/engine/targets', () => ({ useComposerRef: () => ({ kind: 'home' }), targetKeyOf: () => 'home', homeKind: () => 'local', homeTarget: () => ({}), focusRef: () => ({ kind: 'home' }), accountStorageId: () => null, onAccountStorageChanged: () => () => {} }))
@@ -99,3 +104,34 @@ it('5a94325a9 • editing the active profile never changes a sealed sync prefere
     }), { seed: 27112026, numRuns: 12 })
   } finally { vi.unstubAllGlobals() }
 }, 20000)
+
+it.each([
+  ['desktop: the open left sidebar covers nothing', false, true, true],
+  ['phone: the form is on screen', true, false, true],
+  ['phone: the list covers the form', true, true, false],
+])('new Agent form takes the cursor only once it is shown (%s)', async (_name, phone, left, focused) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('tangu', {})
+  Object.assign(api.phone, { on: phone, left })
+  const setLeft = (on: boolean) => act(async () => { api.phone.left = on; api.phone.subs.forEach((fn) => fn()) })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    const props = { params: { creating: true }, leaf: { setParams: vi.fn() } } as unknown as React.ComponentProps<typeof AgentsSpaceView>
+    await act(async () => root.render(React.createElement(AgentsSpaceView, props)))
+    const name = host.querySelector<HTMLInputElement>('.agent-character-name')!
+    expect(document.activeElement === name).toBe(focused)
+    if (!phone) return
+    await setLeft(false)
+    expect(document.activeElement).toBe(name)
+    name.blur()
+    await setLeft(true)
+    await setLeft(false)
+    expect(document.activeElement).not.toBe(name) // once per opening, not on every return
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    Object.assign(api.phone, { on: false, left: false })
+    vi.unstubAllGlobals()
+  }
+})

@@ -26,6 +26,7 @@ import { normalizeMemoryFact } from './memoryRepository.js';
 import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
 import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
+import { offeredBefore } from './storeOffers.js';
 import { noteMuseIntroAnswered, noteMuseProduced } from './museTelemetry.js';
 
 export type { MuseCardInfo, MuseCardKind };
@@ -117,6 +118,7 @@ export async function postMuseCard(
 export async function recommendBlocked(userId: string, key: string, now = Date.now()): Promise<string | null> {
   const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
   if ((rows || []).some((r) => r.target_key === key)) return 'Error: you already recommended this one; do not bring it up again.';
+  if (key.startsWith('plugin:') && await offeredBefore(userId, key.slice(7))) return 'Error: they were already offered this one in a conversation; do not bring it up again.';
   if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return 'Error: you already recommended something in the last 7 days. Save this for later.';
   return null;
 }
@@ -184,7 +186,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
     const counts = new Map<InboxCategory, number>();
     for (const r of rows || []) {
       const c = inboxCategory(r);
-      if (cfg.inboxIgnored.includes(c)) continue;
+      if (c === 'quota-pause' || cfg.inboxIgnored.includes(c)) continue;
       if (listedBefore(r, listings, now)) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
     }

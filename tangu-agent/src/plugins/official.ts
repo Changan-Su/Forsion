@@ -1,17 +1,18 @@
 /**
  * 「官方」引擎插件:捆绑包根的 SIGNATURE 用引擎里钉死的公钥(./officialKeys.ts,按捆绑包 manifest.json 的 id 取)验得过,
- * 且这个引擎插件的 tangu-plugin.json 与入口文件都被签进去、磁盘上 sha256 一致。只有官方插件拿得到四扇门:
+ * 且这个引擎插件的 tangu-plugin.json 与入口文件都被签进去、磁盘上 sha256 一致。只有官方插件拿得到五扇门:
  *   ① ctx.cloud(以用户的 Forsion 账号请求云端;路径白名单见 cloudPathAllowed,含首次上架 POST /api/market/submit[?dryRun=1];
  *      multipart 上传只对 submit,与 body 互斥,文件 ≤ 50 MB,见 createOfficialCloud);
  *   ② 工具 capabilities.approvalPreview(插件自己写审批卡文案;见 toolRegistry.declaredApprovalPreview);
  *   ③ chat 预设的工具面(只认 PRESET_TABLE.chat.toolFace.officialPlugin 里点名的工具);
- *   ④ 工具 capabilities.preflight(审批前自拦;见 toolRegistry.declaredPreflight)。
+ *   ④ 工具 capabilities.preflight(审批前自拦;见 toolRegistry.declaredPreflight);
+ *   ⑤ 模式点名画图、拍视频的工具,以及升级后让老会话接着用(services/pluginModes.ts、routes/sessions.ts)。
  * 第三方插件拿到的是 undefined / 被忽略,与今天逐字节一致。
  *
  * 判定在每次激活时现做(bootstrap.startEntry,首次 import 之前):升级 / 重扫换了代码就重新核。
  * 只信磁盘与签名,不信 manifest 里的 id 或目录名本身:manifest.json 必须在签名里(它的 id 才可信),
  * 目录名必须等于这个 id(桌面播种内置包就落在 plugins/<id>,见 desktop/electron/builtinPlugins.ts),
- * 健康插件另支持其登记的商店安装目录。两种目录都必须验证对应签名。
+ * 商店安装的目录名是 market-<UUID>,按 OFFICIAL_STORE_DIRS 对回包 id。两种目录都必须验证对应签名。
  *
  * ⚠️ 威胁模型:引擎插件是同进程的原生代码,这道判定挡的是「第三方插件拿到账号出口 / 冒充审批文案 / 混进聊天」这条契约面,
  * 不是沙箱 —— 能写用户插件目录、或已经在进程里跑的代码本来就什么都做得了。
@@ -88,17 +89,24 @@ export async function verifyBundleSignature(dir: string, publicKeyPem: string, r
 
 // Store assigns a stable directory to each listing. A name only selects the expected key.
 export const HEALTH_MARKET_DIR = 'market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a';
-export function officialBundleId(directory: string): string {
-  return directory === HEALTH_MARKET_DIR ? 'forsion-health' : directory;
+/** 商店目录名 → 它该是哪个官方包。商店给每个条目一个固定目录,安装和更新都落在同一个目录里,所以这里认得出就一直认得出。
+ *  没列的商店目录一律不是官方,哪怕里面的包验得过签名。官方包上架后在这里加一行、在 officialKeys.ts 加公钥,随引擎发布。 */
+export const OFFICIAL_STORE_DIRS: Readonly<Record<string, string>> = Object.freeze({ [HEALTH_MARKET_DIR]: 'forsion-health' });
+export function officialBundleId(directory: string, storeDirs: Readonly<Record<string, string>> = OFFICIAL_STORE_DIRS): string {
+  return Object.prototype.hasOwnProperty.call(storeDirs, directory) ? storeDirs[directory] : directory;
+}
+/** 模式的契约文件:官方插件的模式能点名会扣额度的工具,契约也得是签过名的那份。 */
+function modeContracts(modes: unknown): string[] {
+  return (Array.isArray(modes) ? modes : []).flatMap((m) => (typeof m?.run?.contract === 'string' && m.run.contract ? [m.run.contract as string] : []));
 }
 
-/** 官方判定。keys 可注入只为单测(生产恒用引擎钉的那张表);任何一步不满足都是 false,永不抛。 */
-export async function inspectOfficialEnginePlugin(d: DiscoveredPlugin, keys: Readonly<Record<string, string>> = OFFICIAL_BUNDLE_KEYS): Promise<false | { entry?: Buffer }> {
+/** 官方判定。keys、storeDirs 可注入只为单测(生产恒用引擎钉的那两张表);任何一步不满足都是 false,永不抛。 */
+export async function inspectOfficialEnginePlugin(d: DiscoveredPlugin, keys: Readonly<Record<string, string>> = OFFICIAL_BUNDLE_KEYS, storeDirs: Readonly<Record<string, string>> = OFFICIAL_STORE_DIRS): Promise<false | { entry?: Buffer }> {
   try {
     if (!d.bundled || d.packageId !== undefined) return false;
     const root = path.dirname(path.dirname(d.dir)); // <shared>/plugins/<bundle>(d.dir = <bundle>/tangu-plugins/<pid>)
     const name = path.basename(root);
-    if (path.basename(path.dirname(d.dir)) !== 'tangu-plugins' || (name.startsWith('market-') && name !== HEALTH_MARKET_DIR)) return false;
+    if (path.basename(path.dirname(d.dir)) !== 'tangu-plugins' || (name.startsWith('market-') && officialBundleId(name, storeDirs) === name)) return false;
     let bundleId: unknown;
     try {
       bundleId = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'))?.id;
@@ -110,12 +118,13 @@ export async function inspectOfficialEnginePlugin(d: DiscoveredPlugin, keys: Rea
       console.warn(`[tangu] 捆绑包 ${name} 的引擎插件 ${d.manifest.id} 不按官方插件对待:${reason}`);
       return false;
     };
-    if (officialBundleId(name) !== bundleId) return fail(`folder name "${name}" is not the bundle id "${bundleId}"`);
+    if (officialBundleId(name, storeDirs) !== bundleId) return fail(`folder name "${name}" is not the bundle id "${bundleId}"`);
     // 所有要核的文件都必须真的落在捆绑包目录里:中间任何一层是符号链接(含 tangu-plugins/<pid> 本身)realpath 就对不上。
     const realRoot = await fs.realpath(root);
     const pluginRel = path.relative(root, d.dir).split(path.sep).join('/');
     const entryAbs = path.resolve(d.dir, d.manifest.entry);
-    const required = ['manifest.json', `${pluginRel}/tangu-plugin.json`, path.relative(root, entryAbs).split(path.sep).join('/')];
+    const required = ['manifest.json', `${pluginRel}/tangu-plugin.json`, path.relative(root, entryAbs).split(path.sep).join('/'),
+      ...modeContracts(d.manifest.modes).map((rel) => path.relative(root, path.resolve(d.dir, rel)).split(path.sep).join('/'))];
     for (const rel of required) {
       if (!SAFE_REL.test(rel) || rel.startsWith('..') || path.isAbsolute(rel)) return fail(`${rel} is outside the bundle`);
       let real: string;
@@ -132,8 +141,8 @@ export async function inspectOfficialEnginePlugin(d: DiscoveredPlugin, keys: Rea
   }
 }
 
-export async function isOfficialEnginePlugin(d: DiscoveredPlugin, keys: Readonly<Record<string, string>> = OFFICIAL_BUNDLE_KEYS): Promise<boolean> {
-  return !!(await inspectOfficialEnginePlugin(d, keys));
+export async function isOfficialEnginePlugin(d: DiscoveredPlugin, keys: Readonly<Record<string, string>> = OFFICIAL_BUNDLE_KEYS, storeDirs: Readonly<Record<string, string>> = OFFICIAL_STORE_DIRS): Promise<boolean> {
+  return !!(await inspectOfficialEnginePlugin(d, keys, storeDirs));
 }
 
 // 按签名捆绑包分配账号接口。新增路由须核对服务端权限,并在此精确匹配。

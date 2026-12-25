@@ -121,7 +121,7 @@ export const applyPatchProvider: ToolProvider = {
             try {
               next = applyHunksToContent(cur, op.hunks);
             } catch (e: any) {
-              return `Error: ${e?.message || e}(文件 ${op.path})`;
+              return `Error: ${e?.message || e} (file: ${op.path}; no file in this patch was changed)`;
             }
             const target = op.movePath || op.path;
             writes.set(target, next);

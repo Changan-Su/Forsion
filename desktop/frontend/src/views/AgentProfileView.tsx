@@ -10,7 +10,7 @@ import { agentDescription, isStockAgent } from '../components/builtinAgentDescri
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Activity, BookOpen, Bot, Cpu, Dices, Download, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, LayoutGrid, Loader2, Lock, MessageSquare, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, ShieldCheck, Sparkles, Sprout, Star, Trash2, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
+import { activeMainPanel, inSingleColumnShell, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
 import { currentAuthGeneration, defaultModelOf, useApp } from '../stores/appStore'
@@ -45,6 +45,7 @@ import type { RecordJump } from '../services/recordJump'
 import './agentProfileMessages'
 import './agentProfile.css'
 import { AgentAvatar } from '../components/AgentAvatar'
+import { QuotaModelNote, pauseLine, pauseSummary, sameQuotaTag } from '../components/museQuotaPause'
 import { AgentStandInGroup, StandInRosterRows, useStandInsByBody } from './AgentStandIns'
 import type { ModelInfo } from '../../../../tangu-agent/src/contracts/clientTypes'
 import type { EngineTarget } from '../services/engine/targets'
@@ -215,11 +216,13 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   const memoryJumpAt = params.section === 'memory' ? Number(params.sectionAt) || 1 : 0
   // 总览点成员:落它的「Super Agent」页签(同一个令牌机制)
   const superJumpAt = params.section === 'super' ? Number(params.sectionAt) || 1 : 0
-  useEffect(() => { if (jumpAt || memoryJumpAt || superJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, superJumpAt, leaf])
+  // 停摆提醒里的「换后台模型」:落在概览并展开那个菜单(同一个令牌机制)
+  const modelJumpAt = params.section === 'model' ? Number(params.sectionAt) || 1 : 0
+  useEffect(() => { if (jumpAt || memoryJumpAt || superJumpAt || modelJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, superJumpAt, modelJumpAt, leaf])
   return <div className="agents-space" data-agents-space>
     <main className="agents-character">{creating ? <AgentProfile key={`create:${copyFrom?.slug || ''}`} agent={createSeed} extendView={extendView}
       create={{ draftKey: `create:${copyFrom?.slug || ''}`, copiedFrom: copyFrom, onDone: (created) => leaf.setParams({ creating: false, copyFrom: undefined, agentSlug: created }), onCancel: () => leaf.setParams({ creating: false, copyFrom: undefined }) }} />
-      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}:${previewScope ?? ''}`} agent={agent} inlineDraftScope={previewScope} draftLeaf={previewScope ? leaf.id : undefined} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+      : me ? <HumanProfile jump={humanJump} /> : center ? <SuperOverview key={account} target={homeTarget()} agents={agents} /> : agent ? <AgentProfile key={`${agent.slug}:${handoff}:${previewScope ?? ''}`} agent={agent} inlineDraftScope={previewScope} draftLeaf={previewScope ? leaf.id : undefined} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} superJumpAt={superJumpAt} modelJumpAt={modelJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -347,17 +350,30 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 type PendingImport = { fill: AgentImportFill; inserted: { systemPrompt: string; soul: string } }
 const importDrafts = new Map<string, PendingImport>()
 const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/[\s。.，,；;！!]+$/u, '').trim().toLowerCase()
+/** 表单第一次露出来时把光标放进 target。手机上没建完的草稿会挂在盖着它的列表后面,那时聚焦只会在列表上弹出键盘。 */
+function FocusOnceShown({ target }: { target: React.RefObject<HTMLInputElement | null> }): null {
+  const covered = useWorkspace((s) => s.leftVisible && inSingleColumnShell() && !(s as { wideMode?: boolean }).wideMode)
+  const done = useRef(false)
+  useEffect(() => {
+    if (covered || done.current) return
+    done.current = true
+    target.current?.focus({ preventScroll: true })
+  }, [covered, target])
+  return null
+}
+
 /** create:草稿态(创建页 = 资料页的草稿态,12-18 方案 A)。agent 是还没有 slug 的起点;什么都不落盘,点「创建 Agent」才一次提交。 */
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
 const CREATE_LOCKED: Section[] = ['mcp', 'human', 'growth', 'schedule']
 const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
 
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, superJumpAt = 0, modelJumpAt = 0, recordJump, humanJump, extendView, create, inlineDraftScope, draftLeaf }: { inlineDraftScope?: string; draftLeaf?: string; agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; superJumpAt?: number; modelJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView']; create?: CreateDraft }) {
   const { t, locale } = useI18n()
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
   const creating = !!create
+  const nameInput = useRef<HTMLInputElement>(null)
   const draftSurface = draftLeaf ? `tab:${draftLeaf}` : 'peek'
   const draftKey = inlineDraftScope !== undefined
     ? `${draftSurface}:${inlineDraftScope}:${agent.slug}`
@@ -532,6 +548,9 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   useEffect(() => { if (memoryJumpAt && !delegated) { navigate('growth'); setGrowth('memory') } }, [memoryJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (humanJump?.at && !delegated) navigate('human') }, [humanJump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (superJumpAt && superHere) navigate('super') }, [superJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 令牌很快被父组件清掉,而后台设置要等读回来才有菜单:先记下来,菜单展开时收回
+  const [openModel, setOpenModel] = useState(false)
+  useEffect(() => { if (modelJumpAt && museHere) { navigate('overview'); setOpenModel(true) } }, [modelJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (section === 'super' && !superHere) navigate('overview') }, [section, superHere]) // eslint-disable-line react-hooks/exhaustive-deps -- 存成外部引擎后别停在空页
   const patch = (p: Partial<NormalAgentDef>) => {
     Object.keys(p).forEach((key) => dirtyFields.current.add(key as keyof NormalAgentDef))
@@ -957,7 +976,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   // 概览(12-18):一屏行式清单。模型 / 审批模式原位改(走下面同一个草稿保存栏),其余每行带当前值、点行跳到对应页签
   const overview = <div className="profile-overview" data-profile-overview>
     <ProfileGroup title={t('agentProfile.quickSettings')}>
-      <div className="profile-overview-field"><Cpu size={15} aria-hidden="true" />{museHere ? <MuseModelField bg={museBg} models={s.models || []} /> : modelField}</div>
+      <div className="profile-overview-field"><Cpu size={15} aria-hidden="true" />{museHere ? <MuseModelField bg={museBg} models={s.models || []} autoOpen={openModel} onOpen={() => setOpenModel(false)} /> : modelField}</div>
+        {museHere && museBg.data?.quotaPause && <QuotaModelNote pause={museBg.data.quotaPause} models={s.models} reload={museBg.reload} />}
       <div className="profile-overview-field"><ShieldCheck size={15} aria-hidden="true" />{approvalField}</div>
     </ProfileGroup>
     {(has('skills') || has('mcp') || has('schedule')) && <ProfileGroup title={t('agentProfile.overview.capabilities')}>
@@ -989,8 +1009,10 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {/* 12-18 收紧成三行:名称 + 状态 / 文件夹名 · 另一种语言的名字 · 显示方式 / 简介。字段一个不删,仍原地编辑 */}
       <div className="agent-character-identity">
         <div className="agent-character-title">
-          <input readOnly={fixed} autoFocus={creating} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={automatic ? suggestion[mainKey] : t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patchName(mainKey, e.target.value)} />
+          {creating && <FocusOnceShown target={nameInput} />}
+          <input ref={nameInput} readOnly={fixed} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={automatic ? suggestion[mainKey] : t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patchName(mainKey, e.target.value)} />
           {creating ? <button type="button" className="profile-text-action agent-name-shuffle" disabled={!automatic || busy} onClick={shuffleNames} title={t('agentProfile.shuffle')} aria-label={t('agentProfile.shuffle')}><Dices size={15} /></button>
+            : s.connected && !s.running && museBg.data?.enabled && museBg.data.quotaPause ? <span className="agent-state failing" data-quota-pause="" title={museBg.data.failure?.error}><i />{pauseLine(museBg.data.quotaPause, t)}</span>
             : s.connected && !s.running && museBg.data?.enabled && museBg.data.failure ? <span className="agent-state failing" title={museBg.data.failure.error}><i />{failureText(t, museBg.data.failure)}</span>
             : <span className={`agent-state${s.running ? ' working' : ''}`}><i />{t(!s.connected ? 'agentProfile.offline' : s.running ? 'agentProfile.working' : 'agentProfile.standby')}</span>}
         </div>
@@ -1176,19 +1198,19 @@ function useMuseBackground(on: boolean) {
   const [error, setError] = useState<'read' | 'save'>()
   const serial = useRef(0)
   const writing = useRef(false)
+  const load = () => {
+    if (writing.current) return
+    const id = ++serial.current
+    void superSettings(homeTarget(), 'muse')
+      .then((v) => { if (id === serial.current) { setData(v); setError(undefined) } })
+      .catch(() => { if (id === serial.current) setError('read') })
+  }
   useEffect(() => {
     if (!on) return
-    const load = () => {
-      if (writing.current) return
-      const id = ++serial.current
-      void superSettings(homeTarget(), 'muse')
-        .then((v) => { if (id === serial.current) { setData(v); setError(undefined) } })
-        .catch(() => { if (id === serial.current) setError('read') })
-    }
     load()
     const off = watchSuper(load)
     return () => { serial.current++; off() }
-  }, [on])
+  }, [on]) // eslint-disable-line react-hooks/exhaustive-deps -- load 只用 ref 和 setState
   const saveModel = (model: string) => {
     if (writing.current) return
     writing.current = true; setBusy(true); setError(undefined)
@@ -1198,15 +1220,16 @@ function useMuseBackground(on: boolean) {
       .catch(() => setError('save'))
       .finally(() => { writing.current = false; setBusy(false) })
   }
-  return { data: on ? data : undefined, busy, error, saveModel } // 切到别的 Agent 后不带出卜算子的状态
+  return { data: on ? data : undefined, busy, error, saveModel, reload: load } // 切到别的 Agent 后不带出卜算子的状态
 }
 
 /** 概览里的「后台模型」:改了立即生效,和 Super 页签那个是同一份。没读到就说没读到,不拿「跟随默认」顶。 */
-function MuseModelField({ bg, models }: { bg: ReturnType<typeof useMuseBackground>; models: ModelInfo[] }) {
+function MuseModelField({ bg, models, autoOpen, onOpen }: { bg: ReturnType<typeof useMuseBackground>; models: ModelInfo[]; autoOpen: boolean; onOpen: () => void }) {
   const { t } = useI18n()
   if (!bg.data) return <div className="profile-model-field agent-field" data-profile-field="museModel"><span>{t('super.model')}</span>
     <small className={bg.error ? 'sa-warn' : 'agent-profile-muted'}>{bg.error ? t('super.modelUnread') : t('common.loading')}</small></div>
-  return <><ProfileModelField field="museModel" label={t('super.model')} models={models} value={bg.data.model} followModelId={bg.data.followModel} disabled={bg.busy} onChange={bg.saveModel} />
+  return <><ProfileModelField field="museModel" label={t('super.model')} models={models} value={bg.data.model} followModelId={bg.data.followModel} disabled={bg.busy} onChange={bg.saveModel}
+    tagFor={sameQuotaTag(bg.data.quotaPause, bg.data.followModel, t)} autoOpen={autoOpen} onOpen={onOpen} />
     {bg.error === 'save' && <small className="sa-warn" role="alert">{t('super.modelSaveFail')}</small>}</>
 }
 
@@ -1225,10 +1248,13 @@ function SuperOverviewRow({ slug, onOpen }: { slug: string; onOpen: () => void }
     return watchSuper(load)
   }, [slug])
   const status = data?.enabled ? data.overview?.agents.find((r) => r.slug === slug)?.status : undefined
-  const failure = status && FAILURE_OVER.has(status) ? data?.failure : undefined
+  const over = !!status && FAILURE_OVER.has(status)
+  const pause = over ? data?.quotaPause : undefined
+  const failure = over ? data?.failure : undefined
   return <div className="profile-overview-row" data-overview-row="super" role="group" aria-label={t('agentProfile.super')}>
     <button type="button" className="profile-overview-open" onClick={onOpen}><Activity size={15} /><span>{t('agentProfile.super')}</span>
-      {failed ? <small className="sa-warn" role="alert">{t('center.error')}</small> : failure ? <small className="sa-state sa-warn" title={failure.error}>{failureText(t, failure, true)}</small>
+      {failed ? <small className="sa-warn" role="alert">{t('center.error')}</small> : pause ? <small className="sa-state sa-warn" data-quota-pause="">{pauseSummary(pause, t)}</small>
+        : failure ? <small className="sa-state sa-warn" title={failure.error}>{failureText(t, failure, true)}</small>
         : status && <small className={'sa-state' + (status === 'hold' ? ' sa-warn' : '')}>{t(`super.status.${status}`)}</small>}</button>
     <SuperSwitch checked={!!data?.enabled} label={t('super.enabled')} disabled={!data || busy} field="superEnabledOverview" onChange={(enabled) => {
       setBusy(true); setFailed(false); writing.current = true; const id = ++serial.current
@@ -1263,7 +1289,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
         retry(undefined)
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, followModel: latest.followModel,
+        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => {
         if (id === generation.current) retry(Date.now() + (retryAt ? 30000 : 3000))
@@ -1278,7 +1304,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       const id = generation.current
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, followModel: latest.followModel,
+        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => { /* 留着上次读到的,下个时机再读 */ })
     })
@@ -1389,7 +1415,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
         <div className="super-enable">
           <SuperSwitch checked={!!data.enabled} label={t('super.enabled')} disabled={busy} field="superEnabled" onChange={(enabled) => void save({ enabled })} />
           <strong>{t('super.enabled')}</strong>
-          {data.enabled && current && FAILURE_OVER.has(current.status) && data.failure ? <span className="sa-state sa-warn" data-status="failed" title={data.failure.error}>{failureText(t, data.failure, true)}</span>
+          {data.enabled && current && FAILURE_OVER.has(current.status) && data.quotaPause ? <span className="sa-state sa-warn" data-status="paused" title={data.failure?.error}>{pauseLine(data.quotaPause, t)}</span>
+          : data.enabled && current && FAILURE_OVER.has(current.status) && data.failure ? <span className="sa-state sa-warn" data-status="failed" title={data.failure.error}>{failureText(t, data.failure, true)}</span>
           : data.enabled && current && <span className={'sa-state' + (current.status === 'hold' ? ' sa-warn' : '')} data-status={current.status}>
             {t(`super.status.${current.status}`)}{current.wake && <> · {t('super.check', { at: formatDateTime(current.wake) })}</>}
           </span>}
@@ -1436,6 +1463,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             disabled={busy}
             models={models}
             followModelId={data.followModel}
+            tagFor={sameQuotaTag(data.quotaPause, data.followModel, t)}
             value={data.model}
             onChange={(model) => void save(model?{model}:{model,localOnly:false})}
           />

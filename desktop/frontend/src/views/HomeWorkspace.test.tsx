@@ -11,9 +11,9 @@ import { disposePageStoreScope } from '@amadeus/store/pageStore'
 import { useHomeAccount } from './homeAccount'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-const state = vi.hoisted(() => ({ open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[] }))
+const state = vi.hoisted(() => ({ base: vi.fn(), update: vi.fn(), toast: vi.fn(), open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[] }))
 type FakeStore = { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn>; pending: boolean; failure: boolean; getState: () => { hasPendingSave: () => boolean; save: () => Promise<void>; flushSave: (strict?: boolean) => Promise<void> } }
-vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: () => undefined, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
+vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: () => undefined, label: String, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) } }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
 vi.mock('../builtins/homepage', () => ({useHomepageClaimed:()=>state.claimed}))
@@ -22,9 +22,9 @@ vi.mock('../amadeusPlugins', () => ({}))
 vi.mock('../amadeusNav', () => ({}))
 vi.mock('../features/runtime', () => ({ museAvailable: () => true }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => 'test' }))
-vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ t: (key: string) => key==='homeFiles.Today'?'今日安排':key }) }))
+vi.mock('../i18n', () => ({ registerMessages: vi.fn(), useI18n: () => ({ locale: 'en', t: (key: string) => key==='homeFiles.Today'?'今日安排':key }) }))
 vi.mock('../stores/appStore', () => {
-  const getState = () => ({ authInfo: state.unknown ? null : { accountId: state.account }, authAsked: state.asked, cfgLoaded: true, desktopMode: 'managed', connState: state.connState })
+  const getState = () => ({ authInfo: state.unknown ? null : { accountId: state.account }, authAsked: state.asked, cfgLoaded: true, desktopMode: 'managed', connState: state.connState, toast: state.toast })
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
 })
 vi.mock('@amadeus/store/pageStore', () => ({
@@ -49,11 +49,13 @@ vi.mock('@amadeus/store/pageStore', () => ({
 vi.mock('@amadeus/plugins/dashboardSurface', () => ({ Surface: ({ scope, dashPath, frozen, footer, toolbarStart }: { scope: string; dashPath: string; frozen?: boolean; footer?: ReactNode; toolbarStart?: ReactNode }) => <main data-scope={scope} data-frozen={frozen ? '' : undefined}>{toolbarStart}{dashPath}{footer}</main> }))
 vi.mock('./HomeSpaces', () => ({ HomeSpaces: () => <section data-home-spaces-mock /> }))
 vi.mock('./VaultHome', () => ({ default: ({ path }: { path: string }) => <section data-vault-home={path} /> }))
-vi.mock('./homeFile', () => ({ vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
+vi.mock('./homeStarter', async original => ({ ...await original<object>(),
+  updateStarter: async (...args: unknown[]) => state.update(...args) ?? { file: args[3] } }))
+vi.mock('./homeFile', () => ({ starterText: () => 'test', starterVersion: () => 1, vaultHomes: () => [], homeTemplate: () => 'test', originalPlanner: (text: string) => text === 'old' ? 'with print' : undefined, museFile: 'Brief.dashboard.md', decodeHome: (text: string) => { if (text === 'broken') throw Error('bad'); return { manifest: {} } }, projectVaultTag: () => 'hash', matchesProjectVault: () => true }))
 vi.mock('@amadeus-shared/compiler/compile', () => ({ compile: () => 'compiled' }))
 vi.mock('../services/backendService', () => ({
   previousHome: async () => null, homeHistory: state.history,
-  saveHomeDashboard: state.save,
+  saveHomeDashboard: state.save, homeBase: async () => state.base() ?? {},
   listHomeDashboards: async (_target: string, owner: string) => state.list(owner) ?? (owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md']),
   readHomeDashboard: async () => state.read() ?? ({ text: 'private content', version: 'v' }),
 }))
@@ -266,6 +268,7 @@ it.each([
     expect(state.save).toHaveBeenCalledTimes(creates ? 1 : 0)
     const name = ['unrelated', 'other-account'].includes(mode) ? '今日安排 2.dashboard.md' : today
     if (creates) expect(state.save).toHaveBeenCalledWith('test', 'human', name, 'test', null)
+    if (mode === 'new') expect(JSON.parse(localStorage.getItem(starterKey)!)).toMatchObject({ name, version: 1 })
     if (creates || mode === 'existing') {
       expect(el.textContent).toContain('/' + name)
       expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ owner: 'human', name, automatic: true })
@@ -282,6 +285,22 @@ it.each([
     state.list.mockReset()
     state.read.mockReset()
     localStorage.removeItem(key)
+  }
+})
+
+it('records what a new home was made from when the engine keeps bases', async () => {
+  Object.assign(state, { root: 'with-base', connState: 'ok', detached: false, muse: false, claimed: false })
+  state.save.mockReset(); state.list.mockReturnValue([]); state.base.mockReturnValue({ known: true, base: null })
+  const main = createRoot(document.createElement('div'))
+  try {
+    await act(async () => main.render(<HomeWorkspace account={state.account}>classic</HomeWorkspace>))
+    expect(state.save).toHaveBeenCalledTimes(1)
+    expect(state.save).toHaveBeenCalledWith('test', 'human', '今日安排.dashboard.md', 'test',
+      { from: null, base: { template: 'today', version: 1, options: { calendar: false, muse: false }, text: 'test' } })
+  } finally {
+    await act(async () => main.unmount())
+    localStorage.clear()
+    state.list.mockReset(); state.base.mockReset()
   }
 })
 
@@ -640,6 +659,53 @@ describe('home cache', () => {
     expect(state.save).not.toHaveBeenCalled()
     expect(el.querySelector('.home-recovery')).toBeNull()
     expect(el.querySelector('[role=alert]')?.textContent).toBe('homeFiles.CannotOpenThisHome')
+  })
+
+  describe('after a template update', () => {
+    const notice = () => el.querySelector('.home-update')
+    const button = (label: string) => [...notice()!.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent) === label)!
+    const open = async (root: string) => {
+      state.root = root
+      pin('person', state.root)
+      state.read.mockReturnValue({ text: 'first', version: 'v1' })
+      state.update.mockReturnValueOnce({ file: { text: 'second', version: 'v2' }, undo: { text: 'first', after: 'v2', types: [], fresh: true } })
+      state.connState = 'ok'
+      await render()
+    }
+    afterEach(() => { state.update.mockReset(); state.toast.mockReset() })
+
+    it('undoes by saving the earlier page over exactly the updated one', async () => {
+      await open('update-undo')
+      expect(notice()?.getAttribute('data-motion')).toBe('enter')
+      await act(async () => button('homeUpdate.undo').click())
+      expect(state.save.mock.calls).toEqual([['test', 'human', name, 'first', 'v2']])
+      expect(notice()).toBeNull()
+      expect(state.stores.at(-1)!.setState).toHaveBeenCalled()
+      expect(grid()?.hasAttribute('data-frozen')).toBe(false)
+    })
+    it('keeps an edit made before the undo and says the undo did not happen', async () => {
+      await open('update-undo-edited')
+      state.stores[0].pending = true
+      state.save.mockResolvedValueOnce({ version: 'v3' }).mockRejectedValueOnce(Error('conflict'))
+      await act(async () => button('homeUpdate.undo').click())
+      expect(state.save.mock.calls.map(c => [c[3], c[4]])).toEqual([['compiled', 'v2'], ['first', 'v2']])
+      expect(state.toast).toHaveBeenCalledWith('homeUpdate.undoFailed', true)
+      expect(notice()).toBeNull()
+    })
+    it('goes away with the first edit, or for good when dismissed', async () => {
+      await open('update-edit')
+      await act(async () => { await state.stores[0].sink?.('p', {}, {}) })
+      expect(notice()).toBeNull()
+      await act(async () => root.unmount())
+      root = createRoot(el)
+      await open('update-dismiss')
+      await act(async () => button('homeUpdate.dismiss').click())
+      expect(notice()).toBeNull()
+      await act(async () => root.unmount())
+      root = createRoot(el)
+      await open('update-dismiss')
+      expect([grid() !== null, notice()]).toEqual([true, null])
+    })
   })
 
   it('flushes a queued edit to the file when the grid unmounts', async () => {

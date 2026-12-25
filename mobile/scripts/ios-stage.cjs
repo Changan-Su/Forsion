@@ -28,16 +28,19 @@ const cors = (req) => ({
   'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
 })
 
-async function main() {
+/** `route(req, url)` answers a request itself and returns true, or leaves it to the fixtures (save-download-ios.cjs). */
+async function main(route = async () => false, api = {}) {
   const unknown = { add: (() => { const seen = new Set(); return (k) => { if (!seen.has(k)) { seen.add(k); console.log('unanswered:', k) } } })() }
   let handler
   await stubApi({ route: async (_pattern, fn) => { handler = fn } }, unknown)
+  const change = api.change ?? ((_path, data) => data)
   const server = http.createServer(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
     const body = Buffer.concat(chunks).toString()
     const end = (status, headers, data) => { res.writeHead(status, { ...headers, ...cors(req) }); res.end(data) }
     if (req.method === 'OPTIONS') return end(204, {})
+    if (await route({ url: new URL(req.url, `http://localhost:${PORT}`), method: req.method, body, end, res })) return
     const request = {
       url: () => `http://localhost:${PORT}${req.url}`, method: () => req.method, headers: () => req.headers,
       postData: () => body || null, postDataJSON: () => (body ? JSON.parse(body) : null), resourceType: () => 'fetch',
@@ -45,7 +48,7 @@ async function main() {
     try {
       await handler({
         request: () => request,
-        fulfill: ({ status = 200, headers = {}, contentType, body: data = '' }) => end(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}) }, data),
+        fulfill: ({ status = 200, headers = {}, contentType, body: data = '' }) => end(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}) }, change(req.url, data)),
         continue: () => end(404, {}, '{}'), fallback: () => end(404, {}, '{}'), abort: () => end(502, {}, '{}'),
       })
     } catch (e) { console.error('stub failed', req.method, req.url, e.message); if (!res.headersSent) end(500, {}, '{}') }
@@ -59,4 +62,5 @@ async function main() {
   console.log(`fixtures on http://localhost:${PORT}; app launched. Ctrl-C to stop.`)
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+module.exports = { main, sim, DEVICE, APP, PORT }
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1) })
