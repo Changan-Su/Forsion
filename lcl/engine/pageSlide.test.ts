@@ -8,7 +8,7 @@ vi.mock('./listFirst', async (original) => ({ ...(await original<object>()), lis
 import { useWorkspace } from './singleColumnStore'
 import { useSpaceStore } from './spaceRegistry'
 import { drawerPreview, useDrawerDrag } from './SingleColumnHost'
-import { followedLeft, installPageSlideHost, pageSlideBack, usePageSlide, useShownLeft, type PageSlideHost } from './pageSlide'
+import { followedLeft, installPageSlideHost, listLevelNow, pageSlideBack, usePageSlide, useShownLeft, type PageSlideHost } from './pageSlide'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let div: HTMLDivElement
@@ -187,6 +187,7 @@ it('返回手势:盖板底下先画成列表,store 不动;成了才翻', async (
   expect([nav(), followedLeft()]).toEqual(['detail', false])
   await act(async () => { shots[0].resolve(true) })
   expect([nav(), followedLeft(), useWorkspace.getState().leftVisible]).toEqual(['list', true, false])
+  expect(listLevelNow()).toBe(true) // 顶栏的「⋯」按它取:不把对话那一页的菜单画到列表上
   await act(async () => { expect(pageSlideBack.commit()).toBe(true) })
   expect(useWorkspace.getState().leftVisible).toBe(true)
   await act(async () => { runs[0].resolve() })
@@ -205,6 +206,7 @@ it('返回手势取消:宿主退完,页面画回主区,再撤盖板', async () =
   expect(body().hasAttribute('data-slide')).toBe(true)
   await act(async () => { covers[0].resolve() })
   expect([nav(), body().hasAttribute('data-slide'), useWorkspace.getState().leftVisible]).toEqual(['detail', false, false])
+  expect(listLevelNow()).toBe(false)
 })
 
 it('还没拍完就松手:成了照样翻,取消就当没发生', async () => {

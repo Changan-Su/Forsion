@@ -16,6 +16,7 @@
  * The backend is stubbed (nothing reaches a server). Numbers taken with the machine's load above 6 mean nothing;
  * the emulator says something about the CPU side only.
  */
+const { spawn } = require('node:child_process')
 const h = require('./lib/emu-cdp.cjs')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -65,7 +66,7 @@ function installStub(cdp) {
   return cdp.send('Fetch.enable', { patterns: ['*api.forsion.net*', '*api.github.com*'].map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) })
 }
 
-const BANNER = { id: 'slide', source: 'Forsion', text: 'A notification', theme: { dark: false, ...Object.fromEntries(['background', 'surface', 'border', 'onAccent'].map((k) => [k, '#ffffff'])), ...Object.fromEntries(['text', 'muted', 'accent', 'danger'].map((k) => [k, '#333333'])) } }
+const BANNER = { id: 'slide', source: 'Forsion', text: 'A notification', theme: { dark: false, ...Object.fromEntries(['background', 'surface', 'border', 'onAccent'].map((k) => [k, '#ffffffff'])), ...Object.fromEntries(['text', 'muted', 'accent', 'danger'].map((k) => [k, '#ff333333'])) } }
 const CDP_PORT = Number(process.env.CDP_PORT || 9343)
 const NAV = "document.querySelector('.mb-shell')?.dataset.nav || ''"
 const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-id="slide-s${i}"]')`
@@ -254,8 +255,11 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       await check('a touch half way', async () => { tapRow(); await h.pause(900); h.tapAt(Math.round(size[0] / 2), Math.round(size[1] * 0.45)) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'touch' })
       await check('back with the keyboard up', async () => {
         const f = await point("[...document.querySelectorAll('.mb-main .t2c textarea, .mb-main .t2c [contenteditable]')].find((e) => e.getClientRects().length)")
-        h.tapAt(f.x, f.y); await h.pause(1500)
-        if (!/mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))) throw new Error('the keyboard did not come up')
+        h.tapAt(f.x, f.y)
+        const shown = () => /mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))
+        for (let i = 0; i < 16 && !shown(); i++) await h.pause(500)
+        if (!shown()) throw new Error('the keyboard did not come up')
+        await h.pause(800)
         await barBack()
       }, 'list', { from: 'detail', by: 'page' })
       const auto = h.adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation').trim()
@@ -265,7 +269,10 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       h.adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', auto)
       await check('leave the app half way and return', async () => { await barBack(); await h.pause(900); h.key(3); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'list', { from: 'detail', dur: true, by: 'system', end: 'paused' })
       await check('many taps', async () => { for (let i = 0; i < 3; i++) { tapRow(); await barBack().catch(() => {}) } await h.pause(800) }, '', { from: 'list', by: 'system' })
-      await check('another Space half way', async () => { await barBack(); await h.pause(900); await cell('@apps'); await h.pause(800); await cell('tangu') }, 'list', { from: 'detail', dur: true, by: 'system', end: 'touch' })
+      // Where the cell is, read beforehand: a read of the moving screen takes longer than the slide.
+      await reset('list')
+      const apps = h.byId(h.nodes(), 'nativeChrome.space.@apps')
+      await check('another Space half way', async () => { await barBack(); await h.pause(900); h.tapNode(apps); await h.pause(1700); await cell('tangu') }, 'list', { from: 'detail', dur: true, by: 'system', end: 'touch' })
       await check('another app on top half way', async () => { tapRow(); await h.pause(900); h.adb('shell', 'am', 'start', '-a', 'android.settings.SETTINGS'); await h.pause(1500); h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) }, 'detail', { from: 'list', dur: true, by: 'system', end: 'paused' })
       await check('a reload half way', async () => { await barBack(); await h.pause(900); await cdp.send('Page.reload'); await h.pause(4000); await h.waitPage(cdp, `!!${ROW(3)}`, 30000) }, '', { from: 'detail', dur: true, by: 'system', end: 'reload' })
       await check('a notification banner up', async () => {
@@ -276,10 +283,13 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       const TALKBACK = 'com.google.android.marvin.talkback'
       if (!h.adb('shell', 'pm list packages').includes(`package:${TALKBACK}\n`)) console.log('skip a screen reader on: this image has no TalkBack')
       else await check('a screen reader on', async () => {
+        h.releaseTree()
         const was = h.adb('shell', 'settings get secure enabled_accessibility_services').trim()
         h.adb('shell', `settings put secure enabled_accessibility_services ${TALKBACK}/${TALKBACK}.TalkBackService; settings put secure accessibility_enabled 1`)
         try {
-          for (let i = 0; i < 20 && !/touchExplorationEnabled=true/i.test(h.adb('shell', 'dumpsys accessibility')); i++) await h.pause(500)
+          const reading = () => /touchExplorationEnabled=true/i.test(h.adb('shell', 'dumpsys accessibility'))
+          for (let i = 0; i < 40 && !reading(); i++) await h.pause(500)
+          if (!reading()) throw new Error('TalkBack did not start')
           h.adb('shell', 'am', 'start', '-n', ACTIVITY); await h.pause(1500) // its tutorial opens over the app
           await cdp.eval(`(${ROW(3)}.click(), true)`) // a finger would only read the row out
           await h.pause(1500)
@@ -335,7 +345,14 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     }
     if (STEPS.includes('breaks')) {
       // The renderer dies half way: the activity is built again in the same process (AppActivity.onRendererGone).
-      await reset('detail'); await slow(true); h.adb('logcat', '-c'); await barBack(); await h.pause(900)
+      // The log is read as it is written: the crash report the system prints pushes everything before it out of the buffer.
+      await reset('detail'); h.adb('logcat', '-c')
+      let said = ''
+      const log = spawn(h.ADB, ['logcat', '-v', 'raw', '-s', 'ForsionSlide'], { stdio: ['ignore', 'pipe', 'ignore'] })
+      log.stdout.on('data', (d) => { said += d })
+      // Writing that report takes seconds on an emulator, with the slide still going.
+      await cdp.eval("(document.querySelector('.mb-shell').style.setProperty('--mb-dur', '15s'), true)")
+      await barBack(); await h.pause(900)
       const before = h.adb('shell', `pidof ${PKG}`).trim()
       cdp.send('Page.crash').catch(() => {})
       await h.pause(3000)
@@ -345,7 +362,9 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       const bad = after === before ? [] : [`the process went from ${before} to ${after}`]
       if (!(await h.waitPage(cdp, `!!${NAV}`, 60000))) bad.push('no shell after it')
       else for (let n = 0; n < 6; n++) { const now = await cdp.eval('Capacitor.Plugins.NativeSlide.residue()'); if (!now.active && !now.shifted && !now.covers && !now.held) break; if (n === 5) bad.push(JSON.stringify(now)); await h.pause(500) }
-      if (!lines().some((l) => fields(l).end === 'renderer')) bad.push('no end=renderer in the log')
+      log.kill()
+      const ends = said.split('\n').filter((l) => l.startsWith('by='))
+      if (!ends.some((l) => fields(l).end === 'renderer')) bad.push(`no end=renderer in the log (${ends.join(' | ') || 'nothing'})`)
       h.screenshot(OUT, 'after-crash')
       if (bad.length) failed++
       console.log(`${bad.length ? 'FAIL' : 'ok  '} the renderer dies half way${bad.length ? `: ${bad.join('; ')}` : ''}`)

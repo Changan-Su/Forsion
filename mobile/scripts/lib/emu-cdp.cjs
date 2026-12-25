@@ -90,6 +90,9 @@ function stopReader() {
   try { adb('shell', "pkill -f 'UiTree[S]erver'; true") } catch { /* no device */ } // [S]: the pattern must not match the shell that runs it
   try { execFileSync(ADB, ['forward', '--remove', `tcp:${TREE_PORT}`], { stdio: 'ignore' }) } catch { /* none set up */ }
 }
+/** For a case the reader stands in the way of: while it is connected the system keeps every accessibility service off. The
+ *  next read of the tree starts it again. */
+function releaseTree() { if (reader === 'up') { stopReader(); reader = 'down' } }
 process.on('exit', () => { if (reader === 'up') stopReader() })
 // Ctrl-C and a plain kill end through that handler too: the slot is given back now, not 30 s later.
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code))
@@ -279,4 +282,4 @@ async function waitPage(cdp, expression, timeout = 10000) {
 
 /** For scripts/uitree-compare.cjs: the two readers one at a time. */
 const tree = { old: () => adb('shell', OLD_DUMP), start: startReader, stop: stopReader, ask, parse: parseTree }
-module.exports = { adb, adbBuffer, nodes, byId, byIdPrefix, tapAt, tapNode, tapLauncherShortcut, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }
+module.exports = { ADB, adb, adbBuffer, releaseTree, nodes, byId, byIdPrefix, tapAt, tapNode, tapLauncherShortcut, longPress, holdAt, key, screenshot, waitNodes, connect, waitPage, pause, timing, tree, Cdp }

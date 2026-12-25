@@ -33,7 +33,7 @@ import { bindNativeSheetMark, nativeSheetPresenter, presentNativeChecklist, pres
 import type { SheetMenuItem } from './nativeSheetMenu'
 import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromePageAction, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
 import { DOCK_CELLS, DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
-import { followedLeft, subscribePageSlide, usePageSlide, useShownLeft } from './pageSlide'
+import { followedLeft, listLevelNow, subscribePageSlide, usePageSlide, useShownLeft } from './pageSlide'
 import { reducedMotion, SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
@@ -734,8 +734,7 @@ const tabsAllowed = (): boolean => singleColumnTabsAllowed(phoneNow())
 interface MoreModel { page: NativeChromePageAction[]; ribbon: RibbonItem[]; groups: MoreCommandGroup[] }
 function moreModel(): MoreModel {
   const seats = seatsNow()
-  const ws = useWorkspace.getState()
-  const where = listFirstNow() && ws.leftVisible ? 'list' : 'main'
+  const where = listLevelNow() ? 'list' : 'main'
   return {
     page: seats.phone ? nativeChromeExtras(where)?.more ?? [] : [],
     ribbon: moreItems(useRibbonStore.getState().items, nativeChromeDrawsSpaces(), seats),

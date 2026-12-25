@@ -174,6 +174,8 @@ export const pageSlideBack = {
 
 /** 手势跟着的时候盖板底下画的是哪一层(true = 列表);没在跟 = null。原生顶栏和 Dock 跟着底下那一页走,所以认它。 */
 export const followedLeft = (): boolean | null => (follow ? held : null)
+/** 屏上此刻是不是列表那一层:手势跟着时按盖板底下画的算,store 要松手才翻。 */
+export const listLevelNow = (): boolean => listFirstNow() && (followedLeft() ?? useWorkspace.getState().leftVisible)
 export const subscribePageSlide = subscribeHeld
 
 /** 壳挂一次:认下 `.mb-body`,开始看 `leftVisible`。 */
