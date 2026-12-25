@@ -83,6 +83,7 @@ A vault can hold these kinds of things, and each one is a real file on disk:
 | Note | `.md` |
 | Base (database) | `.db` |
 | Drawing board | `.excalidraw.md` |
+| Notebook | `.notebook.md`, with its pages beside it in `notebook-name.notebook.fd/` |
 | Dashboard | `.dashboard.md` |
 | Sub-note | a `NoteName.fd/` folder next to the note |
 
@@ -356,6 +357,7 @@ With several rows selected, the right-click menu offers exactly two batch action
 | A folder | Right-click blank space → "New folder"; right-click a folder → "New subfolder" | Default name "New folder" |
 | A database | Right-click blank space or a folder → "New base" | `Untitled database.db` |
 | A drawing board | Sidebar "New whiteboard", right-click, command palette | `Untitled whiteboard.excalidraw.md` |
+| A notebook | Right-click "New notebook", command palette | `Untitled notebook.notebook.md` plus the matching `.fd/` |
 | A dashboard | Right-click → "New dashboard", command palette | `Untitled dashboard.dashboard.md` |
 
 - The sidebar's top strip has exactly two buttons: "New note" and "New whiteboard". Folders, bases and dashboards can only be created from a context menu (or the command palette).
@@ -432,6 +434,7 @@ There is no hidden database in the vault. Everything is a file, told apart by it
 |---|---|
 | `.md` | A note |
 | `.excalidraw.md` (and `.excalidraw`) | A drawing board |
+| `.notebook.md` | A handwriting notebook |
 | `.dashboard.md` | A dashboard |
 | `.db` | A database / note view |
 | `Note.fd/` | That note's sub-note folder (hidden in the tree; its contents hang off the note's row) |
@@ -2510,13 +2513,14 @@ The ☰ menu at the top left of a board holds Excalidraw's own items — export,
 |---|---|---|
 | Paper | "Infinite" or A4 / A5 / B4 / B5, then "Portrait" or "Landscape" | This board |
 | Page layout | "Top to bottom" (default) or "Left to right" | This board |
+| Paper style | "Lined", "Grid", "Dotted", "Cornell" or "Blank" in one click; to set the spacing yourself, use "Grid" below | This board |
 | Grid | Spacing for "Horizontal" and "Vertical" lines, plus an "Opacity" slider | This board |
 | Properties panel | "Standard" or "Compact" | All boards |
 | Toolbar | "Reset to default order" | All boards |
 
-Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space.
+Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space. Zooming out stops at one whole page; with two fingers you can pinch further and the page comes back when you let go.
 
-Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
+Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in; one click adds one page and the view moves to it. On touch screens you can also keep pulling past the last page and let go. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
 
 Grid: tick "Horizontal" or "Vertical" and set the spacing (20 px by default), then use "Opacity" for how strong the lines look. The slider is greyed out when both sets of lines are off. Lines that would sit too close together at the current zoom are not drawn at all.
 
@@ -2527,6 +2531,18 @@ The "Toolbar" section is hidden while the order is still the factory one — the
 > [!note] "Properties panel" ships set to "Compact", a narrow strip on the left that folds its groups into popovers. Switch to "Standard" for the full properties island.
 
 > [!note] Paper only holds panning. A stroke started on the page can still be dragged past the page edge.
+
+### Handwriting notebooks
+
+A notebook is a stack of pages you turn one at a time, made for writing with a pen. Right-click an empty spot or a folder and choose "New notebook", or search for it in the command palette. Give it a name, pick a paper ("Lined", "Grid", "Dotted", "Cornell" or "Blank") and a size (A4, A5, B5 or "This screen"), then click "Create".
+
+- Turning pages: swipe sideways, press `←` `→` or `PageUp` `PageDown`, scroll to the end of the page, pause and scroll on, or click the arrows beside the page number. Two fingers and writing never turn a page.
+- Adding pages: on the last page click "Add page", or pull it sideways and let go. An empty last page cannot be pulled into another, and the wheel never adds one.
+- Seeing every page: click the page number. It fills the screen on phones and tablets; on a computer it is the "Pages" tab in the right sidebar. Drag to reorder, duplicate, change the paper or delete there; after deleting, click "Undo" in the notice.
+
+The pen, colour and width are shared by the whole notebook. In the file list a notebook is one row with its page count; renaming, moving and deleting take every page along.
+
+> [!note] Each page is a board file inside `notebook-name.notebook.fd/`, and `.notebook.md` keeps their order. Pages that are in the folder but not in that list appear under "Not in the notebook yet" at the end of "Pages", where you can put them back.
 
 ### Putting a board inside a note
 

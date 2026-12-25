@@ -108,7 +108,7 @@ const rowOf = (out, now) => runRows([U(DESK)], null, HOME, {}, { [DESK]: out.sti
     for (const s of ['ready', 'starting', 'noEngine', 'offline', 'unreachable', 'remoteOff']) assert.match(statusKey({ status: s }, false), /^unitm\./)
   })
 
-  await check('4 runOn:本机不是安卓 App → 手机级横幅 nativeOnly,一个请求都不发、不生效', async () => {
+  await check('4 runOn:本机不是手机 App → 手机级横幅 nativeOnly,一个请求都不发、不生效', async () => {
     const d = deps({}, { ensureSelf: async () => ({ ok: false, code: 'native_only' }) })
     assert.deepEqual(await runOn(API, DESK, d), { kind: 'phone', issue: 'nativeOnly' })
     assert.equal(d.fetched.length, 0)

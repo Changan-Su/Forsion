@@ -7,7 +7,7 @@ import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { deps } from '../../seams/runtime.js';
 import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
-import { createTicket, editTicket, getTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
+import { createTicket, editTicket, getTicket, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 import { editInputs, previousOutputs } from './imageEdit.js';
@@ -142,7 +142,7 @@ export const videoProvider: ToolProvider = {
         }
 
         if (prompt === undefined) return 'Error: prompt is required for a new video card.';
-        const waiting = (await listTickets(ctx.userId, ctx.sessionId)).filter((t) => t.state === 'draft' && t.sourceSessionId === ctx.sessionId);
+        const waiting = (await listTickets(ctx.userId, ctx.sessionId)).filter((t) => t.state === 'draft' && t.sourceSessionId === ctx.sessionId && !isBlankTicket(t));
         if (waiting.length && args.another !== true) {
           return `Error: A video card is already waiting in this conversation. ${waiting.slice(-3).map(status).join(' ')} To change it, call again with its ticket_id. If the user wants an additional clip, call again with another: true.`;
         }

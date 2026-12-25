@@ -16,7 +16,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 installEngineHost({ cfg: () => ({ backendUrl: BACKEND, token: 'stub' } as TanguDesktopConfig), desktopConfig: () => ({ mode: 'managed' }) })

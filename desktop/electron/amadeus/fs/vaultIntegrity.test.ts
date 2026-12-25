@@ -32,6 +32,33 @@ it('a standalone full-path read cannot be redirected by a same-named nested path
   expect(await vault.resolveAttachment('A/note.md', './data.db')).toBe(vault.absPath('A/data.db'))
 })
 
+it('a vault-root file read by its own path is not replaced by a same-named file in a subfolder', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/data.db', 'decoy')
+  await vault.writeTextFile('data.db', 'correct')
+  expect(await vault.resolveAttachment('data.db', 'data.db')).toBe(vault.absPath('data.db'))
+  // A bare reference inside a note still searches the whole vault.
+  await vault.writeTextFile('A/only.db', 'nested')
+  expect(await vault.resolveAttachment('note.md', 'only.db')).toBe(vault.absPath('A/only.db'))
+})
+
+it('a missing file read by its own path stays missing instead of becoming another file', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/A/data.db', 'decoy')
+  await vault.writeTextFile('A/A/board.excalidraw.md', 'decoy')
+  for (const p of ['data.db', 'A/data.db', 'board.excalidraw.md']) {
+    expect(await vault.resolveAttachment(p, p)).toBe(vault.absPath(p))
+  }
+  expect(await vault.resolveAttachment('../data.db', '../data.db')).toBeNull()
+})
+
+it('a file read by its own path keeps a literal %25 in its name', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/50%25.db', 'literal')
+  await vault.writeTextFile('A/50%.db', 'decoy')
+  expect(await vault.resolveAttachment('A/50%25.db', 'A/50%25.db')).toBe(vault.absPath('A/50%25.db'))
+})
+
 it('failed attachment writes remove only their own incomplete file', async () => {
   const { root, vault } = await setup()
   await vault.writeAttachment('N.md', 'name.txt', Buffer.from('existing'), { mode: 'same', folder: '' })

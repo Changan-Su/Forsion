@@ -176,12 +176,15 @@ export function vaultRelOf(path: string, root: string | null): string | null {
   return q.startsWith(r + '/') ? q.slice(r.length + 1) : null
 }
 
+/** 笔记本的目录文件。照抄 shared/amadeus/notebook.ts 的后缀,不 import:Tangu 模块的宿主依赖表只许缩(check:tanguboundary)。 */
+const isNotebookPath = (p: string): boolean => /\.notebook\.md$/i.test(p)
+
 /** 认领全局单活页的类型(stage-1):普通笔记走全局 pageStore,双格最多一格认领。
  *  白板/插件文件类型/.db 走各自的独立视图,不占认领位 —— 其中插件文件类型(如思维导图)若也吃
  *  全局活动页,由插件自己的「另一处正在显示其它文件」守卫兜住,不必在这儿再算一遍。
  *  fileTypes 由调用方响应式订阅传入(插件异步装载期不误放行)。 */
 export const claimKind = (rel: string, fileTypes: Parameters<typeof findFileType>[0]): 'note' | null =>
-  isDrawingPath(rel) || findFileType(fileTypes, rel) ? null : /\.md$/i.test(rel) ? 'note' : null
+  isDrawingPath(rel) || isNotebookPath(rel) || findFileType(fileTypes, rel) ? null : /\.md$/i.test(rel) ? 'note' : null
 
 /** 认领式加载守卫:loadPage 对不存在的路径会**建**一份空白页
  *  (compiler newPage),而 desk 持久化快照可能复活「文件已删」的条目 → 打开前必须确认文件真在
@@ -235,6 +238,7 @@ export function DeskFilePane({ item, allowNative }: { item: DeskItem; allowNativ
   if (kind) return allowNative ? <DeskClaimPane item={item} rel={rel} /> : <DeskPane item={item} />
   // 白板在 Desk 上是只读预览 + 「在白板中打开」(走查续七 7.7 A),要画就进主区那块。
   if (isDrawingPath(rel)) return <DeskShimView type="amadeus-drawing" params={{ drawingPath: rel, preview: true }} k={`desk-draw:${rel}`} />
+  if (isNotebookPath(rel)) return <DeskShimView type="amadeus-notebook" params={{ notebookPath: rel, preview: true }} k={`desk-book:${rel}`} />
   if (findFileType(fileTypes, rel)) return <DeskShimView type="amadeus-plugin-file" params={{ filePath: rel }} k={`desk-ft:${rel}`} />
   if (/\.db$/i.test(rel)) return <DeskShimView type="amadeus-db" params={{ dbPath: rel }} k={`desk-db:${rel}`} />
   return <DeskPane item={item} />

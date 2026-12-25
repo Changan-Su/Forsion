@@ -4380,6 +4380,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -4390,6 +4394,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }
@@ -6015,6 +6020,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -6025,6 +6034,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }
@@ -9426,6 +9436,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -9436,6 +9450,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }
@@ -11061,6 +11076,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -11071,6 +11090,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }
@@ -12677,6 +12697,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -12687,6 +12711,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }
@@ -15745,6 +15770,10 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "user_note": {
+              "type": "string",
+              "description": "One short line shown to the user while the command runs: what it does, in under 12 words. Write it in the language of your replies to this user."
+            },
             "command": {
               "type": "string",
               "description": "The shell command to run"
@@ -15755,6 +15784,7 @@
             }
           },
           "required": [
+            "user_note",
             "command"
           ]
         }

@@ -64,7 +64,7 @@ async function checkHighlights(p, saved) {
   for (const mode of ['dark', 'light']) {
     await p.evaluate(async mode => {
       document.documentElement.style.removeProperty('--signal-pick')
-      ;(await import('/src/theme/loader.ts')).applyTheme('lovable', 'cream', 'cream', mode)
+      ;(await import('/src/theme/loader.ts')).applyTheme('genesis-2', 'cream', 'cream', mode)
       document.querySelector('.am-app').dataset.mode = mode
     }, mode)
     await settle(p)

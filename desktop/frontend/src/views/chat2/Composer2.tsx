@@ -1,6 +1,6 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
-import { chatModeRender, isPluginModeId } from '../chatModes'
+import { chatModeIcon, isPluginModeId } from '../chatModes'
 import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
@@ -13,7 +13,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -69,7 +69,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
+import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -1676,15 +1676,22 @@ export const Composer2: React.FC<{
         ? { priorityAgent: mentionedSlug || undefined }
         : { mentionAgents: mentionAgents.length ? mentionAgents : undefined }
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
-    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
+    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了,
+    // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
     const sentKey = draftKey
+    let heldKey = sentKey
     const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
+    // 实时转写(override)发的不是输入框里的字,那份草稿留在原处。
+    const unwatch = known && override == null ? awaitSession(outgoing, (id) => {
+      heldKey = id
+      moveDraftSend(sentKey, id)
+    }) : undefined
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1692,19 +1699,19 @@ export const Composer2: React.FC<{
         // 新对话的第一句没发出去,而输入框已经换到刚建的会话上:那份输入跟过去,留在眼前可以重发(那边有草稿就不动)。
         // 只认发送前还不存在的会话 —— 用户途中自己切去了别的会话,就不往那里塞,那份留在新对话里。
         const shown = draftKeyRef.current
-        if (known && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
+        if (known && heldKey === sentKey && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
         return false
       }
       announceSend('sent', sentKey, taRef.current)
-      if (!override && draftKeyRef.current === sentKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
+      if (!override && draftKeyRef.current === heldKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
       const sent = new Set([...sentAtts, ...sentWs])
-      const cur = useComposerDrafts.getState()[sentKey]
+      const cur = useComposerDrafts.getState()[heldKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
-      if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
-      if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
+      clearDraft(heldKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      if (lateAtts.length) setDraftField(heldKey, 'attachments', lateAtts)
+      if (lateWs.length) setDraftField(heldKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
       onClearQuote?.()
       requestAnimationFrame(autoGrow)
@@ -1956,7 +1963,7 @@ export const Composer2: React.FC<{
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
   const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
-  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
+  const ModeIcon = (activePluginMode && chatModeIcon(activePluginMode.id)) || Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
@@ -2016,10 +2023,13 @@ export const Composer2: React.FC<{
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
-  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
-    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => {
+    const Icon = chatModeIcon(m.id) ?? BookOpen
+    return {
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <Icon size={14} />,
     checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
-  })) : []
+    }
+  }) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
     ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
     : null

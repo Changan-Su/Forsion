@@ -9,12 +9,13 @@ vi.mock('@lcl/engine', async (real) => ({ ...(await real<object>()), getActiveSp
 const { registerView, unregisterView, useWorkspace } = await import('@lcl/engine')
 const { usePluginStore } = await import('../../amadeus/plugins/pluginStore')
 const { resetModeSide, useModeSide } = await import('./modeSide')
+const { registerChatModeRender } = await import('../chatModes')
 
 const VIEW = 'plugin:studio:bench'
 const open = vi.fn((type: string, _at?: string, params?: Record<string, unknown>) => { if (!useWorkspace.getState().api?.panels.length) panels([{ id: 'p1', params: { ...params, __type: type, __loc: 'right' } }]) })
 const setParams = vi.fn()
 const panels = (list: unknown[]): void => useWorkspace.setState({ api: { panels: list } as never, leafById: ((id: string) => ({ setParams: (p: unknown) => setParams(id, p) })) as never })
-function Chat({ sid, view }: { sid: string | null; view: string | null }) { useModeSide(sid, view); return null }
+function Chat({ sid, view, here }: { sid: string | null; view: string | null; here?: boolean }) { useModeSide(sid, view, here); return null }
 let root: Root
 const show = (sid: string | null, view: string | null = VIEW) => act(async () => { root.render(React.createElement(Chat, { sid, view })) })
 const vanish = async (): Promise<void> => { await act(async () => { panels([]) }); await act(async () => { await vi.advanceTimersByTimeAsync(400) }) }
@@ -90,4 +91,62 @@ it('用户自己把它放在主区:不抢过去,只跟着换会话;主区还开�
   open.mockClear(); await show(null); await show('s2')
   expect(open).not.toHaveBeenCalled()
   expect(localStorage.getItem('tangu.modeSideClosed.s2')).not.toBeNull()
+})
+
+it('换到别的模式的对话:右侧那份跟着收起,不算用户关的,回来照开;用户放在主区的不动', async () => {
+  const controls = { close: vi.fn((_t: string, _o?: { collapse?: boolean }) => panels([])), replace: () => 0 }
+  const closeLeaf = vi.fn((id: string) => panels((useWorkspace.getState().api!.panels as Array<{ id: string }>).filter((p) => p.id !== id)))
+  usePluginStore.setState({ viewControls: controls as never }); useWorkspace.setState({ closeLeaf } as never)
+  await show('s1')
+  await show('task', null); await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  expect(controls.close.mock.calls).toEqual([[VIEW, { collapse: true }]])
+  await show('s1')
+  expect(open, '没记成用户关的').toHaveBeenCalledTimes(2)
+  const main = { id: 'm1', params: { __type: VIEW, __loc: 'main' } }
+  panels([main, { id: 'p1', params: { __type: VIEW, __loc: 'right' } }])
+  await show('task', null)
+  expect(closeLeaf.mock.calls).toEqual([['p1']])
+  expect(controls.close).toHaveBeenCalledTimes(1)
+  usePluginStore.setState({ viewControls: null })
+})
+it('对话开在两个标签里:只听正显示的那个;换到别的模式的标签就收,换回来再开;退到后面时被收掉不算用户关的', async () => {
+  const controls = { close: vi.fn(() => panels([])), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  const tabs = (front: 'media' | 'task' | 'other') => act(async () => { root.render(React.createElement(React.Fragment, null,
+    React.createElement(Chat, { key: 'm', sid: 's1', view: VIEW, here: front === 'media' }), React.createElement(Chat, { key: 't', sid: 'task', view: null, here: front === 'task' }))) })
+  await tabs('task')
+  expect(open, '后面的标签不开').not.toHaveBeenCalled()
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(1)
+  await tabs('task')
+  expect(controls.close).toHaveBeenCalledTimes(1)
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(2)
+  await tabs('other'); await vanish() // 主区换成插件自己的放大视图,它把右侧那份收了
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(3)
+  usePluginStore.setState({ viewControls: null })
+})
+it('切了 Space、插件撤下:不去收', async () => {
+  const controls = { close: vi.fn(), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  await show('s1'); space.id = 'home'; await show('task', null); space.id = 'tangu'
+  await show('s1'); unregisterView(VIEW); await show('task', null)
+  expect(controls.close).not.toHaveBeenCalled()
+  usePluginStore.setState({ viewControls: null })
+})
+it('重开应用:右栏照上次的布局摆着上一条对话的,主区是新对话 → 插件就绪后收起;同一条对话的不动', async () => {
+  const controls = { close: vi.fn(() => panels([])), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  const left = () => panels([{ id: 'p1', params: { __type: VIEW, __loc: 'right', sessionId: 's1' } }])
+  left(); await show(null, null)
+  expect(controls.close, '还不知道这是哪个模式的视图').not.toHaveBeenCalled()
+  let off = (): void => {}
+  const ready = () => act(async () => { off = registerChatModeRender(['studio'], { id: 'm', surround: { side: { view: 'bench' } } }) })
+  await ready()
+  expect(controls.close.mock.calls).toEqual([[VIEW, { collapse: true }]])
+  off(); controls.close.mockClear(); resetModeSide(); await act(async () => root.unmount()); root = createRoot(document.createElement('div'))
+  left(); await show('s1', null); await ready()
+  expect(controls.close).not.toHaveBeenCalled()
+  off(); usePluginStore.setState({ viewControls: null })
 })

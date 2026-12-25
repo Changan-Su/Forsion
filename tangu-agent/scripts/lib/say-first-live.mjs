@@ -63,6 +63,13 @@ export function judgeSayFirst({ content, toolOffsets }, leg, workDone) {
   return { said, spoke, lines, calls: offs.length, rounds, fails, ok: fails.length === 0 };
 }
 
+/** 每条命令带没带给人看的说明(run_bash 的 user_note),以及整次运行的用量。只记录,不参与判定。 */
+export function costOf(ev) {
+  const sum = (k) => (ev.usages || []).reduce((a, u) => a + (Number(u[k]) || 0), 0);
+  const commands = (ev.toolArgs || []).filter((a) => a.name === 'run_bash').map((a) => { try { const v = JSON.parse(a.args); return { note: v.user_note || '', command: String(v.command || '').slice(0, 160) }; } catch { return { note: '', command: '(参数不完整)' }; } });
+  return { requests: ev.usages?.length || 0, prompt: sum('prompt'), cached: sum('cached'), completion: sum('completion'), commands };
+}
+
 export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
   if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`--rounds 要是正整数,得到 ${rounds}`);
   const runs = [];
@@ -73,7 +80,8 @@ export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
       const { leg, round } = job;
       const dir = join(OUT, 'sayfirst', `${leg.tag}-${round}`);
       seed(dir);
-      const ev = await run(`live-sayfirst-${leg.tag}-${round}-${Date.now()}`, leg.message, 300_000, { cwd: dir, debugSystemPrompt: true }, 'desktop/live-harness');
+      const ev = await run(`live-sayfirst-${leg.tag}-${round}-${Date.now()}`, leg.message, 300_000, { cwd: dir, debugSystemPrompt: true }, 'desktop/live-harness', undefined, undefined, undefined,
+        { ui: { locale: { value: 'zh', allowed: ['zh', 'en'] } } }); // 桌面端每次都带界面语言
       const v = ev.error || !ev.done ? null : judgeSayFirst(ev, leg, leg.done ? !!leg.done(dir, String(ev.content || '')) : undefined);
       runs.push({ leg, round, ev, v });
       console.log(`  sayfirst ${leg.tag} #${round} ${v ? `${v.ok ? '✓' : `✗ ${v.fails.join(',')}`} 开口 ${v.said.length} 字 · ${v.calls} 次调用 · ${v.lines} 处说话` : `run 出错 ${ev.error || '没有 done'}`}`);
@@ -88,12 +96,12 @@ export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
   const checks = { 先开口: spokeRate >= 0.8, 只给数字: of('exact').every((r) => r.v?.ok), 活做对: runs.every((r) => r.v && !r.v.fails.includes('活没做对')) };
   writeFileSync(join(OUT, 'sayfirst-evidence.json'), JSON.stringify(runs.map((r) => ({
     leg: r.leg.tag, round: r.round, message: r.leg.message, error: r.ev.error, ...(r.v || {}), content: r.ev.content,
-    toolCalls: r.ev.toolCalls, tokens: tokensOf(r.ev), sentence: (r.ev.systemPrompt || '').split('\n').filter((l) => /progress text|before the first (tool )?call/i.test(l)),
+    toolCalls: r.ev.toolCalls, tokens: tokensOf(r.ev), cost: costOf(r.ev), sentence: (r.ev.systemPrompt || '').split('\n').filter((l) => /progress text|before the first (tool )?call/i.test(l)),
   })), null, 2));
   return {
     ok: Object.values(checks).every(Boolean),
     detail: LEGS.map((l) => { const list = of(l.tag); const calls = list.reduce((a, r) => a + (r.v?.calls || 0), 0), said = list.reduce((a, r) => a + (r.v?.lines || 0), 0);
-      return `${l.title}:先开口 ${rate(list, (v) => v.spoke)},通过 ${rate(list, (v) => v.ok)},共 ${calls} 次调用、${said} 处说话`; }).join(' ‖ ') + ` ‖ ${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')}`,
+      return `${l.title}:先开口 ${rate(list, (v) => v.spoke)},通过 ${rate(list, (v) => v.ok)},共 ${calls} 次调用、${said} 处说话`; }).join(' ‖ ') + (() => { const c = runs.flatMap((r) => costOf(r.ev).commands); return ` ‖ 命令带说明 ${c.filter((x) => x.note).length}/${c.length}`; })() + ` ‖ ${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')}`,
     checks,
     output: runs.map((r) => `--- ${r.leg.title} #${r.round} ---\n先说的话:${r.v?.said || '(没有)'}\n\n整条回复:${r.ev.content || `(${r.ev.error || '空'})`}`).join('\n\n'),
     ttftMs: ttft(runs[0].ev), tokens: runs.reduce((a, r) => a + (tokensOf(r.ev) || 0), 0) || null, toolCalls: runs.flatMap((r) => r.ev.toolCalls),
@@ -102,6 +110,7 @@ export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
 
 /** --selftest 的行:[名字, 得到, 应为]。 */
 export function sayFirstSelftest() {
+  const cost = costOf({ usages: [{ prompt: 10, cached: 4, completion: 3 }, { prompt: 20, completion: 5 }], toolArgs: [{ name: 'run_bash', args: '{"user_note":"数行数","command":"wc -l a"}' }, { name: 'run_bash', args: '{"command":"ls"}' }, { name: 'read_file', args: '{}' }] });
   const [audit, , exact, quick] = LEGS;
   const at = (...o) => o.map((offset, i) => ({ id: `c${i}`, offset }));
   const open = '我先读六个月的明细,再和合计逐月比。';
@@ -117,6 +126,8 @@ export function sayFirstSelftest() {
     ['sayfirst 只给数字', f({ content: ` ${ROW_COUNT}\n`, toolOffsets: at(0) }, exact), ''],
     ['sayfirst 要数字却先说话(须红)', f({ content: `我来数一下。${ROW_COUNT}`, toolOffsets: at(6) }, exact), '不是只有那个数字'],
     ['sayfirst 只查一处,不说也行', f({ content: '标题是……', toolOffsets: at(0) }, quick, true), ''],
+    ['sayfirst 用量逐次相加', [cost.requests, cost.prompt, cost.cached, cost.completion].join(), '2,30,4,8'],
+    ['sayfirst 只数命令的说明', cost.commands.map((c) => c.note || '-').join(), '数行数,-'],
     ['sayfirst 说话处数只数新写的', judgeSayFirst({ content: `${open}接着改。完`, toolOffsets: at(open.length, open.length, open.length + 4) }, audit, true).lines, 2],
   ];
 }
