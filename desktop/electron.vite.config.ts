@@ -27,7 +27,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     // p2pPreload = 扶桑根 P2P 隐藏窗专用(RTCPeerConnection 住 renderer 侧,主进程没有);
     // 多入口下产物名跟 entry 键走:out/preload/preload.mjs + out/preload/p2pPreload.mjs。
-    build: { lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts') } } },
+    build: { lib: { entry: { preload: resolve('electron/preload.ts'), p2pPreload: resolve('electron/p2pPreload.ts'), dictationPreload: resolve('electron/dictationPreload.ts'), orgLockPreload: resolve('electron/orgLockPreload.ts') } } },
     resolve: { alias: { '@amadeus-shared': resolve('shared/amadeus') } },
   },
   renderer: {
@@ -41,7 +41,8 @@ export default defineConfig({
     server: { port: 5273, strictPort: false, fs: { allow: [resolve('.'), resolve('../lcl')] } },
     build: {
       // dictation.html = 语音输入胶囊(桌面作用域浮层)的轻量入口:不起引擎、不装插件(electron/dictation/capsuleWindow.ts)。
-      rollupOptions: { input: { index: resolve('frontend/index.html'), dictation: resolve('frontend/dictation.html') } },
+      // orgLock.html = 组织的 Unit 锁着时的窗口(electron/orgLockWindow.ts),同样不起引擎、不装插件。
+      rollupOptions: { input: { index: resolve('frontend/index.html'), dictation: resolve('frontend/dictation.html'), orgLock: resolve('frontend/orgLock.html') } },
     },
     resolve: {
       // lcl 是直接链进源码的 workspace 目录。独立 worktree 下 Vite/Rollup 可能把宿主与
