@@ -93,11 +93,27 @@ describe('downloadWorkspaceFile × 原生存「下载」(P1-DL)', () => {
       ['unsupported_os', '保存到「下载」需要 Android 10 及以上'],
       ['too_large', '文件太大（0.0 MB），手机上一次最多保存 50 MB'],
       ['io', '保存到「下载」失败：IOException'],
+      ['photos_denied', '没有存入相册：请到系统设置里允许 Forsion 添加照片，或改存到「文件」'],
+      ['not_saved', '文件没有保存：x'],
     ] as const) {
       vi.stubGlobal('window', { tangu: { saveDownload: vi.fn(async () => { throw Object.assign(new Error(code === 'io' ? 'IOException' : 'x'), { code }) }) } })
       await expect(api.downloadWorkspaceFile(connectionTarget(cfg), 's', '/out/b.txt')).rejects.toThrow(want)
     }
     expect(texts()).toEqual([])
+  })
+
+  it('iOS:按存到的位置提示;取消不抛也不弹,交给别的 App 不说「已保存」', async () => {
+    for (const [extra, want] of [
+      [{ to: 'files' }, ['已保存：b.txt']],
+      [{ to: 'photos' }, ['已存入相册：b.txt']],
+      [{ to: 'shared' }, []],
+      [{ cancelled: true }, []],
+    ] as const) {
+      useNotifications.getState().dismissAll()
+      vi.stubGlobal('window', { tangu: { saveDownload: vi.fn(async () => ({ name: 'b.txt', ...extra })) } })
+      await api.downloadWorkspaceFile(connectionTarget(cfg), 's', '/out/b.txt')
+      expect(texts()).toEqual(want)
+    }
   })
 
   it('下载本身失败(非 2xx):照旧抛 downloadFailed,桥不调', async () => {

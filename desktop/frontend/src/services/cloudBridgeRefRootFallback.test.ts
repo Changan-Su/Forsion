@@ -15,12 +15,14 @@ const DB = 'WMOSv11/sub/Tisyhub.db'
 const SCENE = '# Excalidraw Data\n\n## Drawing\n```json\n{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}\n```\n'
 const DBFILE = serializeDb(emptyDb('Tisyhub'))
 const rows = new Map<string, string>()
+/** 每次文本写入(PUT /file)落到的路径。 */
+const puts: string[] = []
 /** 云端按扩展名存成 binary 的行:文本端点 GET /file 答 400(server routes.ts BINARY)。 */
 const binary = new Set<string>()
 const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status })
 
 beforeEach(() => {
-  rows.clear(); binary.clear()
+  rows.clear(); binary.clear(); puts.length = 0
   const data = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => data.get(k) ?? null,
@@ -29,13 +31,19 @@ beforeEach(() => {
   })
   vi.stubGlobal('window', { addEventListener: () => {} })
   vi.stubGlobal('location', { origin: 'https://cloud.test', reload: vi.fn() })
-  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input)
     const end = url.pathname.split('/').pop()
     if (end === 'vaults') return json(200, { vaults: [{ id: 'v1' }] })
     if (end === 'tree') {
       const entries = [...rows.keys(), ...binary].map((path) => ({ path, kind: 'page', seq: 1 }))
       return json(200, { pages: [], files: entries.map((e) => ({ path: e.path, size: 0 })), folders: [], entries, seq: 1 })
+    }
+    if (end === 'file' && init?.method === 'PUT') {
+      const { path, content } = JSON.parse(String(init.body)) as { path: string; content: string }
+      puts.push(path)
+      rows.set(path, content)
+      return json(200, { path, seq: 2 })
     }
     if (end === 'file') {
       const p = url.searchParams.get('path') ?? ''
@@ -83,5 +91,62 @@ describe('resolveRef 库根回退', () => {
     binary.add('sub/b.excalidraw')
     const r = await bridge().readDrawing('notes/page.md', 'sub/b.excalidraw')
     expect(r).toMatchObject({ status: 'ok', path: 'notes/sub/b.excalidraw.md' })
+  })
+})
+
+// 独立视图和 CAS 重读传 pagePath = ref = 已解析的路径:那是文件身份,同名目录或别处的同名文件都不能顶替它(#907)。
+describe('pagePath = ref:只认这一个文件', () => {
+  const named = (name: string): string => serializeDb(emptyDb(name))
+
+  it('db:A/A/data.db 存在时仍读写 A/data.db,另一份内容不变', async () => {
+    const shadow = named('shadow')
+    rows.set('A/data.db', named('intended'))
+    rows.set('A/A/data.db', shadow)
+    const b = bridge()
+    const r = await b.readDatabase('A/data.db', 'A/data.db')
+    expect(r).toMatchObject({ status: 'ok', path: 'A/data.db', data: { name: 'intended' } })
+    if (r.status !== 'ok') return
+    expect(await b.writeDatabaseCas!(r.path, { ...r.data, name: 'edited' }, r.version!)).toMatchObject({ ok: true })
+    expect(puts).toEqual(['A/data.db'])
+    expect(rows.get('A/data.db')).toContain('edited')
+    expect(rows.get('A/A/data.db')).toBe(shadow)
+  })
+
+  it('白板:A/A/ 下有同名文件时仍读 A/ 下那份', async () => {
+    rows.set('A/board.excalidraw.md', SCENE)
+    rows.set('A/A/board.excalidraw.md', `${SCENE}shadow`)
+    const r = await bridge().readDrawing('A/board.excalidraw.md', 'A/board.excalidraw.md')
+    expect(r).toEqual({ status: 'ok', path: 'A/board.excalidraw.md', source: SCENE })
+  })
+
+  it('库根的 data.db 不被子文件夹里的同名文件顶替', async () => {
+    rows.set('A/data.db', named('nested'))
+    rows.set('data.db', named('root'))
+    const r = await bridge().readDatabase('data.db', 'data.db')
+    expect(r).toMatchObject({ status: 'ok', path: 'data.db', data: { name: 'root' } })
+  })
+
+  it('文件名里的 %25 按原文读,不解码成另一个文件', async () => {
+    rows.set('A/50%25.db', named('literal'))
+    rows.set('A/50%.db', named('decoded'))
+    const r = await bridge().readDatabase('A/50%25.db', 'A/50%25.db')
+    expect(r).toMatchObject({ status: 'ok', path: 'A/50%25.db', data: { name: 'literal' } })
+  })
+
+  it.each(['A/data.db', 'data.db'])('精确文件缺失 → missing,不落到别处的同名 db:%s', async (path) => {
+    rows.set('A/A/data.db', DBFILE)
+    expect(await bridge().readDatabase(path, path)).toEqual({ status: 'missing' })
+  })
+
+  it.each(['A/board.excalidraw.md', 'board.excalidraw.md'])('精确文件缺失 → missing,不落到别处的同名白板:%s', async (path) => {
+    rows.set('A/A/board.excalidraw.md', SCENE)
+    expect(await bridge().readDrawing(path, path)).toEqual({ status: 'missing' })
+  })
+
+  it('笔记里的引用照旧页相对优先:A/note.md 引用 A/data.db 取 A/A/data.db', async () => {
+    rows.set('A/data.db', DBFILE)
+    rows.set('A/A/data.db', DBFILE)
+    const r = await bridge().readDatabase('A/note.md', 'A/data.db')
+    expect(r).toMatchObject({ status: 'ok', path: 'A/A/data.db' })
   })
 })

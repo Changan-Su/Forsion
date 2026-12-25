@@ -23,6 +23,7 @@ import { saveResponseAs } from '../services/nativeDownload'
 import { writeImageToClipboard } from '../lib/imageClipboard'
 import { pushMobileBack } from '../amadeus/lib/mobileBack'
 import { useApp } from '../stores/appStore'
+import { setViewerLayer } from './viewerLayer'
 import './imageViewer.css'
 import { motion } from '../theme/motionTokens'
 import { reducedMotion } from '@lcl/engine/spring'
@@ -294,6 +295,8 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
   }, [closing, items, idx, v, dims, onDone]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }) }, [])
+  // 通知挂进这一层,不然存图、复制的结果被看图器盖住
+  useLayoutEffect(() => { setViewerLayer(rootRef.current); return () => setViewerLayer(null) }, [])
   // 舞台尺寸变了(转屏、改窗口、改界面缩放):放大中的视图重新贴边;小于新的适应比例就回到适应窗口
   useEffect(() => {
     setView((cur) => (!cur ? cur : cur.s <= fitOf(idx).s * 1.05 ? null : clamp(cur)))
