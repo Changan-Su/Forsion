@@ -362,6 +362,7 @@ import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { installMediaPlugin, mediaModeLive } from './lib/media-plugin-live.mjs';
 import { pictureAskLive, pictureAskSelftest } from './lib/picture-ask-live.mjs';
+import { throwawayKeychain } from './lib/throwaway-keychain.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
 import { searchPartialLive } from './lib/search-partial-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
@@ -2032,7 +2033,10 @@ if (HOME_GUARD_NEG && !ONLY.has('homeguard')) { console.error('--home-guard-neg 
 const DECOY = ONLY.has('homeguard') ? plantDecoy(OUT) : null;
 if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 const PICTURE_ASK = ONLY.has('pictureask');
-if (PICTURE_ASK) mkdirSync(FAKE_HOME, { recursive: true });
+if (PICTURE_ASK) {
+  mkdirSync(FAKE_HOME, { recursive: true });
+  await throwawayKeychain(FAKE_HOME); // 模型会起无头 Chrome 自查画面,假家目录里没有登录钥匙串就会在屏幕上弹授权框
+}
 // 真家目录守卫(12-06):拓展场景、homeguard 和 pictureask 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
