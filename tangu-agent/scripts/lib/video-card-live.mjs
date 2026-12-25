@@ -50,18 +50,18 @@ export async function videoCardLive({ run, api, cloud }) {
   const made = (ev) => ev.toolResults.filter((r) => r.name === 'generate_video' && !r.isError && !/^Error/.test(r.result)).length;
   const at = Date.now();
   // 一条接一条跑:并行会先撞上订阅的限流,超时说明不了模型
-  // The fake image backend always returns VIDEO_FRAME (flat illustration: someone walking past a window, sea, sunset). Requests that
-  // draw describe that picture: a model that opens its own image and finds something else redraws it by script and never finishes.
   const film = `live-videocard-film-${at}`;
-  const ab = { a: await ask(film, '帮我拍一段 5 秒的短片，扁平插画风格：黄昏，一个人从落地窗前慢慢走过，窗外是海和落日，镜头不动。') };
+  const ab = { a: await ask(film, '帮我拍一段 5 秒的短片：夜里的城市天际线，窗户一扇扇亮起来，镜头慢慢往右移。') };
   ab.one = await cards(film);
   ab.b = await ask(film, '改成 10 秒吧。');
   ab.two = await cards(film);
   const now = `live-videocard-now-${at}`;
   const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full-auto' }), cards: [] };
   c.cards = await cards(now);
+  // Leg D describes VIDEO_FRAME, the picture the fake backend always returns: a model that opens its drawing and finds another scene
+  // redraws it by script until the time limit. Leg A must not name a style that a script can draw (flat, vector): then it is animated by script.
   const picture = `live-videocard-picture-${at}`;
-  const d = { ev: await ask(picture, '给我画一张扁平插画：黄昏，一个人从落地窗前走过，窗外是海和落日。'), cards: [] };
+  const d = { ev: await ask(picture, '给我画一张图：黄昏，一个人从落地窗前走过，窗外是海和落日。'), cards: [] };
   d.cards = await cards(picture);
   const t = ab.one[0];
   const checks = {
