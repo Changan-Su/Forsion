@@ -29,6 +29,10 @@ const WITHHELD = [
   'browser_press', 'browser_console', 'browser_screenshot', 'browser_task', 'browser_tabs', 'computer_use_browser',
   // 占住这一轮的协作,和只在自己连着干活时才用得上的
   'delegate', 'start_discussion', 'wait_discussion', 'self_brainstorm', 'hand_off_task', 'todo_write', 'todo_read',
+  // 只有主人放行的活才有(workspace/runs.ts),私聊里没有
+  'start_workspace_task', 'workspace_run', 'workspace_run_online', 'workspace_changes', 'workspace_push', 'workspace_delete',
+  'workspace_network_run', 'workspace_read', 'workspace_write', 'workspace_edit', 'workspace_list', 'workspace_search',
+  'workspace_chat_files', 'workspace_take_file', 'workspace_hand_over',
 ];
 
 const host = (extra: Partial<ToolContext> = {}): ToolContext => ({

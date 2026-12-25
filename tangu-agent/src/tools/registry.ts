@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, outsideStrictList, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -61,6 +61,7 @@ import { deskPresentProvider } from './builtin/deskPresent.js';
 import { videoProvider } from './builtin/videoTools.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { agentMailProvider } from './builtin/agentMail.js';
+import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
@@ -590,7 +591,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const name = canonicalToolName(call.function.name);
   // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
   if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
-  if (ctx.toolsStrict && !ctx.toolsList?.includes(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
+  if (outsideStrictList(ctx, name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
   // 硬调」那条路(defs 不是能力边界)。按归一后的名字判,旧别名 muse_watch 两种拼写都覆盖;
@@ -875,6 +876,7 @@ function editDistance(a: string, b: string): number {
 
 registerToolProvider(intelligentUiProvider); // Native document renderer, explicit client capability.
 registerToolProvider(childSessionsProvider); // host-only:start_session + send_to_session(deferred)(父子会话;append 末尾,保前缀缓存)
+registerToolProvider(workspaceToolsProvider); // host-only, only in runs of a workspace task
 registerToolProvider(museStartersProvider); // Muse 的新对话开场建议;仅 ctx.muse 且 muse.chatStarters 开着可见(append 末尾,保前缀缓存)
 registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代理与远程除外):muse_space 读 / 改今日简报布局、建自己的小组件(append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(homeToolProvider);

@@ -11,6 +11,7 @@ import { standInOf, standInToolDenied } from '../services/accessDomain.js';
 import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import { DIRECT_CHAT_FACE, presetOf } from '../core/presetTable.js';
+import { WORKSPACE_TOOLS } from '../workspace/runs.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
@@ -506,6 +507,11 @@ export function listToolProviders(): ToolProvider[] {
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
 export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean; addon?: ToolAddonAttribution }
 
+/** Outside the Agent's strict tool list. What the owner's workspace grant adds is explicit and newer than that list, so the list does not take it away. */
+export function outsideStrictList(ctx: ToolContext, name: string): boolean {
+  return !!ctx.toolsStrict && !ctx.toolsList?.includes(name) && !(standInOf(ctx)?.workspace && WORKSPACE_TOOLS.has(name));
+}
+
 function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>,
   sources?: Map<string, ToolProvider>): Map<string, ToolDef> {
   sources?.clear();
@@ -547,7 +553,7 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
     // 全经本函数,一处拒=四处都没有。放在 deferBypass 之前(Muse/自动化的子代理也一样拒)。
     if (isSubAgentDenied(ctx, t.name)) return;
     if (ctx.coreToolsOnly && (!isBuiltin || fromPlugin)) return;
-    if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) return;
+    if (outsideStrictList(ctx, t.name)) return;
     // 远程污点 run 缺省不装 Computer Use(设备能力方案 §4.7 / §6.4-5):驱动它的人不在这台电脑前,而 CU 的观察类动作
     // (看屏幕、读任意窗口的文字)在 auto-edit 上限下不过审批。按 runId 现取 —— 起跑后被远端 steer 染上的 run,
     // 执行侧按名解析也经这里(registry.executeTool),工具随即变成未知工具。
