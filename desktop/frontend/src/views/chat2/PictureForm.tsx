@@ -5,12 +5,13 @@
  * 写的就是单子上看得见的描述、画幅、张数和模型,由对话里的 Agent 用画图工具画;插件拿不到别的办法替用户发消息。
  * 插件能给的只有参考图,它们跟着这条消息一起发,在对话里看得见。
  */
-import { useRef, useState, type ReactElement } from 'react'
+import { type ReactElement } from 'react'
 import { mountHostReact } from '@lcl/components'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { HostLocaleProvider, registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { Chip } from './VideoCards'
+import { kept } from './kept'
 import { useUserPress } from './userPress'
 
 registerMessages({
@@ -37,18 +38,15 @@ export const MAX_REFERENCES = 4
 export interface PictureAsk { prompt: string; ratio: string; count: number }
 export interface PictureAt { sessionId: string; references: Attachment[]; onSent?(ask: PictureAsk): void }
 
-interface Draft { text: string; ratio: string; count: number; model: string | null }
-/** 写到一半换标签、换会话再回来,还在。只在这次运行里记。 */
-const drafts = new Map<string, Draft>()
-const FRESH: Draft = { text: '', ratio: '16:9', count: 1, model: null }
+/** sending / failed 也记在这里:发到一半换走再回来,还是「正在发」,不会让用户再点一次、画两遍。 */
+interface Draft { text: string; ratio: string; count: number; model: string | null; sending: boolean; failed: boolean }
+const drafts = kept<Draft>()
+const FRESH: Draft = { text: '', ratio: '16:9', count: 1, model: null, sending: false, failed: false }
 
 function PictureForm({ sessionId, references, onSent }: PictureAt): ReactElement {
   const { t } = useI18n()
-  const [draft, setDraft] = useState<Draft>(() => drafts.get(sessionId) ?? FRESH)
-  const change = (patch: Partial<Draft>): void => setDraft((d) => { const next = { ...d, ...patch }; drafts.set(sessionId, next); return next })
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const sending = useRef(false)
+  const draft = drafts.use(sessionId) ?? FRESH, { sending: busy, failed } = draft
+  const change = (patch: Partial<Draft>): void => drafts.set(sessionId, { ...(drafts.get(sessionId) ?? FRESH), ...patch })
 
   const catalog = useApp((s) => s.modelsResp)
   const chosen = useApp((s) => (s.configBySession[sessionId] as { imageModelId?: string } | undefined)?.imageModelId || s.cfg.imageModelId)
@@ -59,17 +57,17 @@ function PictureForm({ sessionId, references, onSent }: PictureAt): ReactElement
   const ready = !!prompt && !busy && !!model
 
   const send = async (): Promise<void> => {
-    if (!ready || !model || sending.current) return
-    sending.current = true
-    setBusy(true); setFailed(false)
+    if (!ready || !model || drafts.get(sessionId)?.sending) return
+    change({ sending: true, failed: false })
     const refs = references.slice(0, MAX_REFERENCES)
     const text = t(refs.length ? 'picture.askFrom' : 'picture.ask', {
       n: draft.count, ratio: draft.ratio, prompt, model: model === usual ? '' : t('picture.askModel', { name: model.name || model.id, id: model.id }),
     })
     try {
       const sent = await useApp.getState().send(text, refs, undefined, undefined, undefined, sessionId, false, true)
-      if (sent) { change({ text: '' }); onSent?.({ prompt, ratio: draft.ratio, count: draft.count }) } else setFailed(true)
-    } catch (e) { console.warn('[picture form] send failed', e); setFailed(true) } finally { sending.current = false; setBusy(false) }
+      change(sent ? { text: '', sending: false } : { sending: false, failed: true })
+      if (sent) onSent?.({ prompt, ratio: draft.ratio, count: draft.count })
+    } catch (e) { console.warn('[picture form] send failed', e); change({ sending: false, failed: true }) }
   }
   const press = useUserPress(() => void send())
   const count = (n: number): string => (n === 1 ? t('picture.countOne') : t('picture.count', { n }))

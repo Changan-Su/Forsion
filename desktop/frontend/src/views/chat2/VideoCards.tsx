@@ -21,7 +21,8 @@ import { useUserPress } from './userPress'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {
-  actOnTicket, deriveTicket, isOpen, isShooting, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, shootTicket, takeWriteFirst, useSessionVideos, useTicketQuote, videosOf,
+  actOnTicket, deriveTicket, isOpen, isShooting, keepMine, mineOf, mineSees, mineUnsaved, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, saveMine, shootTicket, takeTheirs, takeWriteFirst, useSessionVideos,
+  useTicketQuote, videosOf, writeMine,
 } from './videoTickets'
 import './videoCards.css'
 
@@ -237,8 +238,8 @@ const HOT_MS = 350
 /** 描述停笔多久就存一次(form 样式)。 */
 const SAVE_MS = 600
 /** form:摆在插件视图里的那种(ctx.media.mountVideo 的 look: 'form')。描述一直可写、边写边存,没有卡底、缩略图和「不拍了」;
- *  报价、开拍和卡是同一份代码。 */
-export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: VideoTicket; sessionId: string; form?: boolean }) {
+ *  报价、开拍和卡是同一份代码。hold:插件还在往这张单子上放东西(首帧在上传),放好之前不能拍。 */
+export function VideoTicketCard({ ticket, sessionId, form = false, hold = false }: { ticket: VideoTicket; sessionId: string; form?: boolean; hold?: boolean }) {
   const { t } = useI18n()
   const { armed } = useContext(ChoiceDeck)
   const { models, canShoot } = useSessionVideos(sessionId)
@@ -279,12 +280,14 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
   }, [quote]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 描述 ──
-  const [text, setText] = useState<string | null>(() => (form || (canShoot && takeWriteFirst(ticket.id)) ? ticket.prompt : null))
+  const [local, setText] = useState<string | null>(() => (!form && canShoot && takeWriteFirst(ticket.id) ? ticket.prompt : null))
+  // form:一直可写,边写边存。写的字记在组件外(videoTickets.ts 的 mineOf)
+  const mine = mineOf.use(ticket.id)
+  const theirs = form ? mine?.theirs ?? null : null
+  const text = form ? mine?.text ?? ticket.prompt : local
   const [saving, setSaving] = useState<string | null>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const editing = text !== null
-  const written = useRef(text)
-  written.current = text
   const prompt = (editing ? text : saving ?? ticket.prompt).trim()
   useLayoutEffect(() => {
     const el = area.current
@@ -298,34 +301,16 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
     el.focus({ preventScroll: true })
     el.setSelectionRange(el.value.length, el.value.length)
   }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
-  // form:边写边存。known = 上次知道单子上写着什么,sent = 这里存过的几版;单子变成了别的、又不是自己存的 = Agent 改的
-  const known = useRef(ticket.prompt)
-  const sent = useRef(new Set<string>())
-  const [theirs, setTheirs] = useState<string | null>(null)
-  const save = async (): Promise<boolean> => {
-    const next = (written.current ?? '').trim()
-    if (next === known.current) return true
-    const before = known.current
-    known.current = next
-    sent.current.add(next)
-    const ok = await ask({ prompt: next }, true)
-    if (!ok && known.current === next) known.current = before
-    return ok
-  }
+  const save = (): Promise<boolean> => saveMine(sessionId, ticket.id, (next) => ask({ prompt: next }, true))
   const saveNow = useRef(save)
   saveNow.current = save
+  useEffect(() => { if (form) mineSees(ticket) }, [form, ticket.id, ticket.prompt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!form || ticket.prompt === known.current || sent.current.has(ticket.prompt)) return
-    sent.current.clear()
-    const clean = (written.current ?? '').trim() === known.current
-    known.current = ticket.prompt
-    if (clean) { setText(ticket.prompt); setTheirs(null) } else setTheirs(ticket.prompt) // 正写着:先放在旁边
-  }, [form, ticket.prompt])
-  useEffect(() => {
-    if (!form || !draft || theirs !== null || (text ?? '').trim() === known.current) return
+    if (!form || !draft || theirs !== null || !mineUnsaved(mine, ticket.prompt)) return
     const timer = setTimeout(() => void saveNow.current(), SAVE_MS)
     return () => clearTimeout(timer)
-  }, [form, draft, text, theirs])
+  }, [form, draft, mine?.text, theirs]) // eslint-disable-line react-hooks/exhaustive-deps -- 没存上不自己重试,再写一个字、离开输入框、点开拍时再存
+  useEffect(() => { if (form && !draft) mineOf.set(ticket.id, undefined) }, [form, draft, ticket.id])
   const commit = (): void => {
     if (text === null) return
     if (form) { if (theirs === null) void save(); return }
@@ -337,8 +322,13 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
     void ask({ prompt: next }, true).then((ok) => { if (!alive.current) return; setSaving(null); if (!ok) setText((now) => now ?? next) })
   }
   const unsaved = useRef<string | null>(null)
-  unsaved.current = draft && editing && prompt && prompt !== ticket.prompt ? prompt : null // Agent 的那版还没选也照存:它那版在对话里还看得到,用户写的只在这里
-  useEffect(() => () => { if (unsaved.current) void quoteTicket(sessionId, ticket.id, { prompt: unsaved.current }).catch(surface) }, [sessionId, ticket.id]) // 翻到别的卡时正写着:照存
+  unsaved.current = !form && draft && editing && prompt && prompt !== ticket.prompt ? prompt : null
+  useEffect(() => () => { // 翻到别的卡、换会话时正写着:照存
+    const put = (next: string): Promise<boolean> => quoteTicket(sessionId, ticket.id, { prompt: next }).then(() => true, (e) => { surface(e); return false })
+    if (unsaved.current) void put(unsaved.current)
+    // Agent 的那版还没选就不替用户定,两版都记着,回来接着选
+    else if (form && mineOf.get(ticket.id)?.theirs === null && videosOf(sessionId).tickets.some((x) => x.id === ticket.id && x.state === 'draft')) void saveMine(sessionId, ticket.id, put)
+  }, [form, sessionId, ticket.id])
 
   // ── 参数 ──
   const params: VideoParams = { ...ticket.params, ...pending }
@@ -362,7 +352,7 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
   useEffect(() => { const timer = setTimeout(() => setHotKey(estKey), HOT_MS); return () => clearTimeout(timer) }, [estKey]) // 预计刚变:先让人看见,再收点击
   const [starting, setStarting] = useState(false)
   const payable = !!est && (est.source === 'own_key' || !!quote?.quote)
-  const ready = draft && canShoot && armed && payable && hotKey === estKey && !!prompt && !starting && theirs === null
+  const ready = draft && canShoot && armed && payable && hotKey === estKey && !!prompt && !starting && !hold && theirs === null
   const shoot = async (): Promise<void> => {
     if (!ready) return
     setStarting(true)
@@ -413,15 +403,15 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
   if (form) return (
     <div className="t2v-form" data-video-form={ticket.id}>
       <textarea
-        ref={area} className="t2v-write" rows={2} value={text ?? ''} maxLength={5000} disabled={!draft || !canShoot} aria-label={t('video.field.prompt')} placeholder={t('video.formEmpty')} data-video-prompt="editing"
-        onChange={(e) => setText(e.target.value)} onBlur={commit}
+        ref={area} className="t2v-write" rows={2} value={text ?? ''} maxLength={5000} disabled={!draft || !canShoot || starting} aria-label={t('video.field.prompt')} placeholder={t('video.formEmpty')} data-video-prompt="editing"
+        onChange={(e) => writeMine(ticket, e.target.value)} onBlur={commit}
         onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit() } }}
       />
       {theirs !== null && (
         <div className="t2v-theirs" role="status" data-motion="enter" data-video-theirs="">
           <span>{t('video.theirs')}</span><p>{theirs}</p>
-          <button type="button" className="t2v-btn soft" onClick={() => { setText(theirs); known.current = theirs; setTheirs(null) }} data-video-theirs-use="">{t('video.theirs.use')}</button>
-          <button type="button" className="t2v-btn" onClick={() => setTheirs(null)} data-video-theirs-keep="">{t('video.theirs.keep')}</button>
+          <button type="button" className="t2v-btn soft" onClick={() => takeTheirs(ticket.id)} data-video-theirs-use="">{t('video.theirs.use')}</button>
+          <button type="button" className="t2v-btn" onClick={() => keepMine(ticket.id)} data-video-theirs-keep="">{t('video.theirs.keep')}</button>
         </div>
       )}
       {refused && <div className="t2v-note" role="alert" data-video-note="">{refused}</div>}

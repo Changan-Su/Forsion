@@ -14,6 +14,7 @@ import type { SessionPictureBatch } from '../../../../../tangu-agent/src/contrac
 import { createVideoTicket, listSessionPictures, listVideoModels, listVideoTickets, sessionPictureFile, videoTicketFile } from '../../services/backendService'
 import type { EngineTarget } from '../../services/engine/target'
 import type { TanguVideoCards } from './tanguSeam'
+import type { PictureAsk } from '../../views/chat2/PictureForm'
 import type { PluginMediaApi, PluginPictureBatch, PluginVideo, PluginVideoFrame, PluginVideoModel } from './types'
 
 export const mediaError = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code })
@@ -92,7 +93,21 @@ export function createMediaApi(o: {
     if (!o.alive()) throw mediaError('closed', 'this plugin was stopped')
     return out
   }
-  const list = (sessionId: string) => go((t, engines) => listVideoTickets(t, String(sessionId), engines))
+  /** 引擎认过的会话。会话的模式不会变,认过一次就不用每次都先问一遍才画。 */
+  const owned = new Set<string>()
+  const list = async (sessionId: string) => { const got = await go((t, engines) => listVideoTickets(t, String(sessionId), engines)); owned.add(String(sessionId)); return got }
+  /** 没读到就隔一阵再读,越隔越久;不是自己的会话、插件停了就不读了。返回「别读了」。 */
+  const keepTrying = (what: string, read: () => Promise<void>, refused?: () => void): (() => void) => {
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined
+    const run = (wait: number): void => { void read().catch((e) => {
+      console.warn(`[amadeus] ctx.media.${what}:`, (e as Error)?.message || e)
+      if (stopped || !o.alive()) return
+      if (['not_your_mode', 'no_mode'].includes((e as { code?: string })?.code ?? '')) refused?.()
+      else timer = setTimeout(() => { if (!stopped) run(Math.min(wait * 2, 30_000)) }, wait)
+    }) }
+    run(1000)
+    return () => { stopped = true; clearTimeout(timer) }
+  }
   return {
     videoModels: () => go(async (t) => {
       const { models, defaultModelId } = await listVideoModels(t)
@@ -115,9 +130,9 @@ export function createMediaApi(o: {
     pictureFile: (sessionId, id) => go((t, engines) => sessionPictureFile(t, String(sessionId), String(id), engines)),
     subscribeVideos(sessionId, cb) {
       const sid = String(sessionId)
-      let off: (() => void) | null = null, stopped = false
-      const dispose = o.own('subscription', () => { stopped = true; off?.(); off = null })
-      void (async () => {
+      let off: (() => void) | null = null, stopped = false, quit = (): void => {}
+      const dispose = o.own('subscription', () => { stopped = true; quit(); off?.(); off = null })
+      if (!stopped) quit = keepTrying('subscribeVideos', async () => {
         const first = await list(sid) // 不是自己的会话在这里被引擎拒掉,后面的都不接
         const s = await store()
         if (stopped || !o.alive()) return
@@ -132,29 +147,43 @@ export function createMediaApi(o: {
         const unwatch = s.watchVideos(sid, tell)
         off = unwatch
         tell()
-      })().catch((e) => console.warn('[amadeus] ctx.media.subscribeVideos:', (e as Error)?.message || e))
+      })
       return dispose
     },
     mountVideo(el, at, opts) {
       if (!(el instanceof HTMLElement)) throw new TypeError('mountVideo needs an HTMLElement')
-      const check = (v: unknown): { sessionId: string; id: string } => {
-        const { sessionId, id } = (v ?? {}) as Record<string, unknown>
+      type At = { sessionId: string; id: string; hold: boolean }
+      const check = (v: unknown): At => {
+        const { sessionId, id, hold } = (v ?? {}) as Record<string, unknown>
         if (typeof sessionId !== 'string' || typeof id !== 'string') throw new TypeError('mountVideo needs { sessionId, id }')
-        return { sessionId, id }
+        return { sessionId, id, hold: hold === true }
       }
       let now = check(at)
       if (!o.alive()) return { update() {}, dispose() {} }
-      let mounted: { show(at: { sessionId: string; id: string } | null): void; dispose(): void } | null = null
-      let cancelled = false, turn = 0
-      const dispose = o.own('mount', () => { cancelled = true; mounted?.dispose(); mounted = null })
+      let mounted: { show(at: At | null): void; dispose(): void } | null = null, shown: string | null = null
+      let cancelled = false, turn = 0, quit = (): void => {}
+      const dispose = o.own('mount', () => { cancelled = true; quit(); mounted?.dispose(); mounted = null })
       const mine = cancelled ? () => false : o.claim(el)
       const show = async (): Promise<void> => {
-        const want = now, mineTurn = ++turn
-        // 读不到(引擎一时没应)不等于没有:已经画着的留着。不是自己的会话才当作没有这张
-        const [tickets, m] = await Promise.all([list(want.sessionId).then((r) => r.tickets, (e) => { console.warn('[amadeus] ctx.media.mountVideo:', (e as Error)?.message || e); return (e as { code?: string })?.code === 'not_your_mode' ? [] : null }), store()])
-        if (cancelled || mineTurn !== turn || !tickets) return
-        if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mount(el, opts?.look === 'form' ? 'form' : 'card') }
-        mounted.show(tickets.some((x) => x.id === want.id) ? want : null) // 不是自己会话里的单子:什么都不画
+        const want = now, mineTurn = ++turn, live = (): boolean => !cancelled && mineTurn === turn
+        quit()
+        const m = await store()
+        if (!live()) return
+        const here = (): boolean => m.videosOf(want.sessionId).tickets.some((x) => x.id === want.id)
+        const paint = (at: At | null): void => {
+          if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mount(el, opts?.look === 'form' ? 'form' : 'card') }
+          mounted.show(at); shown = at?.id ?? null
+        }
+        if (owned.has(want.sessionId) && here()) { paint(want); return }
+        // 要换的那张还没读到:先不画。留着旧的那张,用户会以为「开拍」拍的是新的。同一张没读到不等于没有,照旧画着
+        if (shown !== null && shown !== want.id) paint(null)
+        quit = keepTrying('mountVideo', async () => {
+          const { tickets } = await list(want.sessionId)
+          if (!live()) return
+          const it = tickets.find((x) => x.id === want.id)
+          if (it && !here()) m.takeTicket(it)
+          paint(it ? want : null) // 不是自己会话里的单子:什么都不画
+        }, () => { if (live()) paint(null) })
       }
       void show()
       return { update(next) { if (cancelled) return; now = check(next); void show() }, dispose }
@@ -170,16 +199,24 @@ export function createMediaApi(o: {
       }
       let now = check(at)
       if (!o.alive()) return { update() {}, dispose() {} }
-      let mounted: ReturnType<TanguVideoCards['mountPicture']> | null = null
-      let cancelled = false, turn = 0
-      const dispose = o.own('mount', () => { cancelled = true; mounted?.dispose(); mounted = null })
+      let mounted: ReturnType<TanguVideoCards['mountPicture']> | null = null, shown: string | null = null
+      let cancelled = false, turn = 0, quit = (): void => {}
+      const dispose = o.own('mount', () => { cancelled = true; quit(); mounted?.dispose(); mounted = null })
       const mine = cancelled ? () => false : o.claim(el)
       const show = async (): Promise<void> => {
-        const want = now, mineTurn = ++turn
-        const [own, m] = await Promise.all([list(want.sessionId).then(() => true, (e) => { console.warn('[amadeus] ctx.media.mountPicture:', (e as Error)?.message || e); return (e as { code?: string })?.code === 'not_your_mode' ? false : null }), store()])
-        if (cancelled || mineTurn !== turn || own === null) return
-        if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mountPicture(el) }
-        mounted.show(own ? { sessionId: want.sessionId, references: want.references, onSent: (ask) => { if (o.alive()) try { want.onSent?.(ask) } catch (e) { console.error('[amadeus] ctx.media.mountPicture onSent threw', e) } } } : null)
+        const want = now, mineTurn = ++turn, live = (): boolean => !cancelled && mineTurn === turn
+        quit()
+        const m = await store()
+        if (!live()) return
+        // 发的时候插件可能已经换到别的会话:叫的是按下去时那次给的 onSent
+        const told = (ask: PictureAsk): void => { if (o.alive()) try { want.onSent?.(ask) } catch (e) { console.error('[amadeus] ctx.media.mountPicture onSent threw', e) } }
+        const paint = (yes: boolean): void => {
+          if (!mounted) { if (!mine()) { dispose(); return } mounted = m.mountPicture(el) }
+          mounted.show(yes ? { sessionId: want.sessionId, references: want.references, onSent: told } : null); shown = yes ? want.sessionId : null
+        }
+        if (owned.has(want.sessionId)) { paint(true); return }
+        if (shown !== null && shown !== want.sessionId) paint(false)
+        quit = keepTrying('mountPicture', async () => { await list(want.sessionId); if (live()) paint(true) }, () => { if (live()) paint(false) })
       }
       void show()
       return { update(next) { if (cancelled) return; now = check(next); void show() }, dispose }

@@ -9,6 +9,7 @@ vi.mock('@lcl/engine', async (real) => ({ ...(await real<object>()), getActiveSp
 const { registerView, unregisterView, useWorkspace } = await import('@lcl/engine')
 const { usePluginStore } = await import('../../amadeus/plugins/pluginStore')
 const { resetModeSide, useModeSide } = await import('./modeSide')
+const { registerChatModeRender } = await import('../chatModes')
 
 const VIEW = 'plugin:studio:bench'
 const open = vi.fn((type: string, _at?: string, params?: Record<string, unknown>) => { if (!useWorkspace.getState().api?.panels.length) panels([{ id: 'p1', params: { ...params, __type: type, __loc: 'right' } }]) })
@@ -133,4 +134,19 @@ it('切了 Space、插件撤下:不去收', async () => {
   await show('s1'); unregisterView(VIEW); await show('task', null)
   expect(controls.close).not.toHaveBeenCalled()
   usePluginStore.setState({ viewControls: null })
+})
+it('重开应用:右栏照上次的布局摆着上一条对话的,主区是新对话 → 插件就绪后收起;同一条对话的不动', async () => {
+  const controls = { close: vi.fn(() => panels([])), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  const left = () => panels([{ id: 'p1', params: { __type: VIEW, __loc: 'right', sessionId: 's1' } }])
+  left(); await show(null, null)
+  expect(controls.close, '还不知道这是哪个模式的视图').not.toHaveBeenCalled()
+  let off = (): void => {}
+  const ready = () => act(async () => { off = registerChatModeRender(['studio'], { id: 'm', surround: { side: { view: 'bench' } } }) })
+  await ready()
+  expect(controls.close.mock.calls).toEqual([[VIEW, { collapse: true }]])
+  off(); controls.close.mockClear(); resetModeSide(); await act(async () => root.unmount()); root = createRoot(document.createElement('div'))
+  left(); await show('s1', null); await ready()
+  expect(controls.close).not.toHaveBeenCalled()
+  off(); usePluginStore.setState({ viewControls: null })
 })

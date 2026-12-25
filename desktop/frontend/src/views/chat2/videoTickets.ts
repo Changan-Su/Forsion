@@ -9,6 +9,7 @@ import { VIDEO_TICKET_ID_RE, VIDEO_TICKET_TTL_MS, type VideoModel, type VideoPar
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
+import { kept } from './kept'
 
 export interface SessionVideos {
   tickets: VideoTicket[]
@@ -66,9 +67,12 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
     const t = targetForSession(sessionId)
     if (Date.now() - (unsupported.get(t.key) ?? -Infinity) < 5 * 60_000) return
     try {
+      const before = new Set(videosOf(sessionId).tickets.map((x) => x.id))
       const got = await listVideoTickets(t, sessionId)
       const s = videosOf(sessionId)
-      const next = { tickets: mergeTickets(s.tickets, got.tickets), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places }
+      // 问的工夫里刚建的:这份列表里可能还没有,不当成删掉了
+      const late = s.tickets.filter((x) => !before.has(x.id) && !got.tickets.some((g) => g.id === x.id))
+      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places }
       if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot) { bySession.set(sessionId, next); emit() }
     } catch (e) {
       const { status, code } = e as { status?: number; code?: string }
@@ -107,6 +111,46 @@ export async function deriveTicket(sessionId: string, id: string, kind: 'again' 
   focused = ticket.id
   absorb(sessionId, ticket)
 }
+
+// ── 插件输入区里(look: 'form')用户自己写的字 ──
+/** 记到这张单子拍掉或收掉为止:换会话、放大、没存上都不丢;Agent 又改了同一张,据此知道要先问。
+ *  seen = 单子上的描述看到哪一版,flying = 正在存的几版(旧的在前),acked = 最近存上的一版,theirs = Agent 改的、还没选的那版。 */
+export interface Mine { text: string; seen: string; flying: string[]; acked: string | null; theirs: string | null }
+export const mineOf = kept<Mine>()
+export function writeMine(ticket: VideoTicket, text: string): void {
+  mineOf.set(ticket.id, { ...(mineOf.get(ticket.id) ?? { seen: ticket.prompt, flying: [], acked: null, theirs: null }), text })
+}
+/** 单子上的描述变了。自己存的回来了不算;剩下的就是 Agent 改的:用户写着字就把它那版放在旁边,没写字就跟着换。 */
+export function mineSees({ id, prompt }: VideoTicket): void {
+  const m = mineOf.get(id)
+  if (!m || prompt === m.seen) return
+  if (m.flying.includes(prompt) || m.acked === prompt) mineOf.set(id, { ...m, seen: prompt })
+  else if (!m.text.trim()) mineOf.set(id, undefined)
+  else mineOf.set(id, { ...m, seen: prompt, acked: null, theirs: prompt === m.text.trim() ? null : prompt })
+}
+/** 换成 Agent 那版。自己的还在路上时,等它到了再把这版存回去。 */
+export function takeTheirs(id: string): void {
+  const m = mineOf.get(id)
+  if (m?.theirs != null) mineOf.set(id, m.flying.length || m.seen !== m.theirs ? { ...m, text: m.theirs, theirs: null } : undefined)
+}
+export const keepMine = (id: string): void => { const m = mineOf.get(id); if (m) mineOf.set(id, { ...m, theirs: null }) }
+/** 用户写的还没存到单子上(正在存的算存了)。 */
+export const mineUnsaved = (m: Mine | undefined, prompt: string): boolean => !!m && m.text.trim() !== (m.flying[m.flying.length - 1] ?? prompt)
+/** 存下用户写的;没有要存的也算存上了。 */
+export async function saveMine(sessionId: string, id: string, send: (prompt: string) => Promise<boolean>): Promise<boolean> {
+  const m = mineOf.get(id), ticket = videosOf(sessionId).tickets.find((x) => x.id === id)
+  if (!m || !ticket || !mineUnsaved(m, ticket.prompt)) return true
+  const next = m.text.trim()
+  mineOf.set(id, { ...m, flying: [...m.flying, next] })
+  const ok = await send(next), after = mineOf.get(id)
+  if (after) {
+    const flying = [...after.flying], i = flying.indexOf(next)
+    if (i >= 0) flying.splice(i, 1)
+    mineOf.set(id, { ...after, flying, ...(ok ? { acked: next } : {}) })
+  }
+  return ok
+}
+
 let focused: string | null = null
 /** 刚派生出来 / 刚放回来、要翻到最上面的那张。 */
 export const useFocusedTicket = (): string | null => useSyncExternalStore(subscribe, () => focused)
@@ -227,5 +271,5 @@ export function watchVideos(sessionId: string, cb?: () => void): () => void {
 export function resetVideoTickets(): void {
   for (const w of watching.values()) clearInterval(w.timer)
   watching.clear()
-  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); inView.clear(); focused = null; writeFirst = null
+  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); inView.clear(); mineOf.clear(); focused = null; writeFirst = null
 }

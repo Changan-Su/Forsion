@@ -4045,6 +4045,8 @@ export interface PluginPictureBatch {
   pictures: Array<{ id: string; name: string; mime: string; path?: string }>
 }
 export interface PluginPictureForm { sessionId: string; references?: PluginVideoFrame[]; onSent?(ask: { prompt: string; ratio: string; count: number }): void }
+/** `hold: true` keeps Film off while you are still putting something on the card, such as a frame that is being uploaded. */
+export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolean }
 /** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them, list finished clips and drawn pictures.
  *
  *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
@@ -4083,17 +4085,17 @@ export interface PluginMediaApi {
    *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
    *  Nothing is drawn for a card that is not in one of your chats.
    *  `look: 'form'` is for the input area of your own view: no card background, no first-frame thumbnail, no Not now button; the
-   *  description is always editable and saved while typing. If the agent changes the description of the card the user is
-   *  writing in, its text is offered next to the user's own. Draw the frames yourself (`updateVideo`, `videoFile`). An empty card
+   *  description is always editable and saved while typing. If the agent changes the description of the card the user has
+   *  written on, its text is offered next to the user's own. What the user writes is kept while your view is closed or shows another card. Draw the frames yourself (`updateVideo`, `videoFile`). An empty card
    *  (`createVideo(sessionId, {})`) gives a blank form; until something is written on it, it appears nowhere else. */
-  mountVideo(el: HTMLElement, at: { sessionId: string; id: string }, opts?: { look?: 'card' | 'form' }): { update(at: { sessionId: string; id: string }): void; dispose(): void }
+  mountVideo(el: HTMLElement, at: PluginVideoPlace, opts?: { look?: 'card' | 'form' }): { update(at: PluginVideoPlace): void; dispose(): void }
   /** Pictures the agent drew in a chat, oldest first, one batch per request. */
   listPictures(sessionId: string): Promise<PluginPictureBatch[]>
   /** The bytes of one picture (`id` from `listPictures`). Rejects with `file_missing` when the file is gone or was changed. */
   pictureFile(sessionId: string, id: string): Promise<Blob>
   /** Put a picture form into your own view: description, model, shape, number and Draw, all drawn by the host. You give it up to
    *  four reference pictures, which are attached to the message; show them next to the form. `onSent` tells you the message
-   *  went out; the pictures appear in `listPictures` once the agent has drawn them. */
+   *  went out, also when the form has moved to another chat by then, so tie it to the chat you gave it for; the pictures appear in `listPictures` once the agent has drawn them. */
   mountPicture(el: HTMLElement, at: PluginPictureForm): { update(at: PluginPictureForm): void; dispose(): void }
 }
 

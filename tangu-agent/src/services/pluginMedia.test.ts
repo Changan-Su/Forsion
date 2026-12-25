@@ -133,15 +133,15 @@ describe('对话里画过的图', () => {
   const list = (sid: string, plugin = STUDIO) => call('GET', `/agent/sessions/${sid}/pictures?plugins=${plugin}`);
   const file = async (sid: string, id: string) => { const r = await fetch(`${base}/agent/sessions/${sid}/pictures/${encodeURIComponent(id)}?plugins=${STUDIO}`, { headers: { Authorization: 'Bearer x' } }); return { status: r.status, type: r.headers.get('content-type'), bytes: Buffer.from(await r.arrayBuffer()) }; };
 
-  it('一次画图调用一批,带描述和画幅;别的工具展示的文件不算', async () => {
+  it('一次画图调用一批,带描述和画幅;两条消息的调用编号一样也分得开;别的工具展示的文件不算', async () => {
     const at = (n: string) => join(home, n);
     for (const n of ['a1.png', 'a2.png', 'e1.png', 'mine.png']) writeFileSync(at(n), bytes);
     const f = (name: string, source?: string) => ({ name, mime: 'image/png', path: at(name), sha256: sha, ...(source ? { source } : {}) });
-    await drew('mine', 'm2', [f('e1.png', 'edit_image')], [call1('c3', 'edit_image', { prompt: '换成夜里' })], [{ tool_call_id: 'c3', content: 'Edited 1 image(s), saved as e1.png.' }], 2000);
-    await drew('mine', 'm1', [f('mine.png'), f('a1.png', 'generate_image'), f('a2.png', 'generate_image')], [call1('c1', 'generate_image', { prompt: '潮水退下去', size: '16:9', n: 2, model: 'draw-1' })], [{ tool_call_id: 'c1', content: 'Generated 2 image(s), shown in the chat (a1.png, a2.png).' }]);
+    await drew('mine', 'm2', [f('e1.png', 'edit_image')], [call1('call_0', 'edit_image', { prompt: '换成夜里' })], [{ tool_call_id: 'call_0', content: 'Edited 1 image(s), saved as e1.png.' }], 2000);
+    await drew('mine', 'm1', [f('mine.png'), f('a1.png', 'generate_image'), f('a2.png', 'generate_image')], [call1('call_0', 'generate_image', { prompt: '潮水退下去', size: '16:9', n: 2, model: 'draw-1' })], [{ tool_call_id: 'call_0', content: 'Generated 2 image(s), shown in the chat (a1.png, a2.png).' }]);
     const { body } = await list('mine');
     expect(body.batches.map((b: any) => [b.id, b.prompt, b.ratio, b.model, b.edited, b.pictures.map((p: any) => p.name)])).toEqual([
-      ['c1', '潮水退下去', '16:9', 'draw-1', false, ['a1.png', 'a2.png']], ['c3', '换成夜里', undefined, undefined, true, ['e1.png']],
+      ['m1~call_0', '潮水退下去', '16:9', 'draw-1', false, ['a1.png', 'a2.png']], ['m2~call_0', '换成夜里', undefined, undefined, true, ['e1.png']],
     ]);
     const got = await file('mine', body.batches[0].pictures[0].id);
     expect([got.status, got.type, got.bytes.equals(bytes)]).toEqual([200, 'image/png', true]);

@@ -29,9 +29,9 @@ Cards are your own `ctx.summary.registerCard` cards, written `plugin:<your id>:<
 
 A plugin can write and change cards but never film: only the user's own press on the host's Film button does, and scripted clicks are ignored. Prices and payment sources are never returned; `mountVideo` lets the host show them. Works only in chats of your own mode (`code: 'not_your_mode'` otherwise). 
 
-`look: 'form'` fits a card into your own input area: always editable, no card background, frames drawn by you. A blank form is `createVideo(sessionId, {})`; it shows nowhere else until something is written on it.
+`look: 'form'` fits a card into your own input area: always editable, no card background, frames drawn by you. A blank form is `createVideo(sessionId, {})`; it shows nowhere else until something is written on it. While a frame is still uploading, `update({ sessionId, id, hold: true })` keeps Film off.
 
-A plugin cannot draw pictures either. `mountPicture` shows a host form; the user's press on Draw sends the form to the chat as the user's message and the agent in the mode draws. A plugin can only add up to four reference pictures, which it must show next to the form. `listPictures` / `pictureFile` read what the agent drew.
+A plugin cannot draw pictures either. `mountPicture` shows a host form; the user's press on Draw sends the form to the chat as the user's message and the agent in the mode draws. A plugin can only add up to four reference pictures, which it must show next to the form. Tie `onSent` to its chat: the form may show another one by the time it is called. `listPictures` / `pictureFile` read what the agent drew.
 
 ## Memory
 

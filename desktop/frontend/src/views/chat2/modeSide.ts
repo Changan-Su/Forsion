@@ -7,6 +7,7 @@
 import { useEffect } from 'react'
 import { getActiveSpace, getView, subscribeViews, useWorkspace } from '@lcl/engine'
 import { usePluginStore } from '../../amadeus/plugins/pluginStore'
+import { chatModeRenders, subscribeChatModeRenders } from '../chatModes'
 
 const key = (sessionId: string): string => `tangu.modeSideClosed.${sessionId}`
 // 存储用不了时只在这次运行里记
@@ -29,19 +30,29 @@ const SETTLE_MS = 300
 /** 主区上一个显示的会话要的是哪个视图。记在模块里:换标签时说话的是另一个 ChatView。 */
 let last: { view: string; space: string | undefined } | null = null
 
+/** 收起右侧那一份。右栏只剩它时连右栏一起收,不留一个空栏。 */
+function closeSide(view: string): void {
+  const there = placed(view)
+  if (there.length && there.every((p) => p.params?.__loc === 'right')) usePluginStore.getState().viewControls?.close(view, { collapse: true })
+  else for (const p of there) if (p.params?.__loc === 'right') useWorkspace.getState().closeLeaf(p.id)
+}
+/** 右侧留着别的会话的一份:重开应用时右栏照上次的布局摆回来,主区却可能是一条新对话。在它上面点的都会算到那条会话上。 */
+function closeStray(sessionId: string | null, view: string | null): void {
+  for (const type of new Set(chatModeRenders().flatMap((r) => r.surround?.side?.view ?? []))) {
+    if (type !== view && placed(type).some((p) => p.params?.__loc === 'right' && !!p.params.sessionId && p.params.sessionId !== sessionId)) closeSide(type)
+  }
+}
+
 export function useModeSide(sessionId: string | null, view: string | null, here = true): void {
   useEffect(() => {
     if (!here) return
     const had = last
     last = view ? { view, space: getActiveSpace()?.id } : null
-    if (!had || had.view === view) return
+    if (!had) { closeStray(sessionId, view); return subscribeChatModeRenders(() => closeStray(sessionId, view)) } // 插件可能比对话晚就绪
+    if (had.view === view) return
     // 切 Space、插件撤下:那份布局 / 视图已经不在这里了
     if (!getView(had.view) || getActiveSpace()?.id !== had.space) return
-    const ws = useWorkspace.getState()
-    const there = placed(had.view)
-    // 右栏只剩它:连右栏一起收,不留一个空栏
-    if (there.length && there.every((p) => p.params?.__loc === 'right')) usePluginStore.getState().viewControls?.close(had.view, { collapse: true })
-    else for (const p of there) if (p.params?.__loc === 'right') ws.closeLeaf(p.id)
+    closeSide(had.view)
   }, [sessionId, view, here])
   useEffect(() => {
     if (!here || !sessionId || !view || wasClosed(sessionId)) return

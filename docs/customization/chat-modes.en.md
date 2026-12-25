@@ -139,7 +139,9 @@ Available in desktop versions after 2.15.14, only on the desktop app with its lo
 - It only works in chats of your own mode. Other chats, and cards in other chats, are refused with `code: 'not_your_mode'`.
 - Frames are `{ data, name }`, where `data` is a PNG, JPEG or WebP data URL of up to 6 MB.
 - **A plugin cannot draw either.** The agent in your mode makes the pictures. When the user presses Draw on a `mountPicture` form, the host sends what the form says to the chat as the user's message, and the agent draws. As with Film, only the user's own press counts. All a plugin can add is up to four reference pictures; they are attached to that message, so show them next to the form.
-- A card with `look: 'form'` has no card background, first-frame thumbnail or Not now button. Its description is always editable and saved when the user pauses. Draw the frames yourself (`updateVideo`, `videoFile`). When the agent changes the description of the card the user is writing in, its version is offered beside the user's own.
+- A card with `look: 'form'` has no card background, first-frame thumbnail or Not now button. Its description is always editable and saved when the user pauses. Draw the frames yourself (`updateVideo`, `videoFile`). When the agent changes the description of a card the user has written on, its version is offered beside the user's own. What the user writes is kept until the card is filmed: it is still there after your view was closed, showed another card or could not save.
+- While you are still putting something on the card, such as a frame that is being uploaded, call `update({ sessionId, id, hold: true })` to keep Film off, and drop `hold` once it is there.
+- `onSent` is called after the message went out. The form may show another chat by then; the callback you gave when the user pressed is the one called, so tie it to its chat.
 - For a blank form, call `createVideo(sessionId, {})`. Until something is written on it, it only shows in your view.
 
 ```js

@@ -40,7 +40,7 @@ export async function listSessionPictures(sessionId: string): Promise<SessionPic
     files.forEach((f, i) => {
       if (!isPicture(f)) return;
       const call = calls.find((c) => c.id && c.said.includes(f.name));
-      const id = call?.id ?? String(row.id);
+      const id = call ? `${row.id}~${call.id}` : String(row.id); // 有的厂商不给调用编号,引擎填 call_0:单看它,两条消息会撞
       const ratio = text(call?.args.size), model = text(call?.args.model);
       const batch = batches.get(id) ?? {
         id, createdAt: Number(row.timestamp) || 0, prompt: text(call?.args.prompt) ?? '', ...(ratio ? { ratio } : {}), ...(model ? { model } : {}),

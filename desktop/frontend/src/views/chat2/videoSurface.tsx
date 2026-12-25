@@ -7,7 +7,8 @@ import { holdInView, isOpen, useSessionVideos, watchVideos } from './videoTicket
 
 /** 'card' = 对话里那张卡的样子;'form' = 没有卡底、描述一直可写,摆在插件自己的输入区里。 */
 export type PlacedLook = 'card' | 'form'
-export interface PlacedAt { sessionId: string; id: string }
+/** hold = 插件还在往单子上放东西,先不能拍。 */
+export interface PlacedAt { sessionId: string; id: string; hold?: boolean }
 
 /** el 真的露在屏上时才算「摆在插件视图里」:视图被别的标签盖住时,对话里要照常出卡。 */
 function useHoldInView(sessionId: string, on: boolean): (el: HTMLElement | null) => void {
@@ -24,22 +25,22 @@ function useHoldInView(sessionId: string, on: boolean): (el: HTMLElement | null)
   return (el) => { box.current = el }
 }
 
-function Placed({ sessionId, id, look }: PlacedAt & { look: PlacedLook }): ReactElement | null {
+function Placed({ sessionId, id, hold, look }: PlacedAt & { look: PlacedLook }): ReactElement | null {
   const { t } = useI18n()
   const ticket = useSessionVideos(sessionId).tickets.find((x) => x.id === id)
   useEffect(() => watchVideos(sessionId), [sessionId])
-  const hold = useHoldInView(sessionId, !!ticket && ticket.state === 'draft' && (look === 'form' || isOpen(ticket)))
+  const box = useHoldInView(sessionId, !!ticket && ticket.state === 'draft' && (look === 'form' || isOpen(ticket)))
   if (!ticket) return null
   return (
-    <div ref={hold} className={look === 'form' ? 't2v-placed is-form' : 't2v-placed'} data-video-placed={ticket.id}>
+    <div ref={box} className={look === 'form' ? 't2v-placed is-form' : 't2v-placed'} data-video-placed={ticket.id}>
       {ticket.state === 'draft' && !!ticket.revised?.length && <div className="t2v-placed-why">{videoWhy(ticket, t)}</div>}
-      {look === 'form' ? <VideoTicketCard ticket={ticket} sessionId={sessionId} form /> : <VideoTicketView ticket={ticket} sessionId={sessionId} />}
+      {look === 'form' ? <VideoTicketCard ticket={ticket} sessionId={sessionId} hold={hold} form /> : <VideoTicketView ticket={ticket} sessionId={sessionId} />}
     </div>
   )
 }
 
 export function mountPluginVideo(el: HTMLElement, look: PlacedLook = 'card'): { show(at: PlacedAt | null): void; dispose(): void } {
-  const tree = (at: PlacedAt | null): ReactElement => <HostLocaleProvider>{at && <Placed key={at.id} sessionId={at.sessionId} id={at.id} look={look} />}</HostLocaleProvider>
+  const tree = (at: PlacedAt | null): ReactElement => <HostLocaleProvider>{at && <Placed key={at.id} {...at} look={look} />}</HostLocaleProvider>
   const m = mountHostReact(el, tree(null))
   return { show: (at) => m.render(tree(at)), dispose: m.dispose }
 }
