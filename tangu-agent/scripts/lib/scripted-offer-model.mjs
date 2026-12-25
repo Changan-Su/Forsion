@@ -3,7 +3,8 @@
  *  about whether a real model would make the offer (that is what pluginoffer / pluginofferchat are for).
  *    node scripts/lib/scripted-offer-model.mjs <provider.json> &   # writes the provider entry and prints the port
  *    live-harness --only pluginofferui --provider scripted --provider-config <provider.json> --model scripted/offer
- *  It offers the first candidate the engine attached, and shows the first search hit when the user asks for a plugin. */
+ *  It offers the first candidate the engine attached, and shows the first search hit when the user asks for a plugin.
+ *  For storepicksui it answers the weekly-shortlist request from fixed word rules, and lets Muse send the first listed plugin. */
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 
@@ -16,7 +17,27 @@ const TABLE = `上个月共花 **277 元**：
 | 电影 | 60 元 |
 | 地铁 | 12 元 |`;
 const textOf = (m) => typeof m?.content === 'string' ? m.content : (m?.content || []).map((p) => p.text || '').join('\n');
+/** The weekly shortlist: [words in a listing, words in a chat title, the reason shown]. */
+const PICKS = [
+  [/meeting|audio/i, /会|录音/, '你常整理会议和录音'], [/flashcard/i, /单词|速记/, '你在分组背考研单词'],
+  [/citation|zotero/i, /论文|文献/, '你最近在读论文、改引用'], [/formula|latex/i, /公式|推导/, '你最近在推导和整理公式'], [/mind ?map/i, /提纲|梳理/, '你常把内容梳理成提纲'],
+];
+function picks(input) {
+  const used = new Set();
+  return { picks: PICKS.flatMap(([listing, title, reason]) => {
+    const hit = input.catalog.find((c) => !used.has(c.id) && listing.test(`${c.name} ${c.does}`)), from = input.chats.filter((c) => title.test(c.title)).slice(0, 4).map((c) => c.ref);
+    if (!hit || !from.length) return [];
+    used.add(hit.id);
+    return [{ id: hit.id, from, reason }];
+  }) };
+}
 function turn({ messages, tools = [] }) {
+  if (textOf(messages[0]).startsWith('You choose plugins from the Forsion store')) return { text: JSON.stringify(picks(JSON.parse(textOf(messages.at(-1))))) };
+  if (tools.some((t) => t.function?.name === 'message_user')) { // a Muse cycle
+    const [, id, name] = /\[Store shortlist\][^\n]*\n- ([^ |]+) \| ([^|]+) \|/.exec(messages.map(textOf).join('\n')) || [];
+    if (id && !messages.some((m) => m.role === 'tool')) return { call: ['message_user', { text: `你最近常整理会议和录音。**${name.trim()}** 可以把录音转成文字再整理成纪要，要不要看看？`, card: { type: 'plugin', plugin_id: id } }] };
+    return { text: 'Nothing else this cycle.' };
+  }
   if (!tools.some((t) => t.function?.name === 'recommend_marketplace_plugin')) return { text: '好的' }; // titles, summaries
   const user = messages.filter((m) => m.role === 'user').map(textOf).join('\n'); // one turn can span several user messages; each session has one turn
   const results = messages.filter((m) => m.role === 'tool').map(textOf);
