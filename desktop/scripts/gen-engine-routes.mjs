@@ -436,6 +436,8 @@ export const CLASSIFICATION = {
   'POST /agent/special/schedule/:slug/entries': [D, 'creates persistent follow-up execution (design appendix C)'],
   'DELETE /agent/special/schedule/:slug/entries/:id': [D, 'schedule write'],
   'POST /agent/special/muse/feedback': [D, 'appends to Muse LOG (memory write into an autonomous Agent)'],
+  'GET /agent/store/offers': [A, 'whether the agent offered these store plugins in a conversation, and the answer'],
+  'POST /agent/store/offers/:id': [A, 'answer a store plugin offer; a whitelisted enum on one row of the owner'],
   'GET /agent/special/muse/cards': [A, 'Muse cards waiting in the direct chat'],
   'GET /agent/special/muse/cards/:id': [A, 'one Muse card'],
   'POST /agent/special/muse/cards/:id/decide': [A, 'answer a Muse card (D1/D2); the action is a whitelisted enum and the engine applies the effect from its own row'],

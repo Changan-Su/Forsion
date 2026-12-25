@@ -814,6 +814,7 @@ declare global {
       unitsOpenWindow?(id: string): Promise<{ ok: boolean }>
       /** 设备页 webview 绑定到一台设备(主进程核名册;之后只给这张 webview、只给这台自己的路径补登录头)。 */
       unitsBindFrame?(input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }>
+      unitsPageBackground?(input: { webContentsId: number; background: boolean }): Promise<boolean>
       /** 这扇窗口重新拿到焦点(主进程 browser-window-focus;webview 占着焦点时渲染层自己的 focus 事件不可靠)。 */
       onWindowFocused?(cb: () => void): () => void
       onViewNavigation?(cb: (direction: 'back' | 'forward') => void): () => void

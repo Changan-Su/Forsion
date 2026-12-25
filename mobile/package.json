@@ -48,6 +48,7 @@
     "e2e:runon": "node scripts/units-runon.e2e.cjs",
     "e2e:voicecall": "node scripts/voice-call.e2e.cjs",
     "e2e:phoneguide": "node scripts/phone-guide.e2e.cjs",
+    "emu:dialogbounds": "node scripts/dialog-bounds-emu.cjs",
     "emu:phoneguide": "node scripts/phone-guide-emu.cjs",
     "emu:unitrelay": "node scripts/unit-relay-emu.cjs",
     "emu:savedl": "node scripts/save-download-emu.cjs",
