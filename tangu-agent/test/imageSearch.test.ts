@@ -71,6 +71,14 @@ describe('image_search', () => {
     expect(out).not.toContain('https://tmp/');              // 会过期的外链不给模型
   });
 
+  it('一次搜索的总字节封顶', async () => {
+    const big = (n: number) => Buffer.concat([gif(n).subarray(0, 13), Buffer.alloc(1_400_000, n), Buffer.from([0x3b])]);
+    hits = [1, 2, 3, 4, 5, 6].map((n) => hit(n));
+    for (const n of [1, 2, 3, 4, 5, 6]) pages[`https://tmp/${n}`] = { body: big(n) };
+    await tool.execute({ query: 'a', count: 6 }, ctx());
+    expect(shown).toHaveLength(4);
+  });
+
   it('同一个 run 换个词再搜:摆过的不再摆,没新的就叫它收手;别的 run 不受影响', async () => {
     hits = [hit(1), hit(2)];
     pages['https://tmp/1'] = { body: gif(1) };

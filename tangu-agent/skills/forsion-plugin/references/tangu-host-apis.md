@@ -330,7 +330,7 @@ if (ctx.tangu?.searchImages) {
 }
 ```
 
-- 返回 0–8 张(`count` 缺省 4),按相关度排:`{ name, mime, dataUrl, title, pageUrl, site?, alt? }`。图已由宿主取回并核过格式,单张不超过 3 MB;要留着用就自己存字节。
+- 返回 0–8 张(`count` 缺省 4),按相关度排:`{ name, mime, dataUrl, title, pageUrl, site?, alt? }`。图已由宿主取回并核过格式,单张不超过 1.5 MB、一次合计不超过 6 MB;要留着用就自己存字节。
 - `title` / `alt` 是网页写的,当纯文本显示,不拼进 HTML。展示时标出来源网页;图片归原作者,别对用户说可以随便用。
 - 每次搜索都计费(用户自己的 DeepSeek 搜索 Key,或 Forsion 云端的),别在渲染循环或每次按键时调。每个用户同时最多 2 个请求(超出 429)。
 - 插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有这个方法,不要为它抬 `minAppVersion`。

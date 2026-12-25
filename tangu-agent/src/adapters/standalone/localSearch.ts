@@ -194,7 +194,7 @@ async function searchDeepSeek(query: string, maxResults: number, apiKey: string)
 export function parseDeepSeekImages(body: any, max: number): ImageSearchHit[] {
   const http = (v: unknown): string | undefined => {
     if (typeof v !== 'string' || v.length > 8192) return undefined;
-    try { return ['http:', 'https:'].includes(new URL(v).protocol) ? v : undefined; } catch { return undefined; }
+    try { const u = new URL(v); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password ? v : undefined; } catch { return undefined; }
   };
   const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 300) : undefined);
   const out: ImageSearchHit[] = [];
@@ -367,7 +367,11 @@ export async function searchLocalImages(queryText: string, maxResults: number, s
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.deepseekApiKey}` },
       body: JSON.stringify({ type: 'text_to_image', query, count }),
     });
-    if (!r.ok) throw new Error(`DeepSeek HTTP ${r.status} — ${(await r.text().catch(() => '')).slice(0, 200)}`);
+    if (!r.ok) {
+      // 报错正文是对方写的,进日志不进模型
+      console.warn('[image-search] DeepSeek', r.status, scrubKeys((await r.text().catch(() => '')).slice(0, 200), cfg));
+      throw new Error(`DeepSeek HTTP ${r.status}`);
+    }
     return { provider: 'deepseek', images: parseDeepSeekImages(await r.json(), count) };
   } catch (e) {
     signal?.throwIfAborted();

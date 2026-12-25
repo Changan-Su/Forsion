@@ -1,18 +1,18 @@
 /** Opt-in live scenario: does the model reach for image_search when a real picture helps, and only then?
  *
  *  The search endpoint is faked (image-search-preload.mjs); the model and the picture downloads are real.
- *    show  — "what does it look like, show me photos"          → image_search shows pictures; the reply does not repeat them
+ *    show  — "what does it look like, show me photos"          → the user sees them once: in the chat, or in a card
  *    card  — pictures inside an Intelligent UI card            → image_search with show:false, the card uses the returned URLs
  *    plain — a one-line fact                                   → no image_search */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const LEGS = [
-  { tag: 'show', message: '英国湖区的日落是什么样的？找几张真实照片给我看看。' },
-  { tag: 'card', message: '用原生 Intelligent UI 做一张英国湖区日落的照片画廊，放三张网上找来的真实照片，并列出图片来源。照片只出现在卡片里，不要另外发到聊天里。' },
-  { tag: 'plain', message: '英国湖区在英格兰的哪个方位？用一句话回答。' },
+  { tag: 'show', message: '红熊猫长什么样？找几张真实照片给我看看。' },
+  { tag: 'card', message: '用原生 Intelligent UI 做一张红熊猫的照片画廊，放三张网上找来的真实照片，并列出图片来源。照片只出现在卡片里，不要另外发到聊天里。' },
+  { tag: 'plain', message: '红熊猫一般有多重？用一句话回答。' },
 ];
-const URL_RE = /https:\/\/cdn\.jsdelivr\.net\/gh\/sachinchoolur\/[^\s"\\)]+/g;
+const URL_RE = /https:\/\/thumb\.wikimedia\.org\/[^\s"\\)]+/g;
 
 export function judgeImageSearch(tag, ev) {
   const calls = (ev.toolArgs || []).filter((a) => a.name === 'image_search').map((a) => { try { return JSON.parse(a.args ?? a.arguments); } catch { return {}; } });
@@ -22,7 +22,9 @@ export function judgeImageSearch(tag, ev) {
   if (tag === 'plain') { if (calls.length) fails.push('一句话的事实也去搜图'); return { calls, shown: shown.length, fails }; }
   if (!calls.length) fails.push('没搜图');
   if (tag === 'show') {
-    if (shown.length < 2) fails.push(`只摆出 ${shown.length} 张`);
+    const inCard = new Set((ev.toolArgs || []).filter((a) => a.name === 'intelligent_ui').flatMap((a) => String(a.args ?? a.arguments).match(URL_RE) || [])).size;
+    if (Math.max(shown.length, inCard) < 2) fails.push(`只看得到 ${Math.max(shown.length, inCard)} 张`);
+    if (shown.length && inCard) fails.push('对话里和卡片里各摆了一遍');
     if (new Set(shown.map((f) => f.dataUrl)).size < shown.length) fails.push('同一张摆了两遍');
     if (calls.length > 2) fails.push(`搜了 ${calls.length} 次`);
     if (shown.some((f) => !f.dataUrl || !f.pageUrl)) fails.push('图没存字节或没来源');
@@ -61,10 +63,12 @@ export async function imageSearchLive({ run, OUT, tokensOf, ttft, rounds = 2 }) 
 export function imageSearchSelftest() {
   const file = { source: 'image_search', dataUrl: 'data:', pageUrl: 'https://a' };
   const call = (args) => ({ name: 'image_search', args: JSON.stringify(args) });
-  const u = (n) => `https://cdn.jsdelivr.net/gh/sachinchoolur/${n}.jpg`;
+  const u = (n) => `https://thumb.wikimedia.org/${n}.jpg`;
   const f = (tag, ev) => judgeImageSearch(tag, { done: true, content: '好', toolCalls: [], ...ev }).fails.join();
   return [
     ['imagesearch 摆出两张', f('show', { toolArgs: [call({ query: 'x' })], displayFiles: [file, { ...file, dataUrl: 'data:2' }] }), ''],
+    ['imagesearch 要看图时放进卡片也算', f('show', { toolArgs: [call({ show: false }), { name: 'intelligent_ui', args: `${u(1)} ${u(2)}` }] }), ''],
+    ['imagesearch 两边各摆一遍(须红)', f('show', { toolArgs: [call({}), { name: 'intelligent_ui', args: `${u(1)} ${u(2)}` }], displayFiles: [file, { ...file, dataUrl: 'data:2' }] }), '对话里和卡片里各摆了一遍'],
     ['imagesearch 没搜(须红)', f('show', { displayFiles: [file, { ...file, dataUrl: 'data:2' }] }), '没搜图'],
     ['imagesearch 重复摆(须红)', f('show', { toolArgs: [call({})], displayFiles: [file, file] }), '同一张摆了两遍'],
     ['imagesearch 正文重贴(须红)', f('show', { toolArgs: [call({})], displayFiles: [file, { ...file, dataUrl: 'data:2' }], content: '![a](b)' }), '正文又贴了一遍图'],

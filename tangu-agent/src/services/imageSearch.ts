@@ -14,8 +14,11 @@ import { imageMimeFromBytes } from './imageFormat.js';
 
 export const MAX_IMAGE_COUNT = 8;
 export const DEFAULT_IMAGE_COUNT = 4;
-/** 单张上限:图随消息存成 dataUrl,太大的换缩略图。 */
-const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+/** 图随消息存成 dataUrl:单张太大的换缩略图,一次搜索的总量也封顶。 */
+const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 6 * 1024 * 1024;
+/** 只给地址时不存字节,原图可以大得多。 */
+const MAX_LINKED_BYTES = 12 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 12_000;
 const GATE_TIMEOUT_MS = 1_500;
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
@@ -49,15 +52,15 @@ async function candidates(query: string, count: number, context?: WebSearchConte
   return Array.isArray(r?.images) ? r.images : [];
 }
 
-async function download(url: string, signal?: AbortSignal): Promise<{ mime: string; buf: Buffer } | null> {
+async function download(url: string, maxBytes: number, signal?: AbortSignal): Promise<{ mime: string; buf: Buffer } | null> {
   const deadline = httpDeadline(signal, FETCH_TIMEOUT_MS);
   try {
     const page = await fetchPublic(url, {
       signal: deadline.signal, crossOrigin: 'public-read',
       headers: { 'user-agent': 'Mozilla/5.0 (compatible; TanguAgent/1.0)', accept: 'image/avif;q=0,image/webp,image/png,image/jpeg,image/gif' },
     });
-    if (page.status !== 200 || Number(page.headers['content-length']) > MAX_IMAGE_BYTES) { page.destroy(); return null; }
-    const { buf, truncated } = await readBodyCapped(page, MAX_IMAGE_BYTES, deadline.signal);
+    if (page.status !== 200 || Number(page.headers['content-length']) > maxBytes) { page.destroy(); return null; }
+    const { buf, truncated } = await readBodyCapped(page, maxBytes, deadline.signal);
     const mime = truncated ? null : imageMimeFromBytes(buf);
     return mime && EXT[mime] ? { mime, buf } : null;
   } catch { return null; } finally { deadline.dispose(); }
@@ -87,13 +90,15 @@ const attribution = (hit: ImageSearchHit) => ({
 
 /** 搜图并取回字节。同一张图只留第一次出现的;seen 由调用方给就跨几次搜索一起去重(取到的会记进去)。 */
 export async function fetchImages(query: string, count: number, context?: WebSearchContext, seen = new Set<string>()): Promise<FoundImage[]> {
+  let total = 0;
   return firstGood(await candidates(query, count, context), count, async (hit) => {
     for (const url of [hit.imageUrl, hit.originalUrl, hit.thumbnailUrl]) {
-      const got = url ? await download(url, context?.signal) : null;
+      const got = url ? await download(url, MAX_IMAGE_BYTES, context?.signal) : null;
       if (!got) continue;
       const hash = createHash('sha256').update(got.buf).digest('hex');
-      if (seen.has(hash)) return null;
+      if (seen.has(hash) || total + got.buf.length > MAX_TOTAL_BYTES) return null;
       seen.add(hash);
+      total += got.buf.length;
       return { name: fileName(hit.title, hash, got.mime), mime: got.mime, base64: got.buf.toString('base64'), ...attribution(hit) };
     }
     return null;
@@ -108,5 +113,5 @@ export async function lastingUrls(query: string, count: number, context?: WebSea
     seen.add(h.originalUrl);
     return true;
   });
-  return firstGood(hits, count, async (hit) => (await download(hit.originalUrl!, context?.signal)) ? { url: hit.originalUrl!, ...attribution(hit) } : null, context?.signal);
+  return firstGood(hits, count, async (hit) => (await download(hit.originalUrl!, MAX_LINKED_BYTES, context?.signal)) ? { url: hit.originalUrl!, ...attribution(hit) } : null, context?.signal);
 }

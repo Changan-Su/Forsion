@@ -27,7 +27,7 @@ export const imageSearchProvider: ToolProvider = {
     name: 'image_search',
     mode: 'both',
     deferred: true,
-    deferHint: 'Find real, existing pictures on the web from a text query and show them in the chat, or get lasting image URLs with source pages to put in an Intelligent UI card (places, products, animals, artworks, posters…). Not for drawing new pictures.',
+    deferHint: 'Find real, existing pictures on the web from a text query and show them in the chat (places, products, animals, artworks, posters…). Also the way to get real picture URLs and source pages for an Intelligent UI card. Not for drawing new pictures.',
     isEnabledFor: (profile, ctx) => profile.features.webSearch && ctx.imageSearch === true,
     capabilities: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 90_000 },
     definition: { type: 'function', function: {
@@ -36,7 +36,9 @@ export const imageSearchProvider: ToolProvider = {
         'Find real, existing pictures on the web from a text query. Use it when seeing the thing helps the user: what a place, product, animal, plant, artwork or style looks like, or when they ask for photos or reference pictures. ' +
         'To create a new picture use generate_image instead. ' +
         'By default the pictures are shown to the user in the chat right away, each with a link to the page it came from; do not repeat them with markdown images or display_file. ' +
-        'Set show to false only when you will place the pictures yourself in an Intelligent UI document: you then get image URLs that keep working. ' +
+        'When the user just wants to see pictures, that is all it takes: one call, no card. ' +
+        'Set show to false only when the user asked for a card, or the pictures belong inside one you are making anyway: you then get image URLs that keep working and nothing is shown until your card is. ' +
+        'One search is usually enough; the URLs have already been checked to load, so do not download or test them again. ' +
         'You see titles and page addresses, not the pictures themselves, so do not describe visual details as if you had looked. The pictures belong to their owners: do not tell the user they are free to use.',
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: 'What should be in the picture, in a few concrete words. Use the language most pages about it are written in.' },
@@ -56,7 +58,7 @@ export const imageSearchProvider: ToolProvider = {
         // 没有展示通道(TUI 等)就只能给地址
         if (args.show === false || !ctx.displayFile) {
           const found = await lastingUrls(query, count, context);
-          return found.length ? `Found ${found.length} picture(s). Nothing was shown to the user. Copy each image URL exactly and credit its page.\n${list(found)}` : NONE;
+          return found.length ? `Found ${found.length} picture(s). Nothing was shown to the user. The URLs were just checked and load. Copy each one exactly and credit its page.\n${list(found)}` : NONE;
         }
         const seen = shownIn(ctx.runId);
         const before = seen.size;
@@ -68,7 +70,6 @@ export const imageSearchProvider: ToolProvider = {
         return `${found.length} picture(s) are now shown to the user, each with a link to its page. Do not show them again.${found.length < count ? ' That is all that could be loaded for this query; similar words will bring the same ones, so go on with these.' : ''}\n${list(found)}`;
       } catch (e) {
         if (ctx.signal?.aborted) throw e;
-        // 报错多半是服务商的原话:截短,免得把一整页塞给模型
         throw new Error(`${(e instanceof Error ? e.message : String(e)).slice(0, 300)}\nImage search is unavailable right now. Do not retry it immediately; tell the user, or link to pages found with web_search.`);
       }
     },

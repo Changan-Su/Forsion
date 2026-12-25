@@ -312,12 +312,16 @@ describe('DeepSeek 搜图', () => {
     const f = stubFetch([['https://api.deepseek.com/v1/tools/search', () => jsonRes(200, { type: 'text_to_image', results: [
       { title: 'A', url: 'https://a.com/p', site_name: 'A 站', image: { url: 'https://tmp/a', thumbnail_url: null, originurl: 'https://a.com/a.png', image_alt: '' } },
       { title: '没图', url: 'https://b.com', image: null },
+      { title: '网址带账号', url: 'https://u:p@c.com/', image: { url: 'https://tmp/c' } },
     ] })]]);
     const out = await searchLocalImages(' 猫 ', 99);
     expect(JSON.parse(String((f.mock.calls[0] as any[])[1].body))).toEqual({ type: 'text_to_image', query: '猫', count: 20 });
     expect(out.images).toEqual([{ title: 'A', pageUrl: 'https://a.com/p', site: 'A 站', imageUrl: 'https://tmp/a', originalUrl: 'https://a.com/a.png' }]);
     stubFetch([['https://api.deepseek.com/v1/tools/search', () => jsonRes(401, { error: 'bad sk-ds' })]]);
-    await expect(searchLocalImages('猫', 4)).rejects.toThrow(/401.*\*\*\*/);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(searchLocalImages('猫', 4)).rejects.toThrow(/^DeepSeek HTTP 401$/); // 对方写的正文只进日志,且抹掉 Key
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/bad \*\*\*/);
+    warn.mockRestore();
   });
 
   it('没 Key 或在设置里停用了 → 不可用', async () => {
