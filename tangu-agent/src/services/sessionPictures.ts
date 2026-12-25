@@ -28,7 +28,7 @@ const isPicture = (f: any): boolean => !!f && typeof f.name === 'string' && IMAG
 /** 从旧到新。 */
 export async function listSessionPictures(sessionId: string): Promise<SessionPictureBatch[]> {
   const rows = await query<any[]>(
-    `SELECT id, tool_calls, tool_results, display_files, timestamp FROM chat_messages WHERE session_id = ? AND role = 'assistant' AND display_files IS NOT NULL ORDER BY timestamp ASC`, [sessionId]);
+    `SELECT id, tool_calls, tool_results, display_files, timestamp FROM chat_messages WHERE session_id = ? AND role IN ('model', 'assistant') AND display_files IS NOT NULL ORDER BY timestamp ASC`, [sessionId]);
   const out: SessionPictureBatch[] = [];
   for (const row of rows) {
     const files = list(row.display_files);
@@ -59,7 +59,7 @@ export async function listSessionPictures(sessionId: string): Promise<SessionPic
 export async function sessionPictureFile(sessionId: string, id: string): Promise<{ mime: string; bytes: Buffer } | null> {
   const at = ID_RE.exec(id);
   if (!at) return null;
-  const [row] = await query<any[]>(`SELECT display_files FROM chat_messages WHERE session_id = ? AND id = ? AND role = 'assistant'`, [sessionId, at[1]]);
+  const [row] = await query<any[]>(`SELECT display_files FROM chat_messages WHERE session_id = ? AND id = ? AND role IN ('model', 'assistant')`, [sessionId, at[1]]);
   const file = list(row?.display_files)[Number(at[2])];
   if (!isPicture(file)) return null;
   try {

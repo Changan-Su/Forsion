@@ -126,7 +126,7 @@ describe('对话里画过的图', () => {
   const bytes = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('pixels')]);
   const sha = createHash('sha256').update(bytes).digest('hex');
   const drew = async (sid: string, id: string, files: unknown[], calls: unknown[] = [], results: unknown[] = [], at = 1000) => {
-    await query(`INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tool_results, display_files, timestamp) VALUES (?, ?, 'assistant', '', ?, ?, ?, ?)`,
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tool_results, display_files, timestamp) VALUES (?, ?, 'model', '', ?, ?, ?, ?)`,
       [id, sid, JSON.stringify(calls), JSON.stringify(results), JSON.stringify(files), at]);
   };
   const call1 = (id: string, name: string, args: Record<string, unknown>) => ({ id, function: { name, arguments: JSON.stringify(args) } });
@@ -163,7 +163,7 @@ describe('对话里画过的图', () => {
     expect((await file('mine', 'm1~0')).status, '拿自己的会话号去取别的会话的消息').toBe(404);
     expect((await call('GET', '/agent/sessions/mine/pictures')).status).toBe(400);
     expect((await call('GET', `/agent/sessions/mine/pictures?plugins=${STUDIO}`, undefined, { 'x-forsion-remote': 'tunnel', 'x-forsion-remote-mark': 'mark-for-tests' })).body.code).toBe('local_only');
-    await query(`INSERT INTO chat_messages (id, session_id, role, content, display_files, timestamp) VALUES ('bad', 'mine', 'assistant', '', '{oops', 1)`);
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, display_files, timestamp) VALUES ('bad', 'mine', 'model', '', '{oops', 1)`);
     await drew('mine', 'm3', [{ name: 'inline.png', dataUrl: PNG, source: 'generate_image' }]);
     const { body } = await list('mine');
     expect(body.batches.map((b: any) => [b.id, b.prompt])).toEqual([['m3', '']]);
