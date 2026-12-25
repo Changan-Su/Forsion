@@ -555,5 +555,6 @@ it('does not resolve a queued document read against the next vault', async () =>
 it('returns unreadable if a document parent is a file', async () => {
   const h = await setup()
   await h.put('file', 'data')
-  expect(await h.read('file/a.docx')).toMatchObject({ ok: false, reason: 'unreadable' })
+  // Windows reports ENOENT here, the others ENOTDIR.
+  expect(await h.read('file/a.docx')).toMatchObject({ ok: false, reason: process.platform === 'win32' ? 'missing' : 'unreadable' })
 })

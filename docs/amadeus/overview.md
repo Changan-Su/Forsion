@@ -23,6 +23,7 @@ Amadeus 是 Forsion 内置的笔记空间。它的第一原则:**你的笔记是
 | [笔记](editor.md) | 块式编辑器,Markdown 快捷输入、小节折叠、标注 |
 | [多维表](databases.md) | 类 Notion 的表格数据库,多视图 |
 | [白板](whiteboard.md) | Excalidraw 兼容的无限画布,可选有限纸张与多页文档 |
+| [笔记本](notebook.md) | 一页一页手写的本子,五种纸,左右翻页 |
 | [仪表盘](dashboard.md) | 24 列网格里自由摆卡片:正文、图片、嵌入的笔记 / 多维表 / 白板,外加时钟、天气、网页卡 |
 | [PDF](pdf-annotation.md) | 内置阅读器(只读);批注由接管 PDF 的插件提供 |
 | [日历](calendar.md) | 聚合多维表、待办与 Agent 日程,也能订阅外部日历 |

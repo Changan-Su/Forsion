@@ -75,6 +75,8 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 | 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `Native/NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
 | 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
 | 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
+| 接收分享 | 系统直接打开 App（`ShareInboxPlugin.kt`） | 扩展先把内容放进共享容器，App 到前台时取（见下） |
+| 运行状态、通知 | 常驻通知 + 前台服务保活（`LiveIsland*`） | 实时活动（`RunActivity/`）+ 本地通知（`Native/LiveIslandPlugin.swift`），没有保活（见下） |
 | 保存文件 | `DownloadsPlugin.java` 写进系统「下载」 | `Native/DownloadsPlugin.swift` 弹系统面板让用户选位置:相册收得下的图片和视频走分享面板(「存储图像」「存储到文件」),其余走「文件」 |
 | 长按图标出 Space 列表 | `SpaceShortcutsPlugin.java`;每个 Space 开自己的任务,也能固定到桌面 | `Native/SpaceShortcutsPlugin.swift`;在当前窗口切过去,没有「固定到桌面」 |
 | 换桌面图标 | `LauncherIconPlugin.kt`,离开应用后才换 | `Native/LauncherIconPlugin.swift`,当场换,系统每次都弹提示,所以只在用户改了选择时换 |
@@ -87,7 +89,21 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 - `Native/MainPageOnly.swift` 不能删:iOS 版 Capacitor 接受任何框架发来的调用,没有它,笔记或对话里嵌的网页就能调用原生插件。安卓的桥自己挡了。
 - 模拟器台架:`npm run sim:iosunit`(假服务,查登记、换票、流、重载、退到后台、换账号),用法见 `scripts/unit-relay-ios.cjs` 文件头。
 - iOS 真机待验:「文件」里已有同名文件时选「保留两者」。iOS 27.2 模拟器上原文件仍被替换,系统自己的分享面板也一样,App 改不了;真机若也这样,要先想好怎么提醒用户。
-- iOS 还没有的:分享进来、实时活动与通知。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+- 手机操控和本机引擎在 iOS 上做不了。
+
+接收分享（`ios/App/ShareExtension/` 是扩展，`Shared/ShareInbox.swift` 两边都编译，`Native/ShareInboxPlugin.swift` 是 App 这边）：
+
+- iOS 不给分享扩展打开 App 的公开接口，所以扩展只存下内容并提示「打开 Forsion 继续」；App 启动或回到前台时取走，弹出和安卓一样的「放到哪」。
+- 攒了几份就一份一份问，用户答完（`done`）才删。没答就关掉 App，下次启动再问。
+- 两个 target 都要有 App Group `group.com.forsion.tangu`。模拟器构建也要签名：传了 `CODE_SIGNING_ALLOWED=NO` 就拿不到共享容器。
+- 个数和大小上限在 Kotlin、Swift、TypeScript 里各写了一遍，`npm run test:shareinbox` 核对三处一致。
+
+实时活动和通知：
+
+- 退到后台后，iOS 给的时间用完（通常不到半分钟，没有保证）App 就停了。停掉之后才出现的审批、提问和「已完成」都报不出来，要靠服务器推送（APNs），现在没有。实时活动到点改显示「打开 Forsion 查看」。
+- 通知上的「允许 / 拒绝」会把 App 打开到那个会话再作答，认不认仍由页面的 `shadeAnswer` 判。
+- 通知权限在 agent 第一次开跑时问。
+- 台架：`npm run sim:ios` 起来后，访问同一端口的 `/stage/start`、`/stage/ask`、`/stage/done`、`/stage/fail`。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 

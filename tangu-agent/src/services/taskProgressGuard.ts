@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { ToolCall } from '../core/types.js';
 import { pathWithin } from '../sandbox/hostSandboxProtection.js';
-import { sortedJson } from './repeatedToolFailure.js';
+import { comparableArgs } from './repeatedToolFailure.js';
 
 type Result = {
   tool_call_id: string;
@@ -50,7 +50,7 @@ function readBatch(calls: ToolCall[], byId: Map<string, Result>): ReadBatch | { 
     seen.add(call.id);
     const input = args(call);
     if (!input) return;
-    const request = digest(JSON.stringify([name, sortedJson(input)]));
+    const request = digest(JSON.stringify([name, comparableArgs(name, input)]));
     // Older callers only supply success. Never mix that signal with verified results.
     if (result.content === undefined) return calls.length === 1 ? { unknown: request } : undefined;
     // Image bytes travel separately and a skill load can stage files in the sandbox.

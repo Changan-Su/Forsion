@@ -28,7 +28,7 @@ function pdf() {
 async function responding() {
   return new Promise(resolve => {
     const req = http.get(ORIGIN, response => { response.resume(); resolve(response.statusCode === 200) })
-    req.on('error', () => resolve(false)); req.setTimeout(1000, () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve(false)); req.setTimeout(20000, () => { req.destroy(); resolve(false) })
   })
 }
 async function main() {
@@ -58,8 +58,12 @@ async function main() {
   const start = async root => {
     server = spawn(process.execPath, [path.join(root, 'node_modules/vite/bin/vite.js'), 'frontend', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], { cwd: root, windowsHide: true, stdio: 'ignore' })
     serverExit = new Promise(resolve => { server.once('exit', resolve); server.once('error', resolve) })
-    for (let i = 0; i < 60 && !await responding(); i++) await sleep(500)
-    assert.ok(await responding(), 'Renderer server must start')
+    // The first page takes up to 13 s on a CI runner, and Vite then compiles for another while: one answer is enough,
+    // a second request right after it can go unanswered.
+    let up = false, gone
+    void serverExit.then(code => { gone = code })
+    for (let i = 0; i < 60 && !up && gone === undefined; i++) { up = await responding(); if (!up) await sleep(500) }
+    assert.ok(up, `Renderer server must start (exit: ${gone})`)
     app = await electron.launch({ args: [`--user-data-dir=${ud}`, '--lang=zh-CN', root], cwd: root,
       env: { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: path.join(home, 'workspace'), TANGU_BACKEND_URL: stub.url, ELECTRON_RENDERER_URL: ORIGIN } })
     win = await app.firstWindow()

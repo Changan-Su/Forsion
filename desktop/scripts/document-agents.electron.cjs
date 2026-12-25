@@ -150,7 +150,7 @@ async function main() {
       await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 960), width)
       await win.evaluate(({ mode, locale }) => {
         localStorage.setItem('forsion_default_space', 'amadeus')
-        localStorage.setItem('forsion_theme_lang', 'lovable')
+        localStorage.setItem('forsion_theme_lang', 'genesis-2')
         localStorage.setItem('forsion_theme_pref', mode)
         localStorage.setItem('tangu_locale', locale)
         localStorage.removeItem('forsion_theme_forced_scheme')

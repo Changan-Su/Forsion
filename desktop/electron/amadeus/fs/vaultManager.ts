@@ -1,7 +1,7 @@
 // Owns the filesystem and the vault security boundary: path clamping, atomic writes,
 // page discovery, and a self-write ledger so the watcher can ignore our own writes.
 
-import { constants as fsConstants, promises as fs, lstatSync } from 'node:fs'
+import { promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
@@ -9,6 +9,7 @@ import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
 import { vaultRel } from './vaultRel'
+import { publishNew } from './publishNew'
 import { renameAtomic, writeFileDurable } from './renameAtomic'
 
 export interface VaultManagerHost {
@@ -303,14 +304,8 @@ export class VaultManager {
     const handle = await fs.open(tmp, 'wx')
     try {
       try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
-      try { await fs.link(tmp, abs) }
-      catch (e) {
-        const code = (e as NodeJS.ErrnoException)?.code
-        if (code === 'EEXIST') return false
-        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e
-        try { await fs.copyFile(tmp, abs, fsConstants.COPYFILE_EXCL) }
-        catch (e2) { if ((e2 as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e2 }
-      }
+      try { await publishNew(tmp, abs) }
+      catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') return false; throw e }
     } finally { await fs.rm(tmp, { force: true }).catch(() => {}) }
     if (this.root) this.host.logActivity?.('file.create', { f: path.relative(this.root, abs), b: bytes.byteLength })
     this.emitMutate(abs, 'write')
@@ -398,19 +393,20 @@ export class VaultManager {
   /** Resolve an attachment ref (page-relative path OR bare basename) to an absolute path, vault-clamped. */
   async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
     const root = this.requireRoot()
+    // Standalone views and CAS rereads pass the resolved path twice. That is a file
+    // identity, not a reference: take it literally, and never fall back to a
+    // same-named file elsewhere, whose path would then become the write target.
+    if (pagePath && pagePath.replace(/\\/g, '/') === ref.replace(/\\/g, '/')) {
+      return this.checkedAttachment(root, path.resolve(root, ref))
+    }
     const r = ref.replace(/^<|>$/g, '').trim()
     // 文件名可含裸 '%'(如 "100% done.png"),decodeURIComponent 会抛 → 原样回退。
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
     const key = bareAttachmentKey(ref)
     if (key === null) {
-      // Standalone views and CAS rereads pass the resolved path twice. This is
-      // an exact vault identity, even when A/A/file also happens to exist.
-      const pageDirAbs = pagePath.replace(/\\/g, '/') === r.replace(/\\/g, '/')
-        ? root : path.resolve(root, path.dirname(pagePath))
-      abs = path.resolve(pageDirAbs, safeDecode(r))
-      // 页相对解析落空 → 回退按 vault 根解析:dbAggregateStore/独立 db 视图传的是完整 vault 相对路径
-      // (pagePath=dbPath 时页相对会双拼目录,子文件夹 .db 曾因此静默 missing)。
+      abs = path.resolve(root, path.dirname(pagePath), safeDecode(r))
+      // 页相对解析落空 → 回退按 vault 根解析:笔记里也会写完整 vault 相对路径。
       try {
         await fs.access(abs)
       } catch {
@@ -443,7 +439,7 @@ export class VaultManager {
   private async uniqueName(absDir: string, name: string): Promise<string> {
     const lower = name.toLowerCase()
     // 最长匹配优先:`.excalidraw.md` 与 `.md` 同时命中时要取长的那个。
-    const composite = ['.excalidraw.md', ...this.pluginExts]
+    const composite = ['.excalidraw.md', '.notebook.md', ...this.pluginExts]
       .filter((s) => lower.endsWith(s))
       .sort((a, b) => b.length - a.length)[0]
     const ext = composite ?? path.extname(name)

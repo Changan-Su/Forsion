@@ -1,6 +1,5 @@
 /** Everything about a task that people read: step lines, reasons, and the removal of this computer's paths from both. */
 import os from 'node:os';
-import path from 'node:path';
 import { tanguHome } from '../core/tanguHome.js';
 import type { RemoteWorkspaceReason } from '../channels/types.js';
 
@@ -15,16 +14,22 @@ const COMMON = /^\/(?:dev\/(?:null|zero|stdin|stdout|stderr|tty|u?random|fd\/\d)
 export function withoutPaths(text: string, own: Array<string | undefined>): string {
   return text.split(ADDRESS).map((part, i) => (i % 2 ? part : hidePaths(part, own))).join('');
 }
+const WINDOWS = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+/** A folder of a Windows computer as programs print it: either separator (git prints /), any case, with or without the \\?\ prefix. */
+const windowsDir = (dir: string, after = '(?![\\w-])'): RegExp => new RegExp(`(?:[\\\\/]{2}[?.][\\\\/])?${dir.split(/[\\/]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+')}${after}`, 'gi');
 function hidePaths(text: string, own: Array<string | undefined>): string {
   let out = text;
   for (const dir of [...new Set(own.filter((p): p is string => !!p && p.length > 1))].sort((a, b) => b.length - a.length)) {
-    out = out.split(dir + path.sep).join('').split(dir).join('.');
+    out = WINDOWS.test(dir) ? out.replace(windowsDir(dir, '[\\\\/]+'), '').replace(windowsDir(dir), '.') : out.split(`${dir}/`).join('').split(dir).join('.');
   }
   // The home folder and the engine's folder first and literally: they may contain spaces, which the pattern below stops at.
-  for (const dir of [tanguHome(), os.homedir()]) if (dir.length > 1) out = out.split(dir).join('~');
+  for (const dir of [tanguHome(), os.homedir()]) if (dir.length > 1) out = WINDOWS.test(dir) ? out.replace(windowsDir(dir), '~') : out.split(dir).join('~');
   return out
-    .replace(/(?<![\w./@-])(?:file:\/\/)?(?:~|\/(?:Users|home|private|var|tmp|opt|usr|etc|bin|dev|Library|Applications|Volumes|System|root|mnt|srv|data|media))(?:\/[^\s"'`<>|:;,()[\]{}*?]+)+/g, (m) => (COMMON.test(m) ? m : m.split('/').filter(Boolean).pop()!))
-    .replace(/(?<!\w)[A-Za-z]:\\(?:[^\s"'`<>|:;,*?\\]+\\)*([^\s"'`<>|:;,*?\\]*)/g, '$1');
+    // Drives before the POSIX folders: in C:/Users/x/b.txt the second pattern would see only /Users/x/b.txt.
+    .replace(/(?<!\w)(?:[\\/]{2}[?.][\\/])?[A-Za-z]:[\\/](?:[^\s"'`<>|:;,*?\\/]+[\\/]+)*([^\s"'`<>|:;,*?\\/]*)/g, '$1')
+    .replace(/(?<![\w\\])\\\\[\w.$-]+\\(?:[^\s"'`<>|:;,*?\\/]+[\\/]+)*([^\s"'`<>|:;,*?\\/]*)/g, '$1')
+    .replace(/(?<![\w./@\\-])~(?:\\[^\s"'`<>|:;,*?\\/]+)+/g, (m) => m.split('\\').pop()!)
+    .replace(/(?<![\w./@-])(?:file:\/\/)?(?:~|\/(?:Users|home|private|var|tmp|opt|usr|etc|bin|dev|Library|Applications|Volumes|System|root|mnt|srv|data|media))(?:\/[^\s"'`<>|:;,()[\]{}*?]+)+/g, (m) => (COMMON.test(m) ? m : m.split('/').filter(Boolean).pop()!));
 }
 export const clip = (text: string, max: number): string => { const one = [...text]; return one.length > max ? `${one.slice(0, max - 1).join('')}…` : text; };
 

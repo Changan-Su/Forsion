@@ -8,6 +8,8 @@
  *   node scripts/ios-stage.cjs            # DEVICE=<udid> (default booted)  PORT=8799
  *
  * The page's localStorage cannot be seeded from outside, so the short onboarding is clicked through once per install.
+ * A run to watch from outside (Live Activity, notifications): GET /stage/start, /stage/ask, /stage/done, /stage/fail on the
+ * same port play it in the first sample chat; answers to its approval are printed. Open the chat after `start`.
  * `SIGNED_OUT=1` removes the token instead (the welcome screen). Requests the fixtures do not know are printed.
  */
 const http = require('node:http')
@@ -27,6 +29,44 @@ const cors = (req) => ({
   // WebKit does not let `*` stand for Authorization
   'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
 })
+
+/** One run in chat st-1. The page asks which runs are active when it opens the chat, then follows the event stream. */
+const run = { id: 'stage-run', session: 'st-1', on: false, events: [], open: new Set() }
+const emit = (type, payload) => {
+  run.events.push({ seq: run.events.length + 1, type, payload })
+  for (const res of run.open) res.write(`data: ${JSON.stringify(run.events.at(-1))}\n\n`)
+}
+const PLAY = {
+  start() { Object.assign(run, { id: `stage-run-${Date.now()}`, on: true, events: [] }); emit('tool_call', { id: 'c1', name: 'web_search', arguments: '{}' }) },
+  ask() { emit('approval_request', { approvalId: `${run.id}-a${run.events.length}`, name: 'run_bash', arguments: JSON.stringify({ command: 'npm test' }), preview: '$ npm test', reason: { kind: 'mode', mode: 'auto-edit' } }) },
+  done() { emit('done', { content: 'Done.' }); run.on = false },
+  fail() { emit('error', { message: 'Stage failure' }); run.on = false },
+}
+/** Answers a request that belongs to the run; false = not one of its. */
+async function runApi({ url, method, body, res }) {
+  const headers = cors(res.req)
+  const json = (data) => { res.writeHead(200, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(data)); return true }
+  const play = /^\/stage\/(\w+)$/.exec(url.pathname)?.[1]
+  if (play) { if (Object.hasOwn(PLAY, play)) PLAY[play](); return json({ on: run.on, events: run.events.length }) }
+  if (run.on && url.pathname.endsWith('/agent/runs') && url.searchParams.get('session_id') === run.session) return json({ runs: [{ id: run.id, status: 'running', assistant_message_id: 'stage-run-message' }] })
+  if (url.pathname.endsWith(`/agent/runs/${run.id}/events`)) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', ...headers })
+    for (const e of run.events) if (e.seq > Number(url.searchParams.get('fromSeq') || 0)) res.write(`data: ${JSON.stringify(e)}\n\n`)
+    run.open.add(res)
+    res.on('close', () => run.open.delete(res))
+    return true
+  }
+  const approval = /\/agent\/runs\/[^/]+\/approvals\/([^/]+)$/.exec(url.pathname)?.[1]
+  if (approval && method === 'POST') {
+    const seen = (type) => run.events.some((e) => e.type === type && e.payload.approvalId === approval)
+    if (!run.on || !seen('approval_request') || seen('approval_result')) { res.writeHead(410, headers); res.end('{}'); return true }
+    const { action } = JSON.parse(body || '{}')
+    console.log('answered:', approval, action)
+    emit('approval_result', { approvalId: approval, action })
+    return json({ ok: true })
+  }
+  return false
+}
 
 /** `route(req, url)` answers a request itself and returns true, or leaves it to the fixtures (save-download-ios.cjs). */
 async function main(route = async () => false, api = {}) {
@@ -63,4 +103,4 @@ async function main(route = async () => false, api = {}) {
 }
 
 module.exports = { main, sim, DEVICE, APP, PORT }
-if (require.main === module) main().catch((e) => { console.error(e); process.exit(1) })
+if (require.main === module) main(runApi).catch((e) => { console.error(e); process.exit(1) })

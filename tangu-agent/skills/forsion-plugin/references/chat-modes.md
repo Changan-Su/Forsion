@@ -17,17 +17,23 @@ While off, `modes` is ignored, `registerChatMode` registers nothing and the card
 
 ## View half: `ctx.tangu.registerChatMode(def)` (feature-detect it)
 
-Data only: `id`, `icon`, `process` ('inline' | 'folded'), `prose` (['steps','hint','terms','cite']), `composer.placeholder`, `composer.quick` (≤ 4; fill the input, never send), `composer.ticket: 'above'` (unfilmed video cards sit above the input box), `surround.side` `{ view }` (short id of your own view; opens on the right when a chat is entered, with the chat in `view.getParams().sessionId` — follow `view.onParamsChanged`, the view is not remounted for another chat — until the user closes it in that chat), `surround.head` `{ kind: 'subject', card }`, `surround.rail` `{ open, cards }`, `empty.card`, `terms(sessionId)` (throw on read failure; the host retries).
+Data only: `id`, `icon` (plugin icon vocabulary), `process` ('inline' | 'folded'), `prose` (['steps','hint','terms','cite']), `composer.placeholder`, `composer.quick` (≤ 4; fill the input, never send), `composer.ticket` (`'above'`: unfilmed video cards sit above the input box; `'view'`: your view shows them, so the chat does not repeat them while the view is on screen), `surround.side` `{ view }` (short id of your own view; opens on the right when a chat is entered, with the chat in `view.getParams().sessionId` — follow `view.onParamsChanged`, the view is not remounted for another chat — until the user closes it in that chat; moving to a chat of another mode closes it, which does not count as closed by the user), `surround.head` `{ kind: 'subject', card }`, `surround.rail` `{ open, cards }`, `empty.card`, `terms(sessionId)` (throw on read failure; the host retries).
 
 Cards are your own `ctx.summary.registerCard` cards, written `plugin:<your id>:<card id>`. Every card a declaration names is drawn only for that mode: the host holds them back until plugin modes are confirmed on and the mode is registered, so with plugin modes off they never show. Head and empty cards never show in the summary rail. In a card, on a failed read keep the last good render; do not draw error text or an empty state.
 
 `ctx.tangu.startChatMode(shortId, { draft })` opens a new chat in your own mode with a draft that is never sent; it returns `{ ok: false, error }` when the mode is unavailable.
 
-## Video: `ctx.media` (desktop with a local engine, after 2.15.14; feature-detect it)
+## Video and pictures: `ctx.media` (desktop with a local engine, after 2.15.14; feature-detect it)
 
-`videoModels()`, `listVideos(sessionId)`, `createVideo(sessionId, draft)`, `updateVideo(sessionId, id, patch)`, `dismissVideo(sessionId, id)`, `videoFile(id, { clip } | { frame })`, `subscribeVideos(sessionId, cb)`, `mountVideo(el, { sessionId, id })`. Types: `PluginMediaApi`.
+`videoModels()`, `listVideos(sessionId)`, `createVideo(sessionId, draft)`, `updateVideo(sessionId, id, patch)`, `dismissVideo(sessionId, id)`, `videoFile(id, { clip } | { frame })`, `subscribeVideos(sessionId, cb)`, `mountVideo(el, { sessionId, id }, { look })`, `listPictures(sessionId)`, `pictureFile(sessionId, id)`, `mountPicture(el, { sessionId, references, onSent })`. Types: `PluginMediaApi`.
 
-A plugin can write and change cards but never film: only the user's own press on the host's Film button does, and scripted clicks are ignored. Prices and payment sources are never returned; `mountVideo` lets the host show them. Works only in chats of your own mode (`code: 'not_your_mode'` otherwise). There is no image call; let the agent in the mode create images.
+A plugin can write and change cards but never film: only the user's own press on the host's Film button does, and scripted clicks are ignored. Prices and payment sources are never returned; `mountVideo` lets the host show them. Works only in chats of your own mode (`code: 'not_your_mode'` otherwise). 
+
+`look: 'form'` fits a card into your own input area: always editable, no card background, frames drawn by you. A blank form is `createVideo(sessionId, {})`; it shows nowhere else until something is written on it. While a frame is still uploading, `update({ sessionId, id, hold: true })` keeps Film off.
+
+Moving your view from the side to the main area: `ctx.openView('wide', { location: 'main' })`, then `ctx.closeView?.('side', { collapse: true })`. A side panel that was folded until your `openView` unfolded it folds again (hosts after 2.15.14).
+
+A plugin cannot draw pictures either. `mountPicture` shows a host form; the user's press on Draw sends the form to the chat as the user's message and the agent in the mode draws. A plugin can only add up to four reference pictures, which it must show next to the form. Tie `onSent` to its chat: the form may show another one by the time it is called. `listPictures` / `pictureFile` read what the agent drew.
 
 ## Memory
 
