@@ -3357,8 +3357,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       loadedHistory.add(s.id) // 先标记再 setActiveId(其内部 loadSessionHistory 会拉空配置冲掉 init,同 send)
       get().setActiveId(s.id)
       // 插件模式:引擎建会话时记下的声明指纹只在回来的 agent_config 里,并进本地配置(输入框药丸据此判「模式已更新」)
-      const stampedFp = opts?.mode ? (s.agent_config as Record<string, unknown> | null | undefined)?.modeFingerprint : undefined
-      const localCfg: AgentConfig = typeof stampedFp === 'string' ? { ...init, modeFingerprint: stampedFp } as AgentConfig : init
+      const stamped = opts?.mode ? s.agent_config as Record<string, unknown> | null | undefined : undefined
+      const localCfg: AgentConfig = typeof stamped?.modeFingerprint === 'string' ? { ...init, modeFingerprint: stamped.modeFingerprint, modeGrant: stamped.modeGrant } as AgentConfig : init
       set((st) => ({ messagesBySession: { ...st.messagesBySession, [s.id]: [] }, configBySession: { ...st.configBySession, [s.id]: localCfg } }))
       if (!s.agent_config) void backfillSessionConfig(s.id, init)
     } catch (e: any) {

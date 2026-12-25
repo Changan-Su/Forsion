@@ -17,7 +17,7 @@ const suites = {
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
     'src/routes/memory.contentOwner.test.ts',
-    'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts',
+    'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts', 'test/applyPatch.test.ts', 'test/lineEndings.test.ts',
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/loopNudge.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
     'src/tools/customHttp.security.test.ts', 'test/publicHttp.security.test.ts',
@@ -34,11 +34,12 @@ const suites = {
     'src/services/dmTurnGates.test.ts',
     // 私聊主对话只聊天和派活:哪些工具留下、派不了时工具照旧、调了收起的工具指到后台任务
     'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
-    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts',
+    'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts', 'test/museQuotaPause.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
     'src/contracts/accountRoutes.test.ts',
     // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
-    'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',
+    // 插件的视频单:只碰自己模式的会话,只在本机,不能开拍;换版本只本机、只官方
+    'src/services/pluginMedia.test.ts', 'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',
     'src/contracts/intelligentUiSurface.test.ts', 'src/contracts/intelligentUiDraft.test.ts',
     'src/tools/intelligentUiGolden.test.ts', 'src/tools/answerForm.test.ts',
     'src/services/agentLoop.renderRepair.test.ts', 'test/iuiFormLive.test.mjs',
@@ -56,10 +57,12 @@ const suites = {
     'frontend/src/media/playerView.test.tsx',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
-    'frontend/src/views/chat2/VideoCards.test.ts',
+    'frontend/src/views/chat2/VideoCards.test.ts', 'frontend/src/views/chat2/ModeContinue.test.ts', 'frontend/src/views/chat2/modeSide.test.ts', 'frontend/src/amadeus/plugins/mediaApi.test.ts',
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
+    // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
+    'electron/discovery/importer.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',
     'frontend/src/amadeus/plugins/contextMenuSurface.test.ts', 'frontend/src/amadeus/plugins/addons/menu.test.ts',
     // 文档写回原文件的条件提交 / 留底 / 文档身份 / Office 外部改动(2026-12-19,写盘协议)

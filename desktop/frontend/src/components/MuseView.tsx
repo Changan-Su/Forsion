@@ -24,6 +24,7 @@ import { formatDateTime, formatDayTime, formatMessageTime, formatRelative } from
 import { formatRepeat } from '../format/repeat'
 import { agentName } from '../agentName'
 import { useAutomation } from '../stores/automationStore'
+import { autoText, openMuseModelMenu, owedText, pauseLine, pauseTitle, triedText, useQuotaTry } from './museQuotaPause'
 import { deleteWithUndo, isPendingDelete } from '../views/automation/automationListSource'
 import { condText as ruleCondText, nextHeartbeatAt, noticeText, onlyText, triggerToUpsert } from '../views/automation/lib'
 import '../views/automation/messages'
@@ -312,15 +313,19 @@ export const MuseView: React.FC<{
               ? formatRepeat(t, tg.cond.interval)
               : '—'
 
+  // 后台额度用完停着(引擎说了算):心跳、规则都不起新轮,到点自己接着跑
+  const pause = !status?.running && status?.quotaPause?.phase === 'stopped' ? status.quotaPause : null
+  const quotaTry = useQuotaTry(pause, setStatus)
   const off = !!status && !status.enabled
   const running = !!status?.running
   // Muse 自己定的休眠(set_next_wake):醒着 / 跑着时不显示;过期的休眠引擎侧已当醒着,这里再兜一次。
   const sleepUntil = !running && status?.sleepUntil && status.sleepUntil > Date.now() ? status.sleepUntil : 0
   const nextHeartbeat = nextHeartbeatAt(status)
   const pendingN = approvals.length || status?.pendingApprovals || 0
-  const stateKey = running ? 'running' : pendingN > 0 ? 'pending' : sleepUntil ? 'sleeping' : 'idle'
+  const stateKey = running ? 'running' : pendingN > 0 ? 'pending' : pause ? 'paused' : sleepUntil ? 'sleeping' : 'idle'
   const stateLine = stateKey === 'running' ? t('musePanel.running')
     : stateKey === 'pending' ? t('musePanel.pending', { n: pendingN })
+      : stateKey === 'paused' ? pauseTitle(pause!, t)
       : stateKey === 'sleeping' ? t('musePanel.sleeping', { time: formatDayTime(sleepUntil) })
         : status?.lastCycleAt ? t('musePanel.idleWoke', { ago: formatRelative(status.lastCycleAt) }) : t('musePanel.idle')
   const modeText = status?.mode ? t(`musePanel.mode.${status.mode === 'auto' || status.mode === 'agent' ? status.mode : 'ask'}`) : ''
@@ -330,7 +335,8 @@ export const MuseView: React.FC<{
       : !running && nextHeartbeat ? t('musePanel.nextWake', { time: formatDayTime(nextHeartbeat) }) : '',
     modeText,
   ].filter(Boolean).join(' · ')
-  const lastError = !running && !thinking && status?.lastError ? status.lastError : ''
+  // 停着时状态行已经写明原因,不再摆引擎的报错原文
+  const lastError = !running && !pause && !thinking && status?.lastError ? status.lastError : ''
   // 叫醒:新引擎才有 wakePending 字段(远程来源的投影也没有 → 不出);空闲 / 在睡时出,在想 / 等你批准时不出
   const canWake = !!status?.enabled && typeof status.wakePending === 'boolean' && (stateKey === 'idle' || stateKey === 'sleeping') && !status.wakePending && !waking
   const dropped = status?.wakeBlocked ? WAKE_DROPPED[status.wakeBlocked] : undefined
@@ -363,9 +369,13 @@ export const MuseView: React.FC<{
           <div className="mv-st" data-state={stateKey} title={stateKey === 'sleeping' && status.sleepReason ? t('special.muse.sleepingTitle', { reason: status.sleepReason }) : undefined}>
             <div className="mv-st-line">
               <i className="mv-dot" data-state={stateKey} />{stateLine}
+              {stateKey === 'paused' && <button type="button" className="mv-link r" data-action="quota-try" disabled={quotaTry.trying} onClick={quotaTry.tryNow}>{t(quotaTry.trying ? 'quotaPause.trying' : 'quotaPause.try')}</button>}
               {canWake && <button type="button" className="mv-link r" data-action="muse-wake" onClick={() => void wake()}>{t('musePanel.wakeNow')}</button>}
             </div>
-            {stateMeta && <div className="mv-meta">{stateMeta}</div>}
+            {pause ? <div className="mv-meta" data-quota-pause="">
+              {stateKey === 'paused' ? autoText(pause, t) : pauseLine(pause, t)} · <button type="button" className="mv-link" data-action="quota-model" onClick={openMuseModelMenu}>{t('quotaPause.change')}</button>
+            </div> : stateMeta && <div className="mv-meta">{stateMeta}</div>}
+            {pause && (triedText(pause, t) || owedText(pause, t)) && <div className="mv-meta" data-quota-owed="">{triedText(pause, t) || owedText(pause, t)}</div>}
             {wakeNote && <div className="mv-meta" data-wake-note="" role="status">{wakeNote}</div>}
           </div>
         )}
@@ -489,7 +499,7 @@ export const MuseView: React.FC<{
                 <HeartPulse size={14} className="mv-ric" />
                 {/* 心跳开没开看 heartbeatMinutes;右边的时刻是下一次醒(可能是它自己定的休眠到点,心跳关着也会醒那一次) */}
                 <span className="mv-rt"><b>{t('musePanel.heartbeat')}</b><i>{(status.heartbeatMinutes ?? 0) > 0 ? t('special.muse.heartbeatEvery', { n: status.heartbeatMinutes }) : status.heartbeatAdvice ? t('musePref.paused') : t('musePanel.heartbeatOff')}</i></span>
-                {nextHeartbeat ? <span className="mv-time">{colTime(formatDayTime(nextHeartbeat))}</span> : null}
+                {pause ? <span className="mv-time">{t('quotaPause.state')}</span> : nextHeartbeat ? <span className="mv-time">{colTime(formatDayTime(nextHeartbeat))}</span> : null}
               </div>
             )}
             {museTriggers.map((tg) => {
@@ -522,7 +532,7 @@ export const MuseView: React.FC<{
               {doneRounds.map((r) => {
                 const head = [roundTrigger(r.trigger, t, ruleName), r.endedAt ? roundDuration(r.endedAt - r.startedAt, t) : ''].filter(Boolean).join(' · ')
                 return (
-                  <button key={r.runId} type="button" className="mv-row tl mv-round" data-round-id={r.runId} data-round-status={r.status} onClick={() => openRound(r.sessionId)}>
+                  <button key={r.runId} type="button" className="mv-row tl mv-round" data-round-id={r.runId} data-round-status={r.status} data-round-quota={r.caught ? 'caught' : r.quota ? 'failed' : undefined} onClick={() => openRound(r.sessionId)}>
                     <span className="mv-time">{colTime(formatDayTime(r.startedAt))}</span>
                     <span className="mv-rt"><b>{head || t('musePanel.roundUnknown')}</b><i>{roundOutcome(r, t)}</i></span>
                   </button>

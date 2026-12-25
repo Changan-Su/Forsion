@@ -23,7 +23,7 @@ function currentSpaceEntity(): MiniOpenOptions | null {
   const leaf = useWorkspace.getState().getActiveLeaf()
   const params = leaf?.type === space.mini!.view.type ? leaf.params ?? {} : {}
   const sessionId = space.id === 'tangu' && typeof params.sessionId === 'string' && !params.followActive ? params.sessionId : undefined
-  return { spaceId: space.id, params: { ...params }, ...(sessionId ? { sessionId } : {}) }
+  return { spaceId: space.id, params: { ...params }, ...(sessionId ? { sessionId } : {}), ...(space.mini!.height ? { height: space.mini!.height } : {}) }
 }
 
 let directMini: MiniOpenOptions | null = null

@@ -62,7 +62,7 @@ import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { computeSessionMode, isBuiltinMode, parsePluginMode, validModeKey } from '../core/modeTable.js';
-import { UNREADABLE, modeEntryDenied, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
+import { UNREADABLE, modeEntryDenied, modeGrant, pluginModeSpec, rawConfigIsPluginMode, storedConfigForAdmission } from '../services/pluginModes.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -80,8 +80,9 @@ export function validPreset(v: unknown): boolean {
  *  运行模式键(groupChat / groupAgents)刻意不在此列 —— 它们要在会话中途可进可退。新增一项必须四处同改:
  *  POST 校验、PUT 校验 + 消息数门、本锁、引擎侧(agentLoop 的 pickSessionFacts/bindSessionFacts「存值为准」)。 */
 export const LOCKED_SESSION_FACT_KEYS = ['preset', 'soloAgentSlug', 'soloEngineId', 'teamSlug', 'mode', 'modeFingerprint'] as const;
-/** 只在建会话那一次写、之后任何写都改不了的键(插件模式和它建会话时的声明指纹)。 */
-const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint'] as const;
+/** 只在建会话那一次写、之后两个配置写口都改不了的键:插件模式、它的声明指纹、那份声明给了什么(ModeGrant)。
+ *  后两个另外只有「用新版本继续」(POST …/mode/continue)能换。 */
+const CREATE_ONLY_KEYS = ['mode', 'modeFingerprint', 'modeGrant'] as const;
 const SOLO_ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 
 /** 会话事实校验:非法返回错误串(写接口 400,不静默折成合法值),合法返回 null。三个轨道身份键互斥。 */
@@ -116,12 +117,12 @@ export function pluginModeCreateError(cfg: Record<string, any> | null | undefine
   return null;
 }
 
-/** 建会话落库前:插件模式记下此刻的声明指纹(和 mode 一起锁);不是插件模式的,客户端带来的指纹一律去掉。 */
+/** 建会话落库前:插件模式记下此刻的声明指纹和它给了哪些工具(和 mode 一起锁);客户端带来的这两样一律去掉。 */
 export function stampModeFingerprint<T extends Record<string, any> | null>(cfg: T): T {
   if (!cfg || typeof cfg !== 'object') return cfg;
   const spec = parsePluginMode(cfg.mode) ? pluginModeSpec(cfg.mode) : undefined;
-  const { modeFingerprint: _drop, ...rest } = cfg as Record<string, any>;
-  return (spec ? { ...rest, modeFingerprint: spec.fingerprint } : rest) as T;
+  const { modeFingerprint: _fp, modeGrant: _grant, ...rest } = cfg as Record<string, any>;
+  return (spec ? { ...rest, modeFingerprint: spec.fingerprint, modeGrant: modeGrant(spec) } : rest) as T;
 }
 
 /** 空白会话锁的服务端不变量(creview 09-07 E4/F3,泛化到全部锁定键):会话一旦有消息,存值里**已有的**锁定键不可被整对象写接口
@@ -1425,6 +1426,38 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     res.json({ agent_config: cfg });
   });
 }
+
+/**
+ * 「用新版本继续」:官方插件升级后,用户在原对话里点一下,这条会话改认现在这份声明。只换指纹和给了哪些工具,不换 mode。
+ * 请求带上用户看到的那份指纹:点的工夫插件又升了一次,他同意的就不是现在这份,拒。
+ */
+router.post('/agent/sessions/:id/mode/continue', authMiddleware, async (req: AuthRequest, res) => {
+  const refuse = (status: number, code: string, detail: string): void => { res.status(status).json({ code, error: code, detail }); };
+  try {
+    if (parseRemoteOrigin(req.headers)) return refuse(403, 'local_only', 'Do this on the computer the chat runs on.');
+    const id = req.params.id;
+    await withKeyLock(`session:config:${id}`, async () => {
+      const s = await getOwnSession(id, req.user!.userId);
+      if (!s) return refuse(404, 'session_not_found', 'Session not found');
+      const stored = storedConfigForAdmission(s.agent_config) as Record<string, any> | null | typeof UNREADABLE;
+      if (stored === UNREADABLE) return refuse(409, 'session_unreadable', 'The settings of this chat cannot be read.');
+      if (!stored || !parsePluginMode(stored.mode)) return refuse(400, 'not_a_plugin_mode', 'This chat does not use a mode added by a plugin.');
+      const spec = pluginModeSpec(stored.mode);
+      if (!spec) return refuse(409, 'mode_unavailable', 'This mode is not available. Install or enable its plugin first.');
+      if (!spec.official) return refuse(403, 'not_official', 'Start a new chat to use the updated mode.');
+      if (req.body?.fingerprint !== spec.fingerprint) return refuse(409, 'mode_changed', 'The mode changed again. Check what is new and try again.');
+      const unfit = pluginModeCreateError(stored, false, !!s.project_path && !s.projectless);
+      if (unfit) return refuse(409, 'mode_unavailable', unfit);
+      const active = await query<any[]>(`SELECT 1 FROM agent_runs WHERE session_id = ? AND status IN ('queued','running') LIMIT 1`, [id]);
+      if (active.length) return refuse(409, 'running', 'Wait for the current reply to finish.');
+      const cfg = stampModeFingerprint(stored);
+      await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = ?`, [JSON.stringify(cfg), id]);
+      res.json({ agent_config: cfg });
+    });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'could not continue with the updated mode' });
+  }
+});
 
 router.put('/agent/sessions/:id/config', authMiddleware, async (req: AuthRequest, res) => {
   try {

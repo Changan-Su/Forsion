@@ -79,6 +79,7 @@ for (const id of ['counter', 'mini-counter']) {
       let disposed = false
       let counts = {}
       let empty = null
+      let changed = false // true only between the person's click and the next render, which uses it up
       const counter = () => String(view?.getParams?.().counterId || 'daily')
       const head = ctx.ui.setViewHead(el, { title: { zh: '计数器', en: 'Counter' } })
       const pick = document.createElement('span')
@@ -96,7 +97,7 @@ for (const id of ['counter', 'mini-counter']) {
       head.actions.append(pick, add, more)
       const body = el.appendChild(document.createElement('div'))
       body.style.cssText = 'padding:16px;font:var(--ui-font-display) var(--font-ui);color:var(--text);'
-      const save = async (fn) => { const next = await change(fn); if (!disposed) { counts = next; render() } }
+      const save = async (fn) => { const next = await change(fn); if (!disposed) { counts = next; changed = true; render() } }
       const inc = async () => {
         const c = counter()
         add.disabled = true
@@ -112,8 +113,16 @@ for (const id of ['counter', 'mini-counter']) {
       ])
       function render() {
         const n = counts[counter()] || 0
+        const moves = changed; changed = false
         empty?.dispose(); empty = null
-        body.textContent = n ? String(n) : ''
+        body.replaceChildren()
+        if (n) {
+          const number = body.appendChild(document.createElement('div'))
+          number.textContent = String(n)
+          // Views you draw show what just changed (references/motion.md): the new number fades in and rises 4px, with the
+          // host's own motion. Loading, switching counters and other redraws leave it still.
+          if (moves) number.dataset.motion = 'enter'
+        }
         if (!n) empty = ctx.ui.mountEmptyState(body, { icon: 'plus', title: { zh: '还没开始计数', en: 'Nothing counted yet' }, action: { label: { zh: '加一', en: 'Add one' }, run: inc } })
       }
       const off = view?.onParamsChanged?.((params) => { picker.update({ value: String(params.counterId || 'daily') }); render() })

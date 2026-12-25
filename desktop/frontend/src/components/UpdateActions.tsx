@@ -9,7 +9,7 @@ import './whatsNew.css'
 
 /** 更新服务回来的稳定错误代码 → 文案键;其余是原文,照样显示。 */
 export const UPDATE_ERROR_KEYS: Record<string, string> = {
-  unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
+  unreachable: 'about.update.unreachable', 'github-only': 'about.update.githubOnly', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
 }
 
 const RELEASES_URL = 'https://github.com/Changan-Su/Forsion/releases/latest'
@@ -25,7 +25,7 @@ export function UpdateActions({ upd, showVersion, busy, newerOffer = true }: { u
     if (window.tangu?.checkForUpdates) void window.tangu.checkForUpdates()
     else window.open('https://forsion.net', '_blank')
   }
-  // mac 不能自装:在浏览器里直接开这一版 .dmg(主进程按下载来源挑官网 / GitHub);老主进程退回 Releases 页。
+  // mac 不能自装:在浏览器里直接开这一版 .dmg(主进程按更新来源挑官网 / GitHub);老主进程退回 Releases 页。
   const openInstaller = (): void => {
     if (window.tangu?.openUpdateInstaller) void window.tangu.openUpdateInstaller()
     else window.open(RELEASES_URL, '_blank')

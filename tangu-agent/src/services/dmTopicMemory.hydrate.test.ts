@@ -1,6 +1,7 @@
 /** 私聊话题记忆接进回放(hydrateHistory)的整条路:真 SQLite(迁移建表)+ 真线性检查点 + 真整理,摘要模型是桩。
  *  钉住:能用时话题段整段替换线性摘要、不放早先话题的原文;关掉就是老样子;run 内压缩前换回线性摘要;
  *  窗口没挪时前缀字节不变,换话题只变当前话题那一段。 */
+import { summaryReply } from '../../test/summaryReply.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,8 +24,8 @@ const S = DEFAULT_COMPACTION_SETTINGS;
 /** 摘要桩:话题记忆的转写里能认出话题(focus 行),线性摘要就写「线性」 */
 function fakeSummary(system: string, transcript: string): string {
   const topic = /The topic is: (.+)/.exec(system)?.[1];
-  if (topic) return `${topic} 的记忆:${(transcript.match(/细节-\w+/g) || []).join(' ')}\n- 其余要点`;
-  return `## Goal\n线性摘要(揉在一起)`;
+  if (topic) return `<context_summary>${topic} 的记忆:${(transcript.match(/细节-\w+/g) || []).join(' ')}\n- 其余要点</context_summary>`;
+  return summaryReply('线性摘要(揉在一起)');
 }
 
 beforeEach(async () => {

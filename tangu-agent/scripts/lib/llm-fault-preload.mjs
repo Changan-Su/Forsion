@@ -7,6 +7,7 @@
  *        都回 200 + 流里 error / response.failed(context_length_exceeded)。等于一个真实窗口:压缩变小了才放行,原样重发照旧超长。
  *   { mode: 'summary_overflow', maxBytes } —— 压缩的摘要请求(按内置摘要指令认)体积超过 maxBytes 就回 200 + 流里的超长,没有发给真上游;
  *        不超过的摘要请求和所有主对话请求照常打真上游,放行的摘要另记一行 { t, summaryText }(compactshrink 场景)。
+ *   { mode: 'summary_observe', suffix, bait } —— 不注入报错;每个摘要请求记一行 { t, summaryText, instructions, input }(compactdrift 场景)。
  *   { mode: 'invalid_encrypted_content', match } —— 第一次命中(body 含 match 且带回灌的加密推理)记下这批 encrypted_content,
  *        之后任何请求只要还带着其中一份就回 400 invalid_encrypted_content。等于换了账号:旧推理一律被拒,新产出的照常可用。
  *   { mode: 'cut_after', match, chars }  —— 第一次命中(body 含 match)照常打真上游、原样转发它的流,正文(output_text.delta)累计到 chars 字后
@@ -81,7 +82,7 @@ if (FILE) {
     if (key !== state.rule) Object.assign(state, { rule: key, limit: 0, foreign: new Set(), cut: false, lengthCuts: 0, admitted: [], rejected: 0 }); // 换了规则从头记
     const blobs = [...body.matchAll(/"encrypted_content":"([^"]+)"/g)].map((m) => m[1]);
     const match = !!rule?.match && body.includes(rule.match);
-    const summary = body.includes('performing a context checkpoint compaction') && !body.includes('"tools":[');
+    const summary = body.includes('Only [User] entries can change the goal') && !body.includes('"tools":['); // 这句不随自定义摘要提示消失
     let fired = null;
     if (rule?.mode === 'stream_overflow' && match && body.includes('"tools":[')) {
       if (!state.limit) state.limit = body.length;
@@ -139,12 +140,22 @@ if (FILE) {
     if (fired === 'invalid_encrypted_content') {
       return new Response(JSON.stringify({ error: UNVERIFIABLE }), { status: 400, headers: { 'content-type': 'application/json' } });
     }
+    // suffix:在转写末尾补一段再发,单看请求结构的作用。bait:首发去掉引擎写的收尾交代,诱模型去回答对话,看引擎认不认得出、再要一次拿不拿得到
+    if (rule?.mode === 'summary_observe' && summary && (rule.suffix || rule.bait)) {
+      const parsed = JSON.parse(body);
+      const part = parsed.input.at(-1).content.at(-1);
+      if (rule.bait && !part.text.includes('A previous attempt was discarded')) part.text = part.text.replace(/\n\n\[End of the conversation to summarize\][^]*$/, '');
+      part.text += rule.suffix || '';
+      init = { ...init, body: JSON.stringify(parsed) };
+    }
     const res = await realFetch(input, init);
     // 放行的摘要请求把摘要正文也记下来:答错时要分得清是摘要丢了还是回答时丢了
-    if (rule?.mode === 'summary_overflow' && summary && res.ok) {
+    if ((rule?.mode === 'summary_overflow' || rule?.mode === 'summary_observe') && summary && res.ok) {
       const text = [...(await res.clone().text()).matchAll(/^data: (.*)$/gm)].map((m) => { try { return JSON.parse(m[1]); } catch { return null; } })
         .filter((e) => e?.type === 'response.output_text.delta').map((e) => e.delta).join('');
-      appendFileSync(`${FILE}.log`, `${JSON.stringify({ t: Date.now(), summaryText: text })}\n`);
+      // summary_observe 连请求一起记:说清模型看到了什么,才判得了它为什么答成那样
+      const sent = rule.mode === 'summary_observe' ? JSON.parse(String(init.body)) : null;
+      appendFileSync(`${FILE}.log`, `${JSON.stringify({ t: Date.now(), summaryText: text, ...(sent ? { instructions: sent.instructions, input: sent.input.map((m) => m.content?.map?.((c) => c.text).join('')).join('\n') } : {}) })}\n`);
     }
     return res;
   };
