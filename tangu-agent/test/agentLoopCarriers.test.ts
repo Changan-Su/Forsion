@@ -234,13 +234,10 @@ describe('尾部 user 通道的落点', () => {
     expect(run.status).toBe('done');
     const msgs = (llmPayloads[0].messages as any[]);
     const users = msgs.filter((m) => m.role === 'user');
-    // 用户原话 | 随历史回放的尾部现场(含「先说打算」那句)| 只进本 run 的 hint
-    expect(users.length).toBe(3);
+    expect(users.length).toBe(2);
     expect(String(users[0].content)).toBe('今天怎么样');
-    expect(String(users[1].content)).toContain('not written by the user');
-    expect(String(users[1].content)).not.toContain('EPHEMERAL-MARK');
-    expect(String(users[2].content)).toContain('EPHEMERAL-MARK');
-    for (const m of users.slice(1)) expect(String(m.content)).not.toContain('今天怎么样');
+    expect(String(users[1].content)).toContain('EPHEMERAL-MARK');
+    expect(String(users[1].content)).not.toContain('今天怎么样');
     const rows = await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = 'S' AND role = 'user'`);
     expect(rows.map((r) => r.content)).toEqual(['今天怎么样']);
   }, 20_000);

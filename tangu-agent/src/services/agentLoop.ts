@@ -3852,7 +3852,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     }
     // 先说打算再调工具:要在 turnContext 之前拼,随它存进历史回放(放后面的话下一轮从这条消息起全部重算缓存)。
-    const sayFirst = sayFirstReminder({ message: String(input.message || ''), channelSession, noPreamble: ps.noPreamble, directChat: !!dmContract, teamMember: isTeamMember, machineInput: !!machineInput });
+    const sayFirst = sayFirstReminder({ message: String(input.message || ''), foreground: isForegroundTurn(input, 'local') && !machineInput, channelSession, noPreamble: ps.noPreamble, directChat: !!dmContract, teamMember: isTeamMember, stepsSet: !!modeSpec || !!skillLoadout.requested?.length || isRefineInvocation(String(input.message || '')) });
     if (sayFirst) appendToLastUserMessage(sayFirst);
 
     const turnContext = {
@@ -4930,9 +4930,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
             const r = compactContext(workingMessages);
             if (r.changed) contextUsage.invalidate();
-            // Preserve the latest message the user wrote. The runtime tail shares its source id but is ours: protecting that one drops the request itself.
+            // Preserve the latest real user message; attachment surrogates are not its identity. The runtime tail shares the
+            // request's source id, so it is skipped: protecting the tail would drop the request in front of it.
             const trim = trimIfOver()
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m) && messageEvidence(m).producer === 'user')
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m) && messageEvidence(m).producer !== 'runtime')
               : { dropped: 0 };
             if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
             return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;

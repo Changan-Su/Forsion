@@ -120,10 +120,10 @@ async function setupLoop(): Promise<void> {
   await runMigration();
 }
 
-async function runToDone(runId: string): Promise<void> {
+async function runToDone(runId: string, extra: Record<string, unknown> = {}): Promise<void> {
   await createRun({
     id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox' } },
+    input: { message: `hi ${runId}`, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox' }, ...extra },
   });
   enqueueRun('S', runId);
   const t0 = Date.now();
@@ -135,12 +135,10 @@ async function runToDone(runId: string): Promise<void> {
   }
 }
 
-/** 引擎贴在每句用户消息后面的尾部现场(这里只有「先说打算」那句)。 */
-const isTail = (m: any): boolean => m.role === 'user' && String(m.content).startsWith('[Opening, not written by the user');
-/** 第二个 run 首轮送出的历史(去掉 system 与尾部现场,只看用户、助手、工具的次序)。 */
+/** 第二个 run 首轮送出的历史(去掉 system 与本轮 user)。 */
 const hydratedHistory = (): any[] => {
   const msgs = (payloads[payloads.length - 1]?.messages || []) as any[];
-  return msgs.filter((m) => m.role !== 'system' && !isTail(m));
+  return msgs.filter((m) => m.role !== 'system');
 };
 
 describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
@@ -155,10 +153,6 @@ describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
     expect(String(row.content)).toBe('looking\n\ndone'); // 落库仍是扁平的一行(写侧未动)
 
     await runToDone('R2');
-    // 尾部现场跟着用户那句一起回放,逐字不变:少一个字,上游的前缀缓存就从第一轮起全部作废
-    const wire = (i: number) => (payloads[i].messages as any[]).filter((m) => m.role !== 'system').slice(0, 2).map((m) => [m.role, m.content]);
-    expect(isTail((payloads[0].messages as any[]).filter((m) => m.role !== 'system')[1])).toBe(true);
-    expect(wire(payloads.length - 1)).toEqual(wire(0));
     const history = hydratedHistory();
     const roles = history.map((m) => m.role);
     expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
@@ -170,6 +164,20 @@ describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
     // 负对照:升级前的扁平形态会把两轮正文压成一条 assistant('looking\n\ndone') 且 tool 尾随 —— 不能再出现。
     expect(history.some((m) => m.content === 'looking\n\ndone')).toBe(false);
     expect(history.findIndex((m) => m.role === 'tool')).toBeLessThan(history.length - 2);
+  });
+
+  it('「先说打算」那句随用户消息一起回放,逐字不变(前缀缓存靠它);父会话派来的一句没有', async () => {
+    await setupLoop();
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', 'u1', 'tangu', 't', 'm1', 'user')`);
+    const head = (i: number) => (payloads[i].messages as any[]).filter((m) => m.role !== 'system').slice(0, 2).map((m) => `${m.role}:${m.content}`);
+    await runToDone('R1', { origin: 'client' });
+    expect(head(0)[0]).toBe('user:hi R1');
+    expect(head(0)[1]).toMatch(/^user:\[Opening, not written by the user/);
+    await runToDone('R2', { origin: 'client', fromParent: true });
+    const next = payloads.length - 1;
+    expect(head(next)).toEqual(head(0));
+    const last = (payloads[next].messages as any[]).filter((m) => m.role === 'user').map((m) => String(m.content));
+    expect(last.filter((c) => c.startsWith('[Opening, not written by the user'))).toHaveLength(1); // 只有 R1 那条
   });
 
   // B3 step (3) 已落地:写侧 agentLoop 的 appendStep 经 stepLlmResponse 把模型的 output items

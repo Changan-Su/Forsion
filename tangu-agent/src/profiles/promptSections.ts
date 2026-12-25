@@ -30,9 +30,8 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
   const render = channelSession
     ? '- This conversation is relayed through a messaging channel that renders PLAIN TEXT only: no markdown syntax at all (no **bold**, no # headings, no tables, no [links](url), no code fences — they would show up literally). Write short plain sentences; number steps as 1. 2. 3.; separate points with blank lines.'
     : '- Replies render as GitHub-flavored markdown in a chat bubble (desktop and mobile). Prefer short paragraphs and flat lists; put file paths, commands and code identifiers in `backticks`; use headings only in genuinely long answers; avoid deeply nested lists and wide tables — they wrap badly in narrow bubbles.';
-  // 进度播报(借 Codex preamble/commentary 习惯):引擎把中间正文累积进终稿,模型说了用户就看得到。
-  // 「先说再动手」光写在这里不够:GPT 照做,DeepSeek 只有两三成照做(打算写进了思考里),所以每轮用户消息尾部还有一句 sayFirstReminder。
-  // 改措辞后跑 live 台架 `--only sayfirst`,GPT 和 DeepSeek 各一遍。
+  // 进度播报:引擎把中间正文累积进终稿,模型说了用户就看得到。动手前那一句另有 sayFirstReminder 贴在用户消息尾部,两处说法要一致;
+  // 改措辞后用 live 台架 `--only sayfirst` 验,GPT 和 DeepSeek 各一遍。
   // 通道会话不加(转发端一条消息一次送达,碎片旁白=多余消息);coding 预设不加(中间正文并入终稿,
   // 与编码契约的「终稿按改动定标 2-5 句」直接冲突——Codex 评审 #8)。
   const preamble = (channelSession || opts?.noPreamble)
@@ -47,7 +46,7 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
     ((!opts?.tools || opts.tools.has('manage_automation') || opts.tools.has('manage_schedule'))
       ? '- On deferral stop optional work, identify prior effects and gaps, and clarify reminder vs planning vs authorized execution. Keep the original owner unless explicitly reassigned. Confirm local time and expected output. Do not schedule vague intentions or duplicate entries. Report scheduling only after enabled readback. Queued does not mean executed or delivered. Check the artifact and delivery receipt separately. Respect quiet preferences. If delivery fails, retry only delivery after checking receipts.\n'
       : '') +
-    '- Lead with the answer or result; put supporting detail after it. Be as brief as completeness allows — do not pad, restate the question, or narrate tool calls you already made.\n' +
+    '- In the final answer, lead with the answer or result; put supporting detail after it. Be as brief as completeness allows — do not pad, restate the question, or narrate tool calls you already made.\n' +
     render +
     preamble +
     '\n- Reply in the language the user writes in (these English instructions do not mean English replies).\n' +
@@ -55,12 +54,12 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
   );
 }
 
-/** 贴在本轮用户消息尾部的一句「先说打算再调工具」。系统提示里已有同一条规矩(responseStyleSection),这句是给不照做的模型的:
- *  同一句话放在四万字的系统提示里,DeepSeek 10 次里开口 0–5 次;贴在用户消息旁边是 9–10 次,「只要一个数字」照样干净。
- *  只在有人正等着看回复时给:通道(整条送达)、编码预设(终稿有自己的定标)、私聊(有自己的应答规矩)、群聊成员和机器起的轮都不给。
- *  随本轮尾部现场一起存进历史回放,下一轮的前缀不变。 */
-export function sayFirstReminder(turn: { message?: string; channelSession?: boolean; noPreamble?: boolean; directChat?: boolean; teamMember?: boolean; machineInput?: boolean }): string | null {
-  if (!turn.message?.trim() || turn.channelSession || turn.noPreamble || turn.directChat || turn.teamMember || turn.machineInput) return null;
+/** 贴在本轮用户消息尾部的一句「先说打算再调工具」。系统提示里有同一条规矩(responseStyleSection),但有的模型(DeepSeek)把打算写进思考、
+ *  不写给用户,贴在用户消息旁边才照做。只给用户自己从输入框发来的一句(foreground);下面几种也不给:通道(整条送达)、编码预设(终稿有自己的定标)、
+ *  私聊(有自己的应答规矩)、群聊成员,以及开头步骤已由别的指令定好的轮(/skill 要先调 use_skill、/refine、插件模式)。
+ *  它和尾部现场一起存进历史回放,下一轮的前缀不变。 */
+export function sayFirstReminder(turn: { message?: string; foreground?: boolean; channelSession?: boolean; noPreamble?: boolean; directChat?: boolean; teamMember?: boolean; stepsSet?: boolean }): string | null {
+  if (!turn.foreground || !turn.message?.trim() || turn.channelSession || turn.noPreamble || turn.directChat || turn.teamMember || turn.stepsSet) return null;
   return '[Opening, not written by the user: if this request needs more than one quick lookup, write one or two sentences of reply text to the user, in their language, before your first tool call: '
     + 'what you take the task to be and what you will do first. Your reasoning does not reach them. Skip this if they asked for only the result or an exact format.]';
 }

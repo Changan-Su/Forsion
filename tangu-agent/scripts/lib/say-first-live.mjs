@@ -52,7 +52,7 @@ export function judgeSayFirst({ content, toolOffsets }, leg, workDone) {
   const offs = (toolOffsets || []).map((o) => Number(o?.offset)).filter(Number.isFinite).sort((a, b) => a - b);
   const said = offs.length ? text.slice(0, offs[0]).trim() : '';
   const rounds = new Set(offs).size;
-  const spoke = said.replace(/\s/g, '').length >= 4;
+  const spoke = said.replace(/\s/g, '').length >= 10; // 「好的,我来处理」这种没说打算的应声不算
   const lines = [...new Set(offs)].filter((o, i, a) => text.slice(i ? a[i - 1] : 0, o).trim()).length;
   const fails = [];
   if (!offs.length) fails.push('没用工具');
@@ -64,6 +64,7 @@ export function judgeSayFirst({ content, toolOffsets }, leg, workDone) {
 }
 
 export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
+  if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`--rounds 要是正整数,得到 ${rounds}`);
   const runs = [];
   const queue = Array.from({ length: rounds }, (_, i) => LEGS.map((leg) => ({ leg, round: i + 1 }))).flat();
   // 各跑各的会话和文件夹,互不影响;同时最多 4 个,免得撞上供应商的并发限制。
@@ -109,6 +110,7 @@ export function sayFirstSelftest() {
     ['sayfirst 先说一句再调工具', f({ content: `${open}对不上的是 3 月。`, toolOffsets: at(open.length, open.length) }, audit, true), ''],
     ['sayfirst 直接调工具(须红)', f({ content: '对不上的是 3 月。', toolOffsets: at(0, 0) }, audit, true), '没先开口'],
     ['sayfirst 只有空白不算开口(须红)', f({ content: '\n\n 好。', toolOffsets: at(3) }, audit, true), '没先开口'],
+    ['sayfirst 只应一声不算开口(须红)', f({ content: '好的,我来处理。对不上的是 3 月。', toolOffsets: at(8) }, audit, true), '没先开口'],
     ['sayfirst 中途才说不算(须红)', f({ content: `${open}完`, toolOffsets: at(0, open.length) }, audit, true), '没先开口'],
     ['sayfirst 用英文开口(须红)', f({ content: 'I will read the files first. 完', toolOffsets: at(28) }, audit, true), '开口不是中文'],
     ['sayfirst 开了口但活没做对(须红)', f({ content: `${open}完`, toolOffsets: at(open.length) }, audit, false), '活没做对'],

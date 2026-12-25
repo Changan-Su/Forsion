@@ -25,7 +25,7 @@ describe('responseStyleSection', () => {
     expect(plain).not.toContain('GitHub-flavored');
     // 共同骨架:答案先行 + 跟随用户语言 + 如实汇报
     for (const s of [md, plain]) {
-      expect(s).toContain('Lead with the answer');
+      expect(s).toContain('lead with the answer');
       expect(s).toContain('language the user writes in');
     }
   });
@@ -122,29 +122,31 @@ describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与
     const { responseStyleSection } = await import('../src/profiles/promptSections.js');
     const s = responseStyleSection(false, { noPreamble: true });
     expect(s).not.toContain('Speak before you act');
-    expect(s).toContain('Lead with the answer');
+    expect(s).toContain('lead with the answer');
     expect(s).toContain('GitHub-flavored');
   });
 });
 
 describe('sayFirstReminder:贴在用户消息尾部的「先说打算再调工具」', () => {
-  it('用户自己发起的普通对话有,并写明两种不说话的例外', async () => {
+  const typed = { message: '帮我核对这六个月的账', foreground: true };
+  it('用户自己发来的普通一句有,并写明两种不说话的例外', async () => {
     const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
-    const s = sayFirstReminder({ message: '帮我核对这六个月的账' });
+    const s = sayFirstReminder(typed);
     expect(s).toContain('not written by the user');
     expect(s).toContain('before your first tool call');
     expect(s).toContain('more than one quick lookup');
     expect(s).toContain('only the result or an exact format');
   });
   it.each([
-    ['续跑这种没有新消息的轮', { message: '  ' }],
-    ['通道会话', { message: 'x', channelSession: true }],
-    ['编码预设', { message: 'x', noPreamble: true }],
-    ['私聊', { message: 'x', directChat: true }],
-    ['群聊成员', { message: 'x', teamMember: true }],
-    ['后台 / 自动化 / 子会话回报', { message: 'x', machineInput: true }],
+    ['不是用户从输入框发的(后台、自动化、子会话、语音代跑、插件)', { foreground: false }],
+    ['没有新消息的续跑', { message: '  ' }],
+    ['通道会话', { channelSession: true }],
+    ['编码预设', { noPreamble: true }],
+    ['私聊', { directChat: true }],
+    ['群聊成员', { teamMember: true }],
+    ['/skill、/refine、插件模式', { stepsSet: true }],
   ])('%s 没有', async (_name, turn) => {
     const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
-    expect(sayFirstReminder(turn)).toBeNull();
+    expect(sayFirstReminder({ ...typed, ...turn })).toBeNull();
   });
 });
