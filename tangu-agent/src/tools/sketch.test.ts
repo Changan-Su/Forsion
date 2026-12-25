@@ -145,6 +145,63 @@ describe('sketch proactive turn signal', () => {
     expect(s?.section).toContain('Call `intelligent_ui_html` before finishing');
   });
 
+  // 「画一张…图」说的可能是图片也可能是图解:没点出图解种类的,提醒里写明图片画出来就算交付,收尾也据 pictureFits 让位。
+  it.each([
+    '给我画一张夜里城市天际线的图，当桌面壁纸用。',
+    '给我画一张雨后城市街头的图。',
+    '生成一张小猫的图片',
+    '画一张插图，配这篇童话',
+    '帮我做一张活动海报的图，上面写时间和地点',
+    '给我画一张比较可爱的猫的图',
+    '画一张中秋月饼图',
+    '给我画一张看板娘的图',
+    '画一张说明书封面的图',
+    '给我画一张海报，图上写说明文字',
+    'Make me a pencil sketch of my cat.',
+  ])('leaves room for a picture when no kind of diagram is named: %s', (message) => {
+    for (const nativeUi of [false, true]) {
+      const s = sketchTurnSignalFor(message, 'auto', nativeUi);
+      expect(s).toMatchObject({ kind: 'explicit', pictureFits: true });
+      expect(s?.section).toContain('do not add a card beside it');
+      expect(s?.section).toContain('`intelligent_ui_html` before finishing'); // 要的其实是图解时照旧让它出卡
+    }
+  });
+
+  it.each([
+    '画一张流程图',
+    '画一张用户从注册到付款的流程图。',
+    '画张图解释一下',
+    '画张图解释一下 TCP 三次握手。',
+    '画一张图说明手机怎么换壁纸',
+    '画一张图来解释一下',
+    '画一张说明 TCP 三次握手的图',
+    '画一张图演示一下冒泡排序',
+    '解释日食，画一张图',
+    '画一张示意图',
+    '画一张 Notion、Obsidian 和 Logseq 的定位对比图',
+    '画张图比较东京、大阪、京都的人口',
+    '画一张饼图',
+    '画一张壁纸的图，再画一张流程图说明配色',
+    'Draw a diagram of a tree.',
+    'Show a pie chart of the shares.',
+  ])('keeps a named diagram mandatory: %s', (message) => {
+    const s = sketchTurnSignalFor(message);
+    expect(s?.kind).toBe('explicit');
+    expect(s?.pictureFits).toBeUndefined();
+    expect(s?.section).toContain('Call `intelligent_ui_html` before finishing');
+  });
+
+  it.each(['画一张壁纸', '画一张夏日海边的壁纸。', '画一幅插画', '做一张海报'])('never demands a card for a picture named without the word 图: %s', (message) => {
+    expect(sketchTurnSignalFor(message)).toBeUndefined();
+    expect(sketchTurnSignalFor(message, 'auto', true, true, true, true)?.kind).not.toBe('explicit');
+  });
+
+  it('keeps the wording for clients without HTML cards', () => {
+    const s = sketchTurnSignalFor('给我画一张夜里城市天际线的图，当桌面壁纸用。', 'auto', true, true, false);
+    expect(s?.pictureFits).toBeUndefined();
+    expect(s?.section).toContain('This client renders only native');
+  });
+
   it.each([
     '比较 Notion、Obsidian 和 Logseq 的定位、优缺点和价格',
     '从注册到付款有五个步骤，请解释整个用户旅程',
@@ -155,6 +212,7 @@ describe('sketch proactive turn signal', () => {
   });
 
   it.each([
+    '直接拍，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。',
     '只用文字比较 Notion 和 Obsidian，不要画图',
     '修复 compare.ts 里的 compare function 并补单测',
     '答案是 42',

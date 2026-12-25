@@ -10,7 +10,7 @@ For plugin authors. Installing plugins, bundles and the security model are cover
 
 Plugins are written in JavaScript / TypeScript, with official type definitions and templates. The built-in "Forsion extension development" skill lets the agent scaffold a plugin, theme, Space or agent straight from the official templates; see [Skills](../agents/skills.md).
 
-A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md).
+A plugin can add a mode to Tangu's Chat (experimental, enabled by default). For the declaration format, what a mode can and cannot do, and the memory rules, see [Adding a Chat mode](chat-modes.en.md). In its own mode a plugin can also prepare video cards, show a picture form and read finished clips and pictures with `ctx.media`; see "Video and pictures: `ctx.media`" on the same page.
 
 Engine plugins can expose live, read-only external skills through `registerSkillProvider` without copying them into the user's skills directory. See the [external skill provider contract](plugin-skill-providers.en.md).
 
@@ -20,7 +20,9 @@ To link what your plugin produces with the native notes panel, use `ctx.app.open
 ctx.app.openNote(path, { reuseKey, activate })
 ```
 
-Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
+A view your plugin draws needs motion: a new page, a result, a change in progress should each move a little. When, how, and an example to copy: [Motion](#motion-every-view-you-draw-needs-it-2026-12-24), below.
+
+Lay plugin views out in native panels instead of drawing sidebars or bottom bars inside one view: lists in the left workspace (`registerListSource`), the subject in main, properties and inspectors on the right (or in an Extend View), and full-width content such as timelines, logs or consoles in the bottom panel (`layout.bottom` in a Space recipe, or `ctx.openView(id, { location: 'bottom' })`). A recipe's `layout.bottomSpan` picks the columns the bottom panel spans: `right` (default; main and right sidebar), `left`, `full` or `main` (main only). Older hosts and mobile have no bottom panel: check `ctx.viewLocations?.includes('bottom')` first and fall back to drawing it in the view. To switch layouts the way Coding Studio does (navigation on the left until a project is open, then the project's own content), swap your own views in place with `ctx.replaceView?.('nav', 'media')`. If it returns 0, don't fall back to `openView`: that would expand a panel the person collapsed. Swap back on the way out to the launcher, then call `ctx.closeView?.('timeline')` to close the bottom panel. Side panels work the same way: when one page doesn't need the right panel and only other pages show details there (like Penzor Cloud's overview), call `ctx.closeView?.('info', { collapse: true })` on that page. If the panel holds nothing but that view, it folds away (the view waits in the stash and comes back when the person reopens the panel or on your next `openView`) instead of showing an empty placeholder; with other views in the panel it closes as usual. If the panel was folded until your `openView` unfolded it, it folds again, unless the person has moved on to another view in it (hosts after 2.15.14). Older hosts ignore the option and leave the placeholder (2026-10-18+). To keep the navigation reachable at all times, mark it `"pinned": true` in the recipe (a pinned view: its panel always keeps one, it cannot be closed or dragged out of that panel). The same `replaceView('nav', 'media')` then leaves the navigation in place and opens `media` as a second tab beside it, in front; swapping back only removes `media`. The plugin code stays the same. To have people land on one view every time they enter the Space (like the built-in Home), set `"mainPage": true` on that item in the recipe's `layout.main` (the default main page, at most one). Switching to the Space, launching into it, or clicking its icon again while already in it then brings that view to the front, with other tabs kept behind it. Without it, the Space restores the way it was last left. Usually pair it with `"pinned": true`. Side-panel tabs show an icon only: give any view that shares a side panel with another an `icon` when registering it (a name from the plugin icon vocabulary, such as `list-view` or `image`), or the tabs all show the same generic icon. Jumping into and out of a project layout makes the host remount the main view. Keep temporary state that must survive that jump at module scope, and clear it only once the person has actually used it (not the first time it is handed to the UI). When closing a project, first clear whatever a new mount would reopen the project from (the view's params, the module's current item, the saved last-opened project — await the save), then tear down the UI and swap the layout.
 
 The right panel follows the main view (2026-10-20+): it holds the Space's pinned views, the group the front main view brings along, and whatever the person opened there themselves. Give a view `rightCompanions` when you register it (an array of full view types, written the same way as in space.json: your own as `plugin:<plugin id>:<view id>`, host views by name such as `chat-panel`, `outline`, `tangu-details` or `workspace`). When that view comes to the front of the main area, the right panel switches to that group and its first entry comes to the front; switching away retires the entries the next group does not have. Opening another file in the same kind of view changes nothing, a collapsed right panel only has its stash updated and does not pop open, and a new tab does not count. A view without `rightCompanions` uses the recipe's `layout.right`, so when your Space opens a host note, chat or PDF (they bring their own groups), `layout.right` steps aside and comes back when you return to your view; mark an entry `"pinned": true` to keep it from stepping aside. Only views that can live in a side panel belong in a group: the main-area `chat`, the note editor and PDF are dropped, so ask for `chat-panel` to get a chat on the right (older recipes with `chat` in `layout.right` are opened as `chat-panel`). At most 4 entries; keep it to 3 or fewer. A group says what this kind of view usually needs; details and forms that open from one row belong in an Extend View. Views the person opens or drags into the right panel themselves are never closed by these rules. Older hosts ignore `rightCompanions`, so keep the right-panel views that matter in `layout.right` too. The left panel does not follow the main view: it belongs to the Space, and its first entry is usually the Space's workspace view, marked `"pinned": true`.
 
@@ -145,7 +147,7 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.account` | **cloud**: the user's Forsion account | sign in / out | signed out in the sandbox and the stage | no |
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
-| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests | the sandbox reads `network` from your dev manifest | no |
+| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
 
 ### Identity and routes
 
@@ -182,6 +184,114 @@ Not verified yet:
 - Whether `ctx.tangu`, `ctx.desk` and `ctx.tts` are present at all in the sandbox and the stage.
 - `ctx.account` at runtime in the sandbox (signed out is derived from its isolated home).
 
+## Motion: every view you draw needs it (2026-12-24+)
+
+In Forsion's own interface, whatever just changed moves a little, so people see where the change happened. A view your plugin draws should do the same. Data-only themes, plugins that only add commands, and views made entirely of host parts need nothing extra.
+
+### When something should move
+
+| Moment | How it moves | Written with |
+|---|---|---|
+| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
+| Progress | from the previous length to the new one | keep the node, use `transition` |
+| An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
+| Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
+| Playing, processing | the small icon for it loops, and stops when the work stops | looping keyframes |
+
+What stays still: content that is there when the view opens, is restored or scrolls in; the root of the view (the host already fades views in when switching); host parts such as menus, tooltips and dialogs (they bring their own motion, don't wrap them in more).
+
+### Use what the host has first
+
+The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion="chevron"`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: rows arriving one after another, things changing place, right / wrong feedback.
+
+### Rules for your own motion
+
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
+- One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
+- Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
+- Only the thing that just happened moves. Ticking a row moves that row, not the page.
+- Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. For a shake that can start while the row is still arriving, let the entrance use `translate` and the shake `transform`, and list both in one `animation`.
+- No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
+
+### Two common traps
+
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
+2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
+
+### Smallest example
+
+A list with pages, check marks and a progress bar that avoids both traps. Copy it as it is:
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
+.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
+  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  function draw() {
+    const now = calm() ? null : just; just = null // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // the bar is always the same node, so a transition is enough
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // new page: one row after another
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark moves, with the host's own motion
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+For the same thing changing place (a word sliding from the question to its card), measure before and after the redraw and hand the difference to the keyframes. The interface can be zoomed, so divide the difference by `currentCSSZoom`:
+
+```js
+// CSS: @keyframes pk-move { from { translate: var(--dx) var(--dy); } }
+//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still moving from last time? this is where it is now, and it goes on from there
+redraw()
+const word = box.querySelector('.pk-word')
+if (was && word && !calm()) {
+  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
+  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
+  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
+  word.dataset.move = ''
+}
+```
+
+A shake for a wrong answer, and an icon that pulses while sound plays:
+
+```css
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
+```
+
+### Before you ship
+
+- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once; patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
+- `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. It doesn't replace this step.
+- Look at the HTML you redraw: is the progress bar in there, or anything else with a `transition` on its size or position? It never moves. Take it out and build it once.
+- Change one small thing (tick a row, rename it): do other rows move again?
+- Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?
+- Click "Next page" quickly several times: does it stall or lose a click?
+
 ## Tool validation errors should name the field (writing advice, from 2026-11-23)
 
 When an engine plugin tool's arguments, or a document your code is about to save, fail validation, put **the field path and what is wrong** into the tool result, for example `data.example: missing "zh"`, instead of one generic line such as "does not match the format". The model can only fix what the error shows it: Showcase's `showcase_save_deck` once answered only "The deck does not match the Showcase v1 schema." The validator knew the problem was `data.example` missing `zh`, yet the agent editing the deck kept getting it wrong.
@@ -196,7 +306,7 @@ The Store gives every listing an ID that never changes. New listings install int
 
 ## Publishing and updates
 
-When you submit, you can add tags (up to 8), a long description, supported platforms (`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`) and a Forsion version range: the minimum is inclusive, the maximum exclusive. `minAppVersion`, `maxAppVersion` and `platforms` in the package manifest take precedence over the form. The Store home filters on them, and desktop and phone check the package manifest again before installing: a version or platform that does not fit is never downloaded or written to disk. Every listing has a public comment section. New comments reach your inbox (the submitting account) and replies also notify the person replied to; you can turn off comment messages for all your plugins or for one, and the comments stay public.
+When you submit, you can add tags (up to 8), a long description, supported platforms (`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`) and a Forsion version range: the minimum is inclusive, the maximum exclusive. `minAppVersion`, `maxAppVersion` and `platforms` in the package manifest take precedence over the form. The Store home filters on them, and desktop and phone check the package manifest again before installing: a version or platform that does not fit is never downloaded or written to disk. On phones a plugin is only the JS that runs in the page, so one that lists `android` also counts as supported on iPhone and iPad. One that lists only `ios` does not count as supporting Android. Every listing has a public comment section. New comments reach your inbox (the submitting account) and replies also notify the person replied to; you can turn off comment messages for all your plugins or for one, and the comments stay public.
 
 To ship a new version or change the Store details, select your item under Submissions: drop a new ZIP, or for GitHub and npm publish the new version there first and choose "Check for a new version". The version is only ever read from the package or upstream (for skills, `version` or `metadata.version` in SKILL.md) and must be higher than the Store's current one. The package is checked before anything is submitted: you see the type, version, icon and README that were read, and it is submitted only after you confirm. Summary, tags, long description and version requirements can be edited on their own, without a package. Every change to a published item is reviewed; until it passes, the Store keeps showing the current one, and the review result goes to your inbox. For GitHub items, the Store records the hash of the release package it approved and checks it at install time: don't replace the release asset under the same tag after approval (installs will be refused); publish a new tag and choose "Check for a new version" instead.
 
@@ -512,6 +622,65 @@ for (const v of vaults) console.log(v.name, v.root, v.current ? 'open' : '', v.c
 - Like `vaultRoot()`, `root` can contain the user name and similar details; don't store or report it by default.
 - After the plugin is turned off (including while the dialog is still open), both methods reject with `Error('plugin-disposed')`.
 
+## Clipboard, pasting into the previous app, and files in and out (2026-12-24+, desktop only)
+
+All three exist only in the macOS and Windows desktop app. On web, mobile, the device page and older versions the objects are absent: check with optional chaining and don't draw the button when they're missing.
+
+### Clipboard: `ctx.clipboard`
+
+Present only when the manifest declares `"capabilities": ["clipboard"]`; add `"pasteToApp"` to use `pasteToLastApp`.
+
+```js
+startButton.onclick = async () => {
+  const w = await ctx.clipboard?.watch(onCopy, { ask: true, excludeApps: settings.excluded })
+  if (!w?.ok) showWhy(w?.reason)      // 'unsupported' | 'undeclared' | 'needs-permission' | 'denied'
+}
+function onCopy(e) {
+  if (e.type === 'text') add(e.text, e.app?.name)        // e.app = { id, name } or null
+  else if (e.type === 'image') addImage(e.png, e.width, e.height)
+  else if (e.type === 'files') addFiles(e.paths)         // absolute paths
+  else if (e.type === 'skipped') note(e.reason)          // 'concealed' | 'too-large' | 'excluded', no contents
+}
+```
+
+- **The user agrees first**: the dialog appears only with `ask: true`, so pass it only from a button the user pressed. At startup call `watch` without `ask`: it resumes if the user agreed before, and otherwise returns `needs-permission` and shows nothing. The user can take the permission back in Settings › Extensions › Plugins.
+- **Contents marked "don't record" never reach a plugin**: Forsion checks the marks password managers and similar apps put on the clipboard (nspasteboard Concealed / Transient / AutoGenerated on macOS, `ExcludeClipboardContentFromMonitorProcessing` and others on Windows) before reading, and doesn't read marked copies.
+- Copies made in `excludeApps` (compared with `e.app.id`, ignoring case) aren't handed over either. Change the list of a running watch with `setExcludedApps(list)`; `false` means nothing is being watched, or the value wasn't a list of strings (the old list stays). Keep the list in your own settings, and if you can't read it, don't start recording: an unreadable list is not an empty one.
+- Every Forsion window runs its own copy of your plugin. Each copy goes to **one** of them (the main window when it is open), so call `watch` in every window and share what you store.
+- Text is plain text only; images are PNG and larger than 20 MB aren't delivered. What was on the clipboard before, and what you `write` yourself, isn't reported.
+- The clipboard is private: encrypt what you store, keep it on this computer, and give the user a way to pause and to delete.
+
+`ctx.clipboard.write(item)` puts something on the clipboard: `{ text }`, `{ image: Uint8Array }` (PNG) or `{ files: [absolute paths] }`. After writing `files`, pasting in Finder / Explorer gives the files themselves.
+
+`ctx.clipboard.pasteToLastApp?.(item)` writes the clipboard, brings back the app the user was in before Forsion, and pastes there:
+
+```js
+const r = await ctx.clipboard.pasteToLastApp?.({ text })
+if (r && !r.ok && r.copied) toast('Copied. Press ⌘V there.')   // not pasted, but it is on the clipboard
+```
+
+When it can't paste, `reason` is `no-permission` (Accessibility is off on macOS; `requestPastePermission()` opens the system setting), `no-target`, `target-changed`, `no-field` (the window behind is Forsion's own and has nothing to type into), `failed`, `unsupported` or `undeclared`.
+
+### Files in and out: `ctx.files`
+
+Nothing to declare. These are files on the user's computer, not in the vault.
+
+```js
+el.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = [...e.dataTransfer.files].map((f) => ctx.files?.pathOf(f)).filter(Boolean)
+})
+card.addEventListener('dragstart', (e) => {
+  e.preventDefault()                                      // replaced by a system drag
+  void ctx.files?.startDrag({ paths: selectedPaths })     // several at once is fine
+})
+```
+
+- `pathOf(file)` returns the absolute path of a dropped file or folder, or `null` for a picture dragged from a web page, which has none. Call it synchronously in the `drop` handler.
+- `startDrag({ paths })` drags real files, as if from Finder / Explorer; the originals don't move. Paths that are gone are left out and returned in `missing`. It only starts while the mouse button is down: if the user let go first, the reply has `released: true` and there is nothing to tell them. For contents that have no file yet use `startDrag({ data: [{ name, bytes }] })`: Forsion writes temporary files for the drag and removes them later. The system doesn't say whether the user dropped them anywhere, so don't report "delivered".
+- `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
+- `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
+
 ## Templates and new notes (2026-11-16+)
 
 Forsion has templates of its own: the notes in the vault's `templates/` folder, with `{{date}}`, `{{date:format}}`, `{{time}}` and `{{title}}` filled in on insert (formats from `.obsidian/templates.json`); the daily note's folder, name and template come from Settings or `.obsidian/daily-notes.json`. A Templater-style plugin, or one that gives new notes in a folder a template, should plug into these rather than ship a second template picker.
@@ -578,6 +747,27 @@ if (res.status === 200) render(res.json())
 - The response is at most 10 MB after decompression; `timeoutMs` defaults to 30 seconds and is capped at 60; each plugin can have at most 8 requests in flight; requests still pending when the plugin is disabled fail.
 - `res` has `status`, `headers` (lower-case names), `bytes`, `url` (the final URL after redirects), `text()` and `json()`. 4xx and 5xx responses resolve normally; only transport problems reject, with an error whose `code` is `net_domain_not_declared` (not in your list), `net_blocked_address`, `net_timeout`, `net_too_large`, `net_bad_url`, `net_bad_request` or `net_failed`.
 - https APIs that send cross-origin headers can still be called with plain `fetch`.
+
+### Downloading large files into the vault: `ctx.net.download` (2026-12-24+)
+
+`ctx.net.request` reads the whole response into memory and stops at 10 MB. For larger files use `ctx.net.download`, which writes to the open local vault as the data arrives:
+
+```js
+if (ctx.net?.download) {
+  const { path, bytes, contentType } = await ctx.net.download(fileUrl, 'Attachments/video.mp4', {
+    onProgress: ({ bytes, total }) => show(total ? `${Math.round(bytes / total * 100)}%` : `${bytes} B`),
+    signal: controller.signal,
+  })
+}
+```
+
+- The method exists only on desktop while a local vault is open; it is absent on online vaults, web, mobile and older hosts. Switching vaults changes the answer, so check right before each use.
+- The hosts you can reach, https only and the check on every redirect are the same as for `ctx.net.request`. It always sends a GET, and you cannot add request headers.
+- `path` is relative to the vault, and missing folders are created. If something already exists there it fails with `net_exists`; nothing is overwritten.
+- The file appears at `path` only when it is complete. When it is cancelled, the connection drops, the disk is full or the vault is switched, the call fails and leaves no partial file and no empty folders.
+- `maxBytes` is the largest size to accept: 1 GiB by default, 5 GiB at most. There is no limit on the total time; 60 seconds without new data fails with `net_timeout`. A plugin can run 3 downloads at once, all plugins together 6; any more fail immediately, so queue them yourself.
+- `onProgress` is called about five times a second; `total` is `null` when the server does not say how large the file is. `contentType` is what the server sent, or `null`.
+- Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
 
 The web and mobile versions have different CSPs; test there separately.
 
@@ -1447,6 +1637,10 @@ For an unattended deployment whose credentials are written straight into the con
 
 When a driver implements `sendApproval`, approvals stop being text cards: the driver receives the tool name, arguments and preview, draws them itself, and answers through `respond`. Chat text can neither approve nor dismiss such a card, and it is rejected after 10 minutes with no answer. Implement `settleApproval` to learn how a card ended. A plugin's UI can fill in and connect a channel from its own bundle with `ctx.tangu.connectChannel(kind, fields, { modelId })`. This is desktop only, and other plugins' channels are refused. `modelId` becomes the channel's default model when it has none yet; a model the user chose stays.
 
+A driver can let someone else's request be worked on in a folder of the owner. Check `ctx.channelCapabilities?.workspace`, add `workspace: { root, autonomy, requester, taskKey }` to the inbound message, and implement `onTaskEvent` to receive progress and the result. The driver decides who may use which folder, from the owner's settings on this computer; the host takes the field as the owner's permission. A git repository is worked on in a separate copy that holds committed content only. Any other folder is worked on in place, one task at a time. Pushes go to new branches only. Pushing, deleting existing files and going online each ask the owner through `sendApproval`; those cards carry `ownerOnly`, and the person who asked for the work must not be able to answer them. A push card has to show the owner the remote address, branch, commit id and commit message in `change`. Implement `workspaceStillGranted` too: the engine asks once more right before work starts, so read the owner's settings again and return `true` only if they still allow it. Throwing from `onTaskEvent` means "send it again later", so return normally when an event can never be delivered. `ctx.channelWorkspace` checks a folder, reports whether this computer has a command line for such work, and cancels or continues a task. A `taskKey` is worked on once.
+
+The work can also happen on another computer. Check `ctx.channelCapabilities?.remoteWorkspace`, send `workspace` with `remote: true` instead of `root`, and implement `openRemoteWorkspace`. It returns an object that runs commands, reads and writes files and switches the network on that computer; the engine still does the queueing, the time limit, progress, cancelling and what is left after a restart. No tool of such work opens a file of this computer. Commands are offline by default. When one needs the network, the engine first sends a card with `action: 'network'` and `minutes`, and lets that one command online only after it is approved. With `chatFiles` on the object, the agent can take files from the chat the work came from and post finished files back. Code cannot be pushed, and the result says so.
+
 ## Automation triggers
 
 A plugin can add its own "when" to automations: register it with `ctx.automation.registerTrigger`, then call `ctx.automation.emit` when the event happens. Once registered it appears in the "External and plugins" group of the automation canvas trigger node. Users write the rules themselves and can restrict them by hours, weekdays, cooldown and a daily limit. "Remind me directly" costs no budget; "Wake Muse" goes through the usual budget checks.
@@ -1998,7 +2192,7 @@ When you subscribe to the calendar, `myCalendar` in the snapshot tells you how t
 
 ### Shared account
 
-Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, error? }`: Android saves to the system Downloads, and browsers save a download file. Never store, import or forward account tokens.
+Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens.
 
 On desktop, `request` is sent by the main process, which brings a few limits: request bodies must be JSON strings (FormData and Blob throw; use a presigned URL for large files), responses are JSON only, custom headers do not travel, each call has a 120-second cap, and DELETE sends no body. `abort` rejects at once, but a request already sent runs to completion and its result is dropped. Desktop `status()` has no `userId`. Paths are always relative to `/api`.
 

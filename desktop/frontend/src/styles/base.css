@@ -1125,6 +1125,7 @@ a:hover { color: var(--accent-ink); }
 .ctx-menu .ctx-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-menu .ctx-detail { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
 .ctx-menu .ctx-check { margin-left: auto; color: var(--text-muted); }
+.ctx-menu .ctx-check:has(+ .ctx-shortcut) { margin-left: -2px; } /* 行尾有短值时勾跟着文字,短值占右边 */
 /* 带两行项的是选择菜单,走 select 宽度(操作菜单的 184px 会把「打开文件夹作为智库…」挤折行) */
 .ctx-menu:has(.ctx-detail) { width: var(--menu-select-width); max-width: min(var(--menu-select-width), calc(100vw - 16px)); }
 
@@ -3451,7 +3452,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .settings-inline-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .settings-code-chip { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border: var(--border-width) solid var(--border); border-radius: var(--radius-xs); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption, 11px); user-select: all; }
 .settings-path-text { font-family: var(--font-mono); font-size: var(--ui-font-caption, 11px); color: var(--text-muted); word-break: break-all; user-select: all; }
-/* Forsion Clip 扩展文件夹的拖拽把手(设置 › 浏览器):一张文件卡片,按下去走原生拖出(fs:startDrag) */
+/* Forsion Clip 扩展文件夹的拖拽把手(设置 › 浏览器):一张文件卡片,按下去走原生拖出(startHostDrag) */
 .settings-drag-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border: var(--border-width) solid var(--border); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text); cursor: grab; user-select: none; }
 .settings-drag-chip:hover { border-color: var(--hover-line); }
 .settings-drag-chip:active { cursor: grabbing; }

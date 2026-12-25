@@ -2,7 +2,7 @@
  * 设备页补登录头的范围(unitAuthScope.ts):判定矩阵 + 绑定处理器。
  */
 import { describe, expect, it, vi } from 'vitest'
-import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitPageHeaders, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
 
 const CLOUD = 'https://api.example.test'
 const A = '3f2a9c1e-7b4d-4e8a-9c21-5d6e7f8a9b0c'
@@ -191,6 +191,7 @@ describe('handleUnitFrameBind × 自己的云端 Unit', () => {
     const { r, bind } = await bindWith(reply([row()]))
     expect(r).toEqual({ ok: true, url: url(own) })
     const binding = bind.mock.calls[0][0] as UnitFrameBinding
+    expect(binding.ownCloud).toBe(true)
     const at = (u: string): boolean => shouldInjectUnitAuth({ url: u, binding, accountKey: ACCT, cloudBase: CLOUD, secFetchSite: 'same-origin' })
     expect(at(`${url(own)}app.js`)).toBe(true)
     expect(at(url(A).replace(A, own).replace(`/units/${own}`, `/units/${A}`))).toBe(false)
@@ -278,6 +279,39 @@ describe('createUnitFrameScope', () => {
     expect(at(10, `${CLOUD}/api/units/${A}/proxy/`)).toBe(false)
     s.clear()
     expect(at(9, `${CLOUD}/api/units/${A}/proxy/`)).toBe(false)
+  })
+})
+
+describe('自己的云端 Unit 的网页留在后台', () => {
+  const own: UnitFrameBinding = { ...bound, webUrl: `https://${A}.unit.example.com/api/units/${A}/proxy/web/`, ownCloud: true }
+  it('每条请求带编号;标了后台才带后台头,取消就没了', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, own)
+    const id = s.get(5)!.pageId!
+    expect(id).toMatch(/^[\w-]{8,64}$/)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id })
+    expect(s.setBackground(5, true)).toBe(true)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id, 'X-Unit-Background': '1' })
+    expect(s.setBackground(5, false)).toBe(true)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id })
+  })
+  it('按 webContents 认:同一台的另一张网页、从它开出去的窗口各有编号,不跟着进后台', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, own)
+    s.setBackground(5, true)
+    s.bind(6, own)
+    s.bind(7, s.get(5)!) // 开窗许可交给新窗口的是整份绑定
+    expect(new Set([5, 6, 7].map((n) => s.get(n)!.pageId)).size).toBe(3)
+    for (const n of [6, 7]) expect(unitPageHeaders(s.get(n))).toEqual({ 'X-Unit-Page': s.get(n)!.pageId })
+  })
+  it('别的设备、共享过来的 Unit、没绑定的网页:标不了,一个头都不带', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, bound)
+    s.bind(6, { ...bound, webUrl: own.webUrl })
+    for (const n of [5, 6, 9]) {
+      expect(s.setBackground(n, true)).toBe(false)
+      expect(unitPageHeaders(s.get(n))).toEqual({})
+    }
   })
 })
 

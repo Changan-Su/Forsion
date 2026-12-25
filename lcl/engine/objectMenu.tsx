@@ -28,9 +28,15 @@ export interface MenuAt {
   returnFocus?: Element | null
   /** 额外的 class(给台架 / 个别样式认)。 */
   className?: string
+  /** 从一个按钮弹出:菜单贴着它走(滚动、窗口变化都跟),下面放不下翻到上面;x / y 不再用。按它自己不算「点在外面」。 */
+  trigger?: HTMLElement
+  /** 和 trigger 对齐哪一边。缺省 end(「⋯」往左展开);start = 左缘对齐(药丸、下拉)。 */
+  align?: 'start' | 'end'
+  /** 先往哪边开,那边放不下翻到另一边。缺省 below;贴着输入框的按钮用 above,免得菜单盖住输入框。 */
+  prefer?: 'below' | 'above'
 }
 
-export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, managed }: MenuAt & { managed?: boolean; trigger?: HTMLElement; menu: SheetMenu; onClose: () => void }): React.ReactElement {
+export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClose, trigger, align = 'end', prefer, managed }: MenuAt & { managed?: boolean; menu: SheetMenu; onClose: () => void }): React.ReactElement {
   useMenuSession(!managed, onClose)
   const ref = useRef<HTMLDivElement | null>(null)
   const anchor = useMemo(() => trigger ? rectAnchor(trigger, () => trigger.getBoundingClientRect()) : null, [trigger])
@@ -73,7 +79,8 @@ export function MenuSurface({ menu, x, y, zIndex, returnFocus, className, onClos
       y={y}
       anchor={anchor}
       gap={4}
-      alignEnd={!!trigger}
+      prefer={prefer}
+      alignEnd={!!trigger && align === 'end'}
       style={zIndex != null ? { zIndex } : undefined}
       innerRef={(el) => { ref.current = el }}
       data-kbd=""
@@ -118,7 +125,7 @@ export function MenuRows({ menu, onPick, leadingSeparator }: { menu: SheetMenu; 
               data-act={it.act ?? it.id}
               onClick={() => pickSheetItem(it, onPick)}
             >
-              {it.icon}{it.label}{it.checked ? <Check size={12} className="ctx-check" aria-hidden="true" /> : null}
+              {it.icon}{it.label}{it.checked ? <Check size={12} className="ctx-check" aria-hidden="true" /> : null}{it.aside ? <span className="ctx-shortcut">{it.aside}</span> : null}
             </button>
           ))}
         </React.Fragment>

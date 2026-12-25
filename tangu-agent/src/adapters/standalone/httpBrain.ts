@@ -42,6 +42,7 @@ import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
 import { hostedBackgroundAgent } from '../../core/version.js';
 import { hostedImages } from './hostedImages.js';
+import { hostedVideos } from './hostedVideos.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
@@ -468,7 +469,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // hot-updates without the desktop shell, and an older shell's card install rejects src_ ids. No host (CLI, cloud
       // node) = no local install path = not listed. Read per call so a host restart is the only thing that changes it.
       list: async (signal) => (await getJson<{ items: unknown[] }>(
-        process.env.TANGU_MARKET_COLLECTED === '1' ? '/api/market/items?include=collected' : '/api/market/items', signal))?.items || [],
+        `/api/market/items?include=${process.env.TANGU_MARKET_COLLECTED === '1' ? 'collected,storefront' : 'storefront'}`, signal))?.items || [],
       searchSkillsSh: async (query, signal) => process.env.TANGU_MARKET_COLLECTED === '1'
         ? (await getJson<{ items: unknown[] }>(`/api/market/skills-sh?q=${encodeURIComponent(query)}`, signal))?.items || [] : [],
       resolveSkillsSh: async (repo, skill, signal) => {
@@ -678,6 +679,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       }),
     },
     images: hostedImages(base, authHeaders),
+    videos: hostedVideos(base, authHeaders),
     // 收件箱广播拉取:旧云端无此路由 → getJson 404 回 null → [](inboxPull 静默降级)。
     // created_at 是服务端 to_char 微秒原文,原样返回给调用方做游标,不做任何时区换算。
     inbox: {

@@ -1,6 +1,7 @@
 /** 压缩检查点的同毫秒邻行(through_peer_ids,11-20):与边界同一毫秒、整行进了摘要的其他行记进清单,压缩 / 回放 / /usage /
  *  窗口外惰性检查点共用 rowCoverage 这一把尺。真 SQLite(内存库)+ 真压缩,不 mock 查询。
  *  场景来源:中止一轮时半截回答 a1 与打断标记 m1 本机实测 20 次里 11 次同一毫秒(#778)。 */
+import { summaryReply } from '../../test/summaryReply.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,7 +55,8 @@ beforeEach(async () => {
         buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
         streamProviderCompletion: async ({ payload }: any) => {
           summaryCalls++;
-          return { content: summarize?.(payload.messages[1].content) ?? `## Goal\nThe user asked a question and stopped the answer halfway (summary ${summaryCalls}).`, toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
+          const reply = (goal: string) => (goal ? summaryReply(goal) : '');
+          return { content: reply(summarize?.(payload.messages[1].content) ?? `The user asked a question and stopped the answer halfway (summary ${summaryCalls}).`), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'u' }) }, memory: { getMemory: async () => ({ content: '' }) }, models: { hasDirectModel: () => false },
@@ -229,14 +231,14 @@ describe('small summarizer checkpoints on durable rows', () => {
     expect((await compactSession('S', 'm1')).ok).toBe(true);
     expect(inputs).toHaveLength(2);
     expect(inputs[0]).toContain('Never send. Draft A.');
-    expect(inputs[1]).toContain('[Existing Summary]\nNever send. Draft A.');
+    expect(inputs[1]).toContain('[Existing Summary]\n## Goal\nNever send. Draft A.');
     await msg('u2', 'S', 'user', 'Only B. ' + long, TS + 1);
     await msg('b', 'S', 'model', 'B only. ' + long, TS + 1);
     expect((await compactSession('S', 'm1')).ok).toBe(true);
     expect(inputs).toHaveLength(4);
     expect(inputs.every(x => !x.includes('earlier entries omitted') && !x.includes('chars omitted'))).toBe(true);
     const cp = await getLatestSummary('S');
-    expect(cp).toMatchObject({ throughMessageId: 'b', throughPeerIds: ['a', 'u2'], summary: 'Never send. Only B.' });
+    expect(cp).toMatchObject({ throughMessageId: 'b', throughPeerIds: ['a', 'u2'], summary: expect.stringContaining('Never send. Only B.') });
     expect(await summaryRows('S')).toHaveLength(1);
     await msg('late', 'S', 'model', 'late', TS + 1, { calls: [call('late-call')], results: [result('late-call')] });
     const restored = (await hydrateHistory('S', 'none')).messages;
@@ -262,7 +264,7 @@ describe('small summarizer checkpoints on durable rows', () => {
     const attempt = compactSession('S', 'm1', 'tangu', ac.signal, { throughTs: TS + 1 });
     if (failure === 'abort') await expect(attempt).rejects.toMatchObject({ name: 'AbortError' });
     else expect((await attempt).ok).toBe(false);
-    expect(summaryCalls).toBe(failure === 'oversize' ? 1 : 2);
+    expect(summaryCalls).toBe(failure === 'oversize' ? 1 : failure === 'empty' ? 4 : 2); // an empty reply is asked for again, twice at most
     expect(await summaryRows('S')).toEqual([]);
     expect((await hydrateHistory('S', 'none')).messages[0].content).toContain('Never send.');
   });

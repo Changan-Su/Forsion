@@ -19,7 +19,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, withheldFromDirectChat, outsideStrictList, directChatRefusal, type ToolDef, type ToolProvider, type ToolPluginOwner, type ToolAddonAttribution } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -58,8 +58,10 @@ import { museSpaceToolProvider } from './builtin/museSpaceTool.js';
 import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
+import { videoProvider } from './builtin/videoTools.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { agentMailProvider } from './builtin/agentMail.js';
+import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
@@ -559,7 +561,7 @@ export const NOT_STARTED = {
   undeclared: 'This tool is not available in this session at this step. It was not declared for that request. Use the current tool list. If listed on demand, load it first and wait for the next step.',
   changed: 'Not run: this tool changed or is no longer available. Recheck the current tool list and permissions.',
 } as const;
-type DispatchBlock = Exclude<NotStartedReason, 'progress'>;
+type DispatchBlock = Exclude<NotStartedReason, 'progress' | 'command_running'>;
 
 /** Re-resolve through the live visibility gates. A newly unlocked tool, another
  * registration of the same name or a changed schema cannot inherit the old call. */
@@ -589,7 +591,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const name = canonicalToolName(call.function.name);
   // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
   if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
-  if (ctx.toolsStrict && !ctx.toolsList?.includes(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
+  if (outsideStrictList(ctx, name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
   // 硬调」那条路(defs 不是能力边界)。按归一后的名字判,旧别名 muse_watch 两种拼写都覆盖;
@@ -675,6 +677,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
+    let shellRunning = false;
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
@@ -685,6 +688,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         if (failure.reason === 'shell_exit_failed') {
           shellExitFailed = true;
           shellTimedOut ||= !!failure.timedOut;
+        } else if (failure.reason === 'shell_still_running') {
+          shellRunning = true;
         } else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
           credentialReadDenied = true;
         }
@@ -773,6 +778,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
+        : shellRunning ? { shellRunning: true as const }
         : !isError && webSources?.length ? { sources: webSources } : undefined;
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
@@ -870,6 +876,7 @@ function editDistance(a: string, b: string): number {
 
 registerToolProvider(intelligentUiProvider); // Native document renderer, explicit client capability.
 registerToolProvider(childSessionsProvider); // host-only:start_session + send_to_session(deferred)(父子会话;append 末尾,保前缀缓存)
+registerToolProvider(workspaceToolsProvider); // host-only, only in runs of a workspace task
 registerToolProvider(museStartersProvider); // Muse 的新对话开场建议;仅 ctx.muse 且 muse.chatStarters 开着可见(append 末尾,保前缀缓存)
 registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代理与远程除外):muse_space 读 / 改今日简报布局、建自己的小组件(append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(homeToolProvider);
@@ -879,3 +886,4 @@ registerToolProvider(readOnlyCodeProvider);
 registerToolProvider(readToolOutputProvider);
 registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)
 registerToolProvider(documentRevisionProvider);
+registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)

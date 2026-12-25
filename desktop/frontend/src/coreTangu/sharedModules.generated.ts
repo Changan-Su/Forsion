@@ -77,90 +77,91 @@ import * as m71 from '@/components/capsuleTabs'
 import * as m72 from '@/components/chatDragRef'
 import * as m73 from '@/components/chatbox/index'
 import * as m74 from '@/components/intelligentUiCommands'
-import * as m75 from '@/components/phoneList'
-import * as m76 from '@/components/selectionBar/ViewSelectionBar'
-import * as m77 from '@/components/thinkingLabel'
-import * as m78 from '@/components/wikiChat'
-import * as m79 from '@/features/runtime'
-import * as m80 from '@/format/repeat'
-import * as m81 from '@/format/time'
-import * as m82 from '@/hooks/useVoiceInput'
-import * as m83 from '@/hoverTip'
-import * as m84 from '@/i18n'
-import * as m85 from '@/modelPickerPreferences'
-import * as m86 from '@/recentViews'
-import * as m87 from '@/sandbox/sandboxInstall'
-import * as m88 from '@/services/accountQuota'
-import * as m89 from '@/services/agentRunService'
-import * as m90 from '@/services/backendService'
-import * as m91 from '@/services/deviceMarks'
-import * as m92 from '@/services/deviceStatus'
-import * as m93 from '@/services/engine/health'
-import * as m94 from '@/services/engine/messages'
-import * as m95 from '@/services/engine/targetCaps'
-import * as m96 from '@/services/engine/targets'
-import * as m97 from '@/services/fileKinds'
-import * as m98 from '@/services/harnessUpdates'
-import * as m99 from '@/services/humanCollaboration'
-import * as m100 from '@/services/intelligentCardCatalog'
-import * as m101 from '@/services/localOnly'
-import * as m102 from '@/services/mathNormalize'
-import * as m103 from '@/services/platform'
-import * as m104 from '@/services/realtimeCall'
-import * as m105 from '@/services/realtimeModel'
-import * as m106 from '@/services/recordJump'
-import * as m107 from '@/services/runLocation'
-import * as m108 from '@/services/runOnDevice'
-import * as m109 from '@/services/selfUpdates'
-import * as m110 from '@/services/ttsService'
-import * as m111 from '@/services/uploads'
-import * as m112 from '@/services/widgetClient'
-import * as m113 from '@/services/widgetPlaces'
-import * as m114 from '@/sessionNav'
-import * as m115 from '@/sessionTitle'
-import * as m116 from '@/stores/appStore'
-import * as m117 from '@/stores/attentionStore'
-import * as m118 from '@/stores/automationStore'
-import * as m119 from '@/stores/channelsStore'
-import * as m120 from '@/stores/childChatStore'
-import * as m121 from '@/stores/codeStudioStore'
-import * as m122 from '@/stores/deskPlan'
-import * as m123 from '@/stores/deviceSessionsStore'
-import * as m124 from '@/stores/inboxStore'
-import * as m125 from '@/stores/notificationStore'
-import * as m126 from '@/stores/notificationWiring'
-import * as m127 from '@/stores/projectSettings'
-import * as m128 from '@/stores/runLocationStore'
-import * as m129 from '@/stores/runStats'
-import * as m130 from '@/stores/summaryHost'
+import * as m75 from '@/components/museQuotaPause'
+import * as m76 from '@/components/phoneList'
+import * as m77 from '@/components/selectionBar/ViewSelectionBar'
+import * as m78 from '@/components/thinkingLabel'
+import * as m79 from '@/components/wikiChat'
+import * as m80 from '@/features/runtime'
+import * as m81 from '@/format/repeat'
+import * as m82 from '@/format/time'
+import * as m83 from '@/hooks/useVoiceInput'
+import * as m84 from '@/hoverTip'
+import * as m85 from '@/i18n'
+import * as m86 from '@/modelPickerPreferences'
+import * as m87 from '@/recentViews'
+import * as m88 from '@/sandbox/sandboxInstall'
+import * as m89 from '@/services/accountQuota'
+import * as m90 from '@/services/agentRunService'
+import * as m91 from '@/services/backendService'
+import * as m92 from '@/services/deviceMarks'
+import * as m93 from '@/services/deviceStatus'
+import * as m94 from '@/services/engine/health'
+import * as m95 from '@/services/engine/messages'
+import * as m96 from '@/services/engine/targetCaps'
+import * as m97 from '@/services/engine/targets'
+import * as m98 from '@/services/fileKinds'
+import * as m99 from '@/services/harnessUpdates'
+import * as m100 from '@/services/humanCollaboration'
+import * as m101 from '@/services/intelligentCardCatalog'
+import * as m102 from '@/services/localOnly'
+import * as m103 from '@/services/mathNormalize'
+import * as m104 from '@/services/platform'
+import * as m105 from '@/services/realtimeCall'
+import * as m106 from '@/services/realtimeModel'
+import * as m107 from '@/services/recordJump'
+import * as m108 from '@/services/runLocation'
+import * as m109 from '@/services/runOnDevice'
+import * as m110 from '@/services/selfUpdates'
+import * as m111 from '@/services/ttsService'
+import * as m112 from '@/services/uploads'
+import * as m113 from '@/services/widgetClient'
+import * as m114 from '@/services/widgetPlaces'
+import * as m115 from '@/sessionNav'
+import * as m116 from '@/sessionTitle'
+import * as m117 from '@/stores/appStore'
+import * as m118 from '@/stores/attentionStore'
+import * as m119 from '@/stores/automationStore'
+import * as m120 from '@/stores/channelsStore'
+import * as m121 from '@/stores/childChatStore'
+import * as m122 from '@/stores/codeStudioStore'
+import * as m123 from '@/stores/deskPlan'
+import * as m124 from '@/stores/deviceSessionsStore'
+import * as m125 from '@/stores/inboxStore'
+import * as m126 from '@/stores/notificationStore'
+import * as m127 from '@/stores/notificationWiring'
+import * as m128 from '@/stores/projectSettings'
+import * as m129 from '@/stores/runLocationStore'
+import * as m130 from '@/stores/runStats'
+import * as m131 from '@/stores/summaryHost'
 import '@/styles/sidebar2.css'
-import * as m132 from '@/theme/motionTokens'
-import * as m133 from '@/touch'
-import * as m134 from '@/types'
-import * as m135 from '@/views/ProjectGitRemotes'
-import * as m136 from '@/views/WsFileView'
+import * as m133 from '@/theme/motionTokens'
+import * as m134 from '@/touch'
+import * as m135 from '@/types'
+import * as m136 from '@/views/ProjectGitRemotes'
+import * as m137 from '@/views/WsFileView'
 import '@/views/agentProfile.css'
-import * as m138 from '@/views/agentProfileMessages'
-import * as m139 from '@/views/agentProfileNav'
-import * as m140 from '@/views/automation/lib'
-import * as m141 from '@/views/chatModes'
-import * as m142 from '@/views/coding/studioMessages'
-import * as m143 from '@/views/coding/studioModel'
-import * as m144 from '@/views/inbox/InboxBody'
-import * as m145 from '@/views/itemSelect'
-import * as m146 from '@/views/streamingWrite'
-import * as m147 from '@/views/tanguPageNav'
-import * as m148 from '@/views/wsFileNav'
-import * as m149 from '@/windowKind'
-import * as m150 from '@amadeus-shared/excalidraw/format'
-import * as m151 from '../../../shared/appRefs'
-import * as m152 from '@lcl/components/index'
-import * as m153 from '@lcl/engine/index'
-import * as m154 from 'react'
-import * as m155 from 'react-dom'
-import * as m156 from 'react/jsx-runtime'
-import * as m157 from 'zustand'
-import * as m158 from 'zustand/react/shallow'
+import * as m139 from '@/views/agentProfileMessages'
+import * as m140 from '@/views/agentProfileNav'
+import * as m141 from '@/views/automation/lib'
+import * as m142 from '@/views/chatModes'
+import * as m143 from '@/views/coding/studioMessages'
+import * as m144 from '@/views/coding/studioModel'
+import * as m145 from '@/views/inbox/InboxBody'
+import * as m146 from '@/views/itemSelect'
+import * as m147 from '@/views/streamingWrite'
+import * as m148 from '@/views/tanguPageNav'
+import * as m149 from '@/views/wsFileNav'
+import * as m150 from '@/windowKind'
+import * as m151 from '@amadeus-shared/excalidraw/format'
+import * as m152 from '../../../shared/appRefs'
+import * as m153 from '@lcl/components/index'
+import * as m154 from '@lcl/engine/index'
+import * as m155 from 'react'
+import * as m156 from 'react-dom'
+import * as m157 from 'react/jsx-runtime'
+import * as m158 from 'zustand'
+import * as m159 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -238,88 +239,89 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/components/chatDragRef.ts': m72,
   'host:desktop/frontend/src/components/chatbox/index.tsx': m73,
   'host:desktop/frontend/src/components/intelligentUiCommands.ts': m74,
-  'host:desktop/frontend/src/components/phoneList.tsx': m75,
-  'host:desktop/frontend/src/components/selectionBar/ViewSelectionBar.tsx': m76,
-  'host:desktop/frontend/src/components/thinkingLabel.ts': m77,
-  'host:desktop/frontend/src/components/wikiChat.ts': m78,
-  'host:desktop/frontend/src/features/runtime.ts': m79,
-  'host:desktop/frontend/src/format/repeat.ts': m80,
-  'host:desktop/frontend/src/format/time.ts': m81,
-  'host:desktop/frontend/src/hooks/useVoiceInput.ts': m82,
-  'host:desktop/frontend/src/hoverTip.tsx': m83,
-  'host:desktop/frontend/src/i18n.tsx': m84,
-  'host:desktop/frontend/src/modelPickerPreferences.ts': m85,
-  'host:desktop/frontend/src/recentViews.ts': m86,
-  'host:desktop/frontend/src/sandbox/sandboxInstall.ts': m87,
-  'host:desktop/frontend/src/services/accountQuota.ts': m88,
-  'host:desktop/frontend/src/services/agentRunService.ts': m89,
-  'host:desktop/frontend/src/services/backendService.ts': m90,
-  'host:desktop/frontend/src/services/deviceMarks.ts': m91,
-  'host:desktop/frontend/src/services/deviceStatus.ts': m92,
-  'host:desktop/frontend/src/services/engine/health.ts': m93,
-  'host:desktop/frontend/src/services/engine/messages.ts': m94,
-  'host:desktop/frontend/src/services/engine/targetCaps.ts': m95,
-  'host:desktop/frontend/src/services/engine/targets.ts': m96,
-  'host:desktop/frontend/src/services/fileKinds.ts': m97,
-  'host:desktop/frontend/src/services/harnessUpdates.ts': m98,
-  'host:desktop/frontend/src/services/humanCollaboration.ts': m99,
-  'host:desktop/frontend/src/services/intelligentCardCatalog.ts': m100,
-  'host:desktop/frontend/src/services/localOnly.ts': m101,
-  'host:desktop/frontend/src/services/mathNormalize.ts': m102,
-  'host:desktop/frontend/src/services/platform.ts': m103,
-  'host:desktop/frontend/src/services/realtimeCall.ts': m104,
-  'host:desktop/frontend/src/services/realtimeModel.ts': m105,
-  'host:desktop/frontend/src/services/recordJump.ts': m106,
-  'host:desktop/frontend/src/services/runLocation.ts': m107,
-  'host:desktop/frontend/src/services/runOnDevice.ts': m108,
-  'host:desktop/frontend/src/services/selfUpdates.ts': m109,
-  'host:desktop/frontend/src/services/ttsService.ts': m110,
-  'host:desktop/frontend/src/services/uploads.ts': m111,
-  'host:desktop/frontend/src/services/widgetClient.ts': m112,
-  'host:desktop/frontend/src/services/widgetPlaces.ts': m113,
-  'host:desktop/frontend/src/sessionNav.ts': m114,
-  'host:desktop/frontend/src/sessionTitle.ts': m115,
-  'host:desktop/frontend/src/stores/appStore.ts': m116,
-  'host:desktop/frontend/src/stores/attentionStore.ts': m117,
-  'host:desktop/frontend/src/stores/automationStore.ts': m118,
-  'host:desktop/frontend/src/stores/channelsStore.ts': m119,
-  'host:desktop/frontend/src/stores/childChatStore.ts': m120,
-  'host:desktop/frontend/src/stores/codeStudioStore.ts': m121,
-  'host:desktop/frontend/src/stores/deskPlan.ts': m122,
-  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m123,
-  'host:desktop/frontend/src/stores/inboxStore.ts': m124,
-  'host:desktop/frontend/src/stores/notificationStore.ts': m125,
-  'host:desktop/frontend/src/stores/notificationWiring.ts': m126,
-  'host:desktop/frontend/src/stores/projectSettings.ts': m127,
-  'host:desktop/frontend/src/stores/runLocationStore.ts': m128,
-  'host:desktop/frontend/src/stores/runStats.ts': m129,
-  'host:desktop/frontend/src/stores/summaryHost.ts': m130,
+  'host:desktop/frontend/src/components/museQuotaPause.tsx': m75,
+  'host:desktop/frontend/src/components/phoneList.tsx': m76,
+  'host:desktop/frontend/src/components/selectionBar/ViewSelectionBar.tsx': m77,
+  'host:desktop/frontend/src/components/thinkingLabel.ts': m78,
+  'host:desktop/frontend/src/components/wikiChat.ts': m79,
+  'host:desktop/frontend/src/features/runtime.ts': m80,
+  'host:desktop/frontend/src/format/repeat.ts': m81,
+  'host:desktop/frontend/src/format/time.ts': m82,
+  'host:desktop/frontend/src/hooks/useVoiceInput.ts': m83,
+  'host:desktop/frontend/src/hoverTip.tsx': m84,
+  'host:desktop/frontend/src/i18n.tsx': m85,
+  'host:desktop/frontend/src/modelPickerPreferences.ts': m86,
+  'host:desktop/frontend/src/recentViews.ts': m87,
+  'host:desktop/frontend/src/sandbox/sandboxInstall.ts': m88,
+  'host:desktop/frontend/src/services/accountQuota.ts': m89,
+  'host:desktop/frontend/src/services/agentRunService.ts': m90,
+  'host:desktop/frontend/src/services/backendService.ts': m91,
+  'host:desktop/frontend/src/services/deviceMarks.ts': m92,
+  'host:desktop/frontend/src/services/deviceStatus.ts': m93,
+  'host:desktop/frontend/src/services/engine/health.ts': m94,
+  'host:desktop/frontend/src/services/engine/messages.ts': m95,
+  'host:desktop/frontend/src/services/engine/targetCaps.ts': m96,
+  'host:desktop/frontend/src/services/engine/targets.ts': m97,
+  'host:desktop/frontend/src/services/fileKinds.ts': m98,
+  'host:desktop/frontend/src/services/harnessUpdates.ts': m99,
+  'host:desktop/frontend/src/services/humanCollaboration.ts': m100,
+  'host:desktop/frontend/src/services/intelligentCardCatalog.ts': m101,
+  'host:desktop/frontend/src/services/localOnly.ts': m102,
+  'host:desktop/frontend/src/services/mathNormalize.ts': m103,
+  'host:desktop/frontend/src/services/platform.ts': m104,
+  'host:desktop/frontend/src/services/realtimeCall.ts': m105,
+  'host:desktop/frontend/src/services/realtimeModel.ts': m106,
+  'host:desktop/frontend/src/services/recordJump.ts': m107,
+  'host:desktop/frontend/src/services/runLocation.ts': m108,
+  'host:desktop/frontend/src/services/runOnDevice.ts': m109,
+  'host:desktop/frontend/src/services/selfUpdates.ts': m110,
+  'host:desktop/frontend/src/services/ttsService.ts': m111,
+  'host:desktop/frontend/src/services/uploads.ts': m112,
+  'host:desktop/frontend/src/services/widgetClient.ts': m113,
+  'host:desktop/frontend/src/services/widgetPlaces.ts': m114,
+  'host:desktop/frontend/src/sessionNav.ts': m115,
+  'host:desktop/frontend/src/sessionTitle.ts': m116,
+  'host:desktop/frontend/src/stores/appStore.ts': m117,
+  'host:desktop/frontend/src/stores/attentionStore.ts': m118,
+  'host:desktop/frontend/src/stores/automationStore.ts': m119,
+  'host:desktop/frontend/src/stores/channelsStore.ts': m120,
+  'host:desktop/frontend/src/stores/childChatStore.ts': m121,
+  'host:desktop/frontend/src/stores/codeStudioStore.ts': m122,
+  'host:desktop/frontend/src/stores/deskPlan.ts': m123,
+  'host:desktop/frontend/src/stores/deviceSessionsStore.ts': m124,
+  'host:desktop/frontend/src/stores/inboxStore.ts': m125,
+  'host:desktop/frontend/src/stores/notificationStore.ts': m126,
+  'host:desktop/frontend/src/stores/notificationWiring.ts': m127,
+  'host:desktop/frontend/src/stores/projectSettings.ts': m128,
+  'host:desktop/frontend/src/stores/runLocationStore.ts': m129,
+  'host:desktop/frontend/src/stores/runStats.ts': m130,
+  'host:desktop/frontend/src/stores/summaryHost.ts': m131,
   'host:desktop/frontend/src/styles/sidebar2.css': {},
-  'host:desktop/frontend/src/theme/motionTokens.ts': m132,
-  'host:desktop/frontend/src/touch.ts': m133,
-  'host:desktop/frontend/src/types.ts': m134,
-  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m135,
-  'host:desktop/frontend/src/views/WsFileView.tsx': m136,
+  'host:desktop/frontend/src/theme/motionTokens.ts': m133,
+  'host:desktop/frontend/src/touch.ts': m134,
+  'host:desktop/frontend/src/types.ts': m135,
+  'host:desktop/frontend/src/views/ProjectGitRemotes.tsx': m136,
+  'host:desktop/frontend/src/views/WsFileView.tsx': m137,
   'host:desktop/frontend/src/views/agentProfile.css': {},
-  'host:desktop/frontend/src/views/agentProfileMessages.ts': m138,
-  'host:desktop/frontend/src/views/agentProfileNav.ts': m139,
-  'host:desktop/frontend/src/views/automation/lib.ts': m140,
-  'host:desktop/frontend/src/views/chatModes.ts': m141,
-  'host:desktop/frontend/src/views/coding/studioMessages.ts': m142,
-  'host:desktop/frontend/src/views/coding/studioModel.ts': m143,
-  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m144,
-  'host:desktop/frontend/src/views/itemSelect.ts': m145,
-  'host:desktop/frontend/src/views/streamingWrite.ts': m146,
-  'host:desktop/frontend/src/views/tanguPageNav.ts': m147,
-  'host:desktop/frontend/src/views/wsFileNav.ts': m148,
-  'host:desktop/frontend/src/windowKind.ts': m149,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m150,
-  'host:desktop/shared/appRefs.ts': m151,
-  'host:lcl/components/index.ts': m152,
-  'host:lcl/engine/index.ts': m153,
-  'react': m154,
-  'react-dom': m155,
-  'react/jsx-runtime': m156,
-  'zustand': m157,
-  'zustand/react/shallow': m158,
+  'host:desktop/frontend/src/views/agentProfileMessages.ts': m139,
+  'host:desktop/frontend/src/views/agentProfileNav.ts': m140,
+  'host:desktop/frontend/src/views/automation/lib.ts': m141,
+  'host:desktop/frontend/src/views/chatModes.ts': m142,
+  'host:desktop/frontend/src/views/coding/studioMessages.ts': m143,
+  'host:desktop/frontend/src/views/coding/studioModel.ts': m144,
+  'host:desktop/frontend/src/views/inbox/InboxBody.tsx': m145,
+  'host:desktop/frontend/src/views/itemSelect.ts': m146,
+  'host:desktop/frontend/src/views/streamingWrite.ts': m147,
+  'host:desktop/frontend/src/views/tanguPageNav.ts': m148,
+  'host:desktop/frontend/src/views/wsFileNav.ts': m149,
+  'host:desktop/frontend/src/windowKind.ts': m150,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m151,
+  'host:desktop/shared/appRefs.ts': m152,
+  'host:lcl/components/index.ts': m153,
+  'host:lcl/engine/index.ts': m154,
+  'react': m155,
+  'react-dom': m156,
+  'react/jsx-runtime': m157,
+  'zustand': m158,
+  'zustand/react/shallow': m159,
 }

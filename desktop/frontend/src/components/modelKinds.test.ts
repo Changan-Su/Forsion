@@ -7,13 +7,14 @@ describe('guessProviderModelKind', () => {
     ['qwen3-tts-flash', 'tts'], ['FunAudioLLM/CosyVoice2-0.5B', 'tts'], ['gpt-4o-mini-tts', 'tts'], ['gemini-3.8-flash-tts', 'tts'],
     ['qwen3-asr-flash', 'asr'], ['whisper-1', 'asr'], ['gpt-transcribe', 'asr'], ['paraformer-v2', 'asr'],
     ['wan2.5-t2i-preview', 'image'], ['gpt-image-2', 'image'], ['black-forest-labs/FLUX.1-dev', 'image'], ['nano-banana-2', 'image'],
+    ['wan3.0-video', 'video'], ['doubao-seedance-2-6-261215', 'video'], ['kling-v3', 'video'], ['minimax/minimax-h3', 'video'], ['minimax/m4', 'llm'], ['veo-3.1', 'video'], ['google/veo-3.1-fast', 'video'], ['wanx2.1-t2v-turbo', 'video'], ['video-llava-7b', 'llm'],
     ['qwen3.5-omni-flash-realtime', 'off'], ['gemini-3.8-live', 'off'], ['qwen-mt-plus', 'off'], ['text-embedding-3-large', 'off'], ['bge-reranker-v2', 'off'],
   ])('%s → %s', (id, kind) => expect(guessProviderModelKind(id)).toBe(kind))
 })
 
 describe('provider rows', () => {
   it('round-trips the on-disk fields', () => {
-    const p = { modelIds: ['a', 'b'], imageModelIds: ['img'], ttsModelIds: ['t'], asrModelIds: ['s'], noVisionModelIds: ['b'] }
+    const p = { modelIds: ['a', 'b'], imageModelIds: ['img'], videoModelIds: ['v'], ttsModelIds: ['t'], asrModelIds: ['s'], noVisionModelIds: ['b'] }
     expect(providerFieldsFromRows(rowsFromProvider(p))).toEqual(p)
   })
   it('writes undefined for empty kinds so an empty whitelist still means any model', () => {
@@ -47,15 +48,16 @@ describe('provider rows', () => {
 })
 
 describe('catalogByKind', () => {
-  it('folds the side lists into seven kinds', () => {
+  it('folds the side lists into eight kinds', () => {
     const c = catalogByKind({
       models: [{ id: 'a', name: 'A', provider: 'forsion', source: 'forsion' }, { id: 'i', name: 'I', provider: 'forsion', source: 'forsion', modelType: 'image_gen' }, { id: 's', name: 'S', provider: 'p', source: 'direct', modelType: 'asr' }],
-      directProviders: [{ providerId: 'bailian', ttsModelIds: ['qwen3-tts-flash'] }],
+      directProviders: [{ providerId: 'bailian', ttsModelIds: ['qwen3-tts-flash'], videoModelIds: ['wan3.0-video'] }],
+      videoModels: [{ id: 'v1', name: 'Wan', provider: 'wan' }, { id: 'bailian/wan3.0-video', name: 'Wan', provider: 'bailian', own: true }],
       defaultModelId: null,
       ttsModels: [{ id: 'tts1', name: 'TTS' }], translateModels: [{ id: 'mt1', name: 'MT' }], realtimeModel: { id: 'rt', name: 'RT' }, fimModels: [{ id: 'fim1', name: 'FIM' }],
     }, [{ id: 'bailian/omni', name: 'omni', provider: 'bailian' }])
     expect(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.map((x) => x.id)]))).toEqual({
-      llm: ['a'], image_gen: ['i'], asr: ['s'], tts: ['tts1', 'bailian/qwen3-tts-flash'], realtime: ['rt', 'bailian/omni'], mt: ['mt1'], fim: ['fim1'],
+      llm: ['a'], image_gen: ['i'], video_gen: ['v1', 'bailian/wan3.0-video'], asr: ['s'], tts: ['tts1', 'bailian/qwen3-tts-flash'], realtime: ['rt', 'bailian/omni'], mt: ['mt1'], fim: ['fim1'],
     })
   })
 })

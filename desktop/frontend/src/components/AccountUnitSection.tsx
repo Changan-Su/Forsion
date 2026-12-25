@@ -637,7 +637,7 @@ export function AccountUnitSection({ onClose, onToast, me }: {
         })}
         {paired && orgs.map((row) => (row.usable
           ? switchRowEl({ id: row.unit.id, name: row.unit.name, mark: <OrgMark name={row.unit.name} />, checked: row.checked, self: row.self, row, unread: row.unit.unread,
-            note: row.unit.backgroundFailed && row.unit.state !== 'running' ? t('unit.org.noBackground') : undefined })
+            note: row.unit.locked ? t('unit.org.locked') : row.unit.backgroundFailed && row.unit.state !== 'running' ? t('unit.org.noBackground') : undefined })
           : localRowEl(row)))}
         {(!paired || model.local.rows.length > orgs.length) && <div className="ap-sec">{t('unit.panel.thisComputer')}</div>}
         {!paired && <button

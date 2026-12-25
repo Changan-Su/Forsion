@@ -31,6 +31,8 @@ Mobile 各自重写了 `mobileEntry.tsx` / `MobileRoot.tsx`：desktop 的 `main.
 
 设计语言正典 = 仓根 **`DESIGN.md`**；改界面前先看 §6 里的「滚动条」小节、§7 CSS 纪律、§8 交付纪律（先 `grep -n '^##'`）；颜色按「Genesis 选色」的表取。字号 / 圆角 / 浮层遵循 [genesis-ui](.claude/skills/genesis-ui/SKILL.md)，新增 CSS 字号跑 `npm run check:uiscale`；数据库界面遵循 [genesis-database-ui](.claude/skills/genesis-database-ui/SKILL.md)；改断点样式跑 `npm run check:cssvar`（报告式）。`forsion-ui` skill 是 web 侧另一体系，不适用。
 
+刚发生的变化要动一下（换页、出结果、挪位置、列表依次出现、进度、内容晚到、正在处理），按 `DESIGN.md`「动效」做；插件自己画的界面同样适用，细则见 `tangu-agent/skills/forsion-plugin/references/motion.md`。
+
 观感类改动（布局位移、材质、明暗、层级）交付前自查一张真实截图，几何断言全绿不代表看起来对。
 
 ## 开发准则：Genesis 选色
@@ -116,12 +118,12 @@ cd tangu-agent && npm run build && node ../../harness-runs/archive.mjs run --lab
 
 ## 开发准则：并发与评审（ultracode 开着也照此）
 
-按命中的最高一档走，必跑项按 `docs/ToBeImproved/验证流程瘦身_2026-12-12/方案.md`「分档」取并集：L0 纯文档（被程序读的除外）、L1 说得出 `路径:行号` 且 ≤2 个文件的小改，当前会话直接改；L2 功能级，一个实施者从读码做到 PR 绿，同一文件的连续修改不拆包，Codex 评一轮；L3 碰到写盘、同步、权限、计费、迁移、AI 行为，同 L2，实施者用 xhigh。
+按命中的最高一档走，必跑项按 `docs/ToBeImproved/验证流程瘦身_2026-12-12/方案.md`「分档」取并集：L0 纯文档（被程序读的除外）、L1 说得出 `路径:行号` 且 ≤2 个文件的小改，当前会话直接改；L2 功能级，一个实施者从读码做到 PR 绿（被开出来写码的 Opus 会话自己就是实施者，直接写，不再派 `impl`，大范围找代码才用 `Explore`），同一文件的连续修改不拆包，Codex 评一轮；L3 碰到会丢用户内容的写盘、同步协议、权限、计费、已有数据迁移、AI 行为，同 L2，实施者用 high；新增一个带缺省值的设置项算 L2。界面功能照该方案「界面功能固定清单」，清单外的不跑。
 
-- 掌舵只一层，交接写任务文件，不靠会话链转述。同时运行的 subagent ≤5，产出不改变决定就不派。
-- 评审用 Codex（codex ≥0.170）：`codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=xhigh --output-last-message <out.md> "$(cat <prompt.md>)" < /dev/null`（后台跑必须 `< /dev/null`；prompt = 评审指令 + 只含本任务改动的 diff，让它全报，我们自己筛）。
+- 掌舵只一层，交接写任务文件，不靠会话链转述。L1 / L2 的方案定了就在本会话做完（Fable 派 `impl`，Opus 自己写），不另开实现会话；本会话上下文已超 250k 才另开。同时运行的 subagent ≤5，产出不改变决定就不派。
+- 评审用 Codex（codex ≥0.170）：`codex exec --skip-git-repo-check --sandbox read-only -m gpt-6.2-sol -c model_reasoning_effort=xhigh --output-last-message <out.md> "$(cat <prompt.md>)" < /dev/null`（后台跑必须 `< /dev/null`；prompt = 评审指令 + 只含本任务改动的 diff，让它全报，我们自己筛；diff 里有注释、文档、提示词或文案的，把 `.claude/skills/forsion-prose/SKILL.md` 附进 prompt，让它按规则一、二一并审）。
 - 止损：评一次、返修一次，之后只修丢数据或越权的，其余记进 PR；返修后又报新的严重问题就停手写不变量，第三轮还有交用户。写盘协议改动（CAS / IPC 写路径 / 序列化落盘 / 回灌 / Agent 写文件）实施中加一次复核。结果写进回复和日志。
-- 修的过程只跑相关测试；全量、live、真窗口体验只在最终代码上跑；负对照只做设计明列的。PR 等待和 vrun 见该方案「第一批」。
+- 修的过程只跑相关测试；Genesis 的 L1 / L2 不在本机跑类型检查和构建，交给 PR 检查；全量、live、真窗口体验只在最终代码上跑；负对照只做设计明列的。PR 等待和 vrun 见该方案「第一批」。
 - 功能分支自己 push，PR 快检查绿了才算交付；推 tag、部署生产、直推 main 要用户点头。workflow 的 `push` 触发一律只认 main，PR 交给 `pull_request`。Genesis 的 Windows 探针（`probe-*windows*`）只在 main 跑，交付不等，发版前看 `gh run list -b main -L 50`。
 - Windows 验证和安卓任务提 GitHub issue 交 Windows agent：标题 `Windows 接手：…`，照 #922 / #928；那边只有 x86_64 模拟器，arm64 才能做的写明退路。不为此新写 Windows CI 探针、不来回跑 CI 试。
 - Genesis 合并前看 PR 上 `unit-tests` 全量，本地全量只在 CI 没出结论时补；base 前移先重跑。
@@ -133,6 +135,7 @@ cd tangu-agent && npm run build && node ../../harness-runs/archive.mjs run --lab
 - 完成功能、修 bug、重构后，回复用户之前追加到当天的 `docs/Log/v{version}_{YYYY-MM-DD}.md`（版本号沿用最新文件名），琐碎改动（typo、格式）不写。
 - 用 `node .claude/scripts/closeout.mjs` 写（`--help` 有模板、难度评分与度量口径）；`### 度量` 要写；没有记录就照实写「未记录」，不编；署名写实际执行的模型。
 - Log 写比 commit 高一层的上下文，别复制 commit message；只追加，不改写、不删旧条目；语言跟随现有文档（中文）。
+- 写注释、文档、方案、PR 描述、提示词、文案：先保住每个事实再删修饰，不写只有当时会话看得懂的话（「决定 3」「第 4 期」「以前是」「评审时否了」「用户定」）；细则见 `forsion-prose` skill。
 - git 提交消息不加 `Co-Authored-By` 等工具署名尾行。
 
 <!-- forsion-agents:end -->

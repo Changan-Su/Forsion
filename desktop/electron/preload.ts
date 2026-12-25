@@ -1,5 +1,6 @@
 import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 /**
@@ -77,6 +78,11 @@ const quitSaves = new Set<() => Promise<void>>()
 ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
   void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
     .finally(() => ipcRenderer.send('wsfile:quit-saved', info?.requestId))
+})
+
+const dragOut = createDragOut({
+  prepare: (what) => ipcRenderer.invoke('pluginFiles:dragPrepare', what),
+  begin: (ready) => ipcRenderer.invoke('pluginFiles:dragBegin', ready),
 })
 
 const api = {
@@ -204,6 +210,9 @@ const api = {
    *  url = 主进程按名册定下的加载地址(共享过来的 Unit 只能用它,渲染层不自己拼)。 */
   unitsBindFrame: (input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }> =>
     ipcRenderer.invoke('units:bindFrame', input),
+  /** 自己的云端 Unit 的网页:没人在看、那边也没任务时标成后台,回来取消(components/cloudUnitIdle.ts)。 */
+  unitsPageBackground: (input: { webContentsId: number; background: boolean }): Promise<boolean> =>
+    ipcRenderer.invoke('units:pageBackground', input),
   /** 本机多 Unit(shared/localUnits.ts):名册在默认那台的 userData,路径只在主进程里解析;渲染层只拿 id。 */
   localUnits: {
     list: (): Promise<LocalUnitsSnapshot> => ipcRenderer.invoke('localUnits:list'),
@@ -346,10 +355,9 @@ const api = {
   /** 测试版通道:开了才会收到 x.y.z-beta.N;关着连看都看不到(feed/端点两层都隔离)。 */
   getUpdateBeta: (): Promise<boolean> => ipcRenderer.invoke('updater:getBeta'),
   setUpdateBeta: (on: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setBeta', on),
-  /** 下载来源:auto(按地区)/ website / github;region = 这台电脑在不在中国大陆(null = 没探出来)。 */
+  /** 更新来源:auto(官网和 GitHub 都看)/ website / github;改完主进程马上重查一次。 */
   getUpdateSource: (): Promise<'auto' | 'website' | 'github'> => ipcRenderer.invoke('updater:getSource'),
   setUpdateSource: (v: 'auto' | 'website' | 'github'): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setSource', v),
-  getUpdateRegion: (): Promise<boolean | null> => ipcRenderer.invoke('updater:region'),
   /** 下载中换到另一边;mac 在浏览器里开这一版 .dmg 的下载链接。 */
   switchUpdateSource: (): Promise<boolean> => ipcRenderer.invoke('updater:switchSource'),
   openUpdateInstaller: (): Promise<boolean> => ipcRenderer.invoke('updater:openInstaller'),
@@ -609,8 +617,11 @@ const api = {
     disconnect: (platform: string): Promise<unknown> => ipcRenderer.invoke('platformAccounts:disconnect', platform),
     cookie: (platform: string, pluginId: string, pluginName: string): Promise<string | null> => ipcRenderer.invoke('platformAccounts:cookie', platform, pluginId, pluginName),
   },
-  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽。 */
-  startHostDrag: (filePath: string): void => ipcRenderer.send('fs:startDrag', filePath),
+  /** 原生拖出:在元素 onDragStart 里 e.preventDefault() 后调用,主进程接管系统级拖拽;系统拖拽开始前松手就取消。
+   *  路径要等一会儿才有(先复制再拖)时在 onDragStart 里直接传 Promise:等待期间松手同样取消。null = 不拖。 */
+  startHostDrag: (filePath: string | Promise<string | null>): void => {
+    void dragOut(Promise.resolve(filePath).then((p) => (p ? { paths: [p], icon: 'type' } : null)))
+  },
   /** 拖 OS 文件/文件夹进 host 工作区目录 → 原生复制(重名加序号)。 */
   copyHostFiles: (srcPaths: string[], destDir: string): Promise<{ copied: number }> =>
     ipcRenderer.invoke('fs:copy', srcPaths, destDir),
@@ -917,6 +928,27 @@ const api = {
     ipcRenderer.on('window:miniNudge', listener)
     return () => ipcRenderer.removeListener('window:miniNudge', listener)
   },
+  /** ctx.clipboard(shared/pluginClipboard.ts)与 ctx.files(shared/pluginFiles.ts)的桥。 */
+  pluginClipboard: {
+    status: (pluginId: string): Promise<import('../shared/pluginClipboard').ClipboardStatus> => ipcRenderer.invoke('pluginClipboard:status', pluginId),
+    watch: (pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../shared/pluginClipboard').ClipboardWatchReply> => ipcRenderer.invoke('pluginClipboard:watch', pluginId, opts),
+    unwatch: (pluginId: string): void => ipcRenderer.send('pluginClipboard:unwatch', pluginId),
+    exclude: (pluginId: string, apps: readonly string[]): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:exclude', pluginId, apps),
+    write: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:write', pluginId, item),
+    paste: (pluginId: string, item: import('../shared/pluginClipboard').ClipboardItem): Promise<import('../shared/pluginClipboard').ClipboardPasteReply> => ipcRenderer.invoke('pluginClipboard:paste', pluginId, item),
+    allowPaste: (): void => ipcRenderer.send('pluginClipboard:allowPaste'),
+    revoke: (pluginId: string): Promise<boolean> => ipcRenderer.invoke('pluginClipboard:revoke', pluginId),
+    onEvent: (cb: (pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent) => void): (() => void) => {
+      const listener = (_e: unknown, pluginId: string, event: import('../shared/pluginClipboard').ClipboardEvent): void => cb(pluginId, event)
+      ipcRenderer.on('pluginClipboard:event', listener)
+      return () => ipcRenderer.removeListener('pluginClipboard:event', listener)
+    },
+  },
+  pluginFiles: {
+    stat: (paths: string[]): Promise<import('../shared/pluginFiles').HostFileInfo[]> => ipcRenderer.invoke('pluginFiles:stat', paths),
+    thumbnail: (path: string, size?: number): Promise<string | null> => ipcRenderer.invoke('pluginFiles:thumbnail', path, size),
+    startDrag: (what: import('../shared/pluginFiles').DragRequest): Promise<import('../shared/pluginFiles').DragReply> => dragOut(what),
+  },
   /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
   desktopWindow: {
     prepare: (req: import('../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../shared/desktopWindow').DesktopWindowPrepareReply> =>
@@ -989,6 +1021,13 @@ const api = {
     return () => ipcRenderer.removeListener('window:mainPanelTarget', listener)
   },
   mainPanelReady: (): void => ipcRenderer.send('window:mainPanelReady'),
+  /** 小窗里发起的对话草稿(可带图片)交给主窗打开。 */
+  chatHandoff: (draft: import('../shared/chatHandoff').ChatHandoff): void => ipcRenderer.send('window:chatHandoff', draft),
+  onChatHandoff: (cb: (draft: import('../shared/chatHandoff').ChatHandoff) => void): (() => void) => {
+    const listener = (_e: unknown, draft: import('../shared/chatHandoff').ChatHandoff): void => cb(draft)
+    ipcRenderer.on('window:chatHandoff', listener)
+    return () => ipcRenderer.removeListener('window:chatHandoff', listener)
+  },
   requestMainAction: (action: import('../shared/floatingPanel').MainAction, payload?: string): void => ipcRenderer.send('window:mainAction', action, payload),
   onMainAction: (cb: (action: import('../shared/floatingPanel').MainAction, payload?: string) => void): (() => void) => {
     const listener = (_e: unknown, action: import('../shared/floatingPanel').MainAction, payload?: string): void => cb(action, payload)
@@ -1139,7 +1178,7 @@ const AGENT_KEYS = [
   'openAgentDir', 'openSkillsDir',
   'envCheck', 'envRun', 'onEnvOutput',
   'pluginsUserInstalled', 'pluginsUninstall',
-  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
+  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', 'unitsPageBackground', // 设备互联依赖 agent 后端
   'localUnits', // 本机多 Unit:每份都带自己的引擎
   // P1-K5
   'secretStorageStatus', 'secretStorageRetry', 'secretStorageResetUnitPairing', 'secretStorageRelaunch', // 设备凭据提示挂在设备互联脚部,同属 agent 后端
@@ -1171,7 +1210,7 @@ const CLOUD_KEYS: Record<string, string> = {
   // 设备名册(0.6 起):没有 Extend 就不列账号名下的其他设备;unitHostStatus / 局域网探针 / 已配对设备 / P2P 留宿主,局域网直连照常。
   unitsList: 'units:list', unitsDirectory: 'units:directory', unitsUpdate: 'units:update', unitsRemove: 'units:remove', unitsOpenInBrowser: 'units:openInBrowser',
   // 设备页 webview 的绑定要现读名册(通道在宿主,但名册在 Extend):没名册就没有中转设备页,键一起删
-  unitsBindFrame: 'units:list',
+  unitsBindFrame: 'units:list', unitsPageBackground: 'units:list',
   // 帮助改进(2.13.8 起):通道是宿主自己的 host-telemetry:report,但只在 Extend 接得住(注册了 telemetry:get)时才留
   telemetryReport: 'telemetry:get',
 }

@@ -28,9 +28,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { deps } from '../seams/runtime.js';
-import { createRun } from '../services/runStore.js';
+import { createRun, listEventsFrom } from '../services/runStore.js';
+import { isProcessExiting } from '../services/runProgress.js';
 import { abortRun, enqueueRun, sessionHasActiveRun } from '../services/agentLoop.js';
-import { subscribe } from '../services/eventBus.js';
+import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { approvalLocalOnly, deferredPreview, normalizeApprovalMode, resolveApproval, type ApprovalMode as EngineApprovalMode } from '../services/approvals.js';
 import { remoteLocked } from '../services/remoteLock.js';
 import { resolveInquiry } from '../services/inquiries.js';
@@ -48,10 +49,22 @@ import { ChannelCommandCenter, normalizeChannelText, parseChannelCommand, stopRe
 import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelLocale, type ChannelLocale } from './messages.js';
 import { channelApprovalLadder, tightenChannelApprovalForAgent } from './runApproval.js';
 import type { ApprovalMode, BuiltinChannelKind, ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelInbound, ChannelKind, SendResult } from './types.js';
+import {
+  cancelBeforeResume, claimReply, dropChannelReplies, dropReply, listOwed, recipientStillBound, recordOwed, releaseReply, resolveOwed, settleReply, stillClaimed,
+  type OwedOutcome, type OwedReply,
+} from './owedReplies.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
+import { WorkspaceTasks } from '../workspace/tasks.js';
+import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const RUN_REPLY_TIMEOUT_MS = 180_000;
+/** 还有欠账时多久再看一次(启动恢复没处理完 / 通道还没连上 / 上次没发出去),逐次翻倍到上限。 */
+const SETTLE_RETRY_MIN_MS = 2_000;
+const SETTLE_RETRY_MAX_MS = 60_000;
+/** 重启后接回来的 run 只看这几种事件(见 trackRun 的 owed)。 */
+const RECOVERED_EVENTS = new Set(['plan', 'plan_approved', 'approval_request', 'approval_result', 'inquiry_request', 'inquiry_result', 'done', 'error']);
 
 /** 通道审批无人应答的超时(之后按拒绝兑现)。hermes 5 分钟;通道消息常被手机通知延后,放宽到 10 分钟。 */
 export const CHANNEL_APPROVAL_TIMEOUT_MS = 10 * 60_000;
@@ -175,6 +188,8 @@ interface RunState {
   stopped: boolean;
   /** 已收到 done / error:之后只剩把回复发完,不再处理事件。 */
   ended: boolean;
+  /** 重启后接回来的:它欠的那一行(owedReplies)。结局不在这里发,由 settleOwed 重新核对收件人之后发。 */
+  owed?: OwedReply;
 }
 
 /** 分派结果:直接回一句,或一个要等的 run 回复(不能直接返回 Promise —— async 函数会把它摊平成等待)。 */
@@ -299,6 +314,16 @@ export class ChannelService {
   private readonly opts: ChannelServiceOpts;
   private readonly hostClientTag?: string;
   private readonly commands = new ChannelCommandCenter();
+  /** 正在建的 run(createRun 到 trackRun 之间):补发那边看见库里有这一行也不去接。 */
+  private readonly starting = new Set<string>();
+  /** 接回来又跑完了的 run:终态事件先于落库,这一小段里别再接一次。 */
+  private readonly recoveredEnded = new Set<string>();
+  /** 传输层起来过、没被停掉:只有这时才补发。 */
+  private settling = false;
+  private settleTimer?: ReturnType<typeof setTimeout>;
+  private settleDelay = SETTLE_RETRY_MIN_MS;
+  private settlePass: Promise<void> | null = null;
+  private settleAgain = false;
   /** 本通道跟踪中的 run(trackRun 登记,finishRun 摘掉)。 */
   private readonly runs = new Map<string, RunState>();
   /** peer → 该 peer 发起、尚未结束的 run(在跑 + 排队)。 */
@@ -324,12 +349,35 @@ export class ChannelService {
    * 不清:键数以出现过的账号为上限;清掉会让代数回到 0,与分派中途记下的快照可能恰好相等。
    */
   private readonly accountGen = new Map<string, number>();
+  /** 别人派来、在主人文件夹里做的活(ChannelInbound.workspace)。 */
+  readonly tasks: WorkspaceTasks;
 
   constructor(opts: ChannelServiceOpts) {
     this.kind = opts.kind;
     this.driver = opts.driver;
     this.opts = opts;
     this.hostClientTag = normalizeChannelHostClientTag(opts.hostClientTag ?? process.env.TANGU_HOST_CLIENT);
+    this.tasks = new WorkspaceTasks({
+      kind: this.kind, driver: this.driver, locale: () => this.locale(),
+      createSession: ({ userId, modelId, title, cwd, agentSlug }) => this.createChannelSession(userId, modelId, title, { cwd, agentSlug }, WORKSPACE_KIND),
+      startRun: async (r) => {
+        const cfg = parseJson(await deps().state.getAgentConfig(r.sessionId)) || {};
+        await createRun({
+          id: r.runId, sessionId: r.sessionId, userId: r.userId, appId: deps().profile.appId, modelId: r.modelId, assistantMessageId: uuidv4(),
+          input: {
+            message: r.message, userMessageId: uuidv4(), agentConfig: { ...cfg, execMode: 'host', cwd: r.cwd, agentSlug: r.agentSlug }, workspaceTask: r.workspaceTask, hostRecovery: false,
+            ...(this.hostClientTag ? { client: this.hostClientTag } : {}),
+            source: { channel: this.kind, accountId: r.accountId, openid: r.peerId, ...(this.multiPeer ? { multiPeer: true } : {}) },
+          },
+        });
+        enqueueRun(r.sessionId, r.runId);
+      },
+      runLive: async (runId) => {
+        const rows = await query<any[]>(`SELECT status FROM agent_runs WHERE id = ? LIMIT 1`, [runId]);
+        return rows[0] ? ['queued', 'running', 'interrupted'].includes(String(rows[0].status)) : null;
+      },
+      notifyOwner: async (userId, agentSlug, m) => (await sendInboxMessage(userId, { ...m.zh, en: m.en, senderId: agentSlug, forward: false })).ok,
+    });
   }
 
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
@@ -352,7 +400,7 @@ export class ChannelService {
   private peerKeyPrefix(accountId: string): string { return this.multiPeer ? `${JSON.stringify([accountId]).slice(0, -1)},` : `${accountId}:`; }
 
   /**
-   * 通道**完全停止**(禁用 / 断开 / 凭据清空 / 引擎退出):**中止**本通道发起的全部 run(在跑 + 排队),再结束所有挂起等待 +
+   * 通道**完全停止**(禁用 / 断开 / 凭据清空;引擎退出走 detachForExit):**中止**本通道发起的全部 run(在跑 + 排队),再结束所有挂起等待 +
    * 定时器 + 订阅,兜底兑现还挂着的卡片。
    * 为什么中止而不是放着:停了之后没人再订阅这些 run —— 结果无处可发,它再问一句 ask_user / 要一次审批也没人接;旧版还替用户
    * 答掉在等的询问,等于让模型带着「没人回答」接着在主机上跑、无人看管(Codex 评审二轮 #5)。
@@ -361,6 +409,8 @@ export class ChannelService {
    */
   releasePending(): void {
     this.epoch += 1;
+    this.stopSettling();
+    this.ledger(dropChannelReplies(this.kind)); // 还没接回来的也作废:停用过的通道重新打开后不翻旧账
     const all = [...this.prompts.values()].flat();
     this.prompts.clear();
     for (const t of this.typingTimers.values()) clearInterval(t);
@@ -373,7 +423,28 @@ export class ChannelService {
     this.runsByPeer.clear();
     this.expiredApprovalAt.clear();
     this.inboundChains.clear();
+    this.tasks.stopAll();
     this.settleDropped(all);
+  }
+
+  /**
+   * 引擎退出:只放手。在飞 run 由 drainRunsForExit 按停因收尾(此刻还没收完),排队的留在库里;欠账行不动,下次启动照它接回 / 补发。
+   * 不往通道说话:这时说「任务已停止」是假话,任务多半会自动续上。
+   */
+  detachForExit(): void {
+    this.epoch += 1;
+    this.tasks.detach();
+    this.stopSettling();
+    for (const st of this.runs.values()) { st.ended = true; st.off(); st.sink?.close(); }
+    for (const p of [...this.prompts.values()].flat()) if (p.kind === 'approval' && p.timer) clearTimeout(p.timer);
+    for (const t of this.typingTimers.values()) clearInterval(t);
+    this.typingTimers.clear();
+    this.prompts.clear();
+    this.pendingSettlers.clear();
+    this.runs.clear();
+    this.runsByPeer.clear();
+    this.expiredApprovalAt.clear();
+    this.inboundChains.clear();
   }
 
   /**
@@ -399,6 +470,7 @@ export class ChannelService {
       this.runsByPeer.delete(st.addr.key);
     }
     for (const key of [...this.expiredApprovalAt.keys()]) if (key.startsWith(this.peerKeyPrefix(accountId))) this.expiredApprovalAt.delete(key);
+    this.tasks.stopAll(accountId);
     this.settleDropped(dropped);
   }
 
@@ -411,7 +483,10 @@ export class ChannelService {
     const live = !st.ended;
     st.ended = true;
     st.stopped = true;
-    if (live) abortRun(st.runId);
+    if (live) {
+      abortRun(st.runId);
+      this.ledger(dropReply(st.owed?.run_id ?? st.runId));
+    }
     st.off();
   }
 
@@ -458,7 +533,11 @@ export class ChannelService {
       [input.accountId, input.userId, input.label || null, this.kind, input.label || null, this.kind],
     );
     // 单活跃绑定不变式:每 (用户, 通道) 同一时刻只有一个 is_active 绑定。multiPeer 没有这条不变式。
-    if (!this.multiPeer) await query(`UPDATE tangu_wechat_bindings SET is_active = FALSE WHERE user_id = ? AND channel = ?`, [input.userId, this.kind]);
+    if (!this.multiPeer) {
+      await query(`UPDATE tangu_wechat_bindings SET is_active = FALSE WHERE user_id = ? AND channel = ?`, [input.userId, this.kind]);
+      // 旧绑定没了:重启后接回来的 run 不再往旧联系人发卡片(结局由 settleOwed 核对后作废)
+      for (const st of [...this.runs.values()]) if (st.owed?.user_id === input.userId) this.detachRecovered(st);
+    }
     if (!kept) await query(
       `INSERT INTO tangu_wechat_bindings (id, user_id, channel, account_id, peer_id, session_id, remote_approval_mode, is_active, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
@@ -603,7 +682,7 @@ export class ChannelService {
   }
 
   /** 在通道工作区新建会话并盖上通道默认(Agent/LLM/画图模型/审批)。 */
-  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }): Promise<string> {
+  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }, kind = 'user'): Promise<string> {
     const st = this.settings();
     const ws = await this.ensureWorkspaceDir();
     if (peer) await fsp.mkdir(peer.cwd, { recursive: true }).catch(() => {});
@@ -613,7 +692,7 @@ export class ChannelService {
     await deps().state.autoCreateSession({ id, userId, appId: profile.appId, title: title || this.opts.sessionTitle, modelId: mid });
     // project_path 让桌面侧栏把它归入通道工作区组;cwd 让 host 执行有真实工作目录。
     // peer 会话 projectless:项目记忆按 project_path 算,不关的话 A 记下的项目事实会进 B 的上下文。
-    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''} WHERE id = ?`, [ws, id]);
+    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''}${kind === 'user' ? '' : ', kind = ?'} WHERE id = ?`, [ws, ...(kind === 'user' ? [] : [kind]), id]);
     const cfg: any = {
       execMode: 'host',
       approvalMode: st.approvalMode,
@@ -628,7 +707,7 @@ export class ChannelService {
   /** 列出该用户本通道工作区下的会话(标注哪个是正在连接的)。 */
   async listProjectSessions(userId: string): Promise<Array<{ id: string; title: string; updated_at: any; connected: boolean; agentSlug: string | null }>> {
     const rows = await query<any[]>(
-      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? ORDER BY updated_at DESC`,
+      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? AND kind = 'user' ORDER BY updated_at DESC`,
       [userId, this.workspaceDir()],
     );
     const binding = await this.activeBinding(userId);
@@ -828,7 +907,11 @@ export class ChannelService {
     // multiPeer 的 peer 不是通道主人:/resume 能切进别的 peer 的会话,/model /voice 写的是全通道设置。只留作用于自己的 /stop,其余当普通消息。
     const cmd = this.multiPeer && parsed?.name !== '/stop' ? null : parsed;
     // 停止:裸关键词与 /stop 同一条路(旧版 /stop 落进「未知命令」)。
-    if (STOP_RE.test(text) || cmd?.name === '/stop') return stopReply(L, this.stopPeer(key));
+    if (STOP_RE.test(text) || cmd?.name === '/stop') {
+      const n = this.stopPeer(key);
+      const pending = await this.stopOwed(binding);
+      return channelGone() ? '' : stopReply(L, n + pending);
+    }
 
     if (lockedNow()) return REMOTE_LOCKED_CHANNEL_REPLY;
 
@@ -954,6 +1037,13 @@ export class ChannelService {
     const message = [text, ...fileNotes].filter(Boolean).join('\n') || (attachments.length ? '[image]' : '');
     if (lockedNow()) return REMOTE_LOCKED_CHANNEL_REPLY;
     if (channelGone()) return ''; // 存入站文件期间停了:同上,不建 run
+    // 主人放行的活:这条消息的 run 多一个「开工」工具(workspace/tasks.ts)。同一条投两次,第二次到这里为止。
+    const grant = msg.workspace;
+    const claim = () => (grant ? this.tasks.offer({ grant, accountId: msg.accountId, peerId: msg.peerId, userId: binding.user_id, modelId, agentSlug: agentConfig.agentSlug, request: message, chatRunId: runId }) : null);
+    let offer = claim();
+    if (offer === 'duplicate' && await this.tasks.abandoned(grant!.taskKey)) offer = claim();
+    if (offer === 'duplicate') return '';
+    this.starting.add(runId); // 到 trackRun 为止:补发那边看见库里有这一行也不去接
     await createRun({
       id: runId,
       sessionId: runSessionId,
@@ -971,7 +1061,11 @@ export class ChannelService {
         ...(this.hostClientTag ? { client: this.hostClientTag } : {}),
         source: { channel: this.kind, accountId: msg.accountId, openid: msg.peerId, messageId: msg.messageId, ...(this.multiPeer ? { multiPeer: true } : {}) }, // multiPeer:分身按联系人分开(agents/standIn.ts)
       },
-    });
+    }).catch((e) => { this.starting.delete(runId); if (offer) this.tasks.withdraw(offer.id); throw e; });
+    // 只在本机生成、绑定校验之后写:重启后的收件人只认这一行(owedReplies 的不变量 1)
+    await recordOwed({ run_id: runId, user_id: binding.user_id, channel: this.kind, account_id: msg.accountId, peer_id: msg.peerId, binding_id: binding.id })
+      .catch((e: any) => console.warn(`[${this.kind}-channel] 记欠账失败(引擎若在任务途中重启,结果发不回来):`, e?.message || e));
+    if (isProcessExiting()) return ''; // 引擎正在退出:行留在 queued,下次启动认领、跑完照欠账发回
     if (channelGone() || lockedNow()) {
       // createRun 期间停了:run 行已落库(queued),不能只 return —— recoverQueuedRuns 下次启动会把它当普通排队 run 重跑,
       // 照样没有通道在听。入队后立即中止:abortRun 对排队(出队 + 补 aborted 终态)与已起的(AbortController;runLoop 在
@@ -979,9 +1073,13 @@ export class ChannelService {
       // 这里到 enqueueRun 之间没有 await,不会再漏一个窗口。
       enqueueRun(runSessionId, runId);
       abortRun(runId);
+      this.ledger(dropReply(runId));
+      this.starting.delete(runId);
       return '';
     }
+    if (offer) this.tasks.bind(offer.id);
     this.trackRun(runId, addr, agentConfig.agentSlug);
+    this.starting.delete(runId);
     enqueueRun(runSessionId, runId);
     return { wait: this.waitForRunReply(runId) };
   }
@@ -1024,6 +1122,7 @@ export class ChannelService {
     for (const id of ids) {
       const st = this.runs.get(id);
       if (st) st.stopped = true;
+      this.ledger(dropReply(st?.owed?.run_id ?? id)); // 按过停止的不补发:先记下,再中止
       abortRun(id, { byUser: true }); // 在跑的走 AbortController;排队的出队并补终态(agentLoop.abortRun 两种都认)
     }
     // 卡片都属于这个 peer 的 run(刚全停了):审批 / 询问的 resolver 随 abort 信号释放,这里只摘表、清计时器。
@@ -1036,16 +1135,22 @@ export class ChannelService {
     return ids.length;
   }
 
-  /** 登记 run 归属 + 挂它唯一的事件订阅(必须在 enqueueRun 之前,事件才不会漏)。 */
-  private trackRun(runId: string, addr: PeerAddr, agentSlug?: string): void {
+  /**
+   * 登记 run 归属 + 挂它唯一的事件订阅(必须在 enqueueRun 之前,事件才不会漏)。
+   * 带 owed = 重启后接回来的:接的时候它可能早就在跑,先订阅、再从事件表补读已经发出、还没人答的卡片,之后按序处理;
+   * 每张新卡发出前重新核对收件人(owedReplies 的不变量 5),对不上就放手,卡片仍可在桌面端答。
+   */
+  private trackRun(runId: string, addr: PeerAddr, agentSlug?: string, owed?: OwedReply): void {
     let set = this.runsByPeer.get(addr.key);
     if (!set) this.runsByPeer.set(addr.key, (set = new Set()));
     set.add(runId);
     const st: RunState = {
       runId, addr, agentSlug, off: () => {}, sink: null,
       planText: '', planAutoStart: false, planAnsweredHere: false, stopped: false, ended: false,
+      ...(owed ? { owed } : {}),
     };
     this.runs.set(runId, st);
+    if (owed) { this.followRecovered(st, owed); return; }
     st.off = subscribe(runId, (ev) => {
       try {
         this.onRunEvent(st, ev);
@@ -1053,6 +1158,61 @@ export class ChannelService {
         console.warn(`[${this.kind}-channel] 处理 run 事件 ${ev?.type} 失败:`, e?.message || e);
       }
     });
+  }
+
+  private followRecovered(st: RunState, owed: OwedReply): void {
+    const handle = async (ev: AgentEvent): Promise<void> => {
+      if (st.ended) return;
+      if (ev.type === 'approval_request' || ev.type === 'inquiry_request') {
+        const bound = await recipientStillBound(owed).catch(() => null); // null = 读不出来
+        if (st.ended) return;
+        if (!bound || !this.canSendTo(owed.account_id)) {
+          this.detachRecovered(st);
+          if (bound !== false) this.kickSettling(); // 只是此刻发不了:发得了时再接回来,没答的卡片会补读出来
+          return;
+        }
+      }
+      this.onRunEvent(st, ev);
+    };
+    let seen = 0;
+    const warn = (e: any): void => console.warn(`[${this.kind}-channel] 处理续跑 run 的事件失败:`, e?.message || e);
+    let chain = Promise.resolve();
+    st.off = subscribe(st.runId, (ev) => {
+      if (!RECOVERED_EVENTS.has(ev.type)) return;
+      chain = chain.then(() => (ev.seq > seen ? handle(ev) : undefined)).catch(warn);
+    });
+    chain = chain.then(async () => {
+      const past = (await listEventsFrom(st.runId, 0)).filter((e) => RECOVERED_EVENTS.has(e.type));
+      const answered = new Set(past.flatMap((e) => (e.type === 'approval_result' ? [`a:${e.payload?.approvalId}`] : e.type === 'inquiry_result' ? [`i:${e.payload?.inquiryId}`] : [])));
+      for (const e of past) {
+        seen = e.seq;
+        if (answered.has(e.type === 'approval_request' ? `a:${e.payload?.approvalId}` : e.type === 'inquiry_request' ? `i:${e.payload?.inquiryId}` : '')) continue;
+        await handle(e);
+      }
+    }).catch(warn);
+  }
+
+  /** 不再替这个接回来的 run 说话:退订、摘掉它的卡片。run 照跑,卡片在桌面端仍可答。 */
+  private detachRecovered(st: RunState): void {
+    st.ended = true;
+    const q = this.prompts.get(st.addr.key) ?? [];
+    const shown = q[0]?.runId === st.runId ? q[0] : undefined;
+    this.removePrompts(st);
+    this.finalizeRun(st);
+    if (shown) this.afterHeadGone(st.addr.key, shown, true);
+  }
+
+  /** 摘掉这个 run 名下的全部卡片(清计时器、通知驱动收卡)。 */
+  private removePrompts(st: RunState): void {
+    const q = this.prompts.get(st.addr.key) ?? [];
+    for (const x of q) {
+      if (x.runId !== st.runId || x.kind !== 'approval') continue;
+      if (x.timer) clearTimeout(x.timer);
+      this.notifySettled(x, 'cancelled');
+    }
+    const rest = q.filter((x) => x.runId !== st.runId);
+    if (rest.length) this.prompts.set(st.addr.key, rest);
+    else this.prompts.delete(st.addr.key);
   }
 
   private onRunEvent(st: RunState, ev: { type: string; payload?: any }): void {
@@ -1110,16 +1270,21 @@ export class ChannelService {
     const key = st.addr.key;
     const q = this.prompts.get(key) ?? [];
     const shown = q[0]?.runId === st.runId ? q[0] : undefined;
-    const rest = q.filter((x) => x.runId !== st.runId);
-    for (const x of q) {
-      if (x.runId !== st.runId || x.kind !== 'approval') continue;
-      if (x.timer) clearTimeout(x.timer);
-      this.notifySettled(x, 'cancelled');
-    }
-    if (rest.length) this.prompts.set(key, rest);
-    else this.prompts.delete(key);
+    this.removePrompts(st);
 
+    // 引擎停下的:不是结局,欠账行留着,重启后续上再发
+    if (p.interrupted) { this.finalizeRun(st); return; }
     const L = this.locale();
+    // 重启后接回来的:结局由 settleOwed 重新核对收件人之后发
+    if (st.owed) {
+      const kickoff = type === 'done' && st.planAutoStart && st.planAnsweredHere && !st.stopped;
+      this.recoveredEnded.add(st.runId);
+      this.finalizeRun(st);
+      if (shown) this.afterHeadGone(key, shown, true);
+      void this.settleOwed().then(() => { if (kickoff) this.kickoffPlan(st.addr); });
+      return;
+    }
+    this.ledger(settleReply(st.runId)); // 先结清再发:发到一半进程没了,重启后也不会再发一遍
     if (type === 'done') {
       // 拟人分段(按 agent,回落全局):该 agent 开启时把回复拆成多条依次发出;否则单条。
       void this.deliverReply(String(p.content || channelMsg(L, 'done')), (t) => this.output(st, t), () => {
@@ -1135,6 +1300,125 @@ export class ChannelService {
     }
     // 结果先发,再换下一张卡(deliverReply 的首段是同步发出的)。
     if (shown) this.afterHeadGone(key, shown, true);
+  }
+
+  // ── 欠账:引擎重启后接回 / 补发(不变量见 owedReplies.ts)──
+
+  /** 欠账表的写入只影响重启后的补发,失败不挡当前的回复。 */
+  private ledger(p: Promise<unknown>): void {
+    void p.catch((e: any) => console.warn(`[${this.kind}-channel] 写欠账表失败:`, e?.message || e));
+  }
+
+  /** 传输层起来了:开始处理欠账。 */
+  startSettling(): void {
+    this.settling = true;
+    this.kickSettling();
+  }
+
+  kickSettling(): void {
+    this.settleDelay = SETTLE_RETRY_MIN_MS;
+    if (this.settling) void this.tasks.startUp().catch((e: any) => console.warn(`[${this.kind}-channel] 接回工作间的活失败:`, e?.message || e));
+    void this.settleOwed();
+  }
+
+  private stopSettling(): void {
+    this.settling = false;
+    clearTimeout(this.settleTimer);
+  }
+
+  /** 过一遍欠账:还在跑的接回来,有结局的发回去;还有剩的定时再来。同一时刻只有一遍在走,期间又被叫到就再走一遍。 */
+  settleOwed(): Promise<void> {
+    if (this.settlePass) { this.settleAgain = true; return this.settlePass; }
+    this.settlePass = (async () => {
+      let left = false;
+      do {
+        this.settleAgain = false;
+        left = await this.settleOnce().catch((e: any) => {
+          console.warn(`[${this.kind}-channel] 处理欠账失败,稍后再试:`, e?.message || e);
+          return true;
+        });
+      } while (this.settleAgain && this.settling);
+      this.settlePass = null;
+      if (!left || !this.settling) return;
+      clearTimeout(this.settleTimer);
+      this.settleTimer = setTimeout(() => void this.settleOwed(), this.settleDelay);
+      this.settleTimer.unref?.();
+      this.settleDelay = Math.min(this.settleDelay * 2, SETTLE_RETRY_MAX_MS);
+    })();
+    return this.settlePass;
+  }
+
+  /** 此刻能不能往这个账号发:通道开着、会话功能开着、没锁、驱动报这个账号连着(有的驱动 send 不看账号,换了凭据就会从别的账号发出去)。 */
+  private canSendTo(accountId: string): boolean {
+    if (!this.settling || isProcessExiting() || lockedNow()) return false;
+    const st = this.settings();
+    return st.enabled && st.sessions && this.driver.status().some((s) => s.accountId === accountId && s.running);
+  }
+
+  /** 返回还有没有剩的。 */
+  private async settleOnce(): Promise<boolean> {
+    if (!this.settling || isProcessExiting()) return false;
+    let left = false;
+    for (const o of await listOwed(this.kind)) {
+      if (this.runs.has(o.run_id) || this.starting.has(o.run_id)) continue; // 本进程正跟着,结局走正常的回复
+      const out = await resolveOwed(o);
+      if (out.state === 'gone' || !(await recipientStillBound(o))) { await dropReply(o.run_id); continue; }
+      if (this.runs.has(out.runId)) continue; // 已经接回来了,跑完会再叫到这里
+      if (out.state === 'waiting' || !this.canSendTo(o.account_id)) { left = true; continue; }
+      if (out.state === 'live') {
+        if (this.recoveredEnded.has(out.runId)) { left = true; continue; }
+        if (this.starting.has(o.run_id) || this.runs.has(o.run_id)) continue; // 上面的 await 期间刚起来的
+        this.trackRun(out.runId, { key: this.peerKey(o.account_id, o.peer_id), accountId: o.account_id, peerId: o.peer_id }, out.agentSlug, o);
+        continue;
+      }
+      if (!(await this.sendOwed(o, out))) left = true;
+    }
+    return left;
+  }
+
+  /** 发一条欠着的结局。返回这一行是否已结清。 */
+  private async sendOwed(o: OwedReply, out: Exclude<OwedOutcome, { state: 'gone' | 'waiting' | 'live' }>): Promise<boolean> {
+    const text = this.owedText(o, out);
+    if (!(await claimReply(o.run_id))) return true; // 别的引擎进程发了,或刚被停止作废
+    // 认领之后、发出之前最后核对一遍:上面每一步都有 await,期间联系人可能按了停止、绑定可能断开、通道可能停了或锁了
+    const ok = await stillClaimed(o.run_id).then((mine) => mine && recipientStillBound(o)).catch(() => false);
+    if (!ok || !this.canSendTo(o.account_id)) { await releaseReply(o, false); return false; }
+    if (await this.send(o.account_id, o.peer_id, text)) { await settleReply(o.run_id); return true; }
+    await releaseReply(o, true);
+    return false;
+  }
+
+  private owedText(o: OwedReply, out: Exclude<OwedOutcome, { state: 'gone' | 'waiting' | 'live' }>): string {
+    const L = this.locale();
+    switch (out.state) {
+      case 'done': {
+        const text = out.content || channelMsg(L, 'done');
+        // 长回复会被驱动切成几条:上次报失败时前几条可能已经到了,再发全文就重复。改发一句去桌面看
+        return o.attempts > 0 && text.length > CHANNEL_REPLY_MAX ? channelMsg(L, 'resultInDesktop') : text;
+      }
+      case 'failed': return clipReply(channelMsg(L, 'taskFailed', { error: out.error || 'unknown error' }));
+      case 'aborted': return channelMsg(L, 'taskStopped');
+      default: return channelMsg(L, 'taskNotResumed');
+    }
+  }
+
+  /** 联系人按停止时,连同重启后还没接回来的任务一起停;返回停了几个还没结局的。读写失败按没有算,不挡停止的回话。 */
+  private async stopOwed(binding: BindingRow): Promise<number> {
+    let n = 0;
+    try {
+      for (const o of await listOwed(this.kind)) {
+        if (o.binding_id !== binding.id || this.runs.has(o.run_id) || this.starting.has(o.run_id)) continue;
+        // 先让任务停下,再作废这一行:中途失败的话行还在,联系人至少等得到结局
+        let out = await resolveOwed(o);
+        if (out.state === 'waiting' && !(await cancelBeforeResume(out.runId))) out = await resolveOwed(o); // 记取消之前续跑刚好建起来了
+        if (out.state === 'live') abortRun(out.runId, { byUser: true });
+        await dropReply(o.run_id);
+        if (out.state === 'live' || out.state === 'waiting') n++;
+      }
+    } catch (e: any) {
+      console.warn(`[${this.kind}-channel] 停止重启前留下的任务失败:`, e?.message || e);
+    }
+    return n;
   }
 
   /** run 的回复发完:摘出口、摘 run、退订。 */

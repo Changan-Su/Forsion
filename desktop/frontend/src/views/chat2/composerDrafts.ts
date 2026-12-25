@@ -143,23 +143,48 @@ export function appendCreationPick(key: string, pick: ElementPick) {
   setDraftField(key, 'elements', prev => [...prev, pick])
 }
 
+/** 接到指定会话的草稿末尾,已有的字原样保留(不一定是眼前这个会话)。 */
+export function appendToDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev ? `${prev}\n\n${text}` : text)
+}
+
 export function appendReviewDraft(key: string, text: string) {
   for (const restore of recalls.get(key) ?? []) restore()
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
 }
 
 // A pending send can outlive its composer or overlap another view of the same draft.
-const pendingReplies = create<ReadonlySet<string>>(() => new Set<string>())
+// Each key maps to the send that holds it, so a send still releases its own lock after the lock has moved.
+const pendingReplies = create<ReadonlyMap<string, symbol>>(() => new Map<string, symbol>())
 export const useDraftSending = (key: string) => pendingReplies(keys => keys.has(key))
 export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
   if (pendingReplies.getState().has(key)) return false
-  pendingReplies.setState(keys => new Set(keys).add(key), true)
+  const mine = Symbol(key)
+  pendingReplies.setState(keys => new Map(keys).set(key, mine), true)
   try { return (await send()) ?? false }
-  finally {
-    pendingReplies.setState(keys => {
-      const next = new Set(keys)
-      next.delete(key)
-      return next
-    }, true)
-  }
+  finally { pendingReplies.setState(keys => new Map([...keys].filter(([, holder]) => holder !== mine)), true) }
+}
+
+// First messages whose session does not exist yet, by the exact text handed to the store. The session is matched to its
+// send by that text: other sessions can be created or opened while the request is out.
+const firstSends = new Map<string, (sessionId: string) => void>()
+export function awaitSession(outgoing: string, onCreated: (sessionId: string) => void): () => void {
+  firstSends.set(outgoing, onCreated)
+  return () => { if (firstSends.get(outgoing) === onCreated) firstSends.delete(outgoing) }
+}
+/** Called by the store when a send has created its session, before that session is shown. */
+export function sessionCreatedFor(outgoing: string, sessionId: string): void { firstSends.get(outgoing)?.(sessionId) }
+
+/** The first message of a new chat creates its session partway through the send, and the composer on screen switches to
+ *  that session. What is being sent and its lock go along, so the message stays in view until the engine has it. */
+export function moveDraftSend(from: string, to: string): void {
+  moveDraft(from, to)
+  pendingReplies.setState(keys => {
+    const mine = keys.get(from)
+    if (!mine || keys.has(to)) return keys
+    const next = new Map(keys).set(to, mine)
+    next.delete(from)
+    return next
+  }, true)
 }

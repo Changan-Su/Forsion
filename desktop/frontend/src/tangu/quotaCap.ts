@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react'
 import { accountQuotaEpoch, modelMultiplierCapOf, modelTrialsOf, subscribeAccountQuota, subscribeAccountQuotaScope, type AccountQuotaView, type ModelTrials } from '../services/accountQuota'
 
-function useQuotaView(enabled: boolean): AccountQuotaView | null {
+export function useQuotaView(enabled: boolean): AccountQuotaView | null {
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
   const [scope, setScope] = useState(accountQuotaEpoch)
   useEffect(() => subscribeAccountQuotaScope(() => setScope(accountQuotaEpoch())), [])

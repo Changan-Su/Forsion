@@ -9,7 +9,7 @@ A plugin can add a mode to Tangu's Chat, next to the built-in Task, Direct chat 
 
 Plugin modes are enabled by default when `TANGU_PLUGIN_MODES` is unset. Setting it to `1` also enables them. Setting it to `0`, an empty string or any other value disables them. Restart the engine after changing the variable. The published desktop release 2.15.4 still requires `TANGU_PLUGIN_MODES=1` to enable plugin modes.
 
-While they are off, `modes` is ignored, `registerChatMode` registers nothing, the mode does not appear in the menu, and the cards the mode names do not appear either (see "Cards" below). Third-party plugins can add modes; the rules are the same for official and third-party plugins.
+While they are off, `modes` is ignored, `registerChatMode` registers nothing, the mode does not appear in the menu, and the cards the mode names do not appear either (see "Cards" below). Third-party plugins can add modes too. Only two things need a plugin signed by Forsion: naming the image and video tools in a mode, and letting old chats continue after an update.
 
 Full example: `extensions/forsion-study/` (the Study mode plugin).
 
@@ -43,7 +43,7 @@ A plugin can declare at most 4 modes. An unknown key or an invalid value drops t
 |---|---|---|
 | Rules | Add one contract section; the host puts it in a fixed place and labels which plugin added it | Change or turn off the identity, safety, approval or memory sections; go before them |
 | Sections it can turn off | `delivery` (delivery contract), `skills` (skill catalog), `workspace` (project instructions and environment) | Any other section |
-| Tools | Pick from the host's nameable list (read-only files, search, read documents, `web_search`, `ask_user`, `remember`, todos, date and math, and so on), plus tools this plugin registers | Write files, run commands, computer use, send messages, `web_fetch`; tools from other plugins, MCP or custom tools |
+| Tools | Pick from the host's nameable list (read-only files, search, read documents, `web_search`, `ask_user`, `remember`, todos, date and math, and so on), plus tools this plugin registers. Plugins signed by Forsion can also name `generate_image`, `edit_image` and `generate_video` | Write files, run commands, computer use, send messages, `web_fetch`; tools from other plugins, MCP or custom tools |
 | Approvals | Lower the ceiling (`readonly` or `auto-edit`) | Raise it; "allow everything" never applies inside a plugin mode |
 | Switches and entry points | None in this version | Plan, Ultra, multiple agents, external engines, automations, channels, voice, cloud |
 | Memory | Read this agent's memory; choose whether to write (`write: agent` writes only this agent's own memory) | Write project memory or the user portrait, scope entries to a device, remove the source mark |
@@ -57,6 +57,14 @@ If a mode relies on something only a newer engine has, set `"minEngine": "x.y.z"
 ### Declaration fingerprint
 
 The declaration, the full contract, the plugin version, `tangu-plugin.json` and the entry file make one fingerprint, stored on the chat when it is created. When a plugin update changes the fingerprint, older chats do not continue under the new declaration: they can be read, not continued, and the user is asked to start a new chat in that mode.
+
+Plugins signed by Forsion are the exception (desktop versions after 2.15.14): the mode button by the input box reads "Continue with the new version". One press moves the chat to the new version with its history intact. If the new version has more tools or a higher approval ceiling than this chat had, the first press only lists what was added, and the chat switches after the user confirms. A chat cannot switch while a reply is running, and never switches by itself.
+
+### Image and video tools
+
+Only plugins signed by Forsion can name `generate_image`, `edit_image` and `generate_video` (engine versions after 2.14.29). Creating images asks for no confirmation and keeps using the user's quota. `generate_video` only prepares a video card; nothing is filmed until the user presses Film on it, however loose the approval setting is.
+
+The engine decides whether a plugin is signed by Forsion from the signature of the installed package, each time the plugin starts; the contract file must be covered by the signature too. If the signature is missing or does not verify, the plugin counts as unsigned, and a mode that names any of these tools is not registered. Older engines do not know these names and do not register the mode either, so set `minEngine`.
 
 ### A chat's mode
 
@@ -73,10 +81,12 @@ ctx.tangu?.registerChatMode?.({
   composer: {
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
+    // ticket: 'above',                           // where unfilmed video cards sit: 'above' | 'view', see below
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
+    // side: { view: 'bench' },                   // open one of your views on the right when a chat is entered, see below
   },
   empty: { card: 'plugin:forsion-study:start' },
   terms: async (sessionId) => [{ term: 'Light reactions', def: 'Learning · next 12-24' }],
@@ -84,9 +94,14 @@ ctx.tangu?.registerChatMode?.({
 ```
 
 - Data only: you get no messages and no session handle. The declaration is checked on the spot and copied into frozen plain data; invalid fields are dropped and the host draws its defaults instead.
+- `icon` is a name from the plugin icon vocabulary (the one `ListItem.icon` uses). It shows in the mode menu and on the mode button under the message box; an unknown name gets the default icon. Desktop 2.15.14 and earlier only know `graduation-cap`.
 - Up to 4 `composer.quick` buttons. They only put text in the input box and focus it; they never send.
 - `terms(sessionId)` returns the glossary the host marks in replies. If you cannot read it, throw: the host records the failure and tries again after the next message, rather than treating it as "no terms".
 - Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
+
+- `composer.ticket`: where video cards that have not been filmed sit. Leave it out and they are at the end of the chat. `'above'` puts them above the input box. `'view'` says your view has a place for them: while it is on screen and shows a card of this chat with `ctx.media.mountVideo`, the cards are not repeated at the end of the chat, and the message only says "Video card · on the right". When the view is closed or covered they are at the end of the chat again, so the user always has a Film button.
+- `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. Moving to a chat of another mode closes the one on the right without counting as closed by the user; one the user put in the main area stays. It does not open by itself on phones.
+- Desktop 2.15.14 and earlier ignore both fields; the rest of the mode works as usual.
 
 ### Cards
 
@@ -100,6 +115,44 @@ ctx.tangu?.registerChatMode?.({
 ### Opening a new chat in your mode: `ctx.tangu.startChatMode(modeId, { draft })`
 
 Only modes declared by the engine plugin in your own package can be opened. `modeId` is the short id (`study`, not `plugin:…/study`). `draft` goes into the input box and is never sent; the user presses Enter. It never throws: when the mode is not available you get `{ ok: false, error }`.
+
+## Video and pictures: `ctx.media`
+
+Available in desktop versions after 2.15.14, only on the desktop app with its local engine. Check before using it: `ctx.media?.listVideos(sessionId)`.
+
+| Method | What it does |
+|---|---|
+| `videoModels()` | Video models that work right now, with the lengths, shapes, resolutions, number of clips and first / last frames each supports |
+| `listVideos(sessionId)` | Every video card in the chat, finished clips included |
+| `createVideo(sessionId, { prompt, params, firstFrame, lastFrame })` | Write a video card. Settings you leave out use the model's defaults; values it cannot do move to the nearest one it can, so read `params` of the result |
+| `updateVideo(sessionId, id, patch)` | Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed. A last frame needs a first frame, so removing the first removes both |
+| `dismissVideo(sessionId, id)` | Put a card that has not been filmed aside; the user can bring it back |
+| `videoFile(id, { clip } or { frame })` | The bytes of a finished clip or a first / last frame, as a `Blob` |
+| `subscribeVideos(sessionId, cb)` | Calls back once the cards are read and again on every change; returns a function that stops it |
+| `mountVideo(el, { sessionId, id }, { look })` | Put a card into your own view. The host draws all of it: description, settings, cost, Film, progress and the finished clip. A filmed card also shows in the chat, under the last reply before the card was made, or at the very top when there was none yet. `look: 'form'` is for your own input area, see below |
+| `listPictures(sessionId)` | Pictures the agent drew in this chat, one batch per request, oldest first |
+| `pictureFile(sessionId, id)` | The bytes of one picture, as a `Blob`. Rejects with `file_missing` when the file is gone or was changed |
+| `mountPicture(el, { sessionId, references, onSent })` | Put a picture form into your own view, drawn by the host: description, model, shape, number and Draw |
+
+- **A plugin cannot film.** Filming uses the user's quota, points or own API key, so only the user's own press on the Film button the host draws counts; clicks made by a script do not. Creating or changing a card films nothing.
+- Cards and models you get back carry no price or payment source, and do not say why a card was refused or a clip failed. To show the user what a card would cost, use `mountVideo`.
+- It only works in chats of your own mode. Other chats, and cards in other chats, are refused with `code: 'not_your_mode'`.
+- Frames are `{ data, name }`, where `data` is a PNG, JPEG or WebP data URL of up to 6 MB.
+- **A plugin cannot draw either.** The agent in your mode makes the pictures. When the user presses Draw on a `mountPicture` form, the host sends what the form says to the chat as the user's message, and the agent draws. As with Film, only the user's own press counts. All a plugin can add is up to four reference pictures; they are attached to that message, so show them next to the form.
+- A card with `look: 'form'` has no card background, first-frame thumbnail or Not now button. Its description is always editable and saved when the user pauses. Draw the frames yourself (`updateVideo`, `videoFile`). When the agent changes the description of a card the user has written on, its version is offered beside the user's own. What the user writes is kept until the card is filmed: it is still there after your view was closed, showed another card or could not save.
+- While you are still putting something on the card, such as a frame that is being uploaded, call `update({ sessionId, id, hold: true })` to keep Film off, and drop `hold` once it is there.
+- `onSent` is called after the message went out. The form may show another chat by then; the callback you gave when the user pressed is the one called, so tie it to its chat.
+- For a blank form, call `createVideo(sessionId, {})`. Until something is written on it, it only shows in your view.
+
+```js
+const media = ctx.media
+if (media) {
+  const card = await media.createVideo(sessionId, { prompt: 'City skyline at night, the camera pans slowly to the right', params: { duration: 5 } })
+  const slot = media.mountVideo(el, { sessionId, id: card.id })   // the user presses Film on this card
+}
+```
+
+Full types: `PluginMediaApi` in `desktop/frontend/src/amadeus/plugins/types.ts`.
 
 ## Memory
 

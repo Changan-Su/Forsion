@@ -16,6 +16,9 @@ import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
+import type { mountPluginVideo } from '@tangu/ui/views/chat2/videoSurface'
+import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
+import type { actOnTicket, quoteTicket, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -104,6 +107,8 @@ export interface TanguStartChatOptions {
   /** true = 直接送出(只对**插件自己捆绑包里**的 Agent 生效,宿主在 pluginStore 那层把关);
    *  false / 不给 = 只预填进输入框,由用户按回车。 */
   send?: boolean
+  /** Pictures for the input box, checked by pluginStore (shared/chatHandoff.ts). With any, the chat is only drafted. */
+  images?: import('../../../../shared/chatHandoff').ChatHandoffFile[]
   /** Explicit Chat Box selection; applied after Agent defaults and before draft/send. */
   modelId?: string
   thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
@@ -228,6 +233,11 @@ export interface UsageChatMatch {
   projectName: string | null
 }
 
+/** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
+export interface TanguVideoCards {
+  quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
+  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture
+}
 export interface TanguProbe {
   usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
   /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
@@ -286,6 +296,8 @@ export interface TanguProbe {
    *  modes = 候选的完整模式 id(只含本包引擎插件名下的),取引擎清单里有的第一个;一个都没有(闸关 / 没登记)→ ok: false。
    *  放行(只许本包的模式)在 pluginStore 那层。 */
   startChatMode?(o: { modes: string[]; draft?: string; alive: () => boolean }): Promise<TanguStartChatResult>
+  /** 只在有 Tangu 对话能力的宿主上给;用到时才装。没有 = 不给插件 ctx.media。 */
+  videoCards?(): Promise<TanguVideoCards>
   /** 把原生对话挂进插件自己的 DOM(2026-10-04+):一个(插件, 工作目录)接一条会话,本机记住、下次重连。
    *  只在有 Tangu 对话能力的宿主上给;台架假探针 / 旧宿主不给 = 插件退回 startChat。 */
   mountChat?(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount
@@ -424,7 +436,7 @@ export interface TanguHost {
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
-  installProbe(tangu: Pick<TanguProbe, 'askInChat'>): void
+  installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards'>): void
 }
 
 let probe: TanguProbe | null = null

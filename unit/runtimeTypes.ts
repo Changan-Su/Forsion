@@ -1,5 +1,6 @@
 /** Trusted local capabilities supplied by installed Forsion packages, never by the bare Unit. */
 import type { VaultFace } from '../desktop/electron/amadeus/ipc'
+import type { NotesLink } from './notesLink'
 
 export interface RuntimeContext {
   /** May be read-only and shared with other instances: write under dataDir, never here. */
@@ -48,6 +49,8 @@ export interface LocalRuntime {
   readProviders?(): Promise<unknown[]>
   /** The owner's account, on a runtime that hosts the cloud account bundle. */
   account?: { login(cloudUrl?: string): Promise<unknown>; logout(): Promise<unknown>; status(): Promise<unknown> }
+  /** Connecting the vault to the account's cloud notes, on the same runtime. */
+  notes?: NotesLink
   close(): Promise<void>
 }
 export type RuntimeFactory = (context: RuntimeContext) => LocalRuntime | Promise<LocalRuntime>

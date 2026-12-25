@@ -502,7 +502,13 @@ export function ActivityButton({ expanded }: { expanded: boolean }) {
   const popRef = useRef<HTMLDivElement | null>(null)
   const drop = useRef<Droplet | null>(null)
   const dropClosing = useRef(false)
-  const close = () => { setMini(null); setAnchor(null); setRecipient(null); scroll.current = 0; ref.current?.focus() }
+  const close = () => {
+    // 焦点还在小窗里才还给铃铛:信里的按钮把人带走时(资料页的模型菜单已经接过焦点),抢回来会把那个菜单关掉
+    const at = document.activeElement
+    const mine = !at || at === document.body || !!popRef.current?.contains(at)
+    setMini(null); setAnchor(null); setRecipient(null); scroll.current = 0
+    if (mine) ref.current?.focus()
+  }
   const dismiss = () => {
     const d = drop.current
     if (!d) { close(); return }
