@@ -16,7 +16,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 setLocaleGlobal('zh')
 const themeParams = new URLSearchParams(location.search)
 const dark = themeParams.has('dark')
-applyTheme(themeParams.get('theme') || 'lovable', themeParams.get('skin') || 'cream', themeParams.get('bg') || 'cream', dark ? 'dark' : 'light')
+applyTheme(themeParams.get('theme') || 'genesis-2', themeParams.get('skin') || 'cream', themeParams.get('bg') || 'cream', dark ? 'dark' : 'light')
 
 // ?points=off|on|out:额度已用尽的三态(没开积分 / 正在用积分 / 积分也用完了);?points=off&cards=0&balance=0 拍「充值积分」
 const pointsMode = themeParams.get('points')

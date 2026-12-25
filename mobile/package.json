@@ -59,6 +59,7 @@
     "emu:treecompare": "node scripts/uitree-compare.cjs",
     "test:nativebar": "./android/gradlew -p android :app:testDebugUnitTest --tests '*NativeChromeBarLayoutTest' --tests '*DockDropletTest' --tests '*NativeBannerTest'",
     "stage:phone": "node scripts/phone-stage.cjs",
+    "check:theme-upgrade": "node scripts/theme-upgrade.check.cjs",
     "time:send": "node scripts/send-timeline.cjs",
     "check:calendar-phone": "node scripts/calendar-phone.check.cjs",
     "check:calendar-create": "node scripts/calendar-create.check.cjs",

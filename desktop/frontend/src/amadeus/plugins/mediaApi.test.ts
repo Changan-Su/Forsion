@@ -7,6 +7,7 @@ import type { VideoModel, VideoQuote, VideoTicket } from '../../../../../tangu-a
 
 const api = vi.hoisted(() => ({
   listVideoTickets: vi.fn(), listVideoModels: vi.fn(), createVideoTicket: vi.fn(), quoteVideoTicket: vi.fn(), shootVideoTicket: vi.fn(), actOnVideoTicket: vi.fn(), videoTicketFile: vi.fn(),
+  listSessionPictures: vi.fn(), sessionPictureFile: vi.fn(),
 }))
 vi.mock('../../services/backendService', async (real) => ({ ...(await real<object>()), ...api }))
 vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '' }) }))
@@ -15,6 +16,8 @@ const { claimHostMount } = await import('@lcl/components')
 const V = await import('../../views/chat2/videoTickets')
 const { setLocaleGlobal } = await import('../../i18n')
 const { mountPluginVideo } = await import('../../views/chat2/videoSurface')
+const { mountPluginPicture } = await import('../../views/chat2/PictureForm')
+const { useApp } = await import('../../stores/appStore')
 
 const ID = 'vt_0123456789abcdef0123'
 const ticket = (over: Partial<VideoTicket> = {}): VideoTicket => ({
@@ -26,7 +29,7 @@ const model = (over: Partial<VideoModel> = {}): VideoModel => ({ id: 'wan', name
 const quote: VideoQuote = { params: ticket().params, adjusted: [], estimate: { source: 'points', points: 12 }, quote: { id: 'q1', expiresAt: '' }, options: { model: [], duration: [], resolution: [], count: [] } }
 
 let live: boolean, offs: Array<() => void>, el: HTMLDivElement
-const make = (engines = ['studio-engine']) => createMediaApi({ cards: async () => ({ ...V, mount: mountPluginVideo }), alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
+const make = (engines = ['studio-engine']) => createMediaApi({ cards: async () => ({ ...V, mount: mountPluginVideo, mountPicture: mountPluginPicture }), alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -41,7 +44,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => { offs.forEach((f) => f()) }); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('没有开拍、报价、恢复这类口', () => {
-  expect(Object.keys(make()).sort()).toEqual(['createVideo', 'dismissVideo', 'listVideos', 'mountVideo', 'subscribeVideos', 'updateVideo', 'videoFile', 'videoModels'])
+  expect(Object.keys(make()).sort()).toEqual(['createVideo', 'dismissVideo', 'listPictures', 'listVideos', 'mountPicture', 'mountVideo', 'pictureFile', 'subscribeVideos', 'updateVideo', 'videoFile', 'videoModels'])
 })
 it('单子里没有钱:扣费来源、报价、被拒的原因、重试原因、改动记号、版本号都不给', () => {
   const got = forPlugin(ticket({ state: 'draft', notice: { code: 'insufficient', message: 'no quota' }, trouble: 'x', revised: ['duration'], notWaiting: true, quote, estimate: quote.estimate } as never))
@@ -131,7 +134,96 @@ it('读不到单子(引擎一时没应)不当成没有:已经画着的留着', a
   api.listVideoTickets.mockRejectedValue(new Error('offline'))
   m.update({ sessionId: 's1', id: ID }); await settle()
   expect(el.querySelector('[data-video-placed]')).not.toBeNull()
+  m.update({ sessionId: 's1', id: 'vt_ffffffffffffffffffff' }); await settle()
+  expect(el.querySelector('[data-video-placed]'), '换成的那张还没读到:不留着旧的,免得在旧的上面开拍').toBeNull()
+  api.listVideoTickets.mockResolvedValue({ tickets: [ticket({ id: 'vt_ffffffffffffffffffff' })], models: [model()], canShoot: true })
+  await settle(1100); await settle()
+  expect(el.querySelector('[data-video-placed="vt_ffffffffffffffffffff"]'), '自己再读').not.toBeNull()
   api.listVideoTickets.mockRejectedValue(Object.assign(new Error('x'), { code: 'not_your_mode' }))
-  m.update({ sessionId: 's1', id: ID }); await settle()
+  m.update({ sessionId: 'task', id: ID }); await settle()
   expect(el.querySelector('[data-video-placed]')).toBeNull()
+})
+
+const PNG = 'data:image/png;base64,iVBORw0KGgo='
+it('画过的图:带本包引擎插件的 id,只抄列出来的字段', async () => {
+  api.listSessionPictures.mockResolvedValue({ batches: [{ id: 'c1', createdAt: 5, prompt: '海', edited: false, ratio: '16:9', secret: 1, pictures: [{ id: 'm~0', name: 'a.png', mime: 'image/png', path: '/w/a.png', sha256: 'x' }] }] })
+  expect(await make().listPictures('s1')).toEqual([{ id: 'c1', createdAt: 5, prompt: '海', edited: false, ratio: '16:9', pictures: [{ id: 'm~0', name: 'a.png', mime: 'image/png', path: '/w/a.png' }] }])
+  expect(api.listSessionPictures.mock.calls[0].slice(1)).toEqual(['s1', ['studio-engine']])
+  api.sessionPictureFile.mockResolvedValue(new Blob(['x']))
+  await make().pictureFile('s1', 'm~0')
+  expect(api.sessionPictureFile.mock.calls[0].slice(1)).toEqual(['s1', 'm~0', ['studio-engine']])
+})
+it('图片单子:脚本点「画」不算;真人点了才往这条对话发一条,写的是单子上的,参考图跟着发', async () => {
+  const send = vi.fn(async (..._a: unknown[]) => true), onSent = vi.fn()
+  useApp.setState({ send, modelsResp: { models: [{ id: 'draw-1', name: 'Draw One', modelType: 'image_gen' }, { id: 'draw-2', name: 'Draw Two', modelType: 'image_gen' }], imageModelId: 'draw-2' }, configBySession: {} } as never)
+  const handle = make().mountPicture(el, { sessionId: 's1', onSent })
+  await settle()
+  const button = () => el.querySelector<HTMLButtonElement>('[data-picture-draw]')!, area = el.querySelector('textarea')!
+  expect([button().disabled, button().textContent, el.querySelector('[data-video-param="picture-model"]')?.textContent]).toEqual([true, '画 1 张', 'Draw Two'])
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '潮水退下去'); area.dispatchEvent(new Event('input', { bubbles: true })) })
+  handle.update({ sessionId: 's1', references: [{ data: PNG, name: 'sea.png' }], onSent }); await settle()
+  expect(area.value, '换参考图不丢写的字').toBe('潮水退下去')
+  await act(async () => { button().click(); button().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+  expect(send).not.toHaveBeenCalled()
+  await act(async () => { button().dispatchEvent(Object.defineProperty(new MouseEvent('click', { bubbles: true }), 'isTrusted', { value: true })) }); await settle()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send.mock.calls[0][0]).toBe('照附件里的图画 1 张，画幅 16:9：\n潮水退下去')
+  expect(send.mock.calls[0][1]).toEqual([{ name: 'sea.png', mimeType: 'image/png', data: 'iVBORw0KGgo=', size: 8 }])
+  expect(send.mock.calls[0][5]).toBe('s1')
+  expect([onSent.mock.calls, area.value]).toEqual([[[{ prompt: '潮水退下去', ratio: '16:9', count: 1 }]], ''])
+})
+it('图片单子:没发出去时字还在;不是自己的会话不画;坏的参考图当场拒', async () => {
+  useApp.setState({ send: vi.fn(async () => false), modelsResp: { models: [{ id: 'draw-1', modelType: 'image_gen' }] }, configBySession: {} } as never)
+  const media = make(), h = media.mountPicture(el, { sessionId: 's2' })
+  await settle()
+  const area = el.querySelector('textarea')!
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '海'); area.dispatchEvent(new Event('input', { bubbles: true })) })
+  await act(async () => { el.querySelector('[data-picture-draw]')!.dispatchEvent(Object.defineProperty(new MouseEvent('click', { bubbles: true }), 'isTrusted', { value: true })) }); await settle()
+  expect([area.value, el.querySelector('[role="alert"]')?.textContent]).toEqual(['海', '没有发出去，再点一次。'])
+  for (const references of [[{ data: 'https://example.com/a.png' }], [{ data: 'data:image/svg+xml;base64,AA==' }], Array(5).fill({ data: PNG })]) expect(() => h.update({ sessionId: 's2', references })).toThrow()
+  api.listVideoTickets.mockRejectedValue(Object.assign(new Error('no'), { code: 'not_your_mode' }))
+  h.update({ sessionId: 'task' }); await settle()
+  expect(el.querySelector('textarea')).toBeNull()
+})
+it('form 样式的单子挂着时,这条对话算「正摆在插件视图里」;撤下就不算', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined) // 没有它就当看得见;真的看不看得见在真窗口里测
+  const seen: boolean[] = []
+  const { createRoot } = await import('react-dom/client'), React = await import('react')
+  const probe = createRoot(document.createElement('div'))
+  const Probe = () => { seen.push(V.useInView('s1')); return null }
+  await act(async () => probe.render(React.createElement(Probe)))
+  const h = make().mountVideo(el, { sessionId: 's1', id: ID }, { look: 'form' })
+  await settle()
+  expect([seen.at(-1), !!el.querySelector('[data-video-form]'), !!el.querySelector('[data-video-card]')]).toEqual([true, true, false])
+  await act(async () => h.dispose())
+  expect(seen.at(-1)).toBe(false)
+  await act(async () => probe.unmount())
+})
+it('订阅:第一次没读到就再读,读到了照常叫', async () => {
+  api.listVideoTickets.mockRejectedValueOnce(new Error('offline'))
+  const cb = vi.fn(), off = make().subscribeVideos('s1', cb)
+  await settle(10)
+  expect(cb).not.toHaveBeenCalled()
+  await settle(1100)
+  expect(cb).toHaveBeenCalledTimes(1)
+  off()
+})
+it('图片单子:发到一半换到别的会话,结果记在按下去的那条上;回来还是「正在发」,不能再点一次', async () => {
+  let go = (_ok: boolean): void => {}
+  const send = vi.fn(() => new Promise<boolean>((r) => { go = r })), first = vi.fn(), second = vi.fn()
+  useApp.setState({ send, modelsResp: { models: [{ id: 'draw-1', modelType: 'image_gen' }] }, configBySession: {} } as never)
+  const h = make().mountPicture(el, { sessionId: 'a', onSent: first })
+  await settle()
+  const area = () => el.querySelector('textarea')!, draw = () => el.querySelector<HTMLButtonElement>('[data-picture-draw]')!
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area(), '海'); area().dispatchEvent(new Event('input', { bubbles: true })) })
+  await act(async () => { draw().dispatchEvent(Object.defineProperty(new MouseEvent('click', { bubbles: true }), 'isTrusted', { value: true })) })
+  h.update({ sessionId: 'b', onSent: second }); await settle()
+  expect(area().value).toBe('')
+  h.update({ sessionId: 'a', onSent: first }); await settle()
+  expect([area().value, draw().disabled]).toEqual(['海', true])
+  h.update({ sessionId: 'b', onSent: second }); await settle()
+  await act(async () => go(true)); await settle()
+  expect([send.mock.calls.length, first.mock.calls.length, second.mock.calls.length]).toEqual([1, 1, 0])
+  h.update({ sessionId: 'a', onSent: first }); await settle()
+  expect(area().value, '发出去了就清空').toBe('')
 })

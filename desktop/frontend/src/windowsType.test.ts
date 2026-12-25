@@ -30,7 +30,7 @@ describe('Windows small UI type', () => {
 
   it('keeps scale local, replays strength changes and removes inactive overrides', () => {
     const root = document.documentElement
-    root.dataset.theme = 'lovable'
+    root.dataset.theme = 'genesis-2'
     root.style.setProperty('--ui-font-meta', '12px')
     const key = 'forsion_windows_type_strength'
     localStorage.setItem(key, 'bad-value')
