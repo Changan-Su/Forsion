@@ -52,8 +52,9 @@ export interface ChatModeRender {
   views?: Array<'document'>
   process?: 'inline' | 'folded'
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
-  /** ticket: 'above' = 这条对话还没拍的生成单放在输入区上方,不进对话末尾的卡片堆。 */
-  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' }
+  /** 这条对话还没拍的生成单放哪。'above' = 输入区上方,不进对话末尾的卡片堆;'view' = 你的视图正摆着单子
+   *  (ctx.media.mountVideo)时对话里不重复出,视图没开着、没露出来时照常进卡片堆。 */
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view' }
   surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string } }
   empty?: { card: string }
   /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
@@ -144,7 +145,7 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     if (Array.isArray(c.quick)) body.composer.quick = c.quick
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
-    if (c.ticket === 'above') body.composer.ticket = 'above'
+    if (c.ticket === 'above' || c.ticket === 'view') body.composer.ticket = c.ticket
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {

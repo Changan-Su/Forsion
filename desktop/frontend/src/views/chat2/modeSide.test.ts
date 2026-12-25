@@ -91,3 +91,28 @@ it('用户自己把它放在主区:不抢过去,只跟着换会话;主区还开�
   expect(open).not.toHaveBeenCalled()
   expect(localStorage.getItem('tangu.modeSideClosed.s2')).not.toBeNull()
 })
+
+it('换到别的模式的对话:右侧那份跟着收起,不算用户关的,回来照开;用户放在主区的不动', async () => {
+  const controls = { close: vi.fn((_t: string, _o?: { collapse?: boolean }) => panels([])), replace: () => 0 }
+  const closeLeaf = vi.fn((id: string) => panels((useWorkspace.getState().api!.panels as Array<{ id: string }>).filter((p) => p.id !== id)))
+  usePluginStore.setState({ viewControls: controls as never }); useWorkspace.setState({ closeLeaf } as never)
+  await show('s1')
+  await show('task', null); await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  expect(controls.close.mock.calls).toEqual([[VIEW, { collapse: true }]])
+  await show('s1')
+  expect(open, '没记成用户关的').toHaveBeenCalledTimes(2)
+  const main = { id: 'm1', params: { __type: VIEW, __loc: 'main' } }
+  panels([main, { id: 'p1', params: { __type: VIEW, __loc: 'right' } }])
+  await show('task', null)
+  expect(closeLeaf.mock.calls).toEqual([['p1']])
+  expect(controls.close).toHaveBeenCalledTimes(1)
+  usePluginStore.setState({ viewControls: null })
+})
+it('切了 Space、插件撤下:不去收', async () => {
+  const controls = { close: vi.fn(), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  await show('s1'); space.id = 'home'; await show('task', null); space.id = 'tangu'
+  await show('s1'); unregisterView(VIEW); await show('task', null)
+  expect(controls.close).not.toHaveBeenCalled()
+  usePluginStore.setState({ viewControls: null })
+})

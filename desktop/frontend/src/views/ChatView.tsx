@@ -51,7 +51,8 @@ import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
 import { VideoStrip } from './chat2/VideoCards'
 import { useModeSide } from './chat2/modeSide'
-import { pendingVideoCardsOf, useVideoTicketDriver } from './chat2/videoTickets'
+import { CHAT_TOP, pendingVideoCardsOf, useInView, useVideoTicketDriver } from './chat2/videoTickets'
+import { TicketsInModeView, VideoTickets } from './chat2/VideoCards'
 import { SessionPeekHost } from '../components/ChatWikiLink'
 import { RunStatsLine } from './chat2/RunStatsLine'
 import { SessionTraceLines, useSessionTraces } from '../components/SessionTraces'
@@ -426,6 +427,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // 视频确认卡:单子在引擎里,这里读列表、算每张画在哪条消息下面
   const videos = useVideoTicketDriver(activeId, cardRows, !!running, childIdsOf)
   const pendingVideos = useMemo(() => pendingVideoCardsOf(videos), [videos])
+  // 建单时还没有回答的片子画在对话最前面;一句话都没有的对话也画。没翻到头时不画:那时「前面没有回答」只是没加载
+  const topVideos = !!activeId && !transcript.hasEarlier && !waitingForTail && [...videos.places.values()].includes(CHAT_TOP)
   const pendingCreations = useMemo(() => (activeId && creationCardsSupported() && !sessionInCreation ? pendingCreationCardsOf(cardRows, activeId) : []), [cardRows, activeId, taskHandledV, sessionInCreation])
   // 对话末尾那一行任务清单:只放这一轮的(在跑那条回答自己的;没在跑时最后一条回答还没做完的),其余几份在各自回答里收成一行。见 tailTodo.ts
   const tailTodo = useMemo(() => tailTodoOf(activeMessages, running, isHiddenInList), [activeMessages, running])
@@ -481,6 +484,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const modeRender = useModeRender(activeId)
   // 生成单放哪:模式声明了 composer.ticket 的放输入区上方,其余在对话末尾的卡片堆
   const videosAbove = modeRender.composer?.ticket === 'above'
+  const viewShowsTicket = useInView(activeId)
+  const videosInView = modeRender.composer?.ticket === 'view' && viewShowsTicket
   const modeList = useApp(state => state.pluginModes)
   const registered = useKnownModeRenders()
   const learning = registered.find(m => m.id === 'plugin:study/study' && m.empty)
@@ -1088,9 +1093,9 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     ...pendingTasks,
     ...pendingHuman.map((h) => (h.agentName || !chatAgentName ? h : { ...h, agentName: chatAgentName })), // 同流里那张的署名
     ...pendingCreations,
-    ...(videosAbove ? [] : pendingVideos),
+    ...(videosAbove || videosInView ? [] : pendingVideos),
     ...museCards.map((card) => ({ kind: 'muse-card' as const, id: `muse-card:${card.id}`, messageId: '', card })),
-  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, pendingVideos, videosAbove, museCards, chatAgentName])
+  ], [engineNotices, composerEngine, runAgentSlug, pendingApprovals, childApprovals, museApprovals, pendingTasks, pendingHuman, pendingCreations, pendingVideos, videosAbove, videosInView, museCards, chatAgentName])
   // 卡片堆进退场只给「刚发生的」:同一个会话里从没有到有、从有到没有;换会话、恢复的直接出现 / 消失
   const deckShown = useDeckPresence(deckItems, activeId ?? '')
   const videoShown = useDeckPresence<DeckItem>(videosAbove ? pendingVideos : NO_VIDEOS, activeId ?? '')
@@ -1257,9 +1262,11 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             {/* data-has-messages:样式靠它认「流里画着消息气泡」(短会话贴着输入区排,见 chat2.css)。只有总结卡 / 系统行、其余都不进列表的
                 会话不算 —— 对齐原来的 `:has(> .t2-asst, > .t2-userwrap)`。
                 别改回 `:has(…)` 再接 `> :first-child`:那种写法让页面上**任何地方**插入 / 移除一个元素都把整段对话的样式重算一遍。 */}
-            <div className="t2-stream-inner" data-has-messages={anyShown ? '' : undefined}>
+            <TicketsInModeView.Provider value={videosInView}>
+            <div className="t2-stream-inner" data-has-messages={anyShown || topVideos ? '' : undefined}>
             {transcript.hasEarlier && !canvasOn && <button type="button" className="t2-history-page" onClick={transcript.earlier}>{t('chat.history.earlier')}</button>}
             {hasMessages && <ChildFromLine session={activeSession} />}
+            {topVideos && <VideoTickets messageId={CHAT_TOP} sessionId={activeId!} />}
             {dm && hasMessages && !waitingForTail && !transcript.hasEarlier && !canvasOn && <DmHero slug={dmSlug} />}
             {!hasMessages || waitingForTail ? (
               // 空状态本身不在流里(见下面 .t2-chat-col 直属的那份):流只占输入框以上,
@@ -1372,6 +1379,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             {dmSlug === 'muse' && activeId && anyShown && !canvasOn && !transcript.hasNewer && <QuotaPauseLine sessionId={activeId} />}
             {!params.childSurface && <div ref={setQuotaTailHost} className="t2-thread-quota-slot" />}
             </div>
+            </TicketsInModeView.Provider>
           </div>
           <JumpToBottom key={activeId || ''} setter={jumpSetter} title={t('chat.jumpToBottom')} replies={replyCount} onClick={() => { transcript.reset(); scrollToBottom(true) }} />
           {/* 划线条(全应用同一条,components/selectionBar):这里接管「带去对话」那一格 —— 引用 / 顺便问(10-18 起「在侧栏提问」并进顺便问,开在右边那块面板),
@@ -1432,7 +1440,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
       {/* 空状态优先保持 view 居中;空间不足时按 composer 实高向上避让,小高度逐级精简。 */}
       {/* 历史读失败也是「没消息」:会话列表里带着最后一句话的就不是没聊过,不出初次招呼 */}
       {!hasMessages && !historyLoading && !canvasOn && dm && !activeSession?.last_line && <DmEmpty slug={dmSlug} />}
-      {!hasMessages && !historyLoading && !canvasOn && !dm && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined}>
+      {!hasMessages && !historyLoading && !canvasOn && !dm && !topVideos && <EmptyState2 center={freshCenter} rise={freshRise} compact={!!params.miniSurface} title={params.miniSurface ? t('mini.chatHint') : studioChat ? t('studio.chatTitle') : undefined} subtitle={studioChat ? t(studioRoot ? 'studio.chatHint' : 'studio.chooseProject') : undefined}>
         {modeRender.empty && !params.miniSurface ? (fallback: ReactNode) => <EmptyModeCard cardKey={modeRender.empty!.card} sessionId={activeId} cwd={mvCfg.cwd} fallback={fallback} />
           : showEntry && entry ? (fallback: ReactNode) => <>{fallback}<button type="button" className="btn sm" style={{ pointerEvents: 'auto' }} onClick={() => void useApp.getState().newModeSession(entry.id)}>{entry.name[document.documentElement.lang.startsWith('zh') ? 'zh' : 'en']} · {t('input.mode.newChat')}</button></> : undefined}
       </EmptyState2>}

@@ -124,8 +124,11 @@ export function ticketIdsIn(events: ToolEvent[] | undefined): string[] {
   const ids = (events || []).flatMap((e) => (e.name === 'generate_video' && e.done && !e.isError ? [VIDEO_TICKET_ID_RE.exec(e.result || '')?.[0] || ''] : []))
   return [...new Set(ids.filter(Boolean))]
 }
+/** 「画在对话最前面」的位置名(不是哪条消息的 id)。对话还没翻到头时不画,ChatView 判。 */
+export const CHAT_TOP = ':top'
 /** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。
- *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面:片子花了钱,插件停用后也要找得到。 */
+ *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面;那之前没有回答就画在对话最前面:
+ *  片子花了钱,插件停用后也要找得到。 */
 export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[]): Map<string, string> {
   const at = new Map<string, string>(), child = new Map<string, string>()
   for (const m of rows) {
@@ -135,7 +138,7 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
   }
   const out = new Map<string, string>()
   for (const t of tickets) {
-    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id : undefined)
+    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id ?? CHAT_TOP : undefined)
     if (m) out.set(t.id, m)
   }
   return out
@@ -144,9 +147,28 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
 export const isShooting = (t: VideoTicket): boolean => t.state === 'shooting'
 /** 还在等你点、没过 7 天的,进卡片堆。 */
 export const isOpen = (t: VideoTicket, now = Date.now()): boolean => t.state === 'draft' && now - t.openedAt <= VIDEO_TICKET_TTL_MS
+/** 什么都没写、也没放首帧。对话里没有哪条消息提过的(插件为了画一张空单子建的)哪儿都不出:拍不了,也没人在等它。 */
+export const isBlank = (t: VideoTicket): boolean => !t.prompt && !t.frames.first
 export interface PendingVideo { kind: 'video'; id: string; messageId: string; ticket: VideoTicket }
 export const pendingVideoCardsOf = (v: SessionVideos, now = Date.now()): PendingVideo[] =>
-  v.tickets.filter((t) => isOpen(t, now)).map((ticket) => ({ kind: 'video', id: `video:${ticket.id}`, messageId: v.places.get(ticket.id) ?? '', ticket }))
+  v.tickets.filter((t) => isOpen(t, now) && (!isBlank(t) || v.places.has(t.id))).map((ticket) => ({ kind: 'video', id: `video:${ticket.id}`, messageId: v.places.get(ticket.id) ?? '', ticket }))
+
+// ── 单子正摆在插件的视图里 ──
+/** 会话 → 有几处正看得见地摆着它没拍的单子(ctx.media.mountVideo)。 */
+const inView = new Map<string, number>()
+export function holdInView(sessionId: string): () => void {
+  inView.set(sessionId, (inView.get(sessionId) ?? 0) + 1)
+  emit()
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    const n = (inView.get(sessionId) ?? 1) - 1
+    if (n > 0) inView.set(sessionId, n); else inView.delete(sessionId)
+    emit()
+  }
+}
+export const useInView = (sessionId: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!sessionId && inView.has(sessionId))
 
 const SHOOTING_MS = 3_000
 const OPEN_MS = 30_000
@@ -205,5 +227,5 @@ export function watchVideos(sessionId: string, cb?: () => void): () => void {
 export function resetVideoTickets(): void {
   for (const w of watching.values()) clearInterval(w.timer)
   watching.clear()
-  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); focused = null; writeFirst = null
+  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); inView.clear(); focused = null; writeFirst = null
 }

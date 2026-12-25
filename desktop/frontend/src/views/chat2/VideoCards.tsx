@@ -7,7 +7,7 @@
  *   - 回车不算点,脚本模拟的点击也不算(lib/userPress)。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
  *   - 「再来一条」「改一改」「接着拍下一段」都只是再出一张卡。
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ArrowDown, ChevronDown, CircleAlert, Clapperboard, Play, RefreshCw, RotateCcw, SlidersHorizontal, StepForward, X } from 'lucide-react'
 import { openMenu, type SheetMenu } from '@lcl/engine'
 import { FOLLOW_FRAME, type VideoClipView, type VideoEstimate, type VideoOption, type VideoParams, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
@@ -46,6 +46,11 @@ registerMessages({
   'video.starting': { zh: '正在开拍…', en: 'Starting…' },
   'video.dismiss': { zh: '不拍了', en: 'Not now' },
   'video.editPrompt': { zh: '改描述', en: 'Edit the description' },
+  'video.theirs': { zh: 'Agent 把描述改成了：', en: 'The agent changed the description to:' },
+  'video.theirs.use': { zh: '换成这个', en: 'Use this' },
+  'video.theirs.keep': { zh: '留着我写的', en: 'Keep mine' },
+  'video.formEmpty': { zh: '描述画面和镜头怎么动', en: 'Describe the scene and how the camera moves' },
+  'video.inView': { zh: '视频卡 · 在右边', en: 'Video card · on the right' },
   'video.promptEmpty': { zh: '写一写画面和镜头怎么动', en: 'Describe the scene and how the camera moves' },
   'video.frame.first': { zh: '首帧', en: 'First frame' },
   'video.frame.alt': { zh: '首帧画面', en: 'First frame of the video' },
@@ -210,7 +215,7 @@ export function videoWhy(ticket: VideoTicket, t: Tr): string {
   return t('video.revised', { what: parts.length === 1 ? parts[0] : parts.slice(0, -1).join(t('video.list.sep')) + t('video.list.and') + parts[parts.length - 1] })
 }
 
-function Chip({ label, name, id, disabled, menu }: { label: string; name: string; id: string; disabled?: boolean; menu?: () => SheetMenu }) {
+export function Chip({ label, name, id, disabled, menu }: { label: string; name: string; id: string; disabled?: boolean; menu?: () => SheetMenu }) {
   const [open, setOpen] = useState(false)
   const dismiss = useRef<(() => void) | null>(null)
   useEffect(() => () => dismiss.current?.(), [])
@@ -229,12 +234,17 @@ function Chip({ label, name, id, disabled, menu }: { label: string; name: string
 }
 
 const HOT_MS = 350
-export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; sessionId: string }) {
+/** 描述停笔多久就存一次(form 样式)。 */
+const SAVE_MS = 600
+/** form:摆在插件视图里的那种(ctx.media.mountVideo 的 look: 'form')。描述一直可写、边写边存,没有卡底、缩略图和「不拍了」;
+ *  报价、开拍和卡是同一份代码。 */
+export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: VideoTicket; sessionId: string; form?: boolean }) {
   const { t } = useI18n()
   const { armed } = useContext(ChoiceDeck)
   const { models, canShoot } = useSessionVideos(sessionId)
   const quote = useTicketQuote(ticket)
-  const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first ? 'frames/first' : null, ticket.frames.first?.version)
+  const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first && !form ? 'frames/first' : null, ticket.frames.first?.version)
+  const draft = ticket.state === 'draft' // form 里刚开拍、插件还没换上新单子的那一下不是
 
   // 改动排队发:连点两档时后一次在前一次的结果上改
   const chain = useRef<Promise<unknown>>(Promise.resolve())
@@ -259,7 +269,7 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
   const askNow = useRef(ask)
   askNow.current = ask
   // 没有对得上这个版本的报价(刚出卡、别处改过):自己去报。失败停在原地给「再算一次」,不循环
-  const needsQuote = canShoot && !quote
+  const needsQuote = draft && canShoot && !quote
   useEffect(() => { if (needsQuote) void askNow.current() }, [needsQuote, ticket.rev])
   useEffect(() => {
     if (!quote?.quote) return
@@ -269,10 +279,12 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
   }, [quote]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 描述 ──
-  const [text, setText] = useState<string | null>(() => (canShoot && takeWriteFirst(ticket.id) ? ticket.prompt : null))
+  const [text, setText] = useState<string | null>(() => (form || (canShoot && takeWriteFirst(ticket.id)) ? ticket.prompt : null))
   const [saving, setSaving] = useState<string | null>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const editing = text !== null
+  const written = useRef(text)
+  written.current = text
   const prompt = (editing ? text : saving ?? ticket.prompt).trim()
   useLayoutEffect(() => {
     const el = area.current
@@ -282,12 +294,41 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
   }, [text])
   useEffect(() => {
     const el = area.current
-    if (!editing || !el) return
+    if (form || !editing || !el) return
     el.focus({ preventScroll: true })
     el.setSelectionRange(el.value.length, el.value.length)
-  }, [editing])
+  }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // form:边写边存。known = 上次知道单子上写着什么,sent = 这里存过的几版;单子变成了别的、又不是自己存的 = Agent 改的
+  const known = useRef(ticket.prompt)
+  const sent = useRef(new Set<string>())
+  const [theirs, setTheirs] = useState<string | null>(null)
+  const save = async (): Promise<boolean> => {
+    const next = (written.current ?? '').trim()
+    if (next === known.current) return true
+    const before = known.current
+    known.current = next
+    sent.current.add(next)
+    const ok = await ask({ prompt: next }, true)
+    if (!ok && known.current === next) known.current = before
+    return ok
+  }
+  const saveNow = useRef(save)
+  saveNow.current = save
+  useEffect(() => {
+    if (!form || ticket.prompt === known.current || sent.current.has(ticket.prompt)) return
+    sent.current.clear()
+    const clean = (written.current ?? '').trim() === known.current
+    known.current = ticket.prompt
+    if (clean) { setText(ticket.prompt); setTheirs(null) } else setTheirs(ticket.prompt) // 正写着:先放在旁边
+  }, [form, ticket.prompt])
+  useEffect(() => {
+    if (!form || !draft || theirs !== null || (text ?? '').trim() === known.current) return
+    const timer = setTimeout(() => void saveNow.current(), SAVE_MS)
+    return () => clearTimeout(timer)
+  }, [form, draft, text, theirs])
   const commit = (): void => {
     if (text === null) return
+    if (form) { if (theirs === null) void save(); return }
     const next = text.trim()
     setText(null)
     if (next === ticket.prompt || !next) return
@@ -296,7 +337,7 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
     void ask({ prompt: next }, true).then((ok) => { if (!alive.current) return; setSaving(null); if (!ok) setText((now) => now ?? next) })
   }
   const unsaved = useRef<string | null>(null)
-  unsaved.current = editing && prompt && prompt !== ticket.prompt ? prompt : null
+  unsaved.current = draft && editing && theirs === null && prompt && prompt !== ticket.prompt ? prompt : null
   useEffect(() => () => { if (unsaved.current) void quoteTicket(sessionId, ticket.id, { prompt: unsaved.current }).catch(surface) }, [sessionId, ticket.id]) // 翻到别的卡时正写着:照存
 
   // ── 参数 ──
@@ -310,7 +351,7 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
       run: () => { if (o.value !== params[key]) change({ [key]: o.value }) },
     })) }],
   })
-  const off = !canShoot || !quote
+  const off = !draft || !canShoot || !quote
   const modelName = (id: string): string => models.find((m) => m.id === id)?.name ?? (id === ticket.params.model ? ticket.modelName : id)
 
   // ── 预计与开拍 ──
@@ -321,15 +362,18 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
   useEffect(() => { const timer = setTimeout(() => setHotKey(estKey), HOT_MS); return () => clearTimeout(timer) }, [estKey]) // 预计刚变:先让人看见,再收点击
   const [starting, setStarting] = useState(false)
   const payable = !!est && (est.source === 'own_key' || !!quote?.quote)
-  const ready = canShoot && armed && payable && hotKey === estKey && !!prompt && !starting
+  const ready = draft && canShoot && armed && payable && hotKey === estKey && !!prompt && !starting && theirs === null
   const shoot = async (): Promise<void> => {
     if (!ready) return
     setStarting(true)
+    const onScreen = JSON.stringify([prompt, ticket.params, ticket.frames])
     try {
+      if (form && !(await save())) return // 没存上:不拿旧的描述去拍,原因已经写在卡上
       await chain.current // 刚写完描述就点:等它存上(描述不影响预计)
       const now = videosOf(sessionId).tickets.find((x) => x.id === ticket.id)
       const paid = now && quoteOf(now)
       if (!now || !paid || JSON.stringify(paid.estimate) !== estKey) return // 等的工夫预计变了:不算点过
+      if (JSON.stringify([now.prompt, now.params, now.frames]) !== onScreen) throw Object.assign(new Error('changed'), { code: 'changed' }) // 拍的必须是点下去时屏幕上那一版
       await shootTicket(sessionId, now.id, now.rev, paid.quote?.id ?? null)
       if (alive.current) setError(null)
     } catch (e) {
@@ -342,6 +386,48 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
   const dismiss = (): void => { setLeaving(true); actOnTicket(sessionId, ticket.id, 'dismiss').catch((e) => { setLeaving(false); setError(e) }) }
 
   const refused = error ? say(error) : ticket.notice ? say(ticket.notice) : ''
+  const chips = (
+    <div className="t2v-chips">
+      <Chip id="model" name={t('video.param.model')} label={modelName(params.model)} disabled={off} menu={menuOf(t('video.param.model'), quote?.options.model ?? [], modelName, 'model')} />
+      <Chip id="duration" name={t('video.param.duration')} label={seconds(params.duration, t)} disabled={off} menu={menuOf(t('video.param.duration'), quote?.options.duration ?? [], (n) => seconds(n, t), 'duration')} />
+      {params.ratio === FOLLOW_FRAME
+        ? <Chip id="ratio" name={t('video.param.ratio')} label={t('video.val.follow')} />
+        : <Chip id="ratio" name={t('video.param.ratio')} label={params.ratio} disabled={off || !model} menu={menuOf(t('video.param.ratio'), (model?.capabilities.ratios ?? []).map((value) => ({ value, estimate: null })), (r) => r, 'ratio')} />}
+      <Chip id="resolution" name={t('video.param.resolution')} label={sharpness(params.resolution)} disabled={off} menu={menuOf(t('video.param.resolution'), quote?.options.resolution ?? [], sharpness, 'resolution')} />
+      <Chip id="count" name={t('video.param.count')} label={clips(params.count, t)} disabled={off} menu={menuOf(t('video.param.count'), quote?.options.count ?? [], (n) => clips(n, t), 'count')} />
+    </div>
+  )
+  const cost = (
+    <span className="t2v-est" data-video-estimate={est?.source ?? ''} data-short={est?.source === 'insufficient' || undefined}>
+      {!canShoot ? t('video.viewOnly') : est ? estimateText(est, t) : settling || needsQuote && !error ? t('video.est.loading') : ''}
+    </span>
+  )
+  const press = <>
+    {est?.source === 'insufficient' && est.canEnablePoints && <UsePoints onOn={() => void ask()} onError={setError} />}
+    {draft && !settling && !quote && !!error && <button type="button" className="t2v-btn soft" onClick={() => void ask()} data-video-requote="">{t('video.retryQuote')}</button>}
+    <button
+      ref={shootButton} type="button" className="t2v-btn fill" data-video-shoot="" disabled={!ready}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} // 回车不开拍(空格和鼠标算)
+    >{t(starting ? 'video.starting' : 'video.shoot')}</button>
+  </>
+  if (form) return (
+    <div className="t2v-form" data-video-form={ticket.id}>
+      <textarea
+        ref={area} className="t2v-write" rows={2} value={text ?? ''} maxLength={5000} disabled={!draft || !canShoot} aria-label={t('video.field.prompt')} placeholder={t('video.formEmpty')} data-video-prompt="editing"
+        onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commit() } }}
+      />
+      {theirs !== null && (
+        <div className="t2v-theirs" role="status" data-motion="enter" data-video-theirs="">
+          <span>{t('video.theirs')}</span><p>{theirs}</p>
+          <button type="button" className="t2v-btn soft" onClick={() => { setText(theirs); known.current = theirs; setTheirs(null) }} data-video-theirs-use="">{t('video.theirs.use')}</button>
+          <button type="button" className="t2v-btn" onClick={() => setTheirs(null)} data-video-theirs-keep="">{t('video.theirs.keep')}</button>
+        </div>
+      )}
+      {refused && <div className="t2v-note" role="alert" data-video-note="">{refused}</div>}
+      <div className="t2v-foot">{chips}<span className="t2v-pay">{prompt || est?.source === 'insufficient' || est?.source === 'unpriced' ? cost : null}{canShoot && press}</span></div>
+    </div>
+  )
   return (
     <div className="t2v-card" data-video-card={ticket.id}>
       <div className="t2v-main">
@@ -361,30 +447,15 @@ export function VideoTicketCard({ ticket, sessionId }: { ticket: VideoTicket; se
             : canShoot
               ? <button type="button" className="t2v-prompt" data-video-prompt="" data-empty={prompt ? undefined : ''} title={t('video.editPrompt')} onClick={() => setText(prompt)}>{prompt || t('video.promptEmpty')}</button>
               : <div className="t2v-prompt" data-video-prompt="">{prompt}</div>}
-          <div className="t2v-chips">
-            <Chip id="model" name={t('video.param.model')} label={modelName(params.model)} disabled={off} menu={menuOf(t('video.param.model'), quote?.options.model ?? [], modelName, 'model')} />
-            <Chip id="duration" name={t('video.param.duration')} label={seconds(params.duration, t)} disabled={off} menu={menuOf(t('video.param.duration'), quote?.options.duration ?? [], (n) => seconds(n, t), 'duration')} />
-            {params.ratio === FOLLOW_FRAME
-              ? <Chip id="ratio" name={t('video.param.ratio')} label={t('video.val.follow')} />
-              : <Chip id="ratio" name={t('video.param.ratio')} label={params.ratio} disabled={off || !model} menu={menuOf(t('video.param.ratio'), (model?.capabilities.ratios ?? []).map((value) => ({ value, estimate: null })), (r) => r, 'ratio')} />}
-            <Chip id="resolution" name={t('video.param.resolution')} label={sharpness(params.resolution)} disabled={off} menu={menuOf(t('video.param.resolution'), quote?.options.resolution ?? [], sharpness, 'resolution')} />
-            <Chip id="count" name={t('video.param.count')} label={clips(params.count, t)} disabled={off} menu={menuOf(t('video.param.count'), quote?.options.count ?? [], (n) => clips(n, t), 'count')} />
-          </div>
+          {chips}
         </div>
       </div>
       {refused && <div className="t2v-note" role="alert" data-video-note="">{refused}</div>}
       <div className="t2v-foot">
-        <span className="t2v-est" data-video-estimate={est?.source ?? ''} data-short={est?.source === 'insufficient' || undefined}>
-          {!canShoot ? t('video.viewOnly') : est ? estimateText(est, t) : settling || needsQuote && !error ? t('video.est.loading') : ''}
-        </span>
+        {cost}
         {canShoot && <>
           <button type="button" className="t2v-btn" disabled={starting || leaving} onClick={dismiss} data-video-dismiss="">{t('video.dismiss')}</button>
-          {est?.source === 'insufficient' && est.canEnablePoints && <UsePoints onOn={() => void ask()} onError={setError} />}
-          {!settling && !quote && !!error && <button type="button" className="t2v-btn soft" onClick={() => void ask()} data-video-requote="">{t('video.retryQuote')}</button>}
-          <button
-            ref={shootButton} type="button" className="t2v-btn fill" data-video-shoot="" disabled={!ready}
-            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }} // 回车不开拍(空格和鼠标算)
-          >{t(starting ? 'video.starting' : 'video.shoot')}</button>
+          {press}
         </>}
       </div>
     </div>
@@ -414,6 +485,9 @@ function UsePoints({ onOn, onError }: { onOn: () => void; onError: (e: unknown) 
 
 // ── 消息里 ──
 
+/** 没拍的单子这会儿摆在模式自己的视图里(`composer.ticket: 'view'`,而且那个视图正看得见):消息里那一行改写「在右边」。ChatView 给。 */
+export const TicketsInModeView = createContext(false)
+
 /** 这条消息下面的单子(videosOf(sid).places 指到它的那几张)。没有就什么都不画。 */
 export function VideoTickets({ messageId, sessionId, onJump }: { messageId: string; sessionId: string; onJump?: () => void }) {
   const { tickets, places } = useSessionVideos(sessionId)
@@ -426,6 +500,7 @@ export function VideoTickets({ messageId, sessionId, onJump }: { messageId: stri
 export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTicket; sessionId: string; onJump?: () => void }) {
   const { t } = useI18n()
   const { canShoot } = useSessionVideos(sessionId)
+  const elsewhere = useContext(TicketsInModeView)
   const [busy, setBusy] = useState(false)
   const act = (what: () => Promise<void>, then?: () => void): void => {
     if (busy) return
@@ -439,6 +514,7 @@ export function VideoTicketView({ ticket, sessionId, onJump }: { ticket: VideoTi
   switch (ticket.state) {
     case 'draft':
       if (!isOpen(ticket)) return trace('expired', t('video.expired'), 'video.requote')
+      if (onJump && elsewhere) return trace('draft', t('video.inView'))
       return onJump
         ? <button type="button" className="t2-dim t2-tasktrace t2-tasktrace-jump" data-video-ticket={ticket.id} data-video-state="draft" onClick={onJump}><Clapperboard size={13} /><span>{t('video.inDeck')}</span><ArrowDown size={12} /></button>
         : <VideoTicketCard ticket={ticket} sessionId={sessionId} />
