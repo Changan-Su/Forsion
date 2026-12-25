@@ -562,10 +562,10 @@ export interface TanguPluginContext {
     capabilities(): Promise<{ shell: boolean; reason?: string }>;
     /** 存主人的选择之前验一下文件夹;path 是解析后的路径。不能用时抛错,文案给用户看。 */
     inspect(folder: string): Promise<{ path: string; folder: string; git: boolean; dirty?: boolean }>;
-    /** 停下这件活和它起的所有进程。键还没到过的,之后到了也不启动。false = 已经结束。 */
-    cancelTask(taskKey: string): Promise<boolean>;
-    /** 到了时限的活接着做。false = 它不在等这个。 */
-    continueTask(taskKey: string): Promise<boolean>;
+    /** 停下这件活和它起的所有进程。unknown = 引擎没有这件活,也不会报进度;带这个键的消息之后到了也不启动。 */
+    cancelTask(taskKey: string): Promise<'stopped' | 'over' | 'unknown'>;
+    /** 到了时限的活接着做。not_waiting = 已经接着做了或已经结束;unknown = 文件已经清掉了。 */
+    continueTask(taskKey: string): Promise<'continued' | 'not_waiting' | 'unknown'>;
   };
   /** 本引擎的工具声明认哪些档;老引擎没有这个键。approvalEdit = 认 capabilities.approval:'edit',
    *  老引擎把 'edit' 当缺省(从不问),要守住「询问我批准」就 `ctx.toolCapabilities?.approvalEdit ? 'edit' : 'command'`。 */

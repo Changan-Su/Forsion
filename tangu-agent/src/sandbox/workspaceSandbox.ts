@@ -109,7 +109,8 @@ function checkedRoot(input: string, forbidden: string[], toolPath: string): stri
     throw new Error('This folder belongs to the system and cannot be a workspace');
   }
   const tools = resolveWorkspaceToolchain(toolPath, os.homedir(), forbidden);
-  if (tools.dirs.some((dir) => isInside(dir, root) || isInside(root, dir)) || tools.files.some((file) => isInside(file, root))) {
+  if (tools.dirs.some((dir) => isInside(dir, root) || isInside(root, dir)) || tools.files.some((file) => isInside(file, root))
+    || tools.path.some((dir) => isInside(dir, root))) { // a folder of links to programs too: whoever writes there decides what the owner runs
     throw new Error('This folder holds installed programs and cannot be a workspace');
   }
   return root;

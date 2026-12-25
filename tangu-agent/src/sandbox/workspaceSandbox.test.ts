@@ -403,10 +403,13 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     for (const dir of system.filter((d) => existsSync(d))) await expect(openWorkspaceSandbox({ root: dir }), dir).rejects.toThrow('cannot be a workspace');
     const tools = path.join(owner, 'tools', 'bin');
     mkdirSync(tools, { recursive: true });
-    cpSync('/bin/echo', path.join(tools, 'node'));
-    for (const dir of [path.join(owner, 'tools'), tools]) {
+    const links = path.join(owner, 'links');
+    mkdirSync(links);
+    cpSync('/bin/echo', path.join(tools, 'node'), { dereference: true });
+    symlinkSync('/bin/sh', path.join(links, 'node'));
+    for (const dir of [path.join(owner, 'tools'), tools, links]) {
       await (await openWorkspaceSandbox({ root: dir })).dispose(); // fine as long as PATH does not name it
-      await expect(openWorkspaceSandbox({ root: dir, path: tools }), dir).rejects.toThrow('installed programs');
+      await expect(openWorkspaceSandbox({ root: dir, path: `${tools}:${links}` }), dir).rejects.toThrow('installed programs');
     }
   });
   it('takes a repository only as the copy the engine made, and writes no other folder', async () => {

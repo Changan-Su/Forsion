@@ -188,10 +188,13 @@ export interface TanguPluginContext {
     capabilities(): Promise<{ shell: boolean; reason?: string }>;
     /** Checks a folder before the owner's choice is saved. `path` is the resolved folder. Rejects with a reason to show. */
     inspect(folder: string): Promise<{ path: string; folder: string; git: boolean; dirty?: boolean }>;
-    /** Stops the task and everything it started. For a key that has not arrived yet: the message will start nothing when it does. false = already over. */
-    cancelTask(taskKey: string): Promise<boolean>;
-    /** Lets a task that ran out of time go on. false = it is not waiting for that. */
-    continueTask(taskKey: string): Promise<boolean>;
+    /**
+     * Stops the task and everything it started. `unknown`: this engine has no such task and will report nothing; the message starts
+     * nothing should it still arrive.
+     */
+    cancelTask(taskKey: string): Promise<'stopped' | 'over' | 'unknown'>;
+    /** Lets a task that ran out of time go on. `not_waiting`: it goes on already or has ended. `unknown`: its files are gone. */
+    continueTask(taskKey: string): Promise<'continued' | 'not_waiting' | 'unknown'>;
   };
   /** 本引擎的工具声明认哪些档。approvalEdit = 认 capabilities.approval:'edit'(2026-11-26 起);老引擎没有这个键,
    *  会把 'edit' 当缺省(从不问)—— 想在老引擎上也守住「询问我批准」的插件先判它,不认就声明 'command'。 */

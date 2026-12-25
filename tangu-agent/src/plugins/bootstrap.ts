@@ -293,8 +293,14 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     channelWorkspace: {
       capabilities: () => workspaceShellCapability(),
       inspect: async (folder) => { const r = await inspectWorkspaceFolder(String(folder)); return { path: r.root, folder: r.folder, git: r.git, ...(r.dirty === undefined ? {} : { dirty: r.dirty }) }; },
-      cancelTask: async (key) => { let hit = false; for (const tasks of ownTasks()) hit = await tasks.cancel(String(key)) || hit; return hit; },
-      continueTask: async (key) => ownTasks().some((tasks) => tasks.continue(String(key))),
+      cancelTask: async (key) => {
+        const found = await Promise.all(ownTasks().map((tasks) => tasks.cancel(String(key))));
+        return found.find((x) => x === 'stopped') ?? found.find((x) => x === 'over') ?? 'unknown';
+      },
+      continueTask: async (key) => {
+        const found = ownTasks().map((tasks) => tasks.continue(String(key)));
+        return found.find((x) => x === 'continued') ?? found.find((x) => x === 'not_waiting') ?? 'unknown';
+      },
     },
     toolCapabilities: { approvalEdit: true },
     sdk: { ...sdk, runs: { ...runs, start: p => runs.start({ ...p, ...(p.toolNames ? { toolNames: p.toolNames.map(translateTool) } : {}) }) }, engines: pluginEngines,

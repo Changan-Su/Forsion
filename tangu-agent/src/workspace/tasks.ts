@@ -477,30 +477,39 @@ export class WorkspaceTasks {
 
   // ── From the outside ─────────────────────────────────────────────────────
 
-  /** Works in every state, and for work that has not arrived yet: then the key is taken, and the message starts nothing when it comes. */
-  async cancel(taskKey: string): Promise<boolean> {
+  /** Works in every state. `unknown`: no such work here. The key is taken, so a message that still comes with it starts nothing; nothing is reported. */
+  async cancel(taskKey: string): Promise<'stopped' | 'over' | 'unknown'> {
     const id = taskId(this.host.kind, taskKey);
     const l = this.live.get(id);
     if (l) {
       await this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
-      return true;
+      return 'stopped';
     }
     const rec = readTask(id);
     if (rec) {
-      if (rec.state !== 'offered' && rec.state !== 'timed_out') return false;
-      if (rec.state === 'offered') { bindWorkspaceRun(rec.chatRunId, null); abortRun(rec.chatRunId); }
+      if (!rec.chatRunId) return 'unknown'; // taken by an earlier cancel
+      if (rec.state === 'offered') { // nobody has heard of this work yet, so there is nothing to report
+        bindWorkspaceRun(rec.chatRunId, null);
+        abortRun(rec.chatRunId);
+        rec.state = 'cancelled'; rec.finishedAt = Date.now();
+        saveTask(rec);
+        return 'stopped';
+      }
+      if (rec.state !== 'timed_out') return 'over';
       this.emit(rec, 'cancelled', { result: { text: say(this.host.locale(), 'cancelled') } });
-      return true;
+      return 'stopped';
     }
-    return createTask({
+    createTask({
       id, kind: this.host.kind, taskKey, accountId: '', peerId: '', requester: { id: '', name: '' }, state: 'cancelled', engine: '', createdAt: Date.now(), finishedAt: Date.now(),
       source: '', git: false, shell: false, maxMinutes: 0, activeMs: 0, userId: '', modelId: '', agentSlug: '', request: '', chatRunId: '', title: '', sandboxes: [], seq: 0, steps: 0, unsent: [],
     });
+    return 'unknown';
   }
   /** After a time-out, with the time starting over. */
-  continue(taskKey: string): boolean {
+  continue(taskKey: string): 'continued' | 'not_waiting' | 'unknown' {
     const rec = readTask(taskId(this.host.kind, taskKey));
-    if (rec?.state !== 'timed_out' || this.live.has(rec.id)) return false;
+    if (!rec?.chatRunId) return 'unknown';
+    if (rec.state !== 'timed_out' || this.live.has(rec.id)) return 'not_waiting';
     clearTimeout(this.retries.get(rec.id));
     rec.activeMs = 0;
     delete rec.finishedAt;
@@ -508,7 +517,7 @@ export class WorkspaceTasks {
     this.emit(rec, 'queued');
     this.queue.push(rec.id);
     this.pump();
-    return true;
+    return 'continued';
   }
   /** The channel was closed or an account disconnected. */
   stopAll(accountId?: string): void {

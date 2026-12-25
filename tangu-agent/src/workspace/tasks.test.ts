@@ -145,19 +145,26 @@ describe('life of a task', () => {
     await workspaceRun('chat-b')!.handle.start!({ title: 'B', brief: 'b' });
     await new Promise((r) => setTimeout(r, 100));
     expect(runs).toHaveLength(1);
-    expect(await tasks.cancel('b')).toBe(true);
-    expect(await tasks.cancel('a')).toBe(true);
+    expect(await tasks.cancel('b')).toBe('stopped');
+    expect(await tasks.cancel('a')).toBe('stopped');
     await until('both', () => last('a').state === 'cancelled' && last('b').state === 'cancelled');
     expect(runs).toHaveLength(1);
     expect(bus.aborted).toContain(first.run.runId);
     expect(await first.handle.remove!({ path: 'keep.txt', reason: '' })).toContain('has ended');
     emit(first.run.runId, 'done', { content: 'late' });
     expect(last('a').state).toBe('cancelled');
-    expect(await tasks.cancel('a')).toBe(false);
+    expect(await tasks.cancel('a')).toBe('over');
   });
   it('a withdrawal that arrives first keeps the message from starting anything', async () => {
-    expect(await tasks.cancel('later')).toBe(true);
+    expect(await tasks.cancel('later')).toBe('unknown');
     expect(offer('later')).toBe('duplicate');
+    expect(await tasks.cancel('later')).toBe('unknown'); // asked again after a lost reply: still nothing to report from here
+    expect(tasks.continue('later')).toBe('unknown');
+    const chat = offer('chat only') as { id: string };
+    tasks.bind(chat.id);
+    expect(await tasks.cancel('chat only')).toBe('stopped');
+    expect(bus.aborted).toContain('chat-chat only');
+    expect(events.some((e) => e.taskKey === 'chat only' || e.taskKey === 'later')).toBe(false);
   });
   it('stops at its time limit, keeps the work and can be continued; waiting for the owner does not count', async () => {
     const { id, run, handle } = await begin('a', plain, { maxMinutes: 1 });
@@ -174,14 +181,14 @@ describe('life of a task', () => {
     vi.useRealTimers();
     await until('time out', () => last('a').state === 'timed_out');
     expect(bus.aborted).toContain(run.runId);
-    expect(tasks.continue('a')).toBe(true);
-    expect(tasks.continue('a')).toBe(false);
+    expect(tasks.continue('a')).toBe('continued');
+    expect(tasks.continue('a')).toBe('not_waiting');
     await until('second run', () => runs.length === 2);
     expect(runs[1]).toMatchObject({ sessionId: 'session-1', workspaceTask: rec.id });
     expect(runs[1].message).toContain('continue');
     emit(runs[1].runId, 'done', { content: 'ok' });
     await until('done', () => last('a').state === 'done');
-    expect(tasks.continue('a')).toBe(false);
+    expect(tasks.continue('a')).toBe('not_waiting');
   });
   it('after a restart unfinished work is reported as failed and not run again; unsent events arrive then', async () => {
     refuse = true;
