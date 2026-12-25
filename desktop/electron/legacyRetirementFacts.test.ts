@@ -69,6 +69,35 @@ describe('legacy retirement facts', () => {
     expect(roots(await read())).toEqual([moved])
   })
 
+  it.each([
+    ['its own directory', 'shared/entry'],
+    ['a parent it shares with our reservation', 'shared'],
+  ])('throws when a registered entry root cannot be compared because of %s', async (_name, unreadable) => {
+    const entry = dir('shared/entry'), notes = dir('shared/notes')
+    const { dev, ino } = statSync(notes)
+    q([{ txId, root: notes, account, identity: { dev, ino } }])
+    put('amadeus-config.json', { entrySync: [{ vaultRoot: entry, entries: [] }] })
+    expect(roots(await read())).toEqual([entry])
+    // Only the directory ID is unreadable: the path still resolves.
+    vi.resetModules()
+    vi.doMock('node:fs', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs')>()
+      const denied = (target: unknown) => { if (target === p(unreadable)) throw Object.assign(new Error('denied'), { code: 'EACCES' }) }
+      return { ...fs, statSync: (...args: Parameters<typeof fs.statSync>) => { denied(args[0]); return fs.statSync(...args) } }
+    })
+    try {
+      mod = await import('./legacyRetirementFacts')
+      await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
+    } finally { vi.doUnmock('node:fs') }
+  })
+
+  it('refuses a dangling link registered as an entry root', async () => {
+    q([{ txId, root: p('work/Amadeus'), account }])
+    symlinkSync(p('nowhere'), p('dangling'))
+    put('amadeus-config.json', { entrySync: [{ vaultRoot: p('dangling'), entries: [] }] })
+    await expect(read()).rejects.toThrow(RETIREMENT_FACTS_UNREADABLE)
+  })
+
   it('returns the raw configured roots without promoting lastVault', async () => {
     const pin = dir('Personal'), last = dir('last')
     q([{ txId, root: pin, account }])
