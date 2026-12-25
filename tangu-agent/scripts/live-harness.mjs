@@ -203,6 +203,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   改 runtimeContext.gitPreferenceLines / gitActions 的提交信息提示词后跑;负对照 --git-prefs off(不写设置,须红)
  *   npm run live:harness -- --only refine                    # 自进化闭环(10-04 改判):自己总结的做法 → 后台提名直接采纳(或前台自己写)→ 新会话系统提示带上 → rollback 可撤;用户立的规矩去了哪只记数。改 judgeFieldSpecs / autoAdoptable / adoptHarnessNomination 后跑
  *   npm run live:harness -- --only embed                    # 内联嵌入(09-25):改 skills/show-time 后跑;三份文件(两图一音频)须各有一行独占的 `![[绝对路径]]`
+ *   npm run live:harness -- --only imagesearch [--rounds 2] # 搜图(改 image_search 的定义 / 目录行 / 结果文字后跑):要看实物时摆出图、卡片里用搜来的地址、一句话的事实不搜;搜索接口是假的,取图是真的
  *   npm run live:harness -- --only sayfirst [--rounds 5]    # 要用好几次工具时,模型先用一两句话说打算做什么(改 promptSections.ts 的进度播报那一条后跑);不同模型差别大,至少换一个非 GPT 的再跑一遍
  *   npm run live:harness -- --provider ds --model ds/deepseek-flash …  # 用开发机 ~/.forsion-dev/config.json 里的这一个 provider(只抄它一个进隔离 config,--provider-config 可改路径);会花那个 key 的钱
  *   npm run live:harness -- --only appref                   # 应用 / 窗口引用(10-13):四问 —— 消息里带 `[[app://…|…]]` / `[[window://…|…]]`(明说 / 没明说「用同样的写法」/ 只有一条引用),和只带侧边面板标签 `<forsion-app …/>` 却要一条能点的引用;
@@ -359,6 +360,7 @@ import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs'
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
+import { imageSearchLive, imageSearchSelftest } from './lib/image-search-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { installMediaPlugin, mediaModeLive } from './lib/media-plugin-live.mjs';
 import { pictureAskLive, pictureAskSelftest } from './lib/picture-ask-live.mjs';
@@ -422,6 +424,7 @@ KEYS.push('projcompact');
 KEYS.push('forkcache');
 KEYS.push('appref');
 KEYS.push('sayfirst');
+KEYS.push('imagesearch');
 KEYS.push('imageedit');
 KEYS.push('imagemulti');
 KEYS.push('titlelang');
@@ -661,6 +664,7 @@ KEYS.push('orgchat'); OPT_IN.add('orgchat'); // --only orgchat --org-plugin <bun
 OPT_IN.add('standin'); KEYS.push('standin');
 OPT_IN.add('chanagentmode'); KEYS.push('chanagentmode'); // 通道 run 按 Agent 自己设的审批档收紧(11-14):同一个假通道,Agent 只读 / 分身按本体只读 → 要批不写;没设档 → 照通道完全放行;--kind neg 在没收紧的代码上跑应当红 // 分身(11-09):多联系人假通道 × 本体的私事;七个 run。动通道选 Agent / 分身权限域 / 文件读根 / 委派闸时跑;--kind neg 在旧代码上跑应当漏
 OPT_IN.add('appref'); // 四个 run;只在动 APP_REF_SECTION(应用 / 窗口引用那一段提示词)时才有信息量。
+OPT_IN.add('imagesearch'); // 三问 × --rounds(缺省 2);只在动 image_search 的定义 / 目录行 / 结果文字时才有信息量。
 OPT_IN.add('sayfirst'); // 四问 × --rounds(缺省 5);只在动 promptSections.ts 的进度播报那一条时才有信息量。
 OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊(11-16,POST /agent/sessions/import):一个 run;只在动 sessionImport / 导入会话的回放时跑
 OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
@@ -1331,6 +1335,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of videoCardSelftest()) check(name, got, want);
   for (const [name, got, want] of pictureAskSelftest()) check(name, got, want);
+  for (const [name, got, want] of imageSearchSelftest()) check(name, got, want);
   for (const [name, got, want] of sayFirstSelftest()) check(name, got, want); // sayfirst 的开口判据(取自 toolOffsets,思考不算)
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
@@ -1763,7 +1768,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   if (CONN_MCP) { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'connector-catalog.json'), JSON.stringify({ fetchedAt: Date.now(), connectors: [{ id: 'ride', kind: 'remote-mcp', status: 'published', order: 0, name: { zh: '叫车', en: 'Rides' }, description: { zh: '演示', en: 'Demo' }, url: CONN_MCP.url, alwaysAsk: ['echo'] }] })); }
   // 后台模型钉成台架模型(12-04):补记 / 摘要 / 起标题 / Dream 用卜算子那一格,没选 = 跟随后台模型;隔离 home 没登录云端,
   // 不钉的话会落到 profile 的静态缺省(台架连不上那个模型),这几样就全静默不跑。
-  writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
+  writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...(ONLY.has('imagesearch') ? { webSearch: { deepseekApiKey: 'live-fake' } } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
 if (ONLY.has('builtinbrowser') || (ONLY.has('superreading') && process.env.FORSION_BROWSER_LIVE_BRIDGE)) {
@@ -2104,6 +2109,8 @@ const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : e
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
+  // imagesearch:DeepSeek 搜索接口是假的,取图是真的
+  ...(ONLY.has('imagesearch') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'image-search-preload.mjs')).href] : []),
   ...(ONLY.has('forsiondocs') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'forsion-offline-preload.mjs')).href] : []),
   liveEntry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
@@ -6769,6 +6776,7 @@ Then reply with only the command output.`,
   await scenario('appref', 'appref 消息里的应用 / 窗口引用:不当成笔记去读,回复里原样写回', () => appRefLive({ run, OUT, tokensOf, ttft }));
 
   // 动手前先说一句:两条长活必须先开口,「只回复一个数字」一次都不许多说,单次查询只记数;判据和夹具在 lib/say-first-live.mjs。
+  await scenario('imagesearch', 'imagesearch 要看实物时搜图,别的时候不搜', () => imageSearchLive({ run, OUT, tokensOf, ttft, rounds: Number(opt('rounds', 2)) }));
   await scenario('sayfirst', 'sayfirst 要用好几次工具时,先告诉用户打算做什么', () => sayFirstLive({ run, OUT, tokensOf, ttft, rounds: Number(opt('rounds', 5)) }));
 
   // Coding retired from new rosters. The skill must work without an owner.

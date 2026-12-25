@@ -196,7 +196,7 @@ export function isSteerDiscarded(ev: Pick<ToolEvent, 'isError' | 'startedAt' | '
   return ev.result === translateFor('zh', STEER_DISCARDED_KEY) || ev.result === translateFor('en', STEER_DISCARDED_KEY)
 }
 
-const SEARCH_TOOLS = new Set(['grep', 'search_files', 'glob_files', 'web_search'])
+const SEARCH_TOOLS = new Set(['grep', 'search_files', 'glob_files', 'web_search', 'image_search'])
 /** 判「同一个目标」用的键(导出给单测):宁可认不出重试(照旧挂红叉),也不把另一件事的成功记成这次失败的重试。
  *  文件类按完整路径(apply_patch 按动到的全部文件,含改名的目标)、命令按整条命令 + 工作目录、搜索按整段参数(词 + 范围);
  *  认不出目标的按整段参数。不用过程行的 target:那只是文件名 / 命令第一行,不同目录的同名文件会被当成一个。 */
@@ -321,7 +321,7 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'session', verbKey: 'tool.verb.session', target: String(a.title ?? ''), isFile: false }
     case 'hand_off_task':
       return { kind: 'handoff', verbKey: 'tool.verb.handoff', target: String(a.title ?? ''), isFile: false }
-    case 'web_search':
+    case 'web_search': case 'image_search':
       return { kind: 'search', verbKey: 'tool.verb.searched', target: String(a.query ?? ''), isFile: false }
     case 'web_fetch':
       return { kind: 'browse', verbKey: 'tool.verb.browsed', target: String(a.url ?? ''), isFile: false }

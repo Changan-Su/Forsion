@@ -35,3 +35,7 @@ it('labels only the current display record, including after history replay', () 
   }
   expect(imageSourceKey(file)).toBe('delivery.imageUnknown')
 })
+
+it('网上搜来的图写明来自网页,不冒充图像工具的产出', () => {
+  expect(imageSourceKey({ name: 'a.jpg', dataUrl: 'data:image/jpeg;base64,', source: 'image_search', pageUrl: 'https://a.com/p' })).toBe('delivery.imageWeb')
+})

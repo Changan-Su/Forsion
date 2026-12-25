@@ -23,7 +23,7 @@ registerMessages({
   'websearch.desc.bocha': { zh: '国内直连 · 中文结果好', en: 'Reachable from mainland China · strong Chinese results' },
   'websearch.desc.tavily': { zh: '海外 · 免费 1,000 次 / 月', en: 'Overseas · 1,000 free searches per month' },
   'websearch.desc.zhipu': { zh: '国内直连 · 按引擎档位计费', en: 'Reachable from mainland China · billed by engine tier' },
-  'websearch.desc.deepseek': { zh: '国内直连 · ¥5 / 千次', en: 'Reachable from mainland China · ¥5 per 1,000 searches' },
+  'websearch.desc.deepseek': { zh: '国内直连 · ¥5 / 千次 · 能搜图片', en: 'Reachable from mainland China · ¥5 per 1,000 searches · finds pictures too' },
   'websearch.desc.duckduckgo': { zh: '免费 · 不需要 Key · 大陆网络不可达', en: 'Free · no key needed · unreachable from mainland China' },
   'websearch.testAll': { zh: '全部测试', en: 'Test all' },
   'websearch.test': { zh: '测试', en: 'Test' },
