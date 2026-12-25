@@ -14,7 +14,7 @@ import type { SessionPictureBatch } from '../../../../../tangu-agent/src/contrac
 import { createVideoTicket, listSessionPictures, listVideoModels, listVideoTickets, sessionPictureFile, videoTicketFile } from '../../services/backendService'
 import type { EngineTarget } from '../../services/engine/target'
 import type { TanguVideoCards } from './tanguSeam'
-import type { PictureAsk } from '../../views/chat2/PictureForm'
+import type { PictureAsk } from '@tangu/ui/views/chat2/PictureForm'
 import type { PluginMediaApi, PluginPictureBatch, PluginVideo, PluginVideoFrame, PluginVideoModel } from './types'
 
 export const mediaError = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code })

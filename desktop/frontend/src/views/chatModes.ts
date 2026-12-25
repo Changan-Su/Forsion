@@ -8,6 +8,7 @@
  *   引擎那半没有的模式,界面那半登记了也不出现在菜单里;界面那半没登记的,按宿主缺省画(文稿、完整输入区)。
  */
 import type { AgentConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { vocabIcon, type VocabIcon } from '../amadeus/plugins/pluginIcon'
 
 export type BuiltinModeId = 'task' | 'direct' | 'team'
 
@@ -223,6 +224,9 @@ export function registerChatModeRender(owners: string | readonly string[], def: 
 export function chatModeRender(modeId: string): (ChatModeRender & { plugin: string }) | undefined {
   return renders.get(modeId)
 }
+
+/** 模式的图标(图标词表里的名字);没写、不认识的名字 = undefined。 */
+export const chatModeIcon = (modeId: string): VocabIcon | undefined => vocabIcon(renders.get(modeId)?.icon)
 
 /** 全部已登记的渲染声明(快照)。 */
 export function chatModeRenders(): Array<ChatModeRender & { plugin: string }> {
