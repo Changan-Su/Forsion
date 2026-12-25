@@ -741,7 +741,9 @@ declare global {
       cloudWeb?: boolean
       /** 移动端(Capacitor/Android)标志:由 mobile 垫片注入;Inbox 等据此走设备本地存储实现。 */
       mobile?: boolean
-      /** 安卓 App:桌面图标能跟随**内置**应用图标(Android 只能在安装包自带的图标之间切换);mobile 垫片注入。 */
+      /** 手机 App 是哪一种;没给 = 安卓(手机版网页也算安卓)。电脑的系统看 platform。 */
+      mobilePlatform?: 'android' | 'ios'
+      /** 手机 App:桌面图标能跟随**内置**应用图标(系统只许在安装包自带的图标之间切换);mobile 垫片注入。 */
       launcherIcon?: boolean
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */
@@ -851,7 +853,9 @@ declare global {
       // 只有 mobileShim 的 native 路径注入;desktop / web / 移动端 dev 缺席 → 调用方回落 `<a download>`(见 services/nativeDownload.ts)。
       // 回的 name 是 MediaStore 实际落下的显示名(同名去重成 `x (1).txt`)。上限 50 MB;reject 的 code:
       // too_large / unsupported_os(Android 8–9)/ busy / not_found / bad_request / io。
-      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string }>
+      // iOS App 弹系统面板让用户选位置:`to` = 存到了哪(shared = 交给别的 App 或拷贝,不算存下),`cancelled` = 用户没存就关了;
+      // 另有 code photos_denied(相册权限关着)/ not_saved。
+      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string; to?: 'files' | 'photos' | 'shared'; cancelled?: boolean }>
       // P1-K5 ── 设备凭据存储状态(SecretStorageNotice;远程会话开关按它置灰)──
       secretStorageStatus?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
       secretStorageRetry?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>

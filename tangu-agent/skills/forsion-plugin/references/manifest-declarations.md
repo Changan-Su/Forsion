@@ -120,3 +120,7 @@ ctx.widgets?.invalidate('today') // 不给 id = 你的全部卡
 - **Three sizes and dashboards (2026-12-19+).** List cards can also be placed on dashboards (Add widget → Content), including a dashboard used as Home. `provide`'s first argument is `{ size?: 's' | 'm' | 'l', surface?: 'home' | 'dashboard' }` (older hosts pass `{}`: treat as `m`). Dashboard sizes map `sm` → s, `md`/`wide` → m, `lg`/`full` → l; the classic Home (`surface: 'home'`) asks for `m` and draws the whole list, so shape rows by size only when `surface === 'dashboard'`. Each size × surface is its own call and cache.
 - Card manifest may add `"sizes": ["s","m","l"]` (default all three) and `"defaultSize"` (missing / unsupported → m; m unsupported → first of sizes). **Declared `sizes`** = you shape the rows per `size`, the host draws them as given (group headings kept). **Not declared** = the host trims: s = first row enlarged + "N more", m = first 4 rows without group headings, l = up to 12 rows + groups + footer.
 - On dashboards the manifest list card wins over a `ctx.registerWidget` widget with the same id: don't reuse a list card's id for a registered widget.
+
+## `platforms`:手机上怎么算
+
+手机插件只跑页面里的 JS,所以写了 `android` 的在 iOS 上也算支持。反过来不算:只写 `ios` 的在安卓上装不了。

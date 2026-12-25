@@ -37,6 +37,8 @@
 	<string>Take a photo or video to attach to a chat or a note.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Talk to Forsion with your voice.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save pictures and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos to attach to a chat or a note.</string>
 	<key>LSRequiresIPhoneOS</key>
