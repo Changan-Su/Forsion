@@ -30,6 +30,7 @@ const toUrl = (uri) => uri.replace('file://', 'capacitor://localhost/_capacitor_
   // Only the documents the extension wrote, and the refused ones are not even asked for.
   assert.equal(staysInShareInbox(good, toUrl(good)), true)
   assert.equal(staysInShareInbox(good, 'capacitor://localhost/_capacitor_file_/etc/passwd'), false)
+  assert.equal(staysInShareInbox(good, toUrl(good).replace('capacitor://localhost', 'https://evil.test')), false)
   for (const uri of evil) assert.equal(staysInShareInbox(uri, toUrl(uri)), false, uri)
   const asked = []
   const deps = { toUrl, fetch: async (url) => { asked.push(url); return new Response('bytes') } }

@@ -10,14 +10,19 @@ struct ShareReader {
         var share = ShareInbox.Share()
         var texts: [String] = []
         var captions: [String] = []
+        var length = 0
         var seen = 0
         var total = 0
         for item in items {
-            if let caption = (item.attributedTitle ?? item.attributedContentText)?.string { captions.append(caption) }
+            if let caption = (item.attributedTitle ?? item.attributedContentText)?.string, captions.count < ShareInbox.maxFiles { captions.append(ShareInbox.clip(caption)) }
             for provider in item.attachments ?? [] {
                 if Task.isCancelled { return share }
                 if let text = await Self.text(of: provider) {
-                    if !text.isEmpty, !texts.contains(text) { texts.append(text) }
+                    // Past the cap the rest would be cut off anyway; it is not held in memory until then.
+                    if !text.isEmpty, length < ShareInbox.maxText, !texts.contains(text) {
+                        texts.append(text)
+                        length += text.utf16.count
+                    }
                     continue
                 }
                 seen += 1
@@ -56,19 +61,29 @@ struct ShareReader {
     }
 
     private func copy(_ provider: NSItemProvider, as file: String, budget: Int) async -> ShareInbox.Document? {
-        let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
-        guard budget > 0, let type = types.first(where: { !$0.conforms(to: .url) && !$0.conforms(to: .directory) && !$0.conforms(to: .livePhoto) }) else { return nil }
+        guard budget > 0 else { return nil }
         let target = draft.place(file)
+        let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+        guard let type = types.first(where: { !$0.conforms(to: .url) && !$0.conforms(to: .directory) && !$0.conforms(to: .livePhoto) }) else {
+            // Only the file's address: the document itself has to be opened under the access that came with it.
+            guard let source = await Self.load(URL.self, from: provider), source.isFileURL else { return nil }
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            return Self.store(source, at: target, as: file, type: nil, budget: budget)
+        }
         return await withCheckedContinuation { done in
             // The file the system hands over is gone when this handler returns.
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, _ in
-                guard let source,
-                      let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                      values.isRegularFile == true, let size = values.fileSize, size <= budget,
-                      (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return done.resume(returning: nil) }
-                let mime = type.preferredMIMEType ?? UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
-                done.resume(returning: ShareInbox.Document(file: file, name: source.lastPathComponent, type: mime ?? "", size: size))
+                done.resume(returning: source.flatMap { Self.store($0, at: target, as: file, type: type, budget: budget) })
             }
         }
+    }
+
+    private static func store(_ source: URL, at target: URL, as file: String, type: UTType?, budget: Int) -> ShareInbox.Document? {
+        guard let values = try? source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size <= budget,
+              (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return nil }
+        let mime = type?.preferredMIMEType ?? UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
+        return ShareInbox.Document(file: file, name: source.lastPathComponent, type: mime ?? "", size: size)
     }
 }

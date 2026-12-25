@@ -8,7 +8,7 @@ export function staysInShareInbox(uri: string, url: string): boolean {
   const path = /^file:\/\/((?:\/[^/\\?#%]+)+\/ShareInbox\/[0-9A-Za-z-]+\/\d+)$/.exec(uri)?.[1]
   if (!path || path.split('/').some((part) => part === '.' || part === '..')) return false
   try {
-    return new URL(url).pathname === `/_capacitor_file_${path}`
+    return url === `capacitor://localhost/_capacitor_file_${path}` && new URL(url).pathname === `/_capacitor_file_${path}`
   } catch {
     return false
   }

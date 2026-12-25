@@ -71,7 +71,7 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 
 - iOS 不给分享扩展打开 App 的公开接口，所以扩展只存下内容并提示「打开 Forsion 继续」；App 启动或回到前台时取走，弹出和安卓一样的「放到哪」。
 - 攒了几份就一份一份问，用户答完（`done`）才删。没答就关掉 App，下次启动再问。
-- 两个 target 都要有 App Group `group.com.forsion.tangu`。模拟器构建不要关签名（`CODE_SIGNING_ALLOWED=NO`），否则拿不到共享容器。
+- 两个 target 都要有 App Group `group.com.forsion.tangu`。模拟器构建也要签名：传了 `CODE_SIGNING_ALLOWED=NO` 就拿不到共享容器。
 - 个数和大小上限在 Kotlin、Swift、TypeScript 里各写了一遍，`npm run test:shareinbox` 核对三处一致。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。

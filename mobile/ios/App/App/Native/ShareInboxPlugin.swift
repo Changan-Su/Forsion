@@ -18,8 +18,9 @@ class ShareInboxPlugin: CAPPlugin, CAPBridgedPlugin {
     // Main thread only.
     private var listening = false
     private var offered: String?
-    /// Shares the page could not place (a note that would not save): kept for the next launch, so they do not hold up others.
-    private var deferred: Set<String> = []
+    /// Answered in this process and not to be offered again: those the page could not place (a note that would not save) are
+    /// kept for the next launch, and one that could not be deleted must not come straight back.
+    private var answered: Set<String> = []
 
     override func load() {
         NotificationCenter.default.addObserver(self, selector: #selector(offer), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -38,7 +39,7 @@ class ShareInboxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func offer() {
         guard listening, offered == nil else { return }
-        for id in ShareInbox.waiting() where !deferred.contains(id) {
+        for id in ShareInbox.waiting() where !answered.contains(id) {
             guard let (share, folder) = ShareInbox.read(id) else {
                 CAPLog.print("ShareInbox: cannot read", id)
                 continue
@@ -63,7 +64,8 @@ class ShareInboxPlugin: CAPPlugin, CAPBridgedPlugin {
         let kept = call.getBool("kept") ?? false
         DispatchQueue.main.async { [weak self] in
             if let self, let id, id == self.offered {
-                if kept { self.deferred.insert(id) } else { ShareInbox.remove(id) }
+                self.answered.insert(id)
+                if !kept { ShareInbox.remove(id) }
                 self.offered = nil
                 self.offer()
             }

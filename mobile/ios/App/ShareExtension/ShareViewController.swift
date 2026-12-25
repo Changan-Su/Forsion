@@ -26,7 +26,9 @@ final class ShareViewController: UIViewController {
         if Task.isCancelled { return draft.discard() }
         guard !share.isEmpty else {
             draft.discard()
-            return show("share.nothing", share.skipped.isEmpty ? "share.nothingDetail" : "share.skippedDetail", "exclamationmark.triangle")
+            show("share.nothing", share.skipped.isEmpty ? "share.nothingDetail" : "share.skippedDetail", "exclamationmark.triangle")
+            if !share.skipped.isEmpty { detail.text = [detail.text ?? "", share.skipped.prefix(5).joined(separator: ", ")].joined(separator: "\n") }
+            return
         }
         do { try draft.commit(share) } catch {
             draft.discard()
