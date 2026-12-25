@@ -5394,21 +5394,6 @@ app.whenReady().then(async () => {
     }
     return { path: dest }
   })
-  // 原生拖出(把工作区文件拖到其它应用 / 桌面):必须用 webContents.startDrag,HTML5 dataTransfer
-  // 无法投递真实文件。单向 send(非 invoke);icon 用文件自身图标,取不到则回退一枚 16px 占位图。
-  const DRAG_FALLBACK_ICON =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVR42mNkoBAwjhoAA0YwGo0GjUajQYMBADaqAQ8E2sQ4AAAAAElFTkSuQmCC'
-  ipcMain.on('fs:startDrag', async (e, filePath: string) => {
-    if (!filePath || typeof filePath !== 'string') return
-    let icon: Electron.NativeImage | undefined
-    try {
-      icon = await app.getFileIcon(filePath, { size: 'normal' })
-    } catch {
-      /* fall through to placeholder */
-    }
-    if (!icon || icon.isEmpty()) icon = nativeImage.createFromDataURL(DRAG_FALLBACK_ICON)
-    e.sender.startDrag({ file: filePath, icon })
-  })
   registerPlatformAccountsIpc() // 插件的平台账号(B 站登录信息等):只读内置浏览器分区、按插件授权
   // 本机多 Unit(localUnitsHost.ts):不依赖登录或 Extend —— 新建的文件夹 Unit 没登录,也要能从面板回到这台电脑的别的 Unit
   if (PRODUCT.agentBackend && !SANDBOX) localUnitsHost = createLocalUnitsHost({
@@ -5443,7 +5428,7 @@ app.whenReady().then(async () => {
     log: (m) => console.log(m),
   })
   // Clip 连的是默认那台的引擎与固定口:只有它装 / 同步 Clip(别的份 preload 同步收掉 window.tangu.clipExtension)
-  if (MACHINE_OWNER) registerClipExtensionIpc() // Forsion Clip 手动安装:复制出包的扩展文件夹、打开 Chrome / Edge 扩展页(拖拽复用上面的 fs:startDrag)
+  if (MACHINE_OWNER) registerClipExtensionIpc() // Forsion Clip 手动安装:复制出包的扩展文件夹、打开 Chrome / Edge 扩展页(拖拽走 preload 的 startHostDrag)
   if (MACHINE_OWNER) startClipVersionSync(localEngineRef) // Forsion 更新后连着的 Clip 换成随包版本并重载
 
   ipcMain.handle('backend:getStatus', () => backend.getStatus())

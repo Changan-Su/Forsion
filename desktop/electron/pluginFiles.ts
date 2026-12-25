@@ -58,13 +58,16 @@ export async function clearStaleDragFiles(root = os.tmpdir(), olderThanMs = DRAG
 }
 
 const FALLBACK_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVR42mNkoBAwjhoAA0YwGo0GjUajQYMBADaqAQ8E2sQ4AAAAAElFTkSuQmCC'
+async function typeIcon(p: string): Promise<NativeImage | null> {
+  const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null)
+  return icon && !icon.isEmpty() ? icon : null
+}
 async function fileImage(p: string, size: number): Promise<NativeImage | null> {
   if (process.platform !== 'linux') {
     const thumb = await nativeImage.createThumbnailFromPath(p, { width: size, height: size }).catch(() => null)
     if (thumb && !thumb.isEmpty()) return thumb
   }
-  const icon = await app.getFileIcon(p, { size: 'normal' }).catch(() => null)
-  return icon && !icon.isEmpty() ? icon : null
+  return typeIcon(p)
 }
 
 /** Every path the plugin asked for ends up in one of the two lists: what is not in `missing` was dragged. */
@@ -82,13 +85,13 @@ interface PreparedDrag { id: number; paths: string[]; missing: string[]; fromDat
 type DragSender = Pick<WebContents, 'id' | 'isDestroyed' | 'startDrag' | 'on' | 'removeListener' | 'once'>
 
 /** One drag at a time per window. See DragPrepared for why it takes two steps. */
-export function createDrags(d: { icon(p: string): Promise<NativeImage>; write?: typeof writeDragFiles; exists?: (p: string) => boolean }) {
+export function createDrags(d: { icon(p: string, typeOnly: boolean): Promise<NativeImage>; write?: typeof writeDragFiles; exists?: (p: string) => boolean }) {
   const pending = new Map<number, PreparedDrag>()
   let last = 0
   return {
     async prepare(sender: DragSender, raw: unknown): Promise<DragPrepared> {
       pending.get(sender.id)?.drop()
-      const r = raw && typeof raw === 'object' ? raw as { paths?: unknown; data?: unknown } : {}
+      const r = raw && typeof raw === 'object' ? raw as { paths?: unknown; data?: unknown; icon?: unknown } : {}
       const id = ++last
       // From here on this process sees the release itself, before anything else can act on it.
       const onInput = (_e: unknown, input: { type: string }): void => { if (input.type === 'mouseUp') job.released = true }
@@ -117,7 +120,7 @@ export function createDrags(d: { icon(p: string): Promise<NativeImage>; write?: 
         }
       } else if (Array.isArray(r.paths)) ({ paths: job.paths, missing: job.missing } = splitDragPaths(r.paths, d.exists))
       if (!job.paths.length) { job.drop(); return { ready: null, missing: job.missing } }
-      job.icon = await d.icon(job.paths[0])
+      job.icon = await d.icon(job.paths[0], r.icon === 'type')
       return { ready: id, missing: job.missing }
     },
     begin(sender: DragSender, id: unknown): DragReply {
@@ -134,8 +137,8 @@ export function createDrags(d: { icon(p: string): Promise<NativeImage>; write?: 
   }
 }
 
-async function dragIcon(p: string): Promise<NativeImage> {
-  const made = await Promise.race([fileImage(p, 64), new Promise<null>((r) => { setTimeout(() => r(null), DRAG_ICON_MS) })])
+async function dragIcon(p: string, typeOnly: boolean): Promise<NativeImage> {
+  const made = await Promise.race([typeOnly ? typeIcon(p) : fileImage(p, 64), new Promise<null>((r) => { setTimeout(() => r(null), DRAG_ICON_MS) })])
   return made ?? nativeImage.createFromDataURL(FALLBACK_ICON)
 }
 
