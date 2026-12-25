@@ -187,7 +187,13 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
         let app = UIApplication.shared
         endBackground()
         background = app.beginBackgroundTask { [weak self] in self?.endBackground() }
-        stops = Date().addingTimeInterval(min(max(app.backgroundTimeRemaining - 2, 5), 30))
+        // Given back before iOS asks for it: an app that is slow to answer then is ended, and its page is lost.
+        let seconds = min(max(app.backgroundTimeRemaining - 5, 5), 25)
+        let end = Date().addingTimeInterval(seconds)
+        stops = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            if let self, self.stops == end { self.endBackground() }
+        }
         keepRenewing()
         draw(shown.content)
         if shown.content.phase == .waiting { announce() }
