@@ -83,6 +83,7 @@ import { readShutdownIntent, clearShutdownIntent } from './shutdownIntentStore.j
 import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserRow, intentReasonForOwner, pickResumeModel, reasonFromError, repairDanglingResumes, resumeBlocker, runAgeFlags, runInput, staticResumeBlocker } from './runResume.js';
 import { accountChanged } from './cloudAccount.js';
 import { accountCwdDenied, standInSearchDenied } from './accessDomain.js';
+import { workspaceRun, workspaceSection } from '../workspace/runs.js';
 import path from 'node:path';
 import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/tanguHome.js';
 import { renderAboutHuman } from '../agents/humanFolder.js';
@@ -2228,6 +2229,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const standIn = profile.capabilities.hostExec && agentConfig.agentSlug && !inlineMemberDef
     ? await resolveRunStandIn(sessionId, agentConfig, plainObject(input.source), storedAgentSlug)
     : undefined;
+  // A workspace exists only inside a stand-in's domain. The background run has nothing to do without it, e.g. when a restart picked it up again.
+  const workspace = standIn ? workspaceRun(runId) : undefined;
+  if (standIn && workspace) standIn.workspace = workspace.domain;
+  if (input.workspaceTask && workspace?.domain.role !== 'work') throw new Error('This workspace task has ended. Ask for the work again to start a new one.');
   ac.signal.throwIfAborted();
   // A valid local snapshot serves immediately. Only a first hydrate waits for cloud files.
   const agentFiles = deps().brain.agentFiles;
@@ -2291,6 +2296,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const agentModes: unknown[] = [own.known ? own.mode : agentApprovalMode]; // 读定义抛错 / 文件读不出 = 不知道它设了什么,按只读,不当成没设
     if (standIn) { const b = await probe(standIn.bodySlug); agentModes.push(b.known ? b.mode : 'readonly'); } // 本体不在也按只读
     agentConfig.approvalMode = tightenChannelApprovalForAgent(agentConfig.approvalMode, agentModes);
+    // Inside a workspace the boundary is the sandbox and the tool list; what leaves it asks the owner in the tool itself (workspace/tasks.ts).
+    if (workspace?.domain.role === 'work') agentConfig.approvalMode = 'full-auto';
   }
   // 压缩旋钮:run 级(会话 / Agent config.toml 的 [compaction],已由 applyAgentActivation 并入)> config.json > 缺省。
   const compactionCfg = compactionSettingsFor(agentConfig.compaction);
@@ -3292,7 +3299,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         folderBlock += '\n\nLibrary preferred reading order:\n' + lines.join('\n');
       }
       systemParts.push(folderBlock);
-      if (standIn) systemParts.push(standInSection(standIn, agentProfile?.name));
+      if (standIn) systemParts.push(standInSection(standIn, agentProfile?.name), ...(standIn.workspace ? [workspaceSection(standIn.workspace)] : []));
     } else if (Array.isArray(agentConfig.libraryOrder) && agentConfig.libraryOrder.length) {
       // 5b) 云端 sandbox 形态:无 host 文件工具、专属文件夹不可达 → 把 library_order 的**文本**资料内容注入
       //     (封顶 ~30KB),让云端 agent 也用上自己的 Library(Phase 2 B/D3)。二进制运行时用不上 → 跳过。

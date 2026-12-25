@@ -116,8 +116,9 @@ async function collect(child: ChildProcess, timeoutMs: number): Promise<{ code: 
  * Brings the commits of the copy into `import.git`. Everything that reads the copy runs in the sandbox; what comes back is one
  * commit id and one file, both checked here. Returns null when the task has not committed anything.
  */
-export async function importCommits(input: { sandbox: WorkspaceSandbox; dir: string; base: string }): Promise<string | null> {
+export async function importCommits(input: { sandbox: WorkspaceSandbox | null; dir: string; base: string }): Promise<string | null> {
   const { sandbox, dir, base } = input;
+  if (!sandbox) return importUntouched(dir, base);
   const head = await collect(sandbox.spawn(['git', 'rev-parse', '--verify', 'HEAD^{commit}']), 60_000);
   const sha = head.text.trim().split('\n').pop() ?? '';
   if (head.code !== 0 || !SHA.test(sha)) throw new Error('The workspace has no readable commit');
@@ -150,6 +151,54 @@ export async function importCommits(input: { sandbox: WorkspaceSandbox; dir: str
     for (const f of await fs.readdir(dir)) if (f.startsWith('checked')) await fs.rm(path.join(dir, f), { force: true });
   }
   return sha;
+}
+
+/**
+ * For a task without a command line. Nothing of the task ever ran, and the file tools refuse `.git`, so the repository in the copy is
+ * still the one the engine made and its git can be used directly.
+ */
+async function importUntouched(dir: string, base: string): Promise<string | null> {
+  const copy = path.join(dir, 'copy');
+  const sha = await git('read the commit', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: copy });
+  if (sha === base) return null;
+  await git('check the commits', ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', copy, `+HEAD:refs/task/${sha}`], { cwd: importRepo(dir), timeoutMs: 5 * 60_000 });
+  return sha;
+}
+
+/** Commits what the task left in its files. Without a sandbox see importUntouched. */
+export async function commitLeftovers(input: { sandbox: WorkspaceSandbox | null; dir: string; message: string }): Promise<void> {
+  const copy = path.join(input.dir, 'copy');
+  const commit = ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', input.message.trim() || 'Changes'];
+  if (!input.sandbox) {
+    await git('collect the changes', ['add', '-A'], { cwd: copy, timeoutMs: 5 * 60_000 });
+    if ((await plainGit(['diff', '--cached', '--quiet', '--no-ext-diff'], { cwd: copy })).code !== 0) await git('commit the changes', commit, { cwd: copy });
+    return;
+  }
+  const inside = async (args: string[]): Promise<{ code: number | null; text: string }> => collect(input.sandbox!.spawn(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args]), 5 * 60_000);
+  const added = await inside(['add', '-A']);
+  if (added.code !== 0) throw new Error(`The changes could not be collected: ${added.text.trim().slice(-400)}`);
+  if ((await inside(['diff', '--cached', '--quiet', '--no-ext-diff'])).code === 0) return;
+  const made = await inside(commit);
+  if (made.code !== 0) throw new Error(`The changes could not be committed: ${made.text.trim().slice(-400)}`);
+}
+
+/** What differs from the start, for the model. Without a sandbox see importUntouched. */
+export async function showChanges(input: { sandbox: WorkspaceSandbox | null; dir: string; base: string; path?: string }): Promise<string> {
+  const only = input.path ? ['--', `:(literal)${input.path}`] : [];
+  const status = ['status', '--short', '--untracked-files=all', ...only];
+  const diff = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', input.base, ...only];
+  const out: string[] = [];
+  for (const args of [status, diff]) {
+    const r = input.sandbox ? await collect(input.sandbox.spawn(['git', '--no-pager', '-c', 'core.fsmonitor=false', ...args]), 120_000)
+      : await plainGit(args, { cwd: path.join(input.dir, 'copy'), timeoutMs: 120_000, maxOutputBytes: 4 * 1024 * 1024 }).then((p) => ({ code: p.code, text: p.stdout || p.stderr }));
+    if (r.code !== 0) throw new Error(`git could not compare the versions: ${r.text.trim().slice(-400)}`);
+    out.push(r.text.trim());
+  }
+  return out[0] || out[1] ? `Files not committed yet:
+${out[0] || '(none)'}
+
+All changes since the start:
+${out[1] || '(none)'}` : 'Nothing has changed.';
 }
 
 export const commitTree = (dir: string, sha: string): Promise<string> => git('read the commit', ['rev-parse', '--verify', `${sha}^{tree}`], { cwd: importRepo(dir) });

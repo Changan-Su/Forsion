@@ -26,7 +26,37 @@ export interface ChannelInbound {
   files?: InboundFile[];
   /** 钉这个 peer 的会话用哪个 Agent(优先于会话存值与通道默认)。内置通道不带;写法不合法的忽略。 */
   agentSlug?: string;
+  /** Work for this message may be done in a folder of the owner. Only a driver that has checked the person against the owner's settings sets it. */
+  workspace?: ChannelWorkspaceGrant;
 }
+
+/** The owner's permission for one message. The engine keeps `taskKey` durably: the same key delivered again starts nothing. */
+export interface ChannelWorkspaceGrant {
+  /** The owner's folder, absolute. A repository is worked on in a separate copy, any other folder in place. */
+  root: string;
+  /** `ask`: the driver asked the owner before handing this message over. Pushing, deleting and going online ask the owner either way. */
+  autonomy: 'ask' | 'workspace';
+  requester: { id: string; name: string };
+  taskKey: string;
+  /** Working time without the time spent waiting for the owner. Default 30. */
+  maxMinutes?: number;
+}
+export type ChannelTaskState = 'queued' | 'waiting_owner' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out' | 'rejected';
+/** Progress of work started under a grant. Texts carry no paths of this computer outside the folder. */
+export interface ChannelTaskEvent {
+  taskKey: string;
+  taskId: string;
+  title: string;
+  state: ChannelTaskState;
+  /** Counts up per task, across engine restarts too. */
+  seq: number;
+  /** Append-only, at most 200 of at most 200 characters. */
+  step?: { index: number; text: string };
+  /** On a final state. For everything but `done`, `text` says why. */
+  result?: { text: string; branch?: string; pushed?: boolean; files?: number; added?: number; removed?: number; tests?: 'passed' | 'failed' | 'not_run' };
+}
+/** What a push would change, counted by the engine. `names` are relative, at most 50. */
+export interface ChannelTaskChange { files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run' }
 
 export interface SendResult { ok: boolean; error?: string }
 
@@ -41,6 +71,10 @@ export interface ChannelApprovalCard {
   preview: string;
   /** true = 只能在执行设备本机批准:respond('approve') 恒回 false,仍可 reject。 */
   localOnly: boolean;
+  /** The card belongs to work under a grant: only the owner may answer it, never the person who asked for the work. */
+  ownerOnly?: boolean;
+  taskKey?: string;
+  change?: ChannelTaskChange;
 }
 export type ChannelApprovalAction = 'approve' | 'reject';
 /** 卡片怎么结束的:approved / rejected = 别处答的(桌面等);cancelled = run 结束 / 被停 / 通道停止。 */
@@ -68,6 +102,11 @@ export interface ChannelDriver {
   sendApproval?(accountId: string, peerId: string, card: ChannelApprovalCard, respond: (action: ChannelApprovalAction) => boolean): Promise<SendResult>;
   /** 交出去的卡结束了(respond 回 true 的那次除外),驱动据此收卡。有它时宿主不再发超时之类的文字提示。 */
   settleApproval?(accountId: string, peerId: string, approvalId: string, outcome: ChannelApprovalOutcome): void | Promise<void>;
+  /**
+   * Needed for ChannelInbound.workspace; without it grants are ignored. Resolve once the event is delivered or can never be. A rejection
+   * means "try again later": the event is kept, across restarts too, and events of a task arrive in order.
+   */
+  onTaskEvent?(accountId: string, peerId: string, event: ChannelTaskEvent): Promise<void>;
 }
 
 /** 每通道设置(config.json channels 段;见 channels/config.ts)。 */

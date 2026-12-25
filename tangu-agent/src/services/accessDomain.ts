@@ -20,6 +20,8 @@ import { currentRunAmadeusVault, currentStandIn, type StandInDomain } from '../s
 import { readAmadeusVault, type RunAmadeusVault } from '../core/amadeusVault.js';
 import { isLibraryMemoryRel, MEMORY_DETAIL_DIR } from '../contracts/memoryLayers.js';
 import type { NormalAgentDef } from '../agents/agentRegistry.js';
+import { workspaceToolAllowed, WORKSPACE_TOOLS } from '../workspace/runs.js';
+import { workspaceCopiesDir } from '../sandbox/workspaceSandbox.js';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 
 export type { StandInDomain };
@@ -78,8 +80,9 @@ export const STANDIN_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
 /** 这件工具分身能不能看见 / 调用。isBuiltin = 引擎全局 provider(含插件的);fromPlugin + ownerPlugin = 插件 provider 与它的插件 id。 */
 export function standInToolDenied(dom: StandInDomain | undefined, name: string, src: { isBuiltin: boolean; fromPlugin: boolean; ownerPlugin?: string }): boolean {
   if (!dom) return false;
-  if (src.fromPlugin) return !(dom.channelOwner && src.ownerPlugin === dom.channelOwner);
+  if (src.fromPlugin) return dom.workspace?.role === 'work' || !(dom.channelOwner && src.ownerPlugin === dom.channelOwner);
   if (!src.isBuiltin) return true; // app / 自定义工具
+  if (dom.workspace && (dom.workspace.role === 'work' || WORKSPACE_TOOLS.has(name))) return !workspaceToolAllowed(dom.workspace, name);
   return !STANDIN_BUILTIN_TOOLS.has(name);
 }
 
@@ -143,11 +146,18 @@ function skillRoot(abs: string, dom: StandInDomain): boolean {
   return [skillsDir(), packageSkills(), packageAgentSkills(dom.bodySlug), path.join(agentsDir(), dom.bodySlug, 'skills')].some((r) => insidePlain(abs, r));
 }
 
+/** The copy a workspace task works in lies inside the engine home, which is closed as a whole. This opens exactly that folder, and only for that run. */
+function ownWorkspaceCopy(dom: StandInDomain, abs: string): boolean {
+  const w = dom.workspace;
+  if (w?.role !== 'work' || !w.git) return false;
+  return path.dirname(path.dirname(real(w.root))) === real(workspaceCopiesDir()) && insidePlain(abs, w.root);
+}
+
 /** 分身读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function standInReadDenied(dom: StandInDomain | undefined, abs: string): string | null {
   const acct = accountReadDenied(abs); // 多账号模式的账号域先于分身域:分身也出不了自己账号的文件夹
   if (acct) return acct;
-  if (!dom) return null;
+  if (!dom || ownWorkspaceCopy(dom, abs)) return null;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: ${abs} is outside what this stand-in can read. You are answering in a conversation other people can read, so you only have your own folder (${own}), the working directory and the files the user shared with you.`;
@@ -166,7 +176,7 @@ export function standInReadDenied(dom: StandInDomain | undefined, abs: string): 
 export function standInWriteDenied(dom: StandInDomain | undefined, abs: string): string | null {
   const acct = accountWriteDenied(abs);
   if (acct) return acct;
-  if (!dom) return null;
+  if (!dom || ownWorkspaceCopy(dom, abs)) return null;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: a stand-in can only write inside its own folder (${own}) and the working directory; ${abs} is outside them.`;
@@ -183,6 +193,7 @@ export function standInSearchDenied(dom: StandInDomain | undefined, baseDir: str
   if (!dom) return null;
   const direct = standInReadDenied(dom, baseDir);
   if (direct) return direct;
+  if (ownWorkspaceCopy(dom, baseDir)) return null;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
   const guarded = [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];

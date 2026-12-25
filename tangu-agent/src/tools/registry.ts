@@ -61,6 +61,7 @@ import { deskPresentProvider } from './builtin/deskPresent.js';
 import { videoProvider } from './builtin/videoTools.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { agentMailProvider } from './builtin/agentMail.js';
+import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
@@ -875,6 +876,7 @@ function editDistance(a: string, b: string): number {
 
 registerToolProvider(intelligentUiProvider); // Native document renderer, explicit client capability.
 registerToolProvider(childSessionsProvider); // host-only:start_session + send_to_session(deferred)(父子会话;append 末尾,保前缀缓存)
+registerToolProvider(workspaceToolsProvider); // host-only, only in runs of a workspace task
 registerToolProvider(museStartersProvider); // Muse 的新对话开场建议;仅 ctx.muse 且 muse.chatStarters 开着可见(append 末尾,保前缀缓存)
 registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代理与远程除外):muse_space 读 / 改今日简报布局、建自己的小组件(append 末尾,普通 run 不可见,快照不变)
 registerToolProvider(homeToolProvider);
