@@ -93,6 +93,16 @@ describe('what the page holds', () => {
     type('<div class="unified-page"><div class="t2c-ed-shell"><div class="ProseMirror" id="c"></div></div></div>', '#c', 'question')
     expect(await ask()).toBe(false)
   })
+  it('a field a block shows inside a note body is not part of the note', async () => {
+    type('<div class="unified-page"><div class="ProseMirror"><textarea id="t"></textarea></div></div>', '#t', 'draft')
+    expect(await ask()).toBe(false)
+  })
+  it('a choice made in a dialog may wait for its Save button; elsewhere it took effect', async () => {
+    type('<select id="s1"><option>a</option></select>', '#s1', 'a')
+    expect(await ask()).toBe(true)
+    type('<div role="dialog"><select id="s2"><option>a</option></select></div>', '#s2', 'a')
+    expect(await ask()).toBe(false)
+  })
   it('a frame someone worked in: nothing about it can be seen from here', async () => {
     document.body.innerHTML = '<iframe id="f" tabindex="0"></iframe>'
     const f = document.querySelector<HTMLElement>('#f')!

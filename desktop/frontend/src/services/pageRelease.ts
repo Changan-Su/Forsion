@@ -11,24 +11,28 @@ declare global {
 }
 
 /** Fields typed into since the page loaded. Many forms keep their text in component state only, so a field that is
- *  still there with text in it keeps the page, unless its text is known to be saved elsewhere (savedElsewhere). */
+ *  still there with text in it keeps the page, unless its text is known to be saved elsewhere (noteBody). */
 const typed = new Set<Element>()
 /** Frames that had the focus: what was done inside cannot be seen from here. */
 const frames = new Set<Element>()
 
-/** Note bodies are written by `flushAllScopes` / `saveOpenMdEditors`; the note title reports its own draft. A Chat Box
- *  editor (`.t2c-ed-shell`) inside a note is neither. */
-const savedElsewhere = (el: Element): boolean =>
-  el.matches('.amx-title-input') || (!!el.closest('.unified-page .ProseMirror, .wsmd-edit .ProseMirror') && !el.closest('.t2c-ed-shell'))
+/** Note bodies are written by `flushAllScopes` / `saveOpenMdEditors`. Only the body itself: an editor a block brings
+ *  along (a Chat Box, `.t2c-ed-shell`) keeps its own text. */
+const noteBody = (el: Element): boolean =>
+  el.matches('.unified-page .ProseMirror, .wsmd-edit .ProseMirror') && !el.closest('.t2c-ed-shell')
+
+/** A choice usually takes effect at once; in a dialog or a form it may be waiting for its Save button. */
+const pendingChoice = (el: Element): boolean => !!el.closest('form, dialog, [role="dialog"]')
 
 function hasText(el: Element): boolean {
   if (el instanceof HTMLInputElement) {
-    if (el.type === 'checkbox' || el.type === 'radio' || el.type === 'range' || el.type === 'search') return false
+    if (el.type === 'search') return false
+    if (el.type === 'checkbox' || el.type === 'radio' || el.type === 'range') return pendingChoice(el)
     return el.value !== ''
   }
-  if (el instanceof HTMLTextAreaElement) return el.value !== '' && !savedElsewhere(el)
-  if (el instanceof HTMLSelectElement) return false
-  return !savedElsewhere(el) && !!el.textContent?.trim()
+  if (el instanceof HTMLTextAreaElement) return el.value !== '' && !el.matches('.amx-title-input') // the note title reports its own draft
+  if (el instanceof HTMLSelectElement) return pendingChoice(el)
+  return !noteBody(el) && !!el.textContent?.trim()
 }
 
 function onInput(e: Event): void {
@@ -51,9 +55,9 @@ function fieldsHold(): boolean {
 
 async function held(): Promise<boolean> {
   const { holds, runs } = pageReleaseState()
-  if (fieldsHold() || !runs || await runs()) return true
+  if (fieldsHold() || !runs) return true
   for (const hold of [...holds]) if (await hold()) return true
-  return false
+  return await runs() // last: it asks the engine
 }
 
 /** True = everything this page held is saved and nothing in it would be cut short. Any failure = false. */
