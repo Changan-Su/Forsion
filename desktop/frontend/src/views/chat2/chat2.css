@@ -1649,6 +1649,8 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-dm-receipt svg { flex: none; }
 .t2-dm-receipt.ok svg { color: var(--green); }
 /* 对话里点了「不感兴趣」的商店推荐:收成一行,撤销是行内文字按钮。 */
+/* 主动推荐的卡只留两行介绍,全文在「详情」里 */
+.t2-store-offer .mk-chat-card > p:first-of-type { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .t2-store-offer-off button { padding: 0 4px; border: 0; background: none; color: var(--text-light); font: inherit; cursor: pointer; }
 .t2-store-offer-off button:hover { color: var(--text); }
 /* 挂起审批的结局(<approval_update> 落库行):每张一行。和打断标记一样是给模型的机器行,对人只是一行说明;输出在原工具卡里。 */

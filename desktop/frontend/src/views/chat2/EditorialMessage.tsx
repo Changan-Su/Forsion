@@ -4,7 +4,7 @@ import { PluginSettingsCard, pluginSettingsReport } from './PluginSettingsCard'
 import { CompactionNotice } from './CompactionNotice'
 import { BtwRelayTag } from './BtwRelayTag'
 import { isMarketplaceTool } from '../../components/MarketPluginCards'
-import { StoreOfferCards } from './StoreOfferCards'
+import { isStoreOffer, StoreOfferCards } from './StoreOfferCards'
 import { PluginSandboxCard, isSandboxCardTool } from './PluginSandboxCard'
 import { GitToolCard, gitRepoKey, gitStatusSuperseded, isGitTool, splitGitRuns } from './GitToolCard'
 import { HumanUpdateCard } from '../../components/HumanUpdateCard'
@@ -1264,7 +1264,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                   {parts.map((part, k) => part.t === 'tools'
                     ? <ToolGroup evidence={procEvidence} key={`tools-${part.events.map((ev) => ev.id).join('-')}-${k + skip}`} events={part.events} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} />
                     : part.t === 'marketplace'
-                      ? <StoreOfferCards key={`market-${part.event.id}`} event={part.event} sessionId={runSid} />
+                      ? !isStoreOffer(part.event) && <StoreOfferCards key={`market-${part.event.id}`} event={part.event} sessionId={runSid} />
                     : part.t === 'pluginSettings'
                       ? <PluginSettingsCard key={`ps-${part.event.id}`} event={part.event} sessionId={runSid} />
                     : part.t === 'sandbox'
@@ -1393,7 +1393,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         })()}
         {/* 这条回答要的视频:在拍 / 拍好 / 没拍成;还没点开拍的留一行,指向对话末尾那张卡 */}
         {!!runSid && <VideoTickets messageId={msg.id} sessionId={runSid} onJump={handlers?.onJumpDeck} />}
-        {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <StoreOfferCards key={`market-${ev.id}`} event={ev} sessionId={runSid} />)}
+        {/* Agent 主动推荐的卡排在回答写完之后;用户自己要来的卡留在原处 */}
+        {(msg.toolEvents || []).filter(ev => isMarketplaceTool(ev) && (isStoreOffer(ev) ? msg.status !== 'streaming' : !inlineToolIds.has(ev.id))).map(ev => <StoreOfferCards key={`market-${ev.id}`} event={ev} sessionId={runSid} />)}
         {(msg.toolEvents || []).filter(ev => isSandboxCardTool(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSandboxCard key={`sandbox-${ev.id}`} event={ev} />)}
         {(() => { const gitEvs = (msg.toolEvents || []).filter(ev => isGitTool(ev) && ev.done && !inlineToolIds.has(ev.id)); return gitEvs.length ? splitGitRuns(gitEvs).map((run) => <GitToolCard key={`git-${run[0].id}`} events={run} sessionId={runSid} />) : null })()}
         {/* 日程 / 笔记卡:没有分段的消息(老历史、语音)不经 partitionToolSegment,在这里补上 */}

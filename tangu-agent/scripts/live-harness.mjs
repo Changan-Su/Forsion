@@ -546,6 +546,7 @@ OPT_IN.add('visualfigures');
 for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) { OPT_IN.add(key); KEYS.push(key); }
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
+OPT_IN.add('pluginofferui'); KEYS.push('pluginofferui'); // 商店推荐卡在真窗口里:出卡、不感兴趣、撤销、重载;先 build desktop。--offer-catalog <items.json> 换一份商店目录
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
 OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
@@ -2045,7 +2046,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -3931,6 +3932,17 @@ try {
       output: `【反复】\n${repeat.content}\n\n【没现成】\n${nothing.content}\n\n【算术】\n${math.content}\n\n【翻译】\n${trans.content}`,
       toolCalls: [...repeat.toolCalls, ...nothing.toolCalls, ...math.toolCalls, ...trans.toolCalls], ttftMs: ttft(repeat), tokens: [repeat, nothing, math, trans].reduce((n, ev) => n + tokensOf(ev), 0),
     };
+  });
+
+  await scenario('pluginofferui', 'pluginofferui 商店推荐卡在真窗口里:出卡、不感兴趣、撤销、重载', async () => {
+    const ui = await promisify(execFile)(process.execPath, [join(root, '../desktop/scripts/store-offer.live.cjs')], {
+      cwd: join(root, '../desktop'), timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, TANGU_BACKEND_URL: base, TANGU_OFFER_TOKEN: TOKEN, TANGU_OFFER_OUT: OUT, TANGU_OFFER_MODEL: MODEL, TANGU_OFFER_WORKSPACE: workspace },
+    }).catch((e) => ({ stdout: String(e.stdout || ''), stderr: String(e.stderr || e.message) }));
+    writeFileSync(join(OUT, 'offer-ui.log'), ui.stdout + ui.stderr);
+    const path = join(OUT, 'offer-ui.json');
+    const checks = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
+    return { ok: checks.length === 7 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
   });
 
   for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
