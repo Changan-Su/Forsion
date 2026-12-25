@@ -10,11 +10,16 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { hostSandboxBackend } from './hostSandbox.js';
-import { darwinMembers, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
+import { darwinMembers, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceBubblewrapArgs, workspaceSeccompFilter, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
 import { resolveWorkspaceToolchain } from './workspaceToolchain.js';
 
 const mac = process.platform === 'darwin';
+// The probe resolves the engine's protected paths, which reads its configuration: an empty home keeps the real one out of it.
+const probeHome = mkdtempSync(path.join(os.tmpdir(), 'tangu-wsprobe-'));
+vi.stubEnv('TANGU_HOME', probeHome);
 const usable = (mac || process.platform === 'linux') && hostSandboxBackend().available && (await workspaceShellCapability()).shell;
+vi.unstubAllEnvs();
+rmSync(probeHome, { recursive: true, force: true });
 const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 async function finish(child: ChildProcess): Promise<{ code: number | null; out: string }> {
@@ -262,6 +267,27 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     expect(inside.out).not.toContain('SWAPPED');
   });
 
+  it.runIf(!mac)('refuses io_uring and keyring calls (linux)', async () => {
+    const [keyctl] = process.arch === 'x64' ? [250] : [219];
+    // keyctl(GET_KEYRING_ID, user session keyring, no create) and io_uring_setup(1, NULL).
+    writeFileSync(path.join(root, 'calls.py'), `import ctypes\nl=ctypes.CDLL(None,use_errno=True)\nfor c in [(${keyctl},0,-5,0),(425,1,None)]:\n  ctypes.set_errno(0)\n  l.syscall(*c)\n  print(c[0],ctypes.get_errno())\n`);
+    expect((await run('python3 calls.py')).out.trim().split('\n')).toEqual([`${keyctl} 38`, '425 38']);
+    expect(outside('python3 calls.py')).not.toContain(`${keyctl} 38`);
+  });
+  it.runIf(!mac)('ends a task when the engine itself is killed (linux)', async () => {
+    const toolchain = resolveWorkspaceToolchain(process.env.PATH ?? '', os.homedir(), []);
+    const args = workspaceBubblewrapArgs({ root, scratch: box.scratch, toolchain, argv: ['/bin/sh', '-c', 'while :; do date +%N > beat; sleep 0.05; done'] });
+    const engine = spawn(process.execPath, ['-e', 'const [b,f,...a]=process.argv.slice(1);const c=require("child_process").spawn(b,a,{detached:true,stdio:["ignore","ignore","ignore","pipe"]});c.stdio[3].end(Buffer.from(f,"base64"));setTimeout(()=>{},60000)',
+      hostSandboxBackend().executable!, workspaceSeccompFilter().toString('base64'), ...args], { stdio: 'ignore' });
+    const beat = path.join(root, 'beat');
+    await until(() => existsSync(beat));
+    engine.kill('SIGKILL');
+    await new Promise((r) => setTimeout(r, 300));
+    const settled = readFileSync(beat, 'utf8');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(readFileSync(beat, 'utf8')).toBe(settled);
+  });
+
   function smallProject(): void {
     mkdirSync(path.join(root, 'test'), { recursive: true });
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', scripts: { test: 'node --test && python3 -m unittest -q test_sum.py' } }));
@@ -273,10 +299,21 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
   it('runs the tests of a real small project with node, npm, python3 and git from PATH', async () => {
     smallProject();
     const result = await run(wholeRun);
+    expect(result.out).toContain(outside('node -p process.execPath').trim());
     expect(result.out).toContain('exit=0');
     expect(result.out).toMatch(/pass 1/);
     expect(result.out).toMatch(/ M sum\.js/);
     expect(result.out).toMatch(/ first/);
+  });
+
+  it.runIf(mac && ['node', 'npm', 'python3'].every((n) => existsSync(`/opt/homebrew/bin/${n}`)))('runs it with the Homebrew tools (darwin)', async () => {
+    await box.dispose();
+    box = openWorkspaceSandbox({ id: randomUUID(), root, path: '/opt/homebrew/bin:/usr/bin:/bin' });
+    smallProject();
+    const result = await run(wholeRun);
+    expect(result.out).toMatch(/^\/opt\/homebrew\/Cellar\/node[^\n]*\/bin\/node$/m);
+    expect(result.out).toMatch(/^\/opt\/homebrew\/[^\n]*python3[^\n]*$/m);
+    expect(result.out).toContain('exit=0');
   });
 
   /** A node distribution that carries its own libraries, as version managers install it; a Homebrew one does not. */
