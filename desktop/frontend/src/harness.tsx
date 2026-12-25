@@ -2029,6 +2029,12 @@ if (new URLSearchParams(location.search).has('dock')) {
   </div></LocaleProvider>)
   Object.assign(window, { closeBoard: () => root.render(null) })
   mount()
+} else if (new URLSearchParams(location.search).has('notebook')) {
+  // 笔记本(.notebook.md):真 AmadeusNotebookView + 内存里的库。见 harness/notebook.tsx。
+  void import('./harness/notebook').then(({ installNotebookHarness, NotebookHarness }) => {
+    installNotebookHarness()
+    createRoot(document.getElementById('root')!).render(<LocaleProvider><NotebookHarness /></LocaleProvider>)
+  })
 } else if (new URLSearchParams(location.search).has('board-shell')) {
   // 白板文件视图那条路(外壳 B + D 的宿主那半);?board 走的是不传 registerShell 的无外壳路径。见 harness/boardShell.tsx。
   void import('./harness/boardShell').then(({ installBoardShellHarness, BoardShellHarness }) => {

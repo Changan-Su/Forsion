@@ -15,6 +15,7 @@ import { GitCloneHost } from './components/GitCloneDialog'
 import { GitAddRemoteHost } from './components/GitAddRemoteDialog'
 import { DeleteAssetsHost } from '@amadeus/components/askDeleteAssets'
 import { NewDrawingHost } from '@amadeus/components/askNewDrawing'
+import { NewNotebookHost } from '@amadeus/components/askNewNotebook'
 import { CloudSyncDialogHost } from './components/CloudSyncDialog'
 import { SyncRecordsDialogHost } from './sync/SyncRecordList'
 import { AutomationBuilderHost } from './amadeusAutomation'
@@ -210,6 +211,7 @@ export function AmadeusOverlays() {
       <GitAddRemoteHost />
       <DeleteAssetsHost />
       <NewDrawingHost />
+      <NewNotebookHost />
       <CloudSyncDialogHost />
       <SyncRecordsDialogHost />
       <AutomationBuilderHost />

@@ -45,7 +45,7 @@ export const isFullSyncNow = (): boolean => useSyncMode.getState().mode === 'ful
 export function entryLabel(state: EntryState, kind: ScopeItemKind): string {
   if (state === 'explicit') return translate('ssync.entry.stop')
   if (state === 'covered') return translate('ssync.entry.settings')
-  return translate(kind === 'folder' ? 'ssync.entry.folder' : 'ssync.entry.note')
+  return translate(kind === 'folder' ? 'ssync.entry.folder' : kind === 'file' ? 'ssync.entry.file' : 'ssync.entry.note')
 }
 
 /** 点了入口:正好在范围里的停掉这一项,其余去设置 › 同步那一行。 */

@@ -12,7 +12,7 @@ import { openDailyNote } from './amadeusTemplates'
 import { openTutorial } from './amadeusTutorial'
 import { openManual } from './amadeusManual'
 import { useAmadeusPrefs } from './amadeusPrefs'
-import { createDashboard, createDrawing } from './amadeusNav'
+import { createDashboard, createDrawing, createNotebook } from './amadeusNav'
 import { openListSearch } from './amadeusPanels'
 import { setWikiFilesEnabled, wikiFilesEnabled } from '@amadeus/lib/wikiFiles'
 import { translate } from './i18n'
@@ -31,6 +31,7 @@ const cs = () => useCommandStore.getState()
 export const CMDS: Command[] = [
   { id: 'amadeus-new-note', title: () => translate('amadeus.new.note'), keywords: 'new note create 新建 笔记', hotkey: 'mod+n', run: () => { if (ps().vaultRoot) void ps().createPage() } },
   { id: 'amadeus-new-drawing', title: () => translate('amadeus.new.drawing'), keywords: 'new drawing whiteboard canvas excalidraw 新建 白板 画板 baiban', run: () => { if (ps().vaultRoot) void createDrawing('') } },
+  { id: 'amadeus-new-notebook', title: () => translate('amadeus.new.notebook'), keywords: 'new notebook handwriting paper pages goodnotes 新建 笔记本 手写 纸张 bijiben', run: () => { if (ps().vaultRoot) void createNotebook('') } },
   { id: 'amadeus-new-dashboard', title: () => translate('amadeus.new.dashboard'), keywords: 'new dashboard canvas grid widget 新建 仪表盘 面板 看板 yibiaopan', run: () => { if (ps().vaultRoot) void createDashboard('') } },
   // (「快速切换」amadeus-quick-switcher 已并入全局快速查找 quick-find(bootstrapEngine,mod+p):两条命令同绑 mod+p,
   //  分发取先注册的那条,能新建笔记的这个切换器永远按不出来(评审 G4-11)。新建 / ⌘Enter 新标签都搬进了 quickFind.tsx。)

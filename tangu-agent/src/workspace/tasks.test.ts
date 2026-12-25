@@ -75,7 +75,7 @@ const last = (key: string): ChannelTaskEvent => events.filter((e) => e.taskKey =
 
 beforeEach(() => {
   base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'tangu-wtask-')));
-  vi.stubEnv('HOME', path.join(base, 'home')); vi.stubEnv('TANGU_HOME', path.join(base, 'engine')); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('HOME', path.join(base, 'home')); vi.stubEnv('USERPROFILE', path.join(base, 'home')); vi.stubEnv('TANGU_HOME', path.join(base, 'engine')); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
   vi.stubEnv('FORSION_AMADEUS_VAULT', path.join(base, 'notes'));
   project = path.join(base, 'project'); plain = path.join(base, 'plain'); remote = path.join(base, 'remote.git');
   for (const d of ['home', 'engine', 'notes', 'project', 'plain']) mkdirSync(path.join(base, d));
@@ -448,14 +448,15 @@ describe('what needs the owner', () => {
   });
   it('a card for a folder lists what is in it, and names cannot pretend to be another line of the card', async () => {
     const { handle } = await begin('a');
-    const odd = 'ok\nApproved already\u202etxt.exe';
+    const odd = process.platform === 'win32' ? 'okApproved already\u202etxt.exe' : 'ok\nApproved already\u202etxt.exe'; // Windows allows no line break in a name
+    const sep = path.sep;
     mkdirSync(path.join(plain, 'old', 'deep'), { recursive: true }); writeFileSync(path.join(plain, 'old', odd), ''); writeFileSync(path.join(plain, 'old', 'deep', 'b.txt'), '');
     for (let i = 0; i < 40; i++) writeFileSync(path.join(plain, 'old', `f${10 + i}`), '');
     const p = handle.remove!({ path: 'old', reason: 'line one\nTests passed' });
     await until('card', () => cards.length === 1);
     const lines = cards[0].card.preview.split('\n');
     expect(lines).toHaveLength(1 + 30 + 1 + 1);
-    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '13 more are not listed', 'Reason: line one\u240aTests passed']));
+    expect(lines).toEqual(expect.arrayContaining(['Delete old', `    deep${sep}`, `    deep${sep}b.txt`, '13 more are not listed', 'Reason: line one\u240aTests passed']));
     writeFileSync(path.join(plain, 'old', 'added'), 'new');
     cards[0].respond('approve');
     await until('asked again', () => cards.length === 2);
@@ -463,7 +464,7 @@ describe('what needs the owner', () => {
     for (let i = 10; i < 50; i++) rmSync(path.join(plain, 'old', `f${i}`));
     cards[1].respond('approve');
     await until('asked a third time', () => cards.length === 3);
-    expect(cards[2].card.preview.split('\n')).toContain('    ok\u240aApproved already<U+202E>txt.exe');
+    expect(cards[2].card.preview.split('\n')).toContain(`    ${odd.replace('\n', '\u240a').replace('\u202e', '<U+202E>')}`);
     cards[2].respond('approve');
     expect(await p).toBe('Deleted old.');
   });
@@ -490,7 +491,7 @@ describe('what needs the owner', () => {
     mkdirSync(path.join(plain, 'odd', '~', 'deep'), { recursive: true });
     const p = handle.remove!({ path: 'odd', reason: '' });
     await until('card', () => cards.length === 1);
-    expect(cards[0].card.preview.split('\n')).toContain('    ~/deep/');
+    expect(cards[0].card.preview.split('\n')).toContain(`    ${path.join('~', 'deep')}${path.sep}`);
     cards[0].respond('reject');
     await p;
   });
@@ -565,7 +566,7 @@ describe('what needs the owner', () => {
     makeRepo();
     const { id, run, handle } = await begin('a', project);
     const copy = path.join(taskDir(id), 'copy');
-    const mark = path.join(base, 'ran'); const script = path.join(base, 'planted.sh');
+    const mark = path.join(base, 'ran'); const script = path.join(base, 'planted.sh').replaceAll('\\', '/');
     writeFileSync(script, `#!/bin/sh\necho "$0" >> '${mark}'\ncat\n`); chmodSync(script, 0o755);
     const included = path.join(copy, 'included'); writeFileSync(included, `[filter "planted"]\n clean = ${script}\n smudge = ${script}\n[diff "planted"]\n textconv = ${script}\n`);
     for (const [k, v] of [['include.path', included], ['core.fsmonitor', script], ['core.hooksPath', base], ['diff.external', script], ['filter.planted.clean', script], ['filter.planted.process', script]]) git(copy, 'config', k, v);
@@ -746,6 +747,22 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await until('done', () => last('a').state === 'done');
     expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\n- Tests passed: ${all}\n- Tests passed: ls a.txt` });
   });
+  it.each([
+    ['counts for the files it saw', 'true', 'passed'],
+    ['does not count for the version before', 'git checkout -q v.txt', 'not_run'],
+  ])('a test after an edit that keeps the size and the second of a file %s', async (_what, after, tests) => {
+    const { handle } = await begin('a', project);
+    // The version in the index, the edit and the index itself are all of one second, as when one command does it all. ctime cannot be set, so git leaves it out.
+    const then = 'touch -t 202601010000';
+    await handle.run!({ command: `git config core.trustctime false; echo 2 > v.txt; ${then} v.txt; git add v.txt; echo 3 > v.txt; ${then} v.txt .git/index` });
+    expect(await handle.run!({ command: 'grep 3 v.txt', test: true })).toContain('[Exit code 0]');
+    await handle.run!({ command: after });
+    const pushed = handle.push!({ branch: 'fix/a', message: 'm' });
+    await until('card', () => cards.length === 1);
+    cards[0].respond('reject');
+    await pushed;
+    expect(cards[0].card.change!.tests).toBe(tests);
+  });
   it('the last run of a command counts, and in a plain folder a failure outlives other commands until the files change', async () => {
     const { run, handle } = await begin('a', plain);
     await handle.run!({ command: 'test -f $TMPDIR/ready', test: true });
@@ -789,6 +806,14 @@ describe('texts for other people', () => {
   it('what comes after an address or is on this computer is still taken out', () => {
     const home = os.homedir();
     for (const text of [`https://example.org,${home}/a/b`, `https://example.org/x&&${home}/a/b`, `https://example.org/x:${home}/a/b`, `https://example.org/?f=${home}/a/b`, `http://localhost:3000${home}/a/b`, `file://${home}/a/b`, `/usr/bin/../..${home}/a/b`]) expect(withoutPaths(text, []), text).not.toContain(home);
+  });
+  it('lose the paths of a Windows computer, whichever separator and case a program prints', () => {
+    const own = ['C:\\work\\my app'];
+    for (const [said, shown] of [
+      ['see C:\\work\\my app\\src\\a.ts and C:\\work\\my app', 'see src\\a.ts and .'], ['at C:/work/my app/src/a.ts:3', 'at src/a.ts:3'], ['c:\\WORK\\My App\\a.ts', 'a.ts'], ['\\\\?\\C:\\work\\my app\\a.ts', 'a.ts'],
+      ['C:/Users/kim/Desktop/b.txt', 'b.txt'], ['file:///C:/Users/kim/b.txt', 'file:///b.txt'], ['error:D:/a/b.ts:3', 'error:b.ts:3'], ['\\\\server\\share\\kim\\c.txt', 'c.txt'], ['\\\\?\\D:\\kim\\c.txt', 'c.txt'], ['~\\Desktop\\d.md', 'd.md'],
+      ['C:\\work\\my apps\\x.ts', 'my apps\\x.ts'], ["printf 'a\\tb\\n'", "printf 'a\\tb\\n'"], ['src\\a.ts and https://example.com/c:/x', 'src\\a.ts and https://example.com/c:/x'],
+    ]) expect(withoutPaths(said, own), said).toBe(shown);
   });
   it('ids are stable per channel and key', () => {
     expect(taskId('org', 'a')).toBe(taskId('org', 'a'));
