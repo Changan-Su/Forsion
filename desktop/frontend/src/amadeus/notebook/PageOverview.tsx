@@ -173,7 +173,7 @@ export function PageOverview({ path, layout, onClose }: {
 
   if (book?.status !== 'ok') return null
   return (
-    <div className="amx-pages" data-layout={layout} role={layout === 'full' ? 'dialog' : undefined} aria-label={t('pageOverview.title')}>
+    <div className="amx-pages" data-layout={layout} data-picking={picking || undefined} role={layout === 'full' ? 'dialog' : undefined} aria-label={t('pageOverview.title')}>
       <div className="amx-pages-head">
         <span className="amx-pages-title">{picking ? t('pageOverview.selected', n(picked.length)) : layout === 'full' ? t('pageOverview.title') : t('pageOverview.count', n(pages.length))}</span>
         {layout === 'full' && !picking && <span className="amx-pages-n">{t('pageOverview.count', n(pages.length))}</span>}

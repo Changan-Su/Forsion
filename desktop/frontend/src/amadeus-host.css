@@ -2568,16 +2568,16 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-pg { position: relative; min-width: 0; touch-action: manipulation; }
 .amx-pg[data-drag] { z-index: 2; }
 .amx-pg-open { display: block; position: relative; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: var(--radius-xs); -webkit-touch-callout: none; user-select: none; }
-.amx-pg-paper { display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: var(--radius-xs); background: #fff; box-shadow: 0 0 0 1px var(--border), var(--btn-shadow, none); transition: box-shadow var(--duration-fast, .15s); }
+.amx-pg-paper { display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: var(--radius-xs); background: var(--bg-card); box-shadow: 0 0 0 1px var(--border), var(--btn-shadow, none); transition: box-shadow var(--duration-fast, .15s); }
 .amx-pg-paper img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 /* 图总是照浅色画的;深色下和画布用同一条滤镜(引擎的 --theme-filter) */
-.amx-pane[data-mode='dark'] .amx-pg-paper, html[data-mode='dark'] .amx-pg-paper { background: #121212; }
-.amx-pane[data-mode='dark'] .amx-pg-paper img, html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg); }
+html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg); }
 .amx-pg-note { padding: 8px; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); text-align: center; }
 .amx-pg-open:hover .amx-pg-paper { box-shadow: 0 0 0 1px var(--hover-line, var(--border)), var(--card-shadow, none); }
 .amx-pg-open:focus-visible { outline: none; }
 .amx-pg-open:focus-visible .amx-pg-paper { box-shadow: 0 0 0 2px var(--accent-line); }
-.amx-pg[data-current] .amx-pg-paper, .amx-pg[data-picked] .amx-pg-paper { box-shadow: 0 0 0 2px var(--accent-line); }
+/* 选页的时候框只表示选中,正看着的那一页靠加粗的页码认 */
+.amx-pages:not([data-picking]) .amx-pg[data-current] .amx-pg-paper, .amx-pg[data-picked] .amx-pg-paper { box-shadow: 0 0 0 2px var(--accent-line); }
 .amx-pg[data-drag] .amx-pg-paper { box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
 .amx-pg-foot { display: flex; align-items: center; justify-content: center; position: relative; height: 24px; margin-top: 2px; font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .amx-pg[data-current] .amx-pg-foot > span { color: var(--text); font-weight: 600; }
@@ -2611,3 +2611,7 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-paperpick-sheet[data-kind='dots'] { background-image: radial-gradient(circle, var(--text-muted) .8px, transparent 1px); background-size: 7px 7px; background-position: 1px 3px; }
 .amx-paperpick-sheet[data-kind='cornell'] { background-image: linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--text-muted), var(--text-muted)), linear-gradient(var(--ink) 1px, transparent 0); background-size: 1px 44px, 100% 1px, 100% 1px, 100% 8px; background-position: 12px 6px, 0 6px, 0 50px, 0 6px; background-repeat: no-repeat, no-repeat, no-repeat, repeat; }
 .amx-paperpick-hint { margin: 6px 0 0; font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-muted); }
+@media (pointer: coarse) {
+  .dialog-frame .amx-bs-chip { min-height: 36px; padding: 2px 14px; font-size: var(--ui-font-body, 13px); }
+  .dialog-frame .amx-bs-row { gap: 8px; }
+}

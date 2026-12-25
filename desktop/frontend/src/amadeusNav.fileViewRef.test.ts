@@ -64,6 +64,7 @@ describe('fileViewRef', () => {
   it.each([
     ['boards/格局.excalidraw.md', 'amadeus-drawing', { drawingPath: 'boards/格局.excalidraw.md' }],
     ['boards/old.excalidraw', 'amadeus-drawing', { drawingPath: 'boards/old.excalidraw' }],
+    ['课/生物.notebook.md', 'amadeus-notebook', { notebookPath: '课/生物.notebook.md' }],
     ['home.dashboard.md', 'dashboard', { dashPath: 'home.dashboard.md' }],
     ['data/tasks.db', 'amadeus-db', { dbPath: 'data/tasks.db' }],
     ['papers/白皮书.pdf', 'amadeus-pdf', { pdfPath: 'papers/白皮书.pdf' }],

@@ -1,8 +1,11 @@
 /** 笔记本视图(`X.notebook.md`,params.notebookPath 认领文件并随布局持久化)。一页一份普通白板文件,画布和它的外壳
  *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。 */
 import { useCallback, useEffect, useState } from 'react'
+import { Notebook } from 'lucide-react'
 import { type ViewProps } from '@lcl/engine'
-import { notebookName } from '@amadeus-shared/notebook'
+import { notebookName, notebookPagePath } from '@amadeus-shared/notebook'
+import { openNotebook } from '../amadeusNav'
+import { ExcalidrawEmbed } from '@amadeus/blocks/excalidraw/ExcalidrawEmbed'
 import { registerMessages, useI18n } from '../i18n'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { revealRightView } from '../stores/detailsSubject'
@@ -20,6 +23,7 @@ registerMessages({
   'notebook.missing': { zh: '读不到这个笔记本：', en: 'This notebook cannot be read: ' },
   'notebook.bad': { zh: '这份文件里没有页面目录，已停在只读，不会改它：', en: 'This file has no page list, so it is left untouched: ' },
   'notebook.empty': { zh: '这个笔记本一页都没有。', en: 'This notebook has no pages.' },
+  'notebook.open': { zh: '在笔记本中打开', en: 'Open in notebook' },
   'notebook.firstPage': { zh: '加第一页', en: 'Add the first page' },
 })
 
@@ -29,7 +33,10 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   const { t } = useI18n()
   const vault = usePageStore((s) => s.vaultRoot)
   const book = useNotebooks((s) => s.books[path])
-  const { shellHost, shell, canvas, root } = useBoardShell({ leaf, extendView })
+  // Desk 磁贴:只看上次停的那一页,要写就「在笔记本中打开」(同白板)
+  const preview = leaf.params.preview === true
+  const { shellHost, shell, canvas, root } = useBoardShell({ leaf, extendView, preview })
+  const at = useNotebooks((s) => s.at[path])
   // 右栏的「页面」跟着主区前台那一本;主区以外、手机和平板的单列壳用盖满这一页的总览
   const [overview, setOverview] = useState(false)
   const openOverview = useCallback(() => { if (shellHost) revealRightView('notebook-pages'); else setOverview(true) }, [shellHost])
@@ -37,6 +44,16 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   useEffect(() => { if (path) void useNotebooks.getState().load(path) }, [path, vault])
   useEffect(() => { if (path) leaf.setTitle(notebookName(path)) }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!path) return <div className="amx-draw-state">{t('notebook.noFile')}</div>
+  if (preview && at) {
+    const open = (): void => openNotebook(path)
+    return (
+      <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode}>
+        <ExcalidrawEmbed target={notebookPagePath(path, at)} pagePath={notebookPagePath(path, at)} preview />
+        <div className="amx-drawpreview-shield" onDoubleClick={open} />
+        <button type="button" className="amx-drawpreview-open" onClick={open}><Notebook size={14} />{t('notebook.open')}</button>
+      </div>
+    )
+  }
   return (
     <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode} {...root}>
       {book?.status === 'ok' && book.pages.length ? <NotebookPages key={path} path={path} shell={canvas} onOverview={openOverview} /> : (
