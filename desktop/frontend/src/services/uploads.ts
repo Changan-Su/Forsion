@@ -7,7 +7,7 @@
  * 同时最多跑 3 个,其余排队。切页 / 切会话不打断(台账在模块级,不随组件卸载)。
  */
 import { create } from 'zustand'
-import { holdPageRelease } from './pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 
 export type UploadPhase = 'queued' | 'reading' | 'uploading' | 'done' | 'failed'
 

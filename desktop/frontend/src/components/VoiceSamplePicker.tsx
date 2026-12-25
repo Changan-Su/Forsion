@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, Mic, Play, Square, Upload, XCircle } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { wavBase64 } from '../hooks/useVoiceInput' // 顺带注册 voiceinput.* 那几条麦克风报错
 import { analyzeSample, blobDataUri, decodeToMono, passThroughMime, playDataUri, SAMPLE_MAX_SEC, type SampleReport } from '../services/voiceSample'
 

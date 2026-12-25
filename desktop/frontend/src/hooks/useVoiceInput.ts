@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { registerMessages, translate } from '../i18n'
 import { VOICE_INPUT_RATE } from '../../../shared/voiceInputStream'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { startStreamingDictation, type VoicePreview } from '../services/voiceInputStream'
 export { joinVoiceText } from '../services/voiceInputStream'
 

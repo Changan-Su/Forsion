@@ -15,7 +15,7 @@ import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { agentName } from '../agentName'
 import { formatDateTime } from '../format/time'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 
 registerMessages({
   'musePref.every': { zh: '每 {n} 分钟一次', en: 'Every {n} min' },

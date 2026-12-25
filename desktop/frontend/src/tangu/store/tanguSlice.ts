@@ -65,7 +65,7 @@ import { cancelQuotaReminder } from './quotaReminders'
 import { sourcesFromMetadata } from '../../../../../tangu-agent/src/contracts/citeSources'
 import type { WebSource } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { agentName, agentNames } from '../../agentName'
-import { holdPageRelease } from '../../services/pageRelease'
+import { reportRunsForRelease } from '../../../../../tangu-agent/src/contracts/pageRelease'
 import { pinsDefaultAgent, sessionAgentSlug } from '../../../../../tangu-agent/src/contracts/sessionAgent'
 
 
@@ -1671,7 +1671,7 @@ export function createTanguSlice(set: StoreApi<AppState>['setState'], get: Store
   initFirstRun() // 首次运行(遥测 v3)的首启时刻:建 store = 开窗那一刻,早于首启引导(sinceFirstLaunchS 要把引导算进去)
   // A run goes on without this page, but the machine may be put to sleep once no page is open, and queued messages are
   // sent from here. The list also covers runs this page does not follow; not readable = the page stays (it throws).
-  holdPageRelease(async () => {
+  reportRunsForRelease(async () => {
     const s = get()
     return Object.values(s.runningBySession).some(Boolean)
       || Object.values(s.steerPendingBySession).some((q) => q.length > 0)

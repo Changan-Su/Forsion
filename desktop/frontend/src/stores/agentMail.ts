@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { request } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 
 export type Mailbox = { key: string; slug: string; unread: number }
 export type Envelope = { id: string; sender: string; title: string; sent_at: string; read_at: string | null; archived_at: string | null }

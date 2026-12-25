@@ -58,7 +58,7 @@ import { track } from '../achievements/store'
 import { agentName, hasHan } from '../agentName'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { agentEngineLabel, agentEngineOf, agentEngineState, AGENT_ENGINE_IDS } from '../tangu/agentEngine'
 
 type Section = 'overview' | 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human' | 'super'

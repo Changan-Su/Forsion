@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { holdPageRelease } from '../../services/pageRelease'
+import { holdPageRelease } from '../../../../../tangu-agent/src/contracts/pageRelease'
 import { useApp } from '../../stores/appStore'
 import { appendToDraft } from './composerDrafts'
 

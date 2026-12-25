@@ -14,7 +14,7 @@ import type { SkillCatalogEntry, SkillInfo, TanguDesktopConfig } from '../../../
 import { homeTarget } from '../services/engine/targets'
 import { tanguDelegatedAdmin as isDelegatedAdmin } from '../tangu/delegatedRole'
 import { SkillUninstallDialog } from '../components/UninstallDialog'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { nextExtraSelection } from './agentSkillSelection'
 
 type Props = {

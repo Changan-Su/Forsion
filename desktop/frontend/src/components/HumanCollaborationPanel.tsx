@@ -16,7 +16,7 @@ import { DetailTopics, LayerEntries, OrganizeBar, factOf, organizeOutcomeText, r
 import type { EngineTarget } from '../services/engine/targets'
 import { getHumanDocument, saveHumanDocument, undoHumanChange, humanTargetKey, humanLegacy, HUMAN_CHANGED_EVENT, type HumanChange, type HumanDocument, type HumanTarget, type HumanJump } from '../services/humanCollaboration'
 import './humanMessages'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import './humanCollaboration.css'
 
 type Draft = { content: string; version: string }

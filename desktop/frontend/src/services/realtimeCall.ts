@@ -11,7 +11,7 @@ import type { EngineTarget } from './engine/target'
 import type { StoredDesktopConfig } from '../types'
 import { realtimeSocket } from './backendService'
 import { AGENT_APP_ID } from './agentRunService'
-import { holdPageRelease } from './pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { CALL_VOICE_BEAT_MS, CALL_VOICE_TICK_MS, postCallVoice } from './callVoice'
 
 /** 设置浮窗(另一个 renderer)存完实时通话配置后 bump 这个 key:storage 事件跨 renderer 送达,主窗当场重读。 */

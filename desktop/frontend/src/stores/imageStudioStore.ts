@@ -3,7 +3,7 @@ import type { Attachment } from '../types'
 import { newBoard, type ImageBoard } from '../views/imageStudio/model'
 import { generationBoxes, type GenerationPlaceholder, type GenerationRequest } from '../views/imageStudio/generation'
 import { boardStorage, loadBoards, saveBoard } from '../views/imageStudio/storage'
-import { savePageBeforeRelease } from '../services/pageRelease'
+import { savePageBeforeRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import { notifyComposerPrefill, registerComposerPrefill } from '../amadeus/plugins/tanguSeam'
 
 interface ImageStudioState {

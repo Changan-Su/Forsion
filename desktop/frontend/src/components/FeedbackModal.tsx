@@ -10,7 +10,7 @@ import type { SessionRecord, TanguDesktopConfig } from '../types'
 import './feedbackMessages'
 import { feedbackAccept, feedbackMime, readFeedbackFile } from './feedbackFiles'
 import { FEEDBACK_MAX_BYTES, FEEDBACK_MAX_FILES, fmtKb, attachmentDataUrl, type FeedbackAttachmentInput } from '../views/inbox/feedbackThreadLib'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 import './feedback.css'
 
 /** 「让 Tangu 帮我诊断」的落点:草稿预填进主区聊天(不自动发)。Electron 下反馈是独立浮窗,那边的 store 与工作台

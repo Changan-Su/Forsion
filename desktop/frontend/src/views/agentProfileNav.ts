@@ -7,7 +7,7 @@ import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
 import { hostWorkspaceOpen } from '../workspaceOpenHost'
 import { windowKind } from '../windowKind'
-import { holdPageRelease } from '../services/pageRelease'
+import { holdPageRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
 
 /** 资料卡「资料」开的浮动面板视图(views/AgentProfileView.tsx 的 AgentPeekView)。 */
 export const AGENT_PEEK_VIEW = 'agent-peek'

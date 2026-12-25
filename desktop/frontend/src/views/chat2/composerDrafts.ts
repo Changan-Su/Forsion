@@ -1,6 +1,6 @@
 import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
-import { holdPageRelease } from '../../services/pageRelease'
+import { holdPageRelease } from '../../../../../tangu-agent/src/contracts/pageRelease'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
 import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'

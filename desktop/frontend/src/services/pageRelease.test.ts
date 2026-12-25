@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { holdPageRelease, installPageRelease, savePageBeforeRelease } from './pageRelease'
+import { holdPageRelease, reportRunsForRelease, savePageBeforeRelease } from '../../../../tangu-agent/src/contracts/pageRelease'
+import { installPageRelease } from './pageRelease'
 import { useUploads } from './uploads'
 import { clearDraft, setDraftField } from '../views/chat2/composerDrafts'
 
@@ -19,6 +20,11 @@ const type = (html: string, selector: string, text: string): HTMLElement => {
 }
 
 describe('preparePageRelease', () => {
+  it('waits for word about running Agents: nobody said yet = stays', async () => {
+    expect(await ask()).toBe(false)
+    reportRunsForRelease(() => false)
+    expect(await ask()).toBe(true)
+  })
   it('saves first and answers only after the save landed', async () => {
     let landed = (): void => {}
     off.push(savePageBeforeRelease(() => new Promise<void>((r) => { landed = r })))

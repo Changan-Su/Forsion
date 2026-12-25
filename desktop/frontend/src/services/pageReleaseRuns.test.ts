@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const listSessions = vi.hoisted(() => vi.fn(async (): Promise<Array<{ id: string; busy?: boolean }>> => []))
 vi.mock('./backendService', async (original) => ({ ...await original<object>(), listSessions }))
 
-import { useApp } from '../stores/appStore'
+import { installTanguSlice, useApp } from '../stores/appStore'
+import { TANGU_SLICE } from '../tangu/store/tanguSlice'
 import { preparePageRelease } from './pageRelease'
 
+installTanguSlice(TANGU_SLICE)
 beforeEach(() => {
   listSessions.mockReset().mockResolvedValue([])
   useApp.setState({ runningBySession: {}, steerPendingBySession: {}, compactingBySession: {} })

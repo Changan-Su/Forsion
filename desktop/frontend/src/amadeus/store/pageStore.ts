@@ -42,7 +42,7 @@ import { ipcErrorCode, ipcErrorText } from '../../ipcError'
 import { sharedEntryFor, useSharedVault } from '../../stores/sharedVaultStore'
 import { askNoteBirth, hasNoteBirthProviders } from '../plugins/templateHooks'
 import { markPluginCreated } from '../plugins/pluginCreated'
-import { savePageBeforeRelease } from '../../services/pageRelease'
+import { savePageBeforeRelease } from '../../../../../tangu-agent/src/contracts/pageRelease'
 
 registerMessages({
   'amadeus.share.notShared': { zh: '{name} 没有把这一页共享给你', en: "{name} hasn't shared this page with you" },
