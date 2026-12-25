@@ -27,7 +27,7 @@ import { agentOrganizeHistory, pinAgentEntry, readAgentLayers, undoAgentOrganize
 import { lastOrganize, organizeAvailable, organizeRunning, runOrganize, type OrganizeTarget } from '../services/memoryOrganize.js';
 
 import { maintain } from '../services/homeMaintenance.js';
-import { readPreviousHome, listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
+import { readHomeBase, readPreviousHome, listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../services/homeDashboards.js';
 
 const router = Router();
 function fail(res: Response, e: any) {
@@ -230,6 +230,9 @@ router.get('/agent/human/home-dashboards/:owner', authMiddleware, (req: AuthRequ
     const owner = req.params.owner;
     res.set('Cache-Control', 'no-store');
     if (req.query.previous === '1' && owner === 'human') res.json({ previous:true, file: readPreviousHome(req.query.name) });
+    // `known` tells the app this engine keeps bases; an older one answers this query with the file instead.
+    // `page` is the version the answer is about: the app may have read the file before another window updated it.
+    else if (req.query.base === '1' && owner === 'human') res.json({ known: true, page: readHomeDashboard('human', req.query.name)?.version ?? null, base: readHomeBase(req.query.name) });
     else if (req.query.name === undefined) res.json({ names: listHomeDashboards(owner) });
     else res.json({ file: readHomeDashboard(owner, req.query.name) });
   } catch { res.status(400).json({ error: 'HOME_READ_FAILED' }); }

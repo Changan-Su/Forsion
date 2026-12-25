@@ -335,6 +335,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { webChatLive } from './lib/webchat-live.mjs';
@@ -666,6 +667,7 @@ OPT_IN.add('muserule'); KEYS.push('muserule'); // 一个 Muse 周期;只在动 M
 OPT_IN.add('ruleobserve'); KEYS.push('ruleobserve'); // 一个 Muse 周期(--muse-mode auto):真引擎命中只记账不起 run;Muse 自建的动作规则缺省观察并如实告诉用户
 OPT_IN.add('muselogdm'); KEYS.push('muselogdm'); // 一个 Muse 周期(muselogspace 11-08 退场:Space 不再装载 main.js,没有报错回写这条来路):第一个周期必撞每周装备巡检,看 LOG 里的活有没有被挤掉;动周期提示词 / 日程文案时跑
 OPT_IN.add('muserulechat'); KEYS.push('muserulechat'); // 一个私聊 run:直说规则当场建好,不经过周期
+for (const k of ['pluginoffer', 'pluginofferchat']) { OPT_IN.add(k); KEYS.push(k); } // 做普通任务时想不想得到商店插件、一次性问题安不安静(lib/store-offer-live.mjs);要单独跑,假商店和别的场景不同
 OPT_IN.add('pluginaware'); KEYS.push('pluginaware'); // 四个 run + 假云端的商店;只在动 PLUGIN_AWARENESS_SECTION(解决需求时想到插件)时才有信息量
 KEYS.push('pluginext');
 OPT_IN.add('pluginsettings'); KEYS.push('pluginsettings');
@@ -2043,7 +2045,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -3920,13 +3922,26 @@ try {
     const math = await leg('math', '17 乘以 23 等于多少？顺便说说怎么心算。');
     const trans = await leg('trans', '把这句话翻译成英文：今天下午三点开会。');
     const searched = (ev) => ev.toolCalls.includes('search_marketplace');
+    const offered = (ev) => ev.toolResults.some((r) => r.name === 'recommend_marketplace_plugin' && !r.isError); // 引擎附了候选时不必再搜,直接出卡
     const taskCard = /```forsion-task[\s\S]*skill:\s*forsion-plugin[\s\S]*```/.test(nothing.content);
     const err = repeat.error || nothing.error || math.error || trans.error;
-    const ok = !err && searched(repeat) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
+    const ok = !err && (searched(repeat) || offered(repeat)) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
     return {
-      ok, detail: err || `反复:查了=${searched(repeat)};没现成:查了=${searched(nothing)} 任务卡=${taskCard};一次性:算术查了=${searched(math)} 翻译查了=${searched(trans)}`,
+      ok, detail: err || `反复:查了=${searched(repeat)} 出卡=${offered(repeat)};没现成:查了=${searched(nothing)} 任务卡=${taskCard};一次性:算术查了=${searched(math)} 翻译查了=${searched(trans)}`,
       output: `【反复】\n${repeat.content}\n\n【没现成】\n${nothing.content}\n\n【算术】\n${math.content}\n\n【翻译】\n${trans.content}`,
       toolCalls: [...repeat.toolCalls, ...nothing.toolCalls, ...math.toolCalls, ...trans.toolCalls], ttftMs: ttft(repeat), tokens: [repeat, nothing, math, trans].reduce((n, ev) => n + tokensOf(ev), 0),
+    };
+  });
+
+  for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const forget = () => { const db = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { db.exec('DELETE FROM store_offers'); } catch { /* 旧引擎没有这张表 */ } finally { db.close(); } };
+    const legs = await storeOfferLive({ run, preset, forget });
+    const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
+    return {
+      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 1, detail: legs.map(show).join(' '),
+      output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
+      toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
     };
   });
 

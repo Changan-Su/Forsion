@@ -199,7 +199,7 @@ describe('商店卡片之后不再重画(10-17 live:6 次里 2 次 sketch 把插
       ...configured.brain.llm,
       resolveModelAndKey: async (id: string) => {
         const resolved = await configured.brain.llm.resolveModelAndKey(id);
-        return { ...resolved, model: { ...resolved.model, contextWindow: 32768 } };
+        return { ...resolved, model: { ...resolved.model, contextWindow: 40960 } }; // 装得下系统提示和本轮附注(不先触发压缩),又小到工具结果要给预览
       },
     };
     configureTangu({ ...configured, brain: { ...configured.brain, llm, marketplace: { list: async () => [long], detail: async () => long } } });

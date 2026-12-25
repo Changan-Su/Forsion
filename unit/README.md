@@ -277,6 +277,10 @@ npx vitest run electron/unitCli.test.ts
 `node unit/verify-local.mjs --qbird /absolute/path/bluebird` verifies the built release in a temporary directory, including installation, real local notes, plugin and engine lifecycle, and restart persistence. It needs no commercial backend or database. `--serve` retains an isolated preview. Use a Node runtime matching the package's native modules; `UNIT_SQLITE_PACKAGE` can select the same locked SQLite version built for the target ABI.
 
 
+`scripts/unit-boot-stall/bench.sh` 在 1 核、320 MB 的容器里跑一台真实 Unit，配一份生成的 821 个文件的笔记库，量页面经中转加载的时间、主进程占用；`verify` 子命令逐文件核对同步结果。用法见脚本开头。
+
+`scripts/unit-boot-stall/bench.sh` runs a real Unit on 1 core and 320 MB with a generated 821-file vault. It measures page loads through the relay and main-process load; the `verify` command compares every synced file. Usage is at the top of the script.
+
 ## 管理 MCP 与 Unit 运维任务
 
 Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`unit_operation_get`、`unit_plugin_action`、`unit_update`。

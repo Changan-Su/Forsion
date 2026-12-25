@@ -29,6 +29,7 @@ vi.mock('../core/db.js', async () => {
   h.db.exec(`CREATE TABLE chat_sessions (id TEXT, user_id TEXT)`);
   h.db.exec(`CREATE TABLE chat_messages (id TEXT, session_id TEXT, content TEXT, origin TEXT)`);
   h.db.exec(`CREATE TABLE muse_cards (id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, target_key TEXT, payload TEXT, status TEXT DEFAULT 'pending', result TEXT, created_at BIGINT, decided_at BIGINT)`);
+  h.db.exec(`CREATE TABLE store_offers (user_id TEXT, item_id TEXT, session_id TEXT, status TEXT, created_at BIGINT, decided_at BIGINT)`);
   h.db.exec(`CREATE TABLE muse_todos (id TEXT, user_id TEXT, status TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
   return { query: async (sql: string, params: any[] = []) => { const st = h.db.prepare(sql); return st.reader ? st.all(...params) : (st.run(...params), []); } };
 });
