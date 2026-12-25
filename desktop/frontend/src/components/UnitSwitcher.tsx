@@ -41,7 +41,7 @@ import type { UnitInfo, UnitPairedDevice } from '../types'
 import { accountChip, subscribeAccountChip } from '../services/accountChip'
 import { cloudTargetKey, lanProbeMatches, rememberVia, sharedTargetKey, type UnitVia } from './unitPanelModel'
 import './cloudUnit'
-import { askCloudPage, watchIdleCloudPage } from './cloudUnitIdle'
+import { askCloudPage, watchIdleCloudPage, type CloudPage } from './cloudUnitIdle'
 import { onCloudUnitRoster, onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoster'
 import { sharedLabel, type SharedUnit, type UnitSharedLabel } from '../../../shared/sharedUnits'
 import { setPopupsBlocked } from '../stores/popupQueue'
@@ -175,7 +175,7 @@ export function unitSurfaceWhole(): boolean {
 export const REMOTE_ACCOUNT_SELECTORS = ['.rb .ribbon-account', '.rb .account-card'] as const
 const HIDE_REMOTE_ACCOUNT_CSS = `${REMOTE_ACCOUNT_SELECTORS.join(', ')} { visibility: hidden !important; }`
 
-type WebviewEl = HTMLElement & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
+type WebviewEl = HTMLElement & CloudPage & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
 /** pending = 主框架回了错误状态码、还没定是哪种(盖一层空白,不让服务端回的 JSON 露出来)。
  *  waking / wakeFailed / forbidden 只给共享过来的 Unit。 */
 type SurfaceFail = null | 'unreachable' | 'crashed' | 'pending' | 'waking' | 'wakeFailed' | 'forbidden'

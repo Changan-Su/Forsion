@@ -32,7 +32,7 @@ export function watchIdleCloudPage({ ask, release }: { ask: () => Promise<unknow
   return () => { stopped = true; clearTimeout(timer); clearTimeout(limit) }
 }
 
-interface CloudPage {
+export interface CloudPage {
   executeJavaScript?: (code: string) => Promise<unknown>
   isCurrentlyAudible?: () => boolean
 }
