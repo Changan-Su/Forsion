@@ -48,7 +48,7 @@ const withInk = (text: string, elements: object[]): string => {
 
 export function installNotebookHarness(): void {
   const mode = params.has('dark') ? 'dark' : 'light'
-  applyTheme('lovable', params.get('skin') ?? 'cream', 'cream', mode)
+  applyTheme('genesis-2', params.get('skin') ?? 'cream', 'cream', mode)
   useVisualTheme.setState({ mode })
   const names = Array.from({ length: num('pages', 3) }, (_, i) => `page${String(i + 1).padStart(4, '0')}.excalidraw.md`)
   names.forEach((name, i) => {
