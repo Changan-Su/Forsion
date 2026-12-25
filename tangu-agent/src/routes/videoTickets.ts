@@ -136,6 +136,7 @@ router.post('/agent/video-tickets/:id/derive', authMiddleware, owner, answer(asy
   const { kind, last_frame: lastFrame } = req.body || {};
   if (kind !== 'again' && kind !== 'edit' && kind !== 'next') throw new VideoTicketError(400, 'bad_request', 'kind must be again, edit or next.');
   const made = await deriveTicket(me(req), req.params.id, kind, typeof lastFrame === 'string' ? lastFrame : undefined);
+  // 别的设备看不到分镜,但在那边点「再来一条」「接着拍」的是用户自己,新单子照样跟着源头进分镜
   // 源头在分镜里、新单子却没能排进去:别留一张游离的单子
   try { await joinDerived(me(req), req.params.id, made, kind); } catch (error) { await dismissTicket(me(req), made.id).catch(() => {}); throw error; }
   return { ticket: ticketView(made) };
