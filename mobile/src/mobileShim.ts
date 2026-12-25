@@ -371,7 +371,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   ;(window as unknown as { tangu: unknown }).tangu = {
     cloudWeb: true,
     mobile: true,
-    mobilePlatform: Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
+    mobilePlatform: native && Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
     account,
     // 这台设备上没有本机引擎(聊天接的是云端,或隧道到「我的电脑」—— 那也不是本机)。共享渲染层据此不把
     // 只有本机引擎才有的接口挂给插件(ctx.automation:规则存在引擎的本机档案里,云端引擎答 404)。
