@@ -11,7 +11,8 @@ vi.stubEnv('TANGU_HOME', path.join(base, 'engine')); vi.stubEnv('HOME', path.joi
 const { executeTool, getToolDefinitions } = await import('../tools/registry.js');
 const { createTanguProfile } = await import('../profiles/tangu.js');
 const { buildStandInDomain } = await import('../services/accessDomain.js');
-const { bindWorkspaceRun } = await import('./runs.js');
+const { bindWorkspaceRun, WORKSPACE_TOOLS } = await import('./runs.js');
+const { isHostSandboxToolAllowed } = await import('../sandbox/hostSandboxPolicy.js');
 
 const engine = path.join(base, 'engine');
 const copy = path.join(engine, 'workspaces', 'a'.repeat(32), 'copy');
@@ -160,6 +161,10 @@ describe('files a workspace run reaches', () => {
   it('does not change the repository settings of the copy', async () => {
     await call(context(domain()), 'write_file', { path: '.git/config', content: '[core]\n fsmonitor = x\n' });
     expect(readFileSync(path.join(copy, '.git', 'config'), 'utf8')).toBe('[core]\n');
+  });
+  it('the tools of a task stay available when the engine itself is sandboxed', () => {
+    expect([...WORKSPACE_TOOLS].filter((name) => !isHostSandboxToolAllowed(name, { hostSandbox: { mode: 'workspace-write' } as any, execMode: 'host' }))).toEqual([]);
+    expect(isHostSandboxToolAllowed('some_plugin_tool', { hostSandbox: { mode: 'workspace-write' } as any, execMode: 'host' })).toBe(false);
   });
   it('a chat turn does not reach the copy', async () => {
     expect(await call(context(domain({ role: 'offer' })), 'read_file', { path: path.join(copy, 'a.txt') })).not.toContain('inside');
