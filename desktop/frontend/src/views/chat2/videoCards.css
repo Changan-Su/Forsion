@@ -56,6 +56,10 @@ textarea.t2v-prompt::placeholder { color: var(--text-muted); }
 /* 输入框上方那一行 */
 .t2v-strip { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; height: 26px; margin: 0 0 8px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: var(--bg-card); box-shadow: var(--card-shadow-low); color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); cursor: pointer; }
 .t2v-strip:hover { color: var(--text); }
+/* 插件界面里的一张(ctx.media.mountVideo):自己带卡底,窄了按自己的宽度换排法 */
+.t2v-placed { container-type: inline-size; }
+.t2v-placed .t2v-card { padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow-low); }
+.t2v-placed-why { margin: 0 0 6px; font-size: var(--ui-font-meta); color: var(--text-muted); }
 
 @container (max-width: 520px) {
   .t2v-main { flex-wrap: wrap; gap: 10px; }
