@@ -64,7 +64,7 @@ describe('folder context-menu publishing', () => {
     expect(toast).toHaveBeenCalledWith('amxv.publish.notUploaded', true)
   })
 
-  it('智库同步完整模式:本机库不按旧注册前缀发布,只说明为什么不能整个发布(Codex P1-5)', async () => {
+  it('智库同步完整模式:本机库不按旧注册前缀发布,只说明为什么不能整个发布', async () => {
     const { createPublish, toast, openCloudSyncDialog } = await click('Docs', { fullSync: true })
     expect(createPublish).not.toHaveBeenCalled()
     expect(openCloudSyncDialog).not.toHaveBeenCalled()

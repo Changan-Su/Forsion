@@ -65,6 +65,13 @@ it('云端那个位置是另一个文件、文件不在了、还没有编号:不
   expect(await stopOf(local().publishView('', 'v'))).toBe('stopped')
   expect(log.some((l) => l.startsWith('POST'))).toBe(false)
 })
+it('回复里没有文件编号或形状不对:不当成不用核对,不建', async () => {
+  for (const fileId of [undefined, '', 7]) {
+    answer = { state: 'ready', ...AT, fileId } as never
+    expect(await stopOf(local().createPublish('page', ''))).toBe('failed')
+  }
+  expect(log.some((l) => l.startsWith('POST'))).toBe(false)
+})
 it('每种停手原因都不建;Extend 没有这个查询时提示更新,不退回默认库', async () => {
   for (const state of ['not-synced', 'remote', 'stopped', 'syncing', 'held'] as const) {
     answer = { state }

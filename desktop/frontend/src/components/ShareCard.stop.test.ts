@@ -86,3 +86,13 @@ it('建链接时还在同步:过几秒自己再核一次', async () => {
   expect(verify).toHaveBeenCalledOnce()
   expect(body()).toBeNull()
 })
+it('停手以后云端那一份换了编号:上一次的原因不再留着', async () => {
+  h.target = { kind: 'ready', vaultId: 'v', path: 'A.md', api, verify }
+  createPublish.mockRejectedValueOnce(new ShareStopError('mismatch'))
+  await render()
+  await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('发布到公开链接'))!.click())
+  expect(body()?.dataset.shareStop).toBe('mismatch')
+  h.target = { kind: 'ready', vaultId: 'v', path: 'A.md', api: { ...api }, verify }
+  await render()
+  expect(body()).toBeNull()
+})

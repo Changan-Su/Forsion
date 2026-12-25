@@ -24,7 +24,7 @@ const fileOf = (p: string): string => p.normalize('NFC').split('/').pop()!
 export function useFormPublish(dbPath: string | null, viewId: string, hasFields: boolean): FormPublish {
   const { target } = useShareTarget(dbPath ?? '')
   const shared = usePageStore((s) => vaultKindOf(s) === 'shared')
-  // 桌面上查不准这张表在云端哪里时(没同步、停着、组件太旧),以前可能发布过:按视图编号查
+  // 桌面上查不准这张表在云端哪里时(没同步、停着、组件太旧),仍可能有发布出去的链接:按视图编号查(按账号查,不分库)
   const byView = usePageStore((s) => !!s.onlineVault || vaultKindOf(s) === 'local')
   const blind = useSyncMode((s) => ['full', 'unknown', 'unreadable'].includes(s.mode))
   const online = usePageStore((s) => !!s.onlineVault)

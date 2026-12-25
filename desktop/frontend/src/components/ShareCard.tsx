@@ -133,6 +133,7 @@ function ShareCardTarget({ target, recheck, tab, setTab, localPath, anchor, onCl
   const links = window.amadeusCollab // 只拼地址,不发请求
   /** 建链接时才发现不能建:写明原因,这一次什么都没建。 */
   const [halted, setHalted] = useState<ShareStop | null>(null)
+  useEffect(() => { setHalted(null) }, [collab]) // 云端那一份换了位置或编号:上一次的停手原因不再算数
   const { t } = useI18n()
   const toast = (msg: string, err = false): void => useApp.getState().toast(msg, err)
   const alive = useRef(false)

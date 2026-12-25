@@ -27,7 +27,8 @@ export async function locateLocal(root: string, path: string, sync = false): Pro
   if (!r.ok) throw new ShareStopError(r.error === CHANNEL_MISSING || r.error === EXTEND_UNAVAILABLE ? 'outdated' : 'failed')
   const v = r.value
   if (v?.state !== 'ready') throw new ShareStopError(v?.state ?? 'failed')
-  if (!v.vaultId || !v.path) throw new ShareStopError('failed')
+  // 缺编号不能当成「不用核对」
+  if (!v.vaultId || !v.path || (v.fileId !== null && (typeof v.fileId !== 'string' || !v.fileId))) throw new ShareStopError('failed')
   return { vaultId: v.vaultId, path: v.path, fileId: v.fileId }
 }
 
