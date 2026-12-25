@@ -208,3 +208,32 @@ describe('被拒是 403,不进 401 的整页重载', () => {
     expect(onAuthError).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('the link to the account\'s cloud notes', () => {
+  const answer = (path: string, reply: () => Response): void => {
+    const other = fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: URL | string, init?: RequestInit) => new URL(String(input)).pathname.endsWith(path) ? reply() : other(input, init)))
+  }
+  it('is offered to the owner only', async () => {
+    whoami = { ok: true, role: 'delegated-admin', operator: { name: 'Alex' } }
+    await installUnitShim()
+    expect((globalThis as any).window.tangu.notesLink).toBeUndefined()
+    expect((globalThis as any).window.tangu.connectNotes).toBeUndefined()
+  })
+  it('reads and connects; a Unit without the route has nothing to show', async () => {
+    whoami = { ok: true }
+    await installUnitShim()
+    const { tangu } = (globalThis as any).window
+    expect(await tangu.notesLink()).toBeNull() // 403
+    answer('/unit/notes-link', () => new Response('{"detail":"Not found"}', { status: 404 }))
+    expect(await tangu.notesLink()).toBeNull()
+    answer('/unit/notes-link', () => new Response('<!doctype html>'))
+    expect(await tangu.notesLink()).toBeNull()
+    answer('/unit/notes-link', () => new Response('{"link":{"state":"disconnected","localFiles":2}}'))
+    expect(await tangu.notesLink(true)).toEqual({ state: 'disconnected', localFiles: 2 })
+    answer('/unit/notes-link', () => new Response('{"code":"UNKNOWN_STATE"}', { status: 409 }))
+    await expect(tangu.connectNotes()).rejects.toMatchObject({ code: 'UNKNOWN_STATE' })
+    answer('/unit/notes-link', () => new Response('bad gateway', { status: 502 }))
+    await expect(tangu.notesLink()).rejects.toThrow()
+  })
+})

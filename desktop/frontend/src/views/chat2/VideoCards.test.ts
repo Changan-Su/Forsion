@@ -82,6 +82,8 @@ const q = <T extends HTMLElement>(sel: string) => host.querySelector<T>(sel)
 const film = () => q<HTMLButtonElement>('[data-video-shoot]')!
 const est = () => q('[data-video-estimate]')?.textContent
 const click = (el: Element | null) => act(async () => { el!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+/** 真人按的。浏览器里 isTrusted 改不了,只有这里的假 DOM 能。 */
+const press = (el: Element | null) => act(async () => { el!.dispatchEvent(Object.defineProperty(new MouseEvent('click', { bubbles: true }), 'isTrusted', { value: true })) })
 const type = (el: HTMLTextAreaElement, text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, text)
   el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -99,12 +101,12 @@ it('① 出卡后自己报价;报价回来、过了冷却才能点;点了带着�
   await act(async () => give()); await settle()
   expect(est()).toBe('预计用本周额度的 15%')
   expect(film().disabled, '预计刚出来,先让人看见').toBe(true)
-  await click(film())
+  await press(film())
   expect(api.shootVideoTicket).not.toHaveBeenCalled()
   await settle(400)
   expect(film().disabled).toBe(false)
   expect(film().textContent, '花费不写在按钮上').toBe('开拍')
-  await click(film()); await settle()
+  await press(film()); await settle()
   expect(api.shootVideoTicket.mock.calls.map((c) => c.slice(1))).toEqual([[ID, 1, lastQuote.quote!.id]])
   expect(q('[data-video-card]')).toBeNull()
   expect(q('[data-video-state]')?.dataset.videoState).toBe('shooting')
@@ -124,6 +126,19 @@ it('① 回车不开拍', async () => {
   const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
   await act(async () => { film().dispatchEvent(enter) })
   expect(enter.defaultPrevented, '浏览器会把按钮上的回车当成点击').toBe(true)
+})
+
+it('① 脚本点的「开拍」不算:button.click()、自己造的事件、从节点上取出 React 的 onClick 直接调', async () => {
+  await open(ticket()); await settle(400)
+  expect(film().disabled, '真人这时能点').toBe(false)
+  await act(async () => { film().click() })
+  await click(film())
+  const props = Object.entries(film()).find(([k]) => k.startsWith('__reactProps$'))![1] as { onClick?: (e: unknown) => void }
+  await act(async () => { props.onClick?.({ isTrusted: true, nativeEvent: { isTrusted: true }, preventDefault() {}, stopPropagation() {} }) })
+  await settle()
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+  await press(film()); await settle()
+  expect(api.shootVideoTicket, '真人点一下照样拍').toHaveBeenCalledTimes(1)
 })
 
 it('① 额度不够、没定价、描述空着、只能看:都点不了', async () => {
@@ -153,10 +168,14 @@ it('① 额度不够但能用积分:没登录的设备不给按钮;点两下才�
   V.resetVideoTickets(); await open(ticket({ rev: 5 })); await settle(400)
   expect([points()?.textContent, film().disabled]).toEqual(['用积分继续', true])
   await click(points()); await settle()
+  expect(points()?.textContent, '脚本点的不算').toBe('用积分继续')
+  await press(points()); await settle()
   expect(points()?.textContent).toBe('确认用积分继续')
+  await click(points()); await settle()
+  expect(cloudInvoke, '第二下也只认真人').not.toHaveBeenCalled()
   expect(cloudInvoke, '第一下只是问').not.toHaveBeenCalled()
   estimate = () => ({ source: 'points', points: 12 })
-  await click(points()); await settle(400)
+  await press(points()); await settle(400)
   expect(cloudInvoke).toHaveBeenCalledTimes(1)
   expect([est(), points(), film().disabled]).toEqual(['预计 12 积分', null, false])
   expect(api.shootVideoTicket).not.toHaveBeenCalled()
@@ -173,7 +192,7 @@ it('② 换时长:先按不动,新预计回来才行;发的是新版本', async 
   expect(film().disabled, '预计刚变').toBe(true)
   await settle(400)
   expect(est()).toBe('预计用本周额度的 30%')
-  await click(film()); await settle()
+  await press(film()); await settle()
   expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 2, lastQuote.quote!.id])
 })
 
@@ -183,7 +202,7 @@ it('② 写完描述直接点开拍:等它存上,用存上之后的版本', asyn
   const area = q<HTMLTextAreaElement>('textarea[data-video-prompt]')!
   await type(area, 'He stops to look at the sea.')
   await act(async () => { area.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
-  await click(film()); await settle()
+  await press(film()); await settle()
   expect(now.prompt).toBe('He stops to look at the sea.')
   expect(api.shootVideoTicket.mock.calls[0].slice(1, 3)).toEqual([ID, 2])
 })
@@ -206,7 +225,7 @@ it('③ 点下去等保存的工夫,预计变了:不开拍,把新的摆出来', 
   await type(area, 'Changed')
   estimate = () => ({ source: 'points', points: 30 })
   await act(async () => { area.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
-  await click(film()); await settle(400)
+  await press(film()); await settle(400)
   expect(api.shootVideoTicket).not.toHaveBeenCalled()
   expect([est(), film().disabled]).toEqual(['预计 30 积分', false])
 })
@@ -217,7 +236,7 @@ it('③ 云端退回来(扣法变了):卡还在,写原因,带着新报价', asyn
     now = { ...now, rev: now.rev + 2, notice: { code: 'quote_changed', message: 'raw' } }
     return { ticket: now, quote: quoteFor(now, { source: 'points', points: 30 }) }
   })
-  await click(film()); await settle()
+  await press(film()); await settle()
   expect(q('[data-video-note]')?.textContent).toContain('扣法变了')
   expect([est(), film().disabled]).toEqual(['预计 30 积分', true])
 })
@@ -236,7 +255,7 @@ it('④ 自带 Key:不写预计,没有报价 id 也能开拍', async () => {
   estimate = () => ({ source: 'own_key' })
   await open(ticket()); await settle(400)
   expect(est()).toBe('')
-  await click(film()); await settle()
+  await press(film()); await settle()
   expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 1, null])
 })
 
@@ -277,4 +296,15 @@ it('晚到的旧列表盖不掉刚点出来的结果;后来又改过的单子跟
   const kid = ticket({ id: 'vt_aaaaaaaaaaaaaaaaaaaa', anchorId: 'vt_aaaaaaaaaaaaaaaaaaaa', from: { sessionId: 'kid', title: 'Shots' } })
   const at = V.placeTickets(twice, [ticket(), kid], (e) => (e || []).filter((x) => x.name === 'start_session').map(() => 'kid'))
   expect([...at]).toEqual([[ID, 'm2'], [kid.id, 'm3']])
+})
+
+it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的那条回答下面', () => {
+  const said = (id: string, role: string, timestamp: number) => ({ id, role, timestamp } as unknown as UiMessage)
+  const list = [said('u1', 'user', 1), said('a1', 'assistant', 2), said('u2', 'user', 5), said('a2', 'assistant', 6)]
+  const made = (over: Partial<VideoTicket>) => [...V.placeTickets(list, [ticket({ createdAt: 4, clips: [], ...over })], () => [])]
+  const clips = [{ index: 0, state: 'ready' }] as VideoTicket['clips']
+  expect(made({})).toEqual([])
+  expect(made({ state: 'done', clips })).toEqual([[ID, 'a1']])
+  expect(made({ state: 'done', clips, createdAt: 1 }), '比读到的消息都早:不乱放').toEqual([])
+  expect(made({ state: 'done', clips, from: { sessionId: 'kid', title: 'Shots' } }), '子会话的照旧只认派出它的那条').toEqual([])
 })

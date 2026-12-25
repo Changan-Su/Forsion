@@ -1,0 +1,23 @@
+{
+  "id": "mediatest",
+  "apiVersion": 1,
+  "name": "Clip test",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "Test fixture for plugin video cards.",
+  "modes": [
+    {
+      "id": "film",
+      "name": { "zh": "短片", "en": "Clips" },
+      "run": {
+        "contract": "modes/film.md",
+        "tools": { "host": ["read_file", "list_dir", "ask_user", "generate_video"], "own": [] },
+        "memory": { "persona": "agent", "read": ["agent"], "write": "agent" },
+        "approvalCeiling": "readonly",
+        "entry": ["local"],
+        "facing": ["project", "none"],
+        "kind": "fact"
+      }
+    }
+  ]
+}

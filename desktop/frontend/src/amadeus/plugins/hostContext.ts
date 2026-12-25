@@ -15,7 +15,7 @@ export const hostMembers = {
     'openView', 'viewLocations', 'closeView', 'replaceView', 'openFloatingPanel', 'openMiniPanel', 'workspace',
     'registerListSource', 'registerDatabaseSource', 'listCapabilities', 'notify', 'i18n', 'addStyle', 'registerSetting', 'registerSettingsView',
     'registerSettingsPage', 'registerStoreView', 'registerReadiness', 'registerEngineHarness', 'registerEditorExtension',
-    'dashboard', 'registerPropertyType', 'guide', 'widgets', 'home', 'tts', 'desk', 'summary', 'table', 'spaces', 'stage',
+    'dashboard', 'registerPropertyType', 'guide', 'widgets', 'home', 'tts', 'desk', 'summary', 'table', 'spaces', 'stage', 'media',
   ],
   menu: ['registerSlashItem', 'registerSelectionAction', 'registerFileCreator'],
 } as const satisfies Record<string, readonly (keyof PluginContext)[]>

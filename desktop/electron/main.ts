@@ -5644,30 +5644,11 @@ app.whenReady().then(async () => {
     return { ok: true }
   })
 
-  // ── 跨生态 MCP 发现/导入(~/.claude、~/.codex、~/.hermes → ~/.tangu;记忆 / 偏好 / 技能走引擎 /agent/import)──
+  // ── 跨生态 MCP 发现/导入(electron/discovery → config.json 的 mcp 段;记忆 / 偏好 / 技能走引擎 /agent/import)──
   // 导入的 MCP 一律 enabled:false(绝不自动运行外来命令),故**不**触发后端重启。
   ipcMain.handle('discovery:scan', () => scanAll())
-  // 两次导入并发会在同一个 legacy mcp.json 上互相覆盖 → 整段串行(不能用 configQueue:里面要 saveHomeSection,会自等死锁)
-  const importMcpQueue = createSerialQueue()
-  ipcMain.handle('discovery:importMcp', (_e, names: string[]) => importMcpQueue(async () => {
-    // importMcp 在 legacy mcp.json 上做合并:先把 config.json 的 mcp 段播种进去(免丢已有),导入后再写回 config.json。
-    const home = await readHomeConfig()
-    await writePrivateJson(mcpFile(), { mcpServers: home.mcp?.mcpServers || {} }) // 播种内容含 env/headers 密钥 → 0600
-    const r = await importMcp(Array.isArray(names) ? names.filter((x) => typeof x === 'string') : [], tanguDataDir())
-    let merged: Record<string, unknown> = {}
-    try { merged = JSON.parse(await readFile(mcpFile(), 'utf8'))?.mcpServers || {} } catch { /* 读不回 = 没导入成 */ }
-    const got = r.imported.filter((k) => k in merged)
-    // 只把这次新导入的键合进写入那一刻的 mcp 段:上面播种读的是旧段,整段写回会盖掉在这之间落盘的 mcp:write / 引擎改动。
-    // 同名以段里已有的为准(importer 按播种快照避让,之后别处写进来的同名不能被导入盖掉),返回值只报真落盘的。
-    let landed: string[] = []
-    if (got.length) {
-      await saveHomeSection('mcp', (sec: any) => {
-        landed = got.filter((k) => !(k in (sec?.mcpServers ?? {})))
-        return { ...sec, mcpServers: { ...sec?.mcpServers, ...Object.fromEntries(landed.map((k) => [k, merged[k]])) } }
-      })
-    }
-    return { ...r, imported: landed }
-  }))
+  ipcMain.handle('discovery:importMcp', (_e, names: string[]) => configQueue(() =>
+    importMcp(Array.isArray(names) ? names.filter((x) => typeof x === 'string') : [], { configFile: homeConfigPath(), legacyFile: mcpFile() })))
 
   // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
   ipcMain.handle('providers:list', () => readProvidersFile())

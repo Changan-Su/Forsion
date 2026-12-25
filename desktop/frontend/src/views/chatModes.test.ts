@@ -3,6 +3,14 @@ import { describe, it, expect } from 'vitest'
 import { chatModeRender, parseChatModeRender, registerChatModeRender } from './chatModes'
 
 describe('registerChatModeRender', () => {
+  it('composer.ticket、surround.side:只收认得的写法,视图拼成本插件自己的', () => {
+    const one = (def: object, owner?: string) => parseChatModeRender(['studio', 'eng'], { id: 'm', ...def }, owner)[0]
+    expect(one({ composer: { ticket: 'above' }, surround: { side: { view: 'bench' } } }, 'market-1234')).toMatchObject({ composer: { ticket: 'above' }, surround: { side: { view: 'plugin:market-1234:bench' } } })
+    expect(one({ surround: { side: { view: 'bench' } } }).surround).toEqual({ side: { view: 'plugin:studio:bench' } })
+    for (const ticket of ['below', true, 1]) expect(one({ composer: { ticket } }).composer).toEqual({})
+    for (const side of ['bench', {}, { view: 1 }, { view: '' }, { view: 'plugin:other:bench' }, { view: '../x' }]) expect(one({ surround: { side } }).surround).toEqual({})
+  })
+
   it('界面插件 id A + 引擎插件 id B:模式 plugin:B/m 上的卡 plugin:A:x 留着', () => {
     const off = registerChatModeRender(['ui-a', 'eng-b'], { id: 'm', surround: { rail: { cards: ['plugin:ui-a:x', 'plugin:other:y', 'summary'] } }, empty: { card: 'plugin:ui-a:x' } })
     const r = chatModeRender('plugin:eng-b/m')

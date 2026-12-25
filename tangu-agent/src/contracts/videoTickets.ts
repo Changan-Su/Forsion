@@ -2,9 +2,9 @@
  * Video cards: what the engine stores for one requested clip and what the clients draw.
  * A card only becomes a paid video through POST /agent/video-tickets/:id/shoot, i.e. a press on the card.
  */
-export type VideoResolution = '480p' | '720p' | '1080p' | '4k';
+export type VideoResolution = '480p' | '720p' | '768p' | '1080p' | '2k' | '4k';
 /** Low to high; switching model picks the nearest one. */
-export const VIDEO_RESOLUTIONS: readonly VideoResolution[] = ['480p', '720p', '1080p', '4k'];
+export const VIDEO_RESOLUTIONS: readonly VideoResolution[] = ['480p', '720p', '768p', '1080p', '2k', '4k'];
 /** With a first frame the picture shape always follows that frame. */
 export const FOLLOW_FRAME = 'adaptive';
 

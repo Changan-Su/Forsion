@@ -15,13 +15,15 @@ export interface ModeRender {
   head: { kind: 'subject'; card: string } | null
   empty: { card: string } | null
   rail: string[] | null
+  /** 进入会话时在右侧打开的视图(完整类型名)。 */
+  side: string | null
   terms: ChatModeRender['terms'] | null
   /** 输入框:提示语、快捷动作(只往输入框填字,不发送)。 */
   composer: NonNullable<ChatModeRender['composer']> | null
 }
 
 const NONE: ReadonlySet<string> = new Set()
-const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, terms: null, composer: null }
+const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, side: null, terms: null, composer: null }
 
 let version = 0
 subscribeChatModeRenders(() => { version++ })
@@ -46,6 +48,7 @@ export function modeRenderOf(modeId: string): ModeRender {
     head: r.surround?.head ?? null,
     empty: r.empty ?? null,
     rail: r.surround?.rail?.cards ?? null,
+    side: r.surround?.side?.view ?? null,
     terms: r.terms ?? null,
     composer: r.composer ?? null,
   }
