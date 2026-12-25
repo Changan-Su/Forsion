@@ -1,5 +1,6 @@
 /**
- * P3/P4 公开分享 viewer 入口(/share/<token>):无鉴权、不加载主应用。
+ * P3/P4 公开分享 viewer 入口(/share/<token>):不加载主应用。先拉 meta,再分三种页面:笔记、多维表的一个视图(shareDbPage)、
+ * 问卷(shareFormPage,只有它可能要登录)。
  * 2026-09-07 起正文由生产 UnifiedPage(readOnly)渲染(shareViewer),本文件只做三件事、顺序不可换:
  *   ① 拉 meta + tree(一次网络往返)→ ② 装只读桥 window.amadeus(amadeus/shareBridge)→ ③ 动态 import shareViewer 挂载。
  * ⚠️ ②必须先于③:shareViewer 的 import 图会拉到 amadeus/api.ts(模块级抓 window.amadeus)与 dbStore(模块级订阅事件),
@@ -46,10 +47,12 @@ async function boot(token: string, api = getApiBase(), account?: () => Promise<S
   // 这两种页面不启动主应用,开屏只会盖住内容
   if (meta.mode === 'view') document.getElementById('tangu-splash')?.remove()
   if (meta.mode === 'view' && meta.kind === 'form') {
-    // 要登录的问卷登录完会带着 ?token= 回到这一页
-    if (!account && !(await captureTokenFromUrl())) return
     const m = await import('./shareFormPage')
-    m.mountShareFormPage({ token, base, account: account ?? (async () => ({ getToken, request: (url, init) => fetch(url, init), signIn: () => void requireLoginForPage() })) })
+    m.mountShareFormPage({ token, base, account: account ?? (async () => {
+      // 登录完会带着 ?token= 回到这一页;凭据不对时已经在往登录页跳,别再往下画
+      if (!(await captureTokenFromUrl())) return new Promise<null>(() => {})
+      return { getToken, request: (url, init) => fetch(url, init), signIn: () => void requireLoginForPage() }
+    }) })
     return
   }
   if (meta.mode === 'view') {

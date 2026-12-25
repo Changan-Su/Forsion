@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   live = []; steps.length = 0; useDbStore.getState().entries['T.db'] = { status: 'ok', data: structuredClone(views0) } as never; for (const f of [toast, fail, viewPublishes, publishView, revokeViewPublish]) f.mockReset()
   viewPublishes.mockImplementation(async () => ({ publishes: [...live], quota: { collab: 1, publish: 3 }, used: live.length ? 1 : 0 }))
-  publishView.mockImplementation(async (path: string, viewId: string) => { live.push({ token: `t-${viewId}`, vaultId: 'v', viewId, path, kind: 'read', createdAt: '' }) })
+  publishView.mockImplementation(async (path: string, viewId: string) => { live.push({ token: `t-${viewId}`, vaultId: 'v', viewId, path, kind: 'read', createdAt: '' }); return live.at(-1) })
   revokeViewPublish.mockImplementation(async (token: string) => { live = live.filter((p) => p.token !== token) })
   window.amadeusCollab = { viewPublishes, publishView, revokeViewPublish, updateViewPublish, publishUrl: (t: string) => `https://x.test/share/${t}` } as unknown as Collab
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -88,7 +88,7 @@ const formLive = (over: Partial<AmadeusViewPublish> = {}): AmadeusViewPublish =>
   settings: { login: false, once: false, closesAt: null, max: 500, thanks: '', notify: true }, ...over })
 const table = () => useDbStore.getState().entries['T.db'].data!
 it('发布问卷:先写死题目、补提交时间,落盘以后才建链接', async () => {
-  publishView.mockImplementation(async () => { steps.push('publish'); live.push(formLive()) })
+  publishView.mockImplementation(async () => { steps.push('publish'); live.push(formLive()); return formLive() })
   await render()
   await act(async () => sw('问卷').click())
   expect(steps).toEqual(['mutate', 'flush', 'publish'])
@@ -100,7 +100,7 @@ it('停止的问卷:开关是关的,再打开走同一条;改设置按改的那�
   live = [formLive({ state: 'paused' })]
   await render()
   expect(sw('问卷').getAttribute('aria-checked')).toBe('false')
-  publishView.mockImplementation(async () => { live = [formLive()] })
+  publishView.mockImplementation(async () => { live = [formLive()]; return formLive() })
   await act(async () => sw('问卷').click())
   expect(revokeViewPublish).not.toHaveBeenCalled()
   updateViewPublish.mockImplementation(async (_t: string, patch: object) => formLive({ settings: { ...formLive().settings!, ...patch } }))
@@ -108,4 +108,20 @@ it('停止的问卷:开关是关的,再打开走同一条;改设置按改的那�
   expect(updateViewPublish).toHaveBeenCalledWith('t-f', { login: true }, 'v')
   expect(table().columns.some((c) => c.id === 'form_user')).toBe(true)
   expect(sw('dbpub.form.once')).toBeTruthy()
+})
+it('连着改两项设置:一个个存,都留下;没存成的退回原来的', async () => {
+  let kept = formLive().settings!
+  const gates: Array<() => void> = []
+  live = [formLive()]
+  await render()
+  updateViewPublish.mockReset().mockImplementation((_t: string, patch: object) => new Promise((ok) => gates.push(() => { kept = { ...kept, ...patch }; live = [formLive({ settings: kept })]; ok(live[0]) })))
+  await act(async () => { sw('dbpub.form.notify').click(); sw('dbpub.form.login').click() })
+  expect(updateViewPublish).toHaveBeenCalledTimes(1)
+  expect([sw('dbpub.form.notify'), sw('dbpub.form.login')].map((s) => s.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+  await act(async () => gates.shift()!())
+  await act(async () => gates.shift()!())
+  expect(kept).toMatchObject({ notify: false, login: true })
+  updateViewPublish.mockRejectedValue(new Error('offline'))
+  await act(async () => sw('dbpub.form.notify').click())
+  expect(fail).toHaveBeenCalled(); expect(sw('dbpub.form.notify').getAttribute('aria-checked')).toBe('false')
 })

@@ -11,7 +11,7 @@ import { orderColumns } from './viewCols'
 import { applyFilters, applySorts, FILTER_OPS } from './viewQuery'
 import { groupValueKey, rowGroupValues, GROUP_TYPES } from './groupRows'
 import { fileRefs } from './fileCell'
-import { publicForm } from './formView'
+import { fingerprint, publicForm, submitterCols } from './formView'
 import { coerceForDisplay, sortsOf, viewsOf, resolveViewSelector, type CellValue, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView } from './schema'
 
 const PRIMITIVE = new Set<string>(['text', 'number', 'checkbox', 'date', 'select', 'multiselect', 'url', 'page'])
@@ -118,17 +118,21 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
   // 层级树只认指回自己的关联列;认不出就和应用一样当作没开
   const treeCol = view.type === 'table' ? byId.get(view.treeCol ?? '') : undefined
   const tree = treeCol?.type === 'rowlink' && treeCol.refDb === ownPath ? treeCol : undefined
-  const st = structure(db, view, tree)
+  // 问卷里填写人的名字只给主人看:筛选、排序和藏分组照样按它算,列和值不发
+  const secret = submitterCols(db)
+  const open = db.columns.filter((c) => !secret.has(c.id))
+  const st = structure({ ...db, columns: open }, view, tree)
   const hidden = new Set(view.hidden ?? [])
-  const ordered = orderColumns(db.columns, view.order)
+  const ordered = orderColumns(open, view.order)
   const shown = ordered.filter((c, i) => (st.only ? st.cols.includes(c.id) : i === 0 || !hidden.has(c.id) || st.cols.includes(c.id)))
 
   // 表格分组里隐藏的分组:组和组里的行都不发
-  const groupCol = view.type === 'table' && !tree && st.cols[0] === view.groupBy ? byId.get(view.groupBy ?? '') : undefined
+  const groupCol = view.type === 'table' && !tree && (st.cols[0] === view.groupBy || secret.has(view.groupBy ?? '')) ? byId.get(view.groupBy ?? '') : undefined
   const groupKind = groupCol ? kindOf(groupCol.id) : null
   const hiddenKeys = new Set(view.groupHidden ?? [])
-  const grouped = !!groupCol && !!groupKind && GROUP_TYPES.has(groupKind)
-  if (grouped && hiddenKeys.size) {
+  const hides = !!groupCol && !!groupKind && GROUP_TYPES.has(groupKind)
+  const grouped = hides && !secret.has(groupCol.id)
+  if (hides && hiddenKeys.size) {
     rows = rows.filter((r) => rowGroupValues(r.cells[groupCol.id], groupKind, view.groupUnit).some((v) => !hiddenKeys.has(groupValueKey(v))))
   }
 
@@ -223,14 +227,12 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
 /** 决定「谁看得到什么」的那几项配置的指纹。发布时客户端带上自己看到的,和云端那份对不上就先不发:
  *  刚藏的列、刚加的筛选还没同步上去时,云端会按旧配置公开。只取两边都认识的字段,键的顺序不影响结果。 */
 export function viewGuard(db: DbFile, view: DbView): string {
-  if (view.type === 'form') return `form-${publicForm(db, view).rev}` // 问卷公开的只有题目
+  if (view.type === 'form') return `form-${fingerprint(JSON.stringify(publicForm(db, view)))}` // 问卷公开的就是这一份
   const text = JSON.stringify([
     view.type, [...(view.hidden ?? [])].sort(), (view.filters ?? []).map((f) => [f.colId, f.op, f.value ?? null]), view.filterMode ?? '',
     view.groupBy ?? '', [...(view.groupHidden ?? [])].sort(), db.columns.map((c) => [c.id, c.type]),
   ])
-  let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
-  return `${text.length.toString(36)}-${(h >>> 0).toString(36)}`
+  return fingerprint(text)
 }
 
 /** 笔记里 `![[x.db|视图]]` 的视图段 → 视图。没写 = 第一个;写了但对不上 = null(应用里也不显示这一块)。 */

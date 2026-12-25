@@ -1,19 +1,21 @@
 /**
  * 问卷编辑页:中间就是填写人看到的那一页,点一道题,设置出现在旁边(窄的地方在底部)。
  *
- * 每次改动都先把题目清单写死(pinFields):表里后来加的列才不会自己跑进问卷。题目清单被老客户端丢掉、又读不到
- * 发布状态时先不让改 —— 这时按表推出来的题目可能多出别的列,写回去就成了公开的内容。
+ * 每次改动都先把题目清单写死(pinFields):表里后来加的列才不会自己跑进问卷。表里没有题目清单、又不知道发布过
+ * 没有时不让改(useFormPublish):这时按表推出来的题目可能多出别的列,写回去就成了公开的内容。
+ * 怎么改都在 op 里按最新的表算,写盘冲突重放时才不会用旧的盖掉别处刚改的。
  */
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ArrowRightLeft, CircleMinus, Columns3, Globe, GripVertical, LayoutList, Lock, Plus, TextQuote, Asterisk, PencilLine, X } from 'lucide-react'
 import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIndicator'
 import { reducedMotion } from '@lcl/engine/spring'
 import { dbId, viewsOf, type DbColumn, type DbFile, type DbView, type DbViewForm } from '@amadeus-shared/db/schema'
+import { renameColumnAndFormulas } from '@amadeus-shared/db/formula'
 import { formFields, formLabel, isFillable, pinFields, questionOf, withFields, withKeep, type FormQuestion } from '@amadeus-shared/db/formView'
 import { SettingsSwitch } from '../../../components/SettingsPrimitives'
 import { formatDateTime } from '../../../format/time'
 import { registerMessages, useI18n } from '../../../i18n'
-import { FormControl } from './FormControl'
+import { FormControl, useAutoHeight } from './FormControl'
 import { FormDefaultInput } from './FormBody'
 import type { FormPublish } from './useFormPublish'
 import './formEditor.css'
@@ -59,7 +61,10 @@ registerMessages({
   'dbfe.pub.change': { zh: '更改', en: 'Change' },
   'dbfe.pub.loading': { zh: '正在读取发布状态…', en: 'Reading publish status…' },
   'dbfe.pub.failed': { zh: '没有读到发布状态。', en: 'Could not read the publish status.' },
-  'dbfe.pub.lost': { zh: '这份问卷的题目清单在旧版 Forsion 里丢了，读到发布状态以后才能接着改。', en: 'An older Forsion version dropped this form’s question list. You can edit it once the publish status loads.' },
+  'dbfe.pub.lost': { zh: '没有读到发布状态。读到以后才能改这张表单。', en: 'Could not read the publish status. You can edit this form once it loads.' },
+  'dbfe.pub.shared': { zh: '这张表是别人共享给你的。请主人先在编辑页改一下这张表单，你才能接着改。', en: 'This database was shared with you. Ask its owner to edit this form once, then you can edit it too.' },
+  'dbfe.pub.onWeb': { zh: '还没有发布。在 Forsion 网页版打开这张表可以发布', en: 'Not published. Open this database in Forsion on the web to publish it' },
+  'dbfe.pub.onPage': { zh: '还没有发布。单独打开这张表可以发布', en: 'Not published. Open this database on its own page to publish it' },
   'dbfe.pub.retry': { zh: '重试', en: 'Try again' },
 })
 
@@ -86,8 +91,12 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
   const cfg = view.form ?? {}
   const fields = formFields(db.columns, view)
   // 清单不在表里,又不知道发布过没有
-  const locked = !raw.form?.fields && (publish.kind === 'loading' || publish.kind === 'failed')
+  const locked = !raw.form?.fields && ['loading', 'failed', 'unknown'].includes(publish.kind)
+  // 行来自笔记的表,列编号就是笔记的属性名:题目文字只改问卷这边,也不在这里加列
+  const ofNotes = !!db.source
   const [sel, setSel] = useState<string | null>(null)
+  /** 收起题目设置。先让正在写的那一格失焦,它才会存下来:设置面板一卸载就收不到失焦了。 */
+  const deselect = (): void => { (document.activeElement as HTMLElement | null)?.blur?.(); setSel(null) }
   const [adding, setAdding] = useState<{ x: number; y: number; anchorTop: number } | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const current = fields.find((c) => c.id === sel)
@@ -114,24 +123,27 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
   const rename = (col: DbColumn, text: string): void => {
     const name = text.trim()
     if (!name || name === formLabel(view, col)) return
-    if (Object.hasOwn(cfg.labels ?? {}, col.id)) patch((f) => ({ labels: put(f.labels, col.id, name) }))
-    else patchCol(col.id, () => ({ name }))
+    edit((columns, v) => (ofNotes || Object.hasOwn(v.form?.labels ?? {}, col.id)
+      ? { view: { ...v, form: { ...v.form, labels: put(v.form?.labels, col.id, name) } } }
+      : { columns: renameColumnAndFormulas(columns, col.id, name), view: v }))
   }
   const add = (id: string): void => { edit((columns, v) => ({ view: withFields(columns, v, [...(v.form?.fields ?? []).filter((x) => x !== id), id]) })); setSel(id); setAdding(null) }
   const addNew = (type: string): void => {
     const id = dbId(), name = `${colLabel(type)} ${db.columns.length + 1}`
     edit((columns, v) => {
-      const next = [...columns, { id, name, type } as DbColumn]
-      return { columns: next, view: withFields(next, v, [...(v.form?.fields ?? []), id]) }
+      const next = columns.some((c) => c.id === id) ? columns : [...columns, { id, name, type } as DbColumn]
+      return { columns: next, view: withFields(next, v, [...(v.form?.fields ?? []).filter((x) => x !== id), id]) }
     })
     setAdding(null); setSel(id); fresh.current = id
   }
   const remove = (id: string): void => { edit((columns, v) => ({ view: withFields(columns, v, (v.form?.fields ?? []).filter((x) => x !== id)) })); setSel(null) }
   const reorder = (id: string, to: number): void => edit((columns, v) => {
-    const rest = (v.form?.fields ?? []).filter((x) => x !== id)
+    const now = v.form?.fields ?? []
+    if (!now.includes(id)) return { view: v } // 别处刚把它移出问卷
+    const rest = now.filter((x) => x !== id)
     // to 按屏幕上的题目数;清单里可能还记着已删的列
-    const before = fields.filter((c) => c.id !== id)[to]?.id
-    rest.splice(before === undefined ? rest.length : rest.indexOf(before), 0, id)
+    const at = rest.indexOf(fields.filter((c) => c.id !== id)[to]?.id ?? '')
+    rest.splice(at < 0 ? rest.length : at, 0, id)
     return { view: withFields(columns, v, rest) }
   })
 
@@ -148,11 +160,11 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
     if (!sel) return
     const down = (e: PointerEvent): void => {
       const at = e.target as Element | null
-      if (!at?.closest?.('[data-fe-keep]') && root.current?.contains(at)) setSel(null)
+      if (!at?.closest?.('[data-fe-keep]') && root.current?.contains(at)) deselect()
     }
     document.addEventListener('pointerdown', down)
     return () => document.removeEventListener('pointerdown', down)
-  }, [sel])
+  }, [sel]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── 拖动排序 ──
   const [drag, setDrag] = useState<{ id: string; to: number } | null>(null)
@@ -165,7 +177,7 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
     e.currentTarget.setPointerCapture(e.pointerId)
     const from = fields.findIndex((c) => c.id === id), row = items()[from]
     live.current = { id, to: from, from, grab: dragGrab(row, e) }
-    setSel(null)
+    deselect()
   }
   const moveDrag = (e: ReactPointerEvent<HTMLElement>): void => {
     const d = live.current
@@ -202,11 +214,11 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
   const unused = db.columns.filter((c) => isFillable(c.type) && !fields.includes(c))
   return (
     <div className="amx-fe" ref={root} data-view={view.id} data-locked={locked || undefined} data-panel={current ? '' : undefined}
-      onKeyDown={(e) => { if (e.key === 'Escape' && sel && !e.defaultPrevented) { e.preventDefault(); setSel(null) } }}>
+      onKeyDown={(e) => { if (e.key === 'Escape' && sel && !e.defaultPrevented) { e.preventDefault(); deselect() } }}>
       <div className="amx-fe-page">
         <EditText className="amx-fe-title" value={cfg.title ?? ''} placeholder={view.name || t('dbfe.title')} label={t('dbfe.title')} disabled={locked} onCommit={(v) => patch(() => ({ title: v || undefined }))} />
         <EditText className="amx-fe-intro" value={cfg.intro ?? ''} placeholder={t('dbfe.intro')} label={t('dbfe.intro')} disabled={locked} multiline onCommit={(v) => patch(() => ({ intro: v || undefined }))} />
-        <PublishBar publish={publish} lost={locked} onPublish={onPublish} />
+        <PublishBar publish={publish} locked={locked} onPublish={onPublish} />
         {!fields.length && <div className="amx-fe-none">{t('dbfe.empty')}</div>}
         {fields.map((col, i) => {
           const q = questionOf(view, col)
@@ -234,7 +246,7 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
         </div>
       </div>
       {current && (
-        <Panel key={current.id} col={current} q={questionOf(view, current)} view={view} root={root} swap={unused} onClose={() => setSel(null)}
+        <Panel key={current.id} col={current} q={questionOf(view, current)} view={view} root={root} swap={unused} fixedLabel={ofNotes} onClose={() => setSel(null)}
           onRequired={(on) => patch((f) => ({ required: on ? [...new Set([...(f.required ?? []), current.id])] : (f.required ?? []).filter((x) => x !== current.id) }))}
           onDesc={(v) => patch((f) => ({ desc: put(f.desc, current.id, v || undefined) }))}
           onLayout={(v) => patch((f) => ({ layout: put(f.layout, current.id, v) }))}
@@ -246,8 +258,10 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
             edit((columns, v) => {
               const f = v.form ?? {}
               const next = withFields(columns, v, (f.fields ?? []).map((x) => (x === current.id ? id : x)))
+              const required = (f.required ?? []).filter((x) => x !== current.id && x !== id)
               return { view: { ...next, form: { ...next.form, labels: put(put(f.labels, current.id, undefined), id, label),
-                required: f.required?.map((x) => (x === current.id ? id : x)), desc: put(put(f.desc, current.id, undefined), id, f.desc?.[current.id]) } } }
+                required: f.required?.includes(current.id) ? [...required, id] : required,
+                desc: put(put(f.desc, current.id, undefined), id, f.desc?.[current.id] ?? f.desc?.[id]) } } }
             })
             setSel(id)
           }}
@@ -261,41 +275,49 @@ export function FormEditor({ db, view: raw, publish, mutate, colIcon, colLabel, 
               {unused.map((c) => <button key={c.id} className="amx-db-opt" data-add={c.id} onClick={() => add(c.id)}>{colIcon(c.type)}<span>{c.name}</span></button>)}
             </div>
           </>}
-          <div className="amx-db-pop-sec">{t('dbfe.addNew')}</div>
+          {!ofNotes && <><div className="amx-db-pop-sec">{t('dbfe.addNew')}</div>
           <div className="amx-db-pop-list">
             {NEW_TYPES.map((ty) => <button key={ty} className="amx-db-opt" data-new={ty} onClick={() => addNew(ty)}>{colIcon(ty)}<span>{colLabel(ty)}</span></button>)}
-          </div>
+          </div></>}
         </Menu>
       )}
     </div>
   )
 }
 
-/** 就地改的文字:失焦或回车提交,Esc 退回。看起来就是最后的样子。 */
-function EditText({ value, placeholder, label, className, disabled, multiline, onCommit }: {
-  value: string; placeholder: string; label: string; className: string; disabled?: boolean; multiline?: boolean; onCommit: (v: string) => void
+/** 就地改的文字:失焦或回车提交,Esc 退回。看起来就是最后的样子。needed = 不能清空,清空了退回原来的。 */
+function EditText({ value, placeholder, label, className, disabled, multiline, needed, onCommit, onFocus }: {
+  value: string; placeholder: string; label: string; className: string; disabled?: boolean; multiline?: boolean; needed?: boolean; onCommit: (v: string) => void; onFocus?: () => void
 }) {
   const [draft, setDraft] = useState(value)
   const last = useRef(value)
   if (last.current !== value) { last.current = value; setDraft(value) }
+  const el = useRef<HTMLTextAreaElement>(null)
+  useAutoHeight(el, draft)
+  const commit = (): void => { const v = draft.trim(); if (v !== value.trim() && (v || !needed)) onCommit(v); else setDraft(value) }
+  // 切页签、关页签时输入框直接没了,收不到失焦:走之前交出去
+  const leave = useRef(commit)
+  leave.current = commit
+  useEffect(() => () => leave.current(), [])
   return (
-    <textarea className={`amx-fe-text ${className}`} rows={1} value={draft} placeholder={placeholder} aria-label={label} disabled={disabled}
+    <textarea ref={el} className={`amx-fe-text ${className}`} rows={1} onFocus={onFocus} value={draft} placeholder={placeholder} aria-label={label} disabled={disabled}
       onChange={(e) => setDraft(multiline ? e.target.value : e.target.value.replace(/\s*\n\s*/g, ' '))}
-      onBlur={() => { const v = draft.trim(); if (v !== value.trim()) onCommit(v); else setDraft(value) }}
+      onBlur={commit}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return
-        if (e.key === 'Enter' && !(multiline && e.shiftKey)) { e.preventDefault(); e.currentTarget.blur() }
+        if (e.key === 'Enter' && !(multiline && (e.shiftKey || matchMedia('(pointer: coarse)').matches))) { e.preventDefault(); e.currentTarget.blur() }
         if (e.key === 'Escape') { e.preventDefault(); setDraft(value); const el = e.currentTarget; requestAnimationFrame(() => el.blur()) }
       }} />
   )
 }
 
-function PublishBar({ publish, lost, onPublish }: { publish: FormPublish; lost: boolean; onPublish?: (e: ReactMouseEvent) => void }) {
+function PublishBar({ publish, locked, onPublish }: { publish: FormPublish; locked: boolean; onPublish?: (e: ReactMouseEvent) => void }) {
   const { t } = useI18n()
-  if (publish.kind === 'none') return null
+  if (publish.kind === 'none' || (publish.kind === 'unknown' && !locked)) return null
+  if (publish.kind === 'unknown') return <div className="amx-fe-bar" data-state="unknown"><Lock size={14} aria-hidden /><span className="amx-fe-bar-text">{t('dbfe.pub.shared')}</span></div>
   if (publish.kind === 'loading') return <div className="amx-fe-bar" data-state="loading"><span className="amx-fe-bar-text">{t('dbfe.pub.loading')}</span></div>
   if (publish.kind === 'failed') {
-    return <div className="amx-fe-bar" data-state="failed"><span className="amx-fe-bar-text">{t(lost ? 'dbfe.pub.lost' : 'dbfe.pub.failed')}</span><button className="amx-fe-bar-btn" onClick={publish.retry}>{t('dbfe.pub.retry')}</button></div>
+    return <div className="amx-fe-bar" data-state="failed"><span className="amx-fe-bar-text">{t(locked ? 'dbfe.pub.lost' : 'dbfe.pub.failed')}</span><button className="amx-fe-bar-btn" onClick={publish.retry}>{t('dbfe.pub.retry')}</button></div>
   }
   const live = publish.live
   const state = !live ? 'none' : live.blocked ? 'blocked' : live.state !== 'open' ? live.state ?? 'paused' : live.settings?.login ? 'login' : 'open'
@@ -304,7 +326,7 @@ function PublishBar({ publish, lost, onPublish }: { publish: FormPublish; lost: 
     <div className="amx-fe-bar" data-state={state}>
       {open ? <Globe size={14} aria-hidden /> : <Lock size={14} aria-hidden />}
       <span className="amx-fe-bar-text">
-        <b>{t(`dbfe.pub.${state}`)}</b>
+        <b>{t(state !== 'none' || onPublish ? `dbfe.pub.${state}` : publish.here ? 'dbfe.pub.onPage' : 'dbfe.pub.onWeb')}</b>
         {live && <span>{t('dbfe.pub.received', { n: live.received ?? 0 })}</span>}
         {open && live?.settings?.closesAt && <span>{t('dbfe.pub.closes', { at: formatDateTime(live.settings.closesAt) })}</span>}
       </span>
@@ -326,7 +348,7 @@ function Question({ col, q, label, desc, on, required, dragging, locked, icon, o
       onClick={() => { if (!locked) onSelect() }}>
       <button className="amx-fe-grip" title={t('dbfe.move')} aria-label={t('dbfe.move')} disabled={locked} {...grip} onClick={(e) => e.stopPropagation()}><GripVertical size={14} aria-hidden /></button>
       <div className="amx-fe-head">
-        <EditText className="amx-fe-label" value={label} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} onCommit={onRename} />
+        <EditText className="amx-fe-label" value={label} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} needed onFocus={onSelect} onCommit={onRename} />
         {required && <span className="amx-fe-req" aria-label={t('dbfe.required')}>*</span>}
       </div>
       {desc && <div className="amx-fe-desc">{desc}</div>}
@@ -360,8 +382,8 @@ function OptionList({ options, multi, onAdd, onDrop }: { options: string[]; mult
   )
 }
 
-function Panel({ col, q, view, root, swap, onClose, onRequired, onDesc, onLayout, onDefault, onFollow, onSwap, onRemove }: {
-  col: DbColumn; q: FormQuestion | null; view: DbView; root: React.RefObject<HTMLDivElement | null>; swap: DbColumn[]
+function Panel({ col, q, view, root, swap, fixedLabel, onClose, onRequired, onDesc, onLayout, onDefault, onFollow, onSwap, onRemove }: {
+  col: DbColumn; q: FormQuestion | null; view: DbView; root: React.RefObject<HTMLDivElement | null>; swap: DbColumn[]; fixedLabel: boolean
   onClose: () => void; onRequired: (on: boolean) => void; onDesc: (v: string) => void; onLayout: (v: 'tiles' | 'menu') => void
   onDefault: (v: import('@amadeus-shared/db/schema').CellValue | undefined) => void; onFollow: (on: boolean) => void; onSwap: (id: string) => void; onRemove: () => void
 }) {
@@ -407,7 +429,7 @@ function Panel({ col, q, view, root, swap, onClose, onRequired, onDesc, onLayout
           {[col, ...swap].map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       </Row>
-      <Row icon={<ArrowRightLeft size={14} aria-hidden />} label={t('dbfe.follow')}><SettingsSwitch checked={follow} label={t('dbfe.follow')} onChange={onFollow} /></Row>
+      {!fixedLabel && <Row icon={<ArrowRightLeft size={14} aria-hidden />} label={t('dbfe.follow')}><SettingsSwitch checked={follow} label={t('dbfe.follow')} onChange={onFollow} /></Row>}
       <hr />
       <button className="amx-fe-remove" onClick={onRemove}><CircleMinus size={14} aria-hidden /><span>{t('dbfe.remove')}<small>{t('dbfe.removeHint')}</small></span></button>
     </aside>

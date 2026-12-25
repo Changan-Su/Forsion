@@ -47,6 +47,19 @@ describe('projectView', () => {
     expect(out.rows[0].cells.f).toBe(4)
     expect(text).not.toContain('* 2')
   })
+  it('问卷填写人的名字在哪种视图里都不发,按它筛选和藏分组照旧算', () => {
+    const who = (view: Partial<DbView>): string => {
+      const db = base({ hidden: ['note', 'slot'], filters: undefined, ...view }, { rows: [{ id: 'a', cells: { name: '甲', by: 'SECRET_WHO', form_user: 'SECRET_WHO' } }, { id: 'b', cells: { name: '乙', by: '别人' } }] })
+      db.columns = [{ id: 'by', name: 'SECRET_BY', type: 'text' }, ...db.columns, { id: 'form_user', name: 'SECRET_BY', type: 'text' }]
+      db.views!.push({ id: 'q', name: '问卷', type: 'form', form: { submitterCol: 'by' } })
+      const { db: out, text } = run(db)
+      expect(text).not.toMatch(/SECRET_(WHO|BY)/)
+      return out.rows.map((r) => r.id).join('')
+    }
+    for (const type of ['table', 'list', 'gallery', 'kanban', 'calendar', 'chart', 'gantt']) expect(who({ type, groupBy: 'by' })).toBe('ab')
+    expect(who({ filters: [{ colId: 'by', op: 'eq', value: '别人' }] })).toBe('b')
+    expect(who({ groupBy: 'by', groupHidden: ['value:"SECRET_WHO"'] })).toBe('b')
+  })
   it('表单一行不发,哪怕是嵌在公开笔记里', () => {
     const { db: out, text } = run(base({ type: 'form' }))
     expect(out.rows).toEqual([]); expect(out.columns).toEqual([]); expect(text).not.toMatch(SECRET)

@@ -136,7 +136,6 @@ export function isUntouchedCalendarSeed(text: string | null): boolean {
   return !!X && (untouchedSeed(X) || (seedHeader(X) && (X.rows as Obj[]).length === 0));
 }
 
-/** fieldColumns:列 id 就是字段名(小组件的记录),两边不一样就是两列,不做日历那种对列 —— 猜错了会把一个字段的值改记到另一个字段上。 */
 /** 只增不减的顶层字段:表格式版本取大;intake(问卷链接 → 已并到第几份)按链接取大,一边缺了也留着另一边的。
  *  往回退的话,用户删掉的那几份答案会重新进表。别的字段回 undefined。 */
 function forwardOnly(key: string, o: unknown, t: unknown): unknown {
@@ -148,6 +147,7 @@ function forwardOnly(key: string, o: unknown, t: unknown): unknown {
   return maps.length ? out : undefined;
 }
 
+/** fieldColumns:列 id 就是字段名(小组件的记录),两边不一样就是两列,不做日历那种对列 —— 猜错了会把一个字段的值改记到另一个字段上。 */
 export function mergeDbFile(ours: string, base: string | null, theirs: string, opts: DbMergeOptions = {}): DbMergeResult | null {
   const T = parse(theirs), O0 = parse(ours);
   if (!O0 || !T) return null;

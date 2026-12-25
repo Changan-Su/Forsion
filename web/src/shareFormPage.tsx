@@ -1,7 +1,8 @@
 /**
  * 问卷的公开填写页(/share/<token>,meta.kind = 'form')。不加载应用,免登录;问卷要求登录时才读登录状态、才带身份。
  *
- * 没提交的内容存在这台浏览器里,关掉再打开还在。key 跟着草稿走:提交后断网、再点一次,服务端认得出是同一份。
+ * 没提交的内容存在这台浏览器里,关掉再打开还在。提交钥匙 = 草稿的 key + 答案的指纹:提交后断网、再点一次,服务端认得出是同一份;
+ * 改过内容再交就是另一把钥匙,不会被当成重复的丢掉。
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -11,7 +12,7 @@ import '@/theme/skins.css'
 import { formatDateTime } from '@/format/time'
 import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
 import { answerOf, FormControl } from '@amadeus/blocks/database/FormControl'
-import { checkAnswers, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
+import { checkAnswers, fingerprint, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
 import type { CellValue } from '@amadeus-shared/db/schema'
 
 registerMessages({
@@ -24,6 +25,7 @@ registerMessages({
   'shareform.closesAt': { zh: '{at} 截止', en: 'Closes {at}' },
   'shareform.login': { zh: '登录后才能填写', en: 'Sign in to fill in this form' },
   'shareform.loginHint': { zh: '提交时会带上你的 Forsion 账号名。', en: 'Your Forsion account name is sent with your response.' },
+  'shareform.noSignIn': { zh: '这个网站没有开放登录，在这里填不了。请联系发给你链接的人。', en: 'This site does not offer sign-in, so you cannot fill in the form here. Contact the person who sent you the link.' },
   'shareform.signIn': { zh: '登录', en: 'Sign in' },
   'shareform.as': { zh: '以「{name}」的身份提交', en: 'Submitting as {name}' },
   'shareform.answered': { zh: '你已经填过了', en: 'You already responded' },
@@ -34,6 +36,8 @@ registerMessages({
   'shareform.done': { zh: '已收到，谢谢', en: 'Got it, thank you' },
   'shareform.again': { zh: '再填一份', en: 'Submit another response' },
   'shareform.fix': { zh: '还有 {n} 题需要看一下', en: '{n} questions need another look' },
+  'shareform.fix1': { zh: '还有 1 题需要看一下', en: '1 question needs another look' },
+  'shareform.changed': { zh: '问卷刚改过，请看一下再提交。填的内容还在。', en: 'This form was just changed. Check it before submitting. Your answers are still here.' },
   'shareform.nothing': { zh: '至少填一题再提交', en: 'Answer at least one question first' },
   'shareform.p.required': { zh: '这题必填', en: 'This question is required' },
   'shareform.p.number': { zh: '这里要填数字', en: 'Enter a number' },
@@ -69,6 +73,7 @@ interface View {
   state: 'open' | 'closed'; login: boolean; once: boolean; closesAt?: string; me?: string; answered?: boolean
   form: Pick<PublicForm, 'title' | 'intro'> & Partial<PublicForm>
 }
+/** 答案里的 null = 主动清空过,缺省值不再填回来。 */
 interface Draft { key: string; answers: Record<string, CellValue> }
 type Load = { kind: 'loading' } | { kind: 'failed' } | { kind: 'gone' } | { kind: 'ok'; view: View }
 
@@ -92,10 +97,11 @@ body { margin: 0; }
 .shf-btn[data-soft] { background: var(--overlay-light); color: var(--text); font-weight: 500; }
 .shf-btn[data-soft]:hover:not(:disabled) { background: var(--overlay-medium); }
 .shf-note { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
-.shf-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.shf-link { padding: 0; border: 0; background: none; color: var(--signal); font: inherit; cursor: pointer; }
+.shf-link:hover, .shf-link:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
 .shf-state { padding-top: 14vh; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; animation: shf-in var(--duration-slow) var(--ease-surface); }
 .shf-state > svg { color: var(--text-muted); }
-.shf-state[data-ok] > svg { color: var(--action-fill); }
+.shf-state[data-ok] > svg { color: var(--accent-ink); }
 .shf-state p { margin: 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .shf-state .shf-btn { margin-top: 8px; }
 @keyframes shf-in { from { opacity: 0; transform: translateY(6px); } }
@@ -112,16 +118,32 @@ body { margin: 0; }
 
 const draftKey = (token: string): string => `forsion.form.draft:${token}`
 const newKey = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
+/** 浏览器不让存时留在页面里:题目改了重新取一遍,填的内容不丢。 */
+let unsaved: Draft | null = null
 function readDraft(token: string): Draft | null {
+  if (unsaved) return unsaved
   try {
     const d = JSON.parse(localStorage.getItem(draftKey(token)) ?? 'null') as Draft | null
     return d && typeof d.key === 'string' && d.answers && typeof d.answers === 'object' ? d : null
   } catch { return null }
 }
 const writeDraft = (token: string, d: Draft | null): void => {
-  try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { /* 存不下就只留在页面里 */ }
+  unsaved = null
+  try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { unsaved = d }
 }
 const defaultsOf = (qs: FormQuestion[]): Record<string, CellValue> => Object.fromEntries(qs.flatMap((q) => (q.value === undefined ? [] : [[q.id, q.value]])))
+
+/** 草稿里的值还适不适合这道题:题目换过类型或选项时,旧值显示不出来,却会卡住提交。 */
+function fitting(q: FormQuestion, v: CellValue | undefined): CellValue | undefined {
+  if (v === undefined || v === null) return v
+  switch (q.type) {
+    case 'checkbox': return typeof v === 'boolean' ? v : undefined
+    case 'number': return typeof v === 'number' || typeof v === 'string' ? v : undefined
+    case 'select': return typeof v === 'string' && q.options?.includes(v) ? v : undefined
+    case 'multiselect': return Array.isArray(v) ? (v as string[]).filter((x) => q.options?.includes(x)) : undefined
+    default: return typeof v === 'string' ? v : undefined
+  }
+}
 
 type AccountSource = () => Promise<ShareFormAccount | null>
 
@@ -129,14 +151,16 @@ function App({ token, base, account }: { token: string; base: string; account: A
   const { t } = useI18n()
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [done, setDone] = useState<{ thanks: string } | null>(null)
+  const [changed, setChanged] = useState(false)
   const who = useRef<ShareFormAccount | null>(null)
   const fetchView = async (): Promise<void> => {
     try {
       let view = await getView(base)
       if (view.login) {
         who.current ??= await account()
-        if (who.current?.getToken()) view = await getView(base, who.current)
-      }
+        // 登录过期:停在「登录后才能填写」,不算没加载出来
+        if (who.current?.getToken()) view = await getView(base, who.current).catch((e) => { if (e.status === 401) return view; throw e })
+      } else dropToken()
       setLoad({ kind: 'ok', view })
     } catch (e) { setLoad({ kind: (e as { status?: number }).status === 404 ? 'gone' : 'failed' }) }
   }
@@ -158,11 +182,11 @@ function App({ token, base, account }: { token: string; base: string; account: A
       )
     } else if (view.state === 'closed') body = <StatePage heading={view.form.title} title={t('shareform.closed')} hint={t('shareform.closedHint')} />
     else if (view.login && view.me === undefined) {
-      body = <StatePage heading={view.form.title} intro={view.form.intro} title={t('shareform.login')} hint={t('shareform.loginHint')}><button className="shf-btn" onClick={() => who.current?.signIn()}>{t('shareform.signIn')}</button></StatePage>
+      body = <StatePage heading={view.form.title} intro={view.form.intro} title={t('shareform.login')} hint={t(who.current ? 'shareform.loginHint' : 'shareform.noSignIn')}>{who.current && <button className="shf-btn" onClick={() => who.current?.signIn()}>{t('shareform.signIn')}</button>}</StatePage>
     } else if (view.answered) body = <StatePage ok heading={view.form.title} title={t('shareform.answered')} hint={t('shareform.answeredHint')} />
     else {
-      body = <Fill key={view.form.rev} token={token} base={base} view={view} who={view.login ? who.current : null} onDone={setDone}
-        onStale={(patch) => { if (patch) setLoad({ kind: 'ok', view: { ...view, ...patch } }); else void fetchView() }} />
+      body = <Fill key={view.form.rev} token={token} base={base} view={view} who={view.login ? who.current : null} changed={changed} onDone={(d) => { setChanged(false); setDone(d) }}
+        onStale={(patch) => { if (patch) setLoad({ kind: 'ok', view: { ...view, ...patch } }); else { setChanged(true); void fetchView() } }} />
     }
   }
   return <div className="shf"><main className="shf-page">{body}{load.kind === 'ok' && <Foot base={base} />}</main></div>
@@ -182,25 +206,23 @@ function StatePage({ title, hint, heading, intro, ok, children }: { title: strin
   )
 }
 
-function Fill({ token, base, view, who, onDone, onStale }: {
-  token: string; base: string; view: View; who: ShareFormAccount | null; onDone: (d: { thanks: string }) => void; onStale: (patch?: Partial<View>) => void
+function Fill({ token, base, view, who, changed, onDone, onStale }: {
+  token: string; base: string; view: View; who: ShareFormAccount | null; changed: boolean; onDone: (d: { thanks: string }) => void; onStale: (patch?: Partial<View>) => void
 }): React.ReactElement {
   const { t } = useI18n()
   const form = view.form as PublicForm
   const [draft, setDraft] = useState<Draft>(() => {
     const had = readDraft(token)
-    // 题目换过:草稿里还在的题接着用
-    return { key: had?.key ?? newKey(), answers: { ...defaultsOf(form.questions), ...had?.answers } }
+    // 题目换过:草稿里还在、还对得上的题接着用
+    const kept = Object.fromEntries(form.questions.flatMap((q) => { const v = fitting(q, had?.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
+    return { key: had?.key ?? newKey(), answers: { ...defaultsOf(form.questions), ...kept } }
   })
   const [bad, setBad] = useState<Record<string, AnswerProblem>>({})
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(changed ? t('shareform.changed') : null)
   const [busy, setBusy] = useState(false)
   const page = useRef<HTMLFormElement>(null)
   const set = (id: string, v: CellValue | undefined): void => {
-    const answers = { ...draft.answers }
-    if (v === undefined) delete answers[id]
-    else answers[id] = v
-    const next = { ...draft, answers }
+    const next = { ...draft, answers: { ...draft.answers, [id]: v ?? null } }
     setDraft(next); writeDraft(token, next); setError(null)
     if (bad[id]) setBad(({ [id]: _drop, ...rest }) => rest)
   }
@@ -208,7 +230,8 @@ function Fill({ token, base, view, who, onDone, onStale }: {
     setBad(problems)
     const first = form.questions.find((q) => problems[q.id])
     if (!first) { setError(t('shareform.nothing')); return }
-    setError(t('shareform.fix', { n: Object.keys(problems).length }))
+    const n = Object.keys(problems).length
+    setError(n === 1 ? t('shareform.fix1') : t('shareform.fix', { n }))
     const el = page.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(first.id)}"]`)
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     el?.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true })
@@ -216,29 +239,30 @@ function Fill({ token, base, view, who, onDone, onStale }: {
   const submit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
     if (busy) return
-    const answers = Object.fromEntries(form.questions.flatMap((q) => { const v = answerOf(q, draft.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
+    const answers = Object.fromEntries(form.questions.flatMap((q) => { const v = answerOf(q, draft.answers[q.id] ?? undefined); return v === undefined ? [] : [[q.id, v]] }))
     const check = checkAnswers(form.questions, answers)
     if (!check.ok) { show(check.problems); return }
     if (!Object.keys(check.cells).length) { show({}); return }
+    writeDraft(token, draft) // 只用缺省值、一题没动过的也要记下钥匙
     setBusy(true); setError(null)
     try {
       const r = await send(who, `${base}/responses`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: draft.key, rev: form.rev, asked: form.questions.map((q) => q.id), answers }),
+        body: JSON.stringify({ key: `${draft.key}-${fingerprint(JSON.stringify(answers))}`, rev: form.rev, asked: form.questions.map((q) => q.id), answers }),
       })
       if (r.ok) { writeDraft(token, null); onDone(await r.json() as { thanks: string }); return }
       const err = await r.json().catch(() => ({})) as { code?: string; problems?: Record<string, AnswerProblem> }
       if (err.code === 'INVALID') { if (err.problems && !Object.keys(err.problems).every((id) => form.questions.some((q) => q.id === id))) onStale(); else show(err.problems ?? {}) }
       else if (err.code === 'CLOSED') onStale({ state: 'closed' })
       else if (err.code === 'ALREADY') onStale({ answered: true })
-      else if (err.code === 'LOGIN_REQUIRED' || r.status === 401) onStale({ login: true, me: undefined })
-      else if (r.status === 404) onStale()
+      else if (err.code === 'LOGIN_REQUIRED' || r.status === 401 || r.status === 404) onStale()
       else setError(t(r.status === 429 ? 'shareform.e.busy' : r.status === 413 ? 'shareform.e.large' : 'shareform.e.offline'))
     } catch { setError(t('shareform.e.offline')) } finally { setBusy(false) }
   }
   const problemText = (q: FormQuestion, p: AnswerProblem): string => t(`shareform.p.${p === 'type' && (q.type === 'number' || q.type === 'url') ? q.type : p}`)
   return (
-    <form className="shf-page" ref={page} onSubmit={(e) => void submit(e)} noValidate>
+    <form className="shf-page" ref={page} onSubmit={(e) => void submit(e)} noValidate
+      onKeyDown={(e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') e.preventDefault() }}>
       <header>
         <h1>{form.title}</h1>
         {form.intro && <p className="shf-intro">{form.intro}</p>}
@@ -249,13 +273,13 @@ function Fill({ token, base, view, who, onDone, onStale }: {
       </header>
       {!form.questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
       {form.questions.map((q) => {
-        const id = `q-${q.id}`
+        const id = `q-${q.id}`, hint = [q.desc && `${id}-desc`, bad[q.id] && `${id}-bad`].filter(Boolean).join(' ')
         return (
           <div key={q.id} className="shf-q" data-q={q.id} data-bad={bad[q.id] ? '' : undefined}>
             <span className="shf-label" id={id}>{q.label}{q.required && <i aria-hidden>*</i>}</span>
-            {q.desc && <span className="shf-desc">{q.desc}</span>}
-            <FormControl q={q} value={draft.answers[q.id]} labelId={id} onChange={(v) => set(q.id, v)} />
-            {bad[q.id] && <span className="shf-bad" role="alert">{problemText(q, bad[q.id])}</span>}
+            {q.desc && <span className="shf-desc" id={`${id}-desc`}>{q.desc}</span>}
+            <FormControl q={q} value={draft.answers[q.id] ?? undefined} labelId={id} hintId={hint || undefined} bad={!!bad[q.id]} onChange={(v) => set(q.id, v)} />
+            {bad[q.id] && <span className="shf-bad" id={`${id}-bad`}>{problemText(q, bad[q.id])}</span>}
           </div>
         )
       })}
@@ -298,6 +322,14 @@ function Foot({ base }: { base: string }): React.ReactElement {
 
 const send = (who: ShareFormAccount | null, url: string, init: RequestInit = {}): Promise<Response> =>
   who ? who.request(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${who.getToken()}` } }) : fetch(url, init)
+
+/** 不要求登录的问卷用不上回跳带来的凭据:从地址栏去掉,别跟着链接转发出去。 */
+function dropToken(): void {
+  const u = new URL(location.href)
+  if (!u.searchParams.has('token')) return
+  u.searchParams.delete('token')
+  history.replaceState(null, '', u.toString())
+}
 
 async function getView(base: string, who: ShareFormAccount | null = null): Promise<View> {
   const r = await send(who, `${base}/view`)

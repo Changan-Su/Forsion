@@ -39,6 +39,14 @@ export function formFields(columns: DbColumn[], view: Pick<DbView, 'hidden' | 'f
   const hidden = new Set(view.hidden ?? [])
   return ok.filter((c) => !hidden.has(c.id))
 }
+/** 能进数据库、能原样显示的文字:去掉 NUL,落单的半个代理对换成替换符(数据库的 JSON 列两样都不收)。 */
+const cleanText = (s: string): string => s.replace(/\u0000/g, '').replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
+export function cleanJson<T>(v: T): T {
+  if (typeof v === 'string') return cleanText(v) as T
+  if (Array.isArray(v)) return v.map(cleanJson) as T
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [cleanText(k), cleanJson(x)])) as T
+  return v
+}
 export const formLabel = (view: Pick<DbView, 'form'>, col: DbColumn): string => (Object.hasOwn(view.form?.labels ?? {}, col.id) ? view.form!.labels![col.id] : col.name)
 
 /** 换题目清单。hidden 跟着写,老客户端看到的题目才一致;程序写的列原来藏没藏不变。 */
@@ -97,16 +105,16 @@ export function questionOf(view: DbView, col: DbColumn): FormQuestion | null {
 /** 发给填写人的那一份:只有放进问卷、又能对外的列。 */
 export function publicForm(db: DbFile, view: DbView): PublicForm {
   const f = view.form ?? {}
-  const questions = formFields(db.columns, view).flatMap((c) => questionOf(view, c) ?? [])
-  return {
+  const questions = cleanJson(formFields(db.columns, view).flatMap((c) => questionOf(view, c) ?? []))
+  return cleanJson({
     title: f.title?.trim() || view.name,
     ...(f.intro?.trim() ? { intro: f.intro.trim() } : {}),
     ...(f.submitText?.trim() ? { submitText: f.submitText.trim() } : {}),
     questions,
     rev: fingerprint(JSON.stringify(questions.map((q) => [q.id, q.type, !!q.required, q.options ?? null]))),
-  }
+  })
 }
-function fingerprint(text: string): string {
+export function fingerprint(text: string): string {
   let h = 0x811c9dc5
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
   return `${text.length.toString(36)}-${(h >>> 0).toString(36)}`
@@ -123,7 +131,7 @@ export function checkAnswer(q: Pick<FormQuestion, 'type' | 'options'>, raw: unkn
   switch (q.type) {
     case 'text': {
       if (typeof raw !== 'string') return { problem: 'type' }
-      const s = raw.trim()
+      const s = cleanText(raw).trim()
       return !s ? EMPTY : s.length > FORM_LIMITS.text ? { problem: 'long' } : { value: s }
     }
     case 'number': return typeof raw === 'number' && Number.isFinite(raw) ? { value: raw } : { problem: 'type' }
@@ -138,7 +146,7 @@ export function checkAnswer(q: Pick<FormQuestion, 'type' | 'options'>, raw: unkn
     }
     case 'url': {
       if (typeof raw !== 'string') return { problem: 'type' }
-      const s = raw.trim()
+      const s = cleanText(raw).trim()
       if (!s) return EMPTY
       if (s.length > FORM_LIMITS.url) return { problem: 'long' }
       const full = /^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[^/:]+:\d+(\/|$)/.test(s) ? s : `https://${s}`
@@ -167,6 +175,8 @@ export interface FormResponse { id: string; token: string; viewId: string; seq: 
 export interface FormColumnNames { time: string; submitter: string }
 /** 两台设备可能同时补这两列,编号固定才会合成一列。 */
 const TIME_COL = 'form_time', SUBMITTER_COL = 'form_user'
+/** 装着填写人名字的列。任何公开的内容里都不带。 */
+export const submitterCols = (db: DbFile): Set<string> => new Set([SUBMITTER_COL, ...viewsOf(db).flatMap((v) => v.form?.submitterCol ?? [])])
 
 /** 补「提交时间」「提交人」两列。表里已有创建时间列就用它。新列在各个问卷和 hideIn 里的视图中都藏起来:
  *  那些视图是公开的,提交人的名字不能跟着出现。 */
@@ -186,14 +196,41 @@ export function ensureFormColumns(d: DbFile, viewId: string, names: FormColumnNa
   return { ...d, columns, views }
 }
 
+/** 服务端记的进度:确认并入到第几份、一共发到第几份。 */
+export interface IntakeCursor { merged: number; issued: number }
+
+/** 交给一台设备的一批答案。cursors 按链接给,fileId = 交的时候这个路径上的那份文件。 */
+export interface FormClaim { fileId: string; responses: FormResponse[]; hideIn: string[]; cursors: Record<string, IntakeCursor> }
+
+/** 把并入的结果写回原文。只动新行、新列、进度和视图里为它们改的两处,别的照原样:
+ *  整份重写会丢掉这个版本不认识的字段,而并入是后台做的,没人看着。 */
+export function intakeText(text: string, before: DbFile, after: DbFile): string {
+  const raw = JSON.parse(text) as Record<string, unknown> & { rows: unknown[]; columns: unknown[]; views?: Array<Record<string, any>> }
+  const rowIds = new Set(before.rows.map((r) => r.id)), colIds = new Set(before.columns.map((c) => c.id))
+  raw.rows = [...raw.rows, ...after.rows.filter((r) => !rowIds.has(r.id))]
+  raw.columns = [...raw.columns, ...after.columns.filter((c) => !colIds.has(c.id))]
+  if (after.views !== before.views) {
+    const was = new Map(viewsOf(before).map((v) => [v.id, v])), now = new Map(viewsOf(after).map((v) => [v.id, v]))
+    raw.views = raw.views?.length ? raw.views.map((v) => {
+      const a = was.get(v.id), b = now.get(v.id)
+      if (!a || !b || a === b) return v
+      return { ...v, ...(b.hidden !== a.hidden ? { hidden: b.hidden } : {}), ...(b.form?.submitterCol !== a.form?.submitterCol ? { form: { ...v.form, submitterCol: b.form?.submitterCol } } : {}) }
+    }) : after.views
+  }
+  raw.intake = after.intake
+  return `${JSON.stringify(raw, null, 2)}\n`
+}
+
 export const responseRowId = (id: string): string => `fr_${id}`
 
 /** 把一批答案并进表。纯函数,重放多次结果一样:
  *  已经并到第几份记在 intake 里,和新行一起写盘;小于等于它的跳过,用户删掉的行不会再冒出来;行编号由答案编号定。
  *  stamp = 建行时程序写的格子(自动编号等),按当时的表算。 */
-export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
+export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; cursors?: Record<string, IntakeCursor>; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
   let next = d
   const intake = { ...(d.intake ?? {}) }
+  // 表谁都能改:记的进度比发出去的序号还大,照着跳就会把后面的答案全丢掉。按服务端确认过的重来
+  for (const [token, c] of Object.entries(opts.cursors ?? {})) if (!((intake[token] ?? 0) <= c.issued)) intake[token] = c.merged
   for (const it of [...items].sort((a, b) => a.seq - b.seq)) {
     if (it.seq <= (intake[it.token] ?? 0)) continue
     intake[it.token] = it.seq

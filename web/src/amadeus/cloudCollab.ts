@@ -12,7 +12,7 @@ import { CLOUD_CONTENT_CAPS, cloudLibraryKeys, rememberCloudLibrary, type Librar
 import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { libraryDeviceNames } from '@amadeus-shared/libraryDevices'
 import { fileAddress } from '../openTarget'
-import type { FormResponse } from '@amadeus-shared/db/formView'
+import type { FormClaim } from '@amadeus-shared/db/formView'
 import type { AmadeusFormSettings, AmadeusPageShare, CloudTable, CloudTableRef, AmadeusViewPublish, CloudLibraryRow } from '@/types'
 
 export interface CollabCfg {
@@ -224,12 +224,13 @@ export function installCloudCollab(cfg: CollabCfg): void {
     revokeViewPublish: async (token: string, vaultId?: string) => {
       await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/view-publishes/${encodeURIComponent(token)}`)
     },
+    publishesOfView: async (viewId: string) => (await call<{ publishes: AmadeusViewPublish[] }>('GET', `/view-publishes?viewId=${encodeURIComponent(viewId)}`)).publishes,
     updateViewPublish: async (token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string) => {
       const vault = vaultId ?? await vid()
       return { ...await call<AmadeusViewPublish>('PATCH', `/vaults/${encodeURIComponent(vault)}/view-publishes/${encodeURIComponent(token)}`, patch), vaultId: vault }
     },
     pendingResponses: () => call<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>('GET', '/form-responses/pending'),
-    claimResponses: (target: CloudTableRef, device: string) => call<{ responses: FormResponse[]; hideIn: string[] }>('POST', '/form-responses/claim', { ...target, device }),
+    claimResponses: (target: CloudTableRef, device: string) => call<FormClaim>('POST', '/form-responses/claim', { ...target, device }),
     readCloudTable: ({ vaultId, path }: CloudTableRef) => call<CloudTable>('GET', `/vaults/${encodeURIComponent(vaultId)}/file?path=${encodeURIComponent(path)}`),
     writeCloudTable: ({ vaultId, path }: CloudTableRef, content: string, base: CloudTable) =>
       call('PUT', `/vaults/${encodeURIComponent(vaultId)}/file`, { path, content, baseSeq: base.seq, expectedHash: base.hash, expectedFileId: base.id })

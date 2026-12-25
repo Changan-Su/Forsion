@@ -97,7 +97,7 @@ import {
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
-import { FormModeSwitch, useFormMode } from './formMode'
+import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
 import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
@@ -775,8 +775,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
   const view = bound ?? views.find((v) => v.id === viewId) ?? views[0]
   const formView = view.type === 'form' && !readOnly
-  const [formMode, setFormMode] = useFormMode(dbPath, view)
-  const formPublish = useFormPublish(formView && !localMode && !opts && formMode === 'edit' ? dbPath : null, view.id)
+  const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
+  const formPublish = useFormPublish(formView && !localMode && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
     || (initialView && !selected && !bound)
@@ -800,6 +800,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const addView = (type: DbViewType): void => {
     if (readOnly) return
     const v: DbView = { id: dbId(), name: t(VIEW_META[type].labelKey), type }
+    if (type === 'form') seedFormMode(formScope(dbPath, pagePath), v.id, 'edit')
     m((d) => ({ ...d, views: [...viewsOf(d), type === 'form' ? pinFields(d.columns, v) : v] }))
     pickView(v)
     setPop(null)
@@ -2071,6 +2072,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             onClearSorts={() => clearSorts(popView)}
             onRename={(name) => patchView(popView.id, { name })}
             onPatch={(patch) => patchView(popView.id, patch)}
+            onPatchForm={(patch) => m((d) => ({ ...d, views: viewsOf(d).map((v) => (v.id === popView.id ? { ...v, form: { ...v.form, ...patch } } : v)) }))}
             onPickGroupBy={(id) => patchView(popView.id, { groupBy: id })}
             onPickDateCol={(id) => patchView(popView.id, { dateCol: id })}
             onToggleHidden={(colId) => {
@@ -3546,7 +3548,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
 }
 
 /** 视图 tab 菜单:改名 + 按类型的配置(看板/表格分组列/日历日期列)+ 列显隐 + 多列排序 + 删除。 */
-function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
+function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
   view: DbView
   columns: DbColumn[]
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>
@@ -3559,6 +3561,8 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onClearSorts: () => void
   onRename: (name: string) => void
   onPatch: (patch: Partial<DbView>) => void
+  /** 只改 form 里的几项:在写入那一刻的配置上合并,不盖掉别处刚改的题目。 */
+  onPatchForm: (patch: Partial<DbViewForm>) => void
   onPickGroupBy: (colId: string) => void
   onPickDateCol: (colId: string) => void
   onToggleHidden: (colId: string) => void
@@ -3715,14 +3719,13 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
       )}
       {view.type === 'form' && (() => {
         const cfg = view.form ?? {}
-        const patchForm = (p: Partial<DbViewForm>): void => onPatch({ form: { ...cfg, ...p } })
         const after = cfg.after === 'table' ? 'table' : 'stay'
         return (
           <>
             <div className="amx-db-pop-sec">{t('dbembed.formAfterSec')}</div>
             <div className="amx-db-pop-list amx-db-pop-row">
               {(['stay', 'table'] as const).map((a) => (
-                <button key={a} className="amx-db-opt" data-dim={after !== a || undefined} onClick={() => patchForm({ after: a === 'stay' ? undefined : a })}>
+                <button key={a} className="amx-db-opt" data-dim={after !== a || undefined} onClick={() => onPatchForm({ after: a === 'stay' ? undefined : a })}>
                   {a === 'stay' ? t('dbembed.formStay') : t('dbembed.formGoTable')}
                   {after === a && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
                 </button>

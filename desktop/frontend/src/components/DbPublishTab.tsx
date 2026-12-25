@@ -13,6 +13,7 @@ import { dbIcon } from '@amadeus/blocks/database/databaseIcons'
 import { viewsOf, type DbView } from '@amadeus-shared/db/schema'
 import { publishKindOf, READ_VIEW_TYPES, viewGuard } from '@amadeus-shared/db/publishView'
 import { ensureFormColumns, pinFields } from '@amadeus-shared/db/formView'
+import { seedFormMode } from '@amadeus/blocks/database/formMode'
 import { formColumnNames } from '@amadeus/store/formIntake'
 import { registerMessages, useI18n } from '../i18n'
 import type { AmadeusCollabQuota, AmadeusFormSettings, AmadeusViewPublish } from '../types'
@@ -35,6 +36,7 @@ registerMessages({
   'dbpub.orphan': { zh: '不在表里的视图', en: 'View no longer in the table' },
   'dbpub.copyFailed': { zh: '没有复制成功，请选中链接手动复制', en: 'Could not copy. Select the link and copy it manually' },
   'dbpub.lagging': { zh: '云端的内容和这里不一样，等同步完成再发布。', en: 'The cloud copy is different from this one. Publish again after syncing.' },
+  'dbpub.blockedInCloud': { zh: '云端那份里，这个视图的类型或筛选不能发布。', en: 'In the cloud copy, this view has a type or filter that cannot be published.' },
   'dbpub.block.note-view': { zh: '行来自笔记，不能单独发布', en: 'Rows come from notes; cannot be published alone' },
   'dbpub.block.combined': { zh: '合并视图不能发布', en: 'Combined views cannot be published' },
   'dbpub.block.unknown-view': { zh: '这种视图不能发布', en: 'This kind of view cannot be published' },
@@ -115,18 +117,20 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
   /** 发布问卷前先把表备好:题目清单写死,补上「提交时间」(要登录时再加「提交人」)。 */
   const prepareForm = (viewId: string, submitter: boolean): Promise<void> => {
     const keep = publishes.find((p) => p.viewId === viewId)?.keep
-    useDbStore.getState().mutate(ref, (d) => ensureFormColumns(
-      { ...d, views: viewsOf(d).map((v) => (v.id === viewId ? pinFields(d.columns, v, keep) : v)) }, viewId, formColumnNames(), { submitter, hideIn: readable }))
+    const now = viewsOf(db).find((v) => v.id === viewId)
+    if (now && !now.form?.fields) seedFormMode(localPath, viewId, 'fill')
+    useDbStore.getState().mutate(ref, (d) => (!viewsOf(d).some((v) => v.id === viewId) ? d : ensureFormColumns(
+      { ...d, views: viewsOf(d).map((v) => (v.id === viewId ? pinFields(d.columns, v, keep) : v)) }, viewId, formColumnNames(), { submitter, hideIn: readable })))
     return useDbStore.getState().flushAll()
   }
-  const publish = async (viewId: string): Promise<void> => {
+  const publish = async (viewId: string): Promise<AmadeusViewPublish> => {
     if (viewsOf(db).find((v) => v.id === viewId)?.type === 'form') await prepareForm(viewId, !!publishes.find((p) => p.viewId === viewId)?.settings?.login)
     else await useDbStore.getState().flushAll()
     // 云端那份可能还没追上刚改的:等一会儿再试,仍对不上才说
     for (let left = SYNC_TRIES; ; left--) {
       const now = useDbStore.getState().entries[ref]?.data ?? db
       const view = viewsOf(now).find((v) => v.id === viewId)
-      try { await collab.publishView!(path, viewId, view && viewGuard(now, view)); return } catch (e) {
+      try { return await collab.publishView!(path, viewId, view && viewGuard(now, view)) } catch (e) {
         if (!left || !['STALE', 'VIEW_NOT_FOUND'].includes(problemOf(e))) throw e
         await new Promise((r) => setTimeout(r, SYNC_WAIT_MS))
       }
@@ -142,14 +146,14 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
     if (busy) return
     setBusy(view.id)
     const on = !live || live.state === 'paused'
-    const form = live ? live.kind === 'form' : view.type === 'form'
-    void (on ? publish(view.id) : collab.revokeViewPublish!(live!.token, live!.vaultId)).then(async () => {
+    void (on ? publish(view.id) : collab.revokeViewPublish!(live!.token, live!.vaultId).then(() => live!)).then(async ({ kind }) => {
       await load()
       window.dispatchEvent(new Event('amadeus:shares-changed'))
-      toast(t(`dbpub.${form ? 'form.' : ''}${on ? 'on' : 'off'}`))
+      toast(t(`dbpub.${kind === 'form' ? 'form.' : ''}${on ? 'on' : 'off'}`))
     }, (e) => {
       const code = problemOf(e)
-      if (['VIEW_NOT_FOUND', 'VIEW_BLOCKED', 'DB_UNREADABLE', 'STALE'].includes(code)) toast(t('dbpub.lagging'), true)
+      if (code === 'VIEW_BLOCKED') toast(t('dbpub.blockedInCloud'), true)
+      else if (['VIEW_NOT_FOUND', 'DB_UNREADABLE', 'STALE'].includes(code)) toast(t('dbpub.lagging'), true)
       else fail(Object.assign(new Error(String((e as Error)?.message ?? e).replace(/^.*?\[[A-Z_]+\] /, '')), { code }))
       return load()
     }).finally(() => setBusy(null))
@@ -167,11 +171,11 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
         return (
           <ViewRow key={view.id} view={view} current={view.id === viewId} live={live} busy={busy === view.id}
             tag={block ? t(`dbpub.block.${block}`) : t(kind === 'form' ? 'dbpub.canFill' : 'dbpub.canView')}
-            disabled={!!block && !live} onToggle={() => toggle(view, live)} onForm={setForm} url={live ? collab.publishUrl(live.token) : ''} toast={toast} />
+            disabled={!!busy || (!!block && !live)} onToggle={() => toggle(view, live)} onForm={setForm} url={live ? collab.publishUrl(live.token) : ''} toast={toast} />
         )
       })}
       {state.publishes.filter((p) => p.state !== 'paused' && !viewsOf(db).some((v) => v.id === p.viewId)).map((p) => (
-        <ViewRow key={p.token} view={{ id: p.viewId, name: t('dbpub.orphan'), type: 'table' }} current={false} live={p} busy={busy === p.viewId} disabled={false}
+        <ViewRow key={p.token} view={{ id: p.viewId, name: t('dbpub.orphan'), type: 'table' }} current={false} live={p} busy={busy === p.viewId} disabled={!!busy}
           tag="" onToggle={() => toggle({ id: p.viewId }, p)} url={collab.publishUrl(p.token)} toast={toast} />
       ))}
       <div className="amxc-hint">{t('dbpub.count', { used: state.used, total: Number.isFinite(state.quota.publish) && state.quota.publish !== null ? state.quota.publish : t('share.unlimited') })}</div>
@@ -221,23 +225,29 @@ function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onFo
   )
 }
 
-/** 问卷的收集设置。改一项存一项;存的时候那一项不能再点。 */
-function FormSettings({ settings: s, onChange }: { settings: AmadeusFormSettings; onChange: (patch: Partial<AmadeusFormSettings>) => Promise<void> }): React.ReactElement {
+/** 问卷的收集设置。改一项存一项,先按改后的显示,按点的先后一个个存;没存成的由上层重取后退回原来的。 */
+function FormSettings({ settings, onChange }: { settings: AmadeusFormSettings; onChange: (patch: Partial<AmadeusFormSettings>) => Promise<void> }): React.ReactElement {
   const { t } = useI18n()
-  const [busy, setBusy] = useState(false)
-  const save = (patch: Partial<AmadeusFormSettings>): void => { setBusy(true); void onChange(patch).finally(() => setBusy(false)) }
+  const [ahead, setAhead] = useState<Partial<AmadeusFormSettings>>({})
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const s = { ...settings, ...ahead }
+  const save = (patch: Partial<AmadeusFormSettings>): void => {
+    setAhead((a) => ({ ...a, ...patch }))
+    const settle = (): void => setAhead((a) => Object.fromEntries(Object.entries(a).filter(([k, v]) => !(k in patch) || patch[k as keyof AmadeusFormSettings] !== v)))
+    queue.current = queue.current.then(() => onChange(patch)).then(settle, settle)
+  }
   const enter = (e: React.KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur() }
   const row = (icon: React.ReactNode, key: string, control: React.ReactNode): React.ReactElement => (
     <div className="amxc-frow amxc-form-row" data-setting={key}><span className="amxc-row-ic">{icon}</span><span className="amxc-row-name">{t(`dbpub.form.${key}`)}</span>{control}</div>
   )
-  const flag = (key: 'login' | 'once' | 'notify'): React.ReactElement => <SettingsSwitch checked={s[key]} label={t(`dbpub.form.${key}`)} disabled={busy} onChange={(v) => save({ [key]: v })} />
+  const flag = (key: 'login' | 'once' | 'notify'): React.ReactElement => <SettingsSwitch checked={s[key]} label={t(`dbpub.form.${key}`)} onChange={(v) => save({ [key]: v })} />
   return (
     <div className="amxc-form">
       {row(<Users size={14} />, 'login', flag('login'))}
       {s.login && <div className="amxc-hint amxc-form-sub">{t('dbpub.form.loginHint')}</div>}
       {s.login && row(<UserCheck size={14} />, 'once', flag('once'))}
       {row(<Clock3 size={14} />, 'closes', <input key={s.closesAt ?? ''} type="datetime-local" className="amxc-form-in" aria-label={t('dbpub.form.closes')} defaultValue={localStamp(s.closesAt)} data-empty={!s.closesAt || undefined}
-        onKeyDown={enter} onBlur={(e) => { const d = e.target.value ? new Date(e.target.value) : null; const next = d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; if (localStamp(next) !== localStamp(s.closesAt)) save({ closesAt: next }) }} />)}
+        onKeyDown={enter} onBlur={(e) => { if (e.target.validity.badInput) { e.target.value = localStamp(s.closesAt); return } const d = e.target.value ? new Date(e.target.value) : null; const next = d && !Number.isNaN(d.getTime()) ? d.toISOString() : null; if (localStamp(next) !== localStamp(s.closesAt)) save({ closesAt: next }) }} />)}
       {row(<Hash size={14} />, 'max', <><input key={s.max} type="number" min={1} max={10000} className="amxc-form-in amxc-form-num" aria-label={t('dbpub.form.max')} defaultValue={s.max}
         onKeyDown={enter} onBlur={(e) => { const n = Math.floor(Number(e.target.value)); if (n >= 1 && n <= 10000) { if (n !== s.max) save({ max: n }) } else e.target.value = String(s.max) }} /><span className="amxc-form-unit">{t('dbpub.form.unit')}</span></>)}
       {row(<MessageSquare size={14} />, 'thanks', <input key={s.thanks} className="amxc-form-in amxc-form-text" maxLength={500} aria-label={t('dbpub.form.thanks')} placeholder={t('dbpub.form.thanksPlaceholder')} defaultValue={s.thanks}

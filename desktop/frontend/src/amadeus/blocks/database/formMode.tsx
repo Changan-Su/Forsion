@@ -1,4 +1,5 @@
-/** 表单视图的「编辑 / 填写」:每张视图记着上次停在哪边。没记过时,有题目清单的从编辑开始,老表单照旧直接能填。 */
+/** 表单视图的「编辑 / 填写」:每张视图记着上次停在哪边。没记过时,有题目清单的从编辑开始,老表单照旧直接能填;
+ *  嵌在笔记里的先是填写,放在那里多半是给人填的。 */
 import { useEffect, useRef, useState } from 'react'
 import { useSegDir } from '@lcl/engine'
 import { useSegFlow } from '@lcl/engine/segFlow'
@@ -17,10 +18,18 @@ const saved = (key: string): FormMode | null => {
   try { const v = localStorage.getItem(key); return v === 'edit' || v === 'fill' ? v : null } catch { return null }
 }
 
-export function useFormMode(scope: string, view: DbView): [FormMode, (m: FormMode) => void] {
+/** 不经过界面记一次:刚建的问卷停在编辑,马上要被写进题目清单的老表单停在填写。已经记过的不动。 */
+export function seedFormMode(scope: string, viewId: string, mode: FormMode): void {
+  const key = keyOf(scope, viewId)
+  if (!saved(key)) try { localStorage.setItem(key, mode) } catch { /* 记不住就用缺省 */ }
+}
+/** 嵌在某一页里的,和单独打开的分开记。 */
+export const formScope = (dbPath: string, pagePath: string): string => (pagePath && pagePath !== dbPath ? `${dbPath}@${pagePath}` : dbPath)
+
+export function useFormMode(scope: string, view: DbView, embedded = false): [FormMode, (m: FormMode) => void] {
   const key = keyOf(scope, view.id)
   // 打开那一刻定下来:老表单第一次改过以后就有题目清单了,不能因此自己换边
-  const pick = (): FormMode => saved(key) ?? (view.form?.fields ? 'edit' : 'fill')
+  const pick = (): FormMode => saved(key) ?? (view.form?.fields && !embedded ? 'edit' : 'fill')
   const [state, setState] = useState(() => ({ key, mode: pick() }))
   const now = state.key === key ? state : { key, mode: pick() }
   useEffect(() => { if (now !== state) setState(now) })

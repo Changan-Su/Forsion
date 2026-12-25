@@ -4,7 +4,7 @@
  *
  * 值是「正在填的样子」:数字题存原文字符串(填到一半的 "1." 也要留得住),交之前用 answerOf 换成答案。
  */
-import { useId, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { CellValue } from '@amadeus-shared/db/schema'
 import type { FormQuestion } from '@amadeus-shared/db/formView'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -23,16 +23,29 @@ registerMessages({
 /** 填写时的值 → 交给 checkAnswers 的答案。数字填得不对时原样交出去,由它报「格式不对」。 */
 export function answerOf(q: Pick<FormQuestion, 'type'>, raw: CellValue | undefined): CellValue | undefined {
   if (q.type !== 'number' || typeof raw !== 'string') return raw
-  const text = raw.trim()
+  const text = raw.normalize('NFKC').trim() // 全角数字也认
   return text === '' ? undefined : Number.isFinite(Number(text)) ? Number(text) : text
 }
 
-export function FormControl({ q, value, onChange, disabled, labelId, extra }: {
+/** 输入框随内容长高。认得 field-sizing 的浏览器由样式管。 */
+export function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, text: string): void {
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || CSS.supports?.('field-sizing', 'content')) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [ref, text])
+}
+
+export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad, extra }: {
   q: FormQuestion
   value?: CellValue
   onChange?: (v: CellValue | undefined) => void
   disabled?: boolean
   labelId?: string
+  /** 说明或报错那段文字的 id。 */
+  hintId?: string
+  bad?: boolean
   /** 跟在选项后面的东西(编辑页的「添加选项」)。 */
   extra?: ReactNode
 }) {
@@ -40,11 +53,14 @@ export function FormControl({ q, value, onChange, disabled, labelId, extra }: {
   const name = useId()
   const set = (v: CellValue | undefined): void => onChange?.(v)
   const text = typeof value === 'string' || typeof value === 'number' ? String(value) : ''
-  const common = { className: 'fq-input', disabled, 'aria-labelledby': labelId, 'aria-required': q.required }
+  const area = useRef<HTMLTextAreaElement>(null)
+  useAutoHeight(area, text)
+  const aria = { 'aria-labelledby': labelId, 'aria-describedby': hintId, 'aria-invalid': bad || undefined, 'aria-required': q.required }
+  const common = { className: 'fq-input', disabled, ...aria }
   if (q.type === 'select' || q.type === 'multiselect') {
     const options = q.options ?? []
     const multi = q.type === 'multiselect', menu = q.layout === 'menu'
-    const picked = multi ? (Array.isArray(value) ? value.map(String) : []) : text ? [text] : []
+    const picked = multi ? (Array.isArray(value) ? value.map(String).filter((x) => options.includes(x)) : []) : text ? [text] : []
     if (menu && !multi) {
       return <>
         <select {...common} value={text} data-empty={!text || undefined} onChange={(e) => set(e.target.value || undefined)}>
@@ -55,7 +71,7 @@ export function FormControl({ q, value, onChange, disabled, labelId, extra }: {
       </>
     }
     return (
-      <div className="fq-tiles" data-menu={menu || undefined} role={multi ? 'group' : 'radiogroup'} aria-labelledby={labelId}>
+      <div className="fq-tiles" data-menu={menu || undefined} role={multi ? 'group' : 'radiogroup'} {...aria} aria-required={multi ? undefined : q.required}>
         {options.map((o) => {
           const on = picked.includes(o)
           return (
@@ -77,13 +93,13 @@ export function FormControl({ q, value, onChange, disabled, labelId, extra }: {
   if (q.type === 'checkbox') {
     return (
       <label className="fq-tile fq-check" data-on={value === true || undefined}>
-        <input type="checkbox" checked={value === true} disabled={disabled} aria-labelledby={labelId} onChange={(e) => set(e.target.checked || undefined)} />
+        <input type="checkbox" checked={value === true} disabled={disabled} {...aria} onChange={(e) => set(e.target.checked || undefined)} />
         <i className="fq-mark" data-multi aria-hidden />
         <span>{t('dbq.yes')}</span>
       </label>
     )
   }
-  if (q.type === 'text') return <textarea {...common} rows={1} value={text} placeholder={t('dbq.text')} onChange={(e) => set(e.target.value || undefined)} />
+  if (q.type === 'text') return <textarea {...common} ref={area} rows={1} value={text} placeholder={t('dbq.text')} onChange={(e) => set(e.target.value || undefined)} />
   if (q.type === 'date') return <input {...common} type="date" value={text} data-empty={!text || undefined} onChange={(e) => set(e.target.value || undefined)} />
   return <input {...common} type={q.type === 'url' ? 'url' : 'text'} inputMode={q.type === 'number' ? 'decimal' : 'url'} value={text}
     placeholder={t(q.type === 'number' ? 'dbq.number' : 'dbq.url')} onChange={(e) => set(e.target.value || undefined)} />

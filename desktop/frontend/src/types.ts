@@ -1,4 +1,4 @@
-import type { FormKeep, FormResponse } from '@amadeus-shared/db/formView'
+import type { FormClaim, FormKeep } from '@amadeus-shared/db/formView'
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
@@ -1498,11 +1498,13 @@ declare global {
       viewPublishes?(path: string): Promise<{ publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }>
       publishView?(path: string, viewId: string, guard?: string): Promise<AmadeusViewPublish>
       revokeViewPublish?(token: string, vaultId?: string): Promise<void>
+      /** 这张视图发布过没有,不用知道云端路径。表被复制过时可能有几条。 */
+      publishesOfView?(viewId: string): Promise<AmadeusViewPublish[]>
       /** 改问卷设置。 */
       updateViewPublish?(token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string): Promise<AmadeusViewPublish>
       // 问卷答案并进表(amadeus/store/formIntake.ts)。对着云端那份,和当前打开的是哪个库无关
       pendingResponses?(): Promise<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>
-      claimResponses?(target: CloudTableRef, device: string): Promise<{ responses: FormResponse[]; hideIn: string[] }>
+      claimResponses?(target: CloudTableRef, device: string): Promise<FormClaim>
       ackResponses?(ids: string[]): Promise<{ merged: number }>
       readCloudTable?(target: CloudTableRef): Promise<CloudTable>
       /** 只在 base 那个版本上写。false = 已经是别的版本,没写。 */

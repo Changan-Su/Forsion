@@ -7,14 +7,16 @@
  *
  * ⚠️ 表读不出、解析不了时一律不写。别拿空表接着往下走。
  */
-import { mergeResponses } from '@amadeus-shared/db/formView'
-import { parseDb, serializeDb } from '@amadeus-shared/db/schema'
+import { intakeText, mergeResponses } from '@amadeus-shared/db/formView'
+import { parseDb } from '@amadeus-shared/db/schema'
 import { registerMessages, translate } from '../../i18n'
 import type { CloudTableRef } from '../../types'
+import { emitAmadeusToast } from '../unified/writeSafety'
 import { newRowCells } from '../blocks/database/propertyTypes'
 
 registerMessages({
   'formintake.time': { zh: '提交时间', en: 'Submitted at' },
+  'formintake.full': { zh: '「{name}」太大了，新收到的回答放不进去。删掉一些行以后会接着放进来。', en: '“{name}” is too large to take new responses. Remove some rows and they will be added.' },
   'formintake.submitter': { zh: '提交人', en: 'Submitted by' },
 })
 export const formColumnNames = (): { time: string; submitter: string } => ({ time: translate('formintake.time'), submitter: translate('formintake.submitter') })
@@ -37,20 +39,39 @@ const MAX_CONFLICTS = 3
 export async function intakeTable(target: CloudTableRef): Promise<number> {
   const collab = window.amadeusCollab
   if (!collab?.claimResponses || !collab.ackResponses || !collab.readCloudTable || !collab.writeCloudTable) return 0
-  const { responses, hideIn } = await collab.claimResponses(target, deviceId())
-  if (!responses.length) return 0
-  for (let tries = 0; tries < MAX_CONFLICTS; tries++) {
+  const claimed = await collab.claimResponses(target, deviceId())
+  let batch = claimed.responses
+  for (let conflicts = 0; batch.length && conflicts < MAX_CONFLICTS;) {
     const file = await collab.readCloudTable(target)
+    if (file.id !== claimed.fileId) return 0 // 路径上换成了别的表
     const parsed = parseDb(file.content)
     if (!parsed.ok) return 0
-    const next = mergeResponses(parsed.data, responses, formColumnNames(), { hideIn, stamp: newRowCells })
+    const next = mergeResponses(parsed.data, batch, formColumnNames(), { hideIn: claimed.hideIn, cursors: claimed.cursors, stamp: newRowCells })
     // 没变 = 上一轮其实写进去了,只差确认
-    if (next !== parsed.data && !(await collab.writeCloudTable(target, serializeDb(next), file))) continue
-    const done = responses.filter((r) => r.seq <= (next.intake?.[r.token] ?? 0)).map((r) => r.id)
-    await collab.ackResponses(done)
-    return done.length
+    if (next !== parsed.data) {
+      try {
+        if (!(await collab.writeCloudTable(target, intakeText(file.content, parsed.data, next), file))) { conflicts++; continue }
+      } catch (e) {
+        if (!tooLarge(e)) throw e
+        if (batch.length === 1) { tellFull(target); return 0 }
+        batch = batch.slice(0, Math.floor(batch.length / 2)) // 按链接和序号排好的,留前半进度不会跳
+        continue
+      }
+    }
+    const r = await collab.ackResponses(batch.map((x) => x.id))
+    return r.merged
   }
   return 0
+}
+/** 桌面的错误过一道 IPC 只剩文字。 */
+const tooLarge = (e: unknown): boolean => (e as { status?: number })?.status === 413 || /\b(413|TOO_LARGE)\b/.test(String((e as Error)?.message ?? ''))
+const toldFull = new Set<string>()
+/** 表大到一份也放不下:这次打开应用期间只说一次。答案留在服务端。 */
+function tellFull(t: CloudTableRef): void {
+  const key = `${t.vaultId} ${t.path}`
+  if (toldFull.has(key)) return
+  toldFull.add(key)
+  emitAmadeusToast({ text: translate('formintake.full', { name: t.path.split('/').pop()!.replace(/\.db$/i, '') }), level: 'error' })
 }
 
 let running: Promise<void> | null = null

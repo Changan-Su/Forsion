@@ -114,7 +114,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 export function FormDefaultInput({ col, value, onChange }: { col: DbColumn; value: CellValue | undefined; onChange: (v: CellValue | undefined) => void }) {
   const { t } = useI18n()
   const base = resolveBaseType(col.type)
-  const blurEnter = (e: KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter') e.currentTarget.blur() }
+  const blurEnter = (e: KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur() }
+  /** 没改就不写。 */
+  const save = (v: CellValue | undefined): void => { if (JSON.stringify(v ?? null) !== JSON.stringify(value ?? null)) onChange(v) }
   if (col.type === 'rowlink' || col.type === 'file') return <span className="amx-db-blank amx-db-formcfg-na">{t('dbform.defaultUnsupported')}</span>
   const k = JSON.stringify(value ?? null) // 外部值变了(切视图 / 别处改)重置非受控输入
   switch (base) {
@@ -122,10 +124,10 @@ export function FormDefaultInput({ col, value, onChange }: { col: DbColumn; valu
       return <label className="amx-db-formcfg-chk"><input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked ? true : undefined)} /> {t('dbform.defaultChecked')}</label>
     case 'number':
       return <input key={k} type="number" className="amx-db-pop-input" placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'number' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => { const n = Number.parseFloat(e.target.value); onChange(Number.isFinite(n) ? n : undefined) }} />
+        onBlur={(e) => { const n = Number.parseFloat(e.target.value); save(Number.isFinite(n) ? n : undefined) }} />
     case 'date':
       return <input key={k} type="date" className="amx-db-pop-input" defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => onChange(e.target.value || undefined)} />
+        onBlur={(e) => save(e.target.value || undefined)} />
     case 'select':
       return (
         <select className="amx-db-pop-input" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value || undefined)}>
@@ -135,9 +137,9 @@ export function FormDefaultInput({ col, value, onChange }: { col: DbColumn; valu
       )
     case 'multiselect':
       return <input key={k} className="amx-db-pop-input" placeholder={t('dbform.defaultCsv')} defaultValue={Array.isArray(value) ? value.join(', ') : ''} onKeyDown={blurEnter}
-        onBlur={(e) => { const arr = e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean); onChange(arr.length ? arr : undefined) }} />
+        onBlur={(e) => { const arr = e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean); save(arr.length ? arr : undefined) }} />
     default:
       return <input key={k} className="amx-db-pop-input" placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => onChange(e.target.value.trim() || undefined)} />
+        onBlur={(e) => save(e.target.value.trim() || undefined)} />
   }
 }
