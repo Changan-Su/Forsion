@@ -43,8 +43,8 @@ function ImageOrigin({ f }: { f: DisplayFile }) {
   if (!f.pageUrl || !/^https?:\/\//i.test(f.pageUrl)) return null
   let host = ''
   try { host = new URL(f.pageUrl).hostname.replace(/^www\./i, '') } catch { return null }
-  return <button type="button" className="inline-set-link" title={f.pageUrl} aria-label={t('inlineSet.openPage', { site: f.site || host })}
-    onClick={() => { void (window.tangu?.openExternal?.(f.pageUrl!) ?? window.open(f.pageUrl, '_blank', 'noopener')) }}><ExternalLink size={12} />{f.site || host}</button>
+  return <button type="button" className="inline-set-link inline-set-origin" title={f.pageUrl} aria-label={t('inlineSet.openPage', { site: f.site || host })}
+    onClick={() => { void (window.tangu?.openExternal?.(f.pageUrl!) ?? window.open(f.pageUrl, '_blank', 'noopener')) }}><ExternalLink size={12} /><span>{f.site || host}</span></button>
 }
 
 registerMessages({

@@ -66,8 +66,19 @@ describe('image_search', () => {
     expect(shown[0].path).toBeUndefined();
     expect(shown[0].name).toMatch(/^图 1-[0-9a-f]{6}\.gif$/);
     expect(out).toContain('3 picture(s) are now shown');
+    expect(out).not.toContain('That is all');
     expect(out).toMatch(/<web_data_[0-9a-f]+>\n1\. 图 1/); // 网页写的标题在围栏里
     expect(out).not.toContain('https://tmp/');              // 会过期的外链不给模型
+  });
+
+  it('同一个 run 换个词再搜:摆过的不再摆,没新的就叫它收手;别的 run 不受影响', async () => {
+    hits = [hit(1), hit(2)];
+    pages['https://tmp/1'] = { body: gif(1) };
+    expect(await tool.execute({ query: 'a' }, ctx({ runId: 'r1' }))).toContain('That is all that could be loaded');
+    expect(await tool.execute({ query: 'b' }, ctx({ runId: 'r1' }))).toContain('Nothing new was found');
+    expect(shown).toHaveLength(1);
+    await tool.execute({ query: 'b' }, ctx({ runId: 'r2' }));
+    expect(shown).toHaveLength(2);
   });
 
   it('show:false 只给取得到的原站 https 地址,不展示', async () => {

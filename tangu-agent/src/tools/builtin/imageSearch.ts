@@ -8,6 +8,17 @@ import type { ToolProvider } from '../toolRegistry.js';
 import { fenceWebText } from '../webFence.js';
 import { DEFAULT_IMAGE_COUNT, MAX_IMAGE_COUNT, fetchImages, imageCount, lastingUrls } from '../../services/imageSearch.js';
 
+/** 每个 run 摆过的图:模型换个词再搜,同一张不摆第二遍。只留最近的 run。 */
+const shownByRun = new Map<string, Set<string>>();
+function shownIn(runId: string | undefined): Set<string> {
+  if (!runId) return new Set();
+  const seen = shownByRun.get(runId) ?? new Set<string>();
+  shownByRun.delete(runId);
+  shownByRun.set(runId, seen);
+  if (shownByRun.size > 50) shownByRun.delete(shownByRun.keys().next().value!);
+  return seen;
+}
+
 const NONE = 'No usable picture was found. Try a shorter or more specific query, or tell the user nothing suitable came up. Do not invent image URLs.';
 
 export const imageSearchProvider: ToolProvider = {
@@ -16,7 +27,7 @@ export const imageSearchProvider: ToolProvider = {
     name: 'image_search',
     mode: 'both',
     deferred: true,
-    deferHint: 'Find real, existing pictures on the web from a text query and show them in the chat (places, products, animals, artworks, posters, diagrams…). Not for drawing new pictures.',
+    deferHint: 'Find real, existing pictures on the web from a text query and show them in the chat, or get lasting image URLs with source pages to put in an Intelligent UI card (places, products, animals, artworks, posters…). Not for drawing new pictures.',
     isEnabledFor: (profile, ctx) => profile.features.webSearch && ctx.imageSearch === true,
     capabilities: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 90_000 },
     definition: { type: 'function', function: {
@@ -47,12 +58,14 @@ export const imageSearchProvider: ToolProvider = {
           const found = await lastingUrls(query, count, context);
           return found.length ? `Found ${found.length} picture(s). Nothing was shown to the user. Copy each image URL exactly and credit its page.\n${list(found)}` : NONE;
         }
-        const found = await fetchImages(query, count, context);
-        if (!found.length) return NONE;
+        const seen = shownIn(ctx.runId);
+        const before = seen.size;
+        const found = await fetchImages(query, count, context, seen);
+        if (!found.length) return before ? 'Nothing new was found: the pictures already shown are what the web search has. Go on with those; do not search again with similar words.' : NONE;
         for (const f of found) {
           ctx.displayFile({ name: f.name, mime: f.mime, dataUrl: `data:${f.mime};base64,${f.base64}`, source: 'image_search', pageUrl: f.pageUrl, ...(f.site ? { site: f.site } : {}) });
         }
-        return `${found.length} picture(s) are now shown to the user, each with a link to its page. Do not show them again.\n${list(found)}`;
+        return `${found.length} picture(s) are now shown to the user, each with a link to its page. Do not show them again.${found.length < count ? ' That is all that could be loaded for this query; similar words will bring the same ones, so go on with these.' : ''}\n${list(found)}`;
       } catch (e) {
         if (ctx.signal?.aborted) throw e;
         // 报错多半是服务商的原话:截短,免得把一整页塞给模型

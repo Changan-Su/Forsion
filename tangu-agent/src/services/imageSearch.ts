@@ -76,27 +76,25 @@ async function firstGood<T>(hits: ImageSearchHit[], count: number, load: (hit: I
   return out;
 }
 
-function fileName(title: string, buf: Buffer, mime: string): string {
+function fileName(title: string, hash: string, mime: string): string {
   const base = Array.from(title.replace(/[\\/:*?"<>|\p{C}]+/gu, ' ').replace(/\s+/g, ' ').trim()).slice(0, 40).join('').replace(/^[.\s]+|[.\s]+$/g, '') || 'image';
-  return `${base}-${createHash('sha256').update(buf).digest('hex').slice(0, 6)}.${EXT[mime]}`;
+  return `${base}-${hash.slice(0, 6)}.${EXT[mime]}`;
 }
 
 const attribution = (hit: ImageSearchHit) => ({
   title: hit.title, pageUrl: hit.pageUrl, ...(hit.site ? { site: hit.site } : {}), ...(hit.alt ? { alt: hit.alt } : {}),
 });
 
-/** 搜图并取回字节。同一张图只留第一次出现的。 */
-export async function fetchImages(query: string, count: number, context?: WebSearchContext): Promise<FoundImage[]> {
-  const seen = new Set<string>();
+/** 搜图并取回字节。同一张图只留第一次出现的;seen 由调用方给就跨几次搜索一起去重(取到的会记进去)。 */
+export async function fetchImages(query: string, count: number, context?: WebSearchContext, seen = new Set<string>()): Promise<FoundImage[]> {
   return firstGood(await candidates(query, count, context), count, async (hit) => {
     for (const url of [hit.imageUrl, hit.originalUrl, hit.thumbnailUrl]) {
       const got = url ? await download(url, context?.signal) : null;
       if (!got) continue;
-      const name = fileName(hit.title, got.buf, got.mime);
-      const base64 = got.buf.toString('base64');
-      if (seen.has(base64)) return null;
-      seen.add(base64);
-      return { name, mime: got.mime, base64, ...attribution(hit) };
+      const hash = createHash('sha256').update(got.buf).digest('hex');
+      if (seen.has(hash)) return null;
+      seen.add(hash);
+      return { name: fileName(hit.title, hash, got.mime), mime: got.mime, base64: got.buf.toString('base64'), ...attribution(hit) };
     }
     return null;
   }, context?.signal);
