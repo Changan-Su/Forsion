@@ -514,7 +514,8 @@ class NativeSlidePlugin : Plugin() {
             }, 200)
         }
 
-        fun quit() { thread.quitSafely() }
+        /** After the last report is out: a slide the activity's end cut short is written 0.1 s or more later. */
+        fun quit() { handler.postDelayed({ thread.quitSafely() }, 1000) }
     }
 
     companion object {

@@ -3,7 +3,7 @@
  * Session list ↔ chat on the emulator: the page's own transition against the one the system drives (NativeSlidePlugin).
  *   npm run emu:slide                     (preview build installed: -PnativePreview -PnativePreviewFast; see README)
  *   A release cannot be measured: its page is closed to a debugger and the native instruments are off.
- *   STEP=probe,smoke,check,breaks,edges,compare  REPS=10  OUT=<dir>  PKG=com.forsion.tangu.nativepreview
+ *   STEP=probe,smoke,check,breaks,edges,compare  REPS=10  OUT=<dir>  ONLY=<case names, a regular expression>  PKG=com.forsion.tangu.nativepreview
  *
  * probe    how long one window capture takes on each level, and the captured pictures (OUT/probe-*.png)
  * smoke    the short round: open, key, edge swipe, then the web way; a picture of each
@@ -129,7 +129,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     }
     await boot(1)
     const point = async (expr) => {
-      const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1; return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
+      const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); let z = 1; if (!('currentCSSZoom' in el)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1; return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
       if (!r) throw new Error(`element missing: ${expr}`)
       // The tree read right after a start can still be the frame before the page's own node is in it.
       const w = (await h.waitNodes((l) => l.find((n) => n.class === 'android.webkit.WebView'), { timeout: 15000 })).hit
@@ -174,8 +174,10 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       if ((await cdp.eval(NAV)) !== level) { if (level === 'list') await back(); else await open() }
     }
     let count = 0
+    const wanted = (name) => !process.env.ONLY || new RegExp(process.env.ONLY, 'i').test(name)
     /** One case, started from `from`. A failed one is written down with a picture and the next starts over from a reload. */
     const check = async (name, act, want, { from, dur, by, end } = {}) => {
+      if (!wanted(name)) return
       const shot = `${String(++count).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-')}`
       let bad, log = []
       try {
@@ -198,11 +200,12 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     const pictured = (act, name) => async () => { await act(); await h.pause(500); h.screenshot(OUT, name); await h.pause(3600) }
 
     const size = h.adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number)
+    // The system takes a finger that turns round within a third of a second for a back all the same: it waits before turning.
     // One shell for the whole swipe: separate ones come so late on a busy machine that the system takes it for a hold.
     const edge = (way, picture) => {
       const y = Math.round(size[1] * 0.5), x = (f) => Math.round(size[0] * f)
       const steps = way === 'cancel' ? [0.1, 0.25, 0.4, 0.45, 0.3, 0.15, 0.04, 0.01] : [0.1, 0.25, 0.4, 0.5]
-      const moves = steps.map((f, i) => `input motionevent MOVE ${x(f)} ${y}${picture && i === 3 ? '; sleep 0.6; screencap -p /data/local/tmp/slide-edge.png' : ''}`)
+      const moves = steps.map((f, i) => `input motionevent MOVE ${x(f)} ${y}${i !== 3 ? '' : picture ? '; sleep 0.6; screencap -p /data/local/tmp/slide-edge.png' : way === 'cancel' ? '; sleep 0.4' : ''}`)
       h.adb('shell', [`input motionevent DOWN 2 ${y}`, ...moves, `input motionevent UP ${x(way === 'cancel' ? 0.01 : 0.55)} ${y}`].join('; '))
       if (picture) h.adb('pull', '/data/local/tmp/slide-edge.png', path.join(OUT, `mid-edge-${way}.png`))
     }
@@ -258,7 +261,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
         h.tapAt(f.x, f.y)
         const shown = () => /mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))
         for (let i = 0; i < 16 && !shown(); i++) await h.pause(500)
-        if (!shown()) throw new Error('the keyboard did not come up')
+        if (!shown()) throw new Error(`the keyboard did not come up (tapped ${f.x},${f.y}; focus on ${await cdp.eval('document.activeElement.className')})`)
         await h.pause(800)
         await barBack()
       }, 'list', { from: 'detail', by: 'page' })
@@ -343,7 +346,7 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       fs.writeFileSync(path.join(OUT, 'compare.md'), `load ${before} → ${load()}\n\n${table}\n`)
       fs.writeFileSync(path.join(OUT, 'compare.json'), JSON.stringify(got, null, 1))
     }
-    if (STEPS.includes('breaks')) {
+    if (STEPS.includes('breaks') && wanted('the renderer dies half way')) {
       // The renderer dies half way: the activity is built again in the same process (AppActivity.onRendererGone).
       // The log is read as it is written: the crash report the system prints pushes everything before it out of the buffer.
       await reset('detail'); h.adb('logcat', '-c')
@@ -359,6 +362,9 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       const after = h.adb('shell', `pidof ${PKG} || echo gone`).trim()
       cdp.close()
       cdp = await h.connect(PKG, CDP_PORT, 60000)
+      await installStub(cdp) // the new page has none: signed out for real, it would open the browser over itself
+      await cdp.send('Page.reload')
+      h.adb('shell', 'am', 'start', '-n', ACTIVITY)
       const bad = after === before ? [] : [`the process went from ${before} to ${after}`]
       if (!(await h.waitPage(cdp, `!!${NAV}`, 60000))) bad.push('no shell after it')
       else for (let n = 0; n < 6; n++) { const now = await cdp.eval('Capacitor.Plugins.NativeSlide.residue()'); if (!now.active && !now.shifted && !now.covers && !now.held) break; if (n === 5) bad.push(JSON.stringify(now)); await h.pause(500) }
