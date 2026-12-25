@@ -166,7 +166,7 @@ People have to see what changed. Build motion into the first version without bei
 
 - **Moves**: a new page or question, a list that arrives after an action, a result (right / wrong / done), one thing changing place, progress, late images or content, playing / processing. **Stays still**: what is there when the view opens, is restored or scrolls in; the view root.
 - **Host first**: `data-motion="enter"` / `"collapse"` / `"chevron"` and `ctx.ui` parts. Your own keyframes only for the rest: `--duration-*` and `--ease-*`, at most 250ms with delays, never blocking input, no motion setting.
-- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Keep that node (progress bar), or use keyframes put only on what just happened, so a redraw replays nothing.
+- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Redrawn rows get keyframes, only on what just happened, so a redraw replays nothing.
 - **Reduced motion**: the host cuts durations, not delays. When `ctx.app.motion?.().reduce`, attach no staggered animation.
 - **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` only sees whether there is any motion at all.
 

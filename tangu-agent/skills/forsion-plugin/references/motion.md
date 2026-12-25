@@ -31,7 +31,7 @@ The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Mo
 
 ## Two traps
 
-1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes, and the new ones start in their final state: a progress bar with `transition: width .3s` in a page that is redrawn on every click has never moved. Keep one node for what changes continuously (a progress bar) and change only its style; where you redraw, use keyframes and attach them only when the change has just happened. Without that check every later redraw plays them again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative), not a clock of your own.
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes, and the new ones start in their final state: a progress bar with `transition: width .3s` in a page that is redrawn on every click has never moved. Build what changes continuously (a progress bar) once, outside the part you redraw, and change only its style; where you redraw, use keyframes and attach them only when the change has just happened. Without that check every later redraw plays them again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative), not a clock of your own.
 2. **Under reduced motion, staggered rows show up late.** With the system's reduced motion or Forsion's "Fade only" on, the host cuts durations to almost zero but leaves delays alone, so rows with a delay stay invisible until it is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers both switches; older hosts: `prefers-reduced-motion`).
 
 ## Copy this
@@ -99,6 +99,7 @@ A wrong answer, and an icon while sound plays:
 
 - Go through every handler that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps, as in the example: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once, however good the other motion is. Patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
 - `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. Don't report motion as done because of it.
+- Look at the HTML you redraw: is the progress bar in there, or anything else with a `transition` on its size or position? It never moves. Take it out and build it once.
 - Change one small thing (tick, rename): does any other row move?
 - With "Fade only" on, is the next page there at once?
 - Click "Next page" quickly: does it stall or lose a click?
